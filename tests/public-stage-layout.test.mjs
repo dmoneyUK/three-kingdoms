@@ -78,10 +78,11 @@ test("visible-hold checkpoint accrues only the visible segment and resumes the r
 
 test("shared visible-hold runtime retires Guicai-only lifecycle and JSX gates", () => {
   const display = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
+  const singleTargetJourney = readFileSync(new URL("../app/presentation/journeys/single-target-card-journey.tsx", import.meta.url), "utf8");
   const equipment = readFileSync(new URL("../app/public-equipment-transition.ts", import.meta.url), "utf8");
   assert.match(display, /function publicVisibleHoldPolicyFor\(/);
-  assert.match(display, /publicVisibleHoldPaintIdentity\(visibleHoldPolicy\)/);
-  assert.match(display, /pendingVisibleHoldPolicy/);
+  assert.match(singleTargetJourney, /publicVisibleHoldPaintIdentity\(visibleHoldPolicy\)/);
+  assert.match(singleTargetJourney, /pendingVisibleHoldPolicy/);
   assert.doesNotMatch(display, /sima_yi_guicai|verifiedGuicaiVisibleHold|requiresPublicH4VisibleHold|zoneTransitionPaintIdentity|allowPendingVerifiedReveal|revealCompletionPolicy|pendingRevealIdentity/);
   assert.match(equipment, /createPublicStageVisibleHoldPolicy\(/);
   assert.doesNotMatch(equipment, /revealCompletionPolicy/);
