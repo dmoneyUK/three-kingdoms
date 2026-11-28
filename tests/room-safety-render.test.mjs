@@ -14,6 +14,7 @@ import { BUILD_SHA } from "../app/build-info.ts";
 
 const card = (id, kind = "Attack") => ({ id, kind, suit: "♠", rank: "A" });
 const gameRoomSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const activeSkillDraftSource = readFileSync(new URL("../app/interaction/active-skill-draft.ts", import.meta.url), "utf8");
 const privateDeckReorderSource = readFileSync(new URL("../app/components/game/choices/private-deck-reorder-dialog.tsx", import.meta.url), "utf8");
 const privateCardDistributionSource = readFileSync(new URL("../app/components/game/choices/private-card-distribution-dialog.tsx", import.meta.url), "utf8");
 const publicCardDisplaySource = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
@@ -1055,10 +1056,15 @@ test("Zhou Yu renders Sowing Distrust from its projected semantic capability", (
   assert.doesNotMatch(fanjianButton, /disabled=""/, "Sowing Distrust is enabled when zhou_yu_fanjian is projected");
   assert.match(html, /data-player-anchor="p2"/, "the projected eligible opponent is rendered");
   assert.match(gameRoomSource, /activeSkillTargetMode && activeSkillTargetIds\.includes\(player\.id\)/, "activated semantic target skills make projected opponents selectable across phases");
-  assert.match(gameRoomSource, /togglePrecommitDraftTarget\(state, activeSkillScope, playerId, activeSkillTargetIds, max\)/,
-    "active target selection uses the shared scoped toggle with projected eligibility");
-  assert.match(gameRoomSource, /onAction\("trigger", activeSkillSubmission\)/, "active skills use the generic trigger action");
-  assert.match(gameRoomSource, /activeSkillSubmission =[\s\S]*?providerId: activeSkillOption\.effectId[\s\S]*(?:targetIds: activeSkillSelectedTargetIds|targetId: activeSkillTargetId)/, "the generic trigger payload carries providerId and the selected target field");
+  assert.match(gameRoomSource, /activeSkillDraftController\.toggleTarget\(playerId\)/,
+    "GameRoom delegates target selection to the active skill draft owner");
+  assert.match(activeSkillDraftSource, /togglePrecommitDraftTarget\(state, activeSkillScope, targetId, activeSkillTargetIds, activeSkillTargetMax\)/,
+    "the active skill controller uses the shared scoped toggle with projected eligibility");
+  assert.match(gameRoomSource, /onAction\("trigger", submission\)/, "active skills use the generic trigger action");
+  assert.match(activeSkillDraftSource, /const targetIds = state\.targetIds\.filter\(\(id\) => selection\.targetIds\.includes\(id\)\)/,
+    "the active skill submission preserves the selected order while filtering to projected target IDs");
+  assert.match(activeSkillDraftSource, /return \{ providerId: effectId, cardIds, \.\.\.\(targetIds\.length > 1 \? \{ targetIds \}/,
+    "the generic trigger payload carries the provider and ordered target selection");
 
   const unavailableRoom = normalizeRoomData({ ...payload, code: "FANJIAN-UI-OFF", currentAction: { ...payload.currentAction, triggerOptions: [] } });
   assert.ok(unavailableRoom);
@@ -1497,9 +1503,9 @@ test("every card-and-target active hero skill has a valid empty-selection UI con
     "a committed Equipment arrival remains exempt while other public event animations remain busy");
   assert.match(gameRoomSource, /const presentationBusy = Object\.values\(presentationBusyCauses\)\.some\(Boolean\)/,
     "all explicit presentation busy causes still compose into one status");
-  assert.match(gameRoomSource, /const activeSkillDraft = precommitDraftForScope\(activeSkillSelectionState, activeSkillScope\)/,
+  assert.match(activeSkillDraftSource, /const activeSkillDraft = precommitDraftForScope\(selectionState, activeSkillScope\)/,
     "active-skill draft is consumed only inside its complete current scope");
-  assert.match(gameRoomSource, /const activeSkillSelectedTargetIds = activeSkillDraft \? activeSkillDraft\.targetIds\.filter\(\(id\) => activeSkillTargetIds\.includes\(id\)\) : \[\]/,
+  assert.match(activeSkillDraftSource, /const activeSkillSelectedTargetIds = activeSkillDraft[\s\S]*?activeSkillDraft\.targetIds\.filter\(\(id\) => activeSkillTargetIds\.includes\(id\)\)/,
     "active target drafts remain restricted to the projected eligible target IDs");
 
   for (const conversion of [
