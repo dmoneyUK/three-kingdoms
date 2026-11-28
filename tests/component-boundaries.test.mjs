@@ -5,6 +5,7 @@ import test from "node:test";
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const page = read("../app/page.tsx");
 const display = read("../app/public-card-display.tsx");
+const publicStageView = read("../app/components/game/public-stage-view.tsx");
 const opponent = read("../app/components/game/opponent-player-card.tsx");
 const dock = read("../app/components/game/local-player-dock.tsx");
 const h4 = read("../app/components/game/public-h4-text.tsx");
@@ -65,4 +66,33 @@ test("FE10 public card journeys have independent family modules and one router",
       "shared physical-card and H4 owners are not duplicated");
   }
   assert.match(journeyRuntimeContract, /export type \{ PublicCardJourneyServices \} from ["']\.\.\/\.\.\/public-card-display["']/);
+});
+
+test("FE11 public stage view composes existing layers without owning layout or state", () => {
+  assert.match(publicStageView, /export type PublicStageViewProps\s*=/);
+  assert.match(publicStageView, /export function PublicStageView\b/);
+  const renderBody = publicStageView.slice(publicStageView.indexOf("return <>"));
+  const layerOrder = [
+    "PublicCardDisplay",
+    "PublicDiscardAnnouncementLayer",
+    "PublicInteractionAnnouncementLayer",
+    "PublicSkillEventAnnouncementLayer",
+    "PublicActivityChip",
+  ].map((layer) => renderBody.indexOf(`<${layer}`));
+  assert.ok(layerOrder.every((index) => index >= 0));
+  assert.deepEqual(layerOrder, [...layerOrder].sort((left, right) => left - right),
+    "public layers keep their existing foreground/render order");
+  for (const layer of [
+    "PublicCardDisplay",
+    "PublicDiscardAnnouncementLayer",
+    "PublicInteractionAnnouncementLayer",
+    "PublicSkillEventAnnouncementLayer",
+    "PublicActivityChip",
+  ]) {
+    assert.match(publicStageView, new RegExp(`<${layer}\\b`));
+    assert.doesNotMatch(page, new RegExp(`<${layer}\\b`), `${layer} stays inside the extracted stage boundary`);
+  }
+  assert.match(page, /<PublicStageLayoutProvider\b[\s\S]*?<PublicStageView\b/);
+  assert.doesNotMatch(publicStageView, /<(?:div|section|main|aside|span|article)\b|use(?:State|Effect|LayoutEffect)\s*\(/,
+    "the composition adds no DOM wrapper, state, or effects");
 });

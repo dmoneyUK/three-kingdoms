@@ -64,8 +64,8 @@ import { fixedPublicStationaryLane, publicStationaryCardPlacement } from "./publ
 import { CardPoolDecisionFooter, CardPoolPanel, useHorizontalOverflow, type CardPoolPanelProps, type PublicCardPoolChoice, type PublicTargetPoolView, type TargetCardPoolChoice, type TargetCardPoolZone } from "./card-pool-panel";
 import { BattlefieldChoiceStage, useBattlefieldChoicePlacement } from "./battlefield-choice-stage";
 import { CardDetailsPreview, type CardDetailsContext } from "./card-details-preview";
-import { PublicCardDisplay, PublicDiscardAnnouncementLayer, PublicInteractionAnnouncementLayer, PublicSkillEventAnnouncementLayer, createPublicCardEffectFrameView, stationaryBattlefieldCardRect, publicCardActionKey, publicCardJourneyOwnershipIdentity, publicCardMotionForCommittedCard, type PublicCardDisplayAction, type PublicCardEffectFrameView, type PublicNegationNarration, type PublicSkillEventAnnouncement } from "./public-card-display";
-import { PublicActivityChip } from "./public-activity-chip";
+import { createPublicCardEffectFrameView, stationaryBattlefieldCardRect, publicCardActionKey, publicCardJourneyOwnershipIdentity, publicCardMotionForCommittedCard, type PublicCardDisplayAction, type PublicCardEffectFrameView, type PublicNegationNarration, type PublicSkillEventAnnouncement } from "./public-card-display";
+import { PublicStageView } from "./components/game/public-stage-view";
 import { VerifiedPlayerCopy } from "./verified-player-copy";
 import { PublicStageLayoutProvider, publicStageCoordinateSpaceForTable } from "./public-stage-layout-context";
 import { beginAttackDodgeUxTraceSession, exportAttackDodgeUxTrace, getAttackDodgeUxTraceId, getAttackDodgeUxTraceServerSnapshot, hasAttackDodgeUxTrace, isAttackDodgeUxTraceActive, recordAttackDodgeUxTrace, recordPublicGameRoomSnapshot, resumeAttackDodgeUxTraceSession, sanitizeAttackDodgeUxTraceData, stopAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "./attack-dodge-ux-trace";
@@ -12844,35 +12844,70 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       </div>
       {seatCountdown?.kind === "rescue" && <Countdown key={seatCountdown.key} visibleAt={room.phase === "response" ? room.responseCountdownVisibleAt : 0} durationMs={seatCountdown.durationMs} deadline={seatCountdown.deadline} label={seatCountdown.label} />}
       <PublicStageLayoutProvider roomId={room.code} scopeId={publicCardDisplayAction?.rootEventId ?? null} viewerId={room.meId} interactionId={publicCardDisplayAction?.interactionId ?? null}>
-      <PublicCardDisplay action={publicCardDisplayAction} enabled={publicCardDisplayEnabled} suppressAnnouncement={targetCardChoiceMergeActive || publicDiscardOwnsAnnouncement || suppressDuplicatePublicCardAnnouncement} retainHarvestHistory={retainHarvestHistoryDuringInspection} retainDuelHistoryDuringInspection={retainDuelHistoryDuringInspection} protectFirstParkedMiniature={protectPublicInteractionUpperH4} harvestChoiceActive={harvestPending} harvestPoolReadOnly={harvestReadOnlyDuringNegation} sourceName={rootActionSource?.name ?? null} targetName={rootActionTarget?.name ?? null} compactPlayerNamesById={compactPublicPlayerNamesById} roomCode={room.code} viewerId={room.meId} publicSequenceForEvent={(eventId) => publicSequenceForEvent(room.timeline, eventId)} viewerSeat={me?.seat ?? null} resultReadRemainingMs={publicCardDisplayResultReadRemainingMs} responseHistoryOwnership={publicDisplayOwnedResponseHistory.map((response) => ({ eventId: response.eventId, cardIds: (response.cardFaces ?? [response.cardFace]).map((card) => card.id) }))} onInspectCard={(card, trigger) => openCardDetails(card, "public-zone", trigger)} onJourneyEventParked={markPublicCardDisplayEventParked} onJourneyRevealCompleted={markPublicCardJourneyRevealCompleted} onJourneyOwnershipChange={reportPublicCardJourneyOwnership} onJourneySettled={(settlementEventId) => {
-        setActiveDismantleSettlement((current) => current?.eventId === settlementEventId && !current.journeySettled
-          ? { ...current, journeySettled: true }
-          : current);
-        setActiveStealSettlement((current) => current?.eventId === settlementEventId && !current.journeySettled
-          ? { ...current, journeySettled: true }
-          : current);
-      }} />
-      {publicDiscardOwnsAnnouncement && latestPublicDiscardAnnouncement && <PublicDiscardAnnouncementLayer
-        announcement={latestPublicDiscardAnnouncement} roomCode={room.code} viewerId={room.meId}
-      />}
-      {!sharedContributionAction && publicH4Owner?.owner === "PublicInteractionAnnouncementLayer" && publicInteractionNarration && <PublicInteractionAnnouncementLayer
-        narration={publicInteractionNarration} roomCode={room.code} viewerId={room.meId}
-        anchorEventId={fanjianSettlementNarration ? skillEffectSettlementCandidate?.revealEvent.id : null}
-        protectFirstParkedMiniature={protectPublicInteractionUpperH4}
-        keepCenterAnchorClear={Boolean(fanjianSettlementNarration)}
-        preferredVerticalMode={fanjianSettlementNarration ? "above" : undefined}
-      />}
-      {publicH4Owner?.owner === "PublicSkillEventAnnouncementLayer" && visibleBeautyAnnouncement && <PublicSkillEventAnnouncementLayer
-        announcement={visibleBeautyAnnouncement}
-        roomCode={room.code}
-        viewerId={room.meId}
-      />}
-      {publicActivityStatus.kind !== "none" && !targetCardChoiceMergeActive
-        && !(publicActivityStatus.kind === "target-card-choice" && room.pendingTargetCard?.actorId === room.meId)
-        && !lustOrderOwnsActivityBand
-        && <PublicActivityChip status={publicActivityStatus} roomId={room.code} viewerId={room.meId} seatLayoutKey={publicActivitySeatLayoutKey}
-          harvestPoolReadOnly={harvestReadOnlyDuringNegation}
-          stableLowerCenter={targetCardActivityOwnsPac} />}
+      <PublicStageView
+        cardDisplay={{
+          action: publicCardDisplayAction,
+          enabled: publicCardDisplayEnabled,
+          suppressAnnouncement: targetCardChoiceMergeActive || publicDiscardOwnsAnnouncement || suppressDuplicatePublicCardAnnouncement,
+          retainHarvestHistory: retainHarvestHistoryDuringInspection,
+          retainDuelHistoryDuringInspection,
+          protectFirstParkedMiniature: protectPublicInteractionUpperH4,
+          harvestChoiceActive: harvestPending,
+          harvestPoolReadOnly: harvestReadOnlyDuringNegation,
+          sourceName: rootActionSource?.name ?? null,
+          targetName: rootActionTarget?.name ?? null,
+          compactPlayerNamesById: compactPublicPlayerNamesById,
+          roomCode: room.code,
+          viewerId: room.meId,
+          publicSequenceForEvent: (eventId) => publicSequenceForEvent(room.timeline, eventId),
+          viewerSeat: me?.seat ?? null,
+          resultReadRemainingMs: publicCardDisplayResultReadRemainingMs,
+          responseHistoryOwnership: publicDisplayOwnedResponseHistory.map((response) => ({ eventId: response.eventId, cardIds: (response.cardFaces ?? [response.cardFace]).map((card) => card.id) })),
+          onInspectCard: (card, trigger) => openCardDetails(card, "public-zone", trigger),
+          onJourneyEventParked: markPublicCardDisplayEventParked,
+          onJourneyRevealCompleted: markPublicCardJourneyRevealCompleted,
+          onJourneyOwnershipChange: reportPublicCardJourneyOwnership,
+          onJourneySettled: (settlementEventId) => {
+            setActiveDismantleSettlement((current) => current?.eventId === settlementEventId && !current.journeySettled
+              ? { ...current, journeySettled: true }
+              : current);
+            setActiveStealSettlement((current) => current?.eventId === settlementEventId && !current.journeySettled
+              ? { ...current, journeySettled: true }
+              : current);
+          },
+        }}
+        discardAnnouncement={publicDiscardOwnsAnnouncement && latestPublicDiscardAnnouncement ? {
+          announcement: latestPublicDiscardAnnouncement,
+          roomCode: room.code,
+          viewerId: room.meId,
+        } : null}
+        interactionAnnouncement={!sharedContributionAction
+          && publicH4Owner?.owner === "PublicInteractionAnnouncementLayer"
+          && publicInteractionNarration ? {
+            narration: publicInteractionNarration,
+            roomCode: room.code,
+            viewerId: room.meId,
+            anchorEventId: fanjianSettlementNarration ? skillEffectSettlementCandidate?.revealEvent.id : null,
+            protectFirstParkedMiniature: protectPublicInteractionUpperH4,
+            keepCenterAnchorClear: Boolean(fanjianSettlementNarration),
+            preferredVerticalMode: fanjianSettlementNarration ? "above" : undefined,
+          } : null}
+        skillAnnouncement={publicH4Owner?.owner === "PublicSkillEventAnnouncementLayer" && visibleBeautyAnnouncement ? {
+          announcement: visibleBeautyAnnouncement,
+          roomCode: room.code,
+          viewerId: room.meId,
+        } : null}
+        activityChip={publicActivityStatus.kind !== "none" && !targetCardChoiceMergeActive
+          && !(publicActivityStatus.kind === "target-card-choice" && room.pendingTargetCard?.actorId === room.meId)
+          && !lustOrderOwnsActivityBand ? {
+            status: publicActivityStatus,
+            roomId: room.code,
+            viewerId: room.meId,
+            seatLayoutKey: publicActivitySeatLayoutKey,
+            harvestPoolReadOnly: harvestReadOnlyDuringNegation,
+            stableLowerCenter: targetCardActivityOwnsPac,
+          } : null}
+      />
       </PublicStageLayoutProvider>
       {visibleInfoCard && <CardDetailsPreview card={visibleInfoCard} context={infoCardContext} onClose={closeCardDetails} returnFocusTo={cardInfoReturnFocusRef.current} />}
       {infoHero && me && <HeroDetailsPreview hero={infoHero} onClose={closeHeroDetails} returnFocusTo={heroInfoReturnFocusRef.current} />}
