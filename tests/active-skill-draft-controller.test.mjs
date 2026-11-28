@@ -160,15 +160,17 @@ test("active skill activation requires the viewer to own a legal CurrentAction t
 
 test("GameRoom delegates the only active skill draft owner without exposing it to public stage", () => {
   const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const publicStageView = readFileSync(new URL("../app/components/game/public-stage-view.tsx", import.meta.url), "utf8");
   const source = readFileSync(new URL("../app/interaction/active-skill-draft.ts", import.meta.url), "utf8");
-  const publicDisplayStart = page.indexOf("<PublicCardDisplay ");
-  const publicDisplayEnd = page.indexOf("/>\n", publicDisplayStart);
-  assert.notEqual(publicDisplayStart, -1);
-  assert.notEqual(publicDisplayEnd, -1);
+  const publicStageStart = page.indexOf("<PublicStageView");
+  const publicStageEnd = page.indexOf("/>\n", publicStageStart);
+  assert.notEqual(publicStageStart, -1);
+  assert.notEqual(publicStageEnd, -1);
   assert.match(page, /useActiveSkillDraftController\(/);
   assert.doesNotMatch(page, /setActiveSkillSelectionState|setKingSkillId/);
   assert.match(page, /activeSkillDraftController\.confirm\(/);
-  assert.doesNotMatch(page.slice(publicDisplayStart, publicDisplayEnd), /activeSkill/i);
+  assert.doesNotMatch(page.slice(publicStageStart, publicStageEnd), /activeSkill/i);
+  assert.doesNotMatch(publicStageView, /activeSkill/i);
   assert.match(source, /actionRevision: string/);
   assert.match(source, /viewerId: string/);
   assert.doesNotMatch(source, /PresentationSnapshot|PublicCardDisplay|endTurnConfirmation|responseTimer/i);
