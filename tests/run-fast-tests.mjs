@@ -30,6 +30,7 @@ const fastTests = [
   "tests/shared-response-commit.test.mjs",
   "tests/room-safety-render.test.mjs",
   "tests/active-skill-interactions.test.mjs",
+  "tests/active-skill-draft-controller.test.mjs",
   "tests/presentation-v2.test.mjs",
   "tests/public-judgement-presentation.test.mjs",
   "tests/entourage-presentation.test.mjs",

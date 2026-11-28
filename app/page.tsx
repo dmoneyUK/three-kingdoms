@@ -56,7 +56,7 @@ import type { PresentationTransitionKind } from "../game/presentation-transition
 import { createPresentationTransitionStore } from "./presentation/presentation-transition-store";
 import { buildLocalTargetSelectionView } from "../game/local-target-selection";
 import { buildConsoleDecisionDisplay, triggerDecisionInstruction, viewerNegationAcknowledgement, type ConsoleDecisionKind, type ConsoleSelectionFact } from "../game/console-decision";
-import { createPrecommitScopeForAction, derivePrecommitOwnerControls, precommitDraftForScope, resetPrecommitOwnerDraft, togglePrecommitDraftCard, togglePrecommitDraftTarget, togglePrecommitOwnerDraft, type PrecommitOwnerKind, type PrecommitSelectionDraft } from "./local-precommit-selection";
+import { createPrecommitScopeForAction, derivePrecommitOwnerControls, type PrecommitOwnerKind } from "./local-precommit-selection";
 import { buildGroupScopePreview } from "../game/group-scope-preview";
 import { derivePublicActivityStatus, derivePublicInteractionNarration, derivePublicNegationNarration, isPublicInteractionOutcomeFact, type PublicInteractionNarration } from "../game/public-activity";
 import { CardFace, CardRankSuit } from "./card-face";
@@ -83,6 +83,7 @@ import { normalizePublicDiscardSettlements, publicDiscardSettlementCopyForFacts,
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-session/room-command-gateway";
 import { RoomSessionStore, useRoomSessionSelector } from "./room-session/room-session-store";
 import { endTurnConfirmationScopeFor, useEndTurnConfirmation } from "./interaction/end-turn-confirmation";
+import { useActiveSkillDraftController } from "./interaction/active-skill-draft";
 import { layoutPublicResultCards } from "./public-result-layout";
 import { routePublicHandRevealTransition, type PublicHandRevealTimelineEvent, type PublicHandRevealTransitionRoute } from "./public-hand-reveal-transition";
 import { coalesceLinkedJudgementActivationQueue, coalescePresentationQueue, presentationEventBlocksActions, publicH4FactAtPresentationCursor, publicRetaliationSettlementOwnsEvent, selectPublicH4AnnouncementOwner, uniquePublicH4Facts, type PublicPresentationRoute } from "./public-presentation-routing";
@@ -92,8 +93,8 @@ import { publicActionAnnouncementOverride, publicEffectFrameOwnsInteractionRoot,
 export { HERO_ART_BY_ID, HeroPortrait } from "./components/game/hero-portrait";
 export { LocalPlayerDock } from "./components/game/local-player-dock";
 export { projectSideColumnSeat } from "./components/game/opponent-player-card";
+export { buildActiveSkillSubmission, normalizeActiveCardSkillSelection } from "./interaction/active-skill-draft";
 
-type ActiveSkillSelectionState = PrecommitSelectionDraft;
 type InspectorCardDetailDismissRef = { current: (() => boolean) | null };
 type ActiveAttackDodgeSettlement = {
   eventId: string;
@@ -4482,42 +4483,6 @@ type HeroSkillButtonModel = {
   onClick?: () => void;
 };
 
-type ActiveCardSkillSelection = {
-  min: number;
-  max: number;
-  eligibleCardIds: string[];
-  targetIds: string[];
-  targetMin: number;
-  targetMax: number;
-};
-
-// Active card skills share one client contract. Older providers, including
-// Qixi, do not carry targetMin/targetMax because they always choose one
-// target. Keep the intermediate activated state total: no render may depend
-// on a property that is absent before the first card or target is selected.
-export function normalizeActiveCardSkillSelection(selection: TriggerOptionView["selection"]): ActiveCardSkillSelection | null {
-  if (selection?.type !== "cards") return null;
-  const min = Number.isInteger(selection.min) ? selection.min : 1;
-  const max = Number.isInteger(selection.max) ? selection.max : min;
-  const targetMin = Number.isInteger(selection.targetMin) ? selection.targetMin : 1;
-  const targetMax = Number.isInteger(selection.targetMax) ? selection.targetMax : targetMin;
-  return {
-    min,
-    max,
-    eligibleCardIds: Array.isArray(selection.eligibleCardIds) ? selection.eligibleCardIds : [],
-    targetIds: Array.isArray(selection.targetIds) ? selection.targetIds : [],
-    targetMin,
-    targetMax,
-  };
-}
-
-export function buildActiveSkillSubmission(effectId: string, selection: ActiveCardSkillSelection, state: ActiveSkillSelectionState) {
-  const cardIds = state.cardIds.filter((id) => selection.eligibleCardIds.includes(id));
-  const targetIds = state.targetIds.filter((id) => selection.targetIds.includes(id));
-  const targetId = targetIds[0] ?? "";
-  return { providerId: effectId, cardIds, ...(targetIds.length > 1 ? { targetIds } : targetId ? { targetId } : {}) };
-}
-
 // These are stable semantic capability IDs, not display-label matches. A
 // missing entry intentionally leaves the metadata-backed skill visible but
 // disabled until its existing projected capability is available.
@@ -4739,11 +4704,10 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
   const [expandedOpponentId, setExpandedOpponentId] = useState<string | null>(null);
   const [optimisticPlay, setOptimisticPlay] = useState<GameEvent | null>(null);
   const [serpentMode, setSerpentMode] = useState(false); const [serpentSelected, setSerpentSelected] = useState<string[]>([]);
-  const [activeSkillSelectionState, setActiveSkillSelectionState] = useState<ActiveSkillSelectionState | null>(null);
   // A response provider is selected explicitly before its card cost is chosen.
   // This prevents the browser from guessing which capability owns a card when
   // more than one provider can legally consume it.
-  const [responseProviderId, setResponseProviderId] = useState(""); const [kingSkillId, setKingSkillId] = useState("");
+  const [responseProviderId, setResponseProviderId] = useState("");
   const optimisticallyPresentedCards = useRef(new Set<string>());
   const [targetCardIndex, setTargetCardIndex] = useState<number | null>(null);
   const [targetCardZone, setTargetCardZone] = useState<"hand" | "equipment" | "judgement" | "">("");
@@ -5238,10 +5202,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
   // Arming the authoritative response timer can briefly set busy. Deflection
   // only begins a local selection here; cost, target and submission remain
   // guarded by CurrentAction and its server-projected option.
-  const activeSkillOption = activeSkillOptions.find((option) => option.effectId === kingSkillId) ?? null;
   const heroTriggerEffectIds = new Set(activeSkillOptions.map((option) => option.effectId).filter((effectId) => heroSkillEffectIds.has(effectId)));
-  const activeSkillSelection = normalizeActiveCardSkillSelection(activeSkillOption?.selection ?? null);
-  const activeSkillTargetSelection = activeSkillOption?.selection?.type === "target" ? activeSkillOption.selection : null;
   const activeActionRevision = room.actionRevision ?? "";
   const createLocalPrecommitScope = (kind: PrecommitOwnerKind, ownerId: string) => createPrecommitScopeForAction({
     roomCode: room.code,
@@ -5251,28 +5212,37 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     kind,
     ownerId,
   });
-  const activeSkillScope = activeSkillOption ? createPrecommitScopeForAction({
+  const activeSkillDraftController = useActiveSkillDraftController({
     roomCode: room.code,
     viewerId: room.meId,
     actionRevision: activeActionRevision,
-    actionKind: room.currentAction?.kind,
-    kind: "skill",
-    ownerId: activeSkillOption.effectId,
-  }) : null;
-  const activeSkillDraft = precommitDraftForScope(activeSkillSelectionState, activeSkillScope);
-  const activeSkillStateIsCurrent = Boolean(activeSkillOption && activeSkillDraft);
-  const activeSkillSelectedCardIds = activeSkillSelection && activeSkillDraft ? activeSkillDraft.cardIds.filter((id) => activeSkillSelection.eligibleCardIds.includes(id)) : [];
-  const activeSkillTargetIds = activeSkillSelection?.targetIds ?? activeSkillTargetSelection?.targetIds ?? [];
-  const activeSkillTargetMin = activeSkillSelection?.targetMin ?? (activeSkillTargetSelection?.min ?? 1);
-  const activeSkillTargetMax = activeSkillSelection?.targetMax ?? (activeSkillTargetSelection?.max ?? 1);
+    phase: room.phase ?? null,
+    turnSeat: room.turnSeat,
+    isMyAction: room.isMyAction,
+    currentAction: room.currentAction,
+    options: activeSkillOptions,
+  });
+  const {
+    activeSkillOption,
+    activeSkillSelection,
+    activeSkillTargetSelection,
+    activeSkillScope,
+    activeSkillStateIsCurrent,
+    activeSkillSelectedCardIds,
+    activeSkillTargetIds,
+    activeSkillTargetMin,
+    activeSkillTargetMax,
+    activeSkillSelectedTargetIds,
+    activeSkillComplete,
+    activeSkillSubmission,
+    toggleCard: toggleActiveSkillCardSelection,
+  } = activeSkillDraftController;
   // Target selections belong to the projected semantic skill decision, not
   // necessarily to the Play Phase. Draw Phase triggers such as Assault must
   // use the same target controls without making ordinary card targeting
   // available outside Play Phase.
   const activeSkillTargetMode = Boolean(activeSkillOption && activeSkillStateIsCurrent && activeSkillTargetIds.length > 0);
   const fanjianTargetSelectionActive = Boolean(activeSkillTargetMode && activeSkillOption?.effectId === "zhou_yu_fanjian");
-  const activeSkillSelectedTargetIds = activeSkillDraft ? activeSkillDraft.targetIds.filter((id) => activeSkillTargetIds.includes(id)) : [];
-  const activeSkillTargetId = activeSkillSelectedTargetIds[0] ?? "";
   const lustLocalSelectionActive = Boolean(
     activeSkillOption?.effectId === "diao_chan_lust"
     && activeSkillSelection
@@ -5303,12 +5273,6 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     && canUseAction(room.currentAction, "trigger")
     && !busy,
   );
-  const activeSkillComplete = Boolean(activeSkillOption && activeSkillStateIsCurrent && (activeSkillSelection ? activeSkillSelectedCardIds.length >= activeSkillSelection.min && activeSkillSelectedCardIds.length <= activeSkillSelection.max : activeSkillTargetSelection) && (activeSkillTargetIds.length === 0 || activeSkillSelectedTargetIds.length >= activeSkillTargetMin && activeSkillSelectedTargetIds.length <= activeSkillTargetMax));
-  const activeSkillSubmission = activeSkillOption && activeSkillSelection && activeSkillStateIsCurrent && activeSkillDraft
-    ? buildActiveSkillSubmission(activeSkillOption.effectId, activeSkillSelection, activeSkillDraft)
-    : activeSkillOption && activeSkillStateIsCurrent
-      ? { providerId: activeSkillOption.effectId, ...(activeSkillTargetSelection && activeSkillTargetMax > 1 ? { targetIds: activeSkillSelectedTargetIds } : activeSkillTargetId ? { targetId: activeSkillTargetId } : {}) }
-      : null;
   const activeEquipmentTransitionRoute = useMemo(() => {
     if (!activeEvent || !isCommittedPublicEquipmentPlay(activeEvent)) return null;
     if (!room.presentationSnapshot) return { kind: "blocked-invalid-proof", reason: "missing-public-fact" } as const;
@@ -5797,7 +5761,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     setLocalPlayTargetNotice(null);
     if (!playerId) {
       setTargetIds([]);
-      if (activeSkillStateIsCurrent) setActiveSkillSelectionState((state) => state ? { ...state, targetIds: [] } : state);
+      if (activeSkillStateIsCurrent) activeSkillDraftController.clearTargets();
       return;
     }
     if (triggerTargetMode && triggerTargetSelection) {
@@ -5808,25 +5772,12 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     }
     if (activeSkillStateIsCurrent) {
       if (daqiaoDeflectionSelectionActive && !activeSkillTargetIds.includes(playerId)) return;
-      const max = activeSkillSelection?.targetMax ?? activeSkillTargetSelection?.max ?? 1;
-      setActiveSkillSelectionState((state) => {
-        if (!state || !activeSkillScope) return state;
-        return togglePrecommitDraftTarget(state, activeSkillScope, playerId, activeSkillTargetIds, max);
-      });
-      if (!daqiaoDeflectionSelectionActive) {
-        setTargetIds((current) => current.includes(playerId)
-          ? current.filter((id) => id !== playerId)
-          : max === 1 ? [playerId] : current.length < max ? [...current, playerId] : current);
-      }
+      activeSkillDraftController.toggleTarget(playerId);
       return;
     }
     if (!ordinaryTurnActionAuthorized(serpentMode ? "serpent_spear_attack" : "play_card")) return;
     setTargetIds((ids) => activeSkillTargetIds.length ? [playerId] : halberdAttack ? ids.includes(playerId) ? ids.filter((id) => id !== playerId) : ids.length < 3 ? [...ids, playerId] : ids : [playerId]);
   };
-  const toggleActiveSkillCardSelection = (cardId: string) => setActiveSkillSelectionState((state) => {
-    if (!state || !activeSkillStateIsCurrent || !activeSkillSelection || !activeSkillScope) return state;
-    return togglePrecommitDraftCard(state, activeSkillScope, cardId, activeSkillSelection.eligibleCardIds, activeSkillSelection.max);
-  });
   const attackTargetsValid = selectedPlayTargetsValid;
   const canFormSerpentAttack = hasSerpentSpear && room.myHand.length >= 2 && ordinaryTurnSerpentAuthorized && canDeclareAttack;
   const responseDeadline = room.currentAction?.deadline ?? room.pendingNegation?.deadline ?? room.pendingGreenDragon?.deadline ?? room.pendingRockCleaving?.deadline ?? room.pendingDuel?.deadline ?? room.pendingAttack?.deadline ?? 0;
@@ -6186,7 +6137,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       return;
     }
     if (flow === "active-skill") {
-      setKingSkillId(""); setActiveSkillSelectionState((state) => resetPrecommitOwnerDraft(state, activeSkillScope)); setSelected("");
+      activeSkillDraftController.cancel(); setSelected("");
       return;
     }
     if (flow === "borrowed-sword") {
@@ -6201,7 +6152,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     closeOpponentInspection(false);
     setSelected(""); setTargetIds([]); setSerpentSelected([]); setTriggerSelectedKeys([]); setTriggerChoice("");
     setResponseProviderId(""); setSerpentMode(false); setWushengMode(null); setLongdanMode(null);
-    setKingSkillId(""); setActiveSkillSelectionState(null);
+    activeSkillDraftController.clear();
   };
   const toggleGenericProviderDraft = (providerId: string) => {
     const active = responseProviderId === providerId;
@@ -6353,7 +6304,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       active: false,
       passive: true,
     };
-    const active = Boolean(option && kingSkillId === option.effectId);
+    const active = Boolean(option && activeSkillDraftController.selectedEffectId === option.effectId);
     return {
       name: skill.name,
       description: skill.description,
@@ -6364,26 +6315,18 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       onClick: option ? () => {
         if (!ordinaryTurnActionAuthorized("trigger")) return;
         if (option.selection?.type === "cards" || option.selection?.type === "target" || option.selection?.type === "target_cards") {
-          const activating = kingSkillId !== option.effectId;
+          const activating = activeSkillDraftController.selectedEffectId !== option.effectId;
           if (!activating && option.effectId === "diao_chan_lust") resetLocalTargetFlow("active-skill");
           else if (!activating && option.effectId === "zhou_yu_fanjian" && option.selection?.type === "target") resetLocalTargetFlow("active-skill");
           else if (!activating && option.selection?.type === "target") resetLocalTargetFlow("active-skill");
           else {
-            const scope = createPrecommitScopeForAction({
-              roomCode: room.code,
-              viewerId: room.meId,
-              actionRevision: activeActionRevision,
-              actionKind: room.currentAction?.kind,
-              kind: "skill",
-              ownerId: option.effectId,
-            });
-            if (!scope) return;
-            const currentDraft = precommitDraftForScope(activeSkillSelectionState, scope);
-            const nextDraft = togglePrecommitOwnerDraft(currentDraft, scope);
-            if (!nextDraft) resetLocalTargetFlow("active-skill");
-            else {
-              setKingSkillId(option.effectId);
-              setActiveSkillSelectionState(nextDraft);
+            const result = activeSkillDraftController.toggleSkill(option.effectId);
+            if (result === "ignored") return;
+            if (result === "cancelled") {
+              setLocalPlayTargetNotice(null);
+              closeOpponentInspection(false);
+              setTargetIds([]);
+              setSelected("");
             }
           }
           setSerpentSelected([]); setSelected(""); setTargetIds([]); setTriggerSelectedKeys([]);
@@ -7123,7 +7066,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
   }, [inspectOnlyHandCardId, room.myHand]);
   useEffect(() => { if (!visibleInfoCard && !infoHero && !expandedOpponentId) return; const close = (event: KeyboardEvent) => { if (event.key !== "Escape") return; if (visibleInfoCard) { closeCardDetails(); return; } if (infoHero) { closeHeroDetails(); return; } if (nestedInspectorCardDetailDismissRef.current?.()) return; closeOpponentInspection(); }; window.addEventListener("keydown", close); return () => window.removeEventListener("keydown", close); }, [visibleInfoCard, infoHero, expandedOpponentId, closeCardDetails, closeHeroDetails, closeOpponentInspection]);
   useEffect(() => { heroInfoReturnFocusRef.current = null; const timer = setTimeout(() => setInfoHero(null), 0); return () => clearTimeout(timer); }, [room.code, room.meId]);
-  useEffect(() => { const timer = setTimeout(() => { setSelected(""); setKingSkillId(""); setActiveSkillSelectionState(null); setWushengMode(null); setLongdanMode(null); setTargetIds([]); setTargetCardIndex(null); setTargetCardZone(""); setTargetCardId(""); setDiscardSelected([]); setSerpentMode(false); setSerpentSelected([]); setResponseProviderId(""); }, 0); return () => clearTimeout(timer); }, [room.code, room.turnSeat, room.phase, room.meId]);
+  useEffect(() => { const timer = setTimeout(() => { setSelected(""); setWushengMode(null); setLongdanMode(null); setTargetIds([]); setTargetCardIndex(null); setTargetCardZone(""); setTargetCardId(""); setDiscardSelected([]); setSerpentMode(false); setSerpentSelected([]); setResponseProviderId(""); }, 0); return () => clearTimeout(timer); }, [room.code, room.turnSeat, room.phase, room.meId]);
   useEffect(() => {
     if (stauchnessChoiceSelectionIdentityRef.current === stauchnessChoiceSelectionIdentity) return;
     stauchnessChoiceSelectionIdentityRef.current = stauchnessChoiceSelectionIdentity;
@@ -7132,7 +7075,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
   // A response may advance to another decision without changing the turn,
   // phase, or acting seat. The authoritative revision identifies that new
   // decision and prevents a previous provider/cost from leaking into it.
-  useEffect(() => { const timer = setTimeout(() => { setKingSkillId(""); setActiveSkillSelectionState(null); setWushengMode(null); setLongdanMode(null); setResponseProviderId(""); setSelected(""); setTargetIds([]); setBorrowedSwordTargetId(""); setTargetCardIndex(null); setTargetCardZone(""); setTargetCardId(""); setSerpentSelected([]); setTriggerSelectedKeys([]); setTriggerChoice(""); targetCardSubmissionRef.current = ""; targetCardPickerSubmissionRef.current = ""; triggerChoiceSubmissionRef.current = ""; }, 0); return () => clearTimeout(timer); }, [room.actionRevision]);
+  useEffect(() => { const timer = setTimeout(() => { setWushengMode(null); setLongdanMode(null); setResponseProviderId(""); setSelected(""); setTargetIds([]); setBorrowedSwordTargetId(""); setTargetCardIndex(null); setTargetCardZone(""); setTargetCardId(""); setSerpentSelected([]); setTriggerSelectedKeys([]); setTriggerChoice(""); targetCardSubmissionRef.current = ""; targetCardPickerSubmissionRef.current = ""; triggerChoiceSubmissionRef.current = ""; }, 0); return () => clearTimeout(timer); }, [room.actionRevision]);
   useEffect(() => {
     const nextIdentity = { roomCode: room.code, viewerId: room.meId, actionRevision: room.actionRevision ?? "" };
     const previousIdentity = targetActionIdentityRef.current;
@@ -12841,7 +12784,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
             relativeIndex={relativeIndex}
             mobileSeatRing={{ enabled: mobileSeatRingEnabled, topCapacity: mobileSeatTopCount, boardWidth: mobileSeatRingMetrics.boardWidth, seatWidth: mobileSeatRingMetrics.seatWidth, seatHeight: mobileSeatRingMetrics.seatHeight, gap: mobileSeatRingMetrics.gap, leftInset: mobileSeatRingMetrics.leftInset, topStep: mobileSeatRingMetrics.topStep }}
             isTurn={player.seat === room.turnSeat}
-            isSelectedTarget={borrowedSwordTargetId === player.id || (daqiaoDeflectionSelectionActive ? activeSkillSelectedTargetIds.includes(player.id) : targetIds.includes(player.id) && (!normalTargetSelectionActive || playTargetEligibleIds.has(player.id)))}
+            isSelectedTarget={borrowedSwordTargetId === player.id || (activeSkillTargetMode ? activeSkillSelectedTargetIds.includes(player.id) : targetIds.includes(player.id) && (!normalTargetSelectionActive || playTargetEligibleIds.has(player.id)))}
             isGroupPreview={groupScopePreview.affectedPlayerIds.includes(player.id)}
             interactionRoles={interactionRoles}
             targetSelectionActive={targetSelectionActive}
@@ -13130,7 +13073,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
             {targetCardPickerInLocalDock && consolePrimaryId === "target-card-picker" && <button className="primary" disabled={responseControlsDisabled || !targetCardPickerSelectionComplete || !consoleDecision.primary?.enabled} onClick={() => void submitTargetCardPicker(targetCardPickerSelectedKeys)}>{busy ? "Confirming…" : "Confirm"}</button>}
             {triggerResponse && selectedTriggerOption?.selection?.type === "cards" && consolePrimaryId === "trigger-cards" && <button className="primary" disabled={responseControlsDisabled || !triggerSubmissionComplete || !consoleDecision.primary?.enabled} onClick={() => submitWithLocalTargetPreview(() => onAction("trigger", { providerId: selectedTriggerOption.effectId, ...(triggerSelectedCardIds.length === 1 ? { cardId: triggerSelectedCardIds[0] } : { cardIds: triggerSelectedCardIds }), ...(triggerTargetSelection ? { targetId: targetIds[0] } : {}) }))}>Confirm</button>}
             {triggerResponse && selectedTriggerOption?.selection?.type === "target" && triggerTargetSelection && consolePrimaryId === "trigger-target" && <button className="primary" disabled={responseControlsDisabled || !localTargetSelection.canConfirm || !consoleDecision.primary?.enabled} onClick={() => submitWithLocalTargetPreview(() => onAction("trigger", { providerId: selectedTriggerOption.effectId, targetIds }))}>Confirm</button>}
-            {(activeSkillSelection || activeSkillTargetSelection) && consolePrimaryId === "active-skill" && <button className="primary" disabled={busy || !ordinaryTurnActionAuthorized("trigger") || !activeSkillConfirmEnabled || !consoleDecision.primary?.enabled} onClick={() => { if (ordinaryTurnActionAuthorized("trigger") && activeSkillSubmission) void submitWithLocalTargetPreview(() => onAction("trigger", activeSkillSubmission)); }}>Confirm</button>}
+            {(activeSkillSelection || activeSkillTargetSelection) && consolePrimaryId === "active-skill" && <button className="primary" disabled={busy || !ordinaryTurnActionAuthorized("trigger") || !activeSkillConfirmEnabled || !consoleDecision.primary?.enabled} onClick={() => void activeSkillDraftController.confirm({ authorized: !busy && ordinaryTurnActionAuthorized("trigger") && consoleDecision.primary?.enabled === true, ready: activeSkillConfirmEnabled, submit: (submission) => submitWithLocalTargetPreview(() => onAction("trigger", submission)) })}>Confirm</button>}
             {canRespond && genericResponse && semanticResponseOptions.length > 0 && selectedResponseProvider && consolePrimaryId === "response" && <button className="primary" disabled={responseControlsDisabled || !responseSelectionComplete || !consoleDecision.primary?.enabled} onClick={() => submitResponseProvider()}>{busy ? "Confirming…" : "Confirm"}</button>}
             {room.isMyTurn && room.phase === "discard" && consolePrimaryId === "discard" && <button className="primary" disabled={busy || discardSelected.length !== excessCards || !consoleDecision.primary?.enabled} onClick={() => onAction("discard_cards", { cardIds: discardSelected })}>{busy ? "Discarding…" : `Discard ${excessCards} selected`}</button>}
             {ordinaryTurnCardActionAuthorized && consoleKind === "turn" && consolePrimaryId === "turn" && <button className="primary" disabled={busy || !canDeclareAttack && (serpentMode || selectedCanPlayAsAttack) || serpentMode && (serpentSelected.length !== 2 || !attackTargetsValid) || !serpentMode && (!card || selectedCardNeedsTarget && !selectedPlayTargetsValid || (["Dismantle", "Steal", "Duel", "Overindulgence", "RationsDepleted", "BorrowedSword"].includes(card.kind) && !target) || card?.kind === "BorrowedSword" && !borrowedSwordPlayTargetIds.includes(target) || !selectedCanPlayAsAttack && (card.kind === "Dodge" || card.kind === "Negation")) || !consoleDecision.primary?.enabled} onClick={serpentMode ? playSerpentAttack : play}>{busy ? "Playing…" : turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play")}</button>}
