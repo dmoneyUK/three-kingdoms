@@ -14,6 +14,8 @@ import { BUILD_SHA } from "../app/build-info.ts";
 
 const card = (id, kind = "Attack") => ({ id, kind, suit: "♠", rank: "A" });
 const gameRoomSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const privateDeckReorderSource = readFileSync(new URL("../app/components/game/choices/private-deck-reorder-dialog.tsx", import.meta.url), "utf8");
+const privateCardDistributionSource = readFileSync(new URL("../app/components/game/choices/private-card-distribution-dialog.tsx", import.meta.url), "utf8");
 const publicCardDisplaySource = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
 const opponentPlayerCardSource = readFileSync(new URL("../app/components/game/opponent-player-card.tsx", import.meta.url), "utf8");
 const localPlayerDockSource = readFileSync(new URL("../app/components/game/local-player-dock.tsx", import.meta.url), "utf8");
@@ -73,7 +75,7 @@ test("shared pool actions do not relabel specialized non-pool controls", () => {
   assert.match(gameRoomSource, /const responseDeclineLabel = borrowedSwordForcedChoiceActive \? "Give up Weapon" : declineAcceptsDamage \? "TAKE DAMAGE" : sharedNegationWindow \? "Pass" : "Skip";/);
   assert.match(gameRoomSource, /end-turn-confirmation__confirm/);
   assert.match(gameRoomSource, />Confirm End<\/button>/);
-  const stargazingSource = gameRoomSource.slice(gameRoomSource.indexOf("function PrivateDeckReorderDialog"), gameRoomSource.indexOf("function PrivateCardDistributionDialog"));
+  const stargazingSource = privateDeckReorderSource;
   assert.equal((stargazingSource.match(/<CardPoolDecisionFooter/g) ?? []).length, 1);
   assert.match(stargazingSource, /confirmAction=\{\{\s*accessibleLabel: "CONFIRM",\s*disabled: disabled \|\| !complete,\s*onClick: \(\) => onSubmit\(arrangement.top, arrangement.bottom\)/);
   assert.doesNotMatch(stargazingSource, /skipAction=|cancelAction=/);
@@ -472,11 +474,11 @@ test("local operation console composes one authority-first decision display", ()
 });
 
 test("Legacy distribution keeps private cards static and labels recipients by hero", () => {
-  assert.match(gameRoomSource, /function PrivateCardDistributionDialog[\s\S]*Choose a hero[\s\S]*players\.map\(\(player\) => <option value=\{player\.id\} key=\{player\.id\}>\{heroName\(player\.hero\)\}<\/option>/);
-  assert.match(gameRoomSource, /<div className="legacy-distribution-card"[\s\S]*<CardFace card=\{card\} \/>/, "Legacy uses the real CardFace artwork");
+  assert.match(privateCardDistributionSource, /function PrivateCardDistributionDialog[\s\S]*Choose a hero[\s\S]*players\.map\(\(player\) => <option value=\{player\.id\} key=\{player\.id\}>\{heroName\(player\.hero\)\}<\/option>/);
+  assert.match(privateCardDistributionSource, /<div className="legacy-distribution-card"[\s\S]*<CardFace card=\{card\} \/>/, "Legacy uses the real CardFace artwork");
   assert.match(globalStyleSource, /\.legacy-distribution-card \.played-card\{animation:none;opacity:1;transform:none\}/, "Legacy cards do not use the temporary fade/flight animation");
-  assert.doesNotMatch(gameRoomSource, /<option value=\{player\.id\} key=\{player\.id\}>\{player\.name\}<\/option>/, "Legacy does not expose player names in recipient choices");
-  assert.match(gameRoomSource, /function PrivateCardDistributionDialog[\s\S]*<CardPoolDecisionFooter[^>]*selectionCount=\{`\$\{assignedCount\} \/ \$\{cards\.length\} assigned`\}[^>]*confirmAction=\{\{ accessibleLabel: "Confirm card distribution"/);
+  assert.doesNotMatch(privateCardDistributionSource, /<option value=\{player\.id\} key=\{player\.id\}>\{player\.name\}<\/option>/, "Legacy does not expose player names in recipient choices");
+  assert.match(privateCardDistributionSource, /function PrivateCardDistributionDialog[\s\S]*<CardPoolDecisionFooter[^>]*selectionCount=\{`\$\{assignedCount\} \/ \$\{cards\.length\} assigned`\}[^>]*confirmAction=\{\{ accessibleLabel: "Confirm card distribution"/);
 });
 
 test("retired public combat stage is absent while the proven Dying handoff remains", () => {

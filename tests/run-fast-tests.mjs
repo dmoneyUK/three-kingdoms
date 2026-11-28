@@ -13,6 +13,7 @@ const fastTests = [
   "tests/response-capabilities.test.mjs",
   "tests/distance-capabilities.test.mjs",
   "tests/deck-reorder.test.mjs",
+  "tests/private-choice-dialog-boundaries.test.mjs",
   "tests/targeting-capabilities.test.mjs",
   "tests/public-equipment-target-pool.test.mjs",
   "tests/room-safety.test.mjs",
