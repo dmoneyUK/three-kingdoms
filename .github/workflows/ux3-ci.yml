@@ -113,6 +113,12 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run build
       - run: npm run test:browser:smoke
+      - name: UX3 comparable baseline
+        timeout-minutes: 10
+        run: node scripts/run-ux3-perf-baseline.mjs
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/ux3'

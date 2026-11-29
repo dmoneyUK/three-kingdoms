@@ -1,0 +1,135 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { aggregatePerfSamples, sanitizePerfSample, summarizePerfValues } from "./browser/perf-baseline-metrics.mjs";
+
+const sha = "871481707b48fddc5edde7c6d71e643a7e831f96";
+
+function traffic({ requests = 0, completed = 0, failed = 0, responseBytes = 0, latencyMs = [], requestBodyBytes = 0 } = {}, method = "get") {
+  const statusClass = { success: completed, redirect: 0, clientError: 0, serverError: 0, other: 0 };
+  return {
+    requests,
+    completed,
+    failed,
+    pending: requests - completed - failed,
+    statusClass,
+    responseBytes,
+    responseBodyRead: completed,
+    responseBodyReadFailures: 0,
+    latencyMs,
+    requestsPerSecond: 0,
+    responseBytesPerSecond: 0,
+    ...(method === "post" ? { requestBodyBytes, requestBodyRead: requests, requestBodyReadFailures: 0 } : {}),
+  };
+}
+
+function sample(ordinal, options = {}) {
+  const seconds = options.observationSeconds ?? 8;
+  const get = traffic(options.get ?? {}, "get");
+  const post = traffic(options.post ?? {}, "post");
+  get.requestsPerSecond = seconds ? get.requests / seconds : null;
+  get.responseBytesPerSecond = seconds ? get.responseBytes / seconds : null;
+  post.requestsPerSecond = seconds ? post.requests / seconds : null;
+  post.responseBytesPerSecond = seconds ? post.responseBytes / seconds : null;
+  return {
+    schemaVersion: 1,
+    scenarioId: "P01",
+    reference: "UX3_FE11R",
+    sourceSha: sha,
+    ordinal,
+    comparable: options.comparable ?? true,
+    semanticParity: options.semanticParity ?? true,
+    privacyParity: options.privacyParity ?? true,
+    observationSeconds: seconds,
+    network: { get, post },
+    browserActionCounts: { create: 0, draw: 0, playCard: 0, respond: 0, chooseTargetCard: 0 },
+    actionToVisibleMs: options.actionToVisibleMs ?? [],
+    longTasks: options.longTasks ?? { supported: false, count: null, totalDurationMs: null },
+    existingSignals: options.existingSignals ?? {
+      publicationTraceAvailable: false,
+      acceptedPublications: null,
+      rejectedPublications: null,
+      reactCommitCount: null,
+      geometryReadCount: null,
+      resizeObserverCallbackCount: null,
+      memoryBytes: null,
+    },
+    driverActionCount: options.driverActionCount ?? 0,
+  };
+}
+
+test("PERF metrics preserve zero request and byte counts without dividing by zero", () => {
+  const clean = sanitizePerfSample(sample(1, { observationSeconds: 0 }));
+  assert.equal(clean.network.get.requests, 0);
+  assert.equal(clean.network.post.requestBodyBytes, 0);
+  assert.equal(clean.network.get.requestsPerSecond, null);
+  assert.deepEqual(summarizePerfValues([0, 0, 0]), {
+    availability: "available", observed: 3, expected: 3, min: 0, median: 0, max: 0,
+  });
+});
+
+test("PERF metrics retain missing measurements and non-comparable status", () => {
+  const samples = [1, 2, 3].map((ordinal) => sample(ordinal, {
+    comparable: ordinal !== 2,
+    get: { requests: 1, completed: 1, responseBytes: 50, latencyMs: [10] },
+  }));
+  for (const item of samples) item.existingSignals.memoryBytes = null;
+  const result = aggregatePerfSamples(samples);
+  assert.equal(result.comparable, false);
+  assert.equal(result.network.get.requests.median, 1);
+  assert.equal(result.existingSignals.memoryBytes.availability, "unavailable");
+  assert.equal(result.existingSignals.memoryBytes.observed, 0);
+});
+
+test("PERF aggregates exactly three samples with median and range, without p95", () => {
+  const result = aggregatePerfSamples([
+    sample(1, { get: { requests: 2, completed: 2, responseBytes: 100, latencyMs: [10, 30] }, actionToVisibleMs: [120] }),
+    sample(2, { get: { requests: 4, completed: 4, responseBytes: 240, latencyMs: [20, 40] }, actionToVisibleMs: [80] }),
+    sample(3, { get: { requests: 6, completed: 6, responseBytes: 360, latencyMs: [30, 50] }, actionToVisibleMs: [100] }),
+  ]);
+  assert.deepEqual(result.network.get.requests, { availability: "available", observed: 3, expected: 3, min: 2, median: 4, max: 6 });
+  assert.deepEqual(result.actionToVisibleMs, { availability: "available", observed: 3, expected: 3, min: 80, median: 100, max: 120 });
+  assert.equal(Object.hasOwn(result.network.get.responseLatencyMs, "p95"), false);
+});
+
+test("PERF keeps request counts, POST bytes, response bytes, and failed requests separate", () => {
+  const clean = sanitizePerfSample(sample(1, {
+    get: { requests: 2, completed: 1, failed: 1, responseBytes: 90, latencyMs: [15] },
+    post: { requests: 1, completed: 1, requestBodyBytes: 42, responseBytes: 12, latencyMs: [25] },
+  }));
+  assert.equal(clean.network.get.requests, 2);
+  assert.equal(clean.network.get.failed, 1);
+  assert.equal(clean.network.post.requestBodyBytes, 42);
+  assert.equal(clean.network.post.responseBytes, 12);
+  assert.equal(clean.network.post.requests, 1);
+});
+
+test("PERF rejects unknown or secret-like fields before output", () => {
+  const withUnknownField = sample(1);
+  withUnknownField.network.get.requestPayload = "opaque";
+  assert.throws(() => sanitizePerfSample(withUnknownField), /unknown or missing field/);
+
+  const withSecretLikeString = sample(1);
+  withSecretLikeString.reference = "cloudflare-api-token";
+  assert.throws(() => sanitizePerfSample(withSecretLikeString), /unsupported reference/);
+
+  const withInvalidSha = sample(1);
+  withInvalidSha.sourceSha = "Bearer hidden-token";
+  assert.throws(() => sanitizePerfSample(withInvalidSha), /full commit SHA/);
+});
+
+test("PERF rejects non-finite values and inconsistent request denominators", () => {
+  const nonFinite = sample(1);
+  nonFinite.observationSeconds = Number.NaN;
+  assert.throws(() => sanitizePerfSample(nonFinite), /finite nonnegative number/);
+  const inconsistent = sample(1);
+  inconsistent.network.get.pending += 1;
+  assert.throws(() => sanitizePerfSample(inconsistent), /denominator does not reconcile/);
+});
+
+test("PERF refuses duplicate, missing, or mixed repetitions", () => {
+  assert.throws(() => aggregatePerfSamples([sample(1), sample(2)]), /exactly three/);
+  assert.throws(() => aggregatePerfSamples([sample(1), sample(1), sample(3)]), /ordinal/);
+  const otherRef = sample(3);
+  otherRef.reference = "UX2";
+  assert.throws(() => aggregatePerfSamples([sample(1), sample(2), otherRef]), /must match/);
+});

@@ -1,0 +1,219 @@
+const SHA_PATTERN = /^[0-9a-f]{40}$/;
+const SCENARIOS = new Set(["P01", "P02", "P03", "P04"]);
+const REFERENCES = new Set(["UX2", "UX3_FE11R", "UX3_CANDIDATE"]);
+const STATUS_KEYS = ["success", "redirect", "clientError", "serverError", "other"];
+const ACTION_COUNT_KEYS = ["create", "draw", "playCard", "respond", "chooseTargetCard"];
+const SAMPLE_KEYS = [
+  "schemaVersion", "scenarioId", "reference", "sourceSha", "ordinal", "comparable",
+  "semanticParity", "privacyParity", "observationSeconds", "network", "browserActionCounts", "actionToVisibleMs",
+  "longTasks", "existingSignals", "driverActionCount",
+];
+const NETWORK_KEYS = ["get", "post"];
+const TRAFFIC_KEYS = [
+  "requests", "completed", "failed", "pending", "statusClass", "responseBytes",
+  "responseBodyRead", "responseBodyReadFailures", "latencyMs", "requestsPerSecond", "responseBytesPerSecond",
+];
+const POST_TRAFFIC_KEYS = [...TRAFFIC_KEYS, "requestBodyBytes", "requestBodyRead", "requestBodyReadFailures"];
+const OPTIONAL_SIGNAL_KEYS = [
+  "publicationTraceAvailable", "acceptedPublications", "rejectedPublications", "reactCommitCount",
+  "geometryReadCount", "resizeObserverCallbackCount", "memoryBytes",
+];
+
+function fail(path, reason) {
+  throw new TypeError(`${path}: ${reason}`);
+}
+
+function exactObject(value, keys, path) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) fail(path, "expected object");
+  const actual = Object.keys(value).sort();
+  const expected = [...keys].sort();
+  if (actual.length !== expected.length || actual.some((key, index) => key !== expected[index])) {
+    fail(path, "unknown or missing field");
+  }
+}
+
+function nonnegativeNumber(value, path, { integer = false, nullable = false } = {}) {
+  if (nullable && value === null) return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || (integer && !Number.isInteger(value))) {
+    fail(path, "expected finite nonnegative number");
+  }
+  return value;
+}
+
+function boolean(value, path) {
+  if (typeof value !== "boolean") fail(path, "expected boolean");
+  return value;
+}
+
+function validateStatus(status, completed, path) {
+  exactObject(status, STATUS_KEYS, path);
+  const clean = {};
+  for (const key of STATUS_KEYS) clean[key] = nonnegativeNumber(status[key], `${path}.${key}`, { integer: true });
+  if (Object.values(clean).reduce((sum, count) => sum + count, 0) !== completed) {
+    fail(path, "status denominators must equal completed responses");
+  }
+  return clean;
+}
+
+function validateTraffic(traffic, method, path) {
+  exactObject(traffic, method === "post" ? POST_TRAFFIC_KEYS : TRAFFIC_KEYS, path);
+  const clean = {};
+  for (const field of ["requests", "completed", "failed", "pending", "responseBodyRead", "responseBodyReadFailures"]) {
+    clean[field] = nonnegativeNumber(traffic[field], `${path}.${field}`, { integer: true });
+  }
+  if (clean.requests !== clean.completed + clean.failed + clean.pending) fail(path, "request denominator does not reconcile");
+  if (clean.responseBodyRead + clean.responseBodyReadFailures > clean.completed) fail(path, "response body denominator exceeds completed responses");
+  clean.statusClass = validateStatus(traffic.statusClass, clean.completed, `${path}.statusClass`);
+  clean.responseBytes = nonnegativeNumber(traffic.responseBytes, `${path}.responseBytes`);
+  clean.latencyMs = validateNumberArray(traffic.latencyMs, `${path}.latencyMs`);
+  clean.requestsPerSecond = nonnegativeNumber(traffic.requestsPerSecond, `${path}.requestsPerSecond`, { nullable: true });
+  clean.responseBytesPerSecond = nonnegativeNumber(traffic.responseBytesPerSecond, `${path}.responseBytesPerSecond`, { nullable: true });
+  if (method === "post") {
+    clean.requestBodyBytes = nonnegativeNumber(traffic.requestBodyBytes, `${path}.requestBodyBytes`);
+    clean.requestBodyRead = nonnegativeNumber(traffic.requestBodyRead, `${path}.requestBodyRead`, { integer: true });
+    clean.requestBodyReadFailures = nonnegativeNumber(traffic.requestBodyReadFailures, `${path}.requestBodyReadFailures`, { integer: true });
+    if (clean.requestBodyRead + clean.requestBodyReadFailures > clean.requests) fail(path, "request body denominator exceeds POST requests");
+  }
+  return clean;
+}
+
+function validateNumberArray(value, path) {
+  if (!Array.isArray(value)) fail(path, "expected array");
+  return value.map((item, index) => nonnegativeNumber(item, `${path}[${index}]`));
+}
+
+export function sanitizePerfSample(value) {
+  exactObject(value, SAMPLE_KEYS, "sample");
+  if (value.schemaVersion !== 1) fail("sample.schemaVersion", "unsupported schema");
+  if (!SCENARIOS.has(value.scenarioId)) fail("sample.scenarioId", "unsupported scenario");
+  if (!REFERENCES.has(value.reference)) fail("sample.reference", "unsupported reference");
+  if (typeof value.sourceSha !== "string" || !SHA_PATTERN.test(value.sourceSha)) fail("sample.sourceSha", "expected full commit SHA");
+  const ordinal = nonnegativeNumber(value.ordinal, "sample.ordinal", { integer: true });
+  if (ordinal < 1 || ordinal > 3) fail("sample.ordinal", "expected repetition 1 through 3");
+  const clean = {
+    schemaVersion: 1,
+    scenarioId: value.scenarioId,
+    reference: value.reference,
+    sourceSha: value.sourceSha,
+    ordinal,
+    comparable: boolean(value.comparable, "sample.comparable"),
+    semanticParity: boolean(value.semanticParity, "sample.semanticParity"),
+    privacyParity: boolean(value.privacyParity, "sample.privacyParity"),
+    observationSeconds: nonnegativeNumber(value.observationSeconds, "sample.observationSeconds"),
+    network: {},
+    browserActionCounts: {},
+    actionToVisibleMs: validateNumberArray(value.actionToVisibleMs, "sample.actionToVisibleMs"),
+    driverActionCount: nonnegativeNumber(value.driverActionCount, "sample.driverActionCount", { integer: true }),
+  };
+  exactObject(value.network, NETWORK_KEYS, "sample.network");
+  clean.network.get = validateTraffic(value.network.get, "get", "sample.network.get");
+  clean.network.post = validateTraffic(value.network.post, "post", "sample.network.post");
+  exactObject(value.browserActionCounts, ACTION_COUNT_KEYS, "sample.browserActionCounts");
+  for (const key of ACTION_COUNT_KEYS) {
+    clean.browserActionCounts[key] = nonnegativeNumber(value.browserActionCounts[key], `sample.browserActionCounts.${key}`, { integer: true });
+  }
+
+  exactObject(value.longTasks, ["supported", "count", "totalDurationMs"], "sample.longTasks");
+  clean.longTasks = {
+    supported: boolean(value.longTasks.supported, "sample.longTasks.supported"),
+    count: nonnegativeNumber(value.longTasks.count, "sample.longTasks.count", { integer: true, nullable: true }),
+    totalDurationMs: nonnegativeNumber(value.longTasks.totalDurationMs, "sample.longTasks.totalDurationMs", { nullable: true }),
+  };
+  if (clean.longTasks.supported !== (clean.longTasks.count !== null && clean.longTasks.totalDurationMs !== null)) {
+    fail("sample.longTasks", "supported flag and values disagree");
+  }
+
+  exactObject(value.existingSignals, OPTIONAL_SIGNAL_KEYS, "sample.existingSignals");
+  clean.existingSignals = {
+    publicationTraceAvailable: boolean(value.existingSignals.publicationTraceAvailable, "sample.existingSignals.publicationTraceAvailable"),
+    acceptedPublications: nonnegativeNumber(value.existingSignals.acceptedPublications, "sample.existingSignals.acceptedPublications", { integer: true, nullable: true }),
+    rejectedPublications: nonnegativeNumber(value.existingSignals.rejectedPublications, "sample.existingSignals.rejectedPublications", { integer: true, nullable: true }),
+    reactCommitCount: nonnegativeNumber(value.existingSignals.reactCommitCount, "sample.existingSignals.reactCommitCount", { integer: true, nullable: true }),
+    geometryReadCount: nonnegativeNumber(value.existingSignals.geometryReadCount, "sample.existingSignals.geometryReadCount", { integer: true, nullable: true }),
+    resizeObserverCallbackCount: nonnegativeNumber(value.existingSignals.resizeObserverCallbackCount, "sample.existingSignals.resizeObserverCallbackCount", { integer: true, nullable: true }),
+    memoryBytes: nonnegativeNumber(value.existingSignals.memoryBytes, "sample.existingSignals.memoryBytes", { nullable: true }),
+  };
+  if (clean.existingSignals.publicationTraceAvailable !== (clean.existingSignals.acceptedPublications !== null)) {
+    fail("sample.existingSignals", "publication trace flag and count disagree");
+  }
+  return clean;
+}
+
+function summarize(values) {
+  const present = values.filter((value) => typeof value === "number" && Number.isFinite(value) && value >= 0).sort((a, b) => a - b);
+  if (!present.length) return { availability: "unavailable", observed: 0, expected: values.length, min: null, median: null, max: null };
+  const middle = Math.floor(present.length / 2);
+  const median = present.length % 2 ? present[middle] : (present[middle - 1] + present[middle]) / 2;
+  return {
+    availability: present.length === values.length ? "available" : "partial",
+    observed: present.length,
+    expected: values.length,
+    min: present[0],
+    median,
+    max: present[present.length - 1],
+  };
+}
+
+export function aggregatePerfSamples(input) {
+  if (!Array.isArray(input) || input.length !== 3) throw new TypeError("samples: expected exactly three repetitions");
+  const samples = input.map(sanitizePerfSample).sort((a, b) => a.ordinal - b.ordinal);
+  const first = samples[0];
+  if (samples.some((sample, index) => sample.ordinal !== index + 1
+    || sample.scenarioId !== first.scenarioId
+    || sample.reference !== first.reference
+    || sample.sourceSha !== first.sourceSha)) {
+    throw new TypeError("samples: scenario, reference, SHA and ordinal must match");
+  }
+  const aggregateTraffic = (method) => {
+    const perSample = samples.map((sample) => sample.network[method]);
+    const fields = ["requests", "completed", "failed", "pending", "responseBytes", "responseBodyRead", "responseBodyReadFailures"];
+    if (method === "post") fields.push("requestBodyBytes", "requestBodyRead", "requestBodyReadFailures");
+    const result = Object.fromEntries(fields.map((field) => [field, summarize(perSample.map((bucket) => bucket[field]))]));
+    result.requestsPerSecond = summarize(perSample.map((bucket) => bucket.requestsPerSecond));
+    result.responseBytesPerSecond = summarize(perSample.map((bucket) => bucket.responseBytesPerSecond));
+    result.responseLatencyMs = summarize(perSample.flatMap((bucket) => bucket.latencyMs));
+    result.statusClass = Object.fromEntries(STATUS_KEYS.map((key) => [key, summarize(perSample.map((bucket) => bucket.statusClass[key]))]));
+    return result;
+  };
+  const publicationSamples = samples.map((sample) => sample.existingSignals.acceptedPublications);
+  const actionSamples = samples.flatMap((sample) => sample.actionToVisibleMs);
+  const longTaskAvailable = samples.filter((sample) => sample.longTasks.supported);
+  const memorySamples = samples.map((sample) => sample.existingSignals.memoryBytes);
+  return {
+    schemaVersion: 1,
+    scenarioId: first.scenarioId,
+    reference: first.reference,
+    sourceSha: first.sourceSha,
+    sampleCount: 3,
+    comparable: samples.every((sample) => sample.comparable),
+    semanticParity: samples.every((sample) => sample.semanticParity),
+    privacyParity: samples.every((sample) => sample.privacyParity),
+    observationSeconds: summarize(samples.map((sample) => sample.observationSeconds)),
+    network: { get: aggregateTraffic("get"), post: aggregateTraffic("post") },
+    browserActionCounts: Object.fromEntries(ACTION_COUNT_KEYS.map((key) => [key, summarize(samples.map((sample) => sample.browserActionCounts[key]))])),
+    actionToVisibleMs: summarize(actionSamples),
+    actionToVisibleDenominator: actionSamples.length,
+    longTasks: {
+      availability: longTaskAvailable.length === 3 ? "available" : longTaskAvailable.length === 0 ? "unavailable" : "partial",
+      supportedSamples: longTaskAvailable.length,
+      expectedSamples: 3,
+      count: summarize(samples.map((sample) => sample.longTasks.count)),
+      totalDurationMs: summarize(samples.map((sample) => sample.longTasks.totalDurationMs)),
+    },
+    existingSignals: {
+      publicationTraceSamples: samples.filter((sample) => sample.existingSignals.publicationTraceAvailable).length,
+      acceptedPublications: summarize(publicationSamples),
+      rejectedPublications: summarize(samples.map((sample) => sample.existingSignals.rejectedPublications)),
+      reactCommitCount: summarize(samples.map((sample) => sample.existingSignals.reactCommitCount)),
+      geometryReadCount: summarize(samples.map((sample) => sample.existingSignals.geometryReadCount)),
+      resizeObserverCallbackCount: summarize(samples.map((sample) => sample.existingSignals.resizeObserverCallbackCount)),
+      memoryBytes: summarize(memorySamples),
+    },
+    driverActionCount: summarize(samples.map((sample) => sample.driverActionCount)),
+  };
+}
+
+export function summarizePerfValues(values) {
+  if (!Array.isArray(values)) throw new TypeError("values: expected array");
+  return summarize(values.map((value, index) => value === null ? null : nonnegativeNumber(value, `values[${index}]`)));
+}
