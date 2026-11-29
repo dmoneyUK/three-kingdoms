@@ -1,4 +1,5 @@
 import type { CardRect } from "./contracts";
+import type { PublicCardDisplayAction } from "./contracts";
 
 
 
@@ -32,4 +33,13 @@ export const MOVE_DURATION_MS = 380;
 export function rectsOverlap(a: CardRect, b: CardRect | DOMRect, gap = 0) {
   return a.left < b.left + b.width + gap && a.left + a.width > b.left - gap
     && a.top < b.top + b.height + gap && a.top + a.height > b.top - gap;
+}
+
+
+export function hasExactZoneTransitionClaim(action: PublicCardDisplayAction, eventId: string, cardId: string): boolean {
+  const claim = action.zoneTransition;
+  return action.motion?.type === "zone-transition" && action.rootEventId === eventId
+    && action.motion.scopeKey === claim?.claimId
+    && action.cardFace?.id === cardId && Boolean(claim?.claimId && claim.eventId === eventId
+      && claim.physicalCardId === cardId && claim.h4EventId === eventId && claim.ownerId && claim.slot);
 }

@@ -1,9 +1,10 @@
 "use client";
 
-import { measuredPublicH4PaintRect, parkedCardSize, publicStationaryCardPlacement } from "./public-upper-anchor";
+import { fixedPublicActivityBand, measuredPublicH4PaintRect, parkedCardSize, publicStationaryCardPlacement } from "./public-upper-anchor";
 
 import { useEffect, useState, type CSSProperties } from "react";
 import type { Card } from "../game/model";
+import type { PublicH4Segment } from "../game/public-h4-copy";
 import type { PresentationSnapshotPublicCardEffect, PresentationSnapshotRootAction } from "../game/presentation-snapshot";
 import type { PublicInteractionNarration } from "../game/public-activity";
 import type { PublicDiscardAnnouncement } from "./public-discard-transition";
@@ -42,6 +43,7 @@ import type {
   SeatHistoryCardParkingOptions,
 } from "./presentation/journeys/contracts";
 import {
+  hasExactZoneTransitionClaim,
   MOVE_DURATION_MS,
   REVEAL_CARD,
   rectsOverlap,
@@ -237,6 +239,7 @@ function PublicJourneyCard({
   sharedStageIdentity,
   visibleHoldPolicy,
   parkedEffectLabel,
+  zoneTransition,
   onInspectCard,
 }: {
   card: JourneyCard;
@@ -258,8 +261,11 @@ function PublicJourneyCard({
   sharedStageIdentity?: { roomId: string; scopeId: string; interactionId?: string | null; viewerId: string };
   visibleHoldPolicy?: PublicStageVisibleHoldPolicy;
   parkedEffectLabel?: string;
+  zoneTransition?: PublicCardDisplayAction["zoneTransition"];
   onInspectCard?: (card: Card, trigger: HTMLButtonElement) => void;
 }) {
+  const matchedZoneTransition = zoneTransition?.eventId === card.eventId
+    && zoneTransition.physicalCardId === card.cardFace.id ? zoneTransition : undefined;
   const sharedPublicStage = usePublicStageLayout();
   const coordinateSpace = usePublicStageCoordinates();
   const sharesCurrentStageIdentity = Boolean(sharedPublicStage && primary && !visualPlacementUnavailable
@@ -356,11 +362,11 @@ function PublicJourneyCard({
     data-public-card-journey-event-id={card.eventId}
     data-public-card-journey-actor-id={card.actorId}
     data-public-card-journey-card-id={card.cardFace.id}
-    data-public-zone-transition-event-id={action.zoneTransition?.eventId === card.eventId ? card.eventId : undefined}
-    data-public-zone-transition-card-id={action.zoneTransition?.physicalCardId === card.cardFace.id ? card.cardFace.id : undefined}
-    data-public-zone-transition-destination={action.zoneTransition?.eventId === card.eventId ? "EQUIPMENT" : undefined}
-    data-public-zone-transition-owner-id={action.zoneTransition?.ownerId}
-    data-public-zone-transition-slot={action.zoneTransition?.slot}
+    data-public-zone-transition-event-id={matchedZoneTransition?.eventId}
+    data-public-zone-transition-card-id={matchedZoneTransition?.physicalCardId}
+    data-public-zone-transition-destination={matchedZoneTransition ? "EQUIPMENT" : undefined}
+    data-public-zone-transition-owner-id={matchedZoneTransition?.ownerId}
+    data-public-zone-transition-slot={matchedZoneTransition?.slot}
     data-public-card-journey-card-ids={(card.cardFaces ?? [card.cardFace]).map((face) => face.id).join(",")}
     data-public-card-journey-role={card.role}
     data-public-card-journey-preserve-authentic-position={preservePendingParking ? "true" : undefined}
@@ -675,6 +681,15 @@ function battlefieldLustDuelAnnouncementAnchor(card: CardRect): CardRect {
   return battlefieldPublicEffectFrame(card);
 }
 
+function paintEnabledThroughAncestors(node: HTMLElement): boolean {
+  for (let current: HTMLElement | null = node; current; current = current.parentElement) {
+    const style = window.getComputedStyle(current);
+    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse"
+      || Number(style.opacity) <= 0 || style.contentVisibility === "hidden") return false;
+  }
+  return node.isConnected && node.getClientRects().length > 0;
+}
+
 function hasPaintedLargePublicEffectFrame(
   eventId: string,
   frame: PublicCardEffectFrameView,
@@ -687,14 +702,6 @@ function hasPaintedLargePublicEffectFrame(
   const fail = (reason: string) => {
     onFailure?.(reason);
     return false;
-  };
-  const paintEnabledThroughAncestors = (node: HTMLElement) => {
-    for (let current: HTMLElement | null = node; current; current = current.parentElement) {
-      const style = window.getComputedStyle(current);
-      if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse"
-        || Number(style.opacity) <= 0 || style.contentVisibility === "hidden") return false;
-    }
-    return node.isConnected && node.getClientRects().length > 0;
   };
   const table = element.closest<HTMLElement>(".play-table");
   if (!table) return fail("missing-play-table");

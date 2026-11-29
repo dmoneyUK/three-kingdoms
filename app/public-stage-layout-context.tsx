@@ -76,7 +76,7 @@ function rectOf(element: Element): PublicStageRect {
   return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
 }
 
-function visibleForMeasure(element: HTMLElement): boolean {
+export function visibleForMeasure(element: HTMLElement): boolean {
   const style = window.getComputedStyle(element);
   const rect = element.getBoundingClientRect();
   return style.display !== "none" && rect.width > 0 && rect.height > 0;
@@ -136,7 +136,7 @@ function visibleObstacle(element: HTMLElement): boolean {
     && visibleForMeasure(element);
 }
 
-function roundedRect(rect: PublicStageRect) {
+export function roundedRect(rect: PublicStageRect) {
   return [rect.left, rect.top, rect.right, rect.bottom].map((value) => Math.round(value * 2) / 2);
 }
 

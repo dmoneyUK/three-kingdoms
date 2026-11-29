@@ -5,9 +5,9 @@ import type { Card } from "../../../game/model";
 import { publicStageJourneyPhaseReady, publicStageJourneyTargetReady, publicStageRevealCanRetire, publicStageVisibleHoldCanComplete, checkpointPublicStageVisibleHold } from "../../../game/public-stage-layout";
 import { parkedCardSize } from "../../public-upper-anchor";
 import type { CardRect, CompactPublicPlayerNames, JourneyCard, PublicCardDisplayAction, PublicCardDisplayMotion, PublicCardDisplayResponseNode, SeatHistoryCardParkingOptions } from "./contracts";
-import { cardRectsMatch, HARVEST_MOBILE_RESPONSE_CARD, MOVE_DURATION_MS, REVEAL_CARD, rectsOverlap, STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS } from "./journey-utils";
+import { cardRectsMatch, hasExactZoneTransitionClaim, HARVEST_MOBILE_RESPONSE_CARD, MOVE_DURATION_MS, REVEAL_CARD, rectsOverlap, STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS } from "./journey-utils";
 import { isAttackDodgeUxTraceActive, recordAttackDodgeUxTrace } from "../../attack-dodge-ux-trace";
-import { usePublicStageLayout } from "../../public-stage-layout-context";
+import { roundedRect, usePublicStageLayout, visibleForMeasure } from "../../public-stage-layout-context";
 import type { PublicCardJourneyServices } from "./runtime-contract";
 
 
@@ -97,15 +97,6 @@ function singleTargetJourneyMotion(motion: PublicCardDisplayMotion | undefined):
     || motion?.type === "group-root" || motion?.type === "lust-cost" || motion?.type === "zone-transition"
     ? motion
     : null;
-}
-
-
-function hasExactZoneTransitionClaim(action: PublicCardDisplayAction, eventId: string, cardId: string): boolean {
-  const claim = action.zoneTransition;
-  return action.motion?.type === "zone-transition" && action.rootEventId === eventId
-    && action.motion.scopeKey === claim?.claimId
-    && action.cardFace?.id === cardId && Boolean(claim?.claimId && claim.eventId === eventId
-      && claim.physicalCardId === cardId && claim.h4EventId === eventId && claim.ownerId && claim.slot);
 }
 
 
@@ -692,7 +683,7 @@ export function SingleTargetCardJourney({
             ? latestAction.publicCardEffectFrame : undefined;
           const paintIdentity = visibleHoldPolicy
             ? publicVisibleHoldPaintIdentity(visibleHoldPolicy)
-            : expectedFrame ? { roomId, rootEventId: latestAction.rootEventId,
+            : expectedFrame ? { roomId: roomCode, rootEventId: latestAction.rootEventId,
               interactionId: latestAction.interactionId, viewerId: current.viewerId } : undefined;
           const currentPaintEnabled = hasPaintedLargePublicCard(completedCard.eventId, REVEAL_CARD,
             expectedFrame, paintIdentity);
@@ -989,7 +980,7 @@ export function SingleTargetCardJourney({
       if (visibleHoldClaim && !visibleHoldPolicy) return false;
       const paintIdentity = visibleHoldPolicy
         ? publicVisibleHoldPaintIdentity(visibleHoldPolicy)
-        : expectedFrame ? { roomId, rootEventId: latestAction.rootEventId,
+        : expectedFrame ? { roomId: roomCode, rootEventId: latestAction.rootEventId,
           interactionId: latestAction.interactionId, viewerId: viewerIdRef.current } : undefined;
       let failureReason = "card-face-not-paint-enabled";
       const safePainted = hasPaintedLargePublicCard(activeCard.eventId, REVEAL_CARD, expectedFrame,
@@ -1211,7 +1202,7 @@ export function SingleTargetCardJourney({
             && currentAction.visibleHoldPolicy.identity.cardId === card.cardFace.id);
           const paintIdentity = visibleHoldPolicy
             ? publicVisibleHoldPaintIdentity(visibleHoldPolicy)
-            : expectedFrame ? { roomId, rootEventId: currentAction.rootEventId,
+            : expectedFrame ? { roomId: roomCode, rootEventId: currentAction.rootEventId,
               interactionId: currentAction.interactionId, viewerId: viewerIdRef.current } : undefined;
           const safeRevealPainted = card.phase === "reveal" && visibleHoldClaim && !visibleHoldPolicy
             ? false : card.phase === "reveal"
@@ -1674,6 +1665,7 @@ export function SingleTargetCardJourney({
         harvestRootParked={(harvestRootPoolVisible || harvestChoiceActive && isBumperHarvest)
           && card.role === "root" && card.phase === "parked"}
         lustCostFrame={action.motion?.type === "lust-cost" && card.role === "root" ? action.lustCostFrame : undefined}
+        zoneTransition={hasExactZoneTransitionClaim(action, card.eventId, card.cardFace.id) ? action.zoneTransition : undefined}
         publicCardEffectFrame={card.role === "root" && card.eventId === action.publicCardEffectFrame?.eventId
           ? action.publicCardEffectFrame : undefined}
         visibleHoldPolicy={card.phase === "reveal"
