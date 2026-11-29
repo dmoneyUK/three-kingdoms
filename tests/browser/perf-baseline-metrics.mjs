@@ -1,6 +1,14 @@
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const SCENARIOS = new Set(["P01", "P02", "P03", "P04"]);
 const REFERENCES = new Set(["UX2", "UX3_FE11R", "UX3_CANDIDATE"]);
+const CHECKPOINTS = new Set(["PERF-01A", "PERF-01B"]);
+const DIAGNOSTIC_STEPS = new Set([
+  "scenario_started", "fixture_ready", "lobby_created", "lobby_rejoined", "game_restored", "game_rejoined",
+  "viewers_opened", "draw_observed", "attack_committed", "dodge_committed", "observer_opened",
+  "shared_window_opened", "private_intents_verified", "public_commit_verified", "chooser_opened",
+  "opaque_selection_checked", "rotation_complete", "choice_committed", "observation_complete", "sample_recorded",
+]);
+const DIAGNOSTIC_FAILURE_CATEGORIES = new Set(["browser_test_failed"]);
 const STATUS_KEYS = ["success", "redirect", "clientError", "serverError", "other"];
 const ACTION_COUNT_KEYS = ["create", "draw", "playCard", "respond", "chooseTargetCard"];
 const SAMPLE_KEYS = [
@@ -137,6 +145,86 @@ export function sanitizePerfSample(value) {
     fail("sample.existingSignals", "publication trace flag and count disagree");
   }
   return clean;
+}
+
+export function validatePerfCheckpointManifest(value) {
+  exactObject(value, ["attempt", "candidateSha", "checkpoint", "version"], "manifest");
+  if (value.version !== 1
+    || !CHECKPOINTS.has(value.checkpoint)
+    || typeof value.candidateSha !== "string"
+    || !SHA_PATTERN.test(value.candidateSha)
+    || !Number.isInteger(value.attempt)
+    || value.attempt < 1
+    || value.attempt > 5) {
+    fail("manifest", "invalid checkpoint, candidate SHA, version, or attempt");
+  }
+  return {
+    version: value.version,
+    checkpoint: value.checkpoint,
+    candidateSha: value.candidateSha,
+    attempt: value.attempt,
+  };
+}
+
+export function parsePerfDiagnostics(input, { reference, sourceSha } = {}) {
+  if (typeof input !== "string") fail("diagnostics", "expected text");
+  if (!REFERENCES.has(reference) || typeof sourceSha !== "string" || !SHA_PATTERN.test(sourceSha)) {
+    fail("diagnostics", "invalid expected reference or SHA");
+  }
+
+  const events = [];
+  for (const [index, line] of input.split(/\r?\n/).entries()) {
+    if (!line) continue;
+    let value;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      fail(`diagnostics[${index}]`, "invalid JSON record");
+    }
+
+    if (value?.type === "sample") {
+      exactObject(value, ["type", "sample"], `diagnostics[${index}]`);
+      const sample = sanitizePerfSample(value.sample);
+      if (sample.reference !== reference || sample.sourceSha !== sourceSha) {
+        fail(`diagnostics[${index}]`, "sample reference or SHA mismatch");
+      }
+      events.push({ type: "sample", sample });
+      continue;
+    }
+
+    if (value?.type !== "progress" && value?.type !== "failure") {
+      fail(`diagnostics[${index}]`, "unsupported diagnostic type");
+    }
+    exactObject(value, value.type === "failure"
+      ? ["type", "scenarioId", "reference", "sourceSha", "ordinal", "step", "category", "durationMs"]
+      : ["type", "scenarioId", "reference", "sourceSha", "ordinal", "step", "durationMs"], `diagnostics[${index}]`);
+    if (!SCENARIOS.has(value.scenarioId)
+      || value.reference !== reference
+      || value.sourceSha !== sourceSha
+      || !Number.isInteger(value.ordinal)
+      || value.ordinal < 1
+      || value.ordinal > 3
+      || !DIAGNOSTIC_STEPS.has(value.step)) {
+      fail(`diagnostics[${index}]`, "invalid scenario, reference, SHA, repetition, or step");
+    }
+    const event = {
+      type: value.type,
+      scenarioId: value.scenarioId,
+      reference: value.reference,
+      sourceSha: value.sourceSha,
+      ordinal: value.ordinal,
+      step: value.step,
+      durationMs: nonnegativeNumber(value.durationMs, `diagnostics[${index}].durationMs`),
+    };
+    if (value.type === "failure") {
+      if (!DIAGNOSTIC_FAILURE_CATEGORIES.has(value.category)) {
+        fail(`diagnostics[${index}].category`, "unsupported failure category");
+      }
+      event.category = value.category;
+    }
+    events.push(event);
+  }
+  return events;
 }
 
 function summarize(values) {

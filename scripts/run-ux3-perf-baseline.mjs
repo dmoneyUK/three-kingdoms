@@ -1,9 +1,15 @@
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { aggregatePerfSamples, sanitizePerfSample } from "../tests/browser/perf-baseline-metrics.mjs";
+import {
+  aggregatePerfSamples,
+  parsePerfDiagnostics,
+  sanitizePerfSample,
+  validatePerfCheckpointManifest,
+} from "../tests/browser/perf-baseline-metrics.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CHECKPOINT_PATH = "tests/browser/perf-checkpoint.json";
@@ -96,14 +102,9 @@ function parseManifest(afterSha) {
   } catch {
     throw new CheckpointError("manifest_invalid");
   }
-  const keys = Object.keys(manifest ?? {}).sort();
-  const expected = ["attempt", "candidateSha", "checkpoint", "version"];
-  if (keys.length !== expected.length || keys.some((key, index) => key !== expected[index])
-    || manifest.version !== 1
-    || !["PERF-01A", "PERF-01B"].includes(manifest.checkpoint)
-    || !SHA.test(manifest.candidateSha)
-    || !Number.isInteger(manifest.attempt)
-    || ![1, 2].includes(manifest.attempt)) {
+  try {
+    manifest = validatePerfCheckpointManifest(manifest);
+  } catch {
     throw new CheckpointError("manifest_invalid");
   }
   if (manifest.checkpoint === "PERF-01A" && manifest.candidateSha !== UX3_FE11R) {
@@ -138,7 +139,7 @@ function readProfileAt(sha) {
   };
 }
 
-function captureSpawn(command, args, { cwd, env, category, maxBytes = 32 * 1024 * 1024 } = {}) {
+function captureSpawn(command, args, { cwd, env, category, maxBytes = 32 * 1024 * 1024, allowNonzero = false } = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(command, args, {
       cwd,
@@ -167,11 +168,12 @@ function captureSpawn(command, args, { cwd, env, category, maxBytes = 32 * 1024 
     });
     child.once("close", (code) => {
       activeChild = null;
-      if (interrupted || code !== 0 || overflow) {
+      if (interrupted || overflow || (!allowNonzero && code !== 0)) {
         rejectPromise(new CheckpointError(category));
         return;
       }
-      resolvePromise(Buffer.concat(stdout).toString("utf8"));
+      const output = Buffer.concat(stdout).toString("utf8");
+      resolvePromise(allowNonzero ? { code, output } : output);
     });
   });
 }
@@ -239,18 +241,15 @@ async function installedChromiumVersion(path, env) {
   return captureSpawn(executablePath, ["--version"], { cwd: path, env, category: "chromium_unavailable" });
 }
 
-function extractSamples(output, expectedReference, expectedSha) {
-  const samples = [];
-  for (const line of output.split(/\r?\n/)) {
-    if (!line.startsWith("UX3_PERF_SAMPLE ")) continue;
-    let sample;
-    try {
-      sample = sanitizePerfSample(JSON.parse(line.slice("UX3_PERF_SAMPLE ".length)));
-    } catch {
-      throw new CheckpointError("sample_invalid");
-    }
-    if (sample.reference !== expectedReference || sample.sourceSha !== expectedSha) throw new CheckpointError("sample_invalid");
-    samples.push(sample);
+function extractSamples(input, expectedReference, expectedSha) {
+  let samples;
+  try {
+    samples = input.map((sample) => sanitizePerfSample(sample));
+  } catch {
+    throw new CheckpointError("sample_invalid");
+  }
+  if (samples.some((sample) => sample.reference !== expectedReference || sample.sourceSha !== expectedSha)) {
+    throw new CheckpointError("sample_invalid");
   }
   if (samples.length !== SCENARIOS.length * 3) throw new CheckpointError("sample_incomplete");
   const aggregates = {};
@@ -285,12 +284,62 @@ async function runReference({ label, sha, ordinal, expectedPlaywrightVersion = n
   const browserVersion = await installedChromiumVersion(path, env);
   if (!browserVersion || (expectedChromiumVersion && browserVersion !== expectedChromiumVersion)) throw new CheckpointError("chromium_unavailable");
   copyHarness(path);
-  const output = await captureSpawn("npx", [
-    "playwright", "test", "--config", "tests/browser/perf-baseline.config.mjs", "--workers=1", "--retries=0", "--repeat-each=3",
-  ], { cwd: path, env: { ...env, UX3_PERF_REFERENCE: label, UX3_PERF_SOURCE_SHA: sha }, category: "browser" });
-  const result = extractSamples(output, label, sha);
+  const diagnosticsPath = join(worktreeRoot, `diagnostics-${ordinal}-${label}.ndjson`);
+  writeFileSync(diagnosticsPath, "", { flag: "wx" });
+  const browserStartedAt = performance.now();
+  let browserExitCode = 1;
+  let browserProcessStarted = false;
+  try {
+    const browserResult = await captureSpawn("npx", [
+      "playwright", "test", "--config", "tests/browser/perf-baseline.config.mjs", "--workers=1", "--retries=0", "--repeat-each=3",
+    ], {
+      cwd: path,
+      env: {
+        ...env,
+        UX3_PERF_REFERENCE: label,
+        UX3_PERF_SOURCE_SHA: sha,
+        UX3_PERF_DIAGNOSTICS_PATH: diagnosticsPath,
+      },
+      category: "browser",
+      allowNonzero: true,
+    });
+    browserExitCode = browserResult.code;
+    browserProcessStarted = true;
+  } catch {
+    browserExitCode = 1;
+  }
+
+  let diagnostics;
+  try {
+    diagnostics = parsePerfDiagnostics(readFileSync(diagnosticsPath, "utf8"), { reference: label, sourceSha: sha });
+  } catch {
+    throw new CheckpointError("sample_invalid");
+  }
+  for (const diagnostic of diagnostics) {
+    if (diagnostic.type === "sample") emit({ marker: "SAMPLE", ...diagnostic.sample });
+    else if (diagnostic.type === "progress") emit({ marker: "SCENARIO_PROGRESS", ...diagnostic });
+    else emit({ marker: "SCENARIO_FAILED", ...diagnostic });
+  }
+
+  if (browserExitCode !== 0) {
+    if (!diagnostics.some((diagnostic) => diagnostic.type === "failure")) {
+      emit({
+        marker: "SCENARIO_FAILED",
+        reference: label,
+        sourceSha: sha,
+        scenarioId: null,
+        ordinal: null,
+        step: "playwright_process",
+        category: browserProcessStarted ? "browser_process_failed" : "browser_spawn_failed",
+        durationMs: Math.max(0, Number((performance.now() - browserStartedAt).toFixed(3))),
+      });
+    }
+    throw new CheckpointError("browser");
+  }
+
+  const completedSamples = diagnostics.filter((diagnostic) => diagnostic.type === "sample").map((diagnostic) => diagnostic.sample);
+  const result = extractSamples(completedSamples, label, sha);
   emit({ marker: "REFERENCE_COMPLETE", reference: label, sourceSha: sha });
-  for (const sample of result.samples) emit({ marker: "SAMPLE", ...sample });
   for (const scenarioId of SCENARIOS) emit({ marker: "AGGREGATE", ...result.aggregates[scenarioId] });
   return { ...result, playwrightVersion: version, chromiumVersion: browserVersion };
 }

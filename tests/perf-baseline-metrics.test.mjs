@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { aggregatePerfSamples, sanitizePerfSample, summarizePerfValues } from "./browser/perf-baseline-metrics.mjs";
+import {
+  aggregatePerfSamples,
+  parsePerfDiagnostics,
+  sanitizePerfSample,
+  summarizePerfValues,
+  validatePerfCheckpointManifest,
+} from "./browser/perf-baseline-metrics.mjs";
 
 const sha = "871481707b48fddc5edde7c6d71e643a7e831f96";
 
@@ -132,4 +138,76 @@ test("PERF refuses duplicate, missing, or mixed repetitions", () => {
   const otherRef = sample(3);
   otherRef.reference = "UX2";
   assert.throws(() => aggregatePerfSamples([sample(1), sample(2), otherRef]), /must match/);
+});
+
+test("PERF checkpoint manifest accepts only attempts one through five", () => {
+  const manifest = { version: 1, checkpoint: "PERF-01A", candidateSha: sha, attempt: 1 };
+  for (const attempt of [1, 2, 3, 4, 5]) {
+    assert.equal(validatePerfCheckpointManifest({ ...manifest, attempt }).attempt, attempt);
+  }
+  for (const attempt of [0, 6, 2.5, "3"]) {
+    assert.throws(() => validatePerfCheckpointManifest({ ...manifest, attempt }), /invalid checkpoint/);
+  }
+});
+
+test("PERF failure diagnostics keep partial sanitized samples and fixed failure context", () => {
+  const completed = sample(1, { get: { requests: 1, completed: 1, responseBytes: 12 } });
+  const records = [
+    {
+      type: "progress",
+      scenarioId: "P02",
+      reference: "UX3_FE11R",
+      sourceSha: sha,
+      ordinal: 2,
+      step: "attack_committed",
+      durationMs: 18_245.75,
+    },
+    { type: "sample", sample: completed },
+    {
+      type: "failure",
+      scenarioId: "P03",
+      reference: "UX3_FE11R",
+      sourceSha: sha,
+      ordinal: 1,
+      step: "private_intents_verified",
+      category: "browser_test_failed",
+      durationMs: 31_500,
+    },
+  ];
+
+  const parsed = parsePerfDiagnostics(records.map((record) => JSON.stringify(record)).join("\n"), {
+    reference: "UX3_FE11R",
+    sourceSha: sha,
+  });
+
+  assert.deepEqual(parsed.map((record) => record.type), ["progress", "sample", "failure"]);
+  assert.equal(parsed[1].sample.scenarioId, "P01");
+  assert.equal(parsed[2].step, "private_intents_verified");
+  assert.equal(parsed[2].category, "browser_test_failed");
+  assert.doesNotMatch(JSON.stringify(parsed), /Bearer secret-value|rawError/i);
+});
+
+test("PERF failure diagnostics reject raw errors, unknown fields, and unpinned labels", () => {
+  const failure = {
+    type: "failure",
+    scenarioId: "P04",
+    reference: "UX3_FE11R",
+    sourceSha: sha,
+    ordinal: 3,
+    step: "choice_committed",
+    category: "browser_test_failed",
+    durationMs: 44_000,
+  };
+  assert.throws(() => parsePerfDiagnostics(JSON.stringify({ ...failure, rawError: "Bearer secret-value" }), {
+    reference: "UX3_FE11R",
+    sourceSha: sha,
+  }), /unknown or missing field/);
+  assert.throws(() => parsePerfDiagnostics(JSON.stringify({ ...failure, scenarioId: "private-hand" }), {
+    reference: "UX3_FE11R",
+    sourceSha: sha,
+  }), /invalid scenario/);
+  assert.throws(() => parsePerfDiagnostics(JSON.stringify(failure), {
+    reference: "UX2",
+    sourceSha: sha,
+  }), /invalid scenario/);
 });

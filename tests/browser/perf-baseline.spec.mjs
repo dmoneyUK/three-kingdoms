@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { appendFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { sanitizePerfSample } from "./perf-baseline-metrics.mjs";
 
@@ -7,6 +8,69 @@ const VIEWPORT = { width: 390, height: 844 };
 const REFERENCE = process.env.UX3_PERF_REFERENCE;
 const SOURCE_SHA = process.env.UX3_PERF_SOURCE_SHA;
 const CARD = (kind, id, suit = "♠", rank = "7") => ({ id, kind, suit, rank });
+const PERF_SCENARIOS = new Set(["P01", "P02", "P03", "P04"]);
+const PERF_REFERENCES = new Set(["UX2", "UX3_FE11R", "UX3_CANDIDATE"]);
+const PERF_SOURCE_SHA = /^[0-9a-f]{40}$/;
+const diagnosticStates = new WeakMap();
+
+function appendDiagnostic(record) {
+  const path = process.env.UX3_PERF_DIAGNOSTICS_PATH;
+  if (typeof path !== "string" || !path) return;
+  appendFileSync(path, `${JSON.stringify(record)}\n`, "utf8");
+}
+
+function writeProgress(state, step) {
+  state.step = step;
+  appendDiagnostic({
+    type: "progress",
+    scenarioId: state.scenarioId,
+    reference: state.reference,
+    sourceSha: state.sourceSha,
+    ordinal: state.ordinal,
+    step,
+    durationMs: Math.max(0, Number((performance.now() - state.startedAt).toFixed(3))),
+  });
+}
+
+test.beforeEach((_fixtures, testInfo) => {
+  void _fixtures;
+  const scenarioId = /^(P0[1-4])\b/.exec(testInfo.title)?.[1];
+  if (!scenarioId || !PERF_SCENARIOS.has(scenarioId)
+    || !PERF_REFERENCES.has(REFERENCE)
+    || typeof SOURCE_SHA !== "string"
+    || !PERF_SOURCE_SHA.test(SOURCE_SHA)) return;
+  const state = {
+    scenarioId,
+    reference: REFERENCE,
+    sourceSha: SOURCE_SHA,
+    ordinal: testInfo.repeatEachIndex + 1,
+    startedAt: performance.now(),
+    step: "scenario_started",
+  };
+  diagnosticStates.set(testInfo, state);
+  writeProgress(state, "scenario_started");
+});
+
+test.afterEach((_fixtures, testInfo) => {
+  void _fixtures;
+  const state = diagnosticStates.get(testInfo);
+  if (!state || testInfo.status === testInfo.expectedStatus || testInfo.status === "skipped") return;
+  appendDiagnostic({
+    type: "failure",
+    scenarioId: state.scenarioId,
+    reference: state.reference,
+    sourceSha: state.sourceSha,
+    ordinal: state.ordinal,
+    step: state.step,
+    category: "browser_test_failed",
+    durationMs: Math.max(0, Number((performance.now() - state.startedAt).toFixed(3))),
+  });
+});
+
+function recordPerfStep(testInfo, step) {
+  const state = diagnosticStates.get(testInfo);
+  if (state) writeProgress(state, step);
+}
 
 function emptyTraffic(method) {
   return {
@@ -216,7 +280,9 @@ function recordLatency(latencies, startedAt) {
 }
 
 function logSample(sample) {
-  console.log(`UX3_PERF_SAMPLE ${JSON.stringify(sample)}`);
+  const safeSample = sanitizePerfSample(sample);
+  appendDiagnostic({ type: "sample", sample: safeSample });
+  console.log(`UX3_PERF_SAMPLE ${JSON.stringify(safeSample)}`);
 }
 
 function trackBrowserActions(page) {
@@ -372,6 +438,7 @@ test("P01 startup and rejoin use one six-seat lobby and one seeded four-seat gam
   await expect(page.getByRole("heading", { name: "Waiting room" })).toBeVisible();
   await expect(page.locator(".seat-grid .seat")).toHaveCount(6);
   await expect(page.locator(".room b")).toHaveText(created.room.code);
+  recordPerfStep(testInfo, "lobby_created");
   recordLatency(actionToVisibleMs, createStarted);
 
   const lobbyViewerId = created.room.meId;
@@ -385,6 +452,7 @@ test("P01 startup and rejoin use one six-seat lobby and one seeded four-seat gam
   expect(rejoinedSession?.code).toBe(lobbyCode);
   const rejoinedLobby = await roomView(request, { code: lobbyCode, players: [{ token: rejoinedSession.token }] }, 0);
   expect(rejoinedLobby.meId).toBe(lobbyViewerId);
+  recordPerfStep(testInfo, "lobby_rejoined");
   recordLatency(actionToVisibleMs, rejoinStarted);
 
   const room = await seedPlayingGame(request, {
@@ -410,6 +478,7 @@ test("P01 startup and rejoin use one six-seat lobby and one seeded four-seat gam
   const restoredView = await roomView(request, room, 0);
   expect(restoredView.meId).toBe(viewer.id);
   expect(restoredView.status).toBe("playing");
+  recordPerfStep(testInfo, "game_restored");
   recordLatency(actionToVisibleMs, restoreStarted);
 
   const gameRejoinStarted = performance.now();
@@ -419,9 +488,11 @@ test("P01 startup and rejoin use one six-seat lobby and one seeded four-seat gam
   const rejoinedGame = await roomView(request, room, 0);
   expect(rejoinedGame.meId).toBe(viewer.id);
   expect(rejoinedGame.status).toBe("playing");
+  recordPerfStep(testInfo, "game_rejoined");
   recordLatency(actionToVisibleMs, gameRejoinStarted);
   await page.waitForTimeout(8_000);
   expectMeasuredWindow(startAt);
+  recordPerfStep(testInfo, "observation_complete");
 
   logSample(await recorder.sample({
     scenarioId: "P01",
@@ -433,6 +504,7 @@ test("P01 startup and rejoin use one six-seat lobby and one seeded four-seat gam
     browserActionCounts,
     driverActionCount: 0,
   }));
+  recordPerfStep(testInfo, "sample_recorded");
 });
 
 test("P02 Draw, Attack, and Dodge preserve actual browser actions and public proof", async ({ browser, request }, testInfo) => {
@@ -451,6 +523,7 @@ test("P02 Draw, Attack, and Dodge preserve actual browser actions and public pro
       { name: "PERF P02 FOURTH", role: "Renegade", hero: "xiahou-dun", hp: 4, maxHp: 4, hand: [] },
     ],
   });
+  recordPerfStep(testInfo, "fixture_ready");
   const contexts = [];
   const pages = [];
   const browserActions = [];
@@ -464,6 +537,7 @@ test("P02 Draw, Attack, and Dodge preserve actual browser actions and public pro
       browserActions.push(trackBrowserActions(page));
       await openRoomPage(page, room, index);
     }
+    recordPerfStep(testInfo, "viewers_opened");
     const [attackerPage, targetPage, observerPage] = pages;
     const attacker = room.players[0];
     const target = room.players[1];
@@ -478,6 +552,7 @@ test("P02 Draw, Attack, and Dodge preserve actual browser actions and public pro
     await expect(drawH4).toBeVisible();
     await expect(drawH4).toContainText("drew 2 cards");
     expect(browserActions[0].draw).toBe(1);
+    recordPerfStep(testInfo, "draw_observed");
     const attackCard = attackerPage.locator(`.local-player-dock[data-player-anchor="${attacker.id}"] [data-hand-card-id="${attack.id}"] .game-card`);
     await expect(attackCard).toBeVisible({ timeout: 15_000 });
     await expect(attackCard).toBeEnabled();
@@ -495,6 +570,7 @@ test("P02 Draw, Attack, and Dodge preserve actual browser actions and public pro
     expect((await attackResponse).ok()).toBeTruthy();
     const attackH4 = await waitForPublicCard(attackerPage, attack.id);
     await expect(attackH4.announcement).toContainText("Attack");
+    recordPerfStep(testInfo, "attack_committed");
     recordLatency(actionToVisibleMs, playStarted);
 
     const defenderDock = targetPage.locator(`.local-player-dock[data-player-anchor="${target.id}"]`);
@@ -516,6 +592,7 @@ test("P02 Draw, Attack, and Dodge preserve actual browser actions and public pro
     const dodgeH4 = await waitForPublicCard(targetPage, defense.id);
     await expect(dodgeH4.announcement).toContainText("Dodge");
     recordLatency(actionToVisibleMs, dodgeStarted);
+    recordPerfStep(testInfo, "dodge_committed");
 
     const settled = await roomView(request, room, 1);
     expect(settled.players.find((player) => player.id === target.id)?.hp).toBe(4);
@@ -526,6 +603,7 @@ test("P02 Draw, Attack, and Dodge preserve actual browser actions and public pro
     expect(await observerPage.locator(".game-shell").innerHTML()).not.toContain("perf-p02-hidden-negation");
     await targetPage.waitForTimeout(8_000);
     expectMeasuredWindow(startAt);
+    recordPerfStep(testInfo, "observation_complete");
     logSample(await recorder.sample({
       scenarioId: "P02",
       ordinal: repeatOrdinal(testInfo),
@@ -542,6 +620,7 @@ test("P02 Draw, Attack, and Dodge preserve actual browser actions and public pro
       },
       driverActionCount: 0,
     }));
+    recordPerfStep(testInfo, "sample_recorded");
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
   }
@@ -563,11 +642,13 @@ test("P03 shared Duel Negation keeps intents private until the first canonical c
       { name: "Seat Five", role: "Renegade", hero: "guo-jia", hp: 4, maxHp: 4, hand: [] },
     ],
   });
+  recordPerfStep(testInfo, "fixture_ready");
   const { context, page } = await makeContextPage(browser, recorder);
   try {
     const actionToVisibleMs = [];
     const startAt = startTimer();
     await openRoomPage(page, room, 4);
+    recordPerfStep(testInfo, "observer_opened");
     const sourceView = await roomView(request, room, 0);
     expect(sourceView.currentAction?.legalActions).toContain("play_card");
     const declared = await request.post(`${API}/api/rooms`, {
@@ -579,6 +660,7 @@ test("P03 shared Duel Negation keeps intents private until the first canonical c
     const firstDeadline = declaration.room.currentAction?.deadline;
     expect(firstWindowId).toBeTruthy();
     expect(typeof firstDeadline).toBe("number");
+    recordPerfStep(testInfo, "shared_window_opened");
     let driverActionCount = 1;
 
     const windowViews = await Promise.all(room.players.map((_, index) => roomView(request, room, index)));
@@ -604,6 +686,7 @@ test("P03 shared Duel Negation keeps intents private until the first canonical c
     await expect(page.locator(".game-shell")).toHaveAttribute("data-room-action-revision", String(privateObserver.actionRevision), { timeout: 5_000 });
     expect(await page.locator(".game-shell").innerHTML()).not.toContain(seatTwoNegation.id);
     expect(await page.locator(".game-shell").innerHTML()).not.toContain(seatFourNegation.id);
+    recordPerfStep(testInfo, "private_intents_verified");
 
     await expect.poll(async () => {
       const view = await roomView(request, room, 4);
@@ -624,6 +707,7 @@ test("P03 shared Duel Negation keeps intents private until the first canonical c
     await expect(committedH4).toContainText("Negation");
     await expect(page.locator(`[data-public-card-display="true"][data-public-card-id="${seatTwoNegation.id}"]`)).toBeVisible();
     expect(await page.locator(".game-shell").innerHTML()).not.toContain(seatFourNegation.id);
+    recordPerfStep(testInfo, "public_commit_verified");
     expectMeasuredWindow(startAt);
     logSample(await recorder.sample({
       scenarioId: "P03",
@@ -635,6 +719,7 @@ test("P03 shared Duel Negation keeps intents private until the first canonical c
       browserActionCounts: { create: 0, draw: 0, playCard: 0, respond: 0, chooseTargetCard: 0 },
       driverActionCount,
     }));
+    recordPerfStep(testInfo, "sample_recorded");
   } finally {
     await context.close();
   }
@@ -659,6 +744,7 @@ test("P04 private target-card choice keeps opaque keys private through confirmat
       { name: "PERF P04 FOURTH", role: "Renegade", hero: "xiahou-dun", hp: 4, maxHp: 4, hand: [] },
     ],
   });
+  recordPerfStep(testInfo, "fixture_ready");
   const opened = await request.post(`${API}/api/rooms`, {
     data: {
       action: "play_card",
@@ -685,6 +771,7 @@ test("P04 private target-card choice keeps opaque keys private through confirmat
     const sourceActions = trackBrowserActions(sourcePage);
     const source = await openRoomPage(sourcePage, room, 0);
     await openRoomPage(observerPage, room, 2);
+    recordPerfStep(testInfo, "chooser_opened");
     const actorView = await roomView(request, room, 0);
     const observerView = await roomView(request, room, 2);
     expect(actorView.currentAction).toMatchObject({ kind: "target_card", actorId: source.id });
@@ -700,6 +787,7 @@ test("P04 private target-card choice keeps opaque keys private through confirmat
     expect(await sourcePage.locator(".game-shell").innerHTML()).not.toContain(hidden[1].id);
     expect(await observerPage.locator(".game-shell").innerHTML()).not.toContain(hidden[0].id);
     expect(await observerPage.locator(".game-shell").innerHTML()).not.toContain(hidden[1].id);
+    recordPerfStep(testInfo, "opaque_selection_checked");
 
     const dialog = sourcePage.getByRole("dialog", { name: "Burning Bridge target card selection" });
     await expect(dialog).toBeVisible({ timeout: 10_000 });
@@ -725,6 +813,7 @@ test("P04 private target-card choice keeps opaque keys private through confirmat
     for (const player of room.players) {
       await expect(sourcePage.locator(`[data-player-anchor="${player.id}"]`)).toHaveCount(1);
     }
+    recordPerfStep(testInfo, "rotation_complete");
     const beforeSubmit = await roomView(request, room, 0);
     expect(beforeSubmit.currentAction.targetCardSelection.eligibleKeys).toEqual(["hand:0", "hand:1", weapon.id, judgement.id]);
     expect(await observerPage.locator(".game-shell").innerHTML()).not.toContain(hidden[0].id);
@@ -752,9 +841,11 @@ test("P04 private target-card choice keeps opaque keys private through confirmat
     expect(sourceActions.chooseTargetCard).toBe(1);
     await expect(observerPage.locator(`[data-public-card-display="true"][data-public-card-id="${hidden[1].id}"]`)).toBeVisible({ timeout: 10_000 });
     expect(await observerPage.locator(".game-shell").innerHTML()).not.toContain(hidden[0].id);
+    recordPerfStep(testInfo, "choice_committed");
     recordLatency(actionToVisibleMs, choiceStarted);
     await observerPage.waitForTimeout(8_000);
     expectMeasuredWindow(startAt);
+    recordPerfStep(testInfo, "observation_complete");
     logSample(await recorder.sample({
       scenarioId: "P04",
       ordinal: repeatOrdinal(testInfo),
@@ -765,6 +856,7 @@ test("P04 private target-card choice keeps opaque keys private through confirmat
       browserActionCounts: sourceActions,
       driverActionCount,
     }));
+    recordPerfStep(testInfo, "sample_recorded");
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
   }
