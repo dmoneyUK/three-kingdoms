@@ -2,8 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   aggregatePerfSamples,
+  classifyPlaywrightFailure,
   parsePerfDiagnostics,
+  sanitizePlaywrightProcessStatus,
   sanitizePerfSample,
+  validatePlaywrightDiscovery,
   summarizePerfValues,
   validatePerfCheckpointManifest,
 } from "./browser/perf-baseline-metrics.mjs";
@@ -140,14 +143,62 @@ test("PERF refuses duplicate, missing, or mixed repetitions", () => {
   assert.throws(() => aggregatePerfSamples([sample(1), sample(2), otherRef]), /must match/);
 });
 
-test("PERF checkpoint manifest accepts only attempts one through five", () => {
+test("PERF checkpoint manifest validates historical generation one and recovery generation two", () => {
   const manifest = { version: 1, checkpoint: "PERF-01A", candidateSha: sha, attempt: 1 };
   for (const attempt of [1, 2, 3, 4, 5]) {
-    assert.equal(validatePerfCheckpointManifest({ ...manifest, attempt }).attempt, attempt);
+    const legacy = validatePerfCheckpointManifest({ ...manifest, attempt });
+    const recovery = validatePerfCheckpointManifest({ ...manifest, generation: 2, attempt });
+    assert.equal(legacy.generation, 1);
+    assert.equal(legacy.attempt, attempt);
+    assert.equal(recovery.generation, 2);
+    assert.equal(recovery.attempt, attempt);
   }
   for (const attempt of [0, 6, 2.5, "3"]) {
     assert.throws(() => validatePerfCheckpointManifest({ ...manifest, attempt }), /invalid checkpoint/);
+    assert.throws(() => validatePerfCheckpointManifest({ ...manifest, generation: 2, attempt }), /invalid checkpoint/);
   }
+  assert.throws(() => validatePerfCheckpointManifest({ ...manifest, generation: 3 }), /invalid checkpoint/);
+  assert.throws(() => validatePerfCheckpointManifest({ ...manifest, generation: 2, legacyField: true }), /unknown or missing field/);
+});
+
+test("PERF Playwright failure classification is allowlisted and never returns captured output", () => {
+  const cases = [
+    ["Error: listen EADDRINUSE: address already in use; token=secret-value", "webserver_port_in_use"],
+    ["Timed out waiting 120000ms from config.webServer; body=private-room", "webserver_timeout"],
+    ["Process from config.webServer was not able to start. Exit code: 1; url=/private?token=secret", "webserver_exited"],
+    ["First argument must use the object destructuring pattern; Bearer secret-value", "config_load_discovery"],
+    ["browserType.launch: Executable doesn't exist at /tmp/private-path; token=secret-value", "browser_launch"],
+    ["Unexpected private payload: room=opaque-value token=secret-value", "unknown"],
+  ];
+  const classified = cases.map(([output, expected]) => {
+    const result = classifyPlaywrightFailure(output);
+    assert.equal(result, expected);
+    return result;
+  });
+  assert.deepEqual(classified, cases.map(([, expected]) => expected));
+  assert.doesNotMatch(JSON.stringify(classified), /secret-value|private-room|opaque-value|token=|Bearer/);
+  assert.equal(classifyPlaywrightFailure(null), "unknown");
+});
+
+test("PERF Playwright process summaries retain fixed stage, exit code, signal and duration only", () => {
+  const failed = sanitizePlaywrightProcessStatus({ stage: "playwright_tests", code: 1, signal: null, durationMs: 9_802.652 });
+  const signalled = sanitizePlaywrightProcessStatus({ stage: "playwright_list", code: null, signal: "SIGTERM", durationMs: 12.5 });
+  const unknown = sanitizePlaywrightProcessStatus({ stage: "secret stage", code: -1, signal: "secret-signal", durationMs: Number.NaN });
+  assert.deepEqual(failed, { stage: "playwright_tests", exitCode: 1, exitSignal: null, durationMs: 9802.652 });
+  assert.deepEqual(signalled, { stage: "playwright_list", exitCode: null, exitSignal: "SIGTERM", durationMs: 12.5 });
+  assert.deepEqual(unknown, { stage: "unknown", exitCode: null, exitSignal: "OTHER", durationMs: null });
+  assert.doesNotMatch(JSON.stringify([failed, signalled, unknown]), /secret stage|secret-signal/);
+});
+
+test("PERF discovery preflight requires exactly four scenarios and twelve repeated cases", () => {
+  const titles = ["P01", "P02", "P03", "P04"].flatMap((scenarioId) => [1, 2, 3]
+    .map((repeat) => `  perf-baseline.spec.mjs:1:1 › ${scenarioId} fixture ${repeat}`));
+  const valid = `Listing tests:\n${titles.join("\n")}\nTotal: 12 tests in 1 file`;
+  assert.deepEqual(validatePlaywrightDiscovery(valid), { scenarioCount: 4, repeatCaseCount: 12 });
+  assert.equal(validatePlaywrightDiscovery(`${valid}\nperf-baseline.spec.mjs:2:1 › P04 unrelated marker`), null);
+  assert.equal(validatePlaywrightDiscovery("Listing tests:\nTotal: 0 tests in 0 files"), null);
+  assert.equal(validatePlaywrightDiscovery(`${titles.slice(0, 11).join("\n")}\nTotal: 11 tests in 1 file`), null);
+  assert.doesNotMatch(JSON.stringify(validatePlaywrightDiscovery(valid)), /P0[1-4]|perf-baseline|fixture/);
 });
 
 test("PERF failure diagnostics keep partial sanitized samples and fixed failure context", () => {

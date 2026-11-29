@@ -11,6 +11,10 @@ const DIAGNOSTIC_STEPS = new Set([
   "warmup_reload_ready", "warmup_complete",
 ]);
 const DIAGNOSTIC_FAILURE_CATEGORIES = new Set(["browser_test_failed"]);
+const PLAYWRIGHT_STAGES = new Set(["playwright_list", "playwright_tests"]);
+const PLAYWRIGHT_SIGNALS = new Set([
+  "SIGABRT", "SIGBUS", "SIGFPE", "SIGHUP", "SIGILL", "SIGINT", "SIGKILL", "SIGPIPE", "SIGQUIT", "SIGSEGV", "SIGTERM", "SIGTRAP",
+]);
 const STATUS_KEYS = ["success", "redirect", "clientError", "serverError", "other"];
 const ACTION_COUNT_KEYS = ["create", "draw", "playCard", "respond", "chooseTargetCard"];
 const SAMPLE_KEYS = [
@@ -150,8 +154,12 @@ export function sanitizePerfSample(value) {
 }
 
 export function validatePerfCheckpointManifest(value) {
-  exactObject(value, ["attempt", "candidateSha", "checkpoint", "version"], "manifest");
+  const generation = Object.hasOwn(value ?? {}, "generation") ? value.generation : 1;
+  exactObject(value, generation === 1 && !Object.hasOwn(value ?? {}, "generation")
+    ? ["attempt", "candidateSha", "checkpoint", "version"]
+    : ["attempt", "candidateSha", "checkpoint", "generation", "version"], "manifest");
   if (value.version !== 1
+    || generation !== 1 && generation !== 2
     || !CHECKPOINTS.has(value.checkpoint)
     || typeof value.candidateSha !== "string"
     || !SHA_PATTERN.test(value.candidateSha)
@@ -162,10 +170,47 @@ export function validatePerfCheckpointManifest(value) {
   }
   return {
     version: value.version,
+    generation,
     checkpoint: value.checkpoint,
     candidateSha: value.candidateSha,
     attempt: value.attempt,
   };
+}
+
+export function classifyPlaywrightFailure(output) {
+  if (typeof output !== "string") return "unknown";
+  const patterns = [
+    ["webserver_port_in_use", [/\bEADDRINUSE\b/i, /address already in use/i]],
+    ["webserver_timeout", [/timed out waiting.*(?:config\.)?webserver/i, /webserver.*(?:timed out|timeout)/i]],
+    ["webserver_exited", [/webserver.*(?:failed to start|not able to start|exited|exit code)/i, /process from config\.webserver.*(?:exited|exit code)/i]],
+    ["config_load_discovery", [/no tests found/i, /failed to load.*config/i, /error in config/i, /cannot find module/i, /syntaxerror/i, /first argument must use the object destructuring pattern/i]],
+    ["browser_launch", [/failed to launch.*browser/i, /browserType\.launch/i, /executable doesn't exist/i, /could not find.*browser executable/i]],
+  ];
+  return patterns.find(([, expressions]) => expressions.some((expression) => expression.test(output)))?.[0] ?? "unknown";
+}
+
+export function sanitizePlaywrightProcessStatus({ stage, code, signal, durationMs } = {}) {
+  return {
+    stage: PLAYWRIGHT_STAGES.has(stage) ? stage : "unknown",
+    exitCode: Number.isInteger(code) && code >= 0 && code <= 255 ? code : null,
+    exitSignal: signal == null ? null : PLAYWRIGHT_SIGNALS.has(signal) ? signal : "OTHER",
+    durationMs: typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs >= 0
+      ? Number(durationMs.toFixed(3))
+      : null,
+  };
+}
+
+export function validatePlaywrightDiscovery(output) {
+  if (typeof output !== "string") return null;
+  const listedScenarios = [...output.matchAll(/›\s*(P0[1-4])\b/g)].map((match) => match[1]);
+  const total = /^Total:\s*(\d+)\s+tests?\s+in\s+(\d+)\s+files?\s*$/im.exec(output);
+  const counts = new Map(["P01", "P02", "P03", "P04"].map((scenarioId) => [scenarioId, 0]));
+  for (const scenarioId of listedScenarios) counts.set(scenarioId, (counts.get(scenarioId) ?? 0) + 1);
+  if (listedScenarios.length !== 12 || !total || Number(total[1]) !== 12 || Number(total[2]) !== 1
+    || [...counts.values()].some((count) => count !== 3)) {
+    return null;
+  }
+  return { scenarioCount: 4, repeatCaseCount: 12 };
 }
 
 export function parsePerfDiagnostics(input, { reference, sourceSha } = {}) {

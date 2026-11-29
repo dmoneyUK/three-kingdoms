@@ -46,8 +46,8 @@ function writeProgress(state, step) {
   });
 }
 
-test.beforeEach((_fixtures, testInfo) => {
-  void _fixtures;
+test.beforeEach(({ browserName }, testInfo) => {
+  void browserName;
   const scenarioId = /^(P0[1-4])\b/.exec(testInfo.title)?.[1];
   if (!scenarioId || !PERF_SCENARIOS.has(scenarioId)
     || !PERF_REFERENCES.has(REFERENCE)
@@ -65,8 +65,8 @@ test.beforeEach((_fixtures, testInfo) => {
   writeProgress(state, "scenario_started");
 });
 
-test.afterEach((_fixtures, testInfo) => {
-  void _fixtures;
+test.afterEach(({ browserName }, testInfo) => {
+  void browserName;
   const state = diagnosticStates.get(testInfo);
   if (!state || testInfo.status === testInfo.expectedStatus || testInfo.status === "skipped") return;
   appendDiagnostic({

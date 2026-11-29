@@ -1,6 +1,7 @@
 {
   "version": 1,
+  "generation": 2,
   "checkpoint": "PERF-01A",
   "candidateSha": "871481707b48fddc5edde7c6d71e643a7e831f96",
-  "attempt": 5
+  "attempt": 1
 }
