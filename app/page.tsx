@@ -3186,11 +3186,11 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     () => presentationTransitionStore.getServerSnapshotFor(presentationTransitionScope),
   );
   const pendingAttackDodgeEventIds = useMemo(
-    () => new Set(presentationTransitionSnapshot.pendingAttackDodgeTransitions.map((transition) => transition.eventId)),
-    [presentationTransitionSnapshot.pendingAttackDodgeTransitions],
+    () => new Set(presentationTransitionStore.previewPendingAttackDodgeEventIds(presentationTransitionScope, clientPresentation)),
+    [clientPresentation, presentationTransitionScope, presentationTransitionSnapshot, presentationTransitionStore],
   );
   const presentationTransition = presentationTransitionSnapshot.presentation;
-  useEffect(() => {
+  useLayoutEffect(() => {
     presentationTransitionStore.accept(presentationTransitionScope, clientPresentation);
   }, [clientPresentation, presentationTransitionScope, presentationTransitionStore]);
   const handRailRef = useRef<HTMLDivElement | null>(null);

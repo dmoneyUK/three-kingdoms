@@ -135,6 +135,8 @@ test("hydrates an existing Attack/Dodge/result view without replay", () => {
   assert.equal(snapshot.presentation.kind, "NONE");
   assert.deepEqual(snapshot.attackDodgeTransitions, []);
   assert.deepEqual(snapshot.pendingAttackDodgeTransitions, []);
+  assert.deepEqual(store.previewPendingAttackDodgeEventIds(scope, hydrated), [],
+    "a hydrated view seeds the cursor without previewing historical events as fresh");
 });
 
 test("publishes exact Attack, Dodge-block and applied-hit transitions and acknowledges parked cards", () => {
@@ -175,6 +177,44 @@ test("publishes exact Attack, Dodge-block and applied-hit transitions and acknow
   assert.equal(hitTransition.outcome, "ATTACK_DAMAGE_APPLIED");
   assert.equal(notifications.length, 7);
   unsubscribe();
+});
+
+test("previews unseen Attack and Dodge events without mutating the accepted cursor or replaying acknowledged proofs", () => {
+  const store = createPresentationTransitionStore(scope, restView());
+  let notifications = 0;
+  store.subscribe(() => { notifications += 1; });
+  const attackView = activeView({ rootAction: attack() });
+
+  assert.deepEqual(store.previewPendingAttackDodgeEventIds(scope, attackView), ["attack-event"]);
+  assert.deepEqual(store.getSnapshotFor(scope).pendingAttackDodgeTransitions, [], "preview does not commit or notify");
+  assert.equal(notifications, 0);
+
+  store.accept(scope, attackView);
+  const responseView = activeView({ rootAction: attack(), attackDodgeResponses: [dodge()] });
+  assert.deepEqual(store.previewPendingAttackDodgeEventIds(scope, responseView), ["attack-event", "dodge-event"]);
+  assert.deepEqual(store.getSnapshotFor(scope).pendingAttackDodgeTransitions.map(({ eventId }) => eventId), ["attack-event"]);
+
+  store.accept(scope, responseView);
+  assert.deepEqual(store.previewPendingAttackDodgeEventIds(scope, {
+    ...responseView, hasLocalControl: true, localActionRevision: "private-refresh",
+  }), ["attack-event", "dodge-event"], "private-only refresh retains pending public events");
+  assert.equal(store.acknowledgeAttackDodgeEvent(scope, "attack-event"), true);
+  assert.deepEqual(store.previewPendingAttackDodgeEventIds(scope, responseView), ["dodge-event"]);
+  assert.deepEqual(store.previewPendingAttackDodgeEventIds({ ...scope, roomCode: "ROOM-2" }, responseView), [],
+    "scope changes do not hydrate/replay pending events");
+  assert.deepEqual(store.previewPendingAttackDodgeEventIds(scope, restView()), ["dodge-event"],
+    "preview preserves existing pending IDs while the accepted cursor has not changed");
+  assert.equal(notifications, 3, "only accept and acknowledgement mutate the store");
+
+  const replayGuard = createPresentationTransitionStore(scope, restView());
+  const historicalView = activeView({ rootAction: attack(), attackDodgeResponses: [dodge()] });
+  assert.deepEqual(replayGuard.previewPendingAttackDodgeEventIds(scope, historicalView), ["attack-event", "dodge-event"]);
+  replayGuard.accept(scope, historicalView);
+  replayGuard.acknowledgeAttackDodgeEvent(scope, "attack-event");
+  replayGuard.acknowledgeAttackDodgeEvent(scope, "dodge-event");
+  replayGuard.accept(scope, restView());
+  assert.deepEqual(replayGuard.previewPendingAttackDodgeEventIds(scope, historicalView), [],
+    "observed proofs do not reappear when a truncated history is presented again");
 });
 
 test("deduplicates repeated identities while retaining a newer fact for a pending response", () => {
@@ -253,6 +293,8 @@ test("GameRoom uses the scoped store for its real InteractionStage and Attack/Do
   assert.doesNotMatch(page, /function createPresentationTransitionStore\s*\(/);
   assert.match(page, /createPresentationTransitionStore\(presentationTransitionScope, clientPresentation\)/);
   assert.match(page, /presentationTransitionStore\.getSnapshotFor\(presentationTransitionScope\)/);
+  assert.match(page, /presentationTransitionStore\.previewPendingAttackDodgeEventIds\(presentationTransitionScope, clientPresentation\)/);
+  assert.match(page, /useLayoutEffect\(\(\) => \{\s*presentationTransitionStore\.accept\(presentationTransitionScope, clientPresentation\)/);
   assert.match(page, /presentationTransitionStore\.accept\(presentationTransitionScope, clientPresentation\)/);
   assert.match(page, /rootFresh: pendingAttackDodgeEventIds\.has\(rootAction\.rootEventId\)/);
   assert.match(page, /responseFresh: pendingAttackDodgeEventIds\.has\(attackDodgeDisplayCandidate\.proof\.responseEventId\)/);

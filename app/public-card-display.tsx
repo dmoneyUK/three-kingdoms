@@ -690,6 +690,12 @@ function paintEnabledThroughAncestors(node: HTMLElement): boolean {
   return node.isConnected && node.getClientRects().length > 0;
 }
 
+function connectedPublicH4EventCandidates(root: ParentNode, eventId: string): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>("[data-public-h4-event-id], [data-public-card-announcement='true']")]
+    .filter((candidate) => candidate.isConnected
+      && (candidate.dataset.publicH4EventId === eventId || candidate.dataset.publicCardAnnouncementEventId === eventId));
+}
+
 function hasPaintedLargePublicEffectFrame(
   eventId: string,
   frame: PublicCardEffectFrameView,
@@ -715,12 +721,11 @@ function hasPaintedLargePublicEffectFrame(
   const primaryStyle = window.getComputedStyle(element);
   const footprint = panel ? publicEffectFrameVisualFootprint(element) : null;
   const display = element.closest<HTMLElement>(".public-card-display");
-  const announcements = display && shared ? [...display.querySelectorAll<HTMLElement>("[data-public-card-announcement='true']")]
-    .filter((candidate) => candidate.dataset.publicCardAnnouncementEventId === shared?.announcementEventId
-      && (candidate.dataset.publicCardAnnouncementCopyKey ?? "") === shared.announcementCopyKey) : [];
-  const announcement = identity.requireVisibleH4
-    ? announcements.length === 1 ? announcements[0] : null
-    : announcements[0] ?? null;
+  const h4Candidates = display && shared ? connectedPublicH4EventCandidates(display, shared.announcementEventId) : [];
+  const announcements = display && shared ? h4Candidates.filter((candidate) => candidate.matches("[data-public-card-announcement='true']")
+    && candidate.dataset.publicCardAnnouncementEventId === shared.announcementEventId
+    && (candidate.dataset.publicCardAnnouncementCopyKey ?? "") === shared.announcementCopyKey) : [];
+  const announcement = h4Candidates.length === 1 && announcements.length === 1 ? announcements[0] : null;
   if (!panel || !footprint
     || !display || !announcement
     || frame.eventId !== eventId
@@ -891,17 +896,18 @@ function hasPaintedLargePublicCard(
   }, coordinates) : null;
   const elementStyle = element ? window.getComputedStyle(element) : null;
   const faceStyle = face ? window.getComputedStyle(face) : null;
-  const matchingH4 = identity?.requireVisibleH4
-    ? [...document.querySelectorAll<HTMLElement>("[data-public-h4-event-id]")].filter((candidate) =>
-      candidate.dataset.publicH4EventId === identity.requireVisibleH4?.eventId
-      && candidate.dataset.publicH4Owner === identity.requireVisibleH4.owner
-      && candidate.dataset.publicCardAnnouncementDelivery === "VISIBLE"
-      && candidate.isConnected && candidate.getClientRects().length > 0
-      && paintEnabledThroughAncestors(candidate)
-      && window.getComputedStyle(candidate).visibility !== "hidden"
-      && window.getComputedStyle(candidate).display !== "none"
-      && Number(window.getComputedStyle(candidate).opacity) > 0).length === 1
-    : true;
+  const matchingH4Candidates = identity?.requireVisibleH4
+    ? connectedPublicH4EventCandidates(document, identity.requireVisibleH4.eventId) : [];
+  const matchingH4Candidate = matchingH4Candidates.length === 1 ? matchingH4Candidates[0] : null;
+  const matchingH4 = identity?.requireVisibleH4 ? Boolean(matchingH4Candidate
+    && matchingH4Candidate.dataset.publicH4EventId === identity.requireVisibleH4.eventId
+    && matchingH4Candidate.dataset.publicCardAnnouncementEventId === identity.requireVisibleH4.eventId
+    && matchingH4Candidate.dataset.publicH4Owner === identity.requireVisibleH4.owner
+    && matchingH4Candidate.dataset.publicCardAnnouncementDelivery === "VISIBLE"
+    && paintEnabledThroughAncestors(matchingH4Candidate)
+    && window.getComputedStyle(matchingH4Candidate).visibility !== "hidden"
+    && window.getComputedStyle(matchingH4Candidate).display !== "none"
+    && Number(window.getComputedStyle(matchingH4Candidate).opacity) > 0) : true;
   const shared = table && identity?.requireVisibleH4 && "roomId" in identity
     ? committedPublicStageLayout(table) : null;
   const sharedIdentityMatches = Boolean(shared && identity && "roomId" in identity
@@ -918,11 +924,11 @@ function hasPaintedLargePublicCard(
       announcementEventId: shared.announcementEventId,
       announcementAnchorEventId: shared.announcementAnchorEventId,
     }));
-  const sharedAnchorMatches = !identity?.requireVisibleH4 || Boolean(sharedIdentityMatches && localRect && shared
-    && Math.abs(localRect.left - shared.layout.card.left) <= 1
-    && Math.abs(localRect.top - shared.layout.card.top) <= 1
-    && Math.abs(localRect.right - shared.layout.card.right) <= 1
-    && Math.abs(localRect.bottom - shared.layout.card.bottom) <= 1);
+  const sharedAnchorMatches = !identity?.requireVisibleH4 || Boolean(sharedIdentityMatches && rect && shared
+    && Math.abs(rect.left - shared.layout.card.left) <= 1
+    && Math.abs(rect.top - shared.layout.card.top) <= 1
+    && Math.abs(rect.right - shared.layout.card.right) <= 1
+    && Math.abs(rect.bottom - shared.layout.card.bottom) <= 1);
   const painted = Boolean(element && face && rect && elementStyle && faceStyle && matchingH4 && sharedAnchorMatches
     && element.isConnected && element.getClientRects().length > 0
     && elementStyle.display !== "none" && elementStyle.visibility !== "hidden" && Number(elementStyle.opacity) > 0

@@ -203,6 +203,8 @@ export function createPresentationTransitionStore(initialScope: PresentationTran
     return () => { listeners.delete(listener); };
   };
   const notify = () => listeners.forEach((listener) => listener());
+  const isUnseenTransition = (transition: AttackDodgeTransition) =>
+    !transition.fresh || !observedEventIds.has(transition.eventId);
 
   return {
     subscribe,
@@ -211,6 +213,15 @@ export function createPresentationTransitionStore(initialScope: PresentationTran
     },
     getServerSnapshotFor(requestedScope: PresentationTransitionScope) {
       return sameScope(scope, requestedScope) ? snapshot : emptySnapshot;
+    },
+    previewPendingAttackDodgeEventIds(requestedScope: PresentationTransitionScope, nextView: PresentationClientView): readonly string[] {
+      if (!validScope(requestedScope) || !sameScope(scope, requestedScope)) return [];
+      const pendingEventIds = new Set(snapshot.pendingAttackDodgeTransitions.map((transition) => transition.eventId));
+      for (const transition of buildAttackDodgePresentationTransitions(acceptedView, nextView)) {
+        if ((transition.kind === "ATTACK_COMMITTED" || transition.kind === "DODGE_COMMITTED")
+          && isUnseenTransition(transition)) pendingEventIds.add(transition.eventId);
+      }
+      return [...pendingEventIds];
     },
     accept(nextScope: PresentationTransitionScope, nextView: PresentationClientView) {
       if (!validScope(nextScope)) return false;
@@ -240,7 +251,7 @@ export function createPresentationTransitionStore(initialScope: PresentationTran
       }
       const presentation = buildPresentationTransition(acceptedView, nextView);
       const transitions = buildAttackDodgePresentationTransitions(acceptedView, nextView);
-      const unseenTransitions = transitions.filter((transition) => !transition.fresh || !observedEventIds.has(transition.eventId));
+      const unseenTransitions = transitions.filter(isUnseenTransition);
       for (const transition of unseenTransitions) {
         if (transition.fresh) observedEventIds.add(transition.eventId);
       }

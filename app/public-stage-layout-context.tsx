@@ -225,7 +225,14 @@ export function PublicStageLayoutProvider({
     let frame = 0;
     const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
 
-    const clear = () => {
+    const clear = (reason?: string, details: {
+      phase?: string;
+      eventId?: string;
+      cardId?: string;
+      primaryCount?: number;
+      h4Count?: number;
+      rects?: Record<string, number[] | null>;
+    } = {}) => {
       if (snapshotRef.current && canRetainPublicStageLayout(table, snapshotRef.current)) return;
       resizeObserver?.disconnect();
       unavailableObservationKeyRef.current = "";
@@ -234,10 +241,28 @@ export function PublicStageLayoutProvider({
       clearCountdownLayoutMetadata(table);
       snapshotRef.current = null;
       committedLayouts.delete(table);
-      setData(table, "data-public-stage-layout-status", undefined);
-      setData(table, "data-public-stage-layout-phase", undefined);
-      setData(table, "data-public-stage-layout-failure", undefined);
       setData(table, "data-public-stage-layout-identity", undefined);
+      if (reason && scopeId && roomId && viewerId) {
+        const rects = Object.fromEntries(Object.entries(details.rects ?? {}).slice(0, 6).map(([key, value]) => [
+          key.slice(0, 32), Array.isArray(value) ? value.slice(0, 4).filter(Number.isFinite) : null,
+        ]));
+        setData(table, "data-public-stage-layout-status", "unavailable");
+        setData(table, "data-public-stage-layout-phase", details.phase?.toLowerCase());
+        setData(table, "data-public-stage-layout-failure", JSON.stringify({
+          reason: reason.slice(0, 80), roomId: roomId.slice(0, 120), rootEventId: scopeId.slice(0, 160),
+          scopeId: scopeId.slice(0, 160), interactionId: interactionId?.slice(0, 160) ?? null,
+          eventId: details.eventId?.slice(0, 160) ?? null, cardId: details.cardId?.slice(0, 160) ?? null,
+          viewerId: viewerId.slice(0, 160), phase: details.phase?.toUpperCase() ?? null,
+          generation: generationRef.current.generation,
+          primaryCount: Number.isFinite(details.primaryCount) ? Math.max(0, Math.trunc(details.primaryCount!)) : null,
+          h4Count: Number.isFinite(details.h4Count) ? Math.max(0, Math.trunc(details.h4Count!)) : null,
+          rects,
+        }).slice(0, 2400));
+      } else {
+        setData(table, "data-public-stage-layout-status", undefined);
+        setData(table, "data-public-stage-layout-phase", undefined);
+        setData(table, "data-public-stage-layout-failure", undefined);
+      }
       setSnapshot((current) => current === null ? current : null);
     };
 
@@ -264,7 +289,7 @@ export function PublicStageLayoutProvider({
         && candidate.dataset.publicCardViewerId === viewerId
         && candidate.dataset.publicCardLayoutViewerId === viewerId);
       if (!display) {
-        clear();
+        clear("DISPLAY_MISSING");
         return;
       }
 
@@ -274,13 +299,13 @@ export function PublicStageLayoutProvider({
           || ["reveal", "duel-reveal"].includes(card.dataset.publicCardJourneySize ?? ""))
         && visibleForMeasure(card));
       if (primaryCards.length !== 1) {
-        clear();
+        clear("PRIMARY_COUNT", { primaryCount: primaryCards.length });
         return;
       }
       const primary = primaryCards[0];
       const phaseName = primary.dataset.publicCardJourneyPhase?.toUpperCase();
       if (phaseName !== "REVEAL" && phaseName !== "MOVE" && phaseName !== "PARKED") {
-        clear();
+        clear("PRIMARY_PHASE_INVALID", { eventId: primary.dataset.publicCardJourneyEventId, cardId: primary.dataset.publicCardJourneyCardId });
         return;
       }
       const phase = phaseName as PublicStagePhase;
@@ -288,7 +313,7 @@ export function PublicStageLayoutProvider({
         ? []
         : [...document.querySelectorAll<HTMLElement>(PROTECTED_SELECTORS)];
       if (display.dataset.publicCardLayoutPending === "true" && phase !== "REVEAL") {
-        clear();
+        clear("DISPLAY_LAYOUT_PENDING", { phase, eventId: primary.dataset.publicCardJourneyEventId, cardId: primary.dataset.publicCardJourneyCardId });
         return;
       }
       const eventId = primary.dataset.publicCardJourneyEventId ?? "";
@@ -296,7 +321,8 @@ export function PublicStageLayoutProvider({
       const cardSceneKey = JSON.stringify([roomId, scopeId, interactionId, eventId, cardId, viewerId]);
       const primaryRect = primary.getBoundingClientRect();
       if (!eventId || !cardId || primaryRect.width <= 0 || primaryRect.height <= 0) {
-        clear();
+        clear("PRIMARY_IDENTITY_OR_RECT", { phase, eventId, cardId,
+          rects: { primary: roundedRect(rectOf(primary)) } });
         return;
       }
 
@@ -338,8 +364,15 @@ export function PublicStageLayoutProvider({
             && announcement.dataset.publicCardStagePrimaryEventId === eventId));
       const chip = table.querySelector<HTMLElement>("[data-public-activity-chip='true']");
       const announcement = announcements.length === 1 ? announcements[0] : null;
-      if (announcements.length > 1 || phase !== "REVEAL" && (!announcement || !chip)) {
-        clear();
+      if (announcements.length > 1 || phase !== "REVEAL" && !announcement) {
+        clear("H4_AMBIGUOUS_OR_REQUIRED_H4_MISSING", { phase, eventId, cardId,
+          primaryCount: primaryCards.length, h4Count: announcements.length,
+          rects: { primary: roundedRect(rectOf(primary)) } });
+        return;
+      }
+      if (phase !== "REVEAL" && !chip) {
+        clear("PAC_BAND_UNMEASURABLE", { phase, eventId, cardId, h4Count: announcements.length,
+          rects: { primary: roundedRect(rectOf(primary)) } });
         return;
       }
       if (frameFootprint && !announcement) {
@@ -364,7 +397,8 @@ export function PublicStageLayoutProvider({
       }
       const consoleGuidance = document.querySelector<HTMLElement>(".local-player-dock .console-guidance");
       if (!consoleGuidance || !visibleObstacle(consoleGuidance)) {
-        clear();
+        clear("CONSOLE_UNMEASURABLE", { phase, eventId, cardId, h4Count: announcements.length,
+          rects: { primary: roundedRect(rectOf(primary)), h4: announcement ? roundedRect(rectOf(announcement)) : null } });
         return;
       }
       const consoleBounds = rectOf(consoleGuidance);
@@ -386,7 +420,8 @@ export function PublicStageLayoutProvider({
         pacBand = { left, top: bottom - height, right: left + width, bottom, width, height };
       }
       if (!pacBand) {
-        clear();
+        clear("PAC_BAND_UNMEASURABLE", { phase, eventId, cardId, h4Count: announcements.length,
+          rects: { primary: roundedRect(rectOf(primary)), console: roundedRect(consoleBounds), h4: roundedRect(rectOf(announcement!)) } });
         return;
       }
       // Measure clones at canonical widths so React-owned H4/PAC nodes are
@@ -405,14 +440,18 @@ export function PublicStageLayoutProvider({
       const measuredSize = (rect: { width: number; height: number }) => ({ width: rect.width, height: rect.height });
       if (announcementRect.width <= 0 || announcementRect.height <= 0
         || activityRect.width <= 0 || activityRect.height <= 0) {
-        clear();
+        clear("H4_OR_PAC_DIMENSION_INVALID", { phase, eventId, cardId, h4Count: announcements.length,
+          rects: { primary: roundedRect(rectOf(primary)), h4: roundedRect({ left: announcementRect.left, top: announcementRect.top,
+            right: announcementRect.right, bottom: announcementRect.bottom }), pac: roundedRect({ left: activityRect.left,
+            top: activityRect.top, right: activityRect.right, bottom: activityRect.bottom }) } });
         return;
       }
 
       const tableBounds = rectOf(table);
       const tableCoordinates = publicStageCoordinateSpaceForTable(table);
       if (!tableCoordinates) {
-        clear();
+        clear("TABLE_COORDINATE_UNAVAILABLE", { phase, eventId, cardId, h4Count: announcements.length,
+          rects: { table: roundedRect(tableBounds), primary: roundedRect(rectOf(primary)) } });
         return;
       }
       const localRect = (rect: PublicStageRect) => publicStageRectToTableLocal(rect, tableCoordinates) ?? rect;

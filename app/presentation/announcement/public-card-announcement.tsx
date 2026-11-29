@@ -950,6 +950,7 @@ export function PublicCardAnnouncement({
     const copy = copyRef.current;
     const display = copy?.closest<HTMLElement>(".public-card-display");
     if (!copy || !display) return;
+    const sharedTable = display.closest<HTMLElement>(".play-table");
     const geometryChanged = Boolean(lastGeometryKeyRef.current && lastGeometryKeyRef.current !== geometryKey);
     if (geometryChanged && copy.style.visibility !== "hidden") copy.style.visibility = "hidden";
     if (geometryChanged) lastGeometryKeyRef.current = geometryKey;
@@ -2094,8 +2095,48 @@ export function PublicCardAnnouncement({
     // The solver still hides the announcement if the new bounds are unsafe.
     if (geometryChanged && protectFirstParkedMiniature) place();
     const anchor = getAnchor();
-    anchorObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(schedule);
+    const sharedPrimarySelector = '.public-card-journey-card[data-public-card-primary-card="true"]';
+    const tableGenerationAttributes = ["data-public-stage-layout-scope", "data-public-stage-layout-status", "data-public-stage-layout-phase",
+      "data-public-stage-layout-failure", "data-public-stage-layout-identity"];
+    const displayGenerationAttributes = ["data-public-card-layout-viewer-id", "data-public-card-layout-pending",
+      "data-public-card-root-event-id", "data-public-card-interaction-id", "data-public-card-viewer-id"];
+    const primaryGenerationAttributes = ["data-public-stage-layout-identity", "data-public-card-journey-phase"];
+    const harvestStage = display.closest<HTMLElement>(".play-table")?.querySelector<HTMLElement>(".harvest-choice-stage");
+    const observedPrimaryCards = new WeakSet<Element>();
+    const observePrimaryCards = () => {
+      if (!sharedTable || !anchorObserver) return;
+      for (const primary of sharedTable.querySelectorAll<HTMLElement>(sharedPrimarySelector)) {
+        if (observedPrimaryCards.has(primary)) continue;
+        observedPrimaryCards.add(primary);
+        anchorObserver.observe(primary, { attributes: true, attributeFilter: primaryGenerationAttributes });
+      }
+    };
+    anchorObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver((records) => {
+      observePrimaryCards();
+      const sharedGenerationChanged = records.some((record) => {
+        const target = record.target instanceof Element ? record.target : record.target.parentElement;
+        if (target === sharedTable) return record.type === "attributes" && tableGenerationAttributes.includes(record.attributeName ?? "");
+        if (target === display) {
+          if (record.type === "attributes") return displayGenerationAttributes.includes(record.attributeName ?? "");
+          if (record.type === "childList") return [...record.addedNodes, ...record.removedNodes].some((node) =>
+            node instanceof Element && (node.matches(sharedPrimarySelector) || Boolean(node.querySelector(sharedPrimarySelector))));
+        }
+        return Boolean(target?.matches(sharedPrimarySelector) && record.type === "attributes"
+          && primaryGenerationAttributes.includes(record.attributeName ?? ""));
+      });
+      const anchorChanged = records.some((record) => {
+        const target = record.target instanceof Node ? record.target : null;
+        return Boolean(anchor && (target === anchor || target instanceof Element && anchor.contains(target)))
+          || Boolean(harvestStage && target instanceof Element && (target === harvestStage || harvestStage.contains(target)));
+      });
+      if (sharedGenerationChanged || anchorChanged) schedule();
+    });
     if (anchor) anchorObserver?.observe(anchor, { attributes: true, attributeFilter: ["style", "data-harvest-root-parked"] });
+    if (sharedTable) {
+      anchorObserver?.observe(sharedTable, { attributes: true, attributeFilter: tableGenerationAttributes });
+      anchorObserver?.observe(display, { attributes: true, attributeFilter: displayGenerationAttributes, childList: true });
+      observePrimaryCards();
+    }
     const revealTransfer = anchor?.closest<HTMLElement>(".public-hand-transfer") ?? null;
     if (revealTransfer && phase === "reveal") {
       const followDeadline = performance.now() + 5_000;
@@ -2109,9 +2150,7 @@ export function PublicCardAnnouncement({
       };
       revealAnchorFollowTimer = window.setTimeout(followRevealAnchor, 0);
     }
-    const harvestStage = display.closest<HTMLElement>(".play-table")?.querySelector<HTMLElement>(".harvest-choice-stage");
     if (harvestStage) anchorObserver?.observe(harvestStage, { attributes: true, attributeFilter: ["style"], childList: stableHarvestAnchor, subtree: stableHarvestAnchor });
-    anchorObserver?.observe(display, { attributes: true, attributeFilter: ["data-public-card-layout-pending"] });
     const onResize = schedule;
     schedule();
     window.addEventListener("resize", onResize);

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
+import { readFileSync } from "node:fs";
 import React from "react";
 import ts from "typescript";
 import TestRenderer, { act } from "react-test-renderer";
@@ -34,7 +35,7 @@ function fakeRect(left, top, width, height) {
   return { x: left, y: top, left, top, width, height, right: left + width, bottom: top + height };
 }
 
-function installLayoutEnvironment({ localPlayerId = null, hideConsole = false } = {}) {
+function installLayoutEnvironment({ localPlayerId = null, hideConsole = false, driveAnimationFrames = false } = {}) {
   const oldDocument = globalThis.document;
   const oldWindow = globalThis.window;
   const oldActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
@@ -46,6 +47,7 @@ function installLayoutEnvironment({ localPlayerId = null, hideConsole = false } 
   };
   const fakeNode = (className = "", rect = fakeRect(0, 0, 1, 1)) => ({
     className,
+    classList: { contains: (name) => className.split(/\s+/).includes(name) },
     dataset: {},
     style: { cssText: "", setProperty() {} },
     inert: false,
@@ -65,6 +67,35 @@ function installLayoutEnvironment({ localPlayerId = null, hideConsole = false } 
   });
   const upperSeat = fakeNode("opponent-player-card", fakeRect(180, 20, 80, 90));
   upperSeat.dataset.playerAnchor = "upper-seat";
+  const delayedAnchors = new Map();
+  const mountedJourneyElements = new Map();
+  const resizeObservers = new Set();
+  const frameCallbacks = new Map();
+  const windowListeners = new Map();
+  let frameId = 0;
+  const addDelayedAnchor = (id) => {
+    const anchor = fakeNode("player-square", fakeRect(0, 0, 0, 0));
+    anchor.dataset.playerAnchor = id;
+    delayedAnchors.set(id, anchor);
+    return {
+      setRect(rect) { anchor.getBoundingClientRect = () => rect; },
+      element: anchor,
+    };
+  };
+  const setMountedJourneyEvents = (events) => {
+    mountedJourneyElements.clear();
+    for (const { eventId, cardId } of events) {
+      const face = fakeNode("played-card", fakeRect(175, 220, 90, 135));
+      const element = fakeNode("public-card-journey-card", fakeRect(175, 220, 90, 135));
+      element.dataset.publicCardJourneyEventId = eventId;
+      element.dataset.publicCardJourneyCardId = cardId;
+      element.querySelector = (selector) => selector === ".played-card" ? face : null;
+      element.closest = (selector) => selector === ".play-table" ? table : null;
+      element.isConnected = true;
+      element.getClientRects = () => [element.getBoundingClientRect()];
+      mountedJourneyElements.set(eventId, element);
+    }
+  };
   let pacBandReads = 0;
   const consoleGuidance = fakeNode("console-guidance", fakeRect(50, 560, 340, 30));
   consoleGuidance.getBoundingClientRect = () => {
@@ -108,7 +139,8 @@ function installLayoutEnvironment({ localPlayerId = null, hideConsole = false } 
     },
     querySelectorAll(selector) {
       if (selector === "[data-player-equipment-slot-owner][data-slot]") return [equipmentSlot];
-      if (selector === "[data-player-anchor]") return localPlayerId ? [localDock, upperSeat] : [upperSeat];
+      if (selector === "[data-player-anchor]") return [...(localPlayerId ? [localDock, upperSeat] : [upperSeat]), ...delayedAnchors.values()];
+      if (selector === "[data-public-card-journey-event-id]") return [...mountedJourneyElements.values()];
       return [];
     },
   };
@@ -117,17 +149,30 @@ function installLayoutEnvironment({ localPlayerId = null, hideConsole = false } 
     innerHeight: 894,
     matchMedia: () => ({ matches: false }),
     getComputedStyle: () => ({ ...defaultStyle }),
-    addEventListener() {},
-    removeEventListener() {},
-    requestAnimationFrame: () => 1,
-    cancelAnimationFrame() {},
+    addEventListener(type, callback) {
+      const listeners = windowListeners.get(type) ?? new Set();
+      listeners.add(callback);
+      windowListeners.set(type, listeners);
+    },
+    removeEventListener(type, callback) { windowListeners.get(type)?.delete(callback); },
+    requestAnimationFrame(callback) {
+      if (!driveAnimationFrames) return 1;
+      const id = ++frameId;
+      frameCallbacks.set(id, callback);
+      return id;
+    },
+    cancelAnimationFrame(id) { frameCallbacks.delete(id); },
     setTimeout: () => 1,
     clearTimeout() {},
     setInterval: () => 1,
     clearInterval() {},
   };
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  globalThis.ResizeObserver = undefined;
+  globalThis.ResizeObserver = driveAnimationFrames ? class TestResizeObserver {
+    constructor(callback) { this.callback = callback; resizeObservers.add(this); }
+    observe() {}
+    disconnect() { resizeObservers.delete(this); }
+  } : undefined;
   const restore = () => {
     if (oldDocument === undefined) delete globalThis.document;
     else globalThis.document = oldDocument;
@@ -138,7 +183,17 @@ function installLayoutEnvironment({ localPlayerId = null, hideConsole = false } 
     if (oldResizeObserver === undefined) delete globalThis.ResizeObserver;
     else globalThis.ResizeObserver = oldResizeObserver;
   };
-  return { restore, table, consoleGuidance, pacBandReads: () => pacBandReads };
+  return {
+    restore, table, consoleGuidance, pacBandReads: () => pacBandReads, addDelayedAnchor, setMountedJourneyEvents,
+    triggerResizeObservers() { for (const observer of [...resizeObservers]) observer.callback([]); },
+    dispatchWindow(type) { for (const callback of windowListeners.get(type) ?? []) callback(); },
+    flushAnimationFrameBatch() {
+      const callbacks = [...frameCallbacks.values()];
+      frameCallbacks.clear();
+      callbacks.forEach((callback) => callback(performance.now()));
+      return callbacks.length;
+    },
+  };
 }
 
 function actionFor(motion = { type: "single-target", scopeKey: rootEventId, freshEventIds: [rootEventId] }) {
@@ -248,6 +303,96 @@ test("real PublicCardDisplay binds equipment claims only to the exact physical J
     }
   } finally {
     for (const renderer of renderers) await act(async () => renderer.unmount());
+    environment.restore();
+  }
+});
+
+test("mounted Attack/Dodge keeps a fresh centre reveal through delayed anchors and authentic interruption", async () => {
+  const environment = installLayoutEnvironment({ driveAnimationFrames: true });
+  let renderer;
+  const parkedEvents = [];
+  const onJourneyEventParked = (eventId) => parkedEvents.push(eventId);
+  const attack = { id: "mounted-delayed-attack-card", kind: "Attack", rank: "7", suit: "♠" };
+  const dodge = { id: "mounted-delayed-dodge-card", kind: "Dodge", rank: "8", suit: "♥" };
+  const root = actionFor({ type: "attack-dodge", scopeKey: "mounted-delayed-anchor-scope",
+    rootFresh: true, responseFresh: false, deflectionFresh: false });
+  root.rootEventId = "mounted-delayed-attack-root";
+  root.cardFace = attack;
+  root.cardKind = "Attack";
+  root.targetId = "journey-target";
+  root.interactionId = "mounted-delayed-attack-interaction";
+  const attackerAnchor = environment.addDelayedAnchor(sourceId);
+  const defenderAnchor = environment.addDelayedAnchor("journey-target");
+  environment.setMountedJourneyEvents([{ eventId: root.rootEventId, cardId: attack.id }]);
+  try {
+    await act(async () => {
+      renderer = TestRenderer.create(React.createElement(PublicCardDisplay, {
+        ...publicCardDisplayProps(root), onJourneyEventParked,
+      }));
+    });
+    let rendered = () => renderer.root.findAll((node) => node.props["data-public-card-journey-event-id"]);
+    let rootCard = rendered().find((node) => node.props["data-public-card-journey-event-id"] === root.rootEventId);
+    assert.equal(rootCard.props["data-public-card-journey-phase"], "reveal");
+    assert.equal(rootCard.props["data-public-card-journey-layout-pending"], "true");
+    assert.equal(rootCard.props["data-public-card-journey-layout-reason"], "public-event-committed-awaiting-author-parking-anchor");
+    assert.equal(rootCard.props["data-public-card-journey-reveal-started-at"], undefined);
+    assert.equal(rootCard.props["data-public-card-journey-target-left"], undefined);
+    assert.deepEqual(parkedEvents, [], "a new public Attack is not acknowledged while its author anchor is absent");
+
+    const responseAction = {
+      ...root,
+      motion: { ...root.motion, responseFresh: true },
+      response: {
+        eventId: "mounted-delayed-dodge-event", actorId: "journey-target", actorName: "Journey target",
+        cardFace: dodge, ariaLabel: "Journey target played Dodge.",
+      },
+    };
+    environment.setMountedJourneyEvents([
+      { eventId: root.rootEventId, cardId: attack.id },
+      { eventId: responseAction.response.eventId, cardId: dodge.id },
+    ]);
+    await act(async () => renderer.update(React.createElement(PublicCardDisplay, {
+      ...publicCardDisplayProps(responseAction), onJourneyEventParked,
+    })));
+    rendered = () => renderer.root.findAll((node) => node.props["data-public-card-journey-event-id"]);
+    rootCard = rendered().find((node) => node.props["data-public-card-journey-event-id"] === root.rootEventId);
+    let responseCard = rendered().find((node) => node.props["data-public-card-journey-event-id"] === responseAction.response.eventId);
+    assert.equal(rootCard.props["data-public-card-journey-phase"], "parked", "the authentic Dodge interrupts the older Attack under the existing policy");
+    assert.equal(responseCard.props["data-public-card-journey-phase"], "reveal", "the newest fresh response owns the centre reveal");
+    assert.equal(responseCard.props["data-public-card-journey-layout-pending"], "true");
+    assert.equal(responseCard.props["data-public-card-journey-reveal-started-at"], undefined);
+    assert.deepEqual(parkedEvents, [], "no card is acknowledged while the real author anchors are missing");
+
+    attackerAnchor.setRect(fakeRect(180, 20, 80, 90));
+    defenderAnchor.setRect(fakeRect(180, 500, 80, 90));
+    await act(async () => {
+      environment.triggerResizeObservers();
+      for (let frame = 0; frame < 12; frame += 1) {
+        if (environment.flushAnimationFrameBatch() === 0) break;
+      }
+    });
+    for (let frame = 0; frame < 6; frame += 1) {
+      await act(async () => { environment.flushAnimationFrameBatch(); });
+    }
+    rendered = () => renderer.root.findAll((node) => node.props["data-public-card-journey-event-id"]);
+    rootCard = rendered().find((node) => node.props["data-public-card-journey-event-id"] === root.rootEventId);
+    responseCard = rendered().find((node) => node.props["data-public-card-journey-event-id"] === responseAction.response.eventId);
+    assert.equal(rootCard.props["data-public-card-journey-layout-pending"], "false");
+    assert.equal(responseCard.props["data-public-card-journey-phase"], "reveal");
+    assert.equal(responseCard.props["data-public-card-journey-layout-pending"], "false");
+    assert.ok(responseCard.props["data-public-card-journey-reveal-started-at"], "the reveal clock begins after measured anchors and a painted centre card");
+    assert.deepEqual(parkedEvents, [root.rootEventId], "the interrupted Attack is acknowledged once after its parking anchor is measured");
+
+    const revealStartedAt = responseCard.props["data-public-card-journey-reveal-started-at"];
+    await act(async () => renderer.update(React.createElement(PublicCardDisplay, {
+      ...publicCardDisplayProps({ ...responseAction, ariaLabel: "Refreshed authoritative response." }), onJourneyEventParked,
+    })));
+    responseCard = rendered().find((node) => node.props["data-public-card-journey-event-id"] === responseAction.response.eventId);
+    assert.equal(responseCard.props["data-public-card-journey-reveal-started-at"], revealStartedAt,
+      "a repeated proof refresh retains the accepted reveal without replay");
+    assert.deepEqual(parkedEvents, [root.rootEventId]);
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
     environment.restore();
   }
 });
@@ -510,4 +655,60 @@ test("TypeScript semantic bindings resolve across every touched Journey module a
     diagnostic.start !== undefined && propNodeStarts.some(([start, end]) => diagnostic.start >= start && diagnostic.start < end));
   assert.deepEqual(propShapeDiagnostics.map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")), [],
     "the rendered zoneTransition claim matches PublicJourneyCard's prop type");
+});
+
+test("shared H4 generation wakeup and early-clear diagnostics stay scoped and fail closed", () => {
+  const announcement = readFileSync(path.resolve(process.cwd(), "app/presentation/announcement/public-card-announcement.tsx"), "utf8");
+  const layoutContext = readFileSync(path.resolve(process.cwd(), "app/public-stage-layout-context.tsx"), "utf8");
+  const display = readFileSync(path.resolve(process.cwd(), "app/public-card-display.tsx"), "utf8");
+  const observerStart = announcement.indexOf("const sharedPrimarySelector =");
+  const observerEnd = announcement.indexOf("const revealTransfer =", observerStart);
+  const generationObserver = announcement.slice(observerStart, observerEnd);
+  assert.ok(observerStart >= 0 && observerEnd > observerStart);
+  for (const attribute of [
+    "data-public-stage-layout-scope", "data-public-stage-layout-status", "data-public-stage-layout-phase",
+    "data-public-stage-layout-failure", "data-public-stage-layout-identity", "data-public-card-layout-viewer-id",
+    "data-public-card-layout-pending", "data-public-card-root-event-id", "data-public-card-interaction-id",
+    "data-public-card-viewer-id", "data-public-card-journey-phase",
+  ]) assert.ok(generationObserver.includes(attribute), `generation observer watches ${attribute}`);
+  assert.match(generationObserver, /anchorObserver\?\.observe\(sharedTable, \{ attributes: true, attributeFilter: tableGenerationAttributes \}\)/,
+    "the shared table observer is attributes-only and has no subtree");
+  assert.match(generationObserver, /anchorObserver\?\.observe\(display, \{ attributes: true, attributeFilter: displayGenerationAttributes, childList: true \}\)/,
+    "the display observer watches only relevant attributes and its direct primary-card additions");
+  assert.match(generationObserver, /anchorObserver\.observe\(primary, \{ attributes: true, attributeFilter: primaryGenerationAttributes \}\)/,
+    "only exact current primary nodes are observed for generation identity and phase");
+  assert.doesNotMatch(generationObserver, /data-public-card-announcement-delivery|data-public-h4-owner/,
+    "the placement observer does not observe its own H4 delivery writes");
+  assert.match(announcement, /const schedule = \(\) => \{[\s\S]*?if \(frame\) return;[\s\S]*?requestAnimationFrame\(/,
+    "all generation and anchor wakeups remain coalesced through the existing single RAF");
+  assert.match(announcement, /anchorObserver\?\.disconnect\(\)/,
+    "the placement effect disconnects its generation observer on cleanup");
+
+  const clearStart = layoutContext.indexOf("const clear = (reason?: string");
+  const clearEnd = layoutContext.indexOf("const observeUnavailableGeometry", clearStart);
+  const scopedClear = layoutContext.slice(clearStart, clearEnd);
+  assert.ok(clearStart >= 0 && clearEnd > clearStart);
+  assert.match(scopedClear, /if \(snapshotRef\.current && canRetainPublicStageLayout\(table, snapshotRef\.current\)\) return;/,
+    "an existing safe shared layout is retained without writing an unavailable status");
+  assert.match(scopedClear, /if \(reason && scopeId && roomId && viewerId\)/,
+    "only a valid current scene receives an early-clear diagnostic");
+  assert.match(scopedClear, /setData\(table, "data-public-stage-layout-status", "unavailable"\)/);
+  assert.match(scopedClear, /JSON\.stringify\([\s\S]*?\)\.slice\(0, 2400\)/,
+    "early-clear diagnostics are bounded");
+  for (const reason of ["DISPLAY_MISSING", "PRIMARY_COUNT", "PRIMARY_PHASE_INVALID", "DISPLAY_LAYOUT_PENDING",
+    "PRIMARY_IDENTITY_OR_RECT", "H4_AMBIGUOUS_OR_REQUIRED_H4_MISSING", "PAC_BAND_UNMEASURABLE",
+    "CONSOLE_UNMEASURABLE", "H4_OR_PAC_DIMENSION_INVALID", "TABLE_COORDINATE_UNAVAILABLE"]) {
+    assert.ok(layoutContext.includes(`clear("${reason}"`), `the provider records ${reason}`);
+  }
+
+  assert.match(display, /function connectedPublicH4EventCandidates\([\s\S]*?candidate\.dataset\.publicH4EventId === eventId \|\| candidate\.dataset\.publicCardAnnouncementEventId === eventId/,
+    "duplicate checks count connected H4s matching either public event identity");
+  assert.match(display, /h4Candidates\.length === 1 && announcements\.length === 1/,
+    "effect-frame visible-H4 resolution rejects ambiguous connected candidates before selection");
+  assert.match(display, /const matchingH4Candidate = matchingH4Candidates\.length === 1 \? matchingH4Candidates\[0\] : null/,
+    "ordinary visible-H4 policy rejects a hidden or visible duplicate before paint checks");
+  assert.match(display, /Math\.abs\(rect\.left - shared\.layout\.card\.left\)/,
+    "shared primary coordinates compare client-space DOMRect edges to the client-space layout");
+  assert.doesNotMatch(display, /localRect\.(?:left|top|right|bottom) - shared\.layout\.card\./,
+    "table-local coordinates are not compared with the shared client-space rectangle");
 });

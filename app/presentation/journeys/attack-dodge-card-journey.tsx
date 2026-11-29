@@ -255,6 +255,7 @@ export function AttackDodgeCardJourney({
             semanticLabel: candidate.semanticLabel,
             phase,
             target: parkedTarget,
+            parkingTargetViewerId: target ? viewerId : prior.parkingTargetViewerId,
             rect: phase === "parked" ? parkedTarget : phase === "reveal" ? center ?? prior.rect : prior.rect,
             moveStartedAtMs: null,
             layoutPending: centerPlacementUnavailable && phase === "reveal" || phase === "parked" && !target,
@@ -284,12 +285,14 @@ export function AttackDodgeCardJourney({
             semanticLabel: candidate.semanticLabel,
             phase: !target || reducedMotion || directPark ? "parked" as const : "move" as const,
             target: parkedTarget,
+            parkingTargetViewerId: target ? viewerId : prior.parkingTargetViewerId,
             rect: parkedTarget,
             revealStartedAtMs: null,
             revealElapsedMs: (prior.revealElapsedMs ?? 0) + elapsed,
             revealRemainingMs: 0,
             moveStartedAtMs: !target || reducedMotion || directPark ? null : performance.now(),
             layoutPending: !target,
+            awaitingParkingTarget: false,
             layoutChangeReason: !target ? "author-parking-unavailable-awaiting-remeasure"
               : directPark ? "interrupted-response-direct-phone-parking"
                 : reducedMotion ? "interrupted-response-reduced-motion" : "interrupted-by-new-committed-response",
@@ -303,15 +306,17 @@ export function AttackDodgeCardJourney({
           ariaLabel: candidate.ariaLabel,
           semanticLabel: candidate.semanticLabel,
           target: parkedTarget,
+          parkingTargetViewerId: target ? viewerId : prior.parkingTargetViewerId,
           rect: prior.phase === "parked" ? parkedTarget : prior.phase === "reveal" ? center ?? prior.rect : prior.rect,
           layoutPending: prior.phase === "parked" && !target,
         };
       }
-      const showCenterReveal = candidate.reveal && Boolean(target);
+      const selectedForCenter = newestFreshEventId === candidate.eventId;
+      const showCenterReveal = candidate.reveal && selectedForCenter;
       const lifecycleKey = attackDodgeJourneyLifecycleKey(roomCode, currentAction.rootEventId, scopeKey, candidate.eventId);
       const retained = showCenterReveal ? attackDodgeJourneyLifecycles.get(lifecycleKey) : undefined;
       const retainedReveal = retained?.phase === "reveal";
-      const selectedForCenter = newestFreshEventId === candidate.eventId;
+      const awaitingParkingTarget = showCenterReveal && (!retained || retainedReveal) && !target;
       const phase: JourneyCard["phase"] = retainedReveal
         ? selectedForCenter || !latestNewResponseEventId ? "reveal" : "parked"
         : retained?.phase === "parked" || retained?.phase === "move"
@@ -331,14 +336,17 @@ export function AttackDodgeCardJourney({
         phase,
         rect: phase === "reveal" ? center ?? pendingRevealCenter : parkedTarget,
         target: parkedTarget,
+        parkingTargetViewerId: target ? viewerId : undefined,
         revealStartedAtMs: retainedReveal ? retained.revealStartedAtMs : retained?.revealStartedAtMs ?? null,
         revealStartedAtIso: retained?.revealStartedAtIso ?? null,
         revealElapsedMs: retained?.revealElapsedMs ?? 0,
         revealRemainingMs: retained?.revealRemainingMs ?? STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS,
         moveStartedAtMs: null,
-        layoutPending: centerPlacementUnavailable && phase === "reveal" || phase === "parked" && !target,
+        awaitingParkingTarget: awaitingParkingTarget || undefined,
+        layoutPending: centerPlacementUnavailable && phase === "reveal"
+          || awaitingParkingTarget || phase === "parked" && !target,
         layoutChangeReason: phase === "reveal"
-          ? "public-event-committed"
+          ? awaitingParkingTarget ? "public-event-committed-awaiting-author-parking-anchor" : "public-event-committed"
           : latestNewResponseEventId && candidate.role !== "root"
             ? "superseded-by-newer-committed-response"
             : retained ? "public-event-restored" : "historical-card-restored",
@@ -411,7 +419,8 @@ export function AttackDodgeCardJourney({
   }, [enabled, scopeKey, eventSignature, viewerId]);
 
   useEffect(() => {
-    if (!enabled || !documentVisible || journey.scopeKey !== scopeKey
+    if (!enabled || !documentVisible || journey.layoutPending || journey.scopeKey !== scopeKey
+      || activeJourneyCard?.awaitingParkingTarget
       || journey.framePlacementUnavailable || !activeJourneyCard || activePhase !== "reveal" || activeRevealStartedAtMs !== null) return;
     let firstFrame = 0;
     let secondFrame = 0;
@@ -453,7 +462,8 @@ export function AttackDodgeCardJourney({
       window.cancelAnimationFrame(firstFrame);
       window.cancelAnimationFrame(secondFrame);
     };
-  }, [enabled, documentVisible, journey.framePlacementUnavailable, journey.scopeKey, scopeKey, activeJourneyCard?.eventId, activePhase, activeRevealStartedAtMs]);
+  }, [enabled, documentVisible, journey.framePlacementUnavailable, journey.layoutPending, journey.scopeKey, scopeKey,
+    activeJourneyCard?.awaitingParkingTarget, activeJourneyCard?.eventId, activePhase, activeRevealStartedAtMs]);
 
   useEffect(() => {
     if (!enabled || !documentVisible || journey.scopeKey !== scopeKey || !activeJourneyCard || !activePhase) return;
@@ -714,23 +724,32 @@ export function AttackDodgeCardJourney({
         suppressTransitions: true,
         cards: current.cards.map((card) => {
           const target = actorParkedCard(card.actorId);
-          if (target) return {
-            ...card,
-            phase: card.phase === "move" ? "parked" as const : card.phase,
-            target,
-            rect: card.phase === "reveal" ? center ?? card.rect : target,
-            moveStartedAtMs: null,
-            layoutPending: framePlacementUnavailable && card.eventId === currentAction.publicCardEffectFrame?.eventId
-              || false,
-            layoutChangeReason: framePlacementUnavailable && card.eventId === currentAction.publicCardEffectFrame?.eventId
-              ? "public-effect-frame-awaiting-h4-safe-geometry" : "viewport-or-seat-anchor-reflow",
-          };
+          if (target) {
+            const frameNeedsSafeGeometry = framePlacementUnavailable && card.eventId === currentAction.publicCardEffectFrame?.eventId;
+            const parkingTargetReady = Boolean(card.awaitingParkingTarget && center && !frameNeedsSafeGeometry);
+            return {
+              ...card,
+              phase: card.phase === "move" ? "parked" as const : card.phase,
+              target,
+              parkingTargetViewerId: viewerId,
+              awaitingParkingTarget: card.awaitingParkingTarget && !parkingTargetReady ? true : undefined,
+              rect: card.phase === "reveal" ? center ?? card.rect : target,
+              moveStartedAtMs: null,
+              layoutPending: frameNeedsSafeGeometry || Boolean(card.awaitingParkingTarget && !parkingTargetReady),
+              layoutChangeReason: frameNeedsSafeGeometry
+                ? "public-effect-frame-awaiting-h4-safe-geometry"
+                : parkingTargetReady ? "author-parking-anchor-recovered-awaiting-first-paint" : "viewport-or-seat-anchor-reflow",
+            };
+          }
           return {
             ...card,
             phase: card.phase === "move" ? "parked" as const : card.phase,
+            awaitingParkingTarget: card.awaitingParkingTarget || undefined,
             layoutPending: framePlacementUnavailable && card.eventId === currentAction.publicCardEffectFrame?.eventId
+              || Boolean(card.awaitingParkingTarget)
               || card.phase === "parked" || card.phase === "move",
-            layoutChangeReason: "viewport-or-seat-anchor-reflow",
+            layoutChangeReason: card.awaitingParkingTarget
+              ? "author-parking-anchor-unavailable-awaiting-remeasure" : "viewport-or-seat-anchor-reflow",
           };
         }),
       };
@@ -883,6 +902,7 @@ export function AttackDodgeCardJourney({
         visualPlacementUnavailable={Boolean(journey.framePlacementUnavailable
           && card.phase === "reveal"
           && (!action.publicCardEffectFrame || card.eventId === action.publicCardEffectFrame.eventId))}
+        parkingTargetKnown={card.parkingTargetViewerId === viewerId && !card.awaitingParkingTarget}
         onInspectCard={onInspectCard}
         size={card.rect.width < REVEAL_CARD.width ? "thumbnail" : "reveal"}
         className={`${isCurrent ? "is-current" : ""} ${isHistorical ? "is-prior" : ""} ${card.role === "deflection" ? "is-deflection" : ""}`}
