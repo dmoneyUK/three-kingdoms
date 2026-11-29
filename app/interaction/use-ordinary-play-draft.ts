@@ -83,6 +83,7 @@ export function useOrdinaryPlayDraft(input: {
   const [state, dispatch] = useReducer(reduceOrdinaryPlayDraft, scope, createOrdinaryPlayDraftState);
   const committedScopeRef = useRef<CommittedScope>({ key: scopeKey, value: scope, generation: 0 });
   const committedStateRef = useRef<OrdinaryPlayDraftState>(state);
+  const committedTargetLifecycleRef = useRef<OrdinaryPlayDraftTargetLifecycleInput | null>(null);
   const targetEligibilityModeKeyRef = useRef("");
   const deferredTimersRef = useRef(new Map<DeferredResetName, ReturnType<typeof setTimeout>>());
   const pendingResetKeysRef = useRef<Record<DeferredResetName, string>>({ "borrowed-sword": "", wusheng: "", longdan: "" });
@@ -99,17 +100,19 @@ export function useOrdinaryPlayDraft(input: {
     });
 
   useLayoutEffect(() => {
+    const lifecycle = getTargetLifecycleInput();
+    const committedLifecycle = lifecycleMatchesScope(lifecycle, scope) ? lifecycle : null;
+    committedTargetLifecycleRef.current = committedLifecycle;
     const previousCommittedScope = committedScopeRef.current;
     if (previousCommittedScope.key !== scopeKey) {
       const previousState = committedStateRef.current;
       const nextGeneration = previousCommittedScope.generation + 1;
-      const lifecycle = getTargetLifecycleInput();
       const value = ordinaryPlayDraftValuesForScope({
         previous: previousState,
         nextScope: scope,
         currentActionOwnedByViewer,
         handCardIds,
-        targetLifecycle: lifecycleMatchesScope(lifecycle, scope) ? lifecycle : null,
+        targetLifecycle: committedLifecycle,
       });
       clearDeferredTimers(deferredTimersRef.current, pendingResetKeysRef.current);
       const nextState = { scopeKey, scope, generation: nextGeneration, value };
@@ -123,7 +126,7 @@ export function useOrdinaryPlayDraft(input: {
     if (state.scopeKey === scopeKey && state.generation === previousCommittedScope.generation) {
       committedStateRef.current = state;
     }
-  }, [currentActionOwnedByViewer, getTargetLifecycleInput, handCardIds, scope, scopeKey, state]);
+  });
 
   const setField = useCallback(<K extends DraftField>(field: K, value: SetStateAction<DraftFieldValue<K>>) => {
     const committed = committedScopeRef.current;
@@ -168,7 +171,7 @@ export function useOrdinaryPlayDraft(input: {
   }, [handCardIds, setInspectOnlyHandCardId, visibleValues.inspectOnlyHandCardId]);
 
   useEffect(() => {
-    const lifecycle = getTargetLifecycleInput();
+    const lifecycle = committedTargetLifecycleRef.current;
     if (!lifecycleMatchesScope(lifecycle, scope) || !stateMatchesRender) return;
 
     if (targetEligibilityModeKeyRef.current !== lifecycle.targetEligibilityModeKey) {
@@ -194,7 +197,7 @@ export function useOrdinaryPlayDraft(input: {
         pendingResetKeysRef.current[name] = "";
         const latestScope = committedScopeRef.current;
         const latestState = committedStateRef.current;
-        const latestLifecycle = getTargetLifecycleInput();
+        const latestLifecycle = committedTargetLifecycleRef.current;
         if (latestScope.key !== scopeKey || latestScope.generation !== generation
           || latestState.scopeKey !== scopeKey || latestState.generation !== generation
           || !fieldMatches(latestState.value) || !lifecycleMatchesScope(latestLifecycle, latestScope.value)
@@ -261,7 +264,10 @@ export function useOrdinaryPlayDraft(input: {
     }
   });
 
-  useEffect(() => () => clearDeferredTimers(deferredTimersRef.current, pendingResetKeysRef.current), []);
+  useLayoutEffect(() => () => {
+    committedTargetLifecycleRef.current = null;
+    clearDeferredTimers(deferredTimersRef.current, pendingResetKeysRef.current);
+  }, []);
 
   return {
     ...visibleValues,

@@ -66,7 +66,7 @@ function targetLifecycle(currentScope, overrides = {}) {
   };
 }
 
-function renderDraft(initialScope = scope(), initialLifecycle = null) {
+function renderDraft(initialScope = scope(), initialLifecycle = null, strictMode = false) {
   let latest;
   let active = { scope: initialScope, handCardIds: ["card-a"], lifecycle: initialLifecycle, currentActionOwnedByViewer: true };
   const closePrivateHandDetails = () => {};
@@ -83,18 +83,53 @@ function renderDraft(initialScope = scope(), initialLifecycle = null) {
     return null;
   }
   let root;
-  act(() => { root = TestRenderer.create(React.createElement(Probe)); });
+  const probe = React.createElement(Probe);
+  const tree = strictMode ? React.createElement(React.StrictMode, null, probe) : probe;
+  act(() => { root = TestRenderer.create(tree, strictMode ? { unstable_strictMode: true } : undefined); });
   const update = (overrides) => act(() => {
     active = { ...active, ...overrides };
     root.update(React.createElement(Probe));
+  });
+  const commitBeforePassiveEffects = (overrides, callback) => act(() => {
+    active = { ...active, ...overrides };
+    root.unstable_flushSync(() => root.update(React.createElement(Probe)));
+    callback();
   });
   const settleEffects = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 2)); });
   return {
     get current() { return latest; },
     update,
+    commitBeforePassiveEffects,
     settleEffects,
     close: () => act(() => root.unmount()),
   };
+}
+
+function withControlledTimers(run) {
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const timers = [];
+  let nextId = 1;
+  globalThis.setTimeout = (callback, delay = 0, ...args) => {
+    const timer = { id: nextId++, callback, delay, args, clearCount: 0, runCount: 0 };
+    timers.push(timer);
+    return timer.id;
+  };
+  globalThis.clearTimeout = (id) => {
+    const timer = timers.find((candidate) => candidate.id === id);
+    if (timer) timer.clearCount++;
+  };
+  try {
+    return run(timers);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
+}
+
+function runRetainedTimer(timer) {
+  timer.runCount++;
+  timer.callback(...timer.args);
 }
 
 test("draft scope includes room, viewer, revision, turn, phase, actor and action kind", () => {
@@ -282,6 +317,184 @@ test("deferred eligibility cleanup rechecks the latest Borrowed Sword and conver
   controller.close();
 });
 
+for (const mode of ["wusheng", "longdan"]) {
+  test(`same-key ${mode} response cleanup uses the latest committed lifecycle and provider`, () => {
+    withControlledTimers((timers) => {
+      const originalScope = scope();
+      let providerAClears = 0;
+      let providerBClears = 0;
+      const eligibilityField = mode === "wusheng" ? "canUseWushengInResponse" : "canUseLongdanInResponse";
+      const setMode = mode === "wusheng" ? "setWushengMode" : "setLongdanMode";
+      const modeValue = mode === "wusheng" ? "wushengMode" : "longdanMode";
+      const validLifecycle = targetLifecycle(originalScope, { targetEligibilityModeKey: "same-target-key" });
+      const invalidLifecycleA = {
+        ...validLifecycle,
+        [eligibilityField]: false,
+        clearResponseProvider: () => { providerAClears++; },
+      };
+      const invalidLifecycleB = {
+        ...validLifecycle,
+        [eligibilityField]: false,
+        clearResponseProvider: () => { providerBClears++; },
+      };
+      let controller;
+      try {
+        controller = renderDraft(originalScope, validLifecycle);
+        act(() => {
+          controller.current[setMode]("response");
+          controller.current.setSelected("selected-card");
+          controller.current.setTargetIds(["p2"]);
+        });
+        controller.update({ lifecycle: invalidLifecycleA });
+        const originalTimer = timers.find((timer) => timer.delay === 0 && timer.clearCount === 0);
+        assert.ok(originalTimer, "the invalid response conversion schedules one zero-delay reset");
+        const callback = originalTimer.callback;
+        assert.equal(timers.filter((timer) => timer.delay === 0 && timer.clearCount === 0).length, 1);
+
+        controller.update({ lifecycle: invalidLifecycleB });
+        assert.equal(originalTimer.clearCount, 0, "same scope, generation and eligibility key keep the original timer pending");
+        assert.equal(originalTimer.callback, callback, "the original pending callback is retained");
+        assert.equal(timers.filter((timer) => timer.delay === 0).length, 1, "provider identity alone does not schedule a replacement");
+        assert.equal(controller.current.isCurrentScope(), true, "the rerender retains the live scope and generation");
+
+        act(() => runRetainedTimer(originalTimer));
+        assert.equal(originalTimer.runCount, 1, "the original pending callback actually executes");
+        assert.equal(providerAClears, 0, "the scheduling render's provider is not invoked");
+        assert.equal(providerBClears, 1, "the latest committed provider is invoked exactly once");
+        assert.equal(controller.current[modeValue], null, "the invalid response conversion is cleared");
+        assert.equal(controller.current.selected, "", "the converted response card selection is cleared");
+        assert.deepEqual(controller.current.targetIds, [], "the converted response targets are cleared");
+      } finally {
+        controller?.close();
+      }
+    });
+  });
+}
+
+test("same-scope invalid-to-valid commit makes a retained cleanup callback harmless", () => {
+  withControlledTimers((timers) => {
+    const originalScope = scope();
+    let providerClears = 0;
+    const validLifecycle = targetLifecycle(originalScope, { clearResponseProvider: () => { providerClears++; } });
+    const invalidLifecycle = { ...validLifecycle, canUseWushengInResponse: false };
+    let controller;
+    try {
+      controller = renderDraft(originalScope, validLifecycle);
+      act(() => {
+        controller.current.setWushengMode("response");
+        controller.current.setSelected("selected-card");
+        controller.current.setTargetIds(["p2"]);
+      });
+      controller.update({ lifecycle: invalidLifecycle });
+      const originalTimer = timers.find((timer) => timer.delay === 0 && timer.clearCount === 0);
+      assert.ok(originalTimer, "the invalid lifecycle schedules cleanup");
+      const callback = originalTimer.callback;
+
+      controller.commitBeforePassiveEffects({ lifecycle: validLifecycle }, () => runRetainedTimer(originalTimer));
+      assert.equal(originalTimer.clearCount, 1, "passive scheduling retires the timer after its retained callback runs");
+      assert.equal(originalTimer.callback, callback, "the retained callback is the original scheduled callback");
+      assert.equal(originalTimer.runCount, 1, "the callback actually revalidates during the commit-to-passive gap");
+      assert.equal(controller.current.isCurrentScope(), true);
+      assert.equal(providerClears, 0);
+      assert.equal(controller.current.wushengMode, "response", "a valid conversion remains selected");
+      assert.equal(controller.current.selected, "selected-card");
+      assert.deepEqual(controller.current.targetIds, ["p2"]);
+    } finally {
+      controller?.close();
+    }
+  });
+});
+
+test("Borrowed Sword retained cleanup callback respects the latest committed eligibility", () => {
+  withControlledTimers((timers) => {
+    const originalScope = scope();
+    const eligible = targetLifecycle(originalScope, {
+      borrowedSwordSelectionActive: true,
+      borrowedSwordEligibleTargetIds: ["p2"],
+    });
+    const ineligible = { ...eligible, borrowedSwordSelectionActive: false, borrowedSwordEligibleTargetIds: [] };
+    let controller;
+    try {
+      controller = renderDraft(originalScope, eligible);
+      act(() => controller.current.setBorrowedSwordTargetId("p2"));
+      controller.update({ lifecycle: ineligible });
+      const originalTimer = timers.find((timer) => timer.delay === 0 && timer.clearCount === 0);
+      assert.ok(originalTimer, "ineligible Borrowed Sword selection schedules cleanup");
+
+      controller.update({ lifecycle: eligible });
+      assert.equal(originalTimer.clearCount, 1);
+      act(() => runRetainedTimer(originalTimer));
+      assert.equal(originalTimer.runCount, 1);
+      assert.equal(controller.current.borrowedSwordTargetId, "p2", "the latest eligible physical target is preserved");
+    } finally {
+      controller?.close();
+    }
+  });
+});
+
+test("StrictMode effect replay reinitializes the committed target lifecycle", () => {
+  withControlledTimers((timers) => {
+    const originalScope = scope();
+    let providerClears = 0;
+    const invalidLifecycle = targetLifecycle(originalScope, {
+      canUseLongdanInResponse: false,
+      clearResponseProvider: () => { providerClears++; },
+    });
+    let controller;
+    try {
+      controller = renderDraft(originalScope, invalidLifecycle, true);
+      act(() => controller.current.setLongdanMode("response"));
+      const timer = timers.find((candidate) => candidate.delay === 0 && candidate.clearCount === 0);
+      assert.ok(timer, "the replayed layout effect restores committed eligibility before passive scheduling");
+      act(() => runRetainedTimer(timer));
+      assert.equal(providerClears, 1);
+      assert.equal(controller.current.longdanMode, null);
+    } finally {
+      controller?.close();
+    }
+  });
+});
+
+test("A-to-B-to-A scope generations retire the original timer and unmount clears committed lifecycle work", () => {
+  withControlledTimers((timers) => {
+    const originalScope = scope();
+    let responseProviderClears = 0;
+    const invalid = targetLifecycle(originalScope, {
+      canUseLongdanInResponse: false,
+      clearResponseProvider: () => { responseProviderClears++; },
+    });
+    let controller;
+    try {
+      controller = renderDraft(originalScope, invalid);
+      act(() => controller.current.setLongdanMode("response"));
+      const originalTimer = timers.find((timer) => timer.delay === 0 && timer.clearCount === 0);
+      assert.ok(originalTimer, "scope A schedules the original response cleanup");
+
+      const scopeB = scope({ actionRevision: "revision-2" });
+      controller.update({ scope: scopeB, lifecycle: targetLifecycle(scopeB) });
+      controller.update({ scope: originalScope, lifecycle: targetLifecycle(originalScope) });
+      act(() => runRetainedTimer(originalTimer));
+      assert.equal(originalTimer.runCount, 1);
+      assert.equal(responseProviderClears, 0, "an A callback cannot clear a provider after A-to-B-to-A");
+      assert.equal(controller.current.longdanMode, null, "returning to A starts with a fresh generation");
+      assert.ok(originalTimer.clearCount >= 1, "scope change retires the original pending timer");
+
+      act(() => controller.current.setLongdanMode("response"));
+      controller.update({ lifecycle: invalid });
+      const unmountTimer = timers.find((timer) => timer !== originalTimer && timer.delay === 0 && timer.clearCount === 0);
+      assert.ok(unmountTimer, "the fresh A generation can schedule its own cleanup");
+      controller.close();
+      controller = null;
+      assert.equal(unmountTimer.clearCount, 1, "commit-phase unmount cleanup cancels the pending timer");
+      act(() => runRetainedTimer(unmountTimer));
+      assert.equal(unmountTimer.runCount, 1, "the retained unmounted callback is explicitly exercised");
+      assert.equal(responseProviderClears, 0, "unmounted or stale work cannot clear a response provider");
+    } finally {
+      controller?.close();
+    }
+  });
+});
+
 test("unmount cancels pending deferred conversion cleanup", async () => {
   const originalScope = scope();
   let responseProviderClears = 0;
@@ -465,7 +678,25 @@ test("GameRoom wires one scoped draft owner into response, trigger, rescue and o
   assert.match(hookSource, /generation !== state\.generation/);
   assert.match(hookSource, /ordinaryPlayDraftValuesForScope\(/);
   assert.match(hookSource, /const lifecycle = getTargetLifecycleInput\(\)/);
+  assert.match(hookSource, /const committedTargetLifecycleRef = useRef<OrdinaryPlayDraftTargetLifecycleInput \| null>\(null\)/);
+  const lifecycleCommitStart = hookSource.indexOf("  useLayoutEffect(() => {");
+  const lifecycleCommitEnd = hookSource.indexOf("\n  });", lifecycleCommitStart);
+  assert.notEqual(lifecycleCommitStart, -1, "committed lifecycle reconciliation remains in a layout effect");
+  assert.notEqual(lifecycleCommitEnd, -1);
+  const lifecycleCommitBody = hookSource.slice(lifecycleCommitStart, lifecycleCommitEnd);
+  assert.match(lifecycleCommitBody, /const lifecycle = getTargetLifecycleInput\(\)/);
+  assert.match(lifecycleCommitBody, /const committedLifecycle = lifecycleMatchesScope\(lifecycle, scope\) \? lifecycle : null/);
+  assert.match(lifecycleCommitBody, /committedTargetLifecycleRef\.current = committedLifecycle/);
+  assert.match(lifecycleCommitBody, /targetLifecycle: committedLifecycle/, "scope reset uses the same committed lifecycle resolution");
   assert.match(hookSource, /remainsInvalid\(latestState\.value, latestLifecycle\)/);
+  const timerBodyStart = hookSource.indexOf("const timer = setTimeout(() => {");
+  const timerBodyEnd = hookSource.indexOf("      }, 0);", timerBodyStart);
+  assert.notEqual(timerBodyStart, -1, "the existing deferred reset timer remains present");
+  assert.notEqual(timerBodyEnd, -1, "the deferred reset callback has a bounded source body");
+  const timerBody = hookSource.slice(timerBodyStart, timerBodyEnd);
+  assert.match(timerBody, /committedTargetLifecycleRef\.current/);
+  assert.doesNotMatch(timerBody, /getTargetLifecycleInput/, "the timer never captures or invokes a render-local getter");
+  assert.match(hookSource, /useLayoutEffect\(\(\) => \(\) => \{[\s\S]*committedTargetLifecycleRef\.current = null;[\s\S]*clearDeferredTimers/);
   assert.match(gameRoomSource, /const responseDraft = useResponseDraft\(/, "response cost derivation has its own response controller");
   assert.match(gameRoomSource, /responseSelectedCardIds,\s*responseSelectionComplete,\s*\}\s*= responseDraft/);
   assert.doesNotMatch(gameRoomSource, /const responseSelectedCardIds = responseSelectionMax === 1 \? selected \? \[selected\] : \[\] : serpentSelected/, "response card IDs are no longer derived in GameRoom");
