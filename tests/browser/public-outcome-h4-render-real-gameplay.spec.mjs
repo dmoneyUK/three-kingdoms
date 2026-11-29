@@ -45,6 +45,7 @@ async function openPlayer(page, room, index, { trace = true } = {}) {
   }, { code: room.code, token: player.token, name: player.name, trace });
   await page.goto(`${API}/`);
   await expect(page.locator(".game-shell")).toBeVisible();
+  await expect(page.locator(`.local-player-dock[data-player-anchor="${player.id}"]`)).toBeVisible();
   return player;
 }
 
@@ -84,7 +85,40 @@ async function assertCommittedPhysicalJourney(page, event, physicalCard, actorNa
   await expect(journey).toBeVisible();
   await expect(journey.locator(".played-card")).toBeVisible();
   const h4 = page.locator(`[data-public-card-announcement-event-id="${event.id}"]`);
-  await expect(h4).toBeVisible({ timeout: 20_000 });
+  await expect(h4).toHaveCount(1, { timeout: 20_000 });
+  try {
+    await expect(h4).toHaveAttribute("data-public-card-announcement-delivery", "VISIBLE", { timeout: 10_000 });
+    await expect(h4).toBeVisible();
+  } catch (error) {
+    const diagnostic = await page.evaluate((eventId) => {
+      const journey = [...document.querySelectorAll(".public-card-journey-card")]
+        .find((element) => element.getAttribute("data-public-card-journey-event-id") === eventId);
+      const h4Copies = [...document.querySelectorAll("[data-public-card-announcement-event-id]")]
+        .filter((element) => element.getAttribute("data-public-card-announcement-event-id") === eventId);
+      const trace = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null");
+      return {
+        journey: journey ? {
+          phase: journey.getAttribute("data-public-card-journey-phase"),
+          layoutPending: journey.getAttribute("data-public-card-journey-layout-pending"),
+          revealStarted: Boolean(journey.getAttribute("data-public-card-journey-reveal-started-at")),
+        } : null,
+        h4Copies: h4Copies.map((copy) => ({
+          delivery: copy.getAttribute("data-public-card-announcement-delivery"),
+          positioned: copy.getAttribute("data-public-card-announcement-positioned"),
+          placement: copy.getAttribute("data-public-card-announcement-placement"),
+          stability: copy.getAttribute("data-public-card-announcement-stability"),
+          visible: copy.getClientRects().length > 0 && getComputedStyle(copy).visibility !== "hidden",
+        })),
+        revealFailures: trace?.entries?.filter((entry) => entry.stage === "public-stage-reveal-first-paint")
+          .slice(-5).map((entry) => ({
+            reason: entry.data?.reason ?? null,
+            h4Visible: entry.data?.h4Visible ?? null,
+            timerStatus: entry.data?.timerStatus ?? null,
+          })) ?? [],
+      };
+    }, event.id);
+    throw new Error(`Physical Journey H4 did not reach visible delivery: ${JSON.stringify(diagnostic)}; ${error.message}`);
+  }
   await expect(h4).toContainText(actorName);
   await expect(page.locator(`[data-public-h4-event-id="${event.id}"]`)).toBeVisible();
   return journey;
@@ -94,7 +128,11 @@ async function postAcceptedAction(request, room, player, action) {
   const response = await request.post(`${API}/api/rooms`, {
     data: { ...action, code: room.code, token: player.token },
   });
-  expect(response.ok()).toBeTruthy();
+  if (!response.ok()) {
+    const payload = await response.json().catch(() => null);
+    const message = typeof payload?.error === "string" ? payload.error : "No safe server error message was returned.";
+    throw new Error(`Authoritative ${action.action ?? "action"} POST failed with HTTP ${response.status()}: ${message}`);
+  }
   return response.json();
 }
 
@@ -343,8 +381,8 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
   const attackerFailures = watchRendererFailures(page);
   const defenderFailures = watchRendererFailures(defenderPage);
   try {
-    const attacker = await openPlayer(page, room, 0, { trace: false });
-    const defender = await openPlayer(defenderPage, room, 1);
+    const attacker = await openPlayer(page, room, 0);
+    const defender = await openPlayer(defenderPage, room, 1, { trace: false });
     const played = await postAcceptedAction(request, room, attacker, {
       action: "play_card", cardId: attack.id, targetId: defender.id,
     });
@@ -371,7 +409,7 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
     expect(afterDodge.currentAction.legalActions).toContain("end_turn");
     const ended = await postAcceptedAction(request, room, attacker, { action: "end_turn" });
     expect(ended.room.turnSeat).toBe(1);
-    expect(await page.evaluate(() => sessionStorage.getItem("wtk.game-ux-trace.document.v2"))).toBeNull();
+    expect(await defenderPage.evaluate(() => sessionStorage.getItem("wtk.game-ux-trace.document.v2"))).toBeNull();
   } finally {
     await defenderPage.close();
   }
@@ -409,12 +447,16 @@ test("real DrawTwo and Negation keep the public physical Journey and H4 through 
 
     const passState = await stateFor(request, room, passer);
     expect(passState.currentAction.legalActions).toContain("decline_response");
-    await postAcceptedAction(request, room, passer, { action: "decline_response" });
+    expect(passState.currentAction.negationWindowId).toBe(rootWindowId);
+    await postAcceptedAction(request, room, passer, {
+      action: "decline_response", context: { windowId: passState.currentAction.negationWindowId },
+    });
     const negatorState = await stateFor(request, room, negator);
     expect(negatorState.currentAction.actorId).toBe(negator.id);
     expect(negatorState.currentAction.options).toContainEqual(expect.objectContaining({ providerId: "negation_card" }));
     const answered = await postAcceptedAction(request, room, negator, {
       action: "respond", providerId: "negation_card", cardId: negation.id,
+      context: { windowId: negatorState.currentAction.negationWindowId },
     });
     expect(answered.room.pendingNegation?.submitted).toBe(true);
     await settleNegationWindow(request, room, source, rootWindowId);
@@ -496,52 +538,56 @@ test("real Equipment play renders its exact public claim, physical CardFace, H4,
   }
 });
 
-test("visible-H4 equipment holds fail closed for unsafe paint, identity, connection, or duplicates", async ({ page, request }) => {
+test("visible-H4 equipment holds fail closed for unsafe paint, identity, connection, or duplicates", async ({ browser, request }) => {
   test.setTimeout(180_000);
   const cases = ["hidden", "opacity-zero", "display-none", "hidden-ancestor", "disconnected", "duplicate", "wrong-owner", "wrong-event"];
   for (const [index, mode] of cases.entries()) {
     await test.step(mode, async () => {
+      const page = await browser.newPage();
       const weapon = card("ZhugeCrossbow", `ux3-hotfix-h4-${mode}`, "♣", "A");
       const privateCard = card("Peach", `ux3-hotfix-private-${mode}`, "♥", "9");
-      const room = await seedNormalPlayRoom(request, [
-        { name: `H4 CHECK ${index}`, hand: [weapon, privateCard] },
-        { name: "H4 CHECK TARGET", hand: [] },
-        { name: "H4 CHECK THIRD", hand: [] },
-        { name: "H4 CHECK FOURTH", hand: [] },
-      ]);
-      const failures = watchRendererFailures(page);
-      const actor = await openPlayer(page, room, 0);
-      await corruptNextPublicH4(page, mode);
-      const committed = await postAcceptedAction(request, room, actor, { action: "play_card", cardId: weapon.id });
-      const event = committed.room.timeline.find((entry) => entry.type === "card" && entry.card?.id === weapon.id);
-      expect(event, "the server accepted the actual equipment action").toBeTruthy();
-      const journey = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${event.id}"][data-public-card-journey-card-id="${weapon.id}"]`);
-      await expect(journey).toHaveCount(1, { timeout: 20_000 });
-      await expect.poll(() => page.evaluate(() => window.__ux3HotfixH4MutationApplied ?? null)).toBe(mode);
+      try {
+        const room = await seedNormalPlayRoom(request, [
+          { name: `H4 CHECK ${index}`, hand: [weapon, privateCard] },
+          { name: "H4 CHECK TARGET", hand: [] },
+          { name: "H4 CHECK THIRD", hand: [] },
+          { name: "H4 CHECK FOURTH", hand: [] },
+        ]);
+        const failures = watchRendererFailures(page);
+        const actor = await openPlayer(page, room, 0);
+        await corruptNextPublicH4(page, mode);
+        const committed = await postAcceptedAction(request, room, actor, { action: "play_card", cardId: weapon.id });
+        const event = committed.room.timeline.find((entry) => entry.type === "card" && entry.card?.id === weapon.id);
+        expect(event, "the server accepted the actual equipment action").toBeTruthy();
+        const journey = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${event.id}"][data-public-card-journey-card-id="${weapon.id}"]`);
+        await expect(journey).toHaveCount(1, { timeout: 20_000 });
+        await expect.poll(() => page.evaluate(() => window.__ux3HotfixH4MutationApplied ?? null)).toBe(mode);
 
-      if (mode === "duplicate") {
-        await expect(page.locator(`[data-public-h4-event-id="${event.id}"]`)).toHaveCount(2);
-      } else if (mode === "disconnected") {
-        await expect(page.locator(`[data-public-card-announcement-event-id="${event.id}"]`)).toHaveCount(0);
-      } else if (mode === "wrong-owner") {
-        await expect(page.locator(`[data-public-card-announcement-event-id="${event.id}"]`)).toHaveAttribute("data-public-h4-owner", "WrongOwner");
-      } else if (mode === "wrong-event") {
-        await expect(page.locator(`[data-public-card-announcement-event-id="${event.id}"]`)).toHaveAttribute("data-public-h4-event-id", "wrong-event");
-      }
+        if (mode === "duplicate") {
+          await expect(page.locator(`[data-public-h4-event-id="${event.id}"]`)).toHaveCount(2);
+        } else if (mode === "disconnected") {
+          await expect(page.locator(`[data-public-card-announcement-event-id="${event.id}"]`)).toHaveCount(0);
+        } else if (mode === "wrong-owner") {
+          await expect(page.locator(`[data-public-card-announcement-event-id="${event.id}"]`)).toHaveAttribute("data-public-h4-owner", "WrongOwner");
+        } else if (mode === "wrong-event") {
+          await expect(page.locator(`[data-public-card-announcement-event-id="${event.id}"]`)).toHaveAttribute("data-public-h4-event-id", "wrong-event");
+        }
 
-      await expect.poll(async () => {
+        await expect.poll(async () => {
+          const trace = await page.evaluate(() => JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null"));
+          return trace?.entries?.some((entry) => entry.stage === "public-stage-reveal-first-paint"
+            && entry.data?.eventId === event.id && entry.data?.reason === "matching-h4-not-paint-enabled") ?? false;
+        }, { timeout: 15_000 }).toBe(true);
+        await page.waitForTimeout(350);
+        await expect(journey).toHaveAttribute("data-public-card-journey-phase", "reveal");
+        expect(await journey.getAttribute("data-public-card-journey-reveal-started-at")).toBeNull();
+        await assertNoRendererFailure(page, failures);
         const trace = await page.evaluate(() => JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null"));
-        return trace?.entries?.some((entry) => entry.stage === "public-stage-reveal-first-paint"
-          && entry.data?.eventId === event.id && entry.data?.reason === "matching-h4-not-paint-enabled") ?? false;
-      }, { timeout: 15_000 }).toBe(true);
-      await page.waitForTimeout(350);
-      await expect(journey).toHaveAttribute("data-public-card-journey-phase", "reveal");
-      expect(await journey.getAttribute("data-public-card-journey-reveal-started-at"))
-        .toBeNull();
-      await assertNoRendererFailure(page, failures);
-      const trace = await page.evaluate(() => JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null"));
-      expect(JSON.stringify(trace)).not.toContain(actor.token);
-      expect(JSON.stringify(trace)).not.toContain(privateCard.id);
+        expect(JSON.stringify(trace)).not.toContain(actor.token);
+        expect(JSON.stringify(trace)).not.toContain(privateCard.id);
+      } finally {
+        await page.close();
+      }
     });
   }
 });
