@@ -45,6 +45,7 @@ async function openPlayer(page, room, index, { trace = true } = {}) {
   }, { code: room.code, token: player.token, name: player.name, trace });
   await page.goto(`${API}/`);
   await expect(page.locator(".game-shell")).toBeVisible();
+  await expect(page.locator(".game-shell")).toHaveAttribute("data-current-action-actor-id", room.players[0].id);
   await expect(page.locator(`.local-player-dock[data-player-anchor="${player.id}"]`)).toBeVisible();
   return player;
 }
@@ -79,7 +80,7 @@ async function stateFor(request, room, player) {
   return response.json();
 }
 
-async function assertCommittedPhysicalJourney(page, event, physicalCard, actorName) {
+async function assertCommittedPhysicalJourney(page, event, physicalCard, actorName, { announcementActorName = actorName } = {}) {
   const journey = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${event.id}"][data-public-card-journey-card-id="${physicalCard.id}"]`);
   await expect(journey).toHaveCount(1, { timeout: 20_000 });
   await expect(journey).toBeVisible();
@@ -119,7 +120,7 @@ async function assertCommittedPhysicalJourney(page, event, physicalCard, actorNa
     }, event.id);
     throw new Error(`Physical Journey H4 did not reach visible delivery: ${JSON.stringify(diagnostic)}; ${error.message}`);
   }
-  await expect(h4).toContainText(actorName);
+  await expect(h4).toContainText(announcementActorName);
   await expect(page.locator(`[data-public-h4-event-id="${event.id}"]`)).toBeVisible();
   return journey;
 }
@@ -383,9 +384,24 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
   try {
     const attacker = await openPlayer(page, room, 0);
     const defender = await openPlayer(defenderPage, room, 1, { trace: false });
-    const played = await postAcceptedAction(request, room, attacker, {
-      action: "play_card", cardId: attack.id, targetId: defender.id,
+    const attackerDock = page.locator(`.local-player-dock[data-player-anchor="${attacker.id}"]`);
+    const attackCard = attackerDock.locator(`[data-hand-card-id="${attack.id}"] .game-card`);
+    await expect(attackCard).toBeEnabled();
+    await attackCard.click();
+    await page.getByRole("button", { name: `Select ${defender.name}`, exact: true }).click({ position: { x: 8, y: 8 } });
+    const confirmAttack = attackerDock.locator('[data-console-surface="local-operation"] button.primary');
+    await expect(confirmAttack).toBeEnabled();
+    const attackSubmission = page.waitForResponse((response) => response.url() === `${API}/api/rooms`
+      && response.request().method() === "POST"
+      && response.request().postDataJSON()?.action === "play_card"
+      && response.request().postDataJSON()?.cardId === attack.id);
+    await confirmAttack.click();
+    const attackResponse = await attackSubmission;
+    expect(attackResponse.ok()).toBeTruthy();
+    expect(attackResponse.request().postDataJSON()).toMatchObject({
+      action: "play_card", code: room.code, token: attacker.token, cardId: attack.id, targetId: defender.id,
     });
+    const played = await attackResponse.json();
     const rootEvent = played.room.timeline.find((event) => event.type === "card" && event.card?.id === attack.id);
     expect(rootEvent).toBeTruthy();
     await assertCommittedPhysicalJourney(page, rootEvent, attack, attacker.name);
@@ -470,8 +486,8 @@ test("real DrawTwo and Negation keep the public physical Journey and H4 through 
     expect(heldCounterWindow.ok()).toBeTruthy();
     const negationEvent = counterState.timeline.find((event) => event.type === "card" && event.card?.id === negation.id);
     expect(negationEvent).toBeTruthy();
-    await assertCommittedPhysicalJourney(page, negationEvent, negation, negator.name);
-    await assertCommittedPhysicalJourney(observerPage, negationEvent, negation, negator.name);
+    await assertCommittedPhysicalJourney(page, negationEvent, negation, negator.name, { announcementActorName: source.name });
+    await assertCommittedPhysicalJourney(observerPage, negationEvent, negation, negator.name, { announcementActorName: source.name });
     await assertNoRendererFailure(page, sourceFailures);
     await assertNoRendererFailure(observerPage, observerFailures);
 
@@ -541,9 +557,11 @@ test("real Equipment play renders its exact public claim, physical CardFace, H4,
 test("visible-H4 equipment holds fail closed for unsafe paint, identity, connection, or duplicates", async ({ browser, request }) => {
   test.setTimeout(180_000);
   const cases = ["hidden", "opacity-zero", "display-none", "hidden-ancestor", "disconnected", "duplicate", "wrong-owner", "wrong-event"];
+  const browserContext = await browser.newContext();
+  try {
   for (const [index, mode] of cases.entries()) {
     await test.step(mode, async () => {
-      const page = await browser.newPage();
+      const page = await browserContext.newPage();
       const weapon = card("ZhugeCrossbow", `ux3-hotfix-h4-${mode}`, "♣", "A");
       const privateCard = card("Peach", `ux3-hotfix-private-${mode}`, "♥", "9");
       try {
@@ -589,6 +607,9 @@ test("visible-H4 equipment holds fail closed for unsafe paint, identity, connect
         await page.close();
       }
     });
+  }
+  } finally {
+    await browserContext.close();
   }
 });
 
