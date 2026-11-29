@@ -187,6 +187,37 @@ test("PERF failure diagnostics keep partial sanitized samples and fixed failure 
   assert.doesNotMatch(JSON.stringify(parsed), /Bearer secret-value|rawError/i);
 });
 
+test("PERF diagnostics preserve fixed warmup stage failures without raw details", () => {
+  const records = [
+    {
+      type: "progress",
+      scenarioId: "P01",
+      reference: "UX2",
+      sourceSha: sha,
+      ordinal: 1,
+      step: "warmup_navigation",
+      durationMs: 81.5,
+    },
+    {
+      type: "failure",
+      scenarioId: "P01",
+      reference: "UX2",
+      sourceSha: sha,
+      ordinal: 1,
+      step: "warmup_navigation",
+      category: "browser_test_failed",
+      durationMs: 92.75,
+    },
+  ];
+  const parsed = parsePerfDiagnostics(records.map((record) => JSON.stringify(record)).join("\n"), {
+    reference: "UX2",
+    sourceSha: sha,
+  });
+  assert.deepEqual(parsed.map((record) => record.step), ["warmup_navigation", "warmup_navigation"]);
+  assert.equal(parsed[1].category, "browser_test_failed");
+  assert.doesNotMatch(JSON.stringify(parsed), /token|raw|body|error/i);
+});
+
 test("PERF failure diagnostics reject raw errors, unknown fields, and unpinned labels", () => {
   const failure = {
     type: "failure",

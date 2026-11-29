@@ -7,6 +7,8 @@ const DIAGNOSTIC_STEPS = new Set([
   "viewers_opened", "draw_observed", "attack_committed", "dodge_committed", "observer_opened",
   "shared_window_opened", "private_intents_verified", "public_commit_verified", "chooser_opened",
   "opaque_selection_checked", "rotation_complete", "choice_committed", "observation_complete", "sample_recorded",
+  "warmup_seed", "warmup_page_create", "warmup_navigation", "warmup_ready", "warmup_reload",
+  "warmup_reload_ready", "warmup_complete",
 ]);
 const DIAGNOSTIC_FAILURE_CATEGORIES = new Set(["browser_test_failed"]);
 const STATUS_KEYS = ["success", "redirect", "clientError", "serverError", "other"];

@@ -19,6 +19,20 @@ function appendDiagnostic(record) {
   appendFileSync(path, `${JSON.stringify(record)}\n`, "utf8");
 }
 
+function appendWarmupDiagnostic(type, step, startedAt) {
+  if (!PERF_REFERENCES.has(REFERENCE) || typeof SOURCE_SHA !== "string" || !PERF_SOURCE_SHA.test(SOURCE_SHA)) return;
+  appendDiagnostic({
+    type,
+    scenarioId: "P01",
+    reference: REFERENCE,
+    sourceSha: SOURCE_SHA,
+    ordinal: 1,
+    step,
+    ...(type === "failure" ? { category: "browser_test_failed" } : {}),
+    durationMs: Math.max(0, Number((performance.now() - startedAt).toFixed(3))),
+  });
+}
+
 function writeProgress(state, step) {
   state.step = step;
   appendDiagnostic({
@@ -381,8 +395,14 @@ function expectMeasuredWindow(startAt) {
 const recorder = new BrowserMetricsRecorder();
 
 test.beforeAll(async ({ browser }) => {
-  const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: 1, isMobile: false });
+  const startedAt = performance.now();
+  let step = "warmup_page_create";
+  appendWarmupDiagnostic("progress", step, startedAt);
+  let context;
   try {
+    context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: 1, isMobile: false });
+    step = "warmup_seed";
+    appendWarmupDiagnostic("progress", step, startedAt);
     const response = await context.request.post(`${API}/__test/seed-playing-game`, {
       data: {
         phase: "play",
@@ -402,15 +422,26 @@ test.beforeAll(async ({ browser }) => {
     await page.addInitScript(({ code, token, name }) => {
       localStorage.setItem("three-realms-session", JSON.stringify({ code, token, name }));
     }, { code: room.code, token: viewer.token, name: viewer.name });
+    step = "warmup_navigation";
+    appendWarmupDiagnostic("progress", step, startedAt);
     await page.goto(`${API}/`);
+    step = "warmup_ready";
+    appendWarmupDiagnostic("progress", step, startedAt);
     await page.waitForSelector(".game-shell", { state: "visible", timeout: 15_000 });
+    step = "warmup_reload";
+    appendWarmupDiagnostic("progress", step, startedAt);
     await page.reload();
+    step = "warmup_reload_ready";
+    appendWarmupDiagnostic("progress", step, startedAt);
     await page.waitForSelector(".game-shell", { state: "visible", timeout: 15_000 });
     await page.close();
+    step = "warmup_complete";
+    appendWarmupDiagnostic("progress", step, startedAt);
   } catch {
+    appendWarmupDiagnostic("failure", step, startedAt);
     throw new Error("UX3 performance warmup failed.");
   } finally {
-    await context.close();
+    await context?.close();
   }
 });
 
