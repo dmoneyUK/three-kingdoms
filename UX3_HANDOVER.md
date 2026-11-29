@@ -38,7 +38,21 @@ The page imports the implementation and directly re-exports `verifiedStauchnessC
 - New module direct-import proofs, component-boundary checks and existing discard proof tests: **17/17 passed**.
 - Full `npm run test:fast`: **736/736 passed** across 63 files.
 - Focused ESLint for the new module, changed tests and runner: passed. Full page lint still overflows in the existing `react-hooks/rules-of-hooks` analysis at line 3125; diagnostic lint with only that rule disabled reports 0 errors and the same seven hook-dependency warnings. No lint rule was changed. `git diff --check`: passed.
-- The initial FE-18B1 source commit is pending; **0 CI repair commits** used, with up to four available. Exact-SHA CI, D17 deployment, Worker version, and marker status are pending the push. The separate D22.14 P0 Journey correction remains outside this W1 unit.
+- FE-18B1 source commit `a4eb0132de9172ccc45360a5488ce410bae5a54d` is the one complete initial commit; **0 CI repair commits** and 0 transient retries were used. Its exact-SHA CI and D17 deployment passed. The separate D22.14 P0 Journey correction remains outside this W1 unit.
+
+## FE-18B1 exact-SHA CI and D17 deployment
+
+All five required jobs passed on `a4eb0132de9172ccc45360a5488ce410bae5a54d` in [run 46284886840](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46284886840):
+
+| Job | Job ID | Result / observed count |
+| --- | --- | --- |
+| UX3 staging config guard | `141415156332` | Passed; generated isolated config and unsafe-target guard passed |
+| Lint and fast tests | `141415156291` | Passed; full lint 0 errors / 29 warnings, build and shared-target guard passed; fast tests 736/736 (63 files) |
+| API tests | `141415155999` | Passed; shard 1 215/215 and shard 2 182/182 (397 total) |
+| Browser smoke | `141415156329` | Passed; 4/4 |
+| Deploy UX3 to shared Worker | `141416859991` | Passed; Worker/D1 target guard and root plus `/api/health` smoke passed |
+
+Deployment observed Worker `three-kingdoms`, D1 binding `three-kingdoms-db`, Worker Version ID `ba4f75ec-06fc-40ed-a555-7480f194c534`. The landing page had no build marker, so live page source-SHA attribution is unverified. No remote D1 migration step ran. CI warnings included 29 ESLint warnings (0 errors), GitHub Actions' Node.js 20 deprecation notice, and existing Node/toolchain and `react-test-renderer` deprecation/build notices; none failed a gate or were suppressed.
 
 ## FE-18A exact-SHA CI and D17 deployment
 
@@ -59,7 +73,7 @@ Deployment observed shared Worker `three-kingdoms`, D1 binding `three-kingdoms-d
 | Unit | Source SHA | Exact CI (five jobs) | Shared Worker version | Result / retirement evidence |
 | --- | --- | --- | --- | --- |
 | FE-18A | `f4b1095c3fc54630a4a80e4d67bda7240607f0d4` | [46282747647](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46282747647), 5/5 pass | `62a05697-0b4d-4bba-aa26-ccbbebe606ea` | 18 types/helpers moved with exact AST parity; old page declarations retired; no behavior/owner changes |
-| FE-18B1 | Pending source commit | Pending | Pending | 34 proof/helper declarations relocated with exact normalized source parity; local fast suite 736/736; exact-SHA CI/deploy pending |
+| FE-18B1 | `a4eb0132de9172ccc45360a5488ce410bae5a54d` | [46284886840](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46284886840), 5/5 pass | `ba4f75ec-06fc-40ed-a555-7480f194c534` | 34 proof/helper declarations relocated with exact normalized source parity; old page definitions retired; no behavior changes |
 | FE-18B2 | Not started | — | — | Queued within released W1 |
 | FE-18C1 | Not started | — | — | Queued within released W1 |
 | FE-18C2 | Not started | — | — | Queued within released W1 |
@@ -69,4 +83,4 @@ The required code SHA gate is the active `ux3` workflow's five jobs: staging gua
 
 ## Current resume point
 
-Commit the FE-18B1 implementation plus this pre-commit manifest, then push the source commit after verifying the latest remote tip. Require its exact-SHA five-job CI and D17 deployment; record actual job IDs, counts, warnings, Worker version and marker status in this Handover before starting FE-18B2. For each later unit, record exact-SHA CI, deployment, and symbol-retirement evidence before advancing. Stop for an evidenced blocker or exhausted repair budget; otherwise stop only after FE-18C3 for independent Manager review.
+Push this FE-18B1 CI/deployment Handover checkpoint, then re-read the latest D22.12 W1 contract together with any newer design addenda and start FE-18B2 on top of exact green SHA `a4eb0132de9172ccc45360a5488ce410bae5a54d`. For each later unit, record exact-SHA CI, deployment, and symbol-retirement evidence before advancing. Stop for an evidenced blocker or exhausted repair budget; otherwise stop only after FE-18C3 for independent Manager review.
