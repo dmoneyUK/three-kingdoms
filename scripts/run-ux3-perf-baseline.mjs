@@ -32,6 +32,8 @@ const PARITY_PATHS = new Set([
   ...A_FILES,
   "docs/UX3_DESIGN.md",
   "docs/UX3_AGENT_WORKFLOW.md",
+  // Verified docs-only task authority updates can postdate the pinned runtime candidate.
+  "docs/UX3_MANAGER_GUIDE.md",
 ]);
 const SHA = /^[0-9a-f]{40}$/;
 const UX2_BASELINE = "82de25990edc51e957a34ed3303005558ac5cbae";
