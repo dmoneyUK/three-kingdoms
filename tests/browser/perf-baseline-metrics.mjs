@@ -13,7 +13,9 @@ const DIAGNOSTIC_STEPS = new Set([
   "seat_two_intent_recorded", "target_window_opened", "empty_responses_passed", "sample_bodies_wait",
   "sample_bodies_ready", "sample_long_tasks_read", "sample_trace_read", "sample_heap_read",
   "attack_privacy_checked", "attack_selection_opened", "seat_four_intent_returned", "seat_two_intent_returned",
-  "target_action_read", "target_action_verified",
+  "target_action_read", "target_action_verified", "sample_bodies_timeout", "attack_confirmation_ready",
+  "seat_four_intent_accepted", "seat_four_intent_rejected", "seat_two_intent_accepted", "seat_two_intent_rejected",
+  "source_page_ready", "observer_page_ready",
 ]);
 const DIAGNOSTIC_FAILURE_CATEGORIES = new Set(["browser_test_failed"]);
 const PLAYWRIGHT_STAGES = new Set(["playwright_list", "playwright_tests"]);

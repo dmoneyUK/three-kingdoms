@@ -5,6 +5,7 @@ import { sanitizePerfSample } from "./perf-baseline-metrics.mjs";
 
 const API = "http://127.0.0.1:3137";
 const VIEWPORT = { width: 390, height: 844 };
+const BODY_READ_SETTLE_TIMEOUT_MS = 5_000;
 const REFERENCE = process.env.UX3_PERF_REFERENCE;
 const SOURCE_SHA = process.env.UX3_PERF_SOURCE_SHA;
 const CARD = (kind, id, suit = "♠", rank = "7") => ({ id, kind, suit, rank });
@@ -201,8 +202,16 @@ class BrowserMetricsRecorder {
   async sample({ scenarioId, ordinal, pages, primaryPage, startAt, actionToVisibleMs, browserActionCounts, driverActionCount, onProgress = () => {} }) {
     const pageStates = pages.map((page) => this.pages.get(page)).filter(Boolean);
     onProgress("sample_bodies_wait");
-    await Promise.all(pageStates.flatMap((state) => [...state.bodyReads]));
-    onProgress("sample_bodies_ready");
+    const pendingBodyReads = pageStates.flatMap((state) => [...state.bodyReads]);
+    let bodyReadTimeout;
+    const bodyReadsSettled = await Promise.race([
+      Promise.all(pendingBodyReads).then(() => true),
+      new Promise((resolvePromise) => {
+        bodyReadTimeout = setTimeout(() => resolvePromise(false), BODY_READ_SETTLE_TIMEOUT_MS);
+      }),
+    ]);
+    clearTimeout(bodyReadTimeout);
+    onProgress(bodyReadsSettled ? "sample_bodies_ready" : "sample_bodies_timeout");
     const observationSeconds = Math.max(0, (performance.now() - startAt) / 1000);
     const network = { get: emptyTraffic("get"), post: emptyTraffic("post") };
     for (const state of pageStates) {
@@ -605,6 +614,7 @@ test("P02 Draw, Attack, and Dodge preserve actual browser actions and public pro
     recordPerfStep(testInfo, "attack_selection_opened");
     const attackConfirm = attackerPage.locator(`.local-player-dock[data-player-anchor="${attacker.id}"] [data-console-surface="local-operation"] button.primary`);
     await expect(attackConfirm).toBeEnabled();
+    recordPerfStep(testInfo, "attack_confirmation_ready");
     const attackResponse = attackerPage.waitForResponse((response) => response.url() === `${API}/api/rooms`
       && response.request().method() === "POST"
       && response.request().postDataJSON()?.action === "play_card");
@@ -718,12 +728,14 @@ test("P03 shared Duel Negation keeps intents private until the first canonical c
       data: { action: "respond", code: room.code, token: room.players[3].token, providerId: "negation_card", cardId: seatFourNegation.id },
     });
     recordPerfStep(testInfo, "seat_four_intent_returned");
+    recordPerfStep(testInfo, seatFourIntent.ok() ? "seat_four_intent_accepted" : "seat_four_intent_rejected");
     expect(seatFourIntent.ok()).toBeTruthy();
     recordPerfStep(testInfo, "seat_four_intent_recorded");
     const seatTwoIntent = await request.post(`${API}/api/rooms`, {
       data: { action: "respond", code: room.code, token: room.players[1].token, providerId: "negation_card", cardId: seatTwoNegation.id },
     });
     recordPerfStep(testInfo, "seat_two_intent_returned");
+    recordPerfStep(testInfo, seatTwoIntent.ok() ? "seat_two_intent_accepted" : "seat_two_intent_rejected");
     expect(seatTwoIntent.ok()).toBeTruthy();
     recordPerfStep(testInfo, "seat_two_intent_recorded");
     driverActionCount += 2;
@@ -824,7 +836,9 @@ test("P04 private target-card choice keeps opaque keys private through confirmat
     const observerPage = observerSetup.page;
     const sourceActions = trackBrowserActions(sourcePage);
     const source = await openRoomPage(sourcePage, room, 0);
+    recordPerfStep(testInfo, "source_page_ready");
     await openRoomPage(observerPage, room, 2);
+    recordPerfStep(testInfo, "observer_page_ready");
     recordPerfStep(testInfo, "chooser_opened");
     const actorView = await roomView(request, room, 0);
     const observerView = await roomView(request, room, 2);
