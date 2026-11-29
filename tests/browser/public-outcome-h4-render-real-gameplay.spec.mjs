@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 const API = "http://127.0.0.1:3137";
+const rendererFailuresByPage = new WeakMap();
 
 const card = (kind, id, suit = "♠", rank = "7") => ({ id, kind, suit, rank });
 
@@ -51,8 +52,18 @@ async function openPlayer(page, room, index, { trace = true } = {}) {
 }
 
 function watchRendererFailures(page) {
-  const failures = { pageErrors: 0, boundaryErrors: 0 };
-  page.on("pageerror", () => { failures.pageErrors += 1; });
+  const failures = { pageErrors: 0, pageErrorDetails: [], boundaryErrors: 0 };
+  rendererFailuresByPage.set(page, failures);
+  page.on("pageerror", (error) => {
+    failures.pageErrors += 1;
+    if (failures.pageErrorDetails.length < 3) {
+      const safeMessage = String(error?.message ?? "unknown page error")
+        .replace(/https?:\/\/\S+/g, "[redacted-url]")
+        .replace(/\b[A-Za-z0-9_-]{32,}\b/g, "[redacted-token]")
+        .slice(0, 240);
+      failures.pageErrorDetails.push({ name: String(error?.name ?? "Error").slice(0, 80), message: safeMessage });
+    }
+  });
   page.on("console", (message) => {
     if (message.type() === "error" && message.text().includes("[GameRoom render failure]")) failures.boundaryErrors += 1;
   });
@@ -61,7 +72,7 @@ function watchRendererFailures(page) {
 
 async function assertNoRendererFailure(page, failures) {
   await expect(page.getByText("GAME SCREEN ERROR", { exact: true })).toHaveCount(0);
-  expect(failures.pageErrors).toBe(0);
+  expect(failures.pageErrors, JSON.stringify(failures.pageErrorDetails)).toBe(0);
   expect(failures.boundaryErrors).toBe(0);
   const lifecycleFailure = await page.evaluate(() => {
     try {
@@ -118,6 +129,7 @@ async function assertCommittedPhysicalJourney(page, event, physicalCard, actorNa
           })) ?? [],
       };
     }, event.id);
+    diagnostic.pageErrors = rendererFailuresByPage.get(page)?.pageErrorDetails ?? [];
     throw new Error(`Physical Journey H4 did not reach visible delivery: ${JSON.stringify(diagnostic)}; ${error.message}`);
   }
   await expect(h4).toContainText(announcementActorName);
@@ -592,10 +604,40 @@ test("visible-H4 equipment holds fail closed for unsafe paint, identity, connect
         }
 
         await expect.poll(async () => {
-          const trace = await page.evaluate(() => JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null"));
-          return trace?.entries?.some((entry) => entry.stage === "public-stage-reveal-first-paint"
-            && entry.data?.eventId === event.id && entry.data?.reason === "matching-h4-not-paint-enabled") ?? false;
-        }, { timeout: 15_000 }).toBe(true);
+          const diagnostic = await page.evaluate((eventId) => {
+            const trace = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null");
+            const journey = [...document.querySelectorAll(".public-card-journey-card")]
+              .find((element) => element.getAttribute("data-public-card-journey-event-id") === eventId);
+            const h4Copies = [...document.querySelectorAll("[data-public-h4-event-id]")]
+              .filter((element) => element.getAttribute("data-public-h4-event-id") === eventId)
+              .map((element) => ({
+                owner: element.getAttribute("data-public-h4-owner"),
+                delivery: element.getAttribute("data-public-card-announcement-delivery"),
+                visible: element.isConnected && element.getClientRects().length > 0
+                  && getComputedStyle(element).visibility !== "hidden" && Number(getComputedStyle(element).opacity) > 0,
+              }));
+            const revealFailures = trace?.entries?.filter((entry) => entry.stage === "public-stage-reveal-first-paint"
+              && entry.data?.eventId === eventId).slice(-6).map((entry) => ({
+              reason: entry.data?.reason ?? null,
+              h4Visible: entry.data?.h4Visible ?? null,
+              timerStatus: entry.data?.timerStatus ?? null,
+            })) ?? [];
+            return {
+              hasMatchingH4Failure: revealFailures.some((entry) => entry.reason === "matching-h4-not-paint-enabled"),
+              revealFailures,
+              journey: journey ? {
+                phase: journey.getAttribute("data-public-card-journey-phase"),
+                layoutPending: journey.getAttribute("data-public-card-journey-layout-pending"),
+                revealStarted: Boolean(journey.getAttribute("data-public-card-journey-reveal-started-at")),
+              } : null,
+              h4Copies,
+            };
+          }, event.id);
+          return {
+            ...diagnostic,
+            pageErrors: rendererFailuresByPage.get(page)?.pageErrorDetails ?? [],
+          };
+        }, { timeout: 15_000 }).toMatchObject({ hasMatchingH4Failure: true });
         await page.waitForTimeout(350);
         await expect(journey).toHaveAttribute("data-public-card-journey-phase", "reveal");
         expect(await journey.getAttribute("data-public-card-journey-reveal-started-at")).toBeNull();
@@ -674,7 +716,7 @@ test("real Green Dragon Blade Effect Frame waits for hidden-ancestor paint, then
     const hiddenAncestorTrace = await page.evaluate((eventId) => {
       const trace = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null");
       return trace?.entries?.filter((entry) => entry.stage === "public-stage-reveal-first-paint"
-        && entry.data?.eventId === eventId && entry.data?.reason === "frame-or-h4-public-identity-mismatch") ?? [];
+        && entry.data?.eventId === eventId && entry.data?.reason === "matching-h4-not-paint-enabled") ?? [];
     }, event.id);
     expect(hiddenAncestorTrace.length).toBeGreaterThan(0);
     const roundedFailureRect = hiddenAncestorTrace[0].data.frame;
