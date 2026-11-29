@@ -1187,7 +1187,7 @@ test("normalized malformed and unknown response states render safely", () => {
   assert.deepEqual(HERO_SKILL_RESPONSE_IDS["guan-yu"]["God of War"], ["guan_yu_red_card_attack"]);
   assert.deepEqual(HERO_SKILL_RESPONSE_IDS["zhao-yun"].Braveheart, ["zhao_yun_dodge_as_attack", "zhao_yun_attack_as_dodge"]);
   assert.deepEqual(HERO_SKILL_RESPONSE_IDS["zhen-ji"]["Empress Dowager"], ["zhen_ji_black_card_dodge"]);
-  assert.match(gameRoomSource, /setResponseProviderId\(selecting \? responseOption\?\.providerId/);
+  assert.match(gameRoomSource, /responseDraft\.toggleExplicitProvider\(responseOption\.providerId\)/);
 
   const luoshenPayload = {
     code: "SAFE-LUOSHEN-BUSY", status: "playing", maxPlayers: 4, isHost: false, isTestController: true, meId: "p1", myRole: "Rebel", myHeroOptions: [],

@@ -26,6 +26,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
 const gameRoomSource = pageSource.slice(pageSource.indexOf("export function GameRoom("));
 const hookSource = readFileSync(new URL("../app/interaction/use-ordinary-play-draft.ts", import.meta.url), "utf8");
+const responseDraftSource = readFileSync(new URL("../app/interaction/use-response-draft.ts", import.meta.url), "utf8");
 
 function scope(overrides = {}) {
   return {
@@ -289,7 +290,12 @@ test("GameRoom wires one scoped draft owner into response, trigger, rescue and o
   assert.match(hookSource, /const \[state, dispatch\] = useReducer\(reduceOrdinaryPlayDraft/);
   assert.match(hookSource, /sameOrdinaryPlayDraftScope\(previous\.value, scope\)/);
   assert.match(hookSource, /const lifecycleInput = getTargetLifecycleInput\(\)/);
-  assert.match(gameRoomSource, /const responseSelectedCardIds = responseSelectionMax === 1 \? selected \? \[selected\] : \[\] : serpentSelected/);
+  assert.match(gameRoomSource, /const responseDraft = useResponseDraft\(/, "response cost derivation has its own response controller");
+  assert.match(gameRoomSource, /responseSelectedCardIds,\s*responseSelectionComplete,\s*\}\s*= responseDraft/);
+  assert.doesNotMatch(gameRoomSource, /const responseSelectedCardIds = responseSelectionMax === 1 \? selected \? \[selected\] : \[\] : serpentSelected/, "response card IDs are no longer derived in GameRoom");
+  assert.match(responseDraftSource, /deriveResponseSelectedCardIds\(/);
+  assert.match(responseDraftSource, /currentSharedDraft\?\.selected\s*\?\?\s*""/);
+  assert.match(responseDraftSource, /currentSharedDraft\?\.serpentSelected\s*\?\?\s*\[\]/, "response cost IDs read the shared FE-12 selection directly");
   assert.match(gameRoomSource, /const triggerSelectedCardIds = triggerSelectionMax === 1 \? \(serpentSelected\.length \? serpentSelected : selected \? \[selected\] : \[\]\) : serpentSelected/);
   assert.match(gameRoomSource, /const card = room\.myHand\.find\(\(item\) => item\.id === selected\)/, "rescue and ordinary play read the same selected physical card");
   assert.match(gameRoomSource, /ordinaryPlayDraft\.isCurrentScope\(\).*ordinaryTurnActionAuthorized\("play_card"\)/s, "Confirm fails closed on stale draft scope");

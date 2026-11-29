@@ -28,6 +28,7 @@ const fastTests = [
   "tests/hand-choice-selection.test.mjs",
   "tests/ordinary-turn-action.test.mjs",
   "tests/ordinary-play-draft.test.mjs",
+  "tests/response-draft.test.mjs",
   "tests/shared-response-window.test.mjs",
   "tests/shared-response-commit.test.mjs",
   "tests/room-safety-render.test.mjs",
