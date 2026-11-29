@@ -84,6 +84,7 @@ import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionVi
 import { RoomSessionStore, useRoomSessionSelector } from "./room-session/room-session-store";
 import { endTurnConfirmationScopeFor, useEndTurnConfirmation } from "./interaction/end-turn-confirmation";
 import { useActiveSkillDraftController } from "./interaction/active-skill-draft";
+import { useTargetCardDraft } from "./interaction/use-target-card-draft";
 import {
   deriveOrdinaryTargetEligibilityActionAvailable,
   ordinaryPlayTargetModeKey,
@@ -4702,13 +4703,9 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
   const responseProviderClearRef = useRef<() => void>(() => {});
   const clearResponseProvider = useCallback(() => responseProviderClearRef.current(), []);
   const optimisticallyPresentedCards = useRef(new Set<string>());
-  const [targetCardIndex, setTargetCardIndex] = useState<number | null>(null);
-  const [targetCardZone, setTargetCardZone] = useState<"hand" | "equipment" | "judgement" | "">("");
-  const [targetCardId, setTargetCardId] = useState("");
   const [triggerSelectedKeys, setTriggerSelectedKeys] = useState<string[]>([]);
   const targetCardPickerDraftScopeRef = useRef("");
   const stauchnessChoiceSelectionIdentityRef = useRef("");
-  const targetCardSubmissionRef = useRef("");
   const targetCardPickerSubmissionRef = useRef("");
   const triggerChoiceSubmissionRef = useRef("");
   const [triggerChoice, setTriggerChoice] = useState("");
@@ -6134,10 +6131,37 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       judgementCards: pendingTargetCardPublicTarget.judgementCards,
     }
     : null;
-  const pendingTargetCardSelectedKey = targetCardZone === "hand" && targetCardIndex !== null
-    ? `hand:${targetCardIndex}`
-    : targetCardId;
-  const pendingTargetCardSelectedKeys = pendingTargetCardSelectedKey ? [pendingTargetCardSelectedKey] : [];
+  const targetCardDraft = useTargetCardDraft({
+    scope: {
+      roomCode: room.code,
+      viewerId: room.meId,
+      actionRevision: room.actionRevision ?? "",
+      turnSeat: room.turnSeat,
+      phase: room.phase,
+      targetId: room.pendingTargetCard?.targetId ?? "",
+      actionKind: room.currentAction?.kind ?? "",
+      actorId: room.currentAction?.actorId ?? null,
+      pendingActorId: room.pendingTargetCard?.actorId ?? null,
+    },
+    currentAction: room.currentAction,
+    canChooseTargetCard,
+    busy,
+    target: pendingTargetCardSelectableTarget ? {
+      id: pendingTargetCardSelectableTarget.id,
+      alive: pendingTargetCardSelectableTarget.alive,
+      handCount: pendingTargetCardSelectableTarget.handCount,
+      equipmentCardIds: pendingTargetCardSelectableTarget.equipmentCards.map((card) => card.id),
+      judgementCardIds: pendingTargetCardSelectableTarget.judgementCards.map((card) => card.id),
+    } : null,
+    eligibleKeys: pendingTargetCardProjection && pendingTargetCardProjection.targetId === room.pendingTargetCard?.targetId
+      ? pendingTargetCardProjection.eligibleKeys
+      : [],
+    availabilityIdentity: pendingTargetCardAvailabilityKey,
+    eligibilityIdentity: pendingTargetCardProjectionKey,
+    onAction,
+  });
+  const pendingTargetCardSelectedKeys = targetCardDraft.selectedKeys;
+  const pendingTargetCardSelectionComplete = targetCardDraft.selectionComplete;
   const pendingTargetCardPoolZones: TargetCardPoolZone[] = pendingTargetCardSelectableSelection && pendingTargetCardSelectableTarget
     && supportsAuthoritativeTargetCardSelection(pendingTargetCardSelectableSelection, pendingTargetCardSelectableTarget)
     ? (() => {
@@ -6244,54 +6268,6 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     setTriggerSelectedKeys([]);
     setTriggerChoice("");
     activeSkillDraftController.clear();
-  };
-  const clearPendingTargetCardSelection = () => {
-    setTargetCardIndex(null); setTargetCardZone(""); setTargetCardId("");
-    targetCardSubmissionRef.current = "";
-  };
-  const togglePendingTargetCardSelection = (key: string) => {
-    if (!pendingTargetCardSelectableSelection?.eligibleKeys.includes(key)) return;
-    if (pendingTargetCardSelectedKeys.includes(key)) {
-      clearPendingTargetCardSelection();
-      return;
-    }
-    const handPosition = /^hand:(0|[1-9]\d*)$/.exec(key);
-    if (handPosition) {
-      setTargetCardZone("hand"); setTargetCardIndex(Number(handPosition[1])); setTargetCardId("");
-      return;
-    }
-    if (pendingTargetCardSelectableTarget?.equipmentCards.some((card) => card.id === key)) {
-      setTargetCardZone("equipment"); setTargetCardId(key); setTargetCardIndex(null);
-      return;
-    }
-    if (pendingTargetCardSelectableTarget?.judgementCards.some((card) => card.id === key)) {
-      setTargetCardZone("judgement"); setTargetCardId(key); setTargetCardIndex(null);
-    }
-  };
-  const pendingTargetCardSelectionComplete = Boolean(
-    canChooseTargetCard && pickerTarget && targetCardZone &&
-    (targetCardZone === "hand" ? targetCardIndex !== null && targetCardIndex >= 0 && targetCardIndex < pickerTarget.handCount :
-      targetCardId && (targetCardZone === "equipment" ? pickerTarget.equipmentCards.some((card) => card.id === targetCardId) : pickerTarget.judgementCards.some((card) => card.id === targetCardId))),
-  );
-  const confirmPendingTargetCard = async (projectedEligibleKeys?: readonly string[]) => {
-    const selectedKey = targetCardZone === "hand" && targetCardIndex !== null ? `hand:${targetCardIndex}` : targetCardId;
-    if (!pendingTargetCardSelectionComplete || projectedEligibleKeys && !projectedEligibleKeys.includes(selectedKey) || busy || !room.pendingTargetCard) return;
-    const payload = { targetCardZone, ...(targetCardZone === "hand" ? { targetCardIndex } : { targetCardId }) };
-    const submissionKey = `${room.actionRevision ?? ""}|${room.pendingTargetCard.targetId}|${JSON.stringify(payload)}`;
-    if (targetCardSubmissionRef.current === submissionKey) return;
-    targetCardSubmissionRef.current = submissionKey;
-    const accepted = await onAction("choose_target_card", payload);
-    if (!accepted) targetCardSubmissionRef.current = "";
-  };
-  const submitPendingTargetCardPicker = (keys: string[]) => {
-    if (
-      keys.length !== 1
-      || keys[0] !== pendingTargetCardSelectedKey
-      || !pendingTargetCardSelectableSelection?.eligibleKeys.includes(keys[0])
-      || room.currentAction?.kind !== "target_card"
-      || !canUseAction(room.currentAction, "choose_target_card")
-    ) return;
-    void confirmPendingTargetCard(pendingTargetCardSelectableSelection.eligibleKeys);
   };
   const cancelTargetCardPicker = () => {
     if (busy || presentationBusy && !responseDecisionReady) return;
@@ -7153,7 +7129,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
   }, [closeCardDetails, closeHeroDetails, room.code, room.meId]);
   useEffect(() => { if (!visibleInfoCard && !infoHero && !expandedOpponentId) return; const close = (event: KeyboardEvent) => { if (event.key !== "Escape") return; if (visibleInfoCard) { closeCardDetails(); return; } if (infoHero) { closeHeroDetails(); return; } if (nestedInspectorCardDetailDismissRef.current?.()) return; closeOpponentInspection(); }; window.addEventListener("keydown", close); return () => window.removeEventListener("keydown", close); }, [visibleInfoCard, infoHero, expandedOpponentId, closeCardDetails, closeHeroDetails, closeOpponentInspection]);
   useEffect(() => { heroInfoReturnFocusRef.current = null; const timer = setTimeout(() => setInfoHero(null), 0); return () => clearTimeout(timer); }, [room.code, room.meId]);
-  useEffect(() => { const timer = setTimeout(() => { setTargetCardIndex(null); setTargetCardZone(""); setTargetCardId(""); setDiscardSelected([]); }, 0); return () => clearTimeout(timer); }, [room.code, room.turnSeat, room.phase, room.meId]);
+  useEffect(() => { const timer = setTimeout(() => { setDiscardSelected([]); }, 0); return () => clearTimeout(timer); }, [room.code, room.turnSeat, room.phase, room.meId]);
   useEffect(() => {
     if (stauchnessChoiceSelectionIdentityRef.current === stauchnessChoiceSelectionIdentity) return;
     stauchnessChoiceSelectionIdentityRef.current = stauchnessChoiceSelectionIdentity;
@@ -7162,7 +7138,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
   // A response may advance to another decision without changing the turn,
   // phase, or acting seat. The authoritative revision identifies that new
   // decision and prevents a previous provider/cost from leaking into it.
-  useEffect(() => { const timer = setTimeout(() => { setTargetCardIndex(null); setTargetCardZone(""); setTargetCardId(""); setTriggerSelectedKeys([]); setTriggerChoice(""); targetCardSubmissionRef.current = ""; targetCardPickerSubmissionRef.current = ""; triggerChoiceSubmissionRef.current = ""; }, 0); return () => clearTimeout(timer); }, [room.actionRevision]);
+  useEffect(() => { const timer = setTimeout(() => { setTriggerSelectedKeys([]); setTriggerChoice(""); targetCardPickerSubmissionRef.current = ""; triggerChoiceSubmissionRef.current = ""; }, 0); return () => clearTimeout(timer); }, [room.actionRevision]);
   useEffect(() => {
     if (!submittedTargetPreview) return;
     const presentationUnchanged = presentationViewKey(clientPresentation) === submittedTargetPreview.presentationKey;
@@ -7174,28 +7150,6 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     }, 0);
     return () => clearTimeout(timer);
   }, [submittedTargetPreview, clientPresentation, room.actionRevision, room.currentAction]);
-  useEffect(() => {
-    if (!canChooseTargetCard || !pickerTarget) return;
-    const valid = targetCardZone === "hand"
-      ? targetCardIndex !== null && targetCardIndex >= 0 && targetCardIndex < pickerTarget.handCount
-      : targetCardZone === "equipment"
-        ? Boolean(targetCardId && pickerTarget.equipmentCards.some((card) => card.id === targetCardId))
-        : targetCardZone === "judgement"
-          ? Boolean(targetCardId && pickerTarget.judgementCards.some((card) => card.id === targetCardId))
-          : false;
-    if (valid) return;
-    if (targetCardZone || targetCardIndex !== null || targetCardId) {
-      const timer = setTimeout(clearPendingTargetCardSelection, 0);
-      return () => clearTimeout(timer);
-    }
-  }, [canChooseTargetCard, pendingTargetCardAvailabilityKey, pickerTarget, targetCardZone, targetCardIndex, targetCardId]);
-  useEffect(() => {
-    if (!canChooseTargetCard || !pendingTargetCardProjection) return;
-    const selectedKey = targetCardZone === "hand" && targetCardIndex !== null ? `hand:${targetCardIndex}` : targetCardId;
-    if (!selectedKey || pendingTargetCardProjection.eligibleKeys.includes(selectedKey)) return;
-    const timer = setTimeout(clearPendingTargetCardSelection, 0);
-    return () => clearTimeout(timer);
-  }, [canChooseTargetCard, pendingTargetCardProjectionKey, pendingTargetCardProjection, targetCardZone, targetCardIndex, targetCardId]);
   useEffect(() => {
     if (!targetCardPickerSelectionKey) return;
     const timer = setTimeout(() => {
@@ -12746,8 +12700,8 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
           disabled={busy || !canUseAction(room.currentAction, "choose_target_card")}
           confirmDisabled={busy || !pendingTargetCardSelectionComplete || !canUseAction(room.currentAction, "choose_target_card")}
           error={error}
-          onToggle={togglePendingTargetCardSelection}
-          onConfirm={() => submitPendingTargetCardPicker(pendingTargetCardSelectedKeys)}
+          onToggle={targetCardDraft.toggleKey}
+          onConfirm={() => targetCardDraft.submitKeys(pendingTargetCardSelectedKeys)}
           onInfo={(card, trigger) => openCardDetails(card, "public-zone", trigger)}
         />
       </BattlefieldChoiceStage>}
@@ -12836,13 +12790,13 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
                 }
                 setLocalPlayTargetNotice(null);
                 setTarget(player.id);
-                setTargetCardIndex(null);
+                targetCardDraft.clearIndex();
                 openOpponentInspection(player.id, trigger);
                 return;
               }
               setLocalPlayTargetNotice(null);
               if (borrowedSwordTargetSelectionActive) chooseBorrowedSwordTarget(player.id);
-              else { setTarget(player.id); setTargetCardIndex(null); }
+              else { setTarget(player.id); targetCardDraft.clearIndex(); }
               if (!daqiaoDeflectionSelectionActive) openOpponentInspection(player.id, trigger);
             }}
             onInspect={(trigger) => toggleOpponentInspection(player.id, trigger)}
@@ -12851,7 +12805,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
               setPrivateDrawPresentation({ playerId, cards: [], transferIds: [], normalDraw: null });
               setHarvestDraft(null);
               setInspectOnlyHandCardId("");
-              setSelected(""); setTargetIds([]); setTargetCardIndex(null); setTargetCardZone(""); setTargetCardId("");
+              setSelected(""); setTargetIds([]); targetCardDraft.clearSelection();
               setSerpentSelected([]); setTriggerSelectedKeys([]); setTriggerChoice("");
               closeCardDetails(false); closeHeroDetails(false); closeOpponentInspection(false);
               void onSwitchTestViewer(playerId).finally(() => setPrivateStealViewerSwitchPending(false));
@@ -12937,7 +12891,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       {infoHero && me && <HeroDetailsPreview hero={infoHero} onClose={closeHeroDetails} returnFocusTo={heroInfoReturnFocusRef.current} />}
     </section>
     <footer className="play-command">
-    <LocalPlayerDock player={me} hero={localHero} selfTargetable={localDockSelfTargetable} selfTargetSelected={localDockSelfTargetSelected} onSelfTarget={() => { closeOpponentInspection(false); setTarget(room.meId); setTargetCardIndex(null); }} isGroupPreview={groupScopePreview.affectedPlayerIds.includes(room.meId)} interactionRoles={projectInteractionSeatRoles(clientPresentation, room.meId)} onHeroInfo={openHeroDetails} onInfoCard={(card, trigger) => openCardDetails(card, "public-zone", trigger)} equipmentSelection={localEquipmentSelection} hiddenCardIds={judgementInFlight} equipmentArrivalPendingIds={pendingEquipmentArrivalCardIds} attackResponsePrompt={Boolean(rootAction?.action === "ATTACK" && rootActionCardFace && rootAction.targetId === room.meId && room.currentAction?.kind === "response" && room.currentAction.requirement === "dodge" && room.currentAction.actorId === room.meId && canUseAction(room.currentAction, "respond"))} preserveGuidanceHeight={Boolean(activeAttackHitSettlement || attackHitSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeGroupSettlement || clientPresentation.groupSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeBumperHarvestSettlement || clientPresentation.bumperHarvestSettlements.some((proof) => !processedEventIds.has(proof.eventId)))}
+    <LocalPlayerDock player={me} hero={localHero} selfTargetable={localDockSelfTargetable} selfTargetSelected={localDockSelfTargetSelected} onSelfTarget={() => { closeOpponentInspection(false); setTarget(room.meId); targetCardDraft.clearIndex(); }} isGroupPreview={groupScopePreview.affectedPlayerIds.includes(room.meId)} interactionRoles={projectInteractionSeatRoles(clientPresentation, room.meId)} onHeroInfo={openHeroDetails} onInfoCard={(card, trigger) => openCardDetails(card, "public-zone", trigger)} equipmentSelection={localEquipmentSelection} hiddenCardIds={judgementInFlight} equipmentArrivalPendingIds={pendingEquipmentArrivalCardIds} attackResponsePrompt={Boolean(rootAction?.action === "ATTACK" && rootActionCardFace && rootAction.targetId === room.meId && room.currentAction?.kind === "response" && room.currentAction.requirement === "dodge" && room.currentAction.actorId === room.meId && canUseAction(room.currentAction, "respond"))} preserveGuidanceHeight={Boolean(activeAttackHitSettlement || attackHitSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeGroupSettlement || clientPresentation.groupSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeBumperHarvestSettlement || clientPresentation.bumperHarvestSettlements.some((proof) => !processedEventIds.has(proof.eventId)))}
       heroSkillControl={
         <section className="hero-skills local-hero-skills" data-hero-id={localHero?.id ?? undefined} aria-label="Available hero skills">
           {heroSkillButtons.map((skill) => skill.passive
@@ -13035,7 +12989,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
               else if (activeSkillSelection) toggleActiveSkillCardSelection(item.id);
               else if (costSelection) setSerpentSelected((ids) => ids.includes(item.id) ? ids.filter((id) => id !== item.id) : ids.length < responseSelectionLimit ? [...ids, item.id] : ids);
               else { setSelected((id) => id === item.id ? "" : item.id); setTarget(""); }
-              setTargetCardIndex(null);
+              targetCardDraft.clearIndex();
             };
             const renderHandCard = (item: Card, index: number) => {
               const definition = cardDefinition(item.kind);
