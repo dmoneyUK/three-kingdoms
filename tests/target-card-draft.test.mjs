@@ -19,6 +19,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
 const gameRoomSource = pageSource.slice(pageSource.indexOf("export function GameRoom("));
+const targetCardPickerSource = readFileSync(new URL("../app/components/game/choices/target-card-picker.tsx", import.meta.url), "utf8");
 const hookSource = readFileSync(new URL("../app/interaction/use-target-card-draft.ts", import.meta.url), "utf8");
 
 function scope(overrides = {}) {
@@ -195,7 +196,7 @@ test("mandatory empty selection stays disabled while optional empty selection re
   const pendingPicker = gameRoomSource.slice(pickerStart, pickerEnd);
   assert.match(pendingPicker, /confirmDisabled=\{busy \|\| !pendingTargetCardSelectionComplete/);
   assert.doesNotMatch(pendingPicker, /skipAction=/, "mandatory pending target-card choice does not acquire an optional skip control");
-  assert.match(gameRoomSource, /skipAction=\{canDecline \?/ , "other optional decisions retain their existing decline/skip path");
+  assert.match(targetCardPickerSource, /skipAction=\{canDecline \?/ , "optional trigger target-card decisions retain their existing decline/skip path");
 });
 
 test("toggle, deselect, reselect, and clear-index adapter preserve one discriminated selection", () => {
