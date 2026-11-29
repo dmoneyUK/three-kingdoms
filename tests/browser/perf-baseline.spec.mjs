@@ -198,9 +198,11 @@ class BrowserMetricsRecorder {
     });
   }
 
-  async sample({ scenarioId, ordinal, pages, primaryPage, startAt, actionToVisibleMs, browserActionCounts, driverActionCount }) {
+  async sample({ scenarioId, ordinal, pages, primaryPage, startAt, actionToVisibleMs, browserActionCounts, driverActionCount, onProgress = () => {} }) {
     const pageStates = pages.map((page) => this.pages.get(page)).filter(Boolean);
+    onProgress("sample_bodies_wait");
     await Promise.all(pageStates.flatMap((state) => [...state.bodyReads]));
+    onProgress("sample_bodies_ready");
     const observationSeconds = Math.max(0, (performance.now() - startAt) / 1000);
     const network = { get: emptyTraffic("get"), post: emptyTraffic("post") };
     for (const state of pageStates) {
@@ -224,6 +226,7 @@ class BrowserMetricsRecorder {
     }
 
     const longTaskValues = await Promise.all(pages.map((page) => page.evaluate(() => window.__ux3PerfLongTasks ?? null)));
+    onProgress("sample_long_tasks_read");
     const allLongTaskValuesAvailable = longTaskValues.length > 0 && longTaskValues.every((value) => value?.supported === true);
     const longTasks = allLongTaskValuesAvailable
       ? {
@@ -247,11 +250,13 @@ class BrowserMetricsRecorder {
         acceptedPublications: entries === null ? null : entries.filter((entry) => entry?.stage === "room-action-published").length,
       };
     })));
+    onProgress("sample_trace_read");
     const allTracesAvailable = signalValues.length > 0 && signalValues.every((value) => value.publicationTraceAvailable);
     const primarySignals = await primaryPage.evaluate(() => {
       const bytes = Number(window.performance?.memory?.usedJSHeapSize);
       return Number.isFinite(bytes) && bytes >= 0 ? bytes : null;
     });
+    onProgress("sample_heap_read");
     const existingSignals = {
       publicationTraceAvailable: allTracesAvailable,
       acceptedPublications: allTracesAvailable ? signalValues.reduce((sum, value) => sum + value.acceptedPublications, 0) : null,
@@ -534,6 +539,7 @@ test("P01 startup and rejoin use one six-seat lobby and one seeded four-seat gam
     actionToVisibleMs,
     browserActionCounts,
     driverActionCount: 0,
+    onProgress: (step) => recordPerfStep(testInfo, step),
   });
   recordPerfStep(testInfo, "sample_collection_completed");
   logSample(sample);
@@ -593,8 +599,10 @@ test("P02 Draw, Attack, and Dodge preserve actual browser actions and public pro
     recordPerfStep(testInfo, "attack_card_ready");
     expect(await attackerPage.locator(".game-shell").innerHTML()).not.toContain(defense.id);
     expect(await observerPage.locator(".game-shell").innerHTML()).not.toContain(defense.id);
+    recordPerfStep(testInfo, "attack_privacy_checked");
     await attackCard.click();
     await attackerPage.getByRole("button", { name: `Select ${target.name}`, exact: true }).click();
+    recordPerfStep(testInfo, "attack_selection_opened");
     const attackConfirm = attackerPage.locator(`.local-player-dock[data-player-anchor="${attacker.id}"] [data-console-surface="local-operation"] button.primary`);
     await expect(attackConfirm).toBeEnabled();
     const attackResponse = attackerPage.waitForResponse((response) => response.url() === `${API}/api/rooms`
@@ -654,6 +662,7 @@ test("P02 Draw, Attack, and Dodge preserve actual browser actions and public pro
         chooseTargetCard: browserActions[0].chooseTargetCard + browserActions[1].chooseTargetCard + browserActions[2].chooseTargetCard,
       },
       driverActionCount: 0,
+      onProgress: (step) => recordPerfStep(testInfo, step),
     }));
     recordPerfStep(testInfo, "sample_recorded");
   } finally {
@@ -708,11 +717,13 @@ test("P03 shared Duel Negation keeps intents private until the first canonical c
     const seatFourIntent = await request.post(`${API}/api/rooms`, {
       data: { action: "respond", code: room.code, token: room.players[3].token, providerId: "negation_card", cardId: seatFourNegation.id },
     });
+    recordPerfStep(testInfo, "seat_four_intent_returned");
     expect(seatFourIntent.ok()).toBeTruthy();
     recordPerfStep(testInfo, "seat_four_intent_recorded");
     const seatTwoIntent = await request.post(`${API}/api/rooms`, {
       data: { action: "respond", code: room.code, token: room.players[1].token, providerId: "negation_card", cardId: seatTwoNegation.id },
     });
+    recordPerfStep(testInfo, "seat_two_intent_returned");
     expect(seatTwoIntent.ok()).toBeTruthy();
     recordPerfStep(testInfo, "seat_two_intent_recorded");
     driverActionCount += 2;
@@ -756,6 +767,7 @@ test("P03 shared Duel Negation keeps intents private until the first canonical c
       actionToVisibleMs,
       browserActionCounts: { create: 0, draw: 0, playCard: 0, respond: 0, chooseTargetCard: 0 },
       driverActionCount,
+      onProgress: (step) => recordPerfStep(testInfo, step),
     }));
     recordPerfStep(testInfo, "sample_recorded");
   } finally {
@@ -797,7 +809,9 @@ test("P04 private target-card choice keeps opaque keys private through confirmat
   const driverActionCount = 1 + await passEmptyResponses(request, room);
   recordPerfStep(testInfo, "empty_responses_passed");
   const pendingView = await roomView(request, room, 0);
+  recordPerfStep(testInfo, "target_action_read");
   expect(pendingView.currentAction?.kind).toBe("target_card");
+  recordPerfStep(testInfo, "target_action_verified");
 
   const contexts = [];
   const actionToVisibleMs = [];
@@ -895,6 +909,7 @@ test("P04 private target-card choice keeps opaque keys private through confirmat
       actionToVisibleMs,
       browserActionCounts: sourceActions,
       driverActionCount,
+      onProgress: (step) => recordPerfStep(testInfo, step),
     }));
     recordPerfStep(testInfo, "sample_recorded");
   } finally {

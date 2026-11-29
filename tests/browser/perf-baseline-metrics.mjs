@@ -10,7 +10,10 @@ const DIAGNOSTIC_STEPS = new Set([
   "warmup_seed", "warmup_page_create", "warmup_navigation", "warmup_ready", "warmup_reload",
   "warmup_reload_ready", "warmup_complete", "sample_collection_started", "sample_collection_completed",
   "attack_card_visible", "attack_card_ready", "window_views_verified", "seat_four_intent_recorded",
-  "seat_two_intent_recorded", "target_window_opened", "empty_responses_passed",
+  "seat_two_intent_recorded", "target_window_opened", "empty_responses_passed", "sample_bodies_wait",
+  "sample_bodies_ready", "sample_long_tasks_read", "sample_trace_read", "sample_heap_read",
+  "attack_privacy_checked", "attack_selection_opened", "seat_four_intent_returned", "seat_two_intent_returned",
+  "target_action_read", "target_action_verified",
 ]);
 const DIAGNOSTIC_FAILURE_CATEGORIES = new Set(["browser_test_failed"]);
 const PLAYWRIGHT_STAGES = new Set(["playwright_list", "playwright_tests"]);
