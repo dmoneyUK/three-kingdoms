@@ -10,7 +10,7 @@ import {
   publicH4WidthLimit,
   type PublicH4Segment,
 } from "../../../game/public-h4-copy";
-import { fixedUpperHistoryAnnouncementAnchor } from "../../public-upper-anchor";
+import { fixedPublicH4Band, fixedUpperHistoryAnnouncementAnchor } from "../../public-upper-anchor";
 import { tableLocalPublicCorridorWidth } from "../../public-corridor";
 import type { PublicInteractionNarration } from "../../../game/public-activity";
 import {

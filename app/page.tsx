@@ -12078,13 +12078,10 @@ function PublicSettlementCardResult({ result }: { result: PublicSettlementCardRe
         && document.visibilityState === "visible" && style?.display !== "none" && style?.visibility !== "hidden"
         && Number(style?.opacity ?? 0) > 0.01 && bounds && bounds.width > 0 && bounds.height > 0
         && bounds.left >= 0 && bounds.top >= 0 && bounds.right <= window.innerWidth && bounds.bottom <= window.innerHeight);
-      if (!visible) previousFrameAt = null;
-      else {
-        if (!markedSeen) {
-          markPrivateStealResultSeen(scope);
-          markedSeen = true;
-          return;
-        }
+      if (visible && !markedSeen) {
+        markPrivateStealResultSeen(scope);
+        markedSeen = true;
+        return;
       }
       frame = window.requestAnimationFrame(markWhenFirstVisible);
     };

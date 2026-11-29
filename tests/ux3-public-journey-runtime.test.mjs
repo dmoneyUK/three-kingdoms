@@ -362,36 +362,143 @@ test("effect-frame target identity fails closed for room, root, viewer, event, o
   }), false, "a missing or mismatched painted identity cannot start or retire the reveal clock");
 });
 
+function diagnosticIdentifier(source, diagnostic) {
+  const start = diagnostic.start ?? 0;
+  let found = null;
+  const visit = (node) => {
+    if (node.getStart(source) > start || node.end <= start) return;
+    if (ts.isIdentifier(node)) {
+      found = node;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
+
+function diagnosticIsTypeOnlyReference(source, identifier) {
+  const within = (outer, inner) => Boolean(outer
+    && outer.getStart(source) <= inner.getStart(source) && outer.end >= inner.end);
+  for (let ancestor = identifier.parent; ancestor; ancestor = ancestor.parent) {
+    if (ts.isTypeQueryNode(ancestor) && within(ancestor.exprName, identifier)) return false;
+    if (ts.isExpressionWithTypeArguments(ancestor)) {
+      const heritage = ancestor.parent;
+      const declaration = heritage?.parent;
+      if (ts.isHeritageClause(heritage) && heritage.token === ts.SyntaxKind.ExtendsKeyword
+        && (ts.isClassDeclaration(declaration) || ts.isClassExpression(declaration))) {
+        return !within(ancestor.expression, identifier);
+      }
+    }
+    if (ts.isTypeNode(ancestor)) return true;
+    if (ts.isAsExpression(ancestor) && within(ancestor.type, identifier)) return true;
+    if (ts.isTypeAssertionExpression(ancestor) && within(ancestor.type, identifier)) return true;
+    if (ts.isSatisfiesExpression(ancestor) && within(ancestor.type, identifier)) return true;
+  }
+  return false;
+}
+
+test("runtime binding diagnostic classification respects TypeScript AST positions", () => {
+  const source = ts.createSourceFile("binding-positions.ts", `
+    type TypeName = MissingTypeName;
+    type ValueQuery = typeof MissingTypeQuery;
+    interface TypeHeritage extends MissingInterfaceBase {}
+    class RuntimeHeritage extends MissingClassBase {}
+    class TypeImplementation implements MissingImplementationType {}
+    const cast = value as MissingCastType;
+  `, ts.ScriptTarget.Latest, true);
+  const identifiers = new Map();
+  const visit = (node) => {
+    if (ts.isIdentifier(node) && node.text.startsWith("Missing")) identifiers.set(node.text, node);
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  assert.equal(diagnosticIsTypeOnlyReference(source, identifiers.get("MissingTypeName")), true);
+  assert.equal(diagnosticIsTypeOnlyReference(source, identifiers.get("MissingInterfaceBase")), true);
+  assert.equal(diagnosticIsTypeOnlyReference(source, identifiers.get("MissingImplementationType")), true);
+  assert.equal(diagnosticIsTypeOnlyReference(source, identifiers.get("MissingCastType")), true);
+  assert.equal(diagnosticIsTypeOnlyReference(source, identifiers.get("MissingTypeQuery")), false,
+    "type queries resolve a value-space name and are not blanket-ignored");
+  assert.equal(diagnosticIsTypeOnlyReference(source, identifiers.get("MissingClassBase")), false,
+    "a class extends expression executes at runtime and is not blanket-ignored");
+});
+
+test("retained PAC signature and shared trace use the same client-space rectangle", () => {
+  const file = path.resolve(process.cwd(), "app/public-activity-chip.tsx");
+  const source = ts.createSourceFile(file, ts.sys.readFile(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let signatureTop = null;
+  let tracedRect = null;
+  const visit = (node) => {
+    if (ts.isTemplateExpression(node) && node.head.text.includes("visible:retained:")) {
+      signatureTop = node.templateSpans.at(-1)?.expression.getText(source) ?? null;
+    }
+    if (ts.isCallExpression(node) && node.expression.getText(source) === "recordAttackDodgeUxTrace"
+      && node.arguments[0]?.getText(source) === '"public-activity-shared-transition"'
+      && ts.isObjectLiteralExpression(node.arguments[1])) {
+      const payload = node.arguments[1];
+      const reason = payload.properties.find((property) => ts.isPropertyAssignment(property) && property.name.getText(source) === "reason");
+      if (reason && ts.isPropertyAssignment(reason) && reason.initializer.getText(source) === '"same-scene-safe-reflow"') {
+        const rect = payload.properties.find((property) => ts.isPropertyAssignment(property) && property.name.getText(source) === "rect");
+        if (rect && ts.isPropertyAssignment(rect)) tracedRect = rect.initializer.getText(source);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  assert.equal(signatureTop, "activityClient.top");
+  assert.equal(tracedRect, "activityClient");
+});
+
 test("TypeScript semantic bindings resolve across every touched Journey module and direct caller", () => {
   const cwd = process.cwd();
   const configPath = path.join(cwd, "tsconfig.json");
   const config = ts.readConfigFile(configPath, ts.sys.readFile);
   assert.equal(config.error, undefined, "the project tsconfig is readable");
   const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, cwd, undefined, configPath);
-  const targetPaths = [
+  const originalEightPaths = [
     "app/public-card-display.tsx",
     "app/presentation/journeys/journey-utils.ts",
     "app/presentation/journeys/single-target-card-journey.tsx",
     "app/public-stage-layout-context.tsx",
     "app/presentation/journeys/attack-dodge-card-journey.tsx",
     "app/presentation/journeys/duel-card-journey.tsx",
+    "app/presentation/announcement/public-card-announcement.tsx",
+    "app/public-upper-anchor.ts",
   ];
+  const addedRuntimeScanPaths = ["app/public-activity-chip.tsx", "app/page.tsx"];
+  const targetPaths = [...originalEightPaths, ...addedRuntimeScanPaths];
   const targetFiles = targetPaths.map((file) => path.resolve(cwd, file));
   const program = ts.createProgram({ rootNames: targetFiles, options: parsed.options });
   const unresolvedCodes = new Set([2304, 2552, 18004]);
-  const unresolved = targetFiles.flatMap((file) => {
+  const diagnosticsByFile = new Map(targetFiles.map((file) => {
     const source = program.getSourceFile(file);
     assert.ok(source, `${path.relative(cwd, file)} is part of the semantic check`);
-    return ts.getPreEmitDiagnostics(program, source)
-      .filter((diagnostic) => unresolvedCodes.has(diagnostic.code))
-      .map((diagnostic) => {
+    return [file, { source, diagnostics: ts.getPreEmitDiagnostics(program, source)
+      .filter((diagnostic) => unresolvedCodes.has(diagnostic.code)) }];
+  }));
+  const unresolved = originalEightPaths.flatMap((relativePath) => {
+    const file = path.resolve(cwd, relativePath);
+    const { source, diagnostics } = diagnosticsByFile.get(file);
+    return diagnostics.map((diagnostic) => {
         const position = source.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
         return `${path.relative(cwd, file)}:${position.line + 1}:${position.character + 1} TS${diagnostic.code} ${ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")}`;
       });
   });
-  assert.deepEqual(unresolved, [], "the touched renderers, shared helpers, and direct Journey callers have no unresolved runtime bindings");
+  assert.deepEqual(unresolved, [], "the original eight touched renderers, helpers, and Journey callers have no unresolved bindings");
 
-  const singleTarget = program.getSourceFile(targetFiles[2]);
+  const addedRuntimeBindings = addedRuntimeScanPaths.flatMap((relativePath) => {
+    const file = path.resolve(cwd, relativePath);
+    const { source, diagnostics } = diagnosticsByFile.get(file);
+    return diagnostics.flatMap((diagnostic) => {
+      const identifier = diagnosticIdentifier(source, diagnostic);
+      if (identifier && diagnosticIsTypeOnlyReference(source, identifier)) return [];
+      const position = source.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
+      return [`${relativePath}:${position.line + 1}:${position.character + 1} TS${diagnostic.code} ${identifier?.getText(source) ?? "<unresolved syntax>"}`];
+    });
+  });
+  assert.deepEqual(addedRuntimeBindings, [], "the PAC and page consumers have no unresolved runtime/value references");
+
+  const singleTarget = program.getSourceFile(path.resolve(cwd, "app/presentation/journeys/single-target-card-journey.tsx"));
   const propNodeStarts = [];
   const visit = (node) => {
     if (ts.isJsxAttribute(node) && node.name.getText(singleTarget) === "zoneTransition") propNodeStarts.push([node.getStart(singleTarget), node.end]);

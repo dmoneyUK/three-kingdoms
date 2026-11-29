@@ -713,7 +713,7 @@ export function PublicActivityChip({ status, roomId, viewerId, seatLayoutKey, ha
                   },
                 };
                 delete currentChip.dataset.publicActivityPlacementBlockers;
-                const signature = `visible:retained:${retained.shared.layout.identity}:${activity.top}`;
+                const signature = `visible:retained:${retained.shared.layout.identity}:${activityClient.top}`;
                 if (signature !== sharedTraceRef.current && isAttackDodgeUxTraceActive()) {
                   sharedTraceRef.current = signature;
                   recordAttackDodgeUxTrace("public-activity-shared-transition", {
@@ -722,7 +722,7 @@ export function PublicActivityChip({ status, roomId, viewerId, seatLayoutKey, ha
                     eventId: retained.shared.primaryEventId, publicCardId: retained.shared.primaryCardId,
                     viewerId, phase: retained.shared.layout.scene.phase,
                     generation: retained.shared.layout.generation,
-                    identity: retained.shared.layout.identity, rect: activity,
+                    identity: retained.shared.layout.identity, rect: activityClient,
                   });
                 }
                 return;
