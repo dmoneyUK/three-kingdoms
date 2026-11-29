@@ -1,41 +1,56 @@
 # UX3 Handover
 
-## Current state
+## W1 execution checkpoint
 
-- **Authority/status:** UX3-D22.10 releases FE-17R2 only. FE-17R2 is `TECHNICAL_CI_PASS`; stop for the Manager's FE-17 Final review. No Manager acceptance or Owner device acceptance is claimed, and no next coding task is authorized here.
-- **Isolation:** worktree `/Users/jingedai/.codex/worktrees/ux3-env-01a`, branch `ux3`. UX2 was read at `origin/ux-v2` `82de25990edc51e957a34ed3303005558ac5cbae`; no UX2 or AI branch/workspace or Handover was changed.
-- **Source:** `[FE-17R2] fix: read committed lifecycle for deferred draft cleanup`, `04556d24110af902c3663c308e88f04852d9eded`. Started from D22.10's exact source baseline `fedec83ed4513e7c574d0fe177a14ba41c017a24` plus verified docs-only commits. The only source files changed are `app/interaction/use-ordinary-play-draft.ts` and `tests/ordinary-play-draft.test.mjs`.
+- **Authority:** UX3-D22.12 Owner release authorizes FE-18A → FE-18B1 → FE-18B2 → FE-18C1 → FE-18C2 → FE-18C3, sequentially, with one complete initial source commit and up to four evidence-driven CI repair commits per unit. Advance only after exact-SHA five-job CI, D17 shared deploy, and this Handover update. Stop after C3 for independent Manager review; W2 is not released.
+- **Latest design update:** remote `ux3` advanced with docs-only D22.13 and D22.14 commits during FE-18A. They retain the released W1 sequence and D17 policy. D22.14 records an Owner-observed public Journey render crash on runtime `04556d24` and proposes a separate hotfix that is still a draft requiring release; this FE-18A unit does not include or claim that behavior fix. Preserve the W1 source and do not mix the draft hotfix or device acceptance into it.
+- **Isolation/source:** branch `ux3`, worktree `/Users/jingedai/.codex/worktrees/ux3-env-01a`. Latest docs tip: `b13b963a4a5d488bf965017484ba463bbfd4f311`; pinned runtime start: `04556d24110af902c3663c308e88f04852d9eded`. The runtime page blob matches the pinned baseline (`bdf9cdc2412db063ee7b605bc3d5268ef39cc923`). Only UX3 files in this worktree are being changed. No UX2 or AI workspace, branch, or Handover has been modified.
+- **Checkpoint:** FE-18A reached `TECHNICAL_CI_PASS` and `D17_DEPLOY_PASS` at source SHA `f4b1095c3fc54630a4a80e4d67bda7240607f0d4`. One initial source commit; zero CI repair commits and zero transient retries. The exact source SHA's Actions run is [46282747647](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46282747647). Current authorized unit is FE-18B1; it has not started yet. No Manager/Owner acceptance or iPhone acceptance is claimed.
 
-## FE-17R2 result
+## FE-18A moved-symbol manifest (pre-commit record)
 
-- Added one `committedTargetLifecycleRef`, initialized to `null` and resolved in the existing layout effect on each commit. The same scope-matched value feeds existing scope reconciliation. Scheduling and deferred callbacks read the committed ref; the timer no longer captures or calls the render-local getter. Existing scope/generation, state/field, pending-key and `remainsInvalid` guards, zero-delay timer/key, response-provider ownership and Borrowed Sword/Wusheng/Longdan behavior remain. Commit-phase unmount cleanup clears the ref and timers; the mounted StrictMode replay regression passes.
-- Removed the render-captured getter from the deferred timer and moved timer/ref cleanup from passive to layout-effect unmount cleanup. No page, game, server, protocol, schema, AI or workflow changes; no extra state owner.
-- Deterministic mounted tests use a render-local getter and fake timers restored in `finally`. They cover same-key provider updates for both Wusheng and Longdan (original callback retained and executed; provider A called 0 times, current provider B once), invalid→valid revalidation in the commit-to-passive gap, same-key invalid→invalid, Borrowed Sword eligibility, A→B→A generation safety, unmount cleanup, StrictMode replay, and existing inspection/stale-target feedback.
-- **Red/green evidence:** on the predecessor FE-16 hook, both same-key Wusheng and Longdan regressions failed because the scheduling render's provider was called (actual 1, expected 0). Both pass with FE-17R2. No production test seam was added.
-
-## Validation and exact-SHA CI
-
-- Local focused ordinary/response draft tests: **33/33**. Full `npm run test:fast`: **724/724** (718 baseline plus six regressions). Targeted ESLint and `git diff --check` passed. No Agent-run local browser, screenshot or device test.
-- Exact source SHA `04556d24110af902c3663c308e88f04852d9eded`: [GitHub Actions run 46277698939](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46277698939), **5/5 jobs passed**:
-
-| Job | Job ID | Result |
+| Previous owner | New owner | Symbols |
 | --- | --- | --- |
-| UX3 staging config guard | `141392580047` | Passed; isolated config and target guards passed |
-| Lint and fast tests | `141392580402` | Full lint/build/guards passed; fast tests 724/724 |
-| API tests | `141392580451` | 397/397 |
-| Browser smoke | `141392580466` | 4/4 |
-| Deploy UX3 to shared Worker | `141394223299` | Passed; generated shared target verified; root and `/api/health` smoke passed |
+| `app/page.tsx` | `app/room-session/room-contracts.ts` | `PresentationImportance`, `PresentationEventMeta`, `PrivateHandTransfer`, `CardEvent`, `CardGroupEvent`, `GameEvent`, `PrivateStealParticipantResult`, `PrivateStealResult`, `Room` |
+| `app/page.tsx` | `app/presentation/projection/event-helpers.ts` | `publicSequenceForEvent`, `eventCards`, `movesDirectlyToDiscard`, `settlesInJudgement`, `retainsAtPlayer`, `isJudgementReveal`, `appendUniqueEvents`, `eventImportance`, `describeEvent` |
 
-- Shared deployment target: Worker `three-kingdoms`, D1 binding `three-kingdoms-db`; Worker Version ID `2661aefc-f303-49b3-a1e0-c17938569b02`. No remote D1 migration ran. The landing page had no build marker, so live source-SHA readback is unverified.
-- CI warnings: full lint reported **29 warnings, 0 errors**, matching the prior baseline count; retain all 29 for Manager's D22.10 classification (none suppressed). GitHub also annotated `actions/checkout@v4` and `actions/setup-node@v4` Node.js 20 deprecation / forced Node.js 24, and setup-node post-cleanup emitted Node `punycode` DEP0040 deprecation warnings.
+The page imports the types and helpers from those modules. Contracts use only type imports and have no page dependency. The event helper has no private-result input or private-to-public transformation. A TypeScript AST comparison against the pinned page found **18/18 moved declarations exactly unchanged** after removing the new `export` modifier. The exported private result types remain distinct from `GameEvent` and public event facts. No Room selector, storage helper, queue mutation, timing, or UI owner moved.
 
-## Prior D22.8 architecture batch evidence
+## FE-18A local validation
 
-| Unit | Source SHA / exact CI | Extracted or corrected owner; responsibility retained |
+- New FE-18A tests plus component-boundary and RoomSession store/gateway/poll tests: **40/40 passed**.
+- Full `npm run test:fast`: **730/730 passed** (724 baseline plus six FE-18A regressions; 62 fast-test files).
+- Targeted ESLint for both new modules, FE-18A tests and fast runner: passed. `git diff --check`: passed.
+- Local full-file ESLint on the large page still overflows `react-hooks/rules-of-hooks` at the existing analysis region (the D22.11 Manager recorded this local analyzer limitation; no rule was changed). Running the page with that single rule disabled for diagnosis reported 0 errors and the same seven existing page hook-dependency warnings. Full unmodified lint rules remain required in GitHub CI.
+- No local browser/device/screenshot test, build, API suite, or deployment was run. These remain under required GitHub CI/D17.
+
+## FE-18A exact-SHA CI and D17 deployment
+
+All five required jobs passed on `f4b1095c3fc54630a4a80e4d67bda7240607f0d4` in [run 46282747647](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46282747647):
+
+| Job | Job ID | Result / observed count |
 | --- | --- | --- |
-| FE-17R1 | `69c756cf4344d75418da46e9fa78f73f3adbce52` / [46266391854](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46266391854); deploy `acb2c32b-0273-4bdc-9fd2-5eae5636bca7` | Hook-owned scoped draft reset/generation guard; current task corrects its remaining committed getter lifecycle. |
-| FE-15A | `4a801a7ca578c8644d86e94167d822f81ec40daf` / [46268551240](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46268551240); deploy `4e4da621-bf96-48b1-ad86-f71218a5374c` | `TargetCardPicker` and directly owned presentation helpers extracted; GameRoom keeps draft and submission ownership. |
-| FE-15B | `17ee104b894960273500556489cc038398437b45` / [46270462642](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46270462642); deploy `90ddb11a-10d4-4a39-8d54-25692f89f77f` | `OpponentPublicInspector` presentation extracted; GameRoom keeps authorization, public projection, dismissal and layout/measurement lifecycle. |
-| FE-16 | `fedec83ed4513e7c574d0fe177a14ba41c017a24` / [46273224759](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46273224759); deploy `0638577b-a64b-4fa8-a317-62a36f24c1b0` | `PublicCardAnnouncement` and exclusive pure helpers extracted; router callers and `publicCardJourneyServices` remain the single lifecycle owner. |
+| UX3 staging config guard | `141408412082` | Passed; generated staging target guard passed |
+| Lint and fast tests | `141408411932` | Passed; full lint 0 errors / 29 warnings; build and shared-target guard passed; fast tests 730/730 (62 files) |
+| API tests | `141408412047` | Passed; shard 1 215/215 and shard 2 182/182 (397 total) |
+| Browser smoke | `141408411921` | Passed; 4/4 |
+| Deploy UX3 to shared Worker | `141409856709` | Passed; generated Worker/D1 target guard and root plus `/api/health` smoke passed |
 
-PERF-01A remains `CLOSED_UNMEASURED`; FE-14A/B remain `CLOSED_NO_MERGE` with their distinct legitimate lifecycles unimplemented. The D22.10 Manager final gate owns the independent architecture review, prior-owner retirement audit, classification of the 29 lint warnings, closure report and actual device acceptance checklist. Stop here for that review.
+Deployment observed shared Worker `three-kingdoms`, D1 binding `three-kingdoms-db`, Worker Version ID `62a05697-0b4d-4bba-aa26-ccbbebe606ea`. The landing page had no build marker, so live source-SHA attribution is unverified. No remote D1 migration ran. CI annotations: 29 existing ESLint warnings (0 errors) and GitHub's Node.js 20 deprecation notice for checkout/setup-node actions; no warning was suppressed or changed.
+
+## W1 source / CI / deploy ledger
+
+| Unit | Source SHA | Exact CI (five jobs) | Shared Worker version | Result / retirement evidence |
+| --- | --- | --- | --- | --- |
+| FE-18A | `f4b1095c3fc54630a4a80e4d67bda7240607f0d4` | [46282747647](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46282747647), 5/5 pass | `62a05697-0b4d-4bba-aa26-ccbbebe606ea` | 18 types/helpers moved with exact AST parity; old page declarations retired; no behavior/owner changes |
+| FE-18B1 | Not started | — | — | Current authorized unit; begin after this Handover checkpoint is pushed |
+| FE-18B2 | Not started | — | — | Queued within released W1 |
+| FE-18C1 | Not started | — | — | Queued within released W1 |
+| FE-18C2 | Not started | — | — | Queued within released W1 |
+| FE-18C3 | Not started | — | — | Queued within released W1 |
+
+The required code SHA gate is the active `ux3` workflow's five jobs: staging guard, lint/build/fast, API, browser smoke, and shared deploy with root plus `/api/health` smoke. D17 targets the existing Worker `three-kingdoms` and D1 binding `three-kingdoms-db`; no UX3 remote D1 migration, new resource, or workflow/config change is authorized. The deployment job's observed Worker version and marker status will be recorded per source SHA. The W1 CI/deploy gate is not Owner device acceptance; D22.14's UAT-01 remains blocked pending its separate authorized correction and retest.
+
+## Current resume point
+
+Push this green FE-18A Handover checkpoint, then re-read the latest D22.12 W1 contract and start FE-18B1 on top of the exact green source SHA plus verified docs-only commits. For each later unit, record exact-SHA CI, deployment, and symbol-retirement evidence before advancing. Stop for an evidenced blocker or exhausted repair budget; otherwise stop only after FE-18C3 for independent Manager review.
