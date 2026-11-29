@@ -1,5 +1,8 @@
 # WTK UX3 — Coding Agent Workflow (UX3-AUTO-04)
 
+> **Owner budget policy (2026-11-29; supersedes older submission limits):** Each authorized task is implemented completely before one initial material commit; up to four subsequent evidence-driven CI repair commits are permitted (five total). No intermediate feature commits. One justified same-SHA transient retry per task remains separate; never rerun deterministic failures unchanged. Stop on genuine scope/privacy/architecture blocker or exhausted repair budget. Successful units in an authorized finite batch continue automatically after exact-SHA CI/deploy and handover. This policy does not itself authorize new tasks; current task authority remains UX3_DESIGN.md.
+
+
 > UX3 architecture program, independent branch `ux3`; original fork and current reconciled source are recorded in UX3 Design. **NO CODING TASK is automatically authorized by this workflow.**
 > UX3 task authority: `docs/UX3_DESIGN.md`; legacy immutable visible contract: current `ux-v2/docs/UX2-refine.md` plus UX3's pinned original-section index; existing UX2 Coding Agent owns `ux-v2/HANDOVER.md`.
 > **Separate UX3 Manager:** UX3 architecture decisions, task scope and independent code/CI review belong to [`docs/UX3_MANAGER_GUIDE.md`](UX3_MANAGER_GUIDE.md) and the Manager's [`UX3_MANAGER_BOOTSTRAP.md`](UX3_MANAGER_BOOTSTRAP.md). **Neither this Coding Agent workflow nor the existing UX2 Planner Guide is the UX3 Manager's operating guide.** The first Manager chat does not grant any Coding Agent code permission.
