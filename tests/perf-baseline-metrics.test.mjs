@@ -278,6 +278,9 @@ test("PERF diagnostics accept fixed scenario boundary markers for startup failur
     "seat_four_intent_returned", "seat_two_intent_returned", "target_action_read", "target_action_verified",
     "sample_bodies_timeout", "attack_confirmation_ready", "seat_four_intent_accepted", "seat_four_intent_rejected",
     "seat_two_intent_accepted", "seat_two_intent_rejected", "source_page_ready", "observer_page_ready",
+    "room_navigation_started", "room_navigation_finished", "room_game_shell_ready", "attack_post_accepted",
+    "attack_post_rejected", "attack_public_proof", "source_context_starting", "source_context_ready",
+    "observer_context_starting", "observer_context_ready",
   ];
   const records = steps.map((step) => ({
     type: "progress",

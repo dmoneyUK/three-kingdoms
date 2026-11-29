@@ -144,12 +144,28 @@ class BrowserMetricsRecorder {
       }
     });
 
+    const trackResponseBodyRead = (request, record) => {
+      if (record.bodyReadStarted) return;
+      record.bodyReadStarted = true;
+      const bodyRead = request.response().then((response) => {
+        if (!response) throw new Error("response_unavailable");
+        return response.body();
+      }).then((body) => {
+        record.bucket.responseBytes += body.byteLength;
+        record.bucket.responseBodyRead += 1;
+      }).catch(() => {
+        record.bucket.responseBodyReadFailures += 1;
+      });
+      record.state.bodyReads.add(bodyRead);
+      void bodyRead.finally(() => record.state.bodyReads.delete(bodyRead));
+    };
+
     page.on("request", (request) => {
       if (!exactRoomRequest(request)) return;
       const method = request.method().toUpperCase();
       if (method !== "GET" && method !== "POST") return;
       const bucket = state[method.toLowerCase()];
-      const record = { bucket, startedAt: performance.now(), finished: false };
+      const record = { bucket, state, startedAt: performance.now(), finished: false, bodyReadStarted: false };
       state.requestRecords.set(request, record);
       bucket.requests += 1;
       if (method === "POST") {
@@ -180,14 +196,11 @@ class BrowserMetricsRecorder {
       else if (status >= 400 && status < 500) bucket.statusClass.clientError += 1;
       else if (status >= 500 && status < 600) bucket.statusClass.serverError += 1;
       else bucket.statusClass.other += 1;
-      const bodyRead = response.body().then((body) => {
-        bucket.responseBytes += body.byteLength;
-        bucket.responseBodyRead += 1;
-      }).catch(() => {
-        bucket.responseBodyReadFailures += 1;
-      });
-      state.bodyReads.add(bodyRead);
-      void bodyRead.finally(() => state.bodyReads.delete(bodyRead));
+    });
+
+    page.on("requestfinished", (request) => {
+      const record = state.requestRecords.get(request);
+      if (record) trackResponseBodyRead(request, record);
     });
 
     page.on("requestfailed", (request) => {
@@ -332,13 +345,16 @@ async function makeContextPage(browser, recorder, viewport = VIEWPORT) {
   return { context, page };
 }
 
-async function openRoomPage(page, room, playerIndex = 0) {
+async function openRoomPage(page, room, playerIndex = 0, onProgress = () => {}) {
   const viewer = room.players[playerIndex];
   await page.addInitScript(({ code, token, name }) => {
     localStorage.setItem("three-realms-session", JSON.stringify({ code, token, name }));
   }, { code: room.code, token: viewer.token, name: viewer.name });
+  onProgress("room_navigation_started");
   await page.goto(`${API}/`);
+  onProgress("room_navigation_finished");
   await expect(page.locator(".game-shell")).toBeVisible({ timeout: 15_000 });
+  onProgress("room_game_shell_ready");
   return viewer;
 }
 
@@ -620,9 +636,12 @@ test("P02 Draw, Attack, and Dodge preserve actual browser actions and public pro
       && response.request().postDataJSON()?.action === "play_card");
     const playStarted = performance.now();
     await attackConfirm.click();
-    expect((await attackResponse).ok()).toBeTruthy();
+    const attackResult = await attackResponse;
+    recordPerfStep(testInfo, attackResult.ok() ? "attack_post_accepted" : "attack_post_rejected");
+    expect(attackResult.ok()).toBeTruthy();
     const attackH4 = await waitForPublicCard(attackerPage, attack.id);
     await expect(attackH4.announcement).toContainText("Attack");
+    recordPerfStep(testInfo, "attack_public_proof");
     recordPerfStep(testInfo, "attack_committed");
     recordLatency(actionToVisibleMs, playStarted);
 
@@ -725,14 +744,28 @@ test("P03 shared Duel Negation keeps intents private until the first canonical c
     }
     recordPerfStep(testInfo, "window_views_verified");
     const seatFourIntent = await request.post(`${API}/api/rooms`, {
-      data: { action: "respond", code: room.code, token: room.players[3].token, providerId: "negation_card", cardId: seatFourNegation.id },
+      data: {
+        action: "respond",
+        code: room.code,
+        token: room.players[3].token,
+        providerId: "negation_card",
+        cardId: seatFourNegation.id,
+        context: { windowId: firstWindowId },
+      },
     });
     recordPerfStep(testInfo, "seat_four_intent_returned");
     recordPerfStep(testInfo, seatFourIntent.ok() ? "seat_four_intent_accepted" : "seat_four_intent_rejected");
     expect(seatFourIntent.ok()).toBeTruthy();
     recordPerfStep(testInfo, "seat_four_intent_recorded");
     const seatTwoIntent = await request.post(`${API}/api/rooms`, {
-      data: { action: "respond", code: room.code, token: room.players[1].token, providerId: "negation_card", cardId: seatTwoNegation.id },
+      data: {
+        action: "respond",
+        code: room.code,
+        token: room.players[1].token,
+        providerId: "negation_card",
+        cardId: seatTwoNegation.id,
+        context: { windowId: firstWindowId },
+      },
     });
     recordPerfStep(testInfo, "seat_two_intent_returned");
     recordPerfStep(testInfo, seatTwoIntent.ok() ? "seat_two_intent_accepted" : "seat_two_intent_rejected");
@@ -829,15 +862,19 @@ test("P04 private target-card choice keeps opaque keys private through confirmat
   const actionToVisibleMs = [];
   const startAt = startTimer();
   try {
+    recordPerfStep(testInfo, "source_context_starting");
     const sourceSetup = await makeContextPage(browser, recorder);
+    recordPerfStep(testInfo, "source_context_ready");
+    recordPerfStep(testInfo, "observer_context_starting");
     const observerSetup = await makeContextPage(browser, recorder);
+    recordPerfStep(testInfo, "observer_context_ready");
     contexts.push(sourceSetup.context, observerSetup.context);
     const sourcePage = sourceSetup.page;
     const observerPage = observerSetup.page;
     const sourceActions = trackBrowserActions(sourcePage);
-    const source = await openRoomPage(sourcePage, room, 0);
+    const source = await openRoomPage(sourcePage, room, 0, (step) => recordPerfStep(testInfo, step));
     recordPerfStep(testInfo, "source_page_ready");
-    await openRoomPage(observerPage, room, 2);
+    await openRoomPage(observerPage, room, 2, (step) => recordPerfStep(testInfo, step));
     recordPerfStep(testInfo, "observer_page_ready");
     recordPerfStep(testInfo, "chooser_opened");
     const actorView = await roomView(request, room, 0);
