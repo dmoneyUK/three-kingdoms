@@ -314,6 +314,40 @@ function expectMeasuredWindow(startAt) {
 
 const recorder = new BrowserMetricsRecorder();
 
+test.beforeAll(async ({ browser }) => {
+  const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: 1, isMobile: false });
+  try {
+    const response = await context.request.post(`${API}/__test/seed-playing-game`, {
+      data: {
+        phase: "play",
+        turnSeat: 1,
+        players: [
+          { name: "PERF WARMUP ONE", role: "Lord", hero: "guan-yu", hp: 4, maxHp: 4, hand: [] },
+          { name: "PERF WARMUP TWO", role: "Loyalist", hero: "simayi", hp: 4, maxHp: 4, hand: [] },
+          { name: "PERF WARMUP THREE", role: "Rebel", hero: "zhao-yun", hp: 4, maxHp: 4, hand: [] },
+          { name: "PERF WARMUP FOUR", role: "Renegade", hero: "xiahou-dun", hp: 4, maxHp: 4, hand: [] },
+        ],
+      },
+    });
+    if (!response.ok()) throw new Error("seed");
+    const room = await response.json();
+    const viewer = room.players[0];
+    const page = await context.newPage();
+    await page.addInitScript(({ code, token, name }) => {
+      localStorage.setItem("three-realms-session", JSON.stringify({ code, token, name }));
+    }, { code: room.code, token: viewer.token, name: viewer.name });
+    await page.goto(`${API}/`);
+    await page.waitForSelector(".game-shell", { state: "visible", timeout: 15_000 });
+    await page.reload();
+    await page.waitForSelector(".game-shell", { state: "visible", timeout: 15_000 });
+    await page.close();
+  } catch {
+    throw new Error("UX3 performance warmup failed.");
+  } finally {
+    await context.close();
+  }
+});
+
 test("P01 startup and rejoin use one six-seat lobby and one seeded four-seat game", async ({ page, request }, testInfo) => {
   test.setTimeout(45_000);
   await page.setViewportSize(VIEWPORT);
