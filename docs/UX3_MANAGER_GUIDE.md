@@ -1,5 +1,8 @@
 # WTK UX3 Manager — Independent Planner & Reviewer Operating Guide
 
+> **Owner budget policy (2026-11-29; supersedes older submission limits):** Each authorized task is implemented completely before one initial material commit; up to four subsequent evidence-driven CI repair commits are permitted (five total). No intermediate feature commits. One justified same-SHA transient retry per task remains separate; never rerun deterministic failures unchanged. Stop on genuine scope/privacy/architecture blocker or exhausted repair budget. Successful units in an authorized finite batch continue automatically after exact-SHA CI/deploy and handover. This policy does not itself authorize new tasks; current task authority remains UX3_DESIGN.md.
+
+
 **Guide revision:** UX3-MGR-04 · 2026-11-28  
 **Project:** War of Three Kingdoms (WTK) · https://github.com/dmoneyUK/three-kingdoms  
 **Manager branch:** `ux3` · **UX3 design authority:** [`docs/UX3_DESIGN.md`](UX3_DESIGN.md) · **UX3 Coding Agent method:** [`docs/UX3_AGENT_WORKFLOW.md`](UX3_AGENT_WORKFLOW.md)  
