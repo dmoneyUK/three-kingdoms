@@ -31,6 +31,7 @@ const fastTests = [
   "tests/response-draft.test.mjs",
   "tests/target-card-draft.test.mjs",
   "tests/target-card-picker.test.mjs",
+  "tests/opponent-public-inspector.test.mjs",
   "tests/shared-response-window.test.mjs",
   "tests/shared-response-commit.test.mjs",
   "tests/room-safety-render.test.mjs",
