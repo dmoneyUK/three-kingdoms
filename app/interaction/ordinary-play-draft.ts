@@ -35,6 +35,8 @@ export type OrdinaryPlayDraftValues = {
 
 export type OrdinaryPlayDraftState = {
   scopeKey: string;
+  scope: OrdinaryPlayDraftScope;
+  generation: number;
   value: OrdinaryPlayDraftValues;
 };
 
@@ -42,10 +44,17 @@ export type OrdinaryPlayDraftAction =
   | {
     type: "set";
     scopeKey: string;
+    generation: number;
     field: keyof OrdinaryPlayDraftValues;
     value: unknown;
   }
-  | { type: "reset-scope"; scopeKey: string; clearNotice: boolean; clearInspection?: boolean; notice?: LocalPlayTargetNotice | null };
+  | {
+    type: "reset-scope";
+    scopeKey: string;
+    scope: OrdinaryPlayDraftScope;
+    generation: number;
+    value: OrdinaryPlayDraftValues;
+  };
 
 export type TargetActionIdentity = Pick<OrdinaryPlayDraftScope, "roomCode" | "viewerId" | "actionRevision">;
 
@@ -100,8 +109,64 @@ export function emptyOrdinaryPlayDraftValues(): OrdinaryPlayDraftValues {
   };
 }
 
-export function createOrdinaryPlayDraftState(scopeKey: string): OrdinaryPlayDraftState {
-  return { scopeKey, value: emptyOrdinaryPlayDraftValues() };
+export function createOrdinaryPlayDraftState(scope: OrdinaryPlayDraftScope, generation = 0): OrdinaryPlayDraftState {
+  return { scopeKey: ordinaryPlayDraftScopeKey(scope), scope, generation, value: emptyOrdinaryPlayDraftValues() };
+}
+
+export function ordinaryPlayDraftValuesForScope(input: {
+  previous: OrdinaryPlayDraftState;
+  nextScope: OrdinaryPlayDraftScope;
+  currentActionOwnedByViewer: boolean;
+  handCardIds: readonly string[];
+  targetLifecycle: {
+    roomCode: string;
+    viewerId: string;
+    actionRevision: string;
+    normalSelectionActive: boolean;
+    eligibleTargetIds: ReadonlySet<string>;
+  } | null;
+}): OrdinaryPlayDraftValues {
+  const value = emptyOrdinaryPlayDraftValues();
+  const { previous, nextScope } = input;
+  const sameRoomViewer = previous.scope.roomCode === nextScope.roomCode
+    && previous.scope.viewerId === nextScope.viewerId;
+  if (!sameRoomViewer) return value;
+
+  const clearInspection = input.currentActionOwnedByViewer
+    && nextScope.actionKind !== "none"
+    && ordinaryHandActionIdentity(previous.scope) !== ordinaryHandActionIdentity(nextScope);
+  if (!clearInspection) {
+    value.inspectOnlyHandCardId = inspectionCardAfterHandChange(previous.value.inspectOnlyHandCardId, input.handCardIds);
+  }
+
+  const priorNotice = previous.value.localPlayTargetNotice;
+  if (priorNotice?.stale === true
+    && priorNotice.roomCode === nextScope.roomCode
+    && priorNotice.viewerId === nextScope.viewerId) {
+    value.localPlayTargetNotice = priorNotice;
+  }
+
+  const lifecycle = input.targetLifecycle;
+  const lifecycleMatchesScope = Boolean(lifecycle
+    && lifecycle.roomCode === nextScope.roomCode
+    && lifecycle.viewerId === nextScope.viewerId
+    && lifecycle.actionRevision === nextScope.actionRevision);
+  if (lifecycleMatchesScope && lifecycle) {
+    const invalidated = reconcileOrdinaryTargetIdentity({
+      previous: targetActionIdentity(previous.scope),
+      next: {
+        roomCode: lifecycle.roomCode,
+        viewerId: lifecycle.viewerId,
+        actionRevision: lifecycle.actionRevision,
+      },
+      targetIds: previous.value.targetIds,
+      normalSelectionActive: lifecycle.normalSelectionActive,
+      eligibleTargetIds: lifecycle.eligibleTargetIds,
+    });
+    if (invalidated.notice) value.localPlayTargetNotice = invalidated.notice;
+  }
+
+  return value;
 }
 
 export function reduceOrdinaryPlayDraft(
@@ -109,25 +174,25 @@ export function reduceOrdinaryPlayDraft(
   action: OrdinaryPlayDraftAction,
 ): OrdinaryPlayDraftState {
   if (action.type === "reset-scope") {
-    const value = emptyOrdinaryPlayDraftValues();
-    if (!action.clearNotice) {
-      value.localPlayTargetNotice = Object.hasOwn(action, "notice")
-        ? action.notice ?? null
-        : state.value.localPlayTargetNotice;
-    }
-    if (!action.clearInspection) value.inspectOnlyHandCardId = state.value.inspectOnlyHandCardId;
-    return { scopeKey: action.scopeKey, value };
+    if (action.scopeKey !== ordinaryPlayDraftScopeKey(action.scope)
+      || action.generation <= state.generation) return state;
+    return {
+      scopeKey: action.scopeKey,
+      scope: action.scope,
+      generation: action.generation,
+      value: { ...action.value },
+    };
   }
 
-  const current = state.scopeKey === action.scopeKey ? state : createOrdinaryPlayDraftState(action.scopeKey);
-  const prior = current.value[action.field];
+  if (state.scopeKey !== action.scopeKey || state.generation !== action.generation) return state;
+  const prior = state.value[action.field];
   const next = typeof action.value === "function"
     ? (action.value as (value: unknown) => unknown)(prior)
     : action.value;
-  if (Object.is(prior, next)) return current;
+  if (Object.is(prior, next)) return state;
   return {
-    scopeKey: action.scopeKey,
-    value: { ...current.value, [action.field]: next } as OrdinaryPlayDraftValues,
+    ...state,
+    value: { ...state.value, [action.field]: next } as OrdinaryPlayDraftValues,
   };
 }
 

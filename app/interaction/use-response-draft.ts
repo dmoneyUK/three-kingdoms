@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useReducer, useRef } from "react";
 import type { CurrentAction, GameplayAction, ResponseOptionView, TriggerOptionView } from "../../game/protocol";
 import {
   responseCostIsValid,
@@ -28,10 +28,10 @@ type SharedResponseDraft = Pick<
   | "isCurrentScope"
 >;
 
-type ResponseProviderDraftState = { scopeKey: string; providerId: string };
+type ResponseProviderDraftState = { scopeKey: string; generation: number; providerId: string };
 type ResponseProviderDraftAction =
-  | { type: "reset"; scopeKey: string }
-  | { type: "set"; scopeKey: string; providerId: string };
+  | { type: "reset"; scopeKey: string; generation: number }
+  | { type: "set"; scopeKey: string; generation: number; providerId: string };
 
 export type ResponseSubmissionPresentationRequest = {
   provider: ResponseOptionView;
@@ -60,8 +60,11 @@ function reduceResponseProviderDraft(
   state: ResponseProviderDraftState,
   action: ResponseProviderDraftAction,
 ): ResponseProviderDraftState {
-  if (action.type === "reset") return { scopeKey: action.scopeKey, providerId: "" };
-  if (action.scopeKey !== state.scopeKey) return state;
+  if (action.type === "reset") {
+    if (action.generation <= state.generation) return state;
+    return { scopeKey: action.scopeKey, generation: action.generation, providerId: "" };
+  }
+  if (action.scopeKey !== state.scopeKey || action.generation !== state.generation) return state;
   return action.providerId === state.providerId ? state : { ...state, providerId: action.providerId };
 }
 
@@ -75,13 +78,9 @@ export function useResponseDraft(input: ResponseDraftInput) {
     setLongdanMode: setSharedLongdanMode,
   } = input.sharedDraft;
   const scopeKey = responseDraftScopeKey(input.scope);
-  const [state, dispatch] = useReducer(reduceResponseProviderDraft, scopeKey, (key) => ({ scopeKey: key, providerId: "" }));
-  const scopeKeyRef = useRef(scopeKey);
-  const submissionRef = useRef<{ scopeKey: string; token: symbol } | null>(null);
-
-  useLayoutEffect(() => {
-    scopeKeyRef.current = scopeKey;
-  }, [scopeKey]);
+  const [state, dispatch] = useReducer(reduceResponseProviderDraft, scopeKey, (key) => ({ scopeKey: key, generation: 0, providerId: "" }));
+  const committedScopeRef = useRef({ key: scopeKey, generation: 0 });
+  const submissionRef = useRef<{ scopeKey: string; generation: number; token: symbol } | null>(null);
 
   const resetSharedResponseDraft = useCallback(() => {
     setSharedSelected("");
@@ -99,31 +98,35 @@ export function useResponseDraft(input: ResponseDraftInput) {
     setSharedWushengMode,
   ]);
 
-  useEffect(() => {
-    if (state.scopeKey === scopeKey) return;
-    const timer = setTimeout(() => {
-      resetSharedResponseDraft();
-      dispatch({ type: "reset", scopeKey });
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [resetSharedResponseDraft, scopeKey, state.scopeKey]);
+  useLayoutEffect(() => {
+    const committed = committedScopeRef.current;
+    if (committed.key === scopeKey) return;
+    const generation = committed.generation + 1;
+    committedScopeRef.current = { key: scopeKey, generation };
+    resetSharedResponseDraft();
+    dispatch({ type: "reset", scopeKey, generation });
+  }, [resetSharedResponseDraft, scopeKey]);
 
-  const isCurrentScope = useCallback(() => state.scopeKey === scopeKey
-    && scopeKeyRef.current === scopeKey
-    && input.sharedDraft.isCurrentScope(), [input.sharedDraft, scopeKey, state.scopeKey]);
-  const responseProviderId = state.scopeKey === scopeKey ? state.providerId : "";
+  const stateMatchesScope = state.scopeKey === scopeKey;
+  const isCurrentScope = useCallback(() => stateMatchesScope
+    && committedScopeRef.current.key === scopeKey
+    && committedScopeRef.current.generation === state.generation
+    && input.sharedDraft.isCurrentScope(), [input.sharedDraft, scopeKey, state.generation, stateMatchesScope]);
+  const responseProviderId = stateMatchesScope ? state.providerId : "";
   const clearProvider = useCallback(() => {
-    if (scopeKeyRef.current !== scopeKey || state.scopeKey !== scopeKey) return;
-    dispatch({ type: "set", scopeKey, providerId: "" });
-  }, [scopeKey, state.scopeKey]);
+    if (!stateMatchesScope || state.scopeKey !== scopeKey
+      || committedScopeRef.current.key !== scopeKey
+      || committedScopeRef.current.generation !== state.generation) return;
+    dispatch({ type: "set", scopeKey, generation: state.generation, providerId: "" });
+  }, [scopeKey, state.generation, state.scopeKey, stateMatchesScope]);
   const setProviderId = useCallback((providerId: string) => {
     if (!isCurrentScope()) return false;
-    dispatch({ type: "set", scopeKey, providerId });
+    dispatch({ type: "set", scopeKey, generation: state.generation, providerId });
     return true;
-  }, [isCurrentScope, scopeKey]);
+  }, [isCurrentScope, scopeKey, state.generation]);
 
   const selectedResponseProvider = selectResponseProvider(input.semanticOptions, responseProviderId);
-  const currentSharedDraft = state.scopeKey === scopeKey ? input.sharedDraft : null;
+  const currentSharedDraft = stateMatchesScope ? input.sharedDraft : null;
   const responseSelection = selectedResponseProvider?.selection ?? null;
   const responseSelectionUsesCards = responseSelection?.type === "cards";
   const responseSelectionMax = responseSelectionUsesCards ? responseSelection.max : 0;
@@ -239,10 +242,10 @@ export function useResponseDraft(input: ResponseDraftInput) {
     if (!currentProvider || currentProvider.activation !== provider.activation) return false;
     const selectedIds = currentProvider.providerId === selectedResponseProvider?.providerId ? responseSelectedCardIds : [];
     if (!responseCostIsValid(currentProvider, selectedIds, new Set(responseSubmitContext.handCardIds))) return false;
-    if (submissionRef.current?.scopeKey === scopeKey) return false;
+    if (submissionRef.current?.scopeKey === scopeKey && submissionRef.current.generation === state.generation) return false;
 
     const token = Symbol("response-submit");
-    submissionRef.current = { scopeKey, token };
+    submissionRef.current = { scopeKey, generation: state.generation, token };
     const rollbackPresentation = responseSubmitContext.preparePresentation?.({
       provider: currentProvider,
       selectedCardIds: selectedIds,
@@ -269,6 +272,7 @@ export function useResponseDraft(input: ResponseDraftInput) {
     responseWindowExpired,
     scopeKey,
     selectedResponseProvider,
+    state.generation,
   ]);
 
   return {

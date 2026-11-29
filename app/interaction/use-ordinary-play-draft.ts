@@ -1,21 +1,21 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, type Dispatch, type SetStateAction } from "react";
 import {
   createOrdinaryPlayDraftState,
-  ordinaryHandActionIdentity,
   inspectionCardAfterHandChange,
   noticeAfterTargetModeChange,
   ordinaryPlayDraftScopeKey,
-  reconcileOrdinaryTargetIdentity,
+  ordinaryPlayDraftValuesForScope,
   reduceOrdinaryPlayDraft,
-  sameOrdinaryPlayDraftScope,
-  targetActionIdentity,
   type LocalPlayTargetNotice,
   type OrdinaryPlayDraftScope,
+  type OrdinaryPlayDraftState,
   type OrdinaryPlayDraftValues,
 } from "./ordinary-play-draft";
 
 type DraftField = keyof OrdinaryPlayDraftValues;
 type DraftFieldValue<K extends DraftField> = OrdinaryPlayDraftValues[K];
+type CommittedScope = { key: string; value: OrdinaryPlayDraftScope; generation: number };
+type DeferredResetName = "borrowed-sword" | "wusheng" | "longdan";
 
 export type OrdinaryPlayDraftTargetLifecycleInput = {
   roomCode: string;
@@ -55,6 +55,21 @@ export type OrdinaryPlayDraftController = {
   isCurrentScope: () => boolean;
 };
 
+function lifecycleMatchesScope(lifecycle: OrdinaryPlayDraftTargetLifecycleInput | null, scope: OrdinaryPlayDraftScope): lifecycle is OrdinaryPlayDraftTargetLifecycleInput {
+  return Boolean(lifecycle
+    && lifecycle.roomCode === scope.roomCode
+    && lifecycle.viewerId === scope.viewerId
+    && lifecycle.actionRevision === scope.actionRevision);
+}
+
+function clearDeferredTimers(timers: Map<DeferredResetName, ReturnType<typeof setTimeout>>, pendingKeys: Record<DeferredResetName, string>): void {
+  for (const timer of timers.values()) clearTimeout(timer);
+  timers.clear();
+  pendingKeys["borrowed-sword"] = "";
+  pendingKeys.wusheng = "";
+  pendingKeys.longdan = "";
+}
+
 export function useOrdinaryPlayDraft(input: {
   scope: OrdinaryPlayDraftScope;
   handCardIds: readonly string[];
@@ -65,23 +80,57 @@ export function useOrdinaryPlayDraft(input: {
 }): OrdinaryPlayDraftController {
   const { scope, handCardIds, currentActionOwnedByViewer, privateHandDetailsOpen, closePrivateHandDetails, getTargetLifecycleInput } = input;
   const scopeKey = ordinaryPlayDraftScopeKey(scope);
-  const [state, dispatch] = useReducer(reduceOrdinaryPlayDraft, scopeKey, createOrdinaryPlayDraftState);
-  const scopeRef = useRef({ key: scopeKey, value: scope });
-  const previousScopeRef = useRef({ key: scopeKey, value: scope });
-  const pendingScopeNoticeRef = useRef<{ scopeKey: string; notice: LocalPlayTargetNotice | null } | null>(null);
-  const targetActionIdentityRef = useRef(targetActionIdentity(scope));
+  const [state, dispatch] = useReducer(reduceOrdinaryPlayDraft, scope, createOrdinaryPlayDraftState);
+  const committedScopeRef = useRef<CommittedScope>({ key: scopeKey, value: scope, generation: 0 });
+  const committedStateRef = useRef<OrdinaryPlayDraftState>(state);
   const targetEligibilityModeKeyRef = useRef("");
-  const pendingBorrowedSwordResetRef = useRef("");
-  const pendingWushengResetRef = useRef("");
-  const pendingLongdanResetRef = useRef("");
+  const deferredTimersRef = useRef(new Map<DeferredResetName, ReturnType<typeof setTimeout>>());
+  const pendingResetKeysRef = useRef<Record<DeferredResetName, string>>({ "borrowed-sword": "", wusheng: "", longdan: "" });
+
+  const stateMatchesRender = state.scopeKey === scopeKey;
+  const visibleValues = stateMatchesRender
+    ? state.value
+    : ordinaryPlayDraftValuesForScope({
+      previous: state,
+      nextScope: scope,
+      currentActionOwnedByViewer,
+      handCardIds,
+      targetLifecycle: null,
+    });
+
   useLayoutEffect(() => {
-    scopeRef.current = { key: scopeKey, value: scope };
-  }, [scope, scopeKey]);
+    const previousCommittedScope = committedScopeRef.current;
+    if (previousCommittedScope.key !== scopeKey) {
+      const previousState = committedStateRef.current;
+      const nextGeneration = previousCommittedScope.generation + 1;
+      const lifecycle = getTargetLifecycleInput();
+      const value = ordinaryPlayDraftValuesForScope({
+        previous: previousState,
+        nextScope: scope,
+        currentActionOwnedByViewer,
+        handCardIds,
+        targetLifecycle: lifecycleMatchesScope(lifecycle, scope) ? lifecycle : null,
+      });
+      clearDeferredTimers(deferredTimersRef.current, pendingResetKeysRef.current);
+      const nextState = { scopeKey, scope, generation: nextGeneration, value };
+      committedScopeRef.current = { key: scopeKey, value: scope, generation: nextGeneration };
+      committedStateRef.current = nextState;
+      dispatch({ type: "reset-scope", scopeKey, scope, generation: nextGeneration, value });
+      return;
+    }
+
+    committedScopeRef.current = { ...previousCommittedScope, value: scope };
+    if (state.scopeKey === scopeKey && state.generation === previousCommittedScope.generation) {
+      committedStateRef.current = state;
+    }
+  }, [currentActionOwnedByViewer, getTargetLifecycleInput, handCardIds, scope, scopeKey, state]);
 
   const setField = useCallback(<K extends DraftField>(field: K, value: SetStateAction<DraftFieldValue<K>>) => {
-    if (state.scopeKey !== scopeRef.current.key) return;
-    dispatch({ type: "set", scopeKey: state.scopeKey, field, value });
-  }, [state.scopeKey]);
+    const committed = committedScopeRef.current;
+    if (committed.key !== scopeKey || committed.generation !== state.generation
+      || state.scopeKey !== scopeKey || !stateMatchesRender) return;
+    dispatch({ type: "set", scopeKey, generation: state.generation, field, value });
+  }, [scopeKey, state.generation, state.scopeKey, stateMatchesRender]);
   const setSelected = useCallback<Dispatch<SetStateAction<string>>>((value) => setField("selected", value), [setField]);
   const setInspectOnlyHandCardId = useCallback<Dispatch<SetStateAction<string>>>((value) => setField("inspectOnlyHandCardId", value), [setField]);
   const setWushengMode = useCallback<Dispatch<SetStateAction<OrdinaryPlayDraftValues["wushengMode"]>>>((value) => setField("wushengMode", value), [setField]);
@@ -91,35 +140,20 @@ export function useOrdinaryPlayDraft(input: {
   const setLocalPlayTargetNotice = useCallback<Dispatch<SetStateAction<LocalPlayTargetNotice | null>>>((value) => setField("localPlayTargetNotice", value), [setField]);
   const setSerpentMode = useCallback<Dispatch<SetStateAction<boolean>>>((value) => setField("serpentMode", value), [setField]);
   const setSerpentSelected = useCallback<Dispatch<SetStateAction<string[]>>>((value) => setField("serpentSelected", value), [setField]);
-  const expectedScopeKey = scopeKey;
-  const renderedStateScopeKey = state.scopeKey;
-  const isCurrentScope = useCallback(() => renderedStateScopeKey === scopeRef.current.key
-    && scopeRef.current.key === expectedScopeKey, [expectedScopeKey, renderedStateScopeKey]);
 
-  useEffect(() => {
-    const previous = previousScopeRef.current;
-    if (sameOrdinaryPlayDraftScope(previous.value, scope)) return;
-    previousScopeRef.current = { key: scopeKey, value: scope };
-    pendingScopeNoticeRef.current = null;
-    const clearNotice = previous.value.roomCode !== scope.roomCode || previous.value.viewerId !== scope.viewerId;
-    const clearInspection = clearNotice
-      || currentActionOwnedByViewer && scope.actionKind !== "none"
-        && ordinaryHandActionIdentity(previous.value) !== ordinaryHandActionIdentity(scope);
-    const timer = setTimeout(() => {
-      const pendingNotice = pendingScopeNoticeRef.current;
-      pendingScopeNoticeRef.current = null;
-      dispatch({
-        type: "reset-scope",
-        scopeKey,
-        clearNotice,
-        clearInspection,
-        ...(pendingNotice?.scopeKey === scopeKey ? { notice: pendingNotice.notice } : {}),
-      });
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [currentActionOwnedByViewer, scope, scopeKey]);
+  const isCurrentScope = useCallback(() => stateMatchesRender
+    && state.scopeKey === scopeKey
+    && committedScopeRef.current.key === scopeKey
+    && committedScopeRef.current.generation === state.generation, [scopeKey, state.generation, state.scopeKey, stateMatchesRender]);
 
-  const handActionIdentity = ordinaryHandActionIdentity(scope);
+  const handActionIdentity = JSON.stringify([
+    scope.roomCode,
+    scope.viewerId,
+    scope.phase ?? "",
+    scope.actionRevision,
+    scope.actorId ?? "",
+    scope.actionKind,
+  ]);
   const handActionIdentityRef = useRef(handActionIdentity);
   useEffect(() => {
     if (handActionIdentityRef.current === handActionIdentity) return;
@@ -128,94 +162,109 @@ export function useOrdinaryPlayDraft(input: {
     if (privateHandDetailsOpen) closePrivateHandDetails();
   }, [handActionIdentity, closePrivateHandDetails, currentActionOwnedByViewer, privateHandDetailsOpen, scope.actionKind]);
 
-  const handCardIdsKey = handCardIds.join("\u001f");
   useEffect(() => {
-    const inspectOnlyId = state.value.inspectOnlyHandCardId;
-    const nextInspectOnlyId = inspectionCardAfterHandChange(inspectOnlyId, handCardIds);
-    if (nextInspectOnlyId === inspectOnlyId) return;
-    setInspectOnlyHandCardId(nextInspectOnlyId);
-  }, [handCardIdsKey, handCardIds, setInspectOnlyHandCardId, state.value.inspectOnlyHandCardId]);
+    const nextInspectOnlyId = inspectionCardAfterHandChange(visibleValues.inspectOnlyHandCardId, handCardIds);
+    if (nextInspectOnlyId !== visibleValues.inspectOnlyHandCardId) setInspectOnlyHandCardId(nextInspectOnlyId);
+  }, [handCardIds, setInspectOnlyHandCardId, visibleValues.inspectOnlyHandCardId]);
 
   useEffect(() => {
-    const lifecycleInput = getTargetLifecycleInput();
-    if (!lifecycleInput) return;
+    const lifecycle = getTargetLifecycleInput();
+    if (!lifecycleMatchesScope(lifecycle, scope) || !stateMatchesRender) return;
 
-    if (targetEligibilityModeKeyRef.current !== lifecycleInput.targetEligibilityModeKey) {
-      targetEligibilityModeKeyRef.current = lifecycleInput.targetEligibilityModeKey;
+    if (targetEligibilityModeKeyRef.current !== lifecycle.targetEligibilityModeKey) {
+      targetEligibilityModeKeyRef.current = lifecycle.targetEligibilityModeKey;
       setLocalPlayTargetNotice((notice) => noticeAfterTargetModeChange(notice));
     }
 
-    const previousTargetIdentity = targetActionIdentityRef.current;
-    const nextTargetIdentity = {
-      roomCode: lifecycleInput.roomCode,
-      viewerId: lifecycleInput.viewerId,
-      actionRevision: lifecycleInput.actionRevision,
+    const scheduleReset = (
+      name: DeferredResetName,
+      key: string,
+      fieldMatches: (latest: OrdinaryPlayDraftValues) => boolean,
+      remainsInvalid: (latest: OrdinaryPlayDraftValues, latestLifecycle: OrdinaryPlayDraftTargetLifecycleInput) => boolean,
+      apply: (latest: OrdinaryPlayDraftValues, latestLifecycle: OrdinaryPlayDraftTargetLifecycleInput) => void,
+    ) => {
+      if (pendingResetKeysRef.current[name] === key) return;
+      const oldTimer = deferredTimersRef.current.get(name);
+      if (oldTimer) clearTimeout(oldTimer);
+      pendingResetKeysRef.current[name] = key;
+      const generation = state.generation;
+      const timer = setTimeout(() => {
+        deferredTimersRef.current.delete(name);
+        if (pendingResetKeysRef.current[name] !== key) return;
+        pendingResetKeysRef.current[name] = "";
+        const latestScope = committedScopeRef.current;
+        const latestState = committedStateRef.current;
+        const latestLifecycle = getTargetLifecycleInput();
+        if (latestScope.key !== scopeKey || latestScope.generation !== generation
+          || latestState.scopeKey !== scopeKey || latestState.generation !== generation
+          || !fieldMatches(latestState.value) || !lifecycleMatchesScope(latestLifecycle, latestScope.value)
+          || !remainsInvalid(latestState.value, latestLifecycle)) return;
+        apply(latestState.value, latestLifecycle);
+      }, 0);
+      deferredTimersRef.current.set(name, timer);
     };
-    const targetIdentityResult = reconcileOrdinaryTargetIdentity({
-      previous: previousTargetIdentity,
-      next: nextTargetIdentity,
-      targetIds: state.value.targetIds,
-      normalSelectionActive: lifecycleInput.normalSelectionActive,
-      eligibleTargetIds: lifecycleInput.eligibleTargetIds,
-    });
-    if (targetIdentityResult.changed) {
-      targetActionIdentityRef.current = nextTargetIdentity;
-      if (state.scopeKey !== scopeRef.current.key) {
-        pendingScopeNoticeRef.current = { scopeKey: scopeRef.current.key, notice: targetIdentityResult.notice };
-      } else {
-        setLocalPlayTargetNotice(targetIdentityResult.notice);
-      }
+
+    const clearReset = (name: DeferredResetName) => {
+      const timer = deferredTimersRef.current.get(name);
+      if (timer) clearTimeout(timer);
+      deferredTimersRef.current.delete(name);
+      pendingResetKeysRef.current[name] = "";
+    };
+
+    const borrowedSwordTargetId = visibleValues.borrowedSwordTargetId;
+    const borrowedSwordInvalid = Boolean(borrowedSwordTargetId)
+      && (!lifecycle.borrowedSwordSelectionActive || !lifecycle.borrowedSwordEligibleTargetIds.includes(borrowedSwordTargetId));
+    if (!borrowedSwordInvalid) clearReset("borrowed-sword");
+    else {
+      const key = JSON.stringify([scopeKey, state.generation, borrowedSwordTargetId, lifecycle.borrowedSwordSelectionActive, ...lifecycle.borrowedSwordEligibleTargetIds]);
+      scheduleReset("borrowed-sword", key,
+        (latest) => latest.borrowedSwordTargetId === borrowedSwordTargetId,
+        (latest, latestLifecycle) => Boolean(latest.borrowedSwordTargetId)
+          && (!latestLifecycle.borrowedSwordSelectionActive || !latestLifecycle.borrowedSwordEligibleTargetIds.includes(latest.borrowedSwordTargetId)),
+        () => dispatch({ type: "set", scopeKey, generation: state.generation, field: "borrowedSwordTargetId", value: "" }));
     }
 
-    const borrowedSwordTargetId = state.value.borrowedSwordTargetId;
-    const borrowedSwordEligible = lifecycleInput.borrowedSwordSelectionActive
-      && lifecycleInput.borrowedSwordEligibleTargetIds.includes(borrowedSwordTargetId);
-    if (!borrowedSwordTargetId || borrowedSwordEligible) pendingBorrowedSwordResetRef.current = "";
+    const wushengMode = visibleValues.wushengMode;
+    const wushengInvalid = wushengMode === "play" && !lifecycle.canUseWushengInPlay
+      || wushengMode === "response" && !lifecycle.canUseWushengInResponse;
+    if (!wushengMode || !wushengInvalid) clearReset("wusheng");
     else {
-      const resetKey = JSON.stringify([scopeKey, borrowedSwordTargetId, lifecycleInput.borrowedSwordSelectionActive, ...lifecycleInput.borrowedSwordEligibleTargetIds]);
-      if (pendingBorrowedSwordResetRef.current !== resetKey) {
-        pendingBorrowedSwordResetRef.current = resetKey;
-        setTimeout(() => setBorrowedSwordTargetId(""), 0);
-      }
+      const key = JSON.stringify([scopeKey, state.generation, wushengMode, lifecycle.canUseWushengInPlay, lifecycle.canUseWushengInResponse]);
+      scheduleReset("wusheng", key,
+        (latest) => latest.wushengMode === wushengMode,
+        (latest, latestLifecycle) => latest.wushengMode === "play" && !latestLifecycle.canUseWushengInPlay
+          || latest.wushengMode === "response" && !latestLifecycle.canUseWushengInResponse,
+        (_latest, latestLifecycle) => {
+          dispatch({ type: "set", scopeKey, generation: state.generation, field: "wushengMode", value: null });
+          dispatch({ type: "set", scopeKey, generation: state.generation, field: "selected", value: "" });
+          dispatch({ type: "set", scopeKey, generation: state.generation, field: "targetIds", value: [] });
+          if (wushengMode === "response" && !latestLifecycle.canUseWushengInResponse) latestLifecycle.clearResponseProvider();
+        });
     }
 
-    const wushengMode = state.value.wushengMode;
-    const wushengModeValid = wushengMode === "play" && lifecycleInput.canUseWushengInPlay
-      || wushengMode === "response" && lifecycleInput.canUseWushengInResponse;
-    if (!wushengMode || wushengModeValid) pendingWushengResetRef.current = "";
+    const longdanMode = visibleValues.longdanMode;
+    const longdanInvalid = longdanMode === "play" && !lifecycle.canUseLongdanInPlay
+      || longdanMode === "response" && !lifecycle.canUseLongdanInResponse;
+    if (!longdanMode || !longdanInvalid) clearReset("longdan");
     else {
-      const resetKey = JSON.stringify([scopeKey, wushengMode, lifecycleInput.canUseWushengInPlay, lifecycleInput.canUseWushengInResponse]);
-      if (pendingWushengResetRef.current !== resetKey) {
-        pendingWushengResetRef.current = resetKey;
-        setTimeout(() => {
-          setWushengMode(null);
-          setSelected("");
-          setTargetIds([]);
-          if (!lifecycleInput.canUseWushengInResponse) lifecycleInput.clearResponseProvider();
-        }, 0);
-      }
-    }
-
-    const longdanMode = state.value.longdanMode;
-    const longdanModeValid = longdanMode === "play" && lifecycleInput.canUseLongdanInPlay
-      || longdanMode === "response" && lifecycleInput.canUseLongdanInResponse;
-    if (!longdanMode || longdanModeValid) pendingLongdanResetRef.current = "";
-    else {
-      const resetKey = JSON.stringify([scopeKey, longdanMode, lifecycleInput.canUseLongdanInPlay, lifecycleInput.canUseLongdanInResponse]);
-      if (pendingLongdanResetRef.current !== resetKey) {
-        pendingLongdanResetRef.current = resetKey;
-        setTimeout(() => {
-          setLongdanMode(null);
-          setSelected("");
-          setTargetIds([]);
-          if (!lifecycleInput.canUseLongdanInResponse) lifecycleInput.clearResponseProvider();
-        }, 0);
-      }
+      const key = JSON.stringify([scopeKey, state.generation, longdanMode, lifecycle.canUseLongdanInPlay, lifecycle.canUseLongdanInResponse]);
+      scheduleReset("longdan", key,
+        (latest) => latest.longdanMode === longdanMode,
+        (latest, latestLifecycle) => latest.longdanMode === "play" && !latestLifecycle.canUseLongdanInPlay
+          || latest.longdanMode === "response" && !latestLifecycle.canUseLongdanInResponse,
+        (_latest, latestLifecycle) => {
+          dispatch({ type: "set", scopeKey, generation: state.generation, field: "longdanMode", value: null });
+          dispatch({ type: "set", scopeKey, generation: state.generation, field: "selected", value: "" });
+          dispatch({ type: "set", scopeKey, generation: state.generation, field: "targetIds", value: [] });
+          if (longdanMode === "response" && !latestLifecycle.canUseLongdanInResponse) latestLifecycle.clearResponseProvider();
+        });
     }
   });
 
+  useEffect(() => () => clearDeferredTimers(deferredTimersRef.current, pendingResetKeysRef.current), []);
+
   return {
-    ...state.value,
+    ...visibleValues,
     setSelected,
     setInspectOnlyHandCardId,
     setWushengMode,

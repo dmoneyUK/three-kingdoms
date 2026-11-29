@@ -248,6 +248,21 @@ test("room, viewer, decision and window identity changes fail closed and reset t
   controller.close();
 });
 
+test("response provider callbacks cannot revive after an A-to-B-to-A scope transition", async () => {
+  const controller = renderResponseDraft();
+  act(() => assert.equal(controller.current.selectExplicitProvider("provider-a"), true));
+  const staleClearProvider = controller.current.clearProvider;
+  controller.update({ scope: scope({ actionRevision: "revision-2" }) });
+  await controller.settleEffects();
+  controller.update({ scope: scope() });
+  await controller.settleEffects();
+  act(() => assert.equal(controller.current.selectExplicitProvider("provider-a"), true));
+  assert.equal(controller.current.responseProviderId, "provider-a");
+  act(() => staleClearProvider());
+  assert.equal(controller.current.responseProviderId, "provider-a", "the first A generation cannot clear the returned A generation");
+  controller.close();
+});
+
 test("expired response windows fail closed without posting", async () => {
   const controller = renderResponseDraft({ expired: true });
   assert.equal(await controller.current.submitResponseProvider(controller.current.selectedResponseProvider), false);
