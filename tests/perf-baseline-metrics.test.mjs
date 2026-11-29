@@ -269,6 +269,29 @@ test("PERF diagnostics preserve fixed warmup stage failures without raw details"
   assert.doesNotMatch(JSON.stringify(parsed), /token|raw|body|error/i);
 });
 
+test("PERF diagnostics accept fixed scenario boundary markers for startup failures", () => {
+  const steps = [
+    "sample_collection_started", "sample_collection_completed", "attack_card_visible", "attack_card_ready",
+    "window_views_verified", "seat_four_intent_recorded", "seat_two_intent_recorded", "target_window_opened",
+    "empty_responses_passed",
+  ];
+  const records = steps.map((step) => ({
+    type: "progress",
+    scenarioId: "P01",
+    reference: "UX2",
+    sourceSha: sha,
+    ordinal: 1,
+    step,
+    durationMs: 123.5,
+  }));
+  const parsed = parsePerfDiagnostics(records.map((record) => JSON.stringify(record)).join("\n"), {
+    reference: "UX2",
+    sourceSha: sha,
+  });
+  assert.deepEqual(parsed.map((record) => record.step), steps);
+  assert.doesNotMatch(JSON.stringify(parsed), /hidden|token|raw|body/);
+});
+
 test("PERF failure diagnostics reject raw errors, unknown fields, and unpinned labels", () => {
   const failure = {
     type: "failure",

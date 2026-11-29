@@ -524,8 +524,8 @@ test("P01 startup and rejoin use one six-seat lobby and one seeded four-seat gam
   await page.waitForTimeout(8_000);
   expectMeasuredWindow(startAt);
   recordPerfStep(testInfo, "observation_complete");
-
-  logSample(await recorder.sample({
+  recordPerfStep(testInfo, "sample_collection_started");
+  const sample = await recorder.sample({
     scenarioId: "P01",
     ordinal: repeatOrdinal(testInfo),
     pages: [page],
@@ -534,7 +534,9 @@ test("P01 startup and rejoin use one six-seat lobby and one seeded four-seat gam
     actionToVisibleMs,
     browserActionCounts,
     driverActionCount: 0,
-  }));
+  });
+  recordPerfStep(testInfo, "sample_collection_completed");
+  logSample(sample);
   recordPerfStep(testInfo, "sample_recorded");
 });
 
@@ -586,7 +588,9 @@ test("P02 Draw, Attack, and Dodge preserve actual browser actions and public pro
     recordPerfStep(testInfo, "draw_observed");
     const attackCard = attackerPage.locator(`.local-player-dock[data-player-anchor="${attacker.id}"] [data-hand-card-id="${attack.id}"] .game-card`);
     await expect(attackCard).toBeVisible({ timeout: 15_000 });
+    recordPerfStep(testInfo, "attack_card_visible");
     await expect(attackCard).toBeEnabled();
+    recordPerfStep(testInfo, "attack_card_ready");
     expect(await attackerPage.locator(".game-shell").innerHTML()).not.toContain(defense.id);
     expect(await observerPage.locator(".game-shell").innerHTML()).not.toContain(defense.id);
     await attackCard.click();
@@ -700,14 +704,17 @@ test("P03 shared Duel Negation keeps intents private until the first canonical c
       expect(view.currentAction?.deadline).toBe(firstDeadline);
       expect(view.pendingNegation?.actorId).toBeNull();
     }
+    recordPerfStep(testInfo, "window_views_verified");
     const seatFourIntent = await request.post(`${API}/api/rooms`, {
       data: { action: "respond", code: room.code, token: room.players[3].token, providerId: "negation_card", cardId: seatFourNegation.id },
     });
     expect(seatFourIntent.ok()).toBeTruthy();
+    recordPerfStep(testInfo, "seat_four_intent_recorded");
     const seatTwoIntent = await request.post(`${API}/api/rooms`, {
       data: { action: "respond", code: room.code, token: room.players[1].token, providerId: "negation_card", cardId: seatTwoNegation.id },
     });
     expect(seatTwoIntent.ok()).toBeTruthy();
+    recordPerfStep(testInfo, "seat_two_intent_recorded");
     driverActionCount += 2;
 
     const privateObserver = await roomView(request, room, 4);
@@ -786,7 +793,9 @@ test("P04 private target-card choice keeps opaque keys private through confirmat
     },
   });
   expect(opened.ok()).toBeTruthy();
+  recordPerfStep(testInfo, "target_window_opened");
   const driverActionCount = 1 + await passEmptyResponses(request, room);
+  recordPerfStep(testInfo, "empty_responses_passed");
   const pendingView = await roomView(request, room, 0);
   expect(pendingView.currentAction?.kind).toBe("target_card");
 
