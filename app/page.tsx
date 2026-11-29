@@ -90,7 +90,6 @@ import {
   ordinaryPlayTargetsAreValid,
   toggleOrdinaryPlayTarget,
   toggleSingleSelection,
-  type LocalPlayTargetNotice,
 } from "./interaction/ordinary-play-draft";
 import { useOrdinaryPlayDraft, type OrdinaryPlayDraftTargetLifecycleInput } from "./interaction/use-ordinary-play-draft";
 import { layoutPublicResultCards } from "./public-result-layout";
