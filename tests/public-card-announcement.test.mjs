@@ -6,6 +6,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { publicCardAnnouncementCopy, publicCardCommittedFactCopy, publicCardMotionForCommittedCard, PublicCardDisplay, PublicDismantleCardFaceH4, PublicH4Text, PublicInteractionAnnouncementLayer, publicCardAnnouncement, publicCardJourneyOwnershipIdentity, shouldDirectParkPublicJourney } from "../app/public-card-display.tsx";
+import { publicCardAnnouncementCopyKey } from "../app/presentation/announcement/public-card-announcement.tsx";
 import {
   canClearPublicJourneyOwnership,
   publicAnnouncementEventCopyKey,
@@ -81,11 +82,11 @@ test("PAC placement survives only a safe same-room, viewer, status and scene rem
 });
 
 test("H4 candidate measurement confines text DOM changes to its marked copy", () => {
-  const source = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../app/presentation/announcement/public-card-announcement.tsx", import.meta.url), "utf8");
   const mutationHelperStart = source.indexOf("function setAnnouncementMessageTextOnMeasurementClone(");
   const measurementHelperStart = source.indexOf("function measureAnnouncementCopy(", mutationHelperStart);
   const h4RendererStart = source.indexOf("function PublicCardAnnouncement(", measurementHelperStart);
-  const h4RendererEnd = source.indexOf("export function PublicSkillEventAnnouncementLayer(", h4RendererStart);
+  const h4RendererEnd = source.length;
   assert.ok(mutationHelperStart >= 0 && measurementHelperStart > mutationHelperStart && h4RendererStart > measurementHelperStart && h4RendererEnd > h4RendererStart);
 
   const mutationHelper = source.slice(mutationHelperStart, measurementHelperStart);
@@ -97,9 +98,9 @@ test("H4 candidate measurement confines text DOM changes to its marked copy", ()
 });
 
 test("passive REVEAL H4 keeps its own anchor above passive card faces", () => {
-  const source = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../app/presentation/announcement/public-card-announcement.tsx", import.meta.url), "utf8");
   const start = source.indexOf("function PublicCardAnnouncement(");
-  const end = source.indexOf("export function PublicSkillEventAnnouncementLayer(", start);
+  const end = source.length;
   const renderer = source.slice(start, end);
   assert.ok(start >= 0 && end > start);
   assert.match(renderer, /const passiveStationaryReveal = phase === "reveal";/);
@@ -109,6 +110,44 @@ test("passive REVEAL H4 keeps its own anchor above passive card faces", () => {
     "passive card slots remain H4 anchors but are not collision obstacles");
   assert.match(renderer, /const centerCardStillOccupiesStage = !passiveStationaryReveal && keepCenterAnchorClear/,
     "a stationary revealed CardFace or Frame cannot push or hide H4");
+});
+
+test("PublicCardAnnouncement has one extracted owner and keeps its actual callers", () => {
+  const display = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
+  const announcement = readFileSync(new URL("../app/presentation/announcement/public-card-announcement.tsx", import.meta.url), "utf8");
+  assert.match(display, /import\s*\{[\s\S]*?\bPublicCardAnnouncement\b[\s\S]*?\}\s*from "\.\/presentation\/announcement\/public-card-announcement"/);
+  assert.match(announcement, /export function PublicCardAnnouncement\s*\(/);
+  assert.doesNotMatch(display, /(?:export\s+)?function PublicCardAnnouncement\s*\(/,
+    "the router must not retain a second H4 delivery owner");
+  assert.equal((display.match(/<PublicCardAnnouncement\b/g) ?? []).length, 3,
+    "the three existing event layers keep their actual H4 caller");
+  assert.match(display, /const publicCardJourneyServices = \{[\s\S]*?\bPublicCardAnnouncement,/,
+    "the journey service contract keeps the same announcement owner");
+  assert.doesNotMatch(announcement, /from ["'][^"']*public-card-display["']/,
+    "the extracted renderer must not import the router and create a runtime cycle");
+  assert.equal((announcement.match(/function measureAnnouncementCopy\s*\(/g) ?? []).length, 1);
+  assert.doesNotMatch(display, /function measureAnnouncementCopy\s*\(/,
+    "measurement remains owned by the extracted announcement renderer");
+  const component = announcement.slice(announcement.indexOf("export function PublicCardAnnouncement("));
+  assert.match(component, /const placementGeneration = \+\+placementGenerationRef\.current;/);
+  assert.match(component, /if \(placementGeneration !== placementGenerationRef\.current\) return;/,
+    "stale placement callbacks remain generation-gated");
+  assert.match(component, /if \(placementGeneration === placementGenerationRef\.current\) placementGenerationRef\.current \+= 1;/,
+    "cleanup retires the active generation");
+  assert.match(component, /if \(previous\.message === next\.message[\s\S]*?return;/,
+    "duplicate delivery of identical copy remains idempotent");
+  assert.match(component, /if \(frame\) return;[\s\S]*?window\.requestAnimationFrame/,
+    "placement work remains coalesced to one animation frame");
+  assert.match(component, /window\.addEventListener\("resize", onResize\);[\s\S]*?window\.removeEventListener\("resize", onResize\);/);
+  assert.match(component, /setDelivery\("VISIBLE", currentEventCopyKey\)/);
+  assert.match(component, /setDelivery\("PENDING_PLACEMENT", currentEventCopyKey\)/);
+  assert.match(component, /transitionPublicAnnouncementCopyLifecycle\(/);
+  assert.match(component, /publicVisibleHoldFrameMatchesElement\(pendingVisibleHoldPolicy/,
+    "visible-hold retention still requires the same proven physical cards and frame");
+  assert.match(component, /measureAnnouncementCopy\(/,
+    "the extracted owner keeps the existing single H4 measurement path");
+  assert.match(component, /data-public-card-announcement-superseded-event-key/,
+    "a newer event still interrupts and retires the previous delivery");
 });
 
 test("PublicCardDisplay fails closed instead of falling back to a static card", () => {
@@ -595,6 +634,33 @@ test("announcement copy identity is viewer-independent while geometry identity i
   }));
 });
 
+test("same-event public copy revisions invalidate announcement delivery identity", () => {
+  const base = {
+    rootEventId: "same-root",
+    interactionId: "same-interaction",
+    cardKind: "Duel",
+    publicAnnouncementIdentity: {
+      latestPublicEventId: "same-event",
+      checkpointId: "same-checkpoint",
+      latestPublicActorId: "actor",
+      serverRevision: 4,
+      presentationStage: "DUEL_EXCHANGE",
+      semanticOwner: "DUEL_EXCHANGE",
+      interactionId: "same-interaction",
+      rootFrameId: "same-frame",
+    },
+  };
+  const first = publicCardAnnouncementCopyKey(base, "same-event", "actor", "ROOM");
+  const refreshed = publicCardAnnouncementCopyKey({
+    ...base,
+    publicAnnouncementIdentity: { ...base.publicAnnouncementIdentity, serverRevision: 5 },
+  }, "same-event", "actor", "ROOM");
+  assert.notEqual(first, refreshed,
+    "a revised public copy at the same event gets a new delivery key");
+  assert.equal(publicCardAnnouncementCopyKey(base, "same-event", "actor", "ROOM"), first,
+    "the same event revision remains stable across an unchanged refresh");
+});
+
 test("measured announcement geometry identity is stable per viewer and invalidates on layout changes", () => {
   const base = {
     viewerKey: publicAnnouncementGeometryKey("ROOM", "viewer-1"),
@@ -626,6 +692,10 @@ test("measured announcement geometry identity is stable per viewer and invalidat
   }), identity);
   assert.notEqual(publicAnnouncementGeometryIdentity({
     ...base,
+    viewport: { left: 0, top: 0, right: 844, bottom: 390 },
+  }), identity, "a refresh after rotation must remeasure in the new viewport geometry");
+  assert.notEqual(publicAnnouncementGeometryIdentity({
+    ...base,
     protectedRects: [{ ...base.protectedRects[0], rect: { ...base.protectedRects[0].rect, top: 690 } }],
   }), identity);
 });
@@ -640,6 +710,9 @@ test("announcement copy lifecycle advances UNSEEN to ACTIVE to READING to RETIRE
   assert.deepEqual(state, { eventCopyKey: "root:response-1", stage: "READING" });
   state = transitionPublicAnnouncementCopyLifecycle(state, null);
   assert.deepEqual(state, { eventCopyKey: "root:response-1", stage: "RETIRED" });
+  state = transitionPublicAnnouncementCopyLifecycle(state, { eventCopyKey: "root:response-2", stage: "ACTIVE" });
+  assert.deepEqual(state, { eventCopyKey: "root:response-2", stage: "ACTIVE" },
+    "a newer public event interrupts the retired event and starts its own copy lifecycle");
 });
 
 test("stale ownership cleanup cannot clear a newer viewer or scope generation", () => {

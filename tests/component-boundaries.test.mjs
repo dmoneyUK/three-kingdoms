@@ -5,6 +5,7 @@ import test from "node:test";
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const page = read("../app/page.tsx");
 const display = read("../app/public-card-display.tsx");
+const announcement = read("../app/presentation/announcement/public-card-announcement.tsx");
 const publicStageView = read("../app/components/game/public-stage-view.tsx");
 const opponent = read("../app/components/game/opponent-player-card.tsx");
 const dock = read("../app/components/game/local-player-dock.tsx");
@@ -57,7 +58,11 @@ test("FE10 public card journeys have independent family modules and one router",
   assert.match(display, /<SingleTargetCardJourney services=\{publicCardJourneyServices\}/);
   assert.match(display, /<DuelCardJourney services=\{publicCardJourneyServices\}/);
   assert.match(display, /function PublicJourneyCard\b/);
-  assert.match(display, /function PublicCardAnnouncement\b/);
+  assert.match(announcement, /export function PublicCardAnnouncement\b/);
+  assert.match(display, /PublicCardAnnouncement[\s\S]*?from "\.\/presentation\/announcement\/public-card-announcement"/);
+  assert.doesNotMatch(display, /function PublicCardAnnouncement\b/);
+  assert.doesNotMatch(announcement, /from ["'][^"']*public-card-display["']/,
+    "the shared H4 renderer has no runtime import back to its router");
   for (const family of families) {
     assert.match(family, /import type \{ PublicCardJourneyServices \} from "\.\/runtime-contract"/);
     assert.doesNotMatch(family, /from ["'][^"']*public-card-display["']/,
