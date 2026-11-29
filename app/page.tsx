@@ -84,6 +84,15 @@ import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionVi
 import { RoomSessionStore, useRoomSessionSelector } from "./room-session/room-session-store";
 import { endTurnConfirmationScopeFor, useEndTurnConfirmation } from "./interaction/end-turn-confirmation";
 import { useActiveSkillDraftController } from "./interaction/active-skill-draft";
+import {
+  deriveOrdinaryTargetEligibilityActionAvailable,
+  ordinaryPlayTargetModeKey,
+  ordinaryPlayTargetsAreValid,
+  toggleOrdinaryPlayTarget,
+  toggleSingleSelection,
+  type LocalPlayTargetNotice,
+} from "./interaction/ordinary-play-draft";
+import { useOrdinaryPlayDraft, type OrdinaryPlayDraftTargetLifecycleInput } from "./interaction/use-ordinary-play-draft";
 import { layoutPublicResultCards } from "./public-result-layout";
 import { routePublicHandRevealTransition, type PublicHandRevealTimelineEvent, type PublicHandRevealTransitionRoute } from "./public-hand-reveal-transition";
 import { coalesceLinkedJudgementActivationQueue, coalescePresentationQueue, presentationEventBlocksActions, publicH4FactAtPresentationCursor, publicRetaliationSettlementOwnsEvent, selectPublicH4AnnouncementOwner, uniquePublicH4Facts, type PublicPresentationRoute } from "./public-presentation-routing";
@@ -3363,17 +3372,6 @@ function playTargetRejectionCopy(cardKind: CardKind, target: { id: string; name:
   return verifiedPlayerCopy(["Cannot target ", player, ` with ${cardName} right now.`]);
 }
 
-type LocalPlayTargetNotice = {
-  roomCode: string;
-  viewerId: string;
-  actionRevision: string;
-  modeKey: string;
-  targetId: string;
-  message: string;
-  segments?: readonly VerifiedPlayerCopySegment[];
-  stale?: boolean;
-};
-
 const subscribeToPhoneViewport = (onChange: () => void) => {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => undefined;
   const query = window.matchMedia("(max-width: 520px)");
@@ -4692,8 +4690,6 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
   useEffect(() => {
     presentationTransitionStore.accept(presentationTransitionScope, clientPresentation);
   }, [clientPresentation, presentationTransitionScope, presentationTransitionStore]);
-  const [selected, setSelected] = useState(""); const [inspectOnlyHandCardId, setInspectOnlyHandCardId] = useState(""); const [wushengMode, setWushengMode] = useState<"play" | "response" | null>(null); const [longdanMode, setLongdanMode] = useState<"play" | "response" | null>(null); const [targetIds, setTargetIds] = useState<string[]>([]); const [borrowedSwordTargetId, setBorrowedSwordTargetId] = useState(""); const [localPlayTargetNotice, setLocalPlayTargetNotice] = useState<LocalPlayTargetNotice | null>(null); const target = targetIds[0] ?? "";
-  const targetActionIdentityRef = useRef({ roomCode: room.code, viewerId: room.meId, actionRevision: room.actionRevision ?? "" });
   const handRailRef = useRef<HTMLDivElement | null>(null);
   const handViewportSnapshotRef = useRef<HandViewportSnapshot | null>(null);
   const [handRailWidth, setHandRailWidth] = useState(0);
@@ -4703,11 +4699,11 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
   const harvestLocalIdentityRef = useRef({ roomCode: room.code, viewerId: room.meId });
   const [expandedOpponentId, setExpandedOpponentId] = useState<string | null>(null);
   const [optimisticPlay, setOptimisticPlay] = useState<GameEvent | null>(null);
-  const [serpentMode, setSerpentMode] = useState(false); const [serpentSelected, setSerpentSelected] = useState<string[]>([]);
   // A response provider is selected explicitly before its card cost is chosen.
   // This prevents the browser from guessing which capability owns a card when
   // more than one provider can legally consume it.
   const [responseProviderId, setResponseProviderId] = useState("");
+  const clearResponseProvider = useCallback(() => setResponseProviderId(""), []);
   const optimisticallyPresentedCards = useRef(new Set<string>());
   const [targetCardIndex, setTargetCardIndex] = useState<number | null>(null);
   const [targetCardZone, setTargetCardZone] = useState<"hand" | "equipment" | "judgement" | "">("");
@@ -4793,6 +4789,47 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       if (trigger.isConnected) trigger.focus({ preventScroll: true });
     });
   }, []);
+  const closePrivateHandDetails = useCallback(() => closeCardDetails(false), [closeCardDetails]);
+  const ordinaryPlayDraftScope = useMemo(() => ({
+    roomCode: room.code,
+    viewerId: room.meId,
+    actionRevision: room.actionRevision ?? "",
+    turnSeat: room.turnSeat,
+    phase: room.phase,
+    actorId: room.currentAction?.actorId ?? null,
+    actionKind: room.currentAction?.kind ?? "none",
+  }), [room.actionRevision, room.code, room.currentAction?.actorId, room.currentAction?.kind, room.meId, room.phase, room.turnSeat]);
+  const ordinaryPlayDraftHandCardIds = useMemo(() => room.myHand.map((card) => card.id), [room.myHand]);
+  let ordinaryPlayDraftTargetLifecycleInput: OrdinaryPlayDraftTargetLifecycleInput | null = null;
+  const ordinaryPlayDraft = useOrdinaryPlayDraft({
+    scope: ordinaryPlayDraftScope,
+    handCardIds: ordinaryPlayDraftHandCardIds,
+    currentActionOwnedByViewer: Boolean(room.currentAction?.actorId === room.meId && room.isMyAction && room.currentAction.kind !== "none"),
+    privateHandDetailsOpen: infoCardContext === "private-hand",
+    closePrivateHandDetails,
+    getTargetLifecycleInput: () => ordinaryPlayDraftTargetLifecycleInput,
+  });
+  const {
+    selected,
+    setSelected,
+    inspectOnlyHandCardId,
+    setInspectOnlyHandCardId,
+    wushengMode,
+    setWushengMode,
+    longdanMode,
+    setLongdanMode,
+    targetIds,
+    setTargetIds,
+    borrowedSwordTargetId,
+    setBorrowedSwordTargetId,
+    localPlayTargetNotice,
+    setLocalPlayTargetNotice,
+    serpentMode,
+    setSerpentMode,
+    serpentSelected,
+    setSerpentSelected,
+  } = ordinaryPlayDraft;
+  const target = targetIds[0] ?? "";
   const openCardDetails = useCallback((card: Card, context: CardDetailsContext, trigger?: HTMLElement | null) => {
     if (context === "private-deck-reorder" && !(
       room.currentAction?.kind === "deck_reorder"
@@ -5632,8 +5669,6 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
   const selectedHandDetailsCard = selectedHandDetailsCardId
     ? room.myHand.find((item) => item.id === selectedHandDetailsCardId) ?? null
     : null;
-  const handActionIdentity = [room.code, room.meId, room.phase ?? "", room.actionRevision ?? "", room.currentAction?.actorId ?? "", room.currentAction?.kind ?? ""].join("\u001f");
-  const handActionIdentityRef = useRef(handActionIdentity);
   const responseReadyAfterEventId = room.currentAction?.presentation?.readyAfterEventId ?? null;
   const responseBarrierEvent = responseReadyAfterEventId ? room.timeline.find((event) => event.id === responseReadyAfterEventId) : null;
   // Keep the reveal barrier as presentation telemetry. CurrentAction, rather
@@ -5730,20 +5765,19 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     ? room.currentAction.borrowedSwordTargets?.find((projection) => projection.cardId === card.id)?.targetIds ?? []
     : [];
   const halberdAttack = Boolean(canDeclareAttack && selectedCanPlayAsAttack && me?.equipmentCards.some((equipment) => equipment.kind === "SkyPiercingHalberd") && room.myHand.length === 1);
-  const targetEligibilityModeKey = serpentMode
-    ? "serpent_spear_attack:Attack"
-    : card
-      ? `card:${card.id}:${selectedCanPlayAsAttack ? "Attack" : card.kind}:${wushengMode ?? ""}:${longdanMode ?? ""}`
-      : "";
-  const targetEligibilityModeKeyRef = useRef(targetEligibilityModeKey);
-  useEffect(() => {
-    if (targetEligibilityModeKeyRef.current === targetEligibilityModeKey) return;
-    targetEligibilityModeKeyRef.current = targetEligibilityModeKey;
-    setLocalPlayTargetNotice((notice) => notice?.stale ? notice : null);
-  }, [targetEligibilityModeKey]);
-  const targetEligibilityActionAvailable = serpentMode
-    ? ordinaryTurnSerpentAuthorized
-    : Boolean(card && ordinaryTurnPlayAuthorized);
+  const targetEligibilityModeKey = ordinaryPlayTargetModeKey({
+    serpentMode,
+    cardId: card?.id ?? null,
+    effectiveKind: card ? selectedCanPlayAsAttack ? "Attack" : card.kind : null,
+    wushengMode,
+    longdanMode,
+  });
+  const targetEligibilityActionAvailable = deriveOrdinaryTargetEligibilityActionAvailable({
+    serpentMode,
+    cardAvailable: Boolean(card),
+    ordinaryTurnSerpentAuthorized,
+    ordinaryTurnPlayAuthorized,
+  });
   const currentPlayTargetEligibility = targetEligibilityActionAvailable
     ? serpentMode
       ? room.currentAction?.playTargetEligibility?.find((entry) => entry.mode === "serpent_spear_attack" && entry.effectiveKind === "Attack") ?? null
@@ -5755,7 +5789,8 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     room.players.some((player) => player.id === id && player.alive && player.id !== room.meId)
     && (card?.kind !== "BorrowedSword" || room.currentAction?.borrowedSwordTargets?.find((projection) => projection.cardId === card.id)?.targetIds.includes(id))
   )) ?? []), [currentPlayTargetEligibility, room.players, room.meId, card?.id, card?.kind, room.currentAction?.borrowedSwordTargets]);
-  const selectedPlayTargetsValid = Boolean(currentPlayTargetEligibility && targetIds.length > 0 && targetIds.every((id) => playTargetEligibleIds.has(id)));
+  const selectedPlayTargetsValid = Boolean(currentPlayTargetEligibility
+    && ordinaryPlayTargetsAreValid(targetIds, playTargetEligibleIds, halberdAttack ? 3 : 1));
   const selectedCardNeedsTarget = Boolean(card && (selectedCanPlayAsAttack || ["Dismantle", "Steal", "Duel", "BorrowedSword", "Overindulgence", "RationsDepleted"].includes(card.kind)));
   const setTarget = (playerId: string) => {
     setLocalPlayTargetNotice(null);
@@ -5776,7 +5811,14 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       return;
     }
     if (!ordinaryTurnActionAuthorized(serpentMode ? "serpent_spear_attack" : "play_card")) return;
-    setTargetIds((ids) => activeSkillTargetIds.length ? [playerId] : halberdAttack ? ids.includes(playerId) ? ids.filter((id) => id !== playerId) : ids.length < 3 ? [...ids, playerId] : ids : [playerId]);
+    setTargetIds((ids) => toggleOrdinaryPlayTarget({
+      targetIds: ids,
+      playerId,
+      authorized: ordinaryTurnActionAuthorized(serpentMode ? "serpent_spear_attack" : "play_card"),
+      eligibleTargetIds: playTargetEligibleIds,
+      maximumTargets: halberdAttack ? 3 : 1,
+      forceSingleTarget: activeSkillTargetIds.length > 0,
+    }));
   };
   const attackTargetsValid = selectedPlayTargetsValid;
   const canFormSerpentAttack = hasSerpentSpear && room.myHand.length >= 2 && ordinaryTurnSerpentAuthorized && canDeclareAttack;
@@ -6244,6 +6286,21 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     resetLocalTargetFlow(localTargetFlow);
   };
   const canUseLongdanInResponse = Boolean(me?.hero === "zhao-yun" && responseDecisionReady && longdanResponseOptions.length > 0);
+  ordinaryPlayDraftTargetLifecycleInput = {
+    roomCode: room.code,
+    viewerId: room.meId,
+    actionRevision: room.actionRevision ?? "",
+    targetEligibilityModeKey,
+    normalSelectionActive: normalTurnTargetSelectionActive,
+    eligibleTargetIds: playTargetEligibleIds,
+    borrowedSwordSelectionActive: canChooseBorrowedSword,
+    borrowedSwordEligibleTargetIds,
+    canUseWushengInPlay,
+    canUseWushengInResponse,
+    canUseLongdanInPlay,
+    canUseLongdanInResponse,
+    clearResponseProvider,
+  };
   const wushengButtonDisabled = busy || wushengMode === null && (!canUseWushengInPlay && !(responseDecisionReady && canUseWushengInResponse) || canUseWushengInPlay && presentationBusy);
   const longdanButtonDisabled = busy || longdanMode === null && (!canUseLongdanInPlay && !(responseDecisionReady && canUseLongdanInResponse) || canUseLongdanInPlay && presentationBusy);
   const heroSkillButtons: HeroSkillButtonModel[] = (localHero?.skills ?? []).map((skill) => {
@@ -7044,7 +7101,6 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     const scopeChanged = gamePreviewScopeRef.current.roomCode !== room.code || gamePreviewScopeRef.current.viewerId !== room.meId;
     if (!scopeChanged) return;
     gamePreviewScopeRef.current = { roomCode: room.code, viewerId: room.meId };
-    setInspectOnlyHandCardId("");
     closeCardDetails(false);
     closeHeroDetails(false);
     setTriggerSelectedKeys([]);
@@ -7053,20 +7109,9 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     opponentInspectionReturnFocusRef.current = null;
     setExpandedOpponentId(null);
   }, [closeCardDetails, closeHeroDetails, room.code, room.meId]);
-  useEffect(() => {
-    if (handActionIdentityRef.current === handActionIdentity) return;
-    handActionIdentityRef.current = handActionIdentity;
-    if (room.currentAction?.actorId !== room.meId || !room.isMyAction || room.currentAction.kind === "none") return;
-    setInspectOnlyHandCardId("");
-    if (infoCardContext === "private-hand") closeCardDetails(false);
-  }, [closeCardDetails, handActionIdentity, infoCardContext, room.currentAction?.actorId, room.currentAction?.kind, room.isMyAction, room.meId]);
-  useEffect(() => {
-    if (!inspectOnlyHandCardId || room.myHand.some((item) => item.id === inspectOnlyHandCardId)) return;
-    setInspectOnlyHandCardId("");
-  }, [inspectOnlyHandCardId, room.myHand]);
   useEffect(() => { if (!visibleInfoCard && !infoHero && !expandedOpponentId) return; const close = (event: KeyboardEvent) => { if (event.key !== "Escape") return; if (visibleInfoCard) { closeCardDetails(); return; } if (infoHero) { closeHeroDetails(); return; } if (nestedInspectorCardDetailDismissRef.current?.()) return; closeOpponentInspection(); }; window.addEventListener("keydown", close); return () => window.removeEventListener("keydown", close); }, [visibleInfoCard, infoHero, expandedOpponentId, closeCardDetails, closeHeroDetails, closeOpponentInspection]);
   useEffect(() => { heroInfoReturnFocusRef.current = null; const timer = setTimeout(() => setInfoHero(null), 0); return () => clearTimeout(timer); }, [room.code, room.meId]);
-  useEffect(() => { const timer = setTimeout(() => { setSelected(""); setWushengMode(null); setLongdanMode(null); setTargetIds([]); setTargetCardIndex(null); setTargetCardZone(""); setTargetCardId(""); setDiscardSelected([]); setSerpentMode(false); setSerpentSelected([]); setResponseProviderId(""); }, 0); return () => clearTimeout(timer); }, [room.code, room.turnSeat, room.phase, room.meId]);
+  useEffect(() => { const timer = setTimeout(() => { setTargetCardIndex(null); setTargetCardZone(""); setTargetCardId(""); setDiscardSelected([]); setResponseProviderId(""); }, 0); return () => clearTimeout(timer); }, [room.code, room.turnSeat, room.phase, room.meId]);
   useEffect(() => {
     if (stauchnessChoiceSelectionIdentityRef.current === stauchnessChoiceSelectionIdentity) return;
     stauchnessChoiceSelectionIdentityRef.current = stauchnessChoiceSelectionIdentity;
@@ -7075,31 +7120,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
   // A response may advance to another decision without changing the turn,
   // phase, or acting seat. The authoritative revision identifies that new
   // decision and prevents a previous provider/cost from leaking into it.
-  useEffect(() => { const timer = setTimeout(() => { setWushengMode(null); setLongdanMode(null); setResponseProviderId(""); setSelected(""); setTargetIds([]); setBorrowedSwordTargetId(""); setTargetCardIndex(null); setTargetCardZone(""); setTargetCardId(""); setSerpentSelected([]); setTriggerSelectedKeys([]); setTriggerChoice(""); targetCardSubmissionRef.current = ""; targetCardPickerSubmissionRef.current = ""; triggerChoiceSubmissionRef.current = ""; }, 0); return () => clearTimeout(timer); }, [room.actionRevision]);
-  useEffect(() => {
-    const nextIdentity = { roomCode: room.code, viewerId: room.meId, actionRevision: room.actionRevision ?? "" };
-    const previousIdentity = targetActionIdentityRef.current;
-    if (previousIdentity.roomCode === nextIdentity.roomCode && previousIdentity.viewerId === nextIdentity.viewerId && previousIdentity.actionRevision === nextIdentity.actionRevision) return;
-    targetActionIdentityRef.current = nextIdentity;
-    if (previousIdentity.roomCode !== nextIdentity.roomCode || previousIdentity.viewerId !== nextIdentity.viewerId) {
-      setLocalPlayTargetNotice(null);
-      return;
-    }
-    if (!normalTargetSelectionActive) {
-      setLocalPlayTargetNotice(null);
-      return;
-    }
-    const invalidatedTarget = targetIds.find((id) => !playTargetEligibleIds.has(id));
-    setLocalPlayTargetNotice(invalidatedTarget ? {
-      roomCode: room.code,
-      viewerId: room.meId,
-      actionRevision: nextIdentity.actionRevision,
-      modeKey: "stale",
-      targetId: invalidatedTarget,
-      message: "Target is no longer eligible. Select another target.",
-      stale: true,
-    } : null);
-  }, [room.code, room.meId, room.actionRevision, targetIds, playTargetEligibleIds, normalTargetSelectionActive]);
+  useEffect(() => { const timer = setTimeout(() => { setResponseProviderId(""); setTargetCardIndex(null); setTargetCardZone(""); setTargetCardId(""); setTriggerSelectedKeys([]); setTriggerChoice(""); targetCardSubmissionRef.current = ""; targetCardPickerSubmissionRef.current = ""; triggerChoiceSubmissionRef.current = ""; }, 0); return () => clearTimeout(timer); }, [room.actionRevision]);
   useEffect(() => {
     if (!submittedTargetPreview) return;
     const presentationUnchanged = presentationViewKey(clientPresentation) === submittedTargetPreview.presentationKey;
@@ -7149,28 +7170,10 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     }, 0);
     return () => clearTimeout(timer);
   }, [targetCardPickerDraftScope, targetCardPickerEligibleKeys, targetCardPickerSelectionKey]);
-  useEffect(() => {
-    if (canChooseBorrowedSword && (!borrowedSwordTargetId || borrowedSwordEligibleTargetIds.includes(borrowedSwordTargetId))) return;
-    if (!borrowedSwordTargetId) return;
-    const timer = setTimeout(() => setBorrowedSwordTargetId(""), 0);
-    return () => clearTimeout(timer);
-  }, [canChooseBorrowedSword, borrowedSwordTargetId, borrowedSwordEligibleTargetIds]);
-  useEffect(() => {
-    if ((wushengMode === "play" && canUseWushengInPlay) || (wushengMode === "response" && canUseWushengInResponse)) return;
-    if (wushengMode === null) return;
-    const timer = setTimeout(() => { setWushengMode(null); if (!canUseWushengInResponse) setResponseProviderId(""); setSelected(""); setTargetIds([]); }, 0);
-    return () => clearTimeout(timer);
-  }, [wushengMode, canUseWushengInPlay, canUseWushengInResponse]);
-  useEffect(() => {
-    if ((longdanMode === "play" && canUseLongdanInPlay) || (longdanMode === "response" && canUseLongdanInResponse)) return;
-    if (longdanMode === null) return;
-    const timer = setTimeout(() => { setLongdanMode(null); if (!canUseLongdanInResponse) setResponseProviderId(""); setSelected(""); setTargetIds([]); }, 0);
-    return () => clearTimeout(timer);
-  }, [longdanMode, canUseLongdanInPlay, canUseLongdanInResponse]);
   useEffect(() => { if (activeSharedResponseWindow) { automaticResponseTimeout.current = ""; return; } if (!responseTimerActive || !responseDamageAction && !triggerResponse) { automaticResponseTimeout.current = ""; return; } if (busy || !responseDecisionReady) return; const key = room.actionRevision ?? `${room.actionPlayerId}-${room.currentAction?.kind ?? "response"}`; const startKey = `start-${key}`; const timerPrefix = `timer-${key}-`; if (automaticResponseTimeout.current !== startKey && !automaticResponseTimeout.current.startsWith(timerPrefix)) { automaticResponseTimeout.current = startKey; onActionRef.current("start_response_timer"); return; } if (responseDeadline <= 0) return; automaticResponseTimeout.current = `timer-${key}-${responseDeadline}`; const timer = setTimeout(() => { automaticResponseTimeout.current = `expired-${key}-${responseDeadline}`; if (!triggerResponse) { if (responseDamageAction) void onActionRef.current(responseDamageAction); return; } if (triggerDeclineAction) { void onActionRef.current("decline_trigger"); return; } if (mandatoryChoiceTriggerOption?.timeoutChoiceId) void onActionRef.current("trigger", { providerId: mandatoryChoiceTriggerOption.effectId, choice: mandatoryChoiceTriggerOption.timeoutChoiceId }); }, delayUntil(responseDeadline)); return () => clearTimeout(timer); }, [activeSharedResponseWindow, responseTimerActive, triggerResponse, triggerDeclineAction, mandatoryChoiceTriggerOption?.effectId, mandatoryChoiceTriggerOption?.timeoutChoiceId, busy, responseDecisionReady, responseDeadline, responseDamageAction, room.actionPlayerId, room.actionRevision, room.currentAction?.kind]);
   useEffect(() => { if (activeSharedResponseWindow || !canRescue) { automaticRescueSkip.current = ""; return; } if (busy || presentationBusy) return; const key = `${room.pendingDying?.targetId}-${room.actionPlayerId}`; const deadline = room.pendingDying?.deadline ?? 0; if (deadline <= 0) { const startKey = `start-${key}`; if (automaticRescueSkip.current !== startKey) { automaticRescueSkip.current = startKey; onActionRef.current("start_rescue_timer"); } return; } const timerKey = `timer-${key}-${deadline}`; if (automaticRescueSkip.current === timerKey) return; automaticRescueSkip.current = timerKey; const timer = setTimeout(() => { automaticRescueSkip.current = `skip-${key}`; onActionRef.current("skip_rescue"); }, Math.max(0, deadline - Date.now())); return () => clearTimeout(timer); }, [activeSharedResponseWindow, canRescue, busy, presentationBusy, room.pendingDying?.targetId, room.pendingDying?.deadline, room.actionPlayerId]);
   const submitResponseProvider = async (provider = selectedResponseProvider) => {
-    if (!provider || !genericResponse || !me) return;
+    if (!ordinaryPlayDraft.isCurrentScope() || !provider || !genericResponse || !me) return;
     const selection = provider.selection;
     const selectedIds = provider.providerId === selectedResponseProvider?.providerId ? responseSelectedCardIds : [];
     if (selection && (selectedIds.length < selection.min || selectedIds.length > selection.max || selectedIds.some((id) => !selection.eligibleCardIds.includes(id)))) return;
@@ -7191,7 +7194,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     if (!accepted && presentImmediately && optimisticEvent) { materials.forEach((item) => optimisticallyPresentedCards.current.delete(item.id)); setOptimisticPlay(null); setSelfTargetWindowEvents((events) => events.filter((event) => event.id !== optimisticEvent.id)); }
   };
   const playSerpentAttack = async () => {
-    if (!me || !ordinaryTurnActionAuthorized("serpent_spear_attack") || !canDeclareAttack || serpentSelected.length !== 2) return;
+    if (!me || !ordinaryTurnActionAuthorized("serpent_spear_attack") || !ordinaryPlayDraft.isCurrentScope() || !canDeclareAttack || serpentSelected.length !== 2) return;
     const materials = serpentSelected.map((id) => room.myHand.find((item) => item.id === id)).filter((item): item is Card => Boolean(item));
     if (materials.length !== 2) return;
     const displayTarget = targetPlayer?.name;
@@ -7211,15 +7214,15 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       setOptimisticPlay(null); setSelfTargetWindowEvents((events) => events.filter((event) => event.id !== optimisticEvent.id));
     }
   };
-  const chooseBorrowedSwordTarget = (playerId: string) => { if (!borrowedSwordTargetSelectionActive || !borrowedSwordEligibleTargetIds.includes(playerId)) return; setBorrowedSwordTargetId((currentId) => currentId === playerId ? "" : playerId); };
+  const chooseBorrowedSwordTarget = (playerId: string) => { if (!borrowedSwordTargetSelectionActive || !borrowedSwordEligibleTargetIds.includes(playerId)) return; setBorrowedSwordTargetId((currentId) => toggleSingleSelection(currentId, playerId)); };
   const confirmBorrowedSwordTarget = async () => {
-    if (!borrowedSwordTargetSelectionActive || !borrowedSwordTargetId || !borrowedSwordEligibleTargetIds.includes(borrowedSwordTargetId)) return;
+    if (!ordinaryPlayDraft.isCurrentScope() || !borrowedSwordTargetSelectionActive || !borrowedSwordTargetId || !borrowedSwordEligibleTargetIds.includes(borrowedSwordTargetId)) return;
     const targetId = borrowedSwordTargetId;
     setBorrowedSwordTargetId("");
     await submitWithLocalTargetPreview(() => onAction("choose_borrowed_sword_target", { targetId }));
   };
   const play = async () => {
-    if (!ordinaryTurnActionAuthorized("play_card") || !card || !me || selectedCanPlayAsAttack && !canDeclareAttack || selectedCardNeedsTarget && !selectedPlayTargetsValid || card.kind === "BorrowedSword" && (!target || !borrowedSwordPlayTargetIds.includes(target))) return;
+    if (!ordinaryTurnActionAuthorized("play_card") || !card || !me || !ordinaryPlayDraft.isCurrentScope() || selectedCanPlayAsAttack && !canDeclareAttack || selectedCardNeedsTarget && !selectedPlayTargetsValid || card.kind === "BorrowedSword" && (!target || !borrowedSwordPlayTargetIds.includes(target))) return;
     const playedCard = card;
     const definition = cardDefinition(card.kind);
     const needsTarget = selectedCanPlayAsAttack || ["Dismantle", "Steal", "Duel", "Overindulgence", "RationsDepleted", "BorrowedSword"].includes(card.kind);
@@ -13101,17 +13104,17 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
             {consoleKind === "turn" && normalTargetSelectionActive && !ordinaryPlayTargetSelection && consoleDecision.localCancel.visible && localTargetSelection.canCancel && !normalHasProviderCancelSurface && <button className="end local-target-cancel" disabled={busy || presentationBusy && !normalTurnTargetActionAuthorized || !consoleDecision.localCancel.enabled} onClick={cancelLocalTargetSelection}>Cancel</button>}
           </div>
           <div data-action-slot="primary">
-            {sharedDyingPeachAvailable && consolePrimaryId === "shared-dying-peach" && <button className="primary" data-shared-dying-peach-confirm="true" disabled={busy || presentationBusy || !sharedDyingPeachSelectionComplete || !canUseAction(room.currentAction, "respond") || !consoleDecision.primary?.enabled} onClick={() => { if (sharedDyingPeachOption) void submitResponseProvider(sharedDyingPeachOption); }}>{busy ? "Confirming…" : "Confirm"}</button>}
-            {rescueDecisionReady && !canRespond && !sharedDyingPeachWindowActive && consolePrimaryId === "rescue" && <button className="primary" disabled={busy || card?.kind !== "Peach" || !consoleDecision.primary?.enabled} onClick={() => { if (card?.kind === "Peach") void onAction("give_peach", { cardId: card.id }); setSelected(""); }}>{busy ? "Playing…" : "Peach"}</button>}
-            {dyingFirstAidSelectionActive && consolePrimaryId === "first-aid" && <button className="primary" disabled={busy || presentationBusy || !responseSelectionComplete || !canUseAction(room.currentAction, "respond") || !consoleDecision.primary?.enabled} onClick={() => void submitResponseProvider()}>{busy ? "Confirming…" : "Confirm"}</button>}
-            {borrowedSwordTargetSelectionActive && consolePrimaryId === "borrowed-sword" && <button className="primary" disabled={busy || presentationBusy || !localTargetSelection.canConfirm || !consoleDecision.primary?.enabled} onClick={() => void confirmBorrowedSwordTarget()}>{busy ? "Confirming…" : "Confirm"}</button>}
+            {sharedDyingPeachAvailable && consolePrimaryId === "shared-dying-peach" && <button className="primary" data-shared-dying-peach-confirm="true" disabled={!ordinaryPlayDraft.isCurrentScope() || busy || presentationBusy || !sharedDyingPeachSelectionComplete || !canUseAction(room.currentAction, "respond") || !consoleDecision.primary?.enabled} onClick={() => { if (sharedDyingPeachOption) void submitResponseProvider(sharedDyingPeachOption); }}>{busy ? "Confirming…" : "Confirm"}</button>}
+            {rescueDecisionReady && !canRespond && !sharedDyingPeachWindowActive && consolePrimaryId === "rescue" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || busy || card?.kind !== "Peach" || !consoleDecision.primary?.enabled} onClick={() => { if (ordinaryPlayDraft.isCurrentScope() && card?.kind === "Peach") void onAction("give_peach", { cardId: card.id }); setSelected(""); }}>{busy ? "Playing…" : "Peach"}</button>}
+            {dyingFirstAidSelectionActive && consolePrimaryId === "first-aid" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || busy || presentationBusy || !responseSelectionComplete || !canUseAction(room.currentAction, "respond") || !consoleDecision.primary?.enabled} onClick={() => void submitResponseProvider()}>{busy ? "Confirming…" : "Confirm"}</button>}
+            {borrowedSwordTargetSelectionActive && consolePrimaryId === "borrowed-sword" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || busy || presentationBusy || !localTargetSelection.canConfirm || !consoleDecision.primary?.enabled} onClick={() => void confirmBorrowedSwordTarget()}>{busy ? "Confirming…" : "Confirm"}</button>}
             {targetCardPickerInLocalDock && consolePrimaryId === "target-card-picker" && <button className="primary" disabled={responseControlsDisabled || !targetCardPickerSelectionComplete || !consoleDecision.primary?.enabled} onClick={() => void submitTargetCardPicker(targetCardPickerSelectedKeys)}>{busy ? "Confirming…" : "Confirm"}</button>}
-            {triggerResponse && selectedTriggerOption?.selection?.type === "cards" && consolePrimaryId === "trigger-cards" && <button className="primary" disabled={responseControlsDisabled || !triggerSubmissionComplete || !consoleDecision.primary?.enabled} onClick={() => submitWithLocalTargetPreview(() => onAction("trigger", { providerId: selectedTriggerOption.effectId, ...(triggerSelectedCardIds.length === 1 ? { cardId: triggerSelectedCardIds[0] } : { cardIds: triggerSelectedCardIds }), ...(triggerTargetSelection ? { targetId: targetIds[0] } : {}) }))}>Confirm</button>}
-            {triggerResponse && selectedTriggerOption?.selection?.type === "target" && triggerTargetSelection && consolePrimaryId === "trigger-target" && <button className="primary" disabled={responseControlsDisabled || !localTargetSelection.canConfirm || !consoleDecision.primary?.enabled} onClick={() => submitWithLocalTargetPreview(() => onAction("trigger", { providerId: selectedTriggerOption.effectId, targetIds }))}>Confirm</button>}
+            {triggerResponse && selectedTriggerOption?.selection?.type === "cards" && consolePrimaryId === "trigger-cards" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !triggerSubmissionComplete || !consoleDecision.primary?.enabled} onClick={() => ordinaryPlayDraft.isCurrentScope() && submitWithLocalTargetPreview(() => onAction("trigger", { providerId: selectedTriggerOption.effectId, ...(triggerSelectedCardIds.length === 1 ? { cardId: triggerSelectedCardIds[0] } : { cardIds: triggerSelectedCardIds }), ...(triggerTargetSelection ? { targetId: targetIds[0] } : {}) }))}>Confirm</button>}
+            {triggerResponse && selectedTriggerOption?.selection?.type === "target" && triggerTargetSelection && consolePrimaryId === "trigger-target" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !localTargetSelection.canConfirm || !consoleDecision.primary?.enabled} onClick={() => ordinaryPlayDraft.isCurrentScope() && submitWithLocalTargetPreview(() => onAction("trigger", { providerId: selectedTriggerOption.effectId, targetIds }))}>Confirm</button>}
             {(activeSkillSelection || activeSkillTargetSelection) && consolePrimaryId === "active-skill" && <button className="primary" disabled={busy || !ordinaryTurnActionAuthorized("trigger") || !activeSkillConfirmEnabled || !consoleDecision.primary?.enabled} onClick={() => void activeSkillDraftController.confirm({ authorized: !busy && ordinaryTurnActionAuthorized("trigger") && consoleDecision.primary?.enabled === true, ready: activeSkillConfirmEnabled, submit: (submission) => submitWithLocalTargetPreview(() => onAction("trigger", submission)) })}>Confirm</button>}
-            {canRespond && genericResponse && semanticResponseOptions.length > 0 && selectedResponseProvider && consolePrimaryId === "response" && <button className="primary" disabled={responseControlsDisabled || !responseSelectionComplete || !consoleDecision.primary?.enabled} onClick={() => submitResponseProvider()}>{busy ? "Confirming…" : "Confirm"}</button>}
+            {canRespond && genericResponse && semanticResponseOptions.length > 0 && selectedResponseProvider && consolePrimaryId === "response" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !responseSelectionComplete || !consoleDecision.primary?.enabled} onClick={() => submitResponseProvider()}>{busy ? "Confirming…" : "Confirm"}</button>}
             {room.isMyTurn && room.phase === "discard" && consolePrimaryId === "discard" && <button className="primary" disabled={busy || discardSelected.length !== excessCards || !consoleDecision.primary?.enabled} onClick={() => onAction("discard_cards", { cardIds: discardSelected })}>{busy ? "Discarding…" : `Discard ${excessCards} selected`}</button>}
-            {ordinaryTurnCardActionAuthorized && consoleKind === "turn" && consolePrimaryId === "turn" && <button className="primary" disabled={busy || !canDeclareAttack && (serpentMode || selectedCanPlayAsAttack) || serpentMode && (serpentSelected.length !== 2 || !attackTargetsValid) || !serpentMode && (!card || selectedCardNeedsTarget && !selectedPlayTargetsValid || (["Dismantle", "Steal", "Duel", "Overindulgence", "RationsDepleted", "BorrowedSword"].includes(card.kind) && !target) || card?.kind === "BorrowedSword" && !borrowedSwordPlayTargetIds.includes(target) || !selectedCanPlayAsAttack && (card.kind === "Dodge" || card.kind === "Negation")) || !consoleDecision.primary?.enabled} onClick={serpentMode ? playSerpentAttack : play}>{busy ? "Playing…" : turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play")}</button>}
+            {ordinaryTurnCardActionAuthorized && consoleKind === "turn" && consolePrimaryId === "turn" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || busy || !canDeclareAttack && (serpentMode || selectedCanPlayAsAttack) || serpentMode && (serpentSelected.length !== 2 || !attackTargetsValid) || !serpentMode && (!card || selectedCardNeedsTarget && !selectedPlayTargetsValid || (["Dismantle", "Steal", "Duel", "Overindulgence", "RationsDepleted", "BorrowedSword"].includes(card.kind) && !target) || card?.kind === "BorrowedSword" && !borrowedSwordPlayTargetIds.includes(target) || !selectedCanPlayAsAttack && (card.kind === "Dodge" || card.kind === "Negation")) || !consoleDecision.primary?.enabled} onClick={serpentMode ? playSerpentAttack : play}>{busy ? "Playing…" : turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play")}</button>}
           </div>
           <div data-action-slot="decline">
             {rescueDecisionReady && !canRespond && consoleDecision.authoritativeDecline && <button className={gameplayDeclineButtonClassName(busy ? "Skipping…" : "Skip")} disabled={busy || !consoleDecision.authoritativeDecline.enabled} onClick={() => { void onAction("skip_rescue"); setSelected(""); }}>{busy ? "Skipping…" : "Skip"}</button>}

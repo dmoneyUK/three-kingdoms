@@ -55,7 +55,10 @@ test("ordinary action controls and handlers use per-action CurrentAction authori
   assert.match(source, /const ordinaryTurnPlayAuthorized = ordinaryTurnActionAuthorized\("play_card"\)/);
   assert.match(source, /const ordinaryTurnSerpentAuthorized = ordinaryTurnActionAuthorized\("serpent_spear_attack"\)/);
   assert.match(source, /const ordinaryTurnEndAuthorized = ordinaryTurnActionAuthorized\("end_turn"\)/);
-  assert.match(source, /const targetEligibilityActionAvailable = serpentMode\s*\?\s*ordinaryTurnSerpentAuthorized\s*:\s*Boolean\(card && ordinaryTurnPlayAuthorized\)/);
+  const draftSource = readFileSync(new URL("../app/interaction/ordinary-play-draft.ts", import.meta.url), "utf8");
+  assert.match(source, /const targetEligibilityActionAvailable = deriveOrdinaryTargetEligibilityActionAvailable\(/);
+  assert.match(draftSource, /return input\.serpentMode\s*\?\s*input\.ordinaryTurnSerpentAuthorized\s*:\s*Boolean\(input\.cardAvailable && input\.ordinaryTurnPlayAuthorized\)/);
+  assert.doesNotMatch(source, /const targetEligibilityActionAvailable = serpentMode/);
   assert.match(source, /if \(!ordinaryTurnActionAuthorized\("play_card"\) \|\| !card/);
   assert.match(source, /if \(!me \|\| !ordinaryTurnActionAuthorized\("serpent_spear_attack"\)/);
   assert.match(source, /ordinaryTurnCardActionAuthorized && consoleKind === "turn" && consolePrimaryId === "turn"/);

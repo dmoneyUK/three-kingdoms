@@ -1,0 +1,325 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import React from "react";
+import TestRenderer, { act } from "react-test-renderer";
+import { RoomCommandGateway } from "../app/room-session/room-command-gateway.ts";
+import {
+  createOrdinaryPlayDraftState,
+  deriveOrdinaryTargetEligibilityActionAvailable,
+  inspectionCardAfterHandChange,
+  noticeAfterTargetModeChange,
+  ordinaryPlayDraftScopeKey,
+  ordinaryPlayTargetModeKey,
+  ordinaryPlayTargetsAreValid,
+  reconcileOrdinaryTargetIdentity,
+  reduceOrdinaryPlayDraft,
+  sameOrdinaryPlayDraftScope,
+  toggleOrdinaryPlayTarget,
+  toggleOrderedSelection,
+  toggleSingleSelection,
+} from "../app/interaction/ordinary-play-draft.ts";
+import { useOrdinaryPlayDraft } from "../app/interaction/use-ordinary-play-draft.ts";
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const gameRoomSource = pageSource.slice(pageSource.indexOf("export function GameRoom("));
+const hookSource = readFileSync(new URL("../app/interaction/use-ordinary-play-draft.ts", import.meta.url), "utf8");
+
+function scope(overrides = {}) {
+  return {
+    roomCode: "ABCDE",
+    viewerId: "p1",
+    actionRevision: "revision-1",
+    turnSeat: 0,
+    phase: "play",
+    actorId: "p1",
+    actionKind: "turn",
+    ...overrides,
+  };
+}
+
+function setDraft(state, field, value, scopeKey = state.scopeKey) {
+  return reduceOrdinaryPlayDraft(state, { type: "set", scopeKey, field, value });
+}
+
+function targetLifecycle(currentScope, overrides = {}) {
+  return {
+    roomCode: currentScope.roomCode,
+    viewerId: currentScope.viewerId,
+    actionRevision: currentScope.actionRevision,
+    targetEligibilityModeKey: "card:attack:Attack::",
+    normalSelectionActive: true,
+    eligibleTargetIds: new Set(["p2"]),
+    borrowedSwordSelectionActive: false,
+    borrowedSwordEligibleTargetIds: [],
+    canUseWushengInPlay: true,
+    canUseWushengInResponse: true,
+    canUseLongdanInPlay: true,
+    canUseLongdanInResponse: true,
+    clearResponseProvider: () => {},
+    ...overrides,
+  };
+}
+
+function renderDraft(initialScope = scope(), initialLifecycle = null) {
+  let latest;
+  let active = { scope: initialScope, handCardIds: ["card-a"], lifecycle: initialLifecycle, currentActionOwnedByViewer: true };
+  const closePrivateHandDetails = () => {};
+  function Probe() {
+    let lifecycleInput = active.lifecycle;
+    latest = useOrdinaryPlayDraft({
+      scope: active.scope,
+      handCardIds: active.handCardIds,
+      currentActionOwnedByViewer: active.currentActionOwnedByViewer,
+      privateHandDetailsOpen: false,
+      closePrivateHandDetails,
+      getTargetLifecycleInput: () => lifecycleInput,
+    });
+    return null;
+  }
+  let root;
+  act(() => { root = TestRenderer.create(React.createElement(Probe)); });
+  const update = (overrides) => act(() => {
+    active = { ...active, ...overrides };
+    root.update(React.createElement(Probe));
+  });
+  const settleEffects = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 2)); });
+  return {
+    get current() { return latest; },
+    update,
+    settleEffects,
+    close: () => act(() => root.unmount()),
+  };
+}
+
+test("draft scope includes room, viewer, revision, turn, phase, actor and action kind", () => {
+  const original = scope();
+  const key = ordinaryPlayDraftScopeKey(original);
+  assert.equal(sameOrdinaryPlayDraftScope(original, { ...original }), true, "same-decision refresh preserves the draft scope");
+  for (const changed of [
+    { roomCode: "FGHIJ" },
+    { viewerId: "p2" },
+    { actionRevision: "revision-2" },
+    { turnSeat: 1 },
+    { phase: "response" },
+    { actorId: "p2" },
+    { actionKind: "response" },
+  ]) assert.notEqual(ordinaryPlayDraftScopeKey(scope(changed)), key, `${Object.keys(changed)[0]} changes the scope`);
+
+  let state = createOrdinaryPlayDraftState(key);
+  state = setDraft(state, "selected", "physical-attack");
+  state = reduceOrdinaryPlayDraft(state, { type: "reset-scope", scopeKey: key, clearNotice: false });
+  assert.equal(state.value.selected, "", "a scoped reset clears an uncommitted card selection");
+});
+
+test("one reducer owns play, response, inspection and rescue readers without conflating them", () => {
+  const key = ordinaryPlayDraftScopeKey(scope());
+  let state = createOrdinaryPlayDraftState(key);
+  state = setDraft(state, "selected", "response-card");
+  state = setDraft(state, "serpentSelected", (ids) => [...ids, "cost-a", "cost-b"]);
+  state = setDraft(state, "wushengMode", "play");
+  state = setDraft(state, "longdanMode", "response");
+  state = setDraft(state, "inspectOnlyHandCardId", "inspected-card");
+  assert.equal(state.value.selected, "response-card");
+  assert.deepEqual(state.value.serpentSelected, ["cost-a", "cost-b"]);
+  assert.equal(state.value.wushengMode, "play");
+  assert.equal(state.value.longdanMode, "response");
+  assert.equal(state.value.inspectOnlyHandCardId, "inspected-card");
+  assert.equal(inspectionCardAfterHandChange("inspected-card", ["other-card"]), "", "removed physical cards lose read-only inspection focus");
+  assert.equal(inspectionCardAfterHandChange("present-card", ["present-card"]), "present-card");
+
+  const nextKey = ordinaryPlayDraftScopeKey(scope({ actionRevision: "revision-2", phase: "response", actionKind: "response" }));
+  state = setDraft(state, "selected", "new-window-card", nextKey);
+  assert.deepEqual(state.value.serpentSelected, [], "a new decision starts without prior costs");
+  assert.equal(state.value.wushengMode, null);
+  assert.equal(state.value.longdanMode, null);
+  assert.equal(state.value.selected, "new-window-card");
+});
+
+test("mounted draft preserves same-decision refresh and clears every shared field after a new viewer decision", async () => {
+  const controller = renderDraft();
+  await controller.settleEffects();
+  act(() => {
+    controller.current.setSelected("card-a");
+    controller.current.setInspectOnlyHandCardId("card-a");
+    controller.current.setWushengMode("play");
+    controller.current.setLongdanMode("response");
+    controller.current.setTargetIds(["p2"]);
+    controller.current.setBorrowedSwordTargetId("p2");
+    controller.current.setSerpentMode(true);
+    controller.current.setSerpentSelected(["cost-b", "cost-a"]);
+  });
+
+  controller.update({ scope: scope() });
+  assert.equal(controller.current.isCurrentScope(), true, "a same-decision refresh preserves current draft ownership");
+  assert.deepEqual(controller.current.serpentSelected, ["cost-b", "cost-a"]);
+
+  controller.update({ scope: scope({ viewerId: "p2", actionRevision: "revision-2", phase: "response", actorId: "p2", actionKind: "response" }) });
+  assert.equal(controller.current.isCurrentScope(), false, "the old rendered draft fails closed before reset effects settle");
+  await controller.settleEffects();
+  assert.equal(controller.current.isCurrentScope(), true);
+  assert.equal(controller.current.selected, "");
+  assert.equal(controller.current.inspectOnlyHandCardId, "");
+  assert.equal(controller.current.wushengMode, null);
+  assert.equal(controller.current.longdanMode, null);
+  assert.deepEqual(controller.current.targetIds, []);
+  assert.equal(controller.current.borrowedSwordTargetId, "");
+  assert.equal(controller.current.serpentMode, false);
+  assert.deepEqual(controller.current.serpentSelected, []);
+  controller.close();
+});
+
+test("mounted target lifecycle retains the exact stale-target notice after action revision changes", async () => {
+  const originalScope = scope();
+  const controller = renderDraft(originalScope, targetLifecycle(originalScope));
+  await controller.settleEffects();
+  act(() => controller.current.setTargetIds(["p2"]));
+
+  const nextScope = scope({ actionRevision: "revision-2" });
+  controller.update({ scope: nextScope, lifecycle: targetLifecycle(nextScope, { eligibleTargetIds: new Set(["p3"]) }) });
+  assert.equal(controller.current.isCurrentScope(), false);
+  await controller.settleEffects();
+  assert.deepEqual(controller.current.targetIds, []);
+  assert.equal(controller.current.localPlayTargetNotice?.targetId, "p2");
+  assert.equal(controller.current.localPlayTargetNotice?.stale, true);
+  controller.close();
+});
+
+test("opponent decision revisions preserve the viewer's read-only hand inspection", async () => {
+  const controller = renderDraft();
+  await controller.settleEffects();
+  act(() => {
+    controller.current.setSelected("card-a");
+    controller.current.setInspectOnlyHandCardId("card-a");
+  });
+  controller.update({
+    scope: scope({ actionRevision: "revision-2", actorId: "p2", actionKind: "response" }),
+    currentActionOwnedByViewer: false,
+  });
+  await controller.settleEffects();
+  assert.equal(controller.current.selected, "", "the prior gameplay draft still resets for the new decision");
+  assert.equal(controller.current.inspectOnlyHandCardId, "card-a", "read-only inspection remains outside gameplay authorization");
+  controller.close();
+});
+
+test("Wusheng and Longdan keep separate play/response modes and clear ordinary selections on mode changes", () => {
+  const base = createOrdinaryPlayDraftState(ordinaryPlayDraftScopeKey(scope()));
+  const play = setDraft(setDraft(base, "wushengMode", "play"), "longdanMode", "play");
+  const response = setDraft(setDraft(base, "wushengMode", "response"), "longdanMode", "response");
+  assert.deepEqual([play.value.wushengMode, play.value.longdanMode], ["play", "play"]);
+  assert.deepEqual([response.value.wushengMode, response.value.longdanMode], ["response", "response"]);
+  assert.equal(ordinaryPlayTargetModeKey({ serpentMode: false, cardId: "dodge", effectiveKind: "Attack", wushengMode: "play", longdanMode: null }), "card:dodge:Attack:play:");
+  assert.equal(ordinaryPlayTargetModeKey({ serpentMode: false, cardId: "attack", effectiveKind: "Attack", wushengMode: null, longdanMode: "response" }), "card:attack:Attack::response");
+});
+
+test("target eligibility follows CurrentAction and ordered targets revalidate against current eligible IDs", () => {
+  assert.equal(deriveOrdinaryTargetEligibilityActionAvailable({ serpentMode: true, cardAvailable: false, ordinaryTurnSerpentAuthorized: true, ordinaryTurnPlayAuthorized: false }), true);
+  assert.equal(deriveOrdinaryTargetEligibilityActionAvailable({ serpentMode: true, cardAvailable: true, ordinaryTurnSerpentAuthorized: false, ordinaryTurnPlayAuthorized: true }), false);
+  assert.equal(deriveOrdinaryTargetEligibilityActionAvailable({ serpentMode: false, cardAvailable: true, ordinaryTurnSerpentAuthorized: true, ordinaryTurnPlayAuthorized: false }), false);
+  assert.equal(deriveOrdinaryTargetEligibilityActionAvailable({ serpentMode: false, cardAvailable: true, ordinaryTurnSerpentAuthorized: false, ordinaryTurnPlayAuthorized: true }), true);
+  assert.equal(deriveOrdinaryTargetEligibilityActionAvailable({ serpentMode: false, cardAvailable: false, ordinaryTurnSerpentAuthorized: false, ordinaryTurnPlayAuthorized: true }), false);
+
+  const eligible = new Set(["p2", "p3", "p4", "p5"]);
+  let targets = [];
+  for (const playerId of ["p2", "p3", "p4"]) targets = toggleOrdinaryPlayTarget({ targetIds: targets, playerId, authorized: true, eligibleTargetIds: eligible, maximumTargets: 3 });
+  assert.deepEqual(targets, ["p2", "p3", "p4"], "Halberd target order follows user selection order");
+  assert.deepEqual(toggleOrdinaryPlayTarget({ targetIds: targets, playerId: "p5", authorized: true, eligibleTargetIds: eligible, maximumTargets: 3 }), targets, "a fourth target is ignored");
+  assert.deepEqual(toggleOrdinaryPlayTarget({ targetIds: targets, playerId: "p3", authorized: true, eligibleTargetIds: eligible, maximumTargets: 3 }), ["p2", "p4"], "retap removes only the selected target and preserves remaining order");
+  assert.deepEqual(toggleOrdinaryPlayTarget({ targetIds: targets, playerId: "blocked", authorized: true, eligibleTargetIds: eligible, maximumTargets: 3 }), targets, "an ineligible target cannot enter the draft");
+  assert.deepEqual(toggleOrdinaryPlayTarget({ targetIds: [], playerId: "p2", authorized: false, eligibleTargetIds: eligible, maximumTargets: 1 }), [], "authorization is rechecked before draft mutation");
+  assert.equal(ordinaryPlayTargetsAreValid(["p2", "p4", "p3"], eligible, 3), true, "the current authoritative set accepts a valid ordered three-target draft");
+  assert.equal(ordinaryPlayTargetsAreValid(["p2", "p3", "p4", "p5"], eligible, 3), false, "confirmation rejects more than three targets");
+  assert.equal(ordinaryPlayTargetsAreValid(["p2", "p2"], eligible, 3), false, "confirmation rejects duplicates");
+  assert.equal(ordinaryPlayTargetsAreValid(["p2", "removed"], eligible, 3), false, "confirmation rejects a target removed from CurrentAction eligibility");
+});
+
+test("Serpent costs retain selection order and Borrowed Sword's second target stays reversible", () => {
+  let costs = [];
+  costs = toggleOrderedSelection(costs, "card-b", 2);
+  costs = toggleOrderedSelection(costs, "card-a", 2);
+  assert.deepEqual(costs, ["card-b", "card-a"]);
+  assert.deepEqual(toggleOrderedSelection(costs, "card-c", 2), costs, "a third material cannot be added");
+  assert.deepEqual(toggleOrderedSelection(costs, "card-b", 2), ["card-a"], "retap preserves the other cost and its order");
+
+  assert.equal(toggleSingleSelection("", "second-target"), "second-target");
+  assert.equal(toggleSingleSelection("second-target", "second-target"), "", "retap cancels only the uncommitted second target");
+  const key = ordinaryPlayDraftScopeKey(scope());
+  let draft = createOrdinaryPlayDraftState(key);
+  draft = setDraft(draft, "borrowedSwordTargetId", "second-target");
+  assert.equal(draft.value.borrowedSwordTargetId, "second-target");
+});
+
+test("target identity change reports an invalidated target without leaking across viewers", () => {
+  const previous = { roomCode: "ABCDE", viewerId: "p1", actionRevision: "revision-1" };
+  const next = { ...previous, actionRevision: "revision-2" };
+  const stale = reconcileOrdinaryTargetIdentity({
+    previous,
+    next,
+    targetIds: ["p2", "p3"],
+    normalSelectionActive: true,
+    eligibleTargetIds: new Set(["p3"]),
+  });
+  assert.equal(stale.changed, true);
+  assert.deepEqual(stale.notice, {
+    roomCode: "ABCDE",
+    viewerId: "p1",
+    actionRevision: "revision-2",
+    modeKey: "stale",
+    targetId: "p2",
+    message: "Target is no longer eligible. Select another target.",
+    stale: true,
+  });
+  assert.deepEqual(reconcileOrdinaryTargetIdentity({ previous, next: previous, targetIds: ["p2"], normalSelectionActive: true, eligibleTargetIds: new Set() }), { changed: false, notice: null });
+  assert.deepEqual(reconcileOrdinaryTargetIdentity({ previous, next: { ...next, viewerId: "p2" }, targetIds: ["p2"], normalSelectionActive: true, eligibleTargetIds: new Set() }), { changed: true, notice: null });
+  assert.equal(noticeAfterTargetModeChange(stale.notice), stale.notice, "stale-target feedback survives mode changes");
+});
+
+test("GameRoom wires one scoped draft owner into response, trigger, rescue and ordinary Confirm", () => {
+  assert.match(gameRoomSource, /useOrdinaryPlayDraft\(/);
+  assert.equal(gameRoomSource.match(/useOrdinaryPlayDraft\(/g)?.length, 1, "GameRoom has one shared ordinary draft hook instance");
+  assert.match(gameRoomSource, /ordinaryPlayDraftTargetLifecycleInput\s*=\s*\{/);
+  assert.match(gameRoomSource, /getTargetLifecycleInput:\s*\(\)\s*=>\s*ordinaryPlayDraftTargetLifecycleInput/);
+  for (const field of ["selected", "inspectOnlyHandCardId", "wushengMode", "longdanMode", "targetIds", "borrowedSwordTargetId", "localPlayTargetNotice", "serpentMode", "serpentSelected"]) {
+    assert.match(gameRoomSource, new RegExp(`\\b${field}\\s*,`), `${field} remains a shared read alias in GameRoom`);
+    assert.doesNotMatch(gameRoomSource, new RegExp(`const \\[\\s*${field}\\s*,?[^\\]]*\\]\\s*=\\s*useState`), `${field} has no parallel inline owner`);
+  }
+  assert.doesNotMatch(gameRoomSource, /handActionIdentityRef|targetActionIdentityRef|targetEligibilityModeKeyRef/);
+  assert.match(hookSource, /const \[state, dispatch\] = useReducer\(reduceOrdinaryPlayDraft/);
+  assert.match(hookSource, /sameOrdinaryPlayDraftScope\(previous\.value, scope\)/);
+  assert.match(hookSource, /const lifecycleInput = getTargetLifecycleInput\(\)/);
+  assert.match(gameRoomSource, /const responseSelectedCardIds = responseSelectionMax === 1 \? selected \? \[selected\] : \[\] : serpentSelected/);
+  assert.match(gameRoomSource, /const triggerSelectedCardIds = triggerSelectionMax === 1 \? \(serpentSelected\.length \? serpentSelected : selected \? \[selected\] : \[\]\) : serpentSelected/);
+  assert.match(gameRoomSource, /const card = room\.myHand\.find\(\(item\) => item\.id === selected\)/, "rescue and ordinary play read the same selected physical card");
+  assert.match(gameRoomSource, /ordinaryPlayDraft\.isCurrentScope\(\).*ordinaryTurnActionAuthorized\("play_card"\)/s, "Confirm fails closed on stale draft scope");
+});
+
+test("the existing command gateway keeps duplicate Confirm and stale 409 commands single-shot", async () => {
+  const storageValues = new Map([["three-realms-session", JSON.stringify({ code: "ABCDE", token: "test-token", name: "Player One" })]]);
+  const storage = {
+    getItem: (key) => storageValues.get(key) ?? null,
+    setItem: (key, value) => storageValues.set(key, value),
+    removeItem: (key) => storageValues.delete(key),
+  };
+  const authoritativeRoom = { code: "ABCDE", meId: "p1", status: "playing", players: [{ id: "p1" }] };
+  let posts = 0;
+  const gateway = new RoomCommandGateway({
+    callbacks: { onRoom: () => true },
+    fetcher: async (_url, init = {}) => {
+      if (init.method === "POST") {
+        posts++;
+        return Response.json({ error: "The action revision is stale.", stale: true }, { status: 409 });
+      }
+      return Response.json(authoritativeRoom);
+    },
+    normalize: (value) => value && typeof value === "object" ? value : null,
+    storage: () => storage,
+  });
+  await gateway.restoreSavedSession();
+  const command = { action: "play_card", name: "Player One", code: "ABCDE", room: authoritativeRoom };
+  const firstConfirm = gateway.command(command);
+  assert.equal(await gateway.command(command), false, "the second in-flight Confirm is rejected before POST");
+  assert.equal(await firstConfirm, false, "the stale server response is reported without resubmission");
+  assert.equal(posts, 1, "a 409 refreshes state but never replays the gameplay command");
+});
