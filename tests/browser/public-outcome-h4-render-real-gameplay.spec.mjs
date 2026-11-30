@@ -697,7 +697,23 @@ async function assertCommittedPhysicalJourney(page, event, physicalCard, actorNa
   } catch (error) {
     const diagnostic = await page.evaluate(({ eventId, cardId }) => {
       const table = document.querySelector(".play-table");
-      const entries = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null")?.entries ?? [];
+      const shell = document.querySelector(".game-shell");
+      const appRoots = [...document.body.children].slice(0, 5).map((node) => ({
+        tag: node.tagName.toLowerCase(), id: node.id || null,
+        className: typeof node.className === "string" ? node.className.slice(0, 120) : null,
+      }));
+      const alerts = [...document.querySelectorAll('[role="alert"]')].slice(0, 4).map((node) => ({
+        tag: node.tagName.toLowerCase(), role: node.getAttribute("role"),
+        className: typeof node.className === "string" ? node.className.slice(0, 120) : null,
+        textLength: node.textContent?.length ?? 0,
+      }));
+      let sessionPresent = null;
+      try { sessionPresent = Boolean(localStorage.getItem("three-realms-session")); } catch { sessionPresent = null; }
+      let entries = [];
+      try {
+        const traceDocument = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null");
+        entries = Array.isArray(traceDocument?.entries) ? traceDocument.entries : [];
+      } catch { entries = []; }
       const pipeline = entries.findLast((entry) => entry.stage === "pipeline-state")?.data ?? null;
       const journeys = [...(table?.querySelectorAll(".public-card-journey-card") ?? [])].slice(-12).map((node) => ({
         eventId: node.getAttribute("data-public-card-journey-event-id"),
@@ -713,6 +729,12 @@ async function assertCommittedPhysicalJourney(page, event, physicalCard, actorNa
           visible: node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden" }));
       return {
         expected: { eventId, cardId },
+        page: { path: location.pathname, readyState: document.readyState,
+          gameShellPresent: Boolean(shell), gameShellCount: document.querySelectorAll(".game-shell").length,
+          gameShellClass: shell?.className ?? null,
+          gameShellStatus: shell?.getAttribute("data-room-status") ?? shell?.getAttribute("data-status") ?? null,
+          currentActionActorPresent: Boolean(shell?.getAttribute("data-current-action-actor-id")),
+          sessionPresent, appRoots, alerts },
         table: table ? { scope: table.getAttribute("data-public-stage-layout-scope"),
           phase: table.getAttribute("data-public-stage-layout-phase"), status: table.getAttribute("data-public-stage-layout-status"),
           identity: table.getAttribute("data-public-stage-layout-identity") } : null,
@@ -733,6 +755,21 @@ async function assertCommittedPhysicalJourney(page, event, physicalCard, actorNa
         } : null,
       };
     }, { eventId: event.id, cardId: physicalCard.id }).catch((diagnosticError) => ({ diagnosticReadError: diagnosticError.name ?? "Error" }));
+    const rendererFailures = rendererFailuresByPage.get(page);
+    if (rendererFailures) {
+      await Promise.all(rendererFailures.pendingBoundaryDetails);
+      diagnostic.rendererFailures = {
+        pageErrorCount: rendererFailures.pageErrors,
+        pageErrors: rendererFailures.pageErrorDetails.map(({ name, message }) => ({
+          name,
+          kind: /network|fetch|connection|proxyworker/i.test(message) ? "network"
+            : /undefined|null|cannot read|not a function/i.test(message) ? "runtime-value"
+              : /render|react|component/i.test(message) ? "render" : "other",
+        })),
+        boundaryErrorCount: rendererFailures.boundaryErrors,
+        boundaries: rendererFailures.boundaryDetails,
+      };
+    }
     throw new Error(`Committed public Journey was not rendered: ${JSON.stringify(diagnostic)}; ${error.message}`);
   }
   await expect(journey).toBeVisible();
