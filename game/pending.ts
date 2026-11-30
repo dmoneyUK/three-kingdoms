@@ -156,6 +156,8 @@ export type AttackDodgedTriggerContinuation = CausalFields & {
   resumePhase: string;
   resumePlayerId?: string;
   sequenceStartCardId: string;
+  /** Exact physical materials of the committed original Attack, in source order. */
+  originalAttackCards?: Card[];
   rootEventId?: string;
   origin?: AttackOrigin;
   resolutionId?: string;
@@ -278,6 +280,10 @@ export type JudgementContinuation = CausalFields & {
   purpose: JudgementPurpose;
   revealedCard: Card;
   revealedEventId?: string;
+  /** Exact committed skill notice paired with this Judgement reveal, when proven. */
+  activationEventId?: string;
+  /** Exact public action event which caused this Judgement, when known. */
+  actionRootEventId?: string;
   resume: { kind: "luoshen"; playerId: string } | { kind: "delayed"; targetId: string; delayedCard: Card; remainingDelayedCards: Card[]; resumePhase: string } | { kind: "attack_targeted"; declaration: AttackDeclaration; group?: GroupResponsePending } | JudgementResponseResume | DamageSufferedJudgementResume;
   resolutionId?: string;
 };
@@ -316,7 +322,7 @@ export type EquipmentLostResume =
   | { kind: "lust_duel"; ownerId: string; firstId: string; secondId: string; resumePhase: string; rootEventId?: string; handLoss?: { playerId: string; beforeHand: Card[] } }
   | { kind: "attack_targeted"; continuation: AttackTargetedTriggerContinuation; handLoss?: { playerId: string; beforeHand: Card[] } }
   | { kind: "attack_dodged"; continuation: AttackDodgedTriggerContinuation; handLoss?: { playerId: string; beforeHand: Card[] } }
-  | { kind: "forced_damage"; sourceId: string; targetId: string; amount: number; resumePhase: string; resumePlayerId?: string; sequenceStartCardId: string; origin?: AttackOrigin; damageCards?: Card[]; label: string; damageDescription?: string; handLoss?: { playerId: string; beforeHand: Card[] } }
+  | ({ kind: "forced_damage"; sourceId: string; targetId: string; amount: number; resumePhase: string; resumePlayerId?: string; sequenceStartCardId: string; rootEventId?: string; origin?: AttackOrigin; damageCards?: Card[]; label: string; damageDescription?: string; handLoss?: { playerId: string; beforeHand: Card[] } } & CausalFields)
   | { kind: "turn_end"; continuation: TurnEndTriggerContinuation; handLoss?: { playerId: string; beforeHand: Card[] } }
   | { kind: "damage_about_to_apply"; continuation: DamageAboutToApplyTriggerContinuation; handLoss?: { playerId: string; beforeHand: Card[] } }
   | { kind: "damage_suffered"; continuation: DamageSufferedTriggerContinuation; handLoss?: { playerId: string; beforeHand: Card[] } };

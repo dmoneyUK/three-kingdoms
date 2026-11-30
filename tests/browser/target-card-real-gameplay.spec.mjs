@@ -95,60 +95,12 @@ async function playCardThroughPage(page, cardId, targetName) {
   if (!response.ok()) throw new Error(`play_card failed: ${await response.text()}`);
 }
 
-async function expectModal(page, title, instruction, cta) {
-  const dialog = page.getByRole("dialog", { name: `${title} target card selection` });
-  await expect(dialog).toBeVisible();
-  await expect(dialog).toHaveAttribute("aria-modal", "false");
-  await expect(dialog.locator("header strong")).toHaveText(title.toUpperCase());
-  await expect(dialog.locator("header span")).toHaveText(instruction);
-  await expect(dialog.getByRole("button", { name: cta })).toBeVisible();
-  await expect(page.locator(".table-hidden-card-picker")).toHaveCount(0);
-  await expect(page.locator('[data-hero-focus-mode="SELECTABLE DETAIL"]')).toHaveCount(0);
-  const geometry = await dialog.evaluate((element) => {
-    const overlay = element.parentElement;
-    const table = overlay?.parentElement;
-    const box = element.getBoundingClientRect();
-    return {
-      x: box.x, y: box.y, right: box.right, bottom: box.bottom,
-      viewportWidth: innerWidth, viewportHeight: innerHeight,
-      panelWidthCss: getComputedStyle(element).width,
-      panelMaxWidthCss: getComputedStyle(element).maxWidth,
-      rootPosition: overlay && getComputedStyle(overlay).position,
-      rootInsets: overlay && ["top", "right", "bottom", "left"].map((property) => getComputedStyle(overlay)[property]),
-      rootPointerEvents: overlay && getComputedStyle(overlay).pointerEvents,
-      panelPointerEvents: getComputedStyle(element).pointerEvents,
-      panelReceivesInput: document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest(".target-card-picker-panel") === element,
-      panelWithinTable: Boolean(table && box.left >= table.getBoundingClientRect().left - 1
-        && box.right <= table.getBoundingClientRect().right + 1
-        && box.top >= table.getBoundingClientRect().top - 1
-        && box.bottom <= table.getBoundingClientRect().bottom + 1),
-      cardTargets: [...element.querySelectorAll(".target-card-picker-card")].map((cardElement) => {
-        const cardBox = cardElement.getBoundingClientRect();
-        return { width: cardBox.width, height: cardBox.height };
-      }),
-    };
-  });
-  expect(geometry.x).toBeGreaterThanOrEqual(0);
-  expect(geometry.y).toBeGreaterThanOrEqual(0);
-  expect(geometry.right).toBeLessThanOrEqual(geometry.viewportWidth);
-  expect(geometry.bottom).toBeLessThanOrEqual(geometry.viewportHeight);
-  expect(geometry.rootPosition).toBe("absolute");
-  expect(geometry.rootInsets).toEqual(["0px", "0px", "0px", "0px"]);
-  expect(geometry.rootPointerEvents).toBe("none");
-  expect(geometry.panelPointerEvents).toBe("auto");
-  expect(geometry.panelReceivesInput).toBe(true);
-  expect(geometry.panelWithinTable).toBe(true);
-  expect(geometry.cardTargets.length).toBeGreaterThan(0);
-  expect(geometry.cardTargets.every(({ width, height }) => width >= 44 && height >= 44)).toBe(true);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(geometry.viewportWidth);
-  return dialog;
-}
-
-async function expectTargetPool(page, title, instruction, cta) {
+async function expectTargetPool(page, title, instruction, cta, { mergeOnMobile = true, accessibleName = `${title} target card selection` } = {}) {
   const pool = page.locator(".card-pool-panel--actor-target-select");
   const stage = page.locator(".card-pool-target-stage");
   const viewportWidth = await page.evaluate(() => innerWidth);
-  const mergedPhoneSelection = viewportWidth <= 520 && await stage.getAttribute("data-target-card-pool-layout") === "central";
+  const centralPhoneLayout = viewportWidth <= 520 && await stage.getAttribute("data-target-card-pool-layout") === "central";
+  const mergedPhoneSelection = centralPhoneLayout && mergeOnMobile;
   if (viewportWidth <= 520) {
     const layout = await stage.getAttribute("data-target-card-pool-layout");
     expect(layout, `mobile forced choice must merge: ${await stage.getAttribute("data-target-card-pool-merge-miss")}`).toBe("central");
@@ -165,7 +117,7 @@ async function expectTargetPool(page, title, instruction, cta) {
     await expect(page.locator(".public-card-display-journey-copy")).toHaveCount(0);
     await expect(page.locator('.public-activity-chip[data-public-activity-kind="target-card-choice"]')).toHaveCount(0);
   } else {
-    await expect(pool).toHaveAccessibleName(`${title} target card selection`);
+    await expect(pool).toHaveAccessibleName(accessibleName);
     await expect(titleNode).toHaveText(title);
     await expect(instructionNode).toHaveText(instruction);
   }
@@ -673,7 +625,7 @@ for (const kind of ["Steal", "Dismantle"]) {
       const announcement = publicCardDisplay.locator('[data-public-card-announcement="true"]');
       if (await page.evaluate(() => innerWidth) > 520) {
         await expect(announcement).toHaveCount(1);
-        await expect(announcement).toContainText("SOURCE played Burning Bridges on TARGET.");
+        await expect(announcement).toContainText("SOURCE played [Burning Bridges] on TARGET.");
         await expect(announcement.locator("small,span,strong")).toHaveCount(0);
       }
     }
@@ -2452,7 +2404,7 @@ test("real Sima Yi Retaliation is compact, deselectable, private, and actor-only
   const attack = card("Attack", "real-retaliation-attack");
   const hidden = [
     card("Peach", "real-retaliation-hidden-a"),
-    card("Dodge", "real-retaliation-hidden-b"),
+    card("Dodge", "real-retaliation-hidden-b", "♣", "J"),
     card("Attack", "real-retaliation-hidden-c"),
     card("Steal", "real-retaliation-hidden-d"),
     card("Dismantle", "real-retaliation-hidden-e"),
@@ -2463,6 +2415,7 @@ test("real Sima Yi Retaliation is compact, deselectable, private, and actor-only
   ));
   const actorContext = await browser.newContext({ viewport: { width: 390, height: 700 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 });
   const observerContext = await browser.newContext({ viewport: { width: 440, height: 766 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 });
+  const formerOwnerContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 });
   try {
     const actorPage = await actorContext.newPage();
     await openGame(actorPage, seed, 1, { width: 390, height: 700 });
@@ -2492,34 +2445,37 @@ test("real Sima Yi Retaliation is compact, deselectable, private, and actor-only
     await expect(duplicate).toHaveCount(0);
     await tapMobile(actorPage, skill);
     await expect(skill).toHaveAttribute("aria-pressed", "true");
-    const dialog = await expectModal(actorPage, "Retaliation", "Choose 1 card to obtain", "Confirm Retaliation selection");
-    await expect(dialog).toHaveClass(/target-card-picker-panel--compact/);
+    const dialog = await expectTargetPool(actorPage, "RETALIATION", "Choose 1 card to obtain", "Confirm Retaliation selection", { mergeOnMobile: false, accessibleName: "Retaliation target card selection" });
+    await expect(actorPage.locator(".card-pool-target-stage")).toHaveAttribute("data-retaliation-pool", "true");
     await expect(dialog.getByRole("button", { name: "Cancel" })).toHaveCount(0);
-    const skip = dialog.getByRole("button", { name: "Skip", exact: true });
+    const skip = dialog.getByRole("button", { name: "Skip Retaliation", exact: true });
     const confirm = dialog.getByRole("button", { name: "Confirm Retaliation selection", exact: true });
     await expect(skip).toBeEnabled();
     await expect(confirm).toBeDisabled();
-    const handRail = dialog.locator(".target-card-picker-zone-hand .target-card-picker-card-row");
+    const handRail = dialog.locator(".card-pool-panel__target-public-backs");
     await expect(handRail).toHaveAttribute("data-hand-scrollable", "true");
-    const lastHiddenCard = dialog.getByRole("button", { name: "Hidden hand card 5", exact: true });
+    const lastHiddenCard = dialog.getByRole("button", { name: "Choose hidden Hand position 5", exact: true });
     const handOverflow = await handRail.evaluate((element) => element.scrollWidth > element.clientWidth + 1);
-    const scrollCue = dialog.locator(".target-card-picker-zone-scroll-hint");
-    await expect(dialog.getByRole("button", { name: /^Hidden hand card [1-5]$/ })).toHaveCount(5);
+    const scrollCue = dialog.locator(".card-pool-panel__scroll-hint");
+    await expect(dialog.getByRole("button", { name: /^Choose hidden Hand position [1-5]$/ })).toHaveCount(5);
     if (handOverflow) {
       await expect(scrollCue).toBeVisible();
       await handRail.evaluate((element) => { element.scrollLeft = element.scrollWidth; });
     } else {
       await expect(scrollCue).toHaveCount(0);
     }
-    await expect(lastHiddenCard).toBeInViewport();
     const lastCardReachability = await handRail.evaluate((row) => {
-      const card = row.querySelector('[aria-label="Hidden hand card 5"]');
+      const card = row.querySelector('[aria-label="Choose hidden Hand position 5"]');
       if (!card) return null;
       const rowBox = row.getBoundingClientRect();
       const cardBox = card.getBoundingClientRect();
-      return { left: cardBox.left >= rowBox.left - 1, right: cardBox.right <= rowBox.right + 1 };
+      return {
+        left: cardBox.left >= rowBox.left - 1,
+        right: cardBox.right <= rowBox.right + 1,
+        inViewport: cardBox.left >= 0 && cardBox.right <= innerWidth && cardBox.top >= 0 && cardBox.bottom <= innerHeight,
+      };
     });
-    expect(lastCardReachability).toEqual({ left: true, right: true });
+    expect(lastCardReachability).toEqual({ left: true, right: true, inViewport: true });
     await expect(lastHiddenCard).not.toContainText(/Peach|Dodge|real-retaliation/);
     const actionRects = await Promise.all([skip, confirm].map((button) => button.evaluate((element) => {
       const { x, y, right, bottom } = element.getBoundingClientRect();
@@ -2529,7 +2485,7 @@ test("real Sima Yi Retaliation is compact, deselectable, private, and actor-only
     expect(actionRects[0].right).toBeLessThan(actionRects[1].x + 2);
     expect(actionRects.every(({ bottom }) => bottom <= 700)).toBe(true);
 
-    const hiddenPosition = dialog.getByRole("button", { name: "Hidden hand card 2" });
+    const hiddenPosition = dialog.getByRole("button", { name: "Choose hidden Hand position 2" });
     await expect(hiddenPosition).not.toContainText(/Peach|Dodge|real-retaliation/);
     await tapMobile(actorPage, hiddenPosition);
     await expect(hiddenPosition).toHaveAttribute("aria-pressed", "true");
@@ -2588,9 +2544,47 @@ test("real Sima Yi Retaliation is compact, deselectable, private, and actor-only
     expect(actionPosts[0]).toMatchObject({ action: "trigger", providerId: "sima_yi_fankui", cardKeys: ["hand:1"] });
     await expect(duplicate).toHaveCount(0);
     await expect.poll(async () => (await roomView(request, seed, 1)).myHand.map((held) => held.id)).toContain(hidden[1].id);
+
+    const committedRoom = await submitted.json();
+    const acquisitionEvent = committedRoom.room.timeline.find((event) => event.publicCardAcquisitionSettlement?.acquisitionKind === "RETALIATION");
+    expect(acquisitionEvent, "the committed public result retains the real Retaliation event").toBeTruthy();
+    const settlementId = acquisitionEvent.id;
+    const rootEventId = acquisitionEvent.publicCardAcquisitionSettlement.rootEventId;
+    const actorResult = actorPage.locator(`.public-result-card[data-public-result-event-id="${settlementId}"]`);
+    const actorH4 = actorPage.locator(`[data-public-h4-event-id="${settlementId}"]`);
+    await expect(actorResult).toHaveAttribute("data-public-result-layout", "placed", { timeout: 15_000 });
+    await expect(actorResult).toHaveAttribute("data-public-result-face", "private");
+    await expect(actorResult).toHaveAttribute("data-public-result-card-id", hidden[1].id);
+    await expect(actorH4).toHaveAttribute("data-public-card-announcement-delivery", "VISIBLE");
+    await expect(actorH4).toContainText("Retaliation");
+    await expect(actorH4).toContainText("J♣ Dodge");
+    await expect(actorH4).not.toContainText("played Steal");
+    await expect(actorPage.locator(`.public-card-display[data-public-card-root-event-id="${rootEventId}"][data-public-card-kind="Steal"]`)).toHaveCount(0);
+
+    const formerOwnerPage = await formerOwnerContext.newPage();
+    await openGame(formerOwnerPage, seed, 0, { width: 390, height: 844 });
+    const formerOwnerResult = formerOwnerPage.locator(`.public-result-card[data-public-result-event-id="${settlementId}"]`);
+    const formerOwnerH4 = formerOwnerPage.locator(`[data-public-h4-event-id="${settlementId}"]`);
+    await expect(formerOwnerResult).toHaveAttribute("data-public-result-face", "private", { timeout: 15_000 });
+    await expect(formerOwnerResult).toHaveAttribute("data-public-result-card-id", hidden[1].id);
+    await expect(formerOwnerH4).toContainText("J♣ Dodge");
+
+    const observerResult = observerPage.locator(`.public-result-card[data-public-result-event-id="${settlementId}"]`);
+    const observerH4 = observerPage.locator(`[data-public-h4-event-id="${settlementId}"]`);
+    await expect(observerResult).toHaveAttribute("data-public-result-face", "anonymous-back", { timeout: 15_000 });
+    await expect(observerResult).not.toHaveAttribute("data-public-result-card-id", hidden[1].id);
+    await expect(observerH4).toContainText("a Hand card");
+    await expect(observerH4).not.toContainText("J♣ Dodge");
+    await expect(observerH4).not.toContainText("played Steal");
+    const observerSettlement = (await roomView(request, seed, 2)).presentationSnapshot.cardAcquisitionSettlements
+      .find((entry) => entry.eventId === settlementId);
+    expect(observerSettlement).toMatchObject({ acquisitionKind: "RETALIATION", sourceZone: "hand", outcome: "RETALIATION_RESOLVED" });
+    expect(observerSettlement.affectedCardFace).toBeUndefined();
+    expect(JSON.stringify(await roomView(request, seed, 2))).not.toContain(hidden[1].id);
   } finally {
     await actorContext.close();
     await observerContext.close();
+    await formerOwnerContext.close();
   }
 });
 
@@ -2698,19 +2692,27 @@ test("Retaliation Skip is a distinct authorized server action at 440x766", async
 });
 
 for (const weapon of ["FrostSword", "KirinBow"]) {
-  test(`real ${weapon} Attack reaction reaches and submits through its unified modal`, async ({ page, request }) => {
-    const attack = card("Attack", `real-${weapon.toLowerCase()}-attack`);
+  test(`real ${weapon} Attack reaction reaches and submits through its shared target pool`, async ({ browser, page, request }) => {
+    const attack = card("Attack", `real-${weapon.toLowerCase()}-attack`, weapon === "KirinBow" ? "♥" : "♠");
     const mounts = weapon === "KirinBow"
       ? { offensiveHorse: card("FerganaSteed", "real-kirin-offensive-mount"), defensiveHorse: card("Shadowrunner", "real-kirin-defensive-mount") }
       : { offensiveHorse: card("FerganaSteed", "real-frost-public-mount") };
     const targetHand = weapon === "FrostSword"
       ? [card("Peach", "real-frost-hidden-a"), card("Dodge", "real-frost-hidden-b")]
       : [card("Peach", "real-kirin-hidden")];
+    const targetEquipment = weapon === "KirinBow"
+      ? { ...mounts, armor: card("NioShield", "real-kirin-unrelated-armor") }
+      : mounts;
     const seed = await seedGame(request, fourPlayers(
       { hand: [attack], equipment: { weapon: card(weapon, `real-${weapon.toLowerCase()}-weapon`) } },
-      { hand: targetHand, equipment: mounts },
+      { hand: targetHand, equipment: targetEquipment },
     ));
+    if (weapon === "KirinBow") await page.setViewportSize({ width: 390, height: 844 });
     await openGame(page, seed);
+    const materialOwnerPage = weapon === "KirinBow"
+      ? await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 })
+      : null;
+    if (materialOwnerPage) await openGame(materialOwnerPage, seed, 1, { width: 390, height: 844 });
     await playCardThroughPage(page, attack.id, "TARGET");
     await act(request, seed, 1, "decline_response");
 
@@ -2722,47 +2724,318 @@ for (const weapon of ["FrostSword", "KirinBow"]) {
     expect(option.selection.targetId).toBe(seed.players[1].id);
     expect(option.selection.eligibleKeys).toHaveLength(weapon === "FrostSword" ? 3 : 2);
 
-    const actionTitle = weapon === "FrostSword" ? "Frost Sword" : "Kirin Bow";
-    const instruction = weapon === "FrostSword" ? "Choose 2 cards to discard" : "Choose 1 Mount to discard";
-    const dialog = await expectModal(page, actionTitle, instruction, `Use ${actionTitle}`);
-    const skip = dialog.getByRole("button", { name: "Skip", exact: true });
-    if (current.currentAction.legalActions.includes("decline_trigger")) await expect(skip).toBeVisible();
-    else await expect(skip).toHaveCount(0);
-    const selectableCards = dialog.locator(".target-card-picker-card");
     if (weapon === "FrostSword") {
-      const positions = dialog.locator('[data-target-card-zone="hand-position"]');
+      const stage = page.locator('.card-pool-target-stage[data-trigger-target-pool="true"]');
+      const dialog = stage.locator('.card-pool-panel--actor-target-select[aria-label="Frost Sword target card selection"]');
+      await expect(dialog).toBeVisible({ timeout: 15_000 });
+      await expect(stage).toHaveAttribute("data-target-card-pool-layout", "central");
+      await expect(stage).toHaveAttribute("data-target-card-pool-ready", "true");
+      await expect(dialog.locator(".card-pool-panel__title")).toHaveText("FROST SWORD");
+      await expect(dialog.locator(".card-pool-panel__instruction")).toHaveText("Choose 2 cards to discard");
+      const skip = dialog.getByRole("button", { name: "Skip Frost Sword" });
+      if (current.currentAction.legalActions.includes("decline_trigger")) await expect(skip).toBeVisible();
+      else await expect(skip).toHaveCount(0);
+      await expect(dialog.getByRole("button", { name: /Cancel|Clear selection|Back/ })).toHaveCount(0);
+      const positions = dialog.locator('[data-target-card-public-zone="hand"] .card-pool-panel__target-select');
       await expect(positions).toHaveCount(2);
       await positions.nth(0).click();
-      await positions.nth(1).click();
-      await expect(dialog.locator(".target-card-picker-count")).toHaveText("2 / 2 selected");
+      await dialog.getByRole("tab", { name: "Equipment (1)" }).click();
+      const equipment = dialog.locator('[data-target-card-public-zone="equipment"] .card-pool-panel__target-select');
+      await expect(equipment).toHaveCount(1);
+      await equipment.click();
+      await expect(dialog.locator(".card-pool-decision-footer__count")).toHaveText("2 / 2 selected");
+      await expect(dialog.locator(".card-pool-panel__selected-zone")).toContainText("Selection retained · HAND");
+      const use = dialog.getByRole("button", { name: "Confirm Frost Sword selection" });
+      await expect(use).toBeEnabled();
+      await dialog.getByRole("tab", { name: "Hand (2)" }).click();
+      await positions.nth(0).click();
+      await expect(dialog.locator(".card-pool-decision-footer__count")).toHaveText("1 / 2 selected");
+      await expect(use).toBeDisabled();
+      await positions.nth(0).click();
+      await dialog.getByRole("tab", { name: "Equipment (1)" }).click();
+      await expect(use).toBeEnabled();
+      const submitPromise = page.waitForResponse((response) => {
+        if (response.url() !== `${API}/api/rooms` || response.request().method() !== "POST") return false;
+        try { const body = JSON.parse(response.request().postData() ?? "{}"); return body.action === "trigger" && body.providerId === expectedProvider; }
+        catch { return false; }
+      });
+      await use.click();
+      const submitted = await submitPromise;
+      expect(submitted.ok()).toBe(true);
+      expect(JSON.parse(submitted.request().postData() ?? "{}").cardKeys).toEqual(["hand:0", "real-frost-public-mount"]);
+      await expect.poll(async () => (await roomView(request, seed, 0)).currentAction.kind !== "trigger").toBe(true);
+      const settled = await roomView(request, seed, 0);
+      const materialOwner = settled.players.find((player) => player.id === seed.players[1].id);
+      const targetBefore = current.players.find((player) => player.id === seed.players[1].id);
+      expect(materialOwner?.equipmentCards.some((item) => item.id === "real-frost-public-mount")).toBe(false);
+      expect(materialOwner?.handCount).toBe((targetBefore?.handCount ?? 0) - 1);
+      expect(materialOwner?.hp).toBe(targetBefore?.hp);
     } else {
-      await expect(dialog.locator('[data-target-card-zone="hand-position"]')).toHaveCount(0);
-      await expect(selectableCards).toHaveCount(2);
-      await selectableCards.first().click();
-      await expect(dialog.locator(".target-card-picker-count")).toHaveText("1 / 1 selected");
+      const targetView = current.players.find((player) => player.id === option.selection.targetId);
+      expect(targetView).toBeTruthy();
+      expect(targetView.equipmentCards.some((item) => item.id === "real-kirin-unrelated-armor")).toBe(true);
+      const eligibleIds = option.selection.eligibleKeys;
+      expect(eligibleIds).toHaveLength(2);
+      expect(eligibleIds.every((id) => targetView.equipmentCards.some((item) => item.id === id))).toBe(true);
+      expect(eligibleIds).not.toContain("real-kirin-unrelated-armor");
+
+      const stage = page.locator('.card-pool-target-stage[data-trigger-target-pool="true"]');
+      const pool = stage.locator(".card-pool-panel--actor-target-select");
+      await expect(pool).toBeVisible({ timeout: 15_000 });
+      await expect(stage).toHaveAttribute("data-target-card-pool-layout", "central");
+      await expect(stage).toHaveAttribute("data-target-card-pool-ready", "true");
+      await expect(pool).toHaveAccessibleName(`${targetView.name} · Kirin Bow Mount discard selection`);
+      await expect(pool).toHaveClass(/card-pool-panel--compact-density/);
+      await expect(pool.locator(".card-pool-panel__title")).toHaveText("KIRIN BOW");
+      await expect(pool.locator(".card-pool-panel__instruction")).toHaveText("Choose 1 Mount to discard");
+      await expect(page.locator(".target-card-picker-overlay, .target-card-picker-panel--zones")).toHaveCount(0);
+      await expect(pool.locator(".card-pool-decision-footer")).toHaveCount(1);
+      await expect(pool.getByRole("button", { name: /Cancel|Clear selection|Back/ })).toHaveCount(0);
+      await expect(pool.locator(".card-pool-panel__target-public-zone")).toHaveCount(1);
+      await expect(pool.locator('[data-target-card-public-zone="equipment"]')).toBeVisible();
+      await expect(pool.locator('[data-target-card-public-zone="hand"], [data-target-card-public-zone="judgement"], [role="tab"]')).toHaveCount(0);
+      const publicFaces = pool.locator("[data-public-card-id]");
+      await expect(publicFaces).toHaveCount(2);
+      expect(await publicFaces.evaluateAll((elements) => elements.map((element) => element.getAttribute("data-public-card-id")))).toEqual(eligibleIds);
+      const faceGeometry = await publicFaces.evaluateAll((elements) => elements.map((element) => {
+        const rect = element.getBoundingClientRect();
+        return { width: rect.width, height: rect.height };
+      }));
+      expect(faceGeometry).toEqual([{ width: 50, height: 75 }, { width: 50, height: 75 }]);
+      expect(faceGeometry.every(({ width, height }) => Math.abs(width / height - 2 / 3) < 0.005)).toBe(true);
+
+      const selectionCount = pool.locator(".card-pool-decision-footer__count");
+      await expect(selectionCount).toHaveText("0/1");
+      await expect(selectionCount).toHaveAttribute("role", "status");
+      await expect(selectionCount).toHaveAttribute("aria-label", "0 / 1 selected");
+      const confirm = pool.getByRole("button", { name: "Confirm Kirin Bow selection", exact: true });
+      const skip = pool.getByRole("button", { name: "Skip Kirin Bow", exact: true });
+      const skipAvailable = current.currentAction.legalActions.includes("decline_trigger");
+      if (skipAvailable) await expect(skip).toBeVisible();
+      else await expect(skip).toHaveCount(0);
+      const compactGeometry = await pool.evaluate((panel) => {
+        const rect = (selector) => {
+          const element = panel.querySelector(selector);
+          if (!element) return null;
+          const box = element.getBoundingClientRect();
+          return { x: box.x, y: box.y, right: box.right, bottom: box.bottom, width: box.width, height: box.height };
+        };
+        const heading = rect(".card-pool-panel__heading");
+        const zone = rect('[data-target-card-public-zone="equipment"]');
+        const zoneTitle = rect(".card-pool-panel__target-public-zone-title");
+        const faceRail = rect(".card-pool-panel__target-public-faces");
+        const footer = rect(".card-pool-decision-footer");
+        const count = rect(".card-pool-decision-footer__count");
+        const actions = rect(".card-pool-decision-footer__actions");
+        const panelBounds = panel.getBoundingClientRect();
+        const buttons = [...panel.querySelectorAll(".card-pool-decision-footer__button")].map((button) => {
+          const box = button.getBoundingClientRect();
+          return { text: button.textContent.trim(), width: box.width, height: box.height, clientWidth: button.clientWidth, scrollWidth: button.scrollWidth };
+        });
+        return {
+          panelWidth: panelBounds.width,
+          headingZoneGap: zone && heading ? zone.y - heading.bottom : null,
+          zoneTitleRailGap: faceRail && zoneTitle ? faceRail.y - zoneTitle.bottom : null,
+          footerWidth: footer?.width ?? null,
+          footerInsidePanel: footer !== null && footer.x >= panelBounds.x && footer.right <= panelBounds.right,
+          countInsidePanel: count !== null && count.x >= panelBounds.x && count.right <= panelBounds.right,
+          countActionsGap: count && actions ? actions.y - count.bottom : null,
+          buttons,
+        };
+      });
+      expect(compactGeometry.panelWidth).toBeLessThan(260);
+      expect(compactGeometry.headingZoneGap).toBeGreaterThanOrEqual(0);
+      expect(compactGeometry.headingZoneGap).toBeLessThanOrEqual(3);
+      expect(compactGeometry.zoneTitleRailGap).toBeGreaterThanOrEqual(0);
+      expect(compactGeometry.zoneTitleRailGap).toBeLessThanOrEqual(3);
+      expect(compactGeometry.footerInsidePanel).toBe(true);
+      expect(compactGeometry.countInsidePanel).toBe(true);
+      expect(compactGeometry.buttons).toHaveLength(skipAvailable ? 2 : 1);
+      for (const action of compactGeometry.buttons) {
+        expect(action.height).toBeGreaterThanOrEqual(44);
+        expect(action.clientWidth).toBeGreaterThanOrEqual(action.scrollWidth);
+      }
+      if (skipAvailable) {
+        expect(compactGeometry.countActionsGap).toBeGreaterThanOrEqual(0);
+        expect(compactGeometry.buttons.map(({ text, width }) => ({ text, width }))).toEqual([
+          { text: "Skip", width: 72 },
+          { text: "Confirm", width: 72 },
+        ]);
+      } else expect(compactGeometry.buttons[0]).toMatchObject({ text: "Confirm", width: 72 });
+
+      const collisionCheck = await page.evaluate(() => {
+        const panel = document.querySelector('.card-pool-target-stage[data-trigger-target-pool="true"] .card-pool-panel--actor-target-select');
+        if (!panel) return { missing: true, overlaps: [] };
+        const panelRect = panel.getBoundingClientRect();
+        const overlaps = [...document.querySelectorAll([
+          ".player-square", ".opponent-player-card[data-player-anchor]", ".local-player-dock",
+          '[data-console-guidance="true"]', '[data-console-surface="local-operation"]',
+          '[data-public-card-announcement="true"]', '[data-public-activity-chip="true"]',
+          ".visible-countdown", "[data-inspector]",
+        ].join(","))].filter((element) => {
+          const rect = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none"
+            && panelRect.left < rect.right && panelRect.right > rect.left && panelRect.top < rect.bottom && panelRect.bottom > rect.top;
+        }).map((element) => element.className?.baseVal ?? element.className ?? element.tagName);
+        return { missing: false, overlaps };
+      });
+      expect(collisionCheck.missing).toBe(false);
+      expect(collisionCheck.overlaps).toEqual([]);
+
+      await expect(confirm).toBeDisabled();
+
+      const chosenId = eligibleIds[0];
+      const choice = pool.locator(`[data-public-card-id="${chosenId}"]`);
+      const choiceButton = choice.locator(".card-pool-panel__target-public-select");
+      await choiceButton.click();
+      await expect(choiceButton).toHaveAttribute("aria-pressed", "true");
+      await expect(confirm).toBeEnabled();
+      await expect(selectionCount).toHaveText("1/1");
+      await expect(selectionCount).toHaveAttribute("aria-label", "1 / 1 selected");
+      await choiceButton.click();
+      await expect(choiceButton).toHaveAttribute("aria-pressed", "false");
+      await expect(confirm).toBeDisabled();
+      await expect(selectionCount).toHaveText("0/1");
+      await expect(selectionCount).toHaveAttribute("aria-label", "0 / 1 selected");
+      await choiceButton.click();
+      await expect(confirm).toBeEnabled();
+      await expect(selectionCount).toHaveText("1/1");
+      await expect(selectionCount).toHaveAttribute("aria-label", "1 / 1 selected");
+
+      const detailsAction = choice.getByRole("button", { name: /Card details:/ });
+      await detailsAction.click();
+      const details = page.locator('.card-details-panel[data-card-details-context="public-zone"]');
+      await expect(details).toBeVisible();
+      await expect(details).toHaveAttribute("data-card-details-card-id", chosenId);
+      await page.getByRole("button", { name: "Close card details" }).click();
+      await expect(details).toHaveCount(0);
+      await expect(choiceButton).toHaveAttribute("aria-pressed", "true");
+      await expect(confirm).toBeEnabled();
+
+      const submitPromise = page.waitForResponse((response) => {
+        if (response.url() !== `${API}/api/rooms` || response.request().method() !== "POST") return false;
+        try {
+          const body = JSON.parse(response.request().postData() ?? "{}");
+          return body.action === "trigger" && body.providerId === expectedProvider;
+        } catch { return false; }
+      });
+      await confirm.click();
+      const submitted = await submitPromise;
+      expect(submitted.ok()).toBe(true);
+      expect(JSON.parse(submitted.request().postData() ?? "{}")).toMatchObject({ action: "trigger", providerId: expectedProvider, cardKeys: [chosenId] });
+      if (weapon === "KirinBow") {
+        const effectFrame = page.locator('.public-card-journey-card[data-public-card-journey-phase="reveal"] .public-card-effect-frame-panel[data-public-card-frame-effect-id="kirin_bow_damage_about_to_apply"]');
+        await expect(effectFrame).toBeVisible({ timeout: 15_000 });
+        const placement = await page.evaluate(() => {
+          const frame = [...document.querySelectorAll('.public-card-effect-frame-panel[data-public-card-frame-effect-id="kirin_bow_damage_about_to_apply"]')]
+            .find((element) => element.getAttribute("data-public-card-frame-card-event-id"));
+          const h4 = [...document.querySelectorAll('[data-public-card-announcement="true"][data-public-card-announcement-fixed-upper="true"][data-public-card-announcement-positioned="true"]')]
+            .find((element) => {
+              const rect = element.getBoundingClientRect();
+              const style = getComputedStyle(element);
+              return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
+            });
+          const pac = document.querySelector('[data-public-activity-chip="true"]');
+          const box = (element) => {
+            if (!element) return null;
+            const rect = element.getBoundingClientRect();
+            return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height };
+          };
+          const face = frame?.querySelector('[data-public-card-effect-frame-card-id]');
+          const title = frame?.querySelector('.public-card-effect-frame-title');
+          const protectedSelectors = [
+            ".opponent-player-card[data-player-anchor]", ".player-square", ".player-board-status", ".visible-countdown",
+            ".stage-system-cluster", ".local-player-dock", ".console-guidance", ".opponent-inspection-floating-shell",
+            ".card-details-panel", ".hero-details-panel", ".interaction-stage-dying", ".dying-handoff-compact",
+            ".card-pool-target-stage", ".battlefield-choice-stage",
+          ];
+          const protectedRects = [...document.querySelectorAll(protectedSelectors.join(","))].flatMap((element) => {
+            const rect = element.getBoundingClientRect();
+            const style = getComputedStyle(element);
+            return style.display === "none" || style.visibility === "hidden" || rect.width <= 0 || rect.height <= 0 ? [] : [box(element)];
+          });
+          return {
+            frame: box(frame), h4: box(h4), pac: box(pac), face: box(face), title: box(title),
+            cardId: face?.getAttribute("data-public-card-effect-frame-card-id") ?? null,
+            faceText: face?.textContent ?? "", titleText: title?.textContent ?? "",
+            journeyCards: frame?.getAttribute("data-public-card-frame-card-event-id")
+              ? document.querySelectorAll(`[data-public-card-journey-event-id="${CSS.escape(frame.getAttribute("data-public-card-frame-card-event-id"))}"]`).length : 0,
+            protectedRects,
+          };
+        });
+        expect(placement.frame).toBeTruthy();
+        expect(placement.h4).toBeTruthy();
+        expect(placement.pac).toBeTruthy();
+        expect(placement.cardId).toBe(chosenId);
+        expect(placement.titleText).toContain("KIRIN BOW");
+        expect(placement.faceText.trim().length).toBeGreaterThan(0);
+        expect(placement.journeyCards).toBe(1);
+        expect(placement.frame.top - placement.h4.bottom).toBeGreaterThanOrEqual(5);
+        expect(placement.pac.top - placement.frame.bottom).toBeGreaterThanOrEqual(5);
+        expect(placement.face.left).toBeGreaterThanOrEqual(placement.frame.left);
+        expect(placement.face.top).toBeGreaterThanOrEqual(placement.frame.top);
+        expect(placement.face.right).toBeLessThanOrEqual(placement.frame.right);
+        expect(placement.face.bottom).toBeLessThanOrEqual(placement.frame.bottom);
+        const overlaps = (left, right) => left.left < right.right && left.right > right.left
+          && left.top < right.bottom && left.bottom > right.top;
+        expect(placement.protectedRects.some((rect) => overlaps(placement.frame, rect))).toBe(false);
+        if (materialOwnerPage) {
+          const ownerFrame = materialOwnerPage.locator('.public-card-effect-frame-panel[data-public-card-frame-effect-id="kirin_bow_damage_about_to_apply"]');
+          await expect(ownerFrame).toBeVisible({ timeout: 15_000 });
+          await expect(ownerFrame.locator('[data-public-card-effect-frame-card-id]')).toHaveAttribute("data-public-card-effect-frame-card-id", chosenId);
+        }
+      }
+      await expect.poll(async () => {
+        const latest = await roomView(request, seed, 0);
+        const target = latest.players.find((player) => player.id === option.selection.targetId);
+        return latest.currentAction.kind !== "trigger" && target?.hp === targetView.hp - 1 && !target.equipmentCards.some((item) => item.id === chosenId);
+      }).toBe(true);
+      const settled = await roomView(request, seed, 0);
+      const settledTarget = settled.players.find((player) => player.id === option.selection.targetId);
+      expect(settledTarget.equipmentCards.map((item) => item.id)).toContain(eligibleIds.find((id) => id !== chosenId));
+      expect(settledTarget.equipmentCards.map((item) => item.id)).toContain("real-kirin-unrelated-armor");
+      expect(settledTarget.equipmentCards.map((item) => item.id)).not.toContain(chosenId);
+      expect(settledTarget.hp).toBe(targetView.hp - 1);
+      if (materialOwnerPage) {
+        const parkedLabel = materialOwnerPage.locator('.public-card-journey-card[data-public-card-journey-phase="parked"][data-public-card-journey-actor-id] > .public-card-lust-cost-parked');
+        await expect(parkedLabel).toHaveCount(1, { timeout: 15_000 });
+        await expect(parkedLabel).toBeVisible();
+        const parkedGeometry = await parkedLabel.evaluate((label) => {
+          const card = label.closest(".public-card-journey-card");
+          const table = label.closest(".play-table");
+          const ownerId = card?.getAttribute("data-public-card-journey-actor-id") ?? null;
+          const anchor = ownerId ? [...document.querySelectorAll("[data-player-anchor]")]
+            .find((element) => element.getAttribute("data-player-anchor") === ownerId && element.classList.contains("local-player-dock")) : null;
+          const pac = document.querySelector("[data-public-activity-chip='true']");
+          const consoleGuidance = document.querySelector(".local-player-dock .console-guidance");
+          const rect = (element) => {
+            if (!element) return null;
+            const style = getComputedStyle(element);
+            if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return null;
+            const box = element?.getBoundingClientRect();
+            return box && box.width > 0 && box.height > 0 ? { left: box.left, top: box.top, right: box.right, bottom: box.bottom } : null;
+          };
+          return {
+            ownerId, localAnchor: Boolean(anchor), label: rect(label), card: rect(card), table: rect(table), pac: rect(pac), console: rect(consoleGuidance),
+            parkingPlacement: card?.getAttribute("data-public-card-journey-effect-parking-placement") ?? null,
+            parkingOwnerId: card?.getAttribute("data-public-card-journey-effect-parking-owner-id") ?? null,
+          };
+        });
+        expect(parkedGeometry.ownerId).toBe(seed.players[1].id);
+        expect(parkedGeometry.localAnchor).toBe(true);
+        expect(parkedGeometry.label).toBeTruthy();
+        expect(parkedGeometry.card).toBeTruthy();
+        expect(parkedGeometry.table).toBeTruthy();
+        expect(parkedGeometry.parkingPlacement, JSON.stringify(parkedGeometry)).toBe("above-pac");
+        expect(parkedGeometry.parkingOwnerId).toBe(seed.players[1].id);
+        expect(parkedGeometry.label.left).toBeGreaterThanOrEqual(parkedGeometry.table.left + 8);
+        expect(parkedGeometry.label.right).toBeLessThanOrEqual(parkedGeometry.table.right - 8);
+        if (parkedGeometry.pac) {
+          expect(parkedGeometry.label.bottom, JSON.stringify(parkedGeometry)).toBeLessThanOrEqual(parkedGeometry.pac.top - 8);
+        }
+      }
     }
-    const use = dialog.getByRole("button", { name: `Use ${actionTitle}` });
-    await expect(use).toBeEnabled();
-    const submitPromise = page.waitForResponse((response) => {
-      if (response.url() !== `${API}/api/rooms` || response.request().method() !== "POST") return false;
-      try {
-        const body = JSON.parse(response.request().postData() ?? "{}");
-        return body.action === "trigger" && body.providerId === expectedProvider;
-      } catch { return false; }
-    });
-    await use.click();
-    const submitted = await submitPromise;
-    expect(submitted.ok()).toBe(true);
-    const submission = JSON.parse(submitted.request().postData() ?? "{}");
-    expect(submission.action).toBe("trigger");
-    expect(submission.providerId).toBe(expectedProvider);
-    expect(submission.cardKeys).toHaveLength(weapon === "FrostSword" ? 2 : 1);
-    expect(submission.cardKeys.every((key) => option.selection.eligibleKeys.includes(key))).toBe(true);
-    if (weapon === "FrostSword") expect(submission.cardKeys).toEqual(["hand:0", "hand:1"]);
-    await expect.poll(async () => {
-      const latest = await roomView(request, seed, 0);
-      return latest.currentAction.kind !== "trigger";
-    }).toBe(true);
   });
 }
 

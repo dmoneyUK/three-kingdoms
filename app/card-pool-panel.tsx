@@ -84,6 +84,10 @@ type TargetSelectProps = SharedProps & {
   scrollHint?: string;
   handCountHeading?: string;
   handRailDescription?: string;
+  compactDensity?: boolean;
+  compactControlSurfaces?: boolean;
+  compactSelectionCount?: string;
+  stableMultiSelectTabs?: boolean;
   selectionCount: string;
   confirmAccessibleLabel: string;
   confirmPending?: boolean;
@@ -135,24 +139,35 @@ export type CardPoolDecisionButtonAction = {
 
 export function CardPoolDecisionFooter({
   selectionCount,
+  selectionCountDisplay,
   confirmAction,
   skipAction,
   cancelAction,
   className = "",
+  compactDensity = false,
+  compactControlSurfaces = false,
 }: {
   selectionCount?: string;
+  selectionCountDisplay?: string;
   confirmAction: CardPoolDecisionButtonAction;
   skipAction?: CardPoolDecisionButtonAction;
   cancelAction?: { accessibleLabel?: string; disabled: boolean; onClick: () => void };
   className?: string;
+  compactDensity?: boolean;
+  compactControlSurfaces?: boolean;
 }) {
   const hasSelectionCount = Boolean(selectionCount?.trim());
   return <footer
-    className={`card-pool-panel__footer card-pool-decision-footer${className ? ` ${className}` : ""}`}
+    className={`card-pool-panel__footer card-pool-decision-footer${compactDensity ? " card-pool-decision-footer--compact-density" : ""}${compactControlSurfaces ? " card-pool-decision-footer--compact-control-surfaces" : ""}${className ? ` ${className}` : ""}`}
     data-pool-action-footer="true"
     data-skip-visible={skipAction ? "true" : undefined}
   >
-    {hasSelectionCount && <span className="card-pool-decision-footer__count" aria-live="polite">{selectionCount}</span>}
+    {hasSelectionCount && <span
+      className="card-pool-decision-footer__count"
+      role={selectionCountDisplay ? "status" : undefined}
+      aria-label={selectionCountDisplay ? selectionCount : undefined}
+      aria-live="polite"
+    >{selectionCountDisplay ?? selectionCount}</span>}
     <div className="card-pool-decision-footer__actions">
       {cancelAction && <button
         type="button"
@@ -228,13 +243,20 @@ export function CardPoolPanel(props: CardPoolPanelProps) {
     : 0;
   const targetZoneTabs: Array<{ id: TargetCardPoolZone["id"]; label: string; count: number }> = targetPublicProps
     ? [
-      { id: "hand", label: "Hand", count: targetPublicHandCount },
-      { id: "equipment", label: "Equipment", count: targetPublicProps.publicTarget.equipmentCards.length },
-      { id: "judgement", label: "Judgement", count: targetPublicProps.publicTarget.judgementCards.length },
+      { id: "hand", label: "Hand", count: actorTargetProps
+        ? actorTargetProps.zones.some((zone) => zone.id === "hand") ? targetPublicHandCount : 0
+        : targetPublicHandCount },
+      { id: "equipment", label: "Equipment", count: actorTargetProps
+        ? actorTargetProps.zones.find((zone) => zone.id === "equipment")?.choices.length ?? 0
+        : targetPublicProps.publicTarget.equipmentCards.length },
+      { id: "judgement", label: "Judgement", count: actorTargetProps
+        ? actorTargetProps.zones.find((zone) => zone.id === "judgement")?.choices.length ?? 0
+        : targetPublicProps.publicTarget.judgementCards.length },
     ]
     : [];
   const populatedTargetZoneTabs = targetZoneTabs.filter((zone) => zone.count > 0);
   const showActorTargetZoneTabs = Boolean(actorTargetProps && populatedTargetZoneTabs.length > 1);
+  const stableMultiSelectTabs = Boolean(actorTargetProps?.stableMultiSelectTabs && showActorTargetZoneTabs);
   const firstPopulatedTargetZoneId = populatedTargetZoneTabs[0]?.id ?? "hand";
   const [activeTargetZoneId, setActiveTargetZoneId] = useState<TargetCardPoolZone["id"]>(firstPopulatedTargetZoneId);
   const activeTargetZoneTab = targetZoneTabs.find((zone) => zone.id === activeTargetZoneId && zone.count > 0)
@@ -242,9 +264,10 @@ export function CardPoolPanel(props: CardPoolPanelProps) {
     ?? targetZoneTabs[0]
     ?? { id: "hand" as const, label: "Hand", count: 0 };
   const activeTargetZone = actorTargetProps?.zones.find((zone) => zone.id === activeTargetZoneTab.id) ?? null;
-  const selectedTargetZone = actorTargetProps?.zones.find((zone) => zone.choices.some((choice) => choice.state === "selected")) ?? null;
-  const selectedZoneMessage = selectedTargetZone && selectedTargetZone.id !== activeTargetZone?.id
-    ? `Selection retained · ${selectedTargetZone.title}`
+  const retainedTargetZones = stableMultiSelectTabs ? [] : actorTargetProps?.zones.filter((zone) => zone.id !== activeTargetZone?.id
+    && zone.choices.some((choice) => choice.state === "selected")) ?? [];
+  const selectedZoneMessage = retainedTargetZones.length
+    ? `Selection retained · ${retainedTargetZones.map((zone) => zone.title).join(", ")}`
     : null;
   const focusTargetZone = (zoneId: TargetCardPoolZone["id"], tablist?: HTMLDivElement) => {
     setActiveTargetZoneId(zoneId);
@@ -282,9 +305,14 @@ export function CardPoolPanel(props: CardPoolPanelProps) {
   const publicZonesToRender = targetPublicProps ? [
     { id: "equipment" as const, label: "EQUIPMENT", cards: targetPublicProps.publicTarget.equipmentCards },
     { id: "judgement" as const, label: "JUDGEMENT", cards: targetPublicProps.publicTarget.judgementCards },
-  ].filter((zone) => targetReadOnly ? zone.cards.length > 0 : zone.id === activeTargetZoneTab.id) : [];
+  ].map((zone) => ({
+    ...zone,
+    cards: actorTargetProps
+      ? actorTargetProps.zones.find((choiceZone) => choiceZone.id === zone.id)?.choices.flatMap((choice) => choice.type === "public-card" ? [choice.publicCardFace] : []) ?? []
+      : zone.cards,
+  })).filter((zone) => targetReadOnly ? zone.cards.length > 0 : zone.id === activeTargetZoneTab.id) : [];
   return <section
-    className={`card-pool-panel card-pool-panel--${props.mode} harvest-choice-panel${actorSelect || targetSelect ? " harvest-choice-panel--actor" : ""}`}
+    className={`card-pool-panel card-pool-panel--${props.mode} harvest-choice-panel${actorSelect || targetSelect ? " harvest-choice-panel--actor" : ""}${actorTargetProps?.compactDensity ? " card-pool-panel--compact-density" : ""}${actorTargetProps?.compactControlSurfaces ? " card-pool-panel--compact-control-surfaces" : ""}`}
     data-choice-mode={props.mode}
     data-target-card-pool-readonly={targetReadOnly ? "true" : undefined}
     aria-label={props.accessibilityLabel}
@@ -336,20 +364,23 @@ export function CardPoolPanel(props: CardPoolPanelProps) {
     </>}
     {targetPublicProps && <>
     {actorTargetProps?.selectionControls}
-    {showActorTargetZoneTabs && <div className="card-pool-panel__tabs" role="tablist" aria-label="Target card zones" tabIndex={-1} onKeyDown={handleTargetZoneTabKeyDown}>
+    {showActorTargetZoneTabs && <div className={`card-pool-panel__tabs${stableMultiSelectTabs ? " card-pool-panel__tabs--stable-multi-select" : ""}`} role="tablist" aria-label="Target card zones" tabIndex={-1} onKeyDown={handleTargetZoneTabKeyDown}>
       {populatedTargetZoneTabs.map((zone) => <button
         key={zone.id}
         id={`card-pool-target-tab-${zone.id}`}
         type="button"
         role="tab"
-        aria-label={`${zone.label} (${zone.count})`}
+        aria-label={`${zone.label} (${zone.count})${stableMultiSelectTabs ? `, ${actorTargetProps?.zones.find((candidate) => candidate.id === zone.id)?.choices.filter((choice) => choice.state === "selected").length ?? 0} selected` : ""}`}
         aria-selected={zone.id === activeTargetZoneTab.id}
         aria-controls="card-pool-target-public-zones"
         tabIndex={zone.count > 0 && zone.id === activeTargetZoneTab.id ? 0 : -1}
         disabled={zone.count === 0}
-        className="card-pool-panel__tab"
+        className={`card-pool-panel__tab${stableMultiSelectTabs ? " card-pool-panel__tab--stable-multi-select" : ""}`}
         onClick={() => focusTargetZone(zone.id)}
-      >{zone.label} ({zone.count})</button>)}
+      >{stableMultiSelectTabs ? <>
+        <span>{zone.label} ({zone.count})</span>
+        <small>✓ {actorTargetProps?.zones.find((candidate) => candidate.id === zone.id)?.choices.filter((choice) => choice.state === "selected").length ?? 0}</small>
+      </> : `${zone.label} (${zone.count})`}</button>)}
     </div>}
     <div
       id="card-pool-target-public-zones"
@@ -416,6 +447,7 @@ export function CardPoolPanel(props: CardPoolPanelProps) {
               variant={actorTargetProps ? "compact-target" : "standard"}
               className={`card-pool-panel__target-public-face${selected ? " pending-choice" : ""}`}
               aria-label={`Public ${zone.id}: ${cardDefinition(card.kind).name}`}
+              data-public-card-id={card.id}
               key={card.id}
             >
               {actorTargetProps && choice && <>
@@ -441,12 +473,15 @@ export function CardPoolPanel(props: CardPoolPanelProps) {
         </div> : <span className="card-pool-panel__target-public-empty">0 cards</span>}
       </div>)}
     </div>
-      {actorTargetProps && <p className={`card-pool-panel__selected-zone${selectedZoneMessage ? "" : " is-empty"}`} role="status" aria-hidden={selectedZoneMessage ? undefined : "true"}>{selectedZoneMessage ?? ""}</p>}
+      {actorTargetProps && !stableMultiSelectTabs && <p className={`card-pool-panel__selected-zone${selectedZoneMessage ? "" : " is-empty"}`} role="status" aria-hidden={selectedZoneMessage ? undefined : "true"}>{selectedZoneMessage ?? ""}</p>}
       {actorTargetProps && <>
         <CardPoolDecisionFooter
           selectionCount={actorTargetProps.selectionCount}
+          selectionCountDisplay={actorTargetProps.compactSelectionCount}
           confirmAction={{ accessibleLabel: actorTargetProps.confirmAccessibleLabel, disabled: actorTargetProps.confirmDisabled, pending: actorTargetProps.confirmPending, onClick: actorTargetProps.onConfirm }}
           skipAction={actorTargetProps.skipAction}
+          compactDensity={actorTargetProps.compactDensity}
+          compactControlSurfaces={actorTargetProps.compactControlSurfaces}
         />
         {actorTargetProps.error && <p className="card-pool-panel__error error" role="alert">{actorTargetProps.error}</p>}
       </>}

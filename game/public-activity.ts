@@ -4,6 +4,12 @@ import type { PresentationSnapshot } from "./presentation-snapshot";
 import { publicDecisionFromPresentationSnapshot } from "./presentation-semantics.ts";
 import { PUBLIC_PRESENTATION_EVENT_CATEGORIES, type CommittedPublicOutcome, type CommittedPublicOutcomeChange, type PublicPresentationEventCategory } from "./presentation-semantics";
 import { CARD_DEFINITIONS } from "./cards";
+import { judgementResolutionFor } from "./decisions/judgement";
+import {
+  publicH4CardFaceReference,
+  publicH4CardKindReference,
+  publicH4CardSourceReference,
+} from "./public-h4-copy";
 import { matchingVerifiedPlayerCopySegments, verifiedPlayerCopy, type VerifiedPlayerCopySegment } from "./verified-player-copy";
 
 export type PublicActivityPlayer = {
@@ -48,12 +54,11 @@ export type PublicActivityStatus = {
 
 const NO_PUBLIC_ACTIVITY: PublicActivityStatus = { kind: "none", text: "" };
 
-function activePublicJudgementFact(input: PublicActivityInput) {
+function activePublicJudgementPresentation(input: PublicActivityInput) {
   const snapshot = input.presentationSnapshot;
   const eventId = input.activePublicJudgementEventId;
   if (!snapshot || !eventId) return null;
   const interaction = snapshot.interaction;
-  let facts: PresentationSnapshot["publicEventFacts"] = snapshot.publicEventFacts;
   if (interaction) {
     const identity = snapshot.identity;
     if (!identity || interaction.semantics !== "PROVEN" || interaction.stage !== "JUDGEMENT"
@@ -62,13 +67,13 @@ function activePublicJudgementFact(input: PublicActivityInput) {
       || interaction.presentationRevision !== identity.presentationRevision) return null;
   } else {
     if (snapshot.identity || !snapshot.retainedPublicEventFacts?.length) return null;
-    facts = snapshot.retainedPublicEventFacts ?? [];
   }
-  const matching = facts.filter((fact) => fact.eventId === eventId
-    && fact.category === "EFFECT_APPLIED" && fact.effect?.kind === "judgement"
-    && fact.rootEventId && fact.outcomeLabel
-    && (!interaction || fact.identity.interactionId === interaction.interactionId
-      && fact.identity.rootFrameId === interaction.rootFrameId));
+  const matching = (snapshot.publicJudgementPresentations ?? []).filter((presentation) => presentation.eventId === eventId
+    && presentation.semantics === "PROVEN" && presentation.visibility === "PUBLIC"
+    && presentation.judgementId && presentation.copy.message.trim()
+    && (!interaction || !presentation.causal
+      || presentation.causal.interactionId === interaction.interactionId
+        && presentation.causal.frameId === interaction.rootFrameId));
   return matching.length === 1 ? matching[0] : null;
 }
 
@@ -98,9 +103,9 @@ function publicNegationEffectCopy(input: PublicActivityInput, decision: NonNulla
     : decision.nextEffect?.kind === "cancel_effect" ? "cancel" : null;
   if (!direction) return verifiedPlayerCopy(["A Negation response is available."]);
   const interaction = input.presentationSnapshot?.interaction;
+  const rootEventId = currentPublicRootEventId(input.presentationSnapshot);
   const activeTargetId = interaction?.activeTargetIds.length === 1 ? interaction.activeTargetIds[0] : null;
   const target = activeTargetId ? playerPart(input.players, activeTargetId, true) : null;
-  const rootEventId = currentPublicRootEventId(input.presentationSnapshot);
   const hasCommittedCounter = direction === "restore"
     || Boolean(activeTargetId && rootEventId && input.presentationSnapshot?.publicEventFacts.some((fact) =>
       fact.identity.interactionId === decision.identity.interactionId
@@ -287,8 +292,8 @@ export type PublicInteractionNarration = {
   eventId: string;
   publicSequence?: number;
   rootEventId: string;
-  interactionId: string;
-  rootFrameId: string;
+  interactionId?: string;
+  rootFrameId?: string;
   actorId?: string;
   headline: string;
   headlineSegments?: readonly VerifiedPlayerCopySegment[];
@@ -344,14 +349,145 @@ function publicOutcomeCopyParts(
   return parts;
 }
 
+type PublicOutcomeEventFact = PresentationSnapshot["publicEventFacts"][number];
+
+function publicCardReferenceForFact(fact: PublicOutcomeEventFact | undefined): string | null {
+  if (!fact || fact.semantics !== "PROVEN" || fact.visibility !== "PUBLIC" || !fact.label
+    || fact.category !== "CARD_PLAYED" && fact.category !== "CARD_EQUIPPED") return null;
+  const expectedEffectKind = fact.category === "CARD_EQUIPPED" ? "equipment_play" : "card_play";
+  if (fact.effect && fact.effect.kind !== expectedEffectKind) return null;
+  if (fact.effect?.label && fact.effect.label !== fact.label) return null;
+  return publicH4CardSourceReference({ kind: fact.category === "CARD_EQUIPPED" ? "equipment" : "card", label: fact.label });
+}
+
+function samePublicOutcomeIdentity(left: PublicOutcomeEventFact["identity"], right: PublicOutcomeEventFact["identity"]) {
+  return left.interactionId === right.interactionId
+    && left.rootFrameId === right.rootFrameId
+    && left.checkpointId === right.checkpointId
+    && left.presentationRevision === right.presentationRevision;
+}
+
+function formatCommittedEquipmentOutcomeCopy(
+  outcome: CommittedPublicOutcome,
+  players: readonly Pick<PublicActivityPlayer, "id" | "name">[],
+  facts: readonly PublicOutcomeEventFact[],
+) {
+  if (outcome.category !== "CARD_EQUIPPED" || outcome.source.kind !== "card" || !outcome.actorId
+    || outcome.affectedPlayerIds.length !== 1 || outcome.affectedPlayerIds[0] !== outcome.actorId) return null;
+
+  const equipChanges = outcome.changes.filter((change) => change.kind === "CARD_EQUIPPED");
+  const replacementChanges = outcome.changes.filter((change) => change.kind === "CARD_DISCARDED" && change.fromZone === "EQUIPMENT");
+  if (equipChanges.length !== 1 || outcome.changes.length !== equipChanges.length + replacementChanges.length
+    || replacementChanges.length > 1) return null;
+  const equip = equipChanges[0];
+  if (equip.playerId !== outcome.actorId || equip.amount !== 1 || equip.fromZone !== "HAND" || equip.toZone !== "EQUIPMENT"
+    || replacementChanges.some((change) => change.playerId !== outcome.actorId || change.amount !== 1 || change.toZone !== "DISCARD")) return null;
+
+  const eventFact = facts.find((fact) => fact.eventId === outcome.eventId);
+  const equipmentName = eventFact?.label?.trim();
+  if (!eventFact || eventFact.category !== "CARD_EQUIPPED" || eventFact.rootEventId !== outcome.rootEventId
+    || eventFact.actorId !== outcome.actorId || eventFact.affectedPlayerIds.length !== 1
+    || eventFact.affectedPlayerIds[0] !== outcome.actorId || eventFact.effect?.kind !== "equipment_play"
+    || !equipmentName || eventFact.label !== equipmentName || eventFact.effect.label !== equipmentName
+    || outcome.source.label !== equipmentName || !samePublicOutcomeIdentity(eventFact.identity, outcome.identity)) return null;
+
+  const actor = narrationPlayerPart(players, outcome.actorId);
+  if (!actor) return null;
+  const equipmentReference = publicCardReferenceForFact(eventFact);
+
+  let replacementCopy = "";
+  if (replacementChanges.length === 1) {
+    const oldEquipmentFacts = facts.filter((fact) => fact.eventId !== eventFact.eventId
+      && fact.rootEventId === outcome.rootEventId
+      && samePublicOutcomeIdentity(fact.identity, outcome.identity)
+      && fact.category === "CARD_DISCARDED"
+      && fact.actorId === outcome.actorId
+      && fact.affectedPlayerIds.length === 1 && fact.affectedPlayerIds[0] === outcome.actorId
+      && fact.effect?.kind === "equipment_replaced"
+      && Boolean(fact.label?.trim()) && fact.label === fact.label?.trim()
+      && fact.effect.label === fact.label);
+    const oldEquipmentFact = oldEquipmentFacts.length === 1 ? oldEquipmentFacts[0] : null;
+    const oldEquipmentReference = oldEquipmentFact
+      ? publicH4CardSourceReference({ kind: "equipment", label: oldEquipmentFact.label }) : null;
+    replacementCopy = oldEquipmentReference ? `, replacing ${oldEquipmentReference}` : ", replacing 1 item";
+  }
+
+  return verifiedPlayerCopy([actor, " equipped ", equipmentReference ?? "equipment", replacementCopy, "."]);
+}
+
 /** Formats verified public state deltas without consulting a card, Hero, or skill rule. */
 function formatCommittedPublicOutcomeCopy(
   outcome: CommittedPublicOutcome,
   players: readonly Pick<PublicActivityPlayer, "id" | "name">[],
+  facts: readonly PublicOutcomeEventFact[] = [],
 ): { message: string; segments: VerifiedPlayerCopySegment[] } | null {
   if (!outcome || outcome.semantics !== "PROVEN" || outcome.visibility !== "PUBLIC"
     || !outcome.eventId || !outcome.rootEventId || !Array.isArray(outcome.changes) || outcome.changes.length === 0) return null;
+  const equipmentCopy = formatCommittedEquipmentOutcomeCopy(outcome, players, facts);
+  if (equipmentCopy) return equipmentCopy;
   const amountText = (amount: number, singular: string, plural: string) => `${amount} ${amount === 1 ? singular : plural}`;
+  if (outcome.source.label === "Stauchness" && outcome.actorId && outcome.changes.length === 1) {
+    const actor = narrationPlayerPart(players, outcome.actorId);
+    const [change] = outcome.changes;
+    if (actor && change.kind === "CARD_DISCARDED" && change.fromZone === "HAND" && change.toZone === "DISCARD") {
+      const player = narrationPlayerPart(players, change.playerId);
+      if (player && outcome.source.kind === "skill") {
+        const cards = amountText(change.amount, "Hand card", "Hand cards");
+        return verifiedPlayerCopy([actor, " used Stauchness, causing ", player, ` to discard ${cards}.`]);
+      }
+    }
+    if (actor && change.kind === "DAMAGE_APPLIED") {
+      const player = narrationPlayerPart(players, change.playerId);
+      if (player && outcome.source.kind === "damage") {
+        return verifiedPlayerCopy([actor, " used Stauchness, causing ", player, ` to lose ${amountText(change.amount, "HP", "HP")}.`]);
+      }
+    }
+  }
+  const grouped = new Map<string, { change: CommittedPublicOutcomeChange; amount: number }>();
+  for (const change of outcome.changes) {
+    const key = change.kind === "CARD_TRANSFERRED"
+      ? `${change.kind}:${change.fromPlayerId}:${change.toPlayerId}`
+      : `${change.kind}:${change.playerId}`;
+    const current = grouped.get(key);
+    grouped.set(key, { change: current?.change ?? change, amount: (current?.amount ?? 0) + change.amount });
+  }
+  const groupedChanges = [...grouped.values()];
+  const actor = outcome.actorId ? narrationPlayerPart(players, outcome.actorId) : null;
+  const source = outcome.source.label?.trim();
+  const sourceCardReference = outcome.source.kind === "card" || outcome.source.kind === "equipment"
+    ? publicH4CardSourceReference(outcome.source) : null;
+  const rootCardFacts = facts.filter((fact) => fact.eventId === outcome.rootEventId && fact.category === "CARD_PLAYED");
+  const damageRootCard = rootCardFacts.length === 1 ? rootCardFacts[0] : null;
+  const damageCardReference = damageRootCard
+    && (damageRootCard.label === source || source === `${damageRootCard.label} damage`)
+    ? publicCardReferenceForFact(damageRootCard) : null;
+  const damageSource = outcome.source.kind === "damage" && (!outcome.actorId || actor)
+    ? outcome.source.cardKind
+      ? publicH4CardKindReference(outcome.source.cardKind)
+      : source && !/^(?:damage|generic damage)$/i.test(source)
+        ? damageCardReference
+        : null
+    : null;
+
+  // Damage is an outcome, not an action label. Describe the actual recipient
+  // and amount directly, omitting generic titles such as "Damage".
+  if (groupedChanges.every(({ change }) => change.kind === "DAMAGE_APPLIED")) {
+    const recipients = groupedChanges.map(({ change, amount }) => ({
+      player: narrationPlayerPart(players, change.playerId),
+      amount,
+    }));
+    if (recipients.some(({ player }) => !player)) return null;
+    const parts: (string | { id: string; name: string })[] = actor ? [actor, " dealt "] : [];
+    recipients.forEach(({ player, amount }, index) => {
+      if (index) parts.push(" and ");
+      if (actor) parts.push(amountText(amount, "damage", "damage"), " to ", player!);
+      else parts.push(player!, " took ", amountText(amount, "damage", "damage"));
+    });
+    if (damageSource) parts.push(actor ? " with " : " from ", damageSource);
+    parts.push(".");
+    return verifiedPlayerCopy(parts);
+  }
+
   const detail = (change: CommittedPublicOutcomeChange, amount: number) => {
     if (!Number.isSafeInteger(amount) || amount <= 0) return null;
     if (change.kind === "CARD_TRANSFERRED") {
@@ -364,8 +500,18 @@ function formatCommittedPublicOutcomeCopy(
     let suffix: string;
     switch (change.kind) {
       case "HP_COST_LOST": suffix = ` paid ${amountText(amount, "HP", "HP")} as a cost`; break;
-      case "HP_LOST_TO_EFFECT": suffix = ` lost ${amountText(amount, "HP", "HP")} to an effect`; break;
-      case "DAMAGE_APPLIED": suffix = ` lost ${amountText(amount, "HP", "HP")} to damage`; break;
+      case "HP_LOST_TO_EFFECT": suffix = ` lost ${amountText(amount, "HP", "HP")}${source ? " to an effect" : ""}`; break;
+      case "DAMAGE_APPLIED": {
+        const damage = amountText(amount, "damage", "damage");
+        if (outcome.source.kind === "damage" || !source || !actor) {
+          return actor && change.playerId !== outcome.actorId
+            ? verifiedPlayerCopy([actor, " dealt ", damage, " to ", player])
+            : verifiedPlayerCopy([player, " took ", damage]);
+        }
+        if (change.playerId !== outcome.actorId) return verifiedPlayerCopy(["dealt ", damage, " to ", player]);
+        suffix = ` took ${damage}`;
+        break;
+      }
       case "HP_RECOVERED": suffix = ` recovered ${amountText(amount, "HP", "HP")}`; break;
       case "CARD_DRAWN": suffix = ` drew ${amountText(amount, "card", "cards")}`; break;
       case "CARD_DISCARDED": suffix = ` discarded ${amountText(amount, "card", "cards")}`; break;
@@ -375,23 +521,80 @@ function formatCommittedPublicOutcomeCopy(
     }
     return verifiedPlayerCopy([player, suffix]);
   };
-  const grouped = new Map<string, { change: CommittedPublicOutcomeChange; amount: number }>();
-  for (const change of outcome.changes) {
-    const key = change.kind === "CARD_TRANSFERRED"
-      ? `${change.kind}:${change.fromPlayerId}:${change.toPlayerId}`
-      : `${change.kind}:${change.playerId}`;
-    const current = grouped.get(key);
-    grouped.set(key, { change: current?.change ?? change, amount: (current?.amount ?? 0) + change.amount });
+
+  const recoveredOnly = groupedChanges.every(({ change }) => change.kind === "HP_RECOVERED");
+  if (outcome.source.kind === "card" && recoveredOnly && actor && source) {
+    const parts: (string | { id: string; name: string })[] = [actor, " played ", sourceCardReference ?? "a card", ". "];
+    const recoveryGroups = new Map<number, string[]>();
+    for (const { change, amount } of groupedChanges) {
+      if (change.kind !== "HP_RECOVERED" || !Number.isSafeInteger(amount) || amount <= 0) return null;
+      const player = narrationPlayerPart(players, change.playerId);
+      if (!player) return null;
+      recoveryGroups.set(amount, [...(recoveryGroups.get(amount) ?? []), player.id]);
+    }
+    [...recoveryGroups.entries()].forEach(([amount, playerIds], index, entries) => {
+      if (index) parts.push(index === entries.length - 1 ? ", and " : ", ");
+      playerIds.forEach((playerId, playerIndex) => {
+        if (playerIndex) parts.push(playerIndex === playerIds.length - 1 ? " and " : ", ");
+        const player = narrationPlayerPart(players, playerId);
+        if (player) parts.push(player);
+      });
+      parts.push(playerIds.length > 1 ? " each recovered " : " recovered ", amountText(amount, "HP", "HP"));
+    });
+    parts.push(".");
+    return verifiedPlayerCopy(parts);
   }
-  const details = [...grouped.values()].map(({ change, amount }) => detail(change, amount));
+
+  const discardedOnly = groupedChanges.every(({ change }) => change.kind === "CARD_DISCARDED");
+  if (outcome.source.kind === "equipment" && discardedOnly && actor && source
+    && groupedChanges.every(({ change }) => change.kind === "CARD_DISCARDED" && change.playerId !== outcome.actorId)) {
+    const details = groupedChanges.map(({ change, amount }) => {
+      const player = narrationPlayerPart(players, change.playerId);
+      return player ? verifiedPlayerCopy([amountText(amount, "card", "cards"), " from ", player]) : null;
+    });
+    if (details.some((entry) => !entry)) return null;
+    const parts: (string | { id: string; name: string })[] = [actor, " used ", sourceCardReference ?? "an equipment effect", " to discard "];
+    details.forEach((entry, index) => {
+      if (index) parts.push(" and ");
+      parts.push(...entry!.segments.map((segment) => segment.kind === "player"
+        ? { id: segment.playerId, name: segment.text }
+        : segment.text));
+    });
+    parts.push(".");
+    return verifiedPlayerCopy(parts);
+  }
+
+  // A committed Equipment-caused discard is not necessarily voluntary from
+  // the affected player's perspective. Keep the result factual when actor or
+  // exact source proof is absent rather than falling back to "B discarded".
+  if (outcome.source.kind === "equipment" && discardedOnly) {
+    const details = groupedChanges.map(({ change, amount }) => {
+      if (change.kind !== "CARD_DISCARDED" || !Number.isSafeInteger(amount) || amount <= 0) return null;
+      const player = narrationPlayerPart(players, change.playerId);
+      return player ? verifiedPlayerCopy([amountText(amount, "card", "cards"), " were discarded from ", player]) : null;
+    });
+    if (details.some((entry) => !entry)) return null;
+    const parts: (string | { id: string; name: string })[] = [];
+    details.forEach((entry, index) => {
+      if (index) parts.push(" and ");
+      parts.push(...entry!.segments.map((segment) => segment.kind === "player"
+        ? { id: segment.playerId, name: segment.text }
+        : segment.text));
+    });
+    parts.push(".");
+    return verifiedPlayerCopy(parts);
+  }
+
+  const details = groupedChanges.map(({ change, amount }) => detail(change, amount));
   if (details.some((entry) => !entry)) return null;
-  const actor = outcome.actorId ? narrationPlayerPart(players, outcome.actorId) : null;
-  if (outcome.actorId && !actor) return null;
-  const source = outcome.source.label?.trim();
+  const omitActionPrefix = !source || Boolean(outcome.actorId && !actor) || outcome.source.kind === "recovery"
+    || outcome.source.kind === "damage"
+    || outcome.source.kind === "card" && recoveredOnly
+    || outcome.source.kind === "equipment" && discardedOnly;
   const parts: (string | { id: string; name: string })[] = [
-    ...(actor ? [actor] : [source || "Public outcome"]),
-    ...(actor && source ? [` — ${source}`] : []),
-    ": ",
+    ...(omitActionPrefix ? [] : actor ? [actor] : [sourceCardReference ?? (outcome.source.kind === "card" || outcome.source.kind === "equipment" ? "an effect" : source)]),
+    ...(!omitActionPrefix && actor && source ? [` ${sourceCardReference ?? (outcome.source.kind === "card" || outcome.source.kind === "equipment" ? "an effect" : source)}`] : []),
+    ...(!omitActionPrefix ? [": "] : []),
   ];
   details.forEach((entry, index) => {
     if (index) parts.push("; ");
@@ -403,11 +606,35 @@ function formatCommittedPublicOutcomeCopy(
   return verifiedPlayerCopy(parts);
 }
 
+/** Returns the validated committed-result copy with player spans for shared presenters. */
+export function formatCommittedPublicOutcomeWithSegments(
+  outcome: CommittedPublicOutcome,
+  players: readonly Pick<PublicActivityPlayer, "id" | "name">[],
+  facts: readonly PublicOutcomeEventFact[] = [],
+): { message: string; segments: VerifiedPlayerCopySegment[] } | null {
+  return formatCommittedPublicOutcomeCopy(outcome, players, facts);
+}
+
+function isStauchnessTerminalFact(fact: PresentationSnapshot["publicEventFacts"][number]) {
+  return fact.committedOutcome?.source.label === "Stauchness"
+    || fact.label === "Stauchness" && (fact.category === "DAMAGE_PREVENTED"
+      || fact.category === "EFFECT_APPLIED" && fact.effect?.kind === "skill_result" && Boolean(fact.outcomeLabel?.trim()));
+}
+
+function isSpecificCommittedOutcomeFact(fact: PresentationSnapshot["publicEventFacts"][number]) {
+  return Boolean(fact.committedOutcome || fact.outcomeLabel?.trim()) || isStauchnessTerminalFact(fact);
+}
+
+function isEmptyGenericCompletion(fact: PresentationSnapshot["publicEventFacts"][number]) {
+  return fact.category === "EFFECT_APPLIED" && !fact.committedOutcome && !fact.outcomeLabel?.trim();
+}
+
 export function formatCommittedPublicOutcome(
   outcome: CommittedPublicOutcome,
   players: readonly Pick<PublicActivityPlayer, "id" | "name">[],
+  facts?: readonly PublicOutcomeEventFact[],
 ): string | null {
-  return formatCommittedPublicOutcomeCopy(outcome, players)?.message ?? null;
+  return formatCommittedPublicOutcomeCopy(outcome, players, facts)?.message ?? null;
 }
 
 /**
@@ -422,6 +649,16 @@ export function derivePublicInteractionNarration(input: {
   rootFrameId: string;
   /** Selects the exact active public event instead of a later same-root result. */
   eventId?: string;
+  /** Validated immutable public facts retained with an ordered presentation event. */
+  committedPublicFacts?: readonly PresentationSnapshot["publicEventFacts"][number][];
+  /** Exact live Kirin Bow frame whose own committed discard and Attack hit may share H4. */
+  liveKirinBowEffectEventId?: string;
+  /** Canonical exact discard copy supplied by the verified settlement owner. */
+  canonicalDiscardCopy?: {
+    eventId: string;
+    headline: string;
+    segments?: readonly VerifiedPlayerCopySegment[];
+  };
 }): PublicInteractionNarration | null {
   const snapshot = input.snapshot;
   const identity = snapshot?.identity;
@@ -429,10 +666,31 @@ export function derivePublicInteractionNarration(input: {
   if (!snapshot || !input.rootEventId) return null;
   let latest: PresentationSnapshot["publicEventFacts"][number] | undefined;
   const publicFactsByEventId = new Map<string, PresentationSnapshot["publicEventFacts"][number]>();
-  for (const fact of [...(snapshot.retainedPublicEventFacts ?? []), ...snapshot.publicEventFacts]) {
+  const factSignature = (fact: PresentationSnapshot["publicEventFacts"][number]) => {
+    const { identity, committedOutcome, ...semanticFact } = fact;
+    return JSON.stringify({
+      ...semanticFact,
+      identity: { interactionId: identity.interactionId, rootFrameId: identity.rootFrameId },
+      committedOutcome: committedOutcome ? (({ identity: outcomeIdentity, ...outcome }) => ({
+        ...outcome,
+        identity: { interactionId: outcomeIdentity.interactionId, rootFrameId: outcomeIdentity.rootFrameId },
+      }))(committedOutcome) : undefined,
+    });
+  };
+  for (const fact of [
+    ...(snapshot.retainedPublicEventFacts ?? []),
+    ...snapshot.publicEventFacts,
+    ...(input.committedPublicFacts ?? []),
+  ]) {
     if (fact.rootEventId === input.rootEventId
       && fact.identity.interactionId === input.interactionId
-      && fact.identity.rootFrameId === input.rootFrameId) publicFactsByEventId.set(fact.eventId, fact);
+      && fact.identity.rootFrameId === input.rootFrameId) {
+      const prior = publicFactsByEventId.get(fact.eventId);
+      if (prior && factSignature(prior) !== factSignature(fact)) return null;
+      // Queue facts are appended last and keep the committed checkpoint/revision
+      // that was validated when the event entered the viewer's presentation queue.
+      publicFactsByEventId.set(fact.eventId, fact);
+    }
   }
   const verifiedFacts = [...publicFactsByEventId.values()].sort((left, right) => left.order - right.order);
   const verifiedRootOrder = verifiedFacts.find((fact) => fact.eventId === input.rootEventId)?.order ?? -1;
@@ -481,7 +739,53 @@ export function derivePublicInteractionNarration(input: {
       ? narratable.find((fact) => fact.eventId === input.eventId)
       : narratable.at(-1);
   }
+  if (latest && isEmptyGenericCompletion(latest) && latest.resolutionId) {
+    latest = verifiedFacts.filter((fact) => fact.order < latest!.order
+      && fact.resolutionId === latest!.resolutionId && isSpecificCommittedOutcomeFact(fact)).at(-1) ?? latest;
+  }
   if (!latest) return null;
+
+  // Keep the Kirin Bow frame and the real resumed Attack result together only
+  // while that exact frame is still the selected public display. Every name,
+  // card face, target and amount below comes from committed public proof.
+  const kirinEffect = input.liveKirinBowEffectEventId
+    ? snapshot.publicCardEffects.filter((effect) => effect.eventId === input.liveKirinBowEffectEventId)
+    : [];
+  const kirinFrameCopy = (() => {
+    if (kirinEffect.length !== 1 || latest.category !== "DAMAGE_APPLIED"
+      || latest.committedOutcome?.source.kind !== "damage" || latest.committedOutcome.source.label !== "Attack") return null;
+    const effect = kirinEffect[0]!;
+    const discardFacts = verifiedFacts.filter((fact) => fact.eventId === effect.eventId && fact.category === "EFFECT_APPLIED");
+    const damageChanges = latest.committedOutcome.changes.filter((change) => change.kind === "DAMAGE_APPLIED");
+    const discardChanges = discardFacts[0]?.committedOutcome?.changes.filter((change) => change.kind === "CARD_DISCARDED") ?? [];
+    if (effect.semantics !== "PROVEN" || effect.effectId !== "kirin_bow_damage_about_to_apply"
+      || effect.effectClass !== "EFFECT" || effect.source?.kind !== "equipment" || effect.source.label !== "Kirin Bow"
+      || effect.activationOwnerId !== latest.actorId || effect.rootEventId !== input.rootEventId
+      || effect.rootResolutionId !== latest.resolutionId || !effect.targetId
+      || effect.materials.length !== 1 || effect.cards.length !== 1
+      || effect.materials[0]?.cardId !== effect.cards[0]?.id
+      || effect.materials[0]?.ownerId !== effect.targetId || effect.materials[0]?.fromZone !== "EQUIPMENT"
+      || effect.materials[0]?.toZone !== "DISCARD" || effect.cards[0]?.suit === undefined || effect.cards[0]?.rank === undefined
+      || discardFacts.length !== 1 || damageChanges.length !== 1 || discardChanges.length !== 1) return null;
+    const discardFact = discardFacts[0]!;
+    const damage = damageChanges[0]!;
+    const discarded = discardChanges[0]!;
+    if (discardFact.actorId !== effect.activationOwnerId || discardFact.affectedPlayerIds.length !== 1
+      || discardFact.affectedPlayerIds[0] !== effect.targetId || discardFact.order >= latest.order
+      || discardFact.rootEventId !== input.rootEventId || discardFact.resolutionId !== effect.rootResolutionId
+      || discardFact.identity.interactionId !== input.interactionId || discardFact.identity.rootFrameId !== input.rootFrameId
+      || discardFact.committedOutcome?.source.kind !== "equipment" || discardFact.committedOutcome.source.label !== "Kirin Bow"
+      || discarded.playerId !== effect.targetId || discarded.amount !== 1 || discarded.fromZone !== "EQUIPMENT" || discarded.toZone !== "DISCARD"
+      || damage.playerId !== effect.targetId || damage.amount <= 0 || latest.affectedPlayerIds.length !== 1
+      || latest.affectedPlayerIds[0] !== effect.targetId || latest.amount !== damage.amount) return null;
+    const actor = narrationPlayerPart(input.players, effect.activationOwnerId);
+    const target = narrationPlayerPart(input.players, effect.targetId);
+    const cardName = CARD_DEFINITIONS[effect.cards[0]!.kind]?.name;
+    if (!actor || !target || !cardName) return null;
+    return verifiedPlayerCopy([actor, " used ", publicH4CardKindReference("KirinBow"), " to discard ", target, "’s ",
+      publicH4CardFaceReference(effect.cards[0]!) ?? "a Mount", ` and dealt ${damage.amount} damage to `,
+      target, " with ", publicH4CardKindReference("Attack"), "."]);
+  })();
 
   const actorPart = narrationPlayerPart(input.players, latest.actorId ?? undefined);
   const rootFact = verifiedFacts.find((fact) => fact.eventId === input.rootEventId);
@@ -496,9 +800,19 @@ export function derivePublicInteractionNarration(input: {
   const targetPart = affectedParts.length === 1 ? affectedParts[0] : null;
   const target = targetPart?.name ?? null;
   const amount = Number.isSafeInteger(latest.amount) && (latest.amount ?? 0) > 0 ? latest.amount : null;
-  const committedOutcomeCopy = latest.committedOutcome
-    ? formatCommittedPublicOutcomeCopy(latest.committedOutcome, input.players)
+  const hasDiscardOutcome = latest.category === "CARD_DISCARDED"
+    || latest.committedOutcome?.changes.some((change) => change.kind === "CARD_DISCARDED") === true;
+  const canonicalDiscardCopy = input.canonicalDiscardCopy?.eventId === latest.eventId
+    && hasDiscardOutcome && input.canonicalDiscardCopy.headline.trim()
+    ? {
+      message: input.canonicalDiscardCopy.headline,
+      segments: [...(input.canonicalDiscardCopy.segments ?? [])],
+    }
     : null;
+  const committedOutcomeCopy = canonicalDiscardCopy
+    ?? (latest.committedOutcome
+      ? formatCommittedPublicOutcomeCopy(latest.committedOutcome, input.players, verifiedFacts)
+      : null);
   if (latest.committedOutcome && !committedOutcomeCopy) return null;
   let headlineCopy: { message: string; segments: VerifiedPlayerCopySegment[] } | null = null;
   const fromParts = (parts: readonly (string | { id: string; name: string })[]) => {
@@ -513,9 +827,9 @@ export function derivePublicInteractionNarration(input: {
     headlineCopy = committedOutcomeCopy;
     headline = committedOutcomeCopy.message;
   } else if (latest.category === "CARD_EQUIPPED") {
-    headline = fromParts([actorPart ?? "A player", " equipped ", effectLabel(latest.label) ?? "equipment", "."]);
+    headline = fromParts([actorPart ?? "A player", " equipped ", publicCardReferenceForFact(latest) ?? "equipment", "."]);
   } else if (latest.category === "CARD_PLAYED") {
-    const card = effectLabel(latest.label) ?? "a card";
+    const card = publicCardReferenceForFact(latest) ?? "a card";
     headline = fromParts([actorPart ?? "A player", " played ", card, ...(targetPart ? [" targeting ", targetPart] : []), "."]);
   } else if (latest.category === "DAMAGE_APPLIED") {
     const damage = amount === null ? "damage" : `${amount} damage`;
@@ -523,7 +837,9 @@ export function derivePublicInteractionNarration(input: {
       : targetPart ? fromParts([targetPart, " took ", damage, "."])
         : actorPart ? fromParts([actorPart, " dealt ", damage, "."]) : `Damage was applied${amount ? ` (${amount})` : ""}.`;
   } else if (latest.category === "DAMAGE_PREVENTED") {
-    headline = actorPart ? fromParts([actorPart, " prevented damage", ...(targetPart ? [" to ", targetPart] : []), "."]) : "Damage was prevented.";
+    headline = latest.label === "Stauchness" && actorPart && targetPart
+      ? fromParts([actorPart, " used Stauchness, but damage to ", targetPart, " was prevented."])
+      : actorPart ? fromParts([actorPart, " prevented damage", ...(targetPart ? [" to ", targetPart] : []), "."]) : "Damage was prevented.";
   } else if (latest.category === "SKILL_USED") {
     const skill = latest.label?.trim().replace(/^Use\s+/i, "") || "a skill";
     const effectKind = latest.effect?.kind;
@@ -546,7 +862,8 @@ export function derivePublicInteractionNarration(input: {
     headline = fromParts([actorPart!, " declined Entourage for ", targetPart!, "."]);
   } else if (latest.category === "CARD_OBTAINED" || latest.category === "CARD_TRANSFERRED") {
     const outcome = latest.outcomeLabel?.trim();
-    const count = amount !== null && amount > 1 ? `${amount} cards` : latest.label?.trim() || "a card";
+    const count = amount !== null && amount > 1 ? `${amount} cards`
+      : publicH4CardSourceReference({ kind: "card", label: latest.label }) ?? latest.label?.trim() ?? "a card";
     headline = outcome
       ? fromParts([...(actorPart ? [actorPart, " "] : []), outcome.replace(/[.!?]+$/, ""), "."])
       : fromParts([actorPart ?? "A player", ` ${latest.category === "CARD_TRANSFERRED" ? "received" : "obtained"} `, count, ...(targetPart ? [" from ", targetPart] : []), "."]);
@@ -555,9 +872,13 @@ export function derivePublicInteractionNarration(input: {
     const count = amount !== null && amount > 0 ? `${amount} ${amount === 1 ? "card" : "cards"}` : null;
     headline = outcome
       ? fromParts([...(actorPart ? [actorPart, " "] : []), outcome.replace(/[.!?]+$/, ""), "."])
-      : fromParts([actorPart ?? "A player", " discarded ", count ?? (latest.label?.trim() || "cards"), "."]);
+      : fromParts([actorPart ?? "A player", " discarded ", count
+        ?? (publicH4CardSourceReference({ kind: "card", label: latest.label }) ?? latest.label?.trim() ?? "cards"), "."]);
   } else if (latest.category === "EFFECT_CANCELLED" || latest.category === "EFFECT_RESTORED") {
-    const effect = effectLabel(latest.effect?.label) ?? "an effect";
+    const rootCard = publicCardReferenceForFact(rootFact);
+    const effect = rootCard && rootFact?.label === latest.effect?.label
+      ? rootCard : publicH4CardSourceReference({ kind: "card", label: latest.effect?.label })
+        ?? effectLabel(latest.effect?.label) ?? "an effect";
     headline = fromParts([actorPart ?? "A player", ` ${latest.category === "EFFECT_RESTORED" ? "restored" : "cancelled"} `, effect, "."]);
   } else if (latest.category === "EFFECT_APPLIED") {
     const outcome = latest.outcomeLabel?.trim();
@@ -565,7 +886,9 @@ export function derivePublicInteractionNarration(input: {
       ? publicOutcomeCopyParts(latest.outcomeLabel, latest.outcomeCopySegments, input.players, provenParticipantIds)
       : null;
     if (!outcome) headline = fromParts([actorPart ?? "A player", " resolved an effect."]);
-    else if (latest.effect?.kind === "judgement") headline = `${outcome.replace(/[.!?]+$/, "")}.`;
+    else if (latest.effect?.kind === "judgement") headline = outcomeCopyParts
+      ? fromParts([...outcomeCopyParts, "."])
+      : `${outcome.replace(/[.!?]+$/, "")}.`;
     else if (outcomeCopyParts && actorPart) headline = fromParts([actorPart, " ", ...outcomeCopyParts, "."]);
     else headline = fromParts([...(actorPart ? [actorPart, " "] : []), outcome.replace(/[.!?]+$/, ""), "."]);
   } else if (latest.category === "ACTION_DECLINED") {
@@ -580,6 +903,11 @@ export function derivePublicInteractionNarration(input: {
       : "A public effect stage completed.";
   } else {
     return null;
+  }
+
+  if (kirinFrameCopy) {
+    headlineCopy = kirinFrameCopy;
+    headline = kirinFrameCopy.message;
   }
 
   return {
@@ -656,13 +984,14 @@ export function derivePublicNegationNarration(input: {
         && response.effectParticipantId === latest.response.effectParticipantId
         && response.frameId === latest.response.frameId)
       : null;
-    let headlineCopy = verifiedPlayerCopy([playerPart(input.players, root.progress.sourceId) ?? root.source, " played Bumper Harvest."]);
+    const harvestCard = publicCardReferenceForFact(root.rootFact) ?? "a card";
+    let headlineCopy = verifiedPlayerCopy([playerPart(input.players, root.progress.sourceId) ?? root.source, " played ", harvestCard, "."]);
     let eventId = root.rootFact.eventId;
     let checkpointId = root.rootFact.identity.checkpointId;
     let rootEffectState: "ACTIVE" | "BLOCKED" = "ACTIVE";
     if (latestPick && latestPick.pick.order > latestOwnedOrder) {
       const picker = playerPart(input.players, latestPick.pick.actorId);
-      headlineCopy = verifiedPlayerCopy([picker ?? latestPick.actor, ` took ${latestPick.pick.chosenFace.rank}${latestPick.pick.chosenFace.suit} ${latestPick.cardName} from Bumper Harvest.`]);
+      headlineCopy = verifiedPlayerCopy([picker ?? latestPick.actor, ` took ${publicH4CardFaceReference(latestPick.pick.chosenFace) ?? "a card"} from `, harvestCard, "."]);
       eventId = latestPick.pick.eventId;
       checkpointId = publicEventFacts.find((fact) => fact.eventId === latestPick.pick.eventId)?.identity.checkpointId ?? checkpointId;
       rootEffectState = state?.progress.currentEffectState === "BLOCKED" ? "BLOCKED" : "ACTIVE";
@@ -672,7 +1001,7 @@ export function derivePublicNegationNarration(input: {
         const priorActor = playerPart(input.players, prior.response.actorId);
         const recipientPart = playerPart(input.players, recipientId);
         if (responseActor && priorActor && recipientPart) {
-          headlineCopy = verifiedPlayerCopy([responseActor, " counters ", priorActor, "'s Negation. ", recipientPart, "'s pick is restored."]);
+          headlineCopy = verifiedPlayerCopy([responseActor, " counters ", priorActor, "'s ", publicH4CardKindReference("Negation"), ". ", recipientPart, "'s pick is restored."]);
           rootEffectState = "ACTIVE";
         }
       } else if (latest.fact.category === "EFFECT_CANCELLED") {
@@ -680,12 +1009,12 @@ export function derivePublicNegationNarration(input: {
           const responseActor = playerPart(input.players, latest.response.actorId);
           const recipientPart = playerPart(input.players, recipientId);
           if (responseActor && recipientPart) {
-            headlineCopy = verifiedPlayerCopy([responseActor, "'s Negation blocks ", recipientPart, "'s pick."]);
+            headlineCopy = verifiedPlayerCopy([responseActor, "'s ", publicH4CardKindReference("Negation"), " blocks ", recipientPart, "'s pick."]);
           }
         }
-        if (headlineCopy.message !== `${root.source} played Bumper Harvest.`) rootEffectState = "BLOCKED";
+        if (headlineCopy.message !== `${root.source} played ${harvestCard}.`) rootEffectState = "BLOCKED";
       }
-      if (headlineCopy.message !== `${root.source} played Bumper Harvest.`) {
+      if (headlineCopy.message !== `${root.source} played ${harvestCard}.`) {
         eventId = latest.fact.eventId;
         checkpointId = latest.fact.identity.checkpointId;
       }
@@ -693,7 +1022,7 @@ export function derivePublicNegationNarration(input: {
     const phase = state?.interaction.stage === "NEGATION" && state.decision.responseWindowOpen === true
       ? "WINDOW_OPEN" as const : "FINAL" as const;
     return {
-      rootLabel: "Bumper Harvest",
+      rootLabel: harvestCard,
       eventId,
       publicSequence: publicEventFacts.find((fact) => fact.eventId === eventId)?.order,
       latestCommittedEventId: eventId,
@@ -734,10 +1063,11 @@ export function derivePublicNegationNarration(input: {
       && (!activeTargetId || fact.affectedPlayerIds.includes(activeTargetId)),
   );
   const latest = effects.at(-1) ?? root;
-  const rootLabel = effectLabel(root.label) ?? "a card";
+  const rootCardReference = publicCardReferenceForFact(root);
+  const rootLabel = rootCardReference ?? "a card";
   const narratedEffectName = latest.category === "CARD_PLAYED"
     ? rootLabel
-    : effectLabel(latest.effect?.label) ?? rootLabel;
+    : rootCardReference && latest.effect?.label === root.label ? rootCardReference : "the current";
   const rootActor = playerPart(input.players, root.actorId);
   const actor = playerPart(input.players, latest.actorId);
   if (!actor) return null;
@@ -758,11 +1088,11 @@ export function derivePublicNegationNarration(input: {
     const priorActor = playerPart(input.players, priorEffect?.actorId);
     const effectDescription = [`${narratedEffectName} effect`, ...(target ? [" on ", target] : [])];
     if (priorActor) {
-      headlineCopy = verifiedPlayerCopy([actor, " counters ", priorActor, "'s Negation. The ", ...effectDescription, ` is ${disposition}.`]);
+      headlineCopy = verifiedPlayerCopy([actor, " counters ", priorActor, "'s ", publicH4CardKindReference("Negation"), ". The ", ...effectDescription, ` is ${disposition}.`]);
     } else if (rootActor && rootActor.name !== actor.name) {
-      headlineCopy = verifiedPlayerCopy([actor, `'s Negation ${restored ? "restores" : "cancels"} `, rootActor, "'s ", ...effectDescription, "."]);
+      headlineCopy = verifiedPlayerCopy([actor, "'s ", publicH4CardKindReference("Negation"), ` ${restored ? "restores" : "cancels"} `, rootActor, "'s ", ...effectDescription, "."]);
     } else {
-      headlineCopy = verifiedPlayerCopy([actor, `'s Negation ${restored ? "restores" : "cancels"} `, ...effectDescription, "."]);
+      headlineCopy = verifiedPlayerCopy([actor, "'s ", publicH4CardKindReference("Negation"), ` ${restored ? "restores" : "cancels"} `, ...effectDescription, "."]);
     }
   }
   const phase = interaction.stage === "NEGATION" ? "WINDOW_OPEN" : "FINAL";
@@ -947,6 +1277,21 @@ export function derivePublicActivityStatus(input: PublicActivityInput): PublicAc
     }
   }
 
+  if (input.status === "playing" && input.phase === "response"
+    && nextDecision?.visibility === "PUBLIC"
+    && nextDecision.stageLabel === "Stauchness consequence choice"
+    && nextDecision.responseWindowOpen === true
+    && nextDecision.actorIds.length === 1
+    && interaction?.stage === nextDecision.stage
+    && interaction.decisionActorId === nextDecision.actorIds[0]) {
+    const chooser = playerPart(input.players, nextDecision.actorIds[0], true);
+    if (chooser) {
+      const copy = verifiedPlayerCopy(["Waiting for ", chooser, " to choose a Stauchness consequence."]);
+      return { kind: "response", text: copy.message, heading: copy.message, stage: nextDecision.stageLabel,
+        textSegments: copy.segments, headingSegments: copy.segments };
+    }
+  }
+
   if (input.status === "playing" && input.phase === "response" && nextDecision?.actorIds.length === 1) {
     const actor = playerPart(input.players, nextDecision.actorIds[0], true);
     if (actor) {
@@ -981,10 +1326,10 @@ export function derivePublicActivityStatus(input: PublicActivityInput): PublicAc
   // event, keep PAC aligned with that public card and H4. The server Discard
   // phase takes over as soon as the reveal is no longer the active event.
   if (input.status === "playing") {
-    const fact = activePublicJudgementFact(input);
-    if (fact) {
-      const actor = playerPart(input.players, fact.actorId, true);
-      const judgement = effectLabel(fact.effect?.label ?? fact.label);
+    const presentation = activePublicJudgementPresentation(input);
+    if (presentation) {
+      const actor = playerPart(input.players, presentation.judgingPlayerId, true);
+      const judgement = judgementResolutionFor(presentation.purpose).label;
       if (actor && judgement) {
         const copy = verifiedPlayerCopy([actor, ` is judging ${judgement}.`]);
         return { kind: "judgement", text: copy.message, heading: copy.message,

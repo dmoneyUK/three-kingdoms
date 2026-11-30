@@ -185,10 +185,11 @@ test("Captivating uses one Diamond hand card as Overindulgence and preserves its
     ...(resolved.data.room.presentationSnapshot?.publicEventFacts ?? []),
     ...(resolved.data.room.presentationSnapshot?.retainedPublicEventFacts ?? []),
   ];
-  const revealFact = publicFacts.find((fact) => fact.eventId === revealedEvent.id);
-  assert.equal(revealFact?.category, "EFFECT_APPLIED");
-  assert.equal(revealFact?.actorId, target.id);
-  assert.equal(revealFact?.effect?.kind, "judgement");
+  assert.equal(publicFacts.filter((fact) => fact.eventId === revealedEvent.id && fact.effect?.kind === "judgement").length, 0,
+    "the original reveal has no duplicate per-purpose H4 fact");
+  const canonicalJudgement = resolved.data.room.presentationSnapshot?.publicJudgementPresentations?.find((entry) => entry.eventId === revealedEvent.id);
+  assert.equal(canonicalJudgement?.judgingPlayerId, target.id);
+  assert.equal(canonicalJudgement?.copy.message, `${target.name} is judging Overindulgence. Judgement: [9♠]. Not Match.`);
   assert.equal(derivePublicActivityStatus({ ...resolved.data.room, status: "playing", activePublicJudgementEventId: revealedEvent.id }).kind,
     "judgement", "PAC follows the exact public reveal while that event is presented");
   const judgementResultEvent = resolved.data.room.timeline.find((event) => event.type === "message"
@@ -261,12 +262,23 @@ test("Diao Qiao Overindulgence publishes a single 2 club reveal with current PAC
   assert.equal(settled.data.room.timeline.filter((event) => event.type === "card" && event.action === "reveal"
     && event.judgement === true && event.card?.id === judgeCard.id).length, 1);
   const snapshot = settled.data.room.presentationSnapshot;
+  const judgementPresentations = snapshot.publicJudgementPresentations ?? [];
+  assert.equal(judgementPresentations.length, 1, "the delayed Judgement has one canonical final presentation fact");
+  assert.equal(judgementPresentations[0].judgingPlayerId, daqiao.id);
+  assert.equal(judgementPresentations[0].sourceCard.id, delayed.id,
+    "the Overindulgence source stays distinct from the deck Judgement card");
+  assert.equal(judgementPresentations[0].originalCard.id, judgeCard.id);
+  assert.equal(judgementPresentations[0].effectiveCard.id, judgeCard.id);
+  assert.equal(judgementPresentations[0].copy.message,
+    `${daqiao.name} is judging Overindulgence. Judgement: [2♣]. Not Match.`);
   const facts = [...(snapshot.publicEventFacts ?? []), ...(snapshot.retainedPublicEventFacts ?? [])];
-  const revealFact = facts.find((fact) => fact.eventId === reveal.id);
-  assert.equal(revealFact?.actorId, daqiao.id);
-  assert.equal(revealFact?.outcomeLabel, `${daqiao.name} revealed 2♣ Attack for Overindulgence.`);
+  assert.equal(facts.filter((fact) => fact.eventId === reveal.id && fact.effect?.kind === "judgement").length, 0,
+    "the original reveal has no duplicate per-purpose copy");
+  assert.equal(judgementPresentations[0].eventId, reveal.id,
+    "the canonical Judgement record owns the original delayed-card reveal copy");
   assert.equal(derivePublicActivityStatus({ ...settled.data.room, status: "playing", activePublicJudgementEventId: reveal.id }).text,
-    `${daqiao.name} is judging Overindulgence.`);
+    `${daqiao.name} is judging Overindulgence.`,
+    "PAC stays aligned to the exact Judgement event while that committed reveal is still active");
 
   const resultFact = facts.find((fact) => fact.eventId !== reveal.id && fact.effect?.kind === "judgement"
     && fact.outcomeLabel?.includes(`${daqiao.name} revealed 2♣ Attack`));
@@ -339,10 +351,10 @@ test("E15: committed discard supersedes the completed Overindulgence Judgement f
   assert.deepEqual(announcement, {
     eventId: discardEvent.id, actorId: sima.id, order: discardEvent.publicSequence, count: 2,
     cards: retained.slice(0, 2).map((held) => ({ id: held.id, name: held.kind, rank: held.rank, suit: held.suit })),
-    headline: `${sima.name} discarded 2 cards: A♠ Dodge · A♠ Peach.`,
+    headline: `${sima.name} discarded 2 cards: [A♠ Dodge] · [A♠ Peach].`,
     segments: [{ kind: "player", playerId: sima.id, text: sima.name },
-      { kind: "text", text: " discarded 2 cards: A♠ Dodge · A♠ Peach." }],
-    accessibleLabel: `${sima.name} discarded 2 cards: A♠ Dodge · A♠ Peach.`,
+      { kind: "text", text: " discarded 2 cards: [A♠ Dodge] · [A♠ Peach]." }],
+    accessibleLabel: `${sima.name} discarded 2 cards: [A♠ Dodge] · [A♠ Peach].`,
   });
   assert.ok(discardEvent.publicSequence > judgementResult.order, "the committed discard supersedes the earlier Judgement H4");
   assert.equal(discarded.data.room.phase, "resolving");

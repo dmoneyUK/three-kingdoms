@@ -96,30 +96,20 @@
   visibility: hidden;
 }
 @media (max-width: 700px) {
-  .active-table-reveal.public-hand-transfer .played-card, .active-table-reveal.equipment-flight .played-card {
-    width: var(--public-hand-reveal-width, 90px) !important;
-    height: var(--public-hand-reveal-height, 135px) !important;
+  .active-table-reveal.public-hand-transfer .played-card {
+    width: 90px !important;
+    height: 135px !important;
   }
 }
 @media (max-width: 400px) and (max-height: 740px) {
-  .active-table-reveal.public-hand-transfer .played-card, .active-table-reveal.equipment-flight .played-card {
-    width: var(--public-hand-reveal-width, 72px) !important;
-    height: var(--public-hand-reveal-height, 108px) !important;
+  .active-table-reveal.public-hand-transfer .played-card {
+    width: 72px !important;
+    height: 108px !important;
   }
 }
 
-/* A single visible equipment card flies to the measured rack slot. The rack
-   placeholder retains its dimensions but stays hidden until the reveal ends. */
-.active-table-reveal.equipment-flight {
-  animation: equipmentCardToSlot var(--played-card-display) ease-in-out both !important;
-}
 .active-table-reveal.judgement-flight {
   animation: judgementCardToZone var(--played-card-display) ease-in-out both !important;
-}
-@keyframes equipmentCardToSlot {
-  0% { left: var(--origin-x, 50%); top: var(--origin-y, 50%); opacity: .15; transform: scale(.25); }
-  10%, 85% { left: var(--public-reveal-x, 50%); top: var(--public-reveal-y, 50%); opacity: 1; transform: scale(1); }
-  100% { left: var(--equipment-x, 50%); top: var(--equipment-y, 50%); opacity: 1; transform: scale(var(--equipment-scale-x, .4), var(--equipment-scale-y, .4)); }
 }
 @keyframes judgementCardToZone {
   0% { left: var(--origin-x, 50%); top: var(--origin-y, 50%); opacity: .15; transform: scale(.25); }
@@ -128,10 +118,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .active-table-reveal.equipment-flight {
-    animation-duration: 1ms !important;
-    animation-delay: 0s !important;
-  }
   .active-table-reveal.public-hand-transfer {
     animation-duration: 1ms !important;
     animation-delay: 0s !important;
@@ -4250,9 +4236,15 @@
   visibility: hidden;
 }
 
-/* The public status can cover a parked miniature; active cards and H4 remain
-   protected by measured placement. Keep an open Inspector above the status. */
+/* The public status can cover parked history. Keep an open Inspector above it. */
 .game-shell .play-table:has(.public-card-journey-card[data-public-card-journey-phase="parked"]) > .public-activity-chip {
+  z-index: 35;
+}
+/* A committed reveal is passive paint. Lift PAC above the journey stacking
+   context so its fixed lower anchor remains visible over the card; H4 keeps
+   its existing foreground position inside that context. PAC never captures
+   input, and actionable choice/confirmation stages retain their higher layer. */
+.game-shell .play-table:has(> .public-card-display-journey > .public-card-journey-card.is-current[data-public-card-journey-phase="reveal"]):not(:has(> .battlefield-choice-stage)):not(:has(> .card-pool-target-stage)):not(:has(> .end-turn-confirmation-stage)) > .public-activity-chip {
   z-index: 35;
 }
 .game-shell .play-table:has(> .public-activity-chip) > .interaction-safe-zone:has(> .interaction-stage[data-local-ui-mode="INSPECT"]) {
@@ -5021,7 +5013,7 @@
   inset: auto 0 auto;
   top: 50%;
   bottom: auto;
-  z-index: 25;
+  z-index: 42;
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -6369,11 +6361,18 @@
    without a modal backdrop. Only the panel accepts input; switching seats,
    inspecting opponents, and the dock remain reachable around it. */
 .game-shell .play-table > .card-pool-target-stage {
-  z-index: 26;
+  z-index: 42;
 }
 
 .game-shell .play-table > .fanjian-combined-stage {
-  z-index: 26;
+  z-index: 42;
+}
+
+/* Passive public reveals may overlap real choices at their fixed nominal
+   centre. Keep every actionable stage above that non-intercepting card layer. */
+.game-shell .play-table > .harvest-choice-stage,
+.game-shell .play-table > .end-turn-confirmation-stage {
+  z-index: 42;
 }
 
 .game-shell .fanjian-combined-stage .fanjian-combined-controls {
@@ -6813,6 +6812,33 @@
   box-shadow: inset 0 0 0 1px #e3c36e55;
 }
 
+.game-shell .card-pool-panel__tab--stable-multi-select {
+  flex: 1 0 72px;
+  min-width: 72px;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  align-content: center;
+  justify-items: center;
+  gap: 1px;
+  white-space: nowrap;
+}
+.game-shell .card-pool-panel__tabs--stable-multi-select {
+  width: 100%;
+}
+.game-shell .card-pool-panel__tab--stable-multi-select > span,
+.game-shell .card-pool-panel__tab--stable-multi-select > small {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+.game-shell .card-pool-panel__tab--stable-multi-select > small {
+  color: #d9c68f;
+  font: 700 7px/1 Arial, sans-serif;
+  letter-spacing: 0;
+}
+
 .game-shell .card-pool-panel__tabpanel {
   width: max-content;
   min-width: 0;
@@ -6954,7 +6980,7 @@
     /* The approved compact-phone fallback may cover only the proved root
        card. Keep its text in the picker heading and lift the touch-through
        stage above the root so selection controls remain usable. */
-    z-index: 35;
+    z-index: 42;
   }
   .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--actor-target-select.harvest-choice-panel,
   .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--target-readonly.harvest-choice-panel {
@@ -7009,6 +7035,9 @@
     padding-inline: 3px;
     font-size: 7px;
     letter-spacing: 0;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel__tab--stable-multi-select {
+    min-height: 44px;
   }
   .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel__tabpanel {
     flex: 0 0 auto;
@@ -7439,15 +7468,26 @@
   pointer-events: none !important;
 }
 
-/* §10.26: the End confirmation uses the battlefield choice shell without a
-   backdrop. Only the measured panel captures input; an unsafe placement waits
-   until the active reveal/other protected content clears. */
-.game-shell .play-table > .end-turn-confirmation-stage[data-end-turn-confirmation-ready="false"] {
-  visibility: hidden;
+/* §10.78: one shared H4 foreground layer may overlap only passive committed
+   CardFace/Frame paint. Its fixed position and normal geometry reserve stay
+   owned by the shared layout; copy and passive cards never capture input. */
+.game-shell .play-table > .public-card-display-journey > .public-card-display-journey-copy {
+  z-index: 38;
   pointer-events: none;
 }
-.game-shell .play-table > .end-turn-confirmation-stage[data-end-turn-confirmation-ready="true"] {
+.game-shell .public-card-display-journey-copy > b {
+  display: block;
+  overflow: visible;
+  -webkit-box-orient: initial;
+  -webkit-line-clamp: unset;
+}
+
+/* §10.26 / §10.78: an authorized End confirmation is painted immediately at
+   the battlefield's fixed center anchor. Its stage has no backdrop or async
+   placement gate; only the compact panel receives input. */
+.game-shell .play-table > .end-turn-confirmation-stage {
   visibility: visible;
+  z-index: 40;
 }
 .game-shell .end-turn-confirmation-panel {
   box-sizing: border-box;
@@ -7805,8 +7845,8 @@
   }
 }
 
-.game-shell [data-retaliation-pool="true"] .card-pool-panel--actor-target-select {
-  max-height: var(--retaliation-pool-max-height, none);
+.game-shell [data-trigger-target-pool="true"] .card-pool-panel--actor-target-select {
+  max-height: var(--trigger-target-pool-max-height, none);
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scroll-padding-block: 6px;
@@ -8393,4 +8433,229 @@
 :is(.played-card, .game-card).black-suit > .card-rank-suit {
   background: #f4f5f7;
   color: #16181c;
+}
+
+/* §10.70 — opt-in compact density for Kirin Bow's shared target pool.
+   Other accepted actor-target pools keep their existing dimensions. */
+@media (max-width: 520px) {
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--actor-target-select.harvest-choice-panel.card-pool-panel--compact-density {
+    width: fit-content;
+    max-width: min(calc(100vw - 16px), 440px);
+    min-width: 160px;
+    padding: 4px;
+    gap: 2px;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--compact-density .card-pool-panel__heading {
+    align-self: stretch;
+    flex: 0 0 auto;
+    min-height: 0;
+    height: auto;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 2px;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--compact-density .card-pool-panel__title,
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--compact-density .card-pool-panel__instruction {
+    flex: 0 0 auto;
+    max-width: 100%;
+    overflow: visible;
+    overflow-wrap: normal;
+    text-align: left;
+    text-overflow: clip;
+    white-space: normal;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--compact-density .card-pool-panel__target-public-zones {
+    align-self: stretch;
+    flex: 0 0 auto;
+    justify-content: center;
+    gap: 0;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--compact-density .card-pool-panel__target-public-zone {
+    flex: 0 0 auto;
+    width: max-content;
+    min-width: 0;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 2px;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--compact-density .card-pool-panel__target-public-zone-title {
+    align-self: center;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--compact-density .card-pool-panel__tabs--stable-multi-select {
+    width: max-content;
+    max-width: 100%;
+    justify-content: flex-start;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--compact-density .card-pool-panel__tab--stable-multi-select {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    width: max-content;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 4px 6px;
+    white-space: nowrap;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--compact-density .card-pool-panel__tab--stable-multi-select > span,
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--compact-density .card-pool-panel__tab--stable-multi-select > small {
+    display: inline;
+    flex: 0 0 auto;
+    max-width: none;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: nowrap;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--compact-density .card-pool-panel__tab--stable-multi-select > small {
+    font: 700 8px/1 Arial, sans-serif;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-decision-footer--compact-density {
+    --wtk-card-pool-action-width: 72px;
+    --wtk-card-pool-action-height: 44px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 48px;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-decision-footer--compact-density .card-pool-decision-footer__count {
+    justify-self: center;
+    min-width: 0;
+    width: max-content;
+    max-width: 100%;
+    overflow: visible;
+    font-size: 9px;
+    text-overflow: clip;
+    white-space: nowrap;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-decision-footer--compact-density:has(.card-pool-decision-footer__pair[data-action-count="2"]) {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 2px;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-decision-footer--compact-density:has(.card-pool-decision-footer__pair[data-action-count="2"]) .card-pool-decision-footer__actions {
+    justify-content: center;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-decision-footer--compact-density .card-pool-decision-footer__actions {
+    justify-content: center;
+    gap: 0;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-decision-footer--compact-density .card-pool-decision-footer__pair[data-action-count="2"] {
+    grid-template-columns: repeat(2, 72px);
+    gap: 6px;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-decision-footer--compact-density .card-pool-decision-footer__button {
+    width: 72px;
+    min-width: 72px;
+    max-width: 72px;
+    height: 44px;
+    min-height: 44px;
+    max-height: 44px;
+  }
+
+  /* §10.78 Frost-only compact painted controls. The button/tab hit boxes keep
+     their 44px touch height; the inset surfaces reduce visual bulk without
+     changing the shared Kirin pool or the selectable card area. */
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--compact-control-surfaces .card-pool-panel__tab--stable-multi-select {
+    position: relative;
+    isolation: isolate;
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--compact-control-surfaces .card-pool-panel__tab--stable-multi-select::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 8px 2px;
+    border: 1px solid #675532;
+    border-radius: 2px;
+    background: #11140e;
+    pointer-events: none;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-panel--compact-control-surfaces .card-pool-panel__tab--stable-multi-select[aria-selected="true"]::before {
+    border-color: #e3c36e;
+    background: #382d17;
+    box-shadow: inset 0 0 0 1px #e3c36e55;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-decision-footer--compact-control-surfaces .card-pool-decision-footer__button {
+    position: relative;
+    isolation: isolate;
+    border-color: transparent;
+    background: transparent;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-decision-footer--compact-control-surfaces .card-pool-decision-footer__button::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 8px 6px;
+    border: 1px solid #d5b96e;
+    border-radius: 2px;
+    pointer-events: none;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-decision-footer--compact-control-surfaces .wtk-card-pool-action--confirm::before {
+    background: #be9b53;
+  }
+  .game-shell .card-pool-target-stage[data-target-card-pool-layout="central"] .card-pool-decision-footer--compact-control-surfaces .wtk-card-pool-action--skip::before {
+    border-color: #c3a46b;
+    background: #8b302a;
+  }
+}
+
+/* §10.75: keep the mandatory Stauchness consequence picker compact inside
+   the measured battlefield lane. The genuine Hand faces remain scrollable. */
+.game-shell .play-table > .battlefield-choice-stage.stauchness-choice-stage:not([data-stauchness-choice-ready="true"]) {
+  visibility: hidden;
+  pointer-events: none;
+}
+.game-shell .play-table > .battlefield-choice-stage.stauchness-choice-stage > .stauchness-choice-panel {
+  box-sizing: border-box;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: min(264px, calc(100vw - 24px));
+  min-width: 0;
+  max-width: min(100%, calc(100vw - 24px));
+  max-height: min(240px, calc(100dvh - 24px));
+  padding: 8px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+}
+.game-shell .play-table > .battlefield-choice-stage.stauchness-choice-stage .stauchness-choice-heading {
+  justify-content: space-between;
+  gap: 6px;
+  margin: 0;
+}
+.game-shell .play-table > .battlefield-choice-stage.stauchness-choice-stage .stauchness-choice-heading > b {
+  font-size: 9px;
+}
+.game-shell .play-table > .battlefield-choice-stage.stauchness-choice-stage .stauchness-choice-heading > span {
+  font-size: 9px;
+}
+.game-shell .play-table > .battlefield-choice-stage.stauchness-choice-stage .stauchness-choice-options {
+  width: 100%;
+  max-width: none;
+  gap: 3px;
+  margin: 0;
+}
+.game-shell .play-table > .battlefield-choice-stage.stauchness-choice-stage .stauchness-choice-options > button {
+  min-height: 44px;
+  padding: 6px 8px;
+  font: 600 11px/1.2 Arial, sans-serif;
+  letter-spacing: 0;
+  text-align: left;
+  text-transform: none;
+}
+.game-shell .play-table > .battlefield-choice-stage.stauchness-choice-stage .stauchness-choice-footer {
+  --wtk-card-pool-action-width: 88px;
+  --wtk-card-pool-action-height: 44px;
+  --wtk-card-pool-action-font-size: 10px;
+  min-height: 48px;
+  padding: 0;
 }

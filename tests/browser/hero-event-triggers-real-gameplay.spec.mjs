@@ -18,9 +18,9 @@ async function view(request, seedData, index) {
   return response.json();
 }
 
-async function openPlayer(page, seedData, index) {
+async function openPlayer(page, seedData, index, viewport = { width: 390, height: 844 }) {
   const member = seedData.players[index];
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize(viewport);
   await page.addInitScript(({ code, token, name }) => {
     localStorage.setItem("three-realms-session", JSON.stringify({ code, token, name }));
   }, { code: seedData.code, token: member.token, name: member.name });
@@ -29,12 +29,12 @@ async function openPlayer(page, seedData, index) {
   return member;
 }
 
-async function activateDirectSkill({ page, request, seedData, playerIndex, label, providerId }) {
+async function activateDirectSkill({ page, request, seedData, playerIndex, label, providerId, viewport = { width: 390, height: 844 } }) {
   const member = seedData.players[playerIndex];
   const projection = await view(request, seedData, playerIndex);
   expect(projection.currentAction.actorId).toBe(member.id);
   expect((projection.currentAction.triggerOptions ?? []).map((option) => option.effectId)).toContain(providerId);
-  const user = await openPlayer(page, seedData, playerIndex);
+  const user = await openPlayer(page, seedData, playerIndex, viewport);
   const dock = page.locator(`.local-player-dock[data-player-anchor="${user.id}"]`);
   const skill = dock.locator(".local-hero-skills").getByRole("button", { name: label, exact: true });
   const duplicate = dock.locator('[data-action-extras="true"]').getByRole("button", { name: new RegExp(label, "i") });
@@ -320,7 +320,7 @@ test("E15: final Judgement, two-card discard and next-turn status stay coherent 
   await expect(renderedDiscardH4).toBeVisible();
   await expect(renderedDiscardH4).toHaveAttribute("data-public-h4-owner", "PublicDiscardAnnouncementLayer");
   await expect(renderedDiscardH4).toHaveAttribute("data-public-h4-public-sequence", String(discardEvent.publicSequence));
-  await expect(discardH4).toContainText("SIMA YI discarded 2 cards: 7♠ Dodge · 7♠ Peach.");
+  await expect(discardH4).toContainText("SIMA YI discarded 2 cards: [7♠ Dodge] · [7♠ Peach].");
   await expect(discardH4).toHaveAttribute("data-public-discard-announcement-card-ids", discarded.map((card) => card.id).join(","));
   const discardCards = page.locator(`[data-public-zone-transition-event-id="${discardEvent.id}"][data-public-zone-transition-destination="DISCARD"]`);
   await expect(discardCards).toHaveCount(2);
@@ -401,18 +401,17 @@ test("E15: final Judgement, two-card discard and next-turn status stay coherent 
   expect(observerState.currentAction.actorId).toBe(game.players[1].id);
 });
 
-test("W4-F8: Necromancy frames the genuine Judgement replacement for multiple phone viewers", async ({ page, browser, request }) => {
+test("§10.81-B: Stauchness Necromancy replacement shares one two-stage Judgement display", async ({ page, browser, request }) => {
   test.setTimeout(90_000);
-  const attack = card("Attack", "w4-f8-eight-trigrams-attack");
-  const armor = card("EightTrigrams", "w4-f8-eight-trigrams-armor");
-  const replacement = card("Peach", "w4-f8-replacement", "♥");
-  const privateCard = card("Dodge", "w4-f8-private-card", "♠");
-  const original = card("Dodge", "w4-f8-original-judgement", "♣");
+  const attack = card("Attack", "10-81-b-stauchness-attack");
+  const replacement = card("Dodge", "10-81-b-necromancy-replacement", "♠");
+  const privateCard = card("Peach", "10-81-b-private-card", "♥");
+  const original = card("Dodge", "10-81-b-original-judgement", "♥");
   const seedResponse = await request.post(`${API}/__test/seed-playing-game`, { data: {
     phase: "play", turnSeat: 0,
     players: [
       { name: "ATTACKER", role: "Lord", hero: "cao-cao", hp: 4, maxHp: 4, hand: [attack] },
-      { name: "TARGET", role: "Loyalist", hero: "liu-bei", hp: 4, maxHp: 4, hand: [], equipment: { armor } },
+      { name: "XIAHOU DUN", role: "Loyalist", hero: "xiahou-dun", hp: 4, maxHp: 4, hand: [] },
       { name: "SIMA YI", role: "Rebel", hero: "simayi", hp: 4, maxHp: 4, hand: [replacement, privateCard] },
       { name: "OBSERVER", role: "Renegade", hero: "sun-quan", hp: 4, maxHp: 4, hand: [] },
     ],
@@ -420,30 +419,40 @@ test("W4-F8: Necromancy frames the genuine Judgement replacement for multiple ph
   } });
   expect(seedResponse.ok()).toBeTruthy();
   const game = await seedResponse.json();
+  const targetPage = await browser.newPage();
   const observerPage = await browser.newPage();
   try {
     const sima = await openPlayer(page, game, 2);
+    const xiahou = await openPlayer(targetPage, game, 1);
     const observer = await openPlayer(observerPage, game, 3);
+    await Promise.all([page, targetPage, observerPage].map((viewerPage) => viewerPage.setViewportSize({ width: 440, height: 894 })));
     const openedAttack = await request.post(`${API}/api/rooms`, {
       data: { action: "play_card", code: game.code, token: game.players[0].token, cardId: attack.id, targetId: game.players[1].id },
     });
     expect(openedAttack.ok(), await openedAttack.text()).toBeTruthy();
     let projected = await view(request, game, 1);
     expect(projected.currentAction).toMatchObject({ kind: "response", actorId: game.players[1].id, requirement: "dodge" });
-    expect(projected.currentAction.options.map((option) => option.providerId)).toContain("eight_trigrams_dodge");
-    const openedJudgement = await request.post(`${API}/api/rooms`, {
-      data: { action: "respond", code: game.code, token: game.players[1].token, providerId: "eight_trigrams_dodge" },
+    const declinedResponse = await request.post(`${API}/api/rooms`, {
+      data: { action: "decline_response", code: game.code, token: game.players[1].token },
     });
-    expect(openedJudgement.ok(), await openedJudgement.text()).toBeTruthy();
+    expect(declinedResponse.ok(), await declinedResponse.text()).toBeTruthy();
+    projected = await view(request, game, 1);
+    expect(projected.currentAction.triggerOptions.map((option) => option.effectId)).toContain("xiahou_dun_ganglie");
+    await activateDirectSkill({ page: targetPage, request, seedData: game, playerIndex: 1, label: "Stauchness", providerId: "xiahou_dun_ganglie", viewport: { width: 440, height: 894 } });
     projected = await view(request, game, 2);
     expect(projected.currentAction).toMatchObject({ kind: "trigger", actorId: sima.id, triggerEvent: "judgement_revealed" });
     const originalReveal = projected.timeline.find((event) => event.type === "card" && event.card?.id === original.id);
     expect(originalReveal).toMatchObject({ action: "reveal", judgement: true, presentation: true });
     expect(originalReveal.privateToPlayerId).toBeUndefined();
-    const revealEvidence = await Promise.all([page, observerPage].map(async (viewerPage) => {
+    const provisionalH4Copy = "XIAHOU DUN used Stauchness. Judgement: 7♥.";
+    const revealEvidence = await Promise.all([page, targetPage, observerPage].map(async (viewerPage) => {
       const owner = viewerPage.locator(`[data-public-judgement-reveal-event-id="${originalReveal.id}"]`);
       await expect(owner).toBeVisible({ timeout: 12_000 });
       await expect(owner).toHaveCount(1);
+      const h4 = viewerPage.locator(`[data-public-h4-event-id="${originalReveal.id}"]`);
+      await expect(h4).toHaveCount(1);
+      await expect(h4).toContainText(provisionalH4Copy);
+      await expect(h4).not.toContainText(/\b(?:Not )?Match\./);
       const face = owner.locator(".played-card");
       await expect(face).toHaveCount(1);
       const geometry = await viewerPage.evaluate(({ eventId }) => {
@@ -452,8 +461,9 @@ test("W4-F8: Necromancy frames the genuine Judgement replacement for multiple ph
         if (!element || !table) return null;
         const face = element.getBoundingClientRect();
         const stage = table.getBoundingClientRect();
-        const h4 = table.querySelector("[data-public-card-announcement='true']");
+        const h4 = table.querySelector(`[data-public-h4-event-id="${eventId}"]`);
         const announcement = h4?.getBoundingClientRect();
+        const h4Copy = h4?.querySelector("b");
         const pac = table.querySelector("[data-public-activity-chip='true']");
         const activity = pac && getComputedStyle(pac).display !== "none" && getComputedStyle(pac).visibility !== "hidden"
           ? pac.getBoundingClientRect() : null;
@@ -469,6 +479,8 @@ test("W4-F8: Necromancy frames the genuine Judgement replacement for multiple ph
             expectedY: face.top + face.height / 2 - stage.top,
           },
           h4: announcement ? { top: announcement.top, bottom: announcement.bottom, height: announcement.height } : null,
+          h4Copy: h4Copy?.textContent?.trim() ?? null,
+          h4WhiteSpace: h4Copy ? getComputedStyle(h4Copy).whiteSpace : null,
           pac: activity ? { top: activity.top, bottom: activity.bottom } : null,
           face: { top: face.top, bottom: face.bottom, left: face.left, right: face.right },
           ready: reveal?.dataset.publicRevealPositioned === "true",
@@ -482,11 +494,14 @@ test("W4-F8: Necromancy frames the genuine Judgement replacement for multiple ph
       expect(Math.abs(geometry.sharedWaypoint.x - geometry.sharedWaypoint.expectedX)).toBeLessThan(1);
       expect(Math.abs(geometry.sharedWaypoint.y - geometry.sharedWaypoint.expectedY)).toBeLessThan(1);
       expect(geometry.h4, "the committed Judgement reveal keeps its actual H4 anchor").not.toBeNull();
+      expect(geometry.h4Copy).toBe(provisionalH4Copy);
+      expect(geometry.h4WhiteSpace).toBe("pre-line");
       expect(geometry.face.top - geometry.h4.bottom, "the full Judgement face clears H4 by at least 8px").toBeGreaterThanOrEqual(8);
       if (geometry.pac) expect(geometry.pac.top - geometry.face.bottom, "the full Judgement face clears PAC by at least 8px").toBeGreaterThanOrEqual(8);
       return { eventId: originalReveal.id, cardId: originalReveal.card.id, geometry };
     }));
     expect(revealEvidence.map(({ eventId, cardId }) => ({ eventId, cardId }))).toEqual([
+      { eventId: originalReveal.id, cardId: original.id },
       { eventId: originalReveal.id, cardId: original.id },
       { eventId: originalReveal.id, cardId: original.id },
     ]);
@@ -521,24 +536,53 @@ test("W4-F8: Necromancy frames the genuine Judgement replacement for multiple ph
     expect(replacementEvent.publicCardEffects).toContainEqual(expect.objectContaining({
       effectId: "sima_yi_guicai", effectClass: "JUDGEMENT", activationOwnerId: sima.id,
       targetId: game.players[1].id, rootEventId: originalEvent.id, rootResolutionId: originalEvent.resolutionId,
+      interactionId: originalEvent.publicJudgementPresentation.causal.interactionId,
+      rootFrameId: originalEvent.publicJudgementPresentation.causal.frameId,
       outcome: "REPLACED_JUDGEMENT",
       materials: [{ cardId: replacement.id, ownerId: sima.id, fromZone: "HAND", toZone: "JUDGEMENT" }],
     }));
-    const projectedEffect = result.room.presentationSnapshot?.publicCardEffects?.find((effect) => effect.eventId === replacementEvent.id);
+    const projectedEffect = result.room.presentationSnapshot?.publicCardEffects?.find((effect) => effect.eventId === replacementEvent.id
+      && effect.effectId === "sima_yi_guicai" && effect.effectClass === "JUDGEMENT");
     expect(projectedEffect).toMatchObject({ eventId: replacementEvent.id, effectId: "sima_yi_guicai", effectClass: "JUDGEMENT" });
-    const viewers = [{ player: sima, page }, { player: observer, page: observerPage }];
+    const replacementJudgement = result.room.presentationSnapshot?.publicJudgementPresentations?.find((fact) => fact.eventId === replacementEvent.id);
+    const expectedReplacementH4 = "XIAHOU DUN used Stauchness. Judgement: 7♥.\nSIMA YI used Necromancy to replace the Judgement card with 7♠. Match.";
+    expect(replacementJudgement).toMatchObject({
+      judgementId: originalEvent.id, phase: "REPLACEMENT", eventId: replacementEvent.id,
+      replacement: { physicalCardId: replacement.id, actorId: sima.id, materialOwnerId: sima.id },
+      copy: { message: expectedReplacementH4 },
+    });
+    expect(result.room.discardTop).toMatchObject({ id: replacement.id, suit: "♠", rank: "7" });
+    const viewers = [{ player: sima, page }, { player: xiahou, page: targetPage }, { player: observer, page: observerPage }];
     const frameEvidence = await Promise.all(viewers.map(async ({ player, page: viewerPage }) => {
       const frameSnapshot = ({ viewerId, eventId, cardId }) => {
         const journey = [...document.querySelectorAll("[data-public-card-journey-event-id]")]
           .find((element) => element.dataset.publicCardJourneyEventId === eventId);
         const display = journey?.closest(".public-card-display");
         const frame = journey?.querySelector('[data-public-card-frame-effect-id="sima_yi_guicai"]');
+        const h4 = display?.querySelector('[data-public-card-announcement="true"]');
+        const h4Text = h4?.querySelector("b");
         const phase = journey?.dataset.publicCardJourneyPhase;
+        const journeyStyle = journey ? getComputedStyle(journey) : null;
+        const frameStyle = frame ? getComputedStyle(frame) : null;
         if (!journey || display?.dataset.publicCardViewerId !== viewerId || !frame
           || !["reveal", "move"].includes(phase)
-          || journey.dataset.publicCardJourneyCardIds !== cardId) return false;
+          || journey.dataset.publicCardJourneyCardIds !== cardId
+          || journeyStyle?.visibility === "hidden" || Number(journeyStyle?.opacity) <= 0
+          || frameStyle?.display === "none" || frameStyle?.visibility === "hidden" || Number(frameStyle?.opacity) <= 0) return false;
         const faces = [...frame.querySelectorAll("[data-public-card-effect-frame-card-id]")]
           .map((face) => face.getAttribute("data-public-card-effect-frame-card-id"));
+        const clearance = (a, b) => {
+          if (!a || !b) return null;
+          const dx = Math.max(0, a.left - b.right, b.left - a.right);
+          const dy = Math.max(0, a.top - b.bottom, b.top - a.bottom);
+          if (dx || dy) return Math.hypot(dx, dy);
+          return -Math.min(Math.min(a.right, b.right) - Math.max(a.left, b.left), Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+        };
+        const frameRect = frame.getBoundingClientRect();
+        const h4Rect = h4?.getBoundingClientRect() ?? null;
+        const pac = document.querySelector(".play-table [data-public-activity-chip='true']");
+        const pacRect = pac && getComputedStyle(pac).display !== "none" && getComputedStyle(pac).visibility !== "hidden"
+          ? pac.getBoundingClientRect() : null;
         return {
           viewerId: display.dataset.publicCardViewerId,
           eventId: journey.dataset.publicCardJourneyEventId,
@@ -551,7 +595,15 @@ test("W4-F8: Necromancy frames the genuine Judgement replacement for multiple ph
           frameFaces: faces,
           frameTitle: frame.querySelector(".public-card-effect-frame-title")?.textContent?.trim(),
           announcementCount: display.querySelectorAll('[data-public-card-announcement="true"]').length,
-          announcement: display.querySelector('[data-public-card-announcement="true"]')?.textContent?.trim(),
+          announcement: h4?.textContent?.trim(),
+          h4EventId: h4?.getAttribute("data-public-h4-event-id"),
+          h4Copy: h4Text?.textContent?.trim() ?? null,
+          h4WhiteSpace: h4Text ? getComputedStyle(h4Text).whiteSpace : null,
+          h4FrameClearance: clearance(h4Rect, frameRect),
+          pacFrameClearance: clearance(pacRect, frameRect),
+          frameRect: { left: frameRect.left, top: frameRect.top, right: frameRect.right, bottom: frameRect.bottom },
+          h4Rect: h4Rect ? { left: h4Rect.left, top: h4Rect.top, right: h4Rect.right, bottom: h4Rect.bottom } : null,
+          pacRect: pacRect ? { left: pacRect.left, top: pacRect.top, right: pacRect.right, bottom: pacRect.bottom } : null,
           viewport: { width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth },
         };
       };
@@ -561,15 +613,38 @@ test("W4-F8: Necromancy frames the genuine Judgement replacement for multiple ph
       } catch (error) {
         const snapshot = await viewerPage.evaluate(frameSnapshot, { viewerId: player.id, eventId: replacementEvent.id, cardId: replacement.id });
         const activeDisplays = await viewerPage.locator(".public-card-display").evaluateAll((elements) => elements.map((element) => ({
+          className: element.className,
           key: element.getAttribute("data-public-card-action-key"),
+          viewerId: element.getAttribute("data-public-card-viewer-id"),
+          layoutViewerId: element.getAttribute("data-public-card-layout-viewer-id"),
+          layoutPending: element.getAttribute("data-public-card-layout-pending"),
+          framePlacement: element.getAttribute("data-public-card-effect-frame-placement"),
           rootEventId: element.getAttribute("data-public-card-root-event-id"),
           eventId: element.getAttribute("data-public-card-event-id"),
           motion: element.getAttribute("data-public-card-motion"),
           cards: [...element.querySelectorAll("[data-public-card-journey-event-id]")].map((card) => ({
             eventId: card.getAttribute("data-public-card-journey-event-id"),
-            cardId: card.getAttribute("data-public-card-id"),
+            cardId: card.getAttribute("data-public-card-journey-card-id"),
+            cardIds: card.getAttribute("data-public-card-journey-card-ids"),
             phase: card.getAttribute("data-public-card-journey-phase"),
+            revealReadiness: card.getAttribute("data-public-card-reveal-readiness"),
+            layoutPending: card.getAttribute("data-public-card-journey-layout-pending"),
+            layoutReason: card.getAttribute("data-public-card-journey-layout-reason"),
+            visibility: getComputedStyle(card).visibility,
+            opacity: getComputedStyle(card).opacity,
+            ancestors: (() => {
+              const rows = [];
+              let node = card;
+              while (node && rows.length < 7) {
+                const style = getComputedStyle(node);
+                rows.push({ tag: node.tagName, className: node.className, visibility: style.visibility, display: style.display, opacity: style.opacity });
+                node = node.parentElement;
+              }
+              return rows;
+            })(),
             frame: card.querySelector("[data-public-card-frame-effect-id]")?.getAttribute("data-public-card-frame-effect-id") ?? null,
+            frameCardIds: card.querySelector("[data-public-card-frame-effect-id]")?.getAttribute("data-public-card-frame-material-card-ids") ?? null,
+            frameOpacity: card.querySelector("[data-public-card-frame-effect-id]") ? getComputedStyle(card.querySelector("[data-public-card-frame-effect-id]")).opacity : null,
           })),
           announcement: element.querySelector('[data-public-card-announcement="true"]')?.textContent?.trim(),
         })));
@@ -581,28 +656,51 @@ test("W4-F8: Necromancy frames the genuine Judgement replacement for multiple ph
       viewerId: sima.id, eventId: replacementEvent.id, frameCount: 1, frameClass: "JUDGEMENT",
       frameOwnerId: sima.id, frameMaterialOwnerIds: sima.id, frameMaterialCardIds: replacement.id,
       frameFaces: [replacement.id], frameTitle: "NECROMANCY · JUDGEMENT REPLACEMENT",
-      announcementCount: 1, viewport: { width: 390, height: 844, scrollWidth: 390 },
+      announcementCount: 1, viewport: { width: 440, height: 894, scrollWidth: 440 },
     });
     expect(frameEvidence[1]).toMatchObject({
+      viewerId: xiahou.id, eventId: replacementEvent.id, frameCount: 1, frameClass: "JUDGEMENT",
+      frameOwnerId: sima.id, frameMaterialOwnerIds: sima.id, frameMaterialCardIds: replacement.id,
+      frameFaces: [replacement.id], frameTitle: "NECROMANCY · JUDGEMENT REPLACEMENT",
+      announcementCount: 1, viewport: { width: 440, height: 894, scrollWidth: 440 },
+    });
+    expect(frameEvidence[2]).toMatchObject({
       viewerId: observer.id, eventId: replacementEvent.id, frameCount: 1, frameClass: "JUDGEMENT",
       frameOwnerId: sima.id, frameMaterialOwnerIds: sima.id, frameMaterialCardIds: replacement.id,
       frameFaces: [replacement.id], frameTitle: "NECROMANCY · JUDGEMENT REPLACEMENT",
-      announcementCount: 1, viewport: { width: 390, height: 844, scrollWidth: 390 },
+      announcementCount: 1, viewport: { width: 440, height: 894, scrollWidth: 440 },
     });
     for (const evidence of frameEvidence) {
       expect(evidence.phase).toMatch(/^(reveal|move)$/);
-      expect(evidence.announcement).toContain("replace");
-      expect(evidence.announcement).toContain("Judgement");
+      expect(evidence.announcementCount).toBe(1);
+      expect(evidence.h4EventId).toBe(replacementEvent.id);
+      expect(evidence.h4Copy).toBe(expectedReplacementH4);
+      expect(evidence.h4WhiteSpace).toBe("pre-line");
+      expect(evidence.h4FrameClearance, JSON.stringify(evidence)).toBeGreaterThanOrEqual(5);
+      if (evidence.pacFrameClearance !== null) expect(evidence.pacFrameClearance, JSON.stringify(evidence)).toBeGreaterThanOrEqual(5);
     }
-    await expect(page.locator(`[data-public-card-journey-event-id="${replacementEvent.id}"]`))
-      .toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 8_000 });
+    for (const viewerPage of [page, targetPage, observerPage]) {
+      await expect(viewerPage.locator(`[data-public-judgement-reveal-event-id="${originalEvent.id}"]`)).toHaveCount(0);
+      await expect(viewerPage.locator(`[data-public-judgement-reveal-event-id="${replacementEvent.id}"]`)).toHaveCount(0);
+      await expect(viewerPage.locator(`[data-public-card-journey-event-id="${replacementEvent.id}"]`)).toHaveCount(1);
+      await expect(viewerPage.locator(`[data-public-h4-event-id="${replacementEvent.id}"]`)).toHaveCount(1);
+    }
+    await Promise.all([page, targetPage, observerPage].map((viewerPage) =>
+      expect(viewerPage.locator(`[data-public-card-journey-event-id="${replacementEvent.id}"]`))
+        .toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 8_000 })));
     await expect(page.locator(`.active-table-reveal.judgement-flight[data-public-zone-transition-card-id="${replacement.id}"]`),
       "the completed genuine public reveal remains the sole central owner for this exact card").toHaveCount(0);
+    const settled = await view(request, game, 0);
+    expect(settled.players.find((player) => player.id === xiahou.id)?.hp).toBe(4);
+    expect(settled.currentAction).toMatchObject({ kind: "trigger", actorId: game.players[0].id, triggerEvent: "damage_suffered" });
+    expect(settled.currentAction.triggerOptions.map((option) => option.effectId)).toContain("xiahou_dun_ganglie");
+    expect(settled.players.find((player) => player.id === sima.id)?.handCount).toBe(1);
     expect(await view(request, game, 3).then((projection) => JSON.stringify(projection))).not.toContain(privateCard.id);
     await expect(observerPage.locator(`[data-hand-card-id="${privateCard.id}"]`)).toHaveCount(0);
     await expect(page.locator(`[data-hand-card-id="${privateCard.id}"]`)).toHaveCount(1);
 
   } finally {
+    await targetPage.close();
     await observerPage.close();
   }
 });
@@ -630,12 +728,16 @@ test("real Jealousy of God obtains the effective delayed-Judgement card through 
 });
 
 test("real Stauchness reaches its mandatory source-choice continuation after the Skills activation", async ({ page, browser, request }) => {
+  test.setTimeout(90_000);
   const attack = card("Attack", "real-ganglie-attack");
-  const sourceCards = [card("Peach", "real-ganglie-source-peach", "♥"), card("Dodge", "real-ganglie-source-dodge", "♣")];
+  const paidSourceCards = [card("Peach", "real-ganglie-source-peach", "♥"), card("Dodge", "real-ganglie-source-dodge", "♣")];
+  const unselectedSourceCard = card("Dodge", "real-ganglie-source-third", "♠");
+  const sourceCards = [...paidSourceCards, unselectedSourceCard];
+  const guicaiCard = card("Dodge", "real-ganglie-guicai-card", "♣");
   const seedData = await seed(request, [
     { name: "SOURCE", role: "Lord", hero: "cao-cao", hp: 4, maxHp: 4, hand: [attack, ...sourceCards] },
     { name: "XIAHOU DUN", role: "Loyalist", hero: "xiahou-dun", hp: 4, maxHp: 4, hand: [] },
-    { name: "REBEL", role: "Rebel", hero: "sun-quan", hp: 4, maxHp: 4, hand: [] },
+    { name: "SIMA YI", role: "Rebel", hero: "simayi", hp: 4, maxHp: 4, hand: [guicaiCard] },
     { name: "RENEGADE", role: "Renegade", hero: "liu-bei", hp: 4, maxHp: 4, hand: [] },
   ], [card("Dodge", "real-ganglie-spade-judgement", "♠")]);
   const opened = await request.post(API + "/api/rooms", {
@@ -646,18 +748,54 @@ test("real Stauchness reaches its mandatory source-choice continuation after the
   expect(hit.ok()).toBeTruthy();
   expect((await view(request, seedData, 1)).currentAction.triggerOptions.map((option) => option.effectId)).toContain("xiahou_dun_ganglie");
   const xiahou = await activateDirectSkill({ page, request, seedData, playerIndex: 1, label: "Stauchness", providerId: "xiahou_dun_ganglie" });
-  expect((await view(request, seedData, 0)).currentAction).toMatchObject({ kind: "trigger", actorId: seedData.players[0].id, triggerEvent: "damage_suffered" });
-  await expect(page.locator('[data-public-card-frame-effect-id="xiahou_dun_ganglie"]')).toHaveCount(0);
+  const simaView = await view(request, seedData, 2);
+  expect(simaView.currentAction).toMatchObject({ kind: "trigger", actorId: seedData.players[2].id, triggerEvent: "judgement_revealed" });
+  expect(simaView.currentAction.triggerOptions.map((option) => option.effectId)).toContain("sima_yi_guicai");
+  const originalJudgement = simaView.timeline.find((event) => event.type === "card" && event.action === "reveal" && event.judgement === true);
+  expect(originalJudgement?.card).toMatchObject({ id: "real-ganglie-spade-judgement", rank: "7", suit: "♠" });
+  const originalFact = [...(simaView.presentationSnapshot.publicEventFacts ?? []), ...(simaView.presentationSnapshot.retainedPublicEventFacts ?? [])]
+    .find((fact) => fact.eventId === originalJudgement.id);
+  expect(originalFact?.effect?.kind).toBe("judgement");
+  expect(originalFact?.outcomeLabel).toContain("XIAHOU DUN used Stauchness. Judgement: 7♠");
+  const originalH4 = page.locator(`[data-public-h4-event-id="${originalJudgement.id}"]`);
+  await expect(originalH4).toHaveCount(1, { timeout: 10_000 });
+  await expect(originalH4).toBeVisible();
+  await expect(originalH4).toContainText("XIAHOU DUN used Stauchness. Judgement: 7♠.");
+  await expect(originalH4).not.toContainText("not a Heart");
 
   const sourcePage = await browser.newPage();
   try {
+    await sourcePage.setViewportSize({ width: 390, height: 844 });
     await openPlayer(sourcePage, seedData, 0);
+    const originalH4ForSource = sourcePage.locator(`[data-public-h4-event-id="${originalJudgement.id}"]`);
+    await expect(originalH4ForSource).toHaveCount(1, { timeout: 10_000 });
+    await expect(originalH4ForSource).toBeVisible();
+    await expect(originalH4ForSource).toContainText("XIAHOU DUN used Stauchness. Judgement: 7♠.");
+
+    const skippedNecromancy = await request.post(API + "/api/rooms", {
+      data: { action: "decline_trigger", code: seedData.code, token: seedData.players[2].token },
+    });
+    expect(skippedNecromancy.ok()).toBeTruthy();
     const sourceView = await view(request, seedData, 0);
+    expect(sourceView.currentAction).toMatchObject({ kind: "trigger", actorId: seedData.players[0].id, triggerEvent: "damage_suffered" });
+    const finalStauchnessFact = [...(sourceView.presentationSnapshot.publicEventFacts ?? []), ...(sourceView.presentationSnapshot.retainedPublicEventFacts ?? [])]
+      .filter((fact) => fact.label === "Stauchness" && fact.outcomeLabel?.includes("not a Heart"))
+      .sort((left, right) => left.order - right.order).at(-1);
+    expect(finalStauchnessFact?.outcomeLabel).toContain("XIAHOU DUN used Stauchness. Judgement: 7♠ — not a Heart");
+    const finalJudgementH4 = sourcePage.locator(`[data-public-h4-event-id="${finalStauchnessFact.eventId}"]`);
+    await expect(finalJudgementH4).toHaveCount(1, { timeout: 10_000 });
+    await expect(finalJudgementH4).toBeVisible();
+    await expect(finalJudgementH4).toContainText("XIAHOU DUN used Stauchness. Judgement: 7♠ — not a Heart");
+    await expect(finalJudgementH4).not.toContainText("discarded 2 Hand cards");
     const choice = sourceView.currentAction.triggerOptions.find((option) => option.effectId === "xiahou_dun_ganglie");
     expect(choice.selection.choices.map((option) => option.id)).toEqual(["discard_two", "take_damage"]);
     const dialog = sourcePage.getByRole("dialog", { name: "Stauchness decision" });
     await expect(dialog).toBeVisible();
     await expect(dialog).toHaveAttribute("aria-modal", "false");
+    await expect(sourcePage.locator(".stauchness-choice-stage")).toHaveAttribute("data-stauchness-choice-ready", "true");
+    await expect(dialog.getByText("STAUCHNESS", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("Choose one.", { exact: true })).toBeVisible();
+    await expect(sourcePage.locator(".local-player-dock .console-guidance")).toContainText("Choose a Stauchness consequence.");
     const overlayBehavior = await dialog.evaluate((panel) => {
       const overlay = panel.parentElement;
       const table = overlay?.parentElement;
@@ -665,17 +803,33 @@ test("real Stauchness reaches its mandatory source-choice continuation after the
       const panelHit = document.elementFromPoint(panelBox.left + panelBox.width / 2, panelBox.top + panelBox.height / 2);
       return {
         rootPosition: overlay && getComputedStyle(overlay).position,
-        rootInsets: overlay && ["top", "right", "bottom", "left"].map((property) => getComputedStyle(overlay)[property]),
         rootPointerEvents: overlay && getComputedStyle(overlay).pointerEvents,
         panelPointerEvents: getComputedStyle(panel).pointerEvents,
+        panelWidth: panelBox.width,
         panelWithinTable: Boolean(table && panelBox.left >= table.getBoundingClientRect().left - 1
           && panelBox.right <= table.getBoundingClientRect().right + 1
           && panelBox.top >= table.getBoundingClientRect().top - 1
           && panelBox.bottom <= table.getBoundingClientRect().bottom + 1),
-        panelReceivesInput: Boolean(panelHit?.closest(".target-card-picker-panel")),
+        panelReceivesInput: Boolean(panelHit?.closest(".stauchness-choice-panel")),
       };
     });
-    expect(overlayBehavior).toEqual({ rootPosition: "absolute", rootInsets: ["0px", "0px", "0px", "0px"], rootPointerEvents: "none", panelPointerEvents: "auto", panelWithinTable: true, panelReceivesInput: true });
+    expect(overlayBehavior.rootPosition).toBe("absolute");
+    expect(overlayBehavior.rootPointerEvents).toBe("none");
+    expect(overlayBehavior.panelPointerEvents).toBe("auto");
+    expect(overlayBehavior.panelWidth).toBeGreaterThanOrEqual(220);
+    expect(overlayBehavior.panelWidth).toBeLessThanOrEqual(270);
+    expect(overlayBehavior.panelWithinTable).toBe(true);
+    expect(overlayBehavior.panelReceivesInput).toBe(true);
+    const discardChoice = dialog.getByRole("button", { name: "Discard 2 Hand cards", exact: true });
+    const damageChoice = dialog.getByRole("button", { name: "Take 1 damage from Xiahou Dun", exact: true });
+    await expect(discardChoice).toBeVisible();
+    await expect(damageChoice).toBeVisible();
+    for (const choiceButton of [discardChoice, damageChoice]) {
+      expect((await choiceButton.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    }
+    await expect(dialog.getByRole("button", { name: "Confirm Stauchness choice", exact: true })).toBeDisabled();
+    await expect(sourcePage.locator("[data-public-activity-chip]")).toBeVisible();
+    await expect(sourcePage.locator("[data-public-activity-chip]")).toContainText("Waiting for SOURCE to choose a Stauchness consequence.");
     const inspectedPlayerId = seedData.players[2].id;
     const inspectionOpener = sourcePage.locator(`[data-player-anchor="${inspectedPlayerId}"] .opponent-hero-target`);
     await inspectionOpener.click();
@@ -685,9 +839,45 @@ test("real Stauchness reaches its mandatory source-choice continuation after the
     await inspectionOpener.click();
     await expect(inspection).toHaveCount(0);
     await expect(dialog).toBeVisible();
-    await dialog.getByRole("button", { name: "Take 1 damage from Xiahou Dun", exact: true }).click();
+    await discardChoice.click();
+    await expect(sourcePage.locator(".stauchness-choice-stage")).toHaveAttribute("data-stauchness-choice-ready", "true");
+    await expect(dialog.getByText("Hand cards only.", { exact: true })).toHaveCount(0);
+    await expect(dialog.getByText("Swipe to see all hand cards", { exact: true })).toHaveCount(0);
+    await expect(dialog.locator(".stauchness-choice-card-row")).toHaveCount(0);
+    const handCards = paidSourceCards.map((paid) => sourcePage.locator(`[data-hand-card-id="${paid.id}"] button.game-card`));
+    const thirdHandCard = sourcePage.locator(`[data-hand-card-id="${unselectedSourceCard.id}"] button.game-card`);
     const confirm = dialog.getByRole("button", { name: "Confirm Stauchness card choice", exact: true });
-    await expect(confirm).toBeEnabled();
+    const footerCount = dialog.locator(".card-pool-decision-footer__count");
+    const consoleCount = sourcePage.locator(".local-player-dock [data-console-selection-count]");
+    await expect(footerCount).toHaveText("0 / 2 selected");
+    await expect(consoleCount).toHaveAttribute("data-console-selection-count", "0");
+    await expect(confirm).toBeDisabled();
+    await handCards[0].click();
+    await expect(handCards[0]).toHaveAttribute("aria-pressed", "true");
+    await expect(footerCount).toHaveText("1 / 2 selected");
+    await expect(consoleCount).toHaveAttribute("data-console-selection-count", "1");
+    await damageChoice.click();
+    await expect(handCards[0]).toBeDisabled();
+    await expect(consoleCount).toHaveAttribute("data-console-selection-count", "0");
+    await expect(dialog.locator(".stauchness-choice-card-row")).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "Confirm Stauchness choice", exact: true })).toBeEnabled();
+    await discardChoice.click();
+    await expect(sourcePage.locator(".stauchness-choice-stage")).toHaveAttribute("data-stauchness-choice-ready", "true");
+    await expect(footerCount).toHaveText("0 / 2 selected");
+    await expect(confirm).toBeDisabled();
+    await handCards[0].click();
+    await expect(footerCount).toHaveText("1 / 2 selected");
+    await handCards[0].click();
+    await expect(footerCount).toHaveText("0 / 2 selected");
+    await handCards[0].click();
+    await handCards[1].click();
+    await expect(handCards[0]).toHaveAttribute("aria-pressed", "true");
+    await expect(handCards[1]).toHaveAttribute("aria-pressed", "true");
+    await expect(footerCount).toHaveText("2 / 2 selected");
+    await expect(consoleCount).toHaveAttribute("data-console-selection-count", "2");
+    await expect(thirdHandCard).toBeDisabled();
+    await expect(confirm).toHaveText("Confirm");
+    expect((await confirm.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     const submittedPromise = sourcePage.waitForResponse((response) => response.url() === API + "/api/rooms"
       && response.request().method() === "POST"
       && response.request().postDataJSON()?.action === "trigger"
@@ -695,10 +885,23 @@ test("real Stauchness reaches its mandatory source-choice continuation after the
     await confirm.click();
     const submitted = await submittedPromise;
     expect(submitted.ok()).toBeTruthy();
-    expect(submitted.request().postDataJSON()).toMatchObject({ action: "trigger", providerId: "xiahou_dun_ganglie", choice: "take_damage" });
-    expect((await submitted.json()).room.players.find((player) => player.id === seedData.players[0].id).hp).toBe(3);
-    await expect(page.locator('[data-public-card-frame-effect-id="xiahou_dun_ganglie"]')).toHaveCount(0);
-    await expect(sourcePage.locator('[data-public-card-frame-effect-id="xiahou_dun_ganglie"]')).toHaveCount(0);
+    expect(submitted.request().postDataJSON()).toMatchObject({ action: "trigger", providerId: "xiahou_dun_ganglie", choice: "discard_two", cardKeys: ["hand:0", "hand:1"] });
+    const committed = await submitted.json();
+    expect(committed.room.myHand).toEqual([unselectedSourceCard]);
+    expect(JSON.stringify(await view(request, seedData, 3))).not.toContain(unselectedSourceCard.id);
+    expect(committed.room.players.find((player) => player.id === seedData.players[0].id).hp).toBe(4);
+    const costEvent = committed.room.timeline.find((event) => event.type === "cards" && event.action === "discard"
+      && paidSourceCards.every((paid) => event.cards.some((revealed) => revealed.id === paid.id)));
+    expect(costEvent).toBeTruthy();
+    const committedOutcomeFact = [...(committed.room.presentationSnapshot.publicEventFacts ?? []), ...(committed.room.presentationSnapshot.retainedPublicEventFacts ?? [])]
+      .find((fact) => fact.eventId === costEvent.id);
+    expect(committedOutcomeFact?.committedOutcome?.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "CARD_DISCARDED", playerId: seedData.players[0].id, amount: 2, fromZone: "HAND" }),
+    ]));
+    const committedH4 = sourcePage.locator(`[data-public-h4-event-id="${costEvent.id}"]`);
+    await expect(committedH4).toHaveCount(1, { timeout: 10_000 });
+    await expect(committedH4).toBeVisible();
+    await expect(committedH4).toContainText("XIAHOU DUN used Stauchness, causing SOURCE to discard 2 Hand cards.");
     await expect(xiahou.duplicate).toHaveCount(0);
   } finally {
     await sourcePage.close();
@@ -706,6 +909,7 @@ test("real Stauchness reaches its mandatory source-choice continuation after the
 });
 
 test("real Stauchness frames the two committed source cards for actor, payer and observer on mobile", async ({ page, browser, request }) => {
+  test.setTimeout(90_000);
   const attack = card("Attack", "real-ganglie-discard-attack");
   const paidCards = [card("Peach", "real-ganglie-paid-peach", "♥"), card("Dodge", "real-ganglie-paid-dodge", "♣")];
   const privateCard = card("Attack", "real-ganglie-private-hand");
@@ -730,9 +934,35 @@ test("real Stauchness frames the two committed source cards for actor, payer and
     await Promise.all([openPlayer(sourcePage, seedData, 0), openPlayer(observerPage, seedData, 2)]);
     const dialog = sourcePage.getByRole("dialog", { name: "Stauchness decision" });
     await expect(dialog).toBeVisible();
-    await dialog.getByRole("button", { name: "Discard exactly 2 cards from your hand", exact: true }).click();
-    await dialog.getByRole("button", { name: "Peach 7♥", exact: true }).click();
-    await dialog.getByRole("button", { name: "Dodge 7♣", exact: true }).click();
+
+    const pendingProjection = await view(request, seedData, 2);
+    const pendingInteraction = pendingProjection.presentationSnapshot?.interaction;
+    expect(pendingInteraction?.semantics).toBe("PROVEN");
+    expect(pendingInteraction?.interactionId).toBeTruthy();
+    expect(pendingInteraction?.rootFrameId).toBeTruthy();
+    expect(pendingInteraction?.decisionActorId).toBe(seedData.players[0].id);
+    const pendingRootFact = pendingProjection.presentationSnapshot.publicEventFacts
+      .filter((fact) => fact.frameId === pendingInteraction.rootFrameId && fact.label === "Stauchness")
+      .sort((left, right) => left.order - right.order)
+      .at(-1);
+    expect(pendingRootFact?.rootEventId).toBeTruthy();
+    expect(JSON.stringify(pendingProjection)).not.toContain(privateCard.id);
+    for (const [viewerPage, viewerIndex] of [[page, 1], [sourcePage, 0], [observerPage, 2]]) {
+      await expect(viewerPage.getByRole("status", { name: /Waiting for SOURCE to choose a Stauchness consequence/ })).toBeVisible();
+      await expect(viewerPage.locator('[data-public-card-announcement="true"]:visible')).toHaveCount(1);
+      const viewerProjection = await view(request, seedData, viewerIndex);
+      expect(viewerProjection.presentationSnapshot.publicEventFacts).toEqual(pendingProjection.presentationSnapshot.publicEventFacts);
+      if (viewerIndex !== 0) expect(JSON.stringify(viewerProjection)).not.toContain(privateCard.id);
+    }
+    await dialog.getByRole("button", { name: "Discard 2 Hand cards", exact: true }).click();
+    const paidHandCards = paidCards.map((paid) => sourcePage.locator(`[data-hand-card-id="${paid.id}"] button.game-card`));
+    await expect(paidHandCards[0]).toBeVisible();
+    await paidHandCards[0].click();
+    await paidHandCards[1].click();
+    await expect(paidHandCards[0]).toHaveAttribute("aria-pressed", "true");
+    await expect(paidHandCards[1]).toHaveAttribute("aria-pressed", "true");
+    const confirmChoice = dialog.getByRole("button", { name: /Confirm .* card choice/ });
+    await expect(confirmChoice).toBeEnabled();
     const readFrame = async (viewerPage, viewerId) => {
       try {
         const handle = await viewerPage.waitForFunction(({ expectedViewerId, cardIds }) => {
@@ -743,6 +973,17 @@ test("real Stauchness frames the two committed source cards for actor, payer and
               && ["reveal", "move"].includes(element.dataset.publicCardJourneyPhase));
           const frame = journey?.querySelector('[data-public-card-frame-effect-id="xiahou_dun_ganglie"]');
           if (!display || !journey || !frame) return false;
+          const eventId = journey.dataset.publicCardJourneyEventId;
+          const h4Matches = [...document.querySelectorAll("[data-public-h4-event-id]")]
+            .filter((element) => element.dataset.publicH4EventId === eventId);
+          const h4 = h4Matches[0];
+          const h4Rect = h4?.getBoundingClientRect();
+          const h4Visible = Boolean(h4 && h4Rect && h4Rect.width > 0 && h4Rect.height > 0
+            && getComputedStyle(h4).visibility === "visible" && Number(getComputedStyle(h4).opacity) > 0.01);
+          const h4Text = h4?.textContent?.replace(/\s+/g, " ").trim();
+          if (!h4Visible || h4Matches.length !== 1 || h4?.dataset.publicH4Owner !== "PublicCardDisplay"
+            || h4Text !== "XIAHOU DUN used Stauchness, causing SOURCE to discard 2 cards: 7♥ Peach · 7♣ Dodge."
+            || document.querySelector(`[data-public-discard-announcement-event-id="${eventId}"]`)) return false;
           return {
             viewerId: display.dataset.publicCardViewerId,
             eventId: journey.dataset.publicCardJourneyEventId,
@@ -756,8 +997,10 @@ test("real Stauchness frames the two committed source cards for actor, payer and
             frameFaces: [...frame.querySelectorAll("[data-public-card-effect-frame-card-id]")]
               .map((face) => face.getAttribute("data-public-card-effect-frame-card-id")),
             title: frame.querySelector(".public-card-effect-frame-title")?.textContent?.trim(),
-            announcementCount: display.querySelectorAll('[data-public-card-announcement="true"]').length,
-            announcement: display.querySelector('[data-public-card-announcement="true"]')?.textContent?.trim(),
+            h4Count: h4Matches.length,
+            h4Visible,
+            h4Owner: h4.dataset.publicH4Owner,
+            h4Text,
             viewport: { width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth },
           };
         }, { expectedViewerId: viewerId, cardIds: paidCards.map((paid) => paid.id) }, { timeout: 8_000 });
@@ -803,6 +1046,23 @@ test("real Stauchness frames the two committed source cards for actor, payer and
     const costEvent = projected.timeline.find((event) => event.type === "cards" && event.action === "discard"
       && paidCards.every((paid) => event.cards.some((revealed) => revealed.id === paid.id)));
     expect(costEvent).toBeTruthy();
+    const committedFact = [
+      ...(projected.presentationSnapshot.retainedPublicEventFacts ?? []),
+      ...projected.presentationSnapshot.publicEventFacts,
+    ].find((fact) => fact.eventId === costEvent.id);
+    expect(committedFact?.rootEventId).toBe(pendingRootFact.rootEventId);
+    expect(committedFact?.identity?.interactionId).toBe(pendingInteraction.interactionId);
+    expect(committedFact?.resolutionId).toBe(costEvent.resolutionId);
+    expect(committedFact?.order).toBeGreaterThan(pendingRootFact.order);
+    for (const viewerPage of [page, sourcePage, observerPage]) {
+      const committedH4 = viewerPage.locator(`[data-public-h4-event-id="${costEvent.id}"]`);
+      await expect(committedH4).toHaveCount(1, { timeout: 10_000 });
+      await expect(committedH4).toBeVisible();
+      await expect(committedH4).toHaveAttribute("data-public-h4-owner", "PublicCardDisplay");
+      await expect(committedH4).toHaveAttribute("data-public-h4-public-sequence", String(committedFact.order));
+      await expect(committedH4).toHaveText("XIAHOU DUN used Stauchness, causing SOURCE to discard 2 cards: 7♥ Peach · 7♣ Dodge.");
+      await expect(viewerPage.locator('[data-public-card-announcement="true"]:visible')).toHaveCount(1);
+    }
     expect(costEvent.publicCardEffects).toEqual(expect.arrayContaining([
       expect.objectContaining({
         effectId: "xiahou_dun_ganglie", effectClass: "COST", activationOwnerId: seedData.players[1].id,
@@ -829,11 +1089,12 @@ test("real Stauchness frames the two committed source cards for actor, payer and
         frameMaterialCardIds: paidCards.map((paid) => paid.id).join(","),
         frameFaces: paidCards.map((paid) => paid.id),
         title: "STAUCHNESS",
-        announcementCount: 1,
+        h4Count: 1,
+        h4Visible: true,
+        h4Owner: "PublicCardDisplay",
+        h4Text: "XIAHOU DUN used Stauchness, causing SOURCE to discard 2 cards: 7♥ Peach · 7♣ Dodge.",
         viewport: { width: 390, height: 844, scrollWidth: 390 },
       });
-      expect(frameEvidence[index].announcement).toContain("XIAHOU DUN used Stauchness");
-      expect(frameEvidence[index].announcement).toContain("SOURCE, the damage source, discarded exactly two Hand cards");
     }
     await expect(observerPage.locator(`[data-hand-card-id="${privateCard.id}"]`)).toHaveCount(0);
     await expect(sourcePage.locator(`[data-hand-card-id="${privateCard.id}"]`)).toHaveCount(1);
@@ -984,6 +1245,15 @@ test("real Kirin Bow frames the target's discarded Mount for attacker, target an
     { name: "OBSERVER", role: "Rebel", hero: "simayi", hp: 4, maxHp: 4, hand: [] },
     { name: "FOURTH", role: "Renegade", hero: "zhao-yun", hp: 4, maxHp: 4, hand: [] },
   ]);
+  const targetPage = await browser.newPage();
+  const observerPage = await browser.newPage();
+  try {
+    const viewers = [
+      { viewerPage: page, viewerId: seedData.players[0].id, privateHandCard: privateSourceCard },
+      { viewerPage: targetPage, viewerId: seedData.players[1].id, privateHandCard: privateTargetCard },
+      { viewerPage: observerPage, viewerId: seedData.players[2].id, privateHandCard: null },
+    ];
+    await Promise.all([openPlayer(page, seedData, 0), openPlayer(targetPage, seedData, 1), openPlayer(observerPage, seedData, 2)]);
   const opened = await request.post(`${API}/api/rooms`, {
     data: { action: "play_card", code: seedData.code, token: seedData.players[0].token, cardId: attack.id, targetId: seedData.players[1].id },
   });
@@ -996,14 +1266,6 @@ test("real Kirin Bow frames the target's discarded Mount for attacker, target an
   expect(triggerDecision.currentAction).toMatchObject({ kind: "trigger", actorId: seedData.players[0].id });
   expect(triggerDecision.currentAction.triggerOptions.map((option) => option.effectId)).toContain("kirin_bow_damage_about_to_apply");
 
-  const targetPage = await browser.newPage();
-  const observerPage = await browser.newPage();
-  try {
-    const viewers = [
-      { viewerPage: page, viewerId: seedData.players[0].id, privateHandCard: privateSourceCard },
-      { viewerPage: targetPage, viewerId: seedData.players[1].id, privateHandCard: privateTargetCard },
-      { viewerPage: observerPage, viewerId: seedData.players[2].id, privateHandCard: null },
-    ];
     const activated = await request.post(`${API}/api/rooms`, {
       data: {
         action: "trigger", code: seedData.code, token: seedData.players[0].token,
@@ -1031,15 +1293,46 @@ test("real Kirin Bow frames the target's discarded Mount for attacker, target an
       .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: mount.id, kind: "Shadowrunner" })]));
     expect(publicRoom.players.find((player) => player.id === seedData.players[1].id).hp).toBe(3);
 
-    await Promise.all([openPlayer(page, seedData, 0), openPlayer(targetPage, seedData, 1), openPlayer(observerPage, seedData, 2)]);
     const frameEvidence = await Promise.all(viewers.map(async ({ viewerPage, viewerId }) => {
       const handle = await viewerPage.waitForFunction(({ expectedViewerId, cardId }) => {
         const display = [...document.querySelectorAll(".public-card-display")]
           .find((element) => element.dataset.publicCardViewerId === expectedViewerId);
         const journey = [...(display?.querySelectorAll("[data-public-card-journey-event-id]") ?? [])]
           .find((element) => element.dataset.publicCardJourneyCardIds === cardId
-            && ["reveal", "move", "parked"].includes(element.dataset.publicCardJourneyPhase));
+            && element.dataset.publicCardJourneyPhase === "reveal"
+            && element.dataset.publicCardRevealReadiness === "ready");
         if (!display || !journey || !journey.classList.contains("is-public-effect-frame")) return false;
+        const announcement = display.querySelector('[data-public-card-announcement="true"]');
+        const framePanel = journey.querySelector(".public-card-effect-frame-panel");
+        const table = display.closest(".play-table");
+        const pac = document.querySelector(".play-table [data-public-activity-chip='true']");
+        const consoleGuidance = document.querySelector(".local-player-dock .console-guidance");
+        if (!framePanel || !announcement || !pac
+          || announcement.dataset.publicCardAnnouncementEventId !== journey.dataset.publicCardJourneyEventId
+          || announcement.dataset.publicCardAnnouncementPositioned !== "true"
+          || getComputedStyle(pac).visibility !== "visible"
+          || Number(getComputedStyle(pac).opacity) <= 0
+          || !consoleGuidance
+          || table?.dataset.publicStageLayoutStatus !== "shared-reveal") return false;
+        const frameParts = [framePanel, ...framePanel.querySelectorAll([
+          ".public-card-effect-frame-title", ".public-card-effect-frame-materials",
+          ".public-card-effect-frame-material", "[data-public-card-effect-frame-card-id]",
+        ].join(","))].filter((element) => {
+          if (!element) return false;
+          const rect = element.getBoundingClientRect();
+          return getComputedStyle(element).display !== "none" && rect.width > 0 && rect.height > 0;
+        });
+        const frameRects = frameParts.map((element) => element.getBoundingClientRect());
+        const frameUnionRect = frameRects.length ? {
+          x: Math.min(...frameRects.map((rect) => rect.left)),
+          y: Math.min(...frameRects.map((rect) => rect.top)),
+          right: Math.max(...frameRects.map((rect) => rect.right)),
+          bottom: Math.max(...frameRects.map((rect) => rect.bottom)),
+        } : null;
+        if (frameUnionRect) {
+          frameUnionRect.width = frameUnionRect.right - frameUnionRect.x;
+          frameUnionRect.height = frameUnionRect.bottom - frameUnionRect.y;
+        }
         return {
           viewerId: display.dataset.publicCardViewerId,
           eventId: journey.dataset.publicCardJourneyEventId,
@@ -1051,9 +1344,25 @@ test("real Kirin Bow frames the target's discarded Mount for attacker, target an
           frameMaterialCardIds: journey.dataset.publicCardJourneyCardIds,
           frameFaces: journey.dataset.publicCardJourneyCardIds.split(","),
           frameTitle: journey.querySelector(".public-card-lust-cost-parked, .public-card-effect-frame-title")?.textContent?.trim(),
-          title: journey.getAttribute("aria-label"),
+          frameVisibility: framePanel ? {
+            display: getComputedStyle(framePanel).display,
+            visibility: getComputedStyle(framePanel).visibility,
+            opacity: Number(getComputedStyle(framePanel).opacity),
+          } : null,
+          revealReadiness: journey.dataset.publicCardRevealReadiness,
+          announcementOwner: announcement?.getAttribute("data-public-h4-owner"),
+          announcementEventId: announcement?.getAttribute("data-public-card-announcement-event-id"),
+          announcementPositioned: announcement?.getAttribute("data-public-card-announcement-positioned"),
           announcementCount: display.querySelectorAll('[data-public-card-announcement="true"]').length,
-          announcement: display.querySelector('[data-public-card-announcement="true"]')?.textContent?.trim(),
+          announcement: announcement?.textContent?.trim(),
+          frameRect: framePanel?.getBoundingClientRect().toJSON(),
+          frameUnionRect,
+          announcementRect: announcement?.getBoundingClientRect().toJSON(),
+          pacRect: pac?.getBoundingClientRect().toJSON(),
+          consoleRect: consoleGuidance?.getBoundingClientRect().toJSON(),
+          tableRect: table?.getBoundingClientRect().toJSON(),
+          layoutStatus: table?.getAttribute("data-public-stage-layout-status"),
+          framePlacement: display.getAttribute("data-public-card-effect-frame-placement"),
           viewport: { width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth },
         };
       }, { expectedViewerId: viewerId, cardId: mount.id }, { timeout: 8_000 });
@@ -1063,14 +1372,37 @@ test("real Kirin Bow frames the target's discarded Mount for attacker, target an
       const evidence = frameEvidence[index];
       const { viewerPage, viewerId, privateHandCard } = viewers[index];
       expect(evidence).toMatchObject({
-        viewerId, eventId: effectEvent.id, phase: expect.stringMatching(/^(reveal|move|parked)$/),
+        viewerId, eventId: effectEvent.id, phase: "reveal", revealReadiness: "ready",
         journeyActorId: seedData.players[1].id, frameCount: 1, frameClass: "EFFECT",
-        frameMaterialCardIds: mount.id, frameFaces: [mount.id], frameTitle: "KIRIN BOW · MOUNT EFFECT",
+        frameMaterialCardIds: mount.id, frameFaces: [mount.id], frameTitle: "KIRIN BOW · DISCARD",
+        frameVisibility: { display: "block", visibility: "visible", opacity: expect.any(Number) },
+        announcementOwner: "PublicCardDisplay",
+        announcementEventId: effectEvent.id,
+        announcementPositioned: "true",
         announcementCount: 1, viewport: { width: 390, height: 844, scrollWidth: 390 },
       });
-      expect(evidence.title).toContain("KIRIN BOW · MOUNT EFFECT");
-      expect(evidence.title).toContain("KIRIN USER");
-      expect(evidence.title).toContain("MOUNT TARGET");
+      expect(evidence.frameVisibility.opacity).toBeGreaterThan(0);
+      expect(evidence.layoutStatus).toBe("shared-reveal");
+      expect(evidence.framePlacement).toBeNull();
+      expect(evidence.frameRect).toBeTruthy();
+      expect(evidence.frameUnionRect).toBeTruthy();
+      expect(evidence.announcementRect).toBeTruthy();
+      expect(evidence.pacRect).toBeTruthy();
+      expect(evidence.consoleRect).toBeTruthy();
+      expect(evidence.frameUnionRect.y - evidence.announcementRect.bottom).toBeGreaterThanOrEqual(5);
+      expect(evidence.pacRect.top - evidence.frameUnionRect.bottom).toBeGreaterThanOrEqual(5);
+      expect(Math.abs(evidence.pacRect.bottom - evidence.consoleRect.top)).toBeLessThanOrEqual(2);
+      expect(Math.abs(evidence.pacRect.left + evidence.pacRect.right
+        - evidence.tableRect.left - evidence.tableRect.right)).toBeLessThanOrEqual(2);
+      for (const rect of [evidence.frameUnionRect, evidence.announcementRect, evidence.pacRect]) {
+        expect(rect.x).toBeGreaterThanOrEqual(0);
+        expect(rect.y).toBeGreaterThanOrEqual(0);
+        expect(rect.right).toBeLessThanOrEqual(390);
+        expect(rect.bottom).toBeLessThanOrEqual(844);
+      }
+      expect(evidence.announcement).toContain("KIRIN USER");
+      expect(evidence.announcement).toContain("MOUNT TARGET");
+      expect(evidence.announcement).toContain("Kirin Bow");
       expect(evidence.announcement).toContain("damage continues");
       if (privateHandCard) await expect(viewerPage.locator(`[data-hand-card-id="${privateHandCard.id}"]`)).toHaveCount(1);
     }
@@ -1081,6 +1413,23 @@ test("real Kirin Bow frames the target's discarded Mount for attacker, target an
     }
     expect(JSON.stringify(publicRoom)).not.toContain(privateSourceCard.id);
     expect(JSON.stringify(publicRoom)).not.toContain(privateTargetCard.id);
+    const parkedMaterial = targetPage.locator(`[data-public-card-journey-event-id="${effectEvent.id}"][data-public-card-journey-phase="parked"]`).first();
+    await expect(parkedMaterial).toHaveAttribute("data-public-card-journey-effect-parking-placement", "above-pac", { timeout: 7_000 });
+    await expect(parkedMaterial).toHaveAttribute("data-public-card-journey-effect-parking-owner-id", seedData.players[1].id);
+    const parkedGeometry = await parkedMaterial.evaluate((element) => {
+      const label = element.querySelector(".public-card-lust-cost-parked");
+      const pac = document.querySelector(".play-table [data-public-activity-chip='true']");
+      const labelRect = label?.getBoundingClientRect();
+      const pacRect = pac?.getBoundingClientRect();
+      return {
+        cardId: element.getAttribute("data-public-card-journey-card-id"),
+        labelVisible: Boolean(label && getComputedStyle(label).visibility !== "hidden" && labelRect?.width && labelRect.height),
+        clearance: labelRect && pacRect ? pacRect.top - labelRect.bottom : null,
+      };
+    });
+    expect(parkedGeometry.cardId).toBe(mount.id);
+    expect(parkedGeometry.labelVisible).toBe(true);
+    expect(parkedGeometry.clearance).toBeGreaterThanOrEqual(8);
   } finally {
     await targetPage.close();
     await observerPage.close();
@@ -1127,13 +1476,51 @@ test("real Frost Sword frames the target's two discarded cards and prevents dama
       { viewerPage: targetPage, viewerId: seedData.players[1].id, privateHandCard: privateTargetCard },
       { viewerPage: observerPage, viewerId: seedData.players[2].id, privateHandCard: null },
     ];
-    const activated = await request.post(`${API}/api/rooms`, {
-      data: {
-        action: "trigger", code: seedData.code, token: seedData.players[0].token,
-        providerId: "frost_sword_damage_about_to_apply", cardKeys: ["hand:0", equipmentMaterial.id],
-      },
-    });
+    await Promise.all([openPlayer(page, seedData, 0), openPlayer(targetPage, seedData, 1), openPlayer(observerPage, seedData, 2)]);
+    const stage = page.locator('.card-pool-target-stage[data-trigger-target-pool="true"]');
+    const pool = stage.locator('.card-pool-panel--actor-target-select[aria-label="Frost Sword target card selection"]');
+    await expect(pool).toBeVisible();
+    await expect(pool.locator('[data-target-card-public-zone="hand"] .card-pool-panel__target-select').first()).toBeVisible();
+    await expect(pool.getByRole("tab", { name: /Judgement/ })).toHaveCount(0);
+    await expect(page.locator(`[data-hand-card-id="${privateTargetCard.id}"]`)).toHaveCount(0);
+    const handChoice = pool.locator('[data-target-card-public-zone="hand"] .card-pool-panel__target-select').first();
+    await handChoice.click();
+    await expect(handChoice).toHaveAttribute("aria-pressed", "true");
+    await pool.getByRole("tab", { name: /^Equipment/ }).click();
+    const equipmentChoice = pool.locator('[data-target-card-public-zone="equipment"] .card-pool-panel__target-select');
+    await expect(equipmentChoice).toHaveCount(1);
+    await equipmentChoice.click();
+    await expect(pool).toBeVisible();
+    await expect(page.locator('.card-pool-decision-footer__count')).toHaveText("2 / 2 selected");
+    await expect(pool.getByRole("tab", { name: /Hand.*1 selected/ })).toBeVisible();
+    await expect(pool.getByRole("tab", { name: /Equipment.*1 selected/ })).toBeVisible();
+    const unchangedPollResponse = page.waitForResponse((response) => response.url().startsWith(`${API}/api/rooms?`)
+      && response.request().method() === "GET", { timeout: 10_000 });
+    const unchangedPoll = await unchangedPollResponse;
+    expect(unchangedPoll.ok()).toBeTruthy();
+    const pollPayload = await unchangedPoll.json();
+    const afterPoll = pollPayload.room ?? pollPayload;
+    expect(afterPoll.currentAction).toMatchObject({ kind: "trigger", actorId: seedData.players[0].id,
+      });
+    expect(afterPoll.actionRevision).toBe(triggerDecision.actionRevision);
+    await expect(pool).toBeVisible();
+    await expect(stage).toHaveAttribute("data-target-card-pool-ready", "true");
+    await pool.getByRole("tab", { name: /^Hand/ }).click();
+    await expect(handChoice).toHaveAttribute("aria-pressed", "true");
+    await pool.getByRole("tab", { name: /^Equipment/ }).click();
+    await expect(equipmentChoice).toHaveAttribute("aria-pressed", "true");
+    const confirm = pool.getByRole("button", { name: "Confirm Frost Sword selection" });
+    await expect(confirm).toBeEnabled();
+    const activationResponse = page.waitForResponse((response) => response.url() === `${API}/api/rooms`
+      && response.request().method() === "POST"
+      && response.request().postDataJSON()?.action === "trigger"
+      && response.request().postDataJSON()?.providerId === "frost_sword_damage_about_to_apply");
+    await confirm.click();
+    const activated = await activationResponse;
     expect(activated.ok(), await activated.text()).toBeTruthy();
+    expect(activated.request().postDataJSON()).toMatchObject({ action: "trigger", code: seedData.code,
+      token: seedData.players[0].token, providerId: "frost_sword_damage_about_to_apply",
+      cardKeys: ["hand:0", equipmentMaterial.id] });
     const publicRoom = await view(request, seedData, 2);
     const effectEvent = publicRoom.timeline.find((event) => event.type === "cards"
       && event.action === "discard" && event.cards.some((item) => item.id === handMaterial.id));
@@ -1161,7 +1548,6 @@ test("real Frost Sword frames the target's two discarded cards and prevents dama
     expect(JSON.stringify(publicRoom)).not.toContain(privateSourceCard.id);
     expect(JSON.stringify(publicRoom)).not.toContain(privateTargetCard.id);
 
-    await Promise.all([openPlayer(page, seedData, 0), openPlayer(targetPage, seedData, 1), openPlayer(observerPage, seedData, 2)]);
     const frameEvidence = await Promise.all(viewers.map(async ({ viewerPage, viewerId }) => {
       const handle = await viewerPage.waitForFunction(({ expectedViewerId, expectedEventId, cardIds }) => {
         const display = [...document.querySelectorAll(".public-card-display")]
@@ -1171,19 +1557,55 @@ test("real Frost Sword frames the target's two discarded cards and prevents dama
             && element.dataset.publicCardJourneyCardIds === cardIds.join(",")
             && ["reveal", "move", "parked"].includes(element.dataset.publicCardJourneyPhase));
         if (!display || !journey || !journey.classList.contains("is-public-effect-frame")) return false;
+        const framePanel = journey.querySelector(".public-card-effect-frame-panel");
+        const table = journey.closest(".play-table");
+        const journeyStyle = getComputedStyle(journey);
+        const frameStyle = framePanel ? getComputedStyle(framePanel) : null;
         const frameTitle = journey.querySelector(".public-card-effect-frame-title, .public-card-lust-cost-parked")?.textContent?.trim();
+        const announcement = [...(display?.querySelectorAll("[data-public-card-announcement='true']") ?? [])]
+          .filter((element) => element.dataset.publicCardAnnouncementEventId === expectedEventId);
+        const h4Rect = announcement[0]?.getBoundingClientRect();
+        const frameRect = framePanel?.getBoundingClientRect();
+        const faces = [...(framePanel?.querySelectorAll("[data-public-card-effect-frame-card-id]") ?? [])].map((face) => {
+          const rect = face.getBoundingClientRect();
+          const style = getComputedStyle(face);
+          const intersectionWidth = Math.max(0, Math.min(rect.right, h4Rect?.right ?? 0) - Math.max(rect.left, h4Rect?.left ?? 0));
+          const intersectionHeight = Math.max(0, Math.min(rect.bottom, h4Rect?.bottom ?? 0) - Math.max(rect.top, h4Rect?.top ?? 0));
+          const visibleArea = Math.max(0, rect.width * rect.height - intersectionWidth * intersectionHeight);
+          return {
+            id: face.getAttribute("data-public-card-effect-frame-card-id"),
+            rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height },
+            visible: style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) > 0,
+            visibleArea,
+          };
+        });
         return {
           viewerId: display.dataset.publicCardViewerId,
           eventId: journey.dataset.publicCardJourneyEventId,
           phase: journey.dataset.publicCardJourneyPhase,
+          revealReadiness: journey.dataset.publicCardRevealReadiness ?? null,
+          layoutPending: journey.dataset.publicCardJourneyLayoutPending,
+          layoutStatus: table?.getAttribute("data-public-stage-layout-status"),
+          layoutFailure: table?.getAttribute("data-public-stage-layout-failure"),
+          journeyVisibility: journeyStyle.visibility,
+          journeyOpacity: journeyStyle.opacity,
+          frameVisibility: frameStyle?.visibility ?? null,
+          frameOpacity: frameStyle?.opacity ?? null,
           journeyActorId: journey.dataset.publicCardJourneyActorId,
           frameCount: [...display.querySelectorAll(".public-card-journey-card.is-public-effect-frame")]
             .filter((item) => item.dataset.publicCardJourneyEventId === expectedEventId).length,
           materialCardIds: journey.dataset.publicCardJourneyCardIds,
-          cardFaces: [...journey.querySelectorAll("[data-public-card-effect-frame-card-id]")]
-            .map((face) => face.getAttribute("data-public-card-effect-frame-card-id")),
+          frameMaterialIds: framePanel?.getAttribute("data-public-card-frame-material-card-ids"),
+          cardFaces: faces.map((face) => face.id),
+          faceRects: faces,
+          h4Count: announcement.length,
+          h4Owner: announcement[0]?.dataset.publicH4Owner,
+          h4Rect: h4Rect && { left: h4Rect.left, top: h4Rect.top, right: h4Rect.right, bottom: h4Rect.bottom },
+          frameRect: frameRect && { left: frameRect.left, top: frameRect.top, right: frameRect.right, bottom: frameRect.bottom },
+          h4ZIndex: announcement[0] ? getComputedStyle(announcement[0]).zIndex : null,
+          frameZIndex: getComputedStyle(journey).zIndex,
           title: frameTitle,
-          accessibleLabel: journey.getAttribute("aria-label"),
+          accessibleLabel: display.querySelector('[data-public-card-announcement="true"] b')?.getAttribute("aria-label"),
           announcement: display.querySelector('[data-public-card-announcement="true"]')?.textContent?.trim(),
           viewport: { width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth },
         };
@@ -1197,13 +1619,33 @@ test("real Frost Sword frames the target's two discarded cards and prevents dama
         viewerId, eventId: effectEvent.id, phase: expect.stringMatching(/^(reveal|move|parked)$/),
         journeyActorId: seedData.players[1].id, frameCount: 1,
         materialCardIds: `${handMaterial.id},${equipmentMaterial.id}`,
+        frameMaterialIds: `${handMaterial.id},${equipmentMaterial.id}`,
         cardFaces: [handMaterial.id, equipmentMaterial.id],
-        title: "FROST SWORD · DAMAGE PREVENTED",
+        h4Count: 1,
+        h4Owner: "PublicCardDisplay",
+        title: "FROST SWORD · DISCARD",
         viewport: { width: 390, height: 844, scrollWidth: 390 },
       });
       expect(evidence.accessibleLabel).toContain("FROST USER");
       expect(evidence.accessibleLabel).toContain("FROST TARGET");
-      expect(evidence.announcement).toContain("Attack damage was prevented");
+      expect(evidence.accessibleLabel).toContain("7♣ Dodge");
+      expect(evidence.accessibleLabel).toContain("7♠ Nio Shield");
+      expect(evidence.announcement).toBe(
+        "FROST USER used [Frost Sword] to discard 2 cards from FROST TARGET: [7♣ Dodge] · [7♠ Nio Shield].",
+      );
+      expect(evidence.announcement).not.toContain("prevent");
+      expect(Number(evidence.h4ZIndex)).toBeGreaterThan(Number(evidence.frameZIndex));
+      expect(evidence.h4Rect.bottom).toBeGreaterThan(evidence.h4Rect.top);
+      expect(evidence.h4Rect.bottom).toBeLessThan((await viewerPage.locator(".local-player-dock .console-guidance").evaluate((element) => element.getBoundingClientRect().top)));
+      for (const face of evidence.faceRects) {
+        expect.soft(face.visible, JSON.stringify({ viewerId, phase: evidence.phase, readiness: evidence.revealReadiness,
+          pending: evidence.layoutPending, layoutStatus: evidence.layoutStatus, layoutFailure: evidence.layoutFailure,
+          journeyVisibility: evidence.journeyVisibility, journeyOpacity: evidence.journeyOpacity,
+          frameVisibility: evidence.frameVisibility, frameOpacity: evidence.frameOpacity, face })).toBe(true);
+        expect(face.rect.width).toBeGreaterThan(0);
+        expect(face.rect.height).toBeGreaterThan(0);
+        expect.soft(face.visibleArea).toBeGreaterThan(0, "the upper H4 overlay must leave part of every real CardFace visible");
+      }
       if (privateHandCard) await expect(viewerPage.locator(`[data-hand-card-id="${privateHandCard.id}"]`)).toHaveCount(1);
     }
     for (const { viewerPage, privateHandCard } of viewers) {
@@ -1211,6 +1653,66 @@ test("real Frost Sword frames the target's two discarded cards and prevents dama
       await expect(viewerPage.locator(`[data-hand-card-id="${privateSourceCard.id}"]`)).toHaveCount(0);
       await expect(viewerPage.locator(`[data-hand-card-id="${privateTargetCard.id}"]`)).toHaveCount(0);
     }
+
+    const authoritativeActorView = await view(request, seedData, 0);
+    expect(authoritativeActorView.currentAction).toMatchObject({ kind: "turn", actorId: seedData.players[0].id });
+    expect(authoritativeActorView.currentAction.legalActions).toContain("end_turn");
+    const endRequests = [];
+    page.on("request", (requestEvent) => {
+      if (requestEvent.url() === `${API}/api/rooms` && requestEvent.method() === "POST"
+        && requestEvent.postDataJSON()?.action === "end_turn") endRequests.push(requestEvent);
+    });
+    const endButton = page.getByRole("button", { name: "End", exact: true });
+    await expect(endButton).toBeEnabled();
+    await endButton.click();
+    const confirmationStage = page.locator('.play-table > [data-end-turn-confirmation="true"]');
+    const confirmationGeometry = await confirmationStage.evaluate((stage) => {
+      const rect = (element) => {
+        const value = element.getBoundingClientRect();
+        return { left: value.left, top: value.top, right: value.right, bottom: value.bottom, width: value.width, height: value.height };
+      };
+      const table = stage.closest(".play-table");
+      const panel = stage.querySelector(".end-turn-confirmation-panel");
+      const selectors = [".player-board > .opponent-player-card", ".public-card-display-journey-copy",
+        ".public-card-journey-card[data-public-card-journey-phase='reveal']",
+        ".public-card-journey-card[data-public-card-journey-phase='move']", ".public-activity-chip",
+        "[data-public-activity-chip]", ".visible-countdown", ".stage-system-cluster",
+        ".opponent-inspection-floating-shell", ".local-player-dock", ".local-hand-section", ".turn-controls"];
+      return {
+        ready: stage.getAttribute("data-end-turn-confirmation-ready"),
+        stage: rect(stage), panel: rect(panel), table: rect(table),
+        stageTop: stage.style.top,
+        panelVisibility: getComputedStyle(panel).visibility,
+        fixedH4: (() => { const node = table.querySelector("[data-public-card-announcement-fixed-upper='true']"); return node ? rect(node) : null; })(),
+        blockers: selectors.flatMap((selector) => [...table.querySelectorAll(selector)]
+          .filter((element) => { const style = getComputedStyle(element); return style.display !== "none" && style.visibility !== "hidden"; })
+          .map((element) => ({ selector, rect: rect(element), className: element.className?.toString?.() ?? "" }))),
+      };
+    });
+    await expect(confirmationStage, JSON.stringify(confirmationGeometry))
+      .toHaveAttribute("data-end-turn-confirmation-ready", "true", { timeout: 5_000 });
+    const endDialog = page.getByRole("dialog", { name: "End your Play Phase?" });
+    await expect(endDialog).toBeVisible();
+    expect(endRequests).toHaveLength(0, "the first End tap only opens the existing confirmation");
+    const confirmationLayer = await endDialog.evaluate((element) => ({
+      zIndex: getComputedStyle(element.parentElement).zIndex,
+      buttonHitTarget: document.elementFromPoint(
+        element.querySelector(".end-turn-confirmation__confirm").getBoundingClientRect().left + element.querySelector(".end-turn-confirmation__confirm").getBoundingClientRect().width / 2,
+        element.querySelector(".end-turn-confirmation__confirm").getBoundingClientRect().top + element.querySelector(".end-turn-confirmation__confirm").getBoundingClientRect().height / 2,
+      )?.textContent?.trim(),
+    }));
+    expect(Number(confirmationLayer.zIndex)).toBeGreaterThan(38);
+    expect(confirmationLayer.buttonHitTarget).toContain("Confirm End");
+    const endSubmission = page.waitForResponse((response) => response.url() === `${API}/api/rooms`
+      && response.request().method() === "POST"
+      && response.request().postDataJSON()?.action === "end_turn");
+    await endDialog.getByRole("button", { name: "Confirm End" }).click();
+    const ended = await endSubmission;
+    expect(ended.ok(), await ended.text()).toBeTruthy();
+    expect(endRequests).toHaveLength(1, "Confirm End submits exactly once");
+    const nextTurn = await view(request, seedData, 0);
+    expect(nextTurn).toMatchObject({ phase: "draw", turnSeat: seedData.players[1].seat,
+      currentAction: { actorId: seedData.players[1].id } });
   } finally {
     await targetPage.close();
     await observerPage.close();
@@ -1554,6 +2056,19 @@ test("Serpent Spear presents two real cards as one Attack for actor, target and 
       if (!display || !journey || !publicFramePresent) return false;
       const frameRect = frame?.getBoundingClientRect();
       const announcementRect = announcement?.getBoundingClientRect();
+      const faceRects = [...(frame?.querySelectorAll("[data-public-card-effect-frame-card-id]") ?? [])].map((face) => {
+        const rect = face.getBoundingClientRect();
+        return { width: rect.width, height: rect.height };
+      });
+      const rectanglesOverlap = Boolean(frameRect && announcementRect
+        && announcementRect.left < frameRect.right && announcementRect.right > frameRect.left
+        && announcementRect.top < frameRect.bottom && announcementRect.bottom > frameRect.top);
+      const horizontalGap = frameRect && announcementRect
+        ? Math.max(0, announcementRect.left - frameRect.right, frameRect.left - announcementRect.right) : null;
+      const verticalGap = frameRect && announcementRect
+        ? Math.max(0, announcementRect.top - frameRect.bottom, frameRect.top - announcementRect.bottom) : null;
+      const frameAnnouncementClearance = rectanglesOverlap ? 0
+        : horizontalGap === null || verticalGap === null ? null : Math.hypot(horizontalGap, verticalGap);
       return {
         viewerId: display.dataset.publicCardViewerId,
         rootEventId: journey.dataset.publicCardJourneyEventId,
@@ -1568,11 +2083,12 @@ test("Serpent Spear presents two real cards as one Attack for actor, target and 
         materialCardIds: frame?.dataset.publicCardFrameMaterialCardIds ?? journey.dataset.publicCardJourneyCardIds,
         materialFaces: [...new Set([...journey.querySelectorAll("[data-public-card-effect-frame-card-id]")]
           .map((face) => face.getAttribute("data-public-card-effect-frame-card-id")))],
+        frameWidth: frameRect?.width ?? null,
+        faceRects,
+        frameAnnouncementClearance,
         announcement: announcement?.textContent?.trim() ?? journey.getAttribute("aria-label"),
         announcementCount: announcement ? display.querySelectorAll('[data-public-card-announcement="true"]').length : 1,
-        overlapsAnnouncement: Boolean(frameRect && announcementRect && announcementRect.left < frameRect.right
-          && announcementRect.right > frameRect.left && announcementRect.top < frameRect.bottom
-          && announcementRect.bottom > frameRect.top),
+        overlapsAnnouncement: rectanglesOverlap,
         viewport: { width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth },
       };
     }, { expectedViewerId: viewerId, expectedRootEventId: rootEventId }, { timeout: 12_000 });
@@ -1643,7 +2159,17 @@ test("Serpent Spear presents two real cards as one Attack for actor, target and 
         announcementCount: 1, overlapsAnnouncement: false,
         viewport: { width: 390, height: 844, scrollWidth: 390 },
       });
-      expect(evidence.announcement).toMatch(/two (real )?Hand cards AS Attack/i);
+      expect(evidence.frameWidth).toBeGreaterThanOrEqual(203);
+      expect(evidence.frameWidth).toBeLessThanOrEqual(205);
+      expect(evidence.faceRects).toHaveLength(2);
+      for (const face of evidence.faceRects) {
+        expect(Math.abs(face.width - 90)).toBeLessThanOrEqual(1);
+        expect(Math.abs(face.height - 135)).toBeLessThanOrEqual(1);
+      }
+      expect(evidence.frameAnnouncementClearance).toBeGreaterThanOrEqual(5);
+      expect(evidence.announcement).toContain(`${firstMaterial.rank}${firstMaterial.suit} Peach`);
+      expect(evidence.announcement).toContain(`${secondMaterial.rank}${secondMaterial.suit} Dodge`);
+      expect(evidence.announcement).toMatch(/Serpent Spear to play Attack against DODGE TARGET/i);
     }
 
     const targetView = await view(request, seedData, 1);

@@ -4,6 +4,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { buildActiveSkillSubmission, buildDecisionPresentation, calculateHandCardStep, GameRoom, HERO_ART_BY_ID, HERO_SKILL_EFFECT_IDS, HERO_SKILL_RESPONSE_IDS, hpDisplay, HeroDetailsPreview, HeroInfoDialog, HeroPortrait, HeroSelection, InteractionStage, MandatoryChoiceDialog, normalizeActiveCardSkillSelection, WaitingRoom } from "../app/page.tsx";
+import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
 import { CardPoolDecisionFooter, CardPoolPanel } from "../app/card-pool-panel.tsx";
 import { buildConsoleDecisionDisplay } from "../game/console-decision.ts";
 import { IMPLEMENTED_STANDARD_HERO_IDS, STANDARD_HEROES } from "../game/heroes.ts";
@@ -13,9 +14,22 @@ import { BUILD_SHA } from "../app/build-info.ts";
 
 const card = (id, kind = "Attack") => ({ id, kind, suit: "♠", rank: "A" });
 const gameRoomSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const activeSkillDraftSource = readFileSync(new URL("../app/interaction/active-skill-draft.ts", import.meta.url), "utf8");
+const privateDeckReorderSource = readFileSync(new URL("../app/components/game/choices/private-deck-reorder-dialog.tsx", import.meta.url), "utf8");
+const privateCardDistributionSource = readFileSync(new URL("../app/components/game/choices/private-card-distribution-dialog.tsx", import.meta.url), "utf8");
 const publicCardDisplaySource = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
+const opponentPlayerCardSource = readFileSync(new URL("../app/components/game/opponent-player-card.tsx", import.meta.url), "utf8");
+const localPlayerDockSource = readFileSync(new URL("../app/components/game/local-player-dock.tsx", import.meta.url), "utf8");
+const heroPortraitSource = readFileSync(new URL("../app/components/game/hero-portrait.tsx", import.meta.url), "utf8");
 const globalStyleSource = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
 const sequenceStyleSource = readFileSync(new URL("../app/sequence-overrides.css", import.meta.url), "utf8");
+
+function renderGameRoom(props) {
+  const roomSessionStore = new RoomSessionStore();
+  roomSessionStore.setSession({ roomCode: props.room.code, viewerId: props.room.meId, epoch: 1, active: true });
+  roomSessionStore.publish(props.room);
+  return React.createElement(GameRoom, { ...props, roomSessionStore });
+}
 
 function localDecisionStatusMarkup(html) {
   const start = html.indexOf('<div class="decision-status');
@@ -62,7 +76,7 @@ test("shared pool actions do not relabel specialized non-pool controls", () => {
   assert.match(gameRoomSource, /const responseDeclineLabel = borrowedSwordForcedChoiceActive \? "Give up Weapon" : declineAcceptsDamage \? "TAKE DAMAGE" : sharedNegationWindow \? "Pass" : "Skip";/);
   assert.match(gameRoomSource, /end-turn-confirmation__confirm/);
   assert.match(gameRoomSource, />Confirm End<\/button>/);
-  const stargazingSource = gameRoomSource.slice(gameRoomSource.indexOf("function PrivateDeckReorderDialog"), gameRoomSource.indexOf("function PrivateCardDistributionDialog"));
+  const stargazingSource = privateDeckReorderSource;
   assert.equal((stargazingSource.match(/<CardPoolDecisionFooter/g) ?? []).length, 1);
   assert.match(stargazingSource, /confirmAction=\{\{\s*accessibleLabel: "CONFIRM",\s*disabled: disabled \|\| !complete,\s*onClick: \(\) => onSubmit\(arrangement.top, arrangement.bottom\)/);
   assert.doesNotMatch(stargazingSource, /skipAction=|cancelAction=/);
@@ -76,6 +90,18 @@ test("shared pool actions do not relabel specialized non-pool controls", () => {
   const endTurnEnd = gameRoomSource.indexOf("</BattlefieldChoiceStage>}", endTurnStart);
   assert.ok(endTurnStart >= 0 && endTurnEnd > endTurnStart, "End Turn keeps its own confirmation stage");
   assert.doesNotMatch(gameRoomSource.slice(endTurnStart, endTurnEnd), /CardPoolDecisionFooter/);
+});
+
+test("authorized End confirmation uses the fixed battlefield foreground without placement readiness", () => {
+  const start = gameRoomSource.indexOf("const endTurnConfirmationAuthorized");
+  const end = gameRoomSource.indexOf("const consoleSelection", start);
+  assert.ok(start >= 0 && end > start, "the End confirmation authority block is present");
+  const endConfirmationSource = gameRoomSource.slice(start, end);
+  assert.doesNotMatch(endConfirmationSource, /endTurnConfirmationPlacement|placement-not-ready/);
+  assert.match(gameRoomSource, /data-end-turn-confirmation-placement="fixed-foreground"/);
+  assert.match(sequenceStyleSource, /\.game-shell \.play-table > \.battlefield-choice-stage \{[^}]*top:\s*50%;/s);
+  assert.match(sequenceStyleSource, /\.game-shell \.play-table > \.end-turn-confirmation-stage \{\s*visibility:\s*visible;\s*z-index:\s*40;/);
+  assert.doesNotMatch(sequenceStyleSource, /end-turn-confirmation-stage\[data-end-turn-confirmation-ready="false"\]\s*\{\s*visibility:\s*hidden/);
 });
 
 test("Harvest actor pools use the shared footer while public pools stay action-free", () => {
@@ -142,6 +168,44 @@ test("target card pools preserve five hidden hand positions and paired legal act
   assert.match(pool, /data-action-count="2"/);
   assert.match(pool, /data-pool-action="skip"[^>]*aria-label="Skip Retaliation"[^>]*>Skip<\/button>/);
   assert.match(pool, /data-pool-action="confirm"[^>]*aria-label="Confirm Retaliation selection"[^>]*>Confirm<\/button>/);
+});
+
+test("shared target tabs and public faces follow authorized zones while retaining mixed selections", () => {
+  const eligibleEquipment = card("eligible-weapon", "FrostSword");
+  const pool = renderToStaticMarkup(React.createElement(CardPoolPanel, {
+    title: "FROST SWORD", instruction: "Choose 2 cards to discard", accessibilityLabel: "Frost Sword target card selection",
+    mode: "actor-target-select",
+    publicTarget: { handCount: 2, equipmentCards: [eligibleEquipment, card("unavailable-armor", "NioShield")], judgementCards: [card("lightning", "Lightning")] },
+    zones: [
+      { id: "hand", title: "HAND 2", accessibleName: "Hand", choices: [
+        { type: "concealed-position", opaqueKey: "hand:0", accessibleLabel: "Hidden Hand position 1", position: 0, state: "selected" },
+        { type: "concealed-position", opaqueKey: "hand:1", accessibleLabel: "Hidden Hand position 2", position: 1, state: "available" },
+      ] },
+      { id: "equipment", title: "EQUIPMENT", accessibleName: "Equipment", choices: [
+        { type: "public-card", eligibleKey: "eligible-weapon", publicCardFace: eligibleEquipment, cardName: "Frost Sword", accessibleLabel: "Equipment: Frost Sword", state: "selected" },
+      ] },
+    ],
+    selectionCount: "2 / 2 selected", confirmAccessibleLabel: "Confirm Frost Sword selection", disabled: false, confirmDisabled: false,
+    skipAction: { accessibleLabel: "Skip Frost Sword", disabled: false, onClick: () => {} },
+    onToggle: () => {}, onConfirm: () => {}, onInfo: () => {},
+  }));
+  assert.deepEqual([...pool.matchAll(/role="tab"[^>]*aria-label="([^"]+)"/g)].map((match) => match[1]), ["Hand (2)", "Equipment (1)"]);
+  assert.match(pool, /Selection retained · EQUIPMENT/);
+  assert.match(pool, /2 \/ 2 selected/);
+
+  const equipmentPool = renderToStaticMarkup(React.createElement(CardPoolPanel, {
+    title: "FROST SWORD", instruction: "Choose 2 cards to discard", accessibilityLabel: "Frost Sword target card selection",
+    mode: "actor-target-select",
+    publicTarget: { handCount: 0, equipmentCards: [eligibleEquipment, card("unavailable-armor", "NioShield")], judgementCards: [card("lightning", "Lightning")] },
+    zones: [{ id: "equipment", title: "EQUIPMENT", accessibleName: "Equipment", choices: [
+      { type: "public-card", eligibleKey: "eligible-weapon", publicCardFace: eligibleEquipment, cardName: "Frost Sword", accessibleLabel: "Equipment: Frost Sword", state: "available" },
+    ] }],
+    selectionCount: "0 / 2 selected", confirmAccessibleLabel: "Confirm Frost Sword selection", disabled: false, confirmDisabled: true,
+    onToggle: () => {}, onConfirm: () => {}, onInfo: () => {},
+  }));
+  assert.deepEqual([...equipmentPool.matchAll(/role="tab"[^>]*aria-label="([^"]+)"/g)].map((match) => match[1]), [], "a single populated zone does not add redundant tabs");
+  assert.match(equipmentPool, /data-public-card-id="eligible-weapon"/);
+  assert.doesNotMatch(equipmentPool, /data-public-card-id="(?:unavailable-armor|lightning)"/);
 });
 
 test("pre-game Hero information remains separate from the compact active-game preview", () => {
@@ -265,7 +329,7 @@ test("shared decision presentation keeps turn ownership, action ownership, priva
       transitionEvents: [],
     },
   });
-  const html = renderToStaticMarkup(React.createElement(GameRoom, { room: uxRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const html = renderToStaticMarkup(React.createElement(renderGameRoom, { room: uxRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.ok(html.includes(`data-build-sha="${BUILD_SHA}"`), "the game screen exposes the exact build SHA used for its client bundle");
   assert.match(html, /GitHub Actions SHA/);
   assert.match(html, /Download UX trace/);
@@ -303,7 +367,7 @@ test("shared decision presentation keeps turn ownership, action ownership, priva
     decision: { actorId: "p2", stage: "ATTACK_RESPONSE" },
     localControl: { ...uxRoom.presentationSnapshot.localControl, actorId: "p2", entitled: false },
   };
-  const semanticSeatHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: { ...uxRoom, presentationSnapshot: semanticSeatSnapshot }, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const semanticSeatHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: { ...uxRoom, presentationSnapshot: semanticSeatSnapshot }, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(semanticSeatHtml, /class="[^"]*player-square[^"]*interaction-seat-source[^"]*"[^>]*data-player-anchor="p2"/);
   assert.match(semanticSeatHtml, /class="[^"]*player-square[^"]*interaction-seat-original-target[^"]*"[^>]*data-player-anchor="p2"/);
   assert.match(semanticSeatHtml, /class="[^"]*player-square[^"]*interaction-seat-active-target[^"]*"[^>]*data-player-anchor="p2"/);
@@ -311,8 +375,8 @@ test("shared decision presentation keeps turn ownership, action ownership, priva
   assert.match(semanticSeatHtml, /class="[^"]*player-square[^"]*interaction-seat-decision-actor[^"]*"[^>]*data-player-anchor="p2"/);
   assert.match(semanticSeatHtml, /class="[^"]*player-square[^"]*interaction-seat-active-resolver[^"]*"[^>]*data-player-anchor="p2"/);
   assert.doesNotMatch(semanticSeatHtml, /class="[^"]*player-square[^"]*selected-target[^"]*"[^>]*data-player-anchor="p2"/, "semantic active-target highlighting does not select a gameplay target");
-  assert.match(gameRoomSource, /isSelectedTarget \? "selected-target" : ""/);
-  assert.match(gameRoomSource, /interactionRoles\.isActiveTarget \? "interaction-seat-active-target" : ""/);
+  assert.match(opponentPlayerCardSource, /isSelectedTarget \? "selected-target" : ""/);
+  assert.match(opponentPlayerCardSource, /interactionRoles\.isActiveTarget \? "interaction-seat-active-target" : ""/);
   const localSourceOwnedSnapshot = {
     ...uxRoom.presentationSnapshot,
     stable: { ...uxRoom.presentationSnapshot.stable, decisionActorId: "p1" },
@@ -320,7 +384,7 @@ test("shared decision presentation keeps turn ownership, action ownership, priva
     decision: { actorId: "p1", stage: "ATTACK_RESPONSE" },
     localControl: { ...uxRoom.presentationSnapshot.localControl, actorId: "p1", entitled: true },
   };
-  const localSourceOwnedHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: { ...uxRoom, presentationSnapshot: localSourceOwnedSnapshot }, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const localSourceOwnedHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: { ...uxRoom, presentationSnapshot: localSourceOwnedSnapshot }, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(localSourceOwnedHtml, /<section class="local-player-dock[^"]*interaction-seat-source[^"]*interaction-seat-decision-actor[^"]*interaction-seat-viewer-decision[^"]*"[^>]*data-player-anchor="p1"/, "local source-owned decision preserves source, decision, and viewer roles");
   assert.match(localSourceOwnedHtml, /class="[^"]*player-square[^"]*interaction-seat-original-target[^"]*interaction-seat-active-target[^"]*interaction-seat-current-participant[^"]*interaction-seat-active-resolver[^"]*"[^>]*data-player-anchor="p2"/, "remote target keeps active target, participant, and resolver roles");
   const localSpecialSnapshot = {
@@ -330,7 +394,7 @@ test("shared decision presentation keeps turn ownership, action ownership, priva
     decision: null,
     localControl: { ...uxRoom.presentationSnapshot.localControl, actorId: null, entitled: false },
   };
-  const localSpecialHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: { ...uxRoom, presentationSnapshot: localSpecialSnapshot }, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const localSpecialHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: { ...uxRoom, presentationSnapshot: localSpecialSnapshot }, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(localSpecialHtml, /<section class="local-player-dock[^"]*interaction-seat-active-target[^"]*interaction-seat-current-participant[^"]*"[^>]*data-player-anchor="p1"/, "local active target/current roles remain public without a decision actor");
   assert.doesNotMatch(localSpecialHtml, /<section class="local-player-dock[^"]*interaction-seat-decision-actor/, "SPECIAL does not invent a local decision role");
   const localOverlapSnapshot = {
@@ -340,14 +404,14 @@ test("shared decision presentation keeps turn ownership, action ownership, priva
     decision: { actorId: "p1", stage: "ATTACK_RESPONSE" },
     localControl: { ...uxRoom.presentationSnapshot.localControl, actorId: "p1", entitled: true },
   };
-  const localOverlapHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: { ...uxRoom, presentationSnapshot: localOverlapSnapshot }, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const localOverlapHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: { ...uxRoom, presentationSnapshot: localOverlapSnapshot }, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(localOverlapHtml, /<section class="local-player-dock[^"]*interaction-seat-source[^"]*interaction-seat-original-target[^"]*interaction-seat-active-target[^"]*interaction-seat-current-participant[^"]*interaction-seat-decision-actor[^"]*interaction-seat-active-resolver[^"]*interaction-seat-viewer-decision[^"]*"[^>]*data-player-anchor="p1"/, "local overlapping roles remain simultaneous");
-  const legacyMismatchHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: { ...uxRoom, actionPlayerId: "p2", actionReason: "legacy owner", isMyAction: false, currentAction: { ...uxRoom.currentAction, actorId: "p2", reason: "legacy action" } }, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const legacyMismatchHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: { ...uxRoom, actionPlayerId: "p2", actionReason: "legacy owner", isMyAction: false, currentAction: { ...uxRoom.currentAction, actorId: "p2", reason: "legacy action" } }, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(legacyMismatchHtml, /<small>DECISION OWNER<\/small><b>Lü Bu · YOU<\/b>/, "active status ownership comes from PresentationClientView");
   assert.doesNotMatch(legacyMismatchHtml, /<small>DECISION OWNER<\/small><b>Zhao Yun/, "legacy action owner cannot replace the public decision actor");
   assert.match(html, /YOUR DECISION/);
   assert.match(html, /Lü Bu/);
-  const restHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: { ...uxRoom, presentationSnapshot: null }, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const restHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: { ...uxRoom, presentationSnapshot: null }, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.equal((restHtml.match(/class="interaction-stage"/g) ?? []).length, 0, "REST renders no Interaction Stage");
   assert.equal((restHtml.match(/data-player-anchor="/g) ?? []).length, 2, "REST hides semantic focus without collapsing topology");
   assert.equal((restHtml.match(/class="local-player-dock/g) ?? []).length, 1, "REST retains one local dock");
@@ -420,11 +484,11 @@ test("local operation console composes one authority-first decision display", ()
 });
 
 test("Legacy distribution keeps private cards static and labels recipients by hero", () => {
-  assert.match(gameRoomSource, /function PrivateCardDistributionDialog[\s\S]*Choose a hero[\s\S]*players\.map\(\(player\) => <option value=\{player\.id\} key=\{player\.id\}>\{heroName\(player\.hero\)\}<\/option>/);
-  assert.match(gameRoomSource, /<div className="legacy-distribution-card"[\s\S]*<CardFace card=\{card\} \/>/, "Legacy uses the real CardFace artwork");
+  assert.match(privateCardDistributionSource, /function PrivateCardDistributionDialog[\s\S]*Choose a hero[\s\S]*players\.map\(\(player\) => <option value=\{player\.id\} key=\{player\.id\}>\{heroName\(player\.hero\)\}<\/option>/);
+  assert.match(privateCardDistributionSource, /<div className="legacy-distribution-card"[\s\S]*<CardFace card=\{card\} \/>/, "Legacy uses the real CardFace artwork");
   assert.match(globalStyleSource, /\.legacy-distribution-card \.played-card\{animation:none;opacity:1;transform:none\}/, "Legacy cards do not use the temporary fade/flight animation");
-  assert.doesNotMatch(gameRoomSource, /<option value=\{player\.id\} key=\{player\.id\}>\{player\.name\}<\/option>/, "Legacy does not expose player names in recipient choices");
-  assert.match(gameRoomSource, /function PrivateCardDistributionDialog[\s\S]*<CardPoolDecisionFooter[^>]*selectionCount=\{`\$\{assignedCount\} \/ \$\{cards\.length\} assigned`\}[^>]*confirmAction=\{\{ accessibleLabel: "Confirm card distribution"/);
+  assert.doesNotMatch(privateCardDistributionSource, /<option value=\{player\.id\} key=\{player\.id\}>\{player\.name\}<\/option>/, "Legacy does not expose player names in recipient choices");
+  assert.match(privateCardDistributionSource, /function PrivateCardDistributionDialog[\s\S]*<CardPoolDecisionFooter[^>]*selectionCount=\{`\$\{assignedCount\} \/ \$\{cards\.length\} assigned`\}[^>]*confirmAction=\{\{ accessibleLabel: "Confirm card distribution"/);
 });
 
 test("retired public combat stage is absent while the proven Dying handoff remains", () => {
@@ -580,7 +644,7 @@ test("hero selection shows the effective viewer's private role", () => {
   assert.ok(zhangLiao && zhouYu);
   const zhangLiaoHtml = renderToStaticMarkup(React.createElement(HeroSelection, { room: { ...room, myHeroOptions: [zhangLiao] }, busy: false, error: "", onChoose: () => {}, onLeave: () => {} }));
   const zhouYuHtml = renderToStaticMarkup(React.createElement(HeroSelection, { room: { ...room, myHeroOptions: [zhouYu] }, busy: false, error: "", onChoose: () => {}, onLeave: () => {} }));
-  assert.match(gameRoomSource, /"zhang-liao": "\/hero-zhang-liao\.jpg"/);
+  assert.match(heroPortraitSource, /"zhang-liao": "\/hero-zhang-liao\.jpg"/);
   assert.match(zhangLiaoHtml, /data-hero-art-id="zhang-liao"/);
   const zhangFei = STANDARD_HEROES.find((hero) => hero.id === "zhang-fei");
   const zhenJi = STANDARD_HEROES.find((hero) => hero.id === "zhen-ji");
@@ -694,7 +758,7 @@ test("UI-11 keeps one local dock and stable opponent anchors across supported pl
   for (const playerCount of [2, 3, 4, 5, 6, 8, 10]) {
     const room = responsiveTopologyRoom({ playerCount });
     assert.ok(room, `${playerCount}-player fixture normalizes`);
-    const html = renderToStaticMarkup(React.createElement(GameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+    const html = renderToStaticMarkup(React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
     const boardStart = html.indexOf('<div class="player-board"');
     const dockStart = html.indexOf('<section class="local-player-dock');
     assert.ok(boardStart >= 0 && dockStart > boardStart, `${playerCount}-player markup has a board before the dock`);
@@ -724,7 +788,7 @@ test("UI-11 keeps one local dock and stable opponent anchors across supported pl
 test("UI-11 preserves hand rail and one footer console for one, five, and ten cards", () => {
   for (const handSize of [1, 5, 10]) {
     const room = responsiveTopologyRoom({ playerCount: 4, handSize });
-    const html = renderToStaticMarkup(React.createElement(GameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+    const html = renderToStaticMarkup(React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
     assert.equal((html.match(/data-hand-card-id="/g) ?? []).length, handSize, `${handSize}-card hand preserves each physical card`);
     assert.equal((html.match(/class="local-hand-section"/g) ?? []).length, 1);
     assert.equal((html.match(/class="local-hand-rail"/g) ?? []).length, 1);
@@ -751,7 +815,7 @@ test("the local player dock replaces the self battlefield square and follows Qui
   };
   const room = normalizeRoomData(payload);
   assert.ok(room);
-  const html = renderToStaticMarkup(React.createElement(GameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const html = renderToStaticMarkup(React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.equal((html.match(/class="player-square opponent-player-card/g) ?? []).length, 3, "a four-player board renders only the three opponents");
   assert.equal((html.match(/data-player-anchor="/g) ?? []).length, 4, "every visible player has one authoritative DOM anchor");
   assert.match(html, /class="local-player-dock\s*"[^>]*data-player-anchor="p1"/);
@@ -777,7 +841,7 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.match(sequenceStyleSource, /\.opponent-hero-portrait \{[\s\S]*height: 100% !important;/, "opponent artwork fills the hero region");
   assert.match(sequenceStyleSource, /\.opponent-hero-portrait \.hero-art-image \{[^}]*object-fit: cover; object-position: center top;/, "opponent artwork uses cover framing");
   assert.doesNotMatch(globalStyleSource, /\.player-square-target \.player-square-portrait \{[^}]*height: clamp\(44px, 8vw, 92px\)/, "opponent portraits do not regress to the shallow mobile rule");
-  assert.match(gameRoomSource, /<HeroPortrait hero=\{playerHero\} \/>/, "opponents use the shared HeroPortrait renderer");
+  assert.match(opponentPlayerCardSource, /<HeroPortrait hero=\{playerHero\} \/>/, "opponents use the shared HeroPortrait renderer");
   assert.match(html, /class="local-hero-card"[\s\S]*class="local-hero-portrait"[^>]*data-hero-id="cao-cao"[\s\S]*<\/button><div class="local-hero-identity-footer" aria-label="Your role and health"><span class="local-hero-role" aria-label="Role: Lord">Lord<\/span><span class="local-hero-hp" aria-label="HP 4 of 4">HP 4\/4<\/span><\/div>/, "local identity footer follows the genuine portrait and keeps role before numeric HP");
   assert.doesNotMatch(html, /class="local-hero-overlay"|class="local-hero-hearts"/, "local artwork has no identity overlay or heart markers");
   assert.equal(hpDisplay(5), "♥♥♥♥♥");
@@ -787,7 +851,7 @@ test("the local player dock replaces the self battlefield square and follows Qui
   for (const [current, max] of [[5, 5], [4, 5], [1, 5], [4, 4], [3, 4]]) {
     const hpRoom = normalizeRoomData({ ...payload, code: `DOCK-HP-${current}-${max}`, players: players.map((player) => player.id === "p1" ? { ...player, hp: current, maxHp: max } : player) });
     assert.ok(hpRoom);
-    const hpHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: hpRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+    const hpHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: hpRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
     assert.match(hpHtml, new RegExp(`class="local-hero-identity-footer"[\\s\\S]*class="local-hero-hp" aria-label="HP ${current} of ${max}">HP ${current}/${max}<\\/span>`), `${current}/${max} renders the authoritative numeric HP in the external footer`);
     assert.doesNotMatch(hpHtml, /class="local-hero-hearts"/, "numeric HP does not duplicate decorative hearts");
   }
@@ -811,7 +875,7 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.doesNotMatch(html, /class="local-zone-panel"/);
   const emptyRoom = normalizeRoomData({ ...payload, code: "DOCK-EMPTY", players: players.map((player) => player.id === "p1" ? { ...player, equipmentCards: [], judgementCards: [] } : player) });
   assert.ok(emptyRoom);
-  const emptyHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: emptyRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const emptyHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: emptyRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.equal((emptyHtml.match(/class="local-zone-empty-label"/g) ?? []).length, 4, "empty equipment slots retain all four labels");
   assert.doesNotMatch(emptyHtml, />\+<\/span>/, "empty equipment slots do not render a plus placeholder");
   assert.equal((emptyHtml.match(/class="local-judgement-cards local-judgement-overlay"/g) ?? []).length, 0, "an empty local Judgement zone consumes no overlay");
@@ -823,7 +887,7 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.match(html, /data-slot="armor"[^>]*aria-label="Armour slot"/);
   assert.match(html, /class="local-judgement-cards local-judgement-overlay"[^>]*data-judgement-layout="pending"/);
   assert.equal((html.match(/class="local-judgement-card-slot"/g) ?? []).length, 2, "Judgement renders only its two actual cards");
-  assert.match(gameRoomSource, /const judgementCardLayout = useMemo[\s\S]*Math\.max\(12, naturalStep\)/, "Judgement spacing overlaps dynamically");
+  assert.match(localPlayerDockSource, /const judgementCardLayout = useMemo[\s\S]*Math\.max\(12, naturalStep\)/, "Judgement spacing overlaps dynamically");
   assert.doesNotMatch(sequenceStyleSource, /local-judgement-stack \.local-zone-card:nth-child/);
   assert.match(html, /aria-label="View Blue Steel Sword details"/); assert.match(html, /aria-label="Explain Lightning"/);
   assert.match(html, /data-equipment-id="weapon"[\s\S]*class="played-card bluesteelsword black-suit/);
@@ -837,7 +901,7 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.match(html, /class="opponent-judgement-status" data-judgement-owner-id="p3"[\s\S]*data-judgement-id="opponent-judgement"/, "the real owner carries the Judgement marker inside the status bar");
   assert.doesNotMatch(html, /class="opponent-judgement-zone"|class="mini-zone-card judgement-mini"/, "no detached full-card Judgement rail remains on opponent Seats");
   assert.doesNotMatch(html, /class="opponent-card-zones"/, "the old portrait-overlay zone wrapper is removed");
-  assert.match(gameRoomSource, /const renderZoneCard[\s\S]*<CardFace card=\{card\}/, "local zones reuse the shared card artwork renderer");
+  assert.match(localPlayerDockSource, /const renderZoneCard[\s\S]*<CardFace card=\{card\}/, "local zones reuse the shared card artwork renderer");
   assert.match(html, /class="local-hand"/); assert.match(html, /class="local-hand-rail"/);
   assert.equal((html.match(/class="local-hand-section"/g) ?? []).length, 1, "the hand is a distinct dock layout region");
   assert.equal((html.match(/class="turn-controls"/g) ?? []).length, 1, "the action row is a distinct dock layout region");
@@ -873,7 +937,7 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.match(html, /title="After you take damage, you may obtain the card that caused damage on you\."/);
   assert.doesNotMatch(html, /private-opponent-card/);
   assert.doesNotMatch(gameRoomSource, /function TableResolutionSequence|player-played-cards|table-played-card/, "the retired centre/settled-card renderer has no production owner");
-  assert.match(gameRoomSource, /function PublicEquipmentCardTransition/);
+  assert.doesNotMatch(gameRoomSource, /function PublicEquipmentCardTransition/, "equipment has no duplicate physical-transition renderer");
   assert.match(gameRoomSource, /function PublicJudgementCardTransition/);
   assert.match(gameRoomSource, /function PublicDiscardCardTransition/);
   assert.match(gameRoomSource, /function PublicHandRevealCardTransition/);
@@ -881,7 +945,7 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.doesNotMatch(publicCardDisplaySource, /static-fallback|public-card-display-static-card/, "public CardFace display fails closed without a typed Journey owner");
   assert.doesNotMatch(globalStyleSource, /player-played-cards|table-played-card|public-card-display-static-card|activeCardJourney|sequenceCardsToDiscard/);
   assert.doesNotMatch(sequenceStyleSource, /player-played-cards|table-played-card|sequenceCardToOwner|sequenceCardsToDiscard/);
-  assert.match(sequenceStyleSource, /\.active-table-reveal\.equipment-flight/);
+  assert.doesNotMatch(sequenceStyleSource, /equipment-flight|--equipment-[xy]/, "the retired equipment-only flight animation and coordinates are deleted");
   assert.match(sequenceStyleSource, /\.active-table-reveal\.judgement-flight/);
   assert.match(sequenceStyleSource, /\.active-table-reveal\.direct-discard/);
   assert.match(sequenceStyleSource, /\.active-table-reveal\.public-hand-transfer/);
@@ -909,9 +973,9 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.match(sequenceStyleSource, /\.local-hero-anchor\s*\{[^}]*position: relative;[^}]*overflow: visible;/);
   assert.match(sequenceStyleSource, /\.local-judgement-overlay\s*\{[^}]*position: absolute;[^}]*pointer-events: none;/);
   assert.match(sequenceStyleSource, /\.local-judgement-card-slot \.local-zone-card\s*\{\s*pointer-events: auto;/, "only the card controls receive pointer input over the portrait");
-  assert.match(gameRoomSource, /judgementCardLayout\.step - judgementCardWidth/);
-  assert.match(gameRoomSource, /hiddenCardIds\.has\(card\.id\)/, "in-flight Judgement cards retain their existing hidden-card behavior");
-  assert.doesNotMatch(gameRoomSource, /judgementCardLayout\.step - 34/);
+  assert.match(localPlayerDockSource, /judgementCardLayout\.step - judgementCardWidth/);
+  assert.match(localPlayerDockSource, /hiddenCardIds\.has\(card\.id\)/, "in-flight Judgement cards retain their existing hidden-card behavior");
+  assert.doesNotMatch(localPlayerDockSource, /judgementCardLayout\.step - 34/);
   assert.match(sequenceStyleSource, /\.local-hand-section\s*\{[\s\S]*height: var\(--hand-panel-height\)[\s\S]*padding: var\(--hand-top-inset\) 4px var\(--hand-bottom-gutter\)/);
   const handViewportRule = sequenceStyleSource.match(/^\.local-hand-rail\s*\{([^}]*)\}/m)?.[1] ?? "";
   assert.match(handViewportRule, /top: calc\(-1 \* var\(--hand-lift-clearance\)\)/);
@@ -967,10 +1031,10 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.match(sequenceStyleSource, /player-square-3 \{[\s\S]*right: var\(--opponent-seat-x\);[\s\S]*top: var\(--side-seat-y\)/, "right opponent mirrors the left seat");
   assert.match(sequenceStyleSource, /\.game-shell \.play-center \{[\s\S]*top: clamp\(290px, 66%, 520px\)/, "nonvisual discard flights keep their lower-middle anchor");
   assert.match(sequenceStyleSource, /\.game-shell \.play-center > \.draw-stack,[\s\S]*?\.game-shell \.play-center > \.discard-stack \{[^}]*width: 1px;[^}]*height: 1px;[^}]*opacity: 0;[^}]*pointer-events: none;/, "Deck/Discard geometry targets are tiny, invisible and noninteractive");
-  assert.match(gameRoomSource, /className="opponent-equipment-summary"[\s\S]*\{equipmentSummary\}/, "opponent equipment is summarized by its public slots");
-  assert.match(gameRoomSource, /className="opponent-equipment-slot is-empty" data-slot=\{key\} data-player-equipment-slot-owner=\{player\.id\} data-occupied="false" aria-hidden="true"/, "empty public Equipment positions keep a real owner-slot anchor without rendering fake equipped art");
-  assert.match(gameRoomSource, /className="opponent-equipment-indicator" data-slot=\{key\} data-equipment-id=\{equipment\.id\} data-card-kind=\{equipment\.kind\} role="img"/, "equipment indicators retain the projected physical card identity and slot");
-  assert.match(gameRoomSource, /function OpponentEquipmentGlyph/, "each equipment slot has its own compact visual glyph");
+  assert.match(opponentPlayerCardSource, /className="opponent-equipment-summary"[\s\S]*\{equipmentSummary\}/, "opponent equipment is summarized by its public slots");
+  assert.match(opponentPlayerCardSource, /className="opponent-equipment-slot is-empty" data-slot=\{key\} data-player-equipment-slot-owner=\{player\.id\} data-occupied="false" aria-hidden="true"/, "empty public Equipment positions keep a real owner-slot anchor without rendering fake equipped art");
+  assert.match(opponentPlayerCardSource, /className="opponent-equipment-indicator" data-slot=\{key\} data-equipment-id=\{equipment\.id\} data-card-kind=\{equipment\.kind\} role="img"/, "equipment indicators retain the projected physical card identity and slot");
+  assert.match(opponentPlayerCardSource, /function OpponentEquipmentGlyph/, "each equipment slot has its own compact visual glyph");
   assert.match(sequenceStyleSource, /UX2 §10\.8\.2\.2 H2-G1[\s\S]*?\.game-shell \.player-board \.opponent-status-equipment-strip\s*\{[\s\S]*?flex: 0 0 20px[\s\S]*?data-seat-topology="side-column"[\s\S]*?\.opponent-status-equipment-strip\s*\{[\s\S]*?flex-basis: 18px/, "the final seat rules use a compact shared HP/equipment band at both top and side seats");
   assert.match(sequenceStyleSource, /\.opponent-seat-inspect-button\s*\{[\s\S]*?height: 44px[\s\S]*?background: transparent[\s\S]*?pointer-events: auto/, "target selection keeps a transparent 44px name-band Inspector hit target without a painted icon");
   assert.match(sequenceStyleSource, /\.opponent-hero-card\.is-targeting-with-seat-inspector \.opponent-hero-target\s*\{[\s\S]*?inset: 0 0 var\(--opponent-seat-inspect-portrait-reserve, 24px\)/, "legal portrait target ends before the independent Inspector hit region");
@@ -978,7 +1042,7 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.match(sequenceStyleSource, /\.opponent-judgement-status[\s\S]*\.opponent-judgement-indicators[\s\S]*display: flex/, "Judgement markers use the shared status band");
   assert.match(sequenceStyleSource, /@container opponent-status \(max-width: 82px\)[\s\S]*\.opponent-judgement-overflow \{ display: grid; \}/, "narrow Seats retain a bounded count summary");
   assert.match(gameRoomSource, /const \[expandedOpponentId, setExpandedOpponentId\] = useState<string \| null>\(null\)/, "inspection is presentation-local state");
-  assert.match(gameRoomSource, /targetSelectionActive \? onTarget\(trigger\) : onInspect\(trigger\)/, "target selection takes priority over inspection while inspection retains its opener for focus return");
+  assert.match(opponentPlayerCardSource, /targetSelectionActive \? onTarget\(trigger\) : onInspect\(trigger\)/, "target selection takes priority over inspection while inspection retains its opener for focus return");
   // Inspect placement, projected public details, and concealed-hand redaction are behavior-tested in tests/browser/opponent-inspect-hero-focus.spec.mjs.
   // The seat Hero-info click behavior is also tested in tests/browser/opponent-inspect-hero-focus.spec.mjs.
   assert.match(sequenceStyleSource, /\.opponent-inspection-card \{[\s\S]*aspect-ratio: 2 \/ 3;/, "expanded public cards preserve aspect ratio");
@@ -986,7 +1050,7 @@ test("the local player dock replaces the self battlefield square and follows Qui
 
   const switched = normalizeRoomData({ ...payload, code: "DOCK2", meId: "p3", myRole: "Loyalist", myHand: [card("switched-hand", "Dodge")], actionPlayerId: "p3", currentAction: { ...payload.currentAction, actorId: "p3" } });
   assert.ok(switched);
-  const switchedHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: switched, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const switchedHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: switched, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.equal((switchedHtml.match(/class="player-square opponent-player-card/g) ?? []).length, 3, "switching the controlled seat keeps three opponents on the board");
   assert.match(switchedHtml, /data-hero-id="zhang-fei"/);
   assert.match(switchedHtml, /class="local-hero-identity-footer"[\s\S]*class="local-hero-role" aria-label="Role: Loyalist">Loyalist<\/span>/, "TEST SWITCH updates the private role footer for the controlled viewer");
@@ -1019,21 +1083,26 @@ test("Zhou Yu renders Sowing Distrust from its projected semantic capability", (
   };
   const room = normalizeRoomData(payload);
   assert.ok(room);
-  const html = renderToStaticMarkup(React.createElement(GameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const html = renderToStaticMarkup(React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(html, />Heroic<\/button>/, "metadata-backed Heroic remains rendered");
   const fanjianButton = html.match(/<button[^>]*aria-label="Sowing Distrust"[^>]*>Sowing Distrust<\/button>/)?.[0];
   assert.ok(fanjianButton, "metadata-backed Sowing Distrust is rendered");
   assert.doesNotMatch(fanjianButton, /disabled=""/, "Sowing Distrust is enabled when zhou_yu_fanjian is projected");
   assert.match(html, /data-player-anchor="p2"/, "the projected eligible opponent is rendered");
   assert.match(gameRoomSource, /activeSkillTargetMode && activeSkillTargetIds\.includes\(player\.id\)/, "activated semantic target skills make projected opponents selectable across phases");
-  assert.match(gameRoomSource, /togglePrecommitDraftTarget\(state, activeSkillScope, playerId, activeSkillTargetIds, max\)/,
-    "active target selection uses the shared scoped toggle with projected eligibility");
-  assert.match(gameRoomSource, /onAction\("trigger", activeSkillSubmission\)/, "active skills use the generic trigger action");
-  assert.match(gameRoomSource, /activeSkillSubmission =[\s\S]*?providerId: activeSkillOption\.effectId[\s\S]*(?:targetIds: activeSkillSelectedTargetIds|targetId: activeSkillTargetId)/, "the generic trigger payload carries providerId and the selected target field");
+  assert.match(gameRoomSource, /activeSkillDraftController\.toggleTarget\(playerId\)/,
+    "GameRoom delegates target selection to the active skill draft owner");
+  assert.match(activeSkillDraftSource, /togglePrecommitDraftTarget\(state, activeSkillScope, targetId, activeSkillTargetIds, activeSkillTargetMax\)/,
+    "the active skill controller uses the shared scoped toggle with projected eligibility");
+  assert.match(gameRoomSource, /onAction\("trigger", submission\)/, "active skills use the generic trigger action");
+  assert.match(activeSkillDraftSource, /const targetIds = state\.targetIds\.filter\(\(id\) => selection\.targetIds\.includes\(id\)\)/,
+    "the active skill submission preserves the selected order while filtering to projected target IDs");
+  assert.match(activeSkillDraftSource, /return \{ providerId: effectId, cardIds, \.\.\.\(targetIds\.length > 1 \? \{ targetIds \}/,
+    "the generic trigger payload carries the provider and ordered target selection");
 
   const unavailableRoom = normalizeRoomData({ ...payload, code: "FANJIAN-UI-OFF", currentAction: { ...payload.currentAction, triggerOptions: [] } });
   assert.ok(unavailableRoom);
-  const unavailableHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: unavailableRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const unavailableHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: unavailableRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   const unavailableButton = unavailableHtml.match(/<button[^>]*aria-label="Sowing Distrust"[^>]*>Sowing Distrust<\/button>/)?.[0];
   assert.ok(unavailableButton, "Sowing Distrust remains visible when unavailable");
   assert.match(unavailableButton, /disabled=""/, "Sowing Distrust is disabled without its projected capability");
@@ -1049,7 +1118,7 @@ test("normalized malformed and unknown response states render safely", () => {
     pendingGroup: null, pendingNegation: null, pendingHarvest: { kind: "harvest", revealed: [null, card("revealed")], choices: null }, pendingTargetCard: null, pendingDying: null,
   });
   assert.ok(room);
-  const html = renderToStaticMarkup(React.createElement(GameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const html = renderToStaticMarkup(React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(html, /aria-label="System menu"/);
   assert.doesNotMatch(html, /class="game-exit"/);
   assert.match(html, /class="local-player-dock\s*"/);
@@ -1066,22 +1135,32 @@ test("normalized malformed and unknown response states render safely", () => {
   const choiceSelection = { type: "choice", choices: [{ id: "discard_two", label: "Discard exactly 2 cards from your hand" }, { id: "take_damage", label: "Take 1 damage from Xiahou Dun" }], eligibleHandKeys: ["hand:0", "hand:1"], cardCountByChoice: { discard_two: 2 } };
   const ganglieHand = [{ ...card("ganglie-dodge", "Dodge"), suit: "♠", rank: "7" }, { ...card("ganglie-peach", "Peach"), suit: "♥", rank: "Q" }];
   const ganglieChoiceHtml = renderToStaticMarkup(React.createElement(MandatoryChoiceDialog, { option: { effectId: "xiahou_dun_ganglie", label: "Stauchness", description: "The Judgement is not a Heart. Choose one: discard exactly 2 cards from your hand, or take 1 damage from Xiahou Dun. Equipment and Judgement Zone cards cannot be discarded for this choice.", allowDecline: false, selection: choiceSelection }, selection: choiceSelection, hand: ganglieHand, selectedChoice: "", selectedKeys: [], disabled: false, error: "", onChoice: () => {}, onToggle: () => {}, onConfirm: () => {} }));
-  assert.match(ganglieChoiceHtml, /The Judgement is not a Heart/);
-  assert.match(ganglieChoiceHtml, /Discard exactly 2 cards from your hand/);
+  assert.match(ganglieChoiceHtml, /class="battlefield-choice-stage game-event-stage harvest-choice-stage stauchness-choice-stage"/);
+  assert.match(ganglieChoiceHtml, />STAUCHNESS<\/b>/);
+  assert.match(ganglieChoiceHtml, />Choose one\.<\/span>/);
+  assert.doesNotMatch(ganglieChoiceHtml, /The Judgement is not a Heart|Equipment and Judgement Zone cards cannot/);
+  assert.match(ganglieChoiceHtml, />Discard 2 Hand cards<\/button>/);
   assert.match(ganglieChoiceHtml, /Take 1 damage from Xiahou Dun/);
+  assert.match(ganglieChoiceHtml, /aria-label="Confirm Stauchness choice"[^>]*>Confirm<\/button>/);
+  assert.doesNotMatch(ganglieChoiceHtml, />Confirm choice<\/button>|>Skip<\/button>|>Cancel<\/button>/);
+  assert.doesNotMatch(ganglieChoiceHtml, /Hand cards only\.|Swipe to see all hand cards|stauchness-choice-card-row/);
+  const takeDamageOnlySelection = { type: "choice", choices: [{ id: "take_damage", label: "Take 1 damage from Xiahou Dun" }], eligibleHandKeys: [] };
+  const takeDamageOnlyHtml = renderToStaticMarkup(React.createElement(MandatoryChoiceDialog, {
+    option: { effectId: "xiahou_dun_ganglie", label: "Stauchness", description: "The Judgement is not a Heart. Choose one.", allowDecline: false, selection: takeDamageOnlySelection },
+    selection: takeDamageOnlySelection, hand: [], selectedChoice: "", selectedKeys: [], disabled: false, error: "", onChoice: () => {}, onToggle: () => {}, onConfirm: () => {},
+  }));
+  assert.match(takeDamageOnlyHtml, />Take 1 damage from Xiahou Dun<\/button>/);
+  assert.doesNotMatch(takeDamageOnlyHtml, /Discard 2 Hand cards/);
+  assert.match(takeDamageOnlyHtml, /aria-label="Confirm Stauchness choice"[^>]*disabled[^>]*>Confirm<\/button>/);
   const ganglieDiscardChoiceHtml = renderToStaticMarkup(React.createElement(MandatoryChoiceDialog, {
     option: { effectId: "xiahou_dun_ganglie", label: "Stauchness", description: "The Judgement is not a Heart. Choose one: discard exactly 2 cards from your hand, or take 1 damage from Xiahou Dun. Equipment and Judgement Zone cards cannot be discarded for this choice.", allowDecline: false, selection: choiceSelection }, selection: choiceSelection, hand: ganglieHand, selectedChoice: "discard_two", selectedKeys: ["hand:0", "hand:1"], disabled: false, error: "",
     onChoice: () => {}, onToggle: () => {}, onConfirm: () => {},
   }));
-  assert.match(ganglieDiscardChoiceHtml, /class="played-card dodge black-suit/);
-  assert.match(ganglieDiscardChoiceHtml, /class="played-card peach red-suit/);
-  assert.match(ganglieDiscardChoiceHtml, />Dodge<\//);
-  assert.match(ganglieDiscardChoiceHtml, />Peach<\//);
-  assert.match(ganglieDiscardChoiceHtml, /7<small class="card-rank-suit-glyph">♠<\/small>/);
-  assert.match(ganglieDiscardChoiceHtml, /Q<small class="card-rank-suit-glyph">♥<\/small>/);
-  assert.match(ganglieDiscardChoiceHtml, /♠/);
-  assert.match(ganglieDiscardChoiceHtml, /♥/);
-  assert.equal((ganglieDiscardChoiceHtml.match(/class="target-card-picker-card selected/g) ?? []).length, 2, "Stauchness allows exactly the two eligible hand cards to be selected");
+  assert.doesNotMatch(ganglieDiscardChoiceHtml, /stauchness-choice-card-row|Hand cards only\.|Swipe to see all hand cards/);
+  assert.doesNotMatch(ganglieDiscardChoiceHtml, />Dodge<|>Peach<|ganglie-dodge|ganglie-peach/,
+    "the Stauchness dialog does not duplicate or expose private Hand faces");
+  assert.match(ganglieDiscardChoiceHtml, /2 \/ 2 selected/);
+  assert.match(ganglieDiscardChoiceHtml, /aria-label="Confirm Stauchness card choice"[^>]*>Confirm<\/button>/);
   assert.doesNotMatch(ganglieDiscardChoiceHtml, /Hidden hand card|concealed-card|>\?<\/span>/);
   assert.match(html, /Attack/);
   assert.match(html, /class="game-card attack black-suit/);
@@ -1096,7 +1175,7 @@ test("normalized malformed and unknown response states render safely", () => {
     pendingAttack: null, pendingGreenDragon: null, pendingRockCleaving: null, pendingFrostSword: null, pendingDuel: null, pendingGroup: null, pendingNegation: null, pendingHarvest: null, pendingTargetCard: null, pendingDying: null,
   });
   assert.ok(waitingRoom);
-  const waitingHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: waitingRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const waitingHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: waitingRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(waitingHtml, /class="play-center" aria-hidden="true"><div class="draw-stack" data-draw-anchor="true"><\/div><div class="discard-stack" data-discard-anchor="true"><\/div><\/div>/, "an empty discard pile retains only its nonvisual flight anchor");
   assert.doesNotMatch(waitingHtml, /Skip · take 1 damage/);
   assert.match(waitingHtml, /Waiting for the latest response state/);
@@ -1107,7 +1186,7 @@ test("normalized malformed and unknown response states render safely", () => {
     myHand: [card("longdan-dodge", "Dodge"), card("longdan-attack", "Attack")], turnSeat: 0, phase: "play", deckCount: 20, discardTop: null, log: [], timeline: [], isMyTurn: true, actionPlayerId: "p1", actionReason: "Play cards", isMyAction: true,
     currentAction: { version: 3, kind: "turn", actorId: "p1", deadline: 0, reason: "Play cards", legalActions: ["play_card"], canDeclareAttack: true, playPhaseActions: [{ cardId: "longdan-dodge", canPlayAs: "attack" }] },
   });
-  const longdanPlayHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: longdanPlayRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const longdanPlayHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: longdanPlayRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(longdanPlayHtml, />Braveheart<\/button>/);
   assert.match(longdanPlayHtml, /class="game-card dodge black-suit/);
 
@@ -1117,7 +1196,7 @@ test("normalized malformed and unknown response states render safely", () => {
     myHand: [card("longdan-response-attack", "Attack"), card("longdan-response-dodge", "Dodge")], turnSeat: null, phase: "response", deckCount: 20, discardTop: null, log: [], timeline: [], isMyTurn: false, actionPlayerId: "p1", actionReason: "Dodge or take damage", isMyAction: true,
     pending: { kind: "response" }, currentAction: { version: 3, kind: "response", actorId: "p1", deadline: 0, reason: "Dodge or take damage", legalActions: ["respond", "decline_response"], requirement: "dodge", options: [{ providerId: "card", satisfies: "dodge", activation: "implicit", label: "Play Dodge", selection: { type: "cards", min: 1, max: 1, eligibleCardIds: ["longdan-response-dodge"] } }, { providerId: "zhao_yun_attack_as_dodge", satisfies: "dodge", activation: "explicit", label: "Use Braveheart as Dodge", playedAs: "dodge", selection: { type: "cards", min: 1, max: 1, eligibleCardIds: ["longdan-response-attack"] } }] },
   });
-  const longdanResponseHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: longdanResponseRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const longdanResponseHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: longdanResponseRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(longdanResponseHtml, />Braveheart<\/button>/);
   assert.doesNotMatch(longdanResponseHtml, /Use Braveheart as Dodge/);
   assert.match(longdanResponseHtml, />Confirm<\/button>/, "response providers use one generic confirmation control");
@@ -1130,7 +1209,7 @@ test("normalized malformed and unknown response states render safely", () => {
     myHand: [{ ...card("zhen-black", "Dodge"), suit: "♠" }, { ...card("zhen-red", "Dodge"), suit: "♥" }], turnSeat: null, phase: "response", deckCount: 20, discardTop: null, log: [], timeline: [], isMyTurn: false, actionPlayerId: "p1", actionReason: "Dodge or take damage", isMyAction: true,
     pending: { kind: "response" }, currentAction: { version: 3, kind: "response", actorId: "p1", deadline: 0, reason: "Dodge or take damage", legalActions: ["respond", "decline_response"], requirement: "dodge", options: [{ providerId: "card", satisfies: "dodge", activation: "implicit", label: "Play Dodge", selection: { type: "cards", min: 1, max: 1, eligibleCardIds: ["zhen-black", "zhen-red"] } }, { providerId: "zhen_ji_black_card_dodge", satisfies: "dodge", activation: "explicit", label: "Use Empress Dowager as Dodge", selection: { type: "cards", min: 1, max: 1, eligibleCardIds: ["zhen-black"] } }] },
   });
-  const zhenResponseHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: zhenResponseRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const zhenResponseHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: zhenResponseRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   const empressButton = zhenResponseHtml.match(/<button[^>]*aria-label="Empress Dowager"[^>]*>Empress Dowager<\/button>/)?.[0];
   assert.ok(empressButton, "Empress Dowager remains visible in the Skills panel");
   assert.doesNotMatch(empressButton, /disabled=""/, "Empress Dowager is enabled from its projected response option");
@@ -1142,7 +1221,7 @@ test("normalized malformed and unknown response states render safely", () => {
   assert.deepEqual(HERO_SKILL_RESPONSE_IDS["guan-yu"]["God of War"], ["guan_yu_red_card_attack"]);
   assert.deepEqual(HERO_SKILL_RESPONSE_IDS["zhao-yun"].Braveheart, ["zhao_yun_dodge_as_attack", "zhao_yun_attack_as_dodge"]);
   assert.deepEqual(HERO_SKILL_RESPONSE_IDS["zhen-ji"]["Empress Dowager"], ["zhen_ji_black_card_dodge"]);
-  assert.match(gameRoomSource, /setResponseProviderId\(selecting \? responseOption\?\.providerId/);
+  assert.match(gameRoomSource, /responseDraft\.toggleExplicitProvider\(responseOption\.providerId\)/);
 
   const luoshenPayload = {
     code: "SAFE-LUOSHEN-BUSY", status: "playing", maxPlayers: 4, isHost: false, isTestController: true, meId: "p1", myRole: "Rebel", myHeroOptions: [],
@@ -1152,13 +1231,13 @@ test("normalized malformed and unknown response states render safely", () => {
     pendingAttack: null, pendingGreenDragon: null, pendingRockCleaving: null, pendingFrostSword: null, pendingDuel: null, pendingGroup: null, pendingNegation: null, pendingHarvest: null, pendingTargetCard: null, pendingBorrowedSword: null, pendingDying: null,
   };
   const luoshenRoom = normalizeRoomData(luoshenPayload);
-  const luoshenReadyHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: luoshenRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const luoshenReadyHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: luoshenRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   const luoshenButton = luoshenReadyHtml.match(/<button[^>]*aria-label="Godess of Luo River"[^>]*>Godess of Luo River<\/button>/)?.[0];
   assert.ok(luoshenButton, "Godess of Luo River remains in the Skills panel");
   assert.doesNotMatch(luoshenButton, /disabled=""/, "a legal turn trigger enables its Skills panel button");
   assert.doesNotMatch(luoshenReadyHtml, />Use Godess of Luo River<\/button>/);
   assert.match(luoshenReadyHtml, />Skip<\/button>/);
-  const luoshenBusyHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: luoshenRoom, busy: true, error: "", onAction: async () => true, onLeave: () => {} }));
+  const luoshenBusyHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: luoshenRoom, busy: true, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(luoshenBusyHtml, /<button[^>]*disabled=""[^>]*>Godess of Luo River<\/button>/);
   assert.match(luoshenBusyHtml, /<button[^>]*disabled=""[^>]*>Skip<\/button>/);
   assertNoTransientBusyGuidance(luoshenBusyHtml);
@@ -1167,32 +1246,111 @@ test("normalized malformed and unknown response states render safely", () => {
     code: "SAFE-PICKER", status: "playing", maxPlayers: 4, isHost: true, isTestController: true, meId: "p1", myRole: "Lord", myHeroOptions: [],
     players: [
       { id: "p1", name: "ME", seat: 0, hero: "zhang-fei", hp: 3, maxHp: 3, alive: true, connected: true, handCount: 0, equipmentCards: [], judgementCards: [], attackRange: 1, distance: null, isHost: true, role: "Lord" },
-      { id: "p2", name: "TARGET", seat: 1, hero: "guan-yu", hp: 3, maxHp: 3, alive: true, connected: true, handCount: 0, equipmentCards: [card("armor", "NioShield")], judgementCards: [], attackRange: 1, distance: 1, isHost: false, role: "Rebel" },
+      { id: "p2", name: "TARGET", seat: 1, hero: "guan-yu", hp: 3, maxHp: 3, alive: true, connected: true, handCount: 4, equipmentCards: [card("armor", "NioShield")], judgementCards: [card("lightning", "Lightning")], attackRange: 1, distance: 1, isHost: false, role: "Rebel" },
     ],
     myHand: [], turnSeat: null, phase: "response", deckCount: 0, discardTop: null, log: [], timeline: [], isMyTurn: false, actionPlayerId: "p1", actionReason: "Use Frost Sword", isMyAction: true,
-    pending: { kind: "trigger" }, currentAction: { version: 3, kind: "trigger", actorId: "p1", deadline: 0, reason: "Use Frost Sword", legalActions: ["trigger", "decline_trigger"], triggerEvent: "damage_about_to_apply", triggerOptions: [{ effectId: "frost_sword_damage_about_to_apply", label: "Use Frost Sword", selection: { type: "target_cards", targetId: "p2", min: 2, max: 2, eligibleKeys: ["hand:3", "hand:0", "hand:1", "hand:2", "not-eligible", "armor"] } }], declineAction: "decline_trigger" },
+    pending: { kind: "trigger" }, currentAction: { version: 3, kind: "trigger", actorId: "p1", deadline: 0, reason: "Use Frost Sword", legalActions: ["trigger", "decline_trigger"], triggerEvent: "damage_about_to_apply", triggerOptions: [{ effectId: "frost_sword_damage_about_to_apply", label: "Use Frost Sword", selection: { type: "target_cards", targetId: "p2", min: 2, max: 2, eligibleKeys: ["hand:3", "hand:0", "hand:1", "hand:2", "armor"] } }], declineAction: "decline_trigger" },
     pendingAttack: null, pendingGreenDragon: null, pendingRockCleaving: null, pendingFrostSword: null, pendingDuel: null, pendingGroup: null, pendingNegation: null, pendingHarvest: null, pendingTargetCard: null, pendingBorrowedSword: null, pendingDying: null,
   });
-  const pickerHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: pickerRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
-  assert.equal((pickerHtml.match(/aria-label="Hidden hand card \d+"/g) ?? []).length, 4, "target_cards renders every eligible hidden hand key without using handCount");
-  assert.equal((pickerHtml.match(/class="target-card-picker-card concealed-card/g) ?? []).length, 4, "hidden hand buttons use the picker-specific concealed-card class");
-  assert.doesNotMatch(pickerHtml, /class="target-card-picker-card hidden(?:\s|[^"]*")/, "hidden hand buttons do not use Tailwind's standalone hidden class");
-  assert.match(pickerHtml, /aria-label="Equipment: Nio Shield/);
-  assert.doesNotMatch(pickerHtml, /aria-label="not-eligible"/);
+  const pickerHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: pickerRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  assert.match(pickerHtml, /data-trigger-target-pool="true"[^>]*data-target-card-pool-layout="central"/);
+  assert.match(pickerHtml, /card-pool-panel--compact-density/, "Frost opts into the existing shared compact pool density");
+  assert.match(pickerHtml, /card-pool-panel--compact-control-surfaces/, "only the Frost pool opts into the reduced painted tab and action surfaces");
+  assert.match(pickerHtml, /card-pool-decision-footer--compact-control-surfaces/);
+  assert.match(globalStyleSource, /public-card-effect-frame-title\.is-compact-single-line\{[^}]*font-size:clamp\(10px,3vw,12px\)[^}]*white-space:nowrap[^}]*overflow-wrap:normal/);
+  assert.match(pickerHtml, /class="card-pool-panel__title">FROST SWORD<\/b>/);
+  assert.match(pickerHtml, /class="card-pool-panel__instruction">Choose 2 cards to discard<\/span>/);
+  assert.deepEqual([...pickerHtml.matchAll(/role="tab"[^>]*aria-label="([^"]+)"/g)].map((match) => match[1]), ["Hand (4), 0 selected", "Equipment (1), 0 selected"], "only server-authorized populated zones become tabs and stable multi-select tabs expose their counts");
+  assert.equal((pickerHtml.match(/aria-label="Choose hidden Hand position \d+"/g) ?? []).length, 4, "opaque Hand positions retain their original server indices");
+  assert.doesNotMatch(pickerHtml, /data-public-card-id="armor"/, "inactive Equipment is not duplicated below the Hand row");
+  assert.doesNotMatch(pickerHtml, /data-public-card-id="lightning"|Judgement \(/, "Frost Sword does not expose a Judgement choice");
+  assert.match(pickerHtml, /Use Frost Sword, or Skip\./, "the trigger Console does not duplicate the Use prefix");
+  assert.doesNotMatch(pickerHtml, /target-card-picker-overlay|target-card-picker-panel--zones|card-pool-decision-footer__cancel/);
+  assert.match(pickerHtml, /aria-label="Confirm Frost Sword selection"[^>]*disabled=""[^>]*>Confirm<\/button>/);
+  assert.match(pickerHtml, /aria-label="Skip Frost Sword"[^>]*>Skip<\/button>/);
+
+  const selectedCompactFrostHtml = renderToStaticMarkup(React.createElement(CardPoolPanel, {
+    mode: "actor-target-select",
+    title: "FROST SWORD",
+    instruction: "Choose 2 cards to discard",
+    accessibilityLabel: "Frost Sword target card selection",
+    publicTarget: { handCount: 1, equipmentCards: [card("compact-armor", "NioShield")], judgementCards: [] },
+    zones: [
+      { id: "hand", title: "HAND 1", accessibleName: "Hand, 1 card", choices: [{ type: "concealed-position", opaqueKey: "hand:0", accessibleLabel: "Hidden Hand position 1", position: 0, state: "selected" }] },
+      { id: "equipment", title: "EQUIPMENT", accessibleName: "Equipment", choices: [{ type: "public-card", eligibleKey: "compact-armor", publicCardFace: card("compact-armor", "NioShield"), cardName: "Nio Shield", accessibleLabel: "Equipment: Nio Shield", state: "selected" }] },
+    ],
+    compactDensity: true,
+    compactControlSurfaces: true,
+    compactSelectionCount: "2/2",
+    stableMultiSelectTabs: true,
+    selectionCount: "2 / 2 selected",
+    confirmAccessibleLabel: "Confirm Frost Sword selection",
+    skipAction: { accessibleLabel: "Skip Frost Sword", disabled: false, onClick: () => {} },
+    disabled: false,
+    confirmDisabled: false,
+    onToggle: () => {},
+    onConfirm: () => {},
+    onInfo: () => {},
+  }));
+  assert.match(selectedCompactFrostHtml, /card-pool-panel--compact-density/, "selected Hand and Equipment remain in the shared compact pool");
+  assert.match(selectedCompactFrostHtml, /card-pool-panel--compact-control-surfaces/);
+  assert.match(selectedCompactFrostHtml, /aria-label="2 \/ 2 selected"[^>]*>2\/2<\/span>/, "the visual count is explicit while its accessible label stays complete");
+  assert.match(selectedCompactFrostHtml, /aria-label="Hand \(1\), 1 selected"/);
+  assert.match(selectedCompactFrostHtml, /aria-label="Equipment \(1\), 1 selected"/);
+  assert.match(selectedCompactFrostHtml, /data-pool-action="skip"[^>]*>Skip<\/button>/);
+  assert.match(selectedCompactFrostHtml, /data-pool-action="confirm"[^>]*>Confirm<\/button>/);
+  assert.match(selectedCompactFrostHtml, /card-pool-decision-footer--compact-density/);
+  assert.match(selectedCompactFrostHtml, /card-pool-decision-footer--compact-control-surfaces/);
+  assert.match(sequenceStyleSource, /card-pool-panel--compact-density \.card-pool-panel__tabs--stable-multi-select \{\s*width: max-content;[^}]*max-width: 100%;/);
+  assert.match(sequenceStyleSource, /card-pool-panel--compact-density \.card-pool-panel__tab--stable-multi-select \{[^}]*min-width: 44px;[^}]*min-height: 44px;/s);
+  assert.match(sequenceStyleSource, /card-pool-decision-footer--compact-density \.card-pool-decision-footer__pair\[data-action-count="2"\] \{\s*grid-template-columns: repeat\(2, 72px\)/);
+  assert.match(sequenceStyleSource, /card-pool-panel--compact-control-surfaces \.card-pool-panel__tab--stable-multi-select \{\s*position: relative;\s*isolation: isolate;/);
+  assert.match(sequenceStyleSource, /card-pool-panel--compact-control-surfaces \.card-pool-panel__tab--stable-multi-select::before \{[^}]*inset: 8px 2px;[^}]*pointer-events: none;/s);
+  assert.match(sequenceStyleSource, /card-pool-decision-footer--compact-control-surfaces \.card-pool-decision-footer__button::before \{[^}]*inset: 8px 6px;[^}]*pointer-events: none;/s);
+  assert.match(sequenceStyleSource, /card-pool-panel--compact-density \.card-pool-panel__tab--stable-multi-select \{[^}]*min-height: 44px;/s,
+    "smaller painted tabs preserve the existing full touch target");
+
+  const invalidFrostRoom = {
+    ...pickerRoom,
+    currentAction: { ...pickerRoom.currentAction, triggerOptions: [{ effectId: "frost_sword_damage_about_to_apply", label: "Use Frost Sword", selection: { type: "target_cards", targetId: "p2", min: 2, max: 2, eligibleKeys: ["hand:0", "not-public"] } }] },
+  };
+  const invalidFrostHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: invalidFrostRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  assert.doesNotMatch(invalidFrostHtml, /target-card-picker-overlay|target-card-picker-panel--zones|data-trigger-target-pool="true"/, "unsupported Frost Sword proof fails closed instead of restoring the legacy picker");
+  const kirinEquipment = [card("mount-a", "FerganaSteed"), card("unrelated-armor", "NioShield"), card("mount-b", "Shadowrunner")];
   const kirinRoom = {
     ...pickerRoom,
+    players: pickerRoom.players.map((player) => player.id === "p2"
+      ? { ...player, handCount: 3, equipmentCards: kirinEquipment, judgementCards: [card("unrelated-judgement", "Lightning")] }
+      : player),
     actionReason: "Use Kirin Bow",
     currentAction: {
       ...pickerRoom.currentAction,
       reason: "Use Kirin Bow",
-      triggerOptions: [{ effectId: "kirin_bow_damage_about_to_apply", label: "Use Kirin Bow", selection: { type: "target_cards", targetId: "p2", min: 1, max: 1, eligibleKeys: ["armor"] } }],
+      triggerOptions: [{ effectId: "kirin_bow_damage_about_to_apply", label: "Use Kirin Bow", selection: { type: "target_cards", targetId: "p2", min: 1, max: 1, eligibleKeys: ["mount-a", "mount-b"] } }],
     },
   };
-  const kirinHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: kirinRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
-  assert.match(kirinHtml, /class="[^"]*card-pool-decision-footer[^"]*target-card-picker-actions/);
+  const kirinHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: kirinRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  assert.match(kirinHtml, /data-trigger-target-pool="true"[^>]*data-target-card-pool-layout="central"/);
+  assert.match(kirinHtml, /class="[^"]*card-pool-panel--actor-target-select/);
+  assert.match(kirinHtml, /class="card-pool-panel__title">KIRIN BOW<\/b>/);
+  assert.match(kirinHtml, /class="card-pool-panel__instruction">Choose 1 Mount to discard<\/span>/);
+  assert.match(kirinHtml, /data-public-card-id="mount-a"/);
+  assert.match(kirinHtml, /data-public-card-id="mount-b"/);
+  assert.doesNotMatch(kirinHtml, /compact-control-surfaces/, "Kirin Bow keeps its previously accepted control appearance");
+  assert.doesNotMatch(kirinHtml, /data-public-card-id="(?:unrelated-armor|unrelated-judgement)"/);
+  assert.deepEqual([...kirinHtml.matchAll(/data-target-card-public-zone="([^"]+)"/g)].map((match) => match[1]), ["equipment"], "the scoped picker has one populated equipment area and no Hand/Judgement zone");
+  assert.doesNotMatch(kirinHtml, /target-card-picker-overlay|target-card-picker-panel--zones|card-pool-decision-footer__cancel/);
   assert.match(kirinHtml, /aria-label="Confirm Kirin Bow selection"[^>]*>Confirm<\/button>/);
+  assert.match(kirinHtml, /aria-label="Skip Kirin Bow"[^>]*>Skip<\/button>/);
   assert.doesNotMatch(kirinHtml, />Use Kirin Bow<\/button>/, "Kirin Bow keeps its context outside the shared visible action label");
-  const pickerBusyHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: pickerRoom, busy: true, error: "", onAction: async () => true, onLeave: () => {} }));
+
+  const invalidKirinRoom = {
+    ...kirinRoom,
+    currentAction: { ...kirinRoom.currentAction, triggerOptions: [{ effectId: "kirin_bow_damage_about_to_apply", label: "Use Kirin Bow", selection: { type: "target_cards", targetId: "p2", min: 1, max: 1, eligibleKeys: ["hand:0"] } }] },
+  };
+  const invalidKirinHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: invalidKirinRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  assert.doesNotMatch(invalidKirinHtml, /target-card-picker-overlay|target-card-picker-panel--zones|data-trigger-target-pool="true"/, "inconsistent Kirin authority fails closed without restoring the legacy picker");
+  const pickerBusyHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: pickerRoom, busy: true, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(pickerBusyHtml, /<button[^>]*disabled=""[^>]*>Skip<\/button>/);
   assert.match(pickerBusyHtml, /<button[^>]*aria-label="Confirm Frost Sword selection"[^>]*disabled=""[^>]*>Confirm<\/button>/);
   assertNoTransientBusyGuidance(pickerBusyHtml);
@@ -1208,7 +1366,7 @@ test("normalized malformed and unknown response states render safely", () => {
     pendingAttack: null, pendingGreenDragon: null, pendingRockCleaving: null, pendingFrostSword: null, pendingDuel: null, pendingGroup: null, pendingNegation: null, pendingHarvest: null, pendingTargetCard: null, pendingBorrowedSword: null, pendingDying: null,
   };
   const choiceRoom = normalizeRoomData(choicePayload);
-  const choiceHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: choiceRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const choiceHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: choiceRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(choiceHtml, /class="target-card-picker-panel choice-trigger-panel/);
   assert.match(choiceHtml, /YIN-YANG SWORDS/);
   assert.match(choiceHtml, /Discard 1 hand card/);
@@ -1216,12 +1374,12 @@ test("normalized malformed and unknown response states render safely", () => {
   assert.doesNotMatch(choiceHtml, /aria-label="Hidden hand card \d+"/, "hand cards stay hidden until discard is chosen");
   assert.doesNotMatch(choiceHtml, />Yin-Yang Swords<\/button>/, "mandatory choices open without a trigger activation button");
   assert.doesNotMatch(choiceHtml, /Skip/, "mandatory Yin-Yang choice has no Skip action");
-  const choiceBusyHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: choiceRoom, busy: true, error: "", onAction: async () => true, onLeave: () => {} }));
+  const choiceBusyHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: choiceRoom, busy: true, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(choiceBusyHtml, /<button[^>]*disabled=""[^>]*>Confirm choice<\/button>/);
   assertNoTransientBusyGuidance(choiceBusyHtml);
 
   const triumphantPayload = normalizeRoomData({ ...choicePayload, meId: "p1", myRole: "Lord", actionPlayerId: "p1", actionReason: "Triumphant", isMyAction: true, currentAction: { ...choicePayload.currentAction, actorId: "p1", reason: "Triumphant", legalActions: ["trigger", "decline_trigger"], triggerOptions: [{ effectId: "hua_xiong_triumphant", label: "Triumphant", allowDecline: true, selection: { type: "choice", choices: [{ id: "recover", label: "Recover 1 HP" }, { id: "draw", label: "Draw 1 card" }], eligibleHandKeys: [] } }], declineAction: "decline_trigger" } });
-  const triumphantHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: triumphantPayload, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const triumphantHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: triumphantPayload, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(triumphantHtml, /Recover 1 HP/);
   assert.match(triumphantHtml, /Draw 1 card/);
   assert.match(triumphantHtml, />Skip<\/button>/);
@@ -1244,7 +1402,7 @@ test("normalized malformed and unknown response states render safely", () => {
     myHand: [],
     currentAction: { ...choicePayload.currentAction, triggerOptions: [{ ...choicePayload.currentAction.triggerOptions[0], selection: { type: "choice", choices: [{ id: "draw", label: "Allow attacker to draw 1 card" }], eligibleHandKeys: [] } }] },
   });
-  const noHandHtml = renderToStaticMarkup(React.createElement(GameRoom, { room: noHandRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const noHandHtml = renderToStaticMarkup(React.createElement(renderGameRoom, { room: noHandRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(noHandHtml, /Allow attacker to draw 1 card/);
   assert.doesNotMatch(noHandHtml, /Discard 1 hand card/);
   assert.doesNotMatch(noHandHtml, /Hidden hand card/);
@@ -1307,7 +1465,7 @@ test("a normalized Negation response retains its legal controls", () => {
     pendingHarvest: null, pendingTargetCard: null, pendingDying: null,
   });
   assert.ok(room?.pendingNegation, "the normalizer must keep a valid public Negation DTO");
-  const html = renderToStaticMarkup(React.createElement(GameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const html = renderToStaticMarkup(React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(html, /Play Negation/);
   assert.match(html, />Skip<\/button>/);
   assert.doesNotMatch(html, /Waiting for the latest response state/);
@@ -1330,7 +1488,7 @@ test("Qixi active-skill activation has a safe empty-selection render contract", 
     currentAction: { version: 3, kind: "turn", actorId: "p1", deadline: 0, reason: "Play cards or finish the Play Phase", legalActions: ["trigger"], triggerOptions: [{ effectId: "gan_ning_qixi", label: "Ambushment", selection: { type: "cards", min: 1, max: 1, eligibleCardIds: ["qixi-black"], targetIds: ["p2"] } }] },
   });
   assert.ok(room);
-  const html = renderToStaticMarkup(React.createElement(GameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const html = renderToStaticMarkup(React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
   assert.match(html, /aria-label="Ambushment"[^>]*>/, "Ambushment is rendered from the semantic option");
   assert.match(html, /data-hand-card-id="qixi-black"[\s\S]*class="game-card borrowedsword black-suit/, "the legal black hand card is rendered");
   assert.match(html, /data-player-anchor="p2"[\s\S]*aria-label="Inspect TARGET"/, "the legal opponent is rendered for targeting after activation");
@@ -1366,7 +1524,7 @@ test("every card-and-target active hero skill has a valid empty-selection UI con
       currentAction: { version: 3, kind: "turn", actorId: "p1", deadline: 0, reason: "Play cards or use a hero skill", legalActions: ["trigger"], triggerOptions: [{ effectId: activeSkill.effectId, label: activeSkill.label, selection: { type: "cards", min: activeSkill.min, max: activeSkill.max, eligibleCardIds: activeSkill.cardIds, targetIds: activeSkill.targetIds, targetMin: activeSkill.targetMin, targetMax: activeSkill.targetMax } }] },
     });
     assert.ok(room, `${activeSkill.effectId} room normalizes`);
-    const html = renderToStaticMarkup(React.createElement(GameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+    const html = renderToStaticMarkup(React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
     assert.match(html, new RegExp(`aria-label="${activeSkill.skill}"`), `${activeSkill.effectId} skill button renders`);
     assert.match(html, new RegExp(`data-hand-card-id="${activeSkill.cardIds[0]}"`), `${activeSkill.effectId} eligible card renders`);
     assert.match(html, /data-player-anchor="p2"/, `${activeSkill.effectId} target board renders`);
@@ -1379,9 +1537,9 @@ test("every card-and-target active hero skill has a valid empty-selection UI con
     "a committed Equipment arrival remains exempt while other public event animations remain busy");
   assert.match(gameRoomSource, /const presentationBusy = Object\.values\(presentationBusyCauses\)\.some\(Boolean\)/,
     "all explicit presentation busy causes still compose into one status");
-  assert.match(gameRoomSource, /const activeSkillDraft = precommitDraftForScope\(activeSkillSelectionState, activeSkillScope\)/,
+  assert.match(activeSkillDraftSource, /const activeSkillDraft = precommitDraftForScope\(selectionState, activeSkillScope\)/,
     "active-skill draft is consumed only inside its complete current scope");
-  assert.match(gameRoomSource, /const activeSkillSelectedTargetIds = activeSkillDraft \? activeSkillDraft\.targetIds\.filter\(\(id\) => activeSkillTargetIds\.includes\(id\)\) : \[\]/,
+  assert.match(activeSkillDraftSource, /const activeSkillSelectedTargetIds = activeSkillDraft[\s\S]*?activeSkillDraft\.targetIds\.filter\(\(id\) => activeSkillTargetIds\.includes\(id\)\)/,
     "active target drafts remain restricted to the projected eligible target IDs");
 
   for (const conversion of [
@@ -1394,7 +1552,7 @@ test("every card-and-target active hero skill has a valid empty-selection UI con
       myHand: [card(conversion.cardId, "Dodge")], turnSeat: 0, phase: "play", deckCount: 20, discardTop: null, log: [], timeline: [], isMyTurn: true, actionPlayerId: "p1", actionReason: "Play cards", isMyAction: true,
       currentAction: { version: 3, kind: "turn", actorId: "p1", deadline: 0, reason: "Play cards", legalActions: ["play_card"], canDeclareAttack: true, playPhaseActions: [{ cardId: conversion.cardId, canPlayAs: conversion.canPlayAs }] },
     });
-    const html = renderToStaticMarkup(React.createElement(GameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+    const html = renderToStaticMarkup(React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
     assert.match(html, new RegExp(`aria-label="${conversion.skill}"`), `${conversion.hero} conversion skill renders`);
     assert.match(html, new RegExp(`data-hand-card-id="${conversion.cardId}"`), `${conversion.hero} conversion card renders`);
     assert.doesNotMatch(html, /GAME SCREEN ERROR|Previous game data is no longer compatible/);
