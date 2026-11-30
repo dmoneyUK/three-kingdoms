@@ -1743,6 +1743,9 @@ test("real Retaliation presents the taker's card privately and keeps observer co
     const participant = (await stateFor(request, room, target)).privateStealParticipantResult;
     expect(participant).toMatchObject({ acquisitionKind: "RETALIATION", role: "TAKER", viewerId: target.id,
       settlementEventId: settlement.id, physicalCardId: acquiredCard.id, card: acquiredCard });
+    const formerOwner = (await stateFor(request, room, source)).privateStealParticipantResult;
+    expect(formerOwner).toMatchObject({ role: "FORMER_OWNER", viewerId: source.id,
+      settlementEventId: settlement.id, physicalCardId: acquiredCard.id, card: acquiredCard });
 
     const scope = ["wtk:private-acquisition-result:v1", room.code, target.id, settlement.id, "TAKER", acquiredCard.id]
       .map((part) => encodeURIComponent(part)).join(":");
@@ -1801,9 +1804,6 @@ test("real Retaliation presents the taker's card privately and keeps observer co
     expect(await targetPage.evaluate((key) => sessionStorage.getItem(key), scope)).toBe("1",
       "a real authenticated reload keeps the seen marker without replaying the private result");
 
-    const formerOwner = (await stateFor(request, room, source)).privateStealParticipantResult;
-    expect(formerOwner).toMatchObject({ role: "FORMER_OWNER", viewerId: source.id,
-      settlementEventId: settlement.id, physicalCardId: acquiredCard.id, card: acquiredCard });
     await assertNoRendererFailure(targetPage, targetFailures);
     await assertNoRendererFailure(sourcePage, sourceFailures);
     await assertNoRendererFailure(observerPage, observerFailures);
