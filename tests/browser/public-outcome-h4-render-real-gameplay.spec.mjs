@@ -48,6 +48,28 @@ async function openPlayer(page, room, index, { trace = true } = {}) {
   await expect(page.locator(".game-shell")).toBeVisible();
   await expect(page.locator(".game-shell")).toHaveAttribute("data-current-action-actor-id", room.players[0].id);
   await expect(page.locator(`.local-player-dock[data-player-anchor="${player.id}"]`)).toBeVisible();
+  if (!trace) {
+    // The app resumes its per-page trace on mount; keep trace persistence disabled for this viewer's gameplay assertions.
+    const traceStorage = await page.evaluate(() => {
+      const traceKeys = new Set([
+        "wtk.game-ux-trace.active.v2",
+        "wtk.game-ux-trace.document.v2",
+        "wtk.attack-dodge-ux-trace.document.v1",
+      ]);
+      const storage = window.sessionStorage;
+      const originalSetItem = Storage.prototype.setItem;
+      for (const key of traceKeys) storage.removeItem(key);
+      Storage.prototype.setItem = function setItem(key, value) {
+        if (this === storage && traceKeys.has(key)) return;
+        originalSetItem.call(this, key, value);
+      };
+      return {
+        active: storage.getItem("wtk.game-ux-trace.active.v2"),
+        document: storage.getItem("wtk.game-ux-trace.document.v2"),
+      };
+    });
+    expect(traceStorage).toEqual({ active: null, document: null });
+  }
   return player;
 }
 
