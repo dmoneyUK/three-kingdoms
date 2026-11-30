@@ -408,6 +408,7 @@ async function startPacSafeReflowCapture(page, { eventId, cardId, viewerId }) {
           && Number(pacStyle.opacity) > 0 && pacRect?.width > 0 && pacRect?.height > 0,
         pacSameNode: pac === window.__ux3PacRetainedNode, pacRect, localRect,
         styled: { left: Number.parseFloat(pac.style.left), top: Number.parseFloat(pac.style.top) },
+        pacTransition: { property: pacStyle.transitionProperty, duration: pacStyle.transitionDuration, delay: pacStyle.transitionDelay },
         tableStatus: table.getAttribute("data-public-stage-layout-status"),
         tablePhase: table.getAttribute("data-public-stage-layout-phase"), tableGeneration: generation(tableIdentity),
         primaryFound: Boolean(primary), primaryMatchesExpected: Boolean(primary),
@@ -549,11 +550,58 @@ async function assertScaledRetainedPacReflow(page, { eventId, publicCardId, view
       throw new Error(`PAC safe-reflow failed its atomic identity/sample predicate: ${JSON.stringify(reflowSamples)}; ${error.message}`);
     }
     if (expectTrace) {
-      await expect.poll(async () => page.evaluate((expectedEventId) => {
-        const trace = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null");
-        return trace?.entries?.findLast((entry) => entry.stage === "public-activity-shared-transition"
-          && entry.data?.reason === "same-scene-safe-reflow" && entry.data?.eventId === expectedEventId)?.data ?? null;
-      }, eventId)).toMatchObject({ reason: "same-scene-safe-reflow", eventId, publicCardId, viewerId });
+      let tracePair = null;
+      try {
+        await expect.poll(async () => {
+          tracePair = await page.evaluate((expected) => {
+            const traceDocument = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null");
+            const trace = traceDocument?.entries?.findLast((entry) => entry.stage === "public-activity-shared-transition"
+              && entry.data?.reason === "same-scene-safe-reflow" && entry.data?.eventId === expected.eventId)?.data ?? null;
+            const capture = window.__ux3PacSafeReflowCapture;
+            const current = capture?.sample?.() ?? null;
+            const samples = capture?.samples ?? [];
+            const rect = trace?.rect;
+            const traceRectFinite = Boolean(rect && [rect.left, rect.top, rect.right, rect.bottom].every(Number.isFinite));
+            const candidateSamples = current ? [current] : samples;
+            const comparisons = candidateSamples.map((sample) => {
+              const deltas = traceRectFinite && sample.pacRect ? Object.fromEntries(
+                ["left", "top", "right", "bottom"].map((edge) => [edge, Math.abs(rect[edge] - sample.pacRect[edge])]),
+              ) : null;
+              return { sample, deltas, edgesMatch: Boolean(deltas && Object.values(deltas).every((delta) => delta < 2)) };
+            });
+            const aligned = comparisons.find((comparison) => comparison.edgesMatch) ?? null;
+            const validTrace = trace?.reason === "same-scene-safe-reflow" && trace.eventId === expected.eventId
+              && trace.publicCardId === expected.cardId && trace.viewerId === expected.viewerId;
+            const validSample = (sample) => sample?.pacLayout === "shared-safe-reflow" && sample.pacIdentityAbsent
+              && sample.pacVisible && sample.pacSameNode && sample.primaryMatchesExpected
+              && sample.primaryPhase === "parked" && sample.tablePhase === "parked"
+              && sample.tablePrimaryIdentityMatches && sample.tableScopeMatchesDisplayRoot && sample.viewerMatches
+              && sample.h4Count === 1 && sample.h4EventMatches && sample.h4Visible;
+            return { trace, sample: aligned?.sample ?? current ?? samples.at(-1) ?? null,
+              comparisons: comparisons.map(({ sample, deltas, edgesMatch }) => ({
+                pacLayout: sample.pacLayout, tableGeneration: sample.tableGeneration,
+                primaryGeneration: sample.primaryGeneration, pacRect: sample.pacRect, pacTransition: sample.pacTransition,
+                pacIdentityAbsent: sample.pacIdentityAbsent, pacVisible: sample.pacVisible, pacSameNode: sample.pacSameNode,
+                primaryPhase: sample.primaryPhase, primaryMatchesExpected: sample.primaryMatchesExpected,
+                tablePhase: sample.tablePhase, tablePrimaryIdentityMatches: sample.tablePrimaryIdentityMatches,
+                tableScopeMatchesDisplayRoot: sample.tableScopeMatchesDisplayRoot, viewerMatches: sample.viewerMatches,
+                h4Count: sample.h4Count, h4EventMatches: sample.h4EventMatches, h4Visible: sample.h4Visible,
+                deltas, edgesMatch,
+              })),
+              matches: Boolean(validTrace && traceRectFinite && aligned && validSample(aligned.sample)) };
+          }, { eventId, cardId: publicCardId, viewerId });
+          if (tracePair?.sample) {
+            reflowSample = tracePair.sample;
+            reflowSamples.splice(0, reflowSamples.length, ...tracePair.comparisons.map(({ pacRect, tableGeneration, primaryGeneration }) => ({
+              pacRect, tableGeneration, primaryGeneration,
+            })));
+          }
+          return tracePair?.matches === true;
+        }, { timeout: 5_000, intervals: [50, 100, 250, 500], message: "Same-event PAC trace and safe-reflow DOM geometry agree" }).toBe(true);
+        trace = tracePair.trace;
+      } catch (error) {
+        throw new Error(`PAC safe-reflow trace/DOM evidence did not converge: ${JSON.stringify(tracePair)}; ${error.message}`);
+      }
     } else {
       expect(await page.evaluate(() => sessionStorage.getItem("wtk.game-ux-trace.document.v2"))).toBeNull();
     }
@@ -565,15 +613,7 @@ async function assertScaledRetainedPacReflow(page, { eventId, publicCardId, view
     };
     expect(geometry.sameNode, JSON.stringify(geometry)).toBe(true);
     expect(Math.abs(geometry.client.bottom - reflowSample.consoleRect.top)).toBeLessThan(2);
-    if (expectTrace) {
-      trace = await page.evaluate((expectedEventId) => {
-        const entries = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null")?.entries ?? [];
-        return entries.findLast((entry) => entry.stage === "public-activity-shared-transition"
-          && entry.data?.reason === "same-scene-safe-reflow" && entry.data?.eventId === expectedEventId)?.data ?? null;
-      }, eventId);
-      expect(trace?.rect).toMatchObject({ left: expect.any(Number), top: expect.any(Number), right: expect.any(Number), bottom: expect.any(Number) });
-      for (const edge of ["left", "top", "right", "bottom"]) expect(Math.abs(trace.rect[edge] - geometry.client[edge])).toBeLessThan(2);
-    }
+    if (expectTrace) expect(trace?.rect).toMatchObject({ left: expect.any(Number), top: expect.any(Number), right: expect.any(Number), bottom: expect.any(Number) });
     expect(Math.abs(geometry.local.left - geometry.styled.left)).toBeLessThan(2);
     expect(Math.abs(geometry.local.top - geometry.styled.top)).toBeLessThan(2);
   } finally {
@@ -652,7 +692,49 @@ async function stateFor(request, room, player) {
 
 async function assertCommittedPhysicalJourney(page, event, physicalCard, actorName, { announcementActorName = actorName } = {}) {
   const journey = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${event.id}"][data-public-card-journey-card-id="${physicalCard.id}"]`);
-  await expect(journey).toHaveCount(1, { timeout: 20_000 });
+  try {
+    await expect(journey).toHaveCount(1, { timeout: 20_000 });
+  } catch (error) {
+    const diagnostic = await page.evaluate(({ eventId, cardId }) => {
+      const table = document.querySelector(".play-table");
+      const entries = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null")?.entries ?? [];
+      const pipeline = entries.findLast((entry) => entry.stage === "pipeline-state")?.data ?? null;
+      const journeys = [...(table?.querySelectorAll(".public-card-journey-card") ?? [])].slice(-12).map((node) => ({
+        eventId: node.getAttribute("data-public-card-journey-event-id"),
+        cardId: node.getAttribute("data-public-card-journey-card-id"),
+        cardIds: node.getAttribute("data-public-card-journey-card-ids"),
+        phase: node.getAttribute("data-public-card-journey-phase"),
+        role: node.getAttribute("data-public-card-journey-role"),
+        primary: node.getAttribute("data-public-card-primary-card") === "true",
+      }));
+      const h4 = [...(table?.querySelectorAll("[data-public-card-announcement-event-id]") ?? [])]
+        .filter((node) => node.getAttribute("data-public-card-announcement-event-id") === eventId)
+        .map((node) => ({ delivery: node.getAttribute("data-public-card-announcement-delivery"),
+          visible: node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden" }));
+      return {
+        expected: { eventId, cardId },
+        table: table ? { scope: table.getAttribute("data-public-stage-layout-scope"),
+          phase: table.getAttribute("data-public-stage-layout-phase"), status: table.getAttribute("data-public-stage-layout-status"),
+          identity: table.getAttribute("data-public-stage-layout-identity") } : null,
+        journeys, h4,
+        pipeline: pipeline ? {
+          currentAction: pipeline.currentAction,
+          interaction: pipeline.presentation?.interaction ?? null,
+          validatedTimelineEvents: pipeline.presentation?.validatedTimelineEvents ?? [],
+          publicCardDisplay: pipeline.publicCardDisplay ? {
+            eventId: pipeline.publicCardDisplay.eventId, publicCardId: pipeline.publicCardDisplay.publicCardId,
+            rootEventId: pipeline.publicCardDisplay.rootEventId, rootCardId: pipeline.publicCardDisplay.rootCardId,
+            candidateRendererKind: pipeline.publicCardDisplay.candidateRendererKind,
+            candidateMotionType: pipeline.publicCardDisplay.candidateMotionType,
+            enabled: pipeline.publicCardDisplay.enabled, ready: pipeline.publicCardDisplay.ready,
+            responseEvents: pipeline.publicCardDisplay.responseEvents,
+            journeyOwnership: pipeline.publicCardDisplay.journeyOwnership,
+          } : null,
+        } : null,
+      };
+    }, { eventId: event.id, cardId: physicalCard.id }).catch((diagnosticError) => ({ diagnosticReadError: diagnosticError.name ?? "Error" }));
+    throw new Error(`Committed public Journey was not rendered: ${JSON.stringify(diagnostic)}; ${error.message}`);
+  }
   await expect(journey).toBeVisible();
   const effectFrame = journey.locator(".public-card-effect-frame-panel");
   if (await effectFrame.count()) {
