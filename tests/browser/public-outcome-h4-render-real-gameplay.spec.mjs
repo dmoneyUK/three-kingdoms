@@ -569,14 +569,14 @@ async function assertScaledRetainedPacReflow(page, { eventId, publicCardId, view
               ) : null;
               return { sample, deltas, edgesMatch: Boolean(deltas && Object.values(deltas).every((delta) => delta < 2)) };
             });
-            const aligned = comparisons.find((comparison) => comparison.edgesMatch) ?? null;
-            const validTrace = trace?.reason === "same-scene-safe-reflow" && trace.eventId === expected.eventId
-              && trace.publicCardId === expected.cardId && trace.viewerId === expected.viewerId;
             const validSample = (sample) => sample?.pacLayout === "shared-safe-reflow" && sample.pacIdentityAbsent
               && sample.pacVisible && sample.pacSameNode && sample.primaryMatchesExpected
               && sample.primaryPhase === "parked" && sample.tablePhase === "parked"
               && sample.tablePrimaryIdentityMatches && sample.tableScopeMatchesDisplayRoot && sample.viewerMatches
               && sample.h4Count === 1 && sample.h4EventMatches && sample.h4Visible;
+            const aligned = comparisons.find((comparison) => comparison.edgesMatch && validSample(comparison.sample)) ?? null;
+            const validTrace = trace?.reason === "same-scene-safe-reflow" && trace.eventId === expected.eventId
+              && trace.publicCardId === expected.cardId && trace.viewerId === expected.viewerId;
             return { trace, sample: aligned?.sample ?? current ?? samples.at(-1) ?? null,
               comparisons: comparisons.map(({ sample, deltas, edgesMatch }) => ({
                 pacLayout: sample.pacLayout, tableGeneration: sample.tableGeneration,
