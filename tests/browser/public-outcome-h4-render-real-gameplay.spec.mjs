@@ -355,6 +355,10 @@ async function startPacSafeReflowCapture(page, { eventId, cardId, viewerId }) {
     const table = document.querySelector(".play-table");
     const pac = table?.querySelector("[data-public-activity-chip='true']");
     if (!table || !pac) throw new Error("PAC safe-reflow capture requires the existing table and PAC");
+    const initialPrimary = [...table.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']")]
+      .find((element) => element.getAttribute("data-public-card-journey-event-id") === eventId
+        && element.getAttribute("data-public-card-journey-card-id") === cardId);
+    if (!initialPrimary) throw new Error("PAC safe-reflow capture requires the matching committed primary card");
     const rect = (element) => {
       if (!element) return null;
       const bounds = element.getBoundingClientRect();
@@ -425,17 +429,21 @@ async function startPacSafeReflowCapture(page, { eventId, cardId, viewerId }) {
     let previous = "";
     const capture = () => {
       const sample = snapshot();
-      if (sample.pacLayout !== "shared-safe-reflow") return;
+      if (sample.pacLayout !== "shared-safe-reflow") return null;
       const serialized = JSON.stringify(sample);
       if (serialized !== previous) {
         previous = serialized;
         samples.push(sample);
         if (samples.length > 6) samples.shift();
       }
+      return sample;
     };
     const observer = new MutationObserver(capture);
     observer.observe(pac, { attributes: true, attributeFilter: ["data-public-activity-layout", "data-public-stage-layout-identity"] });
-    window.__ux3PacSafeReflowCapture = { samples, stop: () => observer.disconnect() };
+    observer.observe(table, { attributes: true, attributeFilter: ["data-public-stage-layout-identity", "data-public-stage-layout-phase", "data-public-stage-layout-status"] });
+    observer.observe(initialPrimary, { attributes: true, attributeFilter: ["data-public-stage-layout-identity", "data-public-card-journey-phase"] });
+    if (initialPrimary.parentElement) observer.observe(initialPrimary.parentElement, { childList: true });
+    window.__ux3PacSafeReflowCapture = { samples, sample: capture, stop: () => observer.disconnect() };
     capture();
   }, { eventId, cardId, viewerId });
 }
@@ -509,8 +517,9 @@ async function assertScaledRetainedPacReflow(page, { eventId, publicCardId, view
     try {
       await expect.poll(async () => {
         const capture = await page.evaluate(() => {
-          const samples = window.__ux3PacSafeReflowCapture?.samples ?? [];
-          return { latest: samples.at(-1) ?? null, samples };
+          const observer = window.__ux3PacSafeReflowCapture;
+          const current = observer?.sample?.() ?? null;
+          return { latest: current ?? observer?.samples.at(-1) ?? null, samples: observer?.samples ?? [] };
         });
         reflowSample = capture.latest;
         reflowSamples.splice(0, reflowSamples.length, ...capture.samples);
@@ -645,9 +654,16 @@ async function assertCommittedPhysicalJourney(page, event, physicalCard, actorNa
   const journey = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${event.id}"][data-public-card-journey-card-id="${physicalCard.id}"]`);
   await expect(journey).toHaveCount(1, { timeout: 20_000 });
   await expect(journey).toBeVisible();
-  const journeyFace = journey.locator(":scope > .played-card, :scope > .public-card-duel-physical-group > .public-card-duel-physical-face > .played-card");
-  await expect(journeyFace).toHaveCount(1);
-  await expect(journeyFace).toBeVisible();
+  const effectFrame = journey.locator(".public-card-effect-frame-panel");
+  if (await effectFrame.count()) {
+    const framedPhysicalFace = effectFrame.locator(`.public-card-effect-frame-material [data-public-card-effect-frame-card-id="${physicalCard.id}"]`);
+    await expect(framedPhysicalFace).toHaveCount(1);
+    await expect(framedPhysicalFace).toBeVisible();
+  } else {
+    const journeyFace = journey.locator(":scope > .played-card, :scope > .public-card-duel-physical-group > .public-card-duel-physical-face > .played-card");
+    await expect(journeyFace).toHaveCount(1);
+    await expect(journeyFace).toBeVisible();
+  }
   const h4 = page.locator(`[data-public-card-announcement-event-id="${event.id}"]`);
   await expect(h4).toHaveCount(1, { timeout: 20_000 });
   try {
