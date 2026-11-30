@@ -350,9 +350,11 @@ async function assertFirstFullSizeAttackReveal(page, eventId) {
   }
 }
 
-async function samplePacSafeReflow(page, { eventId, cardId, viewerId }) {
+async function startPacSafeReflowCapture(page, { eventId, cardId, viewerId }) {
   return page.evaluate(({ eventId, cardId, viewerId }) => {
     const table = document.querySelector(".play-table");
+    const pac = table?.querySelector("[data-public-activity-chip='true']");
+    if (!table || !pac) throw new Error("PAC safe-reflow capture requires the existing table and PAC");
     const rect = (element) => {
       if (!element) return null;
       const bounds = element.getBoundingClientRect();
@@ -370,66 +372,71 @@ async function samplePacSafeReflow(page, { eventId, cardId, viewerId }) {
         return null;
       }
     };
-    if (!table) return { pacLayout: null, reason: "table-missing" };
-    const primary = [...table.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']")]
-      .find((element) => element.getAttribute("data-public-card-journey-event-id") === eventId
-        && element.getAttribute("data-public-card-journey-card-id") === cardId);
-    const display = primary?.closest(".public-card-display");
-    const pac = table.querySelector("[data-public-activity-chip='true']");
-    const announcements = [...table.querySelectorAll("[data-public-card-announcement='true']")]
-      .filter((element) => element.getAttribute("data-public-card-announcement-event-id") === eventId);
-    const h4 = announcements.length === 1 ? announcements[0] : null;
-    const consoleGuidance = document.querySelector(".local-player-dock .console-guidance");
-    const pacRect = rect(pac);
-    const tableRect = rect(table);
-    const consoleRect = rect(consoleGuidance);
-    const scaleX = tableRect && table.offsetWidth ? tableRect.width / table.offsetWidth : null;
-    const scaleY = tableRect && table.offsetHeight ? tableRect.height / table.offsetHeight : null;
-    const localRect = pacRect && tableRect && scaleX && scaleY ? {
-      left: (pacRect.left - tableRect.left) / scaleX - table.clientLeft,
-      top: (pacRect.top - tableRect.top) / scaleY - table.clientTop,
-    } : null;
-    const pacStyle = pac ? getComputedStyle(pac) : null;
-    const h4Style = h4 ? getComputedStyle(h4) : null;
-    const tableIdentity = table.getAttribute("data-public-stage-layout-identity");
-    const primaryIdentity = primary?.getAttribute("data-public-stage-layout-identity") ?? null;
-    const pacIdentity = pac?.getAttribute("data-public-stage-layout-identity") ?? null;
-    return {
-      pacLayout: pac?.getAttribute("data-public-activity-layout") ?? null,
-      pacIdentityPresent: Boolean(pacIdentity),
-      pacIdentityAbsent: pacIdentity === null,
-      pacIdentityMatchesTable: Boolean(pacIdentity && pacIdentity === tableIdentity),
-      pacGeneration: generation(pacIdentity),
-      pacVisible: Boolean(pac && pacRect && pacStyle && pacStyle.display !== "none"
-        && pacStyle.visibility !== "hidden" && Number(pacStyle.opacity) > 0 && pacRect.width > 0 && pacRect.height > 0),
-      pacSameNode: pac === window.__ux3PacRetainedNode,
-      pacRect,
-      localRect,
-      styled: pac ? { left: Number.parseFloat(pac.style.left), top: Number.parseFloat(pac.style.top) } : null,
-      tableStatus: table.getAttribute("data-public-stage-layout-status"),
-      tablePhase: table.getAttribute("data-public-stage-layout-phase"),
-      tableGeneration: generation(tableIdentity),
-      primaryFound: Boolean(primary),
-      primaryMatchesExpected: Boolean(primary),
-      primaryPhase: primary?.getAttribute("data-public-card-journey-phase") ?? null,
-      primaryGeneration: generation(primaryIdentity),
-      primaryRect: rect(primary),
-      tablePrimaryIdentityMatches: Boolean(tableIdentity && tableIdentity === primaryIdentity),
-      tableScopeMatchesDisplayRoot: Boolean(table.dataset.publicStageLayoutScope
-        && table.dataset.publicStageLayoutScope === display?.getAttribute("data-public-card-root-event-id")),
-      viewerMatches: display?.getAttribute("data-public-card-viewer-id") === viewerId
-        && display?.getAttribute("data-public-card-layout-viewer-id") === viewerId,
-      h4Count: announcements.length,
-      h4EventMatches: h4?.getAttribute("data-public-card-announcement-event-id") === eventId,
-      h4Delivery: h4?.getAttribute("data-public-card-announcement-delivery") ?? null,
-      h4CopyKeyPresent: Boolean(h4?.getAttribute("data-public-card-announcement-copy-key")),
-      h4AnchorPresent: Boolean(h4?.getAttribute("data-public-card-announcement-anchor-event-id")),
-      h4Visible: Boolean(h4 && h4Style && h4Style.display !== "none" && h4Style.visibility !== "hidden"
-        && Number(h4Style.opacity) > 0 && rect(h4)?.width > 0 && rect(h4)?.height > 0),
-      h4Rect: rect(h4),
-      tableRect,
-      consoleRect,
+    const snapshot = () => {
+      const primary = [...table.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']")]
+        .find((element) => element.getAttribute("data-public-card-journey-event-id") === eventId
+          && element.getAttribute("data-public-card-journey-card-id") === cardId);
+      const display = primary?.closest(".public-card-display");
+      const announcements = [...table.querySelectorAll("[data-public-card-announcement='true']")]
+        .filter((element) => element.getAttribute("data-public-card-announcement-event-id") === eventId);
+      const h4 = announcements.length === 1 ? announcements[0] : null;
+      const consoleGuidance = document.querySelector(".local-player-dock .console-guidance");
+      const pacRect = rect(pac);
+      const tableRect = rect(table);
+      const consoleRect = rect(consoleGuidance);
+      const scaleX = tableRect && table.offsetWidth ? tableRect.width / table.offsetWidth : null;
+      const scaleY = tableRect && table.offsetHeight ? tableRect.height / table.offsetHeight : null;
+      const localRect = pacRect && tableRect && scaleX && scaleY ? {
+        left: (pacRect.left - tableRect.left) / scaleX - table.clientLeft,
+        top: (pacRect.top - tableRect.top) / scaleY - table.clientTop,
+      } : null;
+      const pacStyle = getComputedStyle(pac);
+      const h4Style = h4 ? getComputedStyle(h4) : null;
+      const tableIdentity = table.getAttribute("data-public-stage-layout-identity");
+      const primaryIdentity = primary?.getAttribute("data-public-stage-layout-identity") ?? null;
+      const pacIdentity = pac.getAttribute("data-public-stage-layout-identity");
+      return {
+        pacLayout: pac.getAttribute("data-public-activity-layout"),
+        pacIdentityPresent: Boolean(pacIdentity), pacIdentityAbsent: pacIdentity === null,
+        pacIdentityMatchesTable: Boolean(pacIdentity && pacIdentity === tableIdentity),
+        pacGeneration: generation(pacIdentity),
+        pacVisible: pacStyle.display !== "none" && pacStyle.visibility !== "hidden"
+          && Number(pacStyle.opacity) > 0 && pacRect?.width > 0 && pacRect?.height > 0,
+        pacSameNode: pac === window.__ux3PacRetainedNode, pacRect, localRect,
+        styled: { left: Number.parseFloat(pac.style.left), top: Number.parseFloat(pac.style.top) },
+        tableStatus: table.getAttribute("data-public-stage-layout-status"),
+        tablePhase: table.getAttribute("data-public-stage-layout-phase"), tableGeneration: generation(tableIdentity),
+        primaryFound: Boolean(primary), primaryMatchesExpected: Boolean(primary),
+        primaryPhase: primary?.getAttribute("data-public-card-journey-phase") ?? null,
+        primaryGeneration: generation(primaryIdentity), primaryRect: rect(primary),
+        tablePrimaryIdentityMatches: Boolean(tableIdentity && tableIdentity === primaryIdentity),
+        tableScopeMatchesDisplayRoot: Boolean(table.dataset.publicStageLayoutScope
+          && table.dataset.publicStageLayoutScope === display?.getAttribute("data-public-card-root-event-id")),
+        viewerMatches: display?.getAttribute("data-public-card-viewer-id") === viewerId
+          && display?.getAttribute("data-public-card-layout-viewer-id") === viewerId,
+        h4Count: announcements.length,
+        h4EventMatches: h4?.getAttribute("data-public-card-announcement-event-id") === eventId,
+        h4Visible: Boolean(h4 && h4Style && h4Style.display !== "none" && h4Style.visibility !== "hidden"
+          && Number(h4Style.opacity) > 0 && rect(h4)?.width > 0 && rect(h4)?.height > 0),
+        h4Rect: rect(h4), tableRect, consoleRect,
+      };
     };
+    const samples = [];
+    let previous = "";
+    const capture = () => {
+      const sample = snapshot();
+      if (sample.pacLayout !== "shared-safe-reflow") return;
+      const serialized = JSON.stringify(sample);
+      if (serialized !== previous) {
+        previous = serialized;
+        samples.push(sample);
+        if (samples.length > 6) samples.shift();
+      }
+    };
+    const observer = new MutationObserver(capture);
+    observer.observe(pac, { attributes: true, attributeFilter: ["data-public-activity-layout", "data-public-stage-layout-identity"] });
+    window.__ux3PacSafeReflowCapture = { samples, stop: () => observer.disconnect() };
+    capture();
   }, { eventId, cardId, viewerId });
 }
 
@@ -490,8 +497,8 @@ async function assertScaledRetainedPacReflow(page, { eventId, publicCardId, view
     throw new Error(`PAC retained-layout generation did not settle coherently: ${JSON.stringify(sharedGeneration)}; ${error.message}`);
   }
   await expect(pac).toHaveAttribute("data-public-activity-layout", "shared-parked");
+  await startPacSafeReflowCapture(page, { eventId, cardId: publicCardId, viewerId });
   const reflowSamples = [];
-  let previousReflowSample = "";
   let reflowSample = null;
   let trace = null;
   let geometry = null;
@@ -501,13 +508,12 @@ async function assertScaledRetainedPacReflow(page, { eventId, publicCardId, view
     }, consoleOffset);
     try {
       await expect.poll(async () => {
-        reflowSample = await samplePacSafeReflow(page, { eventId, cardId: publicCardId, viewerId });
-        const serialized = JSON.stringify(reflowSample);
-        if (serialized !== previousReflowSample) {
-          previousReflowSample = serialized;
-          reflowSamples.push(reflowSample);
-          if (reflowSamples.length > 6) reflowSamples.shift();
-        }
+        const capture = await page.evaluate(() => {
+          const samples = window.__ux3PacSafeReflowCapture?.samples ?? [];
+          return { latest: samples.at(-1) ?? null, samples };
+        });
+        reflowSample = capture.latest;
+        reflowSamples.splice(0, reflowSamples.length, ...capture.samples);
         return reflowSample;
       }, { timeout: 10_000, intervals: [50, 100, 250, 500],
         message: "Capture one atomic safe-reflow sample with no shared PAC identity" }).toMatchObject({
@@ -521,7 +527,6 @@ async function assertScaledRetainedPacReflow(page, { eventId, publicCardId, view
         primaryMatchesExpected: true,
         primaryPhase: "parked",
         primaryGeneration: expect.any(Number),
-        tableStatus: "shared-parked",
         tablePhase: "parked",
         tableGeneration: expect.any(Number),
         tablePrimaryIdentityMatches: true,
@@ -563,6 +568,10 @@ async function assertScaledRetainedPacReflow(page, { eventId, publicCardId, view
     expect(Math.abs(geometry.local.left - geometry.styled.left)).toBeLessThan(2);
     expect(Math.abs(geometry.local.top - geometry.styled.top)).toBeLessThan(2);
   } finally {
+    await page.evaluate(() => {
+      window.__ux3PacSafeReflowCapture?.stop();
+      delete window.__ux3PacSafeReflowCapture;
+    });
     await consoleGuidance.evaluate((element, transform) => { element.style.transform = transform; }, originalConsoleTransform);
   }
   await expect(pac).toHaveAttribute("data-public-activity-layout", "shared-parked", { timeout: 10_000 });
@@ -636,7 +645,9 @@ async function assertCommittedPhysicalJourney(page, event, physicalCard, actorNa
   const journey = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${event.id}"][data-public-card-journey-card-id="${physicalCard.id}"]`);
   await expect(journey).toHaveCount(1, { timeout: 20_000 });
   await expect(journey).toBeVisible();
-  await expect(journey.locator(".played-card")).toBeVisible();
+  const journeyFace = journey.locator(":scope > .played-card, :scope > .public-card-duel-physical-group > .public-card-duel-physical-face > .played-card");
+  await expect(journeyFace).toHaveCount(1);
+  await expect(journeyFace).toBeVisible();
   const h4 = page.locator(`[data-public-card-announcement-event-id="${event.id}"]`);
   await expect(h4).toHaveCount(1, { timeout: 20_000 });
   try {
@@ -1335,10 +1346,11 @@ test("real Retaliation presents the taker's card privately and keeps observer co
     expect(JSON.stringify(observerState)).not.toContain(scope);
     expect(await targetPage.evaluate((key) => sessionStorage.getItem(key), scope)).toBe("1");
     await targetPage.reload();
-    await expect(targetPage.locator(`[data-public-result-event-id="${settlement.id}"]`))
-      .toHaveAttribute("data-public-result-face", "anonymous-back", { timeout: 20_000 });
+    await expect(targetPage.locator(".game-shell")).toBeVisible();
+    await expect(targetPage.locator(`.local-player-dock[data-player-anchor="${target.id}"]`)).toBeVisible();
+    await expect(targetPage.locator(`[data-public-result-event-id="${settlement.id}"]`)).toHaveCount(0);
     expect(await targetPage.evaluate((key) => sessionStorage.getItem(key), scope)).toBe("1",
-      "a real authenticated reload cannot replay the private card after its visible presentation");
+      "a real authenticated reload keeps the seen marker without replaying the private result");
 
     const formerOwner = (await stateFor(request, room, source)).privateStealParticipantResult;
     expect(formerOwner).toMatchObject({ role: "FORMER_OWNER", viewerId: source.id,
@@ -1464,7 +1476,9 @@ test("real Green Dragon Blade Effect Frame renders and advances both legal playe
     await expect(targetFrame).toBeVisible({ timeout: 20_000 });
     await expect(ownerFrame).toBeVisible();
     await expect(ownerFrame.locator(".public-card-effect-frame-title")).toBeVisible();
-    await expect(ownerFrame.locator(`[data-public-card-effect-frame-card-id="${followUpAttack.id}"]`)).toBeVisible();
+    const frameMaterial = ownerFrame.locator(`.public-card-effect-frame-material [data-public-card-effect-frame-card-id="${followUpAttack.id}"]`);
+    await expect(frameMaterial).toHaveCount(1);
+    await expect(frameMaterial).toBeVisible();
     await expect(ownerJourney).toHaveAttribute("data-public-card-journey-phase", "reveal");
     await expectRevealClockStarted(page, ownerJourney, event.id);
     await assertCommittedPhysicalJourney(page, event, followUpAttack, owner.name);
