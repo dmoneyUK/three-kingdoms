@@ -2,7 +2,7 @@
 
 import { fixedPublicActivityBand, measuredPublicH4PaintRect, parkedCardSize, publicStationaryCardPlacement } from "./public-upper-anchor";
 
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Card } from "../game/model";
 import type { PublicH4Segment } from "../game/public-h4-copy";
 import type { PresentationSnapshotPublicCardEffect, PresentationSnapshotRootAction } from "../game/presentation-snapshot";
@@ -2139,9 +2139,28 @@ export function PublicCardDisplay({
     cards: readonly { eventId: string; cardIds: readonly string[] }[],
   ) => void;
 }) {
+  const committedPaintContextRef = useRef({ action, roomCode, viewerId });
+  useLayoutEffect(() => {
+    committedPaintContextRef.current = { action, roomCode, viewerId };
+  }, [action, roomCode, viewerId]);
+  const attackDodgeJourneyServices = useMemo<PublicCardJourneyServices>(() => ({
+    ...publicCardJourneyServices,
+    hasPaintedLargePublicCard: (eventId, size, effectFrame, identity, onFailure) => {
+      const { action: currentAction, roomCode: currentRoomCode, viewerId: currentViewerId } = committedPaintContextRef.current;
+      const currentEffectFrame = effectFrame ?? (currentAction?.publicCardEffectFrame?.eventId === eventId
+        ? currentAction.publicCardEffectFrame : undefined);
+      const currentIdentity = identity ?? (currentEffectFrame && currentAction ? {
+        roomId: currentRoomCode,
+        rootEventId: currentAction.rootEventId,
+        interactionId: currentAction.interactionId,
+        viewerId: currentViewerId,
+      } : undefined);
+      return hasPaintedLargePublicCard(eventId, size, currentEffectFrame, currentIdentity, onFailure);
+    },
+  }), []);
   if (!action) return null;
   if (action.motion?.type === "attack-dodge") {
-    return <AttackDodgeCardJourney services={publicCardJourneyServices} action={action} enabled={enabled} sourceName={sourceName} targetName={targetName} compactPlayerNamesById={compactPlayerNamesById} roomCode={roomCode} viewerId={viewerId} publicSequenceForEvent={publicSequenceForEvent} resultReadRemainingMs={resultReadRemainingMs} onInspectCard={onInspectCard} onJourneyEventParked={onJourneyEventParked} />;
+    return <AttackDodgeCardJourney services={attackDodgeJourneyServices} action={action} enabled={enabled} sourceName={sourceName} targetName={targetName} compactPlayerNamesById={compactPlayerNamesById} roomCode={roomCode} viewerId={viewerId} publicSequenceForEvent={publicSequenceForEvent} resultReadRemainingMs={resultReadRemainingMs} onInspectCard={onInspectCard} onJourneyEventParked={onJourneyEventParked} />;
   }
   if (action.motion?.type === "single-target" || action.motion?.type === "negation"
     || action.motion?.type === "group-root" || action.motion?.type === "lust-cost"

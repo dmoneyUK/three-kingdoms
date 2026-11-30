@@ -1116,10 +1116,30 @@ export function PublicCardAnnouncement({
       commitDisplayedCopy(incomingDisplayedCopy);
       const sharedTable = display.closest<HTMLElement>(".play-table");
       const currentSharedStage = sharedTable ? committedPublicStageLayout(sharedTable) ?? sharedPublicStage : sharedPublicStage;
+      const sharedStageCandidate = Boolean(!protectFirstParkedMiniature && sharedTable
+        && publicStageLayoutCandidateMatchesElement(sharedTable, {
+          scopeId: display.dataset.publicCardRootEventId ?? "",
+          viewerId: display.dataset.publicCardViewerId ?? "",
+          interactionId: display.dataset.publicCardInteractionId,
+          eventIds: [
+            copy.dataset.publicCardAnnouncementEventId ?? "",
+            copy.dataset.publicCardAnnouncementAnchorEventId ?? "",
+          ],
+        }));
+      const matchingSharedPrimaryCards = currentSharedStage && sharedTable
+        ? [...sharedTable.querySelectorAll<HTMLElement>('.public-card-journey-card[data-public-card-primary-card="true"]')]
+          .filter((primary) => primary.dataset.publicCardJourneyEventId === currentSharedStage.primaryEventId
+            && primary.dataset.publicCardJourneyCardId === currentSharedStage.primaryCardId)
+        : [];
+      const sharedPrimaryGenerationMatches = Boolean(currentSharedStage && matchingSharedPrimaryCards.length === 1
+        && matchingSharedPrimaryCards[0].dataset.publicStageLayoutIdentity === currentSharedStage.layout.identity
+        && matchingSharedPrimaryCards[0].dataset.publicCardJourneyPhase?.toUpperCase() === currentSharedStage.layout.scene.phase);
+      const sharedGenerationAwaitingPrimary = Boolean(sharedStageCandidate && currentSharedStage
+        && !sharedPrimaryGenerationMatches);
       const sharedPlacementIsCurrent = Boolean(!protectFirstParkedMiniature && currentSharedStage
         && sharedTable
         && (sharedPublicStageMatchesElement(sharedTable, currentSharedStage)
-          || canRetainPublicStageLayout(sharedTable, currentSharedStage))
+          || sharedPrimaryGenerationMatches && canRetainPublicStageLayout(sharedTable, currentSharedStage))
         && currentSharedStage.announcementEventId === copy.dataset.publicCardAnnouncementEventId
         && currentSharedStage.layout.scene.scopeId === display.dataset.publicCardRootEventId
         && currentSharedStage.layout.scene.viewerId === display.dataset.publicCardViewerId
@@ -1161,16 +1181,6 @@ export function PublicCardAnnouncement({
         });
         return;
       }
-      const sharedStageCandidate = Boolean(!protectFirstParkedMiniature && sharedTable
-        && publicStageLayoutCandidateMatchesElement(sharedTable, {
-          scopeId: display.dataset.publicCardRootEventId ?? "",
-          viewerId: display.dataset.publicCardViewerId ?? "",
-          interactionId: display.dataset.publicCardInteractionId,
-          eventIds: [
-            copy.dataset.publicCardAnnouncementEventId ?? "",
-            copy.dataset.publicCardAnnouncementAnchorEventId ?? "",
-          ],
-        }));
       const pendingRevealCardNodes = pendingVisibleHoldPolicy && sharedTable
         ? [...sharedTable.querySelectorAll<HTMLElement>("[data-public-card-journey-event-id]")].filter((candidate) =>
           candidate.dataset.publicCardJourneyEventId === pendingVisibleHoldPolicy.identity.eventId
@@ -1199,7 +1209,7 @@ export function PublicCardAnnouncement({
         && pendingRevealCard.dataset.publicCardJourneyPhase === "reveal"
         && publicVisibleHoldFrameMatchesElement(pendingVisibleHoldPolicy, pendingRevealCard, pendingRevealFrame));
       const sharedPendingReveal = phase === "reveal" || phase === "move" || pendingStaticRevealMatches;
-      if (sharedStageCandidate && sharedTable && sharedPendingReveal) {
+      if (sharedStageCandidate && sharedTable && sharedPendingReveal && !sharedGenerationAwaitingPrimary) {
         // Keep the independently anchored factual H4 paint-enabled while the
         // same-event shared card geometry is being measured. Passive card/H4
         // intersections and parked-slot reservations never suppress copy.
@@ -1266,7 +1276,7 @@ export function PublicCardAnnouncement({
         });
         return;
       }
-      if (sharedStageCandidate && sharedTable && copy.style.visibility === "visible") {
+      if (sharedStageCandidate && sharedTable && copy.style.visibility === "visible" && !sharedGenerationAwaitingPrimary) {
         // A measured viewport reflow can briefly outpace the shared context.
         // Keep the same committed copy visible only after validating its new
         // upper anchor, the current real card and every visible control.
