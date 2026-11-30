@@ -9,6 +9,64 @@ import { expect, test } from "@playwright/test";
 
 const API = "http://127.0.0.1:3137";
 const rendererFailuresByPage = new WeakMap();
+const SAFE_RENDER_PROPERTIES = new Set(["map", "filter", "find", "length", "id", "kind", "some", "includes", "current", "target"]);
+
+async function beginRenderWindowObservation(page) {
+  await page.evaluate(() => {
+    const samples = [];
+    let frame = 0;
+    let stopped = false;
+    const sample = () => {
+      const table = document.querySelector(".play-table");
+      const lostPreviouslyMountedTable = !table && samples.some((entry) => entry.table !== null);
+      const journeys = [...(table?.querySelectorAll(".public-card-journey-card") ?? [])].slice(-6).map((node) => ({
+        eventId: node.getAttribute("data-public-card-journey-event-id"),
+        cardId: node.getAttribute("data-public-card-journey-card-id"),
+        phase: node.getAttribute("data-public-card-journey-phase"),
+        primary: node.getAttribute("data-public-card-primary-card") === "true",
+        revealClockStarted: Boolean(node.getAttribute("data-public-card-journey-reveal-started-at")),
+        layoutPending: node.getAttribute("data-public-card-journey-layout-pending"),
+      }));
+      const announcements = [...(table?.querySelectorAll("[data-public-card-announcement-event-id]") ?? [])].slice(-6).map((node) => ({
+        eventId: node.getAttribute("data-public-card-announcement-event-id"),
+        owner: node.getAttribute("data-public-h4-owner"),
+        delivery: node.getAttribute("data-public-card-announcement-delivery"),
+        visible: node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden"
+          && getComputedStyle(node).display !== "none" && Number(getComputedStyle(node).opacity) > 0,
+      }));
+      const rect = (node) => {
+        if (!(node instanceof HTMLElement)) return null;
+        const bounds = node.getBoundingClientRect();
+        return [bounds.left, bounds.top, bounds.right, bounds.bottom].map((value) => Math.round(value * 2) / 2);
+      };
+      samples.push({
+        atMs: Math.round(performance.now()),
+        gameShellPresent: Boolean(document.querySelector(".game-shell")),
+        table: table ? {
+          phase: table.getAttribute("data-public-stage-layout-phase"),
+          status: table.getAttribute("data-public-stage-layout-status"),
+          identityPresent: Boolean(table.getAttribute("data-public-stage-layout-identity")),
+          rect: rect(table),
+        } : null,
+        journeyCount: table?.querySelectorAll(".public-card-journey-card").length ?? 0,
+        journeys,
+        announcements,
+      });
+      if (samples.length > 12) samples.shift();
+      if (lostPreviouslyMountedTable) stopped = true;
+      if (!stopped) frame = requestAnimationFrame(sample);
+    };
+    window.__ux3RenderWindowObservation = {
+      read: () => samples.slice(),
+      stop: () => { stopped = true; cancelAnimationFrame(frame); },
+    };
+    frame = requestAnimationFrame(sample);
+  });
+}
+
+async function stopRenderWindowObservation(page) {
+  await page.evaluate(() => window.__ux3RenderWindowObservation?.stop?.()).catch(() => {});
+}
 
 const card = (kind, id, suit = "♠", rank = "7") => ({ id, kind, suit, rank });
 
@@ -101,8 +159,17 @@ function watchRendererFailures(page) {
     failures.pendingBoundaryDetails.push(diagnostic.jsonValue().then((value) => {
       if (!value || typeof value !== "object") return;
       failures.boundaryDetails.push({
+        category: value.category === "react-render" ? value.category : null,
         errorName: typeof value.errorName === "string" ? value.errorName.slice(0, 48) : null,
+        property: typeof value.property === "string" && SAFE_RENDER_PROPERTIES.has(value.property) ? value.property : null,
         fingerprint: typeof value.fingerprint === "string" && /^[a-f0-9]{8}$/.test(value.fingerprint) ? value.fingerprint : null,
+        phase: typeof value.phase === "string" && /^[A-Za-z_][A-Za-z0-9_-]{0,39}$/.test(value.phase) ? value.phase : null,
+        status: typeof value.status === "string" && /^[A-Za-z_][A-Za-z0-9_-]{0,39}$/.test(value.status) ? value.status : null,
+        currentActionKind: typeof value.currentActionKind === "string" && /^[A-Za-z_][A-Za-z0-9_-]{0,39}$/.test(value.currentActionKind) ? value.currentActionKind : null,
+        requirement: typeof value.requirement === "string" && /^[A-Za-z_][A-Za-z0-9_-]{0,39}$/.test(value.requirement) ? value.requirement : null,
+        revisionFingerprint: typeof value.revisionFingerprint === "string" && /^[a-f0-9]{8}$/.test(value.revisionFingerprint) ? value.revisionFingerprint : null,
+        viewerSeat: Number.isInteger(value.viewerSeat) && value.viewerSeat >= 0 && value.viewerSeat <= 7 ? value.viewerSeat : null,
+        buildSha: typeof value.buildSha === "string" && /^[a-f0-9]{7,40}$/i.test(value.buildSha) ? value.buildSha : null,
         components: Array.isArray(value.components) ? value.components.slice(0, 12)
           .filter((entry) => typeof entry === "string" && /^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(entry)) : [],
       });
@@ -739,6 +806,7 @@ async function assertCommittedPhysicalJourney(page, event, physicalCard, actorNa
           phase: table.getAttribute("data-public-stage-layout-phase"), status: table.getAttribute("data-public-stage-layout-status"),
           identity: table.getAttribute("data-public-stage-layout-identity") } : null,
         journeys, h4,
+        renderWindowObservation: window.__ux3RenderWindowObservation?.read?.() ?? [],
         pipeline: pipeline ? {
           currentAction: pipeline.currentAction,
           interaction: pipeline.presentation?.interaction ?? null,
@@ -961,6 +1029,7 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
   try {
     const owner = await openPlayer(page, room, 0);
     const observer = await openPlayer(observerPage, room, 3, { trace: false });
+    await Promise.all([beginRenderWindowObservation(page), beginRenderWindowObservation(observerPage)]);
     const played = await postAcceptedAction(request, room, owner, { action: "play_card", cardId: duel.id, targetId: room.players[1].id });
     const event = played.room.timeline.find((entry) => entry.type === "card" && entry.card?.id === duel.id);
     expect(event).toBeTruthy();
@@ -1007,6 +1076,7 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
     await assertNoRendererFailure(page, ownerFailures);
     await assertNoRendererFailure(observerPage, observerFailures);
   } finally {
+    await Promise.all([stopRenderWindowObservation(page), stopRenderWindowObservation(observerPage)]);
     await observerPage.close();
   }
 });
