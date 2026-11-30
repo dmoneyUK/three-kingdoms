@@ -938,19 +938,41 @@ export function PublicStageLayoutProvider({
 }
 
 
+/** Resolve the single live primary that currently owns this table's stage. */
+function currentPrimaryForSharedLayout(table: HTMLElement): HTMLElement | null {
+  const candidates = [...table.querySelectorAll<HTMLElement>(
+    '.public-card-journey-card[data-public-card-primary-card="true"][data-public-card-journey-phase="reveal"], .public-card-journey-card[data-public-card-primary-card="true"][data-public-card-journey-phase="move"], .public-card-journey-card[data-public-card-primary-card="true"][data-public-card-journey-phase="parked"]',
+  )];
+  const active = candidates.filter((card) => card.dataset.publicCardJourneyPhase !== "parked");
+  const current = active.length ? active : candidates;
+  return current.length === 1 ? current[0] : null;
+}
+
+function primaryMatchesSharedScene(table: HTMLElement, card: HTMLElement, shared: SharedPublicStageLayout): boolean {
+  const scene = shared.layout.scene;
+  const display = card.closest<HTMLElement>(".public-card-display");
+  return Boolean(display
+    && card.dataset.publicCardJourneyEventId === shared.primaryEventId
+    && card.dataset.publicCardJourneyCardId === shared.primaryCardId
+    && card.dataset.publicCardJourneyPhase?.toUpperCase() === scene.phase
+    && card.dataset.publicCardRoomId === scene.roomId
+    && display.dataset.publicCardRootEventId === scene.scopeId
+    && display.dataset.publicCardViewerId === scene.viewerId
+    && display.dataset.publicCardLayoutViewerId === scene.viewerId
+    && (display.dataset.publicCardInteractionId ?? null) === scene.interactionId
+    && table.dataset.publicStageLayoutScope === scene.scopeId);
+}
+
 /** Retain only the same committed event/viewer with a valid live card footprint.
  * Passive REVEAL ignores surrounding overlay intersections. */
 export function canRetainPublicStageLayout(table: HTMLElement, shared: SharedPublicStageLayout): boolean {
   const scene = shared.layout.scene;
-  if (table.dataset.publicStageLayoutScope !== scene.scopeId) return false;
-  const cards = [...table.querySelectorAll<HTMLElement>('.public-card-journey-card[data-public-card-primary-card="true"]')];
-  const card = cards.find((el) => el.dataset.publicCardJourneyEventId === shared.primaryEventId
-    && el.dataset.publicCardJourneyCardId === shared.primaryCardId);
+  const card = currentPrimaryForSharedLayout(table);
+  if (!card || !primaryMatchesSharedScene(table, card, shared)
+    || table.dataset.publicStageLayoutIdentity && table.dataset.publicStageLayoutIdentity !== shared.layout.identity
+    || table.dataset.publicStageLayoutPhase && table.dataset.publicStageLayoutPhase !== scene.phase.toLowerCase()) return false;
   const display = card?.closest<HTMLElement>('.public-card-display');
-  if (!card || !display || display.dataset.publicCardRootEventId !== scene.scopeId
-    || display.dataset.publicCardViewerId !== scene.viewerId
-    || display.dataset.publicCardLayoutViewerId !== scene.viewerId
-    || (display.dataset.publicCardInteractionId ?? null) !== scene.interactionId) return false;
+  if (!card || !display) return false;
   const h4 = [...display.querySelectorAll<HTMLElement>('[data-public-card-announcement="true"]')]
     .find((el) => el.dataset.publicCardAnnouncementEventId === shared.announcementEventId
       && (el.dataset.publicCardAnnouncementCopyKey ?? "") === shared.announcementCopyKey);
@@ -1036,29 +1058,10 @@ export function canPlaceRetainedPublicActivity(
   activity: PublicStageRect,
 ): boolean {
   const scene = shared.layout.scene;
-  if (table.dataset.publicStageLayoutScope !== scene.scopeId) return false;
-  const card = [...table.querySelectorAll<HTMLElement>(
-    '.public-card-journey-card[data-public-card-primary-card="true"]',
-  )].find((el) => el.dataset.publicCardJourneyEventId === shared.primaryEventId
-    && el.dataset.publicCardJourneyCardId === shared.primaryCardId);
+  const card = currentPrimaryForSharedLayout(table);
+  if (!card || !primaryMatchesSharedScene(table, card, shared)) return false;
   const display = card?.closest<HTMLElement>(".public-card-display");
-  if (!card || !display || display.dataset.publicCardRootEventId !== scene.scopeId
-    || display.dataset.publicCardViewerId !== scene.viewerId
-    || display.dataset.publicCardLayoutViewerId !== scene.viewerId
-    || (display.dataset.publicCardInteractionId ?? null) !== scene.interactionId) return false;
-
-  // A newer active card in this interaction owns the stage now. Never keep a
-  // prior card's PAC placement across that real semantic handoff.
-  const activeCards = [...table.querySelectorAll<HTMLElement>(
-    '.public-card-journey-card[data-public-card-primary-card="true"][data-public-card-journey-phase="reveal"], .public-card-journey-card[data-public-card-primary-card="true"][data-public-card-journey-phase="move"]',
-  )].filter((candidate) => {
-    const owner = candidate.closest<HTMLElement>(".public-card-display");
-    return owner?.dataset.publicCardRootEventId === scene.scopeId
-      && owner.dataset.publicCardViewerId === scene.viewerId
-      && owner.dataset.publicCardLayoutViewerId === scene.viewerId
-      && (!scene.interactionId || owner.dataset.publicCardInteractionId === scene.interactionId);
-  });
-  if (activeCards.some((candidate) => candidate !== card)) return false;
+  if (!display) return false;
 
   const h4 = [...display.querySelectorAll<HTMLElement>('[data-public-card-announcement="true"]')]
     .find((el) => el.dataset.publicCardAnnouncementEventId === shared.announcementEventId
@@ -1114,28 +1117,22 @@ export function sharedPublicStageMatchesElement(table: HTMLElement, shared: Shar
   if (shared.layout.scene.phase !== "REVEAL" && Math.abs(shared.layout.activity.bottom - consoleTop) > 2
     || h4 && (h4.dataset.publicCardAnnouncementEventId !== shared.announcementEventId
       || (h4.dataset.publicCardAnnouncementCopyKey ?? "") !== shared.announcementCopyKey)) return false;
-  return [...table.querySelectorAll<HTMLElement>(
-    '.public-card-journey-card[data-public-card-primary-card="true"][data-public-card-journey-phase="reveal"], .public-card-journey-card[data-public-card-primary-card="true"][data-public-card-journey-phase="move"], .public-card-journey-card[data-public-card-primary-card="true"][data-public-card-journey-phase="parked"]',
-  )].some((card) => card.dataset.publicCardJourneyEventId === shared.primaryEventId
-    && card.dataset.publicCardJourneyCardId === shared.primaryCardId
-    && card.dataset.publicCardJourneyPhase?.toUpperCase() === shared.layout.scene.phase
+  const card = currentPrimaryForSharedLayout(table);
+  return Boolean(card
+    && primaryMatchesSharedScene(table, card, shared)
     && card.dataset.publicStageLayoutIdentity === shared.layout.identity
     && (shared.layout.scene.phase !== "REVEAL" || ["reveal", "duel-reveal"].includes(card.dataset.publicCardJourneySize ?? ""))
-    && (() => {
-      const display = card.closest<HTMLElement>(".public-card-display");
-      return Boolean(display
-        && display.dataset.publicCardLayoutViewerId === shared.layout.scene.viewerId
-        && publicStageSceneMatchesCard(shared.layout.scene, {
-          roomId: shared.layout.scene.roomId,
-          scopeId: display.dataset.publicCardRootEventId ?? "",
-          interactionId: display.dataset.publicCardInteractionId ?? null,
-          eventId: card.dataset.publicCardJourneyEventId ?? "",
-          cardId: card.dataset.publicCardJourneyCardId ?? "",
-          viewerId: display.dataset.publicCardViewerId ?? "",
-          phase: shared.layout.scene.phase,
-        })
-        && (shared.layout.scene.phase === "REVEAL" || display.dataset.publicCardLayoutPending !== "true"));
-    })());
+    && publicStageSceneMatchesCard(shared.layout.scene, {
+      roomId: card.dataset.publicCardRoomId ?? "",
+      scopeId: card.closest<HTMLElement>(".public-card-display")?.dataset.publicCardRootEventId ?? "",
+      interactionId: card.closest<HTMLElement>(".public-card-display")?.dataset.publicCardInteractionId ?? null,
+      eventId: card.dataset.publicCardJourneyEventId ?? "",
+      cardId: card.dataset.publicCardJourneyCardId ?? "",
+      viewerId: card.closest<HTMLElement>(".public-card-display")?.dataset.publicCardViewerId ?? "",
+      phase: shared.layout.scene.phase,
+    })
+    && (shared.layout.scene.phase === "REVEAL"
+      || card.closest<HTMLElement>(".public-card-display")?.dataset.publicCardLayoutPending !== "true"));
 }
 
 export function publicStageLayoutCandidateMatchesElement(table: HTMLElement, criteria: {

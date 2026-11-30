@@ -6,9 +6,12 @@ import React from "react";
 import ts from "typescript";
 import TestRenderer, { act } from "react-test-renderer";
 import { createPublicStageVisibleHoldPolicy, publicStageEffectFrameRevealTargetMatches, publicStageRevealCanRetire } from "../game/public-stage-layout.ts";
-import { createPublicCardEffectFrameView, PublicCardDisplay } from "../app/public-card-display.tsx";
+import { createPublicCardEffectFrameView, PublicCardDisplay, stationaryBattlefieldCardRect } from "../app/public-card-display.tsx";
+import { canPlaceRetainedPublicActivity, canRetainPublicStageLayout, committedPublicStageLayout, PublicStageLayoutProvider, sharedPublicStageMatchesElement } from "../app/public-stage-layout-context.tsx";
+import { PublicActivityChip } from "../app/public-activity-chip.tsx";
 import { hasExactZoneTransitionClaim } from "../app/presentation/journeys/journey-utils.ts";
 import { parkedCardSize } from "../app/public-upper-anchor.ts";
+import { publicStageCoordinateToTableLocal } from "../game/public-stage-layout.ts";
 
 const transitionAttributes = [
   "data-public-zone-transition-event-id",
@@ -35,30 +38,77 @@ function fakeRect(left, top, width, height) {
   return { x: left, y: top, left, top, width, height, right: left + width, bottom: top + height };
 }
 
-function installLayoutEnvironment({ localPlayerId = null, hideConsole = false, driveAnimationFrames = false } = {}) {
+function installLayoutEnvironment({ localPlayerId = null, hideConsole = false, driveAnimationFrames = false,
+  tableOrigin = { left: 0, top: 0 }, tableScale = { x: 1, y: 1 } } = {}) {
   const oldDocument = globalThis.document;
   const oldWindow = globalThis.window;
   const oldActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
   const oldResizeObserver = globalThis.ResizeObserver;
+  const oldHTMLElement = globalThis.HTMLElement;
+  const oldDOMRect = globalThis.DOMRect;
+  class TestHTMLElement {}
+  globalThis.DOMRect = class TestDOMRect {
+    constructor(x, y, width, height) {
+      Object.assign(this, { x, y, left: x, top: y, width, height, right: x + width, bottom: y + height });
+    }
+  };
+  globalThis.HTMLElement = TestHTMLElement;
   const defaultStyle = {
     display: "block", visibility: "visible", opacity: "1", overflowX: "visible", overflowY: "visible",
     fontSize: "16px", lineHeight: "19px", marginTop: "0px", paddingTop: "0px", paddingBottom: "0px",
     borderTopWidth: "0px", borderBottomWidth: "0px", rowGap: "0px",
   };
-  const fakeNode = (className = "", rect = fakeRect(0, 0, 1, 1)) => ({
+  const fakeNode = (className = "", rect = fakeRect(0, 0, 1, 1)) => Object.assign(Object.create(TestHTMLElement.prototype), {
     className,
     classList: { contains: (name) => className.split(/\s+/).includes(name) },
     dataset: {},
     style: { cssText: "", setProperty() {} },
+    isConnected: true,
     inert: false,
     parentElement: null,
     append() {},
     remove() {},
-    setAttribute() {},
-    removeAttribute() {},
+    cloneNode() {
+      const clone = fakeNode(this.className, this.getBoundingClientRect());
+      clone.dataset = { ...this.dataset };
+      clone.style = { ...this.style, setProperty(name, value) { this[name] = value; }, removeProperty(name) { delete this[name]; } };
+      return clone;
+    },
+    getAttribute(name) {
+      if (name === "class") return this.className;
+      if (!name.startsWith("data-")) return null;
+      const key = name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+      return this.dataset[key] ?? null;
+    },
+    hasAttribute(name) { return this.getAttribute(name) !== null; },
+    setAttribute(name, value) {
+      if (name === "class") this.className = String(value);
+      else if (name.startsWith("data-")) {
+        const key = name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+        this.dataset[key] = String(value);
+      }
+    },
+    removeAttribute(name) {
+      if (name === "class") this.className = "";
+      else if (name.startsWith("data-")) {
+        const key = name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+        delete this.dataset[key];
+      }
+    },
+    matches(selector) {
+      return selector.split(",").some((item) => {
+        const value = item.trim();
+        if (value === ".public-card-journey-card[data-public-card-primary-card=\"true\"]")
+          return this.classList.contains("public-card-journey-card") && this.dataset.publicCardPrimaryCard === "true";
+        if (value === ".play-table") return this.classList.contains("play-table");
+        return value.startsWith(".") && this.classList.contains(value.slice(1));
+      });
+    },
+    contains(node) { return node === this || node?.parentElement === this; },
     querySelector(selector) { return selector === "b" ? fakeNode("public-card-probe-title") : null; },
     querySelectorAll() { return []; },
     closest() { return null; },
+    getClientRects() { return this.isConnected && this.getBoundingClientRect().width > 0 ? [this.getBoundingClientRect()] : []; },
     getBoundingClientRect() {
       if (this.className.includes("public-card-display-journey-copy")) return fakeRect(0, 0, 424, 70);
       if (this.className.includes("public-activity-chip")) return fakeRect(0, 0, 340, 45);
@@ -110,7 +160,7 @@ function installLayoutEnvironment({ localPlayerId = null, hideConsole = false, d
   equipmentSlot.dataset.playerEquipmentSlotOwner = sourceId;
   equipmentSlot.dataset.slot = "weapon";
   equipmentSlot.querySelectorAll = (selector) => selector === "[data-equipment-id]" ? [equipmentFace] : [];
-  const table = fakeNode("play-table", fakeRect(0, 0, 440, 620));
+  const table = fakeNode("play-table", fakeRect(tableOrigin.left, tableOrigin.top, 440 * tableScale.x, 620 * tableScale.y));
   const localHero = fakeNode("local-hero-card", fakeRect(185, 300, 70, 80));
   const localDock = fakeNode("local-player-dock", fakeRect(180, 280, 80, 120));
   localDock.dataset.playerAnchor = localPlayerId ?? "journey-source";
@@ -118,6 +168,7 @@ function installLayoutEnvironment({ localPlayerId = null, hideConsole = false, d
   localDock.querySelector = (selector) => selector === ".local-hero-card" ? localHero : null;
   Object.assign(table, {
     clientWidth: 440, clientHeight: 620, offsetWidth: 440, offsetHeight: 620, clientLeft: 0, clientTop: 0,
+    dataset: { publicStageLayoutScope: "journey-root-event" },
     append() {},
     closest() { return null; },
     querySelector(selector) { return selector === ".player-board" ? board : null; },
@@ -138,6 +189,7 @@ function installLayoutEnvironment({ localPlayerId = null, hideConsole = false, d
       return null;
     },
     querySelectorAll(selector) {
+      if (selector === ".play-table") return [table];
       if (selector === "[data-player-equipment-slot-owner][data-slot]") return [equipmentSlot];
       if (selector === "[data-player-anchor]") return [...(localPlayerId ? [localDock, upperSeat] : [upperSeat]), ...delayedAnchors.values()];
       if (selector === "[data-public-card-journey-event-id]") return [...mountedJourneyElements.values()];
@@ -145,10 +197,11 @@ function installLayoutEnvironment({ localPlayerId = null, hideConsole = false, d
     },
   };
   globalThis.window = {
+    location: { search: "" },
     innerWidth: 440,
     innerHeight: 894,
     matchMedia: () => ({ matches: false }),
-    getComputedStyle: () => ({ ...defaultStyle }),
+    getComputedStyle(node) { return { ...defaultStyle, ...node?.style }; },
     addEventListener(type, callback) {
       const listeners = windowListeners.get(type) ?? new Set();
       listeners.add(callback);
@@ -182,9 +235,13 @@ function installLayoutEnvironment({ localPlayerId = null, hideConsole = false, d
     else globalThis.IS_REACT_ACT_ENVIRONMENT = oldActEnvironment;
     if (oldResizeObserver === undefined) delete globalThis.ResizeObserver;
     else globalThis.ResizeObserver = oldResizeObserver;
+    if (oldHTMLElement === undefined) delete globalThis.HTMLElement;
+    else globalThis.HTMLElement = oldHTMLElement;
+    if (oldDOMRect === undefined) delete globalThis.DOMRect;
+    else globalThis.DOMRect = oldDOMRect;
   };
   return {
-    restore, table, consoleGuidance, pacBandReads: () => pacBandReads, addDelayedAnchor, setMountedJourneyEvents,
+    restore, table, consoleGuidance, createNode: fakeNode, pacBandReads: () => pacBandReads, addDelayedAnchor, setMountedJourneyEvents,
     triggerResizeObservers() { for (const observer of [...resizeObservers]) observer.callback([]); },
     dispatchWindow(type) { for (const callback of windowListeners.get(type) ?? []) callback(); },
     flushAnimationFrameBatch() {
@@ -234,6 +291,118 @@ async function renderJourney(action, renderViewerId = viewerId) {
 
 function zoneValues(node) {
   return transitionAttributes.map((attribute) => node.props[attribute]);
+}
+
+function mountableStageNodeMatches(node, selector) {
+  return selector.split(",").some((part) => {
+    const classes = [...part.matchAll(/\.([a-zA-Z0-9_-]+)/g)].map((match) => match[1]);
+    const attributes = [...part.matchAll(/\[([^\]=]+)(?:=["']?([^\]"']+)["']?)?\]/g)];
+    return classes.every((name) => node.classList.contains(name)) && attributes.every(([, name, value]) => {
+      const actual = node.getAttribute(name);
+      return value === undefined ? actual !== null : actual === value;
+    });
+  });
+}
+
+function mountProductionPublicStage(environment, action, primaryRect = fakeRect(175, 220, 90, 135)) {
+  const nodes = [];
+  let display = null;
+  const originalTableQuery = environment.table.querySelectorAll.bind(environment.table);
+  const originalTableFind = environment.table.querySelector.bind(environment.table);
+  const originalDocumentQuery = document.querySelectorAll.bind(document);
+  const originalDocumentFind = document.querySelector.bind(document);
+  const relevant = (props) => props["data-public-card-display"] === "true"
+    || props["data-public-card-primary-card"] === "true"
+    || props["data-public-card-announcement"] === "true"
+    || String(props.className ?? "").includes("played-card");
+  const keyOf = (props) => JSON.stringify([props.className ?? "", props["data-public-card-journey-event-id"] ?? "",
+    props["data-public-card-announcement-event-id"] ?? "", props["data-public-card-display"] ?? ""]);
+  const isDescendant = (node, parent) => {
+    for (let current = node.parentElement; current; current = current.parentElement) if (current === parent) return true;
+    return false;
+  };
+  const attach = (node) => {
+    node.closest = (selector) => selector === ".play-table" ? environment.table
+      : selector === ".public-card-display" ? display : node.classList.contains(selector.slice(1)) ? node : null;
+    node.querySelectorAll = (selector) => nodes.filter((candidate) => candidate.isConnected
+      && isDescendant(candidate, node) && mountableStageNodeMatches(candidate, selector));
+    node.querySelector = (selector) => node.querySelectorAll(selector)[0] ?? null;
+    node.contains = (candidate) => candidate === node || isDescendant(candidate, node);
+  };
+  const query = (base, selector) => [
+    ...nodes.filter((node) => node.isConnected && (!base || node.closest(".play-table") === base)
+      && mountableStageNodeMatches(node, selector)),
+    ...(base ? originalTableQuery(selector) : originalDocumentQuery(selector)),
+  ];
+  environment.table.querySelectorAll = (selector) => query(environment.table, selector);
+  environment.table.querySelector = (selector) => environment.table.querySelectorAll(selector)[0] ?? originalTableFind(selector);
+  document.querySelectorAll = (selector) => query(null, selector);
+  document.querySelector = (selector) => selector === ".public-card-display" ? display : originalDocumentFind(selector);
+
+  const applyProps = (node, props) => {
+    node.className = props.className ?? "";
+    const nextData = {};
+    for (const [name, value] of Object.entries(props)) {
+      if (!name.startsWith("data-") || value == null) continue;
+      const key = name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+      nextData[key] = String(value);
+      if (node.__reactData?.[key] !== String(value)) node.dataset[key] = String(value);
+    }
+    for (const key of Object.keys(node.__reactData ?? {})) if (!(key in nextData)) delete node.dataset[key];
+    node.__reactData = nextData;
+    const style = JSON.stringify(props.style ?? {});
+    if (style !== node.__reactStyle) {
+      node.style = { ...props.style, setProperty(name, value) { this[name] = value; }, removeProperty(name) { delete this[name]; } };
+      node.__reactStyle = style;
+    }
+  };
+  const createNodeMock = ({ props = {} }) => {
+    if (!relevant(props)) return null;
+    const className = props.className ?? "";
+    const rect = props["data-public-card-primary-card"] === "true" || className.includes("public-card-journey-card")
+      ? primaryRect : props["data-public-card-announcement"] === "true" ? fakeRect(40, 20, 360, 52) : fakeRect(0, 0, 1, 1);
+    const node = environment.createNode(className, rect);
+    node.__stageNodeKey = keyOf(props);
+    node.__reactData = {};
+    node.__reactStyle = "{}";
+    applyProps(node, props);
+    attach(node);
+    nodes.push(node);
+    return node;
+  };
+  const renderer = TestRenderer.create(React.createElement(PublicStageLayoutProvider, {
+    roomId: "ROOM", scopeId: action.rootEventId, viewerId, interactionId: action.interactionId ?? null,
+  }, React.createElement(PublicCardDisplay, publicCardDisplayProps(action))), { createNodeMock });
+  const stage = {
+    renderer, nodes, get display() { return display; },
+    get primary() { return nodes.findLast((node) => node.isConnected && node.dataset.publicCardPrimaryCard === "true") ?? null; },
+    get h4() { return nodes.findLast((node) => node.isConnected && node.dataset.publicCardAnnouncement === "true"
+      && node.dataset.publicCardAnnouncementEventId === action.rootEventId) ?? null; },
+    sync() {
+      const active = new Set();
+      const hosts = renderer.root.findAll((node) => typeof node.type === "string" && relevant(node.props));
+      for (const host of hosts) {
+        const key = keyOf(host.props);
+        let node = nodes.find((candidate) => candidate.__stageNodeKey === key && !active.has(candidate));
+        if (!node) node = createNodeMock({ props: host.props });
+        applyProps(node, host.props);
+        node.__stageNodeKey = key;
+        node.isConnected = true;
+        active.add(node);
+        if (node.dataset.publicCardDisplay === "true") display = node;
+      }
+      for (const node of nodes) node.isConnected = active.has(node);
+      for (const node of active) node.parentElement = node === display ? environment.table
+        : node.classList.contains("played-card") ? this.primary : display;
+    },
+    restore() {
+      environment.table.querySelectorAll = originalTableQuery;
+      environment.table.querySelector = originalTableFind;
+      document.querySelectorAll = originalDocumentQuery;
+      document.querySelector = originalDocumentFind;
+    },
+  };
+  return stage;
 }
 
 test("real PublicCardDisplay binds equipment claims only to the exact physical Journey card", async () => {
@@ -304,6 +473,181 @@ test("real PublicCardDisplay binds equipment claims only to the exact physical J
   } finally {
     for (const renderer of renderers) await act(async () => renderer.unmount());
     environment.restore();
+  }
+});
+
+test("mounted ordinary full-size reveal keeps authored CSS dimensions across scaled table origins", async () => {
+  for (const scale of [0.96, 1.08]) {
+    const origin = { left: 37, top: 53 };
+    const environment = installLayoutEnvironment({ driveAnimationFrames: true, tableOrigin: origin,
+      tableScale: { x: scale, y: scale } });
+    let renderer;
+    const attack = { id: `scaled-reveal-${scale}`, kind: "Attack", rank: "7", suit: "♠" };
+    const action = actionFor({ type: "single-target", scopeKey: rootEventId, freshEventIds: [rootEventId] });
+    action.cardFace = attack;
+    action.cardKind = attack.kind;
+    action.targetId = "journey-target";
+      const nominalTarget = stationaryBattlefieldCardRect({ width: 90, height: 135 });
+      assert.ok(nominalTarget, "the production stationary placement supplies the canonical client-space target");
+    try {
+      await act(async () => {
+        renderer = TestRenderer.create(React.createElement(PublicStageLayoutProvider, {
+          roomId: "ROOM", scopeId: rootEventId, viewerId, interactionId: null,
+        }, React.createElement(PublicCardDisplay, publicCardDisplayProps(action))));
+      });
+      await act(async () => { environment.flushAnimationFrameBatch(); });
+      const primary = renderer.root.findAll((node) => node.props["data-public-card-primary-card"] === "true"
+        && node.props["data-public-card-journey-event-id"] === rootEventId)[0];
+      assert.ok(primary, "the production renderer exposes the actual ordinary primary reveal");
+      assert.equal(primary.props["data-public-card-journey-phase"], "reveal");
+      assert.ok(Math.abs(primary.props.style.width - 90) < 0.001, `scale ${scale} retains the authored 90 CSS px width`);
+      assert.ok(Math.abs(primary.props.style.height - 135) < 0.001, `scale ${scale} retains the authored 135 CSS px height`);
+      const coordinates = { originLeft: origin.left, originTop: origin.top, borderLeft: 0, borderTop: 0,
+        scaleX: scale, scaleY: scale };
+      assert.ok(Math.abs(primary.props.style.left - publicStageCoordinateToTableLocal(nominalTarget.left, "x", coordinates)) < 0.001);
+      assert.ok(Math.abs(primary.props.style.top - publicStageCoordinateToTableLocal(nominalTarget.top, "y", coordinates)) < 0.001);
+    } finally {
+      if (renderer) await act(async () => renderer.unmount());
+      environment.restore();
+    }
+  }
+});
+
+test("mounted PublicCardDisplay withholds reveal clock for unsafe H4 paint and identity", async () => {
+  const cases = ["hidden", "opacity-zero", "display-none", "hidden-ancestor", "disconnected",
+    "one-visible-one-hidden-duplicate", "two-visible-duplicates", "wrong-owner", "wrong-event",
+    "stale-generation", "shared-anchor", "hidden-face"];
+  for (const mode of cases) {
+    const environment = installLayoutEnvironment({ driveAnimationFrames: true, localPlayerId: sourceId });
+    const action = actionFor({ type: "single-target", scopeKey: rootEventId, freshEventIds: [rootEventId] });
+    const interactionId = "mounted-h4-interaction";
+    action.interactionId = interactionId;
+    action.rootFrameId = "mounted-h4-root-frame";
+    action.visibleHoldPolicy = createPublicStageVisibleHoldPolicy({
+      semantics: "PROVEN",
+      identity: { roomId: "ROOM", rootEventId, interactionId, eventId: rootEventId, cardId: physicalCard.id,
+        viewerId, rootFrameId: action.rootFrameId, h4EventId: rootEventId, phase: "REVEAL",
+        materialCardIds: [physicalCard.id], frame: null },
+      completion: { kind: "CENTRE_RETIRE" },
+    });
+    let stage;
+    try {
+      const target = stationaryBattlefieldCardRect({ width: 90, height: 135 });
+      assert.ok(target, `${mode}: mounted consumer has a measured real primary target`);
+      const targetRect = fakeRect(target.left, target.top, target.width, target.height);
+      await act(async () => { stage = mountProductionPublicStage(environment, action, targetRect); });
+      stage.sync();
+      assert.ok(stage.primary, `${mode}: production primary is mounted`);
+      assert.ok(stage.h4, `${mode}: production H4 is mounted`);
+      const primary = stage.primary;
+      const h4 = stage.h4;
+      const primaryRect = primary.getBoundingClientRect;
+      let primaryIdentity = primary.dataset.publicStageLayoutIdentity;
+      const duplicateNodes = [];
+      let staleSharedBaseline = null;
+      let hiddenAncestor = null;
+      let faultActive = true;
+      const applyFault = () => {
+        if (!faultActive) return;
+        if (mode === "hidden") h4.style.visibility = "hidden";
+        if (mode === "opacity-zero") h4.style.opacity = "0";
+        if (mode === "display-none") h4.style.display = "none";
+        if (mode === "hidden-ancestor") {
+          hiddenAncestor ??= environment.createNode("mounted-hidden-h4-ancestor");
+          hiddenAncestor.style.opacity = "0";
+          h4.parentElement = hiddenAncestor;
+        }
+        if (mode === "disconnected") h4.isConnected = false;
+        if ((mode === "one-visible-one-hidden-duplicate" || mode === "two-visible-duplicates") && duplicateNodes.length === 0) {
+          const duplicate = environment.createNode("public-card-announcement", fakeRect(40, 20, 360, 52));
+          Object.assign(duplicate.dataset, h4.dataset);
+          duplicate.isConnected = true;
+          duplicate.style.visibility = mode === "one-visible-one-hidden-duplicate" ? "hidden" : "visible";
+          duplicate.parentElement = stage.display;
+          duplicate.closest = (selector) => selector === ".play-table" ? environment.table
+            : selector === ".public-card-display" ? stage.display : null;
+          duplicateNodes.push(duplicate);
+          stage.nodes.push(duplicate);
+        }
+        if (mode === "wrong-owner") h4.dataset.publicH4Owner = "OtherOwner";
+        if (mode === "wrong-event") h4.dataset.publicH4EventId = "different-event";
+        if (mode === "stale-generation") primary.dataset.publicStageLayoutIdentity = "stale-generation";
+        if (mode === "shared-anchor") primary.getBoundingClientRect = () => fakeRect(target.left + 8, target.top, 90, 135);
+        if (mode === "hidden-face") {
+          const face = stage.nodes.find((node) => node.isConnected && node.classList.contains("played-card"));
+          assert.ok(face, "the actual production CardFace is present in the mounted consumer");
+          face.style.opacity = "0";
+        }
+      };
+      const restoreFault = () => {
+        faultActive = false;
+        h4.style.visibility = "visible";
+        h4.style.opacity = "1";
+        h4.style.display = "block";
+        h4.isConnected = true;
+        h4.parentElement = stage.display;
+        h4.dataset.publicH4Owner = "PublicCardDisplay";
+        h4.dataset.publicH4EventId = rootEventId;
+        if (primaryIdentity === undefined) delete primary.dataset.publicStageLayoutIdentity;
+        else primary.dataset.publicStageLayoutIdentity = primaryIdentity;
+        primary.getBoundingClientRect = primaryRect;
+        for (const duplicate of duplicateNodes) duplicate.isConnected = false;
+        const face = stage.nodes.find((node) => node.isConnected && node.classList.contains("played-card"));
+        if (face) face.style.opacity = "1";
+      };
+      const flushFrames = async () => {
+        for (let index = 0; index < 10; index += 1) {
+          let count = 0;
+          await act(async () => { count = environment.flushAnimationFrameBatch(); });
+          stage.sync();
+          applyFault();
+          if (count === 0) break;
+        }
+      };
+      if (mode === "stale-generation") {
+        const face = stage.nodes.find((node) => node.isConnected && node.classList.contains("played-card"));
+        assert.ok(face, "the real CardFace can hold the timer while the current generation is committed");
+        face.style.opacity = "0";
+        faultActive = false;
+        await act(async () => { environment.dispatchWindow("resize"); });
+        await flushFrames();
+        staleSharedBaseline = committedPublicStageLayout(environment.table);
+        assert.ok(staleSharedBaseline,
+          `the mounted provider must commit the live generation before the primary is marked stale (status=${environment.table.dataset.publicStageLayoutStatus})`);
+        primaryIdentity = primary.dataset.publicStageLayoutIdentity;
+        faultActive = true;
+      }
+      applyFault();
+      await flushFrames();
+      const renderedPrimary = stage.renderer.root.findAll((node) => node.props["data-public-card-primary-card"] === "true"
+        && node.props["data-public-card-journey-event-id"] === rootEventId)[0];
+      assert.equal(renderedPrimary.props["data-public-card-journey-reveal-started-at"], undefined,
+        `${mode}: unsafe real-consumer paint evidence cannot start the protected clock`);
+      assert.equal(h4.isConnected, mode !== "disconnected", `${mode}: the fault remains present through the consumer check`);
+      assert.equal(h4.dataset.publicH4Owner, mode === "wrong-owner" ? "OtherOwner" : "PublicCardDisplay");
+      assert.equal(h4.dataset.publicH4EventId, mode === "wrong-event" ? "different-event" : rootEventId);
+      assert.equal(duplicateNodes.length, mode.includes("duplicate") ? 1 : 0);
+      if (mode === "stale-generation") {
+        assert.equal(sharedPublicStageMatchesElement(environment.table, staleSharedBaseline), false,
+          "a stale primary identity cannot claim its previous committed shared generation");
+      }
+      restoreFault();
+      await act(async () => { environment.dispatchWindow("resize"); });
+      await flushFrames();
+      const recoveredPrimary = stage.renderer.root.findAll((node) => node.props["data-public-card-primary-card"] === "true"
+        && node.props["data-public-card-journey-event-id"] === rootEventId)[0];
+      const recoveredShared = committedPublicStageLayout(environment.table);
+      assert.ok(recoveredPrimary.props["data-public-card-journey-reveal-started-at"],
+        `${mode}: the mounted production consumer resumes after the fault is removed`);
+      assert.ok(recoveredShared && sharedPublicStageMatchesElement(environment.table, recoveredShared),
+        `${mode}: recovery publishes one generation matching the live primary`);
+      await act(async () => stage.renderer.unmount());
+      stage.restore();
+    } finally {
+      if (stage?.renderer) await act(async () => stage.renderer.unmount());
+      stage?.restore();
+      environment.restore();
+    }
   }
 });
 
@@ -393,6 +737,132 @@ test("mounted Attack/Dodge keeps a fresh centre reveal through delayed anchors a
     assert.deepEqual(parkedEvents, [root.rootEventId]);
   } finally {
     if (renderer) await act(async () => renderer.unmount());
+    environment.restore();
+  }
+});
+
+test("mounted PAC cannot retain or claim an older shared generation across a phase or identity change", async () => {
+  const environment = installLayoutEnvironment({ driveAnimationFrames: true });
+  const originalQuerySelectorAll = environment.table.querySelectorAll.bind(environment.table);
+  const eventId = "generation-current-event";
+  const cardId = "generation-current-card";
+  const interactionId = "generation-current-interaction";
+  const layout = {
+    identity: "generation-current:1", variant: "fixed-bands", generation: 1,
+    scene: { semantics: "PROVEN", roomId: "ROOM", scopeId: "generation-current-scope", interactionId,
+      eventId, cardId, viewerId, phase: "REVEAL", generation: 1 },
+    safeBounds: { left: 0, top: 0, right: 440, bottom: 620 },
+    protectedRects: [],
+    announcement: { left: 40, top: 20, right: 400, bottom: 100 },
+    card: { left: 175, top: 220, right: 265, bottom: 355 },
+    activity: { left: 50, top: 520, right: 390, bottom: 560 },
+  };
+  const shared = {
+    layout, revealReady: true, primaryEventId: eventId, primaryCardId: cardId,
+    announcementEventId: eventId, announcementCopyKey: "generation-copy", announcementAnchorEventId: null,
+    primaryOffset: { left: 0, top: 0 }, tableRect: { left: 0, top: 0, right: 440, bottom: 620 },
+  };
+  const display = {
+    className: "public-card-display", dataset: {
+      publicCardRootEventId: layout.scene.scopeId, publicCardViewerId: viewerId,
+      publicCardLayoutViewerId: viewerId, publicCardInteractionId: interactionId,
+    },
+    querySelectorAll: () => [],
+  };
+  const primary = Object.assign(Object.create(Object.getPrototypeOf(environment.table)), {
+    className: "public-card-journey-card", dataset: {
+      publicCardJourneyEventId: eventId, publicCardJourneyCardId: cardId,
+      publicCardJourneyPhase: "reveal", publicCardJourneySize: "reveal", publicCardRoomId: "ROOM",
+      publicStageLayoutIdentity: layout.identity, publicCardJourneyActorId: "upper-seat",
+      publicCardPrimaryCard: "true",
+    },
+    classList: { contains: (name) => name === "public-card-journey-card" },
+    isConnected: true,
+    getAttribute(name) {
+      const key = name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+      return this.dataset[key] ?? null;
+    },
+    getClientRects: () => [fakeRect(175, 220, 90, 135)],
+    closest: (selector) => selector === ".public-card-display" ? display : null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => fakeRect(175, 220, 90, 135),
+  });
+  environment.table.dataset.publicStageLayoutScope = layout.scene.scopeId;
+  environment.table.dataset.publicStageLayoutIdentity = layout.identity;
+  environment.table.dataset.publicStageLayoutPhase = "reveal";
+  environment.table.querySelectorAll = (selector) => selector.includes("data-public-card-primary-card")
+    || selector === "[data-public-card-journey-event-id][data-public-card-journey-phase]"
+    ? [primary] : originalQuerySelectorAll(selector);
+  environment.table.querySelector = (selector) => selector === "[data-public-activity-chip='true']" ? null
+    : selector === ".player-board" ? originalQuerySelectorAll(".player-board")[0] ?? null : null;
+  primary.isConnected = true;
+  const originalDocumentQuerySelectorAll = globalThis.document.querySelectorAll.bind(globalThis.document);
+  globalThis.document.querySelectorAll = (selector) => selector.includes("data-public-card-journey-event-id")
+    ? [primary] : originalDocumentQuerySelectorAll(selector);
+
+  class TestMutationObserver {
+    static instances = [];
+    constructor(callback) { this.callback = callback; this.disconnected = false; TestMutationObserver.instances.push(this); }
+    observe(target, options) { this.target = target; this.options = options; }
+    disconnect() { this.disconnected = true; }
+  }
+  const oldMutationObserver = globalThis.MutationObserver;
+  globalThis.MutationObserver = TestMutationObserver;
+  const chip = {
+    className: "public-activity-chip", dataset: {}, textContent: "Waiting for response",
+    style: { visibility: "hidden", setProperty() {} }, offsetWidth: 340, offsetHeight: 45,
+    closest: (selector) => selector === ".play-table" ? environment.table : null,
+    getBoundingClientRect: () => fakeRect(50, 515, 340, 45),
+  };
+  let renderer;
+  try {
+    assert.equal(canRetainPublicStageLayout(environment.table, shared), true,
+      "the complete same-phase live generation retains its existing safe geometry");
+    assert.equal(sharedPublicStageMatchesElement(environment.table, shared), true,
+      "the committed identity is accepted only while it is on the actual primary");
+    environment.table.dataset.publicStageLayoutIdentity = `${layout.identity}:newer`;
+    assert.equal(canRetainPublicStageLayout(environment.table, shared), false,
+      "a different table generation prevents retaining an old complete layout");
+    environment.table.dataset.publicStageLayoutIdentity = layout.identity;
+    primary.dataset.publicCardJourneyPhase = "parked";
+    environment.table.dataset.publicStageLayoutPhase = "parked";
+    assert.equal(canRetainPublicStageLayout(environment.table, shared), false,
+      "a prior REVEAL cannot survive the actual primary's PARKED phase");
+    assert.equal(canPlaceRetainedPublicActivity(environment.table, shared, layout.activity), false,
+      "the old REVEAL passive-placement exemption is not applied to an actual PARKED card");
+    primary.dataset.publicCardJourneyPhase = "reveal";
+    environment.table.dataset.publicStageLayoutPhase = "reveal";
+    primary.dataset.publicCardRoomId = "OTHER-ROOM";
+    assert.equal(canRetainPublicStageLayout(environment.table, shared), false,
+      "retention fails closed when the current physical primary belongs to another room");
+    primary.dataset.publicCardRoomId = "ROOM";
+
+    await act(async () => {
+      renderer = TestRenderer.create(React.createElement(PublicActivityChip, {
+        status: { kind: "response", text: "Waiting for response" }, roomId: "ROOM", viewerId, seatLayoutKey: "4",
+      }), { createNodeMock: (element) => element.type === "div" ? chip : null });
+    });
+    assert.equal(environment.flushAnimationFrameBatch(), 1, "the mounted production PAC has one initial placement frame");
+    assert.notEqual(chip.dataset.publicActivityLayout, "shared-reveal",
+      "a provider snapshot is not claimed unless its committed generation is on the live primary");
+    assert.equal(chip.dataset.publicStageLayoutIdentity, undefined);
+    const observer = TestMutationObserver.instances.find((instance) => instance.target === environment.table);
+    assert.ok(observer, "the mounted PAC observes its actual table");
+    observer.callback([
+      { type: "attributes", target: environment.table, attributeName: "data-public-stage-layout-identity" },
+      { type: "attributes", target: primary, attributeName: "data-public-stage-layout-identity" },
+      { type: "attributes", target: chip, attributeName: "data-public-stage-layout-identity" },
+    ]);
+    assert.equal(environment.flushAnimationFrameBatch(), 1, "generation changes coalesce through one placement RAF");
+    assert.equal(chip.dataset.publicStageLayoutIdentity, undefined,
+      "a pending React primary commit never inherits stale shared identity from the PAC");
+    await act(async () => renderer.unmount());
+    assert.equal(observer.disconnected, true, "the generation observer is cleaned up on unmount");
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    globalThis.MutationObserver = oldMutationObserver;
+    globalThis.document.querySelectorAll = originalDocumentQuerySelectorAll;
     environment.restore();
   }
 });

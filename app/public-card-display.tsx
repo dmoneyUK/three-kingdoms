@@ -11,6 +11,7 @@ import type { PublicDiscardAnnouncement } from "./public-discard-transition";
 import { publicCardEffectFrameLayout, type PublicCardEffectFrameTitleLayout } from "../game/public-card-effect-frame-layout";
 import {
   positionLabeledCardAboveBand,
+  publicStageCoordinateToTableLocal,
   publicStageEffectFrameRevealTargetMatches,
   publicStagePrimaryOriginFromVisualRect,
   publicStageRectToTableLocal,
@@ -27,6 +28,7 @@ import { CardFace } from "./card-face";
 import {
   committedPublicStageLayout,
   publicEffectFrameVisualFootprint,
+  sharedPublicStageMatchesElement,
   publicStageCoordinateSpaceForTable,
   usePublicStageCoordinates,
   usePublicStageLayout,
@@ -306,6 +308,10 @@ function PublicJourneyCard({
   const journeyTop = usesSharedRevealLayout && sharedPublicStage
     ? sharedPublicStage.layout.card.top - sharedPublicStage.primaryOffset.top
     : card.rect.top;
+  const ordinarySingleFaceReveal = primary && card.phase === "reveal" && size === "reveal"
+    && !publicCardEffectFrame && !lustCostFrame && !harvestHistory && !passive
+    && (card.cardFaces?.length ?? 1) === 1
+    && card.rect.width === REVEAL_CARD.width && card.rect.height === REVEAL_CARD.height;
   const tableLocalCardRect = coordinateSpace ? publicStageRectToTableLocal({
     left: journeyLeft,
     top: journeyTop,
@@ -313,7 +319,16 @@ function PublicJourneyCard({
     bottom: journeyTop + card.rect.height,
   }, coordinateSpace) : null;
   const usesTableLocalPosition = card.phase === "reveal";
-  const localCardRect = usesTableLocalPosition ? tableLocalCardRect : null;
+  const authoredLocalCardRect = ordinarySingleFaceReveal && coordinateSpace ? (() => {
+    const left = publicStageCoordinateToTableLocal(journeyLeft, "x", coordinateSpace);
+    const top = publicStageCoordinateToTableLocal(journeyTop, "y", coordinateSpace);
+    return left === null || top === null ? null : {
+      left, top, right: left + REVEAL_CARD.width, bottom: top + REVEAL_CARD.height,
+    };
+  })() : null;
+  const localCardRect = usesTableLocalPosition
+    ? ordinarySingleFaceReveal ? authoredLocalCardRect : tableLocalCardRect
+    : null;
   const placementUnavailable = visualPlacementUnavailable
     || !parkingTargetKnown && card.phase === "parked" && !preservePendingParking;
   const sharedRevealReadinessPending = Boolean(primary && card.phase === "reveal" && sharedStageIdentity
@@ -362,6 +377,7 @@ function PublicJourneyCard({
     data-public-card-journey-event-id={card.eventId}
     data-public-card-journey-actor-id={card.actorId}
     data-public-card-journey-card-id={card.cardFace.id}
+    data-public-card-room-id={primary ? sharedStageIdentity?.roomId : undefined}
     data-public-zone-transition-event-id={matchedZoneTransition?.eventId}
     data-public-zone-transition-card-id={matchedZoneTransition?.physicalCardId}
     data-public-zone-transition-destination={matchedZoneTransition ? "EQUIPMENT" : undefined}
@@ -713,6 +729,7 @@ function hasPaintedLargePublicEffectFrame(
   if (!table) return fail("missing-play-table");
   const shared = committedPublicStageLayout(table);
   if (!shared) return fail("missing-shared-layout");
+  if (!sharedPublicStageMatchesElement(table, shared)) return fail("effect-frame-current-generation-mismatch");
   if (!shared.revealReady && !allowPendingSameEventLayout) return fail("shared-reveal-not-ready");
   const expectedCardIds = frame.materials.map(({ card }) => card.id).join(",");
   const expectedOwnerIds = frame.materials.map(({ ownerId }) => ownerId ?? "deck").join(",");
@@ -910,7 +927,11 @@ function hasPaintedLargePublicCard(
     && Number(window.getComputedStyle(matchingH4Candidate).opacity) > 0) : true;
   const shared = table && identity?.requireVisibleH4 && "roomId" in identity
     ? committedPublicStageLayout(table) : null;
+  const requiresCurrentSharedGeneration = Boolean(identity?.requireVisibleH4 && identity && "roomId" in identity);
+  const currentSharedGenerationMatches = !requiresCurrentSharedGeneration
+    || Boolean(table && shared && sharedPublicStageMatchesElement(table, shared));
   const sharedIdentityMatches = Boolean(shared && identity && "roomId" in identity
+    && currentSharedGenerationMatches
     && publicStageEffectFrameRevealTargetMatches({
       layout: shared.layout,
       roomId: identity.roomId,
@@ -924,19 +945,28 @@ function hasPaintedLargePublicCard(
       announcementEventId: shared.announcementEventId,
       announcementAnchorEventId: shared.announcementAnchorEventId,
     }));
-  const sharedAnchorMatches = !identity?.requireVisibleH4 || Boolean(sharedIdentityMatches && rect && shared
+  const sharedAnchorMatches = !requiresCurrentSharedGeneration || Boolean(sharedIdentityMatches && rect && shared
     && Math.abs(rect.left - shared.layout.card.left) <= 1
     && Math.abs(rect.top - shared.layout.card.top) <= 1
     && Math.abs(rect.right - shared.layout.card.right) <= 1
     && Math.abs(rect.bottom - shared.layout.card.bottom) <= 1);
-  const painted = Boolean(element && face && rect && elementStyle && faceStyle && matchingH4 && sharedAnchorMatches
+  const localSizeMatches = Boolean(localRect
+    && Math.abs((localRect.right - localRect.left) - size.width) < 1
+    && Math.abs((localRect.bottom - localRect.top) - size.height) < 1);
+  const actualPaintEnabled = Boolean(element && face && rect && elementStyle && faceStyle
     && element.isConnected && element.getClientRects().length > 0
     && elementStyle.display !== "none" && elementStyle.visibility !== "hidden" && Number(elementStyle.opacity) > 0
     && faceStyle.display !== "none" && faceStyle.visibility !== "hidden" && Number(faceStyle.opacity) > 0
-    && Boolean(localRect)
-    && Math.abs((localRect?.right ?? 0) - (localRect?.left ?? 0) - size.width) < 1
-    && Math.abs((localRect?.bottom ?? 0) - (localRect?.top ?? 0) - size.height) < 1);
-  if (!painted) onFailure?.(matchingH4 ? "card-face-not-paint-enabled" : "matching-h4-not-paint-enabled");
+    && paintEnabledThroughAncestors(element) && paintEnabledThroughAncestors(face));
+  const painted = Boolean(actualPaintEnabled && matchingH4 && currentSharedGenerationMatches
+    && sharedAnchorMatches && localSizeMatches);
+  if (!painted) {
+    const reason = !matchingH4 ? "matching-h4-not-paint-enabled"
+      : !currentSharedGenerationMatches ? "ordinary-current-generation-mismatch"
+        : !sharedAnchorMatches ? "shared-anchor-mismatch"
+          : !localSizeMatches ? "local-size-mismatch" : "actual-paint-failure";
+    onFailure?.(reason);
+  }
   return painted;
 }
 

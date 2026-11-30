@@ -991,6 +991,11 @@ export function SingleTargetCardJourney({
         const primary = table ? [...table.querySelectorAll<HTMLElement>("[data-public-card-journey-event-id]")]
           .find((candidate) => candidate.dataset.publicCardJourneyEventId === activeCard.eventId) : null;
         const footprint = primary && expectedFrame ? publicEffectFrameVisualFootprint(primary) : null;
+        const clientRect = primary?.getBoundingClientRect() ?? null;
+        const coordinateSpace = table ? services.publicStageCoordinateSpaceForTable(table) : null;
+        const localRect = clientRect && coordinateSpace ? services.publicStageRectToTableLocal({
+          left: clientRect.left, top: clientRect.top, right: clientRect.right, bottom: clientRect.bottom,
+        }, coordinateSpace) : null;
         const announcement = shared && table ? [...table.querySelectorAll<HTMLElement>("[data-public-card-announcement='true']")]
           .find((candidate) => candidate.dataset.publicCardAnnouncementEventId === shared.announcementEventId
             && (candidate.dataset.publicCardAnnouncementCopyKey ?? "") === shared.announcementCopyKey) : null;
@@ -1008,6 +1013,9 @@ export function SingleTargetCardJourney({
             sharedIdentity: shared?.layout.identity ?? null,
             revealReady: shared?.revealReady ?? false,
             frame: footprint?.rect ?? (primary ? roundedRect(primary.getBoundingClientRect()) : null),
+            clientRect: clientRect ? roundedRect(clientRect) : null,
+            localRect: localRect ? roundedRect(localRect) : null,
+            tableScale: coordinateSpace ? { x: coordinateSpace.scaleX, y: coordinateSpace.scaleY } : null,
             target: shared?.layout.card ?? null,
             h4Visible: Boolean(announcement && visibleForMeasure(announcement)),
             pacVisible: Boolean(activity && activityStyle && activityRect && activityStyle.display !== "none"
@@ -1033,11 +1041,26 @@ export function SingleTargetCardJourney({
         journeyRef.current = next;
         return next;
       });
-      if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("public-stage-reveal-first-paint", {
-        reason: "paint-enabled-clock-started", eventId: activeCard.eventId, viewerId: viewerIdRef.current,
-        sharedIdentity: table ? committedPublicStageLayout(table)?.layout.identity ?? null : null,
-        timerStatus: "start-requested", remainingMs: activeCard.revealRemainingMs ?? STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS,
-      });
+      if (isAttackDodgeUxTraceActive()) {
+        const shared = table ? committedPublicStageLayout(table) : null;
+        const primary = table ? [...table.querySelectorAll<HTMLElement>("[data-public-card-primary-card='true']")]
+          .find((candidate) => candidate.dataset.publicCardJourneyEventId === activeCard.eventId
+            && candidate.dataset.publicCardJourneyCardId === activeCard.cardFace.id) : null;
+        const clientRect = primary?.getBoundingClientRect() ?? null;
+        const coordinateSpace = table ? services.publicStageCoordinateSpaceForTable(table) : null;
+        const localRect = clientRect && coordinateSpace ? services.publicStageRectToTableLocal({
+          left: clientRect.left, top: clientRect.top, right: clientRect.right, bottom: clientRect.bottom,
+        }, coordinateSpace) : null;
+        recordAttackDodgeUxTrace("public-stage-reveal-first-paint", {
+          reason: "paint-enabled-clock-started", eventId: activeCard.eventId, viewerId: viewerIdRef.current,
+          sharedIdentity: shared?.layout.identity ?? null,
+          target: shared?.layout.card ?? null,
+          clientRect: clientRect ? roundedRect(clientRect) : null,
+          localRect: localRect ? roundedRect(localRect) : null,
+          tableScale: coordinateSpace ? { x: coordinateSpace.scaleX, y: coordinateSpace.scaleY } : null,
+          timerStatus: "start-requested", remainingMs: activeCard.revealRemainingMs ?? STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS,
+        });
+      }
       return true;
     };
     return observeUntilPublicCardFirstPaint(table, checkFirstPaint);

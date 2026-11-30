@@ -9,7 +9,6 @@ import { isAttackDodgeUxTraceActive, recordAttackDodgeUxTrace } from "./attack-d
 import {
   committedPublicStageLayout,
   canPlaceRetainedPublicActivity,
-  canRetainPublicStageLayout,
   publicStageLayoutCandidateMatchesElement,
   sharedPublicStageMatchesElement,
   publicStageCoordinateSpaceForTable,
@@ -57,6 +56,7 @@ export type ActivitySceneIdentity = {
   interactionId: string | null;
   eventId: string;
   cardId: string;
+  phase: string;
 };
 
 export function shouldRetainPublicActivityPlacement(input: {
@@ -239,13 +239,13 @@ function currentActivitySceneIdentity(table: HTMLElement, viewerId: string): Act
   const active = candidates.filter((candidate) => candidate.phase !== "parked");
   const owners = active.length > 0 ? active : candidates;
   if (owners.length !== 1) return null;
-  const { scopeId, interactionId, eventId, cardId } = owners[0];
-  return { scopeId, interactionId, eventId, cardId };
+  const { scopeId, interactionId, eventId, cardId, phase } = owners[0];
+  return { scopeId, interactionId, eventId, cardId, phase: phase?.toUpperCase() ?? "" };
 }
 
 function sameActivityScene(left: ActivitySceneIdentity | null | undefined, right: ActivitySceneIdentity | null) {
   return Boolean(left && right && left.scopeId === right.scopeId && left.interactionId === right.interactionId
-    && left.eventId === right.eventId && left.cardId === right.cardId);
+    && left.eventId === right.eventId && left.cardId === right.cardId && left.phase === right.phase);
 }
 
 function safeCurrentActivityRect(table: HTMLElement, activity: Rect): boolean {
@@ -609,10 +609,11 @@ export function PublicActivityChip({ status, roomId, viewerId, seatLayoutKey, ha
     else if (status.kind !== "turn") stableLowerCenterLatchRef.current = false;
     const useFixedLowerCenter = stableLowerCenter || status.kind === "target-card-choice"
       || status.kind === "turn" && stableLowerCenterLatchRef.current;
-    let frame = 0;
+    let frame: number | null = null;
     const schedule = () => {
-      window.cancelAnimationFrame(frame);
+      if (frame !== null) return;
       frame = window.requestAnimationFrame(() => {
+        frame = null;
         const currentChip = chipRef.current;
         const currentTable = currentChip?.closest<HTMLElement>(".play-table");
         const currentCopyIdentity = currentChip?.textContent?.replace(/\s+/g, " ").trim() ?? "";
@@ -632,12 +633,8 @@ export function PublicActivityChip({ status, roomId, viewerId, seatLayoutKey, ha
           && retained.shared.layout.scene.viewerId === viewerId
           && currentScene && sameActivityScene(retained.shared.layout.scene, currentScene));
         const chosenSharedStage = currentChip && currentTable && currentSharedStage
-          && (sharedPublicStageMatchesElement(currentTable, currentSharedStage)
-            || canRetainPublicStageLayout(currentTable, currentSharedStage))
-          ? currentSharedStage
-          : currentChip && currentTable && retainedMatchesCurrentScene && retained
-            && canRetainPublicStageLayout(currentTable, retained.shared)
-            ? retained.shared : null;
+          && sharedPublicStageMatchesElement(currentTable, currentSharedStage)
+          ? currentSharedStage : null;
         if (currentChip && currentTable && chosenSharedStage) {
           const activityRect = chosenSharedStage.layout.activity;
           const activityLocal = toTableLocalRect(currentTable, activityRect);
@@ -704,7 +701,7 @@ export function PublicActivityChip({ status, roomId, viewerId, seatLayoutKey, ha
                 currentChip.style.top = `${activityLocal.top}px`;
                 currentChip.style.visibility = "visible";
                 currentChip.dataset.publicActivityLayout = "shared-safe-reflow";
-                currentChip.dataset.publicStageLayoutIdentity = retained.shared.layout.identity;
+                delete currentChip.dataset.publicStageLayoutIdentity;
                 sharedPlacementMemoryRef.current = {
                   ...retained,
                   shared: {
@@ -818,11 +815,32 @@ export function PublicActivityChip({ status, roomId, viewerId, seatLayoutKey, ha
         || element.querySelector(SAFE_OBSTACLES)
         || element.matches("[data-player-count], [data-seat-topology]")));
     };
+    const tableGenerationAttributes = new Set([
+      "data-public-stage-layout-scope", "data-public-stage-layout-status", "data-public-stage-layout-phase",
+      "data-public-stage-layout-identity", "data-public-stage-layout-failure",
+    ]);
+    const primaryGenerationAttributes = new Set([
+      "data-public-card-room-id", "data-public-card-root-event-id", "data-public-card-interaction-id",
+      "data-public-card-viewer-id", "data-public-card-layout-viewer-id", "data-public-card-layout-pending",
+      "data-public-card-journey-event-id", "data-public-card-journey-card-id", "data-public-card-journey-phase",
+      "data-public-stage-layout-identity",
+    ]);
     const mutationObserver = new MutationObserver((records) => {
       if (records.some((record) => {
         if (record.type === "attributes") {
+          if (record.target === chip) return false;
+          if (record.target === table && tableGenerationAttributes.has(record.attributeName ?? "")) return true;
+          if (record.target instanceof HTMLElement
+            && record.target.matches('.public-card-journey-card[data-public-card-primary-card="true"]')
+            && primaryGenerationAttributes.has(record.attributeName ?? "")) return true;
+          if (record.attributeName !== "class" && record.attributeName !== "style"
+            && record.attributeName !== "data-public-card-journey-target-left"
+            && record.attributeName !== "data-public-card-journey-target-top"
+            && record.attributeName !== "data-public-card-journey-size"
+            && record.attributeName !== "data-public-activity-hit-target"
+            && record.attributeName !== "data-player-count" && record.attributeName !== "data-seat-topology") return false;
           if (record.attributeName !== "style") return true;
-          return record.target !== chip && relevantMutation(record.target);
+          return relevantMutation(record.target);
         }
         return [...record.addedNodes, ...record.removedNodes].some(relevantMutation);
       })) schedule();
@@ -844,6 +862,16 @@ export function PublicActivityChip({ status, roomId, viewerId, seatLayoutKey, ha
         "data-public-card-journey-size",
         "data-public-card-layout-pending",
         "data-public-activity-hit-target",
+        "data-public-card-room-id",
+        "data-public-card-root-event-id",
+        "data-public-card-interaction-id",
+        "data-public-card-viewer-id",
+        "data-public-card-layout-viewer-id",
+        "data-public-stage-layout-scope",
+        "data-public-stage-layout-status",
+        "data-public-stage-layout-phase",
+        "data-public-stage-layout-failure",
+        "data-public-stage-layout-identity",
       ],
     };
     mutationObserver.observe(table, mutationObserverOptions);
@@ -862,7 +890,7 @@ export function PublicActivityChip({ status, roomId, viewerId, seatLayoutKey, ha
     schedule();
 
     return () => {
-      window.cancelAnimationFrame(frame);
+      if (frame !== null) window.cancelAnimationFrame(frame);
       mutationObserver.disconnect();
       harvestLayoutObserver?.disconnect();
       resizeObserver?.disconnect();
