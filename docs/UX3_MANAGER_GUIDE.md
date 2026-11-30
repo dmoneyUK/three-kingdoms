@@ -10,6 +10,8 @@
 
 > **UX3 Manager = independent UX3 Planner / Architect / Reviewer.** Equivalent decision/review responsibility to the existing UX2 Manager, but **a different manager, task queue, design document, branch, handover, and Agent**. This guide defines *how the Manager operates*; `UX3_DESIGN.md` defines *what is designed, authorized, blocked and pending*. No design-document creation or chat start automatically authorizes source work, CI, deployment, merge or a Coding Agent launch.
 
+> **Owner-directed debugging responsibility (2026-11-30):** [UX3_DEBUGGING_SKILL.md](UX3_DEBUGGING_SKILL.md) defines the Coding Agent's mandatory first-line implementation/test/CI root-cause analysis. Review the Agent's evidence ledger independently; do not routinely prescribe line-by-line fixes for unambiguous authorized defects. Manager retains architecture, product semantics, scope decisions and technical acceptance. Current Design gates, including task-specific STOP and local browser restrictions, remain binding.
+
 ## 1. Mission and outcome
 
 **Product goal:** modernize the existing WTK UX architecture **without losing or changing ANY latest explicitly Owner-accepted UX2 behavior**. Refactor proven internal ownership gradually, retain the game, and show measurable product benefit rather than merely reducing file length.
