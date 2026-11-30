@@ -5958,11 +5958,11 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       if (responseMatches.length !== 1) return [];
       const responseEvent = responseMatches[0];
       const responseCards = eventCards(responseEvent);
+      // Duel response proof binds the public event; physical card identity is carried by that matched timeline event.
       const eventProof = responseEvent.type === "card" || responseEvent.type === "cards" ? responseEvent.duelAttackResponse : undefined;
       if ((responseEvent.type !== "card" && responseEvent.type !== "cards") || responseEvent.action !== "play" || responseEvent.presentation === false
         || responseEvent.privateToPlayerId || responseEvent.resolutionId !== response.responseResolutionId
         || responseEvent.actorId !== response.responseActorId || !responseCards.length
-        || responseCards.map((card) => card.id).join("\u001f") !== response.responseCardIds.join("\u001f")
         || !eventProof || eventProof.semantics !== "PROVEN" || eventProof.relation !== "DUEL_EXCHANGE"
         || eventProof.interactionId !== exchange.interactionId
         || eventProof.rootFrameId !== exchange.rootFrameId || eventProof.rootEventId !== exchange.root.eventId

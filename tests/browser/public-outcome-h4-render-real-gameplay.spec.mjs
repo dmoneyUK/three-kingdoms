@@ -1117,6 +1117,15 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
     });
     const attackEvent = answered.room.timeline.find((entry) => entry.type === "card" && entry.card?.id === targetAttack.id);
     expect(attackEvent).toBeTruthy();
+    const attackResponseProof = answered.room.presentationSnapshot?.duelExchange?.responses
+      .find((response) => response.responseEventId === attackEvent.id);
+    expect(attackResponseProof).toMatchObject({
+      responseEventId: attackEvent.id,
+      responseResolutionId: attackEvent.resolutionId,
+      responseCardKind: "Attack",
+    });
+    expect(attackResponseProof).not.toHaveProperty("responseCardIds");
+    expect(attackEvent.card).toMatchObject({ id: targetAttack.id, kind: "Attack" });
     await assertCommittedPhysicalJourney(page, attackEvent, targetAttack, room.players[1].name);
     await assertCommittedPhysicalJourney(observerPage, attackEvent, targetAttack, room.players[1].name);
     const ownerResponse = await stateFor(request, room, owner);
