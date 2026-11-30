@@ -55,7 +55,10 @@ test("FE10 public card journeys have independent family modules and one router",
   assert.match(singleTargetJourney, /data-public-card-renderer-kind="single-target-journey"/);
   assert.match(duelJourney, /data-public-card-renderer-kind="duel-journey"/);
   assert.doesNotMatch(display, /function (?:AttackDodgeCardJourney|SingleTargetCardJourney|DuelCardJourney)\b/);
-  assert.match(display, /<AttackDodgeCardJourney services=\{publicCardJourneyServices\}/);
+  assert.match(display, /<AttackDodgeCardJourney services=\{attackDodgeJourneyServices\}/);
+  assert.match(display, /const attackDodgeJourneyServices = useMemo<PublicCardJourneyServices>/);
+  assert.match(display, /hasPaintedLargePublicCard: \(eventId, size, effectFrame, identity, onFailure\) =>/);
+  assert.match(display, /currentAction\?\.publicCardEffectFrame\?\.eventId === eventId/);
   assert.match(display, /<SingleTargetCardJourney services=\{publicCardJourneyServices\}/);
   assert.match(display, /<DuelCardJourney services=\{publicCardJourneyServices\}/);
   assert.match(display, /function PublicJourneyCard\b/);

@@ -1134,8 +1134,7 @@ export function PublicCardAnnouncement({
       const sharedPrimaryGenerationMatches = Boolean(currentSharedStage && matchingSharedPrimaryCards.length === 1
         && matchingSharedPrimaryCards[0].dataset.publicStageLayoutIdentity === currentSharedStage.layout.identity
         && matchingSharedPrimaryCards[0].dataset.publicCardJourneyPhase?.toUpperCase() === currentSharedStage.layout.scene.phase);
-      const sharedGenerationAwaitingPrimary = Boolean(sharedStageCandidate && currentSharedStage
-        && !sharedPrimaryGenerationMatches);
+      const sharedGenerationAwaitingPrimary = Boolean(sharedStageCandidate && !sharedPrimaryGenerationMatches);
       const sharedPlacementIsCurrent = Boolean(!protectFirstParkedMiniature && currentSharedStage
         && sharedTable
         && (sharedPublicStageMatchesElement(sharedTable, currentSharedStage)

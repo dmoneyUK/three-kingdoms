@@ -244,6 +244,7 @@ async function stopPublicLayoutDiagnosticProbe(page) {
 async function installAttackRevealProofProbe(page) {
   await page.evaluate(() => {
     const samples = [];
+    const firstFullSizeRevealByEvent = {};
     const capture = () => {
       for (const h4 of document.querySelectorAll("[data-public-h4-event-id]")) {
         const eventId = h4.getAttribute("data-public-h4-event-id");
@@ -273,6 +274,15 @@ async function installAttackRevealProofProbe(page) {
           h4Delivery: h4.getAttribute("data-public-card-announcement-delivery"),
           h4Painted,
         };
+        if (!firstFullSizeRevealByEvent[eventId] && sample.phase === "reveal" && sample.size === "reveal"
+          && sample.readiness === "ready" && sample.revealStarted
+          && Math.abs(sample.width - 90) < 1 && Math.abs(sample.height - 135) < 1
+          && sample.h4EventId === eventId && sample.h4Owner === "PublicCardDisplay"
+          && sample.h4Delivery === "VISIBLE" && sample.h4Painted) {
+          firstFullSizeRevealByEvent[eventId] = sample;
+          const eventIds = Object.keys(firstFullSizeRevealByEvent);
+          if (eventIds.length > 16) delete firstFullSizeRevealByEvent[eventIds[0]];
+        }
         const serialized = JSON.stringify(sample);
         if (samples.at(-1) !== serialized) samples.push(serialized);
         if (samples.length > 96) samples.shift();
@@ -285,19 +295,50 @@ async function installAttackRevealProofProbe(page) {
       "data-public-card-announcement-event-id", "data-public-h4-event-id", "data-public-h4-owner",
     ] });
     capture();
-    window.__ux3AttackRevealProof = { samples, stop: () => observer.disconnect() };
+    let active = true;
+    let frame = 0;
+    const recordFrame = () => {
+      capture();
+      if (active) frame = window.requestAnimationFrame(recordFrame);
+    };
+    frame = window.requestAnimationFrame(recordFrame);
+    window.__ux3AttackRevealProof = { samples, firstFullSizeRevealByEvent, capture, stop: () => {
+      active = false;
+      window.cancelAnimationFrame(frame);
+      observer.disconnect();
+    } };
   });
 }
 
 async function assertFirstFullSizeAttackReveal(page, eventId) {
-  const samples = await page.evaluate((expectedEventId) => (window.__ux3AttackRevealProof?.samples ?? [])
-    .map((sample) => JSON.parse(sample)).filter((sample) => sample.eventId === expectedEventId), eventId);
-  expect(samples.some((sample) => sample.phase === "reveal" && sample.size === "reveal"
-    && sample.readiness === "ready" && sample.revealStarted
-    && Math.abs(sample.width - 90) < 1 && Math.abs(sample.height - 135) < 1
-    && sample.h4EventId === eventId && sample.h4Owner === "PublicCardDisplay"
-    && sample.h4Delivery === "VISIBLE" && sample.h4Painted),
-  `the first actual centre reveal and matching visible H4 must be captured: ${JSON.stringify(samples)}`).toBe(true);
+  let proof = null;
+  try {
+    await expect.poll(async () => {
+      proof = await page.evaluate((expectedEventId) => {
+        window.__ux3AttackRevealProof?.capture?.();
+        const probe = window.__ux3AttackRevealProof;
+        const journey = [...document.querySelectorAll(".public-card-journey-card[data-public-card-journey-event-id]")]
+          .find((candidate) => candidate.getAttribute("data-public-card-journey-event-id") === expectedEventId);
+        const h4 = [...document.querySelectorAll("[data-public-h4-event-id]")]
+          .find((candidate) => candidate.getAttribute("data-public-h4-event-id") === expectedEventId);
+        return {
+          installed: Boolean(probe),
+          firstReveal: probe?.firstFullSizeRevealByEvent?.[expectedEventId] ?? null,
+          matchingSamples: (probe?.samples ?? []).map((sample) => JSON.parse(sample))
+            .filter((sample) => sample.eventId === expectedEventId).slice(-8),
+          currentJourney: journey ? { phase: journey.getAttribute("data-public-card-journey-phase"),
+            size: journey.getAttribute("data-public-card-journey-size"),
+            readiness: journey.getAttribute("data-public-card-reveal-readiness"),
+            revealStarted: journey.getAttribute("data-public-card-journey-reveal-started-at") } : null,
+          currentH4: h4 ? { owner: h4.getAttribute("data-public-h4-owner"),
+            delivery: h4.getAttribute("data-public-card-announcement-delivery") } : null,
+        };
+      }, eventId);
+      return Boolean(proof?.firstReveal);
+    }, { timeout: 20_000, intervals: [50, 100, 250, 500] }).toBe(true);
+  } catch (error) {
+    throw new Error(`The real actor/responder centre reveal was not observed for event ${eventId}: ${JSON.stringify(proof)}; ${error.message}`);
+  }
 }
 
 async function assertScaledRetainedPacReflow(page, { eventId, publicCardId, viewerId, consoleOffset = -14, expectTrace = true }) {
@@ -330,20 +371,32 @@ async function assertScaledRetainedPacReflow(page, { eventId, publicCardId, view
   expect(tableGeometry.top).not.toBe(0);
   expect(tableGeometry.scaleX).not.toBeCloseTo(1, 2);
   expect(tableGeometry.scaleY).not.toBeCloseTo(1, 2);
-  await expect.poll(() => page.evaluate((expectedEventId) => {
+  let sharedGeneration = null;
+  try {
+    await expect.poll(async () => {
+      sharedGeneration = await page.evaluate((expectedEventId) => {
     const table = document.querySelector(".play-table");
     const primary = [...(table?.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']") ?? [])]
       .find((element) => element.getAttribute("data-public-card-journey-event-id") === expectedEventId);
-    return { status: table?.getAttribute("data-public-stage-layout-status"),
-      phase: table?.getAttribute("data-public-stage-layout-phase"),
-      tableIdentity: table?.getAttribute("data-public-stage-layout-identity"),
-      primaryIdentity: primary?.getAttribute("data-public-stage-layout-identity"),
-      pacIdentity: table?.querySelector("[data-public-activity-chip='true']")?.getAttribute("data-public-stage-layout-identity"),
-      coherentGeneration: Boolean(table?.getAttribute("data-public-stage-layout-identity")
-        && table.getAttribute("data-public-stage-layout-identity") === primary?.getAttribute("data-public-stage-layout-identity")
-        && table.getAttribute("data-public-stage-layout-identity")
-          === table.querySelector("[data-public-activity-chip='true']")?.getAttribute("data-public-stage-layout-identity")) };
-  }, eventId), { timeout: 15_000 }).toMatchObject({ status: "shared-parked", phase: "parked", coherentGeneration: true });
+        const pac = table?.querySelector("[data-public-activity-chip='true']");
+        const tableIdentity = table?.getAttribute("data-public-stage-layout-identity");
+        const primaryIdentity = primary?.getAttribute("data-public-stage-layout-identity");
+        const pacIdentity = pac?.getAttribute("data-public-stage-layout-identity");
+        return { status: table?.getAttribute("data-public-stage-layout-status"),
+          phase: table?.getAttribute("data-public-stage-layout-phase"), tableIdentity, primaryIdentity, pacIdentity,
+          primaryEvent: primary?.getAttribute("data-public-card-journey-event-id"),
+          primaryPhase: primary?.getAttribute("data-public-card-journey-phase"),
+          pacLayout: pac?.getAttribute("data-public-activity-layout"),
+          displayRoot: table?.querySelector(".public-card-display")?.getAttribute("data-public-card-root-event-id"),
+          layoutViewerId: table?.querySelector(".public-card-display")?.getAttribute("data-public-card-layout-viewer-id"),
+          coherentGeneration: Boolean(tableIdentity && tableIdentity === primaryIdentity && tableIdentity === pacIdentity) };
+      }, eventId);
+      return sharedGeneration?.status === "shared-parked" && sharedGeneration.phase === "parked"
+        && sharedGeneration.coherentGeneration;
+    }, { timeout: 15_000 }).toBe(true);
+  } catch (error) {
+    throw new Error(`PAC retained-layout generation did not settle coherently: ${JSON.stringify(sharedGeneration)}; ${error.message}`);
+  }
   await expect(pac).toHaveAttribute("data-public-activity-layout", "shared-parked");
   await page.locator(".local-player-dock .console-guidance").evaluate((consoleGuidance, offset) => {
     consoleGuidance.style.transform = `translateY(${offset}px)`;
@@ -824,10 +877,10 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
     const played = await attackResponse.json();
     const rootEvent = played.room.timeline.find((event) => event.type === "card" && event.card?.id === attack.id);
     expect(rootEvent).toBeTruthy();
-    await assertCommittedPhysicalJourney(page, rootEvent, attack, attacker.name);
-    await assertCommittedPhysicalJourney(defenderPage, rootEvent, attack, attacker.name);
     await Promise.all([assertFirstFullSizeAttackReveal(page, rootEvent.id),
       assertFirstFullSizeAttackReveal(defenderPage, rootEvent.id)]);
+    await assertCommittedPhysicalJourney(page, rootEvent, attack, attacker.name);
+    await assertCommittedPhysicalJourney(defenderPage, rootEvent, attack, attacker.name);
     await assertNoRendererFailure(page, attackerFailures);
     await assertNoRendererFailure(defenderPage, defenderFailures);
 
@@ -1171,7 +1224,57 @@ test("real Equipment play renders its exact public claim, physical CardFace, H4,
         const visibleH4 = page.locator(`[data-public-h4-event-id="${equipEvent.id}"]`);
         await expect(visibleH4).toHaveAttribute("data-public-h4-owner", "PublicCardDisplay");
         await expect(visibleH4).toHaveAttribute("data-public-card-announcement-delivery", "VISIBLE");
-        await expect(journey).toHaveAttribute("data-public-card-journey-reveal-started-at", /.+/);
+        try {
+          await expect(journey).toHaveAttribute("data-public-card-journey-reveal-started-at", /.+/);
+        } catch (error) {
+          const paintState = await page.evaluate((eventId) => {
+            const table = document.querySelector(".play-table");
+            const primary = [...(table?.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']") ?? [])]
+              .find((element) => element.getAttribute("data-public-card-journey-event-id") === eventId);
+            const copies = [...document.querySelectorAll("[data-public-h4-event-id]")]
+              .filter((element) => element.getAttribute("data-public-h4-event-id") === eventId);
+            let failure = null;
+            try { failure = JSON.parse(table?.getAttribute("data-public-stage-layout-failure") ?? "null"); }
+            catch { failure = { parseError: true }; }
+            const trace = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null");
+            const rect = (element) => {
+              if (!(element instanceof HTMLElement)) return null;
+              const bounds = element.getBoundingClientRect();
+              return [bounds.left, bounds.top, bounds.right, bounds.bottom].map((value) => Math.round(value * 2) / 2);
+            };
+            return {
+              table: table ? { status: table.getAttribute("data-public-stage-layout-status"),
+                phase: table.getAttribute("data-public-stage-layout-phase"),
+                identity: table.getAttribute("data-public-stage-layout-identity"), failure } : null,
+              display: table?.querySelector(".public-card-display") ? {
+                layoutViewerId: table.querySelector(".public-card-display").getAttribute("data-public-card-layout-viewer-id"),
+                rootEventId: table.querySelector(".public-card-display").getAttribute("data-public-card-root-event-id"),
+                layoutPending: table.querySelector(".public-card-display").getAttribute("data-public-card-layout-pending"),
+              } : null,
+              journey: primary ? { phase: primary.getAttribute("data-public-card-journey-phase"),
+                size: primary.getAttribute("data-public-card-journey-size"),
+                readiness: primary.getAttribute("data-public-card-reveal-readiness"),
+                layoutPending: primary.getAttribute("data-public-card-journey-layout-pending"),
+                revealStartedAt: primary.getAttribute("data-public-card-journey-reveal-started-at"),
+                identity: primary.getAttribute("data-public-stage-layout-identity"), rect: rect(primary) } : null,
+              h4: copies.map((element) => ({ owner: element.getAttribute("data-public-h4-owner"),
+                delivery: element.getAttribute("data-public-card-announcement-delivery"),
+                positioned: element.getAttribute("data-public-card-announcement-positioned"),
+                identity: element.getAttribute("data-public-stage-layout-identity"), rect: rect(element),
+                ancestorOpacity: getComputedStyle(element.parentElement).opacity })),
+              pac: table?.querySelector("[data-public-activity-chip='true']") ? {
+                identity: table.querySelector("[data-public-activity-chip='true']").getAttribute("data-public-stage-layout-identity"),
+                layout: table.querySelector("[data-public-activity-chip='true']").getAttribute("data-public-activity-layout"),
+                rect: rect(table.querySelector("[data-public-activity-chip='true']")),
+              } : null,
+              firstPaint: trace?.entries?.filter((entry) => entry.stage === "public-stage-reveal-first-paint"
+                && entry.data?.eventId === eventId).slice(-8).map((entry) => ({ reason: entry.data?.reason ?? null,
+                timerStatus: entry.data?.timerStatus ?? null, h4Visible: entry.data?.h4Visible ?? null,
+                geometry: entry.data?.frame ?? entry.data?.candidate ?? entry.data?.lastSafe ?? null })) ?? [],
+            };
+          }, equipEvent.id);
+          throw new Error(`Equipment reveal clock did not start with its matching visible H4: ${JSON.stringify(paintState)}; ${error.message}`);
+        }
       }
     }
     const weaponSlot = page.locator(`[data-player-equipment-slot-owner="${actor.id}"][data-slot="weapon"]`);
@@ -1251,15 +1354,46 @@ test("Retaliation private result waits for its first visible frame and stays ano
   const observerFailures = watchRendererFailures(observerPage);
   try {
     await targetPage.addInitScript(() => {
-      const installHiddenResultStyle = () => {
-        if (document.querySelector("style[data-ux3-private-result-hidden='true']")) return;
-        const style = document.createElement("style");
-        style.dataset.ux3PrivateResultHidden = "true";
-        style.textContent = "[data-public-result-event-id] { opacity: 0 !important; }";
-        document.documentElement.append(style);
+      const hiddenResults = new Set();
+      const originalOpacity = new WeakMap();
+      const hideResult = (element) => {
+        if (!(element instanceof HTMLElement) || !element.matches("[data-public-result-event-id]")) return;
+        if (!originalOpacity.has(element)) originalOpacity.set(element, {
+          value: element.style.getPropertyValue("opacity"),
+          priority: element.style.getPropertyPriority("opacity"),
+        });
+        element.dataset.ux3PrivateResultHidden = "true";
+        element.style.setProperty("opacity", "0", "important");
+        hiddenResults.add(element);
       };
-      installHiddenResultStyle();
-      document.addEventListener("DOMContentLoaded", installHiddenResultStyle, { once: true });
+      const scan = (root) => {
+        if (root instanceof HTMLElement) hideResult(root);
+        if (root instanceof Document || root instanceof HTMLElement || root instanceof DocumentFragment) {
+          root.querySelectorAll?.("[data-public-result-event-id]").forEach(hideResult);
+        }
+      };
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          if (record.type === "attributes" && record.target instanceof HTMLElement) hideResult(record.target);
+          for (const node of record.addedNodes) scan(node);
+        }
+      });
+      observer.observe(document, { subtree: true, childList: true, attributes: true,
+        attributeFilter: ["data-public-result-event-id"] });
+      scan(document);
+      window.__ux3PrivateResultVisibility = {
+        hide: () => scan(document),
+        reveal: () => {
+          observer.disconnect();
+          for (const element of hiddenResults) {
+            const previous = originalOpacity.get(element);
+            delete element.dataset.ux3PrivateResultHidden;
+            if (previous?.value) element.style.setProperty("opacity", previous.value, previous.priority);
+            else element.style.removeProperty("opacity");
+          }
+          hiddenResults.clear();
+        },
+      };
       window.__ux3PrivateResultSeenWrites ??= [];
       if (!Storage.prototype.setItem.__ux3PrivateResultTracker) {
         const originalSetItem = Storage.prototype.setItem;
@@ -1369,7 +1503,7 @@ test("Retaliation private result waits for its first visible frame and stays ano
 
     await expect(targetResult).toHaveAttribute("data-public-result-face", "private");
     expect(await targetPage.evaluate((key) => sessionStorage.getItem(key), scope)).toBeNull();
-    await targetPage.locator("style[data-ux3-private-result-hidden='true']").evaluate((style) => style.remove());
+    await targetPage.evaluate(() => window.__ux3PrivateResultVisibility?.reveal?.());
     await expect.poll(() => targetResult.evaluate((element) => Number(getComputedStyle(element).opacity))).toBeGreaterThan(0.01);
     await expect(targetResult).toBeVisible();
     await expect.poll(() => targetPage.evaluate((key) => sessionStorage.getItem(key), scope)).toBe("1");
@@ -1384,7 +1518,7 @@ test("Retaliation private result waits for its first visible frame and stays ano
     expect(await targetPage.evaluate((key) => window.__ux3PrivateResultSeenWrites.filter((entry) => entry === key).length, scope)).toBe(1);
     await targetPage.reload();
     await expect(targetPage.locator(".game-shell")).toBeVisible();
-    await targetPage.locator("style[data-ux3-private-result-hidden='true']").evaluate((style) => style.remove());
+    await targetPage.evaluate(() => window.__ux3PrivateResultVisibility?.reveal?.());
     const rejoinedSeenResult = targetPage.locator(`[data-public-result-event-id="${settlement.id}"]`);
     await expect(rejoinedSeenResult).toHaveAttribute("data-public-result-face", "anonymous-back", { timeout: 20_000 });
     await expect(rejoinedSeenResult).not.toHaveAttribute("data-public-result-card-id", acquiredCard.id);
@@ -1596,6 +1730,7 @@ test("real Green Dragon Blade Effect Frame waits for hidden-ancestor paint, then
         .find((element) => element.getAttribute("data-public-card-journey-event-id") === eventId);
       const frame = journey?.querySelector(".public-card-effect-frame-panel");
       const table = document.querySelector(".play-table");
+      const display = document.querySelector(".public-card-display");
       let providerFailure = null;
       try { providerFailure = JSON.parse(table?.getAttribute("data-public-stage-layout-failure") ?? "null"); }
       catch { providerFailure = { parseError: true }; }
@@ -1613,12 +1748,23 @@ test("real Green Dragon Blade Effect Frame waits for hidden-ancestor paint, then
           })) } : null,
         provider: { status: table?.getAttribute("data-public-stage-layout-status") ?? null,
           phase: table?.getAttribute("data-public-stage-layout-phase") ?? null, failure: providerFailure },
+        app: { gameShellPresent: Boolean(document.querySelector(".game-shell")),
+          screenErrorPresent: Boolean(document.querySelector(".game-screen-error")),
+          displayRootEventId: display?.getAttribute("data-public-card-root-event-id") ?? null,
+          displayViewerId: display?.getAttribute("data-public-card-viewer-id") ?? null,
+          layoutViewerId: display?.getAttribute("data-public-card-layout-viewer-id") ?? null,
+          visiblePrimaryEvents: [...(table?.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']") ?? [])]
+            .map((element) => ({ eventId: element.getAttribute("data-public-card-journey-event-id"),
+              phase: element.getAttribute("data-public-card-journey-phase"),
+              identity: element.getAttribute("data-public-stage-layout-identity") })) },
         observedReasons: trace?.entries?.filter((entry) => entry.data?.eventId === eventId
           && ["public-stage-reveal-first-paint", "public-stage-layout-transition", "public-stage-reveal-readiness"].includes(entry.stage))
           .slice(-8).map((entry) => ({ stage: entry.stage, reason: entry.data?.reason ?? null,
             phase: entry.data?.phase ?? null, geometry: entry.data?.frame ?? entry.data?.candidate ?? entry.data?.lastSafe ?? null })) ?? [],
       };
     }, event.id);
+    heldFrameProof.rendererFailures = { pageErrors: ownerFailures.pageErrors,
+      boundaryErrors: ownerFailures.boundaryErrors, details: ownerFailures.pageErrorDetails };
     await expect(ownerJourney, `the real effect frame and held reveal diagnostics: ${JSON.stringify(heldFrameProof)}`).toHaveCount(1);
     await expect(ownerJourney).toHaveAttribute("data-public-card-journey-phase", "reveal");
     expect(await ownerJourney.getAttribute("data-public-card-journey-reveal-started-at")).toBeNull();
