@@ -71,7 +71,9 @@ import { MAX_AVAILABLE_CLASSIC_PLAYERS, roomAvailabilityLimit } from "../game/ro
 import { PUBLIC_DISCARD_CARD_DISPLAY_MS, PUBLIC_DISCARD_HANDOFF_MS } from "../game/public-discard-handoff";
 import { STANDARD_PRESET_CARD_KINDS, TEST_HAND_PRESET_OPTIONS, testHandPresetCompatibilityError, testHandPresetFor, type TestHandPreset, type TestHandPresetId } from "../game/test-hand-presets";
 import { baselineHand, pendingPrivateHandCardIds, PRIVATE_HAND_REVEAL_DURATION_MS, updatePrivateHand } from "../game/private-hand.js";
-import { beginAutomaticDrawAttempt, createAutomaticDrawAttempt, normalDrawDecisionIdentity, normalDrawPresentationBatch, normalDrawPresentationView, normalDrawPrivateCardIds, normalDrawQueuedH4DisplayDuration, normalDrawStageEventId, prepareAutomaticDrawAttempt, reconcileAutomaticDrawAttempt } from "../game/normal-draw-decision.js";
+import { beginAutomaticDrawAttempt, createAutomaticDrawAttempt, normalDrawCandidateTransferIds, normalDrawDecisionIdentity, normalDrawPresentationBatch, normalDrawPresentationView, normalDrawPrivateCardIds, normalDrawQueuedH4DisplayDuration, normalDrawStageEventId, prepareAutomaticDrawAttempt, reconcileAutomaticDrawAttempt } from "../game/normal-draw-decision.js";
+import { selectPrivateHandDockCards } from "./presentation/lifecycle/private-hand-arrival-model";
+import { usePrivateHandArrivals } from "./presentation/lifecycle/use-private-hand-arrivals";
 import { mergeEffectNoticeQueue, type EffectNoticeQueueEntry } from "./effect-notice-queue.js";
 import { getResponseOptions } from "../game/responses";
 import { HEROES } from "../game/heroes";
@@ -267,8 +269,6 @@ type NormalDrawPresentationState = {
 };
 type PrivateDrawPresentationState = {
   playerId: string;
-  cards: Card[];
-  transferIds: string[];
   normalDraw: NormalDrawPresentationState | null;
 };
 type NormalDrawPresentationUpdate = NormalDrawPresentationState | null | ((current: NormalDrawPresentationState | null) => NormalDrawPresentationState | null);
@@ -2892,9 +2892,9 @@ export function Countdown({ durationMs, deadline = 0, visibleAt = 0, label = "Co
   </div>;
 }
 
-function PrivateDrawCountdown({ cards, visible, seat }: { cards: readonly Card[]; visible: boolean; seat: { kind: "response" | "harvest" | "rescue" } | null }) {
+function PrivateDrawCountdown({ cards, visible, deadline, seat }: { cards: readonly Card[]; visible: boolean; deadline: number; seat: { kind: "response" | "harvest" | "rescue" } | null }) {
   if (!visible) return null;
-  return <Countdown key={cards.map((card) => card.id).join("-")} durationMs={UI_TIMING.privateDraw} label="Cards close in" compactEvent suppressed={seat?.kind === "response" || seat?.kind === "harvest"} />;
+  return <Countdown key={cards.map((card) => card.id).join("-")} durationMs={UI_TIMING.privateDraw} deadline={deadline} label="Cards close in" compactEvent suppressed={seat?.kind === "response" || seat?.kind === "harvest"} />;
 }
 
 function TraceDownloadControl({ buttonClassName, fallbackClassName, onKeyDown }: {
@@ -3394,25 +3394,40 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
   const automaticResponseTimeout = useRef("");
   const automaticRescueSkip = useRef("");
   const [turnNotice, setTurnNotice] = useState(""); const onActionRef = useRef(onAction);
-  const [privateDrawPresentation, setPrivateDrawPresentation] = useState<PrivateDrawPresentationState>({ playerId: room.meId, cards: [], transferIds: [], normalDraw: null });
+  const [privateDrawPresentation, setPrivateDrawPresentation] = useState<PrivateDrawPresentationState>({ playerId: room.meId, normalDraw: null });
   const normalDrawPresentation = privateDrawPresentation.normalDraw;
   const [privateStealViewerSwitchPending, setPrivateStealViewerSwitchPending] = useState(false);
   const activePrivateStealParticipantResult = room.privateStealParticipantResult?.viewerId === room.meId
     ? room.privateStealParticipantResult
     : null;
   const privateStealTransferId = activePrivateStealParticipantResult?.role === "TAKER" ? activePrivateStealParticipantResult.transferId : null;
-  const privateDrawCards = useMemo(() => privateStealViewerSwitchPending || privateDrawPresentation.playerId !== room.meId
-    ? []
-    : privateDrawPresentation.cards.filter((card) => !(activePrivateStealParticipantResult?.role === "TAKER" && card.id === activePrivateStealParticipantResult.physicalCardId)),
-  [activePrivateStealParticipantResult, privateDrawPresentation, privateStealViewerSwitchPending, room.meId]);
   const privateHandEvents = useMemo(() => privateHandTimelineEvents(room.timeline).filter((event) => !privateStealTransferId || event.id !== privateStealTransferId), [privateStealTransferId, room.timeline]);
-  const knownHandCards = useRef<ReturnType<typeof baselineHand> | null>(null);
-  if (!knownHandCards.current) {
-    knownHandCards.current = baselineHand(room.meId, room.myHand, privateHandEvents, {
+  const knownHandCards = useRef<{ roomCode: string; baseline: ReturnType<typeof baselineHand> } | null>(null);
+  if (!knownHandCards.current || knownHandCards.current.roomCode !== room.code) {
+    knownHandCards.current = { roomCode: room.code, baseline: baselineHand(room.meId, room.myHand, privateHandEvents, {
       now: room.serverNow ?? Date.now(),
       seenTransferIds: readSeenPrivateHandTransfers(room.code, room.meId),
-    });
+    }) };
   }
+  const {
+    arrivals: privateHandArrivalReceipts,
+    admit: admitPrivateHandArrivalReceipts,
+    markVisible: markPrivateHandArrivalVisible,
+    retireTransfers: retirePrivateHandArrivalTransfers,
+  } = usePrivateHandArrivals({
+    roomCode: room.code,
+    viewerId: room.meId,
+    hand: room.myHand,
+    holdMs: UI_TIMING.privateDraw,
+    onRetire: rememberPrivateHandTransfers,
+  });
+  const privateDrawArrivals = useMemo(() => privateHandArrivalReceipts.filter((receipt) =>
+    !(activePrivateStealParticipantResult?.role === "TAKER" && receipt.cardId === activePrivateStealParticipantResult.physicalCardId)),
+  [activePrivateStealParticipantResult, privateHandArrivalReceipts]);
+  const privateDrawCards = useMemo(() => privateStealViewerSwitchPending || privateDrawPresentation.playerId !== room.meId
+    ? []
+    : privateDrawArrivals.map((receipt) => receipt.card),
+  [privateDrawArrivals, privateDrawPresentation.playerId, privateStealViewerSwitchPending, room.meId]);
   const [eventQueue, setEventQueue] = useState<GameEvent[]>([]); const [activeEvent, setActiveEvent] = useState<GameEvent | null>(null); const seenEvents = useRef(new Set((room.timeline ?? []).map((event) => event.id)));
   const [queuedPublicH4Facts, setQueuedPublicH4Facts] = useState<Map<string, PublicPresentationEvent>>(() => new Map());
   const queuedPublicH4RoomCode = useRef(room.code);
@@ -5091,6 +5106,11 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
   const visiblePrivateDrawCards = normalDrawView.cards;
   const privateDrawVisible = normalDrawView.stageVisible;
   const normalDrawStageEventIdValue = normalDrawStageEventId(normalDrawVisible, normalDrawPresentation);
+  const privateDrawDeadline = normalDrawVisible
+    ? normalDrawPresentation?.visibleSinceMs !== null && normalDrawPresentation?.visibleSinceMs !== undefined
+      ? normalDrawPresentation.visibleSinceMs + UI_TIMING.privateDraw
+      : normalDrawPresentation?.expiresAtWallMs ?? Date.now()
+    : privateDrawArrivals.length ? Math.min(...privateDrawArrivals.map((receipt) => receipt.releaseAtWallMs)) : Date.now();
   const publicResponseWindow = room.phase === "response" && responseDeadline > 0 && (room.currentAction?.kind === "response" || responseDecisionReady && Boolean(room.actionPlayerId));
   const seatCountdown = publicResponseWindow ? { kind: "response" as const, key: `response-${responseDeadline}`, durationMs: 0, deadline: responseDeadline, label: "Response Time" }
     : room.pendingHarvest?.countdownUntil ? { kind: "harvest" as const, playerId: room.pendingHarvest.actorId, key: `harvest-${room.pendingHarvest.actorId}-${room.pendingHarvest.countdownUntil}`, durationMs: 0, deadline: room.pendingHarvest.countdownUntil, label: room.pendingHarvest.complete ? "Closing" : "Choosing" }
@@ -5098,7 +5118,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     : null;
   // Keep the private presentation clock mounted while a real response or
   // Harvest deadline owns the one visible countdown; never restart its clock.
-  const privateDrawTimer = <PrivateDrawCountdown cards={visiblePrivateDrawCards} visible={privateDrawVisible} seat={seatCountdown} />;
+  const privateDrawTimer = <PrivateDrawCountdown cards={visiblePrivateDrawCards} visible={privateDrawVisible} deadline={privateDrawDeadline} seat={seatCountdown} />;
   const harvestEventTimer = seatCountdown?.kind === "harvest"
     ? <Countdown key={seatCountdown.key} durationMs={seatCountdown.durationMs} deadline={seatCountdown.deadline} label={seatCountdown.label} compactEvent />
     : null;
@@ -5111,14 +5131,18 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       setPrivateDrawPresentation((current) => withNormalDrawPresentation(current, null));
     }
     const seenTransferIds = readSeenPrivateHandTransfers(room.code, room.meId);
-    const result = updatePrivateHand(knownHandCards.current ?? baselineHand(room.meId, [], []), room.meId, room.myHand, privateHandEvents, {
+    const previousHandBaseline = knownHandCards.current?.roomCode === room.code
+      ? knownHandCards.current.baseline
+      : baselineHand(room.meId, [], []);
+    const result = updatePrivateHand(previousHandBaseline, room.meId, room.myHand, privateHandEvents, {
       now: room.serverNow ?? Date.now(),
       seenTransferIds,
     });
-    knownHandCards.current = result.baseline;
+    knownHandCards.current = { roomCode: room.code, baseline: result.baseline };
     if (result.switched) {
       rememberPrivateHandTransfers(room.code, room.meId, result.ignoredTransferIds);
-      setPrivateDrawPresentation({ playerId: room.meId, cards: result.drawn, transferIds: result.presentedTransferIds, normalDraw: null });
+      admitPrivateHandArrivalReceipts(result.presentedTransfers, result.drawn, room.serverNow ?? Date.now());
+      setPrivateDrawPresentation({ playerId: room.meId, normalDraw: null });
       cardInfoReturnFocusRef.current = null;
       setInfoCard(null); setInfoCardSourceIdentity(null); setTriggerSelectedKeys([]);
       return;
@@ -5133,12 +5157,10 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
         ...(room.presentationSnapshot?.retainedPublicEventFacts ?? []),
       ],
     });
-    const rootLinkedNormalTransferIds = new Set(result.presentedTransfers.filter((transfer) =>
-      transfer.sourceZone === "deck" && !transfer.initialDeal && typeof transfer.rootEventId === "string" && transfer.rootEventId)
-      .map((transfer) => transfer.transferId));
+    const rootLinkedNormalTransferIds = new Set(normalDrawCandidateTransferIds(result.presentedTransfers, room.timeline, room.meId));
     const pairedNormalTransferIds = new Set(normalDrawBatch?.transferIds ?? []);
     const unpairedNormalTransferIds = [...rootLinkedNormalTransferIds].filter((transferId) => !pairedNormalTransferIds.has(transferId));
-    if (unpairedNormalTransferIds.length) rememberPrivateHandTransfers(room.code, room.meId, unpairedNormalTransferIds);
+    if (unpairedNormalTransferIds.length) retirePrivateHandArrivalTransfers(unpairedNormalTransferIds);
     if (normalDrawBatch) {
       if (normalDrawPresentation && normalDrawPresentation.eventId !== normalDrawBatch.eventId) {
         rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds);
@@ -5159,22 +5181,11 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
         }));
     }
     const nonNormalTransferIds = new Set([...pairedNormalTransferIds, ...rootLinkedNormalTransferIds]);
-    const genericDrawn = result.drawn.filter((card) => !result.presentedTransfers.some((transfer) =>
-      nonNormalTransferIds.has(transfer.transferId) && transfer.cardId === card.id));
-    const genericTransferIds = result.presentedTransferIds.filter((transferId) => !nonNormalTransferIds.has(transferId));
-    if (genericDrawn.length) {
-      setPrivateDrawPresentation((current) => {
-        const existing = current.playerId === room.meId ? current.cards : [];
-        const byId = new Map([...existing, ...genericDrawn].map((card) => [card.id, card]));
-        return {
-          playerId: room.meId,
-          cards: [...byId.values()],
-          transferIds: [...new Set([...(current.playerId === room.meId ? current.transferIds : []), ...genericTransferIds])],
-          normalDraw: current.normalDraw,
-        };
-      });
-    }
-  }, [room.code, room.meId, room.myHand, room.serverNow, room.timeline, room.presentationSnapshot?.publicEventFacts, room.presentationSnapshot?.retainedPublicEventFacts, privateHandEvents, normalDrawPresentation]);
+    const genericTransfers = result.presentedTransfers.filter((transfer) => !nonNormalTransferIds.has(transfer.transferId));
+    const genericCardIds = new Set(genericTransfers.map((transfer) => transfer.cardId));
+    const genericDrawn = result.drawn.filter((card) => genericCardIds.has(card.id));
+    if (genericDrawn.length) admitPrivateHandArrivalReceipts(genericTransfers, genericDrawn, room.serverNow ?? Date.now());
+  }, [room.code, room.meId, room.myHand, room.serverNow, room.timeline, room.presentationSnapshot?.publicEventFacts, room.presentationSnapshot?.retainedPublicEventFacts, privateHandEvents, normalDrawPresentation, admitPrivateHandArrivalReceipts, retirePrivateHandArrivalTransfers]);
   useEffect(() => {
     if (queuedPublicH4RoomCode.current !== room.code) {
       queuedPublicH4RoomCode.current = room.code;
@@ -5542,29 +5553,79 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
   }, [activeEvent, eventQueue, presentedEventIds]);
   useEffect(() => { const resolutionPending = room.phase === "response" || room.phase === "dying" || room.phase === "resolving"; if (optimisticPlay || activeEvent || eventQueue.length || hasUnseenPresentations || resolutionPending || selfTargetWindowClosing || !selfTargetWindowEvents.length) return; const timer = setTimeout(() => setSelfTargetWindowClosing(true), 0); return () => clearTimeout(timer); }, [optimisticPlay, activeEvent, eventQueue.length, hasUnseenPresentations, room.phase, selfTargetWindowClosing, selfTargetWindowEvents.length]);
   useEffect(() => { if (!selfTargetWindowClosing) return; const closingRevision = selfTargetWindowRevision.current; const timer = setTimeout(() => { if (selfTargetWindowRevision.current !== closingRevision) { setSelfTargetWindowClosing(false); return; } setSelfTargetWindowEvents([]); setSelfTargetWindowStartId(""); setSelfTargetWindowClosing(false); }, UI_TIMING.selfTargetWindowClose); return () => clearTimeout(timer); }, [selfTargetWindowClosing]);
+  useLayoutEffect(() => {
+    if (normalDrawVisible || !privateDrawVisible || privateDrawArrivals.length === 0 || activeEvent || eventQueue.length > 0) return;
+    const unobservedArrivals = privateDrawArrivals.filter((receipt) => receipt.visibleSinceWallMs === null);
+    if (unobservedArrivals.length === 0 || typeof window.requestAnimationFrame !== "function") return;
+    let frame = 0;
+    let frames = 0;
+    let cancelled = false;
+    const observeVisibleArrivalCards = () => {
+      if (cancelled) return;
+      frames += 1;
+      const stage = Array.from(document.querySelectorAll<HTMLElement>("[data-private-hand-arrival-stage]"))
+        .find((element) => element.dataset.privateHandArrivalRoomCode === room.code
+          && element.dataset.privateHandArrivalViewerId === room.meId) ?? null;
+      const stageStyle = stage ? window.getComputedStyle(stage) : null;
+      const stageVisible = Boolean(stage && stage.isConnected && stage.getClientRects().length > 0
+        && stageStyle?.display !== "none" && stageStyle?.visibility !== "hidden" && Number(stageStyle?.opacity ?? 1) > 0.01);
+      if (stageVisible && stage) {
+        const faces = [...stage.querySelectorAll<HTMLElement>(".private-draw-row > .played-card")];
+        if (faces.length !== privateDrawArrivals.length) {
+          if (frames < 120) frame = window.requestAnimationFrame(observeVisibleArrivalCards);
+          return;
+        }
+        for (const receipt of unobservedArrivals) {
+          const face = faces[privateDrawArrivals.findIndex((candidate) => candidate.transferId === receipt.transferId
+            && candidate.cardId === receipt.cardId)];
+          if (!face) continue;
+          const faceStyle = window.getComputedStyle(face);
+          const faceRect = face.getBoundingClientRect();
+          const rowRect = face.parentElement?.getBoundingClientRect();
+          const visibleLeft = Math.max(0, faceRect.left, rowRect?.left ?? faceRect.left);
+          const visibleTop = Math.max(0, faceRect.top, rowRect?.top ?? faceRect.top);
+          const visibleRight = Math.min(window.innerWidth, faceRect.right, rowRect?.right ?? faceRect.right);
+          const visibleBottom = Math.min(window.innerHeight, faceRect.bottom, rowRect?.bottom ?? faceRect.bottom);
+          const faceVisible = face.getClientRects().length > 0 && faceStyle.visibility !== "hidden"
+            && faceStyle.display !== "none" && Number(faceStyle.opacity) > 0.01
+            && visibleRight > visibleLeft && visibleBottom > visibleTop;
+          if (faceVisible) markPrivateHandArrivalVisible(receipt.transferId, receipt.cardId);
+        }
+      }
+      if (frames < 120) frame = window.requestAnimationFrame(observeVisibleArrivalCards);
+    };
+    frame = window.requestAnimationFrame(observeVisibleArrivalCards);
+    return () => {
+      cancelled = true;
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, [activeEvent, eventQueue.length, normalDrawVisible, privateDrawArrivals, privateDrawVisible, markPrivateHandArrivalVisible, room.code, room.meId]);
   useEffect(() => {
     let frame = 0;
     let normalDrawTimer: ReturnType<typeof setTimeout> | null = null;
-    let genericDrawTimer: ReturnType<typeof setTimeout> | null = null;
     let cancelled = false;
-    if (privateDrawCards.length && !activeEvent && eventQueue.length === 0) {
-      genericDrawTimer = setTimeout(() => setPrivateDrawPresentation((current) => current.playerId === room.meId
-        ? { ...current, cards: [], transferIds: [] }
-        : current), UI_TIMING.privateDraw);
-    }
+    let reconcileNormalDrawExpiry = () => {};
     const cleanup = () => {
       cancelled = true;
       if (frame && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(frame);
       if (normalDrawTimer) clearTimeout(normalDrawTimer);
-      if (genericDrawTimer) clearTimeout(genericDrawTimer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", reconcileNormalDrawExpiry);
+      if (typeof window !== "undefined") window.removeEventListener("focus", reconcileNormalDrawExpiry);
     };
     if (!normalDrawPresentation) return cleanup;
     const retire = () => {
       rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds);
       setPrivateDrawPresentation((state) => withNormalDrawPresentation(state, (currentState) => currentState === normalDrawPresentation ? null : currentState));
     };
+    const deadline = normalDrawPresentation.visibleSinceMs !== null
+      ? normalDrawPresentation.visibleSinceMs + UI_TIMING.privateDraw
+      : normalDrawPresentation.expiresAtWallMs;
+    reconcileNormalDrawExpiry = () => {
+      if (Date.now() >= deadline) retire();
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", reconcileNormalDrawExpiry);
+    if (typeof window !== "undefined") window.addEventListener("focus", reconcileNormalDrawExpiry);
     if (normalDrawPresentation.visibleSinceMs !== null) {
-      rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds);
       const remaining = UI_TIMING.privateDraw - (Date.now() - normalDrawPresentation.visibleSinceMs);
       if (remaining <= 0) {
         retire();
@@ -5596,7 +5657,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
         });
       if (stage && stage.isConnected && stage.getClientRects().length > 0
         && stageStyle?.display !== "none" && stageStyle?.visibility !== "hidden" && allFacesVisible) {
-        setPrivateDrawPresentation((state) => withNormalDrawPresentation(state, (currentState) => currentState?.eventId === eventId
+        setPrivateDrawPresentation((state) => withNormalDrawPresentation(state, (currentState) => currentState === normalDrawPresentation
           && currentState.visibleSinceMs === null
           ? { ...currentState, visibleSinceMs: Date.now() }
           : currentState));
@@ -5606,11 +5667,11 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     };
     frame = window.requestAnimationFrame(observeVisibleCardFace);
     return cleanup;
-  }, [privateDrawCards, room.meId, activeEvent, eventQueue.length, normalDrawPresentation, normalDrawVisible, room.serverNow]);
+  }, [activeEvent, eventQueue.length, normalDrawPresentation, normalDrawVisible]);
   useEffect(() => {
-    if (!privateDrawVisible || !privateDrawPresentation.transferIds.length) return;
-    rememberPrivateHandTransfers(room.code, room.meId, privateDrawPresentation.transferIds);
-  }, [privateDrawVisible, privateDrawPresentation.transferIds, room.code, room.meId]);
+    if (!normalDrawVisible || !normalDrawPresentation?.transferIds.length) return;
+    rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds);
+  }, [normalDrawPresentation, normalDrawVisible]);
   useEffect(() => {
     if (infoCardSourceAvailable) return;
     const timer = window.setTimeout(() => closeCardDetails(false), 0);
@@ -11060,7 +11121,17 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
           && <div key={effectNotice.eventId} className={`effect-notice${effectNotice.exiting ? " is-exiting" : ""}`} role="status" aria-live="polite" aria-atomic="true" data-effect-notice-event-id={effectNotice.eventId} data-diao-chan-beauty-root-event-id={effectNotice.beautyRootEventId} data-diao-chan-beauty-source-id={effectNotice.beautySourceId} data-diao-chan-beauty-proof-event-id={effectNotice.beautyProofEventId} data-diao-chan-beauty-phase={effectNotice.beautyPhase}><span>{effectNotice.heading}</span><b>{effectNotice.message}</b></div>}
       </div>
       {turnNotice && !borrowedSwordContinuationConsole && <div className="turn-notice" role="status"><span>TURN BEGINS</span><b>{turnNotice}</b></div>}
-      {privateDrawVisible && <div className="played-card-stage private-draw-stage" role="status" data-normal-draw-event-id={normalDrawStageEventIdValue}><div className="private-draw-content"><div className="private-draw-row" role="region" aria-label="Private drawn cards; scroll horizontally to view all" tabIndex={visiblePrivateDrawCards.length > 3 ? 0 : undefined}>{visiblePrivateDrawCards.map((drawn) => <CardFace card={drawn} key={drawn.id} />)}</div></div></div>}
+      {privateDrawVisible && <div className="played-card-stage private-draw-stage" role="status" data-normal-draw-event-id={normalDrawStageEventIdValue}
+        data-private-hand-arrival-stage={!normalDrawVisible && privateDrawArrivals.length > 0 ? "true" : undefined}
+        data-private-hand-arrival-room-code={!normalDrawVisible && privateDrawArrivals.length > 0 ? room.code : undefined}
+        data-private-hand-arrival-viewer-id={!normalDrawVisible && privateDrawArrivals.length > 0 ? room.meId : undefined}
+        data-private-hand-arrival-card-count={!normalDrawVisible && privateDrawArrivals.length > 0 ? privateDrawArrivals.length : undefined}>
+        <div className="private-draw-content"><div className="private-draw-row" role="region" aria-label="Private drawn cards; scroll horizontally to view all" tabIndex={visiblePrivateDrawCards.length > 3 ? 0 : undefined}>
+          {normalDrawVisible
+            ? visiblePrivateDrawCards.map((drawn) => <CardFace card={drawn} key={drawn.id} />)
+            : privateDrawArrivals.map((arrival) => <CardFace card={arrival.card} key={arrival.transferId} />)}
+        </div></div>
+      </div>}
       {privateDistribution && !presentationBusy && <PrivateCardDistributionDialog key={room.actionRevision} cards={privateDistribution.cards} players={room.players.filter((player) => privateDistribution.eligibleRecipientIds.includes(player.id) && player.alive)} disabled={busy} error={error} onSubmit={(assignments) => onAction("trigger", { providerId: "private_card_distribution", assignments })} />}
       {privateDeckReorder && <PrivateDeckReorderDialog key={room.actionRevision} cards={privateDeckReorder.cards} minTop={privateDeckReorder.minTop} maxTop={privateDeckReorder.maxTop} disabled={busy} error={error} onCardDetails={(card, trigger) => openCardDetails(card, "private-deck-reorder", trigger)} onSubmit={(topCardIds, bottomCardIds) => onAction("trigger", { providerId: "private_deck_reorder", topCardIds, bottomCardIds })} />}
       {activeJudgementRevealRoute && activeEvent?.type === "card" && <PublicJudgementOriginalReveal event={activeEvent} route={activeJudgementRevealRoute} />}
@@ -11304,7 +11375,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
             onInspect={(trigger) => toggleOpponentInspection(player.id, trigger)}
             onSwitchTestViewer={(playerId) => {
               setPrivateStealViewerSwitchPending(true);
-              setPrivateDrawPresentation({ playerId, cards: [], transferIds: [], normalDraw: null });
+              setPrivateDrawPresentation({ playerId, normalDraw: null });
               setHarvestDraft(null);
               setInspectOnlyHandCardId("");
               setSelected(""); setTargetIds([]); targetCardDraft.clearSelection();
@@ -11540,14 +11611,14 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
             const pendingPrivateCards = pendingPrivateHandCardIds(room.meId, room.myHand, privateHandEvents, {
               now: room.serverNow ?? Date.now(),
               seenTransferIds: readSeenPrivateHandTransfers(room.code, room.meId),
-              initialDealOnly: knownHandCards.current?.playerId !== room.meId,
+              initialDealOnly: knownHandCards.current?.baseline.playerId !== room.meId,
             });
-            const activePrivateCardIds = new Set([
-              ...pendingPrivateCards,
-              ...privateDrawCards.map((drawn) => drawn.id),
-              ...normalDrawPrivateCardIds(normalDrawPresentation, room.code, room.meId),
-            ]);
-            const handCardsInDock = room.myHand.filter((item) => !activePrivateCardIds.has(item.id));
+            const handCardsInDock = selectPrivateHandDockCards({
+              hand: room.myHand,
+              pendingCardIds: pendingPrivateCards,
+              genericReceipts: privateDrawArrivals,
+              normalDrawCardIds: normalDrawPrivateCardIds(normalDrawPresentation, room.code, room.meId, Date.now(), UI_TIMING.privateDraw),
+            });
             // The native scroll region needs keyboard focus; it has no custom selection role.
             // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
             return <div ref={handRailRef} onScroll={(event) => { handViewportSnapshotRef.current = captureHandViewportSnapshot(event.currentTarget, room.meId); }} className="local-hand-rail" data-hand-layout={handCardLayout.measured ? "measured" : "pending"} style={{ justifyContent: handCardsInDock.length === 1 ? "center" : "flex-start" }} data-hand-overflow={handOverflows ? "true" : "false"} tabIndex={handOverflows ? 0 : undefined} role="region" aria-label={handOverflows ? "Hand cards — scroll horizontally to browse" : "Hand cards"}>{handCardsInDock.map((item, index) => renderHandCard(item, index))}</div>;

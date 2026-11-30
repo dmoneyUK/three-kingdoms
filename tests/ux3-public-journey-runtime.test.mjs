@@ -1250,7 +1250,12 @@ test("TypeScript semantic bindings resolve across every touched Journey module a
     "app/presentation/announcement/public-card-announcement.tsx",
     "app/public-upper-anchor.ts",
   ];
-  const addedRuntimeScanPaths = ["app/public-activity-chip.tsx", "app/page.tsx"];
+  const addedRuntimeScanPaths = [
+    "app/public-activity-chip.tsx",
+    "app/page.tsx",
+    "app/presentation/lifecycle/private-hand-arrival-model.ts",
+    "app/presentation/lifecycle/use-private-hand-arrivals.ts",
+  ];
   const targetPaths = [...originalEightPaths, ...addedRuntimeScanPaths];
   const targetFiles = targetPaths.map((file) => path.resolve(cwd, file));
   const program = ts.createProgram({ rootNames: targetFiles, options: parsed.options });
@@ -1281,7 +1286,7 @@ test("TypeScript semantic bindings resolve across every touched Journey module a
       return [`${relativePath}:${position.line + 1}:${position.character + 1} TS${diagnostic.code} ${identifier?.getText(source) ?? "<unresolved syntax>"}`];
     });
   });
-  assert.deepEqual(addedRuntimeBindings, [], "the PAC and page consumers have no unresolved runtime/value references");
+  assert.deepEqual(addedRuntimeBindings, [], "the PAC, page and private arrival consumers have no unresolved runtime/value references");
 
   const singleTarget = program.getSourceFile(path.resolve(cwd, "app/presentation/journeys/single-target-card-journey.tsx"));
   const propNodeStarts = [];

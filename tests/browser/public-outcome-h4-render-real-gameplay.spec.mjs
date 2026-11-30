@@ -808,6 +808,22 @@ async function stateFor(request, room, player) {
   return response.json();
 }
 
+function countRoomGetPolls(page, roomCode) {
+  let count = 0;
+  const listener = (request) => {
+    if (request.method() !== "GET") return;
+    try {
+      const url = new URL(request.url());
+      if (url.pathname === "/api/rooms" && url.searchParams.get("code") === roomCode) count += 1;
+    } catch { /* Ignore non-URL requests. */ }
+  };
+  page.on("request", listener);
+  return {
+    get count() { return count; },
+    stop() { page.off("request", listener); },
+  };
+}
+
 async function assertCommittedPhysicalJourney(page, event, physicalCard, actorName, { announcementActorName = actorName } = {}) {
   const journey = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${event.id}"][data-public-card-journey-card-id="${physicalCard.id}"]`);
   try {
@@ -970,6 +986,7 @@ async function settleNegationWindow(request, room, actingPlayer, windowId) {
 }
 
 test("a committed public draw is rendered as exactly one visible React H4 for every player", async ({ page, request }) => {
+  test.setTimeout(90_000);
   const drawnCards = [
     { id: "h4-visible-private-card-a", kind: "Attack", suit: "♠", rank: "7" },
     { id: "h4-visible-private-card-b", kind: "Dodge", suit: "♥", rank: "8" },
@@ -1001,6 +1018,9 @@ test("a committed public draw is rendered as exactly one visible React H4 for ev
   });
   if (!drawResponse.ok()) throw new Error(`Committed draw failed: ${await drawResponse.text()}`);
   const drawResult = await drawResponse.json();
+  const committedActorState = await stateFor(request, room, actor);
+  const committedActorHandIds = committedActorState.myHand.map((heldCard) => heldCard.id);
+  expect(committedActorHandIds).toEqual(expect.arrayContaining(drawnCards.map((drawn) => drawn.id)));
   const committedEvent = drawResult.room.timeline.find((event) =>
     event.publicFact?.committedOutcome?.changes?.some((change) =>
       change.kind === "CARD_DRAWN" && change.playerId === actor.id));
@@ -1011,9 +1031,11 @@ test("a committed public draw is rendered as exactly one visible React H4 for ev
 
   await page.setViewportSize({ width: 440, height: 894 });
   const viewerPages = [];
+  let actorRoomPolls = null;
   for (const viewer of viewers) {
     const viewerPage = viewerPages.length === 0 ? page : await page.context().newPage();
     if (viewerPages.length > 0) await viewerPage.setViewportSize({ width: 440, height: 894 });
+    if (viewer.id === actor.id) actorRoomPolls = countRoomGetPolls(viewerPage, room.code);
     await viewerPage.addInitScript(({ code, token, name }) => {
       localStorage.setItem("three-realms-session", JSON.stringify({ code, token, name }));
     }, { code: room.code, token: viewer.token, name: viewer.name });
@@ -1050,6 +1072,30 @@ test("a committed public draw is rendered as exactly one visible React H4 for ev
       }
     }
 
+    if (viewer.id === actor.id) {
+      expect(actorRoomPolls).toBeTruthy();
+      const privateStage = viewerPage.locator(`[data-normal-draw-event-id="${eventId}"]`);
+      await expect(privateStage).toBeVisible({ timeout: 15_000 });
+      await expect(privateStage.locator(".private-draw-row > .played-card")).toHaveCount(drawnCards.length);
+      for (const drawn of drawnCards) {
+        await expect(viewerPage.locator(`[data-hand-card-id="${drawn.id}"]`)).toHaveCount(0);
+      }
+      const pollsAtStage = actorRoomPolls.count;
+      await expect.poll(() => actorRoomPolls.count, { timeout: 12_000, intervals: [100, 250, 500] }).toBeGreaterThanOrEqual(pollsAtStage + 2);
+      await expect(privateStage).toHaveCount(0, { timeout: 10_000 });
+      for (const drawn of drawnCards) {
+        await expect(viewerPage.locator(`[data-hand-card-id="${drawn.id}"]`)).toHaveCount(1, { timeout: 10_000 });
+        await expect(viewerPage.locator(`[data-hand-card-id="${drawn.id}"] .game-card`)).toBeEnabled();
+      }
+      const afterHold = await stateFor(request, room, actor);
+      expect(afterHold.myHand.map((heldCard) => heldCard.id)).toEqual(committedActorHandIds);
+      expect(afterHold.currentAction.legalActions).toContain("play_card");
+      const pollsAfterHold = actorRoomPolls.count;
+      await expect.poll(() => actorRoomPolls.count, { timeout: 12_000, intervals: [100, 250, 500] }).toBeGreaterThanOrEqual(pollsAfterHold + 2);
+      for (const drawn of drawnCards) await expect(viewerPage.locator(`[data-hand-card-id="${drawn.id}"] .game-card`)).toHaveCount(1);
+      for (const drawn of drawnCards) await expect(viewerPage.locator(`[data-hand-card-id="${drawn.id}"]`)).toHaveCount(1);
+    }
+
     if (index === 1) {
       await viewerPage.reload();
       const retainedH4 = viewerPage.locator(`[data-public-card-announcement-event-id="${eventId}"]`);
@@ -1064,6 +1110,72 @@ test("a committed public draw is rendered as exactly one visible React H4 for ev
     return visibleCopy;
   }));
   expect(new Set(viewerCopies).size, "actor and three observers receive identical public H4 copy").toBe(1);
+  actorRoomPolls?.stop();
+});
+
+test("real DrawTwo gain renders both exact private receipts and returns them to the Hand rail", async ({ page, browser, request }) => {
+  test.setTimeout(90_000);
+  const drawTwo = card("DrawTwo", "ux3-hand-drawtwo-root", "♦", "Q");
+  const gained = [
+    card("Attack", "ux3-hand-drawtwo-gain-a", "♠", "4"),
+    card("Dodge", "ux3-hand-drawtwo-gain-b", "♥", "J"),
+  ];
+  const room = await seedNormalPlayRoom(request, [
+    { name: "HAND DRAWTWO OWNER", hand: [drawTwo] },
+    { name: "HAND DRAWTWO SECOND", hand: [] },
+    { name: "HAND DRAWTWO THIRD", hand: [] },
+    { name: "HAND DRAWTWO OBSERVER", hand: [] },
+  ], gained);
+  const observerPage = await browser.newPage();
+  const actorPolls = countRoomGetPolls(page, room.code);
+  try {
+    const actor = await openPlayer(page, room, 0);
+    const observer = await openPlayer(observerPage, room, 3, { trace: false });
+    const before = await stateFor(request, room, actor);
+    expect(before.currentAction.legalActions).toContain("play_card");
+    const played = await postAcceptedAction(request, room, actor, { action: "play_card", cardId: drawTwo.id });
+    const rootEvent = played.room.timeline.find((event) => event.type === "card" && event.card?.id === drawTwo.id);
+    expect(rootEvent).toBeTruthy();
+    if (played.room.currentAction?.negationWindowId) {
+      await settleNegationWindow(request, room, actor, played.room.currentAction.negationWindowId);
+    }
+    const committed = await stateFor(request, room, actor);
+    const committedIds = committed.myHand.map((heldCard) => heldCard.id);
+    expect([...committedIds].sort()).toEqual(gained.map((drawn) => drawn.id).sort());
+    expect(committed.currentAction.legalActions).toContain("play_card");
+
+    const stage = page.locator('[data-private-hand-arrival-stage="true"]');
+    await expect(stage).toBeVisible({ timeout: 20_000 });
+    await expect(stage).toHaveAttribute("data-private-hand-arrival-card-count", String(gained.length));
+    await expect(stage.locator(".private-draw-row > .played-card")).toHaveCount(gained.length);
+    for (const drawn of gained) {
+      await expect(page.locator(`[data-hand-card-id="${drawn.id}"]`)).toHaveCount(0);
+      await expect(observerPage.locator(`[data-hand-card-id="${drawn.id}"]`)).toHaveCount(0);
+      await expect(observerPage.locator(".game-shell")).not.toContainText(drawn.id);
+    }
+    const pollsAtStage = actorPolls.count;
+    await expect.poll(() => actorPolls.count, { timeout: 12_000, intervals: [100, 250, 500] }).toBeGreaterThanOrEqual(pollsAtStage + 2);
+    await expect(stage).toHaveCount(0, { timeout: 10_000 });
+    const returnedIds = await page.locator(".local-hand-rail [data-hand-card-id]").evaluateAll((nodes) =>
+      nodes.map((node) => node.getAttribute("data-hand-card-id")));
+    expect([...returnedIds].sort()).toEqual(gained.map((drawn) => drawn.id).sort());
+    const readsAfterReturn = actorPolls.count;
+    await expect.poll(() => actorPolls.count, { timeout: 12_000, intervals: [100, 250, 500] }).toBeGreaterThanOrEqual(readsAfterReturn + 2);
+    for (const drawn of gained) {
+      await expect(page.locator(`[data-hand-card-id="${drawn.id}"]`)).toHaveCount(1);
+      await expect(page.locator(`[data-hand-card-id="${drawn.id}"] .game-card`)).toBeEnabled();
+    }
+    expect((await stateFor(request, room, actor)).myHand.map((heldCard) => heldCard.id).sort())
+      .toEqual(gained.map((drawn) => drawn.id).sort());
+    const observerState = await stateFor(request, room, observer);
+    for (const drawn of gained) {
+      expect(observerState.myHand.some((heldCard) => heldCard.id === drawn.id)).toBe(false);
+      expect(JSON.stringify(observerState)).not.toContain(drawn.id);
+    }
+  } finally {
+    actorPolls.stop();
+    await observerPage.close();
+  }
 });
 
 test("real Duel response keeps PAC safe through scaled same-scene reflow", async ({ page, browser, request }) => {
@@ -1079,9 +1191,11 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
   const observerPage = await browser.newPage();
   const ownerFailures = watchRendererFailures(page);
   const observerFailures = watchRendererFailures(observerPage);
+  let ownerRoomPolls = null;
   let ownerCallsiteObservation = null;
   try {
     const owner = await openPlayer(page, room, 0);
+    ownerRoomPolls = countRoomGetPolls(page, room.code);
     const observer = await openPlayer(observerPage, room, 3, { trace: false });
     await Promise.all([beginRenderWindowObservation(page), beginRenderWindowObservation(observerPage)]);
     const played = await postAcceptedAction(request, room, owner, { action: "play_card", cardId: duel.id, targetId: room.players[1].id });
@@ -1143,6 +1257,23 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
       action: "trigger", providerId: "cao_cao_jianxiong",
     });
     expect(resolvedDamageTrigger.room.myHand.map((heldCard) => heldCard.id)).toContain(duel.id);
+    const ownerHandIds = resolvedDamageTrigger.room.myHand.map((heldCard) => heldCard.id);
+    const acquisitionStage = page.locator('[data-private-hand-arrival-stage="true"]');
+    const acquiredFace = acquisitionStage.locator(".private-draw-row > .played-card");
+    await expect(acquiredFace).toBeVisible({ timeout: 20_000 });
+    await expect(acquisitionStage).toHaveAttribute("data-private-hand-arrival-card-count", "1");
+    await expect(page.locator(`[data-hand-card-id="${duel.id}"]`)).toHaveCount(0);
+    await expect(observerPage.locator('[data-private-hand-arrival-stage="true"]')).toHaveCount(0);
+    const pollsAtArrival = ownerRoomPolls.count;
+    await expect.poll(() => ownerRoomPolls.count, { timeout: 12_000, intervals: [100, 250, 500] }).toBeGreaterThanOrEqual(pollsAtArrival + 2);
+    await expect(page.locator('[data-private-hand-arrival-stage="true"]')).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.locator(`.local-hand-rail [data-hand-card-id="${duel.id}"]`)).toHaveCount(1, { timeout: 10_000 });
+    const returnedOwnerHandIds = await page.locator(".local-hand-rail [data-hand-card-id]").evaluateAll((nodes) =>
+      nodes.map((node) => node.getAttribute("data-hand-card-id")));
+    expect(new Set(returnedOwnerHandIds)).toEqual(new Set(ownerHandIds));
+    const pollsAfterReturn = ownerRoomPolls.count;
+    await expect.poll(() => ownerRoomPolls.count, { timeout: 12_000, intervals: [100, 250, 500] }).toBeGreaterThanOrEqual(pollsAfterReturn + 2);
+    await expect(page.locator(`.local-hand-rail [data-hand-card-id="${duel.id}"]`)).toHaveCount(1);
     const continued = await stateFor(request, room, owner);
     expect(continued.currentAction.actorId).toBe(owner.id);
     expect(continued.currentAction.legalActions).toContain("end_turn");
@@ -1154,6 +1285,7 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
     await ownerCallsiteObservation?.stop?.();
     await Promise.all([stopRenderWindowObservation(page), stopRenderWindowObservation(observerPage)]);
     await observerPage.close();
+    ownerRoomPolls?.stop();
   }
 });
 
@@ -1556,6 +1688,7 @@ test("real Equipment H4 paint hold pauses safely and recovers after a CSS-only f
 });
 
 test("real Retaliation presents the taker's card privately and keeps observer copy anonymous", async ({ browser, request }) => {
+  test.setTimeout(90_000);
   const attack = card("Attack", "ux3-hotfix-private-retaliation-attack", "♠", "7");
   const acquiredCard = card("Peach", "ux3-hotfix-private-retaliation-face", "♦", "9");
   const room = await seedNormalPlayRoom(request, [
@@ -1570,10 +1703,12 @@ test("real Retaliation presents the taker's card privately and keeps observer co
   const targetFailures = watchRendererFailures(targetPage);
   const sourceFailures = watchRendererFailures(sourcePage);
   const observerFailures = watchRendererFailures(observerPage);
+  let targetRoomPolls = null;
   try {
     const source = await openPlayer(sourcePage, room, 0);
     const observer = await openPlayer(observerPage, room, 2);
     const target = await openPlayer(targetPage, room, 3);
+    targetRoomPolls = countRoomGetPolls(targetPage, room.code);
     await installPrivateResultSeenWriteTracker(targetPage);
 
     await postAcceptedAction(request, room, source, { action: "play_card", cardId: attack.id, targetId: target.id });
@@ -1598,6 +1733,10 @@ test("real Retaliation presents the taker's card privately and keeps observer co
     await expect(targetResult).toHaveAttribute("data-public-result-face", "private", { timeout: 20_000 });
     await expect(targetResult).toHaveAttribute("data-public-result-card-id", acquiredCard.id);
     await expect(targetResult).toBeVisible();
+    const committedTargetState = await stateFor(request, room, target);
+    const committedTargetHandIds = committedTargetState.myHand.map((heldCard) => heldCard.id);
+    expect(committedTargetHandIds).toEqual([acquiredCard.id]);
+    await expect(targetPage.locator(`[data-hand-card-id="${acquiredCard.id}"]`)).toHaveCount(0);
     await expect.poll(() => targetPage.evaluate((key) => sessionStorage.getItem(key), scope)).toBe("1");
     expect(await targetPage.evaluate((key) => window.__ux3PrivateResultSeenWrites.filter((entry) => entry === key).length, scope)).toBe(1);
 
@@ -1626,6 +1765,16 @@ test("real Retaliation presents the taker's card privately and keeps observer co
     expect(JSON.stringify(observerState)).not.toContain(acquiredCard.id);
     expect(JSON.stringify(observerState)).not.toContain(scope);
     expect(await targetPage.evaluate((key) => sessionStorage.getItem(key), scope)).toBe("1");
+    const pollsAtResult = targetRoomPolls.count;
+    await expect.poll(() => targetRoomPolls.count, { timeout: 12_000, intervals: [100, 250, 500] }).toBeGreaterThanOrEqual(pollsAtResult + 2);
+    await expect(targetResult).toHaveCount(0, { timeout: 10_000 });
+    await expect(targetPage.locator(`.local-hand-rail [data-hand-card-id="${acquiredCard.id}"]`)).toHaveCount(1, { timeout: 10_000 });
+    const returnedTargetHandIds = await targetPage.locator(".local-hand-rail [data-hand-card-id]").evaluateAll((nodes) =>
+      nodes.map((node) => node.getAttribute("data-hand-card-id")));
+    expect(returnedTargetHandIds).toEqual(committedTargetHandIds);
+    const pollsAfterReturn = targetRoomPolls.count;
+    await expect.poll(() => targetRoomPolls.count, { timeout: 12_000, intervals: [100, 250, 500] }).toBeGreaterThanOrEqual(pollsAfterReturn + 2);
+    await expect(targetPage.locator(`.local-hand-rail [data-hand-card-id="${acquiredCard.id}"]`)).toHaveCount(1);
     await targetPage.reload();
     await expect(targetPage.locator(".game-shell")).toBeVisible();
     await expect(targetPage.locator(`.local-player-dock[data-player-anchor="${target.id}"]`)).toBeVisible();
@@ -1641,6 +1790,7 @@ test("real Retaliation presents the taker's card privately and keeps observer co
     await assertNoRendererFailure(observerPage, observerFailures);
   } finally {
     await restorePrivateResultSeenWriteTracker(targetPage);
+    targetRoomPolls?.stop();
     await Promise.all([targetPage.close(), sourcePage.close(), observerPage.close()]);
   }
 });
