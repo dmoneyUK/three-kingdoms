@@ -68,6 +68,56 @@ async function stopRenderWindowObservation(page) {
   await page.evaluate(() => window.__ux3RenderWindowObservation?.stop?.()).catch(() => {});
 }
 
+function safeRenderCallsite(frame, scriptUrls) {
+  const scriptId = frame?.location?.scriptId;
+  const rawUrl = typeof frame?.url === "string" && frame.url ? frame.url : scriptUrls.get(scriptId);
+  if (typeof rawUrl !== "string" || !rawUrl) return null;
+  let path;
+  try { path = new URL(rawUrl).pathname; } catch { return null; }
+  if (!path.includes("/_next/static/")) return null;
+  const script = path.split("/").at(-1) ?? "";
+  if (!/^[A-Za-z0-9_.~-]{1,120}\.js$/.test(script)) return null;
+  const line = frame.location?.lineNumber;
+  const column = frame.location?.columnNumber;
+  const functionName = typeof frame.functionName === "string" && /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(frame.functionName)
+    ? frame.functionName : "anonymous";
+  return Number.isInteger(line) && Number.isInteger(column)
+    ? { script, functionName, line: line + 1, column: column + 1 }
+    : null;
+}
+
+async function beginCaughtRenderCallsiteObservation(page, failures) {
+  const session = await page.context().newCDPSession(page);
+  const scriptUrls = new Map();
+  const pendingResumes = new Set();
+  session.on("Debugger.scriptParsed", (script) => scriptUrls.set(script.scriptId, script.url));
+  session.on("Debugger.paused", (pause) => {
+    try {
+      const errorName = pause.data?.className;
+      if (pause.reason === "exception" && errorName === "TypeError" && failures.caughtRenderCallsites.length < 3) {
+        const frames = pause.callFrames.map((frame) => safeRenderCallsite(frame, scriptUrls))
+          .filter((frame) => frame !== null).slice(0, 5);
+        if (frames.length) failures.caughtRenderCallsites.push({ errorName, frames });
+      }
+    } finally {
+      const resumed = session.send("Debugger.resume").catch(() => {});
+      pendingResumes.add(resumed);
+      void resumed.finally(() => pendingResumes.delete(resumed));
+    }
+  });
+  await session.send("Debugger.enable");
+  await session.send("Debugger.setPauseOnExceptions", { state: "all" });
+  failures.callsiteObserver = "attached";
+  return {
+    stop: async () => {
+      await session.send("Debugger.setPauseOnExceptions", { state: "none" }).catch(() => {});
+      await Promise.all([...pendingResumes]);
+      await session.send("Debugger.disable").catch(() => {});
+      await session.detach().catch(() => {});
+    },
+  };
+}
+
 const card = (kind, id, suit = "♠", rank = "7") => ({ id, kind, suit, rank });
 
 async function seedNormalPlayRoom(request, playerHands, deck = []) {
@@ -139,7 +189,8 @@ async function openPlayer(page, room, index, { trace = true } = {}) {
 }
 
 function watchRendererFailures(page) {
-  const failures = { pageErrors: 0, pageErrorDetails: [], boundaryErrors: 0, boundaryDetails: [], pendingBoundaryDetails: [] };
+  const failures = { pageErrors: 0, pageErrorDetails: [], boundaryErrors: 0, boundaryDetails: [], pendingBoundaryDetails: [],
+    callsiteObserver: "not-attached", caughtRenderCallsites: [] };
   rendererFailuresByPage.set(page, failures);
   page.on("pageerror", (error) => {
     failures.pageErrors += 1;
@@ -836,6 +887,8 @@ async function assertCommittedPhysicalJourney(page, event, physicalCard, actorNa
         })),
         boundaryErrorCount: rendererFailures.boundaryErrors,
         boundaries: rendererFailures.boundaryDetails,
+        callsiteObserver: rendererFailures.callsiteObserver,
+        caughtRenderCallsites: rendererFailures.caughtRenderCallsites,
       };
     }
     throw new Error(`Committed public Journey was not rendered: ${JSON.stringify(diagnostic)}; ${error.message}`);
@@ -1026,6 +1079,7 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
   const observerPage = await browser.newPage();
   const ownerFailures = watchRendererFailures(page);
   const observerFailures = watchRendererFailures(observerPage);
+  let ownerCallsiteObservation = null;
   try {
     const owner = await openPlayer(page, room, 0);
     const observer = await openPlayer(observerPage, room, 3, { trace: false });
@@ -1057,6 +1111,7 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
     expect(observerReflow.trace).toBeNull();
     await assertCommittedPhysicalJourney(page, event, duel, owner.name);
     await assertCommittedPhysicalJourney(observerPage, event, duel, owner.name);
+    ownerCallsiteObservation = await beginCaughtRenderCallsiteObservation(page, ownerFailures);
     const answered = await postAcceptedAction(request, room, room.players[1], {
       action: "respond", providerId: "card", cardId: targetAttack.id,
     });
@@ -1076,6 +1131,7 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
     await assertNoRendererFailure(page, ownerFailures);
     await assertNoRendererFailure(observerPage, observerFailures);
   } finally {
+    await ownerCallsiteObservation?.stop?.();
     await Promise.all([stopRenderWindowObservation(page), stopRenderWindowObservation(observerPage)]);
     await observerPage.close();
   }
