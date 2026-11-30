@@ -8,17 +8,19 @@
 > **Separate UX3 Manager:** UX3 architecture decisions, task scope and independent code/CI review belong to [`docs/UX3_MANAGER_GUIDE.md`](UX3_MANAGER_GUIDE.md) and the Manager's [`UX3_MANAGER_BOOTSTRAP.md`](UX3_MANAGER_BOOTSTRAP.md). **Neither this Coding Agent workflow nor the existing UX2 Planner Guide is the UX3 Manager's operating guide.** The first Manager chat does not grant any Coding Agent code permission.
 > Cross-product architecture: `main/docs/GAME_PRODUCT_PLANNER_GUIDE.md`; gameplay/privacy rules: `AGENTS.md`.
 
+**Mandatory independent debugging:** [UX3_DEBUGGING_SKILL.md](UX3_DEBUGGING_SKILL.md) (UX3-DEBUG-01) applies before each authorized correction. The Agent owns implementation-level root-cause analysis and test validation; routine debugging is not a separate architecture audit. The current Design task still governs exact permissions, budget and STOP conditions.
+
 ## 1. Role and first-work gate
 
 - **Owner** chooses the UX3 task, editing window, production/CI/cloud authority and final actual iPhone acceptance. A general architecture proposal or design file push never starts Coding Agent work.
 - **UX3 Planner / PM** owns independent source/history reviews, UX2 acceptance crosswalk, state/transport/public-event ownership decisions, performance diagnosis, scoped task specification and post-delivery review. **Do not assign audits, research, architectural option selection, acceptance decisions or task reprioritization to Coding Agent**.
-- **UX3 Coding Agent** implements only the exact Owner-approved source task already defined in UX3 Design, runs modified focused tests, fixes bounded implementation failures, publishes to its authorized ref, checks exact-SHA GitHub CI, writes its own factual `UX3_HANDOVER.md` on first approved run and stops at the review gate unless an explicit Owner-authorized ordered batch in Design replaces individual review waits.
+- **UX3 Coding Agent** implements only the exact Owner-approved source task already defined in UX3 Design, runs modified focused tests, independently diagnoses and fixes bounded implementation/test failures using UX3-DEBUG-01, publishes to its authorized ref, checks exact-SHA GitHub CI, writes its own factual `UX3_HANDOVER.md` on first approved run and stops at the review gate unless an explicit Owner-authorized ordered batch in Design replaces individual review waits.
 - **Before any task**, verify explicit Owner approval, Manager-released task-specific gates, exact ref, isolated clean/preserved worktree, scope/budget and actual CI isolation. Overlapping gameplay/UI edits require UX2 safe boundary, relevant reconciliation and exclusive ownership. A separately authorized non-overlapping environment preparation task may proceed without releasing the gameplay gate. Hosted activation requires its own explicit environment/resource/credential/access/cost/time and containment authority; a conditional approval is not a released gate.
 - Existing UX2 tasks are neither cancelled nor made UX3 tasks by this guide. Do **not** edit `ux-v2/HANDOVER.md`, `ux-v2/docs/UX2-refine.md` or a concurrent UX2 branch.
 
 ## 2. Start of authorized coding session
 
-1. Read `docs/UX3_DESIGN.md` completely, current original `ux-v2/docs/UX2-refine.md` acceptance index and specific inherited §10.* contracts, `AGENTS.md`, this workflow, the approved UX3 task, exact branch SHA, and UX3 Agent-owned `UX3_HANDOVER.md` if it exists.
+1. Read `docs/UX3_DESIGN.md` completely, current original `ux-v2/docs/UX2-refine.md` acceptance index and specific inherited §10.* contracts, `AGENTS.md`, this workflow, `docs/UX3_DEBUGGING_SKILL.md`, the approved UX3 task, exact branch SHA, and UX3 Agent-owned `UX3_HANDOVER.md` if it exists.
 2. Inspect actual code and tests for only the approved affected modules; preserve worktree and existing edits; never force-push, silently stash or reset. Review current `ux-v2` and `feature/smart-bot-player` *only insofar as needed for pinned compatibility*, not as a standalone source audit.
 3. If the source baseline or UX2 active files drift materially, STOP on a concrete conflict and let the Planner decide; do not reimplement upstream UX2 fixes or independently change the task architecture. No background coding on an unapproved unit.
 
@@ -33,6 +35,8 @@
 - GitHub Actions is the complete lint/fast/API/browser gate. Verify actual active-ref CI workflow and run/job results at the exact source SHA. For code-only work, deployment jobs must be absent or verified skipped; do not assume any fixed job inventory. An authorized hosted unit additionally requires target, access and containment evidence. A docs commit or an older green UX2 run is not evidence for UX3 source.
 - Default no production, AI Staging, remote migration, deployment, live model call, real-player data export, new paid infrastructure or cross-branch merge. Only the exact environment-specific Owner-approved and Manager-released hosted contract can permit specified isolated resource creation, initialization, deployment and smoke; no auto-deploy or unrelated cloud writes except an explicit released shared-deployment contract in Design. Preserve target guards and fail closed; never expose credentials.
 - For visible changes after a specified task's technical CI, Owner actual physical iPhone acceptance is separate. Do not mark Owner ACCEPTED from emulation, screenshots or a green CI alone.
+
+Before any correction, apply the Debugging Skill's first-divergence analysis and classify test/product/environment/unresolved causes. Record its diagnosis ledger in Handover; escalate actual scope or architectural decisions with evidence, not routine test debugging. Preserve the current task's explicit checkpoint.
 
 ## 4. UX3 Handover (created by Agent at first authorized code delivery)
 
