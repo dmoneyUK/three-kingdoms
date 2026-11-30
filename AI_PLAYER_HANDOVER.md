@@ -1,35 +1,27 @@
 # Smart Bot Player — Coding Agent Handover
 
-Branch: `review/aip-perf-bot-02` (non-deploying). Latest design reviewed from `origin/feature/smart-bot-player`: **AIP-D48 / §0C**. The bounded Track G task is **AIP-G-LOCAL-01**. This handover is **PENDING_REVIEW**; the agent does not self-accept it.
+Branch: `review/aip-perf-bot-02` (non-deploying). Latest design reviewed from `origin/feature/smart-bot-player`: **AIP-D51** (D48/G-LOCAL-01 evidence remains historical). Current task: **AIP-SYNC-03**. Status: **PENDING_REVIEW**; the agent does not self-accept.
 
-## AIP-G-LOCAL-01 — **PENDING_REVIEW**
+## AIP-SYNC-03 — PENDING_REVIEW
 
-Implemented only the approved terminal-commit correctness fixes and the reusable local normal-match driver, within the two substantive source-commit budget:
+Created merge commit `5b2d021f7e50cf7875d267e21fb3f554eec1d6a0` with the required two parents:
 
-- Terminal Bot proofs are correlation-checked, terminal proofs cannot be downgraded, checkpoint proofs are recorded before continuation, and terminal settlement/victory logging use positive guarded CAS results so duplicate terminal writes do not produce a second proof or victory log.
-- Added a test-only local `/__test/run-bot-step` compact-outcome adapter, preserving the existing capability gate; no public runtime route or game-rule/UI/schema change was made.
-- Added a real local Worker/D1 normal-match driver using ordinary `create`, three `add_bot`, `start`, `choose_hero`, projected legal human actions, and genuine `runBotScheduler({ maxStepsPerWakeup: 4 })` wakes. It uses no SQL mutation, test-player/seed shortcut, fake clock/RNG, or retry loop; summaries are sanitized and typed.
-- Added terminal proof and projected `target_card` regressions and registered the driver in the API suite.
+- AI review base: `cb7ddec112c324725f48aeb41ea2a0551c1e9ea5`
+- Pinned UX3 runtime: `bca737073e539dc5cfe42aec2778d973703a8a870`
 
-## Evidence
+The merge adopts UX3's RoomSession/Gateway/store, presentation/proof, H4/PAC, interaction, choice, layout and extracted component owners. AI remains authoritative for the canonical API route, Bot principal/scheduler/leases, action revisions, checkpoints/recovery, terminal proofs, private projections, schema/migrations, AI Staging guards and deploy workflow. The UX3 workflow was excluded from the AI tree; `UX3_HANDOVER.md` and UX3 design files are frozen provenance only. No UX3 branch, `HANDOVER.md`, UX2 document, production config or Cloudflare resource was modified.
 
-Substantive source commits (both pushed to this review branch):
+## Validation evidence
 
-- `ed427de5d446712526244fd7c8863297d9b1539e` — terminal proof/settlement correctness and initial normal-match driver.
-- `82c2fbade4a0467e51950b9f4a87a8765f81a086` — projected target-card choices and private-view fixture correction.
+- Local `npm run build`: passed.
+- Local `npm run test:fast`: **848/848 passed**.
+- Local `npm run test:api`: **484/484 passed** (including the real local Worker/D1 Bot scheduler run: 37 total, 36 passed, 1 skipped).
+- Targeted post-fix regressions: Rock Cleaving Axe **2/2**, interrupted Oath recovery **1/1**, Borrowed Sword/Serpent Spear forced Attack **8/8**.
+- Exact GitHub Actions run **46498613368**, `headSha=5b2d021f7e50cf7875d267e21fb3f554eec1d6a0`, concluded **success**. Lint/Fast, API, and Browser smoke jobs passed. `Deploy isolated AI Staging Worker` and `deploy` were **SKIPPED**; no Staging, Hosted, or Production operation occurred.
+- Local full ESLint hit the known `react-hooks/rules-of-hooks` maximum call-stack overflow at `app/page.tsx:3131`; CI ESLint completed successfully with existing warnings only. Imported UX3 provenance Markdown retains pre-existing trailing whitespace; it was not rewritten.
 
-Exact GitHub Actions run **46007750258** has `headSha=82c2fbade4a0467e51950b9f4a87a8765f81a086` and concluded **success**: Lint and fast tests, API tests, and Browser startup/H4 smoke all passed. The `deploy` and `Deploy isolated AI Staging Worker` jobs were **SKIPPED**; no Staging or Production deployment/activation occurred.
+The previous G-LOCAL-01 source/CI evidence (`82c2fbade4a0467e51950b9f4a87a8765f81a086`, run `46007750258`) remains unchanged and is not reinterpreted; its bounded normal-match result was `NO_PROGRESS`, not a winner or acceptance.
 
-Focused local checks passed: `node --check` for the new driver/tests/suite, targeted ESLint for all changed files, `node --import tsx --test tests/bot-outcome.test.mjs` (**5/5**), and `git diff --check`. A standalone `tsc --noEmit` remains a pre-existing repository baseline failure and is not claimed as passing.
+## Stop boundary
 
-The CI normal-match driver executed against real local Worker/D1 and returned this sanitized result:
-
-```json
-{"status":"NO_PROGRESS","turns":0,"iterations":60,"scheduler":{"consumed":82,"stale":0,"failed":0,"unsupported":0,"waitingForHuman":0,"steps":82},"pending":"none","actionKind":"none","winner":null,"invariants":{"genuineBots":true,"privateIsolation":true,"independentReread":true,"publicPhysicalTransitionIntegrity":true}}
-```
-
-This is an incomplete bounded run, not proof of a finished normal game and not an acceptance result. It does prove that the driver reached genuine Bot scheduler work while preserving the reported privacy/re-read/physical-card invariants; the zero-turn `NO_PROGRESS` outcome remains for independent review.
-
-## Boundaries and next task
-
-No Hosted validation, S1/S2/S3 work, BOT-02 optimization, GET-02, PLAY, UX2/UX3 work, branch merge, Cloudflare resource/migration change, or production operation was started. The next and only task is: **AI Planner/PM Reviewer independently inspect the terminal proof changes and the incomplete normal-driver result; Owner review is required. Do not start another roadmap task or mark ACCEPTED.**
+Await independent AI Planner/PM/Reviewer inspection and Owner acceptance. Do not merge to `feature/smart-bot-player`, activate Staging, modify UX3, or start GET-02, PLAY, Hosted validation, or another roadmap task.
