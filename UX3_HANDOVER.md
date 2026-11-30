@@ -1,27 +1,39 @@
 # UX3 Handover
 
-## Current task: UX3-H4-01 — IN PROGRESS
+## UX3-D22.15 ordered batch — UX3-HAND-01 → UX3-H4-01
 
-- **Authority:** UX3-D22.15. HAND-01 exact-SHA CI, D17 deploy/smoke, and this Handover checkpoint are complete; H4-01 is now authorized in the released sequence. W1 stays paused at FE-18B2; no local Browser/device run.
-- **Workspace:** isolated `/Users/jingedai/.codex/worktrees/ux3-hand01-h4-01-20261130`; source branch `codex/ux3-hand01-h4-01-20261130`, push target `ux3`. Main/UX2/AI workspaces untouched.
-- **Baseline / source:** docs-only remote tip `957082ad`; runtime baseline `bca73707`. HAND-01 functional commit `9af24414`, Browser-test repairs `b0b74151` and `9c998633` (task IDs in all commit subjects); two of four CI repair commits used.
-- **HAND-01 source result:** generic arrival receipt timing is room/viewer/transfer scoped, anchored to admission expiry and actual first-visible + 3s; nearest-deadline cleanup returns the exact authoritative `room.myHand` cards without refresh. Normal Draw keeps its independent H4 proof/visibility path. No server, game-rule, CSS/layout, API, dependency, workflow, or protocol change.
+| Unit | Material source | Exact-SHA CI | D17 deployment |
+| --- | --- | --- | --- |
+| HAND-01 | `9c998633c526257b02610a15770abf5fd6be1169` | Run `46518851240`: all five jobs passed (Guard, Lint/Build/Fast, Browser, API 397/397, deploy). | Worker `a3423a48-fef1-42e8-82e9-4342c5bd5a3b`; deployment and `/` + `/api/health` smoke passed. |
+| H4-01 | Source implementation complete; exact-SHA pending | Pending push | Pending CI deploy job |
 
-### UX3-DEBUG-01 evidence ledger
+## Current task: UX3-H4-01 — implementation complete / exact CI pending
 
-| Failure/evidence | Classification and source cause | Correction / status |
-| --- | --- | --- |
-| Initial local Fast failure: null Normal Draw cleanup referenced `reconcileNormalDrawExpiry` before initialization. | Implementation defect; cleanup returned before later `const` initialization. | Initialize callback before cleanup closure. Focused and later full Fast pass. |
-| CI `46512316990`, SHA `9af24414`: Browser 10/14; 4 test failures; other three jobs passed; deploy skipped. | Test defects: actor page opened after Draw so refresh baseline correctly prevented replay; DrawTwo/Cao Cao tests required generic stage even when public queue owns it and finite proof expiry returns the hand; TAKER special result is separate from generic receipts and its current Hand card was already present. | Repair `b0b74151` opens actor before real UI Draw, accepts only actual generic stage or exact current Hand return, and asserts one card in the special Retaliation Hand route while retaining privacy checks. |
-| CI `46515734676`, SHA `b0b74151`, attempt 1: Wrangler exited code 1 with blank `[ERROR]`; later requests to port 3137 were refused, causing 12 secondary failures. | Transient Browser Worker/environment exit; initiating stderr unavailable. Same SHA attempt 2 completed Browser without Worker exit, confirming the first exit was transient. | One authorized full same-SHA retry used. No source changes for retry. |
-| CI `46515734676`, attempt 2: Browser 13/14; one Retaliation test failed at late former-owner proof lookup; deploy skipped. | Test timing defect: `privateStealParticipantResultForEvent` accepts proof only through `committedAt + 12,000ms` (`app/api/rooms/route.ts:52, 3348`). New poll/reload checks delayed the test lookup beyond the server-owned window. Earlier TAKER, private result, observer privacy and Hand return assertions passed. | `9c998633` moves the unchanged former-owner proof assertion immediately after settlement/TAKER proof, inside its eligibility window. Visibility, no-replay, privacy, Hand and poll checks stay. |
+- **Authority and base:** Owner-released UX3-D22.15; source baseline `0e1b91ec7fa2930b6534789698faad732c72f272`, following HAND-01’s green checkpoint. Independent worktree `/Users/jingedai/.codex/worktrees/ux3-hand01-h4-01-20261130`, branch `codex/ux3-hand01-h4-01-20261130`, explicit push target `origin/ux3`. Remote `ux3` matched the worktree at start. Main, UX2 and AI workspaces were not edited. W1 remains paused at FE-18B2.
+- **Implementation:** exact fact/order to public timeline adapter reuses `publicH4CardFaceReference`; validates public visibility, event/action/root/actor/resolution, physical/effective kind, conversion materials and private markers, then fails closed to existing kind-only copy. Direct root uses `action.cardFace` only when event/root identity and kind match. Duel’s specialized response H4 now uses the same fact-scoped proof and verified player segment. H4 compact/accessibility text stays identical to the public sentence.
+- **Boundaries:** changed only D22.15 allowed H4 callsites, adapter, focused tests/runner and this Handover. No server/API/protocol/game-rule, renderer ownership, CSS/layout/timing, AI/UX2/main, CI or deployment configuration changes. No private timeline, myHand or hidden-face reads. Existing 13 Browser scenarios are retained and extended. No local Browser/device run.
+- **H4 repair budget:** one complete material feature commit; zero of four CI repair commits used. CI failures will be independently diagnosed and corrected only within this task’s budget and scope. No same-SHA deterministic retry planned.
 
-### Verification and next step
+### UX3-DEBUG-01 diagnosis ledger
 
-- Local before-CI verification: focused lifecycle/normal-draw/private-hand **21/21**; journey/semantic suite **34/34**; full Fast **755 pass / 0 fail / 1 skip**; targeted ESLint **0 errors / 8 existing `app/page.tsx` hook warnings**. Browser spec syntax/lint and diff checks passed for both repairs.
-- Exact CI `46512316990`: Guard **17/17**, Fast **757/757**, API **397/397**; Browser failed as above; deploy skipped.
-- Exact CI `46515734676` attempt 1: Guard, Lint/Build/Fast and API passed; Browser Worker exited; deploy skipped. Attempt 2: same jobs passed, Browser **13/14**, deploy skipped. [Run 46512316990](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46512316990) · [Run 46515734676](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46515734676).
-- Exact CI `46518851240`, source SHA `9c998633c526257b02610a15770abf5fd6be1169`: all five Jobs passed — UX3 staging config guard `142201784230`, Lint/Build/Fast `142201783810`, Browser smoke `142201783900`, API tests `142201783798`, D17 deploy `142205054180`. [Run 46518851240](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46518851240).
-- D17 evidence: shared Worker deployment succeeded; Version ID `a3423a48-fef1-42e8-82e9-4342c5bd5a3b`. CI smoke used `curl --fail` against `/` and `/api/health`, and the deploy Job passed. Root HTML had no `data-build-sha` marker, so the smoke does not independently establish which build SHA the root request served. No manual deploy or local Browser was run.
-- **H4-01 scope:** reuse `publicH4CardFaceReference` with an exact public physical-event proof adapter for opening played-card copy and verified actor/observer segments; reject ambiguous, hidden, stale, mismatched, or invalid proof and retain safe kind-only fallback. Preserve H4 ownership, queue/cursor, hold timing, geometry, canonical server fact/API contract, privacy, Judgement/Discard behavior, and unrelated paths. Implement only D22.15 allowed files; add deterministic proof-matching tests and real Browser regression in the existing H4 gameplay spec. No local Browser/device run.
-- **Next:** implement H4-01 in one feature commit plus at most four evidence-driven CI repair commits; focused local tests, semantic checks, targeted lint, exact-SHA five-job CI and D17 deploy/smoke. Then update Handover and stop for Manager review and Owner iPhone acceptance. W1 remains paused at FE-18B2.
+| Case | Expected / first divergence | Classification and evidence | Correction / verification |
+| --- | --- | --- | --- |
+| Pre-edit public played H4 | Exact public event already carries its physical card, but opening H4 reduced `CARD_PLAYED` / `CARD_EQUIPPED` to a kind-only reference (`game/public-activity.ts`; direct copy in `public-card-announcement.tsx`). Snapshot facts intentionally omit physical face. | **PRODUCT_DEFECT — high static confidence.** Existing public fact alone cannot establish rank/suit; exact viewer-safe timeline event is the required source. | New exact-fact adapter and scoped callsites; focused proof tests pass. Real gameplay Browser assertions are pending CI. |
+| Initial adapter test command | `node --test` failed before collection because extensionless TS imports need the project `tsx` loader. | **ENVIRONMENT_FAILURE — confirmed command mismatch.** No test code ran; project runner uses `--import tsx`. | Reran under `node --import tsx`; focused suite passes. No source change. |
+| Direct `type:"cards"` evidence | One material in a group event without conversion proof was initially accepted as a direct face. | **PRODUCT_DEFECT — reproduced by focused test.** Direct physical play must be a single `type:"card"`; group evidence needs explicit conversion proof. | Direct branch now requires `event.type === "card"`; deterministic negative test passes. |
+| Adapter TypeScript narrowing | First targeted semantic compile diagnosed unsafe reads of private markers / `action` on the `GameEvent` union. | **PRODUCT_DEFECT — compile-time source error.** Union members do not all expose card-event fields. | Read privacy markers through a safe record and narrow `type` before `action`; permanent semantic binding regression passes in focused and full Fast runs. |
+| First direct-copy segment oracle | Initial assertion expected the face token to share a segment with adjacent text; actual verified copy correctly emitted separate text/token/text segments. | **TEST_DEFECT — confirmed by actual `verifiedPlayerCopy` output.** The rendered concatenation was already exact. | Oracle now asserts the actual segment sequence and full message equality; focused suite passes. |
+| Specialized Duel response | `duelExchangeAttackNarration` produces a kind-only Attack message, and `motion:"duel"` gives that `publicNotice` precedence over generic card formatting. | **PRODUCT_DEFECT — high static confidence; Browser confirmation pending.** The generic exact-root formatter cannot repair this specialized branch. | At the existing page callsite, require one matching public Attack fact, exact adapter proof and authoritative actor; build message and player segment from the same token. Real Duel-response Browser regression awaits CI. |
+| Settlement scope review | Direct exact-root token could otherwise flow into a `GROUP_RESOLVED` settlement sentence when the root ID remains selected. | **Scope risk found in final source review, not an observed user failure.** D22.15 forbids unrelated settlement-copy changes. | Limit direct token to actions without settlement and add a regression asserting the existing kind-only settlement sentence. Passes locally. |
+
+### Local verification
+
+- H4 focused `public-card-announcement` + adapter tests: **44/44 passed**.
+- Full Fast: **761 passed / 0 failed / 1 skipped** (762 total); includes the permanent TypeScript semantic binding regression for touched Journey modules/callers.
+- Targeted ESLint: **0 errors**, 9 React hook warnings in existing hook locations; no warning suppression or rule change.
+- Browser spec `node --check` and `git diff --check`: pass. Agent did not run Browser, UI, screenshot or device checks locally.
+- CI exact-SHA and D17 status: **pending**. Do not infer either from the HAND-01 run.
+
+## Next action
+
+Commit and push the complete H4-01 unit to `ux3`; verify every required exact-SHA CI job and the D17 deploy/smoke result. If all pass, record actual source SHA, run/job IDs and Worker version here, push the factual Handover update, then STOP for Manager independent review and Owner iPhone acceptance. Do not resume W1 or start any other task.

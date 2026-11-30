@@ -1086,6 +1086,54 @@ test("typed H4 names preserve exact text and accessible narration, without guess
   assert.equal(plain.segments, undefined, "legacy prose is not parsed for a name that happens to match card text");
 });
 
+test("a direct exact-root opening H4 uses one physical face token across copy and player segments", () => {
+  const physicalFace = { id: "root-attack-card", kind: "Attack", rank: "Q", suit: "♦" };
+  const exactRoot = publicCardAnnouncementCopy(action({
+    rootEventId: "root-event",
+    sourceId: "source-id",
+    targetId: "target-id",
+    cardKind: "Attack",
+    cardFace: physicalFace,
+  }), "", "Source", "source-id", "Source", "Target", {}, "root-event");
+
+  assert.equal(exactRoot.message, "Source played [Q♦ Attack] on Target.");
+  assert.equal(exactRoot.compactMessage, undefined, "the normal compact surface reuses the exact opening message");
+  assert.equal(exactRoot.accessibleLabel, exactRoot.message);
+  assert.deepEqual(exactRoot.segments, [
+    { kind: "player", playerId: "source-id", text: "Source" },
+    { kind: "text", text: " played " },
+    { kind: "text", text: "[Q♦ Attack]" },
+    { kind: "text", text: " on " },
+    { kind: "player", playerId: "target-id", text: "Target" },
+    { kind: "text", text: "." },
+  ]);
+  assert.equal(exactRoot.segments.map((segment) => segment.text).join(""), exactRoot.message);
+
+  const settledRoot = publicCardAnnouncement({
+    rootEventId: "root-event",
+    sourceId: "source-id",
+    cardKind: "DrawTwo",
+    cardFace: { id: "root-draw-two", kind: "DrawTwo", rank: "Q", suit: "♣" },
+    publicResolvedCount: { count: 2, noun: "cards" },
+    settlement: { eventId: "root-event", outcome: "GROUP_RESOLVED", exiting: false },
+  }, "", "Source", "Source", null, null, "root-event");
+  assert.equal(settledRoot, "Source played [Something Out of Nothing]. 2 cards resolved.",
+    "the H4 settlement sentence retains its established kind-only wording");
+
+  const staleRoot = publicCardAnnouncementCopy({
+    sourceId: "source-id", targetId: "target-id", rootEventId: "older-root",
+    cardKind: "Attack", cardFace: physicalFace,
+  }, "", "Source", "source-id", "Source", "Target", {}, "newer-event");
+  assert.equal(staleRoot.message, "Source played [Attack] on Target.");
+  assert.doesNotMatch(staleRoot.message, /Q♦/);
+
+  const mismatchedEffectiveKind = publicCardAnnouncementCopy({
+    sourceId: "source-id", targetId: "target-id", rootEventId: "root-event",
+    cardKind: "Dodge", cardFace: physicalFace,
+  }, "", "Source", "source-id", "Source", "Target", {}, "root-event");
+  assert.equal(mismatchedEffectiveKind.message, "Source played [Dodge] on Target.");
+});
+
 test("Dismantle authentic settlement keeps its card face and verified actor/target H4 spans", () => {
   const dismantleAction = action({
     cardKind: "Dismantle",

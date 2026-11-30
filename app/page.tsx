@@ -103,6 +103,7 @@ import { BattlefieldChoiceStage, useBattlefieldChoicePlacement } from "./battlef
 import { CardDetailsPreview, type CardDetailsContext } from "./card-details-preview";
 import { createPublicCardEffectFrameView, stationaryBattlefieldCardRect, publicCardActionKey, publicCardJourneyOwnershipIdentity, publicCardMotionForCommittedCard, type PublicCardDisplayAction, type PublicNegationNarration, type PublicSkillEventAnnouncement } from "./public-card-display";
 import { PublicStageView } from "./components/game/public-stage-view";
+import { publicPlayCardFaceReferenceForFact } from "./presentation/projection/public-play-card-reference";
 import { VerifiedPlayerCopy } from "./verified-player-copy";
 import { PublicStageLayoutProvider, publicStageCoordinateSpaceForTable } from "./public-stage-layout-context";
 import { beginAttackDodgeUxTraceSession, exportAttackDodgeUxTrace, getAttackDodgeUxTraceId, getAttackDodgeUxTraceServerSnapshot, hasAttackDodgeUxTrace, isAttackDodgeUxTraceActive, recordAttackDodgeUxTrace, recordPublicGameRoomSnapshot, resumeAttackDodgeUxTraceSession, sanitizeAttackDodgeUxTraceData, stopAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "./attack-dodge-ux-trace";
@@ -1593,6 +1594,7 @@ function publicInteractionNarrationForStage(
   retaliationSettlementOwnsCurrentFact = false,
   committedPublicFacts: readonly PublicPresentationEvent[] = [],
   canonicalDiscardCopy?: PublicDiscardSettlementCopy,
+  publicCardFaceReferenceForFact?: (fact: PresentationSnapshot["publicEventFacts"][number]) => string | null,
 ): PublicInteractionNarration | null {
   if (retaliation) return retaliation;
   if (fanjian) return fanjian;
@@ -1605,6 +1607,7 @@ function publicInteractionNarrationForStage(
     rootFrameId: currentFact.identity.rootFrameId,
     eventId: currentFact.eventId,
     committedPublicFacts,
+    ...(publicCardFaceReferenceForFact ? { publicCardFaceReferenceForFact } : {}),
     ...(canonicalDiscardCopy ? { canonicalDiscardCopy } : {}),
     ...(liveKirinBowEffectEventId ? { liveKirinBowEffectEventId } : {}),
   });
@@ -6306,6 +6309,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       snapshot: room.presentationSnapshot,
       players: room.players,
       rootEventId: singleTargetNegationProofCandidate.rootEvent.id,
+      publicCardFaceReferenceForFact: (fact) => publicPlayCardFaceReferenceForFact(fact, room.timeline),
     })
     : null;
   const oathSimultaneousRootCandidate = (() => {
@@ -6561,6 +6565,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       snapshot: room.presentationSnapshot,
       players: room.players,
       rootEventId: bumperHarvestRootCandidate.rootEvent.id,
+      publicCardFaceReferenceForFact: (fact) => publicPlayCardFaceReferenceForFact(fact, room.timeline),
     })
     : null;
   const halberdOrderedRootCandidate = (() => {
@@ -7555,6 +7560,19 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       players: room.players.map(({ id, name }) => ({ id, name })),
     })
     : null;
+  const duelExchangeAttackFaceCopy = (() => {
+    if (!duelExchangeAttackCopy) return null;
+    const matchingFacts = room.presentationSnapshot?.publicEventFacts.filter((fact) =>
+      fact.eventId === duelExchangeAttackCopy.eventId) ?? [];
+    if (matchingFacts.length !== 1) return null;
+    const fact = matchingFacts[0]!;
+    if (fact.category !== "CARD_PLAYED" || fact.label !== "Attack"
+      || fact.actorId !== duelExchangeAttackCopy.actorId) return null;
+    const face = publicPlayCardFaceReferenceForFact(fact, room.timeline);
+    const actor = room.players.find((player) => player.id === duelExchangeAttackCopy.actorId);
+    if (!face || !actor?.name.trim()) return null;
+    return verifiedPlayerCopy([{ id: actor.id, name: actor.name.trim() }, " played ", face, " in the Duel."]);
+  })();
   const activeDuelReadIdentityMatches = Boolean(activePublicNegationRead
     && (duelPublicStageOwner.announcement === "NEGATION_OPEN"
       ? activePublicNegationRead.action.interactionId === room.presentationSnapshot?.identity?.interactionId
@@ -8454,8 +8472,9 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       ariaLabel: `${duelExchangeDisplayCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Duel} targeting ${duelExchangeDisplayCandidate.target.name}`,
       suppressAnnouncement: !duelExchangeAttackCopy,
       ...(duelExchangeAttackCopy ? {
-        publicNotice: duelExchangeAttackCopy.message,
-        publicNoticeCompact: duelExchangeAttackCopy.compactMessage,
+        publicNotice: duelExchangeAttackFaceCopy?.message ?? duelExchangeAttackCopy.message,
+        publicNoticeCompact: duelExchangeAttackFaceCopy?.message ?? duelExchangeAttackCopy.compactMessage,
+        ...(duelExchangeAttackFaceCopy ? { publicNoticeSegments: duelExchangeAttackFaceCopy.segments } : {}),
         publicNoticeEventId: duelExchangeAttackCopy.eventId,
       } : {}),
       motion: {
@@ -8714,6 +8733,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       snapshot: room.presentationSnapshot,
       players: room.players,
       rootEventId: selectedPublicCardAction.rootEventId,
+      publicCardFaceReferenceForFact: (fact) => publicPlayCardFaceReferenceForFact(fact, room.timeline),
     })
     : null;
   const narratableInteractionFacts = uniquePublicH4Facts([
@@ -8792,6 +8812,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     currentInteractionFact
       ? canonicalPublicDiscardPresentationByEvent.get(currentInteractionFact.eventId)?.copy
       : undefined,
+    (fact) => publicPlayCardFaceReferenceForFact(fact, room.timeline),
   );
   const publicInteractionNarration = publicInteractionNarrationWithJudgement(
     stagePublicInteractionNarration,

@@ -350,14 +350,19 @@ function publicOutcomeCopyParts(
 }
 
 type PublicOutcomeEventFact = PresentationSnapshot["publicEventFacts"][number];
+type PublicCardFaceReferenceForFact = (fact: PublicOutcomeEventFact) => string | null;
 
-function publicCardReferenceForFact(fact: PublicOutcomeEventFact | undefined): string | null {
+function publicCardReferenceForFact(
+  fact: PublicOutcomeEventFact | undefined,
+  publicCardFaceReferenceForFact?: PublicCardFaceReferenceForFact,
+): string | null {
   if (!fact || fact.semantics !== "PROVEN" || fact.visibility !== "PUBLIC" || !fact.label
     || fact.category !== "CARD_PLAYED" && fact.category !== "CARD_EQUIPPED") return null;
   const expectedEffectKind = fact.category === "CARD_EQUIPPED" ? "equipment_play" : "card_play";
   if (fact.effect && fact.effect.kind !== expectedEffectKind) return null;
   if (fact.effect?.label && fact.effect.label !== fact.label) return null;
-  return publicH4CardSourceReference({ kind: fact.category === "CARD_EQUIPPED" ? "equipment" : "card", label: fact.label });
+  return publicCardFaceReferenceForFact?.(fact)
+    ?? publicH4CardSourceReference({ kind: fact.category === "CARD_EQUIPPED" ? "equipment" : "card", label: fact.label });
 }
 
 function samePublicOutcomeIdentity(left: PublicOutcomeEventFact["identity"], right: PublicOutcomeEventFact["identity"]) {
@@ -455,7 +460,8 @@ function formatCommittedPublicOutcomeCopy(
   const actor = outcome.actorId ? narrationPlayerPart(players, outcome.actorId) : null;
   const source = outcome.source.label?.trim();
   const sourceCardReference = outcome.source.kind === "card" || outcome.source.kind === "equipment"
-    ? publicH4CardSourceReference(outcome.source) : null;
+    ? publicH4CardSourceReference(outcome.source)
+    : null;
   const rootCardFacts = facts.filter((fact) => fact.eventId === outcome.rootEventId && fact.category === "CARD_PLAYED");
   const damageRootCard = rootCardFacts.length === 1 ? rootCardFacts[0] : null;
   const damageCardReference = damageRootCard
@@ -651,6 +657,8 @@ export function derivePublicInteractionNarration(input: {
   eventId?: string;
   /** Validated immutable public facts retained with an ordered presentation event. */
   committedPublicFacts?: readonly PresentationSnapshot["publicEventFacts"][number][];
+  /** Optional face token from the exact public played-card event, scoped to this validated fact. */
+  publicCardFaceReferenceForFact?: PublicCardFaceReferenceForFact;
   /** Exact live Kirin Bow frame whose own committed discard and Attack hit may share H4. */
   liveKirinBowEffectEventId?: string;
   /** Canonical exact discard copy supplied by the verified settlement owner. */
@@ -827,9 +835,9 @@ export function derivePublicInteractionNarration(input: {
     headlineCopy = committedOutcomeCopy;
     headline = committedOutcomeCopy.message;
   } else if (latest.category === "CARD_EQUIPPED") {
-    headline = fromParts([actorPart ?? "A player", " equipped ", publicCardReferenceForFact(latest) ?? "equipment", "."]);
+    headline = fromParts([actorPart ?? "A player", " equipped ", publicCardReferenceForFact(latest, input.publicCardFaceReferenceForFact) ?? "equipment", "."]);
   } else if (latest.category === "CARD_PLAYED") {
-    const card = publicCardReferenceForFact(latest) ?? "a card";
+    const card = publicCardReferenceForFact(latest, input.publicCardFaceReferenceForFact) ?? "a card";
     headline = fromParts([actorPart ?? "A player", " played ", card, ...(targetPart ? [" targeting ", targetPart] : []), "."]);
   } else if (latest.category === "DAMAGE_APPLIED") {
     const damage = amount === null ? "damage" : `${amount} damage`;
@@ -932,6 +940,8 @@ export function derivePublicNegationNarration(input: {
   snapshot: PresentationSnapshot | null;
   players: readonly PublicActivityPlayer[];
   rootEventId: string;
+  /** Optional face token from the exact public played-card root event. */
+  publicCardFaceReferenceForFact?: PublicCardFaceReferenceForFact;
 }): PublicNegationNarration | null {
   const snapshot = input.snapshot;
   if (snapshot?.bumperHarvestProgress?.rootEventId === input.rootEventId
@@ -984,7 +994,7 @@ export function derivePublicNegationNarration(input: {
         && response.effectParticipantId === latest.response.effectParticipantId
         && response.frameId === latest.response.frameId)
       : null;
-    const harvestCard = publicCardReferenceForFact(root.rootFact) ?? "a card";
+    const harvestCard = publicCardReferenceForFact(root.rootFact, input.publicCardFaceReferenceForFact) ?? "a card";
     let headlineCopy = verifiedPlayerCopy([playerPart(input.players, root.progress.sourceId) ?? root.source, " played ", harvestCard, "."]);
     let eventId = root.rootFact.eventId;
     let checkpointId = root.rootFact.identity.checkpointId;
@@ -1064,7 +1074,10 @@ export function derivePublicNegationNarration(input: {
   );
   const latest = effects.at(-1) ?? root;
   const rootCardReference = publicCardReferenceForFact(root);
-  const rootLabel = rootCardReference ?? "a card";
+  const rootOpeningCardReference = latest.category === "CARD_PLAYED"
+    ? publicCardReferenceForFact(root, input.publicCardFaceReferenceForFact)
+    : rootCardReference;
+  const rootLabel = rootOpeningCardReference ?? "a card";
   const narratedEffectName = latest.category === "CARD_PLAYED"
     ? rootLabel
     : rootCardReference && latest.effect?.label === root.label ? rootCardReference : "the current";

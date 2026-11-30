@@ -103,6 +103,7 @@ export function publicCardAnnouncement(
   actorName: string | null,
   sourceName: string | null,
   targetName: string | null,
+  eventId?: string,
 ) {
   const outcome = action.settlement?.outcome;
   const source = sourceName ?? "A player";
@@ -110,6 +111,10 @@ export function publicCardAnnouncement(
   const actor = actorName ?? targetName ?? "The target";
   const publicCardKind = action.cardKind ?? action.cardFace?.kind;
   const cardName = publicCardKind ? publicH4CardKindReference(publicCardKind) : "a card";
+  const rootPlayedCardName = !action.settlement && eventId && action.rootEventId === eventId && action.cardFace
+    && publicCardKind === action.cardFace.kind
+    ? publicH4CardFaceReference(action.cardFace) ?? cardName
+    : cardName;
   const targetCardMovement = action.settlement?.targetCardMovement;
   const targetCardSourceZone = targetCardMovement?.sourceZone === "hand" ? "Hand"
     : targetCardMovement?.sourceZone === "equipment" ? "Equipment"
@@ -122,7 +127,7 @@ export function publicCardAnnouncement(
 
   if ((action.cardKind === "BumperHarvest" || action.cardFace?.kind === "BumperHarvest")
     && action.motion?.type === "negation" && !action.publicNegationNarration) {
-    return `${source} played ${publicH4CardKindReference("BumperHarvest")}.`;
+    return `${source} played ${rootPlayedCardName}.`;
   }
 
   switch (outcome) {
@@ -144,7 +149,7 @@ export function publicCardAnnouncement(
       const resolved = action.publicResolvedCount;
       const resolutionCopy = resolved && Number.isSafeInteger(resolved.count) && resolved.count >= 0
         ? `. ${resolved.count} ${resolved.noun} resolved.` : ".";
-      return `${source} played ${cardName}${resolutionCopy}`;
+      return `${source} played ${rootPlayedCardName}${resolutionCopy}`;
     }
     case "DISMANTLE_RESOLVED":
       return dismantleFaceCopy?.message ?? `${source} resolved ${cardName} on ${target}.`;
@@ -170,7 +175,7 @@ export function publicCardAnnouncement(
       return `${actor}'s ${publicH4CardKindReference("Negation")} restored ${source}'s ${cardName}${targetName ? ` on ${targetName}` : ""}.`;
     default:
       return settlementLabel(action, targetName) ?? (publicCardKind
-        ? targetName ? `${source} played ${cardName} on ${targetName}.` : `${source} played ${cardName}.`
+        ? targetName ? `${source} played ${rootPlayedCardName} on ${targetName}.` : `${source} played ${rootPlayedCardName}.`
         : "A public effect resolved.");
   }
 }
@@ -347,14 +352,17 @@ export function publicSettlementCardFaceId(action: PublicCardDisplayAction, dism
 }
 
 function publicCardPlayerSegments(action: PublicCardDisplayAction, message: string,
-  actorId: string, actorName: string | null, sourceName: string | null, targetName: string | null) {
+  actorId: string, actorName: string | null, sourceName: string | null, targetName: string | null, eventId?: string) {
   const source = sourceName ? { id: action.sourceId, name: sourceName } : null;
   const target = targetName && action.targetId ? { id: action.targetId, name: targetName } : null;
   const actor = actorName && actorId ? { id: actorId, name: actorName } : null;
   const sentences: ReturnType<typeof publicH4Copy>[] = [];
   if (source) {
     const publicCardKind = action.cardKind ?? action.cardFace?.kind;
-    const typedCardName = publicCardKind ? publicH4CardKindReference(publicCardKind) : "a card";
+    const typedCardName = eventId && action.rootEventId === eventId && action.cardFace
+      && publicCardKind === action.cardFace.kind
+      ? publicH4CardFaceReference(action.cardFace) ?? publicH4CardKindReference(publicCardKind)
+      : publicCardKind ? publicH4CardKindReference(publicCardKind) : "a card";
     sentences.push(publicH4Copy([source, " played ", typedCardName, "."]));
     if (target) {
       sentences.push(publicH4Copy([source, " played ", typedCardName, " on ", target, "."]));
@@ -474,22 +482,26 @@ export function publicCardAnnouncementCopy(
       accessibleLabel: action.publicCardEffectFrame.accessibleLabel,
     };
   }
-  const message = publicCardAnnouncement(action, notice, actorName, sourceName, targetName);
+  const message = publicCardAnnouncement(action, notice, actorName, sourceName, targetName, eventId);
   const compactMessage = publicCardAnnouncement(
     action,
     notice,
     compactPlayerNamesById[actorId] ?? actorName,
     compactPlayerNamesById[action.sourceId] ?? sourceName,
     action.targetId ? compactPlayerNamesById[action.targetId] ?? targetName : targetName,
+    eventId,
   );
   const explicitCompactMessage = action.publicNoticeCompact?.trim();
   const selectedCompactMessage = explicitCompactMessage || compactMessage;
   const accessibleLabel = publicTargetCardSettlementAccessibleLabel(action, sourceName, targetName);
+  const publicCardKind = action.cardKind ?? action.cardFace?.kind;
+  const exactRootFace = Boolean(eventId && action.rootEventId === eventId && action.cardFace
+    && publicCardKind === action.cardFace.kind && publicH4CardFaceReference(action.cardFace));
   return {
     message,
-    segments: publicCardPlayerSegments(action, message, actorId, actorName, sourceName, targetName),
+    segments: publicCardPlayerSegments(action, message, actorId, actorName, sourceName, targetName, eventId),
     compactMessage: selectedCompactMessage === message ? undefined : selectedCompactMessage,
-    ...(accessibleLabel ? { accessibleLabel } : {}),
+    ...(accessibleLabel ?? (exactRootFace ? message : undefined) ? { accessibleLabel: accessibleLabel ?? message } : {}),
   };
 }
 

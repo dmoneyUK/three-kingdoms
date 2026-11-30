@@ -10,6 +10,14 @@ import { expect, test } from "@playwright/test";
 const API = "http://127.0.0.1:3137";
 const rendererFailuresByPage = new WeakMap();
 const SAFE_RENDER_PROPERTIES = new Set(["map", "filter", "find", "length", "id", "kind", "some", "includes", "current", "target"]);
+const PUBLIC_H4_CARD_NAMES = Object.freeze({
+  Attack: "Attack",
+  Dodge: "Dodge",
+  DrawTwo: "Something Out of Nothing",
+  Duel: "Duel",
+  Negation: "Negation",
+  ZhugeCrossbow: "Zhuge Crossbow",
+});
 
 async function beginRenderWindowObservation(page) {
   await page.evaluate(() => {
@@ -972,6 +980,21 @@ async function assertCommittedPhysicalJourney(page, event, physicalCard, actorNa
   return journey;
 }
 
+async function assertExactPlayedCardH4Face(page, event, physicalCard, actorName) {
+  const cardName = PUBLIC_H4_CARD_NAMES[physicalCard.kind];
+  expect(cardName, `the Browser regression defines the canonical H4 name for ${physicalCard.kind}`).toBeTruthy();
+  const expectedFace = `[${physicalCard.rank}${physicalCard.suit} ${cardName}]`;
+  const h4 = page.locator(`[data-public-card-announcement-event-id="${event.id}"]`);
+  await expect(h4).toHaveCount(1, { timeout: 20_000 });
+  await expect(h4).toBeVisible();
+  const renderedCopy = h4.locator("b");
+  await expect(renderedCopy).toContainText(expectedFace);
+  await expect(renderedCopy).toContainText(actorName);
+  const visibleText = (await renderedCopy.innerText()).replace(/\s+/g, " ").trim();
+  expect(await renderedCopy.getAttribute("aria-label")).toBe(visibleText);
+  return visibleText;
+}
+
 async function postAcceptedAction(request, room, player, action) {
   const response = await request.post(`${API}/api/rooms`, {
     data: { ...action, code: room.code, token: player.token },
@@ -1207,6 +1230,11 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
     const played = await postAcceptedAction(request, room, owner, { action: "play_card", cardId: duel.id, targetId: room.players[1].id });
     const event = played.room.timeline.find((entry) => entry.type === "card" && entry.card?.id === duel.id);
     expect(event).toBeTruthy();
+    const duelOpeningCopies = await Promise.all([
+      assertExactPlayedCardH4Face(page, event, duel, owner.name),
+      assertExactPlayedCardH4Face(observerPage, event, duel, owner.name),
+    ]);
+    expect(new Set(duelOpeningCopies).size, "actor and observer hear the same opening Duel face before a response").toBe(1);
     const committedAction = played.room.currentAction;
     const committedActorSeat = room.players.findIndex((player) => player.id === committedAction?.actorId);
     expect(committedAction?.kind).toBe("response");
@@ -1246,6 +1274,11 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
     });
     expect(attackResponseProof).not.toHaveProperty("responseCardIds");
     expect(attackEvent.card).toMatchObject({ id: targetAttack.id, kind: "Attack" });
+    const duelAttackCopies = await Promise.all([
+      assertExactPlayedCardH4Face(page, attackEvent, targetAttack, room.players[1].name),
+      assertExactPlayedCardH4Face(observerPage, attackEvent, targetAttack, room.players[1].name),
+    ]);
+    expect(new Set(duelAttackCopies).size, "Duel actors and observer hear the same exact response Attack face").toBe(1);
     await assertCommittedPhysicalJourney(page, attackEvent, targetAttack, room.players[1].name);
     await assertCommittedPhysicalJourney(observerPage, attackEvent, targetAttack, room.players[1].name);
     const ownerResponse = await stateFor(request, room, owner);
@@ -1412,6 +1445,11 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
     expect(rootEvent).toBeTruthy();
     await Promise.all([assertFirstFullSizeAttackReveal(page, rootEvent.id),
       assertFirstFullSizeAttackReveal(defenderPage, rootEvent.id)]);
+    const attackOpeningCopies = await Promise.all([
+      assertExactPlayedCardH4Face(page, rootEvent, attack, attacker.name),
+      assertExactPlayedCardH4Face(defenderPage, rootEvent, attack, attacker.name),
+    ]);
+    expect(new Set(attackOpeningCopies).size, "attacker and responder hear the same exact opening Attack face").toBe(1);
     await assertCommittedPhysicalJourney(page, rootEvent, attack, attacker.name);
     await assertCommittedPhysicalJourney(defenderPage, rootEvent, attack, attacker.name);
     await assertNoRendererFailure(page, attackerFailures);
@@ -1433,6 +1471,11 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
     expect(responseEvent).toBeTruthy();
     await Promise.all([assertFirstFullSizeAttackReveal(page, responseEvent.id),
       assertFirstFullSizeAttackReveal(defenderPage, responseEvent.id)]);
+    const dodgeOpeningCopies = await Promise.all([
+      assertExactPlayedCardH4Face(page, responseEvent, dodge, defender.name),
+      assertExactPlayedCardH4Face(defenderPage, responseEvent, dodge, defender.name),
+    ]);
+    expect(new Set(dodgeOpeningCopies).size, "attacker and responder hear the same exact physical Dodge face").toBe(1);
     for (const viewer of [page, defenderPage]) {
       const responseJourney = viewer.locator(`.public-card-journey-card[data-public-card-journey-event-id="${responseEvent.id}"][data-public-card-journey-card-id="${dodge.id}"]`);
       await expect(responseJourney).toHaveCount(1, { timeout: 20_000 });
@@ -1475,6 +1518,11 @@ test("real DrawTwo and Negation keep the public physical Journey and H4 through 
     const rootWindowId = played.room.currentAction?.negationWindowId;
     expect(rootEvent).toBeTruthy();
     expect(rootWindowId).toBeTruthy();
+    const drawTwoOpeningCopies = await Promise.all([
+      assertExactPlayedCardH4Face(page, rootEvent, drawTwo, source.name),
+      assertExactPlayedCardH4Face(observerPage, rootEvent, drawTwo, source.name),
+    ]);
+    expect(new Set(drawTwoOpeningCopies).size, "actor and observer hear the exact public DrawTwo face before the effect resolves").toBe(1);
     const heldRootWindow = await request.post(`${API}/__test/negation-window-clock`, {
       data: { code: room.code, windowId: rootWindowId, mode: "hold" },
     });
@@ -1513,6 +1561,11 @@ test("real DrawTwo and Negation keep the public physical Journey and H4 through 
     expect(heldCounterWindow.ok()).toBeTruthy();
     const negationEvent = counterState.timeline.find((event) => event.type === "card" && event.card?.id === negation.id);
     expect(negationEvent).toBeTruthy();
+    const negationCopies = await Promise.all([
+      assertExactPlayedCardH4Face(page, negationEvent, negation, negator.name),
+      assertExactPlayedCardH4Face(observerPage, negationEvent, negation, negator.name),
+    ]);
+    expect(new Set(negationCopies).size, "actor and observer hear the exact physical Negation face").toBe(1);
     await assertCommittedPhysicalJourney(page, negationEvent, negation, negator.name, { announcementActorName: source.name });
     await assertCommittedPhysicalJourney(observerPage, negationEvent, negation, negator.name, { announcementActorName: source.name });
     await assertNoRendererFailure(page, sourceFailures);
@@ -1554,6 +1607,11 @@ test("real Equipment play renders its exact public claim, physical CardFace, H4,
     expect(equipEvent).toBeTruthy();
     const ownerState = await stateFor(request, room, actor);
     expect(ownerState.players.find((player) => player.id === actor.id).equipmentCards.map((item) => item.id)).toContain(weapon.id);
+    const equipmentOpeningCopies = await Promise.all([
+      assertExactPlayedCardH4Face(page, equipEvent, weapon, actor.name),
+      assertExactPlayedCardH4Face(observerPage, equipEvent, weapon, actor.name),
+    ]);
+    expect(new Set(equipmentOpeningCopies).size, "actor and observer hear the same exact public equipment face").toBe(1);
 
     for (const [viewer, failures] of [[page, actorFailures], [observerPage, observerFailures]]) {
       const journey = await assertCommittedPhysicalJourney(viewer, equipEvent, weapon, actor.name);
