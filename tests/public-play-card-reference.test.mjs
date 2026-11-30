@@ -134,6 +134,31 @@ test("joins a unique public fact to the exact physical play or equipment face", 
   assert.equal(publicPlayCardFaceReferenceForFact(equipmentFact, [equipmentEvent]), "[K♠ Fergana Steed]");
 });
 
+test("uses the proven root actor when the exact public root event omits actor metadata", () => {
+  const rootFact = fact();
+  const rootEvent = event({ actorId: undefined, publicFact: undefined });
+  assert.equal(publicPlayCardFaceReferenceForFact(rootFact, [rootEvent]), "[Q♦ Attack]");
+
+  const narration = derivePublicInteractionNarration({
+    snapshot: narrationSnapshot([rootFact]),
+    players: narrationPlayers,
+    interactionId: "interaction-1",
+    rootFrameId: "root-frame-1",
+    eventId: rootFact.eventId,
+    rootEventId: rootFact.eventId,
+    publicCardFaceReferenceForFact: (candidate) => publicPlayCardFaceReferenceForFact(candidate, [rootEvent]),
+  });
+  assert.equal(narration?.headline, "Test Player 1 played [Q♦ Attack] targeting Test Player 2.");
+  assert.equal(narration?.accessibleLabel, narration?.headline);
+  assert.equal(narration?.headlineSegments.map((segment) => segment.text).join(""), narration?.headline);
+
+  assert.equal(publicPlayCardFaceReferenceForFact(rootFact, [event({ actorId: "other-actor", publicFact: undefined })]), null,
+    "an explicit contradictory timeline actor still fails closed");
+  assert.equal(publicPlayCardFaceReferenceForFact(fact({ eventId: "child-event", order: 8, rootEventId: "event-1" }), [
+    event({ id: "child-event", publicSequence: 8, actorId: undefined, publicFact: undefined }),
+  ]), null, "a non-root event without an actor proof still fails closed");
+});
+
 test("formats explicit conversions from only their exact proven physical materials", () => {
   const single = event({
     card: { id: "physical-1", kind: "Dodge", rank: "8", suit: "♠" },

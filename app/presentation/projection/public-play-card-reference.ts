@@ -72,8 +72,13 @@ function factMatchesTimelineProof(fact: PublicCardFact, event: PublicTimelineEve
     return false;
   }
 
+  // Root facts can prove their own actor through the server-authored causal
+  // projection when the compact public timeline omits actor metadata. A
+  // response/non-root event still needs an event-bound actor identity.
   if (!fact.actorId || eventActorId && rawActorId && eventActorId !== rawActorId
-    || (eventActorId ?? rawActorId) !== fact.actorId) return false;
+    || eventActorId && eventActorId !== fact.actorId
+    || rawActorId && rawActorId !== fact.actorId
+    || !eventActorId && !rawActorId && factRootId !== fact.eventId) return false;
   if ((fact.resolutionId !== undefined || event.resolutionId !== undefined)
     && fact.resolutionId !== event.resolutionId) return false;
   return true;
