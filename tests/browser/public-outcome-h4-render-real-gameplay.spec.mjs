@@ -1142,7 +1142,7 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
     const resolvedDamageTrigger = await postAcceptedAction(request, room, owner, {
       action: "trigger", providerId: "cao_cao_jianxiong",
     });
-    expect(resolvedDamageTrigger.room.myHand.map((heldCard) => heldCard.id)).toContain(targetAttack.id);
+    expect(resolvedDamageTrigger.room.myHand.map((heldCard) => heldCard.id)).toContain(duel.id);
     const continued = await stateFor(request, room, owner);
     expect(continued.currentAction.actorId).toBe(owner.id);
     expect(continued.currentAction.legalActions).toContain("end_turn");
