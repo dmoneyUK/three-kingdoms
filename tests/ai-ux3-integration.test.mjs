@@ -34,7 +34,7 @@ function lobbyRoom({ meId = "host", botDemoEnabled = false, isTestRoom = false, 
 
 test("AI Home restores mount-only readiness while retaining the UX3 Gateway owner", () => {
   assert.match(homeSource, /const \[clientReady, setClientReady\] = useState\(false\)/);
-  assert.match(homeSource, /useEffect\(\(\) => \{\s*setClientReady\(true\);\s*\}, \[\]\)/);
+  assert.match(homeSource, /useEffect\(\(\) => \{(?:\s|\/\/[^\n]*\n)*setClientReady\(true\);\s*\}, \[\]\)/);
   assert.match(homeSource, /<main className="landing-shell" data-client-ready=\{clientReady \? "true" : undefined\}>/);
   assert.match(homeSource, /const room = useSyncExternalStore\(roomSessionStore\.subscribe, roomSessionStore\.getSnapshot, roomSessionStore\.getServerSnapshot\)/);
   assert.match(homeSource, /room\?\.status === "heroes" && room\.botDemoEnabled/,
