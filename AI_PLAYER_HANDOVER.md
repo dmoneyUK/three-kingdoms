@@ -1,27 +1,42 @@
 # Smart Bot Player — Coding Agent Handover
 
-Branch: `review/aip-perf-bot-02` (non-deploying). Latest design reviewed from `origin/feature/smart-bot-player`: **AIP-D51** (D48/G-LOCAL-01 evidence remains historical). Current task: **AIP-SYNC-03**. Status: **PENDING_REVIEW**; the agent does not self-accept.
+Branch: `review/aip-perf-bot-02` (non-deploying)
 
-## AIP-SYNC-03 — PENDING_REVIEW
+Design reviewed: **AIP-D53**, from `origin/feature/smart-bot-player` at `e9f6f4f47329c1006c34a0dd412d100470e7fbc7`
 
-Created merge commit `5b2d021f7e50cf7875d267e21fb3f554eec1d6a0` with the required two parents:
+Task: **AIP-SYNC-03-COMPLETE-01**
 
-- AI review base: `cb7ddec112c324725f48aeb41ea2a0551c1e9ea5`
-- Pinned UX3 runtime: `bca737073e539dc5cfe42aec2778d973703a8a870`
+Status: **PENDING_REVIEW** — waiting for independent AI Planner, PM, Reviewer and Owner acceptance; the Coding Agent does not self-accept.
 
-The merge adopts UX3's RoomSession/Gateway/store, presentation/proof, H4/PAC, interaction, choice, layout and extracted component owners. AI remains authoritative for the canonical API route, Bot principal/scheduler/leases, action revisions, checkpoints/recovery, terminal proofs, private projections, schema/migrations, AI Staging guards and deploy workflow. The UX3 workflow was excluded from the AI tree; `UX3_HANDOVER.md` and UX3 design files are frozen provenance only. No UX3 branch, `HANDOVER.md`, UX2 document, production config or Cloudflare resource was modified.
+## Delivery
+
+The fixed starting HEAD was `c42e571d93589d382587c0f9f06390fcf72c694c`. The complete corrective implementation was committed and pushed as `ad47e78c7d2a73a2f2331468564873ab60473714`; one evidence-driven CI repair stabilized the readiness-contract assertion and was committed/pushed as the final source SHA `d632740e0cf1a9146bc546fcf7473ec7800875b4`.
+
+All five D52 omissions were completed in that source delivery:
+
+1. Restored mount-only Home `data-client-ready`, preserved the UX3 Gateway owner, blocked Bot lobby mutation controls for mixed Test/Bot rosters, and normalized `botStatus` to `null` for non-Bots.
+2. Removed the duplicate `prepareTurnStart` path; initial deal now uses the canonical `turnStartTransition`, preserving atomic first-turn initialization, Turn Epoch, CAS and recovery behavior.
+3. Registered all four required safety tests in Fast CI while retaining every existing registration, plus the AI × UX3 integration regression file.
+4. Extended the existing strict semantic binding test to the first-party `app/game/worker/ai` runtime set using the same TypeScript project and AST type-only distinction; the observed scan covered 200 runtime files with no unresolved runtime/value bindings.
+5. Added focused Gateway/Store/SSR/Home regressions and a real local Worker/D1 Bot terminal/retry/privacy regression. Existing exact proof coverage remains in `tests/api/da-qiao.test.mjs`, `tests/api/borrowed-sword.test.mjs`, `tests/api/stratagems.test.mjs` and `tests/api/presentation-v2-engine.test.mjs`.
 
 ## Validation evidence
 
-- Local `npm run build`: passed.
-- Local `npm run test:fast`: **848/848 passed**.
-- Local `npm run test:api`: **484/484 passed** (including the real local Worker/D1 Bot scheduler run: 37 total, 36 passed, 1 skipped).
-- Targeted post-fix regressions: Rock Cleaving Axe **2/2**, interrupted Oath recovery **1/1**, Borrowed Sword/Serpent Spear forced Attack **8/8**.
-- Exact GitHub Actions run **46498613368**, `headSha=5b2d021f7e50cf7875d267e21fb3f554eec1d6a0`, concluded **success**. Lint/Fast, API, and Browser smoke jobs passed. `Deploy isolated AI Staging Worker` and `deploy` were **SKIPPED**; no Staging, Hosted, or Production operation occurred.
-- Local full ESLint hit the known `react-hooks/rules-of-hooks` maximum call-stack overflow at `app/page.tsx:3131`; CI ESLint completed successfully with existing warnings only. Imported UX3 provenance Markdown retains pre-existing trailing whitespace; it was not rewritten.
+- Focused non-browser tests: **73/73 passed**, including the 200-file runtime binding scan; the new AI × UX3 integration file is **4/4 passed**.
+- Real local Worker/D1 Bot API test: **38 total, 37 passed, 1 intentional hourly-limit opt-out skip, 0 failed**.
+- Targeted ESLint: **0 errors** (the initial scoped run retained 8 existing `app/page.tsx` hook warnings; the CI-repair assertion file also passed targeted ESLint). `git diff --check` passed.
+- Exact GitHub Actions run **46523846356**, `headSha=d632740e0cf1a9146bc546fcf7473ec7800875b4`, concluded **success**:
+  - Lint and fast tests: ESLint and Build passed; Fast **892/892 passed**, 82 files.
+  - API tests: **486 total, 484 passed, 0 failed, 2 intentional mutually-exclusive hourly-limit skips** across two shards plus the focused opt-out.
+  - Browser smoke: **13/13 passed**.
+  - `Deploy isolated AI Staging Worker`: **SKIPPED**.
+  - `deploy` (Production): **SKIPPED**.
+- The preceding exact source run `46522575532` at `ad47e78c7d2a73a2f2331468564873ab60473714` failed only because the new readiness source assertion did not tolerate its explanatory comments. That evidence-driven test-only repair is the single CI repair used in this unit; no tests were weakened and no unchanged deterministic failure was rerun.
 
-The previous G-LOCAL-01 source/CI evidence (`82c2fbade4a0467e51950b9f4a87a8765f81a086`, run `46007750258`) remains unchanged and is not reinterpreted; its bounded normal-match result was `NO_PROGRESS`, not a winner or acceptance.
+## Boundaries and remaining budget
 
-## Stop boundary
+No UX3 remerge or branch modification, feature-branch promotion, Staging/Hosted/Production operation, Cloudflare resource or migration change, Normal Match Driver repair, S1/S2/S3 work, GET-02, PLAY or SCALE work was performed. Staging and Production remain untouched.
 
-Await independent AI Planner/PM/Reviewer inspection and Owner acceptance. Do not merge to `feature/smart-bot-player`, activate Staging, modify UX3, or start GET-02, PLAY, Hosted validation, or another roadmap task.
+Material SYNC-03 budget used: original merge + one complete corrective commit + one CI repair = **3 of the cumulative maximum 5 submissions**; **2 evidence-driven CI repair submissions remain**. The Handover-only update is not a material source submission.
+
+Stop here at **PENDING_REVIEW**. Await independent Planner/PM/Reviewer review and Owner acceptance; do not merge, deploy, or start another task.
