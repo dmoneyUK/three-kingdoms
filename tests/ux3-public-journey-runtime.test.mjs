@@ -5,12 +5,12 @@ import { readFileSync } from "node:fs";
 import React from "react";
 import ts from "typescript";
 import TestRenderer, { act } from "react-test-renderer";
-import { createPublicStageVisibleHoldPolicy, publicStageEffectFrameRevealTargetMatches, publicStageRevealCanRetire } from "../game/public-stage-layout.ts";
+import { createPublicStageVisibleHoldPolicy, publicStageEffectFrameRevealTargetMatches, publicStageRevealCanRetire, publicStageRectFromTableLocal } from "../game/public-stage-layout.ts";
 import { createPublicCardEffectFrameView, PublicCardDisplay, stationaryBattlefieldCardRect } from "../app/public-card-display.tsx";
-import { canPlaceRetainedPublicActivity, canRetainPublicStageLayout, committedPublicStageLayout, PublicStageLayoutProvider, sharedPublicStageMatchesElement } from "../app/public-stage-layout-context.tsx";
+import { canPlaceRetainedPublicActivity, canRetainPublicStageLayout, committedPublicStageLayout, PublicStageLayoutProvider, publicStageCoordinateSpaceForTable, sharedPublicStageMatchesElement } from "../app/public-stage-layout-context.tsx";
 import { PublicActivityChip } from "../app/public-activity-chip.tsx";
 import { hasExactZoneTransitionClaim } from "../app/presentation/journeys/journey-utils.ts";
-import { parkedCardSize } from "../app/public-upper-anchor.ts";
+import { fixedPublicH4Band, parkedCardSize } from "../app/public-upper-anchor.ts";
 import { publicStageCoordinateToTableLocal } from "../game/public-stage-layout.ts";
 
 const transitionAttributes = [
@@ -39,13 +39,15 @@ function fakeRect(left, top, width, height) {
 }
 
 function installLayoutEnvironment({ localPlayerId = null, hideConsole = false, driveAnimationFrames = false,
-  tableOrigin = { left: 0, top: 0 }, tableScale = { x: 1, y: 1 } } = {}) {
+  tableOrigin = { left: 0, top: 0 }, tableScale = { x: 1, y: 1 }, tableHeight = 620,
+  consoleRect = { left: 50, top: 560, width: 340, height: 30 } } = {}) {
   const oldDocument = globalThis.document;
   const oldWindow = globalThis.window;
   const oldActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
   const oldResizeObserver = globalThis.ResizeObserver;
   const oldHTMLElement = globalThis.HTMLElement;
   const oldDOMRect = globalThis.DOMRect;
+  const oldGetComputedStyle = globalThis.getComputedStyle;
   class TestHTMLElement {}
   globalThis.DOMRect = class TestDOMRect {
     constructor(x, y, width, height) {
@@ -59,6 +61,7 @@ function installLayoutEnvironment({ localPlayerId = null, hideConsole = false, d
     borderTopWidth: "0px", borderBottomWidth: "0px", rowGap: "0px",
   };
   const fakeNode = (className = "", rect = fakeRect(0, 0, 1, 1)) => Object.assign(Object.create(TestHTMLElement.prototype), {
+    tagName: "DIV",
     className,
     classList: { contains: (name) => className.split(/\s+/).includes(name) },
     dataset: {},
@@ -115,7 +118,8 @@ function installLayoutEnvironment({ localPlayerId = null, hideConsole = false, d
       return rect;
     },
   });
-  const upperSeat = fakeNode("opponent-player-card", fakeRect(180, 20, 80, 90));
+  const upperSeat = fakeNode("opponent-player-card", fakeRect(tableOrigin.left + 180 * tableScale.x,
+    tableOrigin.top + 20 * tableScale.y, 80 * tableScale.x, 90 * tableScale.y));
   upperSeat.dataset.playerAnchor = "upper-seat";
   const delayedAnchors = new Map();
   const mountedJourneyElements = new Map();
@@ -147,12 +151,14 @@ function installLayoutEnvironment({ localPlayerId = null, hideConsole = false, d
     }
   };
   let pacBandReads = 0;
-  const consoleGuidance = fakeNode("console-guidance", fakeRect(50, 560, 340, 30));
+  let activeConsoleRect = consoleRect;
+  const consoleGuidance = fakeNode("console-guidance", fakeRect(consoleRect.left, consoleRect.top, consoleRect.width, consoleRect.height));
   consoleGuidance.getBoundingClientRect = () => {
     pacBandReads += 1;
-    return hideConsole ? fakeRect(0, 0, 0, 0) : fakeRect(50, 560, 340, 30);
+    return hideConsole ? fakeRect(0, 0, 0, 0)
+      : fakeRect(activeConsoleRect.left, activeConsoleRect.top, activeConsoleRect.width, activeConsoleRect.height);
   };
-  const board = fakeNode("player-board", fakeRect(0, 0, 440, 620));
+  const board = fakeNode("player-board", fakeRect(tableOrigin.left, tableOrigin.top, 440 * tableScale.x, tableHeight * tableScale.y));
   board.dataset.playerCount = "4";
   const equipmentFace = fakeNode("local-zone-card", fakeRect(176, 510, 34, 51));
   equipmentFace.dataset.equipmentId = physicalCard.id;
@@ -160,14 +166,14 @@ function installLayoutEnvironment({ localPlayerId = null, hideConsole = false, d
   equipmentSlot.dataset.playerEquipmentSlotOwner = sourceId;
   equipmentSlot.dataset.slot = "weapon";
   equipmentSlot.querySelectorAll = (selector) => selector === "[data-equipment-id]" ? [equipmentFace] : [];
-  const table = fakeNode("play-table", fakeRect(tableOrigin.left, tableOrigin.top, 440 * tableScale.x, 620 * tableScale.y));
+  const table = fakeNode("play-table", fakeRect(tableOrigin.left, tableOrigin.top, 440 * tableScale.x, tableHeight * tableScale.y));
   const localHero = fakeNode("local-hero-card", fakeRect(185, 300, 70, 80));
   const localDock = fakeNode("local-player-dock", fakeRect(180, 280, 80, 120));
   localDock.dataset.playerAnchor = localPlayerId ?? "journey-source";
   localDock.classList = { contains: (name) => name === "local-player-dock" };
   localDock.querySelector = (selector) => selector === ".local-hero-card" ? localHero : null;
   Object.assign(table, {
-    clientWidth: 440, clientHeight: 620, offsetWidth: 440, offsetHeight: 620, clientLeft: 0, clientTop: 0,
+    clientWidth: 440, clientHeight: tableHeight, offsetWidth: 440, offsetHeight: tableHeight, clientLeft: 0, clientTop: 0,
     dataset: { publicStageLayoutScope: "journey-root-event" },
     append() {},
     closest() { return null; },
@@ -220,6 +226,7 @@ function installLayoutEnvironment({ localPlayerId = null, hideConsole = false, d
     setInterval: () => 1,
     clearInterval() {},
   };
+  globalThis.getComputedStyle = (node) => globalThis.window.getComputedStyle(node);
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   globalThis.ResizeObserver = driveAnimationFrames ? class TestResizeObserver {
     constructor(callback) { this.callback = callback; resizeObservers.add(this); }
@@ -239,9 +246,13 @@ function installLayoutEnvironment({ localPlayerId = null, hideConsole = false, d
     else globalThis.HTMLElement = oldHTMLElement;
     if (oldDOMRect === undefined) delete globalThis.DOMRect;
     else globalThis.DOMRect = oldDOMRect;
+    if (oldGetComputedStyle === undefined) delete globalThis.getComputedStyle;
+    else globalThis.getComputedStyle = oldGetComputedStyle;
   };
   return {
     restore, table, consoleGuidance, createNode: fakeNode, pacBandReads: () => pacBandReads, addDelayedAnchor, setMountedJourneyEvents,
+    setConsoleRect(rect) { activeConsoleRect = rect; },
+    get activityRect() { return fakeRect(activeConsoleRect.left, activeConsoleRect.top - 45, 340, 45); },
     triggerResizeObservers() { for (const observer of [...resizeObservers]) observer.callback([]); },
     dispatchWindow(type) { for (const callback of windowListeners.get(type) ?? []) callback(); },
     flushAnimationFrameBatch() {
@@ -304,7 +315,7 @@ function mountableStageNodeMatches(node, selector) {
   });
 }
 
-function mountProductionPublicStage(environment, action, primaryRect = fakeRect(175, 220, 90, 135)) {
+function mountProductionPublicStage(environment, action, primaryRect = fakeRect(175, 220, 90, 135), { withActivity = false } = {}) {
   const nodes = [];
   let display = null;
   const originalTableQuery = environment.table.querySelectorAll.bind(environment.table);
@@ -314,9 +325,11 @@ function mountProductionPublicStage(environment, action, primaryRect = fakeRect(
   const relevant = (props) => props["data-public-card-display"] === "true"
     || props["data-public-card-primary-card"] === "true"
     || props["data-public-card-announcement"] === "true"
+    || props["data-public-activity-chip"] === "true"
     || String(props.className ?? "").includes("played-card");
   const keyOf = (props) => JSON.stringify([props.className ?? "", props["data-public-card-journey-event-id"] ?? "",
-    props["data-public-card-announcement-event-id"] ?? "", props["data-public-card-display"] ?? ""]);
+    props["data-public-card-announcement-event-id"] ?? "", props["data-public-card-display"] ?? "",
+    props["data-public-activity-chip"] ?? ""]);
   const isDescendant = (node, parent) => {
     for (let current = node.parentElement; current; current = current.parentElement) if (current === parent) return true;
     return false;
@@ -360,8 +373,13 @@ function mountProductionPublicStage(environment, action, primaryRect = fakeRect(
     if (!relevant(props)) return null;
     const className = props.className ?? "";
     const rect = props["data-public-card-primary-card"] === "true" || className.includes("public-card-journey-card")
-      ? primaryRect : props["data-public-card-announcement"] === "true" ? fakeRect(40, 20, 360, 52) : fakeRect(0, 0, 1, 1);
+      ? primaryRect : props["data-public-card-announcement"] === "true" ? fakeRect(40, 20, 360, 52)
+        : props["data-public-activity-chip"] === "true" ? environment.activityRect : fakeRect(0, 0, 1, 1);
     const node = environment.createNode(className, rect);
+    if (props["data-public-activity-chip"] === "true") {
+      node.offsetWidth = rect.width;
+      node.offsetHeight = rect.height;
+    }
     node.__stageNodeKey = keyOf(props);
     node.__reactData = {};
     node.__reactStyle = "{}";
@@ -370,14 +388,19 @@ function mountProductionPublicStage(environment, action, primaryRect = fakeRect(
     nodes.push(node);
     return node;
   };
+  const children = [React.createElement(PublicCardDisplay, { ...publicCardDisplayProps(action), key: "display" })];
+  if (withActivity) children.push(React.createElement(PublicActivityChip, {
+    key: "activity", status: { kind: "response", text: "Waiting for response" }, roomId: "ROOM", viewerId, seatLayoutKey: "4",
+  }));
   const renderer = TestRenderer.create(React.createElement(PublicStageLayoutProvider, {
     roomId: "ROOM", scopeId: action.rootEventId, viewerId, interactionId: action.interactionId ?? null,
-  }, React.createElement(PublicCardDisplay, publicCardDisplayProps(action))), { createNodeMock });
+  }, React.createElement(React.Fragment, null, ...children)), { createNodeMock });
   const stage = {
     renderer, nodes, get display() { return display; },
     get primary() { return nodes.findLast((node) => node.isConnected && node.dataset.publicCardPrimaryCard === "true") ?? null; },
     get h4() { return nodes.findLast((node) => node.isConnected && node.dataset.publicCardAnnouncement === "true"
       && node.dataset.publicCardAnnouncementEventId === action.rootEventId) ?? null; },
+    get activity() { return nodes.findLast((node) => node.isConnected && node.dataset.publicActivityChip === "true") ?? null; },
     sync() {
       const active = new Set();
       const hosts = renderer.root.findAll((node) => typeof node.type === "string" && relevant(node.props));
@@ -392,8 +415,8 @@ function mountProductionPublicStage(environment, action, primaryRect = fakeRect(
         if (node.dataset.publicCardDisplay === "true") display = node;
       }
       for (const node of nodes) node.isConnected = active.has(node);
-      for (const node of active) node.parentElement = node === display ? environment.table
-        : node.classList.contains("played-card") ? this.primary : display;
+      for (const node of active) node.parentElement = node === display || node.classList.contains("public-activity-chip")
+        ? environment.table : node.classList.contains("played-card") ? this.primary : display;
     },
     restore() {
       environment.table.querySelectorAll = originalTableQuery;
@@ -864,6 +887,153 @@ test("mounted PAC cannot retain or claim an older shared generation across a pha
     globalThis.MutationObserver = oldMutationObserver;
     globalThis.document.querySelectorAll = originalDocumentQuerySelectorAll;
     environment.restore();
+  }
+});
+
+test("mounted PAC provider, solver and consumer share the measured Console seam across table geometry", async () => {
+  const cases = [
+    { scale: 1, gap: 14 }, { scale: 0.96, gap: 14 }, { scale: 1.08, gap: 14 },
+    { scale: 1, gap: 0 }, { scale: 1, gap: -14 },
+  ];
+  const oldMutationObserver = globalThis.MutationObserver;
+  class TestMutationObserver {
+    constructor(callback) { this.callback = callback; }
+    observe() {}
+    disconnect() {}
+  }
+  globalThis.MutationObserver = TestMutationObserver;
+  try {
+    for (const { scale, gap } of cases) {
+      const tableOrigin = { left: 23, top: 31 };
+      const tableHeight = 600;
+      const tableBottom = tableOrigin.top + tableHeight * scale;
+      const consoleRect = { left: tableOrigin.left + (440 * scale - 340) / 2,
+        top: tableBottom + gap, width: 340, height: 30 };
+      const environment = installLayoutEnvironment({ driveAnimationFrames: true, tableOrigin,
+        tableScale: { x: scale, y: scale }, tableHeight, consoleRect });
+      const cardFace = { id: `pac-seam-${scale}-${gap}`, kind: "Attack", rank: "7", suit: "♠" };
+      const action = actionFor({ type: "single-target", scopeKey: rootEventId, freshEventIds: [] });
+      action.sourceId = "upper-seat";
+      action.cardFace = cardFace;
+      action.cardKind = cardFace.kind;
+      action.targetId = "pac-seam-target";
+      environment.setMountedJourneyEvents([{ eventId: rootEventId, cardId: cardFace.id }]);
+      let stage;
+      try {
+        await act(async () => {
+          stage = mountProductionPublicStage(environment, action, fakeRect(175, 220, 48, 72), { withActivity: true });
+        });
+        stage.sync();
+        await act(async () => { environment.dispatchWindow("resize"); });
+        assert.ok(stage.primary && stage.h4 && stage.activity, "the real provider, parked primary, H4 and PAC are mounted");
+        const primaryHost = stage.renderer.root.findAll((node) => node.props["data-public-card-primary-card"] === "true"
+          && node.props["data-public-card-journey-event-id"] === rootEventId)[0];
+        assert.ok(primaryHost);
+        assert.equal(primaryHost.props["data-public-card-journey-phase"], "parked");
+        const coordinates = publicStageCoordinateSpaceForTable(environment.table);
+        const style = primaryHost.props.style;
+        const primaryClient = coordinates && publicStageRectFromTableLocal({ left: style.left, top: style.top,
+          right: style.left + style.width, bottom: style.top + style.height }, coordinates);
+        assert.ok(primaryClient, "the measured production parked primary has finite table-local coordinates");
+        stage.primary.getBoundingClientRect = () => fakeRect(primaryClient.left, primaryClient.top,
+          primaryClient.right - primaryClient.left, primaryClient.bottom - primaryClient.top);
+        const h4Band = fixedPublicH4Band(environment.table);
+        assert.ok(h4Band, "the production H4 anchor is measured for the actual parked author");
+        stage.h4.getBoundingClientRect = () => fakeRect(h4Band.left, h4Band.top, h4Band.width, h4Band.height);
+
+        const flushFrames = async () => {
+          let total = 0;
+          for (let index = 0; index < 12; index += 1) {
+            let count = 0;
+            await act(async () => { count = environment.flushAnimationFrameBatch(); });
+            total += count;
+            stage.sync();
+            if (count === 0) break;
+          }
+          return total;
+        };
+        const flushedFrames = await flushFrames();
+        const shared = committedPublicStageLayout(environment.table);
+        const consoleTop = environment.consoleGuidance.getBoundingClientRect().top;
+        const height = shared?.layout.activity.bottom - shared?.layout.activity.top;
+        const safePac = shared ? { ...shared.layout.activity, top: consoleTop - height, bottom: consoleTop } : null;
+        const safePacAccepted = Boolean(shared && safePac && canPlaceRetainedPublicActivity(environment.table, shared, safePac));
+        const actual = { scale, gap, tableBottom, consoleTop, publishedPacBottom: shared?.layout.activity.bottom ?? null,
+          providerStatus: environment.table.dataset.publicStageLayoutStatus ?? null,
+          providerFailure: environment.table.dataset.publicStageLayoutFailure ?? null, safePacAccepted, flushedFrames };
+        assert.ok(shared, `the actual provider/solver should publish this safe current PARKED scene: ${JSON.stringify(actual)}`);
+        assert.deepEqual({ publishedPacBottom: shared.layout.activity.bottom, safePacAccepted },
+          { publishedPacBottom: consoleTop, safePacAccepted: true },
+          `the published PAC and retained consumer must accept the measured Console seam: ${JSON.stringify(actual)}`);
+        assert.ok([shared.layout.activity.left, shared.layout.activity.top, shared.layout.activity.right,
+          shared.layout.activity.bottom].every(Number.isFinite), "the shared PAC rectangle stays finite");
+        assert.equal(shared.layout.scene.phase, "PARKED");
+        assert.equal(shared.primaryEventId, rootEventId);
+        assert.equal(shared.primaryCardId, cardFace.id);
+        assert.equal(shared.announcementEventId, rootEventId, "the actual rendered H4 is part of the shared proof");
+        assert.equal(sharedPublicStageMatchesElement(environment.table, shared), true,
+          "the current table, parked primary and H4 proof accept the published Console seam");
+        assert.equal(stage.activity.style.visibility, "visible");
+        assert.equal(stage.activity.dataset.publicActivityLayout, "shared-parked");
+        assert.equal(stage.activity.dataset.publicStageLayoutIdentity, shared.layout.identity);
+
+        const originalDocumentQuery = document.querySelectorAll.bind(document);
+        const safeControl = environment.createNode("card-pool-target-stage",
+          fakeRect(safePac.left + 40, safePac.top + 8, 80, Math.max(1, safePac.bottom - safePac.top - 8)));
+        document.querySelectorAll = (selector) => selector.includes(".card-pool-target-stage")
+          ? [...originalDocumentQuery(selector), safeControl] : originalDocumentQuery(selector);
+        assert.equal(canPlaceRetainedPublicActivity(environment.table, shared, safePac), false,
+          "a real protected choice control still blocks an overlapping retained PAC");
+        document.querySelectorAll = originalDocumentQuery;
+
+        const originalRoom = stage.primary.dataset.publicCardRoomId;
+        stage.primary.dataset.publicCardRoomId = "wrong-room";
+        assert.equal(canPlaceRetainedPublicActivity(environment.table, shared, safePac), false, "wrong room fails closed");
+        stage.primary.dataset.publicCardRoomId = originalRoom;
+        const originalEvent = stage.primary.dataset.publicCardJourneyEventId;
+        stage.primary.dataset.publicCardJourneyEventId = "wrong-event";
+        assert.equal(canPlaceRetainedPublicActivity(environment.table, shared, safePac), false, "wrong event fails closed");
+        stage.primary.dataset.publicCardJourneyEventId = originalEvent;
+        const originalViewer = stage.display.dataset.publicCardLayoutViewerId;
+        stage.display.dataset.publicCardLayoutViewerId = "wrong-viewer";
+        assert.equal(canPlaceRetainedPublicActivity(environment.table, shared, safePac), false, "wrong viewer fails closed");
+        stage.display.dataset.publicCardLayoutViewerId = originalViewer;
+        const originalPhase = stage.primary.dataset.publicCardJourneyPhase;
+        stage.primary.dataset.publicCardJourneyPhase = "move";
+        assert.equal(canPlaceRetainedPublicActivity(environment.table, shared, safePac), false, "wrong phase fails closed");
+        stage.primary.dataset.publicCardJourneyPhase = originalPhase;
+        const originalIdentity = environment.table.dataset.publicStageLayoutIdentity;
+        environment.table.dataset.publicStageLayoutIdentity = `${originalIdentity}:stale`;
+        assert.equal(sharedPublicStageMatchesElement(environment.table, shared), false,
+          "a wrong current table generation cannot be shared");
+        environment.table.dataset.publicStageLayoutIdentity = originalIdentity;
+        const originalPrimaryIdentity = stage.primary.dataset.publicStageLayoutIdentity;
+        stage.primary.dataset.publicStageLayoutIdentity = `${originalPrimaryIdentity}:stale`;
+        assert.equal(sharedPublicStageMatchesElement(environment.table, shared), false,
+          "a primary that does not claim the current generation cannot be shared");
+        stage.primary.dataset.publicStageLayoutIdentity = originalPrimaryIdentity;
+        const originalDocumentFind = document.querySelector.bind(document);
+        document.querySelector = (selector) => selector === ".local-player-dock .console-guidance"
+          ? null : originalDocumentFind(selector);
+        assert.equal(canPlaceRetainedPublicActivity(environment.table, shared, safePac), false,
+          "a missing measured Console cannot authorize retention");
+        document.querySelector = originalDocumentFind;
+        environment.consoleGuidance.style.visibility = "hidden";
+        assert.equal(canPlaceRetainedPublicActivity(environment.table, shared, safePac), false,
+          "a hidden/unmeasurable Console cannot authorize retention");
+        environment.consoleGuidance.style.visibility = "visible";
+        environment.setConsoleRect({ ...consoleRect, height: 0 });
+        assert.equal(canPlaceRetainedPublicActivity(environment.table, shared, safePac), false,
+          "a zero-height Console measurement cannot authorize retention");
+      } finally {
+        if (stage?.renderer) await act(async () => stage.renderer.unmount());
+        stage?.restore();
+        environment.restore();
+      }
+    }
+  } finally {
+    if (oldMutationObserver === undefined) delete globalThis.MutationObserver;
+    else globalThis.MutationObserver = oldMutationObserver;
   }
 });
 

@@ -456,7 +456,10 @@ export function PublicStageLayoutProvider({
       }
       const localRect = (rect: PublicStageRect) => publicStageRectToTableLocal(rect, tableCoordinates) ?? rect;
       const tableLocalBounds = localRect(tableBounds);
-      const viewport = tableBounds;
+      const viewport = phase === "REVEAL" ? tableBounds : {
+        ...tableBounds,
+        bottom: Math.max(tableBounds.bottom, consoleBounds.top),
+      };
       const stationarySurface: PublicStageStationarySurface = phase === "REVEAL" && frameFootprint
         ? "effect-frame" : "card";
       const h4Geometry = publicStageH4Geometry(h4Band, {
@@ -1080,7 +1083,7 @@ export function canPlaceRetainedPublicActivity(
   const activityInsideStageCorridor = activityBounds.left >= tableBounds.left + 1
     && activityBounds.right <= tableBounds.right - 1
     && activityBounds.top >= tableBounds.top + 1
-    && activityBounds.bottom <= Math.min(tableBounds.bottom, consoleBounds.top) + 1;
+    && activityBounds.bottom <= consoleBounds.top + 1;
   const h4InsideTable = h4Bounds.left >= tableBounds.left - 1 && h4Bounds.right <= tableBounds.right + 1
     && h4Bounds.top >= tableBounds.top - 1 && h4Bounds.bottom <= tableBounds.bottom + 1;
   if (!activityInsideStageCorridor || !passiveReveal && (!h4InsideTable
