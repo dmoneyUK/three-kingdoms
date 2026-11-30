@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { RoomCommandGateway } from "../app/room-session/room-command-gateway.ts";
+import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
+import { WaitingRoom } from "../app/page.tsx";
+import { normalizeRoomData } from "../game/room-safety.js";
+
+const homeSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+
+function json(value, status = 200) {
+  return Response.json(value, { status });
+}
+
+function storage() {
+  const values = new Map();
+  return {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+}
+
+function lobbyRoom({ meId = "host", botDemoEnabled = false, isTestRoom = false, players = [] } = {}) {
+  return normalizeRoomData({
+    code: "UX3AI", status: "lobby", maxPlayers: 4, isHost: meId === "host", meId,
+    botDemoEnabled, isTestRoom, players: players.length ? players : [
+      { id: "host", name: "Host", seat: 0, isHost: true, isTestPlayer: false, isBot: false },
+    ],
+  });
+}
+
+test("AI Home restores mount-only readiness while retaining the UX3 Gateway owner", () => {
+  assert.match(homeSource, /const \[clientReady, setClientReady\] = useState\(false\)/);
+  assert.match(homeSource, /useEffect\(\(\) => \{\s*setClientReady\(true\);\s*\}, \[\]\)/);
+  assert.match(homeSource, /<main className="landing-shell" data-client-ready=\{clientReady \? "true" : undefined\}>/);
+  assert.match(homeSource, /const room = useSyncExternalStore\(roomSessionStore\.subscribe, roomSessionStore\.getSnapshot, roomSessionStore\.getServerSnapshot\)/);
+  assert.match(homeSource, /room\?\.status === "heroes" && room\.botDemoEnabled/,
+    "the active poll policy includes Hero selection only for the Bot demo");
+});
+
+test("Bot/Test lobby restrictions and status normalization fail closed across the UX3 render boundary", () => {
+  const normalized = normalizeRoomData({
+    code: "NORM1", status: "lobby", maxPlayers: 4, players: [
+      { id: "human", name: "Human", seat: 0, isBot: false, botStatus: "thinking" },
+      { id: "bot", name: "Bot", seat: 1, isBot: true, botStatus: "waiting_for_human" },
+    ],
+  });
+  assert.equal(normalized.players[0].botStatus, null, "non-Bot projections cannot carry a Bot status");
+  assert.equal(normalized.players[1].botStatus, "waiting_for_human");
+
+  const props = { busy: false, error: "", onStart: () => {}, onAddTestPlayers: () => {}, onAddBot: () => {}, onRemoveBot: () => {}, onEnableTestRoom: () => {}, onConfigureTestHands: () => {}, onLeave: () => {} };
+  const mixed = lobbyRoom({ botDemoEnabled: true, players: [
+    { id: "host", name: "Host", seat: 0, isHost: true, isTestPlayer: false },
+    { id: "test", name: "Test Player", seat: 1, isTestPlayer: true },
+    { id: "bot", name: "BOT 3", seat: 2, isBot: true, botStatus: "error" },
+  ] });
+  const mixedHtml = renderToStaticMarkup(React.createElement(WaitingRoom, { ...props, room: mixed }));
+  assert.doesNotMatch(mixedHtml, /\+ Bot|Remove bot/,
+    "a mixed legacy/Test roster cannot expose genuine-Bot mutation controls");
+
+  const botLobby = lobbyRoom({ botDemoEnabled: true, players: [
+    { id: "host", name: "Host", seat: 0, isHost: true },
+    { id: "bot", name: "BOT 2", seat: 1, isBot: true, botStatus: "thinking" },
+  ] });
+  const botHtml = renderToStaticMarkup(React.createElement(WaitingRoom, { ...props, room: botLobby }));
+  assert.match(botHtml, />\+ Bot<\/button>/);
+  assert.match(botHtml, /aria-label="Remove bot BOT 2"/);
+  assert.match(botHtml, /BOT<\/small>/, "Bot status remains accessible without exposing private state");
+});
+
+test("Gateway preserves Bot request identity while gameplay context remains opt-in", async () => {
+  const requests = [];
+  const room = lobbyRoom({ botDemoEnabled: true, players: [{ id: "host", name: "Host", seat: 0, isHost: true }] });
+  const gateway = new RoomCommandGateway({
+    fetcher: async (input, init = {}) => {
+      requests.push({ input: String(input), method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : null });
+      if (init.method === "POST") return json({ room, token: "host-token" }, 201);
+      return json(room);
+    },
+    normalize: (value) => value && typeof value === "object" ? value : null,
+    storage: () => storage(),
+    callbacks: { onRoom: () => true },
+  });
+  assert.equal(await gateway.command({ action: "create", name: "Host", code: "" }), true);
+  const requestId = "8d2c5f2d-2c2f-4a3b-8b09-b4c8f7d4a112";
+  assert.equal(await gateway.command({ action: "add_bot", name: "Host", code: "UX3AI", extra: { requestId } }), true);
+  const add = requests.find((request) => request.body?.action === "add_bot");
+  assert.deepEqual(add?.body?.requestId, requestId);
+  assert.equal(Object.hasOwn(add?.body ?? {}, "context"), false, "lobby Bot mutations carry no stale gameplay context");
+
+  assert.equal(await gateway.command({
+    action: "play_card", name: "Host", code: "UX3AI", extra: { cardId: "card-1" },
+    context: { actionRevision: "r2", meId: "host", phase: "play", actorId: "host" },
+  }), true);
+  const play = requests.find((request) => request.body?.action === "play_card");
+  assert.deepEqual(play?.body?.context, { actionRevision: "r2", meId: "host", phase: "play", actorId: "host" });
+});
+
+test("Store retires the prior viewer projection and retains authoritative Bot flags after an epoch switch", () => {
+  const store = new RoomSessionStore();
+  store.setSession({ roomCode: "UX3AI", viewerId: "host", epoch: 1, active: true });
+  const first = lobbyRoom({ meId: "host", botDemoEnabled: true, players: [
+    { id: "host", name: "Host", seat: 0, isHost: true },
+    { id: "bot", name: "BOT 2", seat: 1, isBot: true, botStatus: "thinking" },
+  ] });
+  assert.equal(store.publish(first), true);
+  store.setSession({ roomCode: "UX3AI", viewerId: "bot", epoch: 2, active: true });
+  assert.equal(store.publish(first), false, "a late old-view response cannot repopulate private state");
+  const second = lobbyRoom({ meId: "bot", botDemoEnabled: true, players: [
+    { id: "host", name: "Host", seat: 0, isHost: true },
+    { id: "bot", name: "BOT 2", seat: 1, isBot: true, botStatus: "waiting_for_human" },
+  ] });
+  assert.equal(store.publish(second), true);
+  assert.equal(store.getSnapshot().meId, "bot");
+  assert.equal(store.getSnapshot().players.find((player) => player.isBot).botStatus, "waiting_for_human");
+});

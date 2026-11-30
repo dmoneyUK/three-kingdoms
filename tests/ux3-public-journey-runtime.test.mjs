@@ -1283,6 +1283,27 @@ test("TypeScript semantic bindings resolve across every touched Journey module a
   });
   assert.deepEqual(addedRuntimeBindings, [], "the PAC and page consumers have no unresolved runtime/value references");
 
+  // D52 closes the former Journey-only scan gap.  Scan every first-party
+  // runtime module in the merged AI/UX3 tree with the same project options;
+  // unresolved names are ignored only when the AST proves they are type-only.
+  // This keeps the original strict eight-file assertion above intact while
+  // making the wider baseline explicit and reviewable.
+  const runtimeDirectories = ["app", "game", "worker", "ai"].map((directory) => path.resolve(cwd, directory));
+  const runtimeTargetFiles = parsed.fileNames.filter((file) => !file.endsWith(".d.ts")
+    && runtimeDirectories.some((directory) => file === directory || file.startsWith(`${directory}${path.sep}`)));
+  const runtimeProgram = ts.createProgram({ rootNames: runtimeTargetFiles, options: parsed.options });
+  const runtimeFileSet = new Set(runtimeTargetFiles);
+  const runtimeBindings = ts.getPreEmitDiagnostics(runtimeProgram)
+    .filter((diagnostic) => unresolvedCodes.has(diagnostic.code) && diagnostic.file && runtimeFileSet.has(diagnostic.file.fileName))
+    .flatMap((diagnostic) => {
+      const source = diagnostic.file;
+      const identifier = diagnosticIdentifier(source, diagnostic);
+      if (identifier && diagnosticIsTypeOnlyReference(source, identifier)) return [];
+      const position = source.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
+      return [`${path.relative(cwd, source.fileName)}:${position.line + 1}:${position.character + 1} TS${diagnostic.code} ${identifier?.getText(source) ?? "<unresolved syntax>"}`];
+    });
+  assert.deepEqual(runtimeBindings, [], "app/game/worker/ai have no unresolved runtime/value bindings beyond type-only baseline diagnostics");
+
   const singleTarget = program.getSourceFile(path.resolve(cwd, "app/presentation/journeys/single-target-card-journey.tsx"));
   const propNodeStarts = [];
   const visit = (node) => {

@@ -3907,25 +3907,6 @@ function turnStartContext(player: PlayerRow) {
   return { event: "turn_start" as const, sourceEquipment: equipmentCards(player), sourceHand: parse<Card[]>(player.hand_json, []), playerId: player.id, hero: player.hero };
 }
 
-function prepareTurnStart(player: PlayerRow, log: string[]) {
-  const options = getTriggeredEffects(turnStartContext(player));
-  const skillState = JSON.stringify(turnHistoryFor(player.id));
-  const startPublicSequence = publicSequenceWatermarkFromLog(log);
-  if (!options.length) return { phase: "draw" as const, pending: null, log, skillState, startPublicSequence };
-
-  const labels = options.map((option) => option.label).join(" or ");
-  const presentation = addLogWithId(log, `${player.name} may use ${labels}.`);
-  const pending: TriggerPending = withPresentationBarrier({
-    kind: "trigger",
-    event: "turn_start",
-    actorId: player.id,
-    reason: `${player.name} may use ${labels}, or decline`,
-    deadline: nextResponseDeadline(player),
-    continuation: { kind: "turn_start_event", playerId: player.id },
-  }, presentation.log, presentation.eventId);
-  return { phase: "response" as const, pending, log: presentation.log, skillState, startPublicSequence };
-}
-
 function hpRecoveredTriggerContext(player: PlayerRow, recovery: RecoveryRecord, players: PlayerRow[]) {
   return {
     event: "hp_recovered" as const,
@@ -4749,7 +4730,7 @@ async function beginMatch(roomId: string, players: PlayerRow[]) {
   const lordHero = STANDARD_HEROES.find((candidate) => candidate.id === lord.hero);
   const lordMaxHp = lordHero?.hp ?? lord.max_hp ?? 0;
   const lordHp = lordMaxHp + (lord.role === "Lord" ? 1 : 0);
-  const firstTurn = prepareTurnStart({
+  const firstTurn = turnStartTransition({
     ...lord,
     hp: lordHp,
     max_hp: lordHp,

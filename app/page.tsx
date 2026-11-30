@@ -1842,6 +1842,10 @@ export default function Home() {
   const [code, setCode] = useState("");
   const [roomSessionStore] = useState(() => new RoomSessionStore<Room>());
   const room = useSyncExternalStore(roomSessionStore.subscribe, roomSessionStore.getSnapshot, roomSessionStore.getServerSnapshot);
+  // Keep the mount-only readiness contract used by the reconnect smoke.  The
+  // marker intentionally appears only after the client has mounted; it is not
+  // a gameplay or Gateway readiness signal.
+  const [clientReady, setClientReady] = useState(false);
   const [sessionView, setSessionView] = useState<RoomSessionView>({ roomCode: "", viewerId: null, epoch: 0, active: false });
   const [busy, setBusy] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -1926,6 +1930,13 @@ export default function Home() {
       },
     });
   }, [gateway, acceptPublicPresentationTurn, roomSessionStore]);
+
+  useEffect(() => {
+    // This is the deliberate mount-only SSR/hydration readiness marker used
+    // by the reconnect smoke, not a derived state synchronization.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setClientReady(true);
+  }, []);
 
   const fetchRoom = useCallback((options: { viewerId?: string | null; forceFresh?: boolean; reason?: string } = {}) => gateway.refresh(options), [gateway]);
 
@@ -2233,7 +2244,7 @@ export default function Home() {
   if (room) return <>{connectionStatus}<WaitingRoom room={room} busy={busy || connectionInterrupted} error={error} onStart={() => send("start")} onAddTestPlayers={(count) => send("add_test_players", { count })} onAddBot={() => send("add_bot", { requestId: crypto.randomUUID() })} onRemoveBot={(botId) => send("remove_bot", { botId })} onEnableTestRoom={() => send("enable_test_room")} onConfigureTestHands={(presetId, handsBySeat, expectedRevision) => send("configure_test_hands", { presetId, handsBySeat, expectedRevision })} onLeave={leave} /></>;
 
   return (
-    <main className="landing-shell">
+    <main className="landing-shell" data-client-ready={clientReady ? "true" : undefined}>
       {connectionInterrupted && <p role="status">Connection interrupted. Reconnecting…</p>}
       <div className="mist mist-one" /><div className="mist mist-two" />
       <header className="landing-nav"><Brand /><span>CLASSIC HIDDEN-ROLE MODE</span></header>
@@ -2299,7 +2310,8 @@ function WaitingRoomEditor({ room, busy, error, onStart, onAddTestPlayers, onAdd
   const canStart = room.players.length >= 4 && room.players.length <= playerLimit;
   const botCount = room.players.filter((player) => player.isBot).length;
   const availableBotSeats = Math.max(0, Math.min(playerLimit - room.players.length, 3 - botCount));
-  const canManageBotSeats = room.isHost && room.botDemoEnabled && !room.isTestRoom;
+  const canManageBotSeats = room.isHost && room.botDemoEnabled && !room.isTestRoom
+    && !room.players.some((player) => player.isTestPlayer);
   const showTestPlayerControls = room.isHost && !room.botDemoEnabled && !room.players.some((player) => player.isBot);
   const availableTestPlayerSeats = Math.max(0, playerLimit - room.players.length);
   const [testPlayerCount, setTestPlayerCount] = useState(() => Math.max(1, Math.min(3, 4 - room.players.length)));
