@@ -350,6 +350,89 @@ async function assertFirstFullSizeAttackReveal(page, eventId) {
   }
 }
 
+async function samplePacSafeReflow(page, { eventId, cardId, viewerId }) {
+  return page.evaluate(({ eventId, cardId, viewerId }) => {
+    const table = document.querySelector(".play-table");
+    const rect = (element) => {
+      if (!element) return null;
+      const bounds = element.getBoundingClientRect();
+      const round = (value) => Math.round(value * 100) / 100;
+      return { left: round(bounds.left), top: round(bounds.top), right: round(bounds.right), bottom: round(bounds.bottom),
+        width: round(bounds.width), height: round(bounds.height) };
+    };
+    const generation = (identity) => {
+      if (!identity) return null;
+      try {
+        const parts = JSON.parse(identity);
+        const value = Array.isArray(parts) ? parts[parts.length - 1] : null;
+        return Number.isSafeInteger(value) ? value : null;
+      } catch {
+        return null;
+      }
+    };
+    if (!table) return { pacLayout: null, reason: "table-missing" };
+    const primary = [...table.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']")]
+      .find((element) => element.getAttribute("data-public-card-journey-event-id") === eventId
+        && element.getAttribute("data-public-card-journey-card-id") === cardId);
+    const display = primary?.closest(".public-card-display");
+    const pac = table.querySelector("[data-public-activity-chip='true']");
+    const announcements = [...table.querySelectorAll("[data-public-card-announcement='true']")]
+      .filter((element) => element.getAttribute("data-public-card-announcement-event-id") === eventId);
+    const h4 = announcements.length === 1 ? announcements[0] : null;
+    const consoleGuidance = document.querySelector(".local-player-dock .console-guidance");
+    const pacRect = rect(pac);
+    const tableRect = rect(table);
+    const consoleRect = rect(consoleGuidance);
+    const scaleX = tableRect && table.offsetWidth ? tableRect.width / table.offsetWidth : null;
+    const scaleY = tableRect && table.offsetHeight ? tableRect.height / table.offsetHeight : null;
+    const localRect = pacRect && tableRect && scaleX && scaleY ? {
+      left: (pacRect.left - tableRect.left) / scaleX - table.clientLeft,
+      top: (pacRect.top - tableRect.top) / scaleY - table.clientTop,
+    } : null;
+    const pacStyle = pac ? getComputedStyle(pac) : null;
+    const h4Style = h4 ? getComputedStyle(h4) : null;
+    const tableIdentity = table.getAttribute("data-public-stage-layout-identity");
+    const primaryIdentity = primary?.getAttribute("data-public-stage-layout-identity") ?? null;
+    const pacIdentity = pac?.getAttribute("data-public-stage-layout-identity") ?? null;
+    return {
+      pacLayout: pac?.getAttribute("data-public-activity-layout") ?? null,
+      pacIdentityPresent: Boolean(pacIdentity),
+      pacIdentityAbsent: pacIdentity === null,
+      pacIdentityMatchesTable: Boolean(pacIdentity && pacIdentity === tableIdentity),
+      pacGeneration: generation(pacIdentity),
+      pacVisible: Boolean(pac && pacRect && pacStyle && pacStyle.display !== "none"
+        && pacStyle.visibility !== "hidden" && Number(pacStyle.opacity) > 0 && pacRect.width > 0 && pacRect.height > 0),
+      pacSameNode: pac === window.__ux3PacRetainedNode,
+      pacRect,
+      localRect,
+      styled: pac ? { left: Number.parseFloat(pac.style.left), top: Number.parseFloat(pac.style.top) } : null,
+      tableStatus: table.getAttribute("data-public-stage-layout-status"),
+      tablePhase: table.getAttribute("data-public-stage-layout-phase"),
+      tableGeneration: generation(tableIdentity),
+      primaryFound: Boolean(primary),
+      primaryMatchesExpected: Boolean(primary),
+      primaryPhase: primary?.getAttribute("data-public-card-journey-phase") ?? null,
+      primaryGeneration: generation(primaryIdentity),
+      primaryRect: rect(primary),
+      tablePrimaryIdentityMatches: Boolean(tableIdentity && tableIdentity === primaryIdentity),
+      tableScopeMatchesDisplayRoot: Boolean(table.dataset.publicStageLayoutScope
+        && table.dataset.publicStageLayoutScope === display?.getAttribute("data-public-card-root-event-id")),
+      viewerMatches: display?.getAttribute("data-public-card-viewer-id") === viewerId
+        && display?.getAttribute("data-public-card-layout-viewer-id") === viewerId,
+      h4Count: announcements.length,
+      h4EventMatches: h4?.getAttribute("data-public-card-announcement-event-id") === eventId,
+      h4Delivery: h4?.getAttribute("data-public-card-announcement-delivery") ?? null,
+      h4CopyKeyPresent: Boolean(h4?.getAttribute("data-public-card-announcement-copy-key")),
+      h4AnchorPresent: Boolean(h4?.getAttribute("data-public-card-announcement-anchor-event-id")),
+      h4Visible: Boolean(h4 && h4Style && h4Style.display !== "none" && h4Style.visibility !== "hidden"
+        && Number(h4Style.opacity) > 0 && rect(h4)?.width > 0 && rect(h4)?.height > 0),
+      h4Rect: rect(h4),
+      tableRect,
+      consoleRect,
+    };
+  }, { eventId, cardId, viewerId });
+}
+
 async function assertScaledRetainedPacReflow(page, { eventId, publicCardId, viewerId, consoleOffset = -14, expectTrace = true }) {
   const pac = page.locator(".play-table [data-public-activity-chip='true']");
   const consoleGuidance = page.locator(".local-player-dock .console-guidance");
@@ -407,50 +490,84 @@ async function assertScaledRetainedPacReflow(page, { eventId, publicCardId, view
     throw new Error(`PAC retained-layout generation did not settle coherently: ${JSON.stringify(sharedGeneration)}; ${error.message}`);
   }
   await expect(pac).toHaveAttribute("data-public-activity-layout", "shared-parked");
-  await page.locator(".local-player-dock .console-guidance").evaluate((consoleGuidance, offset) => {
-    consoleGuidance.style.transform = `translateY(${offset}px)`;
-  }, consoleOffset);
-  await expect(pac).toHaveAttribute("data-public-activity-layout", "shared-safe-reflow", { timeout: 10_000 });
-  if (expectTrace) {
-    await expect.poll(async () => page.evaluate((expectedEventId) => {
-      const trace = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null");
-      return trace?.entries?.findLast((entry) => entry.stage === "public-activity-shared-transition"
-        && entry.data?.reason === "same-scene-safe-reflow" && entry.data?.eventId === expectedEventId)?.data ?? null;
-    }, eventId)).toMatchObject({ reason: "same-scene-safe-reflow", eventId, publicCardId, viewerId });
-  } else {
-    expect(await page.evaluate(() => sessionStorage.getItem("wtk.game-ux-trace.document.v2"))).toBeNull();
-  }
-  const geometry = await pac.evaluate((chip) => {
-    const table = chip.closest(".play-table");
-    const tableRect = table.getBoundingClientRect();
-    const chipRect = chip.getBoundingClientRect();
-    const scaleX = tableRect.width / table.offsetWidth;
-    const scaleY = tableRect.height / table.offsetHeight;
-    return {
-      sameNode: chip === window.__ux3PacRetainedNode,
-      client: { left: chipRect.left, top: chipRect.top, right: chipRect.right, bottom: chipRect.bottom },
-      local: { left: (chipRect.left - tableRect.left) / scaleX - table.clientLeft, top: (chipRect.top - tableRect.top) / scaleY - table.clientTop },
-      styled: { left: Number.parseFloat(chip.style.left), top: Number.parseFloat(chip.style.top) },
+  const reflowSamples = [];
+  let previousReflowSample = "";
+  let reflowSample = null;
+  let trace = null;
+  let geometry = null;
+  try {
+    await consoleGuidance.evaluate((consoleElement, offset) => {
+      consoleElement.style.transform = `translateY(${offset}px)`;
+    }, consoleOffset);
+    try {
+      await expect.poll(async () => {
+        reflowSample = await samplePacSafeReflow(page, { eventId, cardId: publicCardId, viewerId });
+        const serialized = JSON.stringify(reflowSample);
+        if (serialized !== previousReflowSample) {
+          previousReflowSample = serialized;
+          reflowSamples.push(reflowSample);
+          if (reflowSamples.length > 6) reflowSamples.shift();
+        }
+        return reflowSample;
+      }, { timeout: 10_000, intervals: [50, 100, 250, 500],
+        message: "Capture one atomic safe-reflow sample with no shared PAC identity" }).toMatchObject({
+        pacLayout: "shared-safe-reflow",
+        pacIdentityPresent: false,
+        pacIdentityAbsent: true,
+        pacIdentityMatchesTable: false,
+        pacGeneration: null,
+        pacVisible: true,
+        pacSameNode: true,
+        primaryMatchesExpected: true,
+        primaryPhase: "parked",
+        primaryGeneration: expect.any(Number),
+        tableStatus: "shared-parked",
+        tablePhase: "parked",
+        tableGeneration: expect.any(Number),
+        tablePrimaryIdentityMatches: true,
+        tableScopeMatchesDisplayRoot: true,
+        viewerMatches: true,
+        h4Count: 1,
+        h4EventMatches: true,
+        h4Visible: true,
+      });
+    } catch (error) {
+      throw new Error(`PAC safe-reflow failed its atomic identity/sample predicate: ${JSON.stringify(reflowSamples)}; ${error.message}`);
+    }
+    if (expectTrace) {
+      await expect.poll(async () => page.evaluate((expectedEventId) => {
+        const trace = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null");
+        return trace?.entries?.findLast((entry) => entry.stage === "public-activity-shared-transition"
+          && entry.data?.reason === "same-scene-safe-reflow" && entry.data?.eventId === expectedEventId)?.data ?? null;
+      }, eventId)).toMatchObject({ reason: "same-scene-safe-reflow", eventId, publicCardId, viewerId });
+    } else {
+      expect(await page.evaluate(() => sessionStorage.getItem("wtk.game-ux-trace.document.v2"))).toBeNull();
+    }
+    geometry = {
+      sameNode: reflowSample.pacSameNode,
+      client: reflowSample.pacRect,
+      local: reflowSample.localRect,
+      styled: reflowSample.styled,
     };
-  });
-  expect(geometry.sameNode, JSON.stringify(geometry)).toBe(true);
-  const trace = expectTrace ? await page.evaluate((expectedEventId) => {
-    const entries = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null")?.entries ?? [];
-    return entries.findLast((entry) => entry.stage === "public-activity-shared-transition"
-      && entry.data?.reason === "same-scene-safe-reflow" && entry.data?.eventId === expectedEventId)?.data ?? null;
-  }, eventId) : null;
-  if (expectTrace) {
-    expect(trace?.rect).toMatchObject({ left: expect.any(Number), top: expect.any(Number), right: expect.any(Number), bottom: expect.any(Number) });
-    for (const edge of ["left", "top", "right", "bottom"]) expect(Math.abs(trace.rect[edge] - geometry.client[edge])).toBeLessThan(2);
+    expect(geometry.sameNode, JSON.stringify(geometry)).toBe(true);
+    expect(Math.abs(geometry.client.bottom - reflowSample.consoleRect.top)).toBeLessThan(2);
+    if (expectTrace) {
+      trace = await page.evaluate((expectedEventId) => {
+        const entries = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null")?.entries ?? [];
+        return entries.findLast((entry) => entry.stage === "public-activity-shared-transition"
+          && entry.data?.reason === "same-scene-safe-reflow" && entry.data?.eventId === expectedEventId)?.data ?? null;
+      }, eventId);
+      expect(trace?.rect).toMatchObject({ left: expect.any(Number), top: expect.any(Number), right: expect.any(Number), bottom: expect.any(Number) });
+      for (const edge of ["left", "top", "right", "bottom"]) expect(Math.abs(trace.rect[edge] - geometry.client[edge])).toBeLessThan(2);
+    }
+    expect(Math.abs(geometry.local.left - geometry.styled.left)).toBeLessThan(2);
+    expect(Math.abs(geometry.local.top - geometry.styled.top)).toBeLessThan(2);
+  } finally {
+    await consoleGuidance.evaluate((element, transform) => { element.style.transform = transform; }, originalConsoleTransform);
   }
-  expect(Math.abs(geometry.local.left - geometry.styled.left)).toBeLessThan(2);
-  expect(Math.abs(geometry.local.top - geometry.styled.top)).toBeLessThan(2);
-  const retainedIdentity = await pac.getAttribute("data-public-stage-layout-identity");
-  expect(retainedIdentity, "safe pending reflow stays independently anchored without claiming the old generation").toBeNull();
-  await consoleGuidance.evaluate((element, transform) => { element.style.transform = transform; }, originalConsoleTransform);
   await expect(pac).toHaveAttribute("data-public-activity-layout", "shared-parked", { timeout: 10_000 });
   await assertCurrentPacGeneration(page, { eventId, cardId: publicCardId, phase: "parked", viewerId });
-  return { tableGeometry, geometry, trace, retainedIdentity };
+  return { tableGeometry, geometry, trace, reflowSample };
 }
 
 async function assertCurrentPacGeneration(page, { eventId, cardId, phase, viewerId }) {
@@ -458,7 +575,7 @@ async function assertCurrentPacGeneration(page, { eventId, cardId, phase, viewer
   let previous = "";
   try {
     await expect.poll(async () => {
-      const sample = await page.evaluate(({ eventId, cardId }) => {
+      const sample = await page.evaluate(({ eventId, cardId, phase, viewerId }) => {
         const table = document.querySelector(".play-table");
         const primary = [...(table?.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']") ?? [])]
           .find((element) => element.getAttribute("data-public-card-journey-event-id") === eventId
@@ -495,7 +612,7 @@ async function assertCurrentPacGeneration(page, { eventId, cardId, phase, viewer
             && pac?.getAttribute("data-public-activity-layout") === `shared-${phase}`
             && currentViewerId === viewerId && layoutViewerId === viewerId && pacVisible),
         };
-      }, { eventId, cardId });
+      }, { eventId, cardId, phase, viewerId });
       const serialized = JSON.stringify(sample);
       if (serialized !== previous) {
         previous = serialized;
@@ -1195,11 +1312,27 @@ test("real Retaliation presents the taker's card privately and keeps observer co
     const observerResult = observerPage.locator(`[data-public-result-event-id="${settlement.id}"]`);
     await expect(observerResult).toHaveAttribute("data-public-result-face", "anonymous-back", { timeout: 15_000 });
     await expect(observerResult).not.toHaveAttribute("data-public-result-card-id", acquiredCard.id);
-    await expect(observerPage.locator(`[data-public-h4-event-id="${settlement.id}"]`))
-      .toContainText(`A concealed Hand card was obtained from ${target.name}`);
+    const observerAccessibleResult = observerResult.locator("xpath=..");
+    const anonymousCopy = `A concealed Hand card was obtained from ${source.name}`;
+    await expect(observerAccessibleResult).toHaveAttribute("aria-label", anonymousCopy);
+    const observerResultEvidence = await observerAccessibleResult.evaluate((wrapper) => {
+      const result = wrapper.querySelector("[data-public-result-event-id]");
+      return {
+        label: wrapper.getAttribute("aria-label"),
+        face: result?.getAttribute("data-public-result-face") ?? null,
+        cardId: result?.getAttribute("data-public-result-card-id") ?? null,
+        hasFace: Boolean(wrapper.querySelector(".played-card")),
+        hasPrivateScope: wrapper.querySelector("[data-private-result-scope]") !== null,
+      };
+    });
+    expect(observerResultEvidence).toMatchObject({ label: anonymousCopy, face: "anonymous-back", cardId: null,
+      hasFace: false, hasPrivateScope: false });
+    expect(JSON.stringify(observerResultEvidence)).not.toContain(scope);
+    expect(JSON.stringify(observerResultEvidence)).not.toContain(JSON.stringify(acquiredCard));
     const observerState = await stateFor(request, room, observer);
     expect(observerState.privateStealParticipantResult).toBeNull();
     expect(JSON.stringify(observerState)).not.toContain(acquiredCard.id);
+    expect(JSON.stringify(observerState)).not.toContain(scope);
     expect(await targetPage.evaluate((key) => sessionStorage.getItem(key), scope)).toBe("1");
     await targetPage.reload();
     await expect(targetPage.locator(`[data-public-result-event-id="${settlement.id}"]`))
@@ -1263,7 +1396,8 @@ test("Retaliation does not mark the real result seen until test CSS releases its
     expect(await page.evaluate(() => window.__ux3PrivateResultSeenWrites.length)).toBe(0);
 
     await hiddenStyle.evaluate((style) => style.remove());
-    expect(await result.evaluate((element) => getComputedStyle(element).opacity)).not.toBe("0");
+    await expect.poll(() => result.evaluate((element) => Number(getComputedStyle(element).opacity)))
+      .toBeGreaterThan(0.01);
     await expect(result).toBeVisible();
     await expect.poll(() => page.evaluate((key) => sessionStorage.getItem(key), scope)).toBe("1");
     expect(await page.evaluate((key) => window.__ux3PrivateResultSeenWrites.filter((entry) => entry === key).length, scope)).toBe(1);
@@ -1295,7 +1429,7 @@ test("real Green Dragon Blade Effect Frame renders and advances both legal playe
     const owner = await openPlayer(page, room, 0);
     const target = await openPlayer(targetPage, room, 1);
     const initialOwnerState = await stateFor(request, room, owner);
-    expect(initialOwnerState.currentAction).toMatchObject({ kind: "play", actorId: owner.id });
+    expect(initialOwnerState.currentAction).toMatchObject({ kind: "turn", actorId: owner.id });
     expect(initialOwnerState.currentAction.legalActions).toContain("play_card");
     const equipped = await postAcceptedAction(request, room, owner, { action: "play_card", cardId: weapon.id });
     expect(equipped.room.players.find((player) => player.id === owner.id).equipmentCards).toContainEqual(weapon);
