@@ -378,6 +378,49 @@ function publicCardPlayerSegments(action: PublicCardDisplayAction, message: stri
   return sentences.find((copy) => copy.message === message)?.segments;
 }
 
+function directRootOpeningCardFaceCopy(
+  action: PublicCardDisplayAction,
+  candidateMessage: string,
+  sourceName: string | null,
+  targetName: string | null,
+  actorId: string,
+  eventId: string | undefined,
+): PublicCardAnnouncementCopy | null {
+  const face = action.cardFace;
+  const kind = action.cardKind ?? face?.kind;
+  if (action.settlement || action.publicCardEffectFrame || !eventId || action.rootEventId !== eventId
+    || !face?.id || !action.sourceId || actorId !== action.sourceId || !sourceName?.trim()
+    || !kind || kind !== face.kind) return null;
+  const faceReference = publicH4CardFaceReference(face);
+  if (!faceReference) return null;
+
+  const source = { id: action.sourceId, name: sourceName.trim() };
+  const target = action.targetId && targetName?.trim()
+    ? { id: action.targetId, name: targetName.trim() } : null;
+  const reference = publicH4CardKindReference(kind);
+  const variants = cardDefinition(kind).category === "equipment"
+    ? [[source, " equipped ", reference, "."]]
+    : [
+      [source, " played ", reference, "."],
+      ...(target ? [[source, " played ", reference, " targeting ", target, "."]] : []),
+    ];
+  const matched = variants.some((parts) => publicH4Copy(parts).message === candidateMessage);
+  if (!matched) return null;
+
+  const parts = cardDefinition(kind).category === "equipment"
+    ? [source, " equipped ", faceReference, "."]
+    : candidateMessage === publicH4Copy([source, " played ", reference, "."]).message
+      ? [source, " played ", faceReference, "."]
+      : [source, " played ", faceReference, " targeting ", target!, "."];
+  const copy = publicH4Copy(parts);
+  return {
+    message: copy.message,
+    segments: copy.segments,
+    compactMessage: copy.message,
+    accessibleLabel: copy.message,
+  };
+}
+
 export function publicCardAnnouncementCopy(
   action: PublicCardDisplayAction,
   notice: string,
@@ -428,11 +471,17 @@ export function publicCardAnnouncementCopy(
     && (!action.publicInteractionNarration
       || action.publicInteractionNarration.eventId === action.publicCardEffectFrame.eventId);
   if (action.publicInteractionNarration && !sameEventConversionCopy) {
+    const narration = action.publicInteractionNarration;
+    const exactRootOpening = narration.eventId === eventId && narration.rootEventId === action.rootEventId
+      && narration.actorId === action.sourceId
+      ? directRootOpeningCardFaceCopy(action, narration.headline, sourceName, targetName, actorId, eventId)
+      : null;
+    if (exactRootOpening) return exactRootOpening;
     return {
-      message: action.publicInteractionNarration.headline,
-      segments: action.publicInteractionNarration.headlineSegments,
-      compactMessage: action.publicInteractionNarration.compactHeadline,
-      accessibleLabel: action.publicInteractionNarration.accessibleLabel,
+      message: narration.headline,
+      segments: narration.headlineSegments,
+      compactMessage: narration.compactHeadline,
+      accessibleLabel: narration.accessibleLabel,
     };
   }
   if ((action.motion?.type === "lust-cost" || action.motion?.type === "lust-duel") && action.lustCostFrame) {
@@ -464,6 +513,10 @@ export function publicCardAnnouncementCopy(
     };
   }
   if (action.motion?.type === "duel" && action.publicNotice) {
+    const exactRootOpening = (!action.publicNoticeEventId || action.publicNoticeEventId === eventId)
+      ? directRootOpeningCardFaceCopy(action, action.publicNotice, sourceName, targetName, actorId, eventId)
+      : null;
+    if (exactRootOpening) return exactRootOpening;
     return {
       message: action.publicNotice,
       segments: matchingPublicH4Segments(action.publicNotice, action.publicNoticeSegments),
@@ -524,13 +577,24 @@ export function publicCardCommittedFactCopy(
     .replace(/\.\s+Play Dodge or Skip\.$/i, ".")
     .replace(/\.\s+(Resolved:)/i, "; $1")
     .replace(/\.\s+(\d+\s+(?:targets|choices) resolved\.)/i, "; $1");
-  return narration && !copy.dismantleCardFace && negationNarrationOwnsCopy ? {
-    message: narration.headline,
-    ...(matchingPublicH4Segments(narration.headline, narration.headlineSegments)
-      ? { segments: narration.headlineSegments } : {}),
-    compactMessage: narration.compactHeadline,
-    accessibleLabel: narration.accessibleLabel,
-  } : {
+  if (narration && !copy.dismantleCardFace && negationNarrationOwnsCopy) {
+    const narrationPlayers = narration.headlineSegments?.filter((segment) => segment.kind === "player") ?? [];
+    const source = narrationPlayers[0];
+    const target = narrationPlayers.length === 2 && narrationPlayers[1]?.playerId === action.targetId
+      ? narrationPlayers[1].text : null;
+    const exactRootOpening = source?.playerId === action.sourceId
+      ? directRootOpeningCardFaceCopy(action, narration.headline, source.text, target, action.sourceId, narration.eventId)
+      : null;
+    if (exactRootOpening) return exactRootOpening;
+    return {
+      message: narration.headline,
+      ...(matchingPublicH4Segments(narration.headline, narration.headlineSegments)
+        ? { segments: narration.headlineSegments } : {}),
+      compactMessage: narration.compactHeadline,
+      accessibleLabel: narration.accessibleLabel,
+    };
+  }
+  return {
     ...copy,
     message: normalize(copy.message) ?? copy.message,
     compactMessage: normalize(copy.compactMessage),

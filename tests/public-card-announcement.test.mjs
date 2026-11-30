@@ -1134,6 +1134,81 @@ test("a direct exact-root opening H4 uses one physical face token across copy an
   assert.equal(mismatchedEffectiveKind.message, "Source played [Dodge] on Target.");
 });
 
+test("exact root CardFace repairs only matching kind-only opening narration and Duel notice", async () => {
+  const { publicH4CardKindReference, publicH4Copy } = await import("../game/public-h4-copy.ts");
+  const rootEventId = "root-event";
+  const source = { id: "source-id", name: "Source" };
+  const target = { id: "target-id", name: "Target" };
+  const attackFace = { id: "root-attack", kind: "Attack", rank: "Q", suit: "♦" };
+  const attackHeadline = publicH4Copy([
+    source, " played ", publicH4CardKindReference("Attack"), " targeting ", target, ".",
+  ]);
+  const attackNarration = {
+    eventId: rootEventId, rootEventId, actorId: source.id,
+    headline: attackHeadline.message, headlineSegments: attackHeadline.segments,
+    compactHeadline: attackHeadline.message, accessibleLabel: attackHeadline.message,
+  };
+  const attackCopy = publicCardAnnouncementCopy(action({
+    rootEventId, sourceId: source.id, targetId: target.id, cardKind: "Attack", cardFace: attackFace,
+    publicInteractionNarration: attackNarration,
+  }), attackHeadline.message, source.name, source.id, source.name, target.name, {}, rootEventId);
+  assert.equal(attackCopy.message, "Source played [Q♦ Attack] targeting Target.");
+  assert.equal(attackCopy.compactMessage, attackCopy.message);
+  assert.equal(attackCopy.accessibleLabel, attackCopy.message);
+  assert.equal(attackCopy.segments.map((segment) => segment.text).join(""), attackCopy.message);
+  assert.deepEqual(attackCopy.segments.filter((segment) => segment.kind === "player").map((segment) => segment.playerId),
+    [source.id, target.id]);
+
+  const duelFace = { id: "root-duel", kind: "Duel", rank: "A", suit: "♣" };
+  const duelCopy = publicCardAnnouncementCopy(action({
+    rootEventId, sourceId: source.id, targetId: target.id, cardKind: "Duel", cardFace: duelFace,
+    motion: { type: "duel", scopeKey: "room:duel" },
+    publicNoticeEventId: rootEventId,
+    publicNotice: "Source played [Duel].",
+  }), "Source played [Duel].", source.name, source.id, source.name, target.name, {}, rootEventId);
+  assert.equal(duelCopy.message, "Source played [A♣ Duel].");
+
+  const equipmentFace = { id: "root-weapon", kind: "ZhugeCrossbow", rank: "A", suit: "♣" };
+  const equipmentHeadline = publicH4Copy([source, " equipped ", publicH4CardKindReference("ZhugeCrossbow"), "."]);
+  const equipmentCopy = publicCardAnnouncementCopy(action({
+    rootEventId, sourceId: source.id, targetId: null, cardKind: "ZhugeCrossbow", cardFace: equipmentFace,
+    publicInteractionNarration: {
+      eventId: rootEventId, rootEventId, actorId: source.id,
+      headline: equipmentHeadline.message, headlineSegments: equipmentHeadline.segments,
+      compactHeadline: equipmentHeadline.message, accessibleLabel: equipmentHeadline.message,
+    },
+  }), equipmentHeadline.message, source.name, source.id, source.name, null, {}, rootEventId);
+  assert.equal(equipmentCopy.message, "Source equipped [A♣ Zhuge Crossbow].");
+
+  const negationFace = { id: "root-negation", kind: "Negation", rank: "2", suit: "♣" };
+  const negationHeadline = publicH4Copy([source, " played ", publicH4CardKindReference("Negation"), "."]);
+  const committedNegationCopy = publicCardCommittedFactCopy(action({
+    rootEventId, sourceId: source.id, targetId: null, cardKind: "Negation", cardFace: negationFace,
+    publicNegationNarration: {
+      rootLabel: "Negation", eventId: rootEventId, phase: "WINDOW_OPEN", rootEffectState: "ACTIVE",
+      headline: negationHeadline.message, headlineSegments: negationHeadline.segments,
+      compactHeadline: negationHeadline.message, supportingMessage: "", compactSupportingMessage: "",
+      accessibleLabel: negationHeadline.message,
+    },
+  }), { message: negationHeadline.message, segments: negationHeadline.segments });
+  assert.equal(committedNegationCopy.message, "Source played [2♣ Negation].");
+
+  const settled = publicCardAnnouncementCopy(action({
+    rootEventId, sourceId: source.id, targetId: target.id, cardKind: "Attack", cardFace: attackFace,
+    settlement: { eventId: rootEventId, outcome: "GROUP_RESOLVED", exiting: false },
+    publicInteractionNarration: attackNarration,
+  }), attackHeadline.message, source.name, source.id, source.name, target.name, {}, rootEventId);
+  assert.equal(settled.message, attackHeadline.message, "settlement narration retains kind-only established copy");
+
+  const skillNotice = "Source used a Duel skill with [Duel].";
+  const skillCopy = publicCardAnnouncementCopy(action({
+    rootEventId, sourceId: source.id, targetId: target.id, cardKind: "Duel", cardFace: duelFace,
+    publicNoticeEventId: rootEventId, publicNotice: skillNotice,
+    motion: { type: "duel", scopeKey: "room:skill" },
+  }), skillNotice, source.name, source.id, source.name, target.name, {}, rootEventId);
+  assert.equal(skillCopy.message, skillNotice, "non-generic skill copy is never rewritten");
+});
+
 test("Dismantle authentic settlement keeps its card face and verified actor/target H4 spans", () => {
   const dismantleAction = action({
     cardKind: "Dismantle",
