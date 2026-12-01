@@ -1209,6 +1209,86 @@ test("exact root CardFace repairs only matching kind-only opening narration and 
   assert.equal(skillCopy.message, skillNotice, "non-generic skill copy is never rewritten");
 });
 
+test("exact Dodge and Negation response H4 is bound to the current public response event", async () => {
+  const { publicH4CardFaceReference, publicH4CardKindReference, publicH4Copy } = await import("../game/public-h4-copy.ts");
+  const attacker = { id: "attacker", name: "Attacker" };
+  const defender = { id: "defender", name: "Defender" };
+  const target = { id: "target", name: "Target" };
+  const dodgeFace = { id: "dodge-response", kind: "Dodge", rank: "8", suit: "♥" };
+  const genericDodge = publicH4Copy([
+    defender, " played ", publicH4CardKindReference("Dodge"), " against ", attacker, "'s ", publicH4CardKindReference("Attack"), ".",
+  ]);
+  const exactDodge = publicH4Copy([
+    defender, " played ", publicH4CardFaceReference(dodgeFace), " against ", attacker, "'s ", publicH4CardKindReference("Attack"), ".",
+  ]);
+  const dodgeAction = {
+    rootEventId: "attack-root", sourceId: attacker.id, targetId: target.id, cardKind: "Attack",
+    cardFace: { id: "attack-root-face", kind: "Attack", rank: "7", suit: "♠" },
+    motion: { type: "attack-dodge", scopeKey: "ROOM:attack", rootFresh: false, responseFresh: true, deflectionFresh: false },
+    settlement: { eventId: "dodge-event", outcome: "ATTACK_BLOCKED_BY_DODGE", publicOutcomeMessage: "Settled after response." },
+    response: { eventId: "dodge-event", actorId: defender.id, actorName: defender.name, cardFace: dodgeFace,
+      semanticAction: "DODGE", ariaLabel: `${defender.name} played [Dodge] against ${attacker.name}'s [Attack] on ${target.name}` },
+    publicInteractionNarration: { eventId: "dodge-event", rootEventId: "attack-root", actorId: defender.id,
+      headline: genericDodge.message, headlineSegments: genericDodge.segments,
+      compactHeadline: genericDodge.message, accessibleLabel: genericDodge.message },
+    publicNegationNarration: { rootLabel: "Attack", eventId: "attack-root", phase: "WINDOW_OPEN", rootEffectState: "ACTIVE",
+      headline: "Attacker played [Attack].", compactHeadline: "Attacker played [Attack].",
+      supportingMessage: "", compactSupportingMessage: "", accessibleLabel: "Attacker played [Attack]." },
+  };
+  const dodgeCopy = publicCardAnnouncementCopy(dodgeAction, dodgeAction.response.ariaLabel,
+    defender.name, defender.id, attacker.name, target.name, {}, "dodge-event");
+  const committedDodgeCopy = publicCardCommittedFactCopy(dodgeAction, dodgeCopy);
+  assert.equal(committedDodgeCopy.message, exactDodge.message);
+  assert.equal(committedDodgeCopy.compactMessage, exactDodge.message);
+  assert.equal(committedDodgeCopy.accessibleLabel, exactDodge.message);
+  assert.deepEqual(committedDodgeCopy.segments, exactDodge.segments);
+  assert.equal(committedDodgeCopy.segments.map((part) => part.text).join(""), committedDodgeCopy.message);
+  const staleDodge = publicCardAnnouncementCopy(dodgeAction, dodgeAction.response.ariaLabel,
+    defender.name, defender.id, attacker.name, target.name, {}, "different-event");
+  assert.equal(staleDodge.message, genericDodge.message);
+  assert.doesNotMatch(staleDodge.message, /8♥ Dodge/);
+  const wrongActorDodge = publicCardAnnouncementCopy(dodgeAction, dodgeAction.response.ariaLabel,
+    attacker.name, attacker.id, attacker.name, target.name, {}, "dodge-event");
+  assert.doesNotMatch(wrongActorDodge.message, /8♥ Dodge/);
+
+  const negator = { id: "negator", name: "Negator" };
+  const drawer = { id: "drawer", name: "Drawer" };
+  const negationFace = { id: "negation-response", kind: "Negation", rank: "2", suit: "♣" };
+  const exactNegation = publicH4Copy([
+    negator, " played ", publicH4CardFaceReference(negationFace), " to counter ", publicH4CardKindReference("DrawTwo"),
+  ]);
+  const response = { eventId: "negation-event", ordinal: 1, actorId: negator.id, actorName: negator.name,
+    cardFace: negationFace, ariaLabel: exactNegation.message, publicNotice: exactNegation.message,
+    publicNoticeSegments: exactNegation.segments, publicNoticeCompact: exactNegation.message };
+  const rootMessage = "Drawer played [Something Out of Nothing] on Drawer.";
+  const negationAction = {
+    rootEventId: "draw-two-root", sourceId: drawer.id, targetId: drawer.id, cardKind: "DrawTwo",
+    cardFace: { id: "draw-two-root-face", kind: "DrawTwo", rank: "Q", suit: "♦" },
+    motion: { type: "negation", scopeKey: "ROOM:draw-two" },
+    publicCounterRead: { eventId: response.eventId, exiting: false }, responses: [response],
+    publicNegationNarration: { rootLabel: "Something Out of Nothing", eventId: "draw-two-root", phase: "WINDOW_OPEN",
+      rootEffectState: "ACTIVE", headline: rootMessage, compactHeadline: rootMessage,
+      supportingMessage: "", compactSupportingMessage: "", accessibleLabel: rootMessage },
+  };
+  const negationCopy = publicCardAnnouncementCopy(negationAction, response.ariaLabel,
+    negator.name, negator.id, drawer.name, drawer.name, {}, response.eventId);
+  const committedNegationCopy = publicCardCommittedFactCopy(negationAction, negationCopy);
+  assert.equal(committedNegationCopy.message, exactNegation.message);
+  assert.equal(committedNegationCopy.compactMessage, exactNegation.message);
+  assert.equal(committedNegationCopy.accessibleLabel, exactNegation.message);
+  assert.deepEqual(committedNegationCopy.segments, exactNegation.segments);
+  const staleNegation = publicCardAnnouncementCopy({ ...negationAction,
+    publicCounterRead: { eventId: "other-negation", exiting: false } }, response.ariaLabel,
+  negator.name, negator.id, drawer.name, drawer.name, {}, response.eventId);
+  assert.doesNotMatch(staleNegation.message, /2♣ Negation/);
+  const wrongActorNegation = publicCardAnnouncementCopy(negationAction, rootMessage,
+    drawer.name, drawer.id, drawer.name, drawer.name, {}, response.eventId);
+  assert.doesNotMatch(wrongActorNegation.message, /2♣ Negation/);
+  const duplicateNegation = publicCardAnnouncementCopy({ ...negationAction, responses: [response, response] }, response.ariaLabel,
+    negator.name, negator.id, drawer.name, drawer.name, {}, response.eventId);
+  assert.doesNotMatch(duplicateNegation.message, /2♣ Negation/);
+});
+
 test("Dismantle authentic settlement keeps its card face and verified actor/target H4 spans", () => {
   const dismantleAction = action({
     cardKind: "Dismantle",

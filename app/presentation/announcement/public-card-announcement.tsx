@@ -286,6 +286,8 @@ type PublicCardAnnouncementCopy = {
   compactMessage?: string;
   accessibleLabel?: string;
   dismantleCardFace?: PublicDismantleCardFaceCopy;
+  /** Marks copy tied to one independently validated public response event. */
+  responseEventId?: string;
 };
 
 function publicDismantleCardFaceCopy(
@@ -421,6 +423,85 @@ function directRootOpeningCardFaceCopy(
   };
 }
 
+function directAttackDodgeResponseCardFaceCopy(
+  action: PublicCardDisplayAction,
+  notice: string,
+  actorName: string | null,
+  actorId: string,
+  sourceName: string | null,
+  targetName: string | null,
+  eventId: string | undefined,
+): PublicCardAnnouncementCopy | null {
+  const response = action.response;
+  if (action.motion?.type !== "attack-dodge" || action.cardKind !== "Attack"
+    || action.settlement?.outcome !== "ATTACK_BLOCKED_BY_DODGE"
+    || !response || !eventId || eventId !== response.eventId
+    || response.actorId !== actorId
+    || !actorName?.trim() || actorName.trim() !== response.actorName.trim()
+    || response.semanticAction !== "DODGE" || response.semanticLabel
+    || !response.cardFace?.id || response.cardFace.kind !== "Dodge"
+    || !action.sourceId || !sourceName?.trim()) return null;
+
+  const narration = action.publicInteractionNarration;
+  if (narration?.eventId === eventId && narration.actorId && narration.actorId !== response.actorId) return null;
+  const candidate = narration?.eventId === eventId ? narration.headline : notice;
+  const faceReference = publicH4CardFaceReference(response.cardFace);
+  if (!faceReference) return null;
+
+  const actor = { id: response.actorId, name: response.actorName.trim() };
+  const source = { id: action.sourceId, name: sourceName.trim() };
+  const target = action.targetId && targetName?.trim()
+    ? { id: action.targetId, name: targetName.trim() } : null;
+  const variants = [
+    {
+      generic: publicH4Copy([actor, " played ", publicH4CardKindReference("Dodge"), " against ", source, "'s ", publicH4CardKindReference("Attack"), "."]),
+      exact: publicH4Copy([actor, " played ", faceReference, " against ", source, "'s ", publicH4CardKindReference("Attack"), "."]),
+    },
+    ...(target ? [{
+      generic: publicH4Copy([actor, " played ", publicH4CardKindReference("Dodge"), " against ", source, "'s ", publicH4CardKindReference("Attack"), " on ", target, "."]),
+      exact: publicH4Copy([actor, " played ", faceReference, " against ", source, "'s ", publicH4CardKindReference("Attack"), " on ", target, "."]),
+    }] : []),
+  ];
+  const matching = variants.filter((variant) => variant.generic.message === candidate);
+  if (matching.length !== 1) return null;
+  const copy = matching[0]!.exact;
+  return {
+    responseEventId: eventId,
+    message: copy.message,
+    segments: copy.segments,
+    compactMessage: copy.message,
+    accessibleLabel: copy.message,
+  };
+}
+
+function directNegationResponseCardFaceCopy(
+  action: PublicCardDisplayAction,
+  notice: string,
+  actorName: string | null,
+  actorId: string,
+  eventId: string | undefined,
+): PublicCardAnnouncementCopy | null {
+  if (!eventId || action.publicCounterRead?.eventId !== eventId || action.publicCounterRead.exiting) return null;
+  const matches = action.responses?.filter((response) => response.eventId === eventId) ?? [];
+  if (matches.length !== 1) return null;
+  const response = matches[0]!;
+  if (!Number.isSafeInteger(response.ordinal) || response.ordinal! < 1
+    || response.actorId !== actorId || !actorName?.trim() || response.actorName.trim() !== actorName.trim()
+    || response.cardFace?.kind !== "Negation" || !response.cardFace.id
+    || !response.publicNotice || (notice !== response.publicNotice && notice !== response.ariaLabel)
+    || response.publicNoticeCompact !== response.publicNotice) return null;
+  const faceReference = publicH4CardFaceReference(response.cardFace);
+  const segments = matchingPublicH4Segments(response.publicNotice, response.publicNoticeSegments);
+  if (!faceReference || !response.publicNotice.includes(faceReference) || !segments) return null;
+  return {
+    responseEventId: eventId,
+    message: response.publicNotice,
+    segments,
+    compactMessage: response.publicNoticeCompact,
+    accessibleLabel: response.publicNotice,
+  };
+}
+
 export function publicCardAnnouncementCopy(
   action: PublicCardDisplayAction,
   notice: string,
@@ -465,6 +546,12 @@ export function publicCardAnnouncementCopy(
       accessibleLabel: blockedAttackCopy.message,
     };
   }
+  const exactDodgeResponse = directAttackDodgeResponseCardFaceCopy(
+    action, notice, actorName, actorId, sourceName, targetName, eventId,
+  );
+  if (exactDodgeResponse) return exactDodgeResponse;
+  const exactNegationResponse = directNegationResponseCardFaceCopy(action, notice, actorName, actorId, eventId);
+  if (exactNegationResponse) return exactNegationResponse;
   const sameEventConversionCopy = action.publicCardEffectFrame?.effectClass === "CONVERSION"
     && action.publicCardEffectFrame.eventId === eventId
     && Boolean(action.publicNotice)
@@ -573,6 +660,17 @@ export function publicCardCommittedFactCopy(
 ): PublicCardAnnouncementCopy {
   const narration = action.publicNegationNarration;
   const negationNarrationOwnsCopy = publicNegationNarrationOwnsCopy(action);
+  const markedResponse = copy.responseEventId;
+  const isExactAttackDodgeResponse = Boolean(markedResponse && action.response?.eventId === markedResponse
+    && action.response.semanticAction === "DODGE" && action.response.cardFace?.kind === "Dodge");
+  const matchingNegationResponses = markedResponse
+    ? action.responses?.filter((response) => response.eventId === markedResponse) ?? []
+    : [];
+  const isExactNegationResponse = Boolean(markedResponse && action.publicCounterRead?.eventId === markedResponse
+    && !action.publicCounterRead.exiting && matchingNegationResponses.length === 1
+    && matchingNegationResponses[0]!.cardFace?.kind === "Negation"
+    && matchingNegationResponses[0]!.publicNotice === copy.message);
+  if (isExactAttackDodgeResponse || isExactNegationResponse) return copy;
   const normalize = (message: string | undefined) => message?.trim()
     .replace(/\.\s+Play Dodge or Skip\.$/i, ".")
     .replace(/\.\s+(Resolved:)/i, "; $1")

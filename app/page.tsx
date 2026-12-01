@@ -7686,13 +7686,22 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     const counterLabel = counterTarget?.kind === "ROOT"
       ? PUBLIC_H4_CARD_KIND_REFERENCES[singleTargetNegationProofCandidate.root.cardKind!]
       : `${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} ${index}`;
+    const physicalFaceReference = publicH4CardFaceReference(event.card);
+    const exactResponseCopy = physicalFaceReference
+      ? publicH4Copy([{ id: actor.id, name: actor.name }, " played ", physicalFaceReference, " to counter ", counterLabel])
+      : null;
     return {
       eventId: event.id,
       ordinal: index + 1,
       actorId: node.actor.id!,
       actorName: actor.name,
       cardFace: event.card,
-      ariaLabel: `${actor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} to counter ${counterLabel}`,
+      ...(exactResponseCopy ? {
+        publicNotice: exactResponseCopy.message,
+        publicNoticeSegments: exactResponseCopy.segments,
+        publicNoticeCompact: exactResponseCopy.message,
+      } : {}),
+      ariaLabel: exactResponseCopy?.message ?? `${actor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} to counter ${counterLabel}`,
     };
   }) ?? [];
   const singleTargetNegationUsesJourney = Boolean(singleTargetNegationProofCandidate
