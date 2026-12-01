@@ -111,38 +111,12 @@ export function createSafeAuthenticatedRequest(request, { roomCode, expectedToke
 }
 
 /**
- * Add the CI-only ingress lease only to requests whose resolved origin is the
- * exact isolated Staging origin. Relative API helpers cannot forward it to a
- * third party or leak it through a query string.
- */
-export function createScopedStagingRequest(request, { accessToken, stagingOrigin } = {}) {
-  if (typeof accessToken !== "string" || accessToken.length < 32 || typeof stagingOrigin !== "string") {
-    throw new Error("run-bound Staging access context is missing");
-  }
-  const origin = new URL(stagingOrigin).origin;
-  const invoke = async (method, url, options = {}) => {
-    const resolved = new URL(url, origin);
-    if (resolved.origin !== origin) throw new Error("Staging access cannot be sent outside the isolated origin");
-    return request[method](url, {
-      ...options,
-      headers: { ...(options.headers ?? {}), "x-aip-staging-access": accessToken },
-    });
-  };
-  return Object.freeze({
-    get: (url, options) => invoke("get", url, options),
-    post: (url, options) => invoke("post", url, options),
-  });
-}
-
-/**
  * A newly deployed Worker can briefly serve the previous version while the
- * run-bound ingress lease propagates. Retry only the already authenticated
- * health probe; unauthorized and historical-token probes remain single-shot
- * assertions in the Hosted smoke. A persistent 403/5xx is still returned to
- * the caller and fails the smoke's required 200 assertion.
+ * public hostname propagates. Retry only transient edge responses; a persistent
+ * 4xx/5xx is returned to the caller and fails the smoke's required 200 check.
  */
-export async function waitForScopedStagingHealth(request, { timeoutMs = 30_000, intervalMs = 500 } = {}) {
-  if (!request || typeof request.get !== "function") throw new Error("scoped Staging request is required");
+export async function waitForStagingHealth(request, { timeoutMs = 30_000, intervalMs = 500 } = {}) {
+  if (!request || typeof request.get !== "function") throw new Error("Staging request is required");
   const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 30_000;
   const interval = Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : 500;
   const deadline = Date.now() + timeout;
@@ -151,48 +125,11 @@ export async function waitForScopedStagingHealth(request, { timeoutMs = 30_000, 
     latest = await request.get("/api/health");
     const status = typeof latest?.status === "function" ? latest.status() : null;
     if (status === 200 || status === null || status < 400) return latest;
-    if (status !== 403 && status < 500) return latest;
+    if (status !== 404 && status < 500) return latest;
     if (Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, Math.min(interval, Math.max(1, deadline - Date.now()))));
   }
   return latest;
-}
-
-/**
- * A newly deployed Worker can briefly return the route's edge 404/5xx while
- * the exact version becomes available at the public hostname. An
- * unauthenticated probe must eventually prove the ingress boundary itself,
- * not merely observe that the route is absent. Retry only those transient
- * edge responses; a successful response or any other client error is returned
- * immediately and fails closed at the caller's 403 assertion.
- */
-export async function waitForStagingIngressDenied(request, url, options = {}, { timeoutMs = 30_000, intervalMs = 500 } = {}) {
-  if (!request || typeof request.get !== "function") throw new Error("Staging request is required");
-  const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 30_000;
-  const interval = Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : 500;
-  const deadline = Date.now() + timeout;
-  let latest = null;
-  let lastFailure = false;
-  while (Date.now() <= deadline) {
-    try {
-      latest = await request.get(url, options);
-      lastFailure = false;
-    } catch {
-      latest = null;
-      lastFailure = true;
-    }
-    const status = typeof latest?.status === "function" ? latest.status() : null;
-    if (status === 403) return latest;
-    const transientEdgeResponse = status === 404 || status !== null && status >= 500 && status <= 599;
-    if (!lastFailure && !transientEdgeResponse) return latest;
-    if (Date.now() >= deadline) break;
-    await new Promise((resolve) => setTimeout(resolve, Math.min(interval, Math.max(1, deadline - Date.now()))));
-  }
-  if (latest) return latest;
-  throw safeRejoinError({
-    failure: { category: "api_request_failed", status: null, rayId: null },
-    operation: "Staging ingress denial probe",
-  });
 }
 
 function requestParts(url, roomCode, expectedToken) {

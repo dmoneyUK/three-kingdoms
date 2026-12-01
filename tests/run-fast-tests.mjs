@@ -37,7 +37,6 @@ const fastTests = [
   "tests/ux3-room-contracts.test.mjs",
   "tests/ai-role-target-policy.test.mjs",
   "tests/ai-staging-config.test.mjs",
-  "tests/ai-staging-lifecycle.test.mjs",
   "tests/browser/staging-room-reconnect-diagnostics.test.mjs",
   "tests/ai-ux3-integration.test.mjs",
   "tests/ux3-presentation-proofs.test.mjs",

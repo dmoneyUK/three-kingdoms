@@ -7,7 +7,7 @@ import { seedPlayingGame, type SeedPlayingGameInput } from "./test-playing-game"
 import { BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP, runBotScheduler, runBotStep, runBotStepOutcome } from "./bot-driver";
 import { runBotSchedulerWake, type BotSchedulerDiagnosticContext, type BotWakeSource } from "./bot-diagnostics";
 import { runBoundedPostWriteBotScheduler } from "./postwrite-bot-scheduler";
-import { stagingIngressDeniedResponse, verifyStagingIngress } from "./staging-access.mjs";
+import { runStagingMaintenance } from "./staging-maintenance.mjs";
 
 interface Env {
   ASSETS: Fetcher;
@@ -16,10 +16,6 @@ interface Env {
   BOT_DEMO_ENABLED?: string;
   BOT_DIAGNOSTICS_ENABLED?: string;
   BOT_DIAGNOSTICS_PRIVATE_STAGING?: string;
-  STAGING_ACCESS_REQUIRED?: string;
-  STAGING_ACCESS_DIGEST?: string;
-  STAGING_ACCESS_EXPIRES_AT_EPOCH_MS?: string;
-  STAGING_ACCESS_VERSION_TAG?: string;
   CF_VERSION_METADATA?: { id: string; tag?: string; timestamp?: string };
   IMAGES: {
     input(stream: ReadableStream): {
@@ -73,13 +69,6 @@ interface ScheduledController {
 const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
-
-    // AI Staging has a run-bound ingress lease. It is checked before test
-    // endpoints, image handling, navigation or any API handler can touch D1.
-    // Public static assets remain cacheable, but dynamic navigation/API traffic
-    // is fail-closed when the generated lease is missing, stale or mismatched.
-    const stagingAccess = await verifyStagingIngress(request, env);
-    if (!stagingAccess.allowed) return stagingIngressDeniedResponse(stagingAccess.reason);
 
     if (url.pathname === "/__test/cleanup-capabilities" && env.WTK_TEST_CAPABILITIES === "1") {
       testCapabilityCleanup?.();
@@ -252,8 +241,15 @@ const worker = {
 
   scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
     if (env.BOT_DEMO_ENABLED !== "true") return;
-    const diagnostics = botSchedulerDiagnostics(env, "cron");
-    ctx.waitUntil(runBotSchedulerWake(diagnostics, () => runBotScheduler(env.DB, {}, diagnostics)));
+    ctx.waitUntil(runStagingMaintenance(env.DB).then((summary) => {
+      if (env.BOT_DIAGNOSTICS_ENABLED === "true" && env.BOT_DIAGNOSTICS_PRIVATE_STAGING === "true") {
+        console.log(JSON.stringify({ event: "staging_maintenance_summary", ...summary }));
+      }
+    }).catch(() => {
+      if (env.BOT_DIAGNOSTICS_ENABLED === "true" && env.BOT_DIAGNOSTICS_PRIVATE_STAGING === "true") {
+        console.error(JSON.stringify({ event: "staging_maintenance_error", errorCode: "maintenance_failed" }));
+      }
+    }));
   },
 };
 

@@ -14,8 +14,7 @@ import {
   safeRejoinError,
   sanitizeReporterError,
   sessionEvidence,
-  waitForScopedStagingHealth,
-  waitForStagingIngressDenied,
+  waitForStagingHealth,
 } from "./staging-room-reconnect-diagnostics.mjs";
 import { prepareSanitizedStagingArtifacts, sanitizeStagingArtifact } from "./staging-artifact-safety.mjs";
 
@@ -46,53 +45,28 @@ test("classifies a missing session and wrong-room session without accepting eith
   });
 });
 
-test("retries only transient scoped Staging health responses and returns the ready response", async () => {
-  const statuses = [403, 503, 200];
+test("retries only transient public Staging health responses and returns the ready response", async () => {
+  const statuses = [404, 503, 200];
   const request = {
     async get() {
       const status = statuses.shift();
       return { status: () => status };
     },
   };
-  const response = await waitForScopedStagingHealth(request, { timeoutMs: 100, intervalMs: 1 });
+  const response = await waitForStagingHealth(request, { timeoutMs: 100, intervalMs: 1 });
   assert.equal(response.status(), 200);
   assert.deepEqual(statuses, []);
 });
 
-test("does not retry a non-transient scoped health response", async () => {
+test("does not retry a non-transient public health response", async () => {
   let calls = 0;
-  const response = await waitForScopedStagingHealth({
+  const response = await waitForStagingHealth({
     async get() {
       calls += 1;
       return { status: () => 400 };
     },
   }, { timeoutMs: 100, intervalMs: 1 });
   assert.equal(response.status(), 400);
-  assert.equal(calls, 1);
-});
-
-test("waits through transient edge responses but accepts ingress denial only at 403", async () => {
-  const statuses = [404, 503, 403];
-  const request = {
-    async get() {
-      const status = statuses.shift();
-      return { status: () => status };
-    },
-  };
-  const response = await waitForStagingIngressDenied(request, "/api/health", {}, { timeoutMs: 100, intervalMs: 1 });
-  assert.equal(response.status(), 403);
-  assert.deepEqual(statuses, []);
-});
-
-test("does not retry a successful or non-transient ingress response", async () => {
-  let calls = 0;
-  const response = await waitForStagingIngressDenied({
-    async get() {
-      calls += 1;
-      return { status: () => 200 };
-    },
-  }, "/api/health", {}, { timeoutMs: 100, intervalMs: 1 });
-  assert.equal(response.status(), 200);
   assert.equal(calls, 1);
 });
 

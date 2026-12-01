@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { botTriggerChoices } from "../../ai/trigger-selection.ts";
 import { classifyBotCycle, classifyRejoinCheckpoint, extendProgressDeadline, hasBotPublicProgressSince, isHostCombatResponse } from "./staging-room-reconnect-logic.mjs";
-import { classifyRejoinFailure, createRejoinDiagnostics, registerSensitiveSecrets, safeAssertion, safeAttachment, safeRejoinError, createSafeAuthenticatedRequest, createScopedStagingRequest, sessionEvidence, waitForRejoinResponse, waitForScopedStagingHealth, waitForStagingIngressDenied } from "./staging-room-reconnect-diagnostics.mjs";
+import { classifyRejoinFailure, createRejoinDiagnostics, registerSensitiveSecrets, safeAssertion, safeAttachment, safeRejoinError, createSafeAuthenticatedRequest, sessionEvidence, waitForRejoinResponse, waitForStagingHealth } from "./staging-room-reconnect-diagnostics.mjs";
 
 function isPostAction(response, action) {
   if (new URL(response.url()).pathname !== "/api/rooms" || response.request().method() !== "POST") return false;
@@ -56,7 +56,6 @@ async function waitForRoom(request, roomCode, token, predicate, {
   maxTimeoutMs,
   progressTimeoutMs,
   label = "room state",
-  beforePoll,
   onState,
 } = {}) {
   const startedAt = Date.now();
@@ -65,7 +64,6 @@ async function waitForRoom(request, roomCode, token, predicate, {
   let lastRevision;
   let lastProgressAt = Date.now();
   while (Date.now() < deadline) {
-    await beforePoll?.();
     const response = await request.get(`/api/rooms?${new URLSearchParams({ code: roomCode, token })}`);
     if (!response.ok()) {
       const body = await response.text().catch(() => "");
@@ -111,9 +109,9 @@ async function readRoom(request, roomCode, token) {
 
 test("mobile browser creates a Staging room, runs genuine bots, and rejoins after refresh", async ({ page, request }, testInfo) => {
   const testStartedAt = Date.now();
-  // Keep the existing 25-minute smoke bounded below the 30-minute job so the
-  // always-run lifecycle containment step has time to execute after a stall.
-  test.setTimeout(24 * 60_000);
+  // Hosted smoke is bounded independently; a stalled Bot is a product failure
+  // and is never recovered by a scheduled event.
+  test.setTimeout(20 * 60_000);
   const expectedBuildSha = process.env.NEXT_PUBLIC_BUILD_SHA;
   if (process.env.CI === "true" && !/^[0-9a-f]{40}$/.test(expectedBuildSha ?? "")) {
     throw new Error("NEXT_PUBLIC_BUILD_SHA must identify the current CI commit");
@@ -122,39 +120,8 @@ test("mobile browser creates a Staging room, runs genuine bots, and rejoins afte
     throw new Error("NEXT_PUBLIC_BUILD_SHA must be a full 40-character commit SHA");
   }
 
-  const stagingOrigin = new URL(process.env.STAGING_URL).origin;
-  const stagingAccessToken = process.env.STAGING_ACCESS_TOKEN;
-  if (process.env.CI === "true" && (!stagingAccessToken || stagingAccessToken.length < 32)) {
-    throw new Error("STAGING_ACCESS_TOKEN must be available only to the isolated Staging smoke");
-  }
   const rawRequest = request;
-  const scopedRequest = stagingAccessToken
-    ? createScopedStagingRequest(rawRequest, { accessToken: stagingAccessToken, stagingOrigin })
-    : rawRequest;
-  // Route only same-origin page requests through the run-bound header. Third-
-  // party resources continue without the credential.
-  if (stagingAccessToken) {
-    await page.route("**/*", (route) => {
-      const target = new URL(route.request().url());
-      if (target.origin !== stagingOrigin) return route.continue();
-      return route.continue({ headers: { ...route.request().headers(), "x-aip-staging-access": stagingAccessToken } });
-    });
-  }
-
-  // These probes prove that an old room token or an absent lease cannot reach
-  // health/room handlers before any D1 mutation. The valid lease is scoped to
-  // the exact generated Staging origin below.
-  if (stagingAccessToken) {
-    // Cloudflare may expose the hostname's edge 404 for a short propagation
-    // interval immediately after deploy. Wait only for that transient state;
-    // the probe still passes exclusively on the Worker-issued 403 boundary.
-    expect((await waitForStagingIngressDenied(rawRequest, "/api/health")).status()).toBe(403);
-    expect((await waitForStagingIngressDenied(rawRequest, "/api/rooms?code=HISTORICAL", {
-      headers: { "x-aip-staging-access": "historical-token-only" },
-    })).status()).toBe(403);
-  }
-
-  const healthResponse = await waitForScopedStagingHealth(scopedRequest);
+  const healthResponse = await waitForStagingHealth(rawRequest);
   expect(healthResponse.status()).toBe(200);
   expect(await healthResponse.json()).toMatchObject({ ok: true, worker: "available" });
 
@@ -184,14 +151,7 @@ test("mobile browser creates a Staging room, runs genuine bots, and rejoins afte
   // From this point onward every authenticated request crosses one redacting
   // boundary.  The wrapper preserves Playwright responses but never rethrows
   // its raw transport exception or URL/body/cookie contents.
-  request = createSafeAuthenticatedRequest(scopedRequest, { roomCode, expectedToken: created.token });
-  let nextLocalRecoveryAt = 0;
-  const triggerLocalRecovery = async () => {
-    if (!process.env.AI_BOT_DEMO_LOCAL_URL || Date.now() < nextLocalRecoveryAt) return;
-    const scheduledRecovery = await request.get("/cdn-cgi/local/scheduled");
-    expect(scheduledRecovery.ok(), "Wrangler local mode needs an explicit scheduled event to model the Staging recovery Cron").toBe(true);
-    nextLocalRecoveryAt = Date.now() + 1_000;
-  };
+  request = createSafeAuthenticatedRequest(rawRequest, { roomCode, expectedToken: created.token });
   await expect(page.locator(".lobby-shell")).toBeVisible();
   await expect(page.locator(".room b")).toHaveText(roomCode);
   await expect(page.locator(".seat.filled b")).toContainText("STAGING REJOIN");
@@ -230,7 +190,6 @@ test("mobile browser creates a Staging room, runs genuine bots, and rejoins afte
   if (botDemoEnabled) {
     const heroDeadline = Date.now() + 90_000;
     while (Date.now() < heroDeadline) {
-      await triggerLocalRecovery();
       currentRoom = await readRoom(request, roomCode, created.token);
       const unsupported = unsupportedBots(currentRoom);
       if (unsupported.length) throw new Error(`Bot Hero selection stopped safely as unsupported: ${unsupported.map((player) => player.name).join(", ")}`);
@@ -302,7 +261,6 @@ test("mobile browser creates a Staging room, runs genuine bots, and rejoins afte
       maxTimeoutMs: 15 * 60_000,
       progressTimeoutMs: 180_000,
       label: "human play or discard after opening Bot turns",
-      beforePoll: triggerLocalRecovery,
       onState: resolveHumanInterruption,
     });
     expect(currentRoom.players.filter((player) => player.isBot).every((player) => player.botStatus === "waiting_for_human")).toBe(true);
@@ -348,7 +306,7 @@ test("mobile browser creates a Staging room, runs genuine bots, and rejoins afte
     }
     const humanTurnCompleted = await waitForRoom(request, roomCode, created.token, (room) => room.status === "playing" && room.turnSeat !== hostSeat, { timeoutMs: 10_000, label: "human turn completion" });
     // Random legal hands can chain group, Negation and delegated responses.
-    // Allow additional Cron recovery only while the authoritative revision advances.
+    // A stalled room fails on the bounded no-revision-progress deadline.
     const hardCycleDeadline = Date.now() + 11 * 60_000;
     const noProgressTimeoutMs = 180_000;
     let botTurnDeadline = Math.min(hardCycleDeadline, Date.now() + noProgressTimeoutMs);
@@ -357,7 +315,6 @@ test("mobile browser creates a Staging room, runs genuine bots, and rejoins afte
     let botCycleResult = { ok: false, outcome: "not_started" };
     currentRoom = humanTurnCompleted;
     while (Date.now() < botTurnDeadline) {
-      await triggerLocalRecovery();
       currentRoom = await readRoom(request, roomCode, created.token);
       if (currentRoom.actionRevision !== lastCycleRevision) {
         lastCycleRevision = currentRoom.actionRevision;
@@ -404,7 +361,6 @@ test("mobile browser creates a Staging room, runs genuine bots, and rejoins afte
     currentRoom = await waitForRoom(request, roomCode, created.token, classifyCurrentCheckpoint, {
       timeoutMs: 30_000,
       label: "testable human action or defeated observer after bot cycle",
-      beforePoll: triggerLocalRecovery,
       // The predicate above must inspect the fresh state first. Only if it is
       // not already a valid checkpoint may the helper submit a real canonical
       // continuation; this prevents consuming the chosen response before the

@@ -43,33 +43,28 @@ export function verifyAiStagingConfig(config) {
   if (config?.vars?.BOT_DEMO_ENABLED !== "true") {
     throw new Error("BOT_DEMO_ENABLED must be the string true in the verified Staging deployment config");
   }
-  if (config?.vars?.BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT !== "true") {
-    throw new Error("BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT must be the string true only in the verified Staging deployment config");
-  }
   if (config?.vars?.BOT_DIAGNOSTICS_ENABLED !== "true") {
     throw new Error("BOT_DIAGNOSTICS_ENABLED must be the string true only in the verified Staging deployment config");
   }
   if (config?.vars?.BOT_DIAGNOSTICS_PRIVATE_STAGING !== "true") {
     throw new Error("BOT_DIAGNOSTICS_PRIVATE_STAGING must be the string true only in the verified Staging deployment config");
   }
-  if (config?.vars?.STAGING_ACCESS_REQUIRED !== "true") {
-    throw new Error("STAGING_ACCESS_REQUIRED must be the string true only in the verified Staging deployment config");
-  }
-  if (typeof config?.vars?.STAGING_ACCESS_DIGEST !== "string" || !/^[0-9a-f]{64}$/.test(config.vars.STAGING_ACCESS_DIGEST)) {
-    throw new Error("Staging access digest must be a lowercase SHA-256 value");
-  }
-  if (typeof config?.vars?.STAGING_ACCESS_EXPIRES_AT_EPOCH_MS !== "string" || !/^\d+$/.test(config.vars.STAGING_ACCESS_EXPIRES_AT_EPOCH_MS)
-    || Number(config.vars.STAGING_ACCESS_EXPIRES_AT_EPOCH_MS) <= 0) {
-    throw new Error("Staging access expiry must be a positive epoch millisecond value");
-  }
-  if (typeof config?.vars?.STAGING_ACCESS_VERSION_TAG !== "string" || !/^aip-staging-[A-Za-z0-9-]{1,112}$/.test(config.vars.STAGING_ACCESS_VERSION_TAG)) {
-    throw new Error("Staging access version tag is missing or malformed");
+  const retiredAccessVars = [
+    "BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT",
+    "STAGING_ACCESS_REQUIRED",
+    "STAGING_ACCESS_DIGEST",
+    "STAGING_ACCESS_EXPIRES_AT_EPOCH_MS",
+    "STAGING_ACCESS_VERSION_TAG",
+  ];
+  const serializedConfig = JSON.stringify(config);
+  if (retiredAccessVars.some((key) => serializedConfig.includes(key))) {
+    throw new Error("Staging config must not contain retired run-bound access or hourly-limit bypass variables");
   }
   if (config?.vars?.BOT_DIAGNOSTICS_PRIVATE_STAGING === "true" && config.targetEnvironment !== "ai-staging") {
     throw new Error("private Bot diagnostics may only be enabled for AI Staging");
   }
-  if (config?.triggers?.crons?.length !== 1 || config.triggers.crons[0] !== "* * * * *") {
-    throw new Error("the Staging Worker must have exactly the bounded one-minute bot recovery Cron");
+  if (config?.triggers?.crons?.length !== 1 || config.triggers.crons[0] !== "*/15 * * * *") {
+    throw new Error("the Staging Worker must have exactly the bounded fifteen-minute cleanup Cron");
   }
   if (!Array.isArray(config?.d1_databases) || config.d1_databases.length !== 1) {
     throw new Error("generated config must contain exactly one D1 binding");
@@ -101,15 +96,12 @@ export function verifyAiStagingConfig(config) {
     headSamplingRate: 1,
     botAiEnabled: false,
     botDemoEnabled: true,
-    botDemoHourlyAddLimitDisabled: true,
+    botDemoHourlyAddLimitDisabled: false,
     botDiagnosticsEnabled: true,
     privateStagingBotDiagnosticsEnabled: true,
-    runBoundAccessRequired: true,
-    runBoundAccessDigestPresent: true,
-    runBoundAccessExpiryPresent: true,
-    runBoundAccessVersionTagPresent: true,
+    publicStaging: true,
     versionMetadataBound: true,
-    persistentSchedulerCronEnabled: true,
+    cleanupCronEnabled: true,
   });
 }
 
