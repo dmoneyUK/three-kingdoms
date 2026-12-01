@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { botTriggerChoices } from "../../ai/trigger-selection.ts";
-import { classifyBotCycle, classifyRejoinCheckpoint, extendProgressDeadline } from "./staging-room-reconnect-logic.mjs";
+import { classifyBotCycle, classifyRejoinCheckpoint, extendProgressDeadline, hasBotPublicProgressSince, isHostCombatResponse } from "./staging-room-reconnect-logic.mjs";
 import { classifyRejoinFailure, createRejoinDiagnostics, registerSensitiveSecrets, safeAssertion, safeAttachment, safeRejoinError, createSafeAuthenticatedRequest, createScopedStagingRequest, sessionEvidence, waitForRejoinResponse } from "./staging-room-reconnect-diagnostics.mjs";
 
 function isPostAction(response, action) {
@@ -360,8 +360,17 @@ test("mobile browser creates a Staging room, runs genuine bots, and rejoins afte
       }
       const unsupported = unsupportedBots(currentRoom);
       if (unsupported.length) throw new Error(`Bot turn stopped safely as unsupported: ${unsupported.map((player) => player.name).join(", ")}`);
-      if (await resolveHumanInterruption(currentRoom)) continue;
       completedBotNames = bots.filter((bot) => hasCompletedBotTurn(currentRoom, bot.name, botCycleLogStart)).map((bot) => bot.name);
+      // The Hosted contract needs one real Bot combat hand-off and a mobile
+      // rejoin; it does not require waiting for every once-per-minute Cron
+      // turn after that proof. Preserve the response so the refresh/rejoin
+      // assertion observes the authoritative decision before it is consumed.
+      if (isHostCombatResponse({ room: currentRoom, hostId })
+        && (completedBotNames.length > 0 || hasBotPublicProgressSince(currentRoom, botCycleLogStart))) {
+        botCycleResult = { ok: true, outcome: "host_combat_response_after_bot_progress" };
+        break;
+      }
+      if (await resolveHumanInterruption(currentRoom)) continue;
       botCycleResult = classifyBotCycle({
         room: currentRoom,
         hostId,
@@ -524,6 +533,27 @@ test("mobile browser creates a Staging room, runs genuine bots, and rejoins afte
       expect(stateBeforeRefresh.status === "finished" ? ["finished"] : ["playing", "finished"]).toContain(rejoinedRoom.status);
     }
     if (botDemoEnabled) expect(rejoinedRoom.players.filter((player) => player.isBot)).toHaveLength(3);
+
+    if (botDemoEnabled && rejoinedRoom.currentAction?.kind === "response"
+      && ["attack", "dodge"].includes(rejoinedRoom.currentAction.requirement)) {
+      const responseDecision = rejoinedRoom.currentAction;
+      expect(["attack", "dodge"]).toContain(responseDecision?.requirement);
+      expect(responseDecision?.legalActions).toContain("decline_response");
+      const declineResponse = await request.post("/api/rooms", {
+        data: {
+          action: "decline_response",
+          code: roomCode,
+          token: created.token,
+          context: {
+            actionRevision: rejoinedRoom.actionRevision,
+            meId: hostId,
+            phase: rejoinedRoom.phase,
+            actorId: responseDecision.actorId,
+          },
+        },
+      });
+      expect(declineResponse.status()).toBe(200);
+    }
 
     try {
       await expect(page.locator('[data-client-ready="true"]')).toBeVisible({ timeout: Math.min(15_000, remainingBudgetMs) });

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyBotCycle, classifyRejoinCheckpoint, extendProgressDeadline } from "./staging-room-reconnect-logic.mjs";
+import { classifyBotCycle, classifyRejoinCheckpoint, extendProgressDeadline, hasBotPublicProgressSince, isHostCombatResponse } from "./staging-room-reconnect-logic.mjs";
 
 const expectedBotNames = ["BOT 2", "BOT 3", "BOT 4"];
 const hostId = "host";
@@ -161,4 +161,25 @@ test("preserves an opaque host checkpoint without consuming or rewriting it", ()
   assert.deepEqual(classifyRejoinCheckpoint({ room, hostId }), { ok: true, outcome: "human_response" });
   assert.deepEqual(room, before);
   assert.equal(room.actionRevision, "opaque-revision-retained");
+});
+
+test("recognizes a real Bot public action before an unlocked host combat response", () => {
+  const room = {
+    status: "playing",
+    phase: "response",
+    log: ["BOT 4 plays Attack on HOST."],
+    currentAction: {
+      kind: "response",
+      actorId: hostId,
+      requirement: "dodge",
+      legalActions: ["decline_response"],
+    },
+  };
+  assert.equal(hasBotPublicProgressSince(room, 0), true);
+  assert.equal(isHostCombatResponse({ room, hostId }), true);
+  assert.equal(isHostCombatResponse({
+    room: { ...room, currentAction: { ...room.currentAction, sharedWindow: { locked: true } } },
+    hostId,
+  }), false);
+  assert.equal(hasBotPublicProgressSince({ ...room, log: ["The host draws 2 cards."] }, 0), false);
 });

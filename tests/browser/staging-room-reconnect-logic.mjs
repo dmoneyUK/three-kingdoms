@@ -120,3 +120,28 @@ export function classifyBotCycle({ room, hostId, completedBotNames, expectedBotN
 
   return { ok: false, outcome: "bot_cycle_incomplete" };
 }
+
+/**
+ * A bounded hosted smoke may stop at the first real combat response rather
+ * than waiting for every Bot turn in the once-per-minute Cron loop. The
+ * response itself is the authoritative hand-off we need to rejoin and test;
+ * a public Bot action since the cycle began proves that the room actually
+ * advanced instead of merely exposing a stale human checkpoint.
+ */
+export function hasBotPublicProgressSince(room, afterLogIndex = 0) {
+  const start = Number.isInteger(afterLogIndex) && afterLogIndex >= 0 ? afterLogIndex : 0;
+  return (room?.log ?? []).slice(start).some((message) => typeof message === "string"
+    && /\bBOT\b/.test(message)
+    && /\b(plays|uses|chooses|draws|finishes|enters|provides|obtains)\b/i.test(message));
+}
+
+export function isHostCombatResponse({ room, hostId } = {}) {
+  const decision = room?.currentAction;
+  return room?.phase === "response"
+    && decision?.kind === "response"
+    && decision.actorId === hostId
+    && ["attack", "dodge"].includes(decision.requirement)
+    && Array.isArray(decision.legalActions)
+    && decision.legalActions.includes("decline_response")
+    && decision.sharedWindow?.locked !== true;
+}
