@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { botTriggerChoices } from "../../ai/trigger-selection.ts";
 import { classifyBotCycle, classifyRejoinCheckpoint, extendProgressDeadline, hasBotPublicProgressSince, isHostCombatResponse } from "./staging-room-reconnect-logic.mjs";
-import { classifyRejoinFailure, createRejoinDiagnostics, registerSensitiveSecrets, safeAssertion, safeAttachment, safeRejoinError, createSafeAuthenticatedRequest, createScopedStagingRequest, sessionEvidence, waitForRejoinResponse, waitForScopedStagingHealth } from "./staging-room-reconnect-diagnostics.mjs";
+import { classifyRejoinFailure, createRejoinDiagnostics, registerSensitiveSecrets, safeAssertion, safeAttachment, safeRejoinError, createSafeAuthenticatedRequest, createScopedStagingRequest, sessionEvidence, waitForRejoinResponse, waitForScopedStagingHealth, waitForStagingIngressDenied } from "./staging-room-reconnect-diagnostics.mjs";
 
 function isPostAction(response, action) {
   if (new URL(response.url()).pathname !== "/api/rooms" || response.request().method() !== "POST") return false;
@@ -145,8 +145,13 @@ test("mobile browser creates a Staging room, runs genuine bots, and rejoins afte
   // health/room handlers before any D1 mutation. The valid lease is scoped to
   // the exact generated Staging origin below.
   if (stagingAccessToken) {
-    expect((await rawRequest.get("/api/health")).status()).toBe(403);
-    expect((await rawRequest.get("/api/rooms?code=HISTORICAL", { headers: { "x-aip-staging-access": "historical-token-only" } })).status()).toBe(403);
+    // Cloudflare may expose the hostname's edge 404 for a short propagation
+    // interval immediately after deploy. Wait only for that transient state;
+    // the probe still passes exclusively on the Worker-issued 403 boundary.
+    expect((await waitForStagingIngressDenied(rawRequest, "/api/health")).status()).toBe(403);
+    expect((await waitForStagingIngressDenied(rawRequest, "/api/rooms?code=HISTORICAL", {
+      headers: { "x-aip-staging-access": "historical-token-only" },
+    })).status()).toBe(403);
   }
 
   const healthResponse = await waitForScopedStagingHealth(scopedRequest);

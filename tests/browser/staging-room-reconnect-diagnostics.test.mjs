@@ -15,6 +15,7 @@ import {
   sanitizeReporterError,
   sessionEvidence,
   waitForScopedStagingHealth,
+  waitForStagingIngressDenied,
 } from "./staging-room-reconnect-diagnostics.mjs";
 import { prepareSanitizedStagingArtifacts, sanitizeStagingArtifact } from "./staging-artifact-safety.mjs";
 
@@ -67,6 +68,31 @@ test("does not retry a non-transient scoped health response", async () => {
     },
   }, { timeoutMs: 100, intervalMs: 1 });
   assert.equal(response.status(), 400);
+  assert.equal(calls, 1);
+});
+
+test("waits through transient edge responses but accepts ingress denial only at 403", async () => {
+  const statuses = [404, 503, 403];
+  const request = {
+    async get() {
+      const status = statuses.shift();
+      return { status: () => status };
+    },
+  };
+  const response = await waitForStagingIngressDenied(request, "/api/health", {}, { timeoutMs: 100, intervalMs: 1 });
+  assert.equal(response.status(), 403);
+  assert.deepEqual(statuses, []);
+});
+
+test("does not retry a successful or non-transient ingress response", async () => {
+  let calls = 0;
+  const response = await waitForStagingIngressDenied({
+    async get() {
+      calls += 1;
+      return { status: () => 200 };
+    },
+  }, "/api/health", {}, { timeoutMs: 100, intervalMs: 1 });
+  assert.equal(response.status(), 200);
   assert.equal(calls, 1);
 });
 
