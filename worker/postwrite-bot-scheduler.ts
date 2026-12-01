@@ -1,4 +1,4 @@
-import { runBotScheduler } from "./bot-driver";
+import { BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP, runBotScheduler } from "./bot-driver";
 import type { BotSchedulerDiagnosticContext, BotSchedulerOutcome } from "./bot-diagnostics";
 
 type SchedulerDatabase = Pick<D1Database, "prepare">;
@@ -10,11 +10,12 @@ export type PostWriteBotScheduler = (
 ) => Promise<BotSchedulerOutcome>;
 
 /**
- * Keep the synchronous-after-write wake deliberately to one Bot decision.
- * Remaining eligible work stays durable in bot_work and is resumed by a later
- * room-scoped wake or the existing Cron scheduler after the host request has
- * finished. A waitUntil callback is still charged to the Worker invocation,
- * so this bound is part of the request CPU budget rather than a free loop.
+ * Continue a room-scoped post-write wake through the existing bounded scheduler
+ * allowance. Bot actions execute through the canonical route internally, so a
+ * Bot commit does not create another Worker POST that could wake the next Bot
+ * decision. Keeping the existing scheduler cap, room lease, revision/CAS and
+ * action budget makes this a bounded continuation rather than a Cron recovery
+ * loop or an unbounded waitUntil chain.
  */
 export function runBoundedPostWriteBotScheduler(
   db: SchedulerDatabase,
@@ -22,5 +23,5 @@ export function runBoundedPostWriteBotScheduler(
   diagnostics: BotSchedulerDiagnosticContext,
   scheduler: PostWriteBotScheduler = runBotScheduler,
 ): Promise<BotSchedulerOutcome> {
-  return scheduler(db, { roomCode, maxStepsPerWakeup: 1 }, diagnostics);
+  return scheduler(db, { roomCode, maxStepsPerWakeup: BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP }, diagnostics);
 }

@@ -2,7 +2,7 @@
 
 Branch: `feature/smart-bot-player`
 Design reviewed: **AIP-D61 / AIP-D62 (2026-12-01)** under **AIP-AUTO-8**
-Task: **AIP-CD-SIMPLE-01 — BLOCKED (Hosted AI product failure; repair budget 3/4 remaining)**
+Task: **AIP-CD-SIMPLE-01 — IN_PROGRESS (repair 2/4)**
 
 ## Current implementation
 
@@ -20,7 +20,8 @@ Task: **AIP-CD-SIMPLE-01 — BLOCKED (Hosted AI product failure; repair budget 3
 - Repair 1 source SHA `1b2f26efe368dd4858c54d927bcdf6e22f5ad754` was delivered in run `46768762322`. Lint/Fast, API, Browser, Staging safety checks, ai-staging build/config verification, dry-run, no-migration guard, deploy, exact-version capture and public health/page evidence passed; the `deploy` Production job was **SKIPPED**. The deployed Worker version was `0dc1489e-8cec-4f41-a8a7-f753d2789a21` with tag `aip-staging-46768762322-1-1b2f26efe368dd4858c54d927bcdf6e22f5ad754`.
 - Hosted Smoke ran against the public Staging URL from `2026-12-01T23:27:48Z` to `23:44:03Z` (975 seconds) and failed the genuine one-human/three-Bot test: `[staging-safe] failed test_1 errors=1`. No Cron endpoint, recovery request, access header, temporary credential, or retry was used. The reporter deliberately emits no raw error, room token, URL, phase or revision, and the failed run produced no sanitized diagnostic attachment; therefore the exact stalled phase/revision is not available from this evidence. Under AIP-D61, the real AI-game failure is a product blocker, not a Cron/CI failure to mask.
 - Staging remains online and its cleanup-only `*/15 * * * *` schedule remains configured. No Cron invocation or shutdown was performed. The existing initial plus repair-1 commits consume one repair slot; three task-scoped repair slots remain, but none is spent on this product failure.
+- Owner-directed repair 2 addresses the concrete Hosted stall: the prior one-step post-write wake could consume the first Bot action but could not wake consecutive Bot actions because internal Bot writes bypass the Worker POST hook and the new Cron is cleanup-only. The room-scoped wake now uses the existing bounded `BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP` cap (4), retaining the canonical executor, lease/CAS, action budget and no-Cron recovery. Focused post-write scheduler assertions were updated to prove the bounded four-step continuation.
 
 ## Next bounded action
 
-Stop at **BLOCKED** pending AI Planner/Reviewer direction for the product-level Bot progress failure (the D62 BOT-PROGRESS-01 track is not started here). Do not use Cron to recover this smoke, do not close Staging, do not deploy Production, and do not start GET-02 or PLAY work. The next agent must first obtain a diagnostic that identifies the stalled phase/revision or implement the separately authorized Bot-progress fix before re-running this delivery.
+Run the focused post-write test and targeted lint/diff checks, commit and push repair 2, then inspect exact-SHA CI and the bounded public Hosted Smoke. Do not invoke Cron recovery or deploy Production. If this concrete continuation still fails, use the remaining repair budget to fix the next evidenced in-scope defect rather than stopping for intermediate approval.

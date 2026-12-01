@@ -15,7 +15,7 @@ function outcome(steps, consumed = steps) {
   };
 }
 
-test("post-write wake injects exactly one Bot step instead of three four-step passes", async () => {
+test("post-write wake continues the room through the existing bounded scheduler cap", async () => {
   const calls = [];
   const dispatched = [];
   const scheduler = async (_db, options) => {
@@ -26,10 +26,10 @@ test("post-write wake injects exactly one Bot step instead of three four-step pa
 
   const result = await runBoundedPostWriteBotScheduler({}, "AIP01", { wakeSource: "postwrite" }, scheduler);
 
-  assert.deepEqual(calls, [{ roomCode: "AIP01", maxStepsPerWakeup: 1 }]);
-  assert.deepEqual(dispatched, ["decision-1"]);
-  assert.equal(result.steps, 1);
-  assert.equal(result.consumed, 1);
+  assert.deepEqual(calls, [{ roomCode: "AIP01", maxStepsPerWakeup: 4 }]);
+  assert.deepEqual(dispatched, ["decision-1", "decision-2", "decision-3", "decision-4"]);
+  assert.equal(result.steps, 4);
+  assert.equal(result.consumed, 4);
 });
 
 test("independent room-scoped wakes resume durable work without combining passes", async () => {
@@ -48,7 +48,7 @@ test("independent room-scoped wakes resume durable work without combining passes
   }
 
   assert.equal(calls.length, 4);
-  assert.ok(calls.every(({ roomCode, maxStepsPerWakeup }) => roomCode === "AIP01" && maxStepsPerWakeup === 1));
+  assert.ok(calls.every(({ roomCode, maxStepsPerWakeup }) => roomCode === "AIP01" && maxStepsPerWakeup === 4));
   assert.deepEqual(committed, ["decision-1", "decision-2", "decision-3"],
     "each later room-scoped wake can resume the next durable decision");
 });
