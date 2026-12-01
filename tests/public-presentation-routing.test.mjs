@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   PUBLIC_PRESENTATION_EVENT_COVERAGE,
+  coalesceLinkedJudgementActivationQueue,
   coalescePresentationQueue,
   presentationEventBlocksActions,
   publicH4FactAtPresentationCursor,
+  publicRetaliationSettlementOwnsEvent,
   routePublicPresentation,
   selectPublicH4AnnouncementOwner,
   uniquePublicH4Facts,
@@ -85,12 +87,56 @@ test("all public fact categories resolve to one H4 owner and duplicate projectio
     }, `${category} has one generic H4 surface when no accepted special owner applies`);
   }
 
-  const rootFact = fact("result-event", 5, "root-event", "actor-1", { category: "SKILL_USED" });
+  const rootFact = fact("result-event", 5, "root-event", "actor-1", { category: "SKILL_USED", resolutionId: "root-resolution" });
   const cardDisplayOwner = selectPublicH4AnnouncementOwner({
     fact: rootFact,
     cardDisplay: { enabled: true, rootEventId: "root-event", interactionId: "interaction-1", rootFrameId: "root-frame" },
   });
   assert.deepEqual(cardDisplayOwner, { eventId: rootFact.eventId, owner: "PublicCardDisplay" });
+  assert.deepEqual(selectPublicH4AnnouncementOwner({
+    fact: rootFact,
+    cardDisplay: {
+      enabled: true,
+      rootEventId: "effect-event",
+      interactionId: "interaction-1",
+      rootFrameId: "root-frame",
+      causalRootEventId: "root-event",
+    },
+  }), { eventId: rootFact.eventId, owner: "PublicCardDisplay" },
+  "a proof-backed effect frame owns a public fact linked to its exact causal root");
+  assert.deepEqual(selectPublicH4AnnouncementOwner({
+    fact: rootFact,
+    cardDisplay: {
+      enabled: true,
+      rootEventId: "effect-event",
+      interactionId: "interaction-1",
+      rootFrameId: "root-frame",
+      causalRootEventId: "different-root",
+    },
+  }), { eventId: rootFact.eventId, owner: "PublicInteractionAnnouncementLayer" },
+  "a frame cannot take ownership of a fact from another root");
+  assert.deepEqual(selectPublicH4AnnouncementOwner({
+    fact: rootFact,
+    cardDisplay: {
+      enabled: true,
+      rootEventId: "effect-event",
+      interactionId: "other-interaction",
+      rootFrameId: "root-frame",
+      causalRootEventId: "root-event",
+    },
+  }), { eventId: rootFact.eventId, owner: "PublicInteractionAnnouncementLayer" },
+  "a frame cannot take ownership across interaction identities");
+  assert.deepEqual(selectPublicH4AnnouncementOwner({
+    fact: rootFact,
+    cardDisplay: {
+      enabled: true,
+      rootEventId: "effect-event",
+      interactionId: "interaction-1",
+      rootFrameId: "different-frame",
+      causalRootEventId: "root-event",
+    },
+  }), { eventId: rootFact.eventId, owner: "PublicInteractionAnnouncementLayer" },
+  "a frame cannot take ownership across root frame identities");
   assert.deepEqual(selectPublicH4AnnouncementOwner({
     fact: { ...rootFact, category: "CARD_DISCARDED" },
     discard: { eventId: rootFact.eventId, order: rootFact.order },
@@ -98,9 +144,25 @@ test("all public fact categories resolve to one H4 owner and duplicate projectio
     "an exact physical discard keeps its approved H4 owner when no composite result is attached");
   assert.deepEqual(selectPublicH4AnnouncementOwner({
     fact: { ...rootFact, category: "CARD_DISCARDED", committedOutcome: { eventId: rootFact.eventId } },
-    discard: { eventId: rootFact.eventId, order: rootFact.order },
-  }), { eventId: rootFact.eventId, owner: "PublicInteractionAnnouncementLayer" },
-    "a same-event composite result keeps its complete public deltas in the shared narrator");
+    discard: { eventId: rootFact.eventId, order: rootFact.order, materialIds: ["discard-a", "discard-b"] },
+  }), { eventId: rootFact.eventId, owner: "PublicDiscardAnnouncementLayer" },
+    "a same-event discard with exact public materials uses the richer canonical copy when no matching display frame owns it");
+  assert.deepEqual(selectPublicH4AnnouncementOwner({
+    fact: { ...rootFact, category: "CARD_DISCARDED", committedOutcome: { eventId: rootFact.eventId } },
+    cardDisplay: { enabled: true, rootEventId: "frame-event", interactionId: rootFact.identity.interactionId,
+      rootFrameId: rootFact.identity.rootFrameId, causalRootEventId: rootFact.rootEventId,
+      discardEventId: rootFact.eventId, discardMaterialIds: ["discard-a", "discard-b"] },
+    discard: { eventId: rootFact.eventId, order: rootFact.order, materialIds: ["discard-a", "discard-b"] },
+  }), { eventId: rootFact.eventId, owner: "PublicCardDisplay" },
+    "a committed discard with its exact frame keeps detail and same-event outcome on one H4 owner");
+  assert.deepEqual(selectPublicH4AnnouncementOwner({
+    fact: { ...rootFact, category: "CARD_DISCARDED", committedOutcome: { eventId: rootFact.eventId } },
+    cardDisplay: { enabled: true, rootEventId: "frame-event", interactionId: rootFact.identity.interactionId,
+      rootFrameId: rootFact.identity.rootFrameId, causalRootEventId: rootFact.rootEventId,
+      discardEventId: rootFact.eventId, discardMaterialIds: ["discard-b", "discard-a"] },
+    discard: { eventId: rootFact.eventId, order: rootFact.order, materialIds: ["discard-a", "discard-b"] },
+  }), { eventId: rootFact.eventId, owner: "PublicDiscardAnnouncementLayer" },
+    "a display frame with the same event but a different material order cannot own the discard H4");
   assert.deepEqual(selectPublicH4AnnouncementOwner({
     fact: rootFact, discard: { eventId: "later-discard", order: rootFact.order + 1 },
   }), { eventId: "later-discard", owner: "PublicDiscardAnnouncementLayer" },
@@ -119,6 +181,26 @@ test("all public fact categories resolve to one H4 owner and duplicate projectio
   assert.equal(merged[0].committedOutcome, withResult.committedOutcome, "the richer validated public result survives a duplicate checkpoint projection");
   assert.deepEqual(uniquePublicH4Facts([rootFact, { ...rootFact, category: "DAMAGE_APPLIED" }]), [],
     "contradictory facts for one durable event ID fail closed");
+  assert.deepEqual(uniquePublicH4Facts([rootFact, { ...rootFact, resolutionId: "other-resolution" }]), [],
+    "contradictory resolution identities for one durable event ID fail closed");
+});
+
+test("a proven Retaliation settlement owns its exact event and prevents a generic duplicate notice", () => {
+  const retaliation = {
+    eventId: "retaliation-settlement", semantics: "PROVEN", acquisitionKind: "RETALIATION", outcome: "RETALIATION_RESOLVED",
+  };
+  assert.equal(publicRetaliationSettlementOwnsEvent(retaliation.eventId, [retaliation]), true);
+  assert.equal(publicRetaliationSettlementOwnsEvent("later-independent-event", [retaliation]), false,
+    "a later independent public event retains its own H4");
+  assert.equal(publicRetaliationSettlementOwnsEvent(retaliation.eventId, [
+    retaliation, { ...retaliation },
+  ]), false, "ambiguous duplicate proof must fail closed");
+  assert.equal(publicRetaliationSettlementOwnsEvent(retaliation.eventId, [
+    { ...retaliation, semantics: "UNPROVEN" },
+  ]), false, "unproven acquisition facts cannot suppress generic public feedback");
+  assert.equal(publicRetaliationSettlementOwnsEvent(retaliation.eventId, [
+    { ...retaliation, acquisitionKind: "STEAL", outcome: "STEAL_RESOLVED" },
+  ]), false, "existing Steal notice ownership remains unchanged");
 });
 
 test("presentation queue keeps validated H4 facts in public order across resolution coalescing", () => {
@@ -144,6 +226,35 @@ test("presentation queue keeps validated H4 facts in public order across resolut
     "unvalidated informational messages do not gain the H4 exception");
 });
 
+test("a proven Judgement activation is coalesced only when its exact original reveal is queued", () => {
+  const activation = { id: "stauchness-activation", type: "message" };
+  const original = { id: "stauchness-original", type: "card" };
+  const linked = [{ activationEventId: activation.id, originalEventId: original.id }];
+
+  const sameSnapshot = coalesceLinkedJudgementActivationQueue(null, [], [activation, original], linked);
+  assert.deepEqual(sameSnapshot.queue.map(({ id }) => id), [original.id]);
+  assert.deepEqual(sameSnapshot.incoming.map(({ id }) => id), [original.id]);
+  assert.deepEqual(sameSnapshot.retiredActivationEventIds, [activation.id]);
+
+  const splitSnapshot = coalesceLinkedJudgementActivationQueue(activation, [], [original], linked);
+  assert.equal(splitSnapshot.activeEvent.id, original.id, "an active redundant activation hands off to the exact original reveal");
+  assert.deepEqual(splitSnapshot.queue, []);
+
+  const alreadyQueuedOriginal = coalesceLinkedJudgementActivationQueue(activation, [original], [], linked);
+  assert.equal(alreadyQueuedOriginal.activeEvent.id, original.id, "a newly validated link also hands off when the reveal is already queued");
+  assert.deepEqual(alreadyQueuedOriginal.queue, []);
+  assert.deepEqual(alreadyQueuedOriginal.incoming, []);
+
+  const withIndependentEvent = coalesceLinkedJudgementActivationQueue(activation,
+    [{ id: "independent", type: "card" }], [original], linked);
+  assert.equal(withIndependentEvent.activeEvent.id, "independent", "intervening committed events keep their order");
+  assert.deepEqual(withIndependentEvent.queue.map(({ id }) => id), [original.id]);
+
+  const missingProof = coalesceLinkedJudgementActivationQueue(activation, [], [original], []);
+  assert.equal(missingProof.activeEvent.id, activation.id, "without an exact projected link the ordinary activation stays visible");
+  assert.equal(missingProof.queue[0].id, original.id);
+});
+
 test("H4 cursor selection never jumps ahead of the event currently being presented", () => {
   const facts = [
     { eventId: "fact-1", order: 11 },
@@ -162,6 +273,55 @@ test("H4 cursor selection never jumps ahead of the event currently being present
   assert.deepEqual(publicH4FactAtPresentationCursor(facts, null), {
     fact: facts[2], isExactCursorFact: false,
   }, "a fresh or restored view presents the latest retained committed fact");
+});
+
+test("Judgement H4 selects one owner, with the replacement frame claiming only its exact stage", () => {
+  const original = {
+    semantics: "PROVEN", visibility: "PUBLIC", judgementId: "judgement-1", eventId: "judgement-1", order: 10,
+    phase: "ORIGINAL", status: "PROVISIONAL",
+  };
+  const replacement = {
+    ...original, eventId: "replacement-1", order: 11, phase: "REPLACEMENT", status: "FINAL",
+  };
+  assert.deepEqual(selectPublicH4AnnouncementOwner({ judgement: {
+    presentation: original, isActive: true, replacementFrameMatches: false,
+  } }), { eventId: "judgement-1", owner: "PublicInteractionAnnouncementLayer" });
+  assert.deepEqual(selectPublicH4AnnouncementOwner({ judgement: {
+    presentation: replacement, isActive: true, replacementFrameMatches: true,
+  } }), { eventId: "replacement-1", owner: "PublicCardDisplay" });
+  assert.deepEqual(selectPublicH4AnnouncementOwner({ judgement: {
+    presentation: replacement, isActive: true, replacementFrameMatches: false,
+  } }), { eventId: "replacement-1", owner: "PublicInteractionAnnouncementLayer" });
+  assert.deepEqual(selectPublicH4AnnouncementOwner({
+    fact: fact("stauchness-judgement-result", 12, "judgement-1", "target-1", {
+      resolutionId: "judgement-resolution", effect: { kind: "judgement", label: "Stauchness" },
+    }),
+    judgement: {
+      presentation: { ...replacement, resolutionId: "judgement-resolution" },
+      isActive: false, replacementFrameMatches: true,
+    },
+  }), { eventId: "stauchness-judgement-result", owner: "PublicInteractionAnnouncementLayer" },
+  "a later committed event advances H4 by event order instead of resolution-wide override");
+  assert.deepEqual(selectPublicH4AnnouncementOwner({
+    fact: fact("stauchness-consequence", 13, "judgement-1", "source-1", {
+      resolutionId: "judgement-resolution", effect: { kind: "skill_result", label: "Stauchness" },
+    }),
+    judgement: {
+      presentation: { ...replacement, resolutionId: "judgement-resolution" },
+      isActive: false, replacementFrameMatches: true,
+    },
+  }), { eventId: "stauchness-consequence", owner: "PublicInteractionAnnouncementLayer" },
+  "a later committed non-Judgement consequence may advance H4 normally");
+  assert.deepEqual(selectPublicH4AnnouncementOwner({ judgement: {
+    presentation: replacement, isActive: false, replacementFrameMatches: false,
+  }, discard: { eventId: "later-discard", order: 12 } }), {
+    eventId: "later-discard", owner: "PublicDiscardAnnouncementLayer",
+  });
+  assert.deepEqual(selectPublicH4AnnouncementOwner({ judgement: {
+    presentation: replacement, isActive: true, replacementFrameMatches: false,
+  }, discard: { eventId: "later-discard", order: 12 } }), {
+    eventId: "replacement-1", owner: "PublicInteractionAnnouncementLayer",
+  }, "a later queued discard does not preempt the currently read Judgement stage");
 });
 
 test("Attack, Duel and committed Negation response cards retain one public journey owner", () => {
@@ -242,7 +402,7 @@ test("equipment and later discard transitions for one physical card have separat
   };
   const equip = routePublicPresentation(equipInput);
   assert.equal(equip.kind, "zone-transition");
-  assert.equal(equip.claimedBy, "PublicPhysicalCardTransition");
+  assert.equal(equip.claimedBy, "PublicCardDisplay");
   assert.deepEqual(equip.shadowComparison, { status: "mismatch", currentOwners: ["PriorRenderer"] });
 
   const discardIdentity = { interactionId: "discard-interaction", rootFrameId: "discard-frame", checkpointId: "discard-checkpoint", presentationRevision: 1 };

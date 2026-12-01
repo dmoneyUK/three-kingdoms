@@ -1,6 +1,16 @@
 import type { BotPolicy } from "../ai/decision-router";
-import { createBotActionPrincipal } from "./bot-principal";
+import {
+  attachBotExecutionContext,
+  createBotActionPrincipal,
+  createBotExecutionContext,
+} from "./bot-principal";
 import { emitBotDiagnostic, isBotWorkStatus, type BotErrorCode, type BotSchedulerDiagnosticContext, type BotWorkStatus } from "./bot-diagnostics";
+import {
+  isBotActionOutcome,
+  type BotActionOutcome,
+  type BotActionOutcomeBase,
+} from "./bot-outcome";
+import { createBotRuntimeCounters, type BotRuntimeCounters } from "./bot-runtime-counters";
 
 type BotStepInput = {
   code: string;
@@ -9,6 +19,7 @@ type BotStepInput = {
   decisionId?: string;
   diagnostics?: BotSchedulerDiagnosticContext;
   mockPolicy?: BotPolicy;
+  runtimeCounters?: BotRuntimeCounters;
 };
 
 type BotWorkRow = {
@@ -25,7 +36,8 @@ type BotWorkRow = {
 };
 
 type BotRoomRow = { id: string; code: string; bot_count: number };
-type SchedulerOptions = { maxRoomsPerWakeup?: number; maxStepsPerWakeup?: number; roomCode?: string };
+type SchedulerOptions = { maxRoomsPerWakeup?: number; maxStepsPerWakeup?: number; roomCode?: string; captureRuntimeCounters?: boolean };
+type BotDispatchResult = BotActionOutcome;
 
 const MAX_BOT_SEATS_PER_ROOM = 3;
 const MAX_ATTEMPTS = 3;
@@ -48,6 +60,7 @@ export type BotSchedulerSummary = {
   failed: number;
   retries: number;
   skippedLocked: number;
+  runtimeCounters?: BotRuntimeCounters;
 };
 
 async function loadRoomRouteHandlers() {
@@ -56,34 +69,61 @@ async function loadRoomRouteHandlers() {
   return import("../app/api/rooms/route");
 }
 
-export async function runBotStep(_db: Pick<D1Database, "prepare">, input: BotStepInput): Promise<Response> {
+async function runBotStepInternal(_db: Pick<D1Database, "prepare">, input: BotStepInput, compactResult: boolean): Promise<Response | BotActionOutcome> {
   const code = input.code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5);
-  if (!code || !input.botId) return Response.json({ error: "A room code and bot ID are required." }, { status: 400 });
-  const { botControllerSnapshot, POST: postRoom } = await loadRoomRouteHandlers();
+  const invalidInput = { decisionId: input.decisionId ?? "invalid", actorId: input.botId ?? "invalid", actionRevision: input.actionRevision ?? "invalid", kind: "failed" as const, errorCode: "dispatch_rejected" as const, retryable: false };
+  if (!code || !input.botId) return compactResult ? invalidInput : Response.json({ error: "A room code and bot ID are required." }, { status: 400 });
+  const { beginBotCompactProjection, botControllerSnapshot, endBotCompactProjection, POST: postRoom } = await loadRoomRouteHandlers();
   const room = await botControllerSnapshot(code);
-  if (!room) return Response.json({ error: "Room not found." }, { status: 404 });
-  if (!room.botIds.includes(input.botId)) return Response.json({ error: "The requested actor is not a bot in this room." }, { status: 403 });
-  if (!room.eligibleBotIds.includes(input.botId)) return Response.json({ state: "waiting_for_human", actionRevision: room.actionRevision });
+  if (!room) return compactResult ? { ...invalidInput, actorId: input.botId, actionRevision: input.actionRevision ?? "missing", errorCode: "dispatch_rejected" } : Response.json({ error: "Room not found." }, { status: 404 });
+  if (!room.botIds.includes(input.botId)) return compactResult ? { ...invalidInput, actorId: input.botId, actionRevision: room.actionRevision, errorCode: "dispatch_rejected" } : Response.json({ error: "The requested actor is not a bot in this room." }, { status: 403 });
+  const decisionId = input.decisionId ?? crypto.randomUUID();
+  const requestedRevision = input.actionRevision ?? room.actionRevision;
+  const correlation = { decisionId, actorId: input.botId, actionRevision: requestedRevision } satisfies BotActionOutcomeBase;
   if (input.actionRevision && input.actionRevision !== room.actionRevision) {
-    return Response.json({ error: "The bot decision is stale." }, { status: 409 });
+    return compactResult ? { ...correlation, kind: "stale", reason: "revision_changed" }
+      : Response.json({ error: "The bot decision is stale." }, { status: 409 });
+  }
+  if (!room.eligibleBotIds.includes(input.botId)) {
+    return compactResult ? { ...correlation, kind: "waiting_for_human" }
+      : Response.json({ state: "waiting_for_human", actionRevision: room.actionRevision });
   }
 
-  const principal = createBotActionPrincipal({
+  const context = compactResult
+    ? createBotExecutionContext(correlation, input.diagnostics?.enabled === true && input.diagnostics?.privateStagingEnabled === true, input.runtimeCounters)
+    : null;
+  const principalBase = createBotActionPrincipal({
     roomId: room.roomId,
     botId: input.botId,
     actionRevision: room.actionRevision,
-    decisionId: input.decisionId ?? crypto.randomUUID(),
+    decisionId,
     ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
     ...(input.mockPolicy ? { mockPolicy: input.mockPolicy } : {}),
   });
+  const principal = context ? attachBotExecutionContext(principalBase, context) : principalBase;
+  const actionBody = JSON.stringify({ action: "bot_step", code, token: "" });
+  if (input.runtimeCounters) input.runtimeCounters.requestJsonEncodes += 1;
   const actionRequest = new Request("https://internal.invalid/api/rooms", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ action: "bot_step", code, token: "" }),
+    body: actionBody,
   });
-  const actionResponse = await postRoom(actionRequest, principal);
+  if (compactResult) beginBotCompactProjection(code, context!.projectionToken, context!);
+  let actionResponse: Response;
+  try {
+    actionResponse = await postRoom(actionRequest, principal);
+  } finally {
+    if (compactResult) endBotCompactProjection(code, context!.projectionToken);
+  }
+  if (compactResult) {
+    // The live scheduler consumes the private typed value.  A Response is
+    // deliberately not parsed or re-encoded between the canonical executor
+    // and the scheduler; a missing proof is an ambiguous retryable result.
+    return context!.outcome ?? { ...correlation, kind: "failed", errorCode: "malformed_result", retryable: true };
+  }
   let payload: unknown;
   try {
+    if (input.runtimeCounters) input.runtimeCounters.responseJsonParses += 1;
     payload = await actionResponse.json();
   } catch {
     return Response.json({ error: "The internal bot action returned an invalid response." }, { status: 502 });
@@ -100,6 +140,24 @@ export async function runBotStep(_db: Pick<D1Database, "prepare">, input: BotSte
     return Response.json(safePayload, { status: actionResponse.status });
   }
   return Response.json({ error: "The internal bot action returned an invalid payload." }, { status: 502 });
+}
+
+export async function runBotStep(_db: Pick<D1Database, "prepare">, input: BotStepInput): Promise<Response> {
+  const result = await runBotStepInternal(_db, input, false);
+  return result instanceof Response ? result : Response.json({ error: "The internal bot action returned no human response." }, { status: 502 });
+}
+
+export async function runBotStepOutcome(_db: Pick<D1Database, "prepare">, input: BotStepInput): Promise<BotActionOutcome> {
+  const candidate = await runBotStepInternal(_db, { ...input, decisionId: input.decisionId ?? crypto.randomUUID() }, true);
+  if (isBotActionOutcome(candidate)) return candidate;
+  return {
+    decisionId: input.decisionId ?? "missing",
+    actorId: input.botId,
+    actionRevision: input.actionRevision ?? "missing",
+    kind: "failed",
+    errorCode: "malformed_result",
+    retryable: true,
+  };
 }
 
 async function acquireRoomLease(db: Pick<D1Database, "prepare">, roomId: string, now: number, leaseToken: string) {
@@ -164,7 +222,7 @@ export async function runBotScheduler(
   db: Pick<D1Database, "prepare">,
   options: SchedulerOptions = {},
   diagnostics?: BotSchedulerDiagnosticContext,
-  dispatchStep: typeof runBotStep = runBotStep,
+  dispatchStep: (_db: Pick<D1Database, "prepare">, input: BotStepInput) => Promise<BotDispatchResult> = runBotStepOutcome,
 ): Promise<BotSchedulerSummary> {
   const summary: BotSchedulerSummary = {
     roomsConsidered: 0,
@@ -177,6 +235,7 @@ export async function runBotScheduler(
     failed: 0,
     retries: 0,
     skippedLocked: 0,
+    ...(options.captureRuntimeCounters ? { runtimeCounters: createBotRuntimeCounters() } : {}),
   };
   const roomLimit = testOptions(options.maxRoomsPerWakeup, MAX_ROOMS_PER_WAKEUP);
   const stepLimit = testOptions(options.maxStepsPerWakeup, BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP);
@@ -310,15 +369,18 @@ export async function runBotScheduler(
         summary.steps++;
 
         const dispatchStartedAt = Date.now();
-        let actionResponse: Response;
+        const runtimeCounters = options.captureRuntimeCounters ? createBotRuntimeCounters() : undefined;
+        let actionOutcome: BotActionOutcome;
         try {
-          actionResponse = await dispatchStep(db, {
+          const dispatched = await dispatchStep(db, {
             code: candidate.code,
             botId: actorId,
             actionRevision: room.actionRevision,
             decisionId: work.decision_id,
             diagnostics,
+            ...(runtimeCounters ? { runtimeCounters } : {}),
           });
+          actionOutcome = dispatched;
         } catch {
           const attempts = work.attempts + 1;
           const transientStatus: BotWorkStatus = attempts >= MAX_ATTEMPTS ? "failed" : "pending";
@@ -333,10 +395,26 @@ export async function runBotScheduler(
           }
           break;
         }
+        if (runtimeCounters && summary.runtimeCounters) {
+          for (const key of Object.keys(runtimeCounters) as (keyof BotRuntimeCounters)[]) {
+            summary.runtimeCounters[key] += runtimeCounters[key];
+          }
+        }
 
-        let result: { state?: unknown; code?: unknown } = {};
-        try { result = await actionResponse.json() as typeof result; } catch { /* Status classification below fails closed. */ }
-        if (result.state === "unsupported" || result.code === "UNSUPPORTED_BOT_DECISION") {
+        const expectedOutcome = { decisionId: work.decision_id, actorId, actionRevision: room.actionRevision } satisfies BotActionOutcomeBase;
+        const correlated = isBotActionOutcome(actionOutcome) && actionOutcome.decisionId === expectedOutcome.decisionId
+          && actionOutcome.actorId === expectedOutcome.actorId && actionOutcome.actionRevision === expectedOutcome.actionRevision;
+        if (!correlated) {
+          const updated = await db.prepare(`UPDATE bot_work SET status = 'failed', error_code = 'dispatch_rejected',
+            lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
+            .bind(Date.now(), work.decision_id, decisionLeaseToken).run();
+          if ((updated.meta.changes ?? 0) > 0) {
+            summary.failed++;
+            logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "failed", "dispatch_rejected", work.attempts + 1, Date.now() - dispatchStartedAt);
+          }
+          break;
+        }
+        if (actionOutcome.kind === "unsupported") {
           const updated = await db.prepare(`UPDATE bot_work SET status = 'unsupported', error_code = 'unsupported_bot_decision',
             lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
             .bind(Date.now(), work.decision_id, decisionLeaseToken).run();
@@ -346,14 +424,14 @@ export async function runBotScheduler(
           }
           break;
         }
-        if (result.state === "waiting_for_human") {
+        if (actionOutcome.kind === "waiting_for_human") {
           await db.prepare(`UPDATE bot_work SET status = 'waiting_for_human', error_code = NULL,
             lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
             .bind(Date.now(), work.decision_id, decisionLeaseToken).run();
           summary.waitingForHuman++;
           break;
         }
-        if (actionResponse.status === 409) {
+        if (actionOutcome.kind === "stale") {
           const updated = await db.prepare(`UPDATE bot_work SET status = 'stale', error_code = 'revision_changed',
             lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
             .bind(Date.now(), work.decision_id, decisionLeaseToken).run();
@@ -363,7 +441,7 @@ export async function runBotScheduler(
           }
           break;
         }
-        if (actionResponse.status >= 500) {
+        if (actionOutcome.kind === "failed" && actionOutcome.retryable) {
           const attempts = work.attempts + 1;
           const retry = attempts < MAX_ATTEMPTS;
           const nextStatus: BotWorkStatus = retry ? "pending" : "failed";
@@ -378,7 +456,10 @@ export async function runBotScheduler(
           }
           break;
         }
-        if (!actionResponse.ok) {
+        if (actionOutcome.kind !== "committed" || actionOutcome.commitProof.roomId !== candidate.id
+          || actionOutcome.commitProof.decisionId !== expectedOutcome.decisionId
+          || actionOutcome.commitProof.actorId !== expectedOutcome.actorId
+          || actionOutcome.commitProof.actionRevision !== expectedOutcome.actionRevision) {
           const updated = await db.prepare(`UPDATE bot_work SET status = 'failed', error_code = 'dispatch_rejected',
             lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
             .bind(Date.now(), work.decision_id, decisionLeaseToken).run();

@@ -1,6 +1,973 @@
 import { expect, test } from "@playwright/test";
 
+// D22.14-R6 logical-case coverage map; controlled failures stay out of the clean gameplay flows.
+// 01 draw H4, 02 Duel/PAC reflow, 03 HP-loss H4, 04 Attack/Dodge, 06 DrawTwo/Negation,
+// 07 ordinary Equipment, 08 scaled Equipment, 09 paint hold/recovery + rounded-rect trace,
+// 10 private Retaliation/anonymity, 11 unseen-result hold/recovery, 12 Green Dragon: Browser cases below.
+// 05 H4 generation/paint fault matrix (hidden, duplicate, stale identity, anchor, disconnect):
+// tests/ux3-public-journey-runtime.test.mjs — mounted PublicCardDisplay withholding and recovery.
+
 const API = "http://127.0.0.1:3137";
+const rendererFailuresByPage = new WeakMap();
+const SAFE_RENDER_PROPERTIES = new Set(["map", "filter", "find", "length", "id", "kind", "some", "includes", "current", "target"]);
+
+async function beginRenderWindowObservation(page) {
+  await page.evaluate(() => {
+    const samples = [];
+    let frame = 0;
+    let stopped = false;
+    const sample = () => {
+      const table = document.querySelector(".play-table");
+      const lostPreviouslyMountedTable = !table && samples.some((entry) => entry.table !== null);
+      const journeys = [...(table?.querySelectorAll(".public-card-journey-card") ?? [])].slice(-6).map((node) => ({
+        eventId: node.getAttribute("data-public-card-journey-event-id"),
+        cardId: node.getAttribute("data-public-card-journey-card-id"),
+        phase: node.getAttribute("data-public-card-journey-phase"),
+        primary: node.getAttribute("data-public-card-primary-card") === "true",
+        revealClockStarted: Boolean(node.getAttribute("data-public-card-journey-reveal-started-at")),
+        layoutPending: node.getAttribute("data-public-card-journey-layout-pending"),
+      }));
+      const announcements = [...(table?.querySelectorAll("[data-public-card-announcement-event-id]") ?? [])].slice(-6).map((node) => ({
+        eventId: node.getAttribute("data-public-card-announcement-event-id"),
+        owner: node.getAttribute("data-public-h4-owner"),
+        delivery: node.getAttribute("data-public-card-announcement-delivery"),
+        visible: node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden"
+          && getComputedStyle(node).display !== "none" && Number(getComputedStyle(node).opacity) > 0,
+      }));
+      const rect = (node) => {
+        if (!(node instanceof HTMLElement)) return null;
+        const bounds = node.getBoundingClientRect();
+        return [bounds.left, bounds.top, bounds.right, bounds.bottom].map((value) => Math.round(value * 2) / 2);
+      };
+      samples.push({
+        atMs: Math.round(performance.now()),
+        gameShellPresent: Boolean(document.querySelector(".game-shell")),
+        table: table ? {
+          phase: table.getAttribute("data-public-stage-layout-phase"),
+          status: table.getAttribute("data-public-stage-layout-status"),
+          identityPresent: Boolean(table.getAttribute("data-public-stage-layout-identity")),
+          rect: rect(table),
+        } : null,
+        journeyCount: table?.querySelectorAll(".public-card-journey-card").length ?? 0,
+        journeys,
+        announcements,
+      });
+      if (samples.length > 12) samples.shift();
+      if (lostPreviouslyMountedTable) stopped = true;
+      if (!stopped) frame = requestAnimationFrame(sample);
+    };
+    window.__ux3RenderWindowObservation = {
+      read: () => samples.slice(),
+      stop: () => { stopped = true; cancelAnimationFrame(frame); },
+    };
+    frame = requestAnimationFrame(sample);
+  });
+}
+
+async function stopRenderWindowObservation(page) {
+  await page.evaluate(() => window.__ux3RenderWindowObservation?.stop?.()).catch(() => {});
+}
+
+function safeRenderCallsite(frame, scriptUrls) {
+  const scriptId = frame?.location?.scriptId;
+  const rawUrl = typeof frame?.url === "string" && frame.url ? frame.url : scriptUrls.get(scriptId);
+  if (typeof rawUrl !== "string" || !rawUrl) return null;
+  let path;
+  try { path = new URL(rawUrl).pathname; } catch { return null; }
+  if (!path.includes("/_next/static/")) return null;
+  const script = path.split("/").at(-1) ?? "";
+  if (!/^[A-Za-z0-9_.~-]{1,120}\.js$/.test(script)) return null;
+  const line = frame.location?.lineNumber;
+  const column = frame.location?.columnNumber;
+  const functionName = typeof frame.functionName === "string" && /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(frame.functionName)
+    ? frame.functionName : "anonymous";
+  return Number.isInteger(line) && Number.isInteger(column)
+    ? { script, functionName, line: line + 1, column: column + 1 }
+    : null;
+}
+
+async function beginCaughtRenderCallsiteObservation(page, failures) {
+  const session = await page.context().newCDPSession(page);
+  const scriptUrls = new Map();
+  const pendingResumes = new Set();
+  session.on("Debugger.scriptParsed", (script) => scriptUrls.set(script.scriptId, script.url));
+  session.on("Debugger.paused", (pause) => {
+    try {
+      const errorName = pause.data?.className;
+      if (pause.reason === "exception" && errorName === "TypeError" && failures.caughtRenderCallsites.length < 3) {
+        const frames = pause.callFrames.map((frame) => safeRenderCallsite(frame, scriptUrls))
+          .filter((frame) => frame !== null).slice(0, 5);
+        if (frames.length) failures.caughtRenderCallsites.push({ errorName, frames });
+      }
+    } finally {
+      const resumed = session.send("Debugger.resume").catch(() => {});
+      pendingResumes.add(resumed);
+      void resumed.finally(() => pendingResumes.delete(resumed));
+    }
+  });
+  await session.send("Debugger.enable");
+  await session.send("Debugger.setPauseOnExceptions", { state: "all" });
+  failures.callsiteObserver = "attached";
+  return {
+    stop: async () => {
+      await session.send("Debugger.setPauseOnExceptions", { state: "none" }).catch(() => {});
+      await Promise.all([...pendingResumes]);
+      await session.send("Debugger.disable").catch(() => {});
+      await session.detach().catch(() => {});
+    },
+  };
+}
+
+const card = (kind, id, suit = "♠", rank = "7") => ({ id, kind, suit, rank });
+
+async function seedNormalPlayRoom(request, playerHands, deck = []) {
+  const seeded = await request.post(`${API}/__test/seed-playing-game`, {
+    data: {
+      phase: "play",
+      turnSeat: 0,
+      deck,
+      players: playerHands.map((player, seat) => ({
+        role: ["Lord", "Loyalist", "Rebel", "Renegade"][seat],
+        hero: ["cao-cao", "liu-bei", "sun-quan", "simayi"][seat],
+        hp: 4,
+        maxHp: 4,
+        hand: [],
+        ...player,
+      })),
+    },
+  });
+  expect(seeded.ok()).toBeTruthy();
+  return seeded.json();
+}
+
+async function openPlayer(page, room, index, { trace = true } = {}) {
+  const player = room.players[index];
+  await page.setViewportSize({ width: 440, height: 894 });
+  await page.addInitScript(({ code, token, name, trace }) => {
+    localStorage.setItem("three-realms-session", JSON.stringify({ code, token, name }));
+    if (!trace) {
+      sessionStorage.removeItem("wtk.game-ux-trace.active.v2");
+      sessionStorage.removeItem("wtk.game-ux-trace.document.v2");
+      return;
+    }
+    sessionStorage.setItem("wtk.game-ux-trace.active.v2", "true");
+    sessionStorage.setItem("wtk.game-ux-trace.document.v2", JSON.stringify({
+      schema: "wtk-game-ux-trace", version: 2, startedAt: new Date().toISOString(),
+      traceId: "ux3-hotfix-public-journey", environment: {
+        buildSha: "browser-smoke", userAgent: navigator.userAgent,
+        viewport: { width: 440, height: 894, devicePixelRatio: 1 }, visualViewport: null, reducedMotion: false,
+      }, activeSession: null, droppedEntryCount: 0, entries: [], lifecycleEntries: [],
+    }));
+  }, { code: room.code, token: player.token, name: player.name, trace });
+  await page.goto(`${API}/`);
+  await expect(page.locator(".game-shell")).toBeVisible();
+  await expect(page.locator(".game-shell")).toHaveAttribute("data-current-action-actor-id", room.players[0].id);
+  await expect(page.locator(`.local-player-dock[data-player-anchor="${player.id}"]`)).toBeVisible();
+  if (!trace) {
+    // The app resumes its per-page trace on mount; keep trace persistence disabled for this viewer's gameplay assertions.
+    const traceStorage = await page.evaluate(() => {
+      const traceKeys = new Set([
+        "wtk.game-ux-trace.active.v2",
+        "wtk.game-ux-trace.document.v2",
+        "wtk.attack-dodge-ux-trace.document.v1",
+      ]);
+      const storage = window.sessionStorage;
+      const originalSetItem = Storage.prototype.setItem;
+      for (const key of traceKeys) storage.removeItem(key);
+      Storage.prototype.setItem = function setItem(key, value) {
+        if (this === storage && traceKeys.has(key)) return;
+        originalSetItem.call(this, key, value);
+      };
+      return {
+        active: storage.getItem("wtk.game-ux-trace.active.v2"),
+        document: storage.getItem("wtk.game-ux-trace.document.v2"),
+      };
+    });
+    expect(traceStorage).toEqual({ active: null, document: null });
+  }
+  return player;
+}
+
+function watchRendererFailures(page) {
+  const failures = { pageErrors: 0, pageErrorDetails: [], boundaryErrors: 0, boundaryDetails: [], pendingBoundaryDetails: [],
+    callsiteObserver: "not-attached", caughtRenderCallsites: [] };
+  rendererFailuresByPage.set(page, failures);
+  page.on("pageerror", (error) => {
+    failures.pageErrors += 1;
+    if (failures.pageErrorDetails.length < 3) {
+      const safeMessage = String(error?.message ?? "unknown page error")
+        .replace(/https?:\/\/\S+/g, "[redacted-url]")
+        .replace(/\b[A-Za-z0-9_-]{32,}\b/g, "[redacted-token]")
+        .slice(0, 240);
+      failures.pageErrorDetails.push({ name: String(error?.name ?? "Error").slice(0, 80), message: safeMessage });
+    }
+  });
+  page.on("console", (message) => {
+    if (message.type() !== "error" || !message.text().includes("[GameRoom render failure]")) return;
+    failures.boundaryErrors += 1;
+    const diagnostic = message.args()[1];
+    if (!diagnostic || failures.boundaryDetails.length >= 3) return;
+    failures.pendingBoundaryDetails.push(diagnostic.jsonValue().then((value) => {
+      if (!value || typeof value !== "object") return;
+      failures.boundaryDetails.push({
+        category: value.category === "react-render" ? value.category : null,
+        errorName: typeof value.errorName === "string" ? value.errorName.slice(0, 48) : null,
+        property: typeof value.property === "string" && SAFE_RENDER_PROPERTIES.has(value.property) ? value.property : null,
+        fingerprint: typeof value.fingerprint === "string" && /^[a-f0-9]{8}$/.test(value.fingerprint) ? value.fingerprint : null,
+        phase: typeof value.phase === "string" && /^[A-Za-z_][A-Za-z0-9_-]{0,39}$/.test(value.phase) ? value.phase : null,
+        status: typeof value.status === "string" && /^[A-Za-z_][A-Za-z0-9_-]{0,39}$/.test(value.status) ? value.status : null,
+        currentActionKind: typeof value.currentActionKind === "string" && /^[A-Za-z_][A-Za-z0-9_-]{0,39}$/.test(value.currentActionKind) ? value.currentActionKind : null,
+        requirement: typeof value.requirement === "string" && /^[A-Za-z_][A-Za-z0-9_-]{0,39}$/.test(value.requirement) ? value.requirement : null,
+        revisionFingerprint: typeof value.revisionFingerprint === "string" && /^[a-f0-9]{8}$/.test(value.revisionFingerprint) ? value.revisionFingerprint : null,
+        viewerSeat: Number.isInteger(value.viewerSeat) && value.viewerSeat >= 0 && value.viewerSeat <= 7 ? value.viewerSeat : null,
+        buildSha: typeof value.buildSha === "string" && /^[a-f0-9]{7,40}$/i.test(value.buildSha) ? value.buildSha : null,
+        components: Array.isArray(value.components) ? value.components.slice(0, 12)
+          .filter((entry) => typeof entry === "string" && /^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(entry)) : [],
+      });
+    }).catch(() => {}));
+  });
+  return failures;
+}
+
+async function assertNoRendererFailure(page, failures) {
+  await Promise.all(failures.pendingBoundaryDetails);
+  await expect(page.getByText("GAME SCREEN ERROR", { exact: true })).toHaveCount(0);
+  expect(failures.pageErrors, JSON.stringify(failures.pageErrorDetails)).toBe(0);
+  expect(failures.boundaryErrors, JSON.stringify(failures.boundaryDetails)).toBe(0);
+  const lifecycleFailure = await page.evaluate(() => {
+    try {
+      const trace = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null");
+      return Boolean(trace?.lifecycleEntries?.some((entry) => entry.stage === "game-room-render-failure"));
+    } catch {
+      return true;
+    }
+  });
+  expect(lifecycleFailure).toBe(false);
+}
+
+async function installPrivateResultSeenWriteTracker(page) {
+  await page.evaluate(() => {
+    const prefix = `${encodeURIComponent("wtk:private-acquisition-result:v1")}:`;
+    const storage = window.sessionStorage;
+    const originalSetItem = Storage.prototype.setItem;
+    window.__ux3PrivateResultSeenWrites = [];
+    const trackedSetItem = function (key, value) {
+      if (this === storage && typeof key === "string" && key.startsWith(prefix)) {
+        window.__ux3PrivateResultSeenWrites.push(key);
+      }
+      return originalSetItem.call(this, key, value);
+    };
+    Storage.prototype.setItem = trackedSetItem;
+    window.__ux3RestorePrivateResultSeenWriteTracker = () => {
+      if (Storage.prototype.setItem === trackedSetItem) Storage.prototype.setItem = originalSetItem;
+      delete window.__ux3RestorePrivateResultSeenWriteTracker;
+    };
+  });
+}
+
+async function restorePrivateResultSeenWriteTracker(page) {
+  await page.evaluate(() => window.__ux3RestorePrivateResultSeenWriteTracker?.()).catch(() => {});
+}
+
+async function expectRevealClockStarted(page, journey, eventId) {
+  try {
+    await expect(journey).toHaveAttribute("data-public-card-journey-reveal-started-at", /.+/, { timeout: 15_000 });
+  } catch (error) {
+    const snapshot = await page.evaluate((expectedEventId) => {
+      const table = document.querySelector(".play-table");
+      const card = [...(table?.querySelectorAll(".public-card-journey-card[data-public-card-journey-event-id]") ?? [])]
+        .find((element) => element.getAttribute("data-public-card-journey-event-id") === expectedEventId);
+      const copies = [...document.querySelectorAll("[data-public-card-announcement-event-id]")]
+        .filter((element) => element.getAttribute("data-public-card-announcement-event-id") === expectedEventId);
+      const rect = (element) => {
+        if (!(element instanceof HTMLElement)) return null;
+        const bounds = element.getBoundingClientRect();
+        return [bounds.left, bounds.top, bounds.right, bounds.bottom].map((value) => Math.round(value * 2) / 2);
+      };
+      return {
+        provider: { status: table?.getAttribute("data-public-stage-layout-status") ?? null,
+          phase: table?.getAttribute("data-public-stage-layout-phase") ?? null },
+        journey: card ? { phase: card.getAttribute("data-public-card-journey-phase"),
+          size: card.getAttribute("data-public-card-journey-size"), readiness: card.getAttribute("data-public-card-reveal-readiness"),
+          clockStarted: Boolean(card.getAttribute("data-public-card-journey-reveal-started-at")), rect: rect(card) } : null,
+        h4: copies.map((copy) => ({ owner: copy.getAttribute("data-public-h4-owner"),
+          delivery: copy.getAttribute("data-public-card-announcement-delivery"),
+          visible: getComputedStyle(copy).visibility !== "hidden" && getComputedStyle(copy).display !== "none"
+            && Number(getComputedStyle(copy).opacity) > 0, rect: rect(copy) })),
+      };
+    }, eventId);
+    throw new Error(`Reveal clock did not start: ${JSON.stringify(snapshot)}; ${error.message}`);
+  }
+}
+
+async function captureLiveRevealGeometry(page, eventId, cardId) {
+  let sample = null;
+  try {
+    await expect.poll(async () => {
+      sample = await page.evaluate(({ eventId, cardId }) => {
+        const table = document.querySelector(".play-table");
+        const card = [...(table?.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']") ?? [])]
+          .find((element) => element.getAttribute("data-public-card-journey-event-id") === eventId
+            && element.getAttribute("data-public-card-journey-card-id") === cardId);
+        if (!table || !card) return null;
+        const face = card.querySelector(".played-card");
+        const tableRect = table.getBoundingClientRect();
+        const cardRect = card.getBoundingClientRect();
+        const style = getComputedStyle(card);
+        const faceStyle = face ? getComputedStyle(face) : null;
+        const faceRect = face?.getBoundingClientRect();
+        const scaleX = tableRect.width / table.offsetWidth;
+        const scaleY = tableRect.height / table.offsetHeight;
+        const identity = table.getAttribute("data-public-stage-layout-identity");
+        const primaryIdentity = card.getAttribute("data-public-stage-layout-identity");
+        const visible = style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) > 0
+          && cardRect.width > 0 && cardRect.height > 0 && face && faceStyle?.display !== "none"
+          && faceStyle?.visibility !== "hidden" && Number(faceStyle?.opacity) > 0
+          && faceRect.width > 0 && faceRect.height > 0;
+        const round = (value) => Math.round(value * 2) / 2;
+        return {
+          eventId: card.getAttribute("data-public-card-journey-event-id"),
+          cardId: card.getAttribute("data-public-card-journey-card-id"),
+          phase: card.getAttribute("data-public-card-journey-phase"),
+          clockStarted: Boolean(card.getAttribute("data-public-card-journey-reveal-started-at")),
+          identity, primaryIdentity, visible,
+          tableScale: { x: scaleX, y: scaleY },
+          clientRect: [cardRect.left, cardRect.top, cardRect.right, cardRect.bottom].map(round),
+          localRect: [(cardRect.left - tableRect.left) / scaleX - table.clientLeft,
+            (cardRect.top - tableRect.top) / scaleY - table.clientTop,
+            (cardRect.right - tableRect.left) / scaleX - table.clientLeft,
+            (cardRect.bottom - tableRect.top) / scaleY - table.clientTop].map(round),
+          css: { left: Number.parseFloat(style.left), top: Number.parseFloat(style.top),
+            width: Number.parseFloat(style.width), height: Number.parseFloat(style.height) },
+        };
+      }, { eventId, cardId });
+      return Boolean(sample?.phase === "reveal" && sample.clockStarted && sample.visible
+        && sample.identity && sample.identity === sample.primaryIdentity);
+    }, { timeout: 15_000, intervals: [50, 100, 250, 500], message: "Capture the visible first-paint geometry in its live shared generation" })
+      .toBe(true);
+    return sample;
+  } catch (error) {
+    throw new Error(`No live first-paint geometry was captured: ${JSON.stringify(sample)}; ${error.message}`);
+  }
+}
+
+async function persistedFirstPaintTrace(page, eventId) {
+  let trace = null;
+  try {
+    await expect.poll(async () => {
+      trace = await page.evaluate((expectedEventId) => {
+        const entries = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null")?.entries ?? [];
+        return entries.findLast((entry) => entry.stage === "public-stage-reveal-first-paint"
+          && entry.data?.eventId === expectedEventId && entry.data?.reason === "paint-enabled-clock-started")?.data ?? null;
+      }, eventId);
+      return Boolean(trace);
+    }, { message: "Wait for the exact first-paint entry to reach sessionStorage" }).toBe(true);
+  } catch (error) {
+    throw new Error(`First-paint trace was not persisted for the committed event: ${JSON.stringify({ found: Boolean(trace) })}; ${error.message}`);
+  }
+  return trace;
+}
+
+async function installAttackRevealProofProbe(page) {
+  await page.evaluate(() => {
+    const samples = [];
+    const firstFullSizeRevealByEvent = {};
+    const capture = () => {
+      for (const h4 of document.querySelectorAll("[data-public-h4-event-id]")) {
+        const eventId = h4.getAttribute("data-public-h4-event-id");
+        if (!eventId) continue;
+        const journey = [...document.querySelectorAll(".public-card-journey-card[data-public-card-journey-event-id]")]
+          .find((candidate) => candidate.getAttribute("data-public-card-journey-event-id") === eventId);
+        if (!journey) continue;
+        const h4Rect = h4.getBoundingClientRect();
+        let h4Painted = h4.isConnected && h4.getClientRects().length > 0
+          && h4Rect.width > 0 && h4Rect.height > 0;
+        for (let current = h4; h4Painted && current instanceof HTMLElement; current = current.parentElement) {
+          const style = getComputedStyle(current);
+          h4Painted = style.display !== "none" && style.visibility !== "hidden" && style.visibility !== "collapse"
+            && Number(style.opacity) > 0 && style.contentVisibility !== "hidden";
+        }
+        const cardRect = journey.getBoundingClientRect();
+        const sample = {
+          eventId,
+          phase: journey.getAttribute("data-public-card-journey-phase"),
+          size: journey.getAttribute("data-public-card-journey-size"),
+          readiness: journey.getAttribute("data-public-card-reveal-readiness"),
+          revealStarted: Boolean(journey.getAttribute("data-public-card-journey-reveal-started-at")),
+          width: Math.round(cardRect.width * 10) / 10,
+          height: Math.round(cardRect.height * 10) / 10,
+          h4EventId: h4.getAttribute("data-public-card-announcement-event-id"),
+          h4Owner: h4.getAttribute("data-public-h4-owner"),
+          h4Delivery: h4.getAttribute("data-public-card-announcement-delivery"),
+          h4Painted,
+        };
+        if (!firstFullSizeRevealByEvent[eventId] && sample.phase === "reveal" && sample.size === "reveal"
+          && sample.readiness === "ready" && sample.revealStarted
+          && Math.abs(sample.width - 90) < 1 && Math.abs(sample.height - 135) < 1
+          && sample.h4EventId === eventId && sample.h4Owner === "PublicCardDisplay"
+          && sample.h4Delivery === "VISIBLE" && sample.h4Painted) {
+          firstFullSizeRevealByEvent[eventId] = sample;
+          const eventIds = Object.keys(firstFullSizeRevealByEvent);
+          if (eventIds.length > 16) delete firstFullSizeRevealByEvent[eventIds[0]];
+        }
+        const serialized = JSON.stringify(sample);
+        if (samples.at(-1) !== serialized) samples.push(serialized);
+        if (samples.length > 96) samples.shift();
+      }
+    };
+    const observer = new MutationObserver(capture);
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: [
+      "data-public-card-journey-phase", "data-public-card-journey-size", "data-public-card-reveal-readiness",
+      "data-public-card-journey-reveal-started-at", "data-public-card-announcement-delivery",
+      "data-public-card-announcement-event-id", "data-public-h4-event-id", "data-public-h4-owner",
+    ] });
+    capture();
+    let active = true;
+    let frame = 0;
+    const recordFrame = () => {
+      capture();
+      if (active) frame = window.requestAnimationFrame(recordFrame);
+    };
+    frame = window.requestAnimationFrame(recordFrame);
+    window.__ux3AttackRevealProof = { samples, firstFullSizeRevealByEvent, capture, stop: () => {
+      active = false;
+      window.cancelAnimationFrame(frame);
+      observer.disconnect();
+    } };
+  });
+}
+
+async function assertFirstFullSizeAttackReveal(page, eventId) {
+  let proof = null;
+  try {
+    await expect.poll(async () => {
+      proof = await page.evaluate((expectedEventId) => {
+        window.__ux3AttackRevealProof?.capture?.();
+        const probe = window.__ux3AttackRevealProof;
+        const journey = [...document.querySelectorAll(".public-card-journey-card[data-public-card-journey-event-id]")]
+          .find((candidate) => candidate.getAttribute("data-public-card-journey-event-id") === expectedEventId);
+        const h4 = [...document.querySelectorAll("[data-public-h4-event-id]")]
+          .find((candidate) => candidate.getAttribute("data-public-h4-event-id") === expectedEventId);
+        return {
+          installed: Boolean(probe),
+          firstReveal: probe?.firstFullSizeRevealByEvent?.[expectedEventId] ?? null,
+          matchingSamples: (probe?.samples ?? []).map((sample) => JSON.parse(sample))
+            .filter((sample) => sample.eventId === expectedEventId).slice(-8),
+          currentJourney: journey ? { phase: journey.getAttribute("data-public-card-journey-phase"),
+            size: journey.getAttribute("data-public-card-journey-size"),
+            readiness: journey.getAttribute("data-public-card-reveal-readiness"),
+            revealStarted: journey.getAttribute("data-public-card-journey-reveal-started-at") } : null,
+          currentH4: h4 ? { owner: h4.getAttribute("data-public-h4-owner"),
+            delivery: h4.getAttribute("data-public-card-announcement-delivery") } : null,
+        };
+      }, eventId);
+      return Boolean(proof?.firstReveal);
+    }, { timeout: 20_000, intervals: [50, 100, 250, 500] }).toBe(true);
+  } catch (error) {
+    throw new Error(`The real actor/responder centre reveal was not observed for event ${eventId}: ${JSON.stringify(proof)}; ${error.message}`);
+  }
+}
+
+async function startPacSafeReflowCapture(page, { eventId, cardId, viewerId }) {
+  return page.evaluate(({ eventId, cardId, viewerId }) => {
+    const table = document.querySelector(".play-table");
+    const pac = table?.querySelector("[data-public-activity-chip='true']");
+    if (!table || !pac) throw new Error("PAC safe-reflow capture requires the existing table and PAC");
+    const initialPrimary = [...table.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']")]
+      .find((element) => element.getAttribute("data-public-card-journey-event-id") === eventId
+        && element.getAttribute("data-public-card-journey-card-id") === cardId);
+    if (!initialPrimary) throw new Error("PAC safe-reflow capture requires the matching committed primary card");
+    const rect = (element) => {
+      if (!element) return null;
+      const bounds = element.getBoundingClientRect();
+      const round = (value) => Math.round(value * 100) / 100;
+      return { left: round(bounds.left), top: round(bounds.top), right: round(bounds.right), bottom: round(bounds.bottom),
+        width: round(bounds.width), height: round(bounds.height) };
+    };
+    const generation = (identity) => {
+      if (!identity) return null;
+      try {
+        const parts = JSON.parse(identity);
+        const value = Array.isArray(parts) ? parts[parts.length - 1] : null;
+        return Number.isSafeInteger(value) ? value : null;
+      } catch {
+        return null;
+      }
+    };
+    const snapshot = () => {
+      const primary = [...table.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']")]
+        .find((element) => element.getAttribute("data-public-card-journey-event-id") === eventId
+          && element.getAttribute("data-public-card-journey-card-id") === cardId);
+      const display = primary?.closest(".public-card-display");
+      const announcements = [...table.querySelectorAll("[data-public-card-announcement='true']")]
+        .filter((element) => element.getAttribute("data-public-card-announcement-event-id") === eventId);
+      const h4 = announcements.length === 1 ? announcements[0] : null;
+      const consoleGuidance = document.querySelector(".local-player-dock .console-guidance");
+      const pacRect = rect(pac);
+      const tableRect = rect(table);
+      const consoleRect = rect(consoleGuidance);
+      const scaleX = tableRect && table.offsetWidth ? tableRect.width / table.offsetWidth : null;
+      const scaleY = tableRect && table.offsetHeight ? tableRect.height / table.offsetHeight : null;
+      const localRect = pacRect && tableRect && scaleX && scaleY ? {
+        left: (pacRect.left - tableRect.left) / scaleX - table.clientLeft,
+        top: (pacRect.top - tableRect.top) / scaleY - table.clientTop,
+      } : null;
+      const pacStyle = getComputedStyle(pac);
+      const h4Style = h4 ? getComputedStyle(h4) : null;
+      const tableIdentity = table.getAttribute("data-public-stage-layout-identity");
+      const primaryIdentity = primary?.getAttribute("data-public-stage-layout-identity") ?? null;
+      const pacIdentity = pac.getAttribute("data-public-stage-layout-identity");
+      return {
+        pacLayout: pac.getAttribute("data-public-activity-layout"),
+        pacIdentityPresent: Boolean(pacIdentity), pacIdentityAbsent: pacIdentity === null,
+        pacIdentityMatchesTable: Boolean(pacIdentity && pacIdentity === tableIdentity),
+        pacGeneration: generation(pacIdentity),
+        pacVisible: pacStyle.display !== "none" && pacStyle.visibility !== "hidden"
+          && Number(pacStyle.opacity) > 0 && pacRect?.width > 0 && pacRect?.height > 0,
+        pacSameNode: pac === window.__ux3PacRetainedNode, pacRect, localRect,
+        styled: { left: Number.parseFloat(pac.style.left), top: Number.parseFloat(pac.style.top) },
+        pacTransition: { property: pacStyle.transitionProperty, duration: pacStyle.transitionDuration, delay: pacStyle.transitionDelay },
+        tableStatus: table.getAttribute("data-public-stage-layout-status"),
+        tablePhase: table.getAttribute("data-public-stage-layout-phase"), tableGeneration: generation(tableIdentity),
+        primaryFound: Boolean(primary), primaryMatchesExpected: Boolean(primary),
+        primaryPhase: primary?.getAttribute("data-public-card-journey-phase") ?? null,
+        primaryGeneration: generation(primaryIdentity), primaryRect: rect(primary),
+        tablePrimaryIdentityMatches: Boolean(tableIdentity && tableIdentity === primaryIdentity),
+        tableScopeMatchesDisplayRoot: Boolean(table.dataset.publicStageLayoutScope
+          && table.dataset.publicStageLayoutScope === display?.getAttribute("data-public-card-root-event-id")),
+        viewerMatches: display?.getAttribute("data-public-card-viewer-id") === viewerId
+          && display?.getAttribute("data-public-card-layout-viewer-id") === viewerId,
+        h4Count: announcements.length,
+        h4EventMatches: h4?.getAttribute("data-public-card-announcement-event-id") === eventId,
+        h4Visible: Boolean(h4 && h4Style && h4Style.display !== "none" && h4Style.visibility !== "hidden"
+          && Number(h4Style.opacity) > 0 && rect(h4)?.width > 0 && rect(h4)?.height > 0),
+        h4Rect: rect(h4), tableRect, consoleRect,
+      };
+    };
+    const samples = [];
+    let previous = "";
+    const capture = () => {
+      const sample = snapshot();
+      if (sample.pacLayout !== "shared-safe-reflow") return null;
+      const serialized = JSON.stringify(sample);
+      if (serialized !== previous) {
+        previous = serialized;
+        samples.push(sample);
+        if (samples.length > 6) samples.shift();
+      }
+      return sample;
+    };
+    const observer = new MutationObserver(capture);
+    observer.observe(pac, { attributes: true, attributeFilter: ["data-public-activity-layout", "data-public-stage-layout-identity"] });
+    observer.observe(table, { attributes: true, attributeFilter: ["data-public-stage-layout-identity", "data-public-stage-layout-phase", "data-public-stage-layout-status"] });
+    observer.observe(initialPrimary, { attributes: true, attributeFilter: ["data-public-stage-layout-identity", "data-public-card-journey-phase"] });
+    if (initialPrimary.parentElement) observer.observe(initialPrimary.parentElement, { childList: true });
+    window.__ux3PacSafeReflowCapture = { samples, sample: capture, stop: () => observer.disconnect() };
+    capture();
+  }, { eventId, cardId, viewerId });
+}
+
+async function assertScaledRetainedPacReflow(page, { eventId, publicCardId, viewerId, consoleOffset = -14, expectTrace = true }) {
+  const pac = page.locator(".play-table [data-public-activity-chip='true']");
+  const consoleGuidance = page.locator(".local-player-dock .console-guidance");
+  const originalConsoleTransform = await consoleGuidance.evaluate((element) => element.style.transform);
+  await expect(pac).toBeVisible();
+  expect(await pac.getAttribute("data-public-activity-kind")).not.toBe("turn");
+  await expect(pac).toHaveAttribute("data-public-activity-layout", /^shared-/);
+  await pac.evaluate((chip) => { window.__ux3PacRetainedNode = chip; });
+  await expect.poll(() => page.locator(".play-table").getAttribute("data-public-stage-layout-phase"),
+    { timeout: 15_000 }).toBe("parked");
+  const tableGeometry = await page.evaluate(async (expectedEventId) => {
+    const table = document.querySelector(".play-table");
+    const consoleGuidance = document.querySelector(".local-player-dock .console-guidance");
+    if (!(table instanceof HTMLElement) || !(consoleGuidance instanceof HTMLElement)) throw new Error("PAC reflow anchors are missing");
+    const primary = [...table.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']")]
+      .find((element) => element.getAttribute("data-public-card-journey-event-id") === expectedEventId);
+    if (!(primary instanceof HTMLElement) || primary.dataset.publicCardJourneyPhase !== "parked") {
+      throw new Error("PAC retained reflow requires the actual parked primary event");
+    }
+    table.style.transformOrigin = "top left";
+    table.style.transform = "translate(6px, 4px) scale(0.98)";
+    window.dispatchEvent(new Event("resize"));
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const bounds = table.getBoundingClientRect();
+    return { left: bounds.left, top: bounds.top, scaleX: bounds.width / table.offsetWidth, scaleY: bounds.height / table.offsetHeight };
+  }, eventId);
+  expect(tableGeometry.left).not.toBe(0);
+  expect(tableGeometry.top).not.toBe(0);
+  expect(tableGeometry.scaleX).not.toBeCloseTo(1, 2);
+  expect(tableGeometry.scaleY).not.toBeCloseTo(1, 2);
+  let sharedGeneration = null;
+  try {
+    await expect.poll(async () => {
+      sharedGeneration = await page.evaluate((expectedEventId) => {
+    const table = document.querySelector(".play-table");
+    const primary = [...(table?.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']") ?? [])]
+      .find((element) => element.getAttribute("data-public-card-journey-event-id") === expectedEventId);
+        const pac = table?.querySelector("[data-public-activity-chip='true']");
+        const tableIdentity = table?.getAttribute("data-public-stage-layout-identity");
+        const primaryIdentity = primary?.getAttribute("data-public-stage-layout-identity");
+        const pacIdentity = pac?.getAttribute("data-public-stage-layout-identity");
+        return { status: table?.getAttribute("data-public-stage-layout-status"),
+          phase: table?.getAttribute("data-public-stage-layout-phase"), tableIdentity, primaryIdentity, pacIdentity,
+          primaryEvent: primary?.getAttribute("data-public-card-journey-event-id"),
+          primaryPhase: primary?.getAttribute("data-public-card-journey-phase"),
+          pacLayout: pac?.getAttribute("data-public-activity-layout"),
+          displayRoot: table?.querySelector(".public-card-display")?.getAttribute("data-public-card-root-event-id"),
+          layoutViewerId: table?.querySelector(".public-card-display")?.getAttribute("data-public-card-layout-viewer-id"),
+          coherentGeneration: Boolean(tableIdentity && tableIdentity === primaryIdentity && tableIdentity === pacIdentity) };
+      }, eventId);
+      return sharedGeneration?.status === "shared-parked" && sharedGeneration.phase === "parked"
+        && sharedGeneration.coherentGeneration;
+    }, { timeout: 15_000 }).toBe(true);
+  } catch (error) {
+    throw new Error(`PAC retained-layout generation did not settle coherently: ${JSON.stringify(sharedGeneration)}; ${error.message}`);
+  }
+  await expect(pac).toHaveAttribute("data-public-activity-layout", "shared-parked");
+  await startPacSafeReflowCapture(page, { eventId, cardId: publicCardId, viewerId });
+  const reflowSamples = [];
+  let reflowSample = null;
+  let trace = null;
+  let geometry = null;
+  try {
+    await consoleGuidance.evaluate((consoleElement, offset) => {
+      consoleElement.style.transform = `translateY(${offset}px)`;
+    }, consoleOffset);
+    try {
+      await expect.poll(async () => {
+        const capture = await page.evaluate(() => {
+          const observer = window.__ux3PacSafeReflowCapture;
+          const current = observer?.sample?.() ?? null;
+          return { latest: current ?? observer?.samples.at(-1) ?? null, samples: observer?.samples ?? [] };
+        });
+        reflowSample = capture.latest;
+        reflowSamples.splice(0, reflowSamples.length, ...capture.samples);
+        return reflowSample;
+      }, { timeout: 10_000, intervals: [50, 100, 250, 500],
+        message: "Capture one atomic safe-reflow sample with no shared PAC identity" }).toMatchObject({
+        pacLayout: "shared-safe-reflow",
+        pacIdentityPresent: false,
+        pacIdentityAbsent: true,
+        pacIdentityMatchesTable: false,
+        pacGeneration: null,
+        pacVisible: true,
+        pacSameNode: true,
+        primaryMatchesExpected: true,
+        primaryPhase: "parked",
+        primaryGeneration: expect.any(Number),
+        tablePhase: "parked",
+        tableGeneration: expect.any(Number),
+        tablePrimaryIdentityMatches: true,
+        tableScopeMatchesDisplayRoot: true,
+        viewerMatches: true,
+        h4Count: 1,
+        h4EventMatches: true,
+        h4Visible: true,
+      });
+    } catch (error) {
+      throw new Error(`PAC safe-reflow failed its atomic identity/sample predicate: ${JSON.stringify(reflowSamples)}; ${error.message}`);
+    }
+    if (expectTrace) {
+      let tracePair = null;
+      try {
+        await expect.poll(async () => {
+          tracePair = await page.evaluate((expected) => {
+            const traceDocument = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null");
+            const trace = traceDocument?.entries?.findLast((entry) => entry.stage === "public-activity-shared-transition"
+              && entry.data?.reason === "same-scene-safe-reflow" && entry.data?.eventId === expected.eventId)?.data ?? null;
+            const capture = window.__ux3PacSafeReflowCapture;
+            const current = capture?.sample?.() ?? null;
+            const samples = capture?.samples ?? [];
+            const rect = trace?.rect;
+            const traceRectFinite = Boolean(rect && [rect.left, rect.top, rect.right, rect.bottom].every(Number.isFinite));
+            const candidateSamples = current ? [current] : samples;
+            const comparisons = candidateSamples.map((sample) => {
+              const deltas = traceRectFinite && sample.pacRect ? Object.fromEntries(
+                ["left", "top", "right", "bottom"].map((edge) => [edge, Math.abs(rect[edge] - sample.pacRect[edge])]),
+              ) : null;
+              return { sample, deltas, edgesMatch: Boolean(deltas && Object.values(deltas).every((delta) => delta < 2)) };
+            });
+            const validSample = (sample) => sample?.pacLayout === "shared-safe-reflow" && sample.pacIdentityAbsent
+              && sample.pacVisible && sample.pacSameNode && sample.primaryMatchesExpected
+              && sample.primaryPhase === "parked" && sample.tablePhase === "parked"
+              && sample.tablePrimaryIdentityMatches && sample.tableScopeMatchesDisplayRoot && sample.viewerMatches
+              && sample.h4Count === 1 && sample.h4EventMatches && sample.h4Visible;
+            const aligned = comparisons.find((comparison) => comparison.edgesMatch && validSample(comparison.sample)) ?? null;
+            const validTrace = trace?.reason === "same-scene-safe-reflow" && trace.eventId === expected.eventId
+              && trace.publicCardId === expected.cardId && trace.viewerId === expected.viewerId;
+            return { trace, sample: aligned?.sample ?? current ?? samples.at(-1) ?? null,
+              comparisons: comparisons.map(({ sample, deltas, edgesMatch }) => ({
+                pacLayout: sample.pacLayout, tableGeneration: sample.tableGeneration,
+                primaryGeneration: sample.primaryGeneration, pacRect: sample.pacRect, pacTransition: sample.pacTransition,
+                pacIdentityAbsent: sample.pacIdentityAbsent, pacVisible: sample.pacVisible, pacSameNode: sample.pacSameNode,
+                primaryPhase: sample.primaryPhase, primaryMatchesExpected: sample.primaryMatchesExpected,
+                tablePhase: sample.tablePhase, tablePrimaryIdentityMatches: sample.tablePrimaryIdentityMatches,
+                tableScopeMatchesDisplayRoot: sample.tableScopeMatchesDisplayRoot, viewerMatches: sample.viewerMatches,
+                h4Count: sample.h4Count, h4EventMatches: sample.h4EventMatches, h4Visible: sample.h4Visible,
+                deltas, edgesMatch,
+              })),
+              matches: Boolean(validTrace && traceRectFinite && aligned && validSample(aligned.sample)) };
+          }, { eventId, cardId: publicCardId, viewerId });
+          if (tracePair?.sample) {
+            reflowSample = tracePair.sample;
+            reflowSamples.splice(0, reflowSamples.length, ...tracePair.comparisons.map(({ pacRect, tableGeneration, primaryGeneration }) => ({
+              pacRect, tableGeneration, primaryGeneration,
+            })));
+          }
+          return tracePair?.matches === true;
+        }, { timeout: 5_000, intervals: [50, 100, 250, 500], message: "Same-event PAC trace and safe-reflow DOM geometry agree" }).toBe(true);
+        trace = tracePair.trace;
+      } catch (error) {
+        throw new Error(`PAC safe-reflow trace/DOM evidence did not converge: ${JSON.stringify(tracePair)}; ${error.message}`);
+      }
+    } else {
+      expect(await page.evaluate(() => sessionStorage.getItem("wtk.game-ux-trace.document.v2"))).toBeNull();
+    }
+    geometry = {
+      sameNode: reflowSample.pacSameNode,
+      client: reflowSample.pacRect,
+      local: reflowSample.localRect,
+      styled: reflowSample.styled,
+    };
+    expect(geometry.sameNode, JSON.stringify(geometry)).toBe(true);
+    expect(Math.abs(geometry.client.bottom - reflowSample.consoleRect.top)).toBeLessThan(2);
+    if (expectTrace) expect(trace?.rect).toMatchObject({ left: expect.any(Number), top: expect.any(Number), right: expect.any(Number), bottom: expect.any(Number) });
+    expect(Math.abs(geometry.local.left - geometry.styled.left)).toBeLessThan(2);
+    expect(Math.abs(geometry.local.top - geometry.styled.top)).toBeLessThan(2);
+  } finally {
+    await page.evaluate(() => {
+      window.__ux3PacSafeReflowCapture?.stop();
+      delete window.__ux3PacSafeReflowCapture;
+    });
+    await consoleGuidance.evaluate((element, transform) => { element.style.transform = transform; }, originalConsoleTransform);
+  }
+  await expect(pac).toHaveAttribute("data-public-activity-layout", "shared-parked", { timeout: 10_000 });
+  await assertCurrentPacGeneration(page, { eventId, cardId: publicCardId, phase: "parked", viewerId });
+  return { tableGeometry, geometry, trace, reflowSample };
+}
+
+async function assertCurrentPacGeneration(page, { eventId, cardId, phase, viewerId }) {
+  const transitions = [];
+  let previous = "";
+  try {
+    await expect.poll(async () => {
+      const sample = await page.evaluate(({ eventId, cardId, phase, viewerId }) => {
+        const table = document.querySelector(".play-table");
+        const primary = [...(table?.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']") ?? [])]
+          .find((element) => element.getAttribute("data-public-card-journey-event-id") === eventId
+            && element.getAttribute("data-public-card-journey-card-id") === cardId);
+        const display = primary?.closest(".public-card-display");
+        const pac = table?.querySelector("[data-public-activity-chip='true']");
+        const rect = pac?.getBoundingClientRect();
+        const style = pac ? getComputedStyle(pac) : null;
+        const pacVisible = Boolean(pac && rect && style && style.display !== "none" && style.visibility !== "hidden"
+          && Number(style.opacity) > 0 && rect.width > 0 && rect.height > 0);
+        const tableIdentity = table?.getAttribute("data-public-stage-layout-identity") ?? null;
+        const primaryIdentity = primary?.getAttribute("data-public-stage-layout-identity") ?? null;
+        const pacIdentity = pac?.getAttribute("data-public-stage-layout-identity") ?? null;
+        const currentViewerId = display?.getAttribute("data-public-card-viewer-id") ?? null;
+        const layoutViewerId = display?.getAttribute("data-public-card-layout-viewer-id") ?? null;
+        const scopeId = display?.getAttribute("data-public-card-root-event-id") ?? null;
+        const tableScope = table?.getAttribute("data-public-stage-layout-scope") ?? null;
+        return {
+          table: { scopeId: tableScope, status: table?.getAttribute("data-public-stage-layout-status") ?? null,
+            phase: table?.getAttribute("data-public-stage-layout-phase") ?? null, identity: tableIdentity },
+          primary: { scopeId, viewerId: currentViewerId, layoutViewerId,
+            eventId: primary?.getAttribute("data-public-card-journey-event-id") ?? null,
+            cardId: primary?.getAttribute("data-public-card-journey-card-id") ?? null,
+            phase: primary?.getAttribute("data-public-card-journey-phase") ?? null, identity: primaryIdentity },
+          pac: { layout: pac?.getAttribute("data-public-activity-layout") ?? null,
+            identity: pacIdentity, visible: pacVisible },
+          coherent: Boolean(tableIdentity && tableIdentity === primaryIdentity && tableIdentity === pacIdentity
+            && tableScope && tableScope === scopeId
+            && primary?.getAttribute("data-public-card-journey-event-id") === eventId
+            && primary?.getAttribute("data-public-card-journey-card-id") === cardId
+            && primary?.getAttribute("data-public-card-journey-phase") === phase
+            && table?.getAttribute("data-public-stage-layout-phase") === phase
+            && table?.getAttribute("data-public-stage-layout-status") === `shared-${phase}`
+            && pac?.getAttribute("data-public-activity-layout") === `shared-${phase}`
+            && currentViewerId === viewerId && layoutViewerId === viewerId && pacVisible),
+        };
+      }, { eventId, cardId, phase, viewerId });
+      const serialized = JSON.stringify(sample);
+      if (serialized !== previous) {
+        previous = serialized;
+        transitions.push(sample);
+        if (transitions.length > 6) transitions.shift();
+      }
+      return sample.coherent;
+    }, { message: "Current table, primary and visible PAC must share one live event/phase generation" }).toBe(true);
+  } catch (error) {
+    throw new Error(`PAC generation did not converge to a current shared sample: ${JSON.stringify(transitions)}; ${error.message}`);
+  }
+}
+
+async function stateFor(request, room, player) {
+  const response = await request.get(`${API}/api/rooms?code=${room.code}&token=${player.token}`);
+  expect(response.ok()).toBeTruthy();
+  return response.json();
+}
+
+async function assertCommittedPhysicalJourney(page, event, physicalCard, actorName, { announcementActorName = actorName } = {}) {
+  const journey = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${event.id}"][data-public-card-journey-card-id="${physicalCard.id}"]`);
+  try {
+    await expect(journey).toHaveCount(1, { timeout: 20_000 });
+  } catch (error) {
+    const diagnostic = await page.evaluate(({ eventId, cardId }) => {
+      const table = document.querySelector(".play-table");
+      const shell = document.querySelector(".game-shell");
+      const appRoots = [...document.body.children].slice(0, 5).map((node) => ({
+        tag: node.tagName.toLowerCase(), id: node.id || null,
+        className: typeof node.className === "string" ? node.className.slice(0, 120) : null,
+      }));
+      const alerts = [...document.querySelectorAll('[role="alert"]')].slice(0, 4).map((node) => ({
+        tag: node.tagName.toLowerCase(), role: node.getAttribute("role"),
+        className: typeof node.className === "string" ? node.className.slice(0, 120) : null,
+        textLength: node.textContent?.length ?? 0,
+      }));
+      let sessionPresent = null;
+      try { sessionPresent = Boolean(localStorage.getItem("three-realms-session")); } catch { sessionPresent = null; }
+      let entries = [];
+      try {
+        const traceDocument = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null");
+        entries = Array.isArray(traceDocument?.entries) ? traceDocument.entries : [];
+      } catch { entries = []; }
+      const pipeline = entries.findLast((entry) => entry.stage === "pipeline-state")?.data ?? null;
+      const journeys = [...(table?.querySelectorAll(".public-card-journey-card") ?? [])].slice(-12).map((node) => ({
+        eventId: node.getAttribute("data-public-card-journey-event-id"),
+        cardId: node.getAttribute("data-public-card-journey-card-id"),
+        cardIds: node.getAttribute("data-public-card-journey-card-ids"),
+        phase: node.getAttribute("data-public-card-journey-phase"),
+        role: node.getAttribute("data-public-card-journey-role"),
+        primary: node.getAttribute("data-public-card-primary-card") === "true",
+      }));
+      const h4 = [...(table?.querySelectorAll("[data-public-card-announcement-event-id]") ?? [])]
+        .filter((node) => node.getAttribute("data-public-card-announcement-event-id") === eventId)
+        .map((node) => ({ delivery: node.getAttribute("data-public-card-announcement-delivery"),
+          visible: node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden" }));
+      return {
+        expected: { eventId, cardId },
+        page: { path: location.pathname, readyState: document.readyState,
+          gameShellPresent: Boolean(shell), gameShellCount: document.querySelectorAll(".game-shell").length,
+          gameShellClass: shell?.className ?? null,
+          gameShellStatus: shell?.getAttribute("data-room-status") ?? shell?.getAttribute("data-status") ?? null,
+          currentActionActorPresent: Boolean(shell?.getAttribute("data-current-action-actor-id")),
+          sessionPresent, appRoots, alerts },
+        table: table ? { scope: table.getAttribute("data-public-stage-layout-scope"),
+          phase: table.getAttribute("data-public-stage-layout-phase"), status: table.getAttribute("data-public-stage-layout-status"),
+          identity: table.getAttribute("data-public-stage-layout-identity") } : null,
+        journeys, h4,
+        renderWindowObservation: window.__ux3RenderWindowObservation?.read?.() ?? [],
+        pipeline: pipeline ? {
+          currentAction: pipeline.currentAction,
+          interaction: pipeline.presentation?.interaction ?? null,
+          validatedTimelineEvents: pipeline.presentation?.validatedTimelineEvents ?? [],
+          publicCardDisplay: pipeline.publicCardDisplay ? {
+            eventId: pipeline.publicCardDisplay.eventId, publicCardId: pipeline.publicCardDisplay.publicCardId,
+            rootEventId: pipeline.publicCardDisplay.rootEventId, rootCardId: pipeline.publicCardDisplay.rootCardId,
+            candidateRendererKind: pipeline.publicCardDisplay.candidateRendererKind,
+            candidateMotionType: pipeline.publicCardDisplay.candidateMotionType,
+            enabled: pipeline.publicCardDisplay.enabled, ready: pipeline.publicCardDisplay.ready,
+            responseEvents: pipeline.publicCardDisplay.responseEvents,
+            journeyOwnership: pipeline.publicCardDisplay.journeyOwnership,
+          } : null,
+        } : null,
+      };
+    }, { eventId: event.id, cardId: physicalCard.id }).catch((diagnosticError) => ({ diagnosticReadError: diagnosticError.name ?? "Error" }));
+    const rendererFailures = rendererFailuresByPage.get(page);
+    if (rendererFailures) {
+      await Promise.all(rendererFailures.pendingBoundaryDetails);
+      diagnostic.rendererFailures = {
+        pageErrorCount: rendererFailures.pageErrors,
+        pageErrors: rendererFailures.pageErrorDetails.map(({ name, message }) => ({
+          name,
+          kind: /network|fetch|connection|proxyworker/i.test(message) ? "network"
+            : /undefined|null|cannot read|not a function/i.test(message) ? "runtime-value"
+              : /render|react|component/i.test(message) ? "render" : "other",
+        })),
+        boundaryErrorCount: rendererFailures.boundaryErrors,
+        boundaries: rendererFailures.boundaryDetails,
+        callsiteObserver: rendererFailures.callsiteObserver,
+        caughtRenderCallsites: rendererFailures.caughtRenderCallsites,
+      };
+    }
+    throw new Error(`Committed public Journey was not rendered: ${JSON.stringify(diagnostic)}; ${error.message}`);
+  }
+  await expect(journey).toBeVisible();
+  const effectFrame = journey.locator(".public-card-effect-frame-panel");
+  if (await effectFrame.count()) {
+    const framedPhysicalFace = effectFrame.locator(`.public-card-effect-frame-material [data-public-card-effect-frame-card-id="${physicalCard.id}"]`);
+    await expect(framedPhysicalFace).toHaveCount(1);
+    await expect(framedPhysicalFace).toBeVisible();
+  } else {
+    const journeyFace = journey.locator(":scope > .played-card, :scope > .public-card-duel-physical-group > .public-card-duel-physical-face > .played-card");
+    await expect(journeyFace).toHaveCount(1);
+    await expect(journeyFace).toBeVisible();
+  }
+  const h4 = page.locator(`[data-public-card-announcement-event-id="${event.id}"]`);
+  await expect(h4).toHaveCount(1, { timeout: 20_000 });
+  try {
+    await expect(h4).toHaveAttribute("data-public-card-announcement-delivery", "VISIBLE", { timeout: 10_000 });
+    await expect(h4).toBeVisible();
+  } catch (error) {
+    const diagnostic = await page.evaluate((eventId) => {
+      const table = document.querySelector(".play-table");
+      const journey = [...(table?.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']") ?? [])]
+        .find((element) => element.getAttribute("data-public-card-journey-event-id") === eventId);
+      const h4Copies = [...document.querySelectorAll("[data-public-card-announcement-event-id]")]
+        .filter((element) => element.getAttribute("data-public-card-announcement-event-id") === eventId);
+      const trace = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null");
+      return {
+        table: table ? { status: table.getAttribute("data-public-stage-layout-status"),
+          phase: table.getAttribute("data-public-stage-layout-phase"),
+          identity: table.getAttribute("data-public-stage-layout-identity") } : null,
+        journey: journey ? {
+          phase: journey.getAttribute("data-public-card-journey-phase"),
+          layoutPending: journey.getAttribute("data-public-card-journey-layout-pending"),
+          identity: journey.getAttribute("data-public-stage-layout-identity"),
+          revealStarted: Boolean(journey.getAttribute("data-public-card-journey-reveal-started-at")),
+          client: (() => { const rect = journey.getBoundingClientRect(); return [rect.left, rect.top, rect.right, rect.bottom]; })(),
+        } : null,
+        h4Copies: h4Copies.slice(0, 2).map((copy) => ({
+          delivery: copy.getAttribute("data-public-card-announcement-delivery"),
+          owner: copy.getAttribute("data-public-h4-owner"),
+          visible: copy.isConnected && copy.getClientRects().length > 0 && getComputedStyle(copy).visibility !== "hidden",
+        })),
+        revealFailures: trace?.entries?.filter((entry) => entry.stage === "public-stage-reveal-first-paint"
+          && entry.data?.eventId === eventId).slice(-4).map((entry) => ({
+            reason: entry.data?.reason ?? null,
+            h4Visible: entry.data?.h4Visible ?? null,
+            timerStatus: entry.data?.timerStatus ?? null,
+          })) ?? [],
+      };
+    }, event.id);
+    diagnostic.pageErrors = rendererFailuresByPage.get(page)?.pageErrorDetails ?? [];
+    throw new Error(`Physical Journey H4 did not reach visible delivery: ${JSON.stringify(diagnostic)}; ${error.message}`);
+  }
+  await expect(h4).toContainText(announcementActorName);
+  await expect(page.locator(`[data-public-h4-event-id="${event.id}"]`)).toBeVisible();
+  return journey;
+}
+
+async function postAcceptedAction(request, room, player, action) {
+  const response = await request.post(`${API}/api/rooms`, {
+    data: { ...action, code: room.code, token: player.token },
+  });
+  if (!response.ok()) {
+    const payload = await response.json().catch(() => null);
+    const message = typeof payload?.error === "string" ? payload.error : "No safe server error message was returned.";
+    throw new Error(`Authoritative ${action.action ?? "action"} POST failed with HTTP ${response.status()}: ${message}`);
+  }
+  return response.json();
+}
+
+async function settleNegationWindow(request, room, actingPlayer, windowId) {
+  const held = await request.post(`${API}/__test/negation-window-clock`, {
+    data: { code: room.code, windowId, mode: "expire" },
+  });
+  expect(held.ok()).toBeTruthy();
+  await postAcceptedAction(request, room, actingPlayer, { action: "advance_timers" });
+}
 
 test("a committed public draw is rendered as exactly one visible React H4 for every player", async ({ page, request }) => {
   const drawnCards = [
@@ -99,6 +1066,97 @@ test("a committed public draw is rendered as exactly one visible React H4 for ev
   expect(new Set(viewerCopies).size, "actor and three observers receive identical public H4 copy").toBe(1);
 });
 
+test("real Duel response keeps PAC safe through scaled same-scene reflow", async ({ page, browser, request }) => {
+  test.setTimeout(75_000);
+  const duel = card("Duel", "ux3-hotfix-pac-duel", "♣", "A");
+  const targetAttack = card("Attack", "ux3-hotfix-pac-target-attack", "♥", "8");
+  const room = await seedNormalPlayRoom(request, [
+    { name: "PAC DUEL OWNER", hand: [duel] },
+    { name: "PAC DUEL TARGET", hand: [targetAttack] },
+    { name: "PAC DUEL THIRD", hand: [] },
+    { name: "PAC DUEL OBSERVER", hand: [] },
+  ]);
+  const observerPage = await browser.newPage();
+  const ownerFailures = watchRendererFailures(page);
+  const observerFailures = watchRendererFailures(observerPage);
+  let ownerCallsiteObservation = null;
+  try {
+    const owner = await openPlayer(page, room, 0);
+    const observer = await openPlayer(observerPage, room, 3, { trace: false });
+    await Promise.all([beginRenderWindowObservation(page), beginRenderWindowObservation(observerPage)]);
+    const played = await postAcceptedAction(request, room, owner, { action: "play_card", cardId: duel.id, targetId: room.players[1].id });
+    const event = played.room.timeline.find((entry) => entry.type === "card" && entry.card?.id === duel.id);
+    expect(event).toBeTruthy();
+    const committedAction = played.room.currentAction;
+    const committedActorSeat = room.players.findIndex((player) => player.id === committedAction?.actorId);
+    expect(committedAction?.kind).toBe("response");
+    expect(committedActorSeat).toBeGreaterThanOrEqual(0);
+    if (committedAction.negationWindowId) {
+      await settleNegationWindow(request, room, owner, committedAction.negationWindowId);
+    }
+    const targetResponse = await stateFor(request, room, room.players[1]);
+    expect(targetResponse.currentAction).toMatchObject({ kind: "response", actorId: room.players[1].id });
+    expect(targetResponse.currentAction.legalActions).toContain("respond");
+    expect(targetResponse.currentAction.options.find((option) => option.providerId === "card")?.selection?.eligibleCardIds)
+      .toContain(targetAttack.id);
+    const journey = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${event.id}"][data-public-card-journey-card-id="${duel.id}"]`);
+    await expect(journey).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+    const ownerReflow = await assertScaledRetainedPacReflow(page, {
+      eventId: event.id, publicCardId: duel.id, viewerId: owner.id,
+    });
+    expect(ownerReflow.trace.reason).toBe("same-scene-safe-reflow");
+    const observerReflow = await assertScaledRetainedPacReflow(observerPage, {
+      eventId: event.id, publicCardId: duel.id, viewerId: observer.id, expectTrace: false,
+    });
+    expect(observerReflow.trace).toBeNull();
+    await assertCommittedPhysicalJourney(page, event, duel, owner.name);
+    await assertCommittedPhysicalJourney(observerPage, event, duel, owner.name);
+    ownerCallsiteObservation = await beginCaughtRenderCallsiteObservation(page, ownerFailures);
+    const answered = await postAcceptedAction(request, room, room.players[1], {
+      action: "respond", providerId: "card", cardId: targetAttack.id,
+    });
+    const attackEvent = answered.room.timeline.find((entry) => entry.type === "card" && entry.card?.id === targetAttack.id);
+    expect(attackEvent).toBeTruthy();
+    const attackResponseProof = answered.room.presentationSnapshot?.duelExchange?.responses
+      .find((response) => response.responseEventId === attackEvent.id);
+    expect(attackResponseProof).toMatchObject({
+      responseEventId: attackEvent.id,
+      responseResolutionId: attackEvent.resolutionId,
+      responseCardKind: "Attack",
+    });
+    expect(attackResponseProof).not.toHaveProperty("responseCardIds");
+    expect(attackEvent.card).toMatchObject({ id: targetAttack.id, kind: "Attack" });
+    await assertCommittedPhysicalJourney(page, attackEvent, targetAttack, room.players[1].name);
+    await assertCommittedPhysicalJourney(observerPage, attackEvent, targetAttack, room.players[1].name);
+    const ownerResponse = await stateFor(request, room, owner);
+    expect(ownerResponse.currentAction).toMatchObject({ kind: "response", actorId: owner.id, requirement: "attack" });
+    expect(ownerResponse.currentAction.legalActions).toContain("decline_response");
+    await postAcceptedAction(request, room, owner, { action: "decline_response" });
+    const damageTrigger = await stateFor(request, room, owner);
+    expect(damageTrigger.currentAction).toMatchObject({
+      kind: "trigger",
+      actorId: owner.id,
+      triggerEvent: "damage_suffered",
+    });
+    expect(damageTrigger.currentAction.triggerOptions.map((option) => option.effectId)).toContain("cao_cao_jianxiong");
+    const resolvedDamageTrigger = await postAcceptedAction(request, room, owner, {
+      action: "trigger", providerId: "cao_cao_jianxiong",
+    });
+    expect(resolvedDamageTrigger.room.myHand.map((heldCard) => heldCard.id)).toContain(duel.id);
+    const continued = await stateFor(request, room, owner);
+    expect(continued.currentAction.actorId).toBe(owner.id);
+    expect(continued.currentAction.legalActions).toContain("end_turn");
+    const ended = await postAcceptedAction(request, room, owner, { action: "end_turn" });
+    expect(ended.room.turnSeat).toBe(1);
+    await assertNoRendererFailure(page, ownerFailures);
+    await assertNoRendererFailure(observerPage, observerFailures);
+  } finally {
+    await ownerCallsiteObservation?.stop?.();
+    await Promise.all([stopRenderWindowObservation(page), stopRenderWindowObservation(observerPage)]);
+    await observerPage.close();
+  }
+});
+
 test("a committed non-damage Hero HP loss is rendered as exactly one visible React H4", async ({ page, request }) => {
   const attack = { id: "h4-pan-feng-attack", kind: "Attack", suit: "♠", rank: "7" };
   const targetSecret = { id: "h4-pan-feng-target-secret", kind: "Peach", suit: "♥", rank: "8" };
@@ -163,5 +1221,571 @@ test("a committed non-damage Hero HP loss is rendered as exactly one visible Rea
   await expect(page.locator('[data-public-card-announcement="true"]:visible')).toHaveCount(1);
   for (const secretCard of [targetSecret, otherSecret]) {
     await expect(page.locator(".game-shell")).not.toContainText(secretCard.id);
+  }
+});
+
+test("real Attack and Dodge keep the committed physical Journey rendered for actor and responder", async ({ page, browser, request }) => {
+  test.setTimeout(75_000);
+  const attack = card("Attack", "ux3-hotfix-attack", "♠", "7");
+  const dodge = card("Dodge", "ux3-hotfix-dodge", "♥", "8");
+  const room = await seedNormalPlayRoom(request, [
+    { name: "HOTFIX ATTACKER", hand: [attack] },
+    { name: "HOTFIX DEFENDER", hand: [dodge] },
+    { name: "HOTFIX THIRD", hand: [] },
+    { name: "HOTFIX FOURTH", hand: [] },
+  ]);
+  const defenderPage = await browser.newPage();
+  const attackerFailures = watchRendererFailures(page);
+  const defenderFailures = watchRendererFailures(defenderPage);
+  try {
+    const attacker = await openPlayer(page, room, 0);
+    const defender = await openPlayer(defenderPage, room, 1, { trace: false });
+    await Promise.all([installAttackRevealProofProbe(page), installAttackRevealProofProbe(defenderPage)]);
+    const attackerDock = page.locator(`.local-player-dock[data-player-anchor="${attacker.id}"]`);
+    const attackCard = attackerDock.locator(`[data-hand-card-id="${attack.id}"] .game-card`);
+    await expect(attackCard).toBeEnabled();
+    await attackCard.click();
+    await page.getByRole("button", { name: `Select ${defender.name}`, exact: true }).click({ position: { x: 8, y: 8 } });
+    const confirmAttack = attackerDock.locator('[data-console-surface="local-operation"] button.primary');
+    await expect(confirmAttack).toBeEnabled();
+    const attackSubmission = page.waitForResponse((response) => response.url() === `${API}/api/rooms`
+      && response.request().method() === "POST"
+      && response.request().postDataJSON()?.action === "play_card"
+      && response.request().postDataJSON()?.cardId === attack.id);
+    await confirmAttack.click();
+    const attackResponse = await attackSubmission;
+    expect(attackResponse.ok()).toBeTruthy();
+    expect(attackResponse.request().postDataJSON()).toMatchObject({
+      action: "play_card", code: room.code, token: attacker.token, cardId: attack.id, targetId: defender.id,
+    });
+    const played = await attackResponse.json();
+    const rootEvent = played.room.timeline.find((event) => event.type === "card" && event.card?.id === attack.id);
+    expect(rootEvent).toBeTruthy();
+    await Promise.all([assertFirstFullSizeAttackReveal(page, rootEvent.id),
+      assertFirstFullSizeAttackReveal(defenderPage, rootEvent.id)]);
+    await assertCommittedPhysicalJourney(page, rootEvent, attack, attacker.name);
+    await assertCommittedPhysicalJourney(defenderPage, rootEvent, attack, attacker.name);
+    await assertNoRendererFailure(page, attackerFailures);
+    await assertNoRendererFailure(defenderPage, defenderFailures);
+
+    for (const viewer of [page, defenderPage]) {
+      const journey = viewer.locator(`.public-card-journey-card[data-public-card-journey-event-id="${rootEvent.id}"][data-public-card-journey-card-id="${attack.id}"]`);
+      await expect(journey).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+      const pac = viewer.locator(".play-table [data-public-activity-chip='true']");
+      await expect(pac).toBeVisible();
+      expect(await pac.getAttribute("data-public-activity-kind")).not.toBe("turn");
+      await assertCurrentPacGeneration(viewer, { eventId: rootEvent.id, cardId: attack.id, phase: "parked",
+        viewerId: viewer === page ? attacker.id : defender.id });
+    }
+    const defenderState = await stateFor(request, room, defender);
+    expect(defenderState.currentAction.legalActions).toContain("respond");
+    const answered = await postAcceptedAction(request, room, defender, { action: "respond", providerId: "card", cardId: dodge.id });
+    const responseEvent = answered.room.timeline.find((event) => event.type === "card" && event.card?.id === dodge.id);
+    expect(responseEvent).toBeTruthy();
+    await Promise.all([assertFirstFullSizeAttackReveal(page, responseEvent.id),
+      assertFirstFullSizeAttackReveal(defenderPage, responseEvent.id)]);
+    for (const viewer of [page, defenderPage]) {
+      const responseJourney = viewer.locator(`.public-card-journey-card[data-public-card-journey-event-id="${responseEvent.id}"][data-public-card-journey-card-id="${dodge.id}"]`);
+      await expect(responseJourney).toHaveCount(1, { timeout: 20_000 });
+      await expect(responseJourney.locator(".played-card")).toBeVisible();
+      await assertNoRendererFailure(viewer, viewer === page ? attackerFailures : defenderFailures);
+    }
+    const afterDodge = await stateFor(request, room, attacker);
+    expect(afterDodge.currentAction.actorId).toBe(attacker.id);
+    expect(afterDodge.currentAction.legalActions).toContain("end_turn");
+    const ended = await postAcceptedAction(request, room, attacker, { action: "end_turn" });
+    expect(ended.room.turnSeat).toBe(1);
+    expect(await defenderPage.evaluate(() => sessionStorage.getItem("wtk.game-ux-trace.document.v2"))).toBeNull();
+  } finally {
+    await Promise.all([page.evaluate(() => window.__ux3AttackRevealProof?.stop?.()).catch(() => {}),
+      defenderPage.evaluate(() => window.__ux3AttackRevealProof?.stop?.()).catch(() => {})]);
+    await defenderPage.close();
+  }
+});
+
+test("real DrawTwo and Negation keep the public physical Journey and H4 through response resolution", async ({ page, browser, request }) => {
+  test.setTimeout(90_000);
+  const drawTwo = card("DrawTwo", "ux3-hotfix-draw-two", "♦", "Q");
+  const negation = card("Negation", "ux3-hotfix-negation", "♣", "2");
+  const room = await seedNormalPlayRoom(request, [
+    { name: "HOTFIX DRAWER", hand: [drawTwo] },
+    { name: "HOTFIX NEGATOR", hand: [negation] },
+    { name: "HOTFIX PASSER", hand: [] },
+    { name: "HOTFIX OBSERVER", hand: [] },
+  ], [card("Attack", "ux3-hotfix-draw-pile-a"), card("Dodge", "ux3-hotfix-draw-pile-b", "♥")]);
+  const observerPage = await browser.newPage();
+  const sourceFailures = watchRendererFailures(page);
+  const observerFailures = watchRendererFailures(observerPage);
+  try {
+    const source = await openPlayer(page, room, 0);
+    const negator = room.players[1];
+    const passer = room.players[2];
+    const observer = await openPlayer(observerPage, room, 3, { trace: false });
+    const played = await postAcceptedAction(request, room, source, { action: "play_card", cardId: drawTwo.id });
+    const rootEvent = played.room.timeline.find((event) => event.type === "card" && event.card?.id === drawTwo.id);
+    const rootWindowId = played.room.currentAction?.negationWindowId;
+    expect(rootEvent).toBeTruthy();
+    expect(rootWindowId).toBeTruthy();
+    const heldRootWindow = await request.post(`${API}/__test/negation-window-clock`, {
+      data: { code: room.code, windowId: rootWindowId, mode: "hold" },
+    });
+    expect(heldRootWindow.ok()).toBeTruthy();
+    const rootJourney = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${rootEvent.id}"][data-public-card-journey-card-id="${drawTwo.id}"]`);
+    await expect(rootJourney).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+    await assertNoRendererFailure(observerPage, observerFailures);
+    await assertNoRendererFailure(page, sourceFailures);
+    await assertCommittedPhysicalJourney(page, rootEvent, drawTwo, source.name);
+    await assertCommittedPhysicalJourney(observerPage, rootEvent, drawTwo, source.name);
+    await Promise.all([assertCurrentPacGeneration(page, { eventId: rootEvent.id, cardId: drawTwo.id, phase: "parked", viewerId: source.id }),
+      assertCurrentPacGeneration(observerPage, { eventId: rootEvent.id, cardId: drawTwo.id, phase: "parked", viewerId: observer.id })]);
+
+    const passState = await stateFor(request, room, passer);
+    expect(passState.currentAction.legalActions).toContain("decline_response");
+    expect(passState.currentAction.negationWindowId).toBe(rootWindowId);
+    await postAcceptedAction(request, room, passer, {
+      action: "decline_response", context: { windowId: passState.currentAction.negationWindowId },
+    });
+    const negatorState = await stateFor(request, room, negator);
+    expect(negatorState.currentAction.actorId).toBe(negator.id);
+    expect(negatorState.currentAction.options).toContainEqual(expect.objectContaining({ providerId: "negation_card" }));
+    const answered = await postAcceptedAction(request, room, negator, {
+      action: "respond", providerId: "negation_card", cardId: negation.id,
+      context: { windowId: negatorState.currentAction.negationWindowId },
+    });
+    expect(answered.room.pendingNegation?.submitted).toBe(true);
+    await settleNegationWindow(request, room, source, rootWindowId);
+
+    const counterState = await stateFor(request, room, observer);
+    const counterWindowId = counterState.currentAction?.negationWindowId;
+    expect(counterWindowId).toBeTruthy();
+    const heldCounterWindow = await request.post(`${API}/__test/negation-window-clock`, {
+      data: { code: room.code, windowId: counterWindowId, mode: "hold" },
+    });
+    expect(heldCounterWindow.ok()).toBeTruthy();
+    const negationEvent = counterState.timeline.find((event) => event.type === "card" && event.card?.id === negation.id);
+    expect(negationEvent).toBeTruthy();
+    await assertCommittedPhysicalJourney(page, negationEvent, negation, negator.name, { announcementActorName: source.name });
+    await assertCommittedPhysicalJourney(observerPage, negationEvent, negation, negator.name, { announcementActorName: source.name });
+    await assertNoRendererFailure(page, sourceFailures);
+    await assertNoRendererFailure(observerPage, observerFailures);
+
+    await settleNegationWindow(request, room, source, counterWindowId);
+    const progressed = await stateFor(request, room, source);
+    expect(progressed.pendingNegation).toBeNull();
+    expect(progressed.currentAction.negationWindowId).toBeFalsy();
+    expect(progressed.currentAction.actorId).toBe(source.id);
+    if (progressed.currentAction.legalActions.includes("end_turn")) {
+      const ended = await postAcceptedAction(request, room, source, { action: "end_turn" });
+      expect(ended.room.turnSeat).toBe(1);
+    }
+    await assertNoRendererFailure(page, sourceFailures);
+    await assertNoRendererFailure(observerPage, observerFailures);
+  } finally {
+    await observerPage.close();
+  }
+});
+
+test("real Equipment play renders its exact public claim, physical CardFace, H4, and slot arrival", async ({ page, browser, request }) => {
+  test.setTimeout(75_000);
+  const weapon = card("ZhugeCrossbow", "ux3-hotfix-weapon", "♣", "A");
+  const room = await seedNormalPlayRoom(request, [
+    { name: "HOTFIX EQUIPPER", hand: [weapon] },
+    { name: "HOTFIX EQUIPMENT TARGET", hand: [] },
+    { name: "HOTFIX EQUIPMENT THIRD", hand: [] },
+    { name: "HOTFIX EQUIPMENT OBSERVER", hand: [] },
+  ]);
+  const observerPage = await browser.newPage();
+  const actorFailures = watchRendererFailures(page);
+  const observerFailures = watchRendererFailures(observerPage);
+  try {
+    const actor = await openPlayer(page, room, 0);
+    await openPlayer(observerPage, room, 3);
+    const equipped = await postAcceptedAction(request, room, actor, { action: "play_card", cardId: weapon.id });
+    const equipEvent = equipped.room.timeline.find((event) => event.type === "card" && event.card?.id === weapon.id);
+    expect(equipEvent).toBeTruthy();
+    const ownerState = await stateFor(request, room, actor);
+    expect(ownerState.players.find((player) => player.id === actor.id).equipmentCards.map((item) => item.id)).toContain(weapon.id);
+
+    for (const [viewer, failures] of [[page, actorFailures], [observerPage, observerFailures]]) {
+      const journey = await assertCommittedPhysicalJourney(viewer, equipEvent, weapon, actor.name);
+      await expect(journey).toHaveAttribute("data-public-zone-transition-event-id", equipEvent.id);
+      await expect(journey).toHaveAttribute("data-public-zone-transition-card-id", weapon.id);
+      await expect(journey).toHaveAttribute("data-public-zone-transition-destination", "EQUIPMENT");
+      await expect(journey).toHaveAttribute("data-public-zone-transition-owner-id", actor.id);
+      await expect(journey).toHaveAttribute("data-public-zone-transition-slot", "weapon");
+      await expect(viewer.locator(`.public-card-journey-card[data-public-zone-transition-event-id="${equipEvent.id}"]`)).toHaveCount(1);
+      await assertNoRendererFailure(viewer, failures);
+      if (viewer === page) {
+        const visibleH4 = page.locator(`[data-public-h4-event-id="${equipEvent.id}"]`);
+        await expect(visibleH4).toHaveAttribute("data-public-h4-owner", "PublicCardDisplay");
+        await expect(visibleH4).toHaveAttribute("data-public-card-announcement-delivery", "VISIBLE");
+        await expectRevealClockStarted(page, journey, equipEvent.id);
+      }
+    }
+    const weaponSlot = page.locator(`[data-player-equipment-slot-owner="${actor.id}"][data-slot="weapon"]`);
+    await expect(weaponSlot.locator(`[data-equipment-id="${weapon.id}"]`)).toHaveCount(1);
+    expect(ownerState.currentAction.legalActions).toContain("end_turn");
+    const ended = await postAcceptedAction(request, room, actor, { action: "end_turn" });
+    expect(ended.room.turnSeat).toBe(1);
+  } finally {
+    await observerPage.close();
+  }
+});
+
+test("real Equipment stays full-size under a scaled table and reaches its legal slot", async ({ page, request }) => {
+  const weapon = card("ZhugeCrossbow", "ux3-hotfix-scaled-equipment", "♣", "A");
+  const room = await seedNormalPlayRoom(request, [
+    { name: "SCALED EQUIPMENT OWNER", hand: [weapon] },
+    { name: "SCALED EQUIPMENT SECOND", hand: [] },
+    { name: "SCALED EQUIPMENT THIRD", hand: [] },
+    { name: "SCALED EQUIPMENT FOURTH", hand: [] },
+  ]);
+  const failures = watchRendererFailures(page);
+  try {
+    const actor = await openPlayer(page, room, 0);
+    const legal = await stateFor(request, room, actor);
+    expect(legal.currentAction.actorId).toBe(actor.id);
+    expect(legal.currentAction.legalActions).toContain("play_card");
+    const tableScale = await page.locator(".play-table").evaluate((table) => {
+      table.style.transformOrigin = "top left";
+      table.style.transform = "translate(7px, 5px) scale(.96)";
+      const rect = table.getBoundingClientRect();
+      return { left: rect.left, top: rect.top, scaleX: rect.width / table.offsetWidth,
+        scaleY: rect.height / table.offsetHeight };
+    });
+    expect(tableScale.scaleX).toBeCloseTo(0.96, 2);
+    expect(tableScale.scaleY).toBeCloseTo(0.96, 2);
+    expect(tableScale.left).toBeGreaterThan(0);
+    expect(tableScale.top).toBeGreaterThan(0);
+
+    const committed = await postAcceptedAction(request, room, actor, { action: "play_card", cardId: weapon.id });
+    const event = committed.room.timeline.find((entry) => entry.type === "card" && entry.card?.id === weapon.id);
+    expect(event).toBeTruthy();
+    const live = await captureLiveRevealGeometry(page, event.id, weapon.id);
+    const journey = await assertCommittedPhysicalJourney(page, event, weapon, actor.name);
+    await expectRevealClockStarted(page, journey, event.id);
+    const firstPaint = await persistedFirstPaintTrace(page, event.id);
+    expect(live.tableScale.x).toBeCloseTo(0.96, 2);
+    expect(live.tableScale.y).toBeCloseTo(0.96, 2);
+    expect(live.css.width).toBeCloseTo(90, 0);
+    expect(live.css.height).toBeCloseTo(135, 0);
+    expect(live.localRect[2] - live.localRect[0]).toBeCloseTo(90, 0);
+    expect(live.localRect[3] - live.localRect[1]).toBeCloseTo(135, 0);
+    expect(Math.abs(live.localRect[0] - live.css.left)).toBeLessThan(2);
+    expect(Math.abs(live.localRect[1] - live.css.top)).toBeLessThan(2);
+    expect(firstPaint.sharedIdentity).toBe(live.identity);
+    expect(firstPaint.tableScale?.x).toBeCloseTo(0.96, 2);
+    expect(firstPaint.tableScale?.y).toBeCloseTo(0.96, 2);
+    expect(firstPaint.clientRect).toHaveLength(4);
+    expect(firstPaint.localRect).toHaveLength(4);
+    expect(firstPaint.target).toMatchObject({ left: expect.any(Number), top: expect.any(Number),
+      right: expect.any(Number), bottom: expect.any(Number) });
+    const edges = ["left", "top", "right", "bottom"];
+    for (const [index, edge] of edges.entries()) {
+      expect(Math.abs(firstPaint.clientRect[index] - live.clientRect[index])).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(firstPaint.localRect[index] - live.localRect[index])).toBeLessThanOrEqual(1);
+      expect(Math.abs(firstPaint.target[edge] - live.clientRect[index])).toBeLessThanOrEqual(1);
+    }
+    expect(firstPaint.localRect[2] - firstPaint.localRect[0]).toBeCloseTo(90, 0);
+    expect(firstPaint.localRect[3] - firstPaint.localRect[1]).toBeCloseTo(135, 0);
+    const arrival = page.locator(`[data-player-equipment-slot-owner="${actor.id}"][data-slot="weapon"] [data-equipment-id="${weapon.id}"]`);
+    await expect(arrival).toHaveCount(1, { timeout: 20_000 });
+    const state = await stateFor(request, room, actor);
+    expect(state.currentAction.legalActions).toContain("end_turn");
+    const ended = await postAcceptedAction(request, room, actor, { action: "end_turn" });
+    expect(ended.room.turnSeat).toBe(1);
+    await assertNoRendererFailure(page, failures);
+  } finally {
+    await page.close();
+  }
+});
+
+test("real Equipment H4 paint hold pauses safely and recovers after a CSS-only fault", async ({ page, request }) => {
+  test.setTimeout(75_000);
+  const weapon = card("ZhugeCrossbow", "ux3-hotfix-rounded-fallback-weapon", "♣", "A");
+  const room = await seedNormalPlayRoom(request, [
+    { name: "TRACE FALLBACK OWNER", hand: [weapon] },
+    { name: "TRACE FALLBACK SECOND", hand: [] },
+    { name: "TRACE FALLBACK THIRD", hand: [] },
+    { name: "TRACE FALLBACK FOURTH", hand: [] },
+  ]);
+  const failures = watchRendererFailures(page);
+  try {
+    const actor = await openPlayer(page, room, 0);
+    const legal = await stateFor(request, room, actor);
+    expect(legal.currentAction.actorId).toBe(actor.id);
+    expect(legal.currentAction.legalActions).toContain("play_card");
+    const hiddenH4Style = await page.addStyleTag({ content: "[data-public-card-announcement-event-id] { visibility: hidden !important; transition: none !important; animation: none !important; }" });
+    const committed = await postAcceptedAction(request, room, actor, { action: "play_card", cardId: weapon.id });
+    const event = committed.room.timeline.find((entry) => entry.type === "card" && entry.card?.id === weapon.id);
+    expect(event).toBeTruthy();
+    const journey = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${event.id}"][data-public-card-journey-card-id="${weapon.id}"]`);
+    const h4 = page.locator(`[data-public-card-announcement-event-id="${event.id}"]`);
+    await expect(h4).toHaveCount(1, { timeout: 20_000 });
+    await expect(h4).toHaveCSS("visibility", "hidden");
+    await expect(journey).toHaveAttribute("data-public-card-journey-phase", "reveal");
+    await page.waitForTimeout(4_250);
+    expect(await journey.getAttribute("data-public-card-journey-reveal-started-at")).toBeNull();
+    const failureEvidence = await page.evaluate((eventId) => {
+      const trace = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null");
+      return trace?.entries?.findLast((entry) => entry.stage === "public-stage-reveal-first-paint"
+        && entry.data?.eventId === eventId && entry.data?.timerStatus === "not-started")?.data ?? null;
+    }, event.id);
+    expect(failureEvidence?.reason).toBe("matching-h4-not-paint-enabled");
+    expect(failureEvidence?.frame).toHaveLength(4);
+    expect(failureEvidence.frame.every((value) => Number.isFinite(value) && Math.round(value * 2) / 2 === value)).toBe(true);
+    expect(failureEvidence.clientRect).toHaveLength(4);
+    expect(failureEvidence.localRect).toHaveLength(4);
+    expect(failureEvidence.tableScale?.x).toEqual(expect.any(Number));
+    expect(failureEvidence.target).toBeTruthy();
+
+    await hiddenH4Style.evaluate((style) => style.remove());
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+    await expect(h4).toHaveAttribute("data-public-card-announcement-delivery", "VISIBLE", { timeout: 15_000 });
+    await expectRevealClockStarted(page, journey, event.id);
+    await expect(journey).toHaveAttribute("data-public-card-journey-phase", /^(move|parked)$/, { timeout: 20_000 });
+    const state = await stateFor(request, room, actor);
+    expect(state.players.find((player) => player.id === actor.id).equipmentCards.map((item) => item.id)).toContain(weapon.id);
+    const arrival = page.locator(`[data-player-equipment-slot-owner="${actor.id}"][data-slot="weapon"] [data-equipment-id="${weapon.id}"]`);
+    await expect(arrival).toHaveCount(1);
+    expect(state.currentAction.legalActions).toContain("end_turn");
+    await assertNoRendererFailure(page, failures);
+  } finally {
+    await page.close();
+  }
+});
+
+test("real Retaliation presents the taker's card privately and keeps observer copy anonymous", async ({ browser, request }) => {
+  const attack = card("Attack", "ux3-hotfix-private-retaliation-attack", "♠", "7");
+  const acquiredCard = card("Peach", "ux3-hotfix-private-retaliation-face", "♦", "9");
+  const room = await seedNormalPlayRoom(request, [
+    { name: "HOTFIX PRIVATE SOURCE", hand: [attack, acquiredCard] },
+    { name: "HOTFIX PRIVATE SECOND", hand: [] },
+    { name: "HOTFIX PRIVATE OBSERVER", hand: [] },
+    { name: "HOTFIX PRIVATE SIMA YI", hero: "simayi", hand: [] },
+  ]);
+  const targetPage = await browser.newPage();
+  const sourcePage = await browser.newPage();
+  const observerPage = await browser.newPage();
+  const targetFailures = watchRendererFailures(targetPage);
+  const sourceFailures = watchRendererFailures(sourcePage);
+  const observerFailures = watchRendererFailures(observerPage);
+  try {
+    const source = await openPlayer(sourcePage, room, 0);
+    const observer = await openPlayer(observerPage, room, 2);
+    const target = await openPlayer(targetPage, room, 3);
+    await installPrivateResultSeenWriteTracker(targetPage);
+
+    await postAcceptedAction(request, room, source, { action: "play_card", cardId: attack.id, targetId: target.id });
+    await postAcceptedAction(request, room, target, { action: "decline_response" });
+    const triggerState = await stateFor(request, room, target);
+    expect(triggerState.currentAction).toMatchObject({ kind: "trigger", actorId: target.id });
+    expect(triggerState.currentAction.triggerOptions.find((option) => option.effectId === "sima_yi_fankui")?.selection?.eligibleKeys)
+      .toContain("hand:0");
+    const committed = await postAcceptedAction(request, room, target, {
+      action: "trigger", providerId: "sima_yi_fankui", cardKeys: ["hand:0"],
+    });
+    const settlement = committed.room.timeline.find((event) =>
+      event.publicCardAcquisitionSettlement?.acquisitionKind === "RETALIATION");
+    expect(settlement).toBeTruthy();
+    const participant = (await stateFor(request, room, target)).privateStealParticipantResult;
+    expect(participant).toMatchObject({ acquisitionKind: "RETALIATION", role: "TAKER", viewerId: target.id,
+      settlementEventId: settlement.id, physicalCardId: acquiredCard.id, card: acquiredCard });
+
+    const scope = ["wtk:private-acquisition-result:v1", room.code, target.id, settlement.id, "TAKER", acquiredCard.id]
+      .map((part) => encodeURIComponent(part)).join(":");
+    const targetResult = targetPage.locator(`[data-public-result-event-id="${settlement.id}"]`);
+    await expect(targetResult).toHaveAttribute("data-public-result-face", "private", { timeout: 20_000 });
+    await expect(targetResult).toHaveAttribute("data-public-result-card-id", acquiredCard.id);
+    await expect(targetResult).toBeVisible();
+    await expect.poll(() => targetPage.evaluate((key) => sessionStorage.getItem(key), scope)).toBe("1");
+    expect(await targetPage.evaluate((key) => window.__ux3PrivateResultSeenWrites.filter((entry) => entry === key).length, scope)).toBe(1);
+
+    const observerResult = observerPage.locator(`[data-public-result-event-id="${settlement.id}"]`);
+    await expect(observerResult).toHaveAttribute("data-public-result-face", "anonymous-back", { timeout: 15_000 });
+    await expect(observerResult).not.toHaveAttribute("data-public-result-card-id", acquiredCard.id);
+    const observerAccessibleResult = observerResult.locator("xpath=..");
+    const anonymousCopy = `A concealed Hand card was obtained from ${source.name}`;
+    await expect(observerAccessibleResult).toHaveAttribute("aria-label", anonymousCopy);
+    const observerResultEvidence = await observerAccessibleResult.evaluate((wrapper) => {
+      const result = wrapper.querySelector("[data-public-result-event-id]");
+      return {
+        label: wrapper.getAttribute("aria-label"),
+        face: result?.getAttribute("data-public-result-face") ?? null,
+        cardId: result?.getAttribute("data-public-result-card-id") ?? null,
+        hasFace: Boolean(wrapper.querySelector(".played-card")),
+        hasPrivateScope: wrapper.querySelector("[data-private-result-scope]") !== null,
+      };
+    });
+    expect(observerResultEvidence).toMatchObject({ label: anonymousCopy, face: "anonymous-back", cardId: null,
+      hasFace: false, hasPrivateScope: false });
+    expect(JSON.stringify(observerResultEvidence)).not.toContain(scope);
+    expect(JSON.stringify(observerResultEvidence)).not.toContain(JSON.stringify(acquiredCard));
+    const observerState = await stateFor(request, room, observer);
+    expect(observerState.privateStealParticipantResult).toBeNull();
+    expect(JSON.stringify(observerState)).not.toContain(acquiredCard.id);
+    expect(JSON.stringify(observerState)).not.toContain(scope);
+    expect(await targetPage.evaluate((key) => sessionStorage.getItem(key), scope)).toBe("1");
+    await targetPage.reload();
+    await expect(targetPage.locator(".game-shell")).toBeVisible();
+    await expect(targetPage.locator(`.local-player-dock[data-player-anchor="${target.id}"]`)).toBeVisible();
+    await expect(targetPage.locator(`[data-public-result-event-id="${settlement.id}"]`)).toHaveCount(0);
+    expect(await targetPage.evaluate((key) => sessionStorage.getItem(key), scope)).toBe("1",
+      "a real authenticated reload keeps the seen marker without replaying the private result");
+
+    const formerOwner = (await stateFor(request, room, source)).privateStealParticipantResult;
+    expect(formerOwner).toMatchObject({ role: "FORMER_OWNER", viewerId: source.id,
+      settlementEventId: settlement.id, physicalCardId: acquiredCard.id, card: acquiredCard });
+    await assertNoRendererFailure(targetPage, targetFailures);
+    await assertNoRendererFailure(sourcePage, sourceFailures);
+    await assertNoRendererFailure(observerPage, observerFailures);
+  } finally {
+    await restorePrivateResultSeenWriteTracker(targetPage);
+    await Promise.all([targetPage.close(), sourcePage.close(), observerPage.close()]);
+  }
+});
+
+test("Retaliation does not mark the real result seen until test CSS releases its first paint", async ({ page, request }) => {
+  const attack = card("Attack", "ux3-hotfix-retaliation-hidden-attack", "♠", "7");
+  const acquiredCard = card("Peach", "ux3-hotfix-retaliation-hidden-face", "♦", "9");
+  const room = await seedNormalPlayRoom(request, [
+    { name: "HIDDEN RETALIATION SOURCE", hand: [attack, acquiredCard] },
+    { name: "HIDDEN RETALIATION SECOND", hand: [] },
+    { name: "HIDDEN RETALIATION THIRD", hand: [] },
+    { name: "HIDDEN RETALIATION SIMA YI", hero: "simayi", hand: [] },
+  ]);
+  const failures = watchRendererFailures(page);
+  try {
+    const target = await openPlayer(page, room, 3);
+    const source = room.players[0];
+    const hiddenStyle = await page.addStyleTag({ content:
+      "[data-public-result-event-id] { transition: none !important; animation: none !important; opacity: 0 !important; }" });
+    expect(await hiddenStyle.evaluate((style) => style.isConnected)).toBe(true);
+    await installPrivateResultSeenWriteTracker(page);
+    await postAcceptedAction(request, room, source, { action: "play_card", cardId: attack.id, targetId: target.id });
+    await postAcceptedAction(request, room, target, { action: "decline_response" });
+    const triggerState = await stateFor(request, room, target);
+    expect(triggerState.currentAction).toMatchObject({ kind: "trigger", actorId: target.id });
+    const committed = await postAcceptedAction(request, room, target, {
+      action: "trigger", providerId: "sima_yi_fankui", cardKeys: ["hand:0"],
+    });
+    const settlement = committed.room.timeline.find((event) =>
+      event.publicCardAcquisitionSettlement?.acquisitionKind === "RETALIATION");
+    expect(settlement).toBeTruthy();
+    expect(triggerState.currentAction.triggerOptions.find((option) => option.effectId === "sima_yi_fankui")?.selection?.eligibleKeys)
+      .toContain("hand:0");
+    const scope = ["wtk:private-acquisition-result:v1", room.code, target.id, settlement.id, "TAKER", acquiredCard.id]
+      .map((part) => encodeURIComponent(part)).join(":");
+    const result = page.locator(`[data-public-result-event-id="${settlement.id}"]`);
+    await expect(result).toHaveAttribute("data-public-result-face", "private", { timeout: 20_000 });
+    await expect(result).toHaveAttribute("data-public-result-card-id", acquiredCard.id);
+    await expect(result).toHaveAttribute("data-public-result-layout", "placed");
+    expect(await result.evaluate((element) => ({ connected: element.isConnected,
+      opacity: getComputedStyle(element).opacity,
+      visible: getComputedStyle(element).display !== "none" && getComputedStyle(element).visibility !== "hidden"
+        && Number(getComputedStyle(element).opacity) > 0 }))).toEqual({ connected: true, opacity: "0", visible: false });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await page.evaluate((key) => sessionStorage.getItem(key), scope)).toBeNull();
+    expect(await page.evaluate(() => window.__ux3PrivateResultSeenWrites.length)).toBe(0);
+
+    await hiddenStyle.evaluate((style) => style.remove());
+    await expect.poll(() => result.evaluate((element) => Number(getComputedStyle(element).opacity)))
+      .toBeGreaterThan(0.01);
+    await expect(result).toBeVisible();
+    await expect.poll(() => page.evaluate((key) => sessionStorage.getItem(key), scope)).toBe("1");
+    expect(await page.evaluate((key) => window.__ux3PrivateResultSeenWrites.filter((entry) => entry === key).length, scope)).toBe(1);
+    await assertNoRendererFailure(page, failures);
+  } finally {
+    await restorePrivateResultSeenWriteTracker(page);
+    await page.close();
+  }
+});
+
+test("real Green Dragon Blade Effect Frame renders and advances both legal players", async ({ page, browser, request }) => {
+  test.setTimeout(100_000);
+  const weapon = card("GreenDragonBlade", "ux3-hotfix-frame-weapon", "♠", "5");
+  const firstAttack = card("Attack", "ux3-hotfix-frame-first-attack", "♦", "8");
+  const followUpAttack = card("Attack", "ux3-hotfix-frame-follow-up", "♥", "Q");
+  const firstDodge = card("Dodge", "ux3-hotfix-frame-first-dodge", "♣", "6");
+  const followUpDodge = card("Dodge", "ux3-hotfix-frame-follow-up-dodge", "♣", "8");
+  const privateMarker = card("Peach", "ux3-hotfix-private-hand-marker", "♦", "3");
+  const room = await seedNormalPlayRoom(request, [
+    { name: "HOTFIX FRAME OWNER", hand: [weapon, firstAttack, followUpAttack] },
+    { name: "HOTFIX FRAME TARGET", hand: [firstDodge, followUpDodge] },
+    { name: "HOTFIX FRAME OBSERVER", hand: [privateMarker] },
+    { name: "HOTFIX FRAME FOURTH", hand: [] },
+  ]);
+  const targetPage = await browser.newPage();
+  const ownerFailures = watchRendererFailures(page);
+  const targetFailures = watchRendererFailures(targetPage);
+  try {
+    const owner = await openPlayer(page, room, 0);
+    const target = await openPlayer(targetPage, room, 1);
+    const initialOwnerState = await stateFor(request, room, owner);
+    expect(initialOwnerState.currentAction).toMatchObject({ kind: "turn", actorId: owner.id });
+    expect(initialOwnerState.currentAction.legalActions).toContain("play_card");
+    const equipped = await postAcceptedAction(request, room, owner, { action: "play_card", cardId: weapon.id });
+    expect(equipped.room.players.find((player) => player.id === owner.id).equipmentCards).toContainEqual(weapon);
+    const first = await postAcceptedAction(request, room, owner, { action: "play_card", cardId: firstAttack.id, targetId: target.id });
+    const firstEvent = first.room.timeline.find((entry) => entry.type === "card" && entry.card?.id === firstAttack.id);
+    expect(firstEvent).toBeTruthy();
+    const firstResponse = await stateFor(request, room, target);
+    expect(firstResponse.currentAction).toMatchObject({ kind: "response", actorId: target.id, requirement: "dodge" });
+    expect(firstResponse.currentAction.legalActions).toContain("respond");
+    expect(firstResponse.currentAction.options.find((option) => option.providerId === "card")?.selection?.eligibleCardIds)
+      .toContain(firstDodge.id);
+    await postAcceptedAction(request, room, target, { action: "respond", providerId: "card", cardId: firstDodge.id });
+
+    const triggerState = await stateFor(request, room, owner);
+    expect(triggerState.currentAction).toMatchObject({ kind: "trigger", actorId: owner.id });
+    expect(triggerState.currentAction.triggerOptions.map((option) => option.effectId)).toContain("green_dragon_blade_attack_dodged");
+    const followed = await postAcceptedAction(request, room, owner, {
+      action: "trigger", providerId: "green_dragon_blade_attack_dodged", cardId: followUpAttack.id,
+    });
+    const event = followed.room.timeline.find((entry) => entry.type === "card" && entry.card?.id === followUpAttack.id);
+    expect(event).toBeTruthy();
+    expect(event.publicCardEffects).toContainEqual(expect.objectContaining({
+      semantics: "PROVEN", effectId: "green_dragon_blade_attack_dodged", effectClass: "EFFECT",
+      activationOwnerId: owner.id, targetId: target.id, outcome: "FOLLOW_UP_ATTACK_PLAYED",
+      materials: [{ cardId: followUpAttack.id, ownerId: owner.id, fromZone: "HAND", toZone: "DISCARD" }],
+    }));
+
+    const ownerJourney = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${event.id}"][data-public-card-journey-card-id="${followUpAttack.id}"]`);
+    const ownerFrame = page.locator(`[data-public-card-frame-effect-id="green_dragon_blade_attack_dodged"][data-public-card-frame-card-event-id="${event.id}"]`);
+    const targetFrame = targetPage.locator(`[data-public-card-frame-effect-id="green_dragon_blade_attack_dodged"][data-public-card-frame-card-event-id="${event.id}"]`);
+    await expect(ownerFrame).toHaveCount(1, { timeout: 20_000 });
+    await expect(targetFrame).toBeVisible({ timeout: 20_000 });
+    await expect(ownerFrame).toBeVisible();
+    await expect(ownerFrame.locator(".public-card-effect-frame-title")).toBeVisible();
+    const frameMaterial = ownerFrame.locator(`.public-card-effect-frame-material [data-public-card-effect-frame-card-id="${followUpAttack.id}"]`);
+    await expect(frameMaterial).toHaveCount(1);
+    await expect(frameMaterial).toBeVisible();
+    await expect(ownerJourney).toHaveAttribute("data-public-card-journey-phase", "reveal");
+    await expectRevealClockStarted(page, ownerJourney, event.id);
+    await assertCommittedPhysicalJourney(page, event, followUpAttack, owner.name);
+    await assertCommittedPhysicalJourney(targetPage, event, followUpAttack, owner.name);
+    await expect(ownerJourney).toHaveAttribute("data-public-card-journey-phase", /^(move|parked)$/, { timeout: 20_000 });
+    const followUpResponse = await stateFor(request, room, target);
+    expect(followUpResponse.currentAction).toMatchObject({ kind: "response", actorId: target.id, requirement: "dodge" });
+    expect(followUpResponse.currentAction.legalActions).toContain("respond");
+    expect(followUpResponse.currentAction.options.find((option) => option.providerId === "card")?.selection?.eligibleCardIds)
+      .toContain(followUpDodge.id);
+    await assertNoRendererFailure(page, ownerFailures);
+    await assertNoRendererFailure(targetPage, targetFailures);
+
+    const targetDodge = await postAcceptedAction(request, room, target, { action: "respond", providerId: "card", cardId: followUpDodge.id });
+    expect(targetDodge.room.currentAction.actorId).toBe(owner.id);
+    const ended = await postAcceptedAction(request, room, owner, { action: "end_turn" });
+    expect(ended.room.turnSeat).toBe(1);
+    await assertNoRendererFailure(page, ownerFailures);
+    await assertNoRendererFailure(targetPage, targetFailures);
+
+    const trace = await page.evaluate(() => JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null"));
+    expect(trace.entries.some((entry) => entry.stage === "public-stage-reveal-first-paint"
+      && entry.data?.eventId === event.id && entry.data?.reason === "paint-enabled-clock-started")).toBe(true);
+    expect(JSON.stringify(trace)).not.toContain(privateMarker.id);
+    expect(JSON.stringify(trace)).not.toContain(owner.token);
+  } finally {
+    await targetPage.close();
   }
 });

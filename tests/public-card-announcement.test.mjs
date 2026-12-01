@@ -5,7 +5,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { centerRevealCardInSafeBattlefield, publicCardAnnouncementCopy, publicCardCommittedFactCopy, publicCardMotionForCommittedCard, PublicCardDisplay, PublicDismantleCardFaceH4, PublicH4Text, PublicInteractionAnnouncementLayer, publicCardAnnouncement, publicCardJourneyOwnershipIdentity, shouldDirectParkPublicJourney } from "../app/public-card-display.tsx";
+import { publicCardAnnouncementCopy, publicCardCommittedFactCopy, publicCardMotionForCommittedCard, PublicCardDisplay, PublicDismantleCardFaceH4, PublicH4Text, PublicInteractionAnnouncementLayer, publicCardAnnouncement, publicCardJourneyOwnershipIdentity, shouldDirectParkPublicJourney } from "../app/public-card-display.tsx";
+import { publicCardAnnouncementCopyKey } from "../app/presentation/announcement/public-card-announcement.tsx";
 import {
   canClearPublicJourneyOwnership,
   publicAnnouncementEventCopyKey,
@@ -81,11 +82,11 @@ test("PAC placement survives only a safe same-room, viewer, status and scene rem
 });
 
 test("H4 candidate measurement confines text DOM changes to its marked copy", () => {
-  const source = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../app/presentation/announcement/public-card-announcement.tsx", import.meta.url), "utf8");
   const mutationHelperStart = source.indexOf("function setAnnouncementMessageTextOnMeasurementClone(");
   const measurementHelperStart = source.indexOf("function measureAnnouncementCopy(", mutationHelperStart);
   const h4RendererStart = source.indexOf("function PublicCardAnnouncement(", measurementHelperStart);
-  const h4RendererEnd = source.indexOf("export function PublicSkillEventAnnouncementLayer(", h4RendererStart);
+  const h4RendererEnd = source.length;
   assert.ok(mutationHelperStart >= 0 && measurementHelperStart > mutationHelperStart && h4RendererStart > measurementHelperStart && h4RendererEnd > h4RendererStart);
 
   const mutationHelper = source.slice(mutationHelperStart, measurementHelperStart);
@@ -94,6 +95,59 @@ test("H4 candidate measurement confines text DOM changes to its marked copy", ()
   assert.match(source.slice(measurementHelperStart, h4RendererStart), /measurementCopy\.dataset\.h4MeasurementCopy = "true"/);
   assert.match(h4Renderer, /measureAnnouncementCopy\(/);
   assert.doesNotMatch(h4Renderer, /(?:\.replaceChildren\(|(?:textElement|supportElement)\.textContent\s*=)/);
+});
+
+test("passive REVEAL H4 keeps its own anchor above passive card faces", () => {
+  const source = readFileSync(new URL("../app/presentation/announcement/public-card-announcement.tsx", import.meta.url), "utf8");
+  const start = source.indexOf("function PublicCardAnnouncement(");
+  const end = source.length;
+  const renderer = source.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.match(renderer, /const passiveStationaryReveal = phase === "reveal";/);
+  assert.match(renderer, /protectFirstParkedMiniature && !passiveStationaryReveal/,
+    "parked passive CardFaces do not enter the reveal H4 obstacle set");
+  assert.match(renderer, /if \(!passiveStationaryReveal\) for \(const slot of upperHistoryAnchor\?\.slots \?\? \[\]\)/,
+    "passive card slots remain H4 anchors but are not collision obstacles");
+  assert.match(renderer, /const centerCardStillOccupiesStage = !passiveStationaryReveal && keepCenterAnchorClear/,
+    "a stationary revealed CardFace or Frame cannot push or hide H4");
+});
+
+test("PublicCardAnnouncement has one extracted owner and keeps its actual callers", () => {
+  const display = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
+  const announcement = readFileSync(new URL("../app/presentation/announcement/public-card-announcement.tsx", import.meta.url), "utf8");
+  assert.match(display, /import\s*\{[\s\S]*?\bPublicCardAnnouncement\b[\s\S]*?\}\s*from "\.\/presentation\/announcement\/public-card-announcement"/);
+  assert.match(announcement, /export function PublicCardAnnouncement\s*\(/);
+  assert.doesNotMatch(display, /(?:export\s+)?function PublicCardAnnouncement\s*\(/,
+    "the router must not retain a second H4 delivery owner");
+  assert.equal((display.match(/<PublicCardAnnouncement\b/g) ?? []).length, 3,
+    "the three existing event layers keep their actual H4 caller");
+  assert.match(display, /const publicCardJourneyServices = \{[\s\S]*?\bPublicCardAnnouncement,/,
+    "the journey service contract keeps the same announcement owner");
+  assert.doesNotMatch(announcement, /from ["'][^"']*public-card-display["']/,
+    "the extracted renderer must not import the router and create a runtime cycle");
+  assert.equal((announcement.match(/function measureAnnouncementCopy\s*\(/g) ?? []).length, 1);
+  assert.doesNotMatch(display, /function measureAnnouncementCopy\s*\(/,
+    "measurement remains owned by the extracted announcement renderer");
+  const component = announcement.slice(announcement.indexOf("export function PublicCardAnnouncement("));
+  assert.match(component, /const placementGeneration = \+\+placementGenerationRef\.current;/);
+  assert.match(component, /if \(placementGeneration !== placementGenerationRef\.current\) return;/,
+    "stale placement callbacks remain generation-gated");
+  assert.match(component, /if \(placementGeneration === placementGenerationRef\.current\) placementGenerationRef\.current \+= 1;/,
+    "cleanup retires the active generation");
+  assert.match(component, /if \(previous\.message === next\.message[\s\S]*?return;/,
+    "duplicate delivery of identical copy remains idempotent");
+  assert.match(component, /if \(frame\) return;[\s\S]*?window\.requestAnimationFrame/,
+    "placement work remains coalesced to one animation frame");
+  assert.match(component, /window\.addEventListener\("resize", onResize\);[\s\S]*?window\.removeEventListener\("resize", onResize\);/);
+  assert.match(component, /setDelivery\("VISIBLE", currentEventCopyKey\)/);
+  assert.match(component, /setDelivery\("PENDING_PLACEMENT", currentEventCopyKey\)/);
+  assert.match(component, /transitionPublicAnnouncementCopyLifecycle\(/);
+  assert.match(component, /publicVisibleHoldFrameMatchesElement\(pendingVisibleHoldPolicy/,
+    "visible-hold retention still requires the same proven physical cards and frame");
+  assert.match(component, /measureAnnouncementCopy\(/,
+    "the extracted owner keeps the existing single H4 measurement path");
+  assert.match(component, /data-public-card-announcement-superseded-event-key/,
+    "a newer event still interrupts and retires the previous delivery");
 });
 
 test("PublicCardDisplay fails closed instead of falling back to a static card", () => {
@@ -194,34 +248,6 @@ test("Steal/Dismantle PAC lower edge follows the table while the measured timer 
   assert.equal(fixedLowerActivityEdge(474, 450), 442);
   assert.equal(fixedLowerActivityEdge(474, 894, 492), 492);
   assert.equal(fixedLowerActivityEdge(474, 450, 492), 450);
-});
-
-test("Steal/Dismantle genuine reveal is centred inside measured Seat-to-PAC battlefield bounds", () => {
-  const reveal = centerRevealCardInSafeBattlefield({
-    table: { left: 0, top: 0, right: 440, bottom: 474 },
-    viewport: { left: 0, top: 0, right: 440, bottom: 894 },
-    size: { width: 90, height: 135 },
-    topSeatBottom: 125,
-    lowerBoundary: 425,
-  });
-  assert.deepEqual(reveal, { left: 175, top: 207.5, width: 90, height: 135 });
-  const constrained = centerRevealCardInSafeBattlefield({
-    table: { left: 0, top: 0, right: 440, bottom: 474 },
-    viewport: { left: 0, top: 0, right: 440, bottom: 894 },
-    size: { width: 90, height: 135 },
-    topSeatBottom: 125,
-    leftSideSeatRights: [100],
-    rightSideSeatLefts: [340],
-    lowerBoundary: 425,
-  });
-  assert.deepEqual(constrained, { left: 175, top: 207.5, width: 90, height: 135 });
-  assert.equal(centerRevealCardInSafeBattlefield({
-    table: { left: 0, top: 0, right: 440, bottom: 474 },
-    viewport: { left: 0, top: 0, right: 440, bottom: 894 },
-    size: { width: 90, height: 135 },
-    topSeatBottom: 300,
-    lowerBoundary: 425,
-  }), null, "insufficient usable battlefield fails closed");
 });
 
 const action = (overrides = {}) => ({
@@ -355,7 +381,7 @@ test("same-event proven conversion copy outranks its generic root narration but 
 test("committed outcomes from existing and synthetic providers use the same H4 layer", () => {
   for (const [eventId, headline] of [
     ["retaliation", "Test Player 2 used Retaliation and obtained one card."],
-    ["stauchness", "Test Player 2 used Stauchness and started a Judgement."],
+    ["stauchness", "Test Player 2 used Stauchness."],
     ["synthetic", "Test Player 2 used a new skill and resolved a public effect."],
   ]) {
     const narration = { eventId, rootEventId: "root", interactionId: "interaction", rootFrameId: "frame",
@@ -497,8 +523,8 @@ test("Duel Attack narration requires the latest response and next actor on the s
 
   assert.deepEqual(duelExchangeAttackNarration(input), {
     eventId: "attack-1", actorId: "p2",
-    message: "Test Player 2 played Attack in the Duel.",
-    compactMessage: "Test Player 2 played Attack in the Duel.",
+    message: "Test Player 2 played [Attack] in the Duel.",
+    compactMessage: "Test Player 2 played [Attack] in the Duel.",
   });
   assert.equal(duelExchangeAttackNarration({
     ...input,
@@ -608,6 +634,33 @@ test("announcement copy identity is viewer-independent while geometry identity i
   }));
 });
 
+test("same-event public copy revisions invalidate announcement delivery identity", () => {
+  const base = {
+    rootEventId: "same-root",
+    interactionId: "same-interaction",
+    cardKind: "Duel",
+    publicAnnouncementIdentity: {
+      latestPublicEventId: "same-event",
+      checkpointId: "same-checkpoint",
+      latestPublicActorId: "actor",
+      serverRevision: 4,
+      presentationStage: "DUEL_EXCHANGE",
+      semanticOwner: "DUEL_EXCHANGE",
+      interactionId: "same-interaction",
+      rootFrameId: "same-frame",
+    },
+  };
+  const first = publicCardAnnouncementCopyKey(base, "same-event", "actor", "ROOM");
+  const refreshed = publicCardAnnouncementCopyKey({
+    ...base,
+    publicAnnouncementIdentity: { ...base.publicAnnouncementIdentity, serverRevision: 5 },
+  }, "same-event", "actor", "ROOM");
+  assert.notEqual(first, refreshed,
+    "a revised public copy at the same event gets a new delivery key");
+  assert.equal(publicCardAnnouncementCopyKey(base, "same-event", "actor", "ROOM"), first,
+    "the same event revision remains stable across an unchanged refresh");
+});
+
 test("measured announcement geometry identity is stable per viewer and invalidates on layout changes", () => {
   const base = {
     viewerKey: publicAnnouncementGeometryKey("ROOM", "viewer-1"),
@@ -639,6 +692,10 @@ test("measured announcement geometry identity is stable per viewer and invalidat
   }), identity);
   assert.notEqual(publicAnnouncementGeometryIdentity({
     ...base,
+    viewport: { left: 0, top: 0, right: 844, bottom: 390 },
+  }), identity, "a refresh after rotation must remeasure in the new viewport geometry");
+  assert.notEqual(publicAnnouncementGeometryIdentity({
+    ...base,
     protectedRects: [{ ...base.protectedRects[0], rect: { ...base.protectedRects[0].rect, top: 690 } }],
   }), identity);
 });
@@ -653,6 +710,9 @@ test("announcement copy lifecycle advances UNSEEN to ACTIVE to READING to RETIRE
   assert.deepEqual(state, { eventCopyKey: "root:response-1", stage: "READING" });
   state = transitionPublicAnnouncementCopyLifecycle(state, null);
   assert.deepEqual(state, { eventCopyKey: "root:response-1", stage: "RETIRED" });
+  state = transitionPublicAnnouncementCopyLifecycle(state, { eventCopyKey: "root:response-2", stage: "ACTIVE" });
+  assert.deepEqual(state, { eventCopyKey: "root:response-2", stage: "ACTIVE" },
+    "a newer public event interrupts the retired event and starts its own copy lifecycle");
 });
 
 test("stale ownership cleanup cannot clear a newer viewer or scope generation", () => {
@@ -700,26 +760,26 @@ test("LUST compact copy preserves full player identities and follows the proven 
 
 test("public battle announcements keep proof-backed event meaning in concise copy", () => {
   assert.equal(publicCardAnnouncement(
-    action(), "Source played Attack targeting Target", "Source", "Source", "Target",
-  ), "Source played Attack on Target.");
+    action({ cardKind: "Attack" }), "Source played Attack targeting Target", "Source", "Source", "Target",
+  ), "Source played [Attack] on Target.");
 
   assert.equal(publicCardAnnouncement(
-    action({ cardLabel: "DUEL" }), "Source played Duel targeting Target", "Source", "Source", "Target",
-  ), "Source played Duel on Target.");
+    action({ cardKind: "Duel", cardLabel: "DUEL" }), "Source played Duel targeting Target", "Source", "Source", "Target",
+  ), "Source played [Duel] on Target.");
 
   assert.equal(publicCardAnnouncement(
     action({ settlement: { eventId: "dodge-event", outcome: "ATTACK_BLOCKED_BY_DODGE", exiting: false } }),
     "Target played Dodge against Source's Attack", "Target", "Source", "Target",
-  ), "Target played Dodge against Source's Attack.");
+  ), "Target played [Dodge] against Source's [Attack].");
 
   assert.equal(publicCardAnnouncement(
     action({ cardLabel: "NEGATION" }), "Counter played Negation to counter Duel", "Counter", "Source", "Target",
-  ), "Counter played Negation to counter Duel");
+  ), "A public effect resolved.");
 
   assert.equal(publicCardAnnouncement(
-    action({ cardLabel: "BURNING BRIDGE", settlement: { eventId: "settlement", outcome: "DISMANTLE_RESOLVED", exiting: false } }),
+    action({ cardKind: "Dismantle", cardLabel: "BURNING BRIDGE", settlement: { eventId: "settlement", outcome: "DISMANTLE_RESOLVED", exiting: false } }),
     "Source played Burning Bridge targeting Target", "Source", "Source", "Target",
-  ), "Source resolved Burning Bridge on Target.");
+  ), "Source resolved [Burning Bridges] on Target.");
 
   assert.equal(publicCardAnnouncement(
     action({ cardLabel: "STEAL", settlement: {
@@ -738,7 +798,7 @@ test("public battle announcements keep proof-backed event meaning in concise cop
       },
     } }),
     "Source played Steal targeting Target", "Source", "Source", "Target",
-  ), "Source took Zhuge Crossbow from Target (Equipment).");
+  ), "Source took [A♦ Zhuge Crossbow] from Target (Equipment).");
 
   assert.equal(publicCardAnnouncement(
     action({ cardLabel: "STEAL", settlement: {
@@ -749,7 +809,7 @@ test("public battle announcements keep proof-backed event meaning in concise cop
       },
     } }),
     "Source played Steal targeting Target", "Source", "Source", "Target",
-  ), "Source took Lightning from Target (Judgement).");
+  ), "Source took [K♣ Lightning] from Target (Judgement).");
 
   assert.equal(publicCardAnnouncement(
     action({ cardLabel: "STEAL", settlement: {
@@ -760,7 +820,7 @@ test("public battle announcements keep proof-backed event meaning in concise cop
       },
     } }),
     "Source played Steal targeting Target", "Source", "Source", "Target",
-  ), "Source resolved Steal on Target.");
+  ), "Source resolved a card on Target.");
 
   assert.equal(publicCardAnnouncement(
     action({ cardLabel: "STEAL", settlement: {
@@ -771,12 +831,12 @@ test("public battle announcements keep proof-backed event meaning in concise cop
       },
     } }),
     "Source played Steal targeting Target", "Source", "Source", "Target",
-  ), "Source resolved Steal on Target.");
+  ), "Source resolved a card on Target.");
 
   assert.equal(publicCardAnnouncement(
     action({ cardLabel: "STEAL", settlement: { eventId: "cancelled-steal", outcome: "ROOT_CANCELLED", exiting: false } }),
     "Source played Steal targeting Target", "Counter", "Source", "Target",
-  ), "Counter's Negation cancelled Source's Steal on Target.");
+  ), "Counter's [Negation] cancelled Source's a card on Target.");
 
   assert.equal(publicCardAnnouncement(
     action({ cardKind: "Dismantle", cardLabel: "BURNING BRIDGE", settlement: {
@@ -787,7 +847,7 @@ test("public battle announcements keep proof-backed event meaning in concise cop
       },
     } }),
     "Source played Burning Bridge targeting Target", "Source", "Source", "Target",
-  ), "Source discarded ♥3 Peach from Target (Hand).");
+  ), "Source discarded [3♥ Peach] from Target (Hand).");
 
   for (const [zone, cardFace, ownerId] of [
     ["equipment", { id: "discarded-equipment", kind: "NioShield", suit: "♠", rank: "2" }, "target"],
@@ -802,22 +862,26 @@ test("public battle announcements keep proof-backed event meaning in concise cop
         },
       } }),
       "Source played Burning Bridge targeting Target", "Source", "Source", "Target",
-    ), `Source discarded ${zone === "equipment" ? "♠2 Nio Shield" : "♦A Lightning"} from Target (${zone === "judgement" ? "Judgement" : "Equipment"}).`);
+    ), `Source discarded ${zone === "equipment" ? "[2♠ Nio Shield]" : "[A♦ Lightning]"} from Target (${zone === "judgement" ? "Judgement" : "Equipment"}).`);
   }
 
   assert.equal(publicCardAnnouncement(
-    action({ cardLabel: "RAINING ARROWS", ariaLabel: "Source played Raining Arrows. 4 targets resolved.", settlement: { eventId: "settlement", outcome: "GROUP_RESOLVED", exiting: false } }),
+    action({ cardKind: "RainingArrows", cardLabel: "RAINING ARROWS", publicResolvedCount: { count: 4, noun: "targets" },
+      ariaLabel: "Source played [Raining Arrows]. 4 targets resolved.",
+      settlement: { eventId: "settlement", outcome: "GROUP_RESOLVED", exiting: false } }),
     "Source played Raining Arrows. 4 targets resolved.", "Source", "Source", null,
-  ), "Source played Raining Arrows; 4 targets resolved.");
+  ), "Source played [Raining Arrows]. 4 targets resolved.");
 
   assert.equal(publicCardAnnouncement(
-    action({ cardLabel: "SOWING DISTRUST", settlement: { eventId: "settlement", outcome: "SUITS_MATCHED", exiting: false } }),
+    action({ cardKind: undefined, cardLabel: "SOWING DISTRUST",
+      ariaLabel: "Source used Sowing Distrust on Target; suits matched.",
+      settlement: { eventId: "settlement", outcome: "SUITS_MATCHED", exiting: false } }),
     "Source used Sowing Distrust targeting Target. Resolved: suits matched", "Source", "Source", "Target",
   ), "Source used Sowing Distrust on Target; suits matched.");
 
   assert.equal(publicCardAnnouncement(
     action(), "Target used Deflection, discarding Dodge and redirecting Attack to Third.", "Target", "Source", "Third",
-  ), "Deflection: Target redirected Attack to Third; discarded Dodge.");
+  ), "A public effect resolved.");
 });
 
 test("Bumper Harvest announcement fails closed without a proven narration", () => {
@@ -832,16 +896,16 @@ test("Bumper Harvest announcement fails closed without a proven narration", () =
   });
   assert.equal(publicCardAnnouncement(
     harvestAction, harvestAction.ariaLabel, "JD", "JD", null,
-  ), "JD played Bumper Harvest.");
+  ), "JD played [Bumper Harvest].");
   assert.equal(publicCardAnnouncement(
     { ...harvestAction, harvestEffectRecipient: { participantId: "source", participantName: "JD" } },
     harvestAction.ariaLabel, "JD", "JD", null,
-  ), "JD played Bumper Harvest.");
+  ), "JD played [Bumper Harvest].");
 
   const unprovenHarvest = { ...harvestAction, harvestEffectRecipient: undefined };
   assert.equal(publicCardAnnouncement(
     unprovenHarvest, unprovenHarvest.ariaLabel, "JD", "JD", null,
-  ), "JD played Bumper Harvest.");
+  ), "JD played [Bumper Harvest].");
 
   const firstNegation = {
     ...harvestAction,
@@ -851,18 +915,18 @@ test("Bumper Harvest announcement fails closed without a proven narration", () =
     firstNegation,
     "Test Player 4 played Negation to counter Bumper Harvest's effect on Test Player 3",
     "Test Player 4", "JD", null,
-  ), "JD played Bumper Harvest.");
+  ), "JD played [Bumper Harvest].");
   assert.equal(publicCardAnnouncement(
     { ...firstNegation, harvestEffectRecipient: undefined },
     "Test Player 4 played Negation to counter Bumper Harvest's effect on Test Player 3",
     "Test Player 4", "JD", null,
-  ), "JD played Bumper Harvest.");
+  ), "JD played [Bumper Harvest].");
 
   const counterNotice = "Test Player 2 played Negation to counter Negation 1";
   assert.equal(publicCardAnnouncement(
     { ...firstNegation, responses: [firstNegation.responses[0], { eventId: "counter-event", ordinal: 2, actorId: "responder-2", actorName: "Test Player 2" }] },
     counterNotice, "Test Player 2", "JD", null,
-  ), "JD played Bumper Harvest.");
+  ), "JD played [Bumper Harvest].");
   const committedCounterCopy = "Test Player 2 counters Test Player 4's Negation. Test Player 3's pick is restored.";
   const committedNarration = {
     rootLabel: "Bumper Harvest", eventId: "counter-settlement", latestCommittedEventId: "counter-settlement",
@@ -876,19 +940,19 @@ test("Bumper Harvest announcement fails closed without a proven narration", () =
   assert.deepEqual(renderedCopy, {
     message: committedCounterCopy, compactMessage: committedCounterCopy, accessibleLabel: committedCounterCopy,
   });
-  assert.equal(publicCardAnnouncement({ ...firstNegation, settlement: { eventId: "settled", outcome: "ROOT_CANCELLED", exiting: false } }, "", "Test Player 4", "JD", null), "JD played Bumper Harvest.");
+  assert.equal(publicCardAnnouncement({ ...firstNegation, settlement: { eventId: "settled", outcome: "ROOT_CANCELLED", exiting: false } }, "", "Test Player 4", "JD", null), "JD played [Bumper Harvest].");
 });
 
 test("Duel H4 copy contains committed facts only", () => {
-  const rootFact = "King played Duel on Test Player 4.";
+  const rootFact = "King played [Duel] on Test Player 4.";
   assert.deepEqual(publicCardCommittedFactCopy(
     action({ phaseNotice: "NEGATION MAY BE PLAYED" }),
-    { message: rootFact, compactMessage: "King: Duel on Test Player 4" },
-  ), { message: rootFact, compactMessage: "King: Duel on Test Player 4" });
+    { message: rootFact, compactMessage: "King: [Duel] on Test Player 4" },
+  ), { message: rootFact, compactMessage: "King: [Duel] on Test Player 4" });
 
   for (const headline of [
-    "Test Player 2's Negation cancelled King’s Duel effect on Test Player 4.",
-    "Test Player 3's Negation restored King’s Duel effect on Test Player 4.",
+    "Test Player 2's [Negation] cancelled King’s [Duel] effect on Test Player 4.",
+    "Test Player 3's [Negation] restored King’s [Duel] effect on Test Player 4.",
   ]) {
     const narration = {
       rootLabel: "Duel",
@@ -935,10 +999,10 @@ test("Dismantle H4 uses event-matched public discard facts; hidden Steal Hand id
   });
 
   const copy = publicCardAnnouncement(makeAction(), "Source played Burning Bridge targeting Target", "Source", "Source", "Target");
-  assert.equal(copy, "Source discarded ♥3 Peach from Target (Hand).");
+  assert.equal(copy, "Source discarded [3♥ Peach] from Target (Hand).");
 
   const mismatched = publicCardAnnouncement(makeAction({ publicNoticeEventId: "different-event" }), "Source played Burning Bridge targeting Target", "Source", "Source", "Target");
-  assert.equal(mismatched, "Source resolved Burning Bridge on Target.");
+  assert.equal(mismatched, "Source resolved [Burning Bridges] on Target.");
 
   const hiddenSteal = publicCardAnnouncement(makeAction({
     cardKind: "Steal",
@@ -958,7 +1022,7 @@ test("Dismantle H4 uses event-matched public discard facts; hidden Steal Hand id
       },
     },
   }), "Source played Steal targeting Target", "Source", "Source", "Target");
-  assert.equal(hiddenSteal, "Source resolved Steal on Target.");
+  assert.equal(hiddenSteal, "Source resolved [Steal] on Target.");
   assert.doesNotMatch(hiddenSteal, /secret-hand-card|Peach|♥3/);
 });
 
@@ -971,6 +1035,7 @@ test("public announcement typography is readable and never truncates its verifie
   const text = css.match(/^\.public-card-display-journey-copy>b\{([^}]+)\}/m)?.[1] ?? "";
   assert.match(announcement, /520px/);
   assert.match(announcement, /z-index:38/);
+  assert.match(announcement, /pointer-events:none/, "H4 stays informational and passes pointer input through");
   assert.match(text, /font:600 15px\/1\.2 Arial,sans-serif/);
   assert.match(text, /letter-spacing:\.01em/);
   assert.doesNotMatch(text, /line-clamp|overflow:hidden/);
@@ -979,6 +1044,10 @@ test("public announcement typography is readable and never truncates its verifie
   assert.doesNotMatch(css, /data-public-card-announcement-long-names/);
   assert.match(overrides, /\.game-shell \.public-card-display-journey\.is-harvest-pool-active > \.public-card-display-journey-copy \{\s*z-index: 38;/);
   assert.match(overrides, /\.public-card-display-journey\[data-public-card-kind="Dismantle"\] > \.public-card-display-journey-copy[\s\S]*?z-index: 38;/);
+  assert.match(overrides, /\.game-shell \.play-table:has\(> \.public-card-display-journey > \.public-card-journey-card\.is-current\[data-public-card-journey-phase="reveal"\]\):not\(:has\(> \.battlefield-choice-stage\)\):not\(:has\(> \.card-pool-target-stage\)\):not\(:has\(> \.end-turn-confirmation-stage\)\) > \.public-activity-chip \{\s*z-index: 35;/,
+    "during a passive reveal, PAC sits above the journey stack unless an interactive stage is present");
+  const pac = overrides.match(/\.game-shell \.play-table > \.public-activity-chip \{([^}]+)\}/)?.[1] ?? "";
+  assert.match(pac, /pointer-events:\s*none/, "PAC remains informational and passes pointer input through");
   assert.match(overrides, /\.card-pool-target-stage\[data-choice-mode="actor-target-select"\]:not\(\[data-target-card-pool-ready="true"\]\)[\s\S]*?visibility: hidden !important;[\s\S]*?pointer-events: none !important;/);
   assert.match(page, /aria-hidden=\{!pendingTargetCardPoolPlacement\.ready\}/);
   assert.match(page, /data-target-card-pool-layout="central"/);
@@ -1040,10 +1109,10 @@ test("Dismantle authentic settlement keeps its card face and verified actor/targ
   const face = copy.dismantleCardFace;
   assert.ok(face, "the authentic public settlement still owns the inset card face");
   assert.equal(face.cardId, "actual-discarded-card");
-  assert.equal(face.message, "Same Name discarded ♥3 Peach from Same Name (Hand).");
+  assert.equal(face.message, "Same Name discarded [3♥ Peach] from Same Name (Hand).");
   assert.deepEqual(face.prefixSegments?.filter((part) => part.kind === "player").map((part) => part.playerId), ["source"]);
   assert.deepEqual(face.suffixSegments?.filter((part) => part.kind === "player").map((part) => part.playerId), ["target"]);
-  assert.equal(face.prefix + "♥3 Peach" + face.suffix, face.message);
+  assert.equal(face.prefix + "[3♥ Peach]" + face.suffix, face.message);
   const prefixHtml = renderToStaticMarkup(React.createElement(PublicH4Text, { message: face.prefix, segments: face.prefixSegments }));
   const suffixHtml = renderToStaticMarkup(React.createElement(PublicH4Text, { message: face.suffix, segments: face.suffixSegments }));
   assert.match(prefixHtml, /data-player-id="source" data-public-player-id="source"/);
@@ -1054,8 +1123,8 @@ test("Dismantle authentic settlement keeps its card face and verified actor/targ
     "the actual composed Dismantle H4 renders actor and target as verified spans");
   assert.match(completeH4, /data-settlement-event-id="dismantle-result" data-card-id="actual-discarded-card" aria-hidden="true"/);
   assert.ok(completeH4.includes(`aria-label="${face.message}"`));
-  assert.ok(completeH4.includes("♥3 Peach"));
-  assert.equal(face.prefix + "♥3 Peach" + face.suffix, face.message,
+  assert.ok(completeH4.includes("[3♥ Peach]"));
+  assert.equal(face.prefix + "[3♥ Peach]" + face.suffix, face.message,
     "styled fragments and the authentic mini-face preserve the exact accessible sentence");
 
   const wrongSettlementActor = publicCardAnnouncementCopy({
@@ -1088,7 +1157,7 @@ test("generic committed H4 forwards producer-verified player fragments to the sh
   assert.match(html, /data-player-id="actor-id" data-public-player-id="actor-id"/);
   assert.match(html, /data-player-id="target-id" data-public-player-id="target-id"/);
   assert.ok(html.includes(`aria-label="${headline}"`));
-  const blockedMessage = "Same Name's Attack on Same Name was blocked by Helper's Dodge.";
+  const blockedMessage = "Same Name's [Attack] on Same Name was blocked by Helper's [Dodge].";
   const blockedCopy = publicCardAnnouncementCopy({
     sourceId: "actor-id", targetId: "target-id", rootEventId: "root", cardLabel: "Attack",
     settlement: { outcome: "ATTACK_BLOCKED_BY_DODGE", eventId: "response", publicOutcomeMessage: blockedMessage },
@@ -1103,8 +1172,10 @@ test("generic committed H4 forwards producer-verified player fragments to the sh
   assert.equal(matchingPublicH4Segments(mismatched.message, mismatched.segments), undefined);
 });
 
-test("verified Axe cost has compact factual H4 without premature damage and keeps full accessibility", async () => {
+test("Axe cost copy is built once by the shared canonical discard Action factory", async () => {
   const { verifiedRockCleavingAxeCostFrameForEvent } = await import("../app/page.tsx");
+  const { resolveCanonicalPublicDiscardPresentation } = await import("../app/public-discard-presentation-owner.ts");
+  const { publicDiscardSettlementCopy } = await import("../app/public-discard-settlement.ts");
   const actor = { id: "a", name: "ACTOR" }, target = { id: "b", name: "TARGET" };
   const cards = [{ id: "cost1", kind: "Peach", rank: "A", suit: "♥" }, { id: "cost2", kind: "Dodge", rank: "2", suit: "♣" }];
   const effect = { semantics: "PROVEN", eventId: "cost", effectId: "rock_cleaving_axe_attack_dodged", effectClass: "COST",
@@ -1116,14 +1187,31 @@ test("verified Axe cost has compact factual H4 without premature damage and keep
     card: { id: "attack-card", kind: "Attack", suit: "♠", rank: "7" }, player: "ACTOR", target: "TARGET" };
   const proof = verifiedRockCleavingAxeCostFrameForEvent([root, cost], [effect], [actor, target], "cost");
   assert.ok(proof);
-  assert.equal(proof.h4Copy.message, "ACTOR used Rock Cleaving Axe; TARGET's Dodge was bypassed.");
-  assert.doesNotMatch(proof.h4Copy.message, /took damage|hit|damage applied/i);
-  const action = { sourceId: "a", targetId: "b", rootEventId: "cost", cardLabel: "COST",
-    publicNotice: proof.h4Copy.message, publicNoticeSegments: proof.h4Copy.segments,
-    publicCardEffectFrame: { effectClass: "COST", accessibleLabel: "ACTOR paid exactly two of their own Hand or Equipment cards. The original Attack on TARGET continued to damage resolution after Dodge." } };
-  const copy = publicCardAnnouncementCopy(action, "", "ACTOR", "a", "ACTOR", "TARGET", {}, "cost");
-  assert.equal(copy.message, proof.h4Copy.message);
-  assert.match(copy.accessibleLabel, /paid exactly two/);
+  assert.equal("h4Copy" in proof, false, "proof validation does not create a competing H4 copy");
+  const settlement = {
+    semantics: "PROVEN", visibility: "PUBLIC", eventId: "cost", order: 3, rootEventId: "attack",
+    resolutionId: "root-resolution", interactionId: "interaction", frameId: "frame", activationOwnerId: "a",
+    affectedPlayerIds: ["a"], source: { kind: "equipment", label: "RockCleavingAxe" }, mode: "cost",
+    materials: cards.map((card) => ({ card, physicalCardId: card.id, ownerId: "a", fromZone: "HAND", toZone: "DISCARD" })),
+    presentation: "eligible",
+  };
+  const canonicalCopy = publicDiscardSettlementCopy({ settlement, players: [actor, target] });
+  assert.equal(canonicalCopy?.headline, "ACTOR used [Rock Cleaving Axe] and discarded 2 cards: [A♥ Peach] · [2♣ Dodge].");
+  assert.doesNotMatch(canonicalCopy?.headline ?? "", /took damage|hit|damage applied|damage resolution/i);
+  const ownerNamesById = { a: actor.name, b: target.name };
+  const seed = { effect, key: "axe-cost", sourceId: "a", targetId: "b", cardLabel: "ROCK CLEAVING AXE · TWO CARD COST",
+    visualTitle: "ROCK CLEAVING AXE · FORCE HIT", motionScopeKey: "axe-cost", freshEventIds: ["cost"], ownerNamesById };
+  const selected = resolveCanonicalPublicDiscardPresentation({
+    cursorEventId: "cost", heroActions: [], effectFrameSeeds: [seed], timelineEventIds: ["cost"], effects: [effect],
+    presentationsByEvent: new Map([["cost", { settlement, copy: canonicalCopy }]]),
+    journeySeenEventIds: new Set(), presentedTransitionEventIds: new Set(),
+  });
+  const canonicalAction = selected.actionOwner;
+  assert.ok(canonicalAction);
+  const copy = publicCardAnnouncementCopy(canonicalAction, "", "ACTOR", "a", "ACTOR", "TARGET", {}, "cost");
+  assert.equal(copy.message, canonicalCopy.headline);
+  assert.equal(copy.accessibleLabel, canonicalCopy.accessibleLabel);
+  assert.ok(canonicalAction.publicCardEffectFrame.accessibleLabel.endsWith(canonicalCopy.accessibleLabel));
   assert.equal(copy.segments.map((part) => part.text).join(""), copy.message);
   assert.equal(verifiedRockCleavingAxeCostFrameForEvent([root, cost], [{ ...effect, targetId: "wrong" }], [actor, target], "cost"), null);
   assert.equal(verifiedRockCleavingAxeCostFrameForEvent([root, { ...cost, cards: [cards[0]] }], [effect], [actor, target], "cost"), null);

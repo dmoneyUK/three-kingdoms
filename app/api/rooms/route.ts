@@ -32,7 +32,8 @@ import { PUBLIC_DISCARD_HANDOFF_MS } from "../../../game/public-discard-handoff"
 import { applyDamage, applyRecovery, isDying, recoveredAmount, recoveryNeeded } from "../../../game/match/dying.js";
 import { determineDefeatContinuation } from "../../../game/match/continuation";
 import { determineMatchOutcome } from "../../../game/match/outcome";
-import { drawJudgementCard, judgementResolutionFor, resolveJudgement, type JudgementPurpose, type JudgementResolution } from "../../../game/decisions/judgement";
+import { drawJudgementCard, judgementResolutionFor, judgementSucceeds, resolveJudgement, type JudgementPurpose, type JudgementResolution } from "../../../game/decisions/judgement";
+import { projectPublicJudgementPresentations, type PublicJudgementPresentationRecord } from "../../../game/public-judgement-presentation";
 import { deckReorderCount, rebuildDeckForReorder } from "../../../game/decisions/deck-reorder";
 import { asTriggerPending, isGroupParticipantProgressOutcomeAllowed, serializePending, type AttackContinuation, type AttackDeclaration, type AttackDodgedTriggerContinuation, type AttackOrigin, type AttackTargetedTriggerContinuation, type BorrowedSwordAttackContinuation, type BorrowedSwordPending, type CardDistributionPending, type DamageAboutToApplyTriggerContinuation, type DamageSufferedTriggerContinuation, type DeckReorderPending, type DeferredStratagem, type DuelContinuation, type DyingPending, type DyingResumeEffect, type DrawPhaseTriggerContinuation, type EquipmentLostRecord, type EquipmentLostResume, type GroupContinuation, type GroupParticipantProgress, type GroupParticipantProgressOutcome, type GroupResolutionSemantics, type GroupResponsePending, type HarvestChoice, type HarvestNegationResponseRecord, type HarvestParticipantProgress, type HarvestParticipantProgressOutcome, type HarvestParticipantProgressStatus, type HarvestPending, type HeroChoiceTriggerContinuation, type HpRecoveredTriggerContinuation, type JudgementContinuation, type JudgementEffectiveTriggerContinuation, type NegationContinuation, type NegationWindowPending, type Pending, type RecoveryRecord, type RecoveryResume, type ResponsePending, type StratagemUsedTriggerContinuation, type TargetCardPending, type TriggerPending, type TurnEndTriggerContinuation, type TurnStartTriggerContinuation } from "../../../game/pending";
 import { getActiveHeroSkillOptions, KING_SKILL_IDS, resolveActiveHeroSkill, type KingSkillState } from "../../../game/capabilities/heroes/kings";
@@ -40,16 +41,18 @@ import { canTargetCharacter } from "../../../game/capabilities/targeting";
 import { evaluatePlayTarget, type PlayTargetEligibilityPlayer, type PlayTargetMode, type PlayTargetRejection } from "../../../game/capabilities/play-target-eligibility";
 import { resolveDamageModifiers, type DamageCause } from "../../../game/capabilities/damage-modifiers";
 import { attackWasUsed, recordAttackForTurn, turnHistoryFor } from "../../../game/turn-history";
-import { attackRootProjectionDiagnosticsFor, projectPresentationV2, publicCardPlayProvesEffectiveKind, type DiaoChanSkillNoticeProof, type PresentationAttackDodgeResponseProof, type PresentationAttackHitSettlementProof, type PresentationBumperHarvestSettlementProof, type PresentationDeflectionActionProof, type PresentationDismantleSettlementProof, type PresentationDuelAttackResponseProof, type PresentationLustDuelAttackResponseProof, type PresentationGroupSettlementProof, type PresentationNegationSettlementProof, type PresentationPublicCardEffectDraft, type PresentationPublicCardEffectProof, type PresentationSelfTargetActionProof, type PresentationSkillEffectActionEvent, type PresentationSkillEffectSettlementProof, type PresentationStealSettlementProof, type PresentationV2 } from "../../../game/presentation-v2";
+import { attackRootProjectionDiagnosticsFor, projectPresentationV2, publicCardPlayProvesEffectiveKind, type DiaoChanSkillNoticeProof, type PresentationAttackDodgeResponseProof, type PresentationAttackHitSettlementProof, type PresentationBumperHarvestSettlementProof, type PresentationCardAcquisitionSettlementProof, type PresentationDeflectionActionProof, type PresentationDismantleSettlementProof, type PresentationDuelAttackResponseProof, type PresentationLustDuelAttackResponseProof, type PresentationGroupSettlementProof, type PresentationNegationSettlementProof, type PresentationPublicCardEffectDraft, type PresentationPublicCardEffectProof, type PresentationPublicDiscardContext, type PresentationSelfTargetActionProof, type PresentationSkillEffectActionEvent, type PresentationSkillEffectSettlementProof, type PresentationStealSettlementProof, type PresentationV2, type SerpentSpearAttackPresentationContext } from "../../../game/presentation-v2";
 import { composePresentationSnapshot, type PresentationPublicDrawPhaseDecision } from "../../../game/presentation-snapshot";
 import { validateCommittedPublicOutcomeDraft, type CommittedPublicOutcomeChange, type CommittedPublicOutcomeDraft, type PublicPhysicalZoneTransition, type PublicPresentationDecision, type PublicPresentationEventFactDraft, type PublicZoneEndpoint, type ViewerNegationChoice } from "../../../game/presentation-semantics";
 import { oathRecipientIds } from "../../../game/oath";
 import { parseCausalEnvelope, type CausalEnvelope } from "../../../game/presentation-causality";
 import { childCausalFrame, contextFor, createCausalRoot, resumeCausalFrame, type CausalContext } from "../../../game/causal-context";
 import { advanceCausalSemanticCheckpoint } from "../causal-envelope";
-import { isBotActionPrincipal, type BotActionPrincipal } from "../../../worker/bot-principal";
+import { getBotExecutionContext, isBotActionPrincipal, recordBotCommit, recordBotOutcome, type BotActionPrincipal, type BotExecutionContext } from "../../../worker/bot-principal";
+import { incrementBotRuntimeCounter } from "../../../worker/bot-runtime-counters";
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
 import { emitBotDecisionDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext, type BotDecisionOption } from "../../../worker/bot-diagnostics";
+import type { BotActionOutcome, BotCommitKind } from "../../../worker/bot-outcome";
 import { appendSequencedLogRecord, decodePublicLog, publicEventSequencesFromLog, publicSequenceWatermarkFromLog, type DecodedPublicLog } from "../../../game/public-log-sequence";
 import { legacyLogMessages, roomLogTimeline } from "../../../game/room-log-decode";
 import { publicPresentationTimelineForTurn } from "../../../game/public-presentation-turn";
@@ -60,7 +63,7 @@ export const runtime = "edge";
 type TargetCardZone = "hand" | "equipment" | "judgement";
 const PRIVATE_STEAL_RESULT_WINDOW_MS = 12_000;
 type PresentationImportance = "essential" | "informational";
-type PresentationMeta = { botTargetPressure?: TargetPressureRecord; sharedResponseContribution?: SharedResponseContribution; entourageInvocation?: EntourageInvocation; resolutionId?: string; importance?: PresentationImportance; finalResult?: boolean; playedAs?: "attack" | "dodge" | "peach"; actorId?: string; effectNotice?: boolean; judgement?: boolean; initialDeal?: boolean; publicFact?: PublicPresentationEventFactDraft; publicZoneTransition?: PublicPhysicalZoneTransition; publicZoneTransitions?: readonly PublicPhysicalZoneTransition[]; negationSettlement?: PresentationNegationSettlementProof; selfTargetAction?: PresentationSelfTargetActionProof; attackDodgeResponse?: PresentationAttackDodgeResponseProof; duelAttackResponse?: PresentationDuelAttackResponseProof; lustDuelAttackResponse?: PresentationLustDuelAttackResponseProof; publicSkillEffect?: PresentationSkillEffectActionEvent; publicDiaoChanNotice?: DiaoChanSkillNoticeProof; publicDeflectionAction?: PresentationDeflectionActionProof; publicCardEffects?: readonly PresentationPublicCardEffectProof[]; publicSkillEffectSettlement?: PresentationSkillEffectSettlementProof; publicDismantleSettlement?: PresentationDismantleSettlementProof; publicStealSettlement?: PresentationStealSettlementProof; publicAttackHitSettlement?: PresentationAttackHitSettlementProof; publicGroupSettlement?: PresentationGroupSettlementProof; publicBumperHarvestSettlement?: PresentationBumperHarvestSettlementProof; bumperHarvestRoot?: { semantics: "PROVEN"; sourceId: string; cardId: string; interactionId?: string; rootFrameId?: string } };
+type PresentationMeta = { botTargetPressure?: TargetPressureRecord; sharedResponseContribution?: SharedResponseContribution; entourageInvocation?: EntourageInvocation; resolutionId?: string; importance?: PresentationImportance; finalResult?: boolean; playedAs?: "attack" | "dodge" | "peach"; actorId?: string; effectNotice?: boolean; judgement?: boolean; initialDeal?: boolean; publicFact?: PublicPresentationEventFactDraft; publicJudgementPresentation?: PublicJudgementPresentationRecord; publicZoneTransition?: PublicPhysicalZoneTransition; publicZoneTransitions?: readonly PublicPhysicalZoneTransition[]; publicDiscardContext?: PresentationPublicDiscardContext; negationSettlement?: PresentationNegationSettlementProof; selfTargetAction?: PresentationSelfTargetActionProof; attackDodgeResponse?: PresentationAttackDodgeResponseProof; duelAttackResponse?: PresentationDuelAttackResponseProof; lustDuelAttackResponse?: PresentationLustDuelAttackResponseProof; publicSkillEffect?: PresentationSkillEffectActionEvent; publicDiaoChanNotice?: DiaoChanSkillNoticeProof; publicDeflectionAction?: PresentationDeflectionActionProof; publicCardEffects?: readonly PresentationPublicCardEffectProof[]; publicSkillEffectSettlement?: PresentationSkillEffectSettlementProof; publicDismantleSettlement?: PresentationDismantleSettlementProof; publicStealSettlement?: PresentationStealSettlementProof; publicCardAcquisitionSettlement?: PresentationCardAcquisitionSettlementProof; publicAttackHitSettlement?: PresentationAttackHitSettlementProof; publicGroupSettlement?: PresentationGroupSettlementProof; publicBumperHarvestSettlement?: PresentationBumperHarvestSettlementProof; bumperHarvestRoot?: { semantics: "PROVEN"; sourceId: string; cardId: string; interactionId?: string; rootFrameId?: string } };
 type AttackDodgeProofDiagnostic = {
   result: "PROVEN" | "REJECTED" | "NOT_ATTEMPTED";
   reason: string;
@@ -143,6 +146,63 @@ const BOT_DEMO_SAFE_GENERAL_IDS = new Set([
 ]);
 
 const json = (data: unknown, status = 200, extraHeaders: Record<string, string> = {}) => Response.json(data, { status, headers: { "Cache-Control": "no-store", ...extraHeaders } });
+
+// Compact Bot dispatch is an in-process capability, not a request marker.  The
+// driver brackets each trusted dispatch with these reference-counted guards so
+// every nested canonical branch can call roomState without constructing a
+// viewer projection.  The key is only a room code; public requests cannot add
+// an entry because these functions are never called from the HTTP body/header
+// path.
+const compactProjectionGuards = new Map<string, Map<string, { count: number; context: BotExecutionContext }>>();
+export function beginBotCompactProjection(code: string, projectionToken: string, context: BotExecutionContext) {
+  const tokens = compactProjectionGuards.get(code) ?? new Map<string, { count: number; context: BotExecutionContext }>();
+  const current = tokens.get(projectionToken);
+  tokens.set(projectionToken, { count: (current?.count ?? 0) + 1, context });
+  compactProjectionGuards.set(code, tokens);
+}
+export function endBotCompactProjection(code: string, projectionToken: string) {
+  const tokens = compactProjectionGuards.get(code);
+  const current = tokens?.get(projectionToken);
+  if (!tokens || !current || current.count <= 1) tokens?.delete(projectionToken);
+  else tokens.set(projectionToken, { ...current, count: current.count - 1 });
+  if (tokens && tokens.size === 0) compactProjectionGuards.delete(code);
+}
+function compactProjectionContext(code: string, token?: string): BotExecutionContext | null {
+  return token ? compactProjectionGuards.get(code)?.get(token)?.context ?? null : null;
+}
+
+function botEventIdFromCanonicalLog(log: readonly string[]) {
+  for (let index = log.length - 1; index >= 0; index -= 1) {
+    const entry = log[index];
+    const marker = entry.startsWith("@event:") ? "@event:" : entry.startsWith("@card:") ? "@card:"
+      : entry.startsWith("@cards:") ? "@cards:" : entry.startsWith("@history:") ? "@history:" : null;
+    if (!marker) continue;
+    try {
+      const id = (JSON.parse(entry.slice(marker.length)) as { id?: unknown }).id;
+      if (typeof id === "string" && id.length > 0) return id;
+    } catch { /* Canonical proof remains absent when the event is malformed. */ }
+  }
+  return null;
+}
+
+function recordCanonicalBotCommit(context: BotExecutionContext | null | undefined, roomId: string,
+  commitKind: BotCommitKind, reference: { kind: "event" | "checkpoint" | "submission" | "row"; id: string } | null) {
+  if (!context || !reference) return;
+  // Some legacy canonical writers do not emit a public event for an otherwise
+  // successful CAS. Their affected room row is still the durable proof; never
+  // fabricate an event ID or silently turn that successful write into an
+  // ambiguous completion.
+  const durableReference = reference.id ? reference : { kind: "row" as const, id: roomId };
+  recordBotCommit(context, {
+    source: "canonical_executor",
+    roomId,
+    decisionId: context.correlation.decisionId,
+    actorId: context.correlation.actorId,
+    actionRevision: context.correlation.actionRevision,
+    commitKind,
+    reference: durableReference,
+  });
+}
 const publicRoleName = (role: string | null | undefined) => role === "Renegade" ? "Spy" : role ?? null;
 const HARVEST_CHOICE_HOLD_MS = 1400;
 const HARVEST_CHOICE_DURATION_MS = 60_000;
@@ -802,7 +862,7 @@ async function actionRevisionFor(room: RoomRow, players: PlayerRow[], projectedA
     hash(room.skill_state_json ?? ""),
     hash(players.map((player) => `${player.id}:${player.hand_json ?? "[]"}`).join("|")),
   ]);
-  return [room.status, room.phase ?? "", projectedActionPlayerId ?? "", pendingRevision, skillStateRevision, handRevision].join("|");
+  return [room.status, room.phase ?? "", room.turn_epoch ?? 0, projectedActionPlayerId ?? "", pendingRevision, skillStateRevision, handRevision].join("|");
 }
 function attackRangeFor(player?: PlayerRow | null) { const weapon = weaponCard(player); return weapon ? cardDefinition(weapon.kind).attackRange ?? 1 : 1; }
 function attackDistance(players: PlayerRow[], sourceId: string, targetId: string) {
@@ -988,27 +1048,37 @@ function turnHistoryAttackWrite(room: RoomRow, player: PlayerRow) {
   return db().prepare("UPDATE rooms SET skill_state_json = ? WHERE id = ?").bind(attackTurnHistory(room, player), room.id);
 }
 
-async function commitSingleTargetAttack(room: RoomRow, source: PlayerRow, hand: Card[], state: CausalRoomState & { discard: Card[] }) {
+async function commitSingleTargetAttack(room: RoomRow, source: PlayerRow, hand: Card[], state: CausalRoomState & { discard: Card[] }, botContext: BotExecutionContext | null = null) {
   const database = db();
   const committedLog = JSON.stringify(state.log);
-  const [updatedRoom] = await database.batch([
-    database.prepare(`UPDATE rooms SET phase = ?, pending_json = ?, discard_json = ?, log_json = ?,
-        skill_state_json = ?, causal_envelope_json = ?
-      WHERE id = ? AND status = 'playing' AND turn_seat = ? AND phase = ? AND pending_json IS NULL
-        AND log_json IS ? AND skill_state_json IS ? AND causal_envelope_json IS ?
-        AND EXISTS (SELECT 1 FROM players WHERE id = ? AND room_id = rooms.id AND alive = 1
-          AND hand_json IS ? AND equipment_json IS ?)`)
-      .bind(state.phase, state.pending ? serializePending(state.pending) : null, JSON.stringify(state.discard),
-        committedLog, attackTurnHistory(room, source), state.causalEnvelope ? JSON.stringify(state.causalEnvelope) : null,
-        room.id, source.seat, room.phase, room.log_json, room.skill_state_json, room.causal_envelope_json,
-        source.id, source.hand_json, source.equipment_json),
-    // The new log includes the unique Attack event. This write only runs
-    // when that exact transition is present in the same D1 transaction.
-    database.prepare(`UPDATE players SET hand_json = ? WHERE id = ? AND room_id = ?
-      AND EXISTS (SELECT 1 FROM rooms WHERE id = players.room_id AND log_json = ?)`)
-      .bind(JSON.stringify(hand), source.id, room.id, committedLog),
-  ]);
-  return (updatedRoom.meta.changes ?? 0) > 0;
+  let writes: Array<{ meta: { changes?: number } }>;
+  try {
+    writes = await database.batch([
+      database.prepare(`UPDATE rooms SET phase = ?, pending_json = ?, discard_json = ?, log_json = ?,
+          skill_state_json = ?, causal_envelope_json = ?
+        WHERE id = ? AND status = 'playing' AND turn_seat = ? AND phase = 'resolving' AND turn_epoch = ? AND pending_json IS NULL
+          AND log_json IS ? AND skill_state_json IS ? AND causal_envelope_json IS ?
+          AND EXISTS (SELECT 1 FROM players WHERE id = ? AND room_id = rooms.id AND alive = 1
+            AND hand_json IS ? AND equipment_json IS ?)`)
+        .bind(state.phase, state.pending ? serializePending(state.pending) : null, JSON.stringify(state.discard),
+          committedLog, attackTurnHistory(room, source), state.causalEnvelope ? JSON.stringify(state.causalEnvelope) : null,
+          room.id, source.seat, room.turn_epoch, room.log_json, room.skill_state_json, room.causal_envelope_json,
+          source.id, source.hand_json, source.equipment_json),
+      // The new log includes the unique Attack event. This write only runs
+      // when that exact transition is present in the same D1 transaction.
+      database.prepare(`UPDATE players SET hand_json = ? WHERE id = ? AND room_id = ?
+        AND EXISTS (SELECT 1 FROM rooms WHERE id = players.room_id AND log_json = ?)`)
+        .bind(JSON.stringify(hand), source.id, room.id, committedLog),
+    ]);
+  } catch (error) {
+    await releaseTurnActionClaim(room, source);
+    throw error;
+  }
+  const [updatedRoom] = writes;
+  const changed = (updatedRoom.meta.changes ?? 0) > 0;
+  if (!changed) await releaseTurnActionClaim(room, source);
+  if (changed) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(state.log) ?? "" });
+  return changed;
 }
 function latestResolutionId(log: string[], decodedLog?: DecodedPublicLog) {
   for (let index = log.length - 1; index >= 0; index--) {
@@ -1059,7 +1129,7 @@ function freshDecision<T extends { readyAfterEventId?: string }>(pending: T, log
 }
 
 function presentationMeta(log: string[], meta: PresentationMeta | undefined, defaultImportance: PresentationImportance) {
-  return { ...(meta?.botTargetPressure ? { botTargetPressure: meta.botTargetPressure } : {}), ...(meta?.sharedResponseContribution ? { sharedResponseContribution: meta.sharedResponseContribution } : {}), ...(meta?.entourageInvocation ? { entourageInvocation: meta.entourageInvocation } : {}), resolutionId: meta?.resolutionId ?? latestResolutionId(log), importance: meta?.importance ?? defaultImportance, ...(meta?.finalResult ? { finalResult: true } : {}), ...(meta?.playedAs ? { playedAs: meta.playedAs } : {}), ...(meta?.actorId ? { actorId: meta.actorId } : {}), ...(meta?.effectNotice ? { effectNotice: true } : {}), ...(meta?.judgement ? { judgement: true } : {}), ...(meta?.initialDeal ? { initialDeal: true } : {}), ...(meta?.publicFact ? { publicFact: meta.publicFact } : {}), ...(meta?.publicZoneTransition ? { publicZoneTransition: meta.publicZoneTransition } : {}), ...(meta?.publicZoneTransitions?.length ? { publicZoneTransitions: meta.publicZoneTransitions } : {}), ...(meta?.negationSettlement ? { negationSettlement: meta.negationSettlement } : {}), ...(meta?.selfTargetAction ? { selfTargetAction: meta.selfTargetAction } : {}), ...(meta?.attackDodgeResponse ? { attackDodgeResponse: meta.attackDodgeResponse } : {}), ...(meta?.duelAttackResponse ? { duelAttackResponse: meta.duelAttackResponse } : {}), ...(meta?.lustDuelAttackResponse ? { lustDuelAttackResponse: meta.lustDuelAttackResponse } : {}), ...(meta?.publicSkillEffect ? { publicSkillEffect: meta.publicSkillEffect } : {}), ...(meta?.publicDiaoChanNotice ? { publicDiaoChanNotice: meta.publicDiaoChanNotice } : {}), ...(meta?.publicDeflectionAction ? { publicDeflectionAction: meta.publicDeflectionAction } : {}), ...(meta?.publicCardEffects?.length ? { publicCardEffects: meta.publicCardEffects } : {}), ...(meta?.publicSkillEffectSettlement ? { publicSkillEffectSettlement: meta.publicSkillEffectSettlement } : {}), ...(meta?.publicDismantleSettlement ? { publicDismantleSettlement: meta.publicDismantleSettlement } : {}), ...(meta?.publicStealSettlement ? { publicStealSettlement: meta.publicStealSettlement } : {}), ...(meta?.publicAttackHitSettlement ? { publicAttackHitSettlement: meta.publicAttackHitSettlement } : {}), ...(meta?.publicGroupSettlement ? { publicGroupSettlement: meta.publicGroupSettlement } : {}), ...(meta?.publicBumperHarvestSettlement ? { publicBumperHarvestSettlement: meta.publicBumperHarvestSettlement } : {}), ...(meta?.bumperHarvestRoot ? { bumperHarvestRoot: meta.bumperHarvestRoot } : {}) };
+  return { ...(meta?.botTargetPressure ? { botTargetPressure: meta.botTargetPressure } : {}), ...(meta?.sharedResponseContribution ? { sharedResponseContribution: meta.sharedResponseContribution } : {}), ...(meta?.entourageInvocation ? { entourageInvocation: meta.entourageInvocation } : {}), resolutionId: meta?.resolutionId ?? latestResolutionId(log), importance: meta?.importance ?? defaultImportance, ...(meta?.finalResult ? { finalResult: true } : {}), ...(meta?.playedAs ? { playedAs: meta.playedAs } : {}), ...(meta?.actorId ? { actorId: meta.actorId } : {}), ...(meta?.effectNotice ? { effectNotice: true } : {}), ...(meta?.judgement ? { judgement: true } : {}), ...(meta?.initialDeal ? { initialDeal: true } : {}), ...(meta?.publicFact ? { publicFact: meta.publicFact } : {}), ...(meta?.publicJudgementPresentation ? { publicJudgementPresentation: meta.publicJudgementPresentation } : {}), ...(meta?.publicZoneTransition ? { publicZoneTransition: meta.publicZoneTransition } : {}), ...(meta?.publicZoneTransitions?.length ? { publicZoneTransitions: meta.publicZoneTransitions } : {}), ...(meta?.publicDiscardContext ? { publicDiscardContext: meta.publicDiscardContext } : {}), ...(meta?.negationSettlement ? { negationSettlement: meta.negationSettlement } : {}), ...(meta?.selfTargetAction ? { selfTargetAction: meta.selfTargetAction } : {}), ...(meta?.attackDodgeResponse ? { attackDodgeResponse: meta.attackDodgeResponse } : {}), ...(meta?.duelAttackResponse ? { duelAttackResponse: meta.duelAttackResponse } : {}), ...(meta?.lustDuelAttackResponse ? { lustDuelAttackResponse: meta.lustDuelAttackResponse } : {}), ...(meta?.publicSkillEffect ? { publicSkillEffect: meta.publicSkillEffect } : {}), ...(meta?.publicDiaoChanNotice ? { publicDiaoChanNotice: meta.publicDiaoChanNotice } : {}), ...(meta?.publicDeflectionAction ? { publicDeflectionAction: meta.publicDeflectionAction } : {}), ...(meta?.publicCardEffects?.length ? { publicCardEffects: meta.publicCardEffects } : {}), ...(meta?.publicSkillEffectSettlement ? { publicSkillEffectSettlement: meta.publicSkillEffectSettlement } : {}), ...(meta?.publicDismantleSettlement ? { publicDismantleSettlement: meta.publicDismantleSettlement } : {}), ...(meta?.publicStealSettlement ? { publicStealSettlement: meta.publicStealSettlement } : {}), ...(meta?.publicCardAcquisitionSettlement ? { publicCardAcquisitionSettlement: meta.publicCardAcquisitionSettlement } : {}), ...(meta?.publicAttackHitSettlement ? { publicAttackHitSettlement: meta.publicAttackHitSettlement } : {}), ...(meta?.publicGroupSettlement ? { publicGroupSettlement: meta.publicGroupSettlement } : {}), ...(meta?.publicBumperHarvestSettlement ? { publicBumperHarvestSettlement: meta.publicBumperHarvestSettlement } : {}), ...(meta?.bumperHarvestRoot ? { bumperHarvestRoot: meta.bumperHarvestRoot } : {}) };
 }
 function publicFactFor(causal: CausalContext | undefined, category: PublicPresentationEventFactDraft["category"], fields: Partial<Pick<PublicPresentationEventFactDraft, "rootEventId" | "actorId" | "affectedPlayerIds" | "label" | "outcomeLabel" | "outcomeCopySegments" | "amount" | "effect" | "bumperHarvestPickProof" | "committedOutcome">> = {}, envelope?: CausalEnvelope | null, rootIdentity?: NonNullable<PublicPresentationEventFactDraft["committedIdentity"]>): PublicPresentationEventFactDraft | undefined {
   if (!causal?.interactionId || !causal.frameId) return undefined;
@@ -1084,6 +1154,13 @@ function publicFactFor(causal: CausalContext | undefined, category: PublicPresen
     frameId: causal.frameId, ...(causal.parentFrameId ? { parentFrameId: causal.parentFrameId } : {}),
     category, ...fields, ...(committedOutcome ? { committedOutcome } : {}), ...(committedIdentity ? { committedIdentity } : {}),
   };
+}
+function stauchnessJudgementLogLabel(actor: PlayerRow, card: Card, outcome: "revealed" | "not-heart" | "heart" | "source-unavailable") {
+  const resultCopy = outcome === "revealed" ? ""
+    : outcome === "not-heart" ? " — not a Heart"
+      : outcome === "heart" ? " — no effect"
+        : " — not a Heart; no consequence was applied";
+  return `${actor.name} used Stauchness. Judgement: ${card.rank}${card.suit}${resultCopy}`;
 }
 function addCommittedPublicSkillOutcome(
   log: string[],
@@ -1120,7 +1197,7 @@ function addCommittedPublicSkillOutcome(
   }, eventId);
   return { log: committed.log, eventId, causal: causal.context, envelope: causal.envelope };
 }
-type PublicTriggerOutcomeSummary = { affectedPlayerIds?: string[]; outcomeLabel: string };
+type PublicTriggerOutcomeSummary = { affectedPlayerIds?: string[]; outcomeLabel?: string };
 
 function publicTriggerOutcomeSummary(outcome: { kind: string }): PublicTriggerOutcomeSummary {
   const details = outcome as unknown as Record<string, unknown>;
@@ -1139,7 +1216,10 @@ function publicTriggerOutcomeSummary(outcome: { kind: string }): PublicTriggerOu
     case "prevent_damage": return { outcomeLabel: "prevented the damage" };
     case "target_discard": return { outcomeLabel: "discarded one selected card" };
     case "discard_cards": return { affectedPlayerIds: ids(details.targetId), outcomeLabel: "resolved a discard effect" };
-    case "judgement": return { outcomeLabel: "started a Judgement" };
+    // The canonical Judgement presentation owns the reveal copy. Keep the
+    // committed skill-use fact for activation proof, without a duplicate
+    // generic "started a Judgement" H4 outcome.
+    case "judgement": return {};
     case "attacker_draw": return { outcomeLabel: "allowed the attacker to draw a card" };
     case "follow_up_attack": return { outcomeLabel: "prepared a follow-up Attack" };
     default: return { outcomeLabel: "resolved its effect" };
@@ -1169,7 +1249,7 @@ function publicTriggerFactFor(trigger: TriggerPending, players: PlayerRow[], eff
     ...(affectedPlayerIds.length ? { affectedPlayerIds } : {}),
     ...(option?.label ? { label: option.label } : {}),
     ...(summary.outcomeLabel ? { outcomeLabel: summary.outcomeLabel } : {}),
-    effect: { kind: outcome.kind },
+    effect: { kind: outcome.kind, effectId },
   }, envelope);
 }
 
@@ -1222,6 +1302,14 @@ function committedDiscardChangesFromTransitions(
 }
 function genericStageLabel(stage: string) {
   return stage.toLowerCase().split("_").map((part) => part ? `${part[0].toUpperCase()}${part.slice(1)}` : part).join(" ");
+}
+function isStauchnessConsequenceChoice(option: ReturnType<typeof triggerOptionsFor>[number]) {
+  const selection = option.selection;
+  if (option.effectId !== "xiahou_dun_ganglie" || option.allowDecline !== false || selection?.type !== "choice") return false;
+  const ids = selection.choices.map((choice) => choice.id);
+  return ids.includes("take_damage")
+    && ids.every((id) => id === "take_damage" || id === "discard_two")
+    && (!ids.includes("discard_two") || selection.cardCountByChoice?.discard_two === 2);
 }
 function publicNextDecisionFor(presentation: PresentationV2, pending: Pending | null, triggerContext: ReturnType<typeof triggerContextFor>, triggerOptions: ReturnType<typeof triggerOptionsFor>): PublicPresentationDecision | null {
   const scene = presentation.interactionScene;
@@ -1285,6 +1373,7 @@ function publicNextDecisionFor(presentation: PresentationV2, pending: Pending | 
   } else if (trigger && triggerContext) {
     const privateOpportunity = privateOpportunityWindowEffectIds(triggerContext, trigger.resolvedEffectIds ?? []).length > 0;
     const publicOptions = triggerOptions.filter((option) => triggerAvailability(option.effectId, triggerContext) === "public");
+    const stauchnessConsequenceChoice = publicOptions.some(isStauchnessConsequenceChoice);
     const actorIsPublic = scene.decisionActorId === trigger.actorId
       || publicOptions.length > 0 && !privateOpportunity;
     if (privateOpportunity || !actorIsPublic) {
@@ -1295,7 +1384,8 @@ function publicNextDecisionFor(presentation: PresentationV2, pending: Pending | 
       actorIds = [scene.decisionActorId ?? trigger.actorId];
       actionLabels = publicOptions.map((option) => option.label).filter((label) => label.trim().length > 0 && label.length <= 160);
       if (publicOptions.some(triggerAllowsDecline)) actionLabels.push("Skip");
-      if (publicOptions.length) stageLabel = "Skill decision";
+      if (publicOptions.length) stageLabel = stauchnessConsequenceChoice ? "Stauchness consequence choice" : "Skill decision";
+      if (stauchnessConsequenceChoice) actionLabels = [];
     }
   } else if (scene.decisionActorId && scene.participantRoles.decisionActorId === scene.decisionActorId) {
     actorIds = [scene.decisionActorId];
@@ -1758,8 +1848,99 @@ function addHistory(log: string[], message: string, drawPlayerId?: string, meta?
 function addCardEvent(log: string[], player: string, card: Card, target = player, action: "play" | "equip" | "activate" | "discard" | "gain" | "reveal" = "play", presentation = true, meta?: PresentationMeta, eventId = crypto.randomUUID()) {
   return appendSequencedLogRecord(log, "@card:", { id: eventId, player, target, card, action, presentation, ...presentationMeta(log, { ...meta, resolutionId: meta?.resolutionId ?? crypto.randomUUID() }, "essential") });
 }
-function addPrivateDrawEvent(log: string[], player: PlayerRow, card: Card, initialDeal = false) {
-  return addPrivateHandArrivalEvent(log, player, card, { sourceZone: "deck" }, { action: "draw", initialDeal });
+function publicJudgementOriginatingAction(log: readonly string[], eventId: string | undefined) {
+  if (!eventId) return undefined;
+  const matches = gameTimeline([...log]).filter((event) => event.id === eventId
+    && event.presentation !== false && typeof event.privateToPlayerId !== "string"
+    && typeof event.resolutionId === "string" && event.resolutionId.trim());
+  return matches.length === 1
+    ? { eventId: matches[0].id, resolutionId: matches[0].resolutionId! }
+    : undefined;
+}
+function publicJudgementPresentationRecord(
+  judgement: JudgementContinuation,
+  stage: PublicJudgementPresentationRecord["stage"],
+  finalCard?: Card,
+  finalEventId?: string,
+  log: readonly string[] = [],
+): PublicJudgementPresentationRecord {
+  const originalStatus = judgementSucceeds(judgement.purpose, judgement.revealedCard) ? "satisfied" : "unsatisfied";
+  const causal = judgement.causal ? {
+    interactionId: judgement.causal.interactionId,
+    frameId: judgement.causal.frameId,
+    ...(judgement.causal.parentFrameId ? { parentFrameId: judgement.causal.parentFrameId } : {}),
+  } : undefined;
+  const originatingAction = publicJudgementOriginatingAction(log, judgement.actionRootEventId);
+  const base = {
+    semantics: "PROVEN" as const,
+    visibility: "PUBLIC" as const,
+    judgementId: judgement.revealedEventId ?? "",
+    ...(judgement.activationEventId ? { activationEventId: judgement.activationEventId } : {}),
+    targetId: judgement.targetId,
+    judgingPlayerId: judgement.targetId,
+    purpose: judgement.purpose,
+    continuationKind: judgement.resume.kind,
+    ...(originatingAction ? { originatingAction } : {}),
+    ...(judgement.resume.kind === "delayed" ? { sourceCard: judgement.resume.delayedCard } : {}),
+    ...(judgement.resolutionId ? { resolutionId: judgement.resolutionId } : {}),
+    ...(causal ? { causal } : {}),
+    originalStatus,
+  };
+  if (stage === "OPEN") return { ...base, stage };
+  if (!finalCard || finalCard.id === judgement.revealedCard.id) {
+    const finalStatus = finalCard ? judgementSucceeds(judgement.purpose, finalCard) ? "satisfied" : "unsatisfied" : undefined;
+    return { ...base, stage, ...(finalStatus ? { finalStatus } : {}) };
+  }
+  const replacementEvents = gameTimeline([...log]).filter((event) => event.id === finalEventId && event.type === "card");
+  const replacementEvent = replacementEvents.length === 1 ? replacementEvents[0] : null;
+  const replacementEffects = replacementEvent && Array.isArray(replacementEvent.publicCardEffects)
+    ? (replacementEvent.publicCardEffects as Array<Record<string, unknown>>).filter((effect) => effect?.effectId === "sima_yi_guicai" && effect.effectClass === "JUDGEMENT")
+    : [];
+  const replacement = replacementEffects.length === 1 ? replacementEffects[0] : null;
+  const replacementActorId = replacement?.semantics === "PROVEN" && replacement.eventId === finalEventId
+    && typeof replacement.activationOwnerId === "string" && replacement.activationOwnerId.length > 0
+    ? replacement.activationOwnerId : null;
+  if (!replacementEvent || replacementEvent.presentation === false || replacementEvent.privateToPlayerId
+    || replacementEvent.action !== "reveal" || replacementEvent.judgement !== true
+    || (replacementEvent.card as Card | undefined)?.id !== finalCard.id || !replacementActorId || !finalEventId) {
+    return { ...base, stage: "UNVERIFIED" };
+  }
+  return {
+    ...base,
+    stage,
+    finalStatus: judgementSucceeds(judgement.purpose, finalCard) ? "satisfied" : "unsatisfied",
+    replacementEventId: finalEventId,
+    replacementActorId,
+  };
+}
+function attachPublicJudgementPresentation(log: string[], judgement: JudgementContinuation, record: PublicJudgementPresentationRecord) {
+  const eventId = judgement.revealedEventId;
+  if (!eventId || record.judgementId !== eventId) return log;
+  let matches = 0;
+  const next = log.map((entry) => {
+    if (!entry.startsWith("@card:")) return entry;
+    try {
+      const event = JSON.parse(entry.slice(6)) as Record<string, unknown>;
+      const card = event.card as Card | undefined;
+      if (event.id !== eventId) return entry;
+      matches += 1;
+      if (event.presentation === false || event.action !== "reveal" || event.judgement !== true
+        || typeof event.privateToPlayerId === "string" || card?.id !== judgement.revealedCard.id
+        || card.kind !== judgement.revealedCard.kind || card.suit !== judgement.revealedCard.suit
+        || card.rank !== judgement.revealedCard.rank) return entry;
+      const previous = event.publicJudgementPresentation as PublicJudgementPresentationRecord | undefined;
+      if (previous && (previous.judgementId !== record.judgementId || previous.targetId !== record.targetId
+        || previous.purpose !== record.purpose || previous.continuationKind !== record.continuationKind)) return entry;
+      return `@card:${JSON.stringify({ ...event, publicJudgementPresentation: record })}`;
+    } catch { return entry; }
+  });
+  return matches === 1 ? next : log;
+}
+function addPrivateDrawEvent(log: string[], player: PlayerRow, card: Card, initialDeal = false, rootEventId?: string) {
+  return addPrivateHandArrivalEvent(log, player, card, {
+    sourceZone: "deck",
+    ...(rootEventId ? { rootEventId } : {}),
+  }, { action: "draw", initialDeal });
 }
 type PrivateHandTransferSource = {
   sourceZone: "deck" | "hand" | "equipment" | "judgement" | "harvest_pool" | "damage_cards" | "distribution";
@@ -1807,8 +1988,10 @@ function addPrivateHandArrivalEvent(
     ...(options.privateStealParticipantResult ? { privateStealParticipantResult: options.privateStealParticipantResult } : {}),
   });
 }
-function addPrivateStealParticipantResultEvents(log: string[], source: PlayerRow, target: PlayerRow, roomCode: string, settlementEventId: string, proof: PresentationStealSettlementProof, card: Card) {
+type CardAcquisitionParticipantProof = PresentationStealSettlementProof | PresentationCardAcquisitionSettlementProof;
+function addPrivateStealParticipantResultEvents(log: string[], source: PlayerRow, target: PlayerRow, roomCode: string, settlementEventId: string, proof: CardAcquisitionParticipantProof, card: Card) {
   if (proof.sourceZone !== "hand" || proof.sourceId !== source.id || proof.targetId !== target.id || source.id === target.id || !settlementEventId || !card.id) return log;
+  const acquisitionKind = "acquisitionKind" in proof ? proof.acquisitionKind : "STEAL";
   const committedAt = Date.now();
   const eligibleUntil = committedAt + PRIVATE_STEAL_RESULT_WINDOW_MS;
   const transferId = crypto.randomUUID();
@@ -1821,6 +2004,7 @@ function addPrivateStealParticipantResultEvents(log: string[], source: PlayerRow
     sourceId: proof.sourceId,
     targetId: proof.targetId,
     sourceZone: proof.sourceZone,
+    ...(acquisitionKind === "RETALIATION" ? { acquisitionKind } : {}),
     physicalCardId: card.id,
     committedAt,
     eligibleUntil,
@@ -1834,6 +2018,7 @@ function addPrivateStealParticipantResultEvents(log: string[], source: PlayerRow
     sourceId: proof.sourceId,
     targetId: proof.targetId,
     sourceZone: proof.sourceZone,
+    ...(acquisitionKind === "RETALIATION" ? { acquisitionKind } : {}),
   };
   const withTakerResult = addPrivateHandArrivalEvent(log, source, card, {
     sourceZone: "hand", sourcePlayerId: proof.targetId,
@@ -1972,12 +2157,19 @@ function publicConversionEffectId(providerId: string | undefined, resultingCardK
   if (resultingCardKind === "Dismantle" && providerId === "gan_ning_qixi") return providerId;
   return null;
 }
-function publicConversionDraft(providerId: string | undefined, activationOwnerId: string, cards: readonly Card[], owner: { playerId: string; hand: readonly Card[]; equipment: readonly Card[] }, targetId: string, resultingCardKind: Card["kind"], toZone: "DISCARD" | "PUBLIC_PLAY" | "JUDGEMENT" = "DISCARD"): PresentationPublicCardEffectDraft | null {
+function publicConversionDraft(providerId: string | undefined, activationOwnerId: string, cards: readonly Card[], owner: { playerId: string; hand: readonly Card[]; equipment: readonly Card[] }, targetId: string, resultingCardKind: Card["kind"], toZone: "DISCARD" | "PUBLIC_PLAY" | "JUDGEMENT" = "DISCARD", attackContext?: SerpentSpearAttackPresentationContext): PresentationPublicCardEffectDraft | null {
   const effectId = publicConversionEffectId(providerId, resultingCardKind);
   const materials = publicCardMaterials(cards, [owner], toZone);
+  if (providerId === "serpent_spear_attack" && !attackContext
+    || providerId !== "serpent_spear_attack" && attackContext) return null;
+  const causalLink = attackContext && "interactionId" in attackContext
+    ? { interactionId: attackContext.interactionId, rootFrameId: attackContext.rootFrameId }
+    : {};
   return effectId && materials ? {
     effectId, effectClass: "CONVERSION", activationOwnerId, materials, targetId, resultingCardKind,
     outcome: `AS_${resultingCardKind.toUpperCase()}`,
+    ...causalLink,
+    ...(attackContext ? { attackContext } : {}),
   } : null;
 }
 function attachPublicCardEffect(log: string[], eventId: string, draft: PresentationPublicCardEffectDraft) {
@@ -2474,7 +2666,7 @@ function publicDiscardFrom(player: PlayerRow, card: Card): PublicZoneEndpoint | 
   return matches.length === 1 ? matches[0] : null;
 }
 
-function publicDiscardTransitions(eventId: string, player: PlayerRow, cards: readonly Card[]): readonly PublicPhysicalZoneTransition[] | undefined {
+function publicDiscardTransitions(eventId: string, player: PlayerRow, cards: readonly Card[], rootEventId = eventId): readonly PublicPhysicalZoneTransition[] | undefined {
   if (!eventId || !cards.length || new Set(cards.map((card) => card.id)).size !== cards.length) return undefined;
   const sources = cards.map((card) => publicDiscardFrom(player, card));
   if (sources.some((source) => !source)) return undefined;
@@ -2483,48 +2675,29 @@ function publicDiscardTransitions(eventId: string, player: PlayerRow, cards: rea
     visibility: "PUBLIC" as const,
     eventId,
     sourceEventId: eventId,
-    rootEventId: eventId,
+    rootEventId,
     physicalCardId: card.id,
     from: sources[index]!,
     to: { zone: "DISCARD" as const, ownerId: null },
   }));
 }
 
-function addDiscardEventWithId(log: string[], player: PlayerRow | string, cards: Card[]) {
+type PublicDiscardContextInput = Omit<PresentationPublicDiscardContext, "semantics" | "eventId">;
+
+function addDiscardEventWithId(log: string[], player: PlayerRow | string, cards: Card[], context?: PublicDiscardContextInput) {
   if (!cards.length) return { log, eventId: null as string | null };
   const ownerName = typeof player === "string" ? player : player.name;
   const eventId = crypto.randomUUID();
-  const publicZoneTransitions = typeof player === "string" ? undefined : publicDiscardTransitions(eventId, player, cards);
-  const discardActorId = typeof player === "string" ? null : player.id;
-  const committedChanges = discardActorId
-    ? committedDiscardChangesFromTransitions(eventId, discardActorId, publicZoneTransitions) ?? []
-    : [];
-  const discardRoot = committedChanges.length && typeof player !== "string"
-    ? createCausalRoot({
-      stage: "SETTLEMENT",
-      origin: { originSourceId: player.id, originEffect: "public_discard", originalTargetIds: [player.id] },
-      current: { currentSourceId: player.id, currentEffect: "public_discard", currentTargetIds: [player.id], resolvingPlayerId: player.id },
-    })
-    : null;
-  const publicFact = discardRoot && typeof player !== "string"
-    ? publicFactFor(discardRoot.context, "CARD_DISCARDED", {
-      rootEventId: eventId,
-      actorId: player.id,
-      affectedPlayerIds: [player.id],
-      label: "Discard",
-      effect: { kind: "discard" },
-      committedOutcome: { source: { kind: "other", label: "Discard" }, changes: committedChanges },
-    }, discardRoot.envelope)
-    : undefined;
+  const publicZoneTransitions = typeof player === "string" ? undefined : publicDiscardTransitions(eventId, player, cards, context?.rootEventId ?? eventId);
   const meta: PresentationMeta = {
     ...(typeof player === "string" ? {} : { actorId: player.id }),
     ...(publicZoneTransitions ? { publicZoneTransitions } : {}),
-    ...(publicFact ? { publicFact } : {}),
+    ...(context && publicZoneTransitions ? { publicDiscardContext: { semantics: "PROVEN", eventId, ...context } } : {}),
   };
   return { ...addCardGroupEventWithId(log, ownerName, cards, "discard", true, ownerName, undefined, meta, eventId), eventId };
 }
-function addDiscardEvent(log: string[], player: PlayerRow | string, cards: Card[]) {
-  return addDiscardEventWithId(log, player, cards).log;
+function addDiscardEvent(log: string[], player: PlayerRow | string, cards: Card[], context?: PublicDiscardContextInput) {
+  return addDiscardEventWithId(log, player, cards, context).log;
 }
 
 function addPublicDiscardCardEvent(
@@ -2604,6 +2777,7 @@ function drawPhaseTriggerContext(player: PlayerRow, players: PlayerRow[] = []) {
 async function resolveNormalDrawPhase(room: RoomRow, target: PlayerRow, resumePhase: string, additionalCards: number, deck: Card[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], publicDrawSkill?: { label: string; amount: number; baseline: number }) {
   const flags = drawPhaseFlags(resumePhase);
   let drawnCards: Card[] = [];
+  let normalDrawEventId: string | undefined;
   if (flags.skipDraw) {
     log = addLog(log, `${target.name} skips the Draw Phase because of Rations Depleted.`);
   } else {
@@ -2639,6 +2813,7 @@ async function resolveNormalDrawPhase(room: RoomRow, target: PlayerRow, resumePh
           changes: [{ kind: "CARD_DRAWN", playerId: target.id, amount: draw.drawn.length, fromZone: "DECK", toZone: "HAND" }],
         },
       }, drawRoot.envelope);
+      if (drawFact?.committedOutcome) normalDrawEventId = drawEventId;
       log = drawFact?.committedOutcome
         ? addLogWithId(log, `${target.name} draws ${draw.drawn.length} cards.`, target.id,
           { actorId: target.id, importance: "essential", publicFact: drawFact }, drawEventId).log
@@ -2646,7 +2821,7 @@ async function resolveNormalDrawPhase(room: RoomRow, target: PlayerRow, resumePh
     } else {
       log = addHistory(log, `${target.name} draws 0 cards.`, target.id);
     }
-    for (const drawn of drawnCards) log = addPrivateDrawEvent(log, target, drawn);
+    for (const drawn of drawnCards) log = addPrivateDrawEvent(log, target, drawn, false, normalDrawEventId);
     const hand = [...parse<Card[]>(target.hand_json, []), ...draw.drawn];
     writes.push(db().prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), target.id));
   }
@@ -2788,7 +2963,9 @@ async function beginJudgementResolution(room: RoomRow, target: PlayerRow, player
     : causalEnvelope;
   const persistedJudgement = judgement;
   if (actor) {
-    const presentation = addLogWithId(log, `${actor.name} may use Necromancy to replace the Judgement card.`);
+    const provisional = publicJudgementPresentationRecord(persistedJudgement, "OPEN", undefined, undefined, log);
+    const judgementLog = attachPublicJudgementPresentation(log, persistedJudgement, provisional);
+    const presentation = addLogWithId(judgementLog, `${actor.name} may use Necromancy to replace the Judgement card.`);
     const pending: TriggerPending = withPresentationBarrier({
       kind: "trigger",
       event: "judgement_revealed",
@@ -2827,6 +3004,7 @@ async function beginCavalryJudgement(room: RoomRow, source: PlayerRow, target: P
     purpose: "cavalry",
     revealedCard: draw.card,
     revealedEventId: presentation.eventId,
+    ...(declaration.rootEventId ? { actionRootEventId: declaration.rootEventId } : {}),
     resolutionId: declaration.resolutionId,
     ...(declaration.causal ? { causal: declaration.causal } : {}),
     resume: { kind: "attack_targeted", declaration, ...(group ? { group } : {}) },
@@ -3079,6 +3257,8 @@ async function resolveJudgementContinuation(room: RoomRow, judgement: JudgementC
   if (!target) return [];
   const rule = judgementResolutionFor(judgement.purpose);
   const result = resolveJudgement(judgement.revealedCard, rule, finalCard);
+  const judgementPresentation = publicJudgementPresentationRecord(judgement, "FINAL", finalCard, finalEventId, log);
+  log = attachPublicJudgementPresentation(log, judgement, judgementPresentation);
   const eightTrigramsResume = judgement.resume.kind === "response" && judgement.resume.providerId === "eight_trigrams_dodge"
     && judgement.resume.requirement.kind === "dodge" ? judgement.resume : null;
   const judgementRootEventId = eightTrigramsResume && (eightTrigramsResume.continuation.kind === "attack" || eightTrigramsResume.continuation.kind === "group")
@@ -3203,7 +3383,12 @@ async function resolveJudgementContinuation(room: RoomRow, judgement: JudgementC
     if (result.status === "satisfied") {
       const source = players.find((player) => player.id === damageResume.sourceId && player.alive) ?? null;
       if (source) {
-        const presentation = addLogWithId(log, `${target.name} judges ${finalCard.rank}${finalCard.suit} for Stauchness. ${source.name} must choose a consequence.`, undefined, { resolutionId: judgement.resolutionId, importance: "essential", finalResult: true });
+        const presentation = addLogWithId(log, damageResume.secondaryEffectId === "xiahou_dun_ganglie"
+          ? stauchnessJudgementLogLabel(target, finalCard, "not-heart")
+          : `${target.name} judges ${finalCard.rank}${finalCard.suit} for Stauchness.`, undefined, {
+          resolutionId: judgement.resolutionId, importance: "essential", finalResult: true,
+          actorId: target.id,
+        });
         const pending: TriggerPending = withPresentationBarrier({
           kind: "trigger",
           event: "damage_suffered",
@@ -3214,19 +3399,33 @@ async function resolveJudgementContinuation(room: RoomRow, judgement: JudgementC
           ...(judgement.causal ? { causal: judgement.causal } : {}),
           continuation: { ...damageResume, stage: "secondary", secondaryEffectId: damageResume.secondaryEffectId, judgementCard: finalCard, ...(judgement.causal ? { causal: judgement.causal } : {}) },
         }, presentation.log, presentation.eventId);
+        const consequenceEnvelope = causalEnvelopeAtStage(room, judgement.causal, "DAMAGE", {
+          currentSourceId: target.id,
+          currentEffect: "Stauchness",
+          currentTargetIds: [source.id],
+          resolvingPlayerId: source.id,
+        });
         await db().batch([
           ...writes,
-          db().prepare("UPDATE rooms SET phase = 'response', pending_json = ?, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ?")
-            .bind(serializePending(pending), JSON.stringify(deck), JSON.stringify(discard), JSON.stringify(presentation.log), room.id),
+          db().prepare("UPDATE rooms SET phase = 'response', pending_json = ?, deck_json = ?, discard_json = ?, log_json = ?, causal_envelope_json = ? WHERE id = ?")
+            .bind(serializePending(pending), JSON.stringify(deck), JSON.stringify(discard), JSON.stringify(presentation.log),
+              consequenceEnvelope ? JSON.stringify(consequenceEnvelope) : null, room.id),
         ]);
         return [];
       }
-      log = addFinalResult(log, `${target.name} judges ${finalCard.rank}${finalCard.suit}, but the damage source is no longer available.` , undefined, judgement.resolutionId);
+      log = addFinalResult(log, damageResume.secondaryEffectId === "xiahou_dun_ganglie"
+        ? stauchnessJudgementLogLabel(target, finalCard, "source-unavailable")
+        : `${target.name} judges ${finalCard.rank}${finalCard.suit}, but the damage source is no longer available.`, undefined, judgement.resolutionId,
+        damageResume.secondaryEffectId === "xiahou_dun_ganglie" ? { actorId: target.id } : undefined);
     } else {
       const resultText = damageResume.secondaryEffectId === "xiahou_dun_ganglie"
         ? "The Heart result means Stauchness has no effect."
         : "The Heart result ends the post-damage reaction.";
-      log = addFinalResult(log, `${target.name} judges ${finalCard.rank}${finalCard.suit}. ${resultText}`, undefined, judgement.resolutionId);
+      log = addFinalResult(log, damageResume.secondaryEffectId === "xiahou_dun_ganglie"
+        ? stauchnessJudgementLogLabel(target, finalCard, "heart")
+        : `${target.name} judges ${finalCard.rank}${finalCard.suit}. ${resultText}`, undefined, judgement.resolutionId, {
+        ...(damageResume.secondaryEffectId === "xiahou_dun_ganglie" ? { actorId: target.id } : {}),
+      });
     }
     const resolvedEffectIds = damageResume.secondaryEffectId
       ? [...new Set([...(damageResume.resolvedEffectIds ?? []), damageResume.secondaryEffectId])]
@@ -3380,21 +3579,13 @@ async function beginDelayedJudgement(room: RoomRow, target: PlayerRow, players: 
     return [];
   }
   const purpose = judgementPurposeForDelayed(delayed) ?? "overindulgence";
-  const rule = judgementResolutionFor(purpose);
   const rootEventId = latestPublicCardSourceEventId(log, delayed.id);
-  const judgementFact = causalRoot && rootEventId ? publicFactFor(causalRoot.context, "EFFECT_APPLIED", {
-    rootEventId,
-    actorId: target.id,
-    affectedPlayerIds: [target.id],
-    label: rule.label,
-    outcomeLabel: `${target.name} revealed ${draw.card.rank}${draw.card.suit} ${cardDefinition(draw.card.kind).name} for ${rule.label}.`,
-    effect: { kind: "judgement", label: rule.label },
-  }, causalRoot.envelope) : undefined;
   const presentation = addCardEventWithId(log, target.name, draw.card, target.name, "reveal", true, {
     judgement: true,
-    ...(judgementFact ? { publicFact: judgementFact } : {}),
   });
-  const judgement: JudgementContinuation = { targetId: target.id, purpose, revealedCard: draw.card, revealedEventId: presentation.eventId, ...(causalRoot ? { causal: causalRoot.context } : {}), resume: { kind: "delayed", targetId: target.id, delayedCard: delayed, remainingDelayedCards: remaining, resumePhase } };
+  const judgement: JudgementContinuation = { targetId: target.id, purpose, revealedCard: draw.card, revealedEventId: presentation.eventId,
+    ...(rootEventId ? { actionRootEventId: rootEventId } : {}), ...(causalRoot ? { causal: causalRoot.context } : {}),
+    resume: { kind: "delayed", targetId: target.id, delayedCard: delayed, remainingDelayedCards: remaining, resumePhase } };
   return beginJudgementResolution(room, target, players, judgement, deck, discard, presentation.log, writes, causalRoot?.envelope);
 }
 function messageEvent(entry: string, index: number) {
@@ -3450,6 +3641,7 @@ function gameTimeline(entries: string[], viewerPlayerId?: string) {
     return false;
   });
 }
+
 function privateStealResultForEvent(event: Record<string, unknown>, roomCode: string, viewerId: string) {
   const proof = record(event.privateStealResult);
   const transfer = record(event.privateHandTransfer);
@@ -3498,7 +3690,7 @@ function privateStealParticipantResultForEvent(
   event: Record<string, unknown>,
   roomCode: string,
   viewerId: string,
-  settlement: PresentationV2["stealSettlements"][number],
+  settlement: PresentationV2["cardAcquisitionSettlements"][number],
   now: number,
 ) {
   const proof = record(event.privateStealParticipantResult);
@@ -3511,6 +3703,7 @@ function privateStealParticipantResultForEvent(
     || proof.settlementEventId !== settlement.eventId
     || proof.rootEventId !== settlement.rootEventId || proof.rootResolutionId !== settlement.rootResolutionId
     || proof.sourceId !== settlement.sourceId || proof.targetId !== settlement.targetId
+    || (proof.acquisitionKind ?? "STEAL") !== settlement.acquisitionKind
     || proof.sourceZone !== "hand" || settlement.sourceZone !== "hand"
     || role === "TAKER" && viewerId !== settlement.sourceId
     || role === "FORMER_OWNER" && viewerId !== settlement.targetId
@@ -3550,6 +3743,7 @@ function privateStealParticipantResultForEvent(
     rootResolutionId: settlement.rootResolutionId,
     sourceId: settlement.sourceId,
     targetId: settlement.targetId,
+    ...(settlement.acquisitionKind === "RETALIATION" ? { acquisitionKind: settlement.acquisitionKind } : {}),
     sourceZone: "hand" as const,
     physicalCardId: card.id,
     committedAt: proof.committedAt as number,
@@ -3558,9 +3752,26 @@ function privateStealParticipantResultForEvent(
     card: card as unknown as Card,
   };
 }
-async function claimTurnAction(roomId: string, seat: number, phase: string) {
-  const result = await db().prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND status = 'playing' AND turn_seat = ? AND phase = ?").bind(roomId, seat, phase).run();
+async function claimTurnAction(roomId: string, seat: number, phase: string, turnEpoch: number) {
+  const result = await db().prepare(`UPDATE rooms SET phase = 'resolving'
+    WHERE id = ? AND status = 'playing' AND turn_seat = ? AND phase = ? AND turn_epoch = ? AND pending_json IS NULL
+      AND EXISTS (SELECT 1 FROM players WHERE room_id = ? AND seat = ? AND alive = 1)`)
+    .bind(roomId, seat, phase, turnEpoch, roomId, seat).run();
   return (result.meta.changes ?? 0) > 0;
+}
+async function releaseTurnActionClaim(room: RoomRow, source: PlayerRow) {
+  if (!room.phase) return;
+  // A claim is a reservation only. If the canonical transition fails before
+  // any room/player state is changed, restore the original phase so a retry
+  // can use the same action revision. Every original value is part of the
+  // guard; a competing writer therefore keeps its reservation.
+  await db().prepare(`UPDATE rooms SET phase = ?
+    WHERE id = ? AND status = 'playing' AND turn_seat = ? AND phase = 'resolving' AND turn_epoch = ? AND pending_json IS NULL
+      AND log_json IS ? AND skill_state_json IS ? AND causal_envelope_json IS ?
+      AND EXISTS (SELECT 1 FROM players WHERE id = ? AND room_id = rooms.id AND alive = 1
+        AND hand_json IS ? AND equipment_json IS ?)`)
+    .bind(room.phase, room.id, source.seat, room.turn_epoch, room.log_json, room.skill_state_json,
+      room.causal_envelope_json, source.id, source.hand_json, source.equipment_json).run();
 }
 function groupSequenceFromPending(pending: Pending | null): GroupContinuation | null {
   if (pending?.kind === "response" && pending.continuation.kind === "negation" && pending.continuation.effect.kind === "group") return { ...pending.continuation.effect.pending.continuation, heldCards: pending.continuation.heldCards ?? pending.continuation.effect.pending.continuation.heldCards } satisfies GroupContinuation;
@@ -3648,16 +3859,48 @@ function matchVictoryLog(log: string[], outcome: NonNullable<ReturnType<typeof d
   const winner = outcome === "traitor" ? "Traitor victory" : outcome === "rebel" ? "Rebel victory" : "Lord and Loyalist victory";
   return addLog(log, `${winner}! The match is over.`);
 }
+function matchVictoryLogOnce(log: string[], outcome: NonNullable<ReturnType<typeof determineMatchOutcome>>) {
+  const victoryLine = outcome === "traitor" ? "Traitor victory! The match is over." : outcome === "rebel" ? "Rebel victory! The match is over." : "Lord and Loyalist victory! The match is over.";
+  return log.some((entry) => entry === victoryLine || entry.includes(victoryLine)) ? log : matchVictoryLog(log, outcome);
+}
 
-async function finishIfWon(roomId: string) {
-  const rows = await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>(); const outcome = determineMatchOutcome(rows.results ?? []);
-  if (!outcome) return false;
-  const room = await db().prepare("SELECT log_json, discard_json, pending_json FROM rooms WHERE id = ?").bind(roomId).first<{ log_json: string | null; discard_json: string | null; pending_json: string | null }>();
-  const stored = parse<Pending | null>(room?.pending_json ?? null, null);
+async function finishIfWon(roomId: string, botContext: BotExecutionContext | null = null) {
+  const rows = await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>();
+  const players = rows.results ?? [];
+  const room = await db().prepare("SELECT id, status, phase, turn_seat, turn_epoch, log_json, discard_json, pending_json FROM rooms WHERE id = ?")
+    .bind(roomId).first<Pick<RoomRow, "id" | "status" | "phase" | "turn_seat" | "turn_epoch" | "log_json" | "discard_json" | "pending_json">>();
+  if (!room) return false;
+  // A competing writer may have completed the same outcome already.  Treat
+  // the fresh durable read as finished, without appending another victory log
+  // or attributing the other writer's terminal proof to this Bot dispatch.
+  if (room.status === "finished") return true;
+  const outcome = determineMatchOutcome(players);
+  if (!outcome || room.status !== "playing") return false;
+  const stored = parse<Pending | null>(room.pending_json ?? null, null);
   const sequence = stored?.kind === "response" || stored?.kind === "dying" ? groupSequenceFromPending(stored) : null;
-  const discard = sequence ? commitHeldGroupCards(parse<Card[]>(room?.discard_json ?? null, []), sequence) : parse<Card[]>(room?.discard_json ?? null, []);
-  const log = matchVictoryLog(parse<string[]>(room?.log_json ?? null, []), outcome);
-  await db().prepare("UPDATE rooms SET status = 'finished', phase = 'finished', pending_json = NULL, discard_json = ?, log_json = ? WHERE id = ?").bind(JSON.stringify(discard), JSON.stringify(log), roomId).run(); return true;
+  const discard = sequence ? commitHeldGroupCards(parse<Card[]>(room.discard_json ?? null, []), sequence) : parse<Card[]>(room.discard_json ?? null, []);
+  const currentLog = parse<string[]>(room.log_json ?? null, []);
+  const log = matchVictoryLogOnce(currentLog, outcome);
+  // Fence the terminal write to the exact outcome-bearing snapshot we read.
+  // This prevents a stale death/recovery continuation from finishing a room
+  // after another action changed the authoritative player or room state.
+  let where = "id = ? AND status = 'playing' AND phase IS ? AND turn_seat IS ? AND turn_epoch = ? AND pending_json IS ? AND log_json IS ? AND discard_json IS ?";
+  const values: unknown[] = [roomId, room.phase, room.turn_seat, room.turn_epoch, room.pending_json, room.log_json, room.discard_json];
+  for (const player of players) {
+    where += " AND EXISTS (SELECT 1 FROM players AS terminal_player WHERE terminal_player.room_id = rooms.id AND terminal_player.id = ? AND terminal_player.role IS ? AND terminal_player.alive = ? AND terminal_player.hp IS ?)";
+    values.push(player.id, player.role, player.alive, player.hp);
+  }
+  const settled = await db().prepare(`UPDATE rooms SET status = 'finished', phase = 'finished', pending_json = NULL, discard_json = ?, log_json = ? WHERE ${where}`)
+    .bind(JSON.stringify(discard), JSON.stringify(log), ...values).run();
+  if ((settled.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, roomId, "terminal", { kind: "row", id: roomId });
+  if ((settled.meta.changes ?? 0) > 0) return true;
+  // A CAS loser must not continue using the obsolete snapshot.  A fresh read
+  // distinguishes a normal competing terminal commit from a changed playing
+  // room; both paths stop this recovery attempt and allow a later canonical
+  // wake/GET to re-evaluate the new state.
+  const latest = await db().prepare("SELECT status, phase FROM rooms WHERE id = ?").bind(roomId).first<{ status: string; phase: string | null }>();
+  if (latest?.status === "finished") return true;
+  return true;
 }
 
 function turnStartContext(player: PlayerRow) {
@@ -4101,7 +4344,7 @@ async function advanceEquipmentLostEvents(roomId: string, records: EquipmentLost
   else if (resume.kind === "forced_damage") {
     const source = players.find((player) => player.id === resume.sourceId && player.alive);
     const target = players.find((player) => player.id === resume.targetId && player.alive);
-    if (source && target) await resolveSourcedDamage({ room: resolvingRoom, source, target, players, amount: resume.amount, deck, discard, log, resumePhase: resume.resumePhase, resumePlayerId: resume.resumePlayerId, sequenceStartCardId: resume.sequenceStartCardId, damageCards: resume.damageCards, origin: resume.origin, label: resume.label, damageDescription: resume.damageDescription });
+    if (source && target) await resolveSourcedDamage({ room: resolvingRoom, source, target, players, amount: resume.amount, deck, discard, log, resumePhase: resume.resumePhase, resumePlayerId: resume.resumePlayerId, sequenceStartCardId: resume.sequenceStartCardId, rootEventId: resume.rootEventId, damageCards: resume.damageCards, origin: resume.origin, causal: resume.causal, label: resume.label, damageDescription: resume.damageDescription });
   }
   else if (resume.kind === "turn_end") await continueTurnEndEvent(resolvingRoom, resume.continuation, players, deck, discard, log);
   else if (resume.kind === "damage_about_to_apply") await resumeCanonicalTriggerContinuation(resolvingRoom, resume.continuation, players, discard, log);
@@ -4128,7 +4371,8 @@ function turnStartTransition(player: PlayerRow, log: string[]) {
 }
 
 /** Canonical beginning-of-turn transition. Only this path may offer turn-start capabilities. */
-async function beginTurnStart(roomId: string, turnSeat: number, expectedPendingJson?: string, expectedPhase: "draw" | "resolving" = "resolving", database: D1Database = db(), expectedTurnSeat = turnSeat) {
+async function beginTurnStart(roomId: string, turnSeat: number, expectedPendingJson?: string, expectedPhase: "draw" | "resolving" = "resolving", database: D1Database = db(), expectedTurnSeat = turnSeat, botContext: BotExecutionContext | null = null) {
+  void botContext;
   const room = await database.prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
   const rows = await database.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>();
   const player = rows.results?.find((candidate) => candidate.seat === turnSeat && candidate.alive);
@@ -4230,7 +4474,7 @@ async function commitTurnBoundary(room: RoomRow, actor: PlayerRow, state: {
   log: string[];
   continuation?: TurnEndTriggerContinuation;
   payment?: { hand: Card[]; discard: Card[]; deck?: Card[]; lostHand?: Card[] };
-}) {
+}, botContext: BotExecutionContext | null = null) {
   const { payment, continuation } = state;
   const database = db();
   const checkpoint: TurnEndCheckpoint | null = continuation ? createTurnEndCheckpoint(continuation, payment?.lostHand) : null;
@@ -4253,11 +4497,13 @@ async function commitTurnBoundary(room: RoomRow, actor: PlayerRow, state: {
       .bind(JSON.stringify(payment.hand), room.id, actor.id, pendingJson)]))[0]
     : await write.run();
   if (!(result.meta.changes ?? 0)) return false;
-  if (checkpoint) await advanceTurnEndCheckpoint(room.id, pendingJson!);
+  recordCanonicalBotCommit(botContext, room.id, checkpoint ? "checkpoint" : "transition",
+    checkpoint ? { kind: "checkpoint", id: checkpoint.id } : { kind: "event", id: botEventIdFromCanonicalLog(state.log) ?? "" });
+  if (checkpoint) await advanceTurnEndCheckpoint(room.id, pendingJson!, botContext);
   return true;
 }
 
-async function advanceTurnEndCheckpoint(roomId: string, observedPendingJson: string) {
+async function advanceTurnEndCheckpoint(roomId: string, observedPendingJson: string, botContext: BotExecutionContext | null = null) {
   const checkpoint = parseTurnEndCheckpoint(observedPendingJson);
   if (!checkpoint) return false;
   const room = await db().prepare("SELECT * FROM rooms WHERE id = ? AND status = 'playing' AND phase = 'resolving' AND pending_json = ?")
@@ -4265,7 +4511,7 @@ async function advanceTurnEndCheckpoint(roomId: string, observedPendingJson: str
   if (!room || room.turn_seat !== checkpoint.continuation.endingSeat) return true;
   const players = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>()).results ?? [];
   await continueTurnEndEvent(room, checkpoint.continuation, players, parse<Card[]>(room.deck_json, []),
-    parse<Card[]>(room.discard_json, []), parse<string[]>(room.log_json, []), checkpoint);
+    parse<Card[]>(room.discard_json, []), parse<string[]>(room.log_json, []), checkpoint, botContext);
   return true;
 }
 
@@ -4281,7 +4527,7 @@ async function advanceRecoveryCheckpoint(roomId: string, observedPendingJson: st
 }
 
 /** Resume a defeated current-turn owner through the canonical turn-start CAS. */
-async function advanceDefeatHandoffCheckpoint(roomId: string, observedPendingJson: string) {
+async function advanceDefeatHandoffCheckpoint(roomId: string, observedPendingJson: string, botContext: BotExecutionContext | null = null) {
   const checkpoint = parseDefeatHandoffCheckpoint(observedPendingJson);
   if (!checkpoint) return false;
   const room = await db().prepare("SELECT * FROM rooms WHERE id = ? AND status = 'playing' AND phase = 'resolving' AND pending_json = ?")
@@ -4299,13 +4545,13 @@ async function advanceDefeatHandoffCheckpoint(roomId: string, observedPendingJso
     hasGroupContinuation: false,
   });
   if (decision.kind === "finish") {
-    await finishIfWon(roomId);
+    await finishIfWon(roomId, botContext);
     return true;
   }
   if (decision.kind !== "advance_turn" || decision.nextSeat !== checkpoint.nextTurnSeat) return true;
   // beginTurnStart() uses the checkpoint JSON as its exact expected pending
   // value, so concurrent GET/timer/Bot wakes can only create one new epoch.
-  await beginTurnStart(roomId, checkpoint.nextTurnSeat, observedPendingJson, "resolving", env.DB, checkpoint.expectedTurnSeat);
+  await beginTurnStart(roomId, checkpoint.nextTurnSeat, observedPendingJson, "resolving", env.DB, checkpoint.expectedTurnSeat, botContext);
   return true;
 }
 
@@ -4316,7 +4562,7 @@ async function settleTurnEndCheckpoint(room: RoomRow, checkpoint: TurnEndCheckpo
   nextSeat?: number;
   turnStart?: ReturnType<typeof turnStartTransition>;
   envelope?: CausalEnvelope | null;
-}) {
+}, botContext: BotExecutionContext | null = null) {
   const finished = state.phase === "finished";
   const turnSeat = state.nextSeat ?? room.turn_seat;
   const trigger = !finished && endingPlayer && checkpoint.lostHand
@@ -4324,7 +4570,7 @@ async function settleTurnEndCheckpoint(room: RoomRow, checkpoint: TurnEndCheckpo
       phase: state.phase, pending: state.pending as Pending | null, log: state.log, turnSeat,
     }) : null;
   const pending = trigger?.pending ?? state.pending;
-  await db().prepare(`UPDATE rooms SET status = ?, phase = ?, pending_json = ?, log_json = ?, turn_seat = ?,
+  const settled = await db().prepare(`UPDATE rooms SET status = ?, phase = ?, pending_json = ?, log_json = ?, turn_seat = ?,
     turn_epoch = turn_epoch + ?, turn_start_public_sequence = ?, skill_state_json = ?, causal_envelope_json = ?
     WHERE id = ? AND status = 'playing' AND phase = 'resolving' AND turn_seat IS ? AND turn_epoch = ?
       AND pending_json = ? AND log_json IS ?`)
@@ -4334,10 +4580,14 @@ async function settleTurnEndCheckpoint(room: RoomRow, checkpoint: TurnEndCheckpo
       state.turnStart?.skillState ?? room.skill_state_json,
       state.envelope === undefined ? room.causal_envelope_json : state.envelope ? JSON.stringify(state.envelope) : null,
       room.id, room.turn_seat, room.turn_epoch, room.pending_json, room.log_json).run();
+  if (finished && (settled.meta.changes ?? 0) > 0) {
+    recordCanonicalBotCommit(botContext, room.id, "terminal", { kind: "row", id: room.id });
+  }
+  return (settled.meta.changes ?? 0) > 0;
 }
 
 /** Finds turn-end providers, then advances only after the persisted event is exhausted. */
-async function continueTurnEndEvent(room: RoomRow, continuation: TurnEndTriggerContinuation, players: PlayerRow[], deck: Card[], discard: Card[], log: string[], checkpoint?: TurnEndCheckpoint) {
+async function continueTurnEndEvent(room: RoomRow, continuation: TurnEndTriggerContinuation, players: PlayerRow[], deck: Card[], discard: Card[], log: string[], checkpoint?: TurnEndCheckpoint, botContext: BotExecutionContext | null = null) {
   const endingPlayer = players.find((player) => player.id === continuation.endingPlayerId) ?? null;
   if (endingPlayer?.alive) {
     const resolved = continuation.resolvedEffectIds ?? [];
@@ -4373,7 +4623,7 @@ async function continueTurnEndEvent(room: RoomRow, continuation: TurnEndTriggerC
       if (checkpoint) {
         await settleTurnEndCheckpoint(room, checkpoint, endingPlayer, {
           phase: "response", pending, log: presentation?.log ?? log, envelope: publicTriggerRoot?.envelope,
-        });
+        }, botContext);
         return;
       }
       await causalRoomStateWrite(room.id, {
@@ -4391,11 +4641,11 @@ async function continueTurnEndEvent(room: RoomRow, continuation: TurnEndTriggerC
     const outcome = determineMatchOutcome(players);
     if (outcome) {
       await settleTurnEndCheckpoint(room, checkpoint, endingPlayer, {
-        phase: "finished", pending: null, log: matchVictoryLog(log, outcome),
-      });
+        phase: "finished", pending: null, log: matchVictoryLogOnce(log, outcome),
+      }, botContext);
       return;
     }
-  } else if (await finishIfWon(room.id)) return;
+  } else if (await finishIfWon(room.id, botContext)) return;
   const currentRoom = checkpoint ? room : await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
   const currentPlayers = checkpoint ? players : (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [];
   if (!currentRoom || currentRoom.status !== "playing") return;
@@ -4425,7 +4675,7 @@ async function continueTurnEndEvent(room: RoomRow, continuation: TurnEndTriggerC
     };
     const nextLog = addLog(log, `${endingPlayer?.name ?? "The ending character"}'s turn-end effects finish; the next turn will begin after the public discard handoff.`);
     if (checkpoint) {
-      await settleTurnEndCheckpoint(room, checkpoint, endingPlayer, { phase: "resolving", pending, log: nextLog, nextSeat: next });
+      await settleTurnEndCheckpoint(room, checkpoint, endingPlayer, { phase: "resolving", pending, log: nextLog, nextSeat: next }, botContext);
       return;
     }
     await db().prepare("UPDATE rooms SET turn_seat = ?, phase = 'resolving', pending_json = ?, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ? AND status = 'playing'")
@@ -4437,13 +4687,13 @@ async function continueTurnEndEvent(room: RoomRow, continuation: TurnEndTriggerC
     const player = currentPlayers.find((candidate) => candidate.seat === next && candidate.alive);
     if (player) {
       const turnStart = turnStartTransition(player, nextLog);
-      await settleTurnEndCheckpoint(room, checkpoint, endingPlayer, { ...turnStart, nextSeat: next, turnStart });
+      await settleTurnEndCheckpoint(room, checkpoint, endingPlayer, { ...turnStart, nextSeat: next, turnStart }, botContext);
     }
     return;
   }
   await db().prepare("UPDATE rooms SET turn_seat = ?, phase = 'resolving', pending_json = NULL, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ? AND status = 'playing'")
     .bind(next, JSON.stringify(deck), JSON.stringify(discard), JSON.stringify(nextLog), room.id).run();
-  await beginTurnStart(room.id, next);
+  await beginTurnStart(room.id, next, undefined, "resolving", db(), next, botContext);
 }
 
 async function beginMatch(roomId: string, players: PlayerRow[]) {
@@ -4475,20 +4725,33 @@ async function beginMatch(roomId: string, players: PlayerRow[]) {
   let openingLog = [`${(players.find((player) => player.role === "Lord") ?? players[0]).name} begins the match.`];
   for (const { player, cards } of openingHands) for (const drawn of cards) openingLog = addPrivateDrawEvent(openingLog, player, drawn, true);
   const claim = `initial-deal:${crypto.randomUUID()}`;
+  const lord = players.find((player) => player.role === "Lord") ?? players[0];
+  const lordOpening = openingHands.find((entry) => entry.player.id === lord.id);
+  const lordHero = STANDARD_HEROES.find((candidate) => candidate.id === lord.hero);
+  const lordMaxHp = lordHero?.hp ?? lord.max_hp ?? 0;
+  const lordHp = lordMaxHp + (lord.role === "Lord" ? 1 : 0);
+  const firstTurn = turnStartTransition({
+    ...lord,
+    hp: lordHp,
+    max_hp: lordHp,
+    alive: 1,
+    hand_json: JSON.stringify(lordOpening?.cards ?? []),
+    judgement_json: "[]",
+    equipment_json: "{}",
+  }, openingLog);
   const updates = openingHands.map(({ player, cards }) => {
     const hero = STANDARD_HEROES.find((candidate) => candidate.id === player.hero);
     const maxHp = hero?.hp ?? player.max_hp ?? 0;
     const hp = maxHp + (player.role === "Lord" ? 1 : 0);
     return db().prepare("UPDATE players SET hp = ?, max_hp = ?, hand_json = ?, judgement_json = '[]', equipment_json = '{}', alive = 1 WHERE id = ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'playing' AND phase = ?)").bind(hp, hp, JSON.stringify(cards), player.id, roomId, claim);
   });
-  const lord = players.find((player) => player.role === "Lord") ?? players[0];
   const committed = await db().batch([
     db().prepare("UPDATE rooms SET status = 'playing', phase = ? WHERE id = ? AND status = 'heroes'").bind(claim, roomId),
     ...updates,
-    db().prepare("UPDATE rooms SET turn_seat = ?, phase = 'draw', deck_json = ?, discard_json = '[]', log_json = ?, skill_state_json = ?, test_hand_preset_json = NULL WHERE id = ? AND status = 'playing' AND phase = ?").bind(lord.seat, JSON.stringify(deck), JSON.stringify(openingLog), JSON.stringify(turnHistoryFor(lord.id)), roomId, claim),
+    db().prepare("UPDATE rooms SET turn_seat = ?, phase = ?, pending_json = ?, deck_json = ?, discard_json = '[]', log_json = ?, skill_state_json = ?, turn_epoch = turn_epoch + 1, turn_start_public_sequence = ?, test_hand_preset_json = NULL WHERE id = ? AND status = 'playing' AND phase = ?")
+      .bind(lord.seat, firstTurn.phase, firstTurn.pending ? serializePending(firstTurn.pending) : null, JSON.stringify(deck), JSON.stringify(firstTurn.log), firstTurn.skillState, firstTurn.startPublicSequence, roomId, claim),
   ]);
-  if ((committed[0]?.meta.changes ?? 0) <= 0) return false;
-  await beginTurnStart(roomId, lord.seat, undefined, "draw");
+  if ((committed[0]?.meta.changes ?? 0) <= 0 || (committed.at(-1)?.meta.changes ?? 0) <= 0) return false;
   return true;
 }
 function db() { return sharedResponseDatabase(env.DB); }
@@ -4897,7 +5160,8 @@ async function resetAudit(roomId: string) {
   ]);
 }
 
-async function continueAfterDying(roomId: string, sourceId: string) {
+async function continueAfterDying(roomId: string, sourceId: string, _botContext: BotExecutionContext | null = null) {
+  void _botContext;
   void roomId; void sourceId;
   // Human turn endings are committed by the explicit end_turn/discard action.
 }
@@ -4971,8 +5235,8 @@ function createDefeatHandoffCheckpoint(room: RoomRow, pending: DyingPending, nex
   };
 }
 
-async function continueAfterDefeat(roomId: string, pending: DyingPending) {
-  if (await finishIfWon(roomId)) return;
+async function continueAfterDefeat(roomId: string, pending: DyingPending, botContext: BotExecutionContext | null = null) {
+  if (await finishIfWon(roomId, botContext)) return;
   if (pending.resumePending) await resumeGroupAfterDying(roomId, pending);
   const room = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
   const rows = await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>();
@@ -4983,8 +5247,8 @@ async function continueAfterDefeat(roomId: string, pending: DyingPending) {
     return;
   }
   const decision = determineDefeatContinuation({ players: rows.results ?? [], turnSeat: room.turn_seat, resumePlayerId: pending.resumePlayerId, hasGroupContinuation: Boolean(pending.resumePending) });
-  if (decision.kind === "finish") { await finishIfWon(roomId); return; }
-  if (decision.kind === "resume_group") { await advanceGroup(roomId); return; }
+  if (decision.kind === "finish") { await finishIfWon(roomId, botContext); return; }
+  if (decision.kind === "resume_group") { await advanceGroup(roomId, botContext); return; }
   if (pending.resumeTrigger) {
     const current = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
     const rows = await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>();
@@ -4994,7 +5258,7 @@ async function continueAfterDefeat(roomId: string, pending: DyingPending) {
   if (decision.kind === "advance_turn") {
     const log = addLog(parse<string[]>(room.log_json, []), "The defeated turn owner cannot continue; the next living player begins their turn.");
     await db().prepare("UPDATE rooms SET turn_seat = ?, phase = 'resolving', pending_json = NULL, log_json = ? WHERE id = ? AND status = 'playing'").bind(decision.nextSeat, JSON.stringify(log), roomId).run();
-    await beginTurnStart(roomId, decision.nextSeat);
+    await beginTurnStart(roomId, decision.nextSeat, undefined, "resolving", db(), decision.nextSeat, botContext);
     return;
   }
   if (!pending.resumePhase?.startsWith("draw")) await continueAfterDying(roomId, pending.resumePlayerId);
@@ -5008,11 +5272,11 @@ function dyingResumeState(pending: DyingPending, resume?: PlayerRow | null) {
     : { phase: pending.resumePhase ?? phaseAfterAttack(resume), pendingJson: null };
 }
 
-async function continueDyingResolution(roomId: string, pending: DyingPending) {
-  if (await finishIfWon(roomId)) return;
+async function continueDyingResolution(roomId: string, pending: DyingPending, botContext: BotExecutionContext | null = null) {
+  if (await finishIfWon(roomId, botContext)) return;
   if (pending.resumePending) {
     await resumeGroupAfterDying(roomId, pending);
-    await advanceGroup(roomId);
+    await advanceGroup(roomId, botContext);
   }
   else if (pending.resumeEffect) await continueDyingResumeEffect(roomId, pending.resumeEffect, pending.causal);
   else if (pending.resumeTrigger) {
@@ -5020,7 +5284,7 @@ async function continueDyingResolution(roomId: string, pending: DyingPending) {
     const rows = await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>();
     if (room) await continueDamageSufferedEvent(room, pending.resumeTrigger, rows.results ?? [], parse<Card[]>(room.deck_json, []), parse<Card[]>(room.discard_json, []), parse<string[]>(room.log_json, []));
   }
-  else if (!pending.resumePhase?.startsWith("draw")) await continueAfterDying(roomId, pending.resumePlayerId);
+  else if (!pending.resumePhase?.startsWith("draw")) await continueAfterDying(roomId, pending.resumePlayerId, botContext);
 }
 
 /** Resume a small persisted effect after canonical Dying/rescue settles. */
@@ -5109,7 +5373,7 @@ async function continueDyingResumeEffect(roomId: string, effect: DyingResumeEffe
     .bind(JSON.stringify(draw.deck), JSON.stringify(draw.discard), JSON.stringify(nextLog), roomId).run();
 }
 
-async function defeatDyingPlayer(room: RoomRow, pending: DyingPending, target?: PlayerRow | null, source?: PlayerRow | null) {
+async function defeatDyingPlayer(room: RoomRow, pending: DyingPending, target?: PlayerRow | null, source?: PlayerRow | null, botContext: BotExecutionContext | null = null) {
   // Read the fencing inputs before constructing any settlement writes.  The
   // current-turn-owner branch is allowed to move directly from the canonical
   // Dying state into a private checkpoint; all other callers retain the
@@ -5141,16 +5405,22 @@ async function defeatDyingPlayer(room: RoomRow, pending: DyingPending, target?: 
   const defeatedEquipment = equipmentCards(settlementTarget);
   if (defeatedHand.length) {
     discard.push(...defeatedHand);
-    log = addDiscardEvent(log, settlementTarget ?? "The defeated player", defeatedHand);
+    log = addDiscardEvent(log, settlementTarget ?? "The defeated player", defeatedHand, {
+      mode: "defeat", source: { kind: "other", label: "Defeat" }, ...(settlementSource?.id ? { activationOwnerId: settlementSource.id } : {}),
+    });
     log = addLog(log, `${settlementTarget?.name ?? "The defeated player"} discards all remaining cards after being defeated.`);
   }
   if (defeatedJudgement.length) {
     discard.push(...defeatedJudgement);
-    log = addDiscardEvent(log, settlementTarget ?? "The defeated player", defeatedJudgement);
+    log = addDiscardEvent(log, settlementTarget ?? "The defeated player", defeatedJudgement, {
+      mode: "defeat", source: { kind: "other", label: "Defeat" }, ...(settlementSource?.id ? { activationOwnerId: settlementSource.id } : {}),
+    });
   }
   if (defeatedEquipment.length) {
     discard.push(...defeatedEquipment);
-    log = addDiscardEvent(log, settlementTarget ?? "The defeated player", defeatedEquipment);
+    log = addDiscardEvent(log, settlementTarget ?? "The defeated player", defeatedEquipment, {
+      mode: "defeat", source: { kind: "other", label: "Defeat" }, ...(settlementSource?.id ? { activationOwnerId: settlementSource.id } : {}),
+    });
   }
   const checkpointPlayerFence = handoffCheckpoint && liveRoom && checkpointJson
     ? " AND EXISTS (SELECT 1 FROM rooms WHERE id = players.room_id AND id = ? AND status = 'playing' AND phase = 'resolving' AND pending_json = ?)"
@@ -5199,11 +5469,15 @@ async function defeatDyingPlayer(room: RoomRow, pending: DyingPending, target?: 
     const lordEquipment = equipmentCards(settlementSource);
     if (lordHand.length) {
       discard.push(...lordHand);
-      log = addDiscardEvent(log, settlementSource, lordHand);
+      log = addDiscardEvent(log, settlementSource, lordHand, {
+        mode: "lord-punishment", source: { kind: "other", label: "Lord's penalty" }, activationOwnerId: settlementSource.id,
+      });
     }
     if (lordEquipment.length) {
       discard.push(...lordEquipment);
-      log = addDiscardEvent(log, settlementSource, lordEquipment);
+      log = addDiscardEvent(log, settlementSource, lordEquipment, {
+        mode: "lord-punishment", source: { kind: "other", label: "Lord's penalty" }, activationOwnerId: settlementSource.id,
+      });
     }
     writes.push(handoffCheckpoint && liveRoom
       ? db().prepare(`UPDATE players SET hand_json = '[]', equipment_json = '{}' WHERE id = ? AND alive IS ? AND hand_json IS ? AND equipment_json IS ?${checkpointPlayerFence}`).bind(settlementSource.id, settlementSource.alive, settlementSource.hand_json, settlementSource.equipment_json, ...checkpointFenceValues)
@@ -5235,14 +5509,14 @@ async function defeatDyingPlayer(room: RoomRow, pending: DyingPending, target?: 
         ...(sourceReward ? [settlementSource.id, settlementSource.alive, settlementSource.hand_json] : sourcePenalty ? [settlementSource.id, settlementSource.alive, settlementSource.hand_json, settlementSource.equipment_json, settlementSource.role] : []));
     const result = await db().batch([roomStatement, ...writes]);
     if ((result[0]?.meta.changes ?? 0) > 0) {
-      await advanceDefeatHandoffCheckpoint(room.id, checkpointJson);
+      await advanceDefeatHandoffCheckpoint(room.id, checkpointJson, botContext);
     }
     return;
   }
   const next = dyingResumeState(pending, resume);
   writes.push(db().prepare("UPDATE rooms SET phase = ?, pending_json = ?, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ?").bind(next.phase, next.pendingJson, JSON.stringify(deck), JSON.stringify(discard), JSON.stringify(log), room.id));
   if (writes.length) await db().batch(writes);
-  await continueAfterDefeat(room.id, pending);
+  await continueAfterDefeat(room.id, pending, botContext);
 }
 
 /** Find the next real rescue blocker without publishing skipped candidates. */
@@ -5325,14 +5599,14 @@ async function expireDyingRescue(roomId: string) {
   }
 }
 
-async function startDyingRescue(room: RoomRow, source: PlayerRow | null, target: PlayerRow, players: PlayerRow[], deck: Card[], discard: Card[], log: string[], extraWrites: D1PreparedStatement[] = [], resumePlayer: PlayerRow = source ?? target, resumePhase = source ? phaseAfterAttack(source) : "draw", resumePending?: ResponsePending, dyingHp = target.hp ?? 0, origin?: AttackOrigin, resumeTrigger?: DamageSufferedTriggerContinuation, resumeEffect?: DyingResumeEffect, causal?: CausalContext, rootEventId?: string, expectedPendingJson?: string | null, expectedPhase?: string | null) {
+async function startDyingRescue(room: RoomRow, source: PlayerRow | null, target: PlayerRow, players: PlayerRow[], deck: Card[], discard: Card[], log: string[], extraWrites: D1PreparedStatement[] = [], resumePlayer: PlayerRow = source ?? target, resumePhase = source ? phaseAfterAttack(source) : "draw", resumePending?: ResponsePending, dyingHp = target.hp ?? 0, origin?: AttackOrigin, resumeTrigger?: DamageSufferedTriggerContinuation, resumeEffect?: DyingResumeEffect, causal?: CausalContext, rootEventId?: string, expectedPendingJson?: string | null, expectedPhase?: string | null, botContext: BotExecutionContext | null = null) {
   const order = playersInTurnOrder(players, room.turn_seat ?? source?.seat ?? target.seat);
   const committedRootEventId = rootEventId ?? resumeTrigger?.rootEventId ?? resumeEffect?.publicOutcome?.rootEventId;
   const basePending: DyingPending = { kind: "dying", sourceId: source?.id ?? null, targetId: target.id, actorId: "", remainingIds: order.map((player) => player.id), deadline: 0, resumePlayerId: resumePlayer.id, resumePhase, resumePending, ...(causal ? { causal } : {}), ...(committedRootEventId ? { rootEventId: committedRootEventId } : {}), ...(origin ? { origin } : {}), ...(resumeTrigger ? { resumeTrigger } : {}), ...(resumeEffect ? { resumeEffect } : {}), reason: `Decide whether to give Peach to ${target.name}` };
-  await startSharedDyingWindow(room, basePending, players, deck, discard, log, extraWrites, dyingHp, expectedPendingJson, expectedPhase);
+  await startSharedDyingWindow(room, basePending, players, deck, discard, log, extraWrites, dyingHp, expectedPendingJson, expectedPhase, botContext);
 }
 
-async function resolveDuelLoss(room: RoomRow, pending: { response: ResponsePending; continuation: DuelContinuation }, loser: PlayerRow, opponent: PlayerRow, discard: Card[], log: string[]) {
+async function resolveDuelLoss(room: RoomRow, pending: { response: ResponsePending; continuation: DuelContinuation }, loser: PlayerRow, opponent: PlayerRow, discard: Card[], log: string[], botContext: BotExecutionContext | null = null) {
   const resume = await db().prepare("SELECT * FROM players WHERE id = ?").bind(pending.continuation.resumePlayerId ?? pending.continuation.sourceId).first<PlayerRow>();
   if (!resume) return;
   const rows = await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
@@ -5382,6 +5656,7 @@ async function resolveDuelLoss(room: RoomRow, pending: { response: ResponsePendi
     cause: "duel",
     label: "Duel damage",
     damageDescription: (amount) => `${loser.name} fails to play Attack and takes ${amount} Duel damage from ${opponent.name}`,
+    botContext,
     ...(pending.continuation.lust ? { finalizeDamageLog: (damageLog: string[], damageAmount: number) => attachDiaoChanNotice(damageLog, {
       semantics: "PROVEN",
       effectId: "diao_chan_lust",
@@ -5702,17 +5977,73 @@ async function resolveDeferredStratagem(roomId: string, pending: NegationContinu
   } else if (pending.effect.kind === "oath") {
     const woundedIds = new Set(oathRecipientIds(players.map((player) => ({ id: player.id, alive: Boolean(player.alive), hp: player.hp, maxHp: player.max_hp }))));
     const wounded = players.filter((player) => woundedIds.has(player.id));
-    log = addFinalResult(log, wounded.length ? `${wounded.map((player) => player.name).join(", ")} recover 1 HP.` : "No character is wounded, so nobody recovers HP.", undefined, pending.resolutionId);
     const recoveries: RecoveryRecord[] = wounded.map((player) => {
       const before = player.hp ?? 0;
       return { playerId: player.id, amountRecovered: recoveredAmount(before, player.max_hp ?? before, 1), sourceId: pending.sourceId, reason: "oath" };
     }).filter((recovery) => recovery.amountRecovered > 0);
+    const rootMatches = pending.rootEventId ? gameTimeline(log).filter((event) => event.id === pending.rootEventId) : [];
+    const rootEvent = rootMatches.length === 1 ? rootMatches[0] : null;
+    const oathName = cardDefinition("Oath").name;
+    const causal = pending.causal;
+    const rootFrames = resumedEnvelope?.frames.filter((frame) => frame.parentFrameId == null) ?? [];
+    const rootFrame = causal && resumedEnvelope?.frames.find((frame) => frame.frameId === causal.frameId);
+    const exactOathRoot = Boolean(source && source.id === pending.sourceId
+      && pending.rootCardKind === "Oath" && pending.rootCardId && pending.rootEventId
+      && pending.rootResolutionId && pending.rootResolutionId === pending.resolutionId
+      && pending.rootEventId === rootEvent?.id && rootEvent.type === "card"
+      && rootEvent.action === "play" && rootEvent.presentation !== false
+      && typeof rootEvent.privateToPlayerId !== "string" && rootEvent.card?.kind === "Oath"
+      && rootEvent.card.id === pending.rootCardId && rootEvent.resolutionId === pending.rootResolutionId
+      && causal && !causal.parentFrameId && resumedEnvelope
+      && resumedEnvelope.interactionId === causal.interactionId
+      && resumedEnvelope.activeFrameId === causal.frameId
+      && resumedEnvelope.checkpoint.frameId === causal.frameId
+      && rootFrames.length === 1 && rootFrames[0]?.frameId === causal.frameId
+      && rootFrame?.origin.originSourceId === pending.sourceId
+      && rootFrame.origin.originEffect === oathName
+      && rootFrame.origin.originalTargetIds.length === 1
+      && rootFrame.origin.originalTargetIds[0] === pending.sourceId);
+    const recoveryChanges: CommittedPublicOutcomeChange[] = recoveries.map((recovery) => ({
+      kind: "HP_RECOVERED", playerId: recovery.playerId, amount: recovery.amountRecovered,
+    }));
+    const outcomeEventId = crypto.randomUUID();
+    const outcomeFact = exactOathRoot && recoveryChanges.length ? publicFactFor(causal, "EFFECT_APPLIED", {
+      rootEventId: pending.rootEventId,
+      actorId: pending.sourceId,
+      affectedPlayerIds: recoveries.map((recovery) => recovery.playerId),
+      label: oathName,
+      outcomeLabel: "Oath recovery settled",
+      committedOutcome: { source: { kind: "card", label: oathName }, changes: recoveryChanges },
+    }, resumedEnvelope, publicIdentityFromCommittedRoot(log, pending.rootEventId, causal)) : undefined;
+    const resultMessage = wounded.length ? `${wounded.map((player) => player.name).join(", ")} recover 1 HP.` : "No character is wounded, so nobody recovers HP.";
+    // Preserve the legacy informational wording while reserving the committed
+    // final-result event below as the public recovery outcome.
+    let outcomeLog = addLog(log, resultMessage);
+    let committedRecoveryEventId: string | undefined;
+    if (outcomeFact?.committedOutcome) {
+      const recoveryOutcomeMessage = wounded.length
+        ? `${wounded.map((player) => player.name).join(", ")} recovered 1 HP.`
+        : "No character is wounded, so nobody recovers HP.";
+      const resultEvent = addLogWithId(outcomeLog, recoveryOutcomeMessage, undefined, {
+        resolutionId: pending.resolutionId, importance: "essential", finalResult: true,
+        actorId: pending.sourceId, publicFact: outcomeFact,
+      }, outcomeEventId);
+      outcomeLog = resultEvent.log;
+      committedRecoveryEventId = resultEvent.eventId;
+    }
+    const recoveriesForTriggers = committedRecoveryEventId
+      ? recoveries.map((recovery) => ({
+        ...recovery,
+        publicOutcomeEventId: committedRecoveryEventId,
+        ...(causal ? { causal } : {}),
+      }))
+      : recoveries;
     const checkpoint: RecoveryCheckpoint = {
       kind: "recovery_checkpoint",
       version: 1,
       id: crypto.randomUUID(),
       effect: "oath",
-      records: recoveries,
+      records: recoveriesForTriggers,
       resume: { kind: "phase", phase: pending.resumePhase, playerId: source?.id },
     };
     const checkpointJson = JSON.stringify(checkpoint);
@@ -5725,8 +6056,8 @@ async function resolveDeferredStratagem(roomId: string, pending: NegationContinu
           : [applyRecovery(player.hp ?? 0, 1, player.max_hp ?? player.hp ?? 0), player.id, roomId, expectedRoomPending]))),
       db().prepare(`UPDATE rooms SET phase = 'resolving', pending_json = ?, log_json = ? WHERE id = ? AND phase = 'resolving' AND ${roomGuard}`)
         .bind(...(expectedRoomPending === null
-          ? [checkpointJson, JSON.stringify(log), roomId]
-          : [checkpointJson, JSON.stringify(log), roomId, expectedRoomPending])),
+          ? [checkpointJson, JSON.stringify(outcomeLog), roomId]
+          : [checkpointJson, JSON.stringify(outcomeLog), roomId, expectedRoomPending])),
     ]);
     const checkpointWrite = writes[writes.length - 1];
     if ((checkpointWrite?.meta.changes ?? 0) > 0) await advanceRecoveryCheckpoint(roomId, checkpointJson);
@@ -6297,10 +6628,14 @@ async function resumeNormalStratagemUse(room: RoomRow, source: PlayerRow, player
   return startNegation(room, source, players, card, targetName, effectTargetId, effect, hand, deck, discard, log, effect.kind === "duel" ? effect.pending.causal : undefined, createdEnvelope);
 }
 
-async function beginStratagemUse(room: RoomRow, source: PlayerRow, players: PlayerRow[], physicalCard: Card, effectiveCard: Card, targetName: string, effectTargetId: string, effect: DeferredStratagem, hand: Card[], deck: Card[], discard: Card[], log: string[], createdEnvelope: CausalEnvelope | null = null): Promise<Card[]> {
+async function beginStratagemUse(room: RoomRow, source: PlayerRow, players: PlayerRow[], physicalCard: Card, effectiveCard: Card, targetName: string, effectTargetId: string, effect: DeferredStratagem, hand: Card[], deck: Card[], discard: Card[], log: string[], createdEnvelope: CausalEnvelope | null = null, botContext: BotExecutionContext | null = null): Promise<Card[]> {
   const context = { event: "stratagem_used" as const, sourceId: source.id, sourceEquipment: equipmentCards(source), sourceHand: hand, playerId: source.id, hero: source.hero, effectiveCard };
   const options = getTriggeredEffects(context);
-  if (!options.length) return resumeNormalStratagemUse(room, source, players, effectiveCard, effectTargetId, targetName, effect, hand, deck, discard, log, createdEnvelope);
+  if (!options.length) {
+    const result = await resumeNormalStratagemUse(room, source, players, effectiveCard, effectTargetId, targetName, effect, hand, deck, discard, log, createdEnvelope);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(log) ?? "" });
+    return result;
+  }
   const physicalCardWasDiscarded = discard.some((card) => card.id === physicalCard.id);
   const continuation: StratagemUsedTriggerContinuation = {
     kind: "stratagem_used_event",
@@ -6323,10 +6658,11 @@ async function beginStratagemUse(room: RoomRow, source: PlayerRow, players: Play
     deadline: nextResponseDeadline(source),
     continuation,
   }, presentation.log, presentation.eventId);
-  await db().batch([
+  const committed = await db().batch([
     db().prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), source.id),
     causalRoomStateWrite(room.id, { phase: "response", pending, deck, discard, log: presentation.log, causalEnvelope: createdEnvelope ?? parseCausalEnvelope(room.causal_envelope_json) }),
   ]);
+  if ((committed[1]?.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: presentation.eventId });
   return [];
 }
 
@@ -6399,7 +6735,7 @@ async function applyAttackResponseOutcome(room: RoomRow, response: ResponsePendi
         .bind(serializePending(reopened.pending), JSON.stringify(judged.deck), JSON.stringify(judged.discard), JSON.stringify(reopened.log), room.id).run();
       return;
     }
-    await finishDodgedAttack(nextRoom, source, actor, judged.discard, judged.log, continuation.resumePhase ?? phaseAfterAttack(source), continuation.sequenceStartCardId ?? "", [db().prepare("UPDATE rooms SET deck_json = ? WHERE id = ?").bind(JSON.stringify(judged.deck), room.id)], continuation.origin, continuation.resumePlayerId, continuation.rootEventId);
+    await finishDodgedAttack(nextRoom, source, actor, judged.discard, judged.log, continuation.resumePhase ?? phaseAfterAttack(source), continuation.sequenceStartCardId ?? "", [db().prepare("UPDATE rooms SET deck_json = ? WHERE id = ?").bind(JSON.stringify(judged.deck), room.id)], continuation.origin, continuation.resumePlayerId, continuation.rootEventId, response.causal, continuation.damageCards);
     return;
   }
   judged.log = addLog(judged.log, `${actor.name} judges ${judged.judged ? `${judged.judged.rank}${judged.judged.suit}` : "nothing"} with ${resolution.label}. ${resolution.failureText}`);
@@ -6432,6 +6768,7 @@ async function applyAttackResponseOutcome(room: RoomRow, response: ResponsePendi
     origin: continuation.origin,
     causal: response.causal,
     cause: "attack",
+    label: "Attack",
     damageDescription: (amount) => `${actor.name} takes ${amount} damage from the Attack`,
     writes: [db().prepare("UPDATE rooms SET deck_json = ? WHERE id = ?").bind(JSON.stringify(judged.deck), room.id)],
   });
@@ -6582,6 +6919,7 @@ async function applyResponseOutcome(room: RoomRow, pending: Pending, actor: Play
     purpose: resolution.purpose,
     revealedCard: draw.card,
     revealedEventId: presentation.eventId,
+    ...("rootEventId" in continuation && continuation.rootEventId ? { actionRootEventId: continuation.rootEventId } : {}),
     resolutionId: response.resolutionId,
     ...(continuation.causal ? { causal: continuation.causal } : {}),
     resume: { kind: "response", actorId: response.actorId, requirement: response.requirement, reason: response.reason, providerId, ...(response.resolutionId ? { resolutionId: response.resolutionId } : {}), ...(response.disabledProviderIds ? { disabledProviderIds: response.disabledProviderIds } : {}), ...(response.delegation ? { delegation: response.delegation } : {}), continuation },
@@ -6611,6 +6949,7 @@ type AttackDamageTransition = {
   onDamageApplied?: (hp: number) => Promise<void> | void;
   finalizeAttackHitLog?: (log: string[]) => string[];
   skipTriggers?: boolean;
+  botContext?: BotExecutionContext | null;
 };
 type AttackDamageResult =
   | { kind: "reaction_pending" }
@@ -6630,6 +6969,7 @@ type SourcedDamageTransition = {
   resumePlayerId?: string;
   sequenceStartCardId: string;
   rootEventId?: string;
+  resolutionId?: string;
   damageCards?: Card[];
   physicalSuit?: Card["suit"];
   origin?: AttackOrigin;
@@ -6649,10 +6989,11 @@ type SourcedDamageTransition = {
   onDamageApplied?: (hp: number) => Promise<void> | void;
   finalizeDamageLog?: (log: string[], actualHpLost: number) => string[];
   finalizeAttackHitLog?: (log: string[]) => string[];
+  botContext?: BotExecutionContext | null;
 };
 
 /** Applies sourced damage, then discovers the generic post-damage event. */
-async function resolveSourcedDamage({ room, source, target, players, amount, deck = parse<Card[]>(room.deck_json, []), discard, log, resumePhase, resumePlayerId, sequenceStartCardId, rootEventId, damageCards = [], physicalSuit, origin, causal, cause = "other", label = "Damage", damageDescription, writes = [], resumeGroup, resumeChildCausal, resumePending, resumeDamageSuffered, resumeTurnEnd, expectedRoomPhase, expectedPendingJson, resumeTurnEndPayment, onDamageApplied, finalizeDamageLog, finalizeAttackHitLog }: SourcedDamageTransition): Promise<AttackDamageResult> {
+async function resolveSourcedDamage({ room, source, target, players, amount, deck = parse<Card[]>(room.deck_json, []), discard, log, resumePhase, resumePlayerId, sequenceStartCardId, rootEventId, resolutionId, damageCards = [], physicalSuit, origin, causal, cause = "other", label = "Damage", damageDescription, writes = [], resumeGroup, resumeChildCausal, resumePending, resumeDamageSuffered, resumeTurnEnd, expectedRoomPhase, expectedPendingJson, resumeTurnEndPayment, onDamageApplied, finalizeDamageLog, finalizeAttackHitLog, botContext = null }: SourcedDamageTransition): Promise<AttackDamageResult> {
   const inheritedCausal = causal ?? resumeGroup?.causal ?? resumePending?.causal ?? resumeDamageSuffered?.causal ?? resumeTurnEnd?.causal;
   const finalAmount = resolveDamageModifiers({ sourceId: source?.id, sourceHero: source?.hero, cause, baseAmount: amount, turnState: parse<KingSkillState>(room.skill_state_json, {}) });
   const effectiveResumeGroup = finalAmount > 0 ? withPendingGroupDamageOutcome(resumeGroup, target.id) : resumeGroup;
@@ -6665,20 +7006,21 @@ async function resolveSourcedDamage({ room, source, target, players, amount, dec
     ? `Damage to ${target.name} was prevented`
     : typeof damageDescription === "function" ? damageDescription(actualHpLost) : damageDescription ?? `${target.name} takes ${actualHpLost} damage${label !== "Attack" && label ? ` from ${label}` : ""}`;
   const damageEventId = crypto.randomUUID();
+  const damageSourceCardKind = cause === "attack" ? "Attack" : cause === "duel" ? "Duel" : undefined;
   const damageFact = amount > 0 ? publicFactFor(inheritedCausal, actualHpLost > 0 ? "DAMAGE_APPLIED" : "DAMAGE_PREVENTED", {
     rootEventId: rootEventId ?? damageEventId,
-    ...(actualHpLost > 0 && source ? { actorId: source.id } : {}),
+    ...(source && (actualHpLost > 0 || label === "Stauchness") ? { actorId: source.id } : {}),
     affectedPlayerIds: [target.id], label, amount: actualHpLost,
     outcomeLabel: actualHpLost > 0 ? `lost ${actualHpLost} HP to damage` : "damage was prevented",
     effect: { kind: actualHpLost > 0 ? "damage_applied" : "damage_prevented" },
     ...(actualHpLost > 0 ? { committedOutcome: {
-      source: { kind: "damage", label },
+      source: { kind: "damage", label, ...(damageSourceCardKind ? { cardKind: damageSourceCardKind } : {}) },
       changes: [{ kind: "DAMAGE_APPLIED", playerId: target.id, amount: actualHpLost }],
     } } : {}),
   }, parseCausalEnvelope(room.causal_envelope_json),
   publicIdentityFromCommittedRoot(log, rootEventId, inheritedCausal)) : undefined;
   const damageLogEntry = addLogWithId(log, `${description}${isDying(hp) ? " and enters Dying. Peach rescue begins in turn order." : "."}`, undefined,
-    damageFact ? { ...(actualHpLost > 0 && source ? { actorId: source.id } : {}), publicFact: damageFact } : undefined, damageEventId);
+    damageFact ? { ...(resolutionId ? { resolutionId } : {}), ...(source && (actualHpLost > 0 || label === "Stauchness") ? { actorId: source.id } : {}), publicFact: damageFact } : undefined, damageEventId);
   const unfinalizedDamageLog = damageLogEntry.log;
   const damageLog = finalizeDamageLog ? finalizeDamageLog(unfinalizedDamageLog, actualHpLost) : unfinalizedDamageLog;
   const damageContinuation: DamageSufferedTriggerContinuation = {
@@ -6713,7 +7055,7 @@ async function resolveSourcedDamage({ room, source, target, players, amount, dec
       ? damageSufferedTriggerOptions(dyingSource?.alive ? dyingSource : null, dyingTarget, finalAmount, undefined, [], damageCards, [], cause, physicalSuit, skillState, playPhase, recoverableCardIds)
       : [];
     const needsPostDamageResume = pendingPostDamageOptions.length > 0 || Boolean(effectiveResumeGroup || resumeDamageSuffered || resumeTurnEnd);
-    await startDyingRescue(room, source, dyingTarget, players, deck, discard, damageLog, writes, resumePlayer, resumePhase, effectiveResumePending, hp, origin, needsPostDamageResume ? damageContinuation : undefined, undefined, inheritedCausal, rootEventId, expectedPendingJson, expectedRoomPhase);
+    await startDyingRescue(room, source, dyingTarget, players, deck, discard, damageLog, writes, resumePlayer, resumePhase, effectiveResumePending, hp, origin, needsPostDamageResume ? damageContinuation : undefined, undefined, inheritedCausal, rootEventId, expectedPendingJson, expectedRoomPhase, botContext);
     return { kind: "dying" };
   }
 
@@ -6772,12 +7114,12 @@ async function resolveSourcedDamage({ room, source, target, players, amount, dec
       : null;
     const committed = await db().batch([checkpoint.statement, guardedHp, ...(guardedPayment ? [guardedPayment] : [])]);
     if ((committed[0]?.meta.changes ?? 0) <= 0) return { kind: "damage_applied", hp: target.hp ?? 0, log };
-    await advanceTurnEndCheckpoint(room.id, checkpoint.pendingJson);
+    await advanceTurnEndCheckpoint(room.id, checkpoint.pendingJson, botContext);
     return { kind: "damage_applied", hp, log: damageLog };
   }
   if (effectiveResumeGroup) {
     const resumedRoom = resumeGroupCausalRoom(room, resumeChildCausal);
-    await finishGroupStep(resumedRoom, effectiveResumeGroup, effectiveResumeGroup.continuation, updatedPlayers, discard, damageLog, [...writes, db().prepare("UPDATE players SET hp = ? WHERE id = ?").bind(hp, target.id)]);
+    await finishGroupStep(resumedRoom, effectiveResumeGroup, effectiveResumeGroup.continuation, updatedPlayers, discard, damageLog, [...writes, db().prepare("UPDATE players SET hp = ? WHERE id = ?").bind(hp, target.id)], undefined, botContext);
     return { kind: "damage_applied", hp, log: damageLog };
   }
   if (resumePhase.startsWith("draw")) {
@@ -6794,7 +7136,7 @@ async function resolveSourcedDamage({ room, source, target, players, amount, dec
     causalRoomStateWrite(room.id, { phase: resumePhase, pending: null, deck, discard, log: finalDamageLog, causalEnvelope: null }),
   ]);
   if (onDamageApplied) await onDamageApplied(hp);
-  else await continueAfterDying(room.id, resumePlayerId ?? source?.id ?? target.id);
+  else await continueAfterDying(room.id, resumePlayerId ?? source?.id ?? target.id, botContext);
   return { kind: "damage_applied", hp, log: finalDamageLog };
 }
 
@@ -6803,7 +7145,7 @@ async function resolveSourcedDamage({ room, source, target, players, amount, dec
  * discovery, the canonical reaction decision, original damage, and Dying all
  * belong here; Attack callers only provide their continuation and presentation.
  */
-async function resolveAttackDamageAboutToApply({ room, source, target, players, sourceHand, discard, log, resumePhase, resumePlayerId, sequenceStartCardId, rootEventId, damageCards = [], physicalSuit, origin, causal, label = "Attack", writes = [], onDamageApplied, finalizeAttackHitLog, skipTriggers = false }: AttackDamageTransition): Promise<AttackDamageResult> {
+async function resolveAttackDamageAboutToApply({ room, source, target, players, sourceHand, discard, log, resumePhase, resumePlayerId, sequenceStartCardId, rootEventId, damageCards = [], physicalSuit, origin, causal, label = "Attack", writes = [], onDamageApplied, finalizeAttackHitLog, skipTriggers = false, botContext = null }: AttackDamageTransition): Promise<AttackDamageResult> {
   const options = damageTriggerOptions(source, target);
   if (!skipTriggers && options.length) {
     const presentation = addLogWithId(log, `${source.name}'s ${label} would damage ${target.name}. Optional reactions may prevent that damage.`);
@@ -6822,7 +7164,7 @@ async function resolveAttackDamageAboutToApply({ room, source, target, players, 
   // future source-owned damage provider is discovered.
   return resolveSourcedDamage({
     room, source: { ...source, hand_json: JSON.stringify(sourceHand) }, target, players, amount: 1, discard, log, resumePhase, resumePlayerId,
-    sequenceStartCardId, rootEventId, damageCards, physicalSuit, origin, causal, cause: "attack", label, writes: [
+    sequenceStartCardId, rootEventId, damageCards, physicalSuit, origin, causal, cause: "attack", label, botContext, writes: [
       ...writes,
       db().prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(sourceHand), source.id),
     ], onDamageApplied, finalizeAttackHitLog,
@@ -6888,7 +7230,7 @@ function prepareAttackDodgePublicResponse(room: RoomRow, response: ResponsePendi
 }
 
 function dodgedAttackTransition(room: RoomRow, source: PlayerRow | null, target: PlayerRow | null, log: string[], resumePhase: string,
-  sequenceStartCardId: string, origin?: AttackOrigin, resumePlayerId?: string, rootEventId?: string): { phase: string; pending: Pending | null; log: string[]; clearEnvelope: boolean } {
+  sequenceStartCardId: string, origin?: AttackOrigin, resumePlayerId?: string, rootEventId?: string, causal?: CausalContext, originalAttackCards?: Card[]): { phase: string; pending: Pending | null; log: string[]; clearEnvelope: boolean } {
   const options = source && target ? getTriggeredEffects({ event: "attack_dodged", sourceEquipment: equipmentCards(source), sourceHand: parse<Card[]>(source.hand_json, []), targetHand: parse<Card[]>(target.hand_json, []), targetEquipment: equipmentCards(target) }) : [];
   if (source?.alive && target?.alive && options.length) {
     const presentation = addLogWithId(log, `${source.name}'s Attack is blocked. ${options.length === 1 ? options[0].label : "Optional reactions"} may apply.`);
@@ -6896,14 +7238,14 @@ function dodgedAttackTransition(room: RoomRow, source: PlayerRow | null, target:
     const pending: TriggerPending = { kind: "trigger", event: "attack_dodged", actorId: source.id, resolutionId,
       reason: `Choose an optional reaction to ${target.name}'s Dodge, or skip`, deadline: nextResponseDeadline(source),
       continuation: { kind: "attack_dodged_event", sourceId: source.id, targetId: target.id, resumePhase, sequenceStartCardId,
-        ...(rootEventId ? { rootEventId } : {}), resolutionId, ...(resumePlayerId ? { resumePlayerId } : {}), ...(origin ? { origin } : {}) } };
+        ...(originalAttackCards?.length ? { originalAttackCards } : {}), ...(rootEventId ? { rootEventId } : {}), ...(causal ? { causal } : {}), resolutionId, ...(resumePlayerId ? { resumePlayerId } : {}), ...(origin ? { origin } : {}) } };
     const readyAfterEventId = latestDecisionPresentationEventId(presentation.log, resolutionId);
     return { phase: "response", pending: readyAfterEventId ? withPresentationBarrier(pending, presentation.log, readyAfterEventId) : pending, log: presentation.log, clearEnvelope: false };
   }
   return { phase: resumePhase, pending: null, log, clearEnvelope: true };
 }
-async function finishDodgedAttack(room: RoomRow, source: PlayerRow | null, target: PlayerRow | null, discard: Card[], log: string[], resumePhase: string, sequenceStartCardId: string, writes: D1PreparedStatement[] = [], origin?: AttackOrigin, resumePlayerId?: string, rootEventId?: string) {
-  const transition = dodgedAttackTransition(room, source, target, log, resumePhase, sequenceStartCardId, origin, resumePlayerId, rootEventId);
+async function finishDodgedAttack(room: RoomRow, source: PlayerRow | null, target: PlayerRow | null, discard: Card[], log: string[], resumePhase: string, sequenceStartCardId: string, writes: D1PreparedStatement[] = [], origin?: AttackOrigin, resumePlayerId?: string, rootEventId?: string, causal?: CausalContext, originalAttackCards?: Card[]) {
+  const transition = dodgedAttackTransition(room, source, target, log, resumePhase, sequenceStartCardId, origin, resumePlayerId, rootEventId, causal, originalAttackCards);
   writes.push(db().prepare("UPDATE rooms SET phase = ?, pending_json = ?, discard_json = ?, log_json = ?, causal_envelope_json = ? WHERE id = ?")
     .bind(transition.phase, transition.pending ? serializePending(transition.pending) : null, JSON.stringify(discard), JSON.stringify(transition.log), transition.clearEnvelope ? null : room.causal_envelope_json, room.id));
   await db().batch(writes);
@@ -6912,7 +7254,7 @@ async function finishDodgedAttack(room: RoomRow, source: PlayerRow | null, targe
 
 /** An ordinary Dodge has no durable intermediate claim. The exact response
  * and card payment either both advance or are both available for a retry. */
-async function commitAttackDodge(room: RoomRow, payer: PlayerRow, hand: Card[], discard: Card[], state: ReturnType<typeof dodgedAttackTransition>) {
+async function commitAttackDodge(room: RoomRow, payer: PlayerRow, hand: Card[], discard: Card[], state: ReturnType<typeof dodgedAttackTransition>, botContext: BotExecutionContext | null = null) {
   const database = db();
   const committedLog = JSON.stringify(state.log);
   const [updatedRoom] = await database.batch([
@@ -6929,11 +7271,14 @@ async function commitAttackDodge(room: RoomRow, payer: PlayerRow, hand: Card[], 
       AND EXISTS (SELECT 1 FROM rooms WHERE id = players.room_id AND log_json = ?)`)
       .bind(JSON.stringify(hand), payer.id, room.id, committedLog),
   ]);
-  return (updatedRoom.meta.changes ?? 0) > 0;
+  const changed = (updatedRoom.meta.changes ?? 0) > 0;
+  if (changed) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(state.log) ?? "" });
+  return changed;
 }
 
 /** Applies the semantic force-damage outcome after an Attack has been dodged. */
 async function applyForcedDamageOutcome(room: RoomRow, continuation: AttackDodgedTriggerContinuation, source: PlayerRow, target: PlayerRow, players: PlayerRow[], materials: Card[], hand: Card[], discard: Card[], log: string[], amount = 1, presentationLabel = "Optional reaction", effectId?: string) {
+  const originalAttackCards = continuation.originalAttackCards ?? [];
   const displayLabel = presentationLabel.replace(/^Use\s+/, "");
   const materialIds = new Set(materials.map((card) => card.id));
   const nextHand = hand.filter((card) => !materialIds.has(card.id));
@@ -6946,7 +7291,8 @@ async function applyForcedDamageOutcome(room: RoomRow, continuation: AttackDodge
   log = publicMaterials && root
     ? addCardGroupEventWithPublicEffect(log, source.name, materials, "play", target.name, {
       effectId: "rock_cleaving_axe_attack_dodged", effectClass: "COST", activationOwnerId: source.id,
-      materials: publicMaterials, targetId: target.id, outcome: "FORCED_HIT", ...root,
+      materials: publicMaterials, source: { kind: "equipment", label: displayLabel, providerId: effectId },
+      targetId: target.id, outcome: "FORCED_HIT", ...root,
     }, `${source.name} pays ${materials.length} cards with ${displayLabel} to force damage on ${target.name}.`).log
     : addCardGroupEvent(log, source.name, materials, "play", true, target.name, `${source.name} discards ${materials.length} cards with ${displayLabel} to force damage on ${target.name}.`);
   log = addLog(log, `${source.name} discards ${materials.length} cards with ${displayLabel} and forces ${amount} damage on ${target.name}.`);
@@ -6961,7 +7307,8 @@ async function applyForcedDamageOutcome(room: RoomRow, continuation: AttackDodge
     await advanceEquipmentLostEvents(room.id, equipmentLostRecords(source.id, lostEquipment, "forced_damage"), {
       kind: "forced_damage", sourceId: source.id, targetId: target.id, amount, resumePhase: continuation.resumePhase,
       resumePlayerId: continuation.resumePlayerId ?? source.id, sequenceStartCardId: continuation.sequenceStartCardId,
-      origin: continuation.origin, damageCards: undefined, label: displayLabel,
+      rootEventId: continuation.rootEventId, causal: continuation.causal,
+      origin: continuation.origin, damageCards: originalAttackCards, label: "Attack",
       damageDescription: `${target.name} takes ${amount} damage from ${source.name} after ${displayLabel}`,
       handLoss: { playerId: source.id, beforeHand: hand },
     });
@@ -6978,14 +7325,17 @@ async function applyForcedDamageOutcome(room: RoomRow, continuation: AttackDodge
     resumePhase: continuation.resumePhase,
     resumePlayerId: continuation.resumePlayerId ?? source.id,
     sequenceStartCardId: continuation.sequenceStartCardId,
+    rootEventId: continuation.rootEventId,
+    damageCards: originalAttackCards,
     origin: continuation.origin,
-    label: displayLabel,
+    causal: continuation.causal,
+    label: "Attack",
     damageDescription: `${target.name} takes ${amount} damage from ${source.name} after ${displayLabel}`,
     writes: sourceWrites,
   });
 }
 
-async function applyPreventDamageOutcome(room: RoomRow, continuation: DamageAboutToApplyTriggerContinuation, source: PlayerRow, target: PlayerRow, discard: Card[], log: string[], targetCardIds: string[], effectId?: string) {
+async function applyPreventDamageOutcome(room: RoomRow, continuation: DamageAboutToApplyTriggerContinuation, source: PlayerRow, target: PlayerRow, discard: Card[], log: string[], targetCardIds: string[], effectId?: string, fallbackNotice?: { label: string; publicFact?: PublicPresentationEventFactDraft }) {
   if (targetCardIds.length !== 2) return false;
   const hand = parse<Card[]>(target.hand_json, []);
   const equipment = equipmentZone(target);
@@ -7001,13 +7351,42 @@ async function applyPreventDamageOutcome(room: RoomRow, continuation: DamageAbou
   const materials = root && effectId === "frost_sword_damage_about_to_apply"
     ? publicCardMaterials(discarded, [{ playerId: target.id, hand, equipment: equipmentCards(target) }], "DISCARD")
     : null;
+  const frostSwordName = cardDefinition("FrostSword").name;
+  const handDiscardCount = discarded.filter((card) => hand.some((held) => held.id === card.id)).length;
+  const equipmentDiscardCount = discarded.length - handDiscardCount;
+  const discardChanges: CommittedPublicOutcomeChange[] = [
+    ...(handDiscardCount ? [{ kind: "CARD_DISCARDED" as const, playerId: target.id, amount: handDiscardCount, fromZone: "HAND" as const, toZone: "DISCARD" as const }] : []),
+    ...(equipmentDiscardCount ? [{ kind: "CARD_DISCARDED" as const, playerId: target.id, amount: equipmentDiscardCount, fromZone: "EQUIPMENT" as const, toZone: "DISCARD" as const }] : []),
+  ];
+  const outcomeEventId = crypto.randomUUID();
+  const outcomeFact = materials && root && continuation.causal && discardChanges.length
+    ? publicFactFor(continuation.causal, "EFFECT_APPLIED", {
+      rootEventId: root.rootEventId,
+      actorId: source.id,
+      affectedPlayerIds: [target.id],
+      label: frostSwordName,
+      outcomeLabel: `discarded ${discarded.length} target cards`,
+      committedOutcome: { source: { kind: "equipment", label: frostSwordName }, changes: discardChanges },
+    }, parseCausalEnvelope(room.causal_envelope_json), publicIdentityFromCommittedRoot(log, root.rootEventId, continuation.causal))
+    : undefined;
+  const provenFrostSettlement = effectId === "frost_sword_damage_about_to_apply"
+    && Boolean(root && materials?.length === 2 && outcomeFact?.committedOutcome);
   log = materials && root
     ? addCardGroupEventWithPublicEffect(log, target.name, discarded, "discard", target.name, {
       effectId: "frost_sword_damage_about_to_apply", effectClass: "EFFECT", activationOwnerId: source.id,
-      materials, targetId: target.id, outcome: "DAMAGE_PREVENTED", ...root,
-    }).log
-    : addDiscardEvent(log, target, discarded);
-  log = addLog(log, `${source.name} uses an optional reaction to prevent damage and discards ${discarded.length} card${discarded.length === 1 ? "" : "s"} from ${target.name}. Action returns to ${source.name}.`);
+      materials, source: { kind: "equipment", label: frostSwordName, providerId: effectId },
+      targetId: target.id, outcome: "DAMAGE_PREVENTED", ...root,
+    }, undefined, outcomeFact?.committedOutcome ? { resolutionId: root.rootResolutionId, publicFact: outcomeFact } : undefined, outcomeEventId).log
+    : addDiscardEvent(log, target, discarded, {
+      mode: "effect", source: { kind: "equipment", label: frostSwordName, providerId: effectId ?? "frost_sword_damage_about_to_apply" },
+      activationOwnerId: source.id, ...(root?.rootEventId ? { rootEventId: root.rootEventId } : {}), ...(root?.rootResolutionId ? { resolutionId: root.rootResolutionId } : {}),
+    });
+  if (effectId === "frost_sword_damage_about_to_apply" && !provenFrostSettlement && fallbackNotice) {
+    log = addTriggeredEffectNotice(log, source.name, fallbackNotice.label, fallbackNotice.publicFact).log;
+  }
+  if (!provenFrostSettlement) {
+    log = addLog(log, `${source.name} uses an optional reaction to prevent damage and discards ${discarded.length} card${discarded.length === 1 ? "" : "s"} from ${target.name}. Action returns to ${source.name}.`);
+  }
   await db().batch([
     db().prepare("UPDATE players SET hand_json = ?, equipment_json = ? WHERE id = ?").bind(JSON.stringify(nextHand), JSON.stringify(nextEquipment), target.id),
     db().prepare("UPDATE rooms SET phase = ?, pending_json = NULL, discard_json = ?, log_json = ? WHERE id = ?").bind(lostEquipment.length ? "resolving" : continuation.resumePhase, JSON.stringify(discard), JSON.stringify(log), room.id),
@@ -7032,12 +7411,37 @@ async function applyKirinBowOutcome(room: RoomRow, continuation: DamageAboutToAp
   const materials = root && effectId === "kirin_bow_damage_about_to_apply"
     ? publicCardMaterials([mount], [{ playerId: target.id, hand: parse<Card[]>(target.hand_json, []), equipment: equipmentBefore }], "DISCARD")
     : null;
+  const eventId = crypto.randomUUID();
+  const kirinBowName = cardDefinition("KirinBow").name;
+  const discardedFact = materials && root && continuation.causal
+    ? publicFactFor(continuation.causal, "EFFECT_APPLIED", {
+      rootEventId: root.rootEventId,
+      actorId: source.id,
+      affectedPlayerIds: [target.id],
+      label: kirinBowName,
+      outcomeLabel: "discarded one Mount",
+      effect: { kind: "equipment_discard", label: kirinBowName },
+      committedOutcome: {
+        source: { kind: "equipment", label: kirinBowName },
+        changes: [{ kind: "CARD_DISCARDED", playerId: target.id, amount: 1, fromZone: "EQUIPMENT", toZone: "DISCARD" }],
+      },
+    }, parseCausalEnvelope(room.causal_envelope_json), publicIdentityFromCommittedRoot(log, root.rootEventId, continuation.causal))
+    : undefined;
+  const mountTransitions = root ? publicDiscardTransitions(eventId, target, [mount], root.rootEventId) : undefined;
   log = materials && root
     ? addCardGroupEventWithPublicEffect(log, target.name, [mount], "discard", target.name, {
       effectId: "kirin_bow_damage_about_to_apply", effectClass: "EFFECT", activationOwnerId: source.id,
-      materials, targetId: target.id, outcome: "MOUNT_DISCARDED_DAMAGE_CONTINUES", ...root,
-    }).log
-    : addDiscardEvent(log, target, [mount]);
+      materials, source: { kind: "equipment", label: kirinBowName, providerId: effectId ?? "kirin_bow_damage_about_to_apply" },
+      targetId: target.id, outcome: "MOUNT_DISCARDED_DAMAGE_CONTINUES", ...root,
+    }, undefined, {
+      resolutionId: root.rootResolutionId,
+      ...(mountTransitions ? { publicZoneTransitions: mountTransitions } : {}),
+      ...(discardedFact?.committedIdentity && discardedFact.committedOutcome ? { actorId: source.id, publicFact: discardedFact } : {}),
+    }, eventId).log
+    : addDiscardEvent(log, target, [mount], {
+      mode: "effect", source: { kind: "equipment", label: kirinBowName, providerId: effectId ?? "kirin_bow_damage_about_to_apply" },
+      activationOwnerId: source.id, ...(root?.rootEventId ? { rootEventId: root.rootEventId } : {}), ...(root?.rootResolutionId ? { resolutionId: root.rootResolutionId } : {}),
+    });
   log = addLog(log, `${source.name} uses Kirin Bow to discard ${mount.rank}${mount.suit} ${cardDefinition(mount.kind).name} from ${target.name}. The Attack damage continues.`);
   await db().batch([
     db().prepare("UPDATE players SET equipment_json = ? WHERE id = ?").bind(JSON.stringify(equipment), target.id),
@@ -7344,7 +7748,7 @@ function groupSettlementProofFor(room: RoomRow, response: ResponsePending, conti
   };
 }
 
-async function finishGroupStep(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, players: PlayerRow[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], outcome?: GroupParticipantProgressOutcome) {
+async function finishGroupStep(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, players: PlayerRow[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], outcome?: GroupParticipantProgressOutcome, botContext: BotExecutionContext | null = null) {
   const participantOutcome = outcome ?? pendingGroupDamageOutcomeFor(continuation, response.actorId, players);
   const completedContinuation = finishGroupParticipant(continuation, response.actorId, players, participantOutcome);
   const next = nextGroupResponse(response, completedContinuation, players);
@@ -7364,10 +7768,10 @@ async function finishGroupStep(room: RoomRow, response: ResponsePending, continu
   }).log;
   writes.push(causalRoomStateWrite(room.id, { phase: completedContinuation.resumePhase, pending: null, discard: commitHeldGroupCards(discard, completedContinuation), log: finalResult, causalEnvelope: null }));
   if (writes.length) await db().batch(writes);
-  await continueAfterDying(room.id, completedContinuation.sourceId);
+  await continueAfterDying(room.id, completedContinuation.sourceId, botContext);
 }
 
-async function resolveGroupDamage(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, actor: PlayerRow, source: PlayerRow, players: PlayerRow[], discard: Card[], log: string[]) {
+async function resolveGroupDamage(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, actor: PlayerRow, source: PlayerRow, players: PlayerRow[], discard: Card[], log: string[], botContext: BotExecutionContext | null = null) {
   const cardName = groupCardName(continuation.cardKind);
   const pausedContinuation = withGroupParticipantStatus(continuation, actor.id, "PAUSED");
   const pausedResponse = { ...response, continuation: pausedContinuation } as GroupResponsePending;
@@ -7399,13 +7803,15 @@ async function resolveGroupDamage(room: RoomRow, response: ResponsePending, cont
     causal: child?.context ?? response.causal,
     resumeChildCausal: child?.context,
     ...(attackDamage ? { physicalSuit: continuation.physicalSuit, cause: "attack" as const } : {}),
+    label: attackDamage ? "Attack" : cardName,
     damageDescription: `${actor.name} does not play ${continuation.requiredKind} and takes 1 damage from ${cardName}`,
     resumeGroup: pausedResponse,
     resumePending,
+    botContext,
   });
 }
 
-async function advanceGroup(roomId: string) {
+async function advanceGroup(roomId: string, botContext: BotExecutionContext | null = null) {
   for (let guard = 0; guard < 30; guard++) {
     const room = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
     const stored = parse<Pending | null>(room?.pending_json ?? null, null);
@@ -7418,7 +7824,7 @@ async function advanceGroup(roomId: string) {
     if (!actor) {
       const claim = await db().prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(roomId, room.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) continue;
-      await finishGroupStep(room, responsePending, continuation, players, parse<Card[]>(room.discard_json, []), parse<string[]>(room.log_json, []));
+      await finishGroupStep(room, responsePending, continuation, players, parse<Card[]>(room.discard_json, []), parse<string[]>(room.log_json, []), [], undefined, botContext);
       return;
     }
     // The group response is always a real private decision. An empty option
@@ -7908,6 +8314,12 @@ function publicHarvestPoolDuringNegation(
 }
 
 async function roomState(code: string, token?: string, includeAttackDodgeDiagnostics = false, requestedViewerId?: string | null) {
+  const projectionContext = compactProjectionContext(code, token);
+  incrementBotRuntimeCounter(projectionContext?.runtimeCounters, "roomStateCalls");
+  if (projectionContext) {
+    incrementBotRuntimeCounter(projectionContext.runtimeCounters, "compactProjectionShortCircuits");
+    return null;
+  }
   const db = env.DB;
   const room = await db.prepare("SELECT * FROM rooms WHERE code = ?").bind(code).first<RoomRow>();
   if (!room) return null;
@@ -8158,28 +8570,28 @@ async function roomState(code: string, token?: string, includeAttackDodgeDiagnos
   };
   const presentationV2 = projectPresentationV2(presentationInput);
   const publicNextDecision = publicNextDecisionFor(presentationV2, pending, currentTriggerContext, currentTriggerOptions);
-  const latestStealSettlement = presentationV2.stealSettlements.at(-1);
-  const privateStealResultCandidates = me && latestStealSettlement?.sourceZone === "hand" && latestStealSettlement.sourceId === me.id
+  const latestCardAcquisitionSettlement = presentationV2.cardAcquisitionSettlements.at(-1);
+  const privateStealResultCandidates = me && latestCardAcquisitionSettlement?.sourceZone === "hand" && latestCardAcquisitionSettlement.sourceId === me.id
     ? privateStealResultEvents.flatMap((event) => {
       const proof = privateStealResultForEvent(event, room.code, me.id);
-      return proof && proof.eventId === latestStealSettlement.eventId
-        && proof.rootEventId === latestStealSettlement.rootEventId
-        && proof.rootResolutionId === latestStealSettlement.rootResolutionId
-        && proof.sourceId === latestStealSettlement.sourceId
-        && proof.targetId === latestStealSettlement.targetId
+      return proof && proof.eventId === latestCardAcquisitionSettlement.eventId
+        && proof.rootEventId === latestCardAcquisitionSettlement.rootEventId
+        && proof.rootResolutionId === latestCardAcquisitionSettlement.rootResolutionId
+        && proof.sourceId === latestCardAcquisitionSettlement.sourceId
+        && proof.targetId === latestCardAcquisitionSettlement.targetId
         ? [proof]
         : [];
     })
     : [];
   const privateStealResult = privateStealResultCandidates.length === 1 ? privateStealResultCandidates[0] : null;
-  const participantProofEvents = me && latestStealSettlement?.sourceZone === "hand"
-    ? privateStealParticipantProofEvents(rawLog, latestStealSettlement.eventId, decodedLog)
+  const participantProofEvents = me && latestCardAcquisitionSettlement?.sourceZone === "hand"
+    ? privateStealParticipantProofEvents(rawLog, latestCardAcquisitionSettlement.eventId, decodedLog)
     : [];
   const participantResults = participantProofEvents.flatMap((event) => {
     const proof = record(event.privateStealParticipantResult);
     const viewerId = typeof proof?.viewerId === "string" ? proof.viewerId : "";
     const participantResult = viewerId
-      ? privateStealParticipantResultForEvent(event, room.code, viewerId, latestStealSettlement!, serverNow)
+      ? privateStealParticipantResultForEvent(event, room.code, viewerId, latestCardAcquisitionSettlement!, serverNow)
       : null;
     return participantResult ? [participantResult] : [];
   });
@@ -8211,7 +8623,12 @@ async function roomState(code: string, token?: string, includeAttackDodgeDiagnos
       actionLabels: currentTriggerOptions.map((option) => option.label.trim()),
       allowSkip: currentTriggerOptions.some(triggerAllowsDecline) }
     : null;
-  const presentationSnapshot = composePresentationSnapshot({ presentationV2, currentAction, actionRevision, viewerId: me?.id ?? null, publicNextDecision, publicDrawPhaseDecision, viewerNegationChoice });
+  const publicJudgementPresentations = projectPublicJudgementPresentations(
+    currentTurnPublicTimeline,
+    presentationV2.publicCardEffects,
+    players.map((player) => ({ id: player.id, name: player.name, hero: player.hero })),
+  );
+  const presentationSnapshot = composePresentationSnapshot({ presentationV2, currentAction, actionRevision, viewerId: me?.id ?? null, publicNextDecision, publicDrawPhaseDecision, viewerNegationChoice, publicJudgementPresentations });
   return {
     ...(attackDodgeProjectionDiagnostics ? { attackDodgeProjectionDiagnostics } : {}),
     serverNow,
@@ -8297,7 +8714,8 @@ function attackDodgeProjectionTrace(traceId: string, state: RoomStateResult, sta
   };
 }
 
-async function playCardRoomResponse(code: string, token: string, traceId: string | null) {
+async function playCardRoomResponse(code: string, token: string, traceId: string | null, botContext: BotExecutionContext | null = null) {
+  if (botContext) return json({ state: "committed" });
   const state = await roomState(code, token, Boolean(traceId));
   if (!state) return json({ error: "Room not found." }, 404);
   if (traceId && state.pendingAttack) return json(attackDodgeProjectionTrace(traceId, state, "server-projection-after-play"));
@@ -8384,13 +8802,13 @@ function sharedWindowFor(room: RoomRow): SharedResponseWindowPending | null {
 }
 async function startSharedDyingWindow(room: RoomRow, pending: DyingPending, players: PlayerRow[],
   deck: Card[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], hp?: number,
-  expectedPendingJson?: string | null, expectedPhase?: string | null) {
+  expectedPendingJson?: string | null, expectedPhase?: string | null, botContext: BotExecutionContext | null = null) {
   const target = players.find((player) => player.id === pending.targetId);
   if (!target) return;
   const source = players.find((player) => player.id === pending.sourceId);
   const window = createSharedResponseWindow(players, pending.targetId, pending.targetId,
     { mode: "DYING_PEACH", dying: pending }, Date.now(), room.turn_seat ?? source?.seat ?? target.seat);
-  if (!window) { await defeatDyingPlayer(room, pending, target, source ?? null); return; }
+  if (!window) { await defeatDyingPlayer(room, pending, target, source ?? null, botContext); return; }
   await db().batch([...writes,
     ...(hp === undefined ? [] : [db().prepare("UPDATE players SET hp = ?, alive = 1 WHERE id = ?").bind(hp, target.id)]),
     causalRoomStateWrite(room.id, { phase: "dying", pending: window, deck, discard, log,
@@ -8475,10 +8893,10 @@ async function commitCanonicalResponse(input: {
   room: RoomRow; me: PlayerRow | null; code: string; token: string; action: string;
   body: { cardId?: string; cardIds?: string[]; providerId?: string }; canonicalResponseKind: string | null;
   canonicalResponseSatisfied: boolean; canonicalResponseDeclined: boolean;
-  responseExecution: ResponseExecution | null; uxTraceId: string | null;
+  responseExecution: ResponseExecution | null; uxTraceId: string | null; botContext?: BotExecutionContext | null;
 }): Promise<Response | null> {
   const { room, me, code, token, action, body, canonicalResponseKind, canonicalResponseSatisfied,
-    canonicalResponseDeclined, responseExecution, uxTraceId } = input;
+    canonicalResponseDeclined, responseExecution, uxTraceId, botContext = null } = input;
   const db = sharedResponseDatabase(env.DB);
   if (canonicalResponseKind === "borrowed_sword_attack" && (canonicalResponseSatisfied || canonicalResponseDeclined)) {
     if (!me) return json({ error: "Your player session is no longer valid." }, 403);
@@ -8537,16 +8955,18 @@ async function commitCanonicalResponse(input: {
         ...(continuation.causal?.interactionId ? { interactionId: continuation.causal.interactionId } : {}),
         ...(continuation.causal?.frameId ? { frameId: continuation.causal.frameId } : {}),
       });
-      await db.batch([
+      const transferCommit = await db.batch([
         db.prepare("UPDATE players SET equipment_json = ? WHERE id = ?").bind(JSON.stringify(equipment), currentHolder.id),
         db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(sourceHand), currentSource.id),
         db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL, log_json = ?, causal_envelope_json = ? WHERE id = ? AND phase = 'resolving'").bind(JSON.stringify(log), resumedEnvelopeJson, room.id),
       ]);
+      if ((transferCommit[2]?.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: transferEvent.eventId });
       await advanceEquipmentLostEvents(room.id, equipmentLostRecords(currentHolder.id, [weapon], "borrowed_sword"), { kind: "phase", phase: continuation.resumePhase, playerId: continuation.resumePlayerId });
     };
     if (canonicalResponseDeclined || !responseExecution) {
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Borrowed Sword response has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       await transferOrEnd();
       return json({ room: await roomState(code, token) });
     }
@@ -8555,6 +8975,7 @@ async function commitCanonicalResponse(input: {
     if (attackCards.length !== (responseExecution.consumeCardIds ?? []).length) return json({ error: "That Attack provider is no longer available.", stale: true, room: await roomState(code, token) }, 409);
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Borrowed Sword response has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     const attack = attackCards.length === 1 ? attackCards[0] : undefined;
     const hand = costHand.filter((card) => !attackCards.some((played) => played.id === card.id));
     const discard = [...parse<Card[]>(liveRoom.discard_json, []), ...attackCards];
@@ -8584,33 +9005,47 @@ async function commitCanonicalResponse(input: {
       ...(responseExecution.playedAs ? { playedAs: responseExecution.playedAs } : {}),
       ...(attackFact ? { publicFact: attackFact } : {}),
     };
-    const conversion = publicConversionDraft(responseExecution.providerId, me.id, attackCards, { playerId: me.id, hand: costHandBefore, equipment: equipmentCards(me) }, target.id, "Attack");
+    const borrowedSwordRoot = publicRootLink(baseLog, continuation.rootEventId);
+    const borrowedSpearContext: SerpentSpearAttackPresentationContext | undefined = responseExecution.providerId === "serpent_spear_attack"
+      && borrowedSwordRoot && borrowedSwordRoot.rootResolutionId === continuation.rootResolutionId && continuation.rootCardId
+      ? { kind: "BORROWED_SWORD", providerId: me.id, semanticActorId: holder.id, targetId: target.id,
+        borrowerId: continuation.sourceId, holderId: holder.id, borrowedSwordEventId: borrowedSwordRoot.rootEventId,
+        borrowedSwordResolutionId: borrowedSwordRoot.rootResolutionId, borrowedSwordCardId: continuation.rootCardId }
+      : undefined;
+    const conversion = publicConversionDraft(responseExecution.providerId, me.id, attackCards,
+      { playerId: me.id, hand: costHandBefore, equipment: equipmentCards(me) }, target.id, "Attack", "DISCARD", borrowedSpearContext);
+    const provenConversion = borrowedSpearContext
+      ? conversion && borrowedSwordRoot ? { ...conversion, ...borrowedSwordRoot } : null
+      : conversion;
     const presentation = attackCards.length === 1
-      ? conversion
-        ? addCardEventWithPublicEffect(baseLog, me.name, attackCards[0], target.name, "play", conversion, responseMeta, attackEventId)
+      ? provenConversion
+        ? addCardEventWithPublicEffect(baseLog, me.name, attackCards[0], target.name, "play", provenConversion, responseMeta, attackEventId)
         : addCardEventWithId(baseLog, me.name, attackCards[0], target.name, "play", true, responseMeta, attackEventId)
       : attackCards.length > 1
-        ? conversion
-          ? addCardGroupEventWithPublicEffect(baseLog, me.name, attackCards, "play", target.name, conversion, undefined, responseMeta, attackEventId)
+        ? provenConversion
+          ? addCardGroupEventWithPublicEffect(baseLog, me.name, attackCards, "play", target.name, provenConversion, undefined, responseMeta, attackEventId)
           : addCardGroupEventWithId(baseLog, me.name, attackCards, "play", true, target.name, undefined, responseMeta, attackEventId)
         : addLogWithId(baseLog, `${me.name} provides an Attack on ${holder.name}'s behalf.`, undefined, { ...responseMeta, actorId: holder.id }, attackEventId);
     const next = attackResponseDecision(declaration, target);
     if (attackTargetedOptions(holder, target, [], players).length) {
       await beginAttackTargeted(liveRoom, declaration, holder, target, discard, presentation.log, presentation.eventId, [db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), costActorId), turnHistoryAttackWrite(liveRoom, holder)]);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: presentation.eventId });
       await maybeOpenHandLossTrigger(room.id, costActorId, costHandBefore);
       return json({ room: await roomState(code, token) });
     }
     const prevention = addPassiveAttackPreventionNotice(presentation.log, holder, target, attack, declaration.causal, declaration.rootEventId, exactCausalEnvelope(liveRoom, declarationResult.createdEnvelope));
     if (prevention) {
-      await db.batch([
+      const borrowedTargetedCommit = await db.batch([
         db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), costActorId),
         turnHistoryAttackWrite(liveRoom, holder),
         db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, discard_json = ?, log_json = ?, causal_envelope_json = ? WHERE id = ?").bind(continuation.resumePhase, JSON.stringify(discard), JSON.stringify(prevention.log), attackEnvelope ? JSON.stringify(attackEnvelope) : null, room.id),
       ]);
-        await continueAfterDying(room.id, continuation.resumePlayerId);
+      if ((borrowedTargetedCommit[0]?.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: presentation.eventId });
+      await continueAfterDying(room.id, continuation.resumePlayerId);
     } else {
       await db.batch([db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), costActorId), turnHistoryAttackWrite(liveRoom, holder)]);
-      await db.prepare("UPDATE rooms SET phase = 'response', pending_json = ?, discard_json = ?, log_json = ?, causal_envelope_json = ? WHERE id = ?").bind(serializePending(withPresentationBarrier(next, presentation.log, presentation.eventId)), JSON.stringify(discard), JSON.stringify(presentation.log), attackEnvelope ? JSON.stringify(attackEnvelope) : null, room.id).run();
+      const borrowedAttackCommit = await db.prepare("UPDATE rooms SET phase = 'response', pending_json = ?, discard_json = ?, log_json = ?, causal_envelope_json = ? WHERE id = ?").bind(serializePending(withPresentationBarrier(next, presentation.log, presentation.eventId)), JSON.stringify(discard), JSON.stringify(presentation.log), attackEnvelope ? JSON.stringify(attackEnvelope) : null, room.id).run();
+      if ((borrowedAttackCommit.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: presentation.eventId });
     }
     await maybeOpenHandLossTrigger(room.id, costActorId, costHandBefore);
     return json({ room: await roomState(code, token) });
@@ -8634,8 +9069,9 @@ async function commitCanonicalResponse(input: {
     if (canonicalRespond && responseExecution && attackCards.length !== (responseExecution.consumeCardIds ?? []).length) return json({ error: "The selected Attack provider requested unavailable costs." }, 409);
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Duel response has already been resolved.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     if (!canonicalRespond || !responseExecution) {
-      await resolveDuelLoss(liveRoom, pending, semanticActor, opponent, discard, log);
+      await resolveDuelLoss(liveRoom, pending, semanticActor, opponent, discard, log, botContext);
     } else {
       const attackIds = new Set(attackCards.map((card) => card.id)); hand = hand.filter((card) => !attackIds.has(card.id)); discard.push(...attackCards);
       const responseOrdinal = Number.isSafeInteger(pending.continuation.attackResponseCount)
@@ -8670,8 +9106,22 @@ async function commitCanonicalResponse(input: {
         ...(lustDuelProof ? { resolutionId: lustDuelProof.activationResolutionId, lustDuelAttackResponse: lustDuelProof } : {}),
         ...(responseFact ? { publicFact: responseFact } : {}),
       };
-      const conversion = publicConversionDraft(responseExecution.providerId, me.id, attackCards, { playerId: me.id, hand: handBeforeDuel, equipment: equipmentCards(me) }, opponent.id, "Attack");
-      const provenConversion = conversion ? { ...conversion, ...(responseRoot ?? {}) } : null;
+      const serpentContext: SerpentSpearAttackPresentationContext | undefined = responseExecution.providerId !== "serpent_spear_attack"
+        ? undefined
+        : duelProof ? { kind: "DUEL_RESPONSE", providerId: me.id, semanticActorId: duelProof.decisionActorId,
+          targetId: duelProof.targetId, interactionId: duelProof.interactionId, rootFrameId: duelProof.rootFrameId,
+          rootEventId: duelProof.rootEventId, rootResolutionId: duelProof.rootResolutionId, ordinal: duelProof.ordinal }
+          : lustDuelProof ? { kind: "LUST_DUEL_RESPONSE", providerId: me.id, semanticActorId: lustDuelProof.decisionActorId,
+            targetId: lustDuelProof.targetId, interactionId: lustDuelProof.interactionId, rootFrameId: lustDuelProof.rootFrameId,
+            activationEventId: lustDuelProof.activationEventId, activationResolutionId: lustDuelProof.activationResolutionId,
+            costEventId: lustDuelProof.costEventId, costCardId: lustDuelProof.costCardId, ownerId: lustDuelProof.ownerId,
+            firstParticipantId: lustDuelProof.firstParticipantId, secondParticipantId: lustDuelProof.secondParticipantId,
+            firstActorId: lustDuelProof.firstActorId, ordinal: lustDuelProof.ordinal }
+            : undefined;
+      const conversion = publicConversionDraft(responseExecution.providerId, me.id, attackCards,
+        { playerId: me.id, hand: handBeforeDuel, equipment: equipmentCards(me) }, opponent.id, "Attack", "DISCARD", serpentContext);
+      // A Lust Duel is rooted in its typed public skill proof, not a physical card root.
+      const provenConversion = conversion ? { ...conversion, ...(duelProof ? { rootEventId: duelProof.rootEventId, rootResolutionId: duelProof.rootResolutionId } : {}) } : null;
       const presentation = attackCards.length === 1
         ? provenConversion
           ? addCardEventWithPublicEffect(log, me.name, attackCards[0], opponent.name, "play", provenConversion, responseMeta, contributionEventId)
@@ -8705,6 +9155,7 @@ async function commitCanonicalResponse(input: {
         turnHistoryAttackWrite(liveRoom, semanticActor),
         causalRoomStateWrite(room.id, { phase: "response", pending: nextPending, discard, log: nextLog, causalEnvelope: nextEnvelope }),
       ]);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: contributionEventId });
       await advanceDuel(room.id);
     }
     await maybeOpenHandLossTrigger(room.id, costActorId, handBeforeDuel);
@@ -8734,14 +9185,31 @@ async function commitCanonicalResponse(input: {
     if (canonicalRespond && (!groupExecution || groupExecution.status !== "satisfied" || groupCards.length !== (groupExecution.consumeCardIds ?? []).length)) return json({ error: `Select a valid ${continuation.requiredKind} response and pay its required costs.` }, 409);
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That global card response has already been resolved.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     if (!canonicalRespond || !groupExecution) {
-      await resolveGroupDamage(liveRoom, response, continuation, semanticActor, source, players, discard, log);
+      await resolveGroupDamage(liveRoom, response, continuation, semanticActor, source, players, discard, log, botContext);
     } else {
       const responseCards = selectedResponse ? [selectedResponse] : serpentCards; const responseIds = new Set(responseCards.map((card) => card.id)); hand = hand.filter((card) => !responseIds.has(card.id)); const nextContinuation = appendHeldGroupCards(continuation, responseCards);
-      const conversion = publicConversionDraft(groupExecution.providerId, me.id, responseCards, { playerId: me.id, hand: handBeforeGroup, equipment: equipmentCards(me) }, semanticActor.id, continuation.requiredKind);
       const root = publicRootLink(log, continuation.rootEventId);
-      const provenConversion = conversion ? { ...conversion, ...(root ?? {}) } : null;
       const responseEventId = crypto.randomUUID();
+      const groupParticipantIds = continuation.participantProgress?.participants.map(({ playerId }) => playerId) ?? [];
+      const participantOrdinal = groupParticipantIds.indexOf(semanticActor.id) + 1;
+      const groupProgressMatchesRoot = Boolean(continuation.participantProgress
+        && continuation.participantProgress.interactionId === continuation.causal?.interactionId
+        && continuation.participantProgress.groupFrameId === continuation.causal?.frameId);
+      const serpentContext: SerpentSpearAttackPresentationContext | undefined = groupExecution.providerId === "serpent_spear_attack"
+        && root && continuation.cardKind === "BarbarianInvasion" && continuation.requiredKind === "Attack"
+        && groupProgressMatchesRoot && participantOrdinal > 0
+        && groupParticipantIds.every(Boolean) && new Set(groupParticipantIds).size === groupParticipantIds.length
+        ? { kind: "GROUP_RESPONSE", providerId: me.id, semanticActorId: semanticActor.id,
+          groupCardKind: "BarbarianInvasion", rootEventId: root.rootEventId, rootResolutionId: root.rootResolutionId,
+          interactionId: continuation.participantProgress!.interactionId, rootFrameId: continuation.participantProgress!.groupFrameId,
+          participantIds: groupParticipantIds, participantOrdinal }
+        : undefined;
+      const conversion = publicConversionDraft(groupExecution.providerId, me.id, responseCards,
+        { playerId: me.id, hand: handBeforeGroup, equipment: equipmentCards(me) }, semanticActor.id, continuation.requiredKind,
+        "DISCARD", serpentContext);
+      const provenConversion = conversion ? { ...conversion, ...(root ?? {}) } : null;
       const contribution = committedSharedContribution(liveRoom, responseEventId, me, responseCards,
         `${me.name} provided ${continuation.requiredKind} for ${semanticActor.name} using Influencing against ${source.name}.`);
       const responseMeta: PresentationMeta = { actorId: me.id,
@@ -8770,6 +9238,7 @@ async function commitCanonicalResponse(input: {
       } else {
         await finishGroupStep(liveRoom, settledResponse, nextContinuation, players, discard, log, [db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), costActorId), ...(continuation.requiredKind === "Attack" ? [turnHistoryAttackWrite(liveRoom, semanticActor)] : [])], satisfiedGroupParticipantOutcome(continuation));
       }
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: responseEventId });
     }
     await maybeOpenHandLossTrigger(room.id, costActorId, handBeforeGroup);
     return json({ room: await roomState(code, token) });
@@ -8785,8 +9254,8 @@ async function commitCanonicalResponse(input: {
     const consumedIds = responseExecution.consumeCardIds ?? []; const hand = parse<Card[]>(me.hand_json, []); const providedCards = consumedIds.map((id) => hand.find((card) => card.id === id)).filter((card): card is Card => Boolean(card)); const attackCard = providedCards.length === 1 ? providedCards[0] : undefined;
     if (!source || !source.alive || !target || !target.alive || providedCards.length !== consumedIds.length) return json({ error: "The Shu Attack or its target is no longer available.", stale: true, room: await roomState(code, token) }, 409);
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run(); if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Influencing Attack has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     const nextHand = hand.filter((card) => !consumedIds.includes(card.id)); const discard = parse<Card[]>(liveRoom.discard_json, []); discard.push(...providedCards); let log = parse<string[]>(liveRoom.log_json, []);
-    const conversion = publicConversionDraft(responseExecution.providerId, me.id, providedCards, { playerId: me.id, hand, equipment: equipmentCards(me) }, target.id, "Attack");
     const responseEventId = crypto.randomUUID();
     const { value: declaration, createdEnvelope } = attackDeclaration(source, target, "triggered", providedCards,
       phaseAfterAttack(source), attackCard, undefined, responseEventId);
@@ -8794,6 +9263,12 @@ async function commitCanonicalResponse(input: {
       actorId: me.id, affectedPlayerIds: [target.id], label: "Attack", effect: { kind: "card_play", label: "Attack" },
       outcomeLabel: `provided Attack for ${source.name} using Influencing against ${target.name}` }, createdEnvelope);
     const contribution = committedSharedContribution(liveRoom, responseEventId, me, providedCards, `${me.name} provided Attack for ${source.name} using Influencing against ${target.name}.`);
+    const influencingSpearContext: SerpentSpearAttackPresentationContext | undefined = responseExecution.providerId === "serpent_spear_attack" && contribution
+      ? { kind: "INFLUENCING_RESPONSE", providerId: me.id, semanticActorId: contribution.requesterId,
+        targetId: contribution.targetId, windowId: contribution.windowId }
+      : undefined;
+    const conversion = publicConversionDraft(responseExecution.providerId, me.id, providedCards,
+      { playerId: me.id, hand, equipment: equipmentCards(me) }, target.id, "Attack", "DISCARD", influencingSpearContext);
     const meta: PresentationMeta = { actorId: me.id, ...(contribution ? { sharedResponseContribution: contribution } : {}), ...(responseExecution.playedAs ? { playedAs: responseExecution.playedAs } : {}),
       ...(contributionFact ? { publicFact: contributionFact } : {}) };
     const materialPresentation = providedCards.length === 1
@@ -8816,6 +9291,7 @@ async function commitCanonicalResponse(input: {
         await db.batch([db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(nextHand), me.id), turnHistoryAttackWrite(liveRoom, source), causalRoomStateWrite(room.id, { phase: "response", pending: responsePending, discard, log: presentation.log, causalEnvelope: exactCausalEnvelope(liveRoom, createdEnvelope) })]);
       }
     }
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: responseEventId });
     return json({ room: await roomState(code, token) });
   }
 
@@ -8832,6 +9308,7 @@ async function commitCanonicalResponse(input: {
     if (!semanticTarget) {
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Attack response has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const endedLog = addLog(log, "The Attack target is no longer available; the response ends without applying damage.");
       await db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, log_json = ? WHERE id = ? AND phase = 'resolving'").bind(continuation.resumePhase ?? phaseAfterAttack(source), JSON.stringify(endedLog), room.id).run();
       return json({ room: await roomState(code, token) });
@@ -8844,6 +9321,7 @@ async function commitCanonicalResponse(input: {
     if (!atomicDodge) {
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Attack response has already been resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     }
     let attackDodgeEvaluation: AttackDodgeProofEvaluation | null = null;
     let responseEventId: string | null = null;
@@ -8864,10 +9342,10 @@ async function commitCanonicalResponse(input: {
       if (atomicDodge) {
         const next = reopened
           ? { phase: "response", pending: reopened.pending, log: reopened.log, clearEnvelope: false }
-          : dodgedAttackTransition(liveRoom, source, semanticTarget, log, continuation.resumePhase ?? phaseAfterAttack(source), continuation.sequenceStartCardId ?? "", continuation.origin, continuation.resumePlayerId, continuation.rootEventId);
+          : dodgedAttackTransition(liveRoom, source, semanticTarget, log, continuation.resumePhase ?? phaseAfterAttack(source), continuation.sequenceStartCardId ?? "", continuation.origin, continuation.resumePlayerId, continuation.rootEventId, continuation.causal, continuation.damageCards);
         const handLoss = handLossTriggerTransition(me, handBeforeResponse, hand, { ...next, turnSeat: liveRoom.turn_seat });
         const transition = handLoss ? { ...next, ...handLoss, phase: "response" } : next;
-        if (!await commitAttackDodge(liveRoom, me, hand, discard, transition)) {
+        if (!await commitAttackDodge(liveRoom, me, hand, discard, transition, botContext)) {
           return json({ error: "That Attack response has already changed.", stale: true, room: await roomState(code, token) }, 409);
         }
       } else if (reopened) {
@@ -8876,7 +9354,7 @@ async function commitCanonicalResponse(input: {
           db.prepare("UPDATE rooms SET phase = 'response', pending_json = ?, discard_json = ?, log_json = ? WHERE id = ?").bind(serializePending(reopened.pending), JSON.stringify(discard), JSON.stringify(reopened.log), room.id),
         ]);
       } else {
-        await finishDodgedAttack(liveRoom, source, semanticTarget, discard, log, continuation.resumePhase ?? phaseAfterAttack(source), continuation.sequenceStartCardId ?? "", [db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), costActorId)], continuation.origin, continuation.resumePlayerId, continuation.rootEventId);
+        await finishDodgedAttack(liveRoom, source, semanticTarget, discard, log, continuation.resumePhase ?? phaseAfterAttack(source), continuation.sequenceStartCardId ?? "", [db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), costActorId)], continuation.origin, continuation.resumePlayerId, continuation.rootEventId, continuation.causal, continuation.damageCards);
       }
       if (!atomicDodge) await maybeOpenHandLossTrigger(room.id, me.id, handBeforeResponse);
     } else {
@@ -8890,9 +9368,10 @@ async function commitCanonicalResponse(input: {
           && continuation.damageCards[0].id === continuation.sequenceStartCardId
           ? attackHitSettlementProofFor(liveRoom, source, semanticTarget, continuation.sequenceStartCardId ?? "", response.resolutionId ?? continuation.resolutionId, continuation.causal, log)
           : undefined;
-        await resolveAttackDamageAboutToApply({ room: liveRoom, source, target: semanticTarget, players: rows.results ?? [], sourceHand: parse<Card[]>(source.hand_json, []), discard, log, resumePhase: continuation.resumePhase ?? phaseAfterAttack(source), resumePlayerId: continuation.resumePlayerId, sequenceStartCardId: continuation.sequenceStartCardId ?? "", rootEventId: continuation.rootEventId, damageCards: continuation.damageCards, physicalSuit: continuation.physicalSuit, origin: continuation.origin, causal: continuation.causal, label: "Attack", ...(attackHitProof ? { finalizeAttackHitLog: (damageLog: string[]) => attachAttackHitSettlement(damageLog, attackHitProof) } : {}) });
+        await resolveAttackDamageAboutToApply({ room: liveRoom, source, target: semanticTarget, players: rows.results ?? [], sourceHand: parse<Card[]>(source.hand_json, []), discard, log, resumePhase: continuation.resumePhase ?? phaseAfterAttack(source), resumePlayerId: continuation.resumePlayerId, sequenceStartCardId: continuation.sequenceStartCardId ?? "", rootEventId: continuation.rootEventId, damageCards: continuation.damageCards, physicalSuit: continuation.physicalSuit, origin: continuation.origin, causal: continuation.causal, label: "Attack", botContext, ...(attackHitProof ? { finalizeAttackHitLog: (damageLog: string[]) => attachAttackHitSettlement(damageLog, attackHitProof) } : {}) });
       }
     }
+    if (canonicalDodge) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: responseEventId ?? "" });
     const nextRoom = await roomState(code, token);
     if (uxTraceId && attackDodgeEvaluation) {
       const responseEvent = responseEventId ? nextRoom?.timeline.find((event) => event.id === responseEventId) : undefined;
@@ -8946,6 +9425,7 @@ async function commitCanonicalResponse(input: {
     const peach = selectedPeach && (!canonicalResponseSatisfied || selectedExecution?.status === "satisfied" && selectedExecution.satisfies === "peach" && selectedExecution.consumeCardIds?.length === 1 && selectedExecution.consumeCardIds[0] === selectedPeach.id) ? selectedPeach : null;
     if (action === "give_peach" && !peach) return json({ error: "Select a valid Peach or First Aid card for this rescue." }, 409);
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'dying' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run(); if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Peach rescue decision has already moved on." }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     if (peach) {
       hand = hand.filter((card) => card.id !== peach.id);
       const resumedPending = appendDyingSequenceCard(pending, peach);
@@ -9040,23 +9520,24 @@ async function commitCanonicalResponse(input: {
           const settledPlayers = await db.prepare("SELECT * FROM players WHERE id IN (?, ?)").bind(target.id, source?.id ?? target.id).all<PlayerRow>();
           const settledTarget = settledPlayers.results?.find((player) => player.id === target.id) ?? target;
           const settledSource = settledPlayers.results?.find((player) => player.id === source?.id) ?? source;
-          if (settledRoom) await defeatDyingPlayer(settledRoom, resumedPending, settledTarget, settledSource);
+          if (settledRoom) await defeatDyingPlayer(settledRoom, resumedPending, settledTarget, settledSource, botContext);
         }
       } else {
         const next = dyingResumeState(resumedPending, resume);
         await db.batch([db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id), db.prepare("UPDATE players SET hp = ?, alive = 1 WHERE id = ?").bind(nextHp, pending.targetId), causalRoomStateWrite(room.id, { phase: next.phase, pending: next.pendingJson ? resumedPending : null, discard, log, causalEnvelope: liveRoom.causal_envelope_json ? causalEnvelopeAtStage(liveRoom, resumedPending.causal, "DAMAGE", { currentSourceId: pending.sourceId, currentEffect: "damage", currentTargetIds: [pending.targetId], resolvingPlayerId: resumedPending.actorId }) : null })]);
-        await continueDyingResolution(room.id, resumedPending);
+        await continueDyingResolution(room.id, resumedPending, botContext);
       }
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: peachEventId });
     } else if (pending.remainingIds.length) {
       const transition = nextDyingTransition(liveRoom, pending, players, pending.remainingIds);
       if (transition.pending) {
         await causalRoomStateWrite(room.id, { phase: "dying", pending: transition.pending, log: parse<string[]>(liveRoom.log_json, []), causalEnvelope: transition.causalEnvelope }, liveRoom.pending_json).run();
       } else {
-        await defeatDyingPlayer(liveRoom, pending, target, source);
+        await defeatDyingPlayer(liveRoom, pending, target, source, botContext);
       }
       return json({ room: await roomState(code, token) });
     } else {
-      await defeatDyingPlayer(liveRoom, pending, target, source);
+      await defeatDyingPlayer(liveRoom, pending, target, source, botContext);
     }
     if (peach && !pending.sharedRescue) await maybeOpenHandLossTrigger(room.id, me.id, handBeforePeach);
     return json({ room: await roomState(code, token) });
@@ -9149,6 +9630,9 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
 
 export async function POST(request: Request, routeContext?: unknown) {
   const internalBot = isBotActionPrincipal(routeContext) ? routeContext : null;
+  const botContext = getBotExecutionContext(internalBot);
+  const compactBot = botContext !== null;
+  if (botContext) incrementBotRuntimeCounter(botContext.runtimeCounters, "requestJsonParses");
   const body = await request.json<Record<string, unknown>>().catch(() => ({}));
   const uxTraceId = typeof body.uxTraceId === "string" && /^[a-zA-Z0-9-]{8,80}$/.test(body.uxTraceId) ? body.uxTraceId : null;
   let action = String(body.action ?? "");
@@ -9197,7 +9681,11 @@ export async function POST(request: Request, routeContext?: unknown) {
   }
 
   const code = String(body.code ?? "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5);
-  const token = String(body.token ?? "");
+  // The trusted in-process context replaces the body token for the whole
+  // nested call graph. Public HTTP requests never possess this opaque value,
+  // so an arbitrary marker (including an empty string) cannot suppress a
+  // viewer projection during another Bot dispatch.
+  const token = botContext?.projectionToken ?? String(body.token ?? "");
   let room = await db.prepare("SELECT * FROM rooms WHERE code = ?").bind(code).first<RoomRow>();
   if (!room) return json({ error: "Room not found. Check the five-character code." }, 404);
   if (internalBot && room.id !== internalBot.roomId) return json({ error: "The internal bot decision targets a different room." }, 403);
@@ -9327,13 +9815,42 @@ export async function POST(request: Request, routeContext?: unknown) {
       activeSkills: STANDARD_HEROES.find((hero) => hero.id === actor.hero)?.skills.map((skill) => skill.name) ?? [],
       ...(responseData.context ? { response: responseData.context } : {}),
     });
-    const finishDecision = async (response: Response, selectedAction: string | null, cause: string) => {
+    const botCorrelation = internalBot ? {
+      decisionId: internalBot.decisionId,
+      actorId: actor.id,
+      actionRevision: internalBot.actionRevision,
+    } : null;
+    const finishDecision = async (response: Response, selectedAction: string | null, cause: string, hintedOutcome?: BotActionOutcome) => {
       let responseBody: { state?: unknown; code?: unknown; error?: unknown; stale?: unknown } | null = null;
-      try { responseBody = await response.clone().json() as typeof responseBody; } catch { /* Canonical outcome below remains fixed and body-free. */ }
+      if (!compactBot) {
+        try { responseBody = await response.clone().json() as typeof responseBody; } catch { /* legacy adapter remains body-safe */ }
+      }
+      let compactOutcome: BotActionOutcome | null = null;
+      if (compactBot && botContext && botCorrelation) {
+        if (hintedOutcome) recordBotOutcome(botContext, hintedOutcome);
+        if (!botContext.outcome) {
+          if (response.status === 409) recordBotOutcome(botContext, { ...botCorrelation, kind: "stale", reason: "revision_changed" });
+          else if (response.status >= 500) recordBotOutcome(botContext, { ...botCorrelation, kind: "failed", errorCode: "dispatch_error", retryable: true });
+          else if (!response.ok) recordBotOutcome(botContext, { ...botCorrelation, kind: "failed", errorCode: "canonical_rejected", retryable: false });
+          else if (selectedAction === null) recordBotOutcome(botContext, { ...botCorrelation, kind: "unsupported", reason: cause || "unsupported_bot_decision" });
+          else if (botContext.commit) {
+            recordBotOutcome(botContext, { ...botCorrelation, kind: "committed", commitProof: botContext.commit });
+          } else {
+            recordBotOutcome(botContext, { ...botCorrelation, kind: "failed", errorCode: "malformed_result", retryable: true });
+          }
+        }
+        compactOutcome = botContext.outcome ?? null;
+      }
+      // Private diagnostic reads are an explicitly authorized Staging-only
+      // option.  A scheduler can keep the coarse LOG/OBS stream enabled while
+      // the compact path remains free of post-dispatch room/hand/work reads.
+      const detailDiagnostics = diagnosticContext.enabled && diagnosticContext.privateStagingEnabled;
+      if (compactBot && !detailDiagnostics) return response;
       let currentRoom: { phase: string | null; pending_json: string | null } | null = null;
       let currentActor: { hp: number | null; hand_json: string | null } | null = null;
       let work: { status: string; error_code: string | null; attempts: number } | null = null;
       try {
+        if (botContext) incrementBotRuntimeCounter(botContext.runtimeCounters, "diagnosticD1Reads", 3);
         [currentRoom, currentActor, work] = await Promise.all([
           db.prepare("SELECT phase, pending_json FROM rooms WHERE id = ?").bind(room.id).first<{ phase: string | null; pending_json: string | null }>(),
           db.prepare("SELECT hp, hand_json FROM players WHERE room_id = ? AND id = ? AND controller_type = 'bot'").bind(room.id, actor.id).first<{ hp: number | null; hand_json: string | null }>(),
@@ -9357,9 +9874,10 @@ export async function POST(request: Request, routeContext?: unknown) {
         pendingKind: pendingKindForDiagnostic(afterPending),
       };
       const afterFingerprint = JSON.stringify({ hp: after.hp, hand: afterHand.map((card) => card.id), phase: after.phase, pending: currentRoom?.pending_json ?? null });
-      const causeAfterDispatch = responseBody?.stale === true ? "stale_action_revision"
+      const causeAfterDispatch = responseBody?.stale === true || compactOutcome?.kind === "stale" ? "stale_action_revision"
         : responseBody?.error && response.status < 500 ? "canonical_validation_rejected" : cause;
-      const canonicalOutcome = responseBody?.state === "unsupported" ? "unsupported"
+      const canonicalOutcome = compactBot ? compactOutcome?.kind ?? "missing"
+        : responseBody?.state === "unsupported" ? "unsupported"
         : responseBody?.stale === true || response.status >= 400 && response.status < 500 ? "canonical_validation_rejected"
           : response.ok ? "accepted" : "failed";
       emitBotDecisionDiagnostic(diagnosticContext, {
@@ -9418,6 +9936,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       emitEvaluation("draw", "durable_checkpoint_recovery");
       let result: Response;
       try {
+        if (botContext) incrementBotRuntimeCounter(botContext.runtimeCounters, "requestJsonEncodes");
         result = await POST(new Request(request.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(nextBody) }), internalBot satisfies BotActionPrincipal);
       } catch {
         return finishDecision(json({ error: "The canonical Bot action dispatch failed." }, 500), "draw", "dispatch_threw");
@@ -9435,6 +9954,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       emitEvaluation("choose_hero", "non_response_decision");
       let result: Response;
       try {
+        if (botContext) incrementBotRuntimeCounter(botContext.runtimeCounters, "requestJsonEncodes");
         result = await POST(new Request(request.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(nextBody) }), internalBot satisfies BotActionPrincipal);
       } catch {
         return finishDecision(json({ error: "The canonical Bot action dispatch failed." }, 500), "choose_hero", "dispatch_threw");
@@ -10048,7 +10568,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       ...actionFields,
       action: nextAction,
       code,
-      token: "",
+        token: "",
       context: {
         actionRevision: internalBot.actionRevision,
         meId: actor.id,
@@ -10077,9 +10597,11 @@ export async function POST(request: Request, routeContext?: unknown) {
       if ((checkpointed.meta.changes ?? 0) <= 0) {
         return finishDecision(json({ error: "The Bot turn changed before its durable checkpoint was written.", stale: true }, 409), nextAction, "stale_action_revision");
       }
+      recordCanonicalBotCommit(botContext, room.id, "checkpoint", { kind: "checkpoint", id: checkpoint.id });
     }
     let result: Response;
     try {
+      if (botContext) incrementBotRuntimeCounter(botContext.runtimeCounters, "requestJsonEncodes");
       result = await POST(new Request(request.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(nextBody) }), internalBot satisfies BotActionPrincipal);
     } catch {
       return finishDecision(json({ error: "The canonical Bot action dispatch failed." }, 500), nextAction, "dispatch_threw");
@@ -10168,14 +10690,14 @@ export async function POST(request: Request, routeContext?: unknown) {
   }
 
   if (GAMEPLAY_ACTION_SET.has(action) && sessionPlayers.length && room.phase === "resolving" && room.pending_json
-    && (await advanceDefeatHandoffCheckpoint(room.id, room.pending_json) || await advanceRecoveryCheckpoint(room.id, room.pending_json))) {
+    && (await advanceDefeatHandoffCheckpoint(room.id, room.pending_json, botContext) || await advanceRecoveryCheckpoint(room.id, room.pending_json))) {
     const refreshed = await roomState(code, token, false, typeof body.testViewerId === "string" ? body.testViewerId : undefined);
     return action === "advance_timers" ? json({ room: refreshed })
       : json({ error: "The effect is being resumed. Refresh for the current legal action.", stale: true, room: refreshed }, 409);
   }
 
   if (GAMEPLAY_ACTION_SET.has(action) && sessionPlayers.length && room.phase === "resolving" && room.pending_json
-    && await advanceTurnEndCheckpoint(room.id, room.pending_json)) {
+    && await advanceTurnEndCheckpoint(room.id, room.pending_json, botContext)) {
     const refreshed = await roomState(code, token, false, typeof body.testViewerId === "string" ? body.testViewerId : undefined);
     return action === "advance_timers" ? json({ room: refreshed })
       : json({ error: "The turn is being handed off. Refresh for the current legal action.", stale: true, room: refreshed }, 409);
@@ -10333,6 +10855,8 @@ export async function POST(request: Request, routeContext?: unknown) {
       const result = await insertResponseWindowChoice(env.DB, "shared_response_window_submissions", {
         roomId: room.id, windowId: window.windowId, playerId: me.id, expectedPending: room.pending_json!, submission: choice, now: Date.now() });
       if (result === "conflict" || result === "closed") return json({ error: "This response is already locked or the window has closed.", stale: true, room: await viewerRoom() }, 409);
+      if (result === "inserted") recordCanonicalBotCommit(botContext, room.id, "shared_submission", { kind: "submission", id: `${window.windowId}:${me.id}` });
+      else if (result === "identical" && botContext) recordBotOutcome(botContext, { ...botContext.correlation, kind: "stale", reason: "duplicate" });
       await advanceSharedResponseWindow(room.id, code, token);
       return json({ room: await viewerRoom() });
     }
@@ -10374,6 +10898,8 @@ export async function POST(request: Request, routeContext?: unknown) {
         if (result === "conflict" || result === "closed") return json({ error: result === "conflict"
           ? "A different response was already submitted for this window." : "That Negation intent or Pass was not accepted before the shared deadline.",
           stale: true, room: await roomState(code, token, false, isTestController ? me.id : undefined) }, 409);
+        if (result === "inserted") recordCanonicalBotCommit(botContext, room.id, "shared_submission", { kind: "submission", id: `${livePending.windowId}:${me.id}` });
+        else if (result === "identical" && botContext) recordBotOutcome(botContext, { ...botContext.correlation, kind: "stale", reason: "duplicate" });
         await advanceNegation(room.id, { allowExplicitEarlySettlement: true });
         return json({ room: await roomState(code, token, false, isTestController ? me.id : undefined) });
       }
@@ -10412,12 +10938,14 @@ export async function POST(request: Request, routeContext?: unknown) {
           }
         const claim = await db.prepare("UPDATE rooms SET pending_json = ?, log_json = ? WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(serializePending(next), JSON.stringify(log), room.id, room.pending_json).run();
           if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That response has already advanced.", stale: true, room: await roomState(code, token) }, 409);
+          recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
           return json({ room: await roomState(code, token) });
         }
         if (response.continuation.kind === "influencing_attack") {
           const log = addLog(parse<string[]>(room.log_json, []), `${me?.name ?? "The current character"} declines Influencing; no Attack is produced.`);
           const claim = await db.prepare("UPDATE rooms SET phase = 'play', pending_json = NULL, log_json = ? WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(JSON.stringify(log), room.id, room.pending_json).run();
           if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Influencing decision has already advanced.", stale: true, room: await roomState(code, token) }, 409);
+          recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
           return json({ room: await roomState(code, token) });
         }
         const requesterId = response.delegation.requesterId;
@@ -10433,6 +10961,7 @@ export async function POST(request: Request, routeContext?: unknown) {
           { resolutionId: entourage!.rootResolutionId, importance: "essential", publicFact: declineFact }).log;
         const claim = await db.prepare("UPDATE rooms SET pending_json = ?, log_json = ? WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(serializePending(withoutDelegation), JSON.stringify(returnLog), room.id, room.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That response has already advanced.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         return json({ room: await roomState(code, token) });
       }
       const declined = applyResponseDeclined(response);
@@ -10520,6 +11049,7 @@ export async function POST(request: Request, routeContext?: unknown) {
         }
         const claim = await db.prepare("UPDATE rooms SET pending_json = ?, log_json = ? WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(serializePending(nextPending), JSON.stringify(log), room.id, room.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That delegated response has already advanced.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         return json({ room: await roomState(code, token) });
       }
     }
@@ -10541,12 +11071,14 @@ export async function POST(request: Request, routeContext?: unknown) {
       if (!validSubmission || !topIds || !bottomIds) return json({ error: "Assign every Stargazing card exactly once between the ordered top and bottom groups.", stale: true, room: await roomState(code, token) }, 409);
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Stargazing decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const deck = parse<Card[]>(liveRoom.deck_json, []);
       const rebuiltDeck = rebuildDeckForReorder(deck, reorder.cards, topIds, bottomIds);
       if (!rebuiltDeck) return json({ error: "The held Stargazing cards are inconsistent; the decision was not completed.", stale: true, room: await roomState(code, token) }, 409);
       const log = addHistory(parse<string[]>(liveRoom.log_json, []), `${me.name} completes Stargazing; normal turn processing resumes.`);
-      await db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, deck_json = ?, log_json = ? WHERE id = ? AND phase = 'resolving'")
+      const reorderCommit = await db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, deck_json = ?, log_json = ? WHERE id = ? AND phase = 'resolving'")
         .bind(reorder.resumePhase, JSON.stringify(rebuiltDeck), JSON.stringify(log), room.id).run();
+      if ((reorderCommit.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       return json({ room: await roomState(code, token) });
     }
 
@@ -10569,6 +11101,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       if (recipients.some((recipient) => !recipient)) return json({ error: "A Legacy recipient is no longer available.", stale: true, room: await roomState(code, token) }, 409);
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That private card distribution has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const byRecipient = new Map<string, Card[]>();
       for (const assignment of normalized as Array<{ cardId: string; recipientId: string }>) {
         const card = held.get(assignment.cardId)!;
@@ -10654,7 +11187,11 @@ export async function POST(request: Request, routeContext?: unknown) {
       const liveRoom = await db.prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
       const livePlayers = (await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [];
       const liveMe = livePlayers.find((player) => player.id === me.id) ?? null;
-      const options = activeHeroSkillOptions(liveMe, liveRoom ?? room, livePlayers);
+      if (!liveRoom || !liveMe || liveRoom.status !== "playing" || liveRoom.turn_seat !== liveMe.seat || !liveMe.alive
+        || !liveRoom.phase?.startsWith("play") || liveRoom.pending_json !== null) {
+        return json({ error: "There is no active hero skill available now.", stale: true, room: await roomState(code, token) }, 409);
+      }
+      const options = activeHeroSkillOptions(liveMe, liveRoom, livePlayers);
       const skillId = String(body.providerId ?? "");
       const option = options.find((candidate) => candidate.effectId === skillId);
       const skillState = parse<KingSkillState>(liveRoom?.skill_state_json ?? null, {});
@@ -10701,8 +11238,11 @@ export async function POST(request: Request, routeContext?: unknown) {
         if (execution.outcome.kind === "betrothment" && (heroGender(target.hero) !== "male" || (target.hp ?? 0) >= (target.max_hp ?? 0) || selected.length !== 2 || selected.some((card) => !liveHand.some((held) => held.id === card.id)))) return json({ error: "Betrothment requires exactly 2 Hand cards and an injured living male target.", stale: true, room: await roomState(code, token) }, 409);
         if (execution.outcome.kind === "prodigal_healer" && ((target.hp ?? 0) >= (target.max_hp ?? 0) || selected.length !== 1 || !liveHand.some((held) => held.id === selected[0]?.id) || selected.some((card) => equipmentCards(liveMe).some((equipped) => equipped.id === card.id)))) return json({ error: "Prodigal Healer requires exactly 1 Hand card and a living injured target.", stale: true, room: await roomState(code, token) }, 409);
       }
-      const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND status = 'playing' AND turn_seat = ? AND phase LIKE 'play%'").bind(room.id, liveMe.seat).run();
+      const claim = await db.prepare(`UPDATE rooms SET phase = 'resolving' WHERE id = ? AND status = 'playing' AND turn_seat = ? AND phase = ? AND turn_epoch = ? AND pending_json IS NULL
+        AND EXISTS (SELECT 1 FROM players WHERE room_id = ? AND id = ? AND seat = ? AND alive = 1)`)
+        .bind(room.id, liveMe.seat, liveRoom.phase, liveRoom.turn_epoch, room.id, liveMe.id, liveMe.seat).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "The turn changed before that hero skill resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       if (execution.outcome.kind === "influencing_attack") {
         const target = livePlayers.find((player) => player.id === execution.outcome.targetId && player.alive);
         const delegates = playersInTurnOrder(livePlayers, liveMe.seat).slice(1).filter((player) => player.alive && STANDARD_HEROES.find((hero) => hero.id === player.hero)?.faction === "Shu");
@@ -10746,11 +11286,14 @@ export async function POST(request: Request, routeContext?: unknown) {
         const lustCostPresentation = materials
           ? addCardGroupEventWithPublicEffect(log, liveMe.name, selected, "discard", liveMe.name, {
             effectId: "diao_chan_lust", effectClass: "COST", activationOwnerId: liveMe.id, materials,
+            source: { kind: "skill", label: option?.label ?? "Lust", providerId: "diao_chan_lust" },
             outcome: "DUEL_DECLARED",
             ...(lustActivationEventId ? { activationEventId: lustActivationEventId, targetIds: [firstId, secondId] } : {}),
           })
           : null;
-        log = lustCostPresentation?.log ?? addDiscardEvent(log, liveMe, selected);
+        log = lustCostPresentation?.log ?? addDiscardEvent(log, liveMe, selected, {
+          mode: "cost", source: { kind: "skill", label: option?.label ?? "Lust", providerId: "diao_chan_lust" }, activationOwnerId: liveMe.id,
+        });
         const lustActivation = first && second
           ? addLogWithId(log, `${liveMe.name} uses Lust: ${first.name} and ${second.name} enter a Duel. ${first.name} plays Attack first.`, undefined, {
             ...hostileTargetMeta(liveRoom, [first.id, second.id]),
@@ -10795,9 +11338,12 @@ export async function POST(request: Request, routeContext?: unknown) {
           log = materials
             ? addCardGroupEventWithPublicEffect(log, liveMe.name, selected, "discard", liveMe.name, {
               effectId: "hua_tuo_prodigal_healer", effectClass: "COST", activationOwnerId: liveMe.id,
-              materials, targetId: target.id, outcome: "RECOVERY_APPLIED",
+              materials, source: { kind: "skill", label: option?.label ?? "Prodigal Healer", providerId: "hua_tuo_prodigal_healer" },
+              targetId: target.id, outcome: "RECOVERY_APPLIED",
             }).log
-            : addDiscardEvent(log, liveMe, selected);
+            : addDiscardEvent(log, liveMe, selected, {
+              mode: "cost", source: { kind: "skill", label: option?.label ?? "Prodigal Healer", providerId: "hua_tuo_prodigal_healer" }, activationOwnerId: liveMe.id,
+            });
           log = addLog(log, `${liveMe.name} uses Prodigal Healer on ${target.name}; ${target.name} recovers ${amountRecovered} HP.`);
           const discardChanges = committedDiscardChangesFromZones(liveMe.id, selected, liveHand, liveEquipment) ?? [];
           const outcomeChanges: CommittedPublicOutcomeChange[] = [
@@ -10830,11 +11376,14 @@ export async function POST(request: Request, routeContext?: unknown) {
           log = materials
             ? addCardGroupEventWithPublicEffect(log, liveMe.name, selected, "discard", liveMe.name, {
               effectId: "sun_shangxiang_betrothment", effectClass: "COST", activationOwnerId: liveMe.id,
-              materials, targetId: target.id,
+              materials, source: { kind: "skill", label: option?.label ?? "Betrothment", providerId: "sun_shangxiang_betrothment" },
+              targetId: target.id,
               outcome: sourceRecovered > 0 && targetRecovered > 0 ? "SOURCE_AND_TARGET_RECOVERED"
                 : targetRecovered > 0 ? "TARGET_RECOVERED" : "NO_RECOVERY",
             }).log
-            : addDiscardEvent(log, liveMe, selected);
+            : addDiscardEvent(log, liveMe, selected, {
+              mode: "cost", source: { kind: "skill", label: option?.label ?? "Betrothment", providerId: "sun_shangxiang_betrothment" }, activationOwnerId: liveMe.id,
+            });
           log = addLog(log, `${liveMe.name} uses Betrothment on ${target.name}.`);
           const recoveryRecords: RecoveryRecord[] = [];
           if (sourceRecovered > 0) recoveryRecords.push({ playerId: liveMe.id, amountRecovered: sourceRecovered, sourceId: liveMe.id, reason: "betrothment" });
@@ -10870,7 +11419,7 @@ export async function POST(request: Request, routeContext?: unknown) {
             }, hostileTargetMeta(liveRoom, [target.id]))
             : addCardEventWithId(log, liveMe.name, physicalCard, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id]));
           log = addLog(presentation.log, `${liveMe.name} uses Captivating to play ${physicalCard.rank}${physicalCard.suit} as Overindulgence on ${target.name}.`);
-          await beginStratagemUse(liveRoom, { ...liveMe, hand_json: JSON.stringify(hand) }, livePlayers, physicalCard, delayed, target.name, target.id, { kind: "overindulgence", targetId: target.id, cardId: delayed.id }, hand, deck, discard, log);
+          await beginStratagemUse(liveRoom, { ...liveMe, hand_json: JSON.stringify(hand) }, livePlayers, physicalCard, delayed, target.name, target.id, { kind: "overindulgence", targetId: target.id, cardId: delayed.id }, hand, deck, discard, log, null, botContext);
         }
       } else if (execution.outcome.kind === "give_cards") {
         const target = livePlayers.find((player) => player.id === execution.outcome.targetId && player.alive);
@@ -10907,9 +11456,12 @@ export async function POST(request: Request, routeContext?: unknown) {
         log = materials
           ? addCardGroupEventWithPublicEffect(log, liveMe.name, selected, "discard", liveMe.name, {
             effectId: "sun_quan_zhiheng", effectClass: "COST", activationOwnerId: liveMe.id,
-            materials, outcome: "DRAW_COUNT_MATCHES_DISCARDED",
+            materials, source: { kind: "skill", label: option?.label ?? "Equilibrium", providerId: "sun_quan_zhiheng" },
+            outcome: "DRAW_COUNT_MATCHES_DISCARDED",
           }).log
-          : addDiscardEvent(log, liveMe, selected);
+          : addDiscardEvent(log, liveMe, selected, {
+            mode: "cost", source: { kind: "skill", label: option?.label ?? "Equilibrium", providerId: "sun_quan_zhiheng" }, activationOwnerId: liveMe.id,
+          });
         const draw = drawCards(deck, discard, selected.length, log); deck = draw.deck; discard = draw.discard; log = addHistory(draw.log, `${liveMe.name} uses Equilibrium and draws ${draw.drawn.length} card${draw.drawn.length === 1 ? "" : "s"}.`, liveMe.id);
         for (const drawn of draw.drawn) log = addPrivateDrawEvent(log, liveMe, drawn);
         const nextState = { ...skillState, turnPlayerId: liveMe.id, zhihengUsed: true };
@@ -10940,7 +11492,7 @@ export async function POST(request: Request, routeContext?: unknown) {
             ? addCardEventWithPublicEffect(log, liveMe.name, card, target.name, "play", proof, pressure)
             : addCardEventWithId(log, liveMe.name, card, target.name, "play", true, pressure);
           const qixiLog = addLog(presentation.log, `${liveMe.name} uses Ambushment as Burning Bridges on ${target.name}.`);
-          await beginStratagemUse(liveRoom, { ...liveMe, hand_json: JSON.stringify(hand) }, livePlayers, card, card, target.name, target.id, { kind: "dismantle", targetId: target.id }, hand, deck, discard, qixiLog);
+          await beginStratagemUse(liveRoom, { ...liveMe, hand_json: JSON.stringify(hand) }, livePlayers, card, card, target.name, target.id, { kind: "dismantle", targetId: target.id }, hand, deck, discard, qixiLog, null, botContext);
         }
       } else if (execution.outcome.kind === "fanjian") {
         const target = livePlayers.find((player) => player.id === execution.outcome.targetId && player.alive);
@@ -11048,6 +11600,7 @@ export async function POST(request: Request, routeContext?: unknown) {
     }
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That triggered effect has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
     const players = rows.results ?? [];
     const next = continueTriggerEvent(trigger, triggerExecution, nextResponseDeadline(players.find((player) => player.id === trigger.actorId)));
@@ -11095,6 +11648,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       }
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That recovery decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       let log = parse<string[]>(liveRoom.log_json, []);
       let deck = parse<Card[]>(liveRoom.deck_json, []);
       let discard = parse<Card[]>(liveRoom.discard_json, []);
@@ -11140,6 +11694,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       }
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Equipment-loss decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       let deck = parse<Card[]>(liveRoom.deck_json, []);
       let discard = parse<Card[]>(liveRoom.discard_json, []);
       let log = parse<string[]>(liveRoom.log_json, []);
@@ -11177,6 +11732,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       }
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Cultivation decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       let deck = parse<Card[]>(liveRoom.deck_json, []);
       let discard = parse<Card[]>(liveRoom.discard_json, []);
       let log = parse<string[]>(liveRoom.log_json, []);
@@ -11232,7 +11788,7 @@ export async function POST(request: Request, routeContext?: unknown) {
         const committed = await commitTurnBoundary(liveRoom, me, {
           phase: "resolving", pending: null, continuation: { ...resolved, stage: "activation" },
           log: addLog(log, `${source.name} declines the turn-end option; the event continues.`),
-        });
+        }, botContext);
         if (!committed) return json({ error: "That turn-end decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
         return json({ room: await roomState(code, token) });
       }
@@ -11283,7 +11839,7 @@ export async function POST(request: Request, routeContext?: unknown) {
         const committed = await commitTurnBoundary(liveRoom, me, {
           phase: "resolving", pending: null, log: nextLog, continuation: resolved,
           payment: { hand: nextHand, deck, discard: nextDiscard },
-        });
+        }, botContext);
         if (!committed) return json({ error: "That turn-end decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
         return json({ room: await roomState(code, token) });
       }
@@ -11300,9 +11856,12 @@ export async function POST(request: Request, routeContext?: unknown) {
         log = materials
           ? addCardGroupEventWithPublicEffect(log, endingPlayer.name, [selected], "discard", endingPlayer.name, {
             effectId: "yue_jin_dauntless", effectClass: "EFFECT", activationOwnerId: source.id,
-            materials, targetId: endingPlayer.id, outcome: "DAMAGE_PREVENTED",
+              materials, source: { kind: "skill", label: triggerExecution?.presentation?.label ?? "Dauntless", providerId: "yue_jin_dauntless" },
+              targetId: endingPlayer.id, outcome: "DAMAGE_PREVENTED",
           }).log
-          : addDiscardEvent(log, endingPlayer, [selected]);
+          : addDiscardEvent(log, endingPlayer, [selected], {
+            mode: "forced", source: { kind: "skill", label: triggerExecution?.presentation?.label ?? "Dauntless", providerId: "yue_jin_dauntless" }, activationOwnerId: source.id,
+          });
         log = addLog(log, `${endingPlayer.name} discards Equipment with Dauntless; no damage is dealt.`);
         const resolved = { ...continuation, stage: "activation" as const, sourceId: undefined, targetId: undefined, resolvedEffectIds: [...new Set([...(continuation.resolvedEffectIds ?? []), "yue_jin_dauntless"])] } satisfies TurnEndTriggerContinuation;
         const updatedEndingPlayer = { ...endingPlayer, equipment_json: JSON.stringify(equipment) } satisfies PlayerRow;
@@ -11343,9 +11902,12 @@ export async function POST(request: Request, routeContext?: unknown) {
       log = materials
         ? addCardGroupEventWithPublicEffect(log, source.name, [cost], "discard", source.name, {
           effectId: "yue_jin_dauntless", effectClass: "COST", activationOwnerId: source.id,
-          materials, targetId: endingPlayer.id, outcome: "ACTIVATION_COST",
+          materials, source: { kind: "skill", label: triggerExecution?.presentation?.label ?? "Dauntless", providerId: "yue_jin_dauntless" },
+          targetId: endingPlayer.id, outcome: "ACTIVATION_COST",
         }).log
-        : addDiscardEvent(log, source, [cost]);
+        : addDiscardEvent(log, source, [cost], {
+          mode: "cost", source: { kind: "skill", label: triggerExecution?.presentation?.label ?? "Dauntless", providerId: "yue_jin_dauntless" }, activationOwnerId: source.id,
+        });
       const committedFact = withCommittedPublicTriggerOutcome(triggerPublicFact, {
         outcomeLabel: "discarded 1 card as a cost",
         changes: [{ kind: "CARD_DISCARDED", playerId: source.id, amount: 1, fromZone: "HAND", toZone: "DISCARD" }],
@@ -11407,7 +11969,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       const committed = await commitTurnBoundary(liveRoom, player, mustDiscard
         ? { phase: "discard", pending: null, log: addLog(log, `${player.name} enters Discard. Keep at most ${player.hp ?? 0} cards.`) }
         : { phase: "resolving", pending: null, log: addLog(log, `${player.name} skips Discard with Composure; the turn-end event begins.`),
-          continuation: turnEndContinuation(player) });
+          continuation: turnEndContinuation(player) }, botContext);
       if (!committed) return json({ error: "That Composure decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
       return json({ room: await roomState(code, token) });
     }
@@ -11421,6 +11983,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       if (!actor || parse<Card[]>(actor.hand_json, []).length !== 0) return json({ error: "That hand-loss decision is no longer available.", stale: true, room: await roomState(code, token) }, 409);
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That hand-loss decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       let deck = parse<Card[]>(liveRoom.deck_json, []);
       let discard = parse<Card[]>(liveRoom.discard_json, []);
       let log = parse<string[]>(liveRoom.log_json, []);
@@ -11487,6 +12050,7 @@ export async function POST(request: Request, routeContext?: unknown) {
         const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?")
           .bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Sowing Distrust choice has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         const sourceHandAfter = sourceHand.filter((held) => held.id !== card.id);
         const targetHand = [...parse<Card[]>(target.hand_json, []), card];
         const updatedSource = { ...source, hand_json: JSON.stringify(sourceHandAfter) } satisfies PlayerRow;
@@ -11558,6 +12122,7 @@ export async function POST(request: Request, routeContext?: unknown) {
         if (execution?.outcome.kind !== "fanjian_guess") return json({ error: "That Sowing Distrust suit choice is no longer available.", stale: true, room: await roomState(code, token) }, 409);
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Fanjian choice has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         const log = addTriggeredEffectNotice(parse<string[]>(liveRoom.log_json, []), target.name, "Sowing Distrust — choose a suit", triggerPublicFact).log;
         const presentation = addLogWithId(log, `${target.name} chooses ${execution.outcome.guess}. ${target.name} now chooses one hidden card from ${source.name}'s hand.`);
         const next: TriggerPending = {
@@ -11576,6 +12141,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       if (!card || !continuation.guess) return json({ error: "That Sowing Distrust hidden-card choice is stale.", stale: true, room: await roomState(code, token) }, 409);
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Fanjian choice has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const sourceHandAfter = sourceHand.filter((held) => held.id !== card.id);
       const targetHand = [...parse<Card[]>(target.hand_json, []), card];
       const updatedSource = { ...source, hand_json: JSON.stringify(sourceHandAfter) } satisfies PlayerRow;
@@ -11646,6 +12212,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       if (action === "apply_trigger" && !replacement) return json({ error: "The selected Necromancy card is no longer in Sima Yi's hand.", stale: true, room: await roomState(code, token) }, 409);
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Judgement decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const discard = parse<Card[]>(liveRoom.discard_json, []);
       if (replacement) {
         const nextHand = hand.filter((card) => card.id !== replacement.id);
@@ -11656,6 +12223,10 @@ export async function POST(request: Request, routeContext?: unknown) {
           ? addCardEventWithPublicEffect(replacementLog, actor.name, replacement, target.name, "reveal", {
             effectId: "sima_yi_guicai", effectClass: "JUDGEMENT", activationOwnerId: actor.id,
             materials, targetId: target.id, outcome: "REPLACED_JUDGEMENT", ...root,
+            ...(continuation.judgement.causal ? {
+              interactionId: continuation.judgement.causal.interactionId,
+              rootFrameId: continuation.judgement.causal.frameId,
+            } : {}),
           }, { judgement: true })
           : addCardEventWithId(replacementLog, actor.name, replacement, target.name, "reveal", true, { judgement: true });
         const log = addLog(replacementPresentation.log, `${judgementActorName(actor)} replaces the Judgement card with ${replacement.rank}${replacement.suit} using Necromancy.`);
@@ -11679,6 +12250,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       if (execution?.outcome.kind === "obtain_judgement_card" && (execution.outcome.playerId !== actor.id || execution.outcome.cardId !== continuation.finalCard.id)) return json({ error: "That Judgment card is no longer available.", stale: true, room: await roomState(code, token) }, 409);
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That post-Judgment decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       let log = parse<string[]>(liveRoom.log_json, []);
       const finalCard = continuation.finalCard;
       const obtained = action === "apply_trigger";
@@ -11722,6 +12294,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       }
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Draw Phase decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       let log = parse<string[]>(liveRoom.log_json, []);
       const optionLabel = triggerExecution?.presentation?.label ?? triggerOptionsFor(trigger, players, liveRoom)[0]?.label ?? "Draw Phase effect";
       const drawModifier = action === "apply_trigger" && triggerExecution?.outcome.kind === "draw_phase_modifier" ? triggerExecution.outcome : null;
@@ -11753,6 +12326,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       }
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That turn-start decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
       const player = (rows.results ?? []).find((candidate) => candidate.id === continuation.playerId && candidate.alive);
       if (!player) return json({ error: "The turn-start player is no longer available.", stale: true, room: await roomState(code, token) }, 409);
@@ -11776,9 +12350,12 @@ export async function POST(request: Request, routeContext?: unknown) {
         log = materials
           ? addCardGroupEventWithPublicEffect(log, player.name, hand, "discard", player.name, {
             effectId: "lady_gan_divine_wisdom", effectClass: "COST", activationOwnerId: player.id,
-            materials, outcome: amountRecovered ? "RECOVERY_APPLIED" : "NO_RECOVERY",
+            materials, source: { kind: "skill", label: triggerExecution?.presentation?.label ?? "Divine Wisdom", providerId: "lady_gan_divine_wisdom" },
+            outcome: amountRecovered ? "RECOVERY_APPLIED" : "NO_RECOVERY",
           }).log
-          : addDiscardEvent(log, player, hand);
+          : addDiscardEvent(log, player, hand, {
+            mode: "cost", source: { kind: "skill", label: triggerExecution?.presentation?.label ?? "Divine Wisdom", providerId: "lady_gan_divine_wisdom" }, activationOwnerId: player.id,
+          });
         log = addLog(log, `${player.name} uses Divine Wisdom and discards all ${hand.length} hand card${hand.length === 1 ? "" : "s"}.${amountRecovered ? " They recover 1 HP." : " No HP is recovered."}`);
         const nextTurnStart: TurnStartTriggerContinuation = {
           kind: "turn_start_event",
@@ -11843,6 +12420,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       }
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That target decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const deflectionDiscardEventId = redirect && redirectTarget && redirectCost ? crypto.randomUUID() : null;
       const deflectionProof = execution?.effectId === "daqiao_deflection" && redirect && redirectTarget && redirectCost && deflectionDiscardEventId
         ? daQiaoDeflectionActionProofFor(liveRoom, continuation.declaration, source, target, redirectTarget, redirectCost, deflectionDiscardEventId, log)
@@ -11942,7 +12520,8 @@ export async function POST(request: Request, routeContext?: unknown) {
         if (execution.effectId === "yin_yang_swords_attack_targeted" && yinYangMaterials && yinYangRoot) {
           const publicDiscard = addCardEventWithPublicEffect(log, target.name, card, target.name, "discard", {
             effectId: "yin_yang_swords_attack_targeted", effectClass: "EFFECT", activationOwnerId: source.id,
-            materials: yinYangMaterials, targetId: target.id, outcome: "TARGET_DISCARDED",
+            materials: yinYangMaterials, source: { kind: "equipment", label: "Yin-Yang Swords", providerId: "yin_yang_swords_attack_targeted" },
+            targetId: target.id, outcome: "TARGET_DISCARDED",
             ...yinYangRoot,
           }, { actorId: target.id, ...(targetDiscardOutcomeFact ? { publicFact: targetDiscardOutcomeFact } : {}) }, targetDiscardEventId ?? undefined);
           log = publicDiscard.log;
@@ -11984,12 +12563,15 @@ export async function POST(request: Request, routeContext?: unknown) {
       const discard = parse<Card[]>(liveRoom.discard_json, []);
       let log = parse<string[]>(liveRoom.log_json, []);
       if (!source || !target) return json({ error: "That damage reaction is no longer available.", stale: true, room: await roomState(code, token) }, 409);
-      if (action === "apply_trigger" && triggerExecution) log = addTriggeredEffectNotice(log, me.name, triggerExecution.presentation?.label ?? "an optional effect", triggerPublicFact).log;
+      const frostSwordSettlement = action === "apply_trigger" && triggerExecution?.effectId === "frost_sword_damage_about_to_apply"
+        && triggerExecution.outcome.kind === "prevent_damage";
+      if (action === "apply_trigger" && triggerExecution && !frostSwordSettlement) log = addTriggeredEffectNotice(log, me.name, triggerExecution.presentation?.label ?? "an optional effect", triggerPublicFact).log;
       if (action === "apply_trigger" && triggerExecution?.outcome.kind === "target_discard") {
         const mount = equipmentCards(target).find((card) => card.id === triggerExecution.outcome.targetCardId);
         if (!mount) return json({ error: "The selected Mount is no longer available.", stale: true, room: await roomState(code, token) }, 409);
         const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That damage reaction has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         await applyKirinBowOutcome(liveRoom, continuation, source, target, players, discard, log, mount.id, triggerExecution.effectId);
         return json({ room: await roomState(code, token) });
       }
@@ -11999,11 +12581,14 @@ export async function POST(request: Request, routeContext?: unknown) {
         if (selected.length !== 2 || selected.some((id) => !all.some((card) => card.id === id))) return json({ error: "The selected reaction no longer has its required two cards.", stale: true, room: await roomState(code, token) }, 409);
         const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That damage reaction has already moved on.", stale: true, room: await roomState(code, token) }, 409);
-        await applyPreventDamageOutcome(liveRoom, continuation, source, target, discard, log, selected, triggerExecution.effectId);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
+        await applyPreventDamageOutcome(liveRoom, continuation, source, target, discard, log, selected, triggerExecution.effectId,
+          { label: triggerExecution.presentation?.label ?? "an optional effect", publicFact: triggerPublicFact });
         return json({ room: await roomState(code, token) });
       }
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That damage reaction has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       await resumeCanonicalTriggerContinuation(liveRoom, continuation, players, discard, log);
       return json({ room: await roomState(code, token) });
     }
@@ -12051,6 +12636,7 @@ export async function POST(request: Request, routeContext?: unknown) {
         if (action === "apply_trigger" && execution?.outcome.kind !== "legacy_distribution" && execution?.outcome.kind !== "gain_damage_cards" && execution?.outcome.kind !== "gain_target_card" && (!source || execution.outcome.kind === "recover_player" && (execution.outcome.playerId !== source.id || execution.outcome.amount !== 1) || execution.outcome.kind === "draw_cards" && execution.outcome.amount !== 1)) return json({ error: "The damage source is no longer available for this post-damage reaction.", stale: true, room: await roomState(code, token) }, 409);
         const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That post-damage reaction has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+         recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         if (action === "decline_trigger_effect") {
           const decliningPlayer = trigger.actorId === source?.id ? source : target;
           log = addLog(log, `${decliningPlayer.name} declines the optional post-damage reaction. Normal processing resumes.`);
@@ -12160,18 +12746,12 @@ export async function POST(request: Request, routeContext?: unknown) {
           const sourceZone: PrivateHandTransferSource["sourceZone"] = handIndex >= 0
             ? "hand"
             : Object.values(sourceEquipment).some((card) => card?.id === selected.id) ? "equipment" : "judgement";
-          let gainLog = addPrivateHandArrivalEvent(log, target, selected, {
-            sourceZone,
-            sourcePlayerId: sourcePlayer.id,
-            ...(continuation.rootEventId ? { rootEventId: continuation.rootEventId } : {}),
-            ...(continuation.resolutionId ? { rootResolutionId: continuation.resolutionId } : {}),
-            ...(continuation.interactionId ? { interactionId: continuation.interactionId } : {}),
-            ...(continuation.frameId ? { frameId: continuation.frameId } : {}),
-          });
+          let gainLog = log;
           const sourceZoneForOutcome = sourceZone.toUpperCase() as "HAND" | "EQUIPMENT" | "JUDGEMENT";
           const committedFact = withCommittedPublicTriggerOutcome(triggerPublicFact, {
             outcomeLabel: "obtained one card",
             changes: [{ kind: "CARD_TRANSFERRED", fromPlayerId: sourcePlayer.id, toPlayerId: target.id, amount: 1, fromZone: sourceZoneForOutcome, toZone: "HAND" }],
+            source: { kind: "skill", label: "Retaliation" },
           });
           const publicEffect = committedFact ? {
             ...committedFact,
@@ -12180,9 +12760,43 @@ export async function POST(request: Request, routeContext?: unknown) {
               ...(handIndex < 0 ? { label: cardDefinition(selected.kind).name } : {}),
             },
           } : undefined;
-          gainLog = addLogWithId(gainLog, `${target.name} obtains a card from ${sourcePlayer.name} with Retaliation.`, undefined, {
-            effectNotice: true, ...(publicEffect ? { publicFact: publicEffect } : {}),
-          }).log;
+          const rootEvents = continuation.rootEventId
+            ? gameTimeline(log).filter((event) => event.id === continuation.rootEventId && event.presentation !== false && typeof event.privateToPlayerId !== "string")
+            : [];
+          const rootEvent = rootEvents.length === 1 ? rootEvents[0] : null;
+          const rootResolutionId = rootEvent && typeof rootEvent.resolutionId === "string" ? rootEvent.resolutionId : "";
+          const committedIdentity = record(publicEffect?.committedIdentity);
+          const acquisitionProof: PresentationCardAcquisitionSettlementProof | undefined = publicEffect
+            && rootEvent && rootResolutionId && publicEffect.rootEventId === rootEvent.id
+            && publicEffect.interactionId && committedIdentity?.interactionId === publicEffect.interactionId
+            && typeof committedIdentity.rootFrameId === "string" && committedIdentity.rootFrameId.length > 0
+            ? {
+              semantics: "PROVEN", acquisitionKind: "RETALIATION", providerId: "sima_yi_fankui",
+              rootEventId: rootEvent.id, rootResolutionId, interactionId: publicEffect.interactionId,
+              rootFrameId: committedIdentity.rootFrameId, sourceId: target.id, targetId: sourcePlayer.id,
+              outcome: "RETALIATION_RESOLVED", sourceZone,
+              affectedCardOwnerId: sourceZone === "judgement" ? null : sourcePlayer.id,
+              destinationZone: "hand", destinationOwnerId: target.id,
+              ...(sourceZone === "hand" ? {} : { affectedCardFace: selected }),
+            }
+            : undefined;
+          const committed = addLogWithId(gainLog, `${target.name} obtains a card from ${sourcePlayer.name} with Retaliation.`, undefined, {
+            resolutionId: rootResolutionId || undefined,
+            importance: "essential", finalResult: true, actorId: target.id, effectNotice: true,
+            ...(publicEffect ? { publicFact: publicEffect } : {}),
+            ...(acquisitionProof ? { publicCardAcquisitionSettlement: acquisitionProof } : {}),
+          });
+          gainLog = committed.log;
+          if (acquisitionProof && sourceZone === "hand") {
+            gainLog = addPrivateStealParticipantResultEvents(gainLog, target, sourcePlayer, room.code, committed.eventId, acquisitionProof, selected);
+          } else {
+            gainLog = addPrivateHandArrivalEvent(gainLog, target, selected, {
+              sourceZone, sourcePlayerId: sourcePlayer.id,
+              ...(continuation.rootEventId ? { rootEventId: continuation.rootEventId } : {}),
+              ...(rootResolutionId ? { rootResolutionId } : {}),
+              ...(continuation.causal ? { interactionId: continuation.causal.interactionId, frameId: continuation.causal.frameId } : {}),
+            });
+          }
           await db.batch([
             db.prepare("UPDATE players SET hand_json = ?, equipment_json = ?, judgement_json = ? WHERE id = ?").bind(JSON.stringify(nextHand), JSON.stringify(nextEquipment), JSON.stringify(nextJudgement), sourcePlayer.id),
             db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(targetHand), target.id),
@@ -12208,13 +12822,21 @@ export async function POST(request: Request, routeContext?: unknown) {
           await continueAfterDying(room.id, continuation.resumePlayerId ?? continuation.sourceId);
           return json({ room: await roomState(code, token) });
         }
-        log = addTriggeredEffectNotice(log, target.name, triggerExecution?.presentation?.label ?? "Stauchness", triggerPublicFact).log;
-        const presentation = addCardEventWithId(log, target.name, draw.card, target.name, "reveal", true, { judgement: true });
+        const activationNotice = addTriggeredEffectNotice(log, target.name, triggerExecution?.presentation?.label ?? "Stauchness", triggerPublicFact);
+        log = activationNotice.log;
+        const presentation = addCardEventWithId(log, target.name, draw.card, target.name, "reveal", true, {
+          judgement: true,
+          ...(continuation.resolutionId ? { resolutionId: continuation.resolutionId } : {}),
+        });
         const judgement: JudgementContinuation = {
           targetId: target.id,
           purpose: "ganglie",
           revealedCard: draw.card,
           revealedEventId: presentation.eventId,
+          ...(triggerExecution?.effectId === "xiahou_dun_ganglie" && triggerPublicFact
+            ? { activationEventId: activationNotice.eventId } : {}),
+          ...(triggerExecution?.effectId === "xiahou_dun_ganglie" && continuation.rootEventId
+            ? { actionRootEventId: continuation.rootEventId } : {}),
           resolutionId: continuation.resolutionId,
           ...(continuation.causal ? { causal: continuation.causal } : {}),
           resume: { kind: "damage_suffered", continuation: { ...continuation, secondaryEffectId: triggerExecution?.effectId } },
@@ -12230,6 +12852,7 @@ export async function POST(request: Request, routeContext?: unknown) {
           : continuation.resolvedEffectIds;
         const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That post-damage consequence has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         await continueDamageSufferedEvent(liveRoom, { ...continuation, stage: "reaction", resolvedEffectIds, secondaryEffectId: undefined, judgementCard: undefined }, players, parse<Card[]>(liveRoom.deck_json, []), discard, addLog(log, "The damage source is no longer available; the post-damage consequence ends."));
         return json({ room: await roomState(code, token) });
       }
@@ -12242,18 +12865,41 @@ export async function POST(request: Request, routeContext?: unknown) {
         if (selected.length !== 2) return json({ error: "The selected hand cards are no longer available.", stale: true, room: await roomState(code, token) }, 409);
         const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Stauchness consequence has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         const nextHand = hand.filter((card) => !execution.outcome.targetCardIds.includes(card.id));
         discard.push(...selected);
         const root = continuation.secondaryEffectId === "xiahou_dun_ganglie" ? publicRootLink(log, continuation.rootEventId) : null;
         const materials = continuation.secondaryEffectId === "xiahou_dun_ganglie"
           ? publicCardMaterials(selected, [{ playerId: source.id, hand: handBeforeStauchness, equipment: [] }], "DISCARD")
           : null;
-        log = materials && root
-          ? addCardGroupEventWithPublicEffect(log, source.name, selected, "discard", source.name, {
+        if (materials && root) {
+          const discardEventId = crypto.randomUUID();
+          const stauchnessDiscardFact = continuation.secondaryEffectId === "xiahou_dun_ganglie"
+            ? publicFactFor(continuation.causal, "EFFECT_APPLIED", {
+              rootEventId: continuation.rootEventId,
+              actorId: target.id,
+              affectedPlayerIds: [target.id, source.id],
+              label: "Stauchness",
+              effect: { kind: "skill_result", label: "Stauchness" },
+              committedOutcome: {
+                source: { kind: "skill", label: "Stauchness" },
+                changes: [{ kind: "CARD_DISCARDED", playerId: source.id, amount: selected.length, fromZone: "HAND", toZone: "DISCARD" }],
+              },
+            }, parseCausalEnvelope(liveRoom.causal_envelope_json), publicIdentityFromCommittedRoot(log, continuation.rootEventId, continuation.causal))
+            : undefined;
+          log = addCardGroupEventWithPublicEffect(log, source.name, selected, "discard", source.name, {
             effectId: "xiahou_dun_ganglie", effectClass: "COST", activationOwnerId: target.id,
-            materials, targetId: source.id, outcome: "SOURCE_DISCARDED_TWO", ...root,
-          }).log
-          : addDiscardEvent(log, source, selected);
+            materials, source: { kind: "skill", label: triggerExecution?.presentation?.label ?? "Stauchness", providerId: "xiahou_dun_ganglie" },
+            targetId: source.id, outcome: "SOURCE_DISCARDED_TWO", ...root,
+          }, undefined, {
+            resolutionId: continuation.resolutionId,
+            ...(stauchnessDiscardFact ? { actorId: target.id, publicFact: stauchnessDiscardFact } : {}),
+          }, discardEventId).log;
+        } else {
+          log = addDiscardEvent(log, source, selected, {
+            mode: "forced", source: { kind: "skill", label: triggerExecution?.presentation?.label ?? "Stauchness", providerId: "xiahou_dun_ganglie" }, activationOwnerId: target.id,
+          });
+        }
         log = addLog(log, `${source.name} discards 2 hand cards to resolve Stauchness.`);
         await db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(nextHand), source.id).run();
         const resolvedEffectIds = continuation.secondaryEffectId
@@ -12267,6 +12913,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       if (execution.outcome.targetId !== source.id || execution.outcome.amount !== 1) return json({ error: "That Stauchness damage consequence is no longer available.", stale: true, room: await roomState(code, token) }, 409);
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Stauchness consequence has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const resolvedEffectIds = continuation.secondaryEffectId
         ? [...new Set([...(continuation.resolvedEffectIds ?? []), continuation.secondaryEffectId])]
         : continuation.resolvedEffectIds;
@@ -12288,6 +12935,8 @@ export async function POST(request: Request, routeContext?: unknown) {
         resumePhase: continuation.resumePhase,
         resumePlayerId: continuation.resumePlayerId ?? target.id,
         sequenceStartCardId: continuation.sequenceStartCardId,
+        rootEventId: continuation.rootEventId,
+        resolutionId: continuation.resolutionId,
         origin: continuation.origin,
         label: "Stauchness",
         damageDescription: `${source.name} takes 1 damage from ${target.name} for Stauchness`,
@@ -12306,6 +12955,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       if (!source || !target || action === "decline_trigger_effect") {
         const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That trigger decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         const nextLog = addLog(log, `${source?.name ?? "The attacker"} declines the remaining optional reactions.`);
         await resumeCanonicalTriggerContinuation(liveRoom, continuation, players, discard, nextLog);
         return json({ room: await roomState(code, token) });
@@ -12315,6 +12965,7 @@ export async function POST(request: Request, routeContext?: unknown) {
         if (!attack) return json({ error: "The selected reaction no longer has its required card.", stale: true, room: await roomState(code, token) }, 409);
         const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That trigger decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         log = addTriggeredEffectNotice(log, source.name, triggerExecution.presentation?.label ?? "an optional effect", triggerPublicFact).log;
         await applyFollowUpAttackOutcome(liveRoom, continuation, source, target, players, attack, hand, discard, log, triggerExecution.presentation?.label, triggerExecution.effectId);
         return json({ room: await roomState(code, token) });
@@ -12325,6 +12976,7 @@ export async function POST(request: Request, routeContext?: unknown) {
         if (materials.length !== triggerExecution.outcome.consumeCardIds.length || materials.length === 0) return json({ error: "The selected reaction no longer has its required costs.", stale: true, room: await roomState(code, token) }, 409);
         const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That trigger decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         log = addTriggeredEffectNotice(log, source.name, triggerExecution.presentation?.label ?? "an optional effect", triggerPublicFact).log;
         await applyForcedDamageOutcome(liveRoom, continuation, source, target, players, materials, hand, discard, log, triggerExecution.outcome.amount, triggerExecution.presentation?.label, triggerExecution.effectId);
         return json({ room: await roomState(code, token) });
@@ -12354,6 +13006,7 @@ export async function POST(request: Request, routeContext?: unknown) {
     }
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That response has already been resolved.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     await applyResponseOutcome(liveRoom, pending, me, source, players, parse<Card[]>(liveRoom.discard_json, []), parse<string[]>(liveRoom.log_json, []), responseExecution.providerId, responseExecution.resolution);
     return json({ room: await roomState(code, token) });
   }
@@ -12484,6 +13137,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       const taken = await db.prepare("SELECT 1 FROM players WHERE room_id = ? AND hero = ? AND id <> ?").bind(room.id, hero.id, selector.id).first();
       return json({ error: taken ? "That hero was just selected. Choose another." : "That general choice is stale. Refresh the table and try again.", stale: true, room: await roomState(code, token) }, 409);
     }
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: selector.id });
     const remaining = await db.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ? AND hero IS NULL").bind(room.id).first<{ count: number }>();
     if ((remaining?.count ?? 0) === 0) {
       const ready = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
@@ -12527,6 +13181,7 @@ export async function POST(request: Request, routeContext?: unknown) {
     const consumedCards = consumedIds.map((id) => hand.find((card) => card.id === id)).filter((card): card is Card => Boolean(card));
     if (canonicalRespond && (!responseExecution || responseExecution.status !== "satisfied" || consumedCards.length !== consumedIds.length)) return json({ error: "That Negation provider is no longer available." }, 409);
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run(); if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Negation decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     if (canonicalRespond) {
       hand = hand.filter((card) => !consumedIds.includes(card.id)); const discard = parse<Card[]>(liveRoom.discard_json, []); let log = parse<string[]>(liveRoom.log_json, []);
       let committedNegationEventId: string | undefined;
@@ -12555,6 +13210,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       const readyAfterEventId = latestDecisionPresentationEventId(log, response.resolutionId);
       const readyPending = readyAfterEventId ? withPresentationBarrier(nextPending, log, readyAfterEventId) : nextPending;
       await db.batch([db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id), causalRoomStateWrite(room.id, { phase: next.actor ? "response" : "resolving", pending: readyPending, discard, log, causalEnvelope: nextEnvelope })]);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: committedNegationEventId ?? botEventIdFromCanonicalLog(log) ?? "" });
       if (next.actor) await advanceNegation(room.id); else await resolveDeferredStratagem(room.id, nextPending.continuation);
     } else if (continuation.remainingIds[0]) {
       const next = nextEligibleNegationResponder((await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [], continuation.remainingIds, continuation);
@@ -12597,6 +13253,7 @@ export async function POST(request: Request, routeContext?: unknown) {
     if (!chosen) return json({ error: "Choose one of the revealed Bumper Harvest cards." }, 400);
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Bumper Harvest choice has already been resolved." }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
     await resolveHarvestChoice(liveRoom, pending, me, rows.results ?? [], chosen);
     return json({ room: await roomState(code, token) });
@@ -12626,7 +13283,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       const settlementProof = dismantleSettlementProofFor(liveRoom, pending, zone, chosen, log);
       discard.push(chosen);
       const settlementEventId = crypto.randomUUID();
-      const publicZoneTransitions = publicDiscardTransitions(settlementEventId, target, [chosen]);
+      const publicZoneTransitions = publicDiscardTransitions(settlementEventId, target, [chosen], settlementProof?.rootEventId);
       const sourceLabel = cardDefinition(pending.cardKind).name;
       const outcomeLabel = `${target.name} discarded one card`;
       const publicFact = settlementProof && publicZoneTransitions
@@ -12726,6 +13383,7 @@ export async function POST(request: Request, routeContext?: unknown) {
         .bind(JSON.stringify(sourceHand), me.id, room.id, committedLog),
     ]);
     if ((settled.meta.changes ?? 0) === 0) return json({ error: "That card choice has already resolved or changed.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(next?.log ?? log) ?? "" });
     return json({ room: await roomState(code, token) });
   }
 
@@ -12742,6 +13400,7 @@ export async function POST(request: Request, routeContext?: unknown) {
     if (!liveWeapon || liveWeapon.id !== pending.weaponId) {
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Borrowed Sword choice has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const settledLog = addLog(parse<string[]>(liveRoom.log_json, []), "Borrowed Sword ends because its targeted Weapon changed or disappeared before a legal Attack target could be chosen.");
       await db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, log_json = ? WHERE id = ? AND phase = 'resolving'").bind(pending.resumePhase, JSON.stringify(settledLog), room.id).run();
       return json({ room: await roomState(code, token) });
@@ -12749,6 +13408,7 @@ export async function POST(request: Request, routeContext?: unknown) {
     if (!forcedTargetIds.length) {
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Borrowed Sword choice has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       await settleBorrowedSwordNoAttackTarget({
         roomId: room.id,
         sourceId: pending.sourceId,
@@ -12770,6 +13430,7 @@ export async function POST(request: Request, routeContext?: unknown) {
     if (!chosen || !forcedTargetIds.includes(chosen.id)) return json({ error: `Choose a currently legal Attack target for ${holder.name}.` }, 400);
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Borrowed Sword choice has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     let log = parse<string[]>(liveRoom.log_json, []);
     const weapon = equipmentZone(holder).weapon;
     if (!weapon || weapon.id !== pending.weaponId) {
@@ -12816,7 +13477,8 @@ export async function POST(request: Request, routeContext?: unknown) {
     const choiceEvent = addLogWithId(log, `${me.name} chooses ${chosen.name} as the target of ${holder.name}'s forced Attack.`, undefined,
       { ...hostileTargetMeta(liveRoom, [chosen.id]), actorId: me.id, ...(targetChoiceFact ? { publicFact: targetChoiceFact } : {}) });
     log = choiceEvent.log;
-    await db.prepare("UPDATE rooms SET phase = 'response', pending_json = ?, log_json = ?, causal_envelope_json = ? WHERE id = ?").bind(serializePending(forced), JSON.stringify(log), child ? JSON.stringify(child.envelope) : liveRoom.causal_envelope_json, room.id).run();
+    const targetCommit = await db.prepare("UPDATE rooms SET phase = 'response', pending_json = ?, log_json = ?, causal_envelope_json = ? WHERE id = ?").bind(serializePending(forced), JSON.stringify(log), child ? JSON.stringify(child.envelope) : liveRoom.causal_envelope_json, room.id).run();
+    if ((targetCommit.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: choiceEvent.eventId });
     return json({ room: await roomState(code, token) });
   }
 
@@ -12825,7 +13487,7 @@ export async function POST(request: Request, routeContext?: unknown) {
   }
 
   const committedResponse = await commitCanonicalResponse({ room, me, code, token, action, body,
-    canonicalResponseKind, canonicalResponseSatisfied, canonicalResponseDeclined, responseExecution, uxTraceId });
+    canonicalResponseKind, canonicalResponseSatisfied, canonicalResponseDeclined, responseExecution, uxTraceId, botContext });
   if (committedResponse) return committedResponse;
 
   if (action === "start_rescue_timer") {
@@ -12852,7 +13514,7 @@ export async function POST(request: Request, routeContext?: unknown) {
         : null;
       const drawPhase = drawCheckpoint?.resumePhase ?? liveRoom.phase;
       if (!drawPhase?.startsWith("draw")) return json({ error: "You have already drawn this turn." }, 409);
-      if (!drawCheckpoint && !await claimTurnAction(room.id, me.seat, liveRoom.phase ?? drawPhase)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+      if (!drawCheckpoint && !await claimTurnAction(room.id, me.seat, liveRoom.phase ?? drawPhase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
       const drawRoom = drawCheckpoint ? { ...liveRoom, phase: drawPhase } : liveRoom;
       const delayed = takeNextDelayedCard(parse<Card[]>(me.judgement_json, []))?.delayed ?? null;
       if (delayed) {
@@ -12873,6 +13535,7 @@ export async function POST(request: Request, routeContext?: unknown) {
         return json({ room: await roomState(code, token), ...(delayedDrawn?.length ? { drawnCards: delayedDrawn } : {}) });
       }
       drawnCards = await beginDrawPhaseDecision(drawRoom, me, drawPhase, deck, discard, log, 0, [], players);
+      if (drawCheckpoint) recordCanonicalBotCommit(botContext, room.id, "checkpoint", { kind: "checkpoint", id: drawCheckpoint.id });
     } else if (action === "serpent_spear_attack") {
       if (!liveRoom.phase?.startsWith("play")) return json({ error: "Draw before forming an Attack." }, 409);
       if (!canDeclareAttackFor({ ...me, ...attackUseLimitContext(me) }, liveRoom.phase)) return json({ error: "You may use only one Attack per turn." }, 409);
@@ -12883,11 +13546,13 @@ export async function POST(request: Request, routeContext?: unknown) {
       const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>(); const players = rows.results ?? [];
       const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "serpent_spear_attack", effectiveKind: "Attack" });
       if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, "Attack", target, true) }, 409);
-      if (!await claimTurnAction(room.id, me.seat, liveRoom.phase)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+      if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
       const materialIds = new Set(materials.map((item) => item.id)); hand = hand.filter((item) => !materialIds.has(item.id)); discard.push(...materials);
-      const serpentProof = publicConversionDraft("serpent_spear_attack", me.id, materials, { playerId: me.id, hand: handBeforeAction, equipment: equipmentCards(me) }, target.id, "Attack");
+      const serpentProof = publicConversionDraft("serpent_spear_attack", me.id, materials,
+        { playerId: me.id, hand: handBeforeAction, equipment: equipmentCards(me) }, target.id, "Attack", "DISCARD",
+        { kind: "DIRECT_ATTACK", providerId: me.id, semanticActorId: me.id, targetId: target.id });
       const serpentPresentation = serpentProof
-        ? addCardGroupEventWithPublicEffect(log, me.name, materials, "play", target.name, serpentProof, undefined, { playedAs: "attack" })
+        ? addCardGroupEventWithPublicEffect(log, me.name, materials, "play", target.name, serpentProof, undefined, { actorId: me.id, playedAs: "attack" })
         : { log: addCardGroupEvent(log, me.name, materials, "play", true, target.name), eventId: undefined };
       log = addLog(serpentPresentation.log, `${me.name} discards 2 cards with Serpent Spear to form an Attack on ${target.name}.`,
         undefined, hostileTargetMeta(liveRoom, [target.id]));
@@ -12895,13 +13560,15 @@ export async function POST(request: Request, routeContext?: unknown) {
       if (attackTargetedOptions(me, target, [], players).length) {
         const targetedPresentation = addLogWithId(log, `${me.name}'s Attack-targeted abilities open for ${target.name}.`);
         await beginAttackTargeted(liveRoom, declaration, me, target, discard, targetedPresentation.log, targetedPresentation.eventId, [db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id), turnHistoryAttackWrite(liveRoom, me)], [], undefined, createdEnvelope);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: serpentPresentation.eventId ?? targetedPresentation.eventId });
         await maybeOpenHandLossTrigger(room.id, me.id, handBeforeAction);
         return json({ room: await roomState(code, token) });
       }
       const presentation = addLogWithId(log, `Action passes from ${me.name} to ${target.name} for Dodge response.`);
       const readyAfterEventId = latestDecisionPresentationEventId(presentation.log, latestResolutionId(presentation.log));
       const nextPending = readyAfterEventId ? withPresentationBarrier(attackResponseDecision(declaration, target), presentation.log, readyAfterEventId) : attackResponseDecision(declaration, target);
-      await db.batch([db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id), turnHistoryAttackWrite(liveRoom, me), causalRoomStateWrite(room.id, { phase: "response", pending: nextPending, discard, log: presentation.log, causalEnvelope: exactCausalEnvelope(liveRoom, createdEnvelope) })]);
+      const serpentCommit = await db.batch([db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id), turnHistoryAttackWrite(liveRoom, me), causalRoomStateWrite(room.id, { phase: "response", pending: nextPending, discard, log: presentation.log, causalEnvelope: exactCausalEnvelope(liveRoom, createdEnvelope) })]);
+      if ((serpentCommit[2]?.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: serpentPresentation.eventId ?? botEventIdFromCanonicalLog(presentation.log) ?? "" });
     } else if (action === "play_card") {
       if (!liveRoom.phase?.startsWith("play")) return json({ error: "Draw before playing a card." }, 409);
       const card = hand.find((item) => item.id === String(body.cardId ?? ""));
@@ -12916,6 +13583,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       if (card.kind === "Negation" && !playableAttack) return json({ error: "Negation can only be played while answering a stratagem." }, 400);
       if (card.kind === "Peach" && !playableAttack) {
         if ((me.hp ?? 0) >= (me.max_hp ?? 0)) return json({ error: "You are already at full health." }, 409);
+        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card);
         const beforeHp = me.hp ?? 0;
         const maxHp = me.max_hp ?? beforeHp;
@@ -12962,12 +13630,12 @@ export async function POST(request: Request, routeContext?: unknown) {
         };
         const checkpointJson = JSON.stringify(checkpoint);
         const roomWrite = db.prepare(`UPDATE rooms SET phase = 'resolving', pending_json = ?, discard_json = ?, log_json = ?, causal_envelope_json = ?
-          WHERE id = ? AND status = 'playing' AND turn_seat IS ? AND turn_epoch = ? AND phase IS ? AND pending_json IS ?
+          WHERE id = ? AND status = 'playing' AND turn_seat IS ? AND turn_epoch = ? AND phase = 'resolving' AND pending_json IS ?
             AND log_json IS ? AND discard_json IS ? AND causal_envelope_json IS ?
             AND EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND id = ? AND alive = 1
               AND hand_json IS ? AND hp IS ? AND hero IS ? AND equipment_json IS ?)`)
           .bind(checkpointJson, JSON.stringify(discard), JSON.stringify(log), JSON.stringify(peachCausal.envelope),
-            liveRoom.id, liveRoom.turn_seat, liveRoom.turn_epoch, liveRoom.phase, liveRoom.pending_json,
+            liveRoom.id, liveRoom.turn_seat, liveRoom.turn_epoch, liveRoom.pending_json,
             liveRoom.log_json, liveRoom.discard_json, liveRoom.causal_envelope_json,
             me.id, me.hand_json, me.hp, me.hero, me.equipment_json);
         const playerWrite = db.prepare(`UPDATE players SET hand_json = ?, hp = ?
@@ -12977,9 +13645,10 @@ export async function POST(request: Request, routeContext?: unknown) {
             me.hand_json, me.hp, liveRoom.id, checkpointJson);
         const writes = await db.batch([roomWrite, playerWrite]);
         if ((writes[0]?.meta.changes ?? 0) <= 0) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "checkpoint", { kind: "checkpoint", id: checkpoint.id });
         await advanceRecoveryCheckpoint(liveRoom.id, checkpointJson);
       } else if (cardDefinition(card.kind).equipmentSlot && !playableAttack) {
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         const beforeHand = [...hand];
         const equipment = equipmentZone(me); const slot = cardDefinition(card.kind).equipmentSlot!; const replacedEquipment = equipment[slot];
         hand = hand.filter((item) => item.id !== card.id); equipment[slot] = card;
@@ -13010,17 +13679,24 @@ export async function POST(request: Request, routeContext?: unknown) {
           discard.push(replacedEquipment);
           const replacementEventId = crypto.randomUUID();
           const replacedName = cardDefinition(replacedEquipment.kind).name;
-          const replacementPublicFact = publicFactFor(equipCausal.context, "CARD_DISCARDED", {
+          const replacementPublicFactDraft = publicFactFor(equipCausal.context, "CARD_DISCARDED", {
             rootEventId: equipEventId,
             actorId: me.id,
             affectedPlayerIds: [me.id],
             label: replacedName,
             effect: { kind: "equipment_replaced", label: replacedName },
           }, equipCausal.envelope);
+          const replacementPublicFact = withCommittedPublicOutcome(replacementPublicFactDraft, {
+            outcomeLabel: "replaced equipment discarded",
+            changes: [{ kind: "CARD_DISCARDED", playerId: me.id, amount: 1, fromZone: "EQUIPMENT", toZone: "DISCARD" }],
+            source: { kind: "equipment", label: "Equipment replacement" },
+          });
           const publicZoneTransition: PublicPhysicalZoneTransition = {
             semantics: "PROVEN",
             visibility: "PUBLIC",
             eventId: replacementEventId,
+            sourceEventId: replacementEventId,
+            rootEventId: equipEventId,
             physicalCardId: replacedEquipment.id,
             from: { zone: "EQUIPMENT", ownerId: me.id, slot },
             to: { zone: "DISCARD", ownerId: null },
@@ -13029,32 +13705,37 @@ export async function POST(request: Request, routeContext?: unknown) {
             actorId: me.id,
             ...(replacementPublicFact ? { publicFact: replacementPublicFact } : {}),
             publicZoneTransition,
+            publicDiscardContext: {
+              semantics: "PROVEN", eventId: replacementEventId, mode: "equipment-replacement",
+              source: { kind: "equipment", label: "Equipment replacement" }, activationOwnerId: me.id, rootEventId: equipEventId,
+            },
           }, replacementEventId);
         }
         log = addCardEvent(log, me.name, card, me.name, "equip", true,
           { actorId: me.id, ...(committedEquipPublicFact ? { publicFact: committedEquipPublicFact } : equipPublicFact ? { publicFact: equipPublicFact } : {}) }, equipEventId);
-        await db.batch([
+        const equipmentCommit = await db.batch([
           db.prepare("UPDATE players SET hand_json = ?, equipment_json = ? WHERE id = ?").bind(JSON.stringify(hand), JSON.stringify(equipment), me.id),
           db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, discard_json = ?, log_json = ? WHERE id = ?").bind(replacedEquipment ? "resolving" : liveRoom.phase, JSON.stringify(discard), JSON.stringify(log), room.id),
         ]);
+        if ((equipmentCommit[1]?.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: equipEventId });
         if (replacedEquipment) await advanceEquipmentLostEvents(room.id, equipmentLostRecords(me.id, [replacedEquipment], "replacement"), { kind: "phase", phase: liveRoom.phase ?? "play", playerId: me.id, handLoss: { playerId: me.id, beforeHand } });
         else await maybeOpenHandLossTrigger(room.id, me.id, beforeHand);
       } else if (card.kind === "DrawTwo" && !playableAttack) {
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card);
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-        drawnCards = await beginStratagemUse(liveRoom, me, rows.results ?? [], card, card, me.name, me.id, { kind: "draw_two", cardId: card.id }, hand, deck, discard, log);
+        drawnCards = await beginStratagemUse(liveRoom, me, rows.results ?? [], card, card, me.name, me.id, { kind: "draw_two", cardId: card.id }, hand, deck, discard, log, null, botContext);
       } else if (card.kind === "Oath" && !playableAttack) {
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card);
         log = addCardEvent(log, me.name, card, "All living players"); log = addLog(log, `${me.name} plays Oath of the Peach Garden.`);
-        await beginStratagemUse(liveRoom, me, rows.results ?? [], card, card, "all living players", me.id, { kind: "oath" }, hand, deck, discard, log);
+        await beginStratagemUse(liveRoom, me, rows.results ?? [], card, card, "all living players", me.id, { kind: "oath" }, hand, deck, discard, log, null, botContext);
       } else if (card.kind === "BumperHarvest" && !playableAttack) {
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
         const players = rows.results ?? []; const choosersInOrder = playersInTurnOrder(players, me.seat);
         if (!choosersInOrder.length) return json({ error: "There are no living characters to take part in Bumper Harvest." }, 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id);
         const rootResolutionId = crypto.randomUUID();
         const root = addCardEventWithId(log, me.name, card, "All living players", "play", true, {
@@ -13067,12 +13748,12 @@ export async function POST(request: Request, routeContext?: unknown) {
           rootEventId: root.eventId,
           rootResolutionId,
           rootCardId: card.id,
-        }, hand, deck, discard, root.log);
+        }, hand, deck, discard, root.log, null, botContext);
       } else if ((card.kind === "BarbarianInvasion" || card.kind === "RainingArrows") && !playableAttack) {
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>(); const players = rows.results ?? [];
         const targets = playersInTurnOrder(players, me.seat).filter((player) => player.id !== me.id);
         if (!targets.length) return json({ error: "There are no other living characters to target." }, 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id);
         const requiredKind = card.kind === "BarbarianInvasion" ? "Attack" : "Dodge"; const cardName = card.kind === "BarbarianInvasion" ? "Barbarian Invasion" : "Raining Arrows";
         const orderedTargetIds = targets.map((player) => player.id);
@@ -13080,23 +13761,23 @@ export async function POST(request: Request, routeContext?: unknown) {
         log = addLog(presentation.log, `${me.name} plays ${cardName}.`);
         const groupCreation = groupResponseDecision(card.kind, "GROUP", me.id, targets[0].id, orderedTargetIds, orderedTargetIds.slice(1), requiredKind, liveRoom.phase, `Respond to ${cardName}: select ${requiredKind} or take 1 damage`, nextResponseDeadline(targets[0]), [card], latestResolutionId(log), [card], undefined, presentation.eventId);
         const pending = withPresentationBarrier(groupCreation.value, log, presentation.eventId);
-        await beginStratagemUse(liveRoom, me, players, card, card, "all other players", targets[0].id, { kind: "group", pending }, hand, deck, discard, log, groupCreation.createdEnvelope);
+        await beginStratagemUse(liveRoom, me, players, card, card, "all other players", targets[0].id, { kind: "group", pending }, hand, deck, discard, log, groupCreation.createdEnvelope, botContext);
       } else if (card.kind === "Lightning" && !playableAttack) {
         if (parse<Card[]>(me.judgement_json, []).some((delayed) => delayed.kind === "Lightning")) return json({ error: "You already have Lightning in your Judgement Zone." }, 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card);
         log = addCardEvent(log, me.name, card); log = addLog(log, `${me.name} plays Lightning into their own Judgement Zone.`);
-        await beginStratagemUse(liveRoom, me, (await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [], card, card, me.name, me.id, { kind: "lightning", targetId: me.id, cardId: card.id }, hand, deck, discard, log);
+        await beginStratagemUse(liveRoom, me, (await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [], card, card, me.name, me.id, { kind: "lightning", targetId: me.id, cardId: card.id }, hand, deck, discard, log, null, botContext);
       } else if (card.kind === "Overindulgence" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id) return json({ error: "Choose another living character for Overindulgence." }, 400);
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>(); const players = rows.results ?? [];
         const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "card", cardId: card.id, effectiveKind: card.kind });
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card);
         log = addCardEvent(log, me.name, card, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id])); log = addLog(log, `${me.name} plays Overindulgence on ${target.name}.`);
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "overindulgence", targetId: target.id, cardId: card.id }, hand, deck, discard, log);
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "overindulgence", targetId: target.id, cardId: card.id }, hand, deck, discard, log, null, botContext);
       } else if (card.kind === "RationsDepleted" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id) return json({ error: "Choose another living character for Rations Depleted." }, 400);
@@ -13104,27 +13785,27 @@ export async function POST(request: Request, routeContext?: unknown) {
         const players = rows.results ?? [];
         const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "card", cardId: card.id, effectiveKind: card.kind });
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id]));
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "rations_depleted", targetId: target.id, cardId: card.id }, hand, deck, discard, log);
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "rations_depleted", targetId: target.id, cardId: card.id }, hand, deck, discard, log, null, botContext);
       } else if (card.kind === "BorrowedSword" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id || !weaponCard(target)) return json({ error: "Choose another living character who has a Weapon for Borrowed Sword." }, 400);
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>(); const players = rows.results ?? [];
         const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "card", cardId: card.id, effectiveKind: card.kind });
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
-        hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id])); log = addLog(log, `${me.name} plays Borrowed Sword on ${target.name}.`);
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "borrowed_sword", targetId: target.id }, hand, deck, discard, log);
+        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name, "play", true, { ...hostileTargetMeta(liveRoom, [target.id]), actorId: me.id }); log = addLog(log, `${me.name} plays Borrowed Sword on ${target.name}.`);
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "borrowed_sword", targetId: target.id }, hand, deck, discard, log, null, botContext);
       } else if (card.kind === "Dismantle" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id) return json({ error: "Choose a living opponent for Burning Bridges." }, 400);
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>(); const players = rows.results ?? [];
         const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "card", cardId: card.id, effectiveKind: card.kind });
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, 400);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id]));
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "dismantle", targetId: target.id }, hand, deck, discard, log);
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "dismantle", targetId: target.id }, hand, deck, discard, log, null, botContext);
       } else if (card.kind === "Steal" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id) return json({ error: "Choose a living opponent for Steal." }, 400);
@@ -13132,23 +13813,23 @@ export async function POST(request: Request, routeContext?: unknown) {
         const players = rows.results ?? [];
         const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "card", cardId: card.id, effectiveKind: card.kind });
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, targetEvaluation.rejection.code === "NO_TARGETABLE_CARDS" ? 400 : 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id]));
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "steal", targetId: target.id }, hand, deck, discard, log);
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "steal", targetId: target.id }, hand, deck, discard, log, null, botContext);
       } else if (card.kind === "Duel" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id) return json({ error: "Choose a living opponent for Duel." }, 400);
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>(); const players = rows.results ?? [];
         const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "card", cardId: card.id, effectiveKind: card.kind });
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card);
         const presentation = addCardEventWithId(log, me.name, card, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id]));
         log = addLog(presentation.log, `${me.name} starts a Duel with ${target.name}.`);
         const wushuangPlayerId = me.hero === "lü-bu" ? me.id : target.hero === "lü-bu" ? target.id : undefined;
         const duelCreation = duelResponseDecision(me.id, target.id, me.id, liveRoom.phase, "Respond to Duel: select Attack or take 1 damage", nextResponseDeadline(target), [card], wushuangPlayerId, undefined, undefined, presentation.eventId);
         const pending = withPresentationBarrier(duelCreation.value, log, presentation.eventId);
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "duel", pending }, hand, deck, discard, log, duelCreation.createdEnvelope);
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "duel", pending }, hand, deck, discard, log, duelCreation.createdEnvelope, botContext);
       } else if (playableAttack) {
         if (!canDeclareAttackFor({ ...me, ...attackUseLimitContext(me) }, liveRoom.phase)) return json({ error: "You may play only one Attack per turn." }, 409);
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>(); const players = rows.results ?? [];
@@ -13171,6 +13852,7 @@ export async function POST(request: Request, routeContext?: unknown) {
           }
         }
         const target = targets[0];
+        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id);
         if (!(halberdAttack && targets.length > 1)) discard.push(card);
         const attackMeta: PresentationMeta = { ...hostileTargetMeta(liveRoom, targets.map(({ id }) => id)), ...(playedAsAttack ? { playedAs: "attack" } : {}) };
@@ -13190,14 +13872,13 @@ export async function POST(request: Request, routeContext?: unknown) {
           : addCardEventWithId(log, me.name, card, targets.map((entry) => entry.name).join(", "), "play", true, attackMeta);
         log = attackPresentation.log;
         if (halberdAttack && targets.length > 1) {
-          if (!await claimTurnAction(room.id, me.seat, liveRoom.phase)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
           const orderedTargetIds = targets.map((entry) => entry.id);
           const groupCreation = groupResponseDecision("SkyPiercingHalberdAttack", "ORDERED", me.id, target.id, orderedTargetIds, orderedTargetIds.slice(1), "Dodge", phaseAfterAttack(me), `Respond to Sky Piercing Halberd Attack: select Dodge or take 1 damage`, nextResponseDeadline(target), [card], undefined, [card], card.suit);
           const pending = withPresentationBarrier(groupCreation.value, log, attackPresentation.eventId);
           log = addLog(log, `${me.name} uses their last hand card as Attack with Sky Piercing Halberd, targeting ${targets.map((entry) => entry.name).join(", ")}. ${target.name} resolves first.`);
           await beginGroupTarget(liveRoom, pending, pending.continuation, players, discard, log, [db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id), turnHistoryAttackWrite(liveRoom, me)], groupCreation.createdEnvelope);
           await maybeOpenHandLossTrigger(room.id, me.id, handBeforeAction);
-          return playCardRoomResponse(code, token, uxTraceId);
+          return playCardRoomResponse(code, token, uxTraceId, botContext);
         }
         // A provider-supplied virtual Attack keeps the original physical card
         // as its identity for suit, history, conservation, and stale checks.
@@ -13219,7 +13900,7 @@ export async function POST(request: Request, routeContext?: unknown) {
             attackState = { phase: "response", pending, discard, log: presentation.log, causalEnvelope: envelope };
           }
         }
-        if (!await commitSingleTargetAttack(liveRoom, me, hand, attackState)) {
+        if (!await commitSingleTargetAttack(liveRoom, me, hand, attackState, botContext)) {
           return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         }
       } else {
@@ -13251,21 +13932,21 @@ export async function POST(request: Request, routeContext?: unknown) {
         };
         committed = await commitTurnBoundary(liveRoom, me, {
           phase: "response", pending: withPresentationBarrier(pending, presentation.log, presentation.eventId), log: presentation.log,
-        });
+        }, botContext);
       } else if (needsDiscard) {
         committed = await commitTurnBoundary(liveRoom, me, { phase: "discard", pending: null,
           log: addLog(log, `${me.name} finishes Play and enters Discard. Keep at most ${me.hp ?? 0} cards.`),
-        });
+        }, botContext);
       } else {
         committed = await commitTurnBoundary(liveRoom, me, { phase: "resolving", pending: null,
           log: addLog(log, `${me.name} finishes Play; the turn-end event begins.`), continuation: turnEndContinuation(me),
-        });
+        }, botContext);
       }
       if (!committed) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
       return json({ room: await roomState(code, token) });
     }
     await maybeOpenHandLossTrigger(room.id, me.id, handBeforeAction);
-    if (action === "play_card") return playCardRoomResponse(code, token, uxTraceId);
+    if (action === "play_card") return playCardRoomResponse(code, token, uxTraceId, botContext);
     return json({ room: await roomState(code, token), ...(drawnCards.length ? { drawnCards } : {}) });
   }
 
@@ -13279,16 +13960,24 @@ export async function POST(request: Request, routeContext?: unknown) {
     const selectedIds = new Set(requested);
     hand = hand.filter((item) => !selectedIds.has(item.id));
     const discard = [...parse<Card[]>(liveRoom.discard_json, []), ...selectedCards];
-    const discardEvent = addDiscardEventWithId(parse<string[]>(liveRoom.log_json, []), me, selectedCards);
+    const discardEvent = addDiscardEventWithId(parse<string[]>(liveRoom.log_json, []), me, selectedCards, { mode: "self", source: { kind: "phase", label: "Discard phase" }, activationOwnerId: me.id });
     const log = addLog(addLog(discardEvent.log, `${me.name} discards ${selectedCards.length} selected card${selectedCards.length === 1 ? "" : "s"}.`),
       `${me.name} completes Discard; the turn-end event begins.`);
     const handoff = discardEvent.eventId ? { eventId: discardEvent.eventId, actorId: me.id, cardCount: selectedCards.length, deadline: Date.now() + PUBLIC_DISCARD_HANDOFF_MS } : undefined;
     const committed = await commitTurnBoundary(liveRoom, me, { phase: "resolving", pending: null, log,
       continuation: turnEndContinuation(me, handoff),
       payment: { hand, discard, ...(hand.length ? {} : { lostHand: handBeforeDiscard }) },
-    });
+    }, botContext);
     if (!committed) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
     return json({ room: await roomState(code, token) });
+/*
+    if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+    const selectedIds = new Set(requested); hand = hand.filter((card) => !selectedIds.has(card.id)); const discard = [...parse<Card[]>(liveRoom.discard_json, []), ...selectedCards]; const discardEvent = addDiscardEventWithId(parse<string[]>(liveRoom.log_json, []), me, selectedCards, { mode: "self", source: { kind: "phase", label: "Discard phase" }, activationOwnerId: me.id }); let log = addLog(discardEvent.log, `${me.name} discards ${selectedCards.length} selected card${selectedCards.length === 1 ? "" : "s"}.`);
+    log = addLog(log, `${me.name} completes Discard; the turn-end event begins.`); await db.batch([db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id), db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL, discard_json = ?, log_json = ? WHERE id = ?").bind(JSON.stringify(discard), JSON.stringify(log), room.id)]); await beginTurnEnd(room.id, me, discardEvent.eventId ? { eventId: discardEvent.eventId, actorId: me.id, cardCount: selectedCards.length, deadline: Date.now() + PUBLIC_DISCARD_HANDOFF_MS } : undefined);
+    await maybeOpenHandLossTrigger(room.id, me.id, handBeforeDiscard);
+    const immediateRoom = await roomState(code, token);
+    return json({ room: immediateRoom });
+*/
   }
 
   return json({ error: "Unknown action." }, 400);

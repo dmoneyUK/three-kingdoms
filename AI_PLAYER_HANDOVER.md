@@ -1,13 +1,24 @@
 # Smart Bot Player — Coding Agent Handover
 
-Branch `feature/smart-bot-player`. Latest design reviewed: AIP-D38 / 2026-11-25. Parent `AIP-PERF-01` remains **CHANGES_REQUESTED**; no GET-02, BOT-02, PLAY work, paid service, production change or UX2 change is authorized.
+Branch: `feature/smart-bot-player`  
+Design reviewed: **AIP-D55 / 2026-12-01**  
+Task: **AIP-CD-STAGING-01 — IN_PROGRESS**
 
-## STAGING-SAFE-DELIVERY-01 — delivered; **PENDING_REVIEW with hosted-smoke blocker**
+## Integrated delivery
 
-Final source SHA: `ea8e0270236987895d38e8c30521325a940b7426`, pushed to `feature/smart-bot-player`. Focused lifecycle regressions (partial activation, paused-baseline no-op, malformed readback, ambiguous active versions) pass with diff-check, syntax and targeted ESLint. Reviewer corrections now prove the fixed account/Worker/D1, strict readbacks, version-owned run tag, independent containment and bounded 30-minute activation/smoke budget.
+The pinned `review/aip-perf-bot-02` candidate (`9e372edd71a52127849ff1939a6dff7fe8dd39a4`) is being merged normally into the D55 feature head (`5f794a77d66f40e4e5b8b925f4ff66545c3f8b78`) with both histories retained. Latest feature-owned AI design, workflow and planner/reviewer documents remain authoritative; UX3 source is not changed on its branch.
 
-Exact-SHA Actions [45670682073](https://github.com/dmoneyUK/three-kingdoms/actions/runs/45670682073): lint/build/fast, API and browser jobs **GREEN**; isolated Staging preflight, build/config/dry-run, D1 migration, deployment and ownership capture **GREEN**; production `deploy` **SKIPPED**. Staging Worker `three-kingdoms-ai-staging`, isolated D1 `62616495-59ea-4a9c-b669-2d3267a83cab`, deployed version `ff281fc0-be75-4e69-bd63-ccb3dc0cb8c2` with version tag `aip-staging-45670682073-ea8e0270236987895d38e8c30521325a940b7426`.
+Before the first material push, this delivery applies the D54 safety corrections in the same functional merge:
 
-Hosted smoke created fresh room `UV89N` and observed genuine Bot progression (Bot 2 attack, Bot 3/Bot 4 waiting), but failed before the refresh/rejoin assertion on `GET /api/rooms` with `ECONNRESET` at 18:15:59 UTC. This run does not prove CPU safety or successful rejoin; no 1102 was reported in this artifact. Automatic containment then succeeded: public=false, preview=false, Cron=[], matching routes/domains/queue consumers=0, with final readback in the lifecycle artifact. No production operation occurred. PM/UX2 impact: **NO IMPACT**; real iPhone acceptance and parent PERF CPU proof remain separate.
+- S1 binds D1 room evidence to the exact paused preflight target/run/attempt, checks the old version before activation, checks the owned version after capture, and separates stable opaque room identity from mutable state fingerprints. The supervised smoke monitor terminates its process tree on a guard failure.
+- S2 enforces categorical artifact schemas, dynamic credential/canary redaction, and temporary-directory plus atomic publication; partial output is not published.
+- S3 removes the caller-controlled authorization clock and requires the exact source SHA, GitHub run ID, run attempt, finite unexpired external grant, S1/S2, credential disposition and controlled access. The existing protected environment remains required.
+- Review-branch push triggers are removed from normal CI routing; `main`, `ux-v2` and `feature/smart-bot-player` behavior is preserved. Production predicates are unchanged and Production is not authorized.
 
-Resume only after Reviewer/Owner decides whether the hosted `ECONNRESET` is an in-scope correction. Do not repeat hosted smoke on this unchanged runtime or start another task.
+Focused local validation before commit: 36 lifecycle/S1/S2/reconnect tests passed; targeted ESLint passed; syntax checks and `git diff --check` passed. Full lint/build/fast/API/browser suites belong to GitHub Actions at the exact first-push SHA.
+
+## Release boundary
+
+No Cloudflare mutation has been performed by this delivery. The Staging job may perform only read-only preflight/build/dry-run until the protected exact-SHA/run/attempt grant and D54 operational evidence are present; a missing grant must fail closed/skip Hosted. Production remains **SKIPPED / forbidden**. No UX3 branch change, GET-02, PLAY, BOT-02 follow-up or unrelated feature work is authorized.
+
+After the first push, record the exact merge SHA and Actions run/attempt here. If full CI is green and the protected grant is externally present, one bounded Hosted smoke may run (active <=14 minutes, total <=20 minutes) and must finish with owned-version containment/readback; otherwise record the precise blocked gate. Final state is `PENDING_REVIEW`; only Reviewer/Owner may accept.

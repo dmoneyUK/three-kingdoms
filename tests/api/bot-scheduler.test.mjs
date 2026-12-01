@@ -630,8 +630,8 @@ test("a Bot commits its physical Attack and the human Dodge window together", as
   assert.equal(roomCardCount(code, physicalAttack.id), 1);
 
   const replay = await runBotStep(code, bot.id, { actionRevision: before.actionRevision, decisionId: crypto.randomUUID() });
-  assert.equal(replay.status, 200, JSON.stringify(replay.data));
-  assert.equal(replay.data.state, "waiting_for_human");
+  assert.equal(replay.status, 409, JSON.stringify(replay.data));
+  assert.match(replay.data.error, /stale/i);
   assert.equal((await state(code, token)).data.actionRevision, pending.actionRevision);
   sql(`UPDATE rooms SET status='finished', phase='finished' WHERE code=${quote(code)}`);
 });
@@ -840,11 +840,14 @@ test("a deterministic End Turn can open and canonically decline a real turn-star
 test("Rebel prefers the public Lord and Renegade delays him until the final duel", async () => {
   const { code, token, hostId, bots } = await createBotGame();
   const [rebel, renegade, loyalist] = bots;
-  // A passive-only Hero keeps an optional active skill from changing the target-policy fixture.
-  sql(`UPDATE players SET role='Lord' WHERE id=${quote(hostId)};
-    UPDATE players SET role='Rebel' WHERE id=${quote(rebel.id)};
-    UPDATE players SET role='Renegade', hero='cao-cao' WHERE id=${quote(renegade.id)};
-    UPDATE players SET role='Loyalist' WHERE id=${quote(loyalist.id)}`);
+  // Fix every Bot to Cao Cao's non-Lord passive path. The normal lobby assigns
+  // random safe Heroes; leaving an optional active skill in this role-policy
+  // fixture can legitimately replace the Attack plan before target ranking.
+  sql(`UPDATE rooms SET skill_state_json='{}' WHERE code=${quote(code)};
+    UPDATE players SET role='Lord', hero='cao-cao', hp=4, max_hp=4, alive=1, equipment_json='{}', judgement_json='[]' WHERE id=${quote(hostId)};
+    UPDATE players SET role='Rebel', hero='cao-cao', hp=4, max_hp=4, alive=1, equipment_json='{}', judgement_json='[]' WHERE id=${quote(rebel.id)};
+    UPDATE players SET role='Renegade', hero='cao-cao', hp=4, max_hp=4, alive=1, equipment_json='{}', judgement_json='[]' WHERE id=${quote(renegade.id)};
+    UPDATE players SET role='Loyalist', hero='cao-cao', hp=4, max_hp=4, alive=1, equipment_json='{}', judgement_json='[]' WHERE id=${quote(loyalist.id)}`);
   const rebelAttack = card("Attack", "role-guard-rebel");
   setHand(rebel.id, [rebelAttack], 4, 4);
   setTurn(code, rebel.seat, "play");
@@ -979,7 +982,7 @@ test("a Bot answers an ordinary Attack with its single canonical physical Dodge"
   assert.equal(resultEvent.decisionId, contextEvent.decisionId);
   assert.equal(resultEvent.selectedAction, "respond");
   assert.equal(resultEvent.httpStatus, 200);
-  assert.equal(resultEvent.canonicalOutcome, "accepted");
+  assert.equal(resultEvent.canonicalOutcome, "committed");
   assert.equal(resultEvent.mutationCommitted, true);
   assert.equal(resultEvent.before.hand.length, 1);
   assert.equal(resultEvent.after.hand.length, 0);
@@ -1326,6 +1329,55 @@ test("one human and three genuine Bots progress through a stratagem, Hero trigge
   assert.equal(final.players.filter(({ isBot }) => isBot).length, 3);
   assert.equal(roomCardCount(code, draw.id), 1);
   assert.equal(roomCardCount(code, attack.id), 1);
+});
+
+test("AI × UX3 terminal proof stays correlated and idempotent across a genuine Bot retry", async () => {
+  const { code, token, hostId, bots } = await createBotGame();
+  const [attacker, ...otherBots] = bots;
+  const attack = card("Attack", "ai-ux3-terminal-proof");
+  const privateBotCard = card("Dodge", "ai-ux3-private-bot-card");
+  sql(`UPDATE players SET role='Lord', hero='zhang-fei', hp=1, max_hp=4, alive=1, equipment_json='{}' WHERE id=${quote(hostId)};
+    UPDATE players SET role='Rebel', hero='zhang-fei', equipment_json='{}' WHERE id=${quote(attacker.id)};`);
+  for (const other of otherBots) sql(`UPDATE players SET role='Renegade', hero='zhao-yun', hp=0, max_hp=4, alive=0, equipment_json='{}' WHERE id=${quote(other.id)}`);
+  setHand(hostId, [], 1, 4);
+  setHand(attacker.id, [attack, privateBotCard], 4, 4);
+  setTurn(code, attacker.seat, "play");
+  const beforeEpoch = Number(query(`SELECT turn_epoch FROM rooms WHERE code=${quote(code)}`));
+
+  const scheduled = await runBotScheduler({ roomCode: code, maxStepsPerWakeup: 1, captureDiagnostics: true });
+  assert.equal(scheduled.status, 200, JSON.stringify(scheduled.data));
+  assert.equal(scheduled.data.consumed, 1, JSON.stringify(scheduled.data));
+  const response = (await state(code, token)).data;
+  assert.equal(response.actionPlayerId, hostId, "the genuine Bot Attack uses the canonical human response window");
+  assert.ok(response.currentAction.legalActions.includes("decline_response"));
+  assert.equal(JSON.stringify(response).includes(privateBotCard.id), false, "the Bot hand remains private in the host projection");
+
+  const declined = await request("decline_response", { code, token });
+  assert.equal(declined.status, 200, JSON.stringify(declined.data));
+  const dying = (await state(code, token)).data;
+  const skipped = await request("skip_rescue", { code, token, windowId: dying.currentAction.sharedWindow?.windowId });
+  assert.equal(skipped.status, 200, JSON.stringify(skipped.data));
+  const rescueWake = await runBotScheduler({ roomCode: code, maxStepsPerWakeup: 4, captureDiagnostics: true });
+  assert.equal(rescueWake.status, 200, JSON.stringify(rescueWake.data));
+
+  const terminal = (await state(code, token)).data;
+  assert.equal(terminal.status, "finished");
+  const victoryLines = terminal.log.filter((entry) => entry === "Rebel victory! The match is over.");
+  assert.equal(victoryLines.length, 1, "one terminal public proof wins the room");
+  const terminalEpoch = Number(query(`SELECT turn_epoch FROM rooms WHERE code=${quote(code)}`));
+  assert.ok(terminalEpoch >= beforeEpoch, "the terminal transition retains the monotonic Turn Epoch");
+
+  const retry = await runBotScheduler({ roomCode: code, maxStepsPerWakeup: 4, captureDiagnostics: true });
+  assert.equal(retry.status, 200, JSON.stringify(retry.data));
+  const afterRetry = (await state(code, token)).data;
+  assert.equal(afterRetry.status, "finished");
+  assert.equal(afterRetry.log.filter((entry) => entry === "Rebel victory! The match is over.").length, 1,
+    "a duplicate scheduler wake cannot append or supersede the terminal proof");
+  assert.equal(Number(query(`SELECT turn_epoch FROM rooms WHERE code=${quote(code)}`)), terminalEpoch);
+  const anonymous = (await state(code, "")).data;
+  assert.equal(anonymous.status, "finished");
+  assert.equal(JSON.stringify(anonymous).includes(privateBotCard.id), false, "the terminal public projection preserves Bot private-card isolation");
+  sql(`UPDATE rooms SET status='finished', phase='finished' WHERE code=${quote(code)}`);
 });
 
 test("a two-Dodge requirement uses one canonical response per revision", async () => {

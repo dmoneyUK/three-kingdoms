@@ -7,15 +7,42 @@ import {
   AI_STAGING_LIFECYCLE_TARGET,
   LIFECYCLE_EXIT_CODES,
   StagingLifecycleError,
+  assertHostedActivationGate,
+  assertHostedLifecycleBudget,
   captureStaging,
   containStaging,
   createCloudflareClient,
   emergencyContainStaging,
+  evaluateStagingRoomGuard,
+  guardStagingRooms,
   preflightStaging,
 } from "../scripts/ai-staging-lifecycle.mjs";
 
-const owner = { runId: "12345", commitSha: "a".repeat(40), tag: `aip-staging-12345-${"a".repeat(40)}` };
+const owner = { runId: "12345", runAttempt: "1", commitSha: "a".repeat(40), tag: `aip-staging-12345-${"a".repeat(40)}` };
 const now = new Date("2026-11-25T15:00:00.000Z");
+
+function guardRow({ roomId = "old-room", status = "playing", testRoom = 0, createdAt = now.getTime() - 600_000, lastActivityAt = now.getTime() - 600_000, botCount = 1, humanCount = 0, latestHumanConnectedAt = null, botWorkCount = 0, liveBotWorkCount = 0, latestBotWorkAt = 0, schedulerLeaseUntil = 0, responseSubmissionCount = 0, roomState = { status, phase: "play", revision: "r1" }, playerState = [{ id: "bot-1", controller_type: "bot", seat: 0 }], botWorkState = [], schedulerState = [], submissionState = [] } = {}) {
+  return {
+    room_id: roomId,
+    status,
+    test_room: testRoom,
+    created_at: createdAt,
+    last_activity_at: lastActivityAt,
+    genuine_bot_count: botCount,
+    genuine_human_count: humanCount,
+    latest_genuine_human_connected_at: latestHumanConnectedAt,
+    bot_work_count: botWorkCount,
+    live_bot_work_count: liveBotWorkCount,
+    latest_bot_work_at: latestBotWorkAt,
+    scheduler_lease_until: schedulerLeaseUntil,
+    response_submission_count: responseSubmissionCount,
+    room_state_json: JSON.stringify(roomState),
+    player_state_json: JSON.stringify(playerState),
+    bot_work_state_json: JSON.stringify(botWorkState),
+    scheduler_state_json: JSON.stringify(schedulerState),
+    submission_state_json: JSON.stringify(submissionState),
+  };
+}
 
 function version({ id = "version-1", tag = null, createdOn = "2026-11-25T14:00:00.000Z", databaseId = AI_STAGING_LIFECYCLE_TARGET.databaseId } = {}) {
   return {
@@ -270,4 +297,83 @@ test("classifies a bounded network timeout without exposing credentials", async 
     assert.doesNotMatch(error.message, /timeout-secret/);
     return true;
   });
+});
+
+test("S1 room guard rejects eligible or unknown pre-existing rooms and keeps opaque evidence", () => {
+  assert.throws(() => evaluateStagingRoomGuard({
+    rows: [guardRow({ lastActivityAt: now.getTime() - 30_000 })], now: now.getTime(), phase: "baseline",
+  }), /pre-existing eligible/);
+  assert.throws(() => evaluateStagingRoomGuard({ rows: [{ room_id: "unknown" }], now: now.getTime(), phase: "baseline" }), /unknown or malformed/);
+  const result = evaluateStagingRoomGuard({ rows: [guardRow()], now: now.getTime(), phase: "baseline" });
+  assert.equal(result.complete, true);
+  assert.equal(result.roomCount, 1);
+  assert.equal(result.eligibleCount, 0);
+  assert.equal(result.fingerprints.length, 1);
+  assert.equal(result.fingerprints[0].length, 64);
+  assert.equal(JSON.stringify(result).includes("old-room"), false);
+});
+
+test("S1 pre-activation and post-closure guards fail on old-room mutation but allow a fresh room", () => {
+  const baseline = evaluateStagingRoomGuard({ rows: [guardRow()], now: now.getTime(), phase: "baseline" });
+  const unchanged = evaluateStagingRoomGuard({ rows: [guardRow()], now: now.getTime(), phase: "pre_activation", baseline });
+  assert.equal(unchanged.baselineFingerprintDigest, baseline.fingerprintDigest);
+  assert.throws(() => evaluateStagingRoomGuard({
+    rows: [guardRow({ lastActivityAt: now.getTime() - 590_000 })], now: now.getTime(), phase: "pre_activation", baseline,
+  }), /changed or disappeared|inventory changed/);
+  const fresh = guardRow({ roomId: "fresh-room", createdAt: now.getTime() + 1_000, lastActivityAt: now.getTime() + 1_000, botCount: 3, humanCount: 1, latestHumanConnectedAt: now.getTime() + 1_000 });
+  const closed = evaluateStagingRoomGuard({
+    rows: [guardRow(), fresh], now: now.getTime() + 30_000, phase: "post_closure", baseline, activationAt: now.getTime(),
+  });
+  assert.equal(closed.missingFingerprintCount, 0);
+  assert.throws(() => evaluateStagingRoomGuard({ rows: [fresh], now: now.getTime() + 30_000, phase: "post_closure", baseline, activationAt: now.getTime() }), /changed or disappeared/);
+  assert.throws(() => evaluateStagingRoomGuard({ rows: [guardRow(), fresh, guardRow({ roomId: "second-fresh", createdAt: now.getTime() + 2_000, lastActivityAt: now.getTime() + 2_000 })], now: now.getTime() + 30_000, phase: "monitor", baseline, activationAt: now.getTime() }), /second\/new room/);
+  const tracked = evaluateStagingRoomGuard({ rows: [guardRow(), fresh], now: now.getTime() + 30_000, phase: "monitor", baseline, activationAt: now.getTime() });
+  assert.ok(tracked.freshFingerprint);
+  const progressed = evaluateStagingRoomGuard({ rows: [guardRow(), { ...fresh, last_activity_at: now.getTime() + 9_000 }], now: now.getTime() + 31_000, phase: "monitor", baseline, activationAt: now.getTime(), trackedFreshFingerprint: tracked.freshFingerprint });
+  assert.equal(progressed.freshFingerprint, tracked.freshFingerprint, "fresh room identity remains stable while its state changes");
+  assert.throws(() => evaluateStagingRoomGuard({ rows: [guardRow(), { ...fresh, room_id: "replacement" }], now: now.getTime() + 31_000, phase: "monitor", baseline, activationAt: now.getTime(), trackedFreshFingerprint: tracked.freshFingerprint }), /identity changed/);
+});
+
+test("S1 guard fingerprints canonical state, rejects malformed counts/duplicates, and keeps lobby/terminal identities", () => {
+  const lobby = guardRow({ roomId: "lobby", status: "lobby", botCount: 0, roomState: { status: "lobby", phase: null, revision: "lobby-1" }, playerState: [] });
+  const finished = guardRow({ roomId: "finished", status: "finished", botCount: 0, roomState: { status: "finished", phase: "finished", revision: "terminal-1" }, playerState: [] });
+  const baseline = evaluateStagingRoomGuard({ rows: [lobby, finished], now: now.getTime(), phase: "baseline", totalRoomRows: 2 });
+  assert.equal(baseline.roomCount, 2);
+  assert.throws(() => evaluateStagingRoomGuard({ rows: [{ ...lobby, created_at: null }], now: now.getTime(), phase: "baseline", totalRoomRows: 1 }), /unknown or malformed/);
+  assert.throws(() => evaluateStagingRoomGuard({ rows: [lobby, { ...lobby }], now: now.getTime(), phase: "baseline", totalRoomRows: 2 }), /duplicate room/);
+  assert.throws(() => evaluateStagingRoomGuard({ rows: [lobby], now: now.getTime(), phase: "baseline", totalRoomRows: 2 }), /truncated/);
+  assert.throws(() => evaluateStagingRoomGuard({ rows: [{ ...lobby, room_state_json: JSON.stringify({ status: "lobby", phase: "changed" }) }, finished], now: now.getTime(), phase: "pre_activation", baseline }), /changed or disappeared|inventory changed/);
+});
+
+test("S1 hosted gate and monotonic clock fail closed at the exact safety boundaries", () => {
+  assert.deepEqual(assertHostedLifecycleBudget({ startedAtEpochMs: 1_000, nowEpochMs: 2_000, phase: "before_activation" }).closureReserveSatisfied, true);
+  assert.throws(() => assertHostedLifecycleBudget({ startedAtEpochMs: 1_000, nowEpochMs: 1_000 + 14 * 60_000 + 1, activationAtEpochMs: 1_000, phase: "active" }), /14-minute/);
+  assert.throws(() => assertHostedLifecycleBudget({ startedAtEpochMs: 1_000, nowEpochMs: 1_000 - 1, phase: "before_activation" }), /backwards/);
+  const sha = "a".repeat(40);
+  const gate = { sourceSha: sha, authorizedSha: sha, runId: "123", authorizedRunId: "123", runAttempt: "1", authorizedRunAttempt: "1", authorizationExpiresAtEpochMs: 10_000, nowEpochMs: 2_000, s1: true, s2: true, historicalCredentialDisposition: "confirmed_invalid_or_revoked", controlledAccess: true };
+  assert.deepEqual(assertHostedActivationGate(gate).s1, true);
+  assert.throws(() => assertHostedActivationGate({ ...gate, authorizedSha: "b".repeat(40) }), /externally authorized source SHA/);
+  assert.throws(() => assertHostedActivationGate({ ...gate, s2: false }), /S1 and S2/);
+  assert.throws(() => assertHostedActivationGate({ ...gate, historicalCredentialDisposition: "unknown" }), /credential disposition/);
+  assert.throws(() => assertHostedActivationGate({ ...gate, nowEpochMs: 10_001 }), /expired/);
+  assert.throws(() => assertHostedActivationGate({ ...gate, authorizedRunAttempt: "2" }), /run attempt/);
+  assert.throws(() => assertHostedActivationGate({ ...gate, nowEpochMs: 10_000 }), /expired/);
+});
+
+test("S1 accepts a valid zero-row inventory and keeps it complete", () => {
+  const result = evaluateStagingRoomGuard({ rows: [], totalRoomRows: 0, now: now.getTime(), phase: "baseline" });
+  assert.equal(result.complete, true);
+  assert.equal(result.roomCount, 0);
+  assert.equal(result.fingerprintDigest.length, 64);
+});
+
+test("S1 pre-activation binds to the paused preflight version before the new version exists", async () => {
+  const dir = await evidenceDir();
+  const client = new FakeClient(inventory({ paused: true, versionId: "baseline-version", versionTag: null }));
+  client.roomGuard = async () => ({ result: [{ results: [] }] });
+  await preflightStaging({ client, evidenceDir: dir, owner, now });
+  await guardStagingRooms({ client, evidenceDir: dir, owner, phase: "baseline", now });
+  await assert.doesNotReject(() => guardStagingRooms({ client, evidenceDir: dir, owner, phase: "pre_activation", now }));
+  client.state = inventory({ paused: true, versionId: "unexpected-version", versionTag: "unexpected" });
+  await assert.rejects(() => guardStagingRooms({ client, evidenceDir: dir, owner, phase: "pre_activation", now }), /exact paused preflight version/);
 });

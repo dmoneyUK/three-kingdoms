@@ -3,6 +3,7 @@ import test from "node:test";
 import { projectPresentationV2 } from "../../game/presentation-v2.ts";
 import { composePresentationSnapshot } from "../../game/presentation-snapshot.ts";
 import { buildPresentationClientView } from "../../game/presentation-client.ts";
+import { normalizePublicDiscardSettlements, publicDiscardSettlementCopy } from "../../app/public-discard-settlement.ts";
 import { baseUrl } from "./harness.mjs";
 import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
 import {
@@ -167,6 +168,59 @@ test("a shared Negation window waits the full fixed interval when nobody submits
   const afterDuplicateExpiry = (await state(game.code, sourceMember.token)).data;
   assert.equal(afterDuplicateExpiry.myHand.length, 2, "duplicate deadline advancement cannot resolve the effect twice");
   assert.equal(afterDuplicateExpiry.timeline.filter((event) => event.message?.includes("plays Something Out of Nothing and draws 2 cards")).length, 1);
+});
+
+test("Oath H4 binds the committed card source and only actual positive recoveries", { timeout: 90_000 }, async () => {
+  const settleOath = async (suffix, hpValues) => {
+    const game = await createHumanGame();
+    const players = game.room.players;
+    const source = players[0];
+    const oath = card("Oath", `oath-${suffix}`);
+    players.forEach((player, index) => setHand(player.id, index === 0 ? [oath] : [], hpValues[index], 4));
+    setTurn(game.code, source.seat);
+    const opened = await request("play_card", { code: game.code, token: game.members[0].token, cardId: oath.id });
+    assert.equal(opened.status, 200, JSON.stringify(opened.data));
+    assert.ok(opened.data.room.currentAction.negationWindowId, "Oath retains its normal Negation window");
+    await passNegationWindows(game.code, game.members);
+    return { game, players, source, oath, settled: (await state(game.code, game.members[0].token)).data };
+  };
+
+  const single = await settleOath("single", [4, 2, 4, 4]);
+  const singleEvents = single.settled.timeline.filter((event) => event.publicFact?.committedOutcome?.source.kind === "card"
+    && event.publicFact.committedOutcome.source.label === "Oath of the Peach Garden");
+  assert.equal(singleEvents.length, 1, "one specific public recovery outcome replaces the generic Recovery fact");
+  const singleEvent = singleEvents[0];
+  const singleFact = singleEvent.publicFact;
+  const singleRoot = single.settled.timeline.find((event) => event.id === singleFact.rootEventId);
+  assert.equal(singleRoot?.type, "card");
+  assert.equal(singleRoot?.action, "play");
+  assert.equal(singleRoot?.card?.kind, "Oath");
+  assert.equal(singleRoot?.card?.id, single.oath.id);
+  assert.equal(singleEvent.resolutionId, singleRoot?.resolutionId);
+  assert.equal(singleFact.actorId, single.source.id);
+  assert.deepEqual(singleFact.committedOutcome.changes, [
+    { kind: "HP_RECOVERED", playerId: single.players[1].id, amount: 1 },
+  ]);
+  const singleH4 = assertPublicOutcomeHasH4Owner(single.settled, singleEvent.id);
+  assert.equal(singleH4.narration.headline,
+    `${single.source.name} played [Oath of the Peach Garden]. ${single.players[1].name} recovered 1 HP.`);
+  assert.equal(singleH4.owner.eventId, singleEvent.id);
+
+  const multiple = await settleOath("multiple", [3, 2, 4, 4]);
+  const multipleEvents = multiple.settled.timeline.filter((event) => event.publicFact?.committedOutcome?.source.label === "Oath of the Peach Garden");
+  assert.equal(multipleEvents.length, 1);
+  const multipleEvent = multipleEvents[0];
+  assert.deepEqual(multipleEvent.publicFact.committedOutcome.changes, [
+    { kind: "HP_RECOVERED", playerId: multiple.players[0].id, amount: 1 },
+    { kind: "HP_RECOVERED", playerId: multiple.players[1].id, amount: 1 },
+  ], "the source and other wounded character are both reported from actual recovery records");
+  assert.equal(assertPublicOutcomeHasH4Owner(multiple.settled, multipleEvent.id).narration.headline,
+    `${multiple.source.name} played [Oath of the Peach Garden]. ${multiple.source.name} and ${multiple.players[1].name} each recovered 1 HP.`);
+
+  const none = await settleOath("none", [4, 4, 4, 4]);
+  const fabricatedRecoveries = none.settled.timeline.flatMap((event) => event.publicFact?.committedOutcome?.changes ?? [])
+    .filter((change) => change.kind === "HP_RECOVERED");
+  assert.deepEqual(fabricatedRecoveries, [], "a fully healthy table creates no recovery outcome fact");
 });
 
 test("Something Out of Nothing preserves Play Phase and reveals the stratagem without exposing drawn cards", { timeout: 30_000 }, async () => {
@@ -1039,6 +1093,32 @@ test("Steal and Burning Bridges publish committed outcomes and one shared H4 own
     const { eventId: settlementEventId, ...proofOnEvent } = proof;
     assert.equal(settlementEvent.id, settlementEventId);
     assert.deepEqual(effect === "Steal" ? settlementEvent.publicStealSettlement : settlementEvent.publicDismantleSettlement, proofOnEvent);
+    if (effect === "Dismantle") {
+      const canonicalFor = (view) => normalizePublicDiscardSettlements({
+        timeline: view.timeline,
+        publicCardEffects: view.presentationV2.publicCardEffects,
+        dismantleSettlements: view.presentationV2.dismantleSettlements,
+        publicEventFacts: [
+          ...(view.presentationSnapshot.publicEventFacts ?? []),
+          ...(view.presentationSnapshot.retainedPublicEventFacts ?? []),
+        ],
+      }).filter((entry) => entry.eventId === settlementEvent.id);
+      const canonical = canonicalFor(sourceView);
+      assert.equal(canonical.length, 1, `${zone} Burning Bridges has one canonical settlement owner`);
+      assert.equal(canonical[0].presentation, zone === "judgement" ? "excluded" : "eligible",
+        `${zone} source preserves the already-read Judgement exclusion`);
+      if (zone !== "judgement") {
+        const copy = publicDiscardSettlementCopy({ settlement: canonical[0], players: sourceView.players });
+        const face = copy?.cards?.[0];
+        assert.equal(face?.id, sourceZoneCard.id, `${zone} discard copy keeps the exact physical card`);
+        assert.equal(copy?.headline,
+          `${source.name} used [Burning Bridges] to discard ${target.name}’s [${face?.rank}${face?.suit} ${face?.name}].`,
+          `${zone} H4 copy names the real card and both players`);
+      }
+      for (const { data: viewer } of settledViews) {
+        assert.deepEqual(canonicalFor(viewer), canonical, `${zone} canonical proof is identical for every viewer`);
+      }
+    }
     const h4 = assertPublicOutcomeHasH4Owner(sourceView, settlementEvent.id);
     const sourceLabel = effect === "Dismantle" ? "Burning Bridges" : "Steal";
     const fromZone = zone === "hand" ? "HAND" : zone === "equipment" ? "EQUIPMENT" : "JUDGEMENT";
@@ -1050,8 +1130,8 @@ test("Steal and Burning Bridges publish committed outcomes and one shared H4 own
       kind: "CARD_DISCARDED", playerId: target.id, amount: 1, fromZone, toZone: "DISCARD",
     }], `${effect}/${zone} H4 reports the actual public zone change without a card identity`);
     assert.equal(h4.narration.headline, effect === "Steal"
-      ? `${source.name} — Steal: ${source.name} received 1 card from ${target.name}.`
-      : `${target.name} — Burning Bridges: ${target.name} discarded 1 card.`,
+      ? `${source.name} [Steal]: ${source.name} received 1 card from ${target.name}.`
+      : `${target.name} [Burning Bridges]: ${target.name} discarded 1 card.`,
     `${effect}/${zone} H4 uses shared copy for the verified settlement result`);
     assert.equal(JSON.stringify(h4.fact.committedOutcome).includes(sourceZoneCard.id), false,
       `${effect}/${zone} committed outcome contains no physical card identity`);
@@ -1673,7 +1753,7 @@ test("Overindulgence uses the Judgement Zone and skips only a failed target's Pl
 
 });
 
-test("committed Discard-phase cards carry one public physical HAND-to-Discard proof for every viewer", { timeout: 30_000 }, async () => {
+test("committed Discard-phase cards normalize to one public physical HAND-to-Discard result for every viewer", { timeout: 30_000 }, async () => {
   const game = await createHumanGame();
   const owner = game.room.players[0];
   const committedCard = card("Peach", "m4-committed-hand-discard");
@@ -1704,14 +1784,30 @@ test("committed Discard-phase cards carry one public physical HAND-to-Discard pr
   const observerEvent = observer.timeline.find((event) => event.id === ownerEvent.id);
   assert.deepEqual(observerEvent?.publicZoneTransitions, ownerEvent.publicZoneTransitions,
     "public transition evidence is identical for every viewer");
-  const ownerH4 = assertPublicOutcomeHasH4Owner(discarded.data.room, ownerEvent.id);
-  const observerH4 = assertPublicOutcomeHasH4Owner(observer, ownerEvent.id);
-  assert.equal(ownerH4.fact.committedOutcome.changes[0]?.kind, "CARD_DISCARDED");
-  assert.equal(ownerH4.fact.committedOutcome.changes[0]?.amount, 1);
-  assert.match(ownerH4.narration.headline, /discarded 1 card/,
-    "ordinary Discard Phase H4 reports the committed discard count");
-  assert.equal(observerH4.narration.headline, ownerH4.narration.headline,
-    "actor and observer share the same single-owner H4 result for the public discard");
+  const canonicalFor = (view) => normalizePublicDiscardSettlements({
+    timeline: view.timeline,
+    publicCardEffects: view.presentationV2.publicCardEffects,
+    dismantleSettlements: view.presentationV2.dismantleSettlements,
+    publicEventFacts: view.presentationSnapshot.publicEventFacts,
+  }).filter((settlement) => settlement.eventId === ownerEvent.id);
+  const ownerSettlements = canonicalFor(discarded.data.room);
+  const observerSettlements = canonicalFor(observer);
+  assert.equal(ownerSettlements.length, 1, "one canonical settlement owns the committed physical discard");
+  assert.equal(observerSettlements.length, 1, "the observer receives the same unique public settlement");
+  assert.equal(ownerSettlements[0].presentation, "eligible");
+  assert.deepEqual(ownerSettlements[0].materials.map(({ physicalCardId, ownerId, fromZone, toZone }) => ({ physicalCardId, ownerId, fromZone, toZone })), [{
+    physicalCardId: committedCard.id, ownerId: owner.id, fromZone: "HAND", toZone: "DISCARD",
+  }]);
+  assert.deepEqual(observerSettlements[0], ownerSettlements[0],
+    "all viewers normalize identical physical identity, source, order and zone proof");
+  const ownerCopy = publicDiscardSettlementCopy({ settlement: ownerSettlements[0], players: discarded.data.room.players });
+  const observerCopy = publicDiscardSettlementCopy({ settlement: observerSettlements[0], players: observer.players });
+  assert.ok(ownerCopy);
+  assert.equal(ownerCopy.cards?.[0]?.id, committedCard.id, "canonical copy retains the exact public physical card face");
+  assert.match(ownerCopy.headline, /discarded 1 card/,
+    "ordinary Discard Phase copy reports the committed discard count");
+  assert.equal(observerCopy?.headline, ownerCopy.headline,
+    "actor and observer receive identical shared discard copy");
 });
 
 test("delayed Judgement Negation and counter-Negation reuse one activation frame", { timeout: 30_000 }, async () => {

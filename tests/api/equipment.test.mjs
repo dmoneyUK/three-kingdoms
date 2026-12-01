@@ -1,7 +1,10 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import test from "node:test";
 import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
-import { selectPublicH4AnnouncementOwner } from "../../app/public-presentation-routing.ts";
+import { latestSerpentSpearGroupResponseEventId } from "../../game/serpent-spear-group-response-routing.ts";
+import { selectPublicH4AnnouncementOwner, uniquePublicH4Facts } from "../../app/public-presentation-routing.ts";
+import { normalizePublicDiscardSettlements, publicDiscardSettlementCopyForFacts } from "../../app/public-discard-settlement.ts";
+import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
 import {
   advanceNegationWindow, assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestForViewer, requestAndSettle, roomCardCount, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
@@ -476,9 +479,10 @@ test("committed Equipment H4 is shared by viewers and follows a real slot replac
   const [host, alice] = game.members;
   const [hostPlayer, alicePlayer] = game.room.players;
   const firstCard = card("FrostSword", "public-h4-first");
+  const interveningPeach = card("Peach", "public-h4-intervening-peach");
   const replacementCard = card("BlueSteelSword", "public-h4-replacement");
   setEquipment(hostPlayer.id, {});
-  setHand(hostPlayer.id, [firstCard, replacementCard], 4, 4);
+  setHand(hostPlayer.id, [firstCard, interveningPeach, replacementCard], 3, 4);
   setTurn(game.code, hostPlayer.seat);
 
   const equipped = await requestAndSettle("play_card", { code: game.code, token: host.token, cardId: firstCard.id });
@@ -502,7 +506,7 @@ test("committed Equipment H4 is shared by viewers and follows a real slot replac
     interactionId: firstEvent.publicFact.interactionId,
     rootFrameId: firstEvent.publicFact.committedIdentity.rootFrameId,
     eventId: firstEvent.id,
-  })?.headline, `${hostPlayer.name} — Frost Sword: ${hostPlayer.name} equipped 1 item.`);
+  })?.headline, `${hostPlayer.name} equipped [Frost Sword].`);
   const firstSlot = equipped.data.room.players.find((player) => player.id === hostPlayer.id).equipmentCards;
   assert.ok(firstSlot.some((item) => item.id === firstCard.id && item.kind === "FrostSword"), "the same original CardFace lands in the real Weapon slot");
   assert.equal(equipped.data.room.presentationSnapshot.retainedPublicEvent?.eventId, firstEvent.id);
@@ -516,6 +520,20 @@ test("committed Equipment H4 is shared by viewers and follows a real slot replac
   assert.equal(observer.myHand.some((item) => item.id === firstCard.id || item.id === replacementCard.id), false,
     "another player's public equipment identity does not expose either card as a hidden Hand card");
 
+  const intervening = await requestAndSettle("play_card", { code: game.code, token: host.token, cardId: interveningPeach.id });
+  assert.equal(intervening.status, 200, JSON.stringify(intervening.data));
+  const interveningEvent = intervening.data.room.timeline.find((event) => event.type === "card" && event.action === "play" && event.card?.id === interveningPeach.id);
+  assert.ok(interveningEvent, "the actor can commit another legal card before the observer's next poll");
+  assert.ok(interveningEvent.publicSequence > firstEvent.publicSequence, "the later root follows the equipment event in server order");
+  const ownerAfterIntervening = intervening.data.room.presentationSnapshot;
+  const observerAfterIntervening = (await state(game.code, alice.token)).data;
+  assert.deepEqual(observerAfterIntervening.presentationSnapshot.publicEventFacts, ownerAfterIntervening.publicEventFacts,
+    "the queued equipment proof is available from a subsequent observer poll without viewer-specific public projections");
+  assert.ok(observerAfterIntervening.timeline.some((event) => event.id === firstEvent.id && event.card?.id === firstCard.id),
+    "the original committed physical Equipment identity remains in the public event history");
+  assert.equal(observerAfterIntervening.myHand.some((item) => item.id === replacementCard.id), false,
+    "later public polling still does not expose the owner's unplayed replacement card");
+
   const replaced = await requestAndSettle("play_card", { code: game.code, token: host.token, cardId: replacementCard.id });
   assert.equal(replaced.status, 200, JSON.stringify(replaced.data));
   const replacementDiscardEvent = replaced.data.room.timeline.find((event) => event.type === "card" && event.action === "discard" && event.card?.id === firstCard.id);
@@ -524,7 +542,8 @@ test("committed Equipment H4 is shared by viewers and follows a real slot replac
   assert.ok(replacementDiscardEvent, "the exact public Equipment leaving its slot has one committed zone transition");
   assert.equal(replacementDiscardEvent.presentation, true);
   assert.deepEqual(replacementDiscardEvent.publicZoneTransition, {
-    semantics: "PROVEN", visibility: "PUBLIC", eventId: replacementDiscardEvent.id, physicalCardId: firstCard.id,
+    semantics: "PROVEN", visibility: "PUBLIC", eventId: replacementDiscardEvent.id,
+    sourceEventId: replacementDiscardEvent.id, rootEventId: replacementEvent.id, physicalCardId: firstCard.id,
     from: { zone: "EQUIPMENT", ownerId: hostPlayer.id, slot: "weapon" },
     to: { zone: "DISCARD", ownerId: null },
   });
@@ -546,7 +565,7 @@ test("committed Equipment H4 is shared by viewers and follows a real slot replac
     rootFrameId: replacementEvent.publicFact.committedIdentity.rootFrameId,
     eventId: replacementEvent.id,
   })?.headline,
-  `${hostPlayer.name} — Blue Steel Sword: ${hostPlayer.name} discarded 1 card; ${hostPlayer.name} equipped 1 item.`);
+  `${hostPlayer.name} equipped [Blue Steel Sword], replacing [Frost Sword].`);
   const replacementSnapshot = replaced.data.room.presentationSnapshot;
   const replacementFact = [
     ...replacementSnapshot.publicEventFacts,
@@ -557,9 +576,12 @@ test("committed Equipment H4 is shared by viewers and follows a real slot replac
   assert.equal(replacementFact.category, "CARD_DISCARDED");
   assert.equal(replacementFact.effect?.kind, "equipment_replaced");
   assert.equal(replacementFact.rootEventId, replacementEvent.id);
-  assert.equal(replaced.data.room.presentationSnapshot.retainedPublicEvent?.eventId, replacementEvent.id,
-    "the newer committed equip supersedes the earlier H4 fact");
-  assert.equal(replaced.data.room.presentationSnapshot.retainedPublicEvent?.label, "Blue Steel Sword");
+  const replacementH4Fact = replacementSnapshot.publicEventFacts.find((fact) => fact.eventId === replacementEvent.id)
+    ?? replacementSnapshot.retainedPublicEventFacts?.find((fact) => fact.eventId === replacementEvent.id)
+    ?? (replacementSnapshot.retainedPublicEvent?.eventId === replacementEvent.id ? replacementSnapshot.retainedPublicEvent : null);
+  assert.equal(replacementH4Fact?.category, "CARD_EQUIPPED",
+    "the newer committed equip remains represented in the active or retained public H4 projection");
+  assert.equal(replacementH4Fact?.label, "Blue Steel Sword");
   const finalEquipment = replaced.data.room.players.find((player) => player.id === hostPlayer.id).equipmentCards;
   assert.ok(finalEquipment.some((item) => item.id === replacementCard.id && item.kind === "BlueSteelSword"));
   assert.equal(finalEquipment.some((item) => item.id === firstCard.id), false);
@@ -578,7 +600,7 @@ test("committed Equipment H4 is shared by viewers and follows a real slot replac
     rootFrameId: replacementEvent.publicFact.committedIdentity.rootFrameId,
     eventId: replacementEvent.id,
   })?.headline,
-  `${hostPlayer.name} — Blue Steel Sword: ${hostPlayer.name} discarded 1 card; ${hostPlayer.name} equipped 1 item.`,
+    `${hostPlayer.name} equipped [Blue Steel Sword], replacing [Frost Sword].`,
   "the combined committed result is identical for an observer viewer");
   assert.equal(alicePlayer.id, observer.meId);
 });
@@ -614,6 +636,7 @@ test("Serpent Spear grants range 3 and forms Attack from exactly two hand cards"
       { cardId: "dodge-serpent-two", ownerId: hostPlayer.id, fromZone: "HAND", toZone: "DISCARD" },
     ],
     targetId: bobPlayer.id, resultingCardKind: "Attack", outcome: "AS_ATTACK",
+    attackContext: { kind: "DIRECT_ATTACK", providerId: hostPlayer.id, semanticActorId: hostPlayer.id, targetId: bobPlayer.id },
   }, "the two real cards form one server-authored Attack without a fabricated Attack face");
   const serpentDecision = await state(game.code, bob.token); assert.equal(serpentDecision.data.currentAction.kind, "response"); assert.equal(serpentDecision.data.currentAction.requirement, "dodge"); assert.ok(serpentDecision.data.currentAction.options.some((option) => option.providerId === "card"));
   const [sourceDuringResponse, targetDuringResponse, observerDuringResponse] = await Promise.all([
@@ -626,6 +649,9 @@ test("Serpent Spear grants range 3 and forms Attack from exactly two hand cards"
     assert.equal(view.presentationSnapshot.rootAction.playedAs, "attack");
     assert.deepEqual(view.presentationSnapshot.rootAction.materialCardIds, ["peach-serpent-one", "dodge-serpent-two"]);
     assert.equal(view.presentationSnapshot.rootAction.physicalCardKind, undefined, "the semantic Attack never invents a physical Attack card");
+    const publicEffect = view.presentationSnapshot.publicCardEffects.find((effect) => effect.eventId === formedEvent.id);
+    assert.deepEqual(publicEffect?.cards.map((face) => face.id), ["peach-serpent-one", "dodge-serpent-two"],
+      "all viewers receive the same two genuine public material faces through the shared snapshot");
   }
   assert.deepEqual(targetDuringResponse.currentAction.options.find((option) => option.providerId === "card")?.selection.eligibleCardIds, ["dodge-serpent-answer"],
     "the target retains the real server-authorized Dodge option");
@@ -654,13 +680,73 @@ test("Serpent Spear grants range 3 and forms Attack from exactly two hand cards"
   assert.equal(duelAnswer.status, 200); assert.equal(hostAfterDuel.data.currentAction.kind, "response"); assert.equal(hostAfterDuel.data.currentAction.requirement, "attack"); assert.equal(hostAfterDuel.data.currentAction.actorId, hostPlayer.id); assert.ok(duelAnswer.data.room.timeline.some((event) => event.type === "cards" && event.action === "play" && event.player === "Alice"));
   const duelSpearEvent = duelAnswer.data.room.timeline.find((event) => event.type === "cards" && event.cards.some((item) => item.id === "peach-duel-one"));
   assert.equal(duelSpearEvent.publicCardEffects?.[0]?.effectId, "serpent_spear_attack", "Duel responses expose the same physical proof path");
+  assert.equal(duelSpearEvent.playedAs, "attack", "the response provider persists the semantic Attack result");
   assert.equal(duelSpearEvent.publicCardEffects?.[0]?.targetId, hostPlayer.id);
+  const duelContext = duelSpearEvent.publicCardEffects[0].attackContext;
+  assert.deepEqual(duelContext, {
+    kind: "DUEL_RESPONSE", providerId: alicePlayer.id,
+    semanticActorId: duelSpearEvent.duelAttackResponse.decisionActorId,
+    targetId: duelSpearEvent.duelAttackResponse.targetId,
+    interactionId: duelSpearEvent.duelAttackResponse.interactionId,
+    rootFrameId: duelSpearEvent.duelAttackResponse.rootFrameId,
+    rootEventId: duelSpearEvent.duelAttackResponse.rootEventId,
+    rootResolutionId: duelSpearEvent.duelAttackResponse.rootResolutionId,
+    ordinal: duelSpearEvent.duelAttackResponse.ordinal,
+  }, "one two-card conversion retains the real Duel root and response ordinal");
+  const duelSnapshotEffect = duelAnswer.data.room.presentationSnapshot.publicCardEffects.find((effect) => effect.eventId === duelSpearEvent.id);
+  assert.deepEqual(duelSnapshotEffect?.cards.map((face) => face.id), ["peach-duel-one", "dodge-duel-two"]);
+  assert.equal(duelSnapshotEffect?.interactionId, duelContext.interactionId);
+  assert.equal(duelSnapshotEffect?.rootFrameId, duelContext.rootFrameId,
+    "the shared viewer snapshot accepts the same Duel response proof and causal frame");
 
   setEquipment(alicePlayer.id, { weapon: card("SerpentSpear", "invasion") });
-  setHand(hostPlayer.id, [card("BarbarianInvasion", "serpent")], 4, 4); setHand(alicePlayer.id, [card("Peach", "invasion-one"), card("Dodge", "invasion-two")], 4, 4); setHand(bobPlayer.id, [], 4, 4); setHand(carolPlayer.id, [], 4, 4); setTurn(game.code, hostPlayer.seat);
-  assert.equal((await requestAndSettle("play_card", { code: game.code, token: host.token, cardId: "barbarianinvasion-serpent" })).status, 200);
+  setEquipment(bobPlayer.id, { weapon: card("SerpentSpear", "invasion-bob") });
+  setHand(hostPlayer.id, [card("BarbarianInvasion", "serpent")], 4, 4); setHand(alicePlayer.id, [card("Peach", "invasion-one"), card("Dodge", "invasion-two")], 4, 4); setHand(bobPlayer.id, [card("Peach", "invasion-bob-one"), card("Dodge", "invasion-bob-two")], 4, 4); setHand(carolPlayer.id, [], 4, 4); setTurn(game.code, hostPlayer.seat);
+  const invasionStarted = await requestAndSettle("play_card", { code: game.code, token: host.token, cardId: "barbarianinvasion-serpent" });
+  assert.equal(invasionStarted.status, 200);
+  const invasionGroup = invasionStarted.data.room.presentationV2.groupResolution;
+  assert.equal(invasionGroup?.cardKind, "BarbarianInvasion");
+  assert.ok(invasionGroup?.rootCardProof, "the response is tied to the real ordered group root");
   const invasionAnswer = await requestAndSettle("respond", { code: game.code, token: alice.token, cardIds: ["peach-invasion-one", "dodge-invasion-two"] });
-  assert.equal(invasionAnswer.status, 200); assert.equal(invasionAnswer.data.room.pendingGroup, null); assert.equal(invasionAnswer.data.room.players.find(p => p.id === bobPlayer.id).hp, 3); assert.equal(invasionAnswer.data.room.players.find(p => p.id === carolPlayer.id).hp, 3); assert.ok(invasionAnswer.data.room.timeline.some((event) => event.type === "cards" && event.action === "play" && event.player === "Alice"));
+  assert.equal(invasionAnswer.status, 200); assert.equal(invasionAnswer.data.room.currentAction.actorId, bobPlayer.id,
+    "the next real group participant keeps their own legal response options");
+  const bobInvasionAnswer = await requestAndSettle("respond", { code: game.code, token: bob.token, providerId: "serpent_spear_attack", cardIds: ["peach-invasion-bob-one", "dodge-invasion-bob-two"] });
+  assert.equal(bobInvasionAnswer.status, 200); assert.equal(bobInvasionAnswer.data.room.pendingGroup, null);
+  assert.equal(bobInvasionAnswer.data.room.players.find(p => p.id === bobPlayer.id).hp, 4);
+  assert.equal(bobInvasionAnswer.data.room.players.find(p => p.id === carolPlayer.id).hp, 3);
+  assert.ok(bobInvasionAnswer.data.room.timeline.some((event) => event.type === "cards" && event.action === "play" && event.player === "Alice"));
+  const invasionRoot = bobInvasionAnswer.data.room.timeline.find((event) => event.type === "card" && event.action === "play" && event.card.kind === "BarbarianInvasion");
+  const invasionSpearEvent = bobInvasionAnswer.data.room.timeline.find((event) => event.type === "cards" && event.cards.some((item) => item.id === "peach-invasion-one"));
+  const groupContext = invasionSpearEvent.publicCardEffects?.[0]?.attackContext;
+  assert.equal(invasionSpearEvent.playedAs, "attack", "the first group conversion persists the semantic Attack result");
+  assert.equal(groupContext?.kind, "GROUP_RESPONSE");
+  assert.equal(groupContext.providerId, alicePlayer.id);
+  assert.equal(groupContext.semanticActorId, alicePlayer.id);
+  assert.equal(groupContext.groupCardKind, "BarbarianInvasion");
+  assert.equal(groupContext.rootEventId, invasionRoot.id);
+  assert.equal(groupContext.rootResolutionId, invasionRoot.resolutionId);
+  assert.equal(groupContext.interactionId, invasionGroup.interactionId);
+  assert.equal(groupContext.rootFrameId, invasionGroup.groupFrameId);
+  assert.deepEqual(groupContext.participantIds, invasionGroup.targetIds, "the public context preserves authoritative group order");
+  assert.equal(groupContext.participantOrdinal, invasionGroup.targetIds.indexOf(alicePlayer.id) + 1);
+  assert.equal(invasionSpearEvent.publicCardEffects[0].rootEventId, invasionRoot.id);
+  assert.equal(invasionSpearEvent.publicCardEffects[0].rootResolutionId, invasionRoot.resolutionId);
+  const groupSnapshotEffect = invasionAnswer.data.room.presentationSnapshot.publicCardEffects.find((effect) => effect.eventId === invasionSpearEvent.id);
+  assert.deepEqual(groupSnapshotEffect?.cards.map((face) => face.id), ["peach-invasion-one", "dodge-invasion-two"]);
+  assert.equal(groupSnapshotEffect?.interactionId, groupContext.interactionId);
+  assert.equal(groupSnapshotEffect?.rootFrameId, groupContext.rootFrameId,
+    "the shared viewer snapshot accepts the ordered group participants and exact causal frame");
+  const bobInvasionSpearEvent = bobInvasionAnswer.data.room.timeline.find((event) => event.type === "cards" && event.cards.some((item) => item.id === "peach-invasion-bob-one"));
+  assert.equal(bobInvasionSpearEvent.playedAs, "attack", "the second group conversion persists the semantic Attack result");
+  assert.equal(bobInvasionSpearEvent.publicCardEffects?.[0]?.attackContext?.participantOrdinal, 2,
+    "the second committed Serpent Spear response retains its true group seat ordinal");
+  assert.equal(latestSerpentSpearGroupResponseEventId(
+    bobInvasionAnswer.data.room.timeline,
+    bobInvasionAnswer.data.room.presentationSnapshot.publicCardEffects,
+    { interactionId: invasionGroup.interactionId, groupFrameId: invasionGroup.groupFrameId,
+      rootEventId: invasionRoot.id, rootResolutionId: invasionRoot.resolutionId, participantIds: invasionGroup.targetIds },
+  ), bobInvasionSpearEvent.id,
+  "multiple genuine Serpent Spear responses resolve to the latest committed public frame owner");
 
   setEquipment(hostPlayer.id, { weapon: card("SerpentSpear", "trigrams-spear") });
   setEquipment(alicePlayer.id, { armor: card("EightTrigrams", "trigrams-spear-armor") });
@@ -698,14 +784,22 @@ test("Rock Cleaving Axe grants range 3 and can discard any two cards after Dodge
   const skipped = await requestAndSettle("decline_trigger", { code: game.code, token: host.token });
   assert.equal(skipped.status, 200); assert.equal(skipped.data.room.phase, "play-struck"); assert.equal(skipped.data.room.players.find((player) => player.id === alicePlayer.id).hp, 4);
 
-  setHand(hostPlayer.id, [card("Attack", "axe-force"), card("Peach", "axe-cost")], 4, 5); setHand(alicePlayer.id, [card("Dodge", "axe-force")], 2); setEquipment(hostPlayer.id, { weapon: card("RockCleavingAxe", "cost") }); setTurn(game.code, hostPlayer.seat);
+  sql(`UPDATE players SET hero='cao-cao' WHERE id=${quote(alicePlayer.id)}`);
+  setHand(hostPlayer.id, [card("Attack", "axe-force"), card("Peach", "axe-cost")], 4, 5); setHand(alicePlayer.id, [], 2); setEquipment(alicePlayer.id, { armor: card("EightTrigrams", "axe-eight-trigrams") }); setEquipment(hostPlayer.id, { weapon: card("RockCleavingAxe", "cost") }); setDeck(game.code, [{ ...card("Peach", "axe-eight-trigrams-judgement"), suit: "♥", rank: "2" }]); setTurn(game.code, hostPlayer.seat);
   assert.equal((await requestAndSettle("play_card", { code: game.code, token: host.token, cardId: "attack-axe-force", targetId: alicePlayer.id })).status, 200);
-  const forcePrompt = await requestAndSettle("respond", { code: game.code, token: alice.token, cardId: "dodge-axe-force" });
+  const forcePrompt = await requestAndSettle("respond", { code: game.code, token: alice.token, providerId: "eight_trigrams_dodge" });
   assert.equal(forcePrompt.data.room.currentAction.kind, "trigger");
+  const savedDodgeContinuation = JSON.parse(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`));
+  assert.deepEqual(savedDodgeContinuation.continuation.originalAttackCards.map((saved) => saved.id), ["attack-axe-force"], "a successful Eight Trigrams Dodge retains the exact original Attack material");
   const axeTrigger = await state(game.code, host.token);
   assert.equal(axeTrigger.data.currentAction.kind, "trigger"); assert.equal(axeTrigger.data.currentAction.triggerOptions[0].effectId, "rock_cleaving_axe_attack_dodged");
   const forced = await requestAndSettle("trigger", { code: game.code, token: host.token, providerId: "rock_cleaving_axe_attack_dodged", cardIds: ["peach-axe-cost", "rockcleavingaxe-cost"] });
-  assert.equal(forced.status, 200); assert.equal(forced.data.room.phase, "play-struck"); assert.equal(forced.data.room.players.find((player) => player.id === alicePlayer.id).hp, 1);
+  assert.equal(forced.status, 200); assert.equal(forced.data.room.players.find((player) => player.id === alicePlayer.id).hp, 1);
+  const caoDamageView = await state(game.code, alice.token);
+  assert.equal(caoDamageView.data.currentAction.triggerEvent, "damage_suffered", "forced damage opens Cao Cao's ordinary post-damage choice after equipment loss resolves");
+  assert.ok(caoDamageView.data.currentAction.triggerOptions?.some((option) => option.effectId === "cao_cao_jianxiong"), "the damage-causing Attack is eligible for Treachery after the Axe itself is lost");
+  const resumedDamage = JSON.parse(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`));
+  assert.deepEqual(resumedDamage.continuation.damageCards.map((saved) => saved.id), ["attack-axe-force"], "the equipment-loss resume preserves the original Attack identity");
   assert.equal(forced.data.room.players.find((player) => player.id === hostPlayer.id).equipmentCards.length, 0, "the Axe itself may be one of the two discarded cards");
   assert.ok(discardIds(game.code).includes("peach-axe-cost")); assert.ok(discardIds(game.code).includes("rockcleavingaxe-cost"));
   const axeCostEvent = forced.data.room.timeline.find((event) => event.type === "cards" && event.message?.includes("Rock Cleaving Axe"));
@@ -719,8 +813,100 @@ test("Rock Cleaving Axe grants range 3 and can discard any two cards after Dodge
     { cardId: "rockcleavingaxe-cost", ownerId: hostPlayer.id, fromZone: "EQUIPMENT", toZone: "DISCARD" },
   ]);
   assert.equal(axeEffect?.rootEventId, forced.data.room.timeline.find((event) => event.type === "card" && event.card.id === "attack-axe-force")?.id);
+  const forcedDamage = forced.data.room.timeline.find((event) => event.publicFact?.category === "DAMAGE_APPLIED"
+    && event.publicFact?.committedOutcome?.changes?.some((change) => change.kind === "DAMAGE_APPLIED" && change.playerId === alicePlayer.id));
+  assert.ok(forcedDamage, "forced damage keeps the originating Attack's committed public damage fact through equipment loss");
+  assert.equal(forcedDamage.publicFact.committedOutcome.source.label, "Attack",
+    "the Axe modifier does not replace the actual Attack source in public H4");
+  const snapshot = forced.data.room.presentationSnapshot;
+  const axePublicFacts = uniquePublicH4Facts([
+    ...(snapshot.publicEventFacts ?? []), ...(snapshot.retainedPublicEventFacts ?? []),
+  ]);
+  const axeSettlement = normalizePublicDiscardSettlements({
+    timeline: forced.data.room.timeline,
+    publicCardEffects: snapshot.publicCardEffects ?? [],
+    dismantleSettlements: forced.data.room.presentationV2.dismantleSettlements,
+    publicEventFacts: axePublicFacts,
+  }).find((settlement) => settlement.eventId === axeCostEvent.id && settlement.presentation === "eligible");
+  assert.ok(axeSettlement, "the mixed Hand/Equipment Axe cost has one canonical discard settlement");
+  const axeCanonicalCopy = publicDiscardSettlementCopyForFacts({
+    settlement: axeSettlement, players: forced.data.room.players, publicEventFacts: axePublicFacts,
+  });
+  assert.ok(axeCanonicalCopy, "the committed Axe cost has a shared canonical copy");
+  assert.deepEqual(axeCanonicalCopy.cards?.map(({ id }) => id), axeCostEvent.cards.map(({ id }) => id),
+    "the canonical copy preserves both real mixed-zone Axe cost faces in server order");
+  const forcedNarration = derivePublicInteractionNarration({
+    snapshot, players: forced.data.room.players,
+    rootEventId: forcedDamage.publicFact.rootEventId,
+    interactionId: forcedDamage.publicFact.committedIdentity.interactionId,
+    rootFrameId: forcedDamage.publicFact.committedIdentity.rootFrameId,
+    eventId: forcedDamage.id,
+  });
+  assert.equal(forcedNarration?.headline, "Host dealt 1 damage to Alice with [Attack].");
+  const skippedTreachery = await requestAndSettle("decline_trigger", { code: game.code, token: alice.token });
+  assert.equal(skippedTreachery.status, 200); assert.equal(skippedTreachery.data.room.phase, "play-struck");
+  assert.ok(discardIds(game.code).includes("attack-axe-force"), "skipping Treachery leaves the original Attack in Discard");
+  assert.equal(skippedTreachery.data.room.myHand.some((held) => held.id === "attack-axe-force"), false, "Skip does not transfer any damage material");
 
+});
 
+test("Rock Cleaving Axe damage lets Cao Cao obtain the original Attack after a physical Dodge", { timeout: 30_000 }, async () => {
+  const game = await createHumanGame(); const [host, alice] = game.members;
+  const source = game.room.players.find((player) => player.name === "Host"); const cao = game.room.players.find((player) => player.name === "Alice");
+  assert.ok(source && cao);
+  sql(`UPDATE players SET hero='cao-cao' WHERE id=${quote(cao.id)}`);
+  const attack = card("Attack", "axe-jianxiong-attack"); const dodge = card("Dodge", "axe-jianxiong-dodge");
+  const peach = card("Peach", "axe-jianxiong-rescue"); const costOne = card("Peach", "axe-jianxiong-cost-one"); const costTwo = card("Dodge", "axe-jianxiong-cost-two");
+  setEquipment(source.id, { weapon: card("RockCleavingAxe", "axe-jianxiong-weapon") });
+  setEquipment(cao.id, {}); setHand(source.id, [attack, costOne, costTwo], 4, 4); setHand(cao.id, [dodge, peach], 1, 4); setTurn(game.code, source.seat);
+
+  const opened = await requestAndSettle("play_card", { code: game.code, token: host.token, cardId: attack.id, targetId: cao.id });
+  assert.equal(opened.status, 200);
+  const dodged = await requestAndSettle("respond", { code: game.code, token: alice.token, cardId: dodge.id });
+  assert.equal(dodged.status, 200); assert.equal(dodged.data.room.currentAction.kind, "trigger");
+  const saved = JSON.parse(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`));
+  assert.deepEqual(saved.continuation.originalAttackCards.map((held) => held.id), [attack.id], "the persisted Axe decision names the committed Attack, never the Dodge");
+
+  const forced = await requestAndSettle("trigger", { code: game.code, token: host.token, providerId: "rock_cleaving_axe_attack_dodged", cardIds: [costOne.id, costTwo.id] });
+  assert.equal(forced.status, 200);
+  const dyingView = await state(game.code, alice.token);
+  assert.equal(dyingView.data.currentAction.kind, "dying", "the one-point Axe damage enters the real Peach rescue flow");
+  const dyingPending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`));
+  assert.deepEqual(dyingPending.continuation.dying.resumeTrigger?.damageCards?.map((held) => held.id), [attack.id], "the shared Dying continuation retains the original Attack material");
+  assert.equal((await request("skip_rescue", { code: game.code, token: host.token, windowId: dyingPending.windowId })).status, 200, "the earlier seat passes the shared rescue window");
+  const rescued = await requestAndSettle("give_peach", { code: game.code, token: alice.token, cardId: peach.id, windowId: dyingPending.windowId });
+  assert.equal(rescued.status, 200); assert.equal(rescued.data.room.players.find((player) => player.id === cao.id).hp, 1);
+  const caoView = await state(game.code, alice.token);
+  assert.equal(caoView.data.currentAction.triggerEvent, "damage_suffered", "a surviving Cao Cao resumes the ordinary post-damage choice after Peach rescue");
+  assert.ok(caoView.data.currentAction.triggerOptions.some((option) => option.effectId === "cao_cao_jianxiong"));
+  assert.deepEqual(JSON.parse(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`)).continuation.damageCards.map((held) => held.id), [attack.id], "the direct forced-damage path preserves the original Attack material through rescue");
+  const gained = await requestAndSettle("trigger", { code: game.code, token: alice.token, providerId: "cao_cao_jianxiong" });
+  assert.equal(gained.status, 200); assert.equal(gained.data.room.players.find((player) => player.id === cao.id).hp, 1);
+  assert.deepEqual(gained.data.room.myHand.filter((held) => held.id === attack.id).map((held) => held.id), [attack.id], "Treachery gains the actual Attack exactly once");
+  assert.ok(discardIds(game.code).includes(dodge.id)); assert.ok(discardIds(game.code).includes(costOne.id)); assert.ok(discardIds(game.code).includes(costTwo.id));
+  assert.equal(discardIds(game.code).includes(attack.id), false, "the gained Attack leaves Discard exactly once");
+  assert.equal(roomCardCount(game.code, attack.id), 1); assert.equal(roomCardCount(game.code, dodge.id), 1);
+  const observer = (await state(game.code, game.members[2].token)).data;
+  assert.equal(observer.timeline.some((event) => event.privateHandTransfer?.recipientId === cao.id), false, "other viewers do not receive Cao Cao's private Hand transfer");
+});
+
+test("Serpent Spear Attack keeps its two physical materials as Cao Cao's damage cards", { timeout: 30_000 }, async () => {
+  const game = await createHumanGame(); const [host, alice] = game.members;
+  const source = game.room.players.find((player) => player.name === "Host"); const cao = game.room.players.find((player) => player.name === "Alice");
+  assert.ok(source && cao);
+  sql(`UPDATE players SET hero='cao-cao' WHERE id=${quote(cao.id)}`);
+  const materialOne = card("Peach", "serpent-jianxiong-material-one"); const materialTwo = card("Dodge", "serpent-jianxiong-material-two");
+  setEquipment(source.id, { weapon: card("SerpentSpear", "serpent-jianxiong-weapon") });
+  setEquipment(cao.id, {}); setHand(source.id, [materialOne, materialTwo], 4, 4); setHand(cao.id, [], 4, 4); setTurn(game.code, source.seat);
+  const opened = await requestAndSettle("serpent_spear_attack", { code: game.code, token: host.token, cardIds: [materialOne.id, materialTwo.id], targetId: cao.id });
+  assert.equal(opened.status, 200); assert.equal(opened.data.room.currentAction.triggerEvent, "damage_suffered");
+  const caoDamageView = await state(game.code, alice.token);
+  assert.ok(caoDamageView.data.currentAction.triggerOptions.some((option) => option.effectId === "cao_cao_jianxiong"), "the damage owner receives the viewer-private Treachery option");
+  assert.deepEqual(JSON.parse(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`)).continuation.damageCards.map((held) => held.id), [materialOne.id, materialTwo.id]);
+  const gained = await requestAndSettle("trigger", { code: game.code, token: alice.token, providerId: "cao_cao_jianxiong" });
+  assert.equal(gained.status, 200);
+  assert.deepEqual(gained.data.room.myHand.map((held) => held.id).filter((id) => id === materialOne.id || id === materialTwo.id), [materialOne.id, materialTwo.id], "Treachery obtains the two real conversion materials, with no synthetic Attack card");
+  assert.equal(roomCardCount(game.code, materialOne.id), 1); assert.equal(roomCardCount(game.code, materialTwo.id), 1);
 });
 
 test("Sky Piercing Halberd expands a last-hand Attack to up to three ordered Dodge responses", { timeout: 30_000 }, async () => {
@@ -891,6 +1077,22 @@ test("Frost Sword prevents Attack damage only when its owner discards exactly tw
     { cardId: "peach-one", ownerId: alicePlayer.id, fromZone: "HAND", toZone: "DISCARD" },
     { cardId: "ferganasteed-frost-mount", ownerId: alicePlayer.id, fromZone: "EQUIPMENT", toZone: "DISCARD" },
   ]);
+  assert.equal(frostEvent.publicFact?.rootEventId, attack.data.room.timeline.find((event) => event.type === "card" && event.card?.id === "attack-attack")?.id,
+    "the Frost settlement stays linked to the committed Attack root");
+  assert.deepEqual(frostEvent.publicFact?.committedOutcome?.changes, [
+    { kind: "CARD_DISCARDED", playerId: alicePlayer.id, amount: 1, fromZone: "HAND", toZone: "DISCARD" },
+    { kind: "CARD_DISCARDED", playerId: alicePlayer.id, amount: 1, fromZone: "EQUIPMENT", toZone: "DISCARD" },
+  ], "the shared outcome contains only actual public discard counts and zones");
+  const frostOutcome = assertPublicOutcomeHasH4Owner(frost.data.room, frostEvent.id);
+  assert.equal(frostOutcome.narration.headline, `${hostPlayer.name} used [Frost Sword] to discard 2 cards from ${alicePlayer.name}.`);
+  assert.deepEqual(frostOutcome.owner, { eventId: frostEvent.id, owner: "PublicInteractionAnnouncementLayer" });
+  const frostNotices = frost.data.room.timeline.filter((event) => event.type === "message" && event.effectNotice
+    && event.message.includes("Frost Sword"));
+  assert.deepEqual(frostNotices, [],
+    `a proven Frost discard owns the public result without a separate prevention notice: ${JSON.stringify(frostNotices.map(({ id, message, effectNotice, publicFact, resolutionId, actorId }) => ({ id, message, effectNotice, publicFact, resolutionId, actorId })))}`);
+  assert.equal(frost.data.room.timeline.some((event) => event.type === "message"
+    && /optional reaction to prevent damage/i.test(event.message)), false,
+  "the committed discard event replaces prevention-led duplicate narration");
 
   setHand(hostPlayer.id, [card("Attack", "one-eligible-attack")], 4, 4); setHand(alicePlayer.id, [card("Peach", "one-eligible-target")], 4, 4); setEquipment(alicePlayer.id); setTurn(game.code, hostPlayer.seat);
   const oneEligibleAttack = await requestAndSettle("play_card", { code: game.code, token: host.token, cardId: "attack-one-eligible-attack", targetId: alicePlayer.id });
@@ -909,6 +1111,29 @@ test("Frost Sword prevents Attack damage only when its owner discards exactly tw
   assert.equal(judgementOnlyDamage.data.room.players.find((player) => player.id === alicePlayer.id).hp, 3, "Attack damage is dealt when only a Judgement card is present");
 
 
+});
+
+test("declining Kirin Bow keeps every Mount and continues Attack damage", async () => {
+  const game = await createHumanGame(); const [host, alice] = game.members; const [hostPlayer, alicePlayer] = game.room.players;
+  setEquipment(hostPlayer.id, { weapon: card("KirinBow", "skip-bow") }); setHand(hostPlayer.id, [card("Attack", "skip-attack", "♥")], 4, 4);
+  setEquipment(alicePlayer.id, { offensiveHorse: card("FerganaSteed", "skip-offensive"), defensiveHorse: card("Shadowrunner", "skip-defensive"), armor: card("NioShield", "skip-armor") });
+  setHand(alicePlayer.id, [card("Peach", "skip-hidden")], 4, 4); setTurn(game.code, hostPlayer.seat);
+  const attack = await request("play_card", { code: game.code, token: host.token, cardId: "attack-skip-attack", targetId: alicePlayer.id });
+  assert.equal(attack.status, 200);
+  const responsePassed = await requestAndSettle("decline_response", { code: game.code, token: alice.token });
+  assert.equal(responsePassed.status, 200, JSON.stringify(responsePassed.data));
+  const trigger = await state(game.code, host.token);
+  assert.equal(trigger.data.currentAction.kind, "trigger");
+  assert.equal(trigger.data.currentAction.actorId, hostPlayer.id);
+  assert.equal(trigger.data.currentAction.triggerOptions[0].effectId, "kirin_bow_damage_about_to_apply");
+  assert.ok(trigger.data.currentAction.legalActions.includes("decline_trigger"));
+
+  const skipped = await requestAndSettle("decline_trigger", { code: game.code, token: host.token });
+  assert.equal(skipped.status, 200, JSON.stringify(skipped.data));
+  const target = skipped.data.room.players.find((player) => player.id === alicePlayer.id);
+  assert.equal(target.hp, 3, "the original Attack damage proceeds after Skip");
+  assert.deepEqual(target.equipmentCards.map((item) => item.id).sort(), ["ferganasteed-skip-offensive", "nioshield-skip-armor", "shadowrunner-skip-defensive"].sort(), "Skip discards no target Equipment");
+  assert.equal(discardIds(game.code).some((id) => id === "ferganasteed-skip-offensive" || id === "shadowrunner-skip-defensive"), false);
 });
 
 test("Kirin Bow discards one damaged target Mount and then applies the Attack damage", async () => {
@@ -931,6 +1156,98 @@ test("Kirin Bow discards one damaged target Mount and then applies the Attack da
   const kirinEvent = resolved.data.room.timeline.find((event) => event.type === "cards" && event.cards.some((item) => item.id === "shadowrunner-defensive"));
   assert.deepEqual(kirinEvent.publicCardEffects?.[0]?.materials, [{ cardId: "shadowrunner-defensive", ownerId: alicePlayer.id, fromZone: "EQUIPMENT", toZone: "DISCARD" }]);
   assert.equal(kirinEvent.publicCardEffects?.[0]?.activationOwnerId, hostPlayer.id);
+  assert.deepEqual(kirinEvent.publicCardEffects?.[0]?.source, {
+    kind: "equipment", label: "Kirin Bow", providerId: "kirin_bow_damage_about_to_apply",
+  }, "Kirin Bow discard keeps the proven equipment source, not the Attack damage source");
+  assert.deepEqual(kirinEvent.publicZoneTransitions, [{
+    semantics: "PROVEN", visibility: "PUBLIC", eventId: kirinEvent.id, sourceEventId: kirinEvent.id,
+    rootEventId: attack.data.room.timeline.find((event) => event.type === "card" && event.card?.id === "attack-attack")?.id,
+    physicalCardId: "shadowrunner-defensive",
+    from: { zone: "EQUIPMENT", ownerId: alicePlayer.id, slot: "defensiveHorse" },
+    to: { zone: "DISCARD", ownerId: null },
+  }], "the real defensive Mount slot and causal Attack root are retained");
+  assert.deepEqual(kirinEvent.publicFact?.committedOutcome?.changes, [
+    { kind: "CARD_DISCARDED", playerId: alicePlayer.id, amount: 1, fromZone: "EQUIPMENT", toZone: "DISCARD" },
+  ], "only the committed Mount discard is attributed to Kirin Bow");
+  const observer = await state(game.code, alice.token);
+  const observerKirin = observer.data.timeline.find((event) => event.id === kirinEvent.id);
+  assert.deepEqual(observerKirin?.publicCardEffects?.[0]?.materials, kirinEvent.publicCardEffects[0].materials,
+    "the material owner receives the same public physical-card proof as the attacker");
+  assert.deepEqual(observerKirin?.publicFact?.committedOutcome?.changes, kirinEvent.publicFact.committedOutcome.changes,
+    "the material owner receives the same committed discard outcome fact");
+
+  const attackerFacts = [
+    ...resolved.data.room.presentationSnapshot.publicEventFacts,
+    ...(resolved.data.room.presentationSnapshot.retainedPublicEventFacts ?? []),
+  ];
+  const discardSettlement = normalizePublicDiscardSettlements({
+    timeline: resolved.data.room.timeline,
+    publicCardEffects: resolved.data.room.presentationSnapshot.publicCardEffects,
+    dismantleSettlements: [],
+    publicEventFacts: attackerFacts,
+  }).find((settlement) => settlement.eventId === kirinEvent.id);
+  assert.ok(discardSettlement, "the committed Kirin event becomes one shared discard settlement");
+  const discardCopy = publicDiscardSettlementCopyForFacts({
+    settlement: discardSettlement,
+    players: resolved.data.room.players,
+    publicEventFacts: attackerFacts,
+  });
+  assert.equal(discardCopy?.headline,
+    `${hostPlayer.name} used [Kirin Bow] to discard ${alicePlayer.name}’s [A♠ Shadowrunner].`,
+    "the Kirin H4 identifies the actual discarded Mount instead of attributing damage to the bow");
+  assert.equal(discardCopy?.cards?.[0]?.id, "shadowrunner-defensive");
+
+  const damageEvent = resolved.data.room.timeline.find((event) => event.publicFact?.committedOutcome?.changes
+    ?.some((change) => change.kind === "DAMAGE_APPLIED" && change.playerId === alicePlayer.id));
+  assert.ok(damageEvent, "the resumed Attack has its own committed damage event");
+  const damageH4 = assertPublicOutcomeHasH4Owner(resolved.data.room, damageEvent.id);
+  assert.equal(damageH4.fact.committedOutcome.source.label, "Attack");
+  assert.equal(damageH4.narration.headline,
+    `${hostPlayer.name} dealt 1 damage to ${alicePlayer.name} with [Attack].`,
+    "the following damage H4 names Attack, not Kirin Bow");
+  const combinedKirinH4 = derivePublicInteractionNarration({
+    snapshot: resolved.data.room.presentationSnapshot,
+    players: resolved.data.room.players,
+    rootEventId: damageH4.fact.rootEventId,
+    interactionId: damageH4.fact.identity.interactionId,
+    rootFrameId: damageH4.fact.identity.rootFrameId,
+    eventId: damageEvent.id,
+    liveKirinBowEffectEventId: kirinEvent.id,
+  });
+  assert.equal(combinedKirinH4?.headline,
+    `${hostPlayer.name} used [Kirin Bow] to discard ${alicePlayer.name}’s [A♠ Shadowrunner] and dealt 1 damage to ${alicePlayer.name} with [Attack].`,
+    "the still-live Kirin Frame owns the real discard and subsequent committed Attack damage together");
+
+  const observerFacts = [
+    ...observer.data.presentationSnapshot.publicEventFacts,
+    ...(observer.data.presentationSnapshot.retainedPublicEventFacts ?? []),
+  ];
+  const observerDamageH4 = assertPublicOutcomeHasH4Owner(observer.data, damageEvent.id);
+  assert.equal(observerDamageH4.narration.headline, damageH4.narration.headline,
+    "the observer sees the identical committed Attack damage copy");
+  const observerCombinedKirinH4 = derivePublicInteractionNarration({
+    snapshot: observer.data.presentationSnapshot,
+    players: observer.data.players,
+    rootEventId: observerDamageH4.fact.rootEventId,
+    interactionId: observerDamageH4.fact.identity.interactionId,
+    rootFrameId: observerDamageH4.fact.identity.rootFrameId,
+    eventId: damageEvent.id,
+    liveKirinBowEffectEventId: kirinEvent.id,
+  });
+  assert.equal(observerCombinedKirinH4?.headline, combinedKirinH4?.headline,
+    "all viewers receive the same combined Kirin and Attack result copy");
+  const observerDiscardSettlement = normalizePublicDiscardSettlements({
+    timeline: observer.data.timeline,
+    publicCardEffects: observer.data.presentationSnapshot.publicCardEffects,
+    dismantleSettlements: [],
+    publicEventFacts: observerFacts,
+  }).find((settlement) => settlement.eventId === kirinEvent.id);
+  assert.ok(observerDiscardSettlement, "the observer receives the same public Kirin discard settlement");
+  assert.equal(publicDiscardSettlementCopyForFacts({
+    settlement: observerDiscardSettlement,
+    players: observer.data.players,
+    publicEventFacts: observerFacts,
+  })?.headline, discardCopy?.headline, "all viewers share the same actual Mount H4");
 
 });
 
