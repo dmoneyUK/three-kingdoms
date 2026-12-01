@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Card } from "../../../game/model";
+import { publicH4CardFaceReference } from "../../../game/public-h4-copy";
 import type { CardRect, CompactPublicPlayerNames, JourneyCard, JourneyState, PublicCardDisplayAction } from "./contracts";
 import { cardRectsMatch, MOVE_DURATION_MS, REVEAL_CARD, STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS } from "./journey-utils";
 import { recordAttackDodgeUxTrace } from "../../attack-dodge-ux-trace";
@@ -155,6 +156,31 @@ export function AttackDodgeCardJourney({
   const announcementCopy = publicCardAnnouncementCopy(announcementAction, activeNotice, activeActorName, activeActorId, sourceName, targetName, compactPlayerNamesById, activeEventId);
   const committedFactCopy = publicCardCommittedFactCopy(announcementAction, announcementCopy);
   const negationNarration = action.publicNegationNarration;
+  const announcementEventId = negationNarration?.eventId ?? action.publicInteractionNarration?.eventId ?? activeEventId;
+  const resolvedResponseCopy = committedFactCopy.responseEventId === announcementEventId
+    && action.response?.eventId === announcementEventId && action.settlement?.eventId === announcementEventId
+    && action.settlement.outcome === "ATTACK_BLOCKED_BY_DODGE" && !action.settlement.exiting
+    && activeEventId === announcementEventId && activeActorId === action.response.actorId
+    ? {
+      eventId: announcementEventId,
+      message: committedFactCopy.message,
+      segments: committedFactCopy.segments,
+      compactMessage: committedFactCopy.compactMessage,
+      accessibleLabel: committedFactCopy.accessibleLabel,
+    }
+    : undefined;
+  const responseCopyEvidence = action.motion?.type === "attack-dodge" ? {
+    selectedEventId: activeEventId ?? null,
+    responseEventId: action.response?.eventId ?? null,
+    settlementEventId: action.settlement?.eventId ?? null,
+    counterReadEventId: null,
+    actorMatches: action.response ? activeActorId === action.response.actorId : false,
+    facePresent: Boolean(action.response?.cardFace?.id),
+    faceKindMatches: action.response?.cardFace?.kind === "Dodge",
+    faceValid: Boolean(action.response?.cardFace && publicH4CardFaceReference(action.response.cardFace)),
+    formatterBranch: committedFactCopy.responseEventId ? "attack-dodge-exact" as const : "fallback" as const,
+    markerMatches: Boolean(committedFactCopy.responseEventId && committedFactCopy.responseEventId === announcementEventId),
+  } : undefined;
   const announcementPhaseNotice = action.settlement || action.publicInteractionNarration || negationNarration ? undefined : action.phaseNotice;
   const announcement = committedFactCopy.message;
   const compactAnnouncement = committedFactCopy.compactMessage;
@@ -912,7 +938,7 @@ export function AttackDodgeCardJourney({
       />;
     })}
     <PublicCardAnnouncement
-      eventId={negationNarration?.eventId ?? action.publicInteractionNarration?.eventId ?? activeEventId}
+      eventId={announcementEventId}
       h4Owner="PublicCardDisplay"
       h4PublicSequence={negationNarration?.publicSequence ?? action.publicInteractionNarration?.publicSequence}
       publicSequenceForEvent={publicSequenceForEvent}
@@ -928,6 +954,8 @@ export function AttackDodgeCardJourney({
       segments={committedFactCopy.segments}
       compactMessage={compactAnnouncement}
       accessibleLabel={committedFactCopy.accessibleLabel}
+      resolvedResponseCopy={resolvedResponseCopy}
+      responseCopyEvidence={responseCopyEvidence}
       presentationNarration={negationNarration ? undefined : publicNarration}
       negationNarration={negationNarration}
       fallbackCardRect={journey.framePlacementUnavailable ? null : publicEffectFrameOwnsAnnouncementAnchor && journey.center && action.publicCardEffectFrame

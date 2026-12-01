@@ -985,14 +985,83 @@ async function assertExactPlayedCardH4Face(page, event, physicalCard, actorName)
   expect(cardName, `the Browser regression defines the canonical H4 name for ${physicalCard.kind}`).toBeTruthy();
   const expectedFace = `[${physicalCard.rank}${physicalCard.suit} ${cardName}]`;
   const h4 = page.locator(`[data-public-card-announcement-event-id="${event.id}"]`);
-  await expect(h4).toHaveCount(1, { timeout: 20_000 });
-  await expect(h4).toBeVisible();
-  const renderedCopy = h4.locator("b");
-  await expect(renderedCopy).toContainText(expectedFace);
-  await expect(renderedCopy).toContainText(actorName);
-  const visibleText = (await renderedCopy.innerText()).replace(/\s+/g, " ").trim();
-  expect(await renderedCopy.getAttribute("aria-label")).toBe(visibleText);
-  return visibleText;
+  try {
+    await expect(h4).toHaveCount(1, { timeout: 20_000 });
+    await expect(h4).toBeVisible();
+    const renderedCopy = h4.locator("b");
+    await expect(renderedCopy).toContainText(expectedFace);
+    await expect(renderedCopy).toContainText(actorName);
+    const visibleText = (await renderedCopy.innerText()).replace(/\s+/g, " ").trim();
+    expect(await renderedCopy.getAttribute("aria-label")).toBe(visibleText);
+    return visibleText;
+  } catch (error) {
+    const diagnostic = await page.evaluate((eventId) => {
+      const fingerprint = (value) => {
+        let hash = 2166136261;
+        for (let index = 0; index < value.length; index += 1) hash = Math.imul(hash ^ value.charCodeAt(index), 16777619);
+        return (hash >>> 0).toString(16).padStart(8, "0");
+      };
+      const copies = [...document.querySelectorAll("[data-public-card-announcement='true']")];
+      const exactCopies = copies.filter((copy) => copy.getAttribute("data-public-card-announcement-event-id") === eventId);
+      const trace = JSON.parse(sessionStorage.getItem("wtk.game-ux-trace.document.v2") ?? "null");
+      const traceRows = (trace?.entries ?? []).filter((entry) => entry.stage === "h4-public-announcement-placement"
+        && (entry.data?.responseCopyEvidence?.selectedEventId === eventId
+          || entry.data?.responseCopyEvidence?.responseEventId === eventId
+          || entry.data?.h4EventCopyKey?.includes(eventId)));
+      return {
+        expectedEventId: eventId,
+        selectedActionEventId: exactCopies[0]?.getAttribute("data-public-card-copy-selected-event-id") ?? null,
+        responseEventId: exactCopies[0]?.getAttribute("data-public-card-copy-response-event-id") ?? null,
+        settlementEventId: exactCopies[0]?.getAttribute("data-public-card-copy-settlement-event-id") ?? null,
+        counterReadEventId: exactCopies[0]?.getAttribute("data-public-card-copy-counter-read-event-id") ?? null,
+        actorMatches: exactCopies[0]?.getAttribute("data-public-card-copy-actor-matches") ?? null,
+        facePresent: exactCopies[0]?.getAttribute("data-public-card-copy-face-present") ?? null,
+        faceKindMatches: exactCopies[0]?.getAttribute("data-public-card-copy-face-kind-matches") ?? null,
+        faceValid: exactCopies[0]?.getAttribute("data-public-card-copy-face-valid") ?? null,
+        formatterBranch: exactCopies[0]?.getAttribute("data-public-card-copy-formatter-branch") ?? null,
+        markerMatches: exactCopies[0]?.getAttribute("data-public-card-copy-marker-matches") ?? null,
+        narration: exactCopies[0] ? {
+          eventId: exactCopies[0].getAttribute("data-public-card-announcement-event-id"),
+          latestCommittedEventId: exactCopies[0].getAttribute("data-public-negation-latest-event-id"),
+          phase: exactCopies[0].getAttribute("data-public-negation-phase"),
+          effectState: exactCopies[0].getAttribute("data-public-negation-effect-state"),
+        } : null,
+        chosenCopy: exactCopies.slice(0, 2).map((copy) => ({
+          owner: copy.getAttribute("data-public-h4-owner"),
+          eventId: copy.getAttribute("data-public-card-announcement-event-id"),
+          delivery: copy.getAttribute("data-public-card-announcement-delivery"),
+          visible: copy.isConnected && copy.getClientRects().length > 0 && getComputedStyle(copy).visibility !== "hidden",
+          copySource: copy.getAttribute("data-public-card-copy-source"),
+          responseCopyStatus: copy.getAttribute("data-public-card-response-copy-status"),
+          inputFingerprint: copy.getAttribute("data-public-card-copy-input-fingerprint"),
+          narrationFingerprint: copy.getAttribute("data-public-card-copy-narration-fingerprint"),
+          resolvedFingerprint: copy.getAttribute("data-public-card-copy-resolved-fingerprint"),
+          renderedFingerprint: copy.getAttribute("data-public-card-copy-rendered-fingerprint"),
+          measuredFingerprint: copy.getAttribute("data-public-card-copy-measured-fingerprint"),
+          visibleTextFingerprint: fingerprint(copy.querySelector("b")?.innerText ?? ""),
+        })),
+        h4Owners: copies.slice(0, 8).map((copy) => ({
+          eventId: copy.getAttribute("data-public-card-announcement-event-id"),
+          owner: copy.getAttribute("data-public-h4-owner"),
+          visible: copy.isConnected && copy.getClientRects().length > 0 && getComputedStyle(copy).visibility !== "hidden",
+        })),
+        trace: traceRows.slice(-4).map((entry) => ({
+          eventId: entry.data?.responseCopyEvidence?.selectedEventId
+            ?? entry.data?.responseCopyEvidence?.responseEventId ?? null,
+          responseCopyEvidence: entry.data?.responseCopyEvidence ?? null,
+          narrationEventMatches: entry.data?.narrationEventMatches ?? null,
+          narrationLatestCommittedMatches: entry.data?.narrationLatestCommittedMatches ?? null,
+          copySource: entry.data?.h4CopySource ?? null,
+          responseCopyStatus: entry.data?.responseCopyStatus ?? null,
+          inputFingerprint: entry.data?.h4InputTextVersion ?? null,
+          narrationFingerprint: entry.data?.h4NarrationTextVersion ?? null,
+          resolvedFingerprint: entry.data?.h4ResolvedTextVersion ?? null,
+          renderedFingerprint: entry.data?.h4TextVersion ?? null,
+        })),
+      };
+    }, event.id);
+    throw new Error(`Exact physical H4 copy failed with first-divergence evidence: ${JSON.stringify(diagnostic)}; ${error.message}`);
+  }
 }
 
 async function postAcceptedAction(request, room, player, action) {

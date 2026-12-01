@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Card } from "../../../game/model";
+import { publicH4CardFaceReference } from "../../../game/public-h4-copy";
 import { publicStageJourneyPhaseReady, publicStageJourneyTargetReady, publicStageRevealCanRetire, publicStageVisibleHoldCanComplete, checkpointPublicStageVisibleHold } from "../../../game/public-stage-layout";
 import { parkedCardSize } from "../../public-upper-anchor";
 import type { CardRect, CompactPublicPlayerNames, JourneyCard, PublicCardDisplayAction, PublicCardDisplayMotion, PublicCardDisplayResponseNode, SeatHistoryCardParkingOptions } from "./contracts";
@@ -1572,6 +1573,37 @@ export function SingleTargetCardJourney({
   const dismantleFaceCopy = committedFactCopy.dismantleCardFace;
   const displayedAnnouncementEventId = dismantleFaceCopy?.settlementEventId
     ?? negationNarration?.eventId ?? action.publicInteractionNarration?.eventId ?? announcementEventId;
+  const markedResponseId = committedFactCopy.responseEventId;
+  const matchedCurrentResponseNodes = markedResponseId
+    ? action.responses?.filter((response) => response.eventId === markedResponseId) ?? []
+    : [];
+  const matchedCurrentResponse = matchedCurrentResponseNodes.length === 1 ? matchedCurrentResponseNodes[0] : null;
+  const resolvedResponseCopy = markedResponseId && !dismantleFaceCopy
+    && markedResponseId === displayedAnnouncementEventId
+    && action.publicCounterRead?.eventId === markedResponseId && !action.publicCounterRead.exiting
+    && currentCard?.eventId === markedResponseId && matchedCurrentResponse
+    && currentCard.actorId === matchedCurrentResponse.actorId
+    && currentCard.cardFace.id === matchedCurrentResponse.cardFace?.id
+    ? {
+      eventId: markedResponseId!,
+      message: committedFactCopy.message,
+      segments: committedFactCopy.segments,
+      compactMessage: committedFactCopy.compactMessage,
+      accessibleLabel: committedFactCopy.accessibleLabel,
+    }
+    : undefined;
+  const responseCopyEvidence = action.publicCounterRead ? {
+    selectedEventId: currentCard?.eventId ?? announcementEventId,
+    responseEventId: matchedCurrentResponse?.eventId ?? null,
+    settlementEventId: action.settlement?.eventId ?? null,
+    counterReadEventId: action.publicCounterRead.eventId,
+    actorMatches: matchedCurrentResponse ? currentCard?.actorId === matchedCurrentResponse.actorId : false,
+    facePresent: Boolean(matchedCurrentResponse?.cardFace?.id),
+    faceKindMatches: matchedCurrentResponse?.cardFace?.kind === "Negation",
+    faceValid: Boolean(matchedCurrentResponse?.cardFace && publicH4CardFaceReference(matchedCurrentResponse.cardFace)),
+    formatterBranch: committedFactCopy.responseEventId ? "negation-proof-copy" as const : "fallback" as const,
+    markerMatches: Boolean(committedFactCopy.responseEventId && committedFactCopy.responseEventId === displayedAnnouncementEventId),
+  } : undefined;
   const announcement = committedFactCopy.message;
   const compactAnnouncement = committedFactCopy.compactMessage;
   useEffect(() => {
@@ -1733,6 +1765,8 @@ export function SingleTargetCardJourney({
       segments={committedFactCopy.segments}
       compactMessage={compactAnnouncement}
       accessibleLabel={committedFactCopy.accessibleLabel}
+      resolvedResponseCopy={resolvedResponseCopy}
+      responseCopyEvidence={responseCopyEvidence}
       dismantleCardFace={dismantleFaceCopy}
       supportingMessage={dismantleFaceCopy || !negationNarrationOwnsCopy ? undefined : negationNarration?.supportingMessage}
       compactSupportingMessage={dismantleFaceCopy || !negationNarrationOwnsCopy ? undefined : negationNarration?.compactSupportingMessage}

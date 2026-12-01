@@ -1,12 +1,66 @@
 import { CARD_DEFINITIONS } from "../../../game/cards";
-import { publicH4CardFaceReference, publicH4CardKindReference } from "../../../game/public-h4-copy";
-import { CARD_KINDS, type CardKind } from "../../../game/model";
+import { publicH4CardFaceReference, publicH4CardKindReference, publicH4Copy, type PublicH4Segment } from "../../../game/public-h4-copy";
+import { CARD_KINDS, type Card, type CardKind } from "../../../game/model";
 import type { PresentationSnapshot } from "../../../game/presentation-snapshot";
 import type { GameEvent } from "../../room-session/room-contracts";
 
 type PublicCardFact = PresentationSnapshot["publicEventFacts"][number];
 type TimelineCard = NonNullable<Extract<GameEvent, { type: "card" }>["card"]>;
 type PublicTimelineEvent = GameEvent & { publicSequence?: number };
+
+export type PublicNegationResponseCopyInput = {
+  response: { actorId: string; actorName: string; cardFace: Card };
+  countered: {
+    actorId: string;
+    actorName: string;
+    cardFace: Card;
+    effectiveKind: CardKind;
+    /** Only supplied from the already verified Ambushment/Captivating proof. */
+    conversionMaterial?: Card;
+    /** Existing one-based Negation chain ordinal for a prior response node. */
+    ordinal?: number;
+  };
+};
+
+/**
+ * Formats a Negation response only from the current, already validated chain
+ * node and its exact root/prior-node counter target. The caller owns proof
+ * validation; this helper refuses invalid physical faces and mismatched
+ * conversion material before creating verified player spans.
+ */
+export function publicNegationResponseCopy(input: PublicNegationResponseCopyInput): {
+  message: string;
+  segments: readonly PublicH4Segment[];
+} | null {
+  const { response, countered } = input;
+  const responseFace = response.cardFace;
+  const counterFace = countered.conversionMaterial ?? countered.cardFace;
+  if (!response.actorId.trim() || !response.actorName.trim() || !responseFace.id.trim()
+    || responseFace.kind !== "Negation" || !countered.actorId.trim() || !countered.actorName.trim()
+    || !countered.cardFace.id.trim()
+    || countered.ordinal !== undefined && (!Number.isSafeInteger(countered.ordinal) || countered.ordinal < 1)) return null;
+  if (countered.conversionMaterial) {
+    if (countered.conversionMaterial.id !== countered.cardFace.id
+      || countered.conversionMaterial.kind !== countered.cardFace.kind
+      || countered.conversionMaterial.rank !== countered.cardFace.rank
+      || countered.conversionMaterial.suit !== countered.cardFace.suit) return null;
+  } else if (countered.cardFace.kind !== countered.effectiveKind) return null;
+
+  const responseReference = publicH4CardFaceReference(responseFace);
+  const counterReference = publicH4CardFaceReference(counterFace);
+  if (!responseReference || !counterReference) return null;
+  const counteredParts: (string | { id: string; name: string })[] = [
+    { id: countered.actorId, name: countered.actorName.trim() }, "'s ", counterReference,
+  ];
+  if (countered.conversionMaterial) counteredParts.push(" as ", publicH4CardKindReference(countered.effectiveKind));
+  else if (countered.cardFace.kind !== countered.effectiveKind) return null;
+  if (countered.ordinal !== undefined) counteredParts.push(` ${countered.ordinal}`);
+  const copy = publicH4Copy([
+    { id: response.actorId, name: response.actorName.trim() }, " played ", responseReference,
+    " to counter ", ...counteredParts, ".",
+  ]);
+  return { message: copy.message, segments: copy.segments };
+}
 
 const PUBLIC_CONVERSION_IDS = new Set([
   "guan_yu_red_card_attack",

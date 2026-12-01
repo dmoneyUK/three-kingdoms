@@ -227,6 +227,7 @@ function publicTargetCardSettlementAccessibleLabel(
 type DisplayedPublicCardAnnouncement = {
   message: string;
   segments?: readonly PublicH4Segment[];
+  compactMessage?: string;
   supporting: string;
   eventId: string;
   latestCommittedEventId?: string;
@@ -235,6 +236,12 @@ type DisplayedPublicCardAnnouncement = {
   rootEffectState?: PublicNegationNarration["rootEffectState"];
   accessibleLabel?: string;
   dismantleCardFace?: PublicDismantleCardFaceCopy;
+  copySource: "resolved-response" | "narration" | "message";
+  responseCopyStatus: "absent" | "matched" | "event-mismatch" | "narration-event-mismatch" | "newer-narration" | "special-owner";
+  inputMessageFingerprint: string;
+  narrationMessageFingerprint: string;
+  resolvedMessageFingerprint: string;
+  responseCopyEvidence?: PublicCardAnnouncementResponseCopyEvidence;
 };
 
 export type PublicDismantleCardFaceCopy = {
@@ -278,6 +285,108 @@ function verifiedAnnouncementSegments(
 ) {
   return matchingPublicH4Segments(message, narrationSegments)
     ?? matchingPublicH4Segments(message, suppliedSegments);
+}
+
+export type PublicCardAnnouncementResolvedResponseCopy = {
+  eventId: string;
+  message: string;
+  segments?: readonly PublicH4Segment[];
+  compactMessage?: string;
+  accessibleLabel?: string;
+};
+
+/** Bounded, identity-only evidence used by the existing opt-in UX trace. */
+export type PublicCardAnnouncementResponseCopyEvidence = {
+  selectedEventId: string | null;
+  responseEventId: string | null;
+  settlementEventId: string | null;
+  counterReadEventId: string | null;
+  actorMatches: boolean | null;
+  facePresent: boolean;
+  faceKindMatches: boolean;
+  faceValid: boolean;
+  formatterBranch: "attack-dodge-exact" | "negation-proof-copy" | "fallback";
+  markerMatches: boolean;
+};
+
+type PublicCardAnnouncementRenderCopyInput = {
+  eventId: string;
+  message: string;
+  segments?: readonly PublicH4Segment[];
+  compactMessage?: string;
+  accessibleLabel?: string;
+  dismantleCardFace?: PublicDismantleCardFaceCopy;
+  supportingMessage?: string;
+  compactSupportingMessage?: string;
+  presentationNarration?: PublicNegationNarration | PublicInteractionNarration;
+  negationNarration?: PublicNegationNarration;
+  resolvedResponseCopy?: PublicCardAnnouncementResolvedResponseCopy;
+  responseCopyEvidence?: PublicCardAnnouncementResponseCopyEvidence;
+};
+
+/** One copy selector is shared by H4 initialization, placement measurement and updates. */
+export function resolvePublicCardAnnouncementRenderCopy(
+  input: PublicCardAnnouncementRenderCopyInput,
+): DisplayedPublicCardAnnouncement {
+  const narration = input.presentationNarration ?? input.negationNarration;
+  const responseCopy = input.resolvedResponseCopy;
+  let responseCopyStatus: DisplayedPublicCardAnnouncement["responseCopyStatus"] = "absent";
+  if (responseCopy) {
+    if (responseCopy.eventId !== input.eventId) responseCopyStatus = "event-mismatch";
+    else if (input.dismantleCardFace) responseCopyStatus = "special-owner";
+    else if (narration?.eventId && narration.eventId !== input.eventId) responseCopyStatus = "narration-event-mismatch";
+    else if (narration?.latestCommittedEventId && narration.latestCommittedEventId !== input.eventId) responseCopyStatus = "newer-narration";
+    else responseCopyStatus = "matched";
+  }
+  const useResponseCopy = responseCopyStatus === "matched" && responseCopy !== undefined;
+  const message = useResponseCopy ? responseCopy.message : narration?.headline ?? input.message;
+  const segments = useResponseCopy
+    ? matchingPublicH4Segments(message, responseCopy.segments)
+    : verifiedAnnouncementSegments(message, narration?.headlineSegments, input.segments);
+  return {
+    message,
+    segments,
+    compactMessage: useResponseCopy
+      ? responseCopy.compactMessage
+      : narration?.compactHeadline ?? input.compactMessage,
+    supporting: narration?.supportingMessage ?? input.supportingMessage ?? "",
+    eventId: narration?.eventId ?? input.eventId,
+    latestCommittedEventId: narration?.latestCommittedEventId,
+    checkpointId: narration?.checkpointId,
+    phase: narration?.phase,
+    rootEffectState: narration?.rootEffectState,
+    accessibleLabel: useResponseCopy
+      ? responseCopy.accessibleLabel ?? responseCopy.message
+      : narration?.accessibleLabel ?? input.accessibleLabel,
+    dismantleCardFace: input.dismantleCardFace,
+    copySource: useResponseCopy ? "resolved-response" : narration ? "narration" : "message",
+    responseCopyStatus,
+    inputMessageFingerprint: publicAnnouncementTraceHash(input.message),
+    narrationMessageFingerprint: publicAnnouncementTraceHash(narration?.headline ?? input.message),
+    resolvedMessageFingerprint: publicAnnouncementTraceHash(message),
+    responseCopyEvidence: input.responseCopyEvidence,
+  };
+}
+
+export type PublicAnnouncementMeasurementOption = {
+  message: string;
+  supporting: string;
+  compact: false;
+  segments?: readonly PublicH4Segment[];
+  dismantleCardFace?: PublicDismantleCardFaceCopy;
+};
+
+/** The actual placement candidate is a projection of the already selected H4 copy. */
+export function publicAnnouncementMeasurementOption(
+  copy: Pick<DisplayedPublicCardAnnouncement, "message" | "supporting" | "segments" | "dismantleCardFace">,
+): PublicAnnouncementMeasurementOption {
+  return {
+    message: copy.message,
+    supporting: copy.supporting,
+    compact: false,
+    segments: copy.segments,
+    dismantleCardFace: copy.dismantleCardFace,
+  };
 }
 
 type PublicCardAnnouncementCopy = {
@@ -428,7 +537,6 @@ function directRootOpeningCardFaceCopy(
 
 function directAttackDodgeResponseCardFaceCopy(
   action: PublicCardDisplayAction,
-  notice: string,
   actorName: string | null,
   actorId: string,
   sourceName: string | null,
@@ -438,16 +546,18 @@ function directAttackDodgeResponseCardFaceCopy(
   const response = action.response;
   if (action.motion?.type !== "attack-dodge" || action.cardKind !== "Attack"
     || action.settlement?.outcome !== "ATTACK_BLOCKED_BY_DODGE"
-    || !response || !eventId || eventId !== response.eventId
+    || !action.rootEventId || !response || !eventId || eventId !== response.eventId
+    || action.rootEventId === eventId || action.settlement.eventId !== response.eventId
+    || action.settlement.exiting || action.settlement.publicOutcomeMessage
     || response.actorId !== actorId
     || !actorName?.trim() || actorName.trim() !== response.actorName.trim()
     || response.semanticAction !== "DODGE" || response.semanticLabel
     || !response.cardFace?.id || response.cardFace.kind !== "Dodge"
-    || !action.sourceId || !sourceName?.trim()) return null;
+    || !action.sourceId || action.sourceId === response.actorId || !sourceName?.trim()
+    || action.publicCardEffectFrame && action.publicCardEffectFrame.eventId !== eventId) return null;
 
   const narration = action.publicInteractionNarration;
   if (narration?.eventId === eventId && narration.actorId && narration.actorId !== response.actorId) return null;
-  const candidate = narration?.eventId === eventId ? narration.headline : notice;
   const faceReference = publicH4CardFaceReference(response.cardFace);
   if (!faceReference) return null;
 
@@ -455,19 +565,14 @@ function directAttackDodgeResponseCardFaceCopy(
   const source = { id: action.sourceId, name: sourceName.trim() };
   const target = action.targetId && targetName?.trim()
     ? { id: action.targetId, name: targetName.trim() } : null;
-  const variants = [
-    {
-      generic: publicH4Copy([actor, " played ", publicH4CardKindReference("Dodge"), " against ", source, "'s ", publicH4CardKindReference("Attack"), "."]),
-      exact: publicH4Copy([actor, " played ", faceReference, " against ", source, "'s ", publicH4CardKindReference("Attack"), "."]),
-    },
-    ...(target ? [{
-      generic: publicH4Copy([actor, " played ", publicH4CardKindReference("Dodge"), " against ", source, "'s ", publicH4CardKindReference("Attack"), " on ", target, "."]),
-      exact: publicH4Copy([actor, " played ", faceReference, " against ", source, "'s ", publicH4CardKindReference("Attack"), " on ", target, "."]),
-    }] : []),
-  ];
-  const matching = variants.filter((variant) => variant.generic.message === candidate);
-  if (matching.length !== 1) return null;
-  const copy = matching[0]!.exact;
+  const ordinaryPhysicalRootAttack = action.cardFace?.id && action.cardFace.kind === "Attack"
+    && action.cardKind === action.cardFace.kind && !response.semanticLabel && !action.publicCardEffectFrame
+    ? publicH4CardFaceReference(action.cardFace) : null;
+  const rootReference = ordinaryPhysicalRootAttack ?? publicH4CardKindReference("Attack");
+  const copy = publicH4Copy([
+    actor, " played ", faceReference, " against ", source, "'s ", rootReference,
+    ...(target ? [" on ", target] : []), ".",
+  ]);
   return {
     responseEventId: eventId,
     message: copy.message,
@@ -549,8 +654,16 @@ export function publicCardAnnouncementCopy(
       accessibleLabel: blockedAttackCopy.message,
     };
   }
+  if (action.settlement?.outcome === "ATTACK_BLOCKED_BY_DODGE"
+    && action.settlement.eventId === eventId && action.settlement.publicOutcomeMessage) {
+    return {
+      message: action.settlement.publicOutcomeMessage,
+      compactMessage: action.settlement.publicOutcomeMessage,
+      accessibleLabel: action.settlement.publicOutcomeMessage,
+    };
+  }
   const exactDodgeResponse = directAttackDodgeResponseCardFaceCopy(
-    action, notice, actorName, actorId, sourceName, targetName, eventId,
+    action, actorName, actorId, sourceName, targetName, eventId,
   );
   if (exactDodgeResponse) return exactDodgeResponse;
   const exactNegationResponse = directNegationResponseCardFaceCopy(action, notice, actorName, actorId, eventId);
@@ -664,8 +777,13 @@ export function publicCardCommittedFactCopy(
   const narration = action.publicNegationNarration;
   const negationNarrationOwnsCopy = publicNegationNarrationOwnsCopy(action);
   const markedResponse = copy.responseEventId;
-  const isExactAttackDodgeResponse = Boolean(markedResponse && action.response?.eventId === markedResponse
-    && action.response.semanticAction === "DODGE" && action.response.cardFace?.kind === "Dodge");
+  const isExactAttackDodgeResponse = Boolean(markedResponse && action.motion?.type === "attack-dodge"
+    && action.response?.eventId === markedResponse && action.settlement?.eventId === markedResponse
+    && action.settlement.outcome === "ATTACK_BLOCKED_BY_DODGE" && !action.settlement.exiting
+    && action.response.actorId && action.response.actorId !== action.sourceId
+    && action.response.semanticAction === "DODGE" && !action.response.semanticLabel
+    && action.response.cardFace?.id && action.response.cardFace.kind === "Dodge"
+    && publicH4CardFaceReference(action.response.cardFace));
   const matchingNegationResponses = markedResponse
     ? action.responses?.filter((response) => response.eventId === markedResponse) ?? []
     : [];
@@ -673,46 +791,7 @@ export function publicCardCommittedFactCopy(
     && !action.publicCounterRead.exiting && matchingNegationResponses.length === 1
     && matchingNegationResponses[0]!.cardFace?.kind === "Negation"
     && matchingNegationResponses[0]!.publicNotice === copy.message);
-  if (isExactAttackDodgeResponse) return copy;
-  if (isExactNegationResponse) {
-    const currentRootNarration = narration && action.rootEventId
-      && narration.eventId === action.rootEventId
-      && narration.phase === "WINDOW_OPEN"
-      && narration.rootEffectState === "ACTIVE"
-      && (!narration.latestCommittedEventId || narration.latestCommittedEventId === action.rootEventId)
-      && matchingPublicH4Segments(narration.headline, narration.headlineSegments)
-      ? narration : null;
-    const rootPlayers = currentRootNarration?.headlineSegments?.filter((segment) => segment.kind === "player") ?? [];
-    const source = rootPlayers[0];
-    const target = rootPlayers.length === 2 && rootPlayers[1]?.playerId === action.targetId
-      ? rootPlayers[1].text : null;
-    const exactRootOpening = currentRootNarration && source?.playerId === action.sourceId
-      ? directRootOpeningCardFaceCopy(action, currentRootNarration.headline, source.text, target,
-        action.sourceId, currentRootNarration.eventId)
-      : null;
-    const rootSegments = exactRootOpening?.segments
-      ? matchingPublicH4Segments(exactRootOpening.message, exactRootOpening.segments)
-      : undefined;
-    const responseSegments = matchingPublicH4Segments(copy.message, copy.segments);
-    if (exactRootOpening && rootSegments && responseSegments) {
-      const message = `${exactRootOpening.message} ${copy.message}`;
-      const segments: PublicH4Segment[] = [
-        ...rootSegments,
-        { kind: "text", text: " " },
-        ...responseSegments,
-      ];
-      if (matchingPublicH4Segments(message, segments)) {
-        return {
-          ...copy,
-          message,
-          segments,
-          compactMessage: message,
-          accessibleLabel: message,
-        };
-      }
-    }
-    return copy;
-  }
+  if (isExactAttackDodgeResponse || isExactNegationResponse) return copy;
   const normalize = (message: string | undefined) => message?.trim()
     .replace(/\.\s+Play Dodge or Skip\.$/i, ".")
     .replace(/\.\s+(Resolved:)/i, "; $1")
@@ -994,6 +1073,8 @@ export function PublicCardAnnouncement({
   compactSupportingMessage,
   presentationNarration,
   negationNarration,
+  resolvedResponseCopy,
+  responseCopyEvidence,
   pendingVisibleHoldPolicy,
   fallbackCardRect,
   phaseNotice,
@@ -1032,6 +1113,8 @@ export function PublicCardAnnouncement({
   compactSupportingMessage?: string;
   presentationNarration?: PublicNegationNarration | PublicInteractionNarration;
   negationNarration?: PublicNegationNarration;
+  resolvedResponseCopy?: PublicCardAnnouncementResolvedResponseCopy;
+  responseCopyEvidence?: PublicCardAnnouncementResponseCopyEvidence;
   pendingVisibleHoldPolicy?: PublicStageVisibleHoldPolicy | null;
   fallbackCardRect: CardRect | null;
   phaseNotice?: string;
@@ -1074,20 +1157,12 @@ export function PublicCardAnnouncement({
   const placementFailureRef = useRef<{ identity: string; layoutEpoch: string; startedAt: number } | null>(null);
   const copyLifecycleRef = useRef<PublicAnnouncementCopyLifecycle>({ eventCopyKey: "", stage: "UNSEEN" });
   const lastGeometryKeyRef = useRef("");
-  const initialNarration = presentationNarration ?? negationNarration;
-  const initialMessage = initialNarration?.headline ?? message;
-  const [displayedCopy, setDisplayedCopy] = useState<DisplayedPublicCardAnnouncement>(() => ({
-    message: initialMessage,
-    supporting: presentationNarration?.supportingMessage ?? negationNarration?.supportingMessage ?? supportingMessage ?? "",
-    eventId: presentationNarration?.eventId ?? negationNarration?.eventId ?? eventId,
-    latestCommittedEventId: presentationNarration?.latestCommittedEventId ?? negationNarration?.latestCommittedEventId,
-    checkpointId: presentationNarration?.checkpointId ?? negationNarration?.checkpointId,
-    phase: presentationNarration?.phase ?? negationNarration?.phase,
-    rootEffectState: presentationNarration?.rootEffectState ?? negationNarration?.rootEffectState,
-    accessibleLabel: accessibleLabel ?? presentationNarration?.accessibleLabel ?? negationNarration?.accessibleLabel,
-    dismantleCardFace,
-    segments: verifiedAnnouncementSegments(initialMessage, initialNarration?.headlineSegments, segments),
-  }));
+  const initialDisplayedCopy = resolvePublicCardAnnouncementRenderCopy({
+    eventId, message, segments, compactMessage, accessibleLabel, dismantleCardFace,
+    supportingMessage, compactSupportingMessage, presentationNarration, negationNarration, resolvedResponseCopy,
+    responseCopyEvidence,
+  });
+  const [displayedCopy, setDisplayedCopy] = useState<DisplayedPublicCardAnnouncement>(() => initialDisplayedCopy);
   const displayedCopyRef = useRef(displayedCopy);
   useLayoutEffect(() => () => {
     copyLifecycleRef.current = transitionPublicAnnouncementCopyLifecycle(copyLifecycleRef.current, null);
@@ -1106,7 +1181,8 @@ export function PublicCardAnnouncement({
   const latestInputs = {
     eventId, anchorEventId, eventCopyKey, announcementIdentity, geometryKey, copyLifecycleStage, placementKey, viewerLayoutKey,
     phase, heading, message, compactMessage, accessibleLabel, dismantleCardFace, segments, supportingMessage, compactSupportingMessage,
-    presentationNarration, negationNarration, fallbackCardRect: stableFallbackCardRect, phaseNotice, outcome, negationWaiting,
+    presentationNarration, negationNarration, resolvedResponseCopy, responseCopyEvidence,
+    fallbackCardRect: stableFallbackCardRect, phaseNotice, outcome, negationWaiting,
     pendingVisibleHoldPolicy,
     stableCenterAnchor, keepCenterAnchorClear, stableHarvestAnchor, ignoreJourneyLayoutPending, clearCenterAnchorWhenParked,
     viewerGeometryReady, preferredVerticalMode, privateDrawAware, protectFirstParkedMiniature,
@@ -1128,11 +1204,12 @@ export function PublicCardAnnouncement({
     const current = latestInputsRef.current;
     const identity = current.announcementIdentity;
     const narration = current.presentationNarration ?? current.negationNarration;
+    const renderCopy = resolvePublicCardAnnouncementRenderCopy(current);
     const isH4 = Boolean(narration || current.negationWaiting
       || current.phaseNotice?.toUpperCase().includes("NEGATION")
       || ["NEGATION", "NEGATION_SETTLEMENT", "DUEL_EXCHANGE"].includes(identity?.semanticOwner ?? ""));
     if (!isH4) return;
-    const text = input.text ?? narration?.headline ?? current.message;
+    const text = input.text ?? renderCopy.message;
     const geometryEpoch = input.geometryEpoch;
     const data = {
       presentationStage: identity?.presentationStage ?? narration?.phase ?? null,
@@ -1141,6 +1218,15 @@ export function PublicCardAnnouncement({
       h4SemanticOwner: identity?.semanticOwner ?? narration?.phase ?? null,
       h4EventCopyKey: current.eventCopyKey,
       h4TextVersion: publicAnnouncementTraceHash(text),
+      h4CopySource: renderCopy.copySource,
+      responseCopyStatus: renderCopy.responseCopyStatus,
+      h4InputTextVersion: renderCopy.inputMessageFingerprint,
+      h4NarrationTextVersion: renderCopy.narrationMessageFingerprint,
+      h4ResolvedTextVersion: renderCopy.resolvedMessageFingerprint,
+      responseCopyEvidence: renderCopy.responseCopyEvidence ?? null,
+      narrationEventMatches: !narration?.eventId || narration.eventId === current.eventId,
+      narrationLatestCommittedMatches: !narration?.latestCommittedEventId
+        || narration.latestCommittedEventId === current.eventId,
       h4Compact: input.compact,
       h4Rect: input.rect ? {
         left: Math.round(input.rect.left * 2) / 2,
@@ -1236,6 +1322,7 @@ export function PublicCardAnnouncement({
     const commitDisplayedCopy = (next: DisplayedPublicCardAnnouncement) => {
       const previous = displayedCopyRef.current!;
       if (previous.message === next.message
+        && previous.compactMessage === next.compactMessage
         && previous.supporting === next.supporting
         && previous.eventId === next.eventId
         && previous.latestCommittedEventId === next.latestCommittedEventId
@@ -1243,6 +1330,12 @@ export function PublicCardAnnouncement({
         && previous.phase === next.phase
         && previous.rootEffectState === next.rootEffectState
         && previous.accessibleLabel === next.accessibleLabel
+        && previous.copySource === next.copySource
+        && previous.responseCopyStatus === next.responseCopyStatus
+        && previous.inputMessageFingerprint === next.inputMessageFingerprint
+        && previous.narrationMessageFingerprint === next.narrationMessageFingerprint
+        && previous.resolvedMessageFingerprint === next.resolvedMessageFingerprint
+        && JSON.stringify(previous.responseCopyEvidence) === JSON.stringify(next.responseCopyEvidence)
         && JSON.stringify(previous.segments) === JSON.stringify(next.segments)
         && JSON.stringify(previous.dismantleCardFace) === JSON.stringify(next.dismantleCardFace)) return;
       displayedCopyRef.current = next;
@@ -1296,39 +1389,23 @@ export function PublicCardAnnouncement({
       const eventChanged = deliveryRef.current.eventCopyKey !== currentEventCopyKey;
       if (eventChanged) setDelivery("COMMITTED", currentEventCopyKey);
       if (eventChanged || copy.style.visibility !== "visible") setDelivery("PENDING_PLACEMENT", currentEventCopyKey);
+      const currentInputs = latestInputsRef.current;
       const {
-        eventId, eventCopyKey, geometryKey, viewerLayoutKey, phase, message, compactMessage,
+        eventCopyKey, geometryKey, viewerLayoutKey, phase,
         heading,
-        accessibleLabel, supportingMessage, compactSupportingMessage, presentationNarration, negationNarration,
+        negationNarration,
         pendingVisibleHoldPolicy,
         fallbackCardRect: currentFallbackCardRect, outcome, stableCenterAnchor,
         keepCenterAnchorClear, stableHarvestAnchor, ignoreJourneyLayoutPending, viewerGeometryReady, preferredVerticalMode,
-    privateDrawAware, protectFirstParkedMiniature, dismantleCardFace, segments,
-      } = latestInputsRef.current;
-      const copySignature = JSON.stringify([
-        eventCopyKey, heading, message, compactMessage, accessibleLabel, dismantleCardFace, segments, supportingMessage, compactSupportingMessage,
-      ]);
-      const narration = presentationNarration ?? negationNarration;
+        privateDrawAware, protectFirstParkedMiniature,
+      } = currentInputs;
       const hasNegationNarration = Boolean(negationNarration);
-      const narrationEventId = narration?.eventId;
-      const narrationLatestCommittedEventId = narration?.latestCommittedEventId;
-      const narrationCheckpointId = narration?.checkpointId;
-      const narrationPhase = narration?.phase;
-      const narrationRootEffectState = narration?.rootEffectState;
-      const narrationAccessibleLabel = accessibleLabel ?? narration?.accessibleLabel;
-      const incomingMessage = narration?.headline ?? message;
-      const incomingDisplayedCopy: DisplayedPublicCardAnnouncement = {
-        message: incomingMessage,
-        supporting: narration?.supportingMessage ?? supportingMessage ?? "",
-        eventId: narrationEventId ?? eventId,
-        latestCommittedEventId: narrationLatestCommittedEventId,
-        checkpointId: narrationCheckpointId,
-        phase: narrationPhase,
-        rootEffectState: narrationRootEffectState,
-        accessibleLabel: narrationAccessibleLabel,
-        dismantleCardFace,
-        segments: verifiedAnnouncementSegments(incomingMessage, narration?.headlineSegments, segments),
-      };
+      const incomingDisplayedCopy = resolvePublicCardAnnouncementRenderCopy(currentInputs);
+      const copySignature = JSON.stringify([
+        eventCopyKey, heading, incomingDisplayedCopy.message, incomingDisplayedCopy.compactMessage,
+        incomingDisplayedCopy.accessibleLabel, incomingDisplayedCopy.dismantleCardFace,
+        incomingDisplayedCopy.segments, incomingDisplayedCopy.supporting, compactSupportingMessage,
+      ]);
       commitDisplayedCopy(incomingDisplayedCopy);
       const sharedTable = display.closest<HTMLElement>(".play-table");
       const currentSharedStage = sharedTable ? committedPublicStageLayout(sharedTable) ?? sharedPublicStage : sharedPublicStage;
@@ -1849,7 +1926,7 @@ export function PublicCardAnnouncement({
             ...incomingDisplayedCopy,
             message: previousPlacement.message,
             supporting: previousPlacement.supporting,
-            segments: verifiedAnnouncementSegments(previousPlacement.message, narration?.headlineSegments, incomingDisplayedCopy.segments),
+            segments: matchingPublicH4Segments(previousPlacement.message, incomingDisplayedCopy.segments),
           });
           setData("data-public-card-announcement-compact", previousPlacement.compact ? "true" : undefined);
           setData("data-public-card-announcement-width", `${Math.round(previousPlacement.width)}`);
@@ -1926,7 +2003,7 @@ export function PublicCardAnnouncement({
       // measured text grow naturally; safe bounds and obstacle checks below
       // still reject any placement that would cover a Seat or the Dock.
       const maxTextLines = Number.POSITIVE_INFINITY;
-      const announcementOptions = [{ message, supporting: supportingMessage ?? "", compact: false }];
+      const announcementOptions = [publicAnnouncementMeasurementOption(incomingDisplayedCopy)];
       const setAnnouncementMeasureMode = (compact: boolean, width: number) => {
         setPx("width", width);
         setData("data-public-card-announcement-compact", compact ? "true" : undefined);
@@ -1936,12 +2013,13 @@ export function PublicCardAnnouncement({
       let measuredTextLines = 0;
       const textLines = () => measuredTextLines;
       const measureOption = (option: (typeof announcementOptions)[number]) => {
+        setData("data-public-card-copy-measured-fingerprint", publicAnnouncementTraceHash(option.message));
         const measured = measureAnnouncementCopy(
           copy,
           option.message,
           option.supporting,
-          incomingDisplayedCopy.dismantleCardFace,
-          incomingDisplayedCopy.segments,
+          option.dismantleCardFace,
+          option.segments,
         );
         measuredTextLines = measured.lines;
         return measured.height;
@@ -2248,16 +2326,10 @@ export function PublicCardAnnouncement({
         }
       }
       const nextDisplayedCopy: DisplayedPublicCardAnnouncement = {
+        ...incomingDisplayedCopy,
         message: selected.message,
         supporting: selected.supporting,
-        eventId: narrationEventId ?? eventId,
-        latestCommittedEventId: narrationLatestCommittedEventId,
-        checkpointId: narrationCheckpointId,
-        phase: narrationPhase,
-        rootEffectState: narrationRootEffectState,
-        accessibleLabel: narrationAccessibleLabel,
-        dismantleCardFace: incomingDisplayedCopy.dismantleCardFace,
-        segments: verifiedAnnouncementSegments(selected.message, narration?.headlineSegments, incomingDisplayedCopy.segments),
+        segments: matchingPublicH4Segments(selected.message, incomingDisplayedCopy.segments),
       };
       commitDisplayedCopy(nextDisplayedCopy);
       const previous = lastValidPlacementInClientSpace();
@@ -2471,6 +2543,22 @@ export function PublicCardAnnouncement({
     data-public-negation-checkpoint-id={displayedCopy.checkpointId}
     data-public-negation-phase={displayedCopy.phase}
     data-public-negation-effect-state={displayedCopy.rootEffectState}
+    data-public-card-copy-source={displayedCopy.copySource}
+    data-public-card-response-copy-status={displayedCopy.responseCopyStatus}
+    data-public-card-copy-input-fingerprint={displayedCopy.inputMessageFingerprint}
+    data-public-card-copy-narration-fingerprint={displayedCopy.narrationMessageFingerprint}
+    data-public-card-copy-resolved-fingerprint={displayedCopy.resolvedMessageFingerprint}
+    data-public-card-copy-rendered-fingerprint={publicAnnouncementTraceHash(displayedCopy.message)}
+    data-public-card-copy-selected-event-id={isAttackDodgeUxTraceActive() ? displayedCopy.responseCopyEvidence?.selectedEventId ?? undefined : undefined}
+    data-public-card-copy-response-event-id={isAttackDodgeUxTraceActive() ? displayedCopy.responseCopyEvidence?.responseEventId ?? undefined : undefined}
+    data-public-card-copy-settlement-event-id={isAttackDodgeUxTraceActive() ? displayedCopy.responseCopyEvidence?.settlementEventId ?? undefined : undefined}
+    data-public-card-copy-counter-read-event-id={isAttackDodgeUxTraceActive() ? displayedCopy.responseCopyEvidence?.counterReadEventId ?? undefined : undefined}
+    data-public-card-copy-actor-matches={isAttackDodgeUxTraceActive() ? String(displayedCopy.responseCopyEvidence?.actorMatches ?? "") || undefined : undefined}
+    data-public-card-copy-face-present={isAttackDodgeUxTraceActive() ? String(displayedCopy.responseCopyEvidence?.facePresent ?? "") || undefined : undefined}
+    data-public-card-copy-face-kind-matches={isAttackDodgeUxTraceActive() ? String(displayedCopy.responseCopyEvidence?.faceKindMatches ?? "") || undefined : undefined}
+    data-public-card-copy-face-valid={isAttackDodgeUxTraceActive() ? String(displayedCopy.responseCopyEvidence?.faceValid ?? "") || undefined : undefined}
+    data-public-card-copy-formatter-branch={isAttackDodgeUxTraceActive() ? displayedCopy.responseCopyEvidence?.formatterBranch ?? undefined : undefined}
+    data-public-card-copy-marker-matches={isAttackDodgeUxTraceActive() ? String(displayedCopy.responseCopyEvidence?.markerMatches ?? "") || undefined : undefined}
     data-public-card-copy-anchor-event-id={anchorEventId === null ? undefined : anchorEventId ?? eventId}
     data-public-card-phase-notice={phaseNotice}
     data-public-card-result={outcome}

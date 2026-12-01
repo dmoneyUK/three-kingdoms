@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { derivePublicInteractionNarration, derivePublicNegationNarration } from "../game/public-activity.ts";
-import { publicPlayCardFaceReferenceForFact } from "../app/presentation/projection/public-play-card-reference.ts";
+import {
+  publicNegationResponseCopy,
+  publicPlayCardFaceReferenceForFact,
+} from "../app/presentation/projection/public-play-card-reference.ts";
 
 function fact(overrides = {}) {
   const eventId = overrides.eventId ?? "event-1";
@@ -117,6 +121,85 @@ const narrationPlayers = [
   { id: "actor-1", name: "Test Player 1", seat: 0, alive: true },
   { id: "target-1", name: "Test Player 2", seat: 1, alive: true },
 ];
+
+test("formats Negation response and exact counter target from their proven physical faces", () => {
+  const response = { actorId: "same-name-response", actorName: "Same Name", cardFace: {
+    id: "response-face", kind: "Negation", rank: "2", suit: "♣",
+  } };
+  const rootCounter = publicNegationResponseCopy({
+    response,
+    countered: {
+      actorId: "same-name-root", actorName: "Same Name",
+      cardFace: { id: "root-face", kind: "DrawTwo", rank: "Q", suit: "♦" },
+      effectiveKind: "DrawTwo",
+    },
+  });
+  assert.equal(rootCounter?.message,
+    "Same Name played [2♣ Negation] to counter Same Name's [Q♦ Something Out of Nothing].");
+  assert.deepEqual(rootCounter?.segments.filter((segment) => segment.kind === "player").map((segment) => segment.playerId),
+    ["same-name-response", "same-name-root"], "same-name roles keep their distinct verified identities");
+  assert.equal(rootCounter?.segments.map((segment) => segment.text).join(""), rootCounter?.message);
+
+  const priorNodeCounter = publicNegationResponseCopy({
+    response: { ...response, actorId: "second-counter", actorName: "Counter Two", cardFace: {
+      id: "second-negation", kind: "Negation", rank: "9", suit: "♣",
+    } },
+    countered: {
+      actorId: "first-counter", actorName: "Counter One",
+      cardFace: { id: "first-negation", kind: "Negation", rank: "A", suit: "♥" },
+      effectiveKind: "Negation", ordinal: 1,
+    },
+  });
+  assert.equal(priorNodeCounter?.message,
+    "Counter Two played [9♣ Negation] to counter Counter One's [A♥ Negation] 1.");
+
+  const convertedRoot = publicNegationResponseCopy({
+    response,
+    countered: {
+      actorId: "converted-root", actorName: "Converted Root",
+      cardFace: { id: "physical-conversion-source", kind: "Dismantle", rank: "A", suit: "♠" },
+      conversionMaterial: { id: "physical-conversion-source", kind: "Dismantle", rank: "A", suit: "♠" },
+      effectiveKind: "Overindulgence",
+    },
+  });
+  assert.equal(convertedRoot?.message,
+    "Same Name played [2♣ Negation] to counter Converted Root's [A♠ Burning Bridges] as [Overindulgence].");
+  assert.doesNotMatch(convertedRoot?.message ?? "", /virtual|\[A♠ Overindulgence\]/,
+    "a converted virtual root face is not presented as a physical card");
+  assert.equal(publicNegationResponseCopy({
+    response,
+    countered: {
+      actorId: "root", actorName: "Root",
+      cardFace: { id: "unrelated", kind: "Attack", rank: "Q", suit: "♦" },
+      conversionMaterial: { id: "other-card", kind: "Dodge", rank: "8", suit: "♥" },
+      effectiveKind: "Attack",
+    },
+  }), null, "mismatched conversion material fails closed");
+  assert.equal(publicNegationResponseCopy({
+    response: { ...response, cardFace: { id: "not-negation", kind: "Dodge", rank: "2", suit: "♣" } },
+    countered: {
+      actorId: "root", actorName: "Root",
+      cardFace: { id: "root-face", kind: "DrawTwo", rank: "Q", suit: "♦" }, effectiveKind: "DrawTwo",
+    },
+  }), null, "a non-Negation response cannot claim this formatter");
+});
+
+test("the production Negation formatter consumes only the validated root or prior chain node", () => {
+  const source = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const start = source.indexOf("const singleTargetNegationResponses =");
+  const end = source.indexOf("const singleTargetNegationUsesJourney", start);
+  assert.ok(start >= 0 && end > start);
+  const caller = source.slice(start, end);
+  assert.match(caller, /candidate\.root\.source\.id/);
+  assert.match(caller, /candidate\.rootEvent\.card/);
+  assert.match(caller, /candidate\.responseNodes\[counterTarget\.index\]/,
+    "a prior response uses the exact proof-ordered predecessor node");
+  assert.match(caller, /counterTarget\.index === index - 1/,
+    "the chain predecessor must be the already verified counter target");
+  assert.match(caller, /publicNegationResponseCopy\(/);
+  assert.doesNotMatch(caller, /(?:room\.myHand|privateHand|privateCards)/i,
+    "the H4 formatter does not consult private card state");
+});
 
 test("joins a unique public fact to the exact physical play or equipment face", () => {
   assert.equal(publicPlayCardFaceReferenceForFact(fact(), [event()]), "[Q♦ Attack]");

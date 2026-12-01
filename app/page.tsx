@@ -103,7 +103,7 @@ import { BattlefieldChoiceStage, useBattlefieldChoicePlacement } from "./battlef
 import { CardDetailsPreview, type CardDetailsContext } from "./card-details-preview";
 import { createPublicCardEffectFrameView, stationaryBattlefieldCardRect, publicCardActionKey, publicCardJourneyOwnershipIdentity, publicCardMotionForCommittedCard, type PublicCardDisplayAction, type PublicNegationNarration, type PublicSkillEventAnnouncement } from "./public-card-display";
 import { PublicStageView } from "./components/game/public-stage-view";
-import { publicPlayCardFaceReferenceForFact } from "./presentation/projection/public-play-card-reference";
+import { publicNegationResponseCopy, publicPlayCardFaceReferenceForFact } from "./presentation/projection/public-play-card-reference";
 import { VerifiedPlayerCopy } from "./verified-player-copy";
 import { PublicStageLayoutProvider, publicStageCoordinateSpaceForTable } from "./public-stage-layout-context";
 import { beginAttackDodgeUxTraceSession, exportAttackDodgeUxTrace, getAttackDodgeUxTraceId, getAttackDodgeUxTraceServerSnapshot, hasAttackDodgeUxTrace, isAttackDodgeUxTraceActive, recordAttackDodgeUxTrace, recordPublicGameRoomSnapshot, resumeAttackDodgeUxTraceSession, sanitizeAttackDodgeUxTraceData, stopAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "./attack-dodge-ux-trace";
@@ -7682,13 +7682,38 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     return { eventId: proof.eventId, outcome: proof.outcome };
   })();
   const singleTargetNegationResponses = singleTargetNegationProofCandidate?.responseNodes.map(({ event, node, actor }, index) => {
+    const candidate = singleTargetNegationProofCandidate;
     const counterTarget = node.counterTarget;
     const counterLabel = counterTarget?.kind === "ROOT"
-      ? PUBLIC_H4_CARD_KIND_REFERENCES[singleTargetNegationProofCandidate.root.cardKind!]
+      ? PUBLIC_H4_CARD_KIND_REFERENCES[candidate.root.cardKind!]
       : `${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} ${index}`;
-    const physicalFaceReference = publicH4CardFaceReference(event.card);
-    const exactResponseCopy = physicalFaceReference
-      ? publicH4Copy([{ id: actor.id, name: actor.name }, " played ", physicalFaceReference, " to counter ", counterLabel])
+    const countered = counterTarget?.kind === "ROOT"
+      ? {
+        actorId: candidate.root.source.id!,
+        actorName: candidate.root.source.name,
+        cardFace: candidate.rootEvent.card,
+        effectiveKind: candidate.root.cardKind!,
+        ...((candidate.ambushmentRootProof || candidate.captivatingRootProof)
+          ? { conversionMaterial: candidate.ambushmentRootProof?.sourceCard ?? candidate.captivatingRootProof!.sourceCard }
+          : {}),
+      }
+      : counterTarget?.kind === "NEGATION_NODE" && counterTarget.index === index - 1
+        ? (() => {
+          const previous = candidate.responseNodes[counterTarget.index];
+          return previous ? {
+            actorId: previous.node.actor.id!,
+            actorName: previous.actor.name,
+            cardFace: previous.event.card,
+            effectiveKind: "Negation" as const,
+            ordinal: counterTarget.index + 1,
+          } : null;
+        })()
+        : null;
+    const exactResponseCopy = countered
+      ? publicNegationResponseCopy({
+        response: { actorId: node.actor.id!, actorName: actor.name, cardFace: event.card },
+        countered,
+      })
       : null;
     return {
       eventId: event.id,
