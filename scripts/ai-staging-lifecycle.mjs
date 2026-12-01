@@ -75,10 +75,18 @@ export const ROOM_GUARD_SQL = `WITH room_rows AS (
       'room_id', s.room_id, 'lease_until', s.lease_until,
       'actions_reserved', s.actions_reserved, 'updated_at', s.updated_at
     )) FROM (SELECT * FROM bot_room_scheduler WHERE bot_room_scheduler.room_id = rooms.id ORDER BY room_id) AS s) AS scheduler_state_json,
-    (SELECT json_group_array(json_object('source', 'negation', 'window_id', n.window_id, 'player_id', n.player_id, 'submission_json', n.submission_json))
-      FROM (SELECT * FROM negation_window_submissions WHERE negation_window_submissions.room_id = rooms.id ORDER BY window_id, player_id) AS n) ||
-    (SELECT json_group_array(json_object('source', 'shared', 'window_id', s.window_id, 'player_id', s.player_id, 'submission_json', s.submission_json))
-      FROM (SELECT * FROM shared_response_window_submissions WHERE shared_response_window_submissions.room_id = rooms.id ORDER BY window_id, player_id) AS s) AS submission_state_json
+    (SELECT json_group_array(json_object(
+      'source', submission_source, 'window_id', window_id, 'player_id', player_id, 'submission_json', submission_json
+    )) FROM (
+      SELECT 'negation' AS submission_source, n.window_id, n.player_id, n.submission_json
+      FROM negation_window_submissions AS n
+      WHERE n.room_id = rooms.id
+      UNION ALL
+      SELECT 'shared' AS submission_source, s.window_id, s.player_id, s.submission_json
+      FROM shared_response_window_submissions AS s
+      WHERE s.room_id = rooms.id
+      ORDER BY window_id, player_id, submission_source
+    )) AS submission_state_json
   FROM rooms
   LEFT JOIN players ON players.room_id = rooms.id
   WHERE rooms.status IN ('lobby', 'heroes', 'playing', 'finished')

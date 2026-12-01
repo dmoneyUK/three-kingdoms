@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   AI_STAGING_LIFECYCLE_TARGET,
   LIFECYCLE_EXIT_CODES,
+  ROOM_GUARD_SQL,
   StagingLifecycleError,
   assertHostedActivationGate,
   assertHostedLifecycleBudget,
@@ -311,6 +312,11 @@ test("S1 room guard rejects eligible or unknown pre-existing rooms and keeps opa
   assert.equal(result.fingerprints.length, 1);
   assert.equal(result.fingerprints[0].length, 64);
   assert.equal(JSON.stringify(result).includes("old-room"), false);
+});
+
+test("S1 submission inventory query builds one valid JSON array", () => {
+  assert.match(ROOM_GUARD_SQL, /UNION ALL/);
+  assert.doesNotMatch(ROOM_GUARD_SQL, /json_group_array\([\s\S]*\)\s*\|\|\s*\n\s*\(SELECT/);
 });
 
 test("S1 pre-activation and post-closure guards fail on old-room mutation but allow a fresh room", () => {
