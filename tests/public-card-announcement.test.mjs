@@ -1260,23 +1260,47 @@ test("exact Dodge and Negation response H4 is bound to the current public respon
   const response = { eventId: "negation-event", ordinal: 1, actorId: negator.id, actorName: negator.name,
     cardFace: negationFace, ariaLabel: exactNegation.message, publicNotice: exactNegation.message,
     publicNoticeSegments: exactNegation.segments, publicNoticeCompact: exactNegation.message };
-  const rootMessage = "Drawer played [Something Out of Nothing] on Drawer.";
+  const rootOpening = publicH4Copy([
+    drawer, " played ", publicH4CardKindReference("DrawTwo"), " on ", drawer, ".",
+  ]);
+  const rootMessage = rootOpening.message;
+  const drawTwoFace = { id: "draw-two-root-face", kind: "DrawTwo", rank: "Q", suit: "♦" };
+  const exactRootOpening = publicH4Copy([
+    drawer, " played ", publicH4CardFaceReference(drawTwoFace), " on ", drawer, ".",
+  ]);
   const negationAction = {
     rootEventId: "draw-two-root", sourceId: drawer.id, targetId: drawer.id, cardKind: "DrawTwo",
-    cardFace: { id: "draw-two-root-face", kind: "DrawTwo", rank: "Q", suit: "♦" },
+    cardFace: drawTwoFace,
     motion: { type: "negation", scopeKey: "ROOM:draw-two" },
     publicCounterRead: { eventId: response.eventId, exiting: false }, responses: [response],
     publicNegationNarration: { rootLabel: "Something Out of Nothing", eventId: "draw-two-root", phase: "WINDOW_OPEN",
-      rootEffectState: "ACTIVE", headline: rootMessage, compactHeadline: rootMessage,
+      rootEffectState: "ACTIVE", headline: rootMessage, headlineSegments: rootOpening.segments, compactHeadline: rootMessage,
+      latestCommittedEventId: "draw-two-root",
       supportingMessage: "", compactSupportingMessage: "", accessibleLabel: rootMessage },
   };
   const negationCopy = publicCardAnnouncementCopy(negationAction, response.ariaLabel,
     negator.name, negator.id, drawer.name, drawer.name, {}, response.eventId);
   const committedNegationCopy = publicCardCommittedFactCopy(negationAction, negationCopy);
-  assert.equal(committedNegationCopy.message, exactNegation.message);
-  assert.equal(committedNegationCopy.compactMessage, exactNegation.message);
-  assert.equal(committedNegationCopy.accessibleLabel, exactNegation.message);
-  assert.deepEqual(committedNegationCopy.segments, exactNegation.segments);
+  const expectedCombinedNegation = `Drawer played [Q♦ Something Out of Nothing] on Drawer. ${exactNegation.message}`;
+  assert.equal(committedNegationCopy.message, expectedCombinedNegation);
+  assert.equal(committedNegationCopy.compactMessage, expectedCombinedNegation);
+  assert.equal(committedNegationCopy.accessibleLabel, expectedCombinedNegation);
+  assert.equal(committedNegationCopy.segments.map((part) => part.text).join(""), expectedCombinedNegation);
+  assert.deepEqual(committedNegationCopy.segments.slice(0, exactRootOpening.segments.length), exactRootOpening.segments);
+  assert.deepEqual(committedNegationCopy.segments.slice(-exactNegation.segments.length), exactNegation.segments);
+
+  const staleRootNarration = publicCardCommittedFactCopy({
+    ...negationAction,
+    publicNegationNarration: { ...negationAction.publicNegationNarration, eventId: "stale-root" },
+  }, negationCopy);
+  assert.equal(staleRootNarration.message, exactNegation.message,
+    "a root narration from another event is not combined with the exact response");
+  const settledRootNarration = publicCardCommittedFactCopy({
+    ...negationAction,
+    publicNegationNarration: { ...negationAction.publicNegationNarration, phase: "FINAL" },
+  }, negationCopy);
+  assert.equal(settledRootNarration.message, exactNegation.message,
+    "a completed root narration does not replace the live response H4");
   const staleNegation = publicCardAnnouncementCopy({ ...negationAction,
     publicCounterRead: { eventId: "other-negation", exiting: false } }, response.ariaLabel,
   negator.name, negator.id, drawer.name, drawer.name, {}, response.eventId);

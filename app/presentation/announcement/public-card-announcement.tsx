@@ -405,6 +405,7 @@ function directRootOpeningCardFaceCopy(
     : [
       [source, " played ", reference, "."],
       ...(target ? [[source, " played ", reference, " targeting ", target, "."]] : []),
+      ...(target ? [[source, " played ", reference, " on ", target, "."]] : []),
     ];
   const matched = variants.some((parts) => publicH4Copy(parts).message === candidateMessage);
   if (!matched) return null;
@@ -413,7 +414,9 @@ function directRootOpeningCardFaceCopy(
     ? [source, " equipped ", faceReference, "."]
     : candidateMessage === publicH4Copy([source, " played ", reference, "."]).message
       ? [source, " played ", faceReference, "."]
-      : [source, " played ", faceReference, " targeting ", target!, "."];
+      : candidateMessage === publicH4Copy([source, " played ", reference, " on ", target!, "."]).message
+        ? [source, " played ", faceReference, " on ", target!, "."]
+        : [source, " played ", faceReference, " targeting ", target!, "."];
   const copy = publicH4Copy(parts);
   return {
     message: copy.message,
@@ -670,7 +673,46 @@ export function publicCardCommittedFactCopy(
     && !action.publicCounterRead.exiting && matchingNegationResponses.length === 1
     && matchingNegationResponses[0]!.cardFace?.kind === "Negation"
     && matchingNegationResponses[0]!.publicNotice === copy.message);
-  if (isExactAttackDodgeResponse || isExactNegationResponse) return copy;
+  if (isExactAttackDodgeResponse) return copy;
+  if (isExactNegationResponse) {
+    const currentRootNarration = narration && action.rootEventId
+      && narration.eventId === action.rootEventId
+      && narration.phase === "WINDOW_OPEN"
+      && narration.rootEffectState === "ACTIVE"
+      && (!narration.latestCommittedEventId || narration.latestCommittedEventId === action.rootEventId)
+      && matchingPublicH4Segments(narration.headline, narration.headlineSegments)
+      ? narration : null;
+    const rootPlayers = currentRootNarration?.headlineSegments?.filter((segment) => segment.kind === "player") ?? [];
+    const source = rootPlayers[0];
+    const target = rootPlayers.length === 2 && rootPlayers[1]?.playerId === action.targetId
+      ? rootPlayers[1].text : null;
+    const exactRootOpening = currentRootNarration && source?.playerId === action.sourceId
+      ? directRootOpeningCardFaceCopy(action, currentRootNarration.headline, source.text, target,
+        action.sourceId, currentRootNarration.eventId)
+      : null;
+    const rootSegments = exactRootOpening?.segments
+      ? matchingPublicH4Segments(exactRootOpening.message, exactRootOpening.segments)
+      : undefined;
+    const responseSegments = matchingPublicH4Segments(copy.message, copy.segments);
+    if (exactRootOpening && rootSegments && responseSegments) {
+      const message = `${exactRootOpening.message} ${copy.message}`;
+      const segments: PublicH4Segment[] = [
+        ...rootSegments,
+        { kind: "text", text: " " },
+        ...responseSegments,
+      ];
+      if (matchingPublicH4Segments(message, segments)) {
+        return {
+          ...copy,
+          message,
+          segments,
+          compactMessage: message,
+          accessibleLabel: message,
+        };
+      }
+    }
+    return copy;
+  }
   const normalize = (message: string | undefined) => message?.trim()
     .replace(/\.\s+Play Dodge or Skip\.$/i, ".")
     .replace(/\.\s+(Resolved:)/i, "; $1")

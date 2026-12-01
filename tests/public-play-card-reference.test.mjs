@@ -159,6 +159,65 @@ test("uses the proven root actor when the exact public root event omits actor me
   ]), null, "a non-root event without an actor proof still fails closed");
 });
 
+test("joins a response event without local publicFact only through its exact public root proof", () => {
+  const rootFact = fact();
+  const dodgeFact = fact({
+    eventId: "dodge-event",
+    order: 8,
+    rootEventId: rootFact.eventId,
+    actorId: "target-1",
+    label: "Dodge",
+    effect: { kind: "card_play", label: "Dodge" },
+  });
+  const rootEvent = event({ publicFact: undefined });
+  const dodgeEvent = event({
+    id: "dodge-event",
+    publicSequence: 8,
+    actorId: "target-1",
+    publicFact: undefined,
+    card: { id: "physical-dodge", kind: "Dodge", rank: "8", suit: "♥" },
+  });
+  const timeline = [rootEvent, dodgeEvent];
+
+  assert.equal(publicPlayCardFaceReferenceForFact(dodgeFact, timeline), "[8♥ Dodge]");
+  const narration = derivePublicInteractionNarration({
+    snapshot: narrationSnapshot([rootFact, dodgeFact]),
+    players: narrationPlayers,
+    interactionId: "interaction-1",
+    rootFrameId: "root-frame-1",
+    eventId: dodgeFact.eventId,
+    rootEventId: rootFact.eventId,
+    publicCardFaceReferenceForFact: (candidate) => publicPlayCardFaceReferenceForFact(candidate, timeline),
+  });
+  assert.match(narration?.headline ?? "", /\[8♥ Dodge\]/);
+  assert.equal(narration?.accessibleLabel, narration?.headline);
+  assert.equal(narration?.compactHeadline, narration?.headline);
+  assert.equal(narration?.headlineSegments.map((segment) => segment.text).join(""), narration?.headline);
+
+  assert.equal(publicPlayCardFaceReferenceForFact(dodgeFact, [dodgeEvent]), null,
+    "a child fact without its unique root event fails closed");
+  assert.equal(publicPlayCardFaceReferenceForFact(dodgeFact, [rootEvent, dodgeEvent, { ...rootEvent }]), null,
+    "a duplicate root identity fails closed");
+  assert.equal(publicPlayCardFaceReferenceForFact(dodgeFact, [
+    rootEvent, { ...event({ id: "ambiguous-root-order", publicFact: undefined }) }, dodgeEvent,
+  ]), null, "a duplicate public root order fails closed");
+  assert.equal(publicPlayCardFaceReferenceForFact(dodgeFact, [
+    { ...rootEvent, publicSequence: 8 }, dodgeEvent,
+  ]), null, "a root must precede the exact response order");
+  assert.equal(publicPlayCardFaceReferenceForFact(dodgeFact, [
+    { ...rootEvent, resolutionId: "other-resolution" }, dodgeEvent,
+  ]), null, "a present root resolution must match the proven fact");
+  assert.equal(publicPlayCardFaceReferenceForFact(dodgeFact, [
+    { ...rootEvent, presentation: false }, dodgeEvent,
+  ]), null, "a hidden root cannot establish public response causality");
+  assert.equal(publicPlayCardFaceReferenceForFact(dodgeFact, [
+    rootEvent, { ...dodgeEvent, actorId: "actor-1" },
+  ]), null, "a contradictory response actor fails closed");
+  assert.equal(publicPlayCardFaceReferenceForFact(dodgeFact, [
+    rootEvent, { ...dodgeEvent, actorId: undefined },
+  ]), null, "a response still requires event-bound actor identity");
+});
+
 test("formats explicit conversions from only their exact proven physical materials", () => {
   const single = event({
     card: { id: "physical-1", kind: "Dodge", rank: "8", suit: "♠" },

@@ -43,7 +43,11 @@ function cardKindForFact(fact: PublicCardFact): CardKind | null {
   return equipment === (CARD_DEFINITIONS[kind].category === "equipment") ? kind : null;
 }
 
-function factMatchesTimelineProof(fact: PublicCardFact, event: PublicTimelineEvent): boolean {
+function factMatchesTimelineProof(
+  fact: PublicCardFact,
+  event: PublicTimelineEvent,
+  timeline: readonly PublicTimelineEvent[],
+): boolean {
   const raw = event.publicFact === undefined || event.publicFact === null ? null : record(event.publicFact);
   if (event.publicFact !== undefined && event.publicFact !== null && !raw) return false;
   const factRootId = nonEmptyString(fact.rootEventId) ? fact.rootEventId : undefined;
@@ -66,10 +70,21 @@ function factMatchesTimelineProof(fact: PublicCardFact, event: PublicTimelineEve
     const committedIdentity = record(raw.committedIdentity);
     if (committedIdentity && (committedIdentity.interactionId !== fact.identity.interactionId
       || committedIdentity.rootFrameId !== fact.identity.rootFrameId)) return false;
-  } else if (factRootId && factRootId !== fact.eventId) {
-    // Without an event-authored causal link, only an event that is itself the
-    // proven root can be joined safely.
-    return false;
+  }
+
+  if (factRootId && factRootId !== fact.eventId) {
+    const roots = timeline.filter((candidate) => candidate.id === factRootId);
+    if (roots.length !== 1) return false;
+    const root = roots[0]!;
+    const rootSequence = root.publicSequence;
+    if (!isViewerSafeTimelineEvent(root)
+      || (root.type !== "card" && root.type !== "cards")
+      || root.action !== "play" && root.action !== "equip"
+      || !Number.isSafeInteger(rootSequence) || rootSequence! < 0
+      || rootSequence! >= event.publicSequence!
+      || timeline.filter((candidate) => candidate.publicSequence === rootSequence).length !== 1
+      || (fact.resolutionId !== undefined || root.resolutionId !== undefined)
+        && fact.resolutionId !== root.resolutionId) return false;
   }
 
   // Root facts can prove their own actor through the server-authored causal
@@ -188,7 +203,7 @@ export function publicPlayCardFaceReferenceForFact(
   if (matchingIds.length !== 1 || matchingOrders.length !== 1
     || !timelineEventMatchesFact(fact, matchingIds[0]!)) return null;
   const event = matchingIds[0]!;
-  if (!isViewerSafeTimelineEvent(event) || !factMatchesTimelineProof(fact, event)) return null;
+  if (!isViewerSafeTimelineEvent(event) || !factMatchesTimelineProof(fact, event, timeline)) return null;
 
   const expectedAction = fact.category === "CARD_EQUIPPED" ? "equip" : "play";
   if (event.type !== "card" && event.type !== "cards") return null;
