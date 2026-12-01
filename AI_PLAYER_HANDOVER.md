@@ -2,23 +2,29 @@
 
 Branch: `feature/smart-bot-player`  
 Design reviewed: **AIP-D55 / 2026-12-01**  
-Task: **AIP-CD-STAGING-01 — IN_PROGRESS**
+Task: **AIP-CD-STAGING-01 — PENDING_REVIEW**
 
-## Integrated delivery
+## Delivery
 
-The pinned `review/aip-perf-bot-02` candidate (`9e372edd71a52127849ff1939a6dff7fe8dd39a4`) is being merged normally into the D55 feature head (`5f794a77d66f40e4e5b8b925f4ff66545c3f8b78`) with both histories retained. Latest feature-owned AI design, workflow and planner/reviewer documents remain authoritative; UX3 source is not changed on its branch.
+- Initial two-parent merge and D54 safety corrections: `129d64c8bb4f01aa03ceab8eb53bddf4c08ac5e7` (parents `5f794a77d66f40e4e5b8b925f4ff66545c3f8b78` and `9e372edd71a52127849ff1939a6dff7fe8dd39a4`). Review history and latest feature AI documents are preserved; UX3 was not modified.
+- CI repair 1: `6745cd1f8f2f833668feb452a983a75054d074a4` added categorical, non-sensitive S1 malformed-row diagnostics after run `46655897538` exposed a real room-guard failure.
+- CI repair 2 (final source tip): `44ce82f62187f538215d44c0de520c673b644b1d` fixed S1 `submission_state_json`: negation/shared rows are combined with `UNION ALL` and one `json_group_array`, with a focused SQL-shape regression.
+- Focused local validation at the final tip: **37/37** lifecycle/S1/S2/reconnect tests passed; targeted ESLint, `node --check`, and `git diff --check` passed. No local cloud mutation.
 
-Before the first material push, this delivery applies the D54 safety corrections in the same functional merge:
+## Exact-SHA CI evidence
 
-- S1 binds D1 room evidence to the exact paused preflight target/run/attempt, checks the old version before activation, checks the owned version after capture, and separates stable opaque room identity from mutable state fingerprints. The supervised smoke monitor terminates its process tree on a guard failure.
-- S2 enforces categorical artifact schemas, dynamic credential/canary redaction, and temporary-directory plus atomic publication; partial output is not published.
-- S3 removes the caller-controlled authorization clock and requires the exact source SHA, GitHub run ID, run attempt, finite unexpired external grant, S1/S2, credential disposition and controlled access. The existing protected environment remains required.
-- Review-branch push triggers are removed from normal CI routing; `main`, `ux-v2` and `feature/smart-bot-player` behavior is preserved. Production predicates are unchanged and Production is not authorized.
+Run **46659754996**, attempt 1, exact final SHA `44ce82f62187f538215d44c0de520c673b644b1d`:
 
-Focused local validation before commit: 36 lifecycle/S1/S2/reconnect tests passed; targeted ESLint passed; syntax checks and `git diff --check` passed. Full lint/build/fast/API/browser suites belong to GitHub Actions at the exact first-push SHA.
+- Lint and fast: **success**; Build/ESLint/Fast passed (existing React Hook warnings only).
+- API: **success**.
+- Browser startup/H4 smoke: **success**.
+- Deploy isolated AI Staging Worker: **failed closed at Hosted gate** after read-only preflight, safety tests, S1 baseline, build, generated-target verification, dry-run and S1 pre-activation all passed. The external authorization fields were absent, so no activation, migration, Worker deploy, smoke or hosted monitoring occurred. Capture/post-closure failures record the absence of an owned deployment and are not deployment evidence.
+- Production `deploy`: **SKIPPED**.
 
-## Release boundary
+The previous exact-SHA run `46655897538` failed at S1 because the live query emitted an invalid concatenation of two JSON arrays; run `46658345445` confirmed the field category as `submission_state_json`. Both runs performed no Staging or Production deployment.
 
-No Cloudflare mutation has been performed by this delivery. The Staging job may perform only read-only preflight/build/dry-run until the protected exact-SHA/run/attempt grant and D54 operational evidence are present; a missing grant must fail closed/skip Hosted. Production remains **SKIPPED / forbidden**. No UX3 branch change, GET-02, PLAY, BOT-02 follow-up or unrelated feature work is authorized.
+## Release boundary / blocker
 
-After the first push, record the exact merge SHA and Actions run/attempt here. If full CI is green and the protected grant is externally present, one bounded Hosted smoke may run (active <=14 minutes, total <=20 minutes) and must finish with owned-version containment/readback; otherwise record the precise blocked gate. Final state is `PENDING_REVIEW`; only Reviewer/Owner may accept.
+The direct feature-branch CI/CD path and fail-closed D54 protections are in place. The controlled Hosted window remains **BLOCKED** until an external protected grant for this exact SHA, run ID **46659754996**, and attempt **1** is supplied together with unexpired authorization, confirmed historical credential disposition, controlled access, and S2 authorization. The Agent did not self-supply any grant or clock and did not alter Cloudflare resources. Production remains forbidden; no UX3 branch, GET-02, PLAY or unrelated work was touched.
+
+Reviewer/Owner must independently verify the source, exact CI and the external release conditions before any future Staging attempt. This handover is **PENDING_REVIEW**, not acceptance.
