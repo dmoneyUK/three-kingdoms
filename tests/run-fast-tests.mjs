@@ -31,6 +31,7 @@ const fastTests = [
   "tests/hand-choice-selection.test.mjs",
   "tests/ordinary-turn-action.test.mjs",
   "tests/ordinary-play-draft.test.mjs",
+  "tests/next-operation-commit-gate.test.mjs",
   "tests/response-draft.test.mjs",
   "tests/target-card-draft.test.mjs",
   "tests/target-card-picker.test.mjs",

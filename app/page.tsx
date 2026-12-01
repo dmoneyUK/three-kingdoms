@@ -122,6 +122,23 @@ import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionVi
 import { RoomSessionStore, useRoomSessionSelector } from "./room-session/room-session-store";
 import { endTurnConfirmationScopeFor, useEndTurnConfirmation } from "./interaction/end-turn-confirmation";
 import { useActiveSkillDraftController } from "./interaction/active-skill-draft";
+import {
+  commitNextOperationIfReady,
+  completeNextOperationJourneyReport,
+  createNextOperationJourneyClaim,
+  deriveNextOperationCommitGate,
+  freshPublicCardJourneyEventIds,
+  nextOperationCommitExpectationMatches,
+  nextOperationForegroundEventObligations,
+  pendingNextOperationJourneyClaims,
+  reconcileNextOperationJourneyReports,
+  type NextOperationCommitAction,
+  type NextOperationCommitExpectation,
+  type NextOperationCommitGate,
+  type NextOperationJourneyClaim,
+  type NextOperationJourneyReportRecord,
+  type NextOperationPresentationObligation,
+} from "./interaction/next-operation-commit-gate";
 import { useTargetCardDraft } from "./interaction/use-target-card-draft";
 import {
   deriveOrdinaryTargetEligibilityActionAvailable,
@@ -2230,7 +2247,7 @@ export default function Home() {
 
   if (room?.status === "started" || room?.status === "playing" || room?.status === "finished") {
     const presentationTurnKey = [room.code, room.meId, room.publicPresentationTurn?.epoch ?? 0, room.publicPresentationTurn?.retireAll ? "finished" : "active"].join(":");
-    return <>{connectionStatus}<GameRoomErrorBoundary key={presentationTurnKey} room={room} onRecover={retryGameScreen} onLeave={leave}><GameRoom room={room} roomSessionStore={roomSessionStore} presentationView={presentationView ?? buildPresentationClientView(null, null)} busy={busy || connectionInterrupted} busyAction={busyAction} error={error} onAction={send} onRefreshRoom={() => fetchRoom({ viewerId: sessionView.viewerId ?? room.meId, forceFresh: true, reason: "game-screen-refresh" })} onLeave={leave} onPublicCounterReadVisible={notePublicCounterReadVisible} onSwitchTestViewer={switchTestViewer} /></GameRoomErrorBoundary></>;
+    return <>{connectionStatus}<GameRoomErrorBoundary key={presentationTurnKey} room={room} onRecover={retryGameScreen} onLeave={leave}><GameRoom room={room} roomSessionStore={roomSessionStore} sessionEpoch={sessionView.epoch} presentationView={presentationView ?? buildPresentationClientView(null, null)} busy={busy || connectionInterrupted} busyAction={busyAction} error={error} onAction={send} onRefreshRoom={() => fetchRoom({ viewerId: sessionView.viewerId ?? room.meId, forceFresh: true, reason: "game-screen-refresh" })} onLeave={leave} onPublicCounterReadVisible={notePublicCounterReadVisible} onSwitchTestViewer={switchTestViewer} /></GameRoomErrorBoundary></>;
   }
   if (room?.status === "heroes") return <>{connectionStatus}<HeroSelection room={room} busy={busy || connectionInterrupted} error={error} onChoose={(heroId) => send("choose_hero", { heroId })} onLeave={leave} /></>;
   if (room) return <>{connectionStatus}<WaitingRoom room={room} busy={busy || connectionInterrupted} error={error} onStart={() => send("start")} onAddTestPlayers={(count) => send("add_test_players", { count })} onEnableTestRoom={() => send("enable_test_room")} onConfigureTestHands={(presetId, handsBySeat, expectedRevision) => send("configure_test_hands", { presetId, handsBySeat, expectedRevision })} onLeave={leave} /></>;
@@ -3125,8 +3142,54 @@ function publicCardDisplayDiscardH4Context(settlement: {
   } : {};
 }
 
-export function GameRoom({ room, roomSessionStore, presentationView, busy, busyAction = null, error, onAction, onRefreshRoom, onLeave, onPublicCounterReadVisible, onSwitchTestViewer = async () => undefined }: { room: Room; roomSessionStore: RoomSessionStore<Room>; presentationView?: PresentationClientView; busy: boolean; busyAction?: string | null; error: string; onAction: (action: GameplayAction, extra?: Record<string, unknown>) => Promise<boolean>; onRefreshRoom: () => Promise<Room | false>; onLeave: () => void; onPublicCounterReadVisible: (identity: string, durationMs?: number, renew?: boolean) => void; onSwitchTestViewer?: (playerId: string) => Promise<void> }) {
+export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentationView, busy, busyAction = null, error, onAction, onRefreshRoom, onLeave, onPublicCounterReadVisible, onSwitchTestViewer = async () => undefined }: { room: Room; roomSessionStore: RoomSessionStore<Room>; sessionEpoch?: number; presentationView?: PresentationClientView; busy: boolean; busyAction?: string | null; error: string; onAction: (action: GameplayAction, extra?: Record<string, unknown>) => Promise<boolean>; onRefreshRoom: () => Promise<Room | false>; onLeave: () => void; onPublicCounterReadVisible: (identity: string, durationMs?: number, renew?: boolean) => void; onSwitchTestViewer?: (playerId: string) => Promise<void> }) {
   const currentDecision = useRoomSessionSelector(roomSessionStore, selectRoomSessionDecision, sameRoomSessionDecision);
+  const nextOperationCommitExpectation: NextOperationCommitExpectation = {
+    scope: { roomCode: room.code, viewerId: room.meId, sessionEpoch },
+    actionRevision: room.actionRevision ?? "",
+    currentActionKey: currentActionViewKey(room.currentAction),
+  };
+  const nextOperationGateRuntimeRef = useRef<{
+    expectation: NextOperationCommitExpectation;
+    networkBusy: boolean;
+    obligations: readonly NextOperationPresentationObligation[];
+    renderedTimelineIds: ReadonlySet<string>;
+    presentedEventIds: ReadonlySet<string>;
+    committedH4EventIds: ReadonlySet<string>;
+  } | null>(null);
+  const nextOperationGateReaderRef = useRef<(action: NextOperationCommitAction, expected: NextOperationCommitExpectation) => NextOperationCommitGate>(
+    () => ({ allowed: false, reason: "session-scope-stale", pendingObligationCount: 0 }),
+  );
+  const nextOperationCommitInFlightRef = useRef(false);
+  const currentNextOperationJourneyClaimsRef = useRef<NextOperationJourneyClaim[]>([]);
+  const [nextOperationJourneyReports, setNextOperationJourneyReports] = useState<NextOperationJourneyReportRecord[]>([]);
+  const runNextOperationCommit = useCallback(async (
+    action: NextOperationCommitAction,
+    expected: NextOperationCommitExpectation,
+    commit: () => boolean | Promise<boolean>,
+  ) => {
+    let claimed = false;
+    const result = await commitNextOperationIfReady(() => {
+      const current = nextOperationGateReaderRef.current(action, expected);
+      if (!current.allowed) return current;
+      if (nextOperationCommitInFlightRef.current) {
+        return { allowed: false, reason: "gameplay-request-busy", pendingObligationCount: current.pendingObligationCount };
+      }
+      nextOperationCommitInFlightRef.current = true;
+      claimed = true;
+      return current;
+    }, async () => {
+      try { return await commit(); }
+      finally { if (claimed) nextOperationCommitInFlightRef.current = false; }
+    });
+    if (!result.committed && isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("next-operation-commit", {
+      result: "blocked",
+      action,
+      reason: result.gate.reason,
+      pendingObligationCount: result.gate.pendingObligationCount,
+    });
+    return result;
+  }, []);
   const endTurnConfirmationScope = currentDecision ? endTurnConfirmationScopeFor(currentDecision) : "";
   const endTurnConfirmation = useEndTurnConfirmation(endTurnConfirmationScope);
   const endTurnConfirmationIdentity = endTurnConfirmation.identity;
@@ -4100,7 +4163,8 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
   // A server-authorized response and ordinary turn action must not inherit
   // decorative presentation busy state. Network `busy` still blocks duplicate
   // submissions, and special skill/response readiness stays independently gated.
-  const activeSkillSelectionBusy = Boolean(presentationBusy && !activeSkillTargetMode && !sharedNegationWindow && !responseDecisionReady);
+  const activeSkillSelectionBusy = Boolean(presentationBusy && room.currentAction?.kind !== "turn"
+    && !activeSkillTargetMode && !sharedNegationWindow && !responseDecisionReady);
   // CurrentAction owns whether this local card may be played. The helper only
   // mirrors the already-public scope rule for a selected, legal group card.
   const groupScopePreview = buildGroupScopePreview({
@@ -4841,8 +4905,8 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     canUseLongdanInResponse,
     clearResponseProvider,
   };
-  const wushengButtonDisabled = busy || wushengMode === null && (!canUseWushengInPlay && !(responseDecisionReady && canUseWushengInResponse) || canUseWushengInPlay && presentationBusy);
-  const longdanButtonDisabled = busy || longdanMode === null && (!canUseLongdanInPlay && !(responseDecisionReady && canUseLongdanInResponse) || canUseLongdanInPlay && presentationBusy);
+  const wushengButtonDisabled = busy || wushengMode === null && !canUseWushengInPlay && !(responseDecisionReady && canUseWushengInResponse);
+  const longdanButtonDisabled = busy || longdanMode === null && !canUseLongdanInPlay && !(responseDecisionReady && canUseLongdanInResponse);
   const heroSkillButtons: HeroSkillButtonModel[] = (localHero?.skills ?? []).map((skill) => {
     if (me?.hero === "zhuge-liang" && skill.name === "Stargazing" && privateDeckReorder) return {
       name: skill.name,
@@ -4925,6 +4989,9 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
             }
           }
           setSerpentSelected([]); setSelected(""); setTargetIds([]); setTriggerSelectedKeys([]);
+        } else if (room.currentAction?.kind === "turn") {
+          void runNextOperationCommit("trigger", nextOperationCommitExpectation,
+            () => onAction("trigger", { providerId: option.effectId }));
         } else void onAction("trigger", { providerId: option.effectId });
       } : undefined,
     };
@@ -5742,15 +5809,17 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     if (!attackTargetsValid || !displayTarget) return;
     const optimisticEvent: CardGroupEvent = { id: `optimistic-serpent-${materials.map((item) => item.id).join("-")}`, type: "cards", player: me.name, target: displayTarget, cards: materials, action: "play" };
     const presentImmediately = !optimisticPlay && !activeEvent && eventQueue.length === 0;
-    if (presentImmediately) {
-      selfTargetWindowRevision.current += 1;
-      materials.forEach((item) => optimisticallyPresentedCards.current.add(item.id));
-      setSelfTargetWindowClosing(false); setSelfTargetWindowEvents((events) => appendUniqueEvents(events, [optimisticEvent])); setOptimisticPlay(optimisticEvent);
-    }
     const action = "serpent_spear_attack";
-    setSerpentMode(false); setSerpentSelected([]); setSelected(""); setTargetIds([]);
-    const accepted = await submitWithLocalTargetPreview(() => onAction(action, { cardIds: materials.map((item) => item.id), targetId: target }));
-    if (!accepted && presentImmediately) {
+    const result = await runNextOperationCommit(action, nextOperationCommitExpectation, async () => {
+      if (presentImmediately) {
+        selfTargetWindowRevision.current += 1;
+        materials.forEach((item) => optimisticallyPresentedCards.current.add(item.id));
+        setSelfTargetWindowClosing(false); setSelfTargetWindowEvents((events) => appendUniqueEvents(events, [optimisticEvent])); setOptimisticPlay(optimisticEvent);
+      }
+      setSerpentMode(false); setSerpentSelected([]); setSelected(""); setTargetIds([]);
+      return submitWithLocalTargetPreview(() => onAction(action, { cardIds: materials.map((item) => item.id), targetId: target }));
+    });
+    if (result.committed && !result.value && presentImmediately) {
       materials.forEach((item) => optimisticallyPresentedCards.current.delete(item.id));
       setOptimisticPlay(null); setSelfTargetWindowEvents((events) => events.filter((event) => event.id !== optimisticEvent.id));
     }
@@ -5781,21 +5850,23 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     };
     const serverCommittedEquipmentJourney = Boolean(definition.equipmentSlot && !selectedCanPlayAsAttack);
     const presentImmediately = !serverCommittedEquipmentJourney && !optimisticPlay && !activeEvent && eventQueue.length === 0;
-    if (presentImmediately) {
-      selfTargetWindowRevision.current += 1;
-      optimisticallyPresentedCards.current.add(playedCard.id);
-      setSelfTargetWindowClosing(false);
-      setSelfTargetWindowEvents(retainsAtPlayer(optimisticEvent) ? [optimisticEvent] : []);
-      setOptimisticPlay(optimisticEvent);
-    }
-    setSelected("");
-    setTargetIds([]);
-    const accepted = await submitWithLocalTargetPreview(() => onAction("play_card", {
-      cardId: playedCard.id,
-      ...(selectedCanPlayAsAttack ? { playAs: "attack" } : {}),
-      ...(needsTarget ? { targetId: target, ...(halberdAttack ? { targetIds } : {}) } : {}),
-    }));
-    if (!accepted) {
+    const result = await runNextOperationCommit("play_card", nextOperationCommitExpectation, async () => {
+      if (presentImmediately) {
+        selfTargetWindowRevision.current += 1;
+        optimisticallyPresentedCards.current.add(playedCard.id);
+        setSelfTargetWindowClosing(false);
+        setSelfTargetWindowEvents(retainsAtPlayer(optimisticEvent) ? [optimisticEvent] : []);
+        setOptimisticPlay(optimisticEvent);
+      }
+      setSelected("");
+      setTargetIds([]);
+      return submitWithLocalTargetPreview(() => onAction("play_card", {
+        cardId: playedCard.id,
+        ...(selectedCanPlayAsAttack ? { playAs: "attack" } : {}),
+        ...(needsTarget ? { targetId: target, ...(halberdAttack ? { targetIds } : {}) } : {}),
+      }));
+    });
+    if (result.committed && !result.value) {
       if (presentImmediately) {
         optimisticallyPresentedCards.current.delete(playedCard.id);
         setOptimisticPlay(null);
@@ -9469,6 +9540,268 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
       ? [publicCardDisplayAction.rootEventId, ...(publicCardDisplayAction.responses ?? []).map((response) => response.eventId)]
       : [];
   const publicCardJourneyEventIdKey = publicCardJourneyEventIds.join("|");
+  const nextOperationJourneyClaims = useMemo(() => publicCardDisplayAction
+    ? freshPublicCardJourneyEventIds(publicCardDisplayAction).map((eventId) => createNextOperationJourneyClaim({
+      sessionEpoch,
+      roomCode: room.code,
+      viewerId: room.meId,
+      action: publicCardDisplayAction,
+      eventId,
+    }))
+    : [], [publicCardDisplayAction, room.code, room.meId, sessionEpoch]);
+  const nextOperationJourneyClaimsKey = JSON.stringify(nextOperationJourneyClaims);
+  const retainedJourneyEventIds = new Set(publicCardJourneyEventIds);
+  currentNextOperationJourneyClaimsRef.current = nextOperationJourneyClaims;
+  const retainedJourneyEventIdsRef = useRef<ReadonlySet<string>>(retainedJourneyEventIds);
+  retainedJourneyEventIdsRef.current = retainedJourneyEventIds;
+  const reportNextOperationJourneyArrival = useCallback((
+    eventId: string,
+    equipmentClaim?: NonNullable<PublicCardDisplayAction["zoneTransition"]>,
+  ) => {
+    markPublicCardDisplayEventParked(eventId, equipmentClaim);
+    const report = nextOperationJourneyClaims.find((claim) => claim.eventId === eventId);
+    if (!report) return;
+    setNextOperationJourneyReports((existing) => completeNextOperationJourneyReport({
+      existing,
+      currentClaims: currentNextOperationJourneyClaimsRef.current,
+      report,
+    }));
+  }, [markPublicCardDisplayEventParked, nextOperationJourneyClaims]);
+  useLayoutEffect(() => {
+    setNextOperationJourneyReports((existing) => reconcileNextOperationJourneyReports({
+      existing,
+      liveClaims: currentNextOperationJourneyClaimsRef.current,
+      retainedEventIds: retainedJourneyEventIdsRef.current,
+      freshClaims: currentNextOperationJourneyClaimsRef.current,
+    }));
+  }, [nextOperationJourneyClaimsKey, publicCardJourneyEventIdKey]);
+  const pendingNextOperationJourneyClaimsNow = pendingNextOperationJourneyClaims({
+    currentClaims: nextOperationJourneyClaims,
+    freshClaims: nextOperationJourneyClaims,
+    reports: nextOperationJourneyReports,
+  });
+  const committedPublicH4Facts = uniquePublicH4Facts([
+    ...(room.presentationSnapshot?.publicEventFacts ?? []),
+    ...(room.presentationSnapshot?.retainedPublicEventFacts ?? []),
+  ].filter((fact) => fact.rootEventId && isPublicInteractionOutcomeFact(fact)));
+  const committedH4EventIds = new Set([
+    ...queuedPublicH4Facts.keys(),
+    ...committedPublicH4Facts.map((fact) => fact.eventId),
+  ]);
+  const foregroundEventReadObligations = nextOperationForegroundEventObligations({
+    scope: nextOperationCommitExpectation.scope,
+    events: pendingPresentationEvents,
+    committedH4EventIds,
+    judgementTransitionEventIds: new Set(pendingPresentationEvents.filter(isM3JudgementTransitionEvent).map((event) => event.id)),
+    presentedEventIds,
+  });
+  const nextOperationJourneyObligations: NextOperationPresentationObligation[] = pendingNextOperationJourneyClaimsNow.map((claim) => ({
+    ...claim,
+    kind: "journey-arrival",
+  }));
+  const nextOperationHoldObligations: NextOperationPresentationObligation[] = [];
+  const addNextOperationHold = (
+    kind: NextOperationPresentationObligation["kind"],
+    eventId: string | null | undefined,
+    rootEventId: string | null | undefined = eventId,
+    claimId = `${kind}:${eventId ?? ""}`,
+  ) => {
+    if (!eventId || !rootEventId) return;
+    const generation = JSON.stringify([sessionEpoch, room.code, room.meId, rootEventId, eventId, claimId]);
+    nextOperationHoldObligations.push({
+      ...nextOperationCommitExpectation.scope,
+      rootEventId,
+      eventId,
+      generation,
+      claimId,
+      kind,
+    });
+  };
+  if (activeSkillEffectSettlement && !activeSkillEffectSettlement.exiting) {
+    addNextOperationHold("settlement-read", activeSkillEffectSettlement.eventId);
+  }
+  if (activeDismantleSettlement && !activeDismantleSettlement.exiting) {
+    addNextOperationHold("settlement-read", activeDismantleSettlement.eventId, activeDismantleSettlement.rootEventId);
+  }
+  if (activeStealSettlement && !activeStealSettlement.exiting) {
+    addNextOperationHold("settlement-read", activeStealSettlement.eventId, activeStealSettlement.rootEventId);
+  }
+  if (activeAttackHitSettlement && !activeAttackHitSettlement.exiting) {
+    addNextOperationHold("settlement-read", activeAttackHitSettlement.eventId);
+  }
+  if (activeGroupSettlement && !activeGroupSettlement.exiting) {
+    addNextOperationHold("settlement-read", activeGroupSettlement.eventId);
+  }
+  if (activeBumperHarvestSettlement && !activeBumperHarvestSettlement.exiting) {
+    addNextOperationHold("settlement-read", activeBumperHarvestSettlement.eventId);
+  }
+  if (activeAttackDodgeSettlement?.phase === "reading") {
+    addNextOperationHold("settlement-read", activeAttackDodgeSettlement.eventId, activeAttackDodgeSettlement.lifecycle.rootEventId);
+  }
+  if (activePublicNegationRead && activePublicNegationRead.phase !== "exiting") {
+    addNextOperationHold("settlement-read",
+      activePublicNegationRead.action.publicCounterRead?.eventId ?? activePublicNegationRead.action.settlement?.eventId ?? activePublicNegationRead.action.rootEventId,
+      activePublicNegationRead.action.rootEventId,
+      `negation-read:${activePublicNegationRead.key}`);
+  }
+  if (publicCardDisplayAction?.settlement && !publicCardDisplayAction.settlement.exiting) {
+    addNextOperationHold("settlement-read", publicCardDisplayAction.settlement.eventId,
+      publicCardDisplayAction.settlement.rootEventId ?? publicCardDisplayAction.rootEventId);
+  }
+  if (publicCardDisplayAction?.publicCounterRead && !publicCardDisplayAction.publicCounterRead.exiting) {
+    addNextOperationHold("settlement-read", publicCardDisplayAction.publicCounterRead.eventId, publicCardDisplayAction.rootEventId);
+  }
+  const currentNormalDraw = normalDrawPresentation?.roomCode === room.code && normalDrawPresentation.viewerId === room.meId
+    ? normalDrawPresentation : null;
+  if (normalDrawView.visible && currentNormalDraw) {
+    const eventId = normalDrawStageEventIdValue ?? currentNormalDraw.eventId;
+    for (const transferId of currentNormalDraw.transferIds) {
+      addNextOperationHold("private-draw-arrival", transferId, eventId, `private-draw:${transferId}`);
+    }
+  } else if (normalDrawView.stageVisible) {
+    for (const receipt of privateDrawArrivals) {
+      if (receipt.releaseAtWallMs > Date.now()) {
+        addNextOperationHold("private-draw-arrival", receipt.transferId, receipt.transferId, `private-arrival:${receipt.transferId}`);
+      }
+    }
+  }
+  const nextOperationPresentationObligations = [
+    ...foregroundEventReadObligations,
+    ...nextOperationJourneyObligations,
+    ...nextOperationHoldObligations,
+  ];
+  const nextOperationGateRuntime = {
+    expectation: nextOperationCommitExpectation,
+    networkBusy: busy,
+    obligations: nextOperationPresentationObligations,
+    renderedTimelineIds: new Set(room.timeline.map((event) => event.id)),
+    presentedEventIds,
+    committedH4EventIds,
+  };
+  nextOperationGateRuntimeRef.current = nextOperationGateRuntime;
+  nextOperationGateReaderRef.current = (action, expected) => {
+    const runtime = nextOperationGateRuntimeRef.current;
+    const latestRoom = roomSessionStore.getSnapshot();
+    const renderScopeMatches = Boolean(runtime
+      && nextOperationCommitExpectationMatches(expected, runtime.expectation));
+    if (!runtime || !latestRoom) {
+      return deriveNextOperationCommitGate({
+        scope: expected.scope,
+        currentActionKind: null,
+        authorized: false,
+        networkBusy: runtime?.networkBusy ?? false,
+        sessionScopeMatches: false,
+        obligations: [],
+      });
+    }
+    const latestExpectation: NextOperationCommitExpectation = {
+      scope: { ...expected.scope, roomCode: latestRoom.code, viewerId: latestRoom.meId },
+      actionRevision: latestRoom.actionRevision ?? "",
+      currentActionKey: currentActionViewKey(latestRoom.currentAction),
+    };
+    const latestH4Facts = [
+      ...(latestRoom.presentationSnapshot?.publicEventFacts ?? []),
+      ...(latestRoom.presentationSnapshot?.retainedPublicEventFacts ?? []),
+    ];
+    const latestH4EventIds = new Set<string>([
+      ...runtime.committedH4EventIds,
+      ...latestH4Facts.filter((fact) => fact.rootEventId && isPublicInteractionOutcomeFact(fact)).map((fact) => fact.eventId),
+    ]);
+    const unrenderedEvents = latestRoom.timeline.filter((event) => !runtime.renderedTimelineIds.has(event.id));
+    const latestEventObligations = nextOperationForegroundEventObligations({
+      scope: expected.scope,
+      events: unrenderedEvents,
+      committedH4EventIds: latestH4EventIds,
+      judgementTransitionEventIds: new Set(unrenderedEvents.filter(isM3JudgementTransitionEvent).map((event) => event.id)),
+      presentedEventIds: runtime.presentedEventIds,
+    });
+    const latestServerNow = latestRoom.serverNow ?? Date.now();
+    const latestPrivateHandEvents = privateHandTimelineEvents(latestRoom.timeline);
+    const latestPendingPrivateCardIds = pendingPrivateHandCardIds(latestRoom.meId, latestRoom.myHand, latestPrivateHandEvents, {
+      now: latestServerNow,
+      seenTransferIds: readSeenPrivateHandTransfers(latestRoom.code, latestRoom.meId),
+    });
+    const latestPrivateTransfers = latestPrivateHandEvents.flatMap((event) => {
+      const transfer = event.privateHandTransfer;
+      if (event.initialDeal === true || !latestPendingPrivateCardIds.has(event.card.id)
+        || !transfer || transfer.revealUntil <= latestServerNow) return [];
+      return [{
+        transferId: transfer.transferId,
+        cardId: transfer.cardId,
+        ...(transfer.rootEventId ? { rootEventId: transfer.rootEventId } : {}),
+        sourceZone: transfer.sourceZone,
+        recipientId: transfer.recipientId,
+        initialDeal: false,
+        revealUntil: transfer.revealUntil,
+      }];
+    });
+    const latestNormalDrawBatch = normalDrawPresentationBatch({
+      viewerId: latestRoom.meId,
+      transfers: latestPrivateTransfers,
+      cards: latestRoom.myHand.filter((card) => latestPendingPrivateCardIds.has(card.id)),
+      events: latestRoom.timeline,
+      publicFacts: [
+        ...(latestRoom.presentationSnapshot?.publicEventFacts ?? []),
+        ...(latestRoom.presentationSnapshot?.retainedPublicEventFacts ?? []),
+      ],
+    });
+    const latestNormalDrawTransferIds = new Set(latestNormalDrawBatch?.transferIds ?? []);
+    const latestPrivateArrivalObligations: NextOperationPresentationObligation[] = latestPrivateTransfers.map((transfer) => {
+      const normalDrawTransfer = latestNormalDrawTransferIds.has(transfer.transferId);
+      const rootEventId = normalDrawTransfer ? latestNormalDrawBatch!.eventId : transfer.transferId;
+      const claimId = normalDrawTransfer ? `private-draw:${transfer.transferId}` : `private-arrival:${transfer.transferId}`;
+      return {
+        ...expected.scope,
+        rootEventId,
+        eventId: transfer.transferId,
+        generation: JSON.stringify([sessionEpoch, expected.scope.roomCode, expected.scope.viewerId,
+          rootEventId, transfer.transferId, claimId]),
+        claimId,
+        kind: "private-draw-arrival",
+      };
+    });
+    const latestAuthorized = isOrdinaryTurnActionAuthorized({
+      status: latestRoom.status,
+      phase: latestRoom.phase,
+      isMyTurn: latestRoom.isMyTurn,
+      isMyAction: latestRoom.isMyAction,
+      viewerId: latestRoom.meId,
+      currentAction: latestRoom.currentAction,
+    }, action);
+    return deriveNextOperationCommitGate({
+      scope: expected.scope,
+      currentActionKind: latestRoom.currentAction?.kind ?? null,
+      authorized: latestAuthorized,
+      networkBusy: runtime.networkBusy,
+      sessionScopeMatches: renderScopeMatches && nextOperationCommitExpectationMatches(expected, latestExpectation),
+      obligations: [...runtime.obligations, ...latestEventObligations, ...latestPrivateArrivalObligations],
+    });
+  };
+  const nextOperationGateFor = (action: NextOperationCommitAction) => deriveNextOperationCommitGate({
+    scope: nextOperationCommitExpectation.scope,
+    currentActionKind: room.currentAction?.kind ?? null,
+    authorized: ordinaryTurnActionAuthorized(action),
+    networkBusy: busy,
+    sessionScopeMatches: true,
+    obligations: nextOperationPresentationObligations,
+  });
+  const playCardCommitGate = nextOperationGateFor("play_card");
+  const serpentAttackCommitGate = nextOperationGateFor("serpent_spear_attack");
+  const activeSkillCommitGate = nextOperationGateFor("trigger");
+  const endTurnCommitGate = nextOperationGateFor("end_turn");
+  const currentTurnPacingGate = deriveNextOperationCommitGate({
+    scope: nextOperationCommitExpectation.scope,
+    currentActionKind: room.currentAction?.kind ?? null,
+    authorized: (ordinaryTurnActionSurfaceAuthorized || ordinaryTurnActionAuthorized("trigger"))
+      && room.currentAction?.kind === "turn",
+    networkBusy: false,
+    sessionScopeMatches: true,
+    obligations: nextOperationPresentationObligations,
+  });
+  const currentOperationPresentationPending = currentTurnPacingGate.reason === "current-operation-presentation-pending";
+  const nextOperationCommitBlockReason = currentOperationPresentationPending
+    ? currentTurnPacingGate.reason
+    : null;
   useEffect(() => {
     if (!publicCardDisplayReady || !publicCardJourneyEventIdKey) return;
     if (publicCardDisplayAction?.motion) return;
@@ -10750,7 +11083,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     return () => window.clearInterval(interval);
   }, [attackDodgeTraceSnapshotJson, room.code]);
   const localEquipmentSelection = activeSkillSelection
-    ? { eligibleIds: activeSkillSelection.eligibleCardIds, selectedIds: activeSkillSelectedCardIds, max: activeSkillSelection.max, disabled: busy || presentationBusy && !responseCardSelectionReady, onToggle: toggleActiveSkillCardSelection }
+    ? { eligibleIds: activeSkillSelection.eligibleCardIds, selectedIds: activeSkillSelectedCardIds, max: activeSkillSelection.max, disabled: busy || activeSkillSelectionBusy, onToggle: toggleActiveSkillCardSelection }
     : targetCardPickerInLocalDock && targetCardPickerSelection && targetCardPickerTarget
       ? {
         eligibleIds: targetCardPickerSelection.eligibleKeys,
@@ -10831,21 +11164,24 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     return () => window.removeEventListener("keydown", dismissOnEscape, true);
   }, [closeEndTurnConfirmation, endTurnConfirmation.isSubmissionInFlight, endTurnConfirmationIsCurrent]);
   const confirmEndTurn = async () => {
-    const submission = endTurnConfirmation.beginSubmission({
-      scope: endTurnConfirmationScope,
-      isCurrent: endTurnConfirmationIsCurrent,
-      authorizationReason: endTurnConfirmationAuthorizationReason,
-      busy,
-      actionStillAuthorized: ordinaryTurnActionAuthorized("end_turn"),
+    await runNextOperationCommit("end_turn", nextOperationCommitExpectation, async () => {
+      const submission = endTurnConfirmation.beginSubmission({
+        scope: endTurnConfirmationScope,
+        isCurrent: endTurnConfirmationIsCurrent,
+        authorizationReason: endTurnConfirmationAuthorizationReason,
+        busy,
+        actionStillAuthorized: ordinaryTurnActionAuthorized("end_turn"),
+      });
+      if (!submission.started) {
+        if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-confirm", { result: "blocked", reason: submission.reason });
+        return false;
+      }
+      if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-confirm", { result: "submitted", action: "end_turn" });
+      const submitted = await onAction("end_turn");
+      if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-response", { submitted, action: "end_turn" });
+      endTurnConfirmation.finishSubmission(submission.submissionId, submitted);
+      return submitted;
     });
-    if (!submission.started) {
-      if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-confirm", { result: "blocked", reason: submission.reason });
-      return;
-    }
-    if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-confirm", { result: "submitted", action: "end_turn" });
-    const submitted = await onAction("end_turn");
-    if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-response", { submitted, action: "end_turn" });
-    endTurnConfirmation.finishSubmission(submission.submissionId, submitted);
   };
   const consoleSelection: ConsoleSelectionFact | undefined = daqiaoDeflectionSelectionActive
     ? { active: true, hasInput: daqiaoDeflectionCardCount > 0 || daqiaoDeflectionTargetCount > 0, count: daqiaoDeflectionCardCount + daqiaoDeflectionTargetCount, min: 2, max: 2, summary: "" }
@@ -10878,9 +11214,10 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     : longdanMode === "response"
       ? longdanPrecommitControls
       : null;
+  const turnActionCommitGate = serpentMode ? serpentAttackCommitGate : playCardCommitGate;
   const consolePrimaryCandidates = [
     ...(borrowedSwordTargetSelectionActive && canUseAction(room.currentAction, "choose_borrowed_sword_target") ? [{ id: "borrowed-sword", label: "Confirm", enabled: localTargetSelection.canConfirm, priority: 80 }] : []),
-    ...(activeSkillSelection || activeSkillTargetSelection ? [{ id: "active-skill", label: activeSkillPrecommitControls.primaryLabel ?? "Confirm", enabled: activeSkillPrecommitControls.primaryEnabled, priority: 70 }] : []),
+    ...(activeSkillSelection || activeSkillTargetSelection ? [{ id: "active-skill", label: activeSkillPrecommitControls.primaryLabel ?? "Confirm", enabled: activeSkillPrecommitControls.primaryEnabled && activeSkillCommitGate.allowed, priority: 70 }] : []),
     ...(targetCardPickerInLocalDock ? [{ id: "target-card-picker", label: "Confirm", enabled: targetCardPickerSelectionComplete && !responseControlsDisabled, priority: 70 }] : []),
     ...(triggerResponse && canUseAction(room.currentAction, "trigger") && selectedTriggerOption?.selection?.type === "cards" ? [{ id: "trigger-cards", label: genericPrecommitControls.primaryLabel ?? "Confirm", enabled: genericTriggerPrecommitOption?.effectId === selectedTriggerOption.effectId ? genericPrecommitControls.primaryEnabled : triggerSubmissionComplete, priority: 70 }] : []),
     ...(triggerResponse && canUseAction(room.currentAction, "trigger") && selectedTriggerOption?.selection?.type === "target" ? [{ id: "trigger-target", label: genericPrecommitControls.primaryLabel ?? "Confirm", enabled: genericTriggerPrecommitOption?.effectId === selectedTriggerOption.effectId ? genericPrecommitControls.primaryEnabled : localTargetSelection.canConfirm, priority: 70 }] : []),
@@ -10889,7 +11226,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     ...(sharedDyingPeachAvailable ? [{ id: "shared-dying-peach", label: "Confirm", enabled: sharedDyingPeachSelectionComplete, priority: 66 }] : []),
     ...(rescueDecisionReady && !canRespond && !sharedDyingPeachWindowActive ? [{ id: "rescue", label: "Peach", enabled: canUseAction(room.currentAction, "give_peach") && card?.kind === "Peach", priority: 60 }] : []),
     ...(room.isMyTurn && room.phase === "discard" && currentActionOwnedByViewer ? [{ id: "discard", label: `Discard ${excessCards} selected`, enabled: canUseAction(room.currentAction, "discard_cards") && discardSelected.length === excessCards, priority: 60 }] : []),
-    ...(consoleKind === "turn" && ordinaryTurnActionSurfaceAuthorized ? [{ id: "turn", label: turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play"), enabled: ordinaryTurnCardActionAuthorized && (turnConversionPrecommitControls?.primaryEnabled ?? (serpentMode ? canDeclareAttack && serpentSelected.length === 2 && attackTargetsValid : Boolean(card) && (!selectedCanPlayAsAttack || canDeclareAttack) && (!selectedCardNeedsTarget || selectedPlayTargetsValid) && (!(["Dodge", "Negation"].includes(card?.kind ?? "")) || selectedCanPlayAsAttack))), priority: 40 }] : []),
+    ...(consoleKind === "turn" && ordinaryTurnActionSurfaceAuthorized ? [{ id: "turn", label: turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play"), enabled: ordinaryTurnCardActionAuthorized && turnActionCommitGate.allowed && (turnConversionPrecommitControls?.primaryEnabled ?? (serpentMode ? canDeclareAttack && serpentSelected.length === 2 && attackTargetsValid : Boolean(card) && (!selectedCanPlayAsAttack || canDeclareAttack) && (!selectedCardNeedsTarget || selectedPlayTargetsValid) && (!(["Dodge", "Negation"].includes(card?.kind ?? "")) || selectedCanPlayAsAttack))), priority: 40 }] : []),
   ];
   const consoleIsDecisionActor = currentActionOwnedByViewer;
   const currentPublicGroupResponse = (() => {
@@ -11015,7 +11352,11 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
   const privateSharedAcknowledgement = !sharedWindowExpired && room.currentAction?.sharedWindow?.locked
     ? room.currentAction.sharedWindow.choice === "pass" ? "Skipped. Waiting for the window to resolve." : "Response submitted. Waiting for the window to resolve." : null;
   const privateSharedGuidance = !sharedWindowExpired && room.currentAction?.sharedWindow ? room.currentAction.reason : null;
-  const consoleInstruction = (sharedWindowExpired ? "Waiting for window resolution." : null) ?? privateSharedAcknowledgement ?? privateSharedGuidance ?? privateNegationAcknowledgement ?? privateHarvestChoiceGuidance ?? (borrowedSwordTargetSelectionActive
+  const pacingWaitGuidance = (ordinaryTurnActionSurfaceAuthorized || ordinaryTurnActionAuthorized("trigger"))
+    && currentOperationPresentationPending
+    ? "Waiting for the current action to finish."
+    : null;
+  const consoleInstruction = pacingWaitGuidance ?? (sharedWindowExpired ? "Waiting for window resolution." : null) ?? privateSharedAcknowledgement ?? privateSharedGuidance ?? privateNegationAcknowledgement ?? privateHarvestChoiceGuidance ?? (borrowedSwordTargetSelectionActive
     ? `Choose who ${room.players.find((player) => player.id === room.pendingBorrowedSword?.holderId)?.name ?? "the Weapon holder"} must Attack.`
     : borrowedSwordForcedChoiceActive
     ? `Play Attack on ${room.players.find((player) => player.id === room.pendingBorrowedSword?.targetId)?.name ?? "the selected target"}, or give up your Weapon.`
@@ -11338,7 +11679,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
         mode="actor-select"
         accessibilityLabel="End turn confirmation"
         data-end-turn-confirmation="true"
-        data-end-turn-confirmation-ready="true"
+        data-end-turn-confirmation-ready={endTurnCommitGate.allowed ? "true" : "false"}
         data-end-turn-confirmation-placement="fixed-foreground"
         data-end-turn-placement-reason="fixed-foreground"
       >
@@ -11351,7 +11692,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
               if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-cancel", { result: "cancelled", requestSent: false });
               closeEndTurnConfirmation(true);
             }}>Cancel</button>
-            <button type="button" className="primary end-turn-confirmation__confirm" disabled={busy || !ordinaryTurnActionAuthorized("end_turn") || endTurnConfirmationSubmitting} onPointerDown={() => {
+            <button type="button" className="primary end-turn-confirmation__confirm" data-next-operation-commit-block-reason={endTurnCommitGate.allowed ? undefined : endTurnCommitGate.reason} disabled={busy || !ordinaryTurnActionAuthorized("end_turn") || !endTurnCommitGate.allowed || endTurnConfirmationSubmitting} onPointerDown={() => {
               if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-hit", {
                 control: "confirm-end", position: "fixed-foreground", busy,
               });
@@ -11470,7 +11811,7 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
           resultReadRemainingMs: publicCardDisplayResultReadRemainingMs,
           responseHistoryOwnership: publicDisplayOwnedResponseHistory.map((response) => ({ eventId: response.eventId, cardIds: (response.cardFaces ?? [response.cardFace]).map((card) => card.id) })),
           onInspectCard: (card, trigger) => openCardDetails(card, "public-zone", trigger),
-          onJourneyEventParked: markPublicCardDisplayEventParked,
+          onJourneyEventParked: reportNextOperationJourneyArrival,
           onJourneyRevealCompleted: markPublicCardJourneyRevealCompleted,
           onJourneyOwnershipChange: reportPublicCardJourneyOwnership,
           onJourneySettled: (settlementEventId) => {
@@ -11522,16 +11863,21 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
     <LocalPlayerDock player={me} hero={localHero} selfTargetable={localDockSelfTargetable} selfTargetSelected={localDockSelfTargetSelected} onSelfTarget={() => { closeOpponentInspection(false); setTarget(room.meId); targetCardDraft.clearIndex(); }} isGroupPreview={groupScopePreview.affectedPlayerIds.includes(room.meId)} interactionRoles={projectInteractionSeatRoles(clientPresentation, room.meId)} onHeroInfo={openHeroDetails} onInfoCard={(card, trigger) => openCardDetails(card, "public-zone", trigger)} equipmentSelection={localEquipmentSelection} hiddenCardIds={judgementInFlight} equipmentArrivalPendingIds={pendingEquipmentArrivalCardIds} attackResponsePrompt={Boolean(rootAction?.action === "ATTACK" && rootActionCardFace && rootAction.targetId === room.meId && room.currentAction?.kind === "response" && room.currentAction.requirement === "dodge" && room.currentAction.actorId === room.meId && canUseAction(room.currentAction, "respond"))} preserveGuidanceHeight={Boolean(activeAttackHitSettlement || attackHitSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeGroupSettlement || clientPresentation.groupSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeBumperHarvestSettlement || clientPresentation.bumperHarvestSettlements.some((proof) => !processedEventIds.has(proof.eventId)))}
       heroSkillControl={
         <section className="hero-skills local-hero-skills" data-hero-id={localHero?.id ?? undefined} aria-label="Available hero skills">
-          {heroSkillButtons.map((skill) => skill.passive
-            ? <div key={skill.name} className="hero-skill-button hero-skill-passive" role="group" aria-label={`${skill.name}, passive skill`}>{skill.name}</div>
-            : <button type="button" key={skill.name} className={`hero-skill-button ${skill.active ? "active" : ""}`} aria-label={skill.name} aria-pressed={skill.active} data-precommit-owner={skill.retapToExit ? skill.name : undefined} title={skill.active && skill.retapToExit ? `${skill.description} Tap again to cancel this selection.` : skill.description} disabled={!skill.enabled || (busy && !(skill.name === "Deflection" && canActivateDaqiaoDeflectionDuringTimerStart)) || (presentationBusy && !responseDecisionReady && !skill.active && !(skill.name === "Deflection" && canActivateDaqiaoDeflection))} onClick={() => skill.onClick?.()}>
+          {heroSkillButtons.map((skill) => {
+            if (skill.passive) return <div key={skill.name} className="hero-skill-button hero-skill-passive" role="group" aria-label={`${skill.name}, passive skill`}>{skill.name}</div>;
+            const turnSkillPreparation = Boolean(skill.retapToExit && room.currentAction?.kind === "turn"
+              && ordinaryTurnActionAuthorized("trigger"));
+            const immediateSkillCommitBlocked = Boolean(!skill.retapToExit && room.currentAction?.kind === "turn"
+              && currentOperationPresentationPending);
+            return <button type="button" key={skill.name} className={`hero-skill-button ${skill.active ? "active" : ""}`} aria-label={skill.name} aria-pressed={skill.active} data-precommit-owner={skill.retapToExit ? skill.name : undefined} data-next-operation-commit-block-reason={immediateSkillCommitBlocked ? activeSkillCommitGate.reason : undefined} title={skill.active && skill.retapToExit ? `${skill.description} Tap again to cancel this selection.` : skill.description} disabled={!skill.enabled || (busy && !(skill.name === "Deflection" && canActivateDaqiaoDeflectionDuringTimerStart)) || (presentationBusy && !responseDecisionReady && !skill.active && !turnSkillPreparation && !(skill.name === "Deflection" && canActivateDaqiaoDeflection)) || immediateSkillCommitBlocked} onClick={() => skill.onClick?.()}>
               {me?.hero === "diao-chan" && skill.name === "Beauty Outshining the Moon"
-                  ? <>
-                    <span className="diao-chan-beauty-label diao-chan-beauty-label-wide">Beauty Outshining{"\n"}the Moon</span>
-                    <span className="diao-chan-beauty-label diao-chan-beauty-label-compact">Beauty{"\n"}Outshining the Moon</span>
-                  </>
-                  : skill.name}
-            </button>)}
+                ? <>
+                  <span className="diao-chan-beauty-label diao-chan-beauty-label-wide">Beauty Outshining{"\n"}the Moon</span>
+                  <span className="diao-chan-beauty-label diao-chan-beauty-label-compact">Beauty{"\n"}Outshining the Moon</span>
+                </>
+                : skill.name}
+            </button>;
+          })}
         </section>
       } guidance={
         <div className="console-guidance" data-console-guidance="true">
@@ -11556,6 +11902,8 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
               data-console-active-event-timer-mode={activeEventTimerEventId ? activeEquipmentJourneyClaimId ? "equipment-arrival" : "timed-reveal" : "idle"}
               data-console-active-skill-selection-busy={activeSkillSelectionBusy ? "true" : "false"}
               data-console-network-busy={busy ? "true" : "false"}
+              data-next-operation-commit-block-reason={nextOperationCommitBlockReason ?? undefined}
+              data-next-operation-pending-obligations={currentOperationPresentationPending ? currentTurnPacingGate.pendingObligationCount : undefined}
               data-lust-local-selection={lustLocalSelectionActive ? "true" : undefined}
               data-local-target-notice={activeLocalPlayTargetNotice ? activeLocalPlayTargetNotice.stale ? "stale" : "rejected" : undefined}
               role="status"
@@ -11714,22 +12062,23 @@ export function GameRoom({ room, roomSessionStore, presentationView, busy, busyA
             {targetCardPickerInLocalDock && consolePrimaryId === "target-card-picker" && <button className="primary" disabled={responseControlsDisabled || !targetCardPickerSelectionComplete || !consoleDecision.primary?.enabled} onClick={() => void submitTargetCardPicker(targetCardPickerSelectedKeys)}>{busy ? "Confirming…" : "Confirm"}</button>}
             {triggerResponse && selectedTriggerOption?.selection?.type === "cards" && consolePrimaryId === "trigger-cards" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !triggerSubmissionComplete || !consoleDecision.primary?.enabled} onClick={() => ordinaryPlayDraft.isCurrentScope() && submitWithLocalTargetPreview(() => onAction("trigger", { providerId: selectedTriggerOption.effectId, ...(triggerSelectedCardIds.length === 1 ? { cardId: triggerSelectedCardIds[0] } : { cardIds: triggerSelectedCardIds }), ...(triggerTargetSelection ? { targetId: targetIds[0] } : {}) }))}>Confirm</button>}
             {triggerResponse && selectedTriggerOption?.selection?.type === "target" && triggerTargetSelection && consolePrimaryId === "trigger-target" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !localTargetSelection.canConfirm || !consoleDecision.primary?.enabled} onClick={() => ordinaryPlayDraft.isCurrentScope() && submitWithLocalTargetPreview(() => onAction("trigger", { providerId: selectedTriggerOption.effectId, targetIds }))}>Confirm</button>}
-            {(activeSkillSelection || activeSkillTargetSelection) && consolePrimaryId === "active-skill" && <button className="primary" disabled={busy || !ordinaryTurnActionAuthorized("trigger") || !activeSkillConfirmEnabled || !consoleDecision.primary?.enabled} onClick={() => void activeSkillDraftController.confirm({ authorized: !busy && ordinaryTurnActionAuthorized("trigger") && consoleDecision.primary?.enabled === true, ready: activeSkillConfirmEnabled, submit: (submission) => submitWithLocalTargetPreview(() => onAction("trigger", submission)) })}>Confirm</button>}
+            {(activeSkillSelection || activeSkillTargetSelection) && consolePrimaryId === "active-skill" && <button className="primary" data-next-operation-commit-block-reason={activeSkillCommitGate.allowed ? undefined : activeSkillCommitGate.reason} disabled={busy || !ordinaryTurnActionAuthorized("trigger") || !activeSkillCommitGate.allowed || !activeSkillConfirmEnabled || !consoleDecision.primary?.enabled} onClick={() => void runNextOperationCommit("trigger", nextOperationCommitExpectation, () => activeSkillDraftController.confirm({ authorized: !busy && ordinaryTurnActionAuthorized("trigger") && activeSkillCommitGate.allowed && consoleDecision.primary?.enabled === true, ready: activeSkillConfirmEnabled, submit: (submission) => submitWithLocalTargetPreview(() => onAction("trigger", submission)) }))}>Confirm</button>}
             {canRespond && genericResponse && semanticResponseOptions.length > 0 && selectedResponseProvider && consolePrimaryId === "response" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !responseSelectionComplete || !consoleDecision.primary?.enabled} onClick={() => void responseDraft.submitResponseProvider()}>{busy ? "Confirming…" : "Confirm"}</button>}
             {room.isMyTurn && room.phase === "discard" && consolePrimaryId === "discard" && <button className="primary" disabled={busy || discardSelected.length !== excessCards || !consoleDecision.primary?.enabled} onClick={() => onAction("discard_cards", { cardIds: discardSelected })}>{busy ? "Discarding…" : `Discard ${excessCards} selected`}</button>}
-            {ordinaryTurnCardActionAuthorized && consoleKind === "turn" && consolePrimaryId === "turn" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || busy || !canDeclareAttack && (serpentMode || selectedCanPlayAsAttack) || serpentMode && (serpentSelected.length !== 2 || !attackTargetsValid) || !serpentMode && (!card || selectedCardNeedsTarget && !selectedPlayTargetsValid || (["Dismantle", "Steal", "Duel", "Overindulgence", "RationsDepleted", "BorrowedSword"].includes(card.kind) && !target) || card?.kind === "BorrowedSword" && !borrowedSwordPlayTargetIds.includes(target) || !selectedCanPlayAsAttack && (card.kind === "Dodge" || card.kind === "Negation")) || !consoleDecision.primary?.enabled} onClick={serpentMode ? playSerpentAttack : play}>{busy ? "Playing…" : turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play")}</button>}
+            {ordinaryTurnCardActionAuthorized && consoleKind === "turn" && consolePrimaryId === "turn" && <button className="primary" data-next-operation-commit-block-reason={turnActionCommitGate.allowed ? undefined : turnActionCommitGate.reason} disabled={!ordinaryPlayDraft.isCurrentScope() || busy || !turnActionCommitGate.allowed || !canDeclareAttack && (serpentMode || selectedCanPlayAsAttack) || serpentMode && (serpentSelected.length !== 2 || !attackTargetsValid) || !serpentMode && (!card || selectedCardNeedsTarget && !selectedPlayTargetsValid || (["Dismantle", "Steal", "Duel", "Overindulgence", "RationsDepleted", "BorrowedSword"].includes(card.kind) && !target) || card?.kind === "BorrowedSword" && !borrowedSwordPlayTargetIds.includes(target) || !selectedCanPlayAsAttack && (card.kind === "Dodge" || card.kind === "Negation")) || !consoleDecision.primary?.enabled} onClick={serpentMode ? playSerpentAttack : play}>{busy ? "Playing…" : turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play")}</button>}
           </div>
           <div data-action-slot="decline">
             {rescueDecisionReady && !canRespond && consoleDecision.authoritativeDecline && <button className={gameplayDeclineButtonClassName(busy ? "Skipping…" : "Skip")} disabled={busy || !consoleDecision.authoritativeDecline.enabled} onClick={() => { void onAction("skip_rescue"); setSelected(""); }}>{busy ? "Skipping…" : "Skip"}</button>}
             {triggerResponse && triggerDeclineAction && (!targetCardPickerInModal || targetCardPickerInLocalDock) && consoleDecision.authoritativeDecline && <button className={gameplayDeclineButtonClassName("Skip")} disabled={responseControlsDisabled || !consoleDecision.authoritativeDecline.enabled} onClick={() => onAction("decline_trigger")}>Skip</button>}
             {canRespond && consoleDecision.authoritativeDecline && <button className={gameplayDeclineButtonClassName(responseDeclineLabel)} disabled={responseControlsDisabled || !responseDamageAction || !consoleDecision.authoritativeDecline.enabled} onClick={() => responseDamageAction && onAction(responseDamageAction)}>{responseDeclineLabel}</button>}
-            {ordinaryTurnEndAuthorized && consoleKind === "turn" && <button ref={endTurnConfirmationButtonRef} className="end"
+            {ordinaryTurnEndAuthorized && consoleKind === "turn" && <button ref={endTurnConfirmationButtonRef} className="end" data-next-operation-commit-block-reason={endTurnCommitGate.allowed ? undefined : endTurnCommitGate.reason}
               data-end-turn-block-reason={busy ? "gameplay-request-busy"
                 : !canUseAction(room.currentAction, "end_turn") ? "end-turn-not-in-current-action-legal-actions"
                   : endTurnConfirmationAuthorizationReason ?? "ready"}
-              disabled={busy || !ordinaryTurnActionAuthorized("end_turn") || endTurnConfirmationSubmitting}
+              disabled={busy || !ordinaryTurnActionAuthorized("end_turn") || !endTurnCommitGate.allowed || endTurnConfirmationSubmitting}
               onClick={() => {
-                const reason = endTurnConfirmationAuthorizationReason
+                const latestGate = nextOperationGateReaderRef.current("end_turn", nextOperationCommitExpectation);
+                const reason = !latestGate.allowed ? latestGate.reason : endTurnConfirmationAuthorizationReason
                   ?? (!ordinaryTurnActionAuthorized("end_turn") ? "end-turn-not-in-authorized-turn" : null)
                   ?? (endTurnConfirmation.isSubmissionInFlight ? "submission-already-in-flight" : null);
                 if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-button-click", {

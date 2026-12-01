@@ -1572,6 +1572,124 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
   }
 });
 
+test("Attack response stays usable during reveal while the next Play and End wait for resolution", async ({ page, browser, request }) => {
+  test.setTimeout(90_000);
+  const attack = card("Attack", "ux3-pace-follow-up-attack", "♠", "7");
+  const weapon = card("ZhugeCrossbow", "ux3-pace-follow-up-equipment", "♣", "A");
+  const dodge = card("Dodge", "ux3-pace-legal-dodge", "♥", "8");
+  const room = await seedNormalPlayRoom(request, [
+    { name: "PACE ATTACKER", hand: [attack, weapon] },
+    { name: "PACE RESPONDER", hand: [dodge] },
+    { name: "PACE THIRD", hand: [] },
+    { name: "PACE FOURTH", hand: [] },
+  ]);
+  const defenderPage = await browser.newPage();
+  const attackerFailures = watchRendererFailures(page);
+  const defenderFailures = watchRendererFailures(defenderPage);
+  const gameplayPosts = [];
+  for (const viewer of [page, defenderPage]) {
+    viewer.on("request", (outgoing) => {
+      if (outgoing.url() !== `${API}/api/rooms` || outgoing.method() !== "POST") return;
+      try {
+        const payload = outgoing.postDataJSON();
+        if (payload?.code === room.code) gameplayPosts.push({ action: payload.action, cardId: payload.cardId ?? null });
+      } catch { /* Ignore non-JSON transport probes. */ }
+    });
+  }
+  try {
+    const attacker = await openPlayer(page, room, 0);
+    const defender = await openPlayer(defenderPage, room, 1, { trace: false });
+    const attackerDock = page.locator(`.local-player-dock[data-player-anchor="${attacker.id}"]`);
+    const defenderDock = defenderPage.locator(`.local-player-dock[data-player-anchor="${defender.id}"]`);
+    const attackCard = attackerDock.locator(`[data-hand-card-id="${attack.id}"] .game-card`);
+    await attackCard.click();
+    await page.getByRole("button", { name: `Select ${defender.name}`, exact: true }).click({ position: { x: 8, y: 8 } });
+    const attackConfirm = attackerDock.locator('[data-console-surface="local-operation"] button.primary');
+    await expect(attackConfirm).toBeEnabled();
+    const attackResponsePromise = page.waitForResponse((response) => response.url() === `${API}/api/rooms`
+      && response.request().method() === "POST"
+      && response.request().postDataJSON()?.action === "play_card"
+      && response.request().postDataJSON()?.cardId === attack.id);
+    await attackConfirm.click();
+    const attackResponse = await attackResponsePromise;
+    expect(attackResponse.ok()).toBeTruthy();
+    const played = await attackResponse.json();
+    const rootEvent = played.room.timeline.find((event) => event.type === "card" && event.card?.id === attack.id);
+    expect(rootEvent).toBeTruthy();
+    const defenderRootJourney = defenderPage.locator(`.public-card-journey-card[data-public-card-journey-event-id="${rootEvent.id}"][data-public-card-journey-card-id="${attack.id}"]`);
+    await expect(defenderRootJourney).toBeVisible();
+    await expect(defenderRootJourney).toHaveAttribute("data-public-card-journey-phase", /^(reveal|move)$/);
+    await assertExactPlayedCardH4Face(defenderPage, rootEvent, attack, attacker.name);
+    await expect(defenderRootJourney).toHaveAttribute("data-public-card-journey-phase", /^(reveal|move)$/);
+
+    const dodgeCard = defenderDock.locator(`[data-hand-card-id="${dodge.id}"] .game-card`);
+    await expect(dodgeCard).toBeEnabled();
+    await dodgeCard.click();
+    const dodgeConfirm = defenderDock.locator('[data-console-surface="local-operation"] button.primary');
+    await expect(dodgeConfirm).toBeEnabled();
+    const dodgeResponsePromise = defenderPage.waitForResponse((response) => response.url() === `${API}/api/rooms`
+      && response.request().method() === "POST"
+      && response.request().postDataJSON()?.action === "respond"
+      && response.request().postDataJSON()?.cardId === dodge.id);
+    await dodgeConfirm.click();
+    const dodgeResponse = await dodgeResponsePromise;
+    expect(dodgeResponse.ok()).toBeTruthy();
+    const answered = await dodgeResponse.json();
+    const responseEvent = answered.room.timeline.find((event) => event.type === "card" && event.card?.id === dodge.id);
+    expect(responseEvent).toBeTruthy();
+    await expect(page.locator(".game-shell")).toHaveAttribute("data-current-action-actor-id", attacker.id);
+
+    const weaponCard = attackerDock.locator(`[data-hand-card-id="${weapon.id}"] .game-card`);
+    await expect(weaponCard).toBeEnabled();
+    await weaponCard.click();
+    const playConfirm = attackerDock.locator('[data-console-surface="local-operation"] button.primary');
+    await expect(attackerDock.locator(`[data-hand-card-id="${weapon.id}"]`)).toHaveAttribute("data-card-selected", "true");
+    await expect(playConfirm).toBeDisabled();
+    await expect(playConfirm).toHaveAttribute("data-next-operation-commit-block-reason", "current-operation-presentation-pending");
+    expect(gameplayPosts).toEqual([{ action: "play_card", cardId: attack.id }, { action: "respond", cardId: dodge.id }]);
+
+    await expect(page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${responseEvent.id}"]`))
+      .toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+    await expect(playConfirm).toBeEnabled({ timeout: 20_000 });
+    const weaponResponsePromise = page.waitForResponse((response) => response.url() === `${API}/api/rooms`
+      && response.request().method() === "POST"
+      && response.request().postDataJSON()?.action === "play_card"
+      && response.request().postDataJSON()?.cardId === weapon.id);
+    await playConfirm.click();
+    const weaponResponse = await weaponResponsePromise;
+    expect(weaponResponse.ok()).toBeTruthy();
+    const equipped = await weaponResponse.json();
+    const equipmentEvent = equipped.room.timeline.find((event) => event.type === "card" && event.card?.id === weapon.id);
+    expect(equipmentEvent).toBeTruthy();
+    const equipmentJourney = page.locator(`.public-card-journey-card[data-public-zone-transition-event-id="${equipmentEvent.id}"]`);
+    await expect(equipmentJourney).toBeVisible();
+    const endButton = attackerDock.locator("button.end");
+    await expect(endButton).toBeDisabled();
+    await expect(equipmentJourney).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+    await expect(endButton).toBeEnabled({ timeout: 20_000 });
+    await endButton.click();
+    const endConfirmation = page.locator('[data-end-turn-confirmation="true"]');
+    await expect(endConfirmation.getByRole("button", { name: "Confirm End", exact: true })).toBeEnabled();
+    const endResponsePromise = page.waitForResponse((response) => response.url() === `${API}/api/rooms`
+      && response.request().method() === "POST"
+      && response.request().postDataJSON()?.action === "end_turn");
+    await endConfirmation.getByRole("button", { name: "Confirm End", exact: true }).click();
+    const ended = await endResponsePromise;
+    expect(ended.ok()).toBeTruthy();
+    expect((await ended.json()).room.turnSeat).toBe(1);
+    expect(gameplayPosts).toEqual([
+      { action: "play_card", cardId: attack.id },
+      { action: "respond", cardId: dodge.id },
+      { action: "play_card", cardId: weapon.id },
+      { action: "end_turn", cardId: null },
+    ]);
+    await assertNoRendererFailure(page, attackerFailures);
+    await assertNoRendererFailure(defenderPage, defenderFailures);
+  } finally {
+    await defenderPage.close();
+  }
+});
+
 test("real DrawTwo and Negation keep the public physical Journey and H4 through response resolution", async ({ page, browser, request }) => {
   test.setTimeout(90_000);
   const drawTwo = card("DrawTwo", "ux3-hotfix-draw-two", "♦", "Q");
@@ -1714,6 +1832,159 @@ test("real Equipment play renders its exact public claim, physical CardFace, H4,
   } finally {
     await observerPage.close();
   }
+});
+
+test("next legal card stays prepared during real Equipment arrival and commits once after completion", async ({ page, request }) => {
+  test.setTimeout(75_000);
+  const weapon = card("ZhugeCrossbow", "ux3-pace-equipment", "♣", "A");
+  const attack = card("Attack", "ux3-pace-follow-up-attack", "♠", "7");
+  const room = await seedNormalPlayRoom(request, [
+    { name: "PACE EQUIPMENT OWNER", hand: [weapon, attack] },
+    { name: "PACE ATTACK TARGET", hand: [] },
+    { name: "PACE THIRD PLAYER", hand: [] },
+    { name: "PACE FOURTH PLAYER", hand: [] },
+  ]);
+  const failures = watchRendererFailures(page);
+  const roomActionPosts = [];
+  page.on("request", (outgoing) => {
+    if (outgoing.url() !== `${API}/api/rooms` || outgoing.method() !== "POST") return;
+    try {
+      const payload = outgoing.postDataJSON();
+      if (payload?.code === room.code) roomActionPosts.push(payload);
+    } catch { /* Non-JSON transport probes are not gameplay actions. */ }
+  });
+
+  const actor = await openPlayer(page, room, 0);
+  const dock = page.locator(`.local-player-dock[data-player-anchor="${actor.id}"]`);
+  const localOperation = dock.locator('[data-console-surface="local-operation"]');
+  const weaponCard = dock.locator(`[data-hand-card-id="${weapon.id}"] .game-card`);
+  await expect(weaponCard).toBeEnabled();
+  await weaponCard.click();
+  const confirm = localOperation.locator("button.primary");
+  await expect(confirm).toBeEnabled();
+  const equipmentSubmission = page.waitForResponse((response) => response.url() === `${API}/api/rooms`
+    && response.request().method() === "POST"
+    && response.request().postDataJSON()?.action === "play_card"
+    && response.request().postDataJSON()?.cardId === weapon.id);
+  await confirm.click();
+  const equipmentResponse = await equipmentSubmission;
+  expect(equipmentResponse.ok()).toBeTruthy();
+  const equipped = await equipmentResponse.json();
+  const equipmentEvent = equipped.room.timeline.find((event) => event.type === "card" && event.card?.id === weapon.id);
+  expect(equipmentEvent).toBeTruthy();
+  const equipmentJourney = page.locator(`.public-card-journey-card[data-public-zone-transition-event-id="${equipmentEvent.id}"]`);
+  await expect(equipmentJourney).toBeVisible();
+  await expect(equipmentJourney).toHaveAttribute("data-public-zone-transition-destination", "EQUIPMENT");
+
+  const attackCard = dock.locator(`[data-hand-card-id="${attack.id}"] .game-card`);
+  await expect(attackCard).toBeEnabled();
+  await attackCard.click();
+  await expect(dock.locator(`[data-hand-card-id="${attack.id}"]`)).toHaveAttribute("data-card-selected", "true");
+  const targetButton = page.getByRole("button", { name: `Select ${room.players[1].name}`, exact: true });
+  await targetButton.click({ position: { x: 8, y: 8 } });
+  await expect(equipmentJourney).toHaveAttribute("data-public-card-journey-phase", /^(reveal|move)$/);
+  await expect(confirm).toBeDisabled();
+  await expect(confirm).toHaveAttribute("data-next-operation-commit-block-reason", "current-operation-presentation-pending");
+  const endButton = dock.locator("button.end");
+  await expect(endButton).toBeDisabled();
+  expect(roomActionPosts.map((payload) => payload.cardId)).toEqual([weapon.id]);
+
+  await expect(equipmentJourney).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+  await expect(confirm).toBeEnabled({ timeout: 20_000 });
+  await expect(endButton).toBeEnabled({ timeout: 20_000 });
+  await endButton.click();
+  const endConfirmation = page.locator('[data-end-turn-confirmation="true"]');
+  await expect(endConfirmation).toBeVisible();
+  await expect(endConfirmation.getByRole("button", { name: "Confirm End", exact: true })).toBeEnabled();
+  await endConfirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(endConfirmation).toHaveCount(0);
+  await expect(dock.locator(`[data-hand-card-id="${attack.id}"]`)).toHaveAttribute("data-card-selected", "true");
+  const attackSubmission = page.waitForResponse((response) => response.url() === `${API}/api/rooms`
+    && response.request().method() === "POST"
+    && response.request().postDataJSON()?.action === "play_card"
+    && response.request().postDataJSON()?.cardId === attack.id);
+  await confirm.click();
+  const attackResponse = await attackSubmission;
+  expect(attackResponse.ok()).toBeTruthy();
+  expect(attackResponse.request().postDataJSON()).toMatchObject({
+    action: "play_card", code: room.code, token: actor.token, cardId: attack.id, targetId: room.players[1].id,
+  });
+  expect(roomActionPosts.map((payload) => payload.cardId)).toEqual([weapon.id, attack.id]);
+  const attackResult = await attackResponse.json();
+  expect(attackResult.room.currentAction.kind).toBe("response");
+  await assertNoRendererFailure(page, failures);
+});
+
+test("an active-skill draft stays selectable but its Confirm waits for Equipment arrival", async ({ page, request }) => {
+  test.setTimeout(75_000);
+  const weapon = card("ZhugeCrossbow", "ux3-pace-skill-equipment", "♣", "A");
+  const cost = card("Peach", "ux3-pace-equilibrium-cost", "♥", "6");
+  const room = await seedNormalPlayRoom(request, [
+    { name: "PACE SUN QUAN", hero: "sun-quan", hand: [weapon, cost] },
+    { name: "PACE SKILL TARGET", hand: [] },
+    { name: "PACE SKILL THIRD", hand: [] },
+    { name: "PACE SKILL FOURTH", hand: [] },
+  ], [card("Dodge", "ux3-pace-equilibrium-draw", "♠", "9")]);
+  const failures = watchRendererFailures(page);
+  const gameplayPosts = [];
+  page.on("request", (outgoing) => {
+    if (outgoing.url() !== `${API}/api/rooms` || outgoing.method() !== "POST") return;
+    try {
+      const payload = outgoing.postDataJSON();
+      if (payload?.code === room.code) gameplayPosts.push(payload);
+    } catch { /* Ignore non-JSON transport probes. */ }
+  });
+  const actor = await openPlayer(page, room, 0);
+  const dock = page.locator(`.local-player-dock[data-player-anchor="${actor.id}"]`);
+  const localOperation = dock.locator('[data-console-surface="local-operation"]');
+  const weaponCard = dock.locator(`[data-hand-card-id="${weapon.id}"] .game-card`);
+  await weaponCard.click();
+  const playConfirm = localOperation.locator("button.primary");
+  const equipSubmission = page.waitForResponse((response) => response.url() === `${API}/api/rooms`
+    && response.request().method() === "POST"
+    && response.request().postDataJSON()?.action === "play_card"
+    && response.request().postDataJSON()?.cardId === weapon.id);
+  await playConfirm.click();
+  const equipResponse = await equipSubmission;
+  expect(equipResponse.ok()).toBeTruthy();
+  const equipped = await equipResponse.json();
+  const equipmentEvent = equipped.room.timeline.find((event) => event.type === "card" && event.card?.id === weapon.id);
+  expect(equipmentEvent).toBeTruthy();
+  const equipmentJourney = page.locator(`.public-card-journey-card[data-public-zone-transition-event-id="${equipmentEvent.id}"]`);
+  await expect(equipmentJourney).toBeVisible();
+
+  const skillButton = dock.getByRole("button", { name: "Equilibrium", exact: true });
+  await expect(skillButton).toBeEnabled();
+  await skillButton.click();
+  const costCard = dock.locator(`[data-hand-card-id="${cost.id}"] .game-card`);
+  await expect(costCard).toBeEnabled();
+  await costCard.click();
+  await expect(dock.locator(`[data-hand-card-id="${cost.id}"]`)).toHaveAttribute("data-card-selected", "true");
+  const skillConfirm = localOperation.locator("button.primary");
+  await expect(skillConfirm).toBeDisabled();
+  await expect(skillConfirm).toHaveAttribute("data-next-operation-commit-block-reason", "current-operation-presentation-pending");
+  expect(gameplayPosts.map(({ action, cardId }) => ({ action, cardId: cardId ?? null })))
+    .toEqual([{ action: "play_card", cardId: weapon.id }]);
+
+  await expect(equipmentJourney).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+  await expect(skillConfirm).toBeEnabled({ timeout: 20_000 });
+  await expect(dock.locator(`[data-hand-card-id="${cost.id}"]`)).toHaveAttribute("data-card-selected", "true");
+  const skillSubmission = page.waitForResponse((response) => response.url() === `${API}/api/rooms`
+    && response.request().method() === "POST"
+    && response.request().postDataJSON()?.action === "trigger"
+    && response.request().postDataJSON()?.providerId === "sun_quan_zhiheng");
+  await skillConfirm.click();
+  const skillResponse = await skillSubmission;
+  expect(skillResponse.ok()).toBeTruthy();
+  expect(skillResponse.request().postDataJSON()).toMatchObject({
+    action: "trigger", code: room.code, token: actor.token, providerId: "sun_quan_zhiheng", cardIds: [cost.id],
+  });
+  expect(gameplayPosts.map(({ action, cardId, providerId }) => ({ action, cardId: cardId ?? null, providerId: providerId ?? null })))
+    .toEqual([
+      { action: "play_card", cardId: weapon.id, providerId: null },
+      { action: "trigger", cardId: null, providerId: "sun_quan_zhiheng" },
+    ]);
+  await assertNoRendererFailure(page, failures);
 });
 
 test("real Equipment stays full-size under a scaled table and reaches its legal slot", async ({ page, request }) => {
