@@ -8,7 +8,7 @@ import {
   LIFECYCLE_EXIT_CODES,
   ROOM_GUARD_SQL,
   StagingLifecycleError,
-  assertHostedActivationGate,
+  assertStandingHostedActivationGate,
   assertHostedLifecycleBudget,
   captureStaging,
   containStaging,
@@ -351,19 +351,18 @@ test("S1 guard fingerprints canonical state, rejects malformed counts/duplicates
   assert.throws(() => evaluateStagingRoomGuard({ rows: [{ ...lobby, room_state_json: JSON.stringify({ status: "lobby", phase: "changed" }) }, finished], now: now.getTime(), phase: "pre_activation", baseline }), /changed or disappeared|inventory changed/);
 });
 
-test("S1 hosted gate and monotonic clock fail closed at the exact safety boundaries", () => {
+test("D57 standing Hosted gate and monotonic clock fail closed at the exact safety boundaries", () => {
   assert.deepEqual(assertHostedLifecycleBudget({ startedAtEpochMs: 1_000, nowEpochMs: 2_000, phase: "before_activation" }).closureReserveSatisfied, true);
   assert.throws(() => assertHostedLifecycleBudget({ startedAtEpochMs: 1_000, nowEpochMs: 1_000 + 14 * 60_000 + 1, activationAtEpochMs: 1_000, phase: "active" }), /14-minute/);
   assert.throws(() => assertHostedLifecycleBudget({ startedAtEpochMs: 1_000, nowEpochMs: 1_000 - 1, phase: "before_activation" }), /backwards/);
   const sha = "a".repeat(40);
-  const gate = { sourceSha: sha, authorizedSha: sha, runId: "123", authorizedRunId: "123", runAttempt: "1", authorizedRunAttempt: "1", authorizationExpiresAtEpochMs: 10_000, nowEpochMs: 2_000, s1: true, s2: true, historicalCredentialDisposition: "confirmed_invalid_or_revoked", controlledAccess: true };
-  assert.deepEqual(assertHostedActivationGate(gate).s1, true);
-  assert.throws(() => assertHostedActivationGate({ ...gate, authorizedSha: "b".repeat(40) }), /externally authorized source SHA/);
-  assert.throws(() => assertHostedActivationGate({ ...gate, s2: false }), /S1 and S2/);
-  assert.throws(() => assertHostedActivationGate({ ...gate, historicalCredentialDisposition: "unknown" }), /credential disposition/);
-  assert.throws(() => assertHostedActivationGate({ ...gate, nowEpochMs: 10_001 }), /expired/);
-  assert.throws(() => assertHostedActivationGate({ ...gate, authorizedRunAttempt: "2" }), /run attempt/);
-  assert.throws(() => assertHostedActivationGate({ ...gate, nowEpochMs: 10_000 }), /expired/);
+  const gate = { repository: "dmoneyUK/three-kingdoms", ref: "refs/heads/feature/smart-bot-player", eventName: "push", environment: "ai-staging", sourceSha: sha, runId: "123", runAttempt: "1", deployTag: `aip-staging-123-1-${sha}`, workerName: AI_STAGING_LIFECYCLE_TARGET.workerName, databaseId: AI_STAGING_LIFECYCLE_TARGET.databaseId, targetVerified: true, preflightVerified: true, safetyTestsPassed: true, s1: true, s2: true, accessLeaseReady: true, accessExpiresAtEpochMs: 9_000, accessVersionTag: `aip-staging-123-1-${sha}`, lifecycleDeadlineEpochMs: 10_000, nowEpochMs: 2_000 };
+  assert.deepEqual(assertStandingHostedActivationGate(gate).s1, true);
+  assert.throws(() => assertStandingHostedActivationGate({ ...gate, ref: "refs/heads/main" }), /trusted AI feature push/);
+  assert.throws(() => assertStandingHostedActivationGate({ ...gate, s2: false }), /target, preflight, S1, S2/);
+  assert.throws(() => assertStandingHostedActivationGate({ ...gate, deployTag: `aip-staging-123-2-${sha}` }), /exact run-attempt deployment tag/);
+  assert.throws(() => assertStandingHostedActivationGate({ ...gate, accessExpiresAtEpochMs: 10_001 }), /inside the lifecycle deadline/);
+  assert.throws(() => assertStandingHostedActivationGate({ ...gate, nowEpochMs: 9_000 }), /current run-bound ingress lease/);
 });
 
 test("S1 accepts a valid zero-row inventory and keeps it complete", () => {

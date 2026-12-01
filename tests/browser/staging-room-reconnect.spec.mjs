@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { botTriggerChoices } from "../../ai/trigger-selection.ts";
 import { classifyBotCycle, classifyRejoinCheckpoint, extendProgressDeadline } from "./staging-room-reconnect-logic.mjs";
-import { classifyRejoinFailure, createRejoinDiagnostics, registerSensitiveSecrets, safeAssertion, safeAttachment, safeRejoinError, createSafeAuthenticatedRequest, sessionEvidence, waitForRejoinResponse } from "./staging-room-reconnect-diagnostics.mjs";
+import { classifyRejoinFailure, createRejoinDiagnostics, registerSensitiveSecrets, safeAssertion, safeAttachment, safeRejoinError, createSafeAuthenticatedRequest, createScopedStagingRequest, sessionEvidence, waitForRejoinResponse } from "./staging-room-reconnect-diagnostics.mjs";
 
 function isPostAction(response, action) {
   if (new URL(response.url()).pathname !== "/api/rooms" || response.request().method() !== "POST") return false;
@@ -122,7 +122,34 @@ test("mobile browser creates a Staging room, runs genuine bots, and rejoins afte
     throw new Error("NEXT_PUBLIC_BUILD_SHA must be a full 40-character commit SHA");
   }
 
-  const healthResponse = await request.get("/api/health");
+  const stagingOrigin = new URL(process.env.STAGING_URL).origin;
+  const stagingAccessToken = process.env.STAGING_ACCESS_TOKEN;
+  if (process.env.CI === "true" && (!stagingAccessToken || stagingAccessToken.length < 32)) {
+    throw new Error("STAGING_ACCESS_TOKEN must be available only to the isolated Staging smoke");
+  }
+  const rawRequest = request;
+  const scopedRequest = stagingAccessToken
+    ? createScopedStagingRequest(rawRequest, { accessToken: stagingAccessToken, stagingOrigin })
+    : rawRequest;
+  // Route only same-origin page requests through the run-bound header. Third-
+  // party resources continue without the credential.
+  if (stagingAccessToken) {
+    await page.route("**/*", (route) => {
+      const target = new URL(route.request().url());
+      if (target.origin !== stagingOrigin) return route.continue();
+      return route.continue({ headers: { ...route.request().headers(), "x-aip-staging-access": stagingAccessToken } });
+    });
+  }
+
+  // These probes prove that an old room token or an absent lease cannot reach
+  // health/room handlers before any D1 mutation. The valid lease is scoped to
+  // the exact generated Staging origin below.
+  if (stagingAccessToken) {
+    expect((await rawRequest.get("/api/health")).status()).toBe(403);
+    expect((await rawRequest.get("/api/rooms?code=HISTORICAL", { headers: { "x-aip-staging-access": "historical-token-only" } })).status()).toBe(403);
+  }
+
+  const healthResponse = await scopedRequest.get("/api/health");
   expect(healthResponse.status()).toBe(200);
   expect(await healthResponse.json()).toMatchObject({ ok: true, worker: "available" });
 
@@ -152,7 +179,7 @@ test("mobile browser creates a Staging room, runs genuine bots, and rejoins afte
   // From this point onward every authenticated request crosses one redacting
   // boundary.  The wrapper preserves Playwright responses but never rethrows
   // its raw transport exception or URL/body/cookie contents.
-  request = createSafeAuthenticatedRequest(request, { roomCode, expectedToken: created.token });
+  request = createSafeAuthenticatedRequest(scopedRequest, { roomCode, expectedToken: created.token });
   let nextLocalRecoveryAt = 0;
   const triggerLocalRecovery = async () => {
     if (!process.env.AI_BOT_DEMO_LOCAL_URL || Date.now() < nextLocalRecoveryAt) return;

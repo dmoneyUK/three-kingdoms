@@ -52,6 +52,19 @@ export function verifyAiStagingConfig(config) {
   if (config?.vars?.BOT_DIAGNOSTICS_PRIVATE_STAGING !== "true") {
     throw new Error("BOT_DIAGNOSTICS_PRIVATE_STAGING must be the string true only in the verified Staging deployment config");
   }
+  if (config?.vars?.STAGING_ACCESS_REQUIRED !== "true") {
+    throw new Error("STAGING_ACCESS_REQUIRED must be the string true only in the verified Staging deployment config");
+  }
+  if (typeof config?.vars?.STAGING_ACCESS_DIGEST !== "string" || !/^[0-9a-f]{64}$/.test(config.vars.STAGING_ACCESS_DIGEST)) {
+    throw new Error("Staging access digest must be a lowercase SHA-256 value");
+  }
+  if (typeof config?.vars?.STAGING_ACCESS_EXPIRES_AT_EPOCH_MS !== "string" || !/^\d+$/.test(config.vars.STAGING_ACCESS_EXPIRES_AT_EPOCH_MS)
+    || Number(config.vars.STAGING_ACCESS_EXPIRES_AT_EPOCH_MS) <= 0) {
+    throw new Error("Staging access expiry must be a positive epoch millisecond value");
+  }
+  if (typeof config?.vars?.STAGING_ACCESS_VERSION_TAG !== "string" || !/^aip-staging-[A-Za-z0-9-]{1,112}$/.test(config.vars.STAGING_ACCESS_VERSION_TAG)) {
+    throw new Error("Staging access version tag is missing or malformed");
+  }
   if (config?.vars?.BOT_DIAGNOSTICS_PRIVATE_STAGING === "true" && config.targetEnvironment !== "ai-staging") {
     throw new Error("private Bot diagnostics may only be enabled for AI Staging");
   }
@@ -91,6 +104,10 @@ export function verifyAiStagingConfig(config) {
     botDemoHourlyAddLimitDisabled: true,
     botDiagnosticsEnabled: true,
     privateStagingBotDiagnosticsEnabled: true,
+    runBoundAccessRequired: true,
+    runBoundAccessDigestPresent: true,
+    runBoundAccessExpiryPresent: true,
+    runBoundAccessVersionTagPresent: true,
     versionMetadataBound: true,
     persistentSchedulerCronEnabled: true,
   });

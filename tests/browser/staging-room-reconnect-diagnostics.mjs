@@ -110,6 +110,30 @@ export function createSafeAuthenticatedRequest(request, { roomCode, expectedToke
   });
 }
 
+/**
+ * Add the CI-only ingress lease only to requests whose resolved origin is the
+ * exact isolated Staging origin. Relative API helpers cannot forward it to a
+ * third party or leak it through a query string.
+ */
+export function createScopedStagingRequest(request, { accessToken, stagingOrigin } = {}) {
+  if (typeof accessToken !== "string" || accessToken.length < 32 || typeof stagingOrigin !== "string") {
+    throw new Error("run-bound Staging access context is missing");
+  }
+  const origin = new URL(stagingOrigin).origin;
+  const invoke = async (method, url, options = {}) => {
+    const resolved = new URL(url, origin);
+    if (resolved.origin !== origin) throw new Error("Staging access cannot be sent outside the isolated origin");
+    return request[method](url, {
+      ...options,
+      headers: { ...(options.headers ?? {}), "x-aip-staging-access": accessToken },
+    });
+  };
+  return Object.freeze({
+    get: (url, options) => invoke("get", url, options),
+    post: (url, options) => invoke("post", url, options),
+  });
+}
+
 function requestParts(url, roomCode, expectedToken) {
   try {
     const parsed = new URL(url);
@@ -128,7 +152,12 @@ function requestParts(url, roomCode, expectedToken) {
   }
 }
 function safeStatus(status) {
-  return Number.isInteger(status) && status >= 100 && status <= 1199 ? status : null;
+  return Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
+}
+
+function safeCloudflareErrorCode(status, body = "") {
+  if (status === 1102 || /error\s*1102|worker\s+exceeded\s+resource\s+limits/i.test(body)) return "1102";
+  return null;
 }
 
 export function extractRayId(text) {
@@ -138,15 +167,16 @@ export function extractRayId(text) {
 
 export function classifyRejoinFailure({ errorMessage = "", status = null, body = "", requestFailed = false } = {}) {
   const numericStatus = safeStatus(status);
-  if (numericStatus === 1102 || /error\s*1102|worker\s+exceeded\s+resource\s+limits/i.test(body)) {
-    return { category: "resource_limit_1102", status: numericStatus, rayId: extractRayId(body) };
+  const cloudflareErrorCode = safeCloudflareErrorCode(status, body);
+  if (cloudflareErrorCode) {
+    return { category: "resource_limit_1102", status: null, cloudflareErrorCode, rayId: extractRayId(body) };
   }
-  if (requestFailed) return { category: "api_request_failed", status: numericStatus, rayId: null };
-  if (numericStatus !== null && numericStatus >= 500) return { category: "api_http_error", status: numericStatus, rayId: extractRayId(body) };
-  if (/timeout|timed out|exceeded.*deadline/i.test(String(errorMessage))) return { category: "response_timeout", status: numericStatus, rayId: null };
-  if (/navigation|page\.reload|net::|ERR_/i.test(String(errorMessage))) return { category: "navigation_error", status: numericStatus, rayId: null };
-  if (numericStatus !== null && numericStatus >= 400) return { category: "api_http_error", status: numericStatus, rayId: extractRayId(body) };
-  return { category: "unknown", status: numericStatus, rayId: null };
+  if (requestFailed) return { category: "api_request_failed", status: numericStatus, cloudflareErrorCode: null, rayId: null };
+  if (numericStatus !== null && numericStatus >= 500) return { category: "api_http_error", status: numericStatus, cloudflareErrorCode: null, rayId: extractRayId(body) };
+  if (/timeout|timed out|exceeded.*deadline/i.test(String(errorMessage))) return { category: "response_timeout", status: numericStatus, cloudflareErrorCode: null, rayId: null };
+  if (/navigation|page\.reload|net::|ERR_/i.test(String(errorMessage))) return { category: "navigation_error", status: numericStatus, cloudflareErrorCode: null, rayId: null };
+  if (numericStatus !== null && numericStatus >= 400) return { category: "api_http_error", status: numericStatus, cloudflareErrorCode: null, rayId: extractRayId(body) };
+  return { category: "unknown", status: numericStatus, cloudflareErrorCode: null, rayId: null };
 }
 
 export function createRejoinDiagnostics({ roomCode, expectedToken, startedAt = Date.now() } = {}) {
@@ -168,6 +198,7 @@ export function createRejoinDiagnostics({ roomCode, expectedToken, startedAt = D
       expected: 0,
       unrelated: 0,
       statusCounts: {},
+      errorCodes: {},
       byKind: {
         navigation: { started: 0, completed: 0, failed: 0 },
         assets: { started: 0, completed: 0, failed: 0 },
@@ -209,7 +240,9 @@ export function createRejoinDiagnostics({ roomCode, expectedToken, startedAt = D
     if (!parts.isRoomsGet) return parts;
     state.requests.completed += 1;
     const numericStatus = safeStatus(status);
-    if (numericStatus !== null) state.requests.statusCounts[numericStatus] = (state.requests.statusCounts[numericStatus] ?? 0) + 1;
+    const errorCode = safeCloudflareErrorCode(status);
+    if (errorCode) state.requests.errorCodes[errorCode] = (state.requests.errorCodes[errorCode] ?? 0) + 1;
+    else if (numericStatus !== null) state.requests.statusCounts[numericStatus] = (state.requests.statusCounts[numericStatus] ?? 0) + 1;
     return parts;
   };
 
@@ -238,6 +271,7 @@ export function createRejoinDiagnostics({ roomCode, expectedToken, startedAt = D
       state.failure = {
         category: typeof safe.category === "string" ? safe.category : "unknown",
         status: safeStatus(safe.status),
+        cloudflareErrorCode: safe.cloudflareErrorCode === "1102" ? "1102" : safeCloudflareErrorCode(safe.status),
         rayId: typeof safe.rayId === "string" && /^[a-f0-9]{8,32}$/i.test(safe.rayId) ? safe.rayId : null,
       };
     },

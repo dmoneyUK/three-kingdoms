@@ -158,30 +158,80 @@ export function assertHostedLifecycleBudget({ startedAtEpochMs, activationAtEpoc
 }
 
 /**
- * Fail-closed, exact-run gate for the single future Hosted window.  This is
- * intentionally independent of Cloudflare mutation calls; the correction
- * branch can prove the gate is unavailable without activating anything.
+ * Standing D57 gate for the one trusted AI branch. The run identity is
+ * evidence owned by GitHub's push event, not a second self-comparison or a
+ * manually populated grant. Every target, prerequisite and run-bound ingress
+ * lease is still checked before the first Cloudflare mutation.
  */
-export function assertHostedActivationGate({ sourceSha, authorizedSha, runId, authorizedRunId, runAttempt, authorizedRunAttempt, authorizationExpiresAtEpochMs, nowEpochMs = Date.now(), s1, s2, historicalCredentialDisposition, controlledAccess } = {}) {
+export function assertStandingHostedActivationGate({
+  repository,
+  ref,
+  eventName,
+  environment,
+  sourceSha,
+  runId,
+  runAttempt,
+  deployTag,
+  workerName,
+  databaseId,
+  targetVerified,
+  preflightVerified,
+  safetyTestsPassed,
+  s1,
+  s2,
+  accessLeaseReady,
+  accessExpiresAtEpochMs,
+  accessVersionTag,
+  lifecycleDeadlineEpochMs,
+  nowEpochMs = Date.now(),
+} = {}) {
+  if (repository !== "dmoneyUK/three-kingdoms" || ref !== "refs/heads/feature/smart-bot-player" || eventName !== "push") {
+    throw invalidTarget("Standing Hosted gate requires the trusted AI feature push event");
+  }
+  if (environment !== "ai-staging" || workerName !== AI_STAGING_LIFECYCLE_TARGET.workerName
+    || databaseId !== AI_STAGING_LIFECYCLE_TARGET.databaseId) {
+    throw invalidTarget("Standing Hosted gate target is not the fixed AI Staging Worker and D1");
+  }
   if (typeof sourceSha !== "string" || !/^[0-9a-f]{40}$/i.test(sourceSha)
-    || typeof authorizedSha !== "string" || !/^[0-9a-f]{40}$/i.test(authorizedSha)
-    || sourceSha.toLowerCase() !== authorizedSha.toLowerCase()) {
-    throw invalidTarget("Hosted gate requires an exact externally authorized source SHA");
+    || typeof runId !== "string" || !/^\d+$/.test(runId)
+    || typeof runAttempt !== "string" || !/^\d+$/.test(runAttempt)) {
+    throw invalidTarget("Standing Hosted gate requires the immutable GitHub source and run identity");
   }
-  if (typeof runId !== "string" || !/^\d+$/.test(runId)
-    || typeof authorizedRunId !== "string" || !/^\d+$/.test(authorizedRunId)
-    || runId !== authorizedRunId) throw invalidTarget("Hosted gate requires the exact externally authorized CI run ID");
-  if (typeof runAttempt !== "string" || !/^\d+$/.test(runAttempt)
-    || typeof authorizedRunAttempt !== "string" || !/^\d+$/.test(authorizedRunAttempt)
-    || runAttempt !== authorizedRunAttempt) throw invalidTarget("Hosted gate requires the exact externally authorized CI run attempt");
-  if (!Number.isSafeInteger(authorizationExpiresAtEpochMs) || authorizationExpiresAtEpochMs <= 0
-    || !Number.isSafeInteger(nowEpochMs) || nowEpochMs >= authorizationExpiresAtEpochMs) {
-    throw blocked("Hosted gate authorization is missing or expired");
+  const expectedTag = `aip-staging-${runId}-${runAttempt}-${sourceSha.toLowerCase()}`;
+  if (deployTag !== expectedTag || accessVersionTag !== expectedTag) {
+    throw invalidTarget("Standing Hosted gate requires an exact run-attempt deployment tag");
   }
-  if (s1 !== true || s2 !== true) throw blocked("Hosted gate requires passing S1 and S2 safety checks");
-  if (historicalCredentialDisposition !== "confirmed_invalid_or_revoked") throw blocked("historical Staging credential disposition is not confirmed");
-  if (controlledAccess !== true) throw blocked("controlled Staging access is not confirmed");
-  return Object.freeze({ sourceSha: sourceSha.toLowerCase(), authorizedSha: authorizedSha.toLowerCase(), runId, authorizedRunId, runAttempt, authorizedRunAttempt, authorizationExpiresAtEpochMs, s1: true, s2: true, historicalCredentialDisposition, controlledAccess: true });
+  if ([targetVerified, preflightVerified, safetyTestsPassed, s1, s2, accessLeaseReady].some((value) => value !== true)) {
+    throw blocked("Standing Hosted gate requires successful target, preflight, S1, S2 and access safety checks");
+  }
+  const expires = Number(accessExpiresAtEpochMs);
+  const deadline = Number(lifecycleDeadlineEpochMs);
+  if (!Number.isSafeInteger(nowEpochMs) || !Number.isSafeInteger(expires) || !Number.isSafeInteger(deadline)
+    || expires <= nowEpochMs || expires > deadline || deadline <= nowEpochMs) {
+    throw blocked("Standing Hosted gate requires a current run-bound ingress lease inside the lifecycle deadline");
+  }
+  return Object.freeze({
+    standingAuthority: true,
+    repository,
+    ref,
+    eventName,
+    environment,
+    sourceSha: sourceSha.toLowerCase(),
+    runId,
+    runAttempt,
+    deployTag,
+    workerName,
+    databaseId,
+    targetVerified: true,
+    preflightVerified: true,
+    safetyTestsPassed: true,
+    s1: true,
+    s2: true,
+    accessLeaseReady: true,
+    accessExpiresAtEpochMs: expires,
+    accessVersionTag: expectedTag,
+    historicalCredentialRisk: "contained_by_run_bound_ingress; revocation_unverified",
+  });
 }
 
 function invalidTarget(message, endpoint = null) {
@@ -237,7 +287,7 @@ export function ownerFromEnvironment(env = process.env) {
   const runId = env.GITHUB_RUN_ID ?? "local";
   const runAttempt = env.GITHUB_RUN_ATTEMPT ?? "local";
   const commitSha = env.GITHUB_SHA ?? "local";
-  const tag = env.STAGING_DEPLOY_TAG ?? `aip-staging-${runId}-${commitSha}`;
+  const tag = env.STAGING_DEPLOY_TAG ?? `aip-staging-${runId}-${runAttempt}-${commitSha}`;
   if (env.CI === "true" && (runId === "local" || runAttempt === "local" || commitSha === "local")) {
     throw invalidTarget("CI Staging lifecycle requires a GitHub run ID, run attempt and full commit SHA");
   }
@@ -1129,21 +1179,27 @@ function resolveAccountId(env = process.env) {
 async function cli() {
   const mode = process.argv[2];
   if (mode === "hosted-gate") {
-    const result = assertHostedActivationGate({
+    const result = assertStandingHostedActivationGate({
+      repository: process.env.GITHUB_REPOSITORY,
+      ref: process.env.GITHUB_REF,
+      eventName: process.env.GITHUB_EVENT_NAME,
+      environment: process.env.STAGING_ENVIRONMENT,
       sourceSha: process.env.GITHUB_SHA,
-      authorizedSha: process.env.STAGING_AUTHORIZED_SHA,
       runId: process.env.GITHUB_RUN_ID,
-      authorizedRunId: process.env.STAGING_AUTHORIZED_RUN_ID,
       runAttempt: process.env.GITHUB_RUN_ATTEMPT,
-      authorizedRunAttempt: process.env.STAGING_AUTHORIZED_RUN_ATTEMPT,
-      authorizationExpiresAtEpochMs: Number(process.env.STAGING_AUTHORIZATION_EXPIRES_AT_EPOCH_MS ?? Number.NaN),
-      // The authorization clock is deliberately not caller-controlled. Tests
-      // inject nowEpochMs directly into the pure gate function instead.
       nowEpochMs: Date.now(),
+      deployTag: process.env.STAGING_DEPLOY_TAG,
+      workerName: process.env.STAGING_WORKER_NAME,
+      databaseId: process.env.STAGING_DATABASE_ID,
+      targetVerified: process.env.STAGING_TARGET_VERIFIED === "true",
+      preflightVerified: process.env.STAGING_PREFLIGHT_VERIFIED === "true",
+      safetyTestsPassed: process.env.STAGING_SAFETY_TESTS_PASSED === "true",
       s1: process.env.STAGING_S1_PASSED === "true",
       s2: process.env.STAGING_S2_PASSED === "true",
-      historicalCredentialDisposition: process.env.STAGING_HISTORICAL_CREDENTIAL_DISPOSITION,
-      controlledAccess: process.env.STAGING_CONTROLLED_ACCESS === "true",
+      accessLeaseReady: process.env.STAGING_ACCESS_LEASE_READY === "true",
+      accessExpiresAtEpochMs: Number(process.env.STAGING_ACCESS_EXPIRES_AT_EPOCH_MS ?? Number.NaN),
+      accessVersionTag: process.env.STAGING_ACCESS_VERSION_TAG,
+      lifecycleDeadlineEpochMs: Number(process.env.STAGING_LIFECYCLE_DEADLINE_EPOCH_MS ?? Number.NaN),
     });
     console.log(JSON.stringify({ task: TASK_ID, phase: mode, ok: true, result }));
     return;

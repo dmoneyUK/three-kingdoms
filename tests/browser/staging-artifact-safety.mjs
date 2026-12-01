@@ -30,12 +30,17 @@ function validateDiagnostics(value) {
     exactKeys(stage, ["present", "codeMatches", "tokenPresent", "matches"], "diagnostics.session.stage");
     if (Object.values(stage).some((entry) => typeof entry !== "boolean")) throw new Error("staging artifact schema rejected: diagnostics.session.stage");
   }
-  exactKeys(value.requests, ["totalStarted", "totalCompleted", "totalFailed", "started", "completed", "failed", "expected", "unrelated", "statusCounts", "byKind"], "diagnostics.requests");
+  exactKeys(value.requests, ["totalStarted", "totalCompleted", "totalFailed", "started", "completed", "failed", "expected", "unrelated", "statusCounts", "errorCodes", "byKind"], "diagnostics.requests");
   for (const key of ["totalStarted", "totalCompleted", "totalFailed", "started", "completed", "failed", "expected", "unrelated"]) safeCount(value.requests[key], `diagnostics.requests.${key}`);
   if (value.requests.statusCounts === null || typeof value.requests.statusCounts !== "object" || Array.isArray(value.requests.statusCounts)) throw new Error("staging artifact schema rejected: diagnostics.statusCounts");
   for (const [status, count] of Object.entries(value.requests.statusCounts)) {
-    if (!/^1[0-1]\d\d$/.test(status)) throw new Error("staging artifact schema rejected: diagnostics.statusCounts.key");
+    if (!/^[1-5]\d\d$/.test(status)) throw new Error("staging artifact schema rejected: diagnostics.statusCounts.key");
     safeCount(count, "diagnostics.statusCounts.value");
+  }
+  if (value.requests.errorCodes === null || typeof value.requests.errorCodes !== "object" || Array.isArray(value.requests.errorCodes)) throw new Error("staging artifact schema rejected: diagnostics.errorCodes");
+  for (const [code, count] of Object.entries(value.requests.errorCodes)) {
+    if (code !== "1102") throw new Error("staging artifact schema rejected: diagnostics.errorCodes.key");
+    safeCount(count, "diagnostics.errorCodes.value");
   }
   exactKeys(value.requests.byKind, ["navigation", "assets", "api"], "diagnostics.requests.byKind");
   for (const kind of Object.values(value.requests.byKind)) {
@@ -43,9 +48,10 @@ function validateDiagnostics(value) {
     for (const count of Object.values(kind)) safeCount(count, "diagnostics.requests.byKind.count");
   }
   if (value.failure !== null) {
-    exactKeys(value.failure, ["category", "status", "rayId"], "diagnostics.failure");
+    exactKeys(value.failure, ["category", "status", "cloudflareErrorCode", "rayId"], "diagnostics.failure");
     if (!/^(?:unknown|navigation_error|api_http_error|api_request_failed|response_timeout|resource_limit_1102)$/.test(value.failure.category)) throw new Error("staging artifact schema rejected: diagnostics.failure.category");
-    if (value.failure.status !== null && (!Number.isSafeInteger(value.failure.status) || value.failure.status < 100 || value.failure.status > 1199)) throw new Error("staging artifact schema rejected: diagnostics.failure.status");
+    if (value.failure.status !== null && (!Number.isSafeInteger(value.failure.status) || value.failure.status < 100 || value.failure.status > 599)) throw new Error("staging artifact schema rejected: diagnostics.failure.status");
+    if (value.failure.cloudflareErrorCode !== null && value.failure.cloudflareErrorCode !== "1102") throw new Error("staging artifact schema rejected: diagnostics.failure.cloudflareErrorCode");
     if (value.failure.rayId !== null && (typeof value.failure.rayId !== "string" || !/^[a-f0-9]{8,32}$/i.test(value.failure.rayId))) throw new Error("staging artifact schema rejected: diagnostics.failure.rayId");
   }
 }

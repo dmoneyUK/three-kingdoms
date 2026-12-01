@@ -30,6 +30,8 @@ test("tracks only the expected room/session request and hides raw URL values", (
   assert.equal(snapshot.requests.expected, 1);
   assert.equal(snapshot.requests.unrelated, 1);
   assert.equal(snapshot.requests.failed, 1);
+  assert.equal(snapshot.requests.statusCounts[200], 1);
+  assert.deepEqual(snapshot.requests.errorCodes, {});
   assert.equal(JSON.stringify(snapshot).includes(token), false);
   assert.equal(JSON.stringify(snapshot).includes(roomCode), false);
 });
@@ -44,19 +46,19 @@ test("classifies a missing session and wrong-room session without accepting eith
 
 test("classifies navigation, API, resource-limit and no-response failures", () => {
   assert.deepEqual(classifyRejoinFailure({ errorMessage: "page.reload: net::ERR_FAILED" }), {
-    category: "navigation_error", status: null, rayId: null,
+    category: "navigation_error", status: null, cloudflareErrorCode: null, rayId: null,
   });
   assert.deepEqual(classifyRejoinFailure({ status: 503, body: "upstream" }), {
-    category: "api_http_error", status: 503, rayId: null,
+    category: "api_http_error", status: 503, cloudflareErrorCode: null, rayId: null,
   });
   assert.deepEqual(classifyRejoinFailure({ body: "Error 1102 Worker exceeded resource limits Ray ID: a1b2c3d4" }), {
-    category: "resource_limit_1102", status: null, rayId: "a1b2c3d4",
+    category: "resource_limit_1102", status: null, cloudflareErrorCode: "1102", rayId: "a1b2c3d4",
   });
   assert.deepEqual(classifyRejoinFailure({ errorMessage: "Timed out waiting for response" }), {
-    category: "response_timeout", status: null, rayId: null,
+    category: "response_timeout", status: null, cloudflareErrorCode: null, rayId: null,
   });
   assert.deepEqual(classifyRejoinFailure({ requestFailed: true }), {
-    category: "api_request_failed", status: null, rayId: null,
+    category: "api_request_failed", status: null, cloudflareErrorCode: null, rayId: null,
   });
 });
 
@@ -71,6 +73,7 @@ test("records ready/session/failure state as sanitized evidence", () => {
   assert.equal(snapshot.ready, true);
   assert.equal(snapshot.session.afterReload.matches, true);
   assert.equal(snapshot.failure.category, "resource_limit_1102");
+  assert.equal(snapshot.failure.cloudflareErrorCode, "1102");
   assert.equal(extractRayId("Ray ID: ABCDEF12"), "ABCDEF12");
   assert.equal(JSON.stringify(snapshot).includes(token), false);
 });

@@ -113,7 +113,7 @@ jobs:
     timeout-minutes: 30
     env:
       STAGING_URL: https://three-kingdoms-ai-staging.dai-jinge.workers.dev
-      STAGING_DEPLOY_TAG: aip-staging-${{ github.run_id }}-${{ github.sha }}
+      STAGING_DEPLOY_TAG: aip-staging-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
       STAGING_LIFECYCLE_EVIDENCE_DIR: .wrangler/ai-staging-lifecycle
       STAGING_ARTIFACT_CANARY: aip-synthetic-token-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -128,6 +128,7 @@ jobs:
             echo "STAGING_LIFECYCLE_STARTED_EPOCH=$started"
             echo "STAGING_LIFECYCLE_DEADLINE_EPOCH=$deadline"
             echo "STAGING_LIFECYCLE_STARTED_EPOCH_MS=$started_ms"
+            echo "STAGING_LIFECYCLE_DEADLINE_EPOCH_MS=$((deadline * 1000))"
           } >> "$GITHUB_ENV"
           echo "::notice::Staging lifecycle T0=$started_ms deadline=$deadline; active probes stop by T0+14m and six-minute cleanup/readback reserve"
       - uses: actions/checkout@v4
@@ -136,9 +137,12 @@ jobs:
           node-version: "22.13.0"
           cache: "npm"
       - run: npm ci
+      - name: Create run-bound Staging ingress lease
+        id: staging_access_lease
+        run: node scripts/prepare-ai-staging-access.mjs generate
       - name: Verify Staging safety gate regressions
         id: staging_safety_tests
-        run: node --test tests/ai-staging-config.test.mjs tests/ai-staging-lifecycle.test.mjs tests/browser/staging-room-reconnect-diagnostics.test.mjs tests/browser/staging-room-reconnect-logic.test.mjs
+        run: node --test tests/ai-staging-config.test.mjs tests/ai-staging-lifecycle.test.mjs tests/ai-staging-access.test.mjs tests/ai-staging-workflow.test.mjs tests/prepare-ai-staging-access.test.mjs tests/browser/staging-room-reconnect-diagnostics.test.mjs tests/browser/staging-room-reconnect-logic.test.mjs
       - name: Preflight paused Staging lifecycle and ownership
         id: staging_lifecycle_preflight
         run: node scripts/ai-staging-lifecycle.mjs preflight
@@ -157,10 +161,26 @@ jobs:
         run: npm run build
         env:
           CLOUDFLARE_ENV: ai-staging
+      - name: Inject run-bound access into generated Staging config
+        run: node scripts/prepare-ai-staging-access.mjs inject dist/server/wrangler.json
       - name: Verify generated Worker and D1 target
+        id: staging_config
         run: node scripts/verify-ai-staging-config.mjs
       - name: Dry-run the Staging Worker deployment
         run: npx wrangler deploy --dry-run --config dist/server/wrangler.json --name three-kingdoms-ai-staging --tag "$STAGING_DEPLOY_TAG"
+      - name: Verify Staging has no pending migrations
+        shell: bash
+        run: |
+          set -euo pipefail
+          migration_output="$(npx wrangler d1 migrations list three-kingdoms-ai-staging-db --remote --config dist/server/wrangler.json)"
+          printf '%s\n' "$migration_output"
+          if ! grep -Fq "No migrations to apply" <<<"$migration_output"; then
+            echo "Unexpected pending AI Staging migration; refusing an unapproved schema change." >&2
+            exit 1
+          fi
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: S1 pre-activation room guard
         id: staging_room_guard_pre_activation
         run: STAGING_ROOM_GUARD_PHASE=pre_activation node scripts/ai-staging-lifecycle.mjs room-guard
@@ -172,22 +192,24 @@ jobs:
         env:
           STAGING_LIFECYCLE_STARTED_EPOCH_MS: ${{ env.STAGING_LIFECYCLE_STARTED_EPOCH_MS }}
           STAGING_LIFECYCLE_NOW_EPOCH_MS: ${{ env.STAGING_LIFECYCLE_STARTED_EPOCH_MS }}
-      - name: Require exact-SHA Hosted safety gate
+      - name: Require standing AI Staging safety gate
         run: node scripts/ai-staging-lifecycle.mjs hosted-gate
         env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_SHA: ${{ github.sha }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
-          # These are Owner-controlled protected variables. The workflow may
-          # read them, but never derives or writes authorization from github.sha.
-          STAGING_AUTHORIZED_SHA: ${{ vars.STAGING_AUTHORIZED_SHA || '' }}
-          STAGING_AUTHORIZED_RUN_ID: ${{ vars.STAGING_AUTHORIZED_RUN_ID || '' }}
-          STAGING_AUTHORIZED_RUN_ATTEMPT: ${{ vars.STAGING_AUTHORIZED_RUN_ATTEMPT || '' }}
-          STAGING_AUTHORIZATION_EXPIRES_AT_EPOCH_MS: ${{ vars.STAGING_AUTHORIZATION_EXPIRES_AT_EPOCH_MS || '' }}
+          STAGING_ENVIRONMENT: ai-staging
+          STAGING_WORKER_NAME: three-kingdoms-ai-staging
+          STAGING_DATABASE_ID: 62616495-59ea-4a9c-b669-2d3267a83cab
+          STAGING_TARGET_VERIFIED: ${{ steps.staging_config.outcome == 'success' }}
+          STAGING_PREFLIGHT_VERIFIED: ${{ steps.staging_lifecycle_preflight.outcome == 'success' }}
+          STAGING_SAFETY_TESTS_PASSED: ${{ steps.staging_safety_tests.outcome == 'success' }}
           STAGING_S1_PASSED: ${{ steps.staging_room_guard_baseline.outcome == 'success' && steps.staging_room_guard_pre_activation.outcome == 'success' }}
-          STAGING_S2_PASSED: ${{ steps.staging_safety_tests.outcome == 'success' && vars.STAGING_S2_PASSED == 'true' }}
-          STAGING_HISTORICAL_CREDENTIAL_DISPOSITION: ${{ vars.STAGING_HISTORICAL_CREDENTIAL_DISPOSITION || '' }}
-          STAGING_CONTROLLED_ACCESS: ${{ vars.STAGING_CONTROLLED_ACCESS || 'false' }}
+          STAGING_S2_PASSED: ${{ steps.staging_safety_tests.outcome == 'success' }}
+          STAGING_ACCESS_LEASE_READY: ${{ steps.staging_access_lease.outcome == 'success' }}
       - name: Require bounded activation window
         shell: bash
         run: |
@@ -211,11 +233,6 @@ jobs:
           STAGING_LIFECYCLE_ACTIVATION_EPOCH_MS="$activation_ms" \
           STAGING_LIFECYCLE_NOW_EPOCH_MS="$activation_ms" \
           node scripts/ai-staging-lifecycle.mjs budget
-      - name: Apply Staging D1 migrations
-        run: timeout 240s npx wrangler d1 migrations apply three-kingdoms-ai-staging-db --remote --config dist/server/wrangler.json
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Deploy Staging Worker
         run: timeout 300s npx wrangler deploy --config dist/server/wrangler.json --name three-kingdoms-ai-staging --tag "$STAGING_DEPLOY_TAG" --message "AIP-PERF-01 Staging lifecycle $GITHUB_RUN_ID"
         env:
@@ -292,6 +309,7 @@ jobs:
           STAGING_ARTIFACT_INPUT_DIR: tests/browser/test-results/staging-browser
           STAGING_ARTIFACT_OUTPUT_DIR: .wrangler/staging-safe-artifacts
           STAGING_ROOM_TOKEN: ${{ secrets.STAGING_ROOM_TOKEN }}
+          STAGING_ACCESS_TOKEN: ${{ env.STAGING_ACCESS_TOKEN }}
       - name: Contain Staging Worker and Cron
         if: always()
         run: |
