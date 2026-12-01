@@ -2,7 +2,7 @@
 
 Branch: `feature/smart-bot-player`
 Design reviewed: **AIP-D61 / AIP-D62 (2026-12-01)** under **AIP-AUTO-8**
-Task: **AIP-CD-SIMPLE-01 — IN_PROGRESS**
+Task: **AIP-CD-SIMPLE-01 — IN_PROGRESS (repair 1/4)**
 
 ## Current implementation
 
@@ -15,8 +15,9 @@ Task: **AIP-CD-SIMPLE-01 — IN_PROGRESS**
 
 - Targeted Staging config/workflow/diagnostic/logic tests: **31/31 passed**.
 - Targeted ESLint, `CLOUDFLARE_ENV=ai-staging npm run build`, generated-config verification, deployment-evidence fixture, maintenance fixture, and `git diff --check` passed.
-- No Staging or Production deployment has been run from this worktree yet.
+- Initial source SHA `f69a5accc70bc692d054f44812701e3dfc4d33ca` was pushed and run `46767071345` reached the isolated Staging deployment. Lint/Fast, API, Browser, safety checks, target/D1 verification, dry-run, no-migration guard, deploy and exact version capture all passed; Production was **SKIPPED**. Captured Worker version: `ea805e31-8e78-475e-aced-2ad055cdd2a8`.
+- The first Hosted gate failed before smoke because the added root-page build-SHA grep was not present in the SSR shell, although `/api/health` returned 200 and the exact deployment evidence already bound the Worker to the source tag. Staging was not closed or contained. Repair 1 removes that false-negative assertion and retains non-empty public-page evidence.
 
 ## Next bounded action
 
-Commit and push this complete AIP-CD-SIMPLE-01 implementation, inspect exact-SHA GitHub Actions, then use the same delivery run for the isolated public Staging deploy and bounded Hosted smoke. Keep Staging online after the run; if the genuine AI room stalls, record the product failure and stop without Cron recovery. Production must remain skipped. Repair only task-scoped CI/CD failures, up to four material repairs, then hand off as `PENDING_REVIEW` or `BLOCKED` with exact evidence.
+Push the repair, inspect exact-SHA GitHub Actions, then complete the public Staging health/version check and bounded Hosted smoke. Keep Staging online after the run; if the genuine AI room stalls, record the product failure and stop without Cron recovery. Production must remain skipped. Repair only task-scoped CI/CD failures, up to four material repairs, then hand off as `PENDING_REVIEW` or `BLOCKED` with exact evidence.
