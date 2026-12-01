@@ -117,29 +117,12 @@ jobs:
       STAGING_LIFECYCLE_EVIDENCE_DIR: .wrangler/ai-staging-lifecycle
       STAGING_ARTIFACT_CANARY: aip-synthetic-token-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - name: Record Staging lifecycle budget
-        shell: bash
-        run: |
-          set -euo pipefail
-          started_ms="$(node -e 'process.stdout.write(String(Math.floor(performance.timeOrigin + performance.now())))')"
-          started="$((started_ms / 1000))"
-          deadline="$((started + 1200))"
-          {
-            echo "STAGING_LIFECYCLE_STARTED_EPOCH=$started"
-            echo "STAGING_LIFECYCLE_DEADLINE_EPOCH=$deadline"
-            echo "STAGING_LIFECYCLE_STARTED_EPOCH_MS=$started_ms"
-            echo "STAGING_LIFECYCLE_DEADLINE_EPOCH_MS=$((deadline * 1000))"
-          } >> "$GITHUB_ENV"
-          echo "::notice::Staging lifecycle T0=$started_ms deadline=$deadline; active probes stop by T0+14m and six-minute cleanup/readback reserve"
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22.13.0"
           cache: "npm"
       - run: npm ci
-      - name: Create run-bound Staging ingress lease
-        id: staging_access_lease
-        run: node scripts/prepare-ai-staging-access.mjs generate
       - name: Verify Staging safety gate regressions
         id: staging_safety_tests
         run: node --test tests/ai-staging-config.test.mjs tests/ai-staging-lifecycle.test.mjs tests/ai-staging-access.test.mjs tests/ai-staging-workflow.test.mjs tests/prepare-ai-staging-access.test.mjs tests/browser/staging-room-reconnect-diagnostics.test.mjs tests/browser/staging-room-reconnect-logic.test.mjs
@@ -161,6 +144,27 @@ jobs:
         run: npm run build
         env:
           CLOUDFLARE_ENV: ai-staging
+      # Pre-activation install/build work is intentionally outside the Hosted
+      # clock. The preceding preflight and room guard prove the fixed Staging
+      # target is paused; T0 starts immediately before the run-bound lease and
+      # first possible public/Cron activation.
+      - name: Record Staging lifecycle budget before activation
+        shell: bash
+        run: |
+          set -euo pipefail
+          started_ms="$(node -e 'process.stdout.write(String(Date.now()))')"
+          started="$((started_ms / 1000))"
+          deadline="$((started + 1200))"
+          {
+            echo "STAGING_LIFECYCLE_STARTED_EPOCH=$started"
+            echo "STAGING_LIFECYCLE_DEADLINE_EPOCH=$deadline"
+            echo "STAGING_LIFECYCLE_STARTED_EPOCH_MS=$started_ms"
+            echo "STAGING_LIFECYCLE_DEADLINE_EPOCH_MS=$((deadline * 1000))"
+          } >> "$GITHUB_ENV"
+          echo "::notice::Staging lifecycle T0=$started_ms deadline=$deadline; active probes stop by T0+14m and six-minute cleanup/readback reserve"
+      - name: Create run-bound Staging ingress lease
+        id: staging_access_lease
+        run: node scripts/prepare-ai-staging-access.mjs generate
       - name: Inject run-bound access into generated Staging config
         run: node scripts/prepare-ai-staging-access.mjs inject dist/server/wrangler.json
       - name: Verify generated Worker and D1 target
@@ -239,6 +243,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Capture owned Staging deployment version
+        id: staging_capture
         if: always() && steps.staging_lifecycle_preflight.outcome == 'success'
         run: timeout 120s node scripts/ai-staging-lifecycle.mjs capture
         env:
@@ -324,7 +329,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: S1 post-closure read-only D1 room guard
-        if: always() && steps.staging_room_guard_baseline.outcome == 'success'
+        # A pre-activation fail-closed gate has no owned deployment to guard;
+        # avoid a misleading capture-dependent post-closure failure while the
+        # containment step still verifies the paused baseline.
+        if: always() && steps.staging_room_guard_baseline.outcome == 'success' && steps.staging_capture.outcome == 'success'
         run: STAGING_ROOM_GUARD_PHASE=post_closure node scripts/ai-staging-lifecycle.mjs room-guard
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

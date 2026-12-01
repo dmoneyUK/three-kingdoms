@@ -14,3 +14,14 @@ test("feature Staging uses standing branch policy, not per-run manual grants", (
   assert.match(workflow, /refs\/heads\/feature\/smart-bot-player/);
   assert.match(workflow, /github\.ref == 'refs\/heads\/main' \|\| github\.ref == 'refs\/heads\/ux-v2'/);
 });
+
+test("starts the Hosted lifecycle clock only after paused pre-activation build work", () => {
+  const buildIndex = workflow.indexOf("- name: Build for the Staging environment");
+  const clockIndex = workflow.indexOf("- name: Record Staging lifecycle budget before activation");
+  const leaseIndex = workflow.indexOf("- name: Create run-bound Staging ingress lease");
+  const injectIndex = workflow.indexOf("- name: Inject run-bound access into generated Staging config");
+  assert.ok(buildIndex >= 0 && clockIndex > buildIndex, "lifecycle T0 follows the paused build");
+  assert.ok(clockIndex < leaseIndex && leaseIndex < injectIndex, "lease/config generation is inside the owned lifecycle window");
+  assert.doesNotMatch(workflow, /- name: Record Staging lifecycle budget\n/);
+  assert.match(workflow, /steps\.staging_room_guard_baseline\.outcome == 'success' && steps\.staging_capture\.outcome == 'success'/);
+});
