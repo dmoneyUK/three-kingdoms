@@ -404,20 +404,39 @@ function snapshotDigest(value) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function normalizeGuardRow(row) {
-  if (!isRecord(row) || typeof row.room_id !== "string" || row.room_id.length === 0
-    || !["lobby", "heroes", "playing", "finished"].includes(row.status)
-    || ![0, 1].includes(row.test_room)
-    || !strictInteger(row.created_at, { minimum: 1 })
-    || !strictInteger(row.last_activity_at, { nullable: true })
-    || !strictInteger(row.genuine_bot_count, { minimum: 0 })
-    || !strictInteger(row.genuine_human_count, { minimum: 0 })
-    || !strictInteger(row.latest_genuine_human_connected_at, { nullable: true, minimum: 0 })
-    || !strictInteger(row.bot_work_count, { minimum: 0 }) || !strictInteger(row.live_bot_work_count, { minimum: 0 })
-    || !strictInteger(row.latest_bot_work_at, { minimum: 0 }) || !strictInteger(row.scheduler_lease_until, { minimum: 0 })
-    || !strictInteger(row.response_submission_count, { minimum: 0 })) {
-    return null;
+function guardRowMalformedReason(row) {
+  if (!isRecord(row)) return "row";
+  const scalarChecks = [
+    [typeof row.room_id === "string" && row.room_id.length > 0, "room_id"],
+    [["lobby", "heroes", "playing", "finished"].includes(row.status), "status"],
+    [[0, 1].includes(row.test_room), "test_room"],
+    [strictInteger(row.created_at, { minimum: 1 }), "created_at"],
+    [strictInteger(row.last_activity_at, { nullable: true }), "last_activity_at"],
+    [strictInteger(row.genuine_bot_count, { minimum: 0 }), "genuine_bot_count"],
+    [strictInteger(row.genuine_human_count, { minimum: 0 }), "genuine_human_count"],
+    [strictInteger(row.latest_genuine_human_connected_at, { nullable: true, minimum: 0 }), "latest_genuine_human_connected_at"],
+    [strictInteger(row.bot_work_count, { minimum: 0 }), "bot_work_count"],
+    [strictInteger(row.live_bot_work_count, { minimum: 0 }), "live_bot_work_count"],
+    [strictInteger(row.latest_bot_work_at, { minimum: 0 }), "latest_bot_work_at"],
+    [strictInteger(row.scheduler_lease_until, { minimum: 0 }), "scheduler_lease_until"],
+    [strictInteger(row.response_submission_count, { minimum: 0 }), "response_submission_count"],
+  ];
+  const failedScalar = scalarChecks.find(([valid]) => !valid);
+  if (failedScalar) return failedScalar[1];
+  for (const [key, label] of [
+    ["room_state_json", "room_state_json"],
+    ["player_state_json", "player_state_json"],
+    ["bot_work_state_json", "bot_work_state_json"],
+    ["scheduler_state_json", "scheduler_state_json"],
+    ["submission_state_json", "submission_state_json"],
+  ]) {
+    if (!snapshotDigest(row[key])) return label;
   }
+  return null;
+}
+
+function normalizeGuardRow(row) {
+  if (guardRowMalformedReason(row)) return null;
   const roomStateDigest = snapshotDigest(row.room_state_json);
   const playerStateDigest = snapshotDigest(row.player_state_json);
   const botWorkStateDigest = snapshotDigest(row.bot_work_state_json);
@@ -468,8 +487,9 @@ function digestFingerprints(fingerprints) {
  */
 export function evaluateStagingRoomGuard({ rows, now = Date.now(), baseline = null, phase = "baseline", activationAt = null, totalRoomRows = null, readbackComplete = true, trackedFreshFingerprint = null } = {}) {
   if (!Array.isArray(rows) || !Number.isFinite(Number(now)) || readbackComplete !== true) throw blocked("Staging room guard readback is incomplete");
+  const malformedReason = rows.map(guardRowMalformedReason).find(Boolean);
+  if (malformedReason) throw blocked(`Staging room guard contains an unknown or malformed room (${malformedReason})`);
   const normalized = rows.map(normalizeGuardRow);
-  if (normalized.some((row) => row === null)) throw blocked("Staging room guard contains an unknown or malformed room");
   const ids = normalized.map((row) => row.roomId);
   if (new Set(ids).size !== ids.length) throw blocked("Staging room guard contains duplicate room identities");
   const reportedCount = totalRoomRows === null ? normalized.length : totalRoomRows;
