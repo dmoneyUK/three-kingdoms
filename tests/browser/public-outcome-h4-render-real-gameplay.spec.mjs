@@ -1667,7 +1667,7 @@ test("Attack response stays usable during reveal while the next Play and End wai
     await expect(equipmentJourney).toBeVisible();
     const endButton = attackerDock.locator("button.end");
     await expect(endButton).toBeDisabled();
-    await expect(equipmentJourney).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+    await expect(endButton).toHaveAttribute("data-next-operation-commit-block-reason", "current-operation-presentation-pending");
     await expect(endButton).toBeEnabled({ timeout: 20_000 });
     await endButton.click();
     const endConfirmation = page.locator('[data-end-turn-confirmation="true"]');

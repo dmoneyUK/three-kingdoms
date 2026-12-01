@@ -10,6 +10,7 @@ import {
   nextOperationForegroundEventObligations,
   pendingNextOperationJourneyClaims,
   reconcileNextOperationJourneyReports,
+  shouldContinuePendingTurnJourneyDuringTargetPreview,
 } from "../app/interaction/next-operation-commit-gate.ts";
 
 const scope = { roomCode: "ABCDE", viewerId: "viewer-a", sessionEpoch: 4 };
@@ -48,6 +49,20 @@ test("authorized voluntary turn commits wait for exact current scoped obligation
   assert.equal(gate({ obligations: [pending, { ...pending, eventId: "event-2", claimId: "claim-2" }] }).pendingObligationCount, 2);
   assert.equal(gate({ obligations: [{ ...pending, viewerId: "viewer-b" }] }).allowed, true);
   assert.equal(gate({ obligations: [{ ...pending, sessionEpoch: scope.sessionEpoch - 1 }] }).allowed, true);
+});
+
+test("legal turn target preparation does not pause a still-pending current journey", () => {
+  const validPreparation = {
+    targetPreviewActive: true,
+    currentActionKind: "turn",
+    turnActionAuthorized: true,
+    hasPendingJourneyClaim: true,
+  };
+  assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview(validPreparation), true);
+  assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, targetPreviewActive: false }), false);
+  assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, currentActionKind: "response" }), false);
+  assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, turnActionAuthorized: false }), false);
+  assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, hasPendingJourneyClaim: false }), false);
 });
 
 test("mandatory response and trigger continuations bypass pacing while preserving authorization and network busy", () => {

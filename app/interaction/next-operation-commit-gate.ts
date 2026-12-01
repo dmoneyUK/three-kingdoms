@@ -29,6 +29,18 @@ export type NextOperationCommitGate = Readonly<{
   pendingObligationCount: number;
 }>;
 
+export function shouldContinuePendingTurnJourneyDuringTargetPreview(input: Readonly<{
+  targetPreviewActive: boolean;
+  currentActionKind: string | null;
+  turnActionAuthorized: boolean;
+  hasPendingJourneyClaim: boolean;
+}>): boolean {
+  return input.targetPreviewActive
+    && input.currentActionKind === "turn"
+    && input.turnActionAuthorized
+    && input.hasPendingJourneyClaim;
+}
+
 export type NextOperationJourneyClaim = Readonly<{
   roomCode: string;
   viewerId: string;
