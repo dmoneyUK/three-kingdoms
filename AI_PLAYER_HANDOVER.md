@@ -1,30 +1,29 @@
 # Smart Bot Player — Coding Agent Handover
 
 Branch: `feature/smart-bot-player`  
-Design reviewed: **AIP-D56 / 2026-12-01** (`7eb0abbf`)
-Task: **AIP-CD-STAGING-01 — PENDING_REVIEW**
+Design reviewed: **AIP-D57 / 2026-12-01** (`AIP-AUTO-8`)
+Task: **AIP-CD-AUTO-01 — BLOCKED**
 
 ## Delivery
 
-- Initial two-parent merge and D54 safety corrections: `129d64c8bb4f01aa03ceab8eb53bddf4c08ac5e7` (parents `5f794a77d66f40e4e5b8b925f4ff66545c3f8b78` and `9e372edd71a52127849ff1939a6dff7fe8dd39a4`). Review history and latest feature AI documents are preserved; UX3 was not modified.
-- CI repair 1: `6745cd1f8f2f833668feb452a983a75054d074a4` added categorical, non-sensitive S1 malformed-row diagnostics after run `46655897538` exposed a real room-guard failure.
-- CI repair 2 (final source tip): `44ce82f62187f538215d44c0de520c673b644b1d` fixed S1 `submission_state_json`: negation/shared rows are combined with `UNION ALL` and one `json_group_array`, with a focused SQL-shape regression.
-- Focused local validation at the final tip: **37/37** lifecycle/S1/S2/reconnect tests passed; targeted ESLint, `node --check`, and `git diff --check` passed. No local cloud mutation. D56 recheck used the existing source tip; no new source repair was necessary. Repair budget remains **2/4 used, 2 remaining**.
+- Complete functional source and four in-scope repair submissions are on exact SHA `8a4271fff5c1137a340557f513e817db98dbbf8e`.
+- Material submissions used: initial `5ee9a60a3d3136b90075dedd1a705c94b5b51fcd`; repairs `a06fc7b49609d25594b58bb2a204bfb7a13efd06`, `fc7cbce821ac9421f96bc9fdc1b1765834fde93b`, `56523612fe1a90d11038cd00e9261016fad2287c`, `8a4271fff5c1137a340557f513e817db98dbbf8e`. Budget is **4/4 repairs used; no material source submissions remain**.
+- Repair 4 waits for transient edge 404/5xx propagation on the unauthenticated ingress-denial probes, while retaining strict final 403 assertions and no security relaxation.
+- Focused local validation at the final source tip: 24/24 targeted Node tests passed; targeted `node --check`, ESLint and `git diff --check` passed.
 
-## Exact-SHA CI evidence
+## Exact-SHA CI/CD evidence
 
-Run **46659754996**, attempt 1, exact runtime SHA `44ce82f62187f538215d44c0de520c673b644b1d` (job list and logs rechecked under D56):
+Run **46749441255**, attempt **2**, exact head SHA `8a4271fff5c1137a340557f513e817db98dbbf8e`:
 
-- Lint and fast: **success**; Build/ESLint/Fast passed (existing React Hook warnings only).
-- API: **success**.
-- Browser startup/H4 smoke: **success**.
-- Deploy isolated AI Staging Worker (`142690149567`): **failed closed at Hosted gate** after read-only preflight, safety tests, S1 baseline, build, generated-target verification, dry-run and S1 pre-activation all passed. The log shows blank exact-SHA/run/attempt/expiry authorization, `STAGING_S2_PASSED=false`, blank historical credential disposition and `STAGING_CONTROLLED_ACCESS=false`; no activation, migration, Worker deploy, smoke or hosted monitoring occurred. Capture/post-closure failures record the absence of an owned deployment and are not deployment evidence.
-- Production `deploy` (`142690152110`): **SKIPPED**. Lint/Fast (`142685782823`), API (`142685783014`) and Browser (`142685782149`) were **SUCCESS**.
+- Lint/Fast job `143015243392`: **SUCCESS**.
+- API job `143015243655`: **SUCCESS**. The first same-SHA attempt had one out-of-scope `tests/api/normal-bot-match-driver.test.mjs` `TRANSPORT_FAILURE`; the complete workflow retry was used once as a justified transient retry and passed.
+- Browser startup/H4 smoke job `143015243840`: **SUCCESS**.
+- Production job `143019831311`: **SKIPPED**.
+- Staging job `143019828653`: **FAILED** during the required Hosted window. All preflight, safety tests, target/D1 verification, dry-run, no-migration check, S1 pre-activation guard, activation and deployment steps passed. The owned capture is Worker version `1e9ce541-7b87-4786-b362-2c8f14a8474a`, deployment `7db2ee23-b134-4a26-a8ef-8535b450768a`, tag `aip-staging-46749441255-2-8a4271fff5c1137a340557f513e817db98dbbf8e`, fixed D1 `62616495-59ea-4a9c-b669-2d3267a83cab`. `room-guard-monitor` remained green with 92 baseline rooms, 0 eligible old rooms and unchanged fingerprints.
+- Hosted smoke recorded one classified failure (`test_1`, `errors=1`) through the deliberately summary-only reporter; no raw assertion, URL, token or smoke artifact was emitted. The supervised room monitor itself passed. Containment then failed with `remaining_exposure` / exit 4 because the required post-deploy paused readback was not proven. The post-closure D1 room guard passed, and an unauthenticated check after the job observed Cloudflare 404, but there is no successful Cloudflare pause/readback artifact, so closure is not certified.
 
-The previous exact-SHA run `46655897538` failed at S1 because the live query emitted an invalid concatenation of two JSON arrays; run `46658345445` confirmed the field category as `submission_state_json`. Both runs performed no Staging or Production deployment.
+## Release boundary / reviewer handoff
 
-## Release boundary / blocker
+The D57 standing branch authorization, automatic S1/S2/access checks, exact version ownership, no-migration guard, fixed isolated D1 and Production skip were exercised without manual SHA/run/attempt/expiry variables. No Production, UX3, GET-02, PLAY, Normal Match Driver or unrelated source was changed. No further Hosted retry or source repair is authorized under the exhausted 1+4 budget.
 
-The direct feature-branch CI/CD path and fail-closed D54 protections are in place. The controlled Hosted window remains **BLOCKED** until an external protected grant for the current source SHA, a fresh run ID and attempt, and an unexpired expiry are supplied together with confirmed historical credential disposition, controlled access and S2 authorization. The Agent did not self-supply any grant or clock and did not alter Cloudflare resources. Production remains forbidden; no UX3 branch, GET-02, PLAY or unrelated work was touched. The latest branch tip `7eb0abbf` is documentation-only and did not trigger a new run under Markdown-only CI exclusions; no unchanged Hosted retry was attempted.
-
-Reviewer/Owner must independently verify the source, exact CI and the external release conditions before any future Staging attempt. This handover is **PENDING_REVIEW**, not acceptance.
+This delivery is **BLOCKED**, not accepted. Reviewer/Owner must inspect the classified Hosted smoke failure and the missing successful containment readback before any new bounded staging attempt or new repair budget is granted. No next task is started.
