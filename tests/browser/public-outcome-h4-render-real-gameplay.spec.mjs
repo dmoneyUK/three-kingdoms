@@ -810,9 +810,17 @@ async function assertCurrentPacGeneration(page, { eventId, cardId, phase, viewer
   }
 }
 
-async function stateFor(request, room, player) {
-  const response = await request.get(`${API}/api/rooms?code=${room.code}&token=${player.token}`);
-  expect(response.ok()).toBeTruthy();
+async function stateFor(request, room, player, diagnosticPhase = "room-state") {
+  const phase = diagnosticPhase === "after-private-draw-hold" ? diagnosticPhase : "room-state";
+  let response;
+  try {
+    response = await request.get(`${API}/api/rooms?code=${room.code}&token=${player.token}`);
+  } catch (error) {
+    const failureKind = error?.name === "TimeoutError" ? "timeout" : "network failure";
+    throw new Error(`[${phase}] room-state request failed (${failureKind})`);
+  }
+  const status = Number.isInteger(response.status()) ? response.status() : 0;
+  expect(response.ok(), `[${phase}] room-state request returned HTTP ${status}`).toBeTruthy();
   return response.json();
 }
 
@@ -1146,7 +1154,7 @@ test("a committed public draw is rendered as exactly one visible React H4 for ev
     await expect(page.locator(`[data-hand-card-id="${drawn.id}"]`)).toHaveCount(1, { timeout: 10_000 });
     await expect(page.locator(`[data-hand-card-id="${drawn.id}"] .game-card`)).toBeEnabled();
   }
-  const afterHold = await stateFor(request, room, actor);
+  const afterHold = await stateFor(request, room, actor, "after-private-draw-hold");
   expect(afterHold.myHand.map((heldCard) => heldCard.id)).toEqual(committedActorHandIds);
   expect(afterHold.currentAction.legalActions).toContain("play_card");
   const pollsAfterHold = actorRoomPolls.count;

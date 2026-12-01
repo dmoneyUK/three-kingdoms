@@ -1,9 +1,10 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { hasKnownProxyDisconnect, shouldRestartAfterKnownProxyDisconnect } from "./wrangler-worker-restart-policy.mjs";
+import { computeWorkerLogWindow, formatWranglerWorkerExitDiagnostic, MAX_WORKER_LOG_TAIL_BYTES } from "./wrangler-worker-exit-diagnostics.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const statePath = mkdtempSync(join(tmpdir(), "wtk-browser-worker-"));
@@ -33,11 +34,75 @@ function workerLogSize() {
   catch { return 0; }
 }
 
+function inspectWorkerLogFile() {
+  try {
+    const stats = statSync(workerLogPath);
+    return {
+      present: true,
+      readable: true,
+      size: stats.size,
+      identity: `${stats.dev}:${stats.ino}`,
+    };
+  } catch (error) {
+    return {
+      present: error?.code === "ENOENT" ? false : null,
+      readable: false,
+      size: 0,
+      identity: null,
+    };
+  }
+}
+
 function readWorkerLogFrom(offset) {
   try {
     const log = readFileSync(workerLogPath);
     return log.subarray(offset <= log.length ? offset : 0).toString("utf8");
   } catch { return ""; }
+}
+
+function readCurrentWorkerLog(baseline, readyOffsetBytes) {
+  const current = inspectWorkerLogFile();
+  const identityChanged = Boolean(baseline.identity && current.identity && baseline.identity !== current.identity);
+  const window = computeWorkerLogWindow({
+    baselineBytes: baseline.size,
+    currentBytes: current.size,
+    fileIdentityChanged: identityChanged,
+    maxBytes: MAX_WORKER_LOG_TAIL_BYTES,
+  });
+  const metadata = {
+    filePresent: current.present,
+    fileReadable: false,
+    baselineOffsetBytes: baseline.size,
+    readyOffsetBytes,
+    currentByteCount: current.size,
+    processStartOffsetBytes: window.processStartOffsetBytes,
+    capturedOffsetBytes: window.readOffsetBytes,
+    capturedByteCount: 0,
+    logTruncated: window.truncated,
+    emptyCurrentProcessLog: window.empty,
+  };
+  if (current.present !== true) return { logText: "", ...metadata };
+
+  let descriptor;
+  try {
+    descriptor = openSync(workerLogPath, "r");
+    const bytes = Buffer.alloc(window.readLengthBytes);
+    const capturedByteCount = window.readLengthBytes === 0
+      ? 0
+      : readSync(descriptor, bytes, 0, window.readLengthBytes, window.readOffsetBytes);
+    metadata.fileReadable = true;
+    metadata.capturedByteCount = capturedByteCount;
+    metadata.logTruncated = window.truncated || capturedByteCount < window.readLengthBytes;
+    metadata.emptyCurrentProcessLog = window.empty || capturedByteCount === 0;
+    return { logText: bytes.subarray(0, capturedByteCount).toString("utf8"), ...metadata };
+  } catch {
+    return { logText: "", ...metadata, fileReadable: false };
+  } finally {
+    if (descriptor !== undefined) {
+      try { closeSync(descriptor); }
+      catch { /* Best-effort diagnostics must not replace the original Worker exit. */ }
+    }
+  }
 }
 
 async function waitForWorker(currentWorker) {
@@ -54,19 +119,34 @@ async function waitForWorker(currentWorker) {
   throw new Error("Timed out waiting for the browser test Worker.");
 }
 
-async function runWorkerUntilExit() {
+async function runWorkerUntilExit({ processGeneration, restartCount }) {
+  const processStartedAt = Date.now();
+  const logBaseline = inspectWorkerLogFile();
   const currentWorker = startWorker();
   const exited = new Promise((resolve) => currentWorker.once("exit", (code, signal) => resolve({ code, signal })));
   const ready = await waitForWorker(currentWorker);
-  if (!ready) return { ...(await exited), wasReady: false, log: readWorkerLogFrom(0) };
-  const logOffset = workerLogSize();
-  return { ...(await exited), wasReady: true, log: readWorkerLogFrom(logOffset) };
+  const readyOffsetBytes = ready ? workerLogSize() : null;
+  const exit = await exited;
+  const policyLogOffset = readyOffsetBytes ?? 0;
+  const log = readWorkerLogFrom(policyLogOffset);
+  const diagnosticLog = readCurrentWorkerLog(logBaseline, readyOffsetBytes);
+  return {
+    ...exit,
+    wasReady: ready,
+    log,
+    diagnosticLog,
+    elapsedRuntimeMs: Math.max(0, Date.now() - processStartedAt),
+    processGeneration,
+    restartCount,
+  };
 }
 
 async function superviseWorker() {
   let restartCount = 0;
+  let processGeneration = 0;
   while (!shuttingDown) {
-    const result = await runWorkerUntilExit();
+    processGeneration += 1;
+    const result = await runWorkerUntilExit({ processGeneration, restartCount });
     if (shuttingDown) return;
     // The browser CI job timeout bounds recovery from Wrangler's known client-abort fault.
     if (process.env.CI && shouldRestartAfterKnownProxyDisconnect(result)) {
@@ -78,6 +158,29 @@ async function superviseWorker() {
     const failureContext = knownProxyDisconnect
       ? ` after the known ProxyWorker network disconnect; restarts attempted: ${restartCount}`
       : "";
+    const diagnostic = formatWranglerWorkerExitDiagnostic({
+      logText: result.diagnosticLog.logText,
+      logFilePresent: result.diagnosticLog.filePresent,
+      logFileReadable: result.diagnosticLog.fileReadable,
+      baselineOffsetBytes: result.diagnosticLog.baselineOffsetBytes,
+      readyOffsetBytes: result.diagnosticLog.readyOffsetBytes,
+      currentByteCount: result.diagnosticLog.currentByteCount,
+      processStartOffsetBytes: result.diagnosticLog.processStartOffsetBytes,
+      capturedOffsetBytes: result.diagnosticLog.capturedOffsetBytes,
+      capturedByteCount: result.diagnosticLog.capturedByteCount,
+      logTruncated: result.diagnosticLog.logTruncated,
+      emptyCurrentProcessLog: result.diagnosticLog.emptyCurrentProcessLog,
+      wasReady: result.wasReady,
+      elapsedRuntimeMs: result.elapsedRuntimeMs,
+      exitCode: result.code,
+      exitSignal: result.signal,
+      restartCount: result.restartCount,
+      processGeneration: result.processGeneration,
+      knownProxyLogMatch: hasKnownProxyDisconnect(result.log),
+      ciRestartEnabled: Boolean(process.env.CI),
+      restartEligible: shouldRestartAfterKnownProxyDisconnect(result),
+    });
+    console.error(`[browser-worker-diagnostic] ${diagnostic}`);
     console.error(`[browser-worker] Wrangler exited unexpectedly${failureContext} (code=${result.code ?? "null"}, signal=${result.signal ?? "none"}).`);
     process.exitCode = 1;
     return;
