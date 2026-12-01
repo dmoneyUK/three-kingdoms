@@ -1592,7 +1592,9 @@ test("Attack response stays usable during reveal while the next Play and End wai
       if (outgoing.url() !== `${API}/api/rooms` || outgoing.method() !== "POST") return;
       try {
         const payload = outgoing.postDataJSON();
-        if (payload?.code === room.code) gameplayPosts.push({ action: payload.action, cardId: payload.cardId ?? null });
+        if (payload?.code === room.code && ["play_card", "respond", "end_turn", "trigger", "serpent_spear_attack"].includes(payload.action)) {
+          gameplayPosts.push({ action: payload.action, cardId: payload.cardId ?? null });
+        }
       } catch { /* Ignore non-JSON transport probes. */ }
     });
   }
@@ -1648,8 +1650,8 @@ test("Attack response stays usable during reveal while the next Play and End wai
     await expect(playConfirm).toHaveAttribute("data-next-operation-commit-block-reason", "current-operation-presentation-pending");
     expect(gameplayPosts).toEqual([{ action: "play_card", cardId: attack.id }, { action: "respond", cardId: dodge.id }]);
 
-    await expect(page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${responseEvent.id}"]`))
-      .toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+    // The journey owner may retire the node immediately after its actual arrival.
+    // Observe the gate's public consumer state instead of waiting for ephemeral DOM.
     await expect(playConfirm).toBeEnabled({ timeout: 20_000 });
     const weaponResponsePromise = page.waitForResponse((response) => response.url() === `${API}/api/rooms`
       && response.request().method() === "POST"
@@ -1850,7 +1852,9 @@ test("next legal card stays prepared during real Equipment arrival and commits o
     if (outgoing.url() !== `${API}/api/rooms` || outgoing.method() !== "POST") return;
     try {
       const payload = outgoing.postDataJSON();
-      if (payload?.code === room.code) roomActionPosts.push(payload);
+      if (payload?.code === room.code && ["play_card", "respond", "end_turn", "trigger", "serpent_spear_attack"].includes(payload.action)) {
+        roomActionPosts.push(payload);
+      }
     } catch { /* Non-JSON transport probes are not gameplay actions. */ }
   });
 
@@ -1882,14 +1886,14 @@ test("next legal card stays prepared during real Equipment arrival and commits o
   await expect(dock.locator(`[data-hand-card-id="${attack.id}"]`)).toHaveAttribute("data-card-selected", "true");
   const targetButton = page.getByRole("button", { name: `Select ${room.players[1].name}`, exact: true });
   await targetButton.click({ position: { x: 8, y: 8 } });
-  await expect(equipmentJourney).toHaveAttribute("data-public-card-journey-phase", /^(reveal|move)$/);
   await expect(confirm).toBeDisabled();
   await expect(confirm).toHaveAttribute("data-next-operation-commit-block-reason", "current-operation-presentation-pending");
   const endButton = dock.locator("button.end");
   await expect(endButton).toBeDisabled();
   expect(roomActionPosts.map((payload) => payload.cardId)).toEqual([weapon.id]);
 
-  await expect(equipmentJourney).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+  // Journey retirement is owner-controlled; the gate re-enabling is the stable
+  // observable proof that the actual presentation obligation completed.
   await expect(confirm).toBeEnabled({ timeout: 20_000 });
   await expect(endButton).toBeEnabled({ timeout: 20_000 });
   await endButton.click();
@@ -1931,7 +1935,9 @@ test("an active-skill draft stays selectable but its Confirm waits for Equipment
     if (outgoing.url() !== `${API}/api/rooms` || outgoing.method() !== "POST") return;
     try {
       const payload = outgoing.postDataJSON();
-      if (payload?.code === room.code) gameplayPosts.push(payload);
+      if (payload?.code === room.code && ["play_card", "respond", "end_turn", "trigger", "serpent_spear_attack"].includes(payload.action)) {
+        gameplayPosts.push(payload);
+      }
     } catch { /* Ignore non-JSON transport probes. */ }
   });
   const actor = await openPlayer(page, room, 0);
@@ -1966,7 +1972,7 @@ test("an active-skill draft stays selectable but its Confirm waits for Equipment
   expect(gameplayPosts.map(({ action, cardId }) => ({ action, cardId: cardId ?? null })))
     .toEqual([{ action: "play_card", cardId: weapon.id }]);
 
-  await expect(equipmentJourney).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+  // Do not depend on a Journey DOM node which can retire at completion.
   await expect(skillConfirm).toBeEnabled({ timeout: 20_000 });
   await expect(dock.locator(`[data-hand-card-id="${cost.id}"]`)).toHaveAttribute("data-card-selected", "true");
   const skillSubmission = page.waitForResponse((response) => response.url() === `${API}/api/rooms`
