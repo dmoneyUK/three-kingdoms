@@ -14,6 +14,7 @@ import {
   safeRejoinError,
   sanitizeReporterError,
   sessionEvidence,
+  waitForScopedStagingHealth,
 } from "./staging-room-reconnect-diagnostics.mjs";
 import { prepareSanitizedStagingArtifacts, sanitizeStagingArtifact } from "./staging-artifact-safety.mjs";
 
@@ -42,6 +43,31 @@ test("classifies a missing session and wrong-room session without accepting eith
   assert.deepEqual(sessionEvidence({ session: { code: "WRONG", token }, roomCode, expectedToken: token }), {
     present: true, codeMatches: false, tokenPresent: true, matches: false,
   });
+});
+
+test("retries only transient scoped Staging health responses and returns the ready response", async () => {
+  const statuses = [403, 503, 200];
+  const request = {
+    async get() {
+      const status = statuses.shift();
+      return { status: () => status };
+    },
+  };
+  const response = await waitForScopedStagingHealth(request, { timeoutMs: 100, intervalMs: 1 });
+  assert.equal(response.status(), 200);
+  assert.deepEqual(statuses, []);
+});
+
+test("does not retry a non-transient scoped health response", async () => {
+  let calls = 0;
+  const response = await waitForScopedStagingHealth({
+    async get() {
+      calls += 1;
+      return { status: () => 400 };
+    },
+  }, { timeoutMs: 100, intervalMs: 1 });
+  assert.equal(response.status(), 400);
+  assert.equal(calls, 1);
 });
 
 test("classifies navigation, API, resource-limit and no-response failures", () => {

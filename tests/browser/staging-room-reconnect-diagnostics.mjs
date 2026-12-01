@@ -134,6 +134,30 @@ export function createScopedStagingRequest(request, { accessToken, stagingOrigin
   });
 }
 
+/**
+ * A newly deployed Worker can briefly serve the previous version while the
+ * run-bound ingress lease propagates. Retry only the already authenticated
+ * health probe; unauthorized and historical-token probes remain single-shot
+ * assertions in the Hosted smoke. A persistent 403/5xx is still returned to
+ * the caller and fails the smoke's required 200 assertion.
+ */
+export async function waitForScopedStagingHealth(request, { timeoutMs = 30_000, intervalMs = 500 } = {}) {
+  if (!request || typeof request.get !== "function") throw new Error("scoped Staging request is required");
+  const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 30_000;
+  const interval = Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : 500;
+  const deadline = Date.now() + timeout;
+  let latest = null;
+  while (Date.now() <= deadline) {
+    latest = await request.get("/api/health");
+    const status = typeof latest?.status === "function" ? latest.status() : null;
+    if (status === 200 || status === null || status < 400) return latest;
+    if (status !== 403 && status < 500) return latest;
+    if (Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(interval, Math.max(1, deadline - Date.now()))));
+  }
+  return latest;
+}
+
 function requestParts(url, roomCode, expectedToken) {
   try {
     const parsed = new URL(url);

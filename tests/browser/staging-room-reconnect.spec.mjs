@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { botTriggerChoices } from "../../ai/trigger-selection.ts";
 import { classifyBotCycle, classifyRejoinCheckpoint, extendProgressDeadline, hasBotPublicProgressSince, isHostCombatResponse } from "./staging-room-reconnect-logic.mjs";
-import { classifyRejoinFailure, createRejoinDiagnostics, registerSensitiveSecrets, safeAssertion, safeAttachment, safeRejoinError, createSafeAuthenticatedRequest, createScopedStagingRequest, sessionEvidence, waitForRejoinResponse } from "./staging-room-reconnect-diagnostics.mjs";
+import { classifyRejoinFailure, createRejoinDiagnostics, registerSensitiveSecrets, safeAssertion, safeAttachment, safeRejoinError, createSafeAuthenticatedRequest, createScopedStagingRequest, sessionEvidence, waitForRejoinResponse, waitForScopedStagingHealth } from "./staging-room-reconnect-diagnostics.mjs";
 
 function isPostAction(response, action) {
   if (new URL(response.url()).pathname !== "/api/rooms" || response.request().method() !== "POST") return false;
@@ -149,7 +149,7 @@ test("mobile browser creates a Staging room, runs genuine bots, and rejoins afte
     expect((await rawRequest.get("/api/rooms?code=HISTORICAL", { headers: { "x-aip-staging-access": "historical-token-only" } })).status()).toBe(403);
   }
 
-  const healthResponse = await scopedRequest.get("/api/health");
+  const healthResponse = await waitForScopedStagingHealth(scopedRequest);
   expect(healthResponse.status()).toBe(200);
   expect(await healthResponse.json()).toMatchObject({ ok: true, worker: "available" });
 
