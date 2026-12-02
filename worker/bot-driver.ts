@@ -11,6 +11,13 @@ import {
   type BotActionOutcomeBase,
 } from "./bot-outcome";
 import { createBotRuntimeCounters, type BotRuntimeCounters } from "./bot-runtime-counters";
+import {
+  createBotContinuationEvent,
+  persistAndPublishBotContinuation,
+  sampleBotDelayMs,
+  type BotContinuationDelivery,
+  type BotContinuationTransport,
+} from "./bot-continuation-transport";
 
 type BotStepInput = {
   code: string;
@@ -36,7 +43,17 @@ type BotWorkRow = {
 };
 
 type BotRoomRow = { id: string; code: string; bot_count: number };
-type SchedulerOptions = { maxRoomsPerWakeup?: number; maxStepsPerWakeup?: number; roomCode?: string; captureRuntimeCounters?: boolean };
+type SchedulerOptions = {
+  maxRoomsPerWakeup?: number;
+  maxStepsPerWakeup?: number;
+  roomCode?: string;
+  captureRuntimeCounters?: boolean;
+  /** Injected only by a future Queue consumer/local transport; no binding is provisioned here. */
+  continuationTransport?: BotContinuationTransport;
+  delivery?: BotContinuationDelivery;
+  clock?: () => number;
+  random?: () => number;
+};
 type BotDispatchResult = BotActionOutcome;
 
 const MAX_ATTEMPTS = 3;
@@ -238,7 +255,11 @@ export async function runBotScheduler(
   };
   const roomLimit = testOptions(options.maxRoomsPerWakeup, MAX_ROOMS_PER_WAKEUP);
   const stepLimit = testOptions(options.maxStepsPerWakeup, BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP);
-  const now = Date.now();
+  const clock = options.clock ?? (() => Date.now());
+  const random = options.random ?? Math.random;
+  const continuationTransport = options.continuationTransport;
+  const delivery = options.delivery;
+  const now = clock();
   // Use an empty sentinel instead of a nullable bind for the unscoped Cron
   // query. It keeps the admission predicate explicit across local D1 and
   // Cloudflare D1's parameter coercion paths.
@@ -281,7 +302,7 @@ export async function runBotScheduler(
     if (summary.steps >= stepLimit) break;
     summary.roomsConsidered++;
     const roomLeaseToken = crypto.randomUUID();
-    if (!await acquireRoomLease(db, candidate.id, Date.now(), roomLeaseToken)) {
+    if (!await acquireRoomLease(db, candidate.id, clock(), roomLeaseToken)) {
       summary.skippedLocked++;
       continue;
     }
@@ -292,7 +313,14 @@ export async function runBotScheduler(
         const { botControllerSnapshot } = await loadRoomRouteHandlers();
         const room = await botControllerSnapshot(candidate.code, true);
         if (!room || room.status !== "heroes" && room.status !== "playing") break;
-        const actorId = room.eligibleBotIds[0];
+        // A Queue delivery is bound to one authoritative revision and actor.
+        // Never fall back to the first currently eligible player: doing so can
+        // steal a multi-actor response window or replay a stale action.
+        if (delivery && (candidate.id !== delivery.roomId || candidate.code !== delivery.roomCode
+          || room.actionRevision !== delivery.actionRevision || delivery.availableAt > clock())) break;
+        const actorId = delivery
+          ? room.eligibleBotIds.includes(delivery.botId) ? delivery.botId : null
+          : room.eligibleBotIds[0];
         if (!actorId || !room.actionRevision) break;
 
         // Any older decision is obsolete once the authoritative room revision
@@ -305,14 +333,14 @@ export async function runBotScheduler(
           const updated = await db.prepare(`UPDATE bot_work SET status = 'stale', error_code = 'revision_changed',
             lease_token = NULL, lease_until = NULL, updated_at = ?
             WHERE decision_id = ? AND status = ? AND action_revision <> ?`)
-            .bind(Date.now(), obsolete.decision_id, obsolete.status, room.actionRevision).run();
+            .bind(clock(), obsolete.decision_id, obsolete.status, room.actionRevision).run();
           if ((updated.meta.changes ?? 0) > 0) {
             summary.stale++;
             logWorkTransition(diagnostics, candidate.code, obsolete.decision_id, obsolete.status, "stale", "revision_changed", obsolete.attempts);
           }
         }
 
-        const now = Date.now();
+        const now = clock();
         const proposedDecisionId = crypto.randomUUID();
         await db.prepare(`INSERT OR IGNORE INTO bot_work
           (decision_id, room_id, bot_id, action_revision, status, attempts, available_at, budget_reserved, created_at, updated_at)
@@ -372,7 +400,7 @@ export async function runBotScheduler(
         if ((claimed.meta.changes ?? 0) <= 0) break;
         summary.steps++;
 
-        const dispatchStartedAt = Date.now();
+        const dispatchStartedAt = clock();
         const runtimeCounters = options.captureRuntimeCounters ? createBotRuntimeCounters() : undefined;
         let actionOutcome: BotActionOutcome;
         try {
@@ -388,14 +416,14 @@ export async function runBotScheduler(
         } catch {
           const attempts = work.attempts + 1;
           const transientStatus: BotWorkStatus = attempts >= MAX_ATTEMPTS ? "failed" : "pending";
-          const retryAt = Date.now();
+          const retryAt = clock();
           const updated = await db.prepare(`UPDATE bot_work SET status = ?, available_at = ?, error_code = 'dispatch_error',
             lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
             .bind(transientStatus, retryAt + (attempts === 1 ? 1_000 : 5_000), retryAt, work.decision_id, decisionLeaseToken).run();
           if ((updated.meta.changes ?? 0) > 0) {
             if (transientStatus === "failed") summary.failed++;
             else summary.retries++;
-            logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", transientStatus, "dispatch_error", attempts, Date.now() - dispatchStartedAt);
+            logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", transientStatus, "dispatch_error", attempts, clock() - dispatchStartedAt);
           }
           break;
         }
@@ -411,37 +439,37 @@ export async function runBotScheduler(
         if (!correlated) {
           const updated = await db.prepare(`UPDATE bot_work SET status = 'failed', error_code = 'dispatch_rejected',
             lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
-            .bind(Date.now(), work.decision_id, decisionLeaseToken).run();
+            .bind(clock(), work.decision_id, decisionLeaseToken).run();
           if ((updated.meta.changes ?? 0) > 0) {
             summary.failed++;
-            logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "failed", "dispatch_rejected", work.attempts + 1, Date.now() - dispatchStartedAt);
+            logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "failed", "dispatch_rejected", work.attempts + 1, clock() - dispatchStartedAt);
           }
           break;
         }
         if (actionOutcome.kind === "unsupported") {
           const updated = await db.prepare(`UPDATE bot_work SET status = 'unsupported', error_code = 'unsupported_bot_decision',
             lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
-            .bind(Date.now(), work.decision_id, decisionLeaseToken).run();
+            .bind(clock(), work.decision_id, decisionLeaseToken).run();
           if ((updated.meta.changes ?? 0) > 0) {
             summary.unsupported++;
-            logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "unsupported", "unsupported_bot_decision", work.attempts + 1, Date.now() - dispatchStartedAt);
+            logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "unsupported", "unsupported_bot_decision", work.attempts + 1, clock() - dispatchStartedAt);
           }
           break;
         }
         if (actionOutcome.kind === "waiting_for_human") {
           await db.prepare(`UPDATE bot_work SET status = 'waiting_for_human', error_code = NULL,
             lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
-            .bind(Date.now(), work.decision_id, decisionLeaseToken).run();
+            .bind(clock(), work.decision_id, decisionLeaseToken).run();
           summary.waitingForHuman++;
           break;
         }
         if (actionOutcome.kind === "stale") {
           const updated = await db.prepare(`UPDATE bot_work SET status = 'stale', error_code = 'revision_changed',
             lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
-            .bind(Date.now(), work.decision_id, decisionLeaseToken).run();
+            .bind(clock(), work.decision_id, decisionLeaseToken).run();
           if ((updated.meta.changes ?? 0) > 0) {
             summary.stale++;
-            logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "stale", "revision_changed", work.attempts + 1, Date.now() - dispatchStartedAt);
+            logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "stale", "revision_changed", work.attempts + 1, clock() - dispatchStartedAt);
           }
           break;
         }
@@ -449,14 +477,14 @@ export async function runBotScheduler(
           const attempts = work.attempts + 1;
           const retry = attempts < MAX_ATTEMPTS;
           const nextStatus: BotWorkStatus = retry ? "pending" : "failed";
-          const retryAt = Date.now();
+          const retryAt = clock();
           const updated = await db.prepare(`UPDATE bot_work SET status = ?, available_at = ?, error_code = 'dispatch_error',
             lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
             .bind(nextStatus, retryAt + (attempts === 1 ? 1_000 : 5_000), retryAt, work.decision_id, decisionLeaseToken).run();
           if ((updated.meta.changes ?? 0) > 0) {
             if (retry) summary.retries++;
             else summary.failed++;
-            logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", nextStatus, "dispatch_error", attempts, Date.now() - dispatchStartedAt);
+            logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", nextStatus, "dispatch_error", attempts, clock() - dispatchStartedAt);
           }
           break;
         }
@@ -466,26 +494,67 @@ export async function runBotScheduler(
           || actionOutcome.commitProof.actionRevision !== expectedOutcome.actionRevision) {
           const updated = await db.prepare(`UPDATE bot_work SET status = 'failed', error_code = 'dispatch_rejected',
             lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
-            .bind(Date.now(), work.decision_id, decisionLeaseToken).run();
+            .bind(clock(), work.decision_id, decisionLeaseToken).run();
           if ((updated.meta.changes ?? 0) > 0) {
             summary.failed++;
-            logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "failed", "dispatch_rejected", work.attempts + 1, Date.now() - dispatchStartedAt);
+            logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "failed", "dispatch_rejected", work.attempts + 1, clock() - dispatchStartedAt);
           }
           break;
         }
 
+        let handoffFailed = false;
+        if (continuationTransport) {
+          const next = await botControllerSnapshot(candidate.code, false);
+          const nextBotId = next?.eligibleBotIds[0] ?? null;
+          const nextRevision = next?.actionRevision ?? null;
+          if (next && nextBotId && nextRevision && nextRevision !== room.actionRevision) {
+            const availableAt = clock() + sampleBotDelayMs(next.pacingKind, random);
+            const nextEvent = createBotContinuationEvent({
+              roomId: candidate.id,
+              roomCode: candidate.code,
+              botId: nextBotId,
+              actionRevision: nextRevision,
+              decisionId: crypto.randomUUID(),
+              availableAt,
+              pacingKind: next.pacingKind,
+            });
+            try {
+              const handoff = await persistAndPublishBotContinuation(db, nextEvent, continuationTransport);
+              if (handoff.status === "missing") throw new Error("bot_continuation_durable_row_missing");
+            } catch {
+              // The canonical action is already committed. Keep this delivery
+              // claimed until a Queue redelivery can retry the handoff; never
+              // acknowledge the predecessor while its next wake is unproven.
+              handoffFailed = true;
+              emitBotDiagnostic(diagnostics, {
+                event: "bot_handoff_failure",
+                roomCode: candidate.code,
+                decisionId: work.decision_id,
+                attempts: work.attempts + 1,
+              });
+            }
+          }
+        }
+        if (handoffFailed) {
+          summary.retries++;
+          break;
+        }
         const consumed = await db.prepare(`UPDATE bot_work SET status = 'consumed', error_code = NULL,
           lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
-          .bind(Date.now(), work.decision_id, decisionLeaseToken).run();
+          .bind(clock(), work.decision_id, decisionLeaseToken).run();
         if ((consumed.meta.changes ?? 0) > 0) {
           summary.consumed++;
-          logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "consumed", undefined, work.attempts + 1, Date.now() - dispatchStartedAt);
+          logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "consumed", undefined, work.attempts + 1, clock() - dispatchStartedAt);
         }
+        // A delivered event represents one independent decision.  The next
+        // Bot revision is carried by a new delayed delivery, never by a
+        // larger scheduler step allowance or an in-Worker sleep loop.
+        if (continuationTransport) break;
       }
     } finally {
       await db.prepare(`UPDATE bot_room_scheduler SET lease_token = NULL, lease_until = 0, updated_at = ?
         WHERE room_id = ? AND lease_token = ?`)
-        .bind(Date.now(), candidate.id, roomLeaseToken).run();
+        .bind(clock(), candidate.id, roomLeaseToken).run();
     }
   }
 

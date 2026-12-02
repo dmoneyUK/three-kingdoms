@@ -6,7 +6,8 @@ export type BotErrorCode =
   | "retry_limit"
   | "action_budget_exhausted"
   | "dispatch_error"
-  | "dispatch_rejected";
+  | "dispatch_rejected"
+  | "handoff_publish_error";
 
 export type BotSchedulerDiagnosticContext = {
   enabled: boolean;
@@ -35,6 +36,13 @@ type BotSchedulerErrorEvent = {
   errorCode: "scheduler_rejected";
 };
 
+type BotHandoffFailureEvent = {
+  event: "bot_handoff_failure";
+  roomCode: string;
+  decisionId: string;
+  attempts: number;
+};
+
 type BotSchedulerSummaryEvent = {
   event: "bot_scheduler_summary";
   roomsConsidered: number;
@@ -47,7 +55,7 @@ type BotSchedulerSummaryEvent = {
   retries: number;
 };
 
-export type BotDiagnosticEvent = BotWorkTransitionEvent | BotSchedulerErrorEvent | BotSchedulerSummaryEvent;
+export type BotDiagnosticEvent = BotWorkTransitionEvent | BotSchedulerErrorEvent | BotHandoffFailureEvent | BotSchedulerSummaryEvent;
 
 export type BotDecisionDiagnosticContext = {
   enabled: boolean;
@@ -164,7 +172,7 @@ const STATUSES = new Set<BotWorkStatus>([
   "pending", "claimed", "waiting_for_human", "consumed", "unsupported", "stale", "failed",
 ]);
 const ERROR_CODES = new Set<BotErrorCode>([
-  "unsupported_bot_decision", "revision_changed", "retry_limit", "action_budget_exhausted", "dispatch_error", "dispatch_rejected",
+  "unsupported_bot_decision", "revision_changed", "retry_limit", "action_budget_exhausted", "dispatch_error", "dispatch_rejected", "handoff_publish_error",
 ]);
 
 export function isBotWorkStatus(value: string): value is BotWorkStatus {
@@ -233,6 +241,22 @@ export function emitBotDiagnostic(context: BotSchedulerDiagnosticContext | undef
 
     if (event.event === "bot_scheduler_error") {
       const record = { ...common, level: "error", errorCode: "scheduler_rejected" };
+      writeLine(context, JSON.stringify(record), record.level);
+      return;
+    }
+
+    if (event.event === "bot_handoff_failure") {
+      const roomCode = safeRoomCode(event.roomCode);
+      const decisionId = safeDecisionId(event.decisionId);
+      if (!roomCode || !decisionId) return;
+      const record = {
+        ...common,
+        level: "error",
+        roomCode,
+        decisionId,
+        errorCode: "handoff_publish_error",
+        attempts: boundedCount(event.attempts, 3),
+      };
       writeLine(context, JSON.stringify(record), record.level);
       return;
     }

@@ -49,6 +49,8 @@ import { parseCausalEnvelope, type CausalEnvelope } from "../../../game/presenta
 import { childCausalFrame, contextFor, createCausalRoot, resumeCausalFrame, type CausalContext } from "../../../game/causal-context";
 import { advanceCausalSemanticCheckpoint } from "../causal-envelope";
 import { getBotExecutionContext, isBotActionPrincipal, recordBotCommit, recordBotOutcome, type BotActionPrincipal, type BotExecutionContext } from "../../../worker/bot-principal";
+import { orderedEligibleBotResponseActorIds } from "../../../game/bot-response-actors";
+import type { BotPacingKind } from "../../../worker/bot-continuation-transport";
 import { incrementBotRuntimeCounter } from "../../../worker/bot-runtime-counters";
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
 import { emitBotDecisionDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext, type BotDecisionOption } from "../../../worker/bot-diagnostics";
@@ -9610,8 +9612,9 @@ async function unlockedBotWindowResponses(room: RoomRow, pending: BotResponseWin
   const rows = await responseWindowRows(db(), pending.kind === "negation_window" ? "negation_window_submissions" : "shared_response_window_submissions",
     room.id, pending.windowId);
   const locked = new Set(rows.map(({ player_id }) => player_id));
-  return players.flatMap((player) => {
-    if (player.controller_type !== "bot" || player.is_test_player || !player.alive || locked.has(player.id)) return [];
+  return orderedEligibleBotResponseActorIds(pending, players, locked).flatMap((playerId) => {
+    const player = players.find((candidate) => candidate.id === playerId);
+    if (!player) return [];
     const response = pending.kind === "negation_window"
       ? pending.seatOrderPlayerIds.includes(player.id) ? responseForNegationWindow(pending, player) : null
       : sharedResponseForPlayer(pending, player);
@@ -9622,6 +9625,7 @@ async function unlockedBotWindowResponses(room: RoomRow, pending: BotResponseWin
 /** Internal Worker import. Public room projections continue to omit an actor for shared windows. */
 export async function botControllerSnapshot(code: string, advanceExpiredWindows = false, roleBotId?: string): Promise<{
   roomId: string; status: RoomRow["status"]; botIds: string[]; eligibleBotIds: string[]; actionRevision: string;
+  pacingKind: BotPacingKind;
   rolePolicyContext?: RolePolicyContext;
 } | null> {
   const room = await db().prepare("SELECT * FROM rooms WHERE code = ?").bind(code).first<RoomRow>();
@@ -9661,6 +9665,11 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     : window
     ? (await unlockedBotWindowResponses(room, window, players)).map(({ actorId }) => actorId)
     : (room.status === "heroes" || activePhase && !completingHarvest) && actorId && botIds.includes(actorId) ? [actorId] : [];
+  const pacingKind: BotPacingKind = room.status === "heroes" ? "hero_selection"
+    : window || room.phase === "response" || room.phase === "dying" ? "response"
+      : room.phase === "discard" ? "discard"
+        : room.phase?.startsWith("draw") ? "draw"
+          : room.phase?.startsWith("play") ? "card" : "end_turn";
   const roleActor = roleBotId ? players.find((player) => player.id === roleBotId && player.controller_type === "bot" && !player.is_test_player) : null;
   const rolePolicyContext = roleActor ? {
     actorId: roleActor.id,
@@ -9668,7 +9677,7 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     publicLordId: players.find((player) => player.role === "Lord" && player.alive)?.id ?? null,
     livingPlayerIds: players.filter((player) => player.alive).map(({ id }) => id),
   } : undefined;
-  return { roomId: room.id, status: room.status, botIds, eligibleBotIds,
+  return { roomId: room.id, status: room.status, botIds, eligibleBotIds, pacingKind,
     actionRevision: botActionCheckpoint?.actionRevision ?? await actionRevisionFor(room, players, actorId),
     ...(rolePolicyContext ? { rolePolicyContext } : {}) };
 }
