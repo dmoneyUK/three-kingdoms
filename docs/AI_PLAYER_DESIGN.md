@@ -1,5 +1,10 @@
 # WTK Smart Bot Player — Architecture, Roadmap and Executable Tasks
 
+## AIP-D70 — Owner cancels full four-Bot match acceptance (2026-12-02)
+
+Effective immediately, supersedes all D62/D66/D68/D69 full-match test requirements. Cancel canonical full four-Bot Staging match and any mandatory full-match run in local/CI acceptance for AIP-BOT-PROGRESS-01. Do not wait for natural victory, run --full-match, or treat missing full-match evidence as a blocker. If an Agent-owned full-match test is currently running, stop that test safely without affecting other rooms or deployments. Retain existing optional tooling only if harmless; no new full-match work required. Acceptance is exact-SHA required CI, isolated Staging deployment and D64 bounded four-Bot headless smoke (180s internal, 210s watchdog), plus focused deterministic continuation, response, duplicate/retry, crash recovery and terminal/human-stop tests. Smoke exits immediately once required genuine progression checkpoints pass; no artificial winner or cleanup-as-success. D69 autonomy and remaining repair budget unchanged. Agent proceeds without intermediate approval and records actual results in own handover.
+
+
 ## AIP-D69 — Binding autonomous delivery policy and D68 unblock (Owner direction 2026-12-02)
 
 This top-level policy overrides conflicting stop/approval language in D68, D57/AUTO-8 and historical task instructions for current and future released AI tasks. Owner wants complete end-to-end delivery, not repeated partial handovers. Agent owns technical analysis, implementation choices, debugging, tests, isolated Staging delivery and evidence. Planner sets outcomes and hard boundaries, not intermediate permission gates.
