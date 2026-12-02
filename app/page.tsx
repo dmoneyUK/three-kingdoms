@@ -116,7 +116,7 @@ import { PublicJudgementCardTransition, PublicJudgementOriginalReveal } from "./
 import { PublicDiscardCardTransition } from "./components/game/zones/discard-transition-view";
 import { PublicHandRevealCardTransition } from "./components/game/zones/hand-reveal-transition-view";
 import { CardAcquisitionSettlementResultLayer, PublicSettlementCardResult } from "./components/game/zones/card-acquisition-result-view";
-import { markPrivateStealResultSeen, privateStealParticipantScope, privateStealResultWasSeen } from "./presentation/lifecycle/private-acquisition-seen";
+import { privateStealParticipantScope, privateStealResultWasSeen } from "./presentation/lifecycle/private-acquisition-seen";
 import type { CardAcquisitionSettlementCandidate } from "./presentation/projection/acquisition-types";
 import { publicNegationResponseCopy, publicPlayCardFaceReferenceForFact } from "./presentation/projection/public-play-card-reference";
 import { VerifiedPlayerCopy } from "./verified-player-copy";
