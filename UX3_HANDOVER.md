@@ -12,7 +12,7 @@ UX2 contract anchor at fork: `136c2788a2589b536d7a8883c7bad8d961690fca` (`docs/U
 | --- | --- | --- |
 | FE-18D1 | `b24ee108b9cadf784b0da5ab12662164d786cbea` | Run `46935251054`, attempt 2: all five jobs pass; D17 Worker version `57d60f4a-aea8-4563-89ab-4b12dd621d2e` |
 | FE-18D2 | `4f721aa93d9a185170bd3de7d134cf9c27eff3eb` | Run `46951610808`: all five jobs pass; D17 Worker version `fcf2280d-7af7-428e-99bf-a3ca7c6bf0cd` |
-| FE-18D3 | Current next unit | Start from D2's green source plus this verified documentation-only checkpoint; follow D22.22/D22.21 scope |
+| FE-18D3 | `746eff2cc892af868a310f7c9f30b31abc44bb09` | Run `46958705603`: all five jobs pass; D17 Worker version `63284c41-ebe6-416c-83cd-771875251746` |
 
 ## FE-18D1 — Attack/Dodge and Duel projections
 
@@ -57,7 +57,23 @@ UX2 contract anchor at fork: `136c2788a2589b536d7a8883c7bad8d961690fca` (`docs/U
 | Run `46949547075`: Fast 58/827 failures and Browser Smoke 17/17 failures | Mounted GameRoom threw `TypeError: Cannot read properties of null (reading 'phase')` at the Duel Negation `counterReadExiting` expression in `app/page.tsx`. The refactor now called the pure action builder when no candidate existed, while the old inline branch had only evaluated this expression after candidate/stage guards. A separate structural test still searched the old inline implementation in `app/page.tsx` after its logic moved to the D2 module. | Confirmed D2 composition regression plus stale test ownership. Guarded the input on both the active read and candidate; retargeted the structural regression to `projection/negation.ts`. The existing mounted test and all 71 focused regressions pass; exact-SHA Fast and Browser Smoke pass. |
 | Run `46949547075`: API shard 1 reported 77 `fetch failed` errors | First failure was `tests/api/judgement.test.mjs:261`, where two stale/concurrent submissions call `tests/api/harness.mjs:67` against the local Worker. The earlier shard tests passed; Wrangler emitted a generic empty `ERROR` marker, and its underlying process diagnostic was not included in the job log. | CI-local Worker transport/process interruption; exact internal cause remains unconfirmed and no API/game failure was demonstrated. No API/server/test harness change was made. API passed on repair SHA `4f721aa9` (run `46951610808`), so the symptom did not reproduce. |
 
-**Next authorized unit:** FE-18D3, public/private acquisition projection only. Re-pin D3's named symbols and candidate dependencies against the immediate D2 predecessor before editing. Keep the private participant overlay viewer-scoped, preserve existing lifecycle and clock ordering, run D3-focused regressions, then exact-SHA five-job CI and D17. Continue the finite batch only after this D2 checkpoint is pushed and verified.
+## FE-18D3 — settlement and acquisition projections
+
+**Result:** complete. One functional commit `746eff2c` used (0/4 repair commits). It extracts the D3 settlement/action candidates to `app/presentation/projection/settlement-candidates.ts`, public acquisition derivation to `app/presentation/projection/acquisition.ts`, and viewer-scoped participant selection/narration to `app/presentation/projection/private-acquisition.ts`; shared acquisition types have one owner in `acquisition-types.ts`. GameRoom retains state, lifecycle, storage, reveal, retirement and composition. Public acquisition candidates contain public player fields only; participant card faces remain in a scoped private overlay. No rules, server/API, protocol, renderer, CSS/layout, workflow or dependency changed.
+
+**Focused checks:** D3 projection and boundary tests 16/16; `git diff --check` and local build passed. Targeted local ESLint reported 0 errors and 8 existing hook warnings with the large-page Hook analyzer rule disabled; the normal local analyzer still overflows on the large GameRoom. Full remote ESLint passed. No local Browser/UI/device run.
+
+**Diagnosis ledger:** focused test iteration exposed fixture defects, not a demonstrated product defect: the synthetic CardFace lacked canonical suit/rank types; announcement selection requires the selected event in the public timeline; and the Steal fixture passed a stale live root. The fresh-settlement helper also intentionally preserves repeated fresh timeline entries, while duplicate candidate timeline IDs are rejected. The fixtures/assertion were aligned with those existing contracts; production behavior and existing assertions were preserved. Final focused suite passed 16/16.
+
+**Exact-SHA CI:** [run 46958705603](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46958705603), source `746eff2cc892af868a310f7c9f30b31abc44bb09`:
+
+- UX3 staging config guard — PASS, job `143740254421`; generated isolated target and unsafe-target checks passed.
+- Lint/Build/shared-deploy guards/Fast — PASS, job `143740253624`, Fast 835/835.
+- API — PASS, job `143740254047`, 397/397 across two shards.
+- Browser Smoke — PASS, job `143740254559`, 17/17.
+- D17 shared Worker deployment — PASS, job `143744138182`; deployment checkout and generated-target guard used the exact source SHA. Deployed `https://three-kingdoms.dai-jinge.workers.dev`, Worker Version ID `63284c41-ebe6-416c-83cd-771875251746`. Root and `/api/health` smoke requests returned successfully. The landing page had no `data-build-sha` marker, so live-page source attribution was not independently observed.
+
+**Next authorized unit:** FE-18D4, effect-frame projections. Start from D3's green source plus this verified documentation-only checkpoint. Re-pin the D4 named symbols and canonical W1 proof/candidate dependencies against the immediate predecessor; keep GameRoom as the only composition root and preserve exact frame identity, canonical discard routing, same-event rejection and announcement overrides. Run D4-focused regressions, then the exact-SHA five-job CI and D17 gate before advancing to D5.
 
 ## W1 status
 
