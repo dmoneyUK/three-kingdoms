@@ -171,10 +171,8 @@ jobs:
         run: timeout 210s node tests/api/four-bot-headless-integration.mjs --run
         env:
           GAME_TEST_URL: ${{ env.STAGING_URL }}
-      - name: Run canonical full four-Bot Staging match
-        run: timeout 840s node tests/api/four-bot-headless-integration.mjs --full-match
-        env:
-          GAME_TEST_URL: ${{ env.STAGING_URL }}
+      # D70/D71: canonical --full-match remains available only for an
+      # explicitly Owner-directed ad hoc run; it is not automatic CI/CD.
       - name: Prepare sanitized Staging artifacts
         if: always()
         run: node scripts/prepare-staging-artifacts.mjs
