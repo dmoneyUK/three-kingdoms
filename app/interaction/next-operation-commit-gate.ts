@@ -102,7 +102,7 @@ export function derivePublicForegroundArbitration(input: Readonly<{
   action: JourneyAction | null | undefined;
   reports: readonly NextOperationJourneyReportRecord[];
   activationGeneration?: string;
-  currentActionKind: string | null | undefined;
+  currentAction: Readonly<{ kind: string }> | null | undefined;
   turnActionAuthorized: boolean;
   triggerActionAuthorized: boolean;
   targetPreviewActive: boolean;
@@ -118,11 +118,12 @@ export function derivePublicForegroundArbitration(input: Readonly<{
     reports: input.reports,
     activationGeneration: input.activationGeneration,
   });
-  const authorizedTurnPreparation = input.currentActionKind === "turn"
+  const authorizedTurnPreparation = input.currentAction?.kind === "turn"
     && (input.turnActionAuthorized || input.triggerActionAuthorized);
   const currentJourneyHasPriority = pendingJourneyClaims.length > 0 && authorizedTurnPreparation;
   const mandatoryTargetCardPicker = input.targetCardPickerInModal && !input.skillEffectActionCandidate;
-  const deferCentralInspector = input.opponentInspectionRequested
+  const inspectorRequested = input.opponentInspectionRequested || input.expandedOpponent;
+  const deferCentralInspector = inspectorRequested
     && (currentJourneyHasPriority || mandatoryTargetCardPicker);
   const rootActionTemporarilyBlocked = mandatoryTargetCardPicker || (!currentJourneyHasPriority && (
     input.targetPreviewActive

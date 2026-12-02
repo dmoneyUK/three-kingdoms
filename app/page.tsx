@@ -3171,11 +3171,11 @@ function derivePaceJourneyDiagnostics(input: Readonly<{
   action: PaceDiagnosticAction;
   pendingClaims: readonly NextOperationJourneyClaim[];
   actionClaims: readonly NextOperationJourneyClaim[];
-  currentActionKind?: string | null;
+  currentAction?: Readonly<{ kind: string }> | null;
   selectedCardPresent: boolean;
-  activeEventId?: string | null;
+  activeEvent?: Readonly<{ id: string }> | null;
   queuedEventIds: readonly { id: string }[];
-  cursorEventId?: string | null;
+  cursor?: Readonly<{ id: string }> | null;
   obligations: readonly NextOperationPresentationObligation[];
   seenEventIds: ReadonlySet<string>;
   presentedEventIds: ReadonlySet<string>;
@@ -3210,9 +3210,9 @@ function derivePaceJourneyDiagnostics(input: Readonly<{
     && input.actionClaims.some((candidate) => nextOperationJourneyClaimMatches(candidate, claim)));
   const ownerGenerationMatchesAction = Boolean(claim
     && input.actionClaims.some((candidate) => candidate.generation === claim.generation));
-  const activeEventMatches = Boolean(claim && input.activeEventId === claim.eventId);
+  const activeEventMatches = Boolean(claim && input.activeEvent?.id === claim.eventId);
   const queuedEventMatches = Boolean(claim && input.queuedEventIds.some((event) => event.id === claim.eventId));
-  const cursorEventMatches = Boolean(claim && input.cursorEventId === claim.eventId);
+  const cursorEventMatches = Boolean(claim && input.cursor?.id === claim.eventId);
   const fresh = Boolean(claim);
   const seen = Boolean(ownerEventId && input.seenEventIds.has(ownerEventId));
   const retired = Boolean(ownerEventId && input.presentedEventIds.has(ownerEventId));
@@ -3229,7 +3229,7 @@ function derivePaceJourneyDiagnostics(input: Readonly<{
 
   return {
     dom: {
-      currentActionKind: input.currentActionKind ?? "none",
+      currentActionKind: input.currentAction?.kind ?? "none",
       ownerMotion: input.action?.motion?.type ?? "none",
       ownerClaimPresent: paceBooleanAttribute(Boolean(input.action?.zoneTransition)),
       pendingJourneyCount: String(input.pendingClaims.length),
@@ -3270,7 +3270,7 @@ function derivePaceJourneyDiagnostics(input: Readonly<{
       pendingJourneyClaimCount: input.pendingClaims.length,
       pendingObligationCount: input.obligations.length,
       pendingOwnerObligationKinds: ownerObligationKinds,
-      selectedActionKind: input.currentActionKind ?? "none",
+      selectedActionKind: input.currentAction?.kind ?? "none",
       selectedCardPresent: input.selectedCardPresent,
       motion: input.action?.motion?.type ?? "none",
       claimPresent: Boolean(input.action?.zoneTransition),
@@ -9566,11 +9566,11 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     action: publicCardDisplayAction,
     reports: nextOperationJourneyReports,
     activationGeneration: publicCardJourneyActivationGeneration,
-    currentActionKind: room.currentAction?.kind,
+    currentAction: room.currentAction,
     targetPreviewActive: Boolean(targetPreviewPresentation),
     turnActionAuthorized: ordinaryTurnActionSurfaceAuthorized,
     triggerActionAuthorized: ordinaryTurnActionAuthorized("trigger"),
-    opponentInspectionRequested: Boolean(opponentInspectionPresentation || expandedOpponentId),
+    opponentInspectionRequested: Boolean(opponentInspectionPresentation),
     targetCardPickerInModal,
     skillEffectActionCandidate: Boolean(skillEffectActionCandidate),
     expandedOpponent: Boolean(expandedOpponentId),
@@ -9948,11 +9948,11 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     action: publicCardDisplayAction,
     pendingClaims: publicForegroundArbitration.pendingJourneyClaims,
     actionClaims: nextOperationJourneyClaims,
-    currentActionKind: room.currentAction?.kind,
+    currentAction: room.currentAction,
     selectedCardPresent: Boolean(selected),
-    activeEventId: activeEvent?.id,
+    activeEvent,
     queuedEventIds: eventQueue,
-    cursorEventId: publicH4PresentationCursor?.id,
+    cursor: publicH4PresentationCursor,
     obligations: nextOperationPresentationObligations,
     seenEventIds: publicCardJourneySeenEventIds,
     presentedEventIds,

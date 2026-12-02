@@ -66,7 +66,7 @@ test("current required Journey outranks co-occurring authorized turn target and 
     action,
     reports: [],
     activationGeneration: "owner-1",
-    currentActionKind: "turn",
+    currentAction: { kind: "turn" },
     turnActionAuthorized: true,
     triggerActionAuthorized: false,
     targetPreviewActive: true,
@@ -91,11 +91,18 @@ test("foreground arbitration fails closed for stale or unauthorized journeys and
   };
   const current = {
     scope, action, reports: [], activationGeneration: "owner-1",
-    currentActionKind: "turn", turnActionAuthorized: true, triggerActionAuthorized: false,
+    currentAction: { kind: "turn" }, turnActionAuthorized: true, triggerActionAuthorized: false,
     targetPreviewActive: true, opponentInspectionRequested: true,
     targetCardPickerInModal: false, skillEffectActionCandidate: false,
     expandedOpponent: true, groupScopePreviewActive: true,
   };
+  const expandedInspector = derivePublicForegroundArbitration({ ...current, opponentInspectionRequested: false });
+  assert.equal(expandedInspector.deferCentralInspector, true);
+  assert.equal(expandedInspector.rootActionTemporarilyBlocked, false);
+  const expandedOnlyBlock = derivePublicForegroundArbitration({
+    ...current, action: null, targetPreviewActive: false, opponentInspectionRequested: false,
+  });
+  assert.equal(expandedOnlyBlock.blockerReason, "expanded-opponent");
   const arrived = { claim: derivePublicForegroundArbitration(current).pendingJourneyClaims[0], arrived: true };
   const completed = derivePublicForegroundArbitration({ ...current, reports: [arrived] });
   assert.equal(completed.currentJourneyHasPriority, false);
@@ -114,7 +121,7 @@ test("foreground arbitration fails closed for stale or unauthorized journeys and
   assert.equal(mandatoryPicker.deferCentralInspector, true);
   assert.equal(mandatoryPicker.blockerReason, "mandatory-target-card-picker");
 
-  const mandatoryResponse = derivePublicForegroundArbitration({ ...current, currentActionKind: "response" });
+  const mandatoryResponse = derivePublicForegroundArbitration({ ...current, currentAction: { kind: "response" } });
   assert.equal(mandatoryResponse.currentJourneyHasPriority, false);
   assert.equal(mandatoryResponse.deferCentralInspector, false);
   assert.equal(mandatoryResponse.rootActionTemporarilyBlocked, true);
