@@ -34,6 +34,29 @@ import type { CardEvent, CardGroupEvent, GameEvent, PrivateStealParticipantResul
 import { projectAttackDodgeResponseDisplay } from "./presentation/projection/attack-dodge";
 import { projectDuelExchangeDisplayCandidate, projectLustDuelExchangeDisplayCandidate, type DuelSerpentFrameEvidence, type LustCostFrameProjection, type PublicPlayerIdentity } from "./presentation/projection/duel";
 import {
+  buildDuelNegationPublicAction,
+  buildSingleTargetNegationPublicAction,
+  deriveSingleTargetNegationNarration,
+  finalizePublicNegationNarration,
+  projectDuelNegationProofCandidate,
+  projectProvenDuelNegationSettlement,
+  projectSingleTargetNegationProofCandidates,
+  projectSingleTargetNegationResponses,
+  projectSingleTargetNegationSettlement,
+  singleTargetNegationActionKey as projectSingleTargetNegationActionKey,
+} from "./presentation/projection/negation";
+import {
+  deriveGroupTargetNegationNarration,
+  deriveHarvestPublicNarration,
+  projectBumperHarvestRootCandidate,
+  projectBumperHarvestSettlementCandidate,
+  projectGroupSettlementCandidate,
+  projectGroupTargetBranchCandidate,
+  projectHalberdOrderedRootCandidate,
+  projectHarvestEffectRecipient,
+  projectOathSimultaneousRootCandidate,
+} from "./presentation/projection/group-harvest";
+import {
   appendUniqueEvents,
   describeEvent,
   eventCards,
@@ -112,7 +135,7 @@ import { CardFace, CardRankSuit } from "./card-face";
 import { CardPoolPanel, type CardPoolPanelProps, type PublicCardPoolChoice, type PublicTargetPoolView, type TargetCardPoolChoice, type TargetCardPoolZone } from "./card-pool-panel";
 import { BattlefieldChoiceStage, useBattlefieldChoicePlacement } from "./battlefield-choice-stage";
 import { CardDetailsPreview, type CardDetailsContext } from "./card-details-preview";
-import { createPublicCardEffectFrameView, publicCardActionKey, publicCardJourneyOwnershipIdentity, publicCardMotionForCommittedCard, type PublicCardDisplayAction, type PublicNegationNarration, type PublicSkillEventAnnouncement } from "./public-card-display";
+import { createPublicCardEffectFrameView, publicCardActionKey, publicCardJourneyOwnershipIdentity, publicCardMotionForCommittedCard, type PublicCardDisplayAction, type PublicSkillEventAnnouncement } from "./public-card-display";
 import { PublicStageView } from "./components/game/public-stage-view";
 import { PublicJudgementCardTransition, PublicJudgementOriginalReveal } from "./components/game/zones/judgement-transition-view";
 import { PublicDiscardCardTransition } from "./components/game/zones/discard-transition-view";
@@ -120,7 +143,7 @@ import { PublicHandRevealCardTransition } from "./components/game/zones/hand-rev
 import { CardAcquisitionSettlementResultLayer, PublicSettlementCardResult } from "./components/game/zones/card-acquisition-result-view";
 import { privateStealParticipantScope, privateStealResultWasSeen } from "./presentation/lifecycle/private-acquisition-seen";
 import type { CardAcquisitionSettlementCandidate } from "./presentation/projection/acquisition-types";
-import { publicNegationResponseCopy, publicPlayCardFaceReferenceForFact } from "./presentation/projection/public-play-card-reference";
+import { publicPlayCardFaceReferenceForFact } from "./presentation/projection/public-play-card-reference";
 import { VerifiedPlayerCopy } from "./verified-player-copy";
 import { PublicStageLayoutProvider } from "./public-stage-layout-context";
 import { beginAttackDodgeUxTraceSession, exportAttackDodgeUxTrace, getAttackDodgeUxTraceId, getAttackDodgeUxTraceServerSnapshot, hasAttackDodgeUxTrace, isAttackDodgeUxTraceActive, recordAttackDodgeUxTrace, recordPublicGameRoomSnapshot, resumeAttackDodgeUxTraceSession, sanitizeAttackDodgeUxTraceData, stopAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "./attack-dodge-ux-trace";
@@ -189,29 +212,6 @@ type ActiveAttackDodgeSettlement = {
 };
 type RetiredAttackDodgeComposition = { roomCode: string; eventIds: Set<string>; cardIds: Set<string> };
 type ActivePublicNegationRead = { key: string; action: PublicCardDisplayAction; expiresAt: number; phase: "reading" | "elapsed" | "live" | "settlement-pending" | "exiting" };
-
-function finalizePublicNegationNarration(
-  narration: PublicNegationNarration,
-  outcome: "ROOT_CANCELLED" | "ROOT_RESTORED",
-  settlementEventId: string,
-  settlementPublicSequence?: number,
-): PublicNegationNarration {
-  const rootEffectState = outcome === "ROOT_CANCELLED" ? "BLOCKED" : "ACTIVE";
-  const disposition = outcome === "ROOT_CANCELLED" ? "cancelled" : "restored";
-  const publicHeadline = `The ${narration.rootLabel} is ${disposition}.`;
-  return {
-    ...narration,
-    eventId: settlementEventId,
-    ...(settlementPublicSequence !== undefined ? { publicSequence: settlementPublicSequence } : {}),
-    phase: "FINAL",
-    rootEffectState,
-    headline: publicHeadline,
-    compactHeadline: publicHeadline,
-    supportingMessage: "",
-    compactSupportingMessage: "",
-    accessibleLabel: publicHeadline,
-  };
-}
 
 function persistAttackDodgeSettlementRetirement(held: ActiveAttackDodgeSettlement): RetiredAttackDodgeComposition {
   let storage: Storage | null = null;
@@ -5708,764 +5708,173 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       lustDuelExchangeDisplayCandidate,
     };
   })();
-  const singleTargetNegationProofCandidates = (() => {
-    const negationStage = buildInteractionStageView(clientPresentation, (playerId) => room.players.find((player) => player.id === playerId)?.name ?? null);
-    const chain = buildReactionChainView(negationStage);
-    const root = chain?.root;
-    const links = chain?.publicEventLinks;
-    const rootCard = negationStage.reactionChainRootCard;
-    const targetBindingIsProven = Boolean(rootCard && root && (rootCard.cardKind === "Duel"
-      ? root.targets.length === 2 && root.targets[0]?.id === rootCard.targetId && root.targets[1]?.id === root.source.id
-      : root.targets.length === 1 && root.targets[0]?.id === rootCard.targetId));
-    if (!chain?.visible || !root || !links || !chain.interactionId || !root.cardKind || !rootCard
-      || !root.source.id || !root.targets[0]?.id || !targetBindingIsProven
-      || rootCard.sourceId !== root.source.id || !rootCard.targetId
-      || chain.negationNodes.length !== links.nodes.length) return [];
-    const expectedRootEffectState = chain.negationNodes.length % 2 === 0 ? "ACTIVE" : "BLOCKED";
-    if (chain.rootEffectState !== expectedRootEffectState) return [];
-    const rootEvents = room.timeline.filter((event) => event.id === links.root.eventId);
-    if (rootEvents.length !== 1) return [];
-    const rootEvent = rootEvents[0];
-    const ambushmentRootProof = root.cardKind === "Dismantle" && rootEvent.type === "card"
-      ? verifiedAmbushmentConversionFrameForEvent(
-        room.timeline,
-        room.presentationSnapshot?.publicCardEffects ?? [],
-        room.players,
-        rootEvent.id,
-        rootEvent.card.id,
-      )
-      : null;
-    const captivatingRootProof = root.cardKind === "Overindulgence" && rootEvent.type === "card"
-      ? verifiedCaptivatingConversionFrameForEvent(
-        room.timeline,
-        room.presentationSnapshot?.publicCardEffects ?? [],
-        room.players,
-        rootEvent.id,
-        rootEvent.card.id,
-      )
-      : null;
-    const isProvenAmbushmentRoot = Boolean(ambushmentRootProof
-      && ambushmentRootProof.owner.id === root.source.id
-      && ambushmentRootProof.target.id === root.targets[0]?.id);
-    const isProvenCaptivatingRoot = Boolean(captivatingRootProof
-      && captivatingRootProof.owner.id === root.source.id
-      && captivatingRootProof.target.id === root.targets[0]?.id);
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || ((rootEvent.playedAs !== undefined || rootEvent.card?.kind !== root.cardKind)
-        && !isProvenAmbushmentRoot && !isProvenCaptivatingRoot)
-      || rootEvent.resolutionId !== links.root.resolutionId) return [];
-    const rootSource = root.source.id ? room.players.find((player) => player.id === root.source.id) : undefined;
-    const rootTarget = root.targets[0]?.id ? room.players.find((player) => player.id === root.targets[0]?.id) : undefined;
-    // Resolve this physical card through its committed public play event. The
-    // owner's viewer projection can also contain the same ID in the earlier
-    // private draw event, so timeline-wide card-ID uniqueness would make this
-    // public root appear only in some viewers' projections.
-    if (!rootSource?.name || !rootTarget?.name || rootEvent.player !== rootSource.name || !rootEvent.card.id) return [];
-    const responseEventIds = new Set([rootEvent.id]);
-    const responseCardIds = new Set([rootEvent.card.id]);
-    const responseNodes = chain.negationNodes.flatMap((node, index) => {
-      const responseLink = links.nodes[index];
-      const expectedCounterTarget = index === 0
-        ? node.counterTarget?.kind === "ROOT"
-        : node.counterTarget?.kind === "NEGATION_NODE" && node.counterTarget.index === index - 1;
-      const responseEvents = responseLink ? room.timeline.filter((event) => event.id === responseLink.eventId) : [];
-      const responseEvent = responseEvents.length === 1 ? responseEvents[0] : null;
-      const responseActor = node.actor.id ? room.players.find((player) => player.id === node.actor.id) : undefined;
-      if (!responseLink || !expectedCounterTarget || !node.actor.known || !responseActor?.name || !responseEvent
-        || node.eventId !== responseLink.eventId || node.resolutionId !== responseLink.resolutionId
-        || responseEvent.type !== "card" || responseEvent.action !== "play" || responseEvent.presentation === false
-        || responseEvent.playedAs !== undefined || responseEvent.card?.kind !== "Negation"
-        || !responseEvent.card.id || responseEvent.player !== responseActor.name
-        || responseEvent.resolutionId !== responseLink.resolutionId) return [];
-      if (responseEventIds.has(responseEvent.id) || responseCardIds.has(responseEvent.card.id)) return [];
-      responseEventIds.add(responseEvent.id);
-      responseCardIds.add(responseEvent.card.id);
-      return [{ node, event: responseEvent, actor: responseActor }];
-    });
-    if (responseNodes.length !== chain.negationNodes.length) return [];
-    return [{ chain, root, rootEvent, responseNodes, ambushmentRootProof, captivatingRootProof }];
-  })();
+  const publicProjectionTimeline = room.timeline.filter((event) =>
+    !("privateToPlayerId" in event && typeof event.privateToPlayerId === "string")
+      && !("privateHandTransfer" in event && event.privateHandTransfer !== undefined)
+      && !("drawPlayerId" in event && event.drawPlayerId !== undefined));
+  const publicProjectionPlayers = room.players.map(({ id, name }) => ({ id, name }));
+  const publicActivityPlayers = room.players.map(({ id, name, seat, alive }) => ({ id, name, seat, alive }));
+  const negationStage = clientPresentation.stage === "NEGATION"
+    ? buildInteractionStageView(clientPresentation, (playerId) => publicProjectionPlayers.find((player) => player.id === playerId)?.name ?? null)
+    : null;
+  const negationChain = negationStage ? buildReactionChainView(negationStage) : null;
+  const negationRootLink = negationChain?.publicEventLinks?.root ?? null;
+  const negationRootEventMatches = negationRootLink
+    ? publicProjectionTimeline.filter((event) => event.id === negationRootLink.eventId)
+    : [];
+  const negationRootEventForConversion = negationRootEventMatches.length === 1 ? negationRootEventMatches[0] : null;
+  const negationRootCardKind = negationStage?.reactionChainRootCard?.cardKind;
+  const negationAmbushmentRootProof = negationRootCardKind === "Dismantle" && negationRootEventForConversion?.type === "card"
+    ? verifiedAmbushmentConversionFrameForEvent(
+      publicProjectionTimeline, room.presentationSnapshot?.publicCardEffects ?? [], room.players,
+      negationRootEventForConversion.id, negationRootEventForConversion.card.id,
+    )
+    : null;
+  const negationCaptivatingRootProof = negationRootCardKind === "Overindulgence" && negationRootEventForConversion?.type === "card"
+    ? verifiedCaptivatingConversionFrameForEvent(
+      publicProjectionTimeline, room.presentationSnapshot?.publicCardEffects ?? [], room.players,
+      negationRootEventForConversion.id, negationRootEventForConversion.card.id,
+    )
+    : null;
+  const singleTargetNegationProofCandidates = projectSingleTargetNegationProofCandidates({
+    stage: negationStage,
+    chain: negationChain,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+    ambushmentRootProof: negationAmbushmentRootProof,
+    captivatingRootProof: negationCaptivatingRootProof,
+  });
   const singleTargetNegationProofCandidate = singleTargetNegationProofCandidates.length === 1
     ? singleTargetNegationProofCandidates[0]
     : null;
-  const singleTargetNegationActionKey = singleTargetNegationProofCandidate
-    ? [singleTargetNegationProofCandidate.chain.interactionId, singleTargetNegationProofCandidate.chain.publicEventLinks?.root.eventId, singleTargetNegationProofCandidate.chain.rootEffectState, ...singleTargetNegationProofCandidate.responseNodes.flatMap(({ event, node }) => [event.id, node.actor.id ?? ""])].join(":")
-    : null;
-  const duelNegationProofCandidate = singleTargetNegationProofCandidate
-    && clientPresentation.stage === "NEGATION"
-    && clientPresentation.hasInteraction
-    && typeof clientPresentation.rootFrameId === "string"
-    && singleTargetNegationProofCandidate.root.cardKind === "Duel"
-    && singleTargetNegationProofCandidate.root.source.id === clientPresentation.sourceId
-    && singleTargetNegationProofCandidate.root.targets[0]?.id === clientPresentation.currentParticipantId
-    && clientPresentation.activeTargetIds.length === 1
-    && singleTargetNegationProofCandidate.root.targets[0]?.id === clientPresentation.activeTargetIds[0]
-    && clientPresentation.originalTargetIds.length === 2
-    && clientPresentation.originalTargetIds[0] === singleTargetNegationProofCandidate.root.targets[0]?.id
-    && clientPresentation.originalTargetIds[1] === singleTargetNegationProofCandidate.root.source.id
-    && singleTargetNegationProofCandidate.rootEvent.card?.kind === "Duel"
-    && singleTargetNegationProofCandidate.chain.interactionId === clientPresentation.interactionId
-    && singleTargetNegationProofCandidate.chain.publicEventLinks?.root.eventId === singleTargetNegationProofCandidate.rootEvent.id
-    ? singleTargetNegationProofCandidate
-    : null;
-  const singleTargetNegationNarration = singleTargetNegationProofCandidate
-    && clientPresentation.stage === "NEGATION"
-    ? derivePublicNegationNarration({
-      snapshot: room.presentationSnapshot,
-      players: room.players,
-      rootEventId: singleTargetNegationProofCandidate.rootEvent.id,
-      publicCardFaceReferenceForFact: (fact) => publicPlayCardFaceReferenceForFact(fact, room.timeline),
-    })
-    : null;
-  const oathSimultaneousRootCandidate = (() => {
-    const scope = clientPresentation.oathRecipientScope;
-    const chain = clientPresentation.reactionChain;
-    if (!clientPresentation.hasInteraction || clientPresentation.stage !== "NEGATION" || !scope || !chain
-      || scope.semantics !== "PROVEN" || scope.cardKind !== "Oath"
-      || scope.interactionId !== clientPresentation.interactionId
-      || scope.rootFrameId !== clientPresentation.rootFrameId || scope.activeFrameId !== clientPresentation.activeFrameId
-      || scope.checkpointId !== clientPresentation.checkpointId || scope.presentationRevision !== clientPresentation.presentationRevision
-      || scope.sourceId !== clientPresentation.sourceId || scope.effectState !== (chain.nodes.length % 2 === 0 ? "ACTIVE" : "BLOCKED")
-      || chain.semantics !== "PROVEN" || chain.rootCard !== null
-      || chain.interactionId !== scope.interactionId || chain.frameId !== scope.activeFrameId
-      || !Array.isArray(scope.recipientIds) || !scope.recipientIds.length
-      || new Set(scope.recipientIds).size !== scope.recipientIds.length
-      || !Array.isArray(chain.nodes) || !Array.isArray(chain.publicNodeEventLinks)
-      || chain.publicNodeEventLinks.length !== chain.nodes.length) return null;
-    const rootMatches = room.timeline.filter((event) => event.id === scope.rootEventId);
-    if (rootMatches.length !== 1) return null;
-    const rootEvent = rootMatches[0];
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || rootEvent.playedAs !== undefined || rootEvent.card?.kind !== "Oath"
-      || rootEvent.resolutionId !== scope.rootResolutionId || !rootEvent.card.id) return null;
-    const source = room.players.find((player) => player.id === scope.sourceId);
-    if (!source?.name || rootEvent.player !== source.name) return null;
-    const recipients = scope.recipientIds.map((playerId) => {
-      const player = room.players.find((candidate) => candidate.id === playerId);
-      return player?.name ? { playerId, playerName: player.name } : null;
-    });
-    if (recipients.some((recipient) => recipient === null)) return null;
-    const responseEventIds = new Set([rootEvent.id]);
-    const responseCardIds = new Set([rootEvent.card.id]);
-    const responses = chain.nodes.map((node, index) => {
-      const link = chain.publicNodeEventLinks?.[index];
-      const matches = link ? room.timeline.filter((event) => event.id === link.eventId) : [];
-      const event = matches.length === 1 ? matches[0] : null;
-      const actor = room.players.find((player) => player.id === node.actorId);
-      if (!link || link.nodeId !== node.nodeId || !event || !actor?.name
-        || node.causedByNodeId !== (index === 0 ? null : chain.nodes[index - 1]?.nodeId)
-        || event.type !== "card" || event.action !== "play" || event.presentation === false
-        || event.playedAs !== undefined || event.card?.kind !== "Negation"
-        || event.resolutionId !== link.resolutionId || event.id === rootEvent.id
-        || event.resolutionId === scope.rootResolutionId || event.player !== actor.name || !event.card.id
-        || responseEventIds.has(event.id) || responseCardIds.has(event.card.id)
-        || chain.publicNodeEventLinks?.slice(0, index).some((previous) => previous.eventId === event.id || previous.resolutionId === event.resolutionId)) return null;
-      responseEventIds.add(event.id);
-      responseCardIds.add(event.card.id);
-      return {
-        index,
-        ordinal: index + 1,
-        eventId: event.id,
-        actorId: actor.id,
-        actorName: actor.name,
-        cardFace: event.card,
-        cardLabel: "NEGATION",
-        ariaLabel: `${actor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} to counter ${index === 0
-          ? PUBLIC_H4_CARD_KIND_REFERENCES.Oath : `${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} ${index}`}`,
-        counterTarget: index === 0 ? { kind: "ROOT" as const } : { kind: "RESPONSE" as const, index: index - 1 },
-      };
-    });
-    if (responses.some((response) => response === null)) return null;
-    return {
-      scope,
-      chain,
-      rootEvent,
-      source,
-      recipients: recipients as { playerId: string; playerName: string }[],
-      responses: responses as NonNullable<(typeof responses)[number]>[],
-    };
-  })();
-  const bumperHarvestRootCandidate = (() => {
-    const progress = clientPresentation.bumperHarvestProgress ?? room.presentationSnapshot?.bumperHarvestProgress;
-    const snapshotInteraction = room.presentationSnapshot?.interaction;
-    const isSequentialScene = clientPresentation.stage === "SEQUENTIAL_CHOICE"
-      && clientPresentation.continuity.relation === "ROOT_FRAME"
-      && progress?.activeFrameId === progress?.rootFrameId;
-    const isNegationScene = clientPresentation.stage === "NEGATION"
-      && clientPresentation.continuity.relation === "CHILD_FRAME"
-      && progress?.activeFrameId !== progress?.rootFrameId;
-    if (!clientPresentation.hasInteraction || (!isSequentialScene && !isNegationScene)
-      || !progress || progress.semantics !== "PROVEN"
-      || progress.interactionId !== clientPresentation.interactionId
-      || progress.rootFrameId !== clientPresentation.rootFrameId
-      || progress.activeFrameId !== clientPresentation.activeFrameId
-      || progress.checkpointId !== clientPresentation.checkpointId
-      || progress.presentationRevision !== clientPresentation.presentationRevision
-      || progress.sourceId !== clientPresentation.sourceId
-      || !progress.rootEventId || !progress.rootResolutionId || !progress.rootCardId
-      || !progress.targetIds.length || progress.targetIds.length !== progress.participants.length
-      || new Set(progress.targetIds).size !== progress.targetIds.length) return null;
-
-    const expectedTargetIds = isSequentialScene ? snapshotInteraction?.targetIds : snapshotInteraction?.rootOrigin?.targetIds;
-    if (!expectedTargetIds || expectedTargetIds.length !== progress.targetIds.length
-      || progress.targetIds.some((targetId, index) => targetId !== expectedTargetIds[index])
-      || isSequentialScene && progress.currentEffectState !== undefined
-      || isNegationScene && (snapshotInteraction?.rootOrigin?.frameId !== progress.rootFrameId
-        || snapshotInteraction.rootOrigin.effect !== "BumperHarvest"
-        || snapshotInteraction.decisionActorId !== null || snapshotInteraction.activeResolverId !== null
-        || progress.currentEffectState !== "ACTIVE" && progress.currentEffectState !== "BLOCKED")) return null;
-
-    const currentParticipants = progress.participants.filter(({ status }) => status === "CURRENT");
-    const participantOrderIsValid = progress.participants.every((participant, index) =>
-      participant.playerId === progress.targetIds[index] && participant.order === index + 1);
-    const validStatuses = new Set(["PENDING", "CURRENT", "RESOLVED", "NO_LONGER_APPLICABLE"]);
-    const participantStatesAreValid = progress.participants.every((participant) => validStatuses.has(participant.status)
-      && (participant.status === "RESOLVED"
-        ? participant.outcome === "CHOSE_CARD" || participant.outcome === "NEGATED"
-        : participant.outcome === undefined));
-    if (!participantOrderIsValid || !participantStatesAreValid) return null;
-    const validatedProgress = clientPresentation.bumperHarvestProgress;
-    const currentParticipantIsProven = Boolean(validatedProgress && progress.currentParticipantId
-      && validatedProgress.currentParticipantId === progress.currentParticipantId
-      && progress.currentParticipantId === clientPresentation.currentParticipantId
-      && currentParticipants.length === 1
-      && currentParticipants[0].playerId === progress.currentParticipantId);
-
-    const rootMatches = room.timeline.filter((event) => event.id === progress.rootEventId);
-    if (rootMatches.length !== 1) return null;
-    const rootEvent = rootMatches[0];
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || rootEvent.playedAs !== undefined || rootEvent.card?.kind !== "BumperHarvest"
-      || rootEvent.card.id !== progress.rootCardId || rootEvent.resolutionId !== progress.rootResolutionId) return null;
-    const source = room.players.find((player) => player.id === progress.sourceId);
-    if (!source?.name || rootEvent.player !== source.name) return null;
-    const targets = progress.participants.map((participant) => {
-      const player = room.players.find((candidate) => candidate.id === participant.playerId);
-      return player?.name ? { ...participant, playerName: player.name } : null;
-    });
-    if (targets.some((target) => target === null)) return null;
-
-    const publicResponseHistory: { eventId: string; ordinal: number; actorId: string; actorName: string; cardFace: Card; ariaLabel: string }[] = [];
-    const historyEventIds = new Set<string>();
-    const historyCardIds = new Set<string>();
-    let responseHistoryIsValid = true;
-    for (const response of progress.publicNegationResponses ?? []) {
-      const matches = room.timeline.filter((event) => event.id === response.eventId);
-      const event = matches.length === 1 ? matches[0] : null;
-      const actor = room.players.find((player) => player.id === response.actorId);
-      if (response.semantics !== "PROVEN" || response.interactionId !== progress.interactionId
-        || response.rootFrameId !== progress.rootFrameId || response.rootEventId !== progress.rootEventId
-        || response.rootResolutionId !== progress.rootResolutionId || response.rootCardId !== progress.rootCardId
-        || response.parentFrameId !== progress.rootFrameId || !progress.targetIds.includes(response.effectParticipantId)
-        || response.order !== publicResponseHistory.length + 1 || !actor?.name || !event
-        || event.type !== "card" || event.action !== "play" || event.presentation === false
-        || event.playedAs !== undefined || event.card?.kind !== "Negation" || event.card.id !== response.cardId
-        || event.player !== actor.name || event.resolutionId !== response.resolutionId
-        || historyEventIds.has(response.eventId) || historyCardIds.has(response.cardId)) {
-        responseHistoryIsValid = false;
-        break;
-      }
-      historyEventIds.add(response.eventId);
-      historyCardIds.add(response.cardId);
-      publicResponseHistory.push({
-        eventId: event.id,
-        ordinal: response.order,
-        actorId: actor.id,
-        actorName: actor.name,
-        cardFace: event.card,
-        ariaLabel: `${actor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} during ${PUBLIC_H4_CARD_KIND_REFERENCES.BumperHarvest}.`,
-      });
-    }
-    if (!responseHistoryIsValid) publicResponseHistory.length = 0;
-
-    let responses: { index: number; ordinal: number; eventId: string; actorId: string; actorName: string; cardFace: Card; cardLabel: string; ariaLabel: string; counterTarget: { kind: "ORDERED_TARGET_EFFECT"; targetId: string } | { kind: "RESPONSE"; index: number } }[] = [];
-    let negationProofIsValid = false;
-    if (isNegationScene) {
-      const chain = clientPresentation.reactionChain;
-      const validChain = Boolean(chain && chain.semantics === "PROVEN" && chain.rootCard === null
-        && chain.interactionId === progress.interactionId && chain.frameId === progress.activeFrameId
-        && Array.isArray(chain.nodes) && Array.isArray(chain.publicNodeEventLinks)
-        && chain.publicNodeEventLinks.length === chain.nodes.length
-        && progress.currentEffectState === (chain.nodes.length % 2 === 0 ? "ACTIVE" : "BLOCKED"));
-      if (validChain && chain) {
-        negationProofIsValid = true;
-      }
-      // Keep the separately proven public root visible when chooser identity is
-      // stale. Response-to-effect attribution stays hidden until the participant
-      // proof and the matching reaction chain agree again.
-      if (validChain && chain && currentParticipantIsProven) {
-        const responseEventIds = new Set([rootEvent.id]);
-        const responseCardIds = new Set([rootEvent.card.id]);
-        const mapped = chain.nodes.map((node, index) => {
-          const link = chain.publicNodeEventLinks?.[index];
-          const matches = link ? room.timeline.filter((event) => event.id === link.eventId) : [];
-          const event = matches.length === 1 ? matches[0] : null;
-          const actor = room.players.find((player) => player.id === node.actorId);
-          const previousNodeId = index === 0 ? null : chain.nodes[index - 1]?.nodeId;
-          // Reaction-chain nodes carry semantic/cause identity. The separately
-          // typed publicNodeEventLinks projection is the authoritative binding to
-          // exact committed timeline events; eventId/resolutionId are not node fields.
-          if (!link || link.nodeId !== node.nodeId
-            || node.frameId !== progress.activeFrameId
-            || node.causedByNodeId !== previousNodeId || !event || !actor?.name
-            || event.type !== "card" || event.action !== "play" || event.presentation === false
-            || event.playedAs !== undefined || event.card?.kind !== "Negation"
-            || !link.eventId || !link.resolutionId || !event.card.id || event.player !== actor.name
-            || event.id === rootEvent.id || event.resolutionId !== link.resolutionId
-            || responseEventIds.has(event.id) || responseCardIds.has(event.card.id)
-            || chain.publicNodeEventLinks?.slice(0, index).some((previous) => previous.eventId === event.id || previous.resolutionId === event.resolutionId)) return null;
-          responseEventIds.add(event.id);
-          responseCardIds.add(event.card.id);
-          return {
-            index,
-            ordinal: index + 1,
-            eventId: event.id,
-            actorId: actor.id,
-            actorName: actor.name,
-            cardFace: event.card,
-            cardLabel: "NEGATION",
-            ariaLabel: `${actor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} to counter ${index === 0
-              ? `${PUBLIC_H4_CARD_KIND_REFERENCES.BumperHarvest}'s effect on ${room.players.find((player) => player.id === progress.currentParticipantId)?.name ?? "the current participant"}`
-              : `${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} ${index}`}`,
-            counterTarget: index === 0
-              ? { kind: "ORDERED_TARGET_EFFECT" as const, targetId: progress.currentParticipantId! }
-              : { kind: "RESPONSE" as const, index: index - 1 },
-          };
-        });
-        if (mapped.some((response) => response === null)) return null;
-        responses = mapped as typeof responses;
-      }
-    } else if (progress.currentEffectState !== undefined || clientPresentation.reactionChain !== null) {
-      return null;
-    }
-
-    return {
-      progress,
-      rootEvent,
-      source,
-      targets: targets as NonNullable<(typeof targets)[number]>[],
-      responses,
-      publicResponseHistory,
-      isNegationScene,
-      currentParticipantIsProven,
-      negationProofIsValid,
-    };
-  })();
-  const harvestEffectRecipient = clientPresentation.stage === "NEGATION"
-    ? (() => {
-      const participantId = bumperHarvestRootCandidate?.currentParticipantIsProven
-        && bumperHarvestRootCandidate.negationProofIsValid
-        ? bumperHarvestRootCandidate.progress.currentParticipantId
-        : null;
-      const currentParticipants = participantId
-        ? bumperHarvestRootCandidate?.targets.filter((target) => target.playerId === participantId && target.status === "CURRENT") ?? []
-        : [];
-      return participantId && currentParticipants.length === 1
-        ? { participantId, participantName: currentParticipants[0].playerName }
-        : null;
-    })()
-    : null;
-  const harvestPublicNarration: PublicNegationNarration | null = bumperHarvestRootCandidate
-    ? derivePublicNegationNarration({
-      snapshot: room.presentationSnapshot,
-      players: room.players,
-      rootEventId: bumperHarvestRootCandidate.rootEvent.id,
-      publicCardFaceReferenceForFact: (fact) => publicPlayCardFaceReferenceForFact(fact, room.timeline),
-    })
-    : null;
-  const halberdOrderedRootCandidate = (() => {
-    const group = clientPresentation.groupResolution;
-    const rootProof = group?.orderedAttackRoot;
-    const isRootResponse = clientPresentation.stage === "GROUP_RESOLUTION"
-      && clientPresentation.continuity.relation === "ROOT_FRAME";
-    const isChildDying = clientPresentation.stage === "DYING"
-      && clientPresentation.continuity.relation === "CHILD_FRAME";
-    if (!clientPresentation.hasInteraction || (!isRootResponse && !isChildDying)
-      || !group || group.cardKind !== "SkyPiercingHalberdAttack" || group.resolutionSemantics !== "ORDERED"
-      || group.interactionId !== clientPresentation.interactionId
-      || group.groupFrameId !== clientPresentation.rootFrameId
-      || group.activeFrameId !== clientPresentation.activeFrameId
-      || group.checkpointId !== clientPresentation.checkpointId
-      || group.presentationRevision !== clientPresentation.presentationRevision
-      || group.currentParticipantId !== clientPresentation.currentParticipantId
-      || !clientPresentation.sourceId || !rootProof
-      || rootProof.semantics !== "PROVEN" || rootProof.relation !== "ORDERED_ATTACK_ROOT"
-      || rootProof.cardKind !== "Attack" || rootProof.resolutionSemantics !== "ORDERED"
-      || rootProof.interactionId !== group.interactionId || rootProof.groupFrameId !== group.groupFrameId
-      || rootProof.sourceId !== clientPresentation.sourceId
-      || rootProof.targetIds.length !== group.targetIds.length
-      || rootProof.targetIds.some((targetId, index) => targetId !== group.targetIds[index])) return null;
-
-    if (clientPresentation.rootOrigin && (clientPresentation.rootOrigin.frameId !== group.groupFrameId
-      || clientPresentation.rootOrigin.stage !== "GROUP_RESOLUTION"
-      || clientPresentation.rootOrigin.effect !== "SkyPiercingHalberdAttack"
-      || clientPresentation.rootOrigin.sourceId !== clientPresentation.sourceId
-      || clientPresentation.rootOrigin.targetIds.length !== group.targetIds.length
-      || clientPresentation.rootOrigin.targetIds.some((targetId, index) => targetId !== group.targetIds[index]))) return null;
-
-    const activeStatus = isChildDying ? "PAUSED" : "CURRENT";
-    const activeParticipants = group.participants.filter(({ status }) => status === "CURRENT" || status === "PAUSED");
-    if (!group.targetIds.length || group.targetIds.length !== group.participants.length
-      || new Set(group.targetIds).size !== group.targetIds.length
-      || activeParticipants.length !== 1 || activeParticipants[0]?.status !== activeStatus
-      || activeParticipants[0]?.playerId !== group.currentParticipantId
-      || group.participants.some((participant, index) => participant.playerId !== group.targetIds[index]
-        || participant.order !== index + 1)) return null;
-
-    const rootEvents = room.timeline.filter((event) => event.id === rootProof.rootEventId);
-    if (rootEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || rootEvent.id !== rootProof.rootEventId || rootEvent.resolutionId !== rootProof.rootEventResolutionId
-      || rootEvent.card?.id !== rootProof.rootCardId || rootEvent.card.kind !== rootProof.physicalCardKind
-      || rootEvent.playedAs !== rootProof.playedAs) return null;
-    const source = room.players.find((player) => player.id === rootProof.sourceId);
-    if (!source?.name || rootEvent.player !== source.name) return null;
-    const targets = group.participants.map((participant) => {
-      const player = room.players.find(({ id }) => id === participant.playerId);
-      return player?.name ? { ...participant, playerName: player.name } : null;
-    });
-    if (targets.some((target) => target === null)) return null;
-    return {
-      group,
-      rootProof,
-      rootEvent,
-      source,
-      targets: targets as NonNullable<(typeof targets)[number]>[],
-    };
-  })();
-  const groupTargetBranchCandidate = (() => {
-    const group = clientPresentation.groupResolution;
-    const rootOrigin = clientPresentation.rootOrigin;
-    const isRootGroupScene = clientPresentation.stage === "GROUP_RESOLUTION"
-      && clientPresentation.continuity.relation === "ROOT_FRAME";
-    const negationStage = clientPresentation.stage === "NEGATION"
-      ? buildInteractionStageView(clientPresentation, (playerId) => room.players.find((player) => player.id === playerId)?.name ?? null)
-      : null;
-    const negationChain = negationStage ? buildReactionChainView(negationStage) : null;
-    const groupTargetEffectScope = negationChain?.groupTargetEffectScope ?? null;
-    const isGroupNegationScene = clientPresentation.stage === "NEGATION"
-      && clientPresentation.continuity.relation === "SAME_FRAME"
-      && groupTargetEffectScope !== null;
-    // PresentationClientView keeps immutable root identities as IDs; display names are added by the Stage adapter.
-    const isGroupChildScene = Boolean(clientPresentation.continuity.relation === "CHILD_FRAME"
-      && group && rootOrigin
-      && rootOrigin.frameId === group.groupFrameId
-      && rootOrigin.stage === "GROUP_RESOLUTION"
-      && rootOrigin.effect === group.cardKind
-      && rootOrigin.sourceId);
-    const groupSourceId = isGroupChildScene ? rootOrigin!.sourceId! : clientPresentation.sourceId;
-    if (!clientPresentation.hasInteraction || (!isRootGroupScene && !isGroupNegationScene && !isGroupChildScene)
-      || !group || group.resolutionSemantics !== "GROUP"
-      || (group.cardKind !== "RainingArrows" && group.cardKind !== "BarbarianInvasion")
-      || group.interactionId !== clientPresentation.interactionId
-      || group.groupFrameId !== clientPresentation.rootFrameId
-      || group.activeFrameId !== clientPresentation.activeFrameId
-      || group.checkpointId !== clientPresentation.checkpointId
-      || group.presentationRevision !== clientPresentation.presentationRevision
-      || (isRootGroupScene && group.currentParticipantId !== clientPresentation.currentParticipantId)
-      || !groupSourceId) return null;
-
-    if (rootOrigin && (rootOrigin.frameId !== group.groupFrameId || rootOrigin.stage !== "GROUP_RESOLUTION"
-      || rootOrigin.effect !== group.cardKind || rootOrigin.sourceId !== groupSourceId
-      || !rootOrigin.sourceId || rootOrigin.targetIds.length !== group.targetIds.length
-      || rootOrigin.targetIds.some((targetId, index) => targetId !== group.targetIds[index]))) return null;
-
-    if (isGroupNegationScene && (!negationChain?.visible
-      || negationChain.interactionId !== group.interactionId
-      || !negationChain.root || negationChain.root.cardKind !== null
-      || negationChain.root?.source.id !== groupSourceId
-      || !negationChain.root.source.known
-      || negationChain.root.targets.length !== group.targetIds.length
-      || negationChain.root.targets.some((target, index) => target.id !== group.targetIds[index])
-      || negationChain.rootEffectState !== null
-      || groupTargetEffectScope?.interactionId !== group.interactionId
-      || groupTargetEffectScope.groupFrameId !== group.groupFrameId
-      || groupTargetEffectScope.activeFrameId !== group.activeFrameId
-      || groupTargetEffectScope.checkpointId !== group.checkpointId
-      || groupTargetEffectScope.presentationRevision !== group.presentationRevision
-      || groupTargetEffectScope.sourceId !== groupSourceId
-      || groupTargetEffectScope.cardKind !== group.cardKind
-      || groupTargetEffectScope.targetId !== group.currentParticipantId
-      || !group.targetIds.includes(groupTargetEffectScope.targetId))) return null;
-
-    const participants = group.participants;
-    const activeParticipants = participants.filter(({ status }) => status === "CURRENT" || status === "PAUSED");
-    if (!group.targetIds.length || group.targetIds.length !== participants.length
-      || clientPresentation.groupParticipantProgress.length !== participants.length
-      || activeParticipants.length !== 1
-      || activeParticipants[0]?.playerId !== group.currentParticipantId
-      || activeParticipants[0]?.status !== (isGroupChildScene ? "PAUSED" : "CURRENT")
-      || participants.some((participant, index) => participant.playerId !== group.targetIds[index]
-        || participant.order !== index + 1
-        || participant.playerId !== clientPresentation.groupParticipantProgress[index]?.playerId
-        || participant.status !== clientPresentation.groupParticipantProgress[index]?.status
-        || participant.outcome !== clientPresentation.groupParticipantProgress[index]?.outcome)) return null;
-
-    // The Group root proof joins the event to the exact server-held physical
-    // card and root frame. Legacy Group continuations without that identity
-    // remain fail-closed instead of guessing from a timeline position.
-    const rootProof = group.rootCardProof;
-    if (!rootProof || rootProof.semantics !== "PROVEN" || rootProof.interactionId !== group.interactionId
-      || rootProof.groupFrameId !== group.groupFrameId || rootProof.sourceId !== groupSourceId
-      || rootProof.cardKind !== group.cardKind || rootProof.targetIds.length !== group.targetIds.length
-      || rootProof.targetIds.some((targetId, index) => targetId !== group.targetIds[index])) return null;
-    const rootEventId = rootProof.rootEventId;
-    const rootEvents = room.timeline.filter((event) => event.id === rootEventId);
-    if (rootEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || rootEvent.playedAs !== undefined || rootEvent.card.kind !== group.cardKind
-      || rootEvent.card.id !== rootProof.rootCardId || rootEvent.resolutionId !== rootProof.rootEventResolutionId) return null;
-    const historyFacts = [...(room.presentationSnapshot?.publicEventFacts ?? [])]
-      .filter((fact) => fact.semantics === "PROVEN" && fact.visibility === "PUBLIC"
-        && fact.identity.interactionId === group.interactionId
-        && fact.identity.rootFrameId === group.groupFrameId
-        && fact.identity.presentationRevision <= group.presentationRevision
-        && fact.frameId === group.groupFrameId
-        && (!fact.rootEventId || fact.rootEventId === rootEvent.id)
-        && fact.category === "CARD_PLAYED"
-        && fact.effect?.kind === "card_play" && fact.effect.label === "Negation")
-      .sort((left, right) => left.order - right.order);
-    const responseHistory: { eventId: string; ordinal: number; actorId: string; actorName: string; cardFace: Card; cardLabel: string; ariaLabel: string }[] = [];
-    const historyEventIds = new Set<string>([rootEvent.id]);
-    const historyCardIds = new Set<string>([rootEvent.card.id]);
-    let responseHistoryIsValid = true;
-    for (const fact of historyFacts) {
-      const matches = room.timeline.filter((event) => event.id === fact.eventId);
-      const event = matches.length === 1 ? matches[0] : null;
-      const actor = fact.actorId ? room.players.find((player) => player.id === fact.actorId) : null;
-      if (!event || event.type !== "card" || event.action !== "play" || event.presentation === false
-        || typeof event.privateToPlayerId === "string" || event.playedAs !== undefined
-        || event.card?.kind !== "Negation" || !event.card.id || event.publicSequence !== fact.order
-        || !fact.actorId || !actor?.name || event.actorId !== fact.actorId || event.player !== actor.name
-        || event.resolutionId !== fact.resolutionId || !fact.frameId
-        || historyEventIds.has(event.id) || historyCardIds.has(event.card.id)) {
-        responseHistoryIsValid = false;
-        break;
-      }
-      historyEventIds.add(event.id);
-      historyCardIds.add(event.card.id);
-      responseHistory.push({
-        eventId: event.id,
-        ordinal: responseHistory.length + 1,
-        actorId: actor.id,
-        actorName: actor.name,
-        cardFace: event.card,
-        cardLabel: "NEGATION",
-        ariaLabel: `${actor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} during ${PUBLIC_H4_CARD_KIND_REFERENCES[group.cardKind]}.`,
-      });
-    }
-    if (!responseHistoryIsValid) responseHistory.length = 0;
-    const responseEventIds = new Set([rootEvent.id]);
-    const responseCardIds = new Set([rootEvent.card.id]);
-    const responses = isGroupNegationScene ? negationChain!.negationNodes.map((node, index) => {
-      const responseEvent = node.eventId
-        ? room.timeline.filter((event) => event.id === node.eventId)
-        : [];
-      const event = responseEvent.length === 1 ? responseEvent[0] : null;
-      const expectedCounterTarget = index === 0
-        ? node.counterTarget?.kind === "GROUP_TARGET_EFFECT"
-          && node.counterTarget.targetId === groupTargetEffectScope!.targetId
-        : node.counterTarget?.kind === "NEGATION_NODE" && node.counterTarget.index === index - 1;
-      const actor = node.actor.id ? room.players.find((player) => player.id === node.actor.id) : null;
-      if (!node.eventId || !node.resolutionId || !node.actor.known || !actor?.name || !expectedCounterTarget || !event
-        || event.type !== "card" || event.action !== "play" || event.presentation === false
-        || event.playedAs !== undefined || event.card?.kind !== "Negation"
-        || !event.card.id || event.id !== node.eventId || event.resolutionId !== node.resolutionId
-        || event.player !== actor.name || responseEventIds.has(event.id) || responseCardIds.has(event.card.id)) return null;
-      responseEventIds.add(event.id);
-      responseCardIds.add(event.card.id);
-      return {
-        index,
-        ordinal: index + 1,
-        eventId: node.eventId,
-        actorId: actor.id,
-        actorName: actor.name,
-        cardFace: event.card,
-        cardLabel: "NEGATION",
-        ariaLabel: `${actor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} to counter ${index === 0
-          ? `${PUBLIC_H4_CARD_KIND_REFERENCES[group.cardKind]} effect on ${room.players.find((player) => player.id === groupTargetEffectScope!.targetId)?.name ?? "the proven target"}`
-          : `${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} ${index}`}`,
-        counterTarget: index === 0
-          ? { kind: "GROUP_TARGET_EFFECT" as const, targetId: groupTargetEffectScope!.targetId }
-          : { kind: "RESPONSE" as const, index: index - 1 },
-      };
-    }) : [];
-    if (isGroupNegationScene && (responses.length !== negationChain!.negationNodes.length || responses.some((response) => response === null))) return null;
-    const source = room.players.find((player) => player.id === groupSourceId);
-    if (!source?.name || rootEvent.player !== source.name) return null;
-    const targets = participants.map((participant) => {
-      const player = room.players.find(({ id }) => id === participant.playerId);
-      return player?.name ? { ...participant, playerName: player.name } : null;
-    });
-    if (targets.some((target) => target === null)) return null;
-    return {
-      group,
-      rootEvent,
-      source,
-      targets: targets as NonNullable<(typeof targets)[number]>[],
-      groupTargetEffectScope: isGroupNegationScene ? groupTargetEffectScope : null,
-      responses: responses as NonNullable<(typeof responses)[number]>[],
-      responseHistory,
-    };
-  })();
-  const deriveGroupTargetNegationNarration = (candidate: NonNullable<typeof groupTargetBranchCandidate>): PublicNegationNarration | null => {
-    const scope = candidate.groupTargetEffectScope;
-    const depth = candidate.responses.length;
-    const latest = candidate.responses.at(-1);
-    if (!scope || !candidate.group.rootCardProof
-      || scope.semantics !== "PROVEN" || scope.interactionId !== candidate.group.interactionId
-      || scope.groupFrameId !== candidate.group.groupFrameId || scope.activeFrameId !== candidate.group.activeFrameId
-      || scope.checkpointId !== candidate.group.checkpointId || scope.presentationRevision !== candidate.group.presentationRevision
-      || scope.sourceId !== candidate.source.id || !candidate.group.targetIds.includes(scope.targetId)) return null;
-    const targetMatches = candidate.targets.filter((target) => target.playerId === scope.targetId);
-    const targetName = targetMatches.length === 1 ? targetMatches[0]?.playerName.trim() : "";
-    const sourceName = candidate.source.name.trim();
-    const rootLabel = cardDefinition(candidate.group.cardKind).name;
-    const targetIndex = candidate.group.targetIds.indexOf(scope.targetId);
-    const expectedEffectState = depth % 2 === 0 ? "ACTIVE" : "BLOCKED";
-    if (!targetName || !sourceName || scope.effectState !== expectedEffectState) return null;
-
-    if (depth === 0) {
-      const hasCompletedPriorTarget = targetIndex > 0
-        && candidate.group.participants.slice(0, targetIndex).every((participant) =>
-          participant.status === "RESOLVED" || participant.status === "NO_LONGER_APPLICABLE");
-      // Preserve the accepted root copy at the first target. Once a prior
-      // target is complete, replace any retained response copy with the new
-      // server-proven target and checkpoint while its Negation window is open.
-      if (!hasCompletedPriorTarget || scope.effectState !== "ACTIVE") return null;
-      const compactTarget = targetName.length <= 16 ? targetName : `Target ${targetIndex + 1}`;
-      const headline = `${rootLabel} · ${compactTarget} · Negation open`;
-      return {
-        rootLabel,
-        eventId: candidate.rootEvent.id,
-        checkpointId: scope.checkpointId,
-        phase: "WINDOW_OPEN",
-        rootEffectState: scope.effectState,
-        headline,
-        compactHeadline: headline,
-        supportingMessage: "",
-        compactSupportingMessage: "",
-        accessibleLabel: `CURRENT. Negation window open. ${rootLabel} effect is active for ${targetName}.`,
-      };
-    }
-
-    if (!latest) return null;
-
-    let headline: string;
-    let compactHeadline: string;
-    let supportingMessage: string;
-    let compactSupportingMessage: string;
-    if (depth === 1) {
-      if (latest.counterTarget?.kind !== "GROUP_TARGET_EFFECT" || latest.counterTarget.targetId !== scope.targetId) return null;
-      headline = `${latest.actorName}'s Negation counters ${rootLabel}.`;
-      compactHeadline = `Negation → ${rootLabel} · T${targetIndex + 1} · ${scope.effectState}`;
-      supportingMessage = `On ${targetName} · ${scope.effectState} · response open.`;
-      compactSupportingMessage = "";
-    } else {
-      const previous = candidate.responses[depth - 2];
-      if (!previous || latest.counterTarget?.kind !== "RESPONSE" || latest.counterTarget.index !== depth - 2) return null;
-      headline = `${latest.actorName} counters ${previous.actorName}'s Negation.`;
-      // Keep the immediate public counter target visible in the compact H4
-      // line too. The chronological card minis already carry the ordinal.
-      compactHeadline = `${latest.actorName} counters ${previous.actorName}'s Negation.`;
-      supportingMessage = `${rootLabel} on ${targetName} · ${scope.effectState} · response open.`;
-      compactSupportingMessage = `${rootLabel} · T${targetIndex + 1} ${scope.effectState} · open`;
-    }
-    return {
-      rootLabel,
-      eventId: latest.eventId,
-      latestCommittedEventId: latest.eventId,
-      checkpointId: scope.checkpointId,
-      phase: "WINDOW_OPEN",
-      rootEffectState: scope.effectState,
-      headline,
-      compactHeadline,
-      supportingMessage,
-      compactSupportingMessage,
-      accessibleLabel: `CURRENT, response still open. ${headline} ${supportingMessage}`,
-    };
-  };
-  const groupTargetNegationNarration = groupTargetBranchCandidate
-    ? deriveGroupTargetNegationNarration(groupTargetBranchCandidate)
-    : null;
-  const groupSettlementCandidate = (() => {
-    const settlement = clientPresentation.groupSettlements.find((candidate) => candidate.eventId === activeGroupSettlement?.eventId);
-    if (!settlement || settlement.semantics !== "PROVEN") return null;
-    const rootEvents = room.timeline.filter((event) => event.id === settlement.rootEventId);
-    const settlementEvents = room.timeline.filter((event) => event.id === settlement.eventId);
-    if (rootEvents.length !== 1 || settlementEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    const settlementEvent = settlementEvents[0];
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || rootEvent.playedAs !== undefined || rootEvent.card.kind !== settlement.cardKind
-      || rootEvent.resolutionId !== settlement.rootResolutionId
-      || settlementEvent.type !== "message" || settlementEvent.presentation === false
-      || settlementEvent.importance !== "essential" || settlementEvent.finalResult !== true
-      || settlementEvent.resolutionId !== settlement.rootResolutionId
-      || settlementEvent.publicGroupSettlement?.semantics !== settlement.semantics
-      || settlementEvent.publicGroupSettlement.rootEventId !== settlement.rootEventId
-      || settlementEvent.publicGroupSettlement.rootResolutionId !== settlement.rootResolutionId
-      || settlementEvent.publicGroupSettlement.interactionId !== settlement.interactionId
-      || settlementEvent.publicGroupSettlement.groupFrameId !== settlement.groupFrameId
-      || settlementEvent.publicGroupSettlement.sourceId !== settlement.sourceId
-      || settlementEvent.publicGroupSettlement.cardKind !== settlement.cardKind
-      || JSON.stringify(settlementEvent.publicGroupSettlement.participants) !== JSON.stringify(settlement.participants)) return null;
-    const source = room.players.find((player) => player.id === settlement.sourceId);
-    if (!source?.name || rootEvent.player !== source.name) return null;
-    const targets = settlement.participants.map((participant) => {
-      const player = room.players.find(({ id }) => id === participant.playerId);
-      return player?.name ? { ...participant, playerName: player.name } : null;
-    });
-    if (targets.some((target) => target === null)) return null;
-    return {
-      settlement,
-      rootEvent,
-      settlementEvent,
-      source,
-      targets: targets as NonNullable<(typeof targets)[number]>[],
-      exiting: activeGroupSettlement?.exiting === true,
-    };
-  })();
-  const bumperHarvestSettlementCandidate = (() => {
-    const settlement = clientPresentation.bumperHarvestSettlements.find((candidate) => candidate.eventId === activeBumperHarvestSettlement?.eventId);
-    if (!settlement || settlement.semantics !== "PROVEN") return null;
-    const rootEvents = room.timeline.filter((event) => event.id === settlement.rootEventId);
-    const settlementEvents = room.timeline.filter((event) => event.id === settlement.eventId);
-    if (rootEvents.length !== 1 || settlementEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    const settlementEvent = settlementEvents[0];
-    const rootProof = rootEvent.type === "card" ? rootEvent.bumperHarvestRoot : null;
-    const eventProof = settlementEvent.type === "message" ? settlementEvent.publicBumperHarvestSettlement : null;
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || rootEvent.playedAs !== undefined || rootEvent.card.kind !== "BumperHarvest"
-      || rootEvent.resolutionId !== settlement.rootResolutionId
-      || rootProof?.semantics !== "PROVEN" || rootProof.sourceId !== settlement.sourceId || rootProof.cardId !== rootEvent.card.id
-      || rootProof.interactionId !== settlement.interactionId || rootProof.rootFrameId !== settlement.rootFrameId
-      || settlementEvent.type !== "message" || settlementEvent.presentation === false
-      || settlementEvent.importance !== "essential" || settlementEvent.finalResult !== true
-      || settlementEvent.resolutionId !== settlement.rootResolutionId
-      || eventProof?.semantics !== settlement.semantics || eventProof.rootEventId !== settlement.rootEventId
-      || eventProof.rootResolutionId !== settlement.rootResolutionId || eventProof.interactionId !== settlement.interactionId
-      || eventProof.rootFrameId !== settlement.rootFrameId || eventProof.sourceId !== settlement.sourceId
-      || JSON.stringify(eventProof.participants) !== JSON.stringify(settlement.participants)) return null;
-    const source = room.players.find((player) => player.id === settlement.sourceId);
-    if (!source?.name || rootEvent.player !== source.name) return null;
-    const targets = settlement.participants.map((participant) => {
-      const player = room.players.find(({ id }) => id === participant.playerId);
-      return player?.name ? { ...participant, playerName: player.name } : null;
-    });
-    if (targets.some((target) => target === null)) return null;
-    return {
-      settlement,
-      rootEvent,
-      settlementEvent,
-      source,
-      targets: targets as NonNullable<(typeof targets)[number]>[],
-      exiting: activeBumperHarvestSettlement?.exiting === true,
-    };
-  })();
+  const singleTargetNegationActionKey = projectSingleTargetNegationActionKey(singleTargetNegationProofCandidate);
+  const duelNegationProofCandidate = projectDuelNegationProofCandidate({
+    candidate: singleTargetNegationProofCandidate,
+    stage: clientPresentation.stage,
+    hasInteraction: clientPresentation.hasInteraction,
+    rootFrameId: clientPresentation.rootFrameId,
+    interactionId: clientPresentation.interactionId,
+    sourceId: clientPresentation.sourceId,
+    currentParticipantId: clientPresentation.currentParticipantId,
+    activeTargetIds: clientPresentation.activeTargetIds,
+    originalTargetIds: clientPresentation.originalTargetIds,
+  });
+  const singleTargetNegationNarration = deriveSingleTargetNegationNarration({
+    candidate: singleTargetNegationProofCandidate,
+    stage: clientPresentation.stage,
+    snapshot: room.presentationSnapshot,
+    players: publicActivityPlayers,
+    timeline: publicProjectionTimeline,
+  });
+  const oathSimultaneousRootCandidate = projectOathSimultaneousRootCandidate({
+    scope: clientPresentation.oathRecipientScope,
+    chain: clientPresentation.reactionChain,
+    hasInteraction: clientPresentation.hasInteraction,
+    stage: clientPresentation.stage,
+    interactionId: clientPresentation.interactionId,
+    rootFrameId: clientPresentation.rootFrameId,
+    activeFrameId: clientPresentation.activeFrameId,
+    checkpointId: clientPresentation.checkpointId,
+    presentationRevision: clientPresentation.presentationRevision,
+    sourceId: clientPresentation.sourceId,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+  });
+  const snapshotInteraction = room.presentationSnapshot?.interaction ?? null;
+  const bumperHarvestRootCandidate = projectBumperHarvestRootCandidate({
+    progress: clientPresentation.bumperHarvestProgress ?? room.presentationSnapshot?.bumperHarvestProgress ?? null,
+    validatedProgress: clientPresentation.bumperHarvestProgress,
+    stage: clientPresentation.stage,
+    continuityRelation: clientPresentation.continuity.relation,
+    hasInteraction: clientPresentation.hasInteraction,
+    interactionId: clientPresentation.interactionId,
+    rootFrameId: clientPresentation.rootFrameId,
+    activeFrameId: clientPresentation.activeFrameId,
+    checkpointId: clientPresentation.checkpointId,
+    presentationRevision: clientPresentation.presentationRevision,
+    sourceId: clientPresentation.sourceId,
+    currentParticipantId: clientPresentation.currentParticipantId,
+    snapshotInteraction: snapshotInteraction ? {
+      targetIds: snapshotInteraction.targetIds,
+      rootOrigin: snapshotInteraction.rootOrigin ? {
+        frameId: snapshotInteraction.rootOrigin.frameId,
+        effect: snapshotInteraction.rootOrigin.effect,
+        targetIds: snapshotInteraction.rootOrigin.targetIds,
+      } : null,
+      decisionActorId: snapshotInteraction.decisionActorId,
+      activeResolverId: snapshotInteraction.activeResolverId,
+    } : null,
+    reactionChain: clientPresentation.reactionChain,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+  });
+  const harvestEffectRecipient = projectHarvestEffectRecipient(bumperHarvestRootCandidate, clientPresentation.stage);
+  const harvestPublicNarration = deriveHarvestPublicNarration({
+    candidate: bumperHarvestRootCandidate,
+    snapshot: room.presentationSnapshot,
+    players: publicActivityPlayers,
+    timeline: publicProjectionTimeline,
+  });
+  const halberdOrderedRootCandidate = projectHalberdOrderedRootCandidate({
+    group: clientPresentation.groupResolution,
+    rootOrigin: clientPresentation.rootOrigin ? {
+      frameId: clientPresentation.rootOrigin.frameId,
+      stage: clientPresentation.rootOrigin.stage,
+      effect: clientPresentation.rootOrigin.effect,
+      sourceId: clientPresentation.rootOrigin.sourceId,
+      targetIds: clientPresentation.rootOrigin.targetIds,
+    } : null,
+    stage: clientPresentation.stage,
+    continuityRelation: clientPresentation.continuity.relation,
+    hasInteraction: clientPresentation.hasInteraction,
+    interactionId: clientPresentation.interactionId,
+    rootFrameId: clientPresentation.rootFrameId,
+    activeFrameId: clientPresentation.activeFrameId,
+    checkpointId: clientPresentation.checkpointId,
+    presentationRevision: clientPresentation.presentationRevision,
+    sourceId: clientPresentation.sourceId,
+    currentParticipantId: clientPresentation.currentParticipantId,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+  });
+  const groupTargetBranchCandidate = projectGroupTargetBranchCandidate({
+    group: clientPresentation.groupResolution,
+    rootOrigin: clientPresentation.rootOrigin ? {
+      frameId: clientPresentation.rootOrigin.frameId,
+      stage: clientPresentation.rootOrigin.stage,
+      effect: clientPresentation.rootOrigin.effect,
+      sourceId: clientPresentation.rootOrigin.sourceId,
+      targetIds: clientPresentation.rootOrigin.targetIds,
+    } : null,
+    stage: clientPresentation.stage,
+    continuityRelation: clientPresentation.continuity.relation,
+    hasInteraction: clientPresentation.hasInteraction,
+    interactionId: clientPresentation.interactionId,
+    rootFrameId: clientPresentation.rootFrameId,
+    activeFrameId: clientPresentation.activeFrameId,
+    checkpointId: clientPresentation.checkpointId,
+    presentationRevision: clientPresentation.presentationRevision,
+    sourceId: clientPresentation.sourceId,
+    currentParticipantId: clientPresentation.currentParticipantId,
+    groupParticipantProgress: clientPresentation.groupParticipantProgress,
+    negationChain,
+    publicEventFacts: room.presentationSnapshot?.publicEventFacts ?? [],
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+  });
+  const groupTargetNegationNarration = deriveGroupTargetNegationNarration(groupTargetBranchCandidate);
+  const groupSettlementCandidate = projectGroupSettlementCandidate({
+    settlement: clientPresentation.groupSettlements.find((candidate) => candidate.eventId === activeGroupSettlement?.eventId) ?? null,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+    exiting: activeGroupSettlement?.exiting === true,
+  });
+  const bumperHarvestSettlementCandidate = projectBumperHarvestSettlementCandidate({
+    settlement: clientPresentation.bumperHarvestSettlements.find((candidate) => candidate.eventId === activeBumperHarvestSettlement?.eventId) ?? null,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+    exiting: activeBumperHarvestSettlement?.exiting === true,
+  });
   const rootAction = clientPresentation.rootAction;
   const rootActionName = rootAction?.action === "ATTACK" ? "Attack"
     : rootAction?.cardKind === "Dismantle" ? "Burning Bridge"
@@ -6964,41 +6373,11 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     && publicNegationSettlementProof.targetId === activePublicNegationRead.action.targetId
     && room.timeline.some((event) => event.id === activePublicNegationRead.action.rootEventId
       && event.type === "card" && event.resolutionId === publicNegationSettlementProof.resolutionId));
-  const provenDuelNegationSettlement = (() => {
-    // The final Negation disposition is still a public fact after an even
-    // chain advances into the Duel exchange frame. The client interaction
-    // view intentionally drops settlements that no longer belong to its
-    // active frame, so validate the proof from the public snapshot directly.
-    const proof = room.presentationSnapshot?.settlement ?? clientPresentation.negationSettlement;
-    if (proof?.semantics === "PROVEN" && proof.rootCardKind === "Duel") {
-      const roots = room.timeline.filter((event) => event.type === "card" && event.action === "play"
-      && event.presentation !== false && event.playedAs === undefined && event.card?.kind === "Duel"
-      && event.resolutionId === proof.resolutionId);
-      const settlements = room.timeline.filter((event) => event.id === proof.eventId);
-      if (roots.length === 1 && settlements.length === 1) {
-        const rootEvent = roots[0];
-        const settlementEvent = settlements[0];
-        const source = room.players.find((player) => player.id === proof.sourceId);
-        const target = room.players.find((player) => player.id === proof.targetId);
-        const eventProof = settlementEvent.type === "message"
-          ? settlementEvent.negationSettlement as { semantics?: unknown; outcome?: unknown; interactionId?: unknown; rootFrameId?: unknown; checkpointId?: unknown; presentationRevision?: unknown; resolutionId?: unknown; rootCardKind?: unknown; sourceId?: unknown; targetId?: unknown } | undefined
-          : undefined;
-        if (source?.name && target?.name && rootEvent.player === source.name && rootEvent.card?.id
-          && room.timeline.filter((event) => event.type === "card" && event.card?.id === rootEvent.card?.id).length === 1
-          && settlementEvent.type === "message" && settlementEvent.presentation !== false
-          && settlementEvent.importance === "essential" && settlementEvent.finalResult === true
-          && settlementEvent.resolutionId === proof.resolutionId
-          && eventProof?.semantics === proof.semantics && eventProof.outcome === proof.outcome
-          && eventProof.interactionId === proof.interactionId && eventProof.rootFrameId === proof.rootFrameId
-          && eventProof.checkpointId === proof.checkpointId && eventProof.presentationRevision === proof.presentationRevision
-          && eventProof.resolutionId === proof.resolutionId && eventProof.rootCardKind === proof.rootCardKind
-          && eventProof.sourceId === proof.sourceId && eventProof.targetId === proof.targetId) {
-          return { proof, rootEvent, settlementEvent, source, target };
-        }
-      }
-    }
-    return null;
-  })();
+  const provenDuelNegationSettlement = projectProvenDuelNegationSettlement({
+    proof: room.presentationSnapshot?.settlement ?? clientPresentation.negationSettlement,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+  });
   const duelPublicStageOwner = selectDuelPublicStageOwner({
     knownPlayerIds: room.players.map((player) => player.id),
     identity: room.presentationSnapshot?.identity ?? null,
@@ -7153,177 +6532,48 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       },
     }
     : null;
-  const singleTargetNegationSettlement = (() => {
-    const candidate = singleTargetNegationProofCandidate;
-    const proof = clientPresentation.negationSettlement;
-    if (!candidate || !proof || proof.semantics !== "PROVEN"
-      || proof.interactionId !== candidate.chain.interactionId
-      || proof.rootFrameId !== clientPresentation.rootFrameId
-      || proof.rootCardKind !== candidate.root.cardKind
-      || proof.sourceId !== candidate.root.source.id
-      || proof.targetId !== candidate.root.targets[0]?.id
-      || proof.outcome !== "ROOT_CANCELLED" && proof.outcome !== "ROOT_RESTORED") return null;
-    const rootEvents = room.timeline.filter((event) => event.id === candidate.rootEvent.id);
-    const settlementEvents = room.timeline.filter((event) => event.id === proof.eventId);
-    if (rootEvents.length !== 1 || settlementEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    const event = settlementEvents[0];
-    const eventProof = event.type === "message" ? event.negationSettlement : undefined;
-    const rootIsProvenCaptivating = Boolean(candidate.captivatingRootProof
-      && candidate.captivatingRootProof.conversionEvent.id === rootEvent.id
-      && candidate.captivatingRootProof.owner.id === proof.sourceId
-      && candidate.captivatingRootProof.target.id === proof.targetId);
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || (rootEvent.playedAs !== undefined && !rootIsProvenCaptivating)
-      || (rootEvent.card?.kind !== proof.rootCardKind && !rootIsProvenCaptivating)
-      || rootEvent.resolutionId !== proof.resolutionId
-      || event.type !== "message" || event.presentation === false || event.importance !== "essential"
-      || event.finalResult !== true || event.resolutionId !== proof.resolutionId
-      || eventProof?.semantics !== proof.semantics || eventProof.outcome !== proof.outcome
-      || eventProof.interactionId !== proof.interactionId || eventProof.rootFrameId !== proof.rootFrameId
-      || eventProof.checkpointId !== proof.checkpointId || eventProof.presentationRevision !== proof.presentationRevision
-      || eventProof.resolutionId !== proof.resolutionId || eventProof.rootCardKind !== proof.rootCardKind
-      || eventProof.sourceId !== proof.sourceId || eventProof.targetId !== proof.targetId) return null;
-    return { eventId: proof.eventId, outcome: proof.outcome };
-  })();
-  const singleTargetNegationResponses = singleTargetNegationProofCandidate?.responseNodes.map(({ event, node, actor }, index) => {
-    const candidate = singleTargetNegationProofCandidate;
-    const counterTarget = node.counterTarget;
-    const counterLabel = counterTarget?.kind === "ROOT"
-      ? PUBLIC_H4_CARD_KIND_REFERENCES[candidate.root.cardKind!]
-      : `${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} ${index}`;
-    const countered = counterTarget?.kind === "ROOT"
-      ? {
-        actorId: candidate.root.source.id!,
-        actorName: candidate.root.source.name,
-        cardFace: candidate.rootEvent.card,
-        effectiveKind: candidate.root.cardKind!,
-        ...((candidate.ambushmentRootProof || candidate.captivatingRootProof)
-          ? { conversionMaterial: candidate.ambushmentRootProof?.sourceCard ?? candidate.captivatingRootProof!.sourceCard }
-          : {}),
-      }
-      : counterTarget?.kind === "NEGATION_NODE" && counterTarget.index === index - 1
-        ? (() => {
-          const previous = candidate.responseNodes[counterTarget.index];
-          return previous ? {
-            actorId: previous.node.actor.id!,
-            actorName: previous.actor.name,
-            cardFace: previous.event.card,
-            effectiveKind: "Negation" as const,
-            ordinal: counterTarget.index + 1,
-          } : null;
-        })()
-        : null;
-    const exactResponseCopy = countered
-      ? publicNegationResponseCopy({
-        response: { actorId: node.actor.id!, actorName: actor.name, cardFace: event.card },
-        countered,
-      })
-      : null;
-    return {
-      eventId: event.id,
-      ordinal: index + 1,
-      actorId: node.actor.id!,
-      actorName: actor.name,
-      cardFace: event.card,
-      ...(exactResponseCopy ? {
-        publicNotice: exactResponseCopy.message,
-        publicNoticeSegments: exactResponseCopy.segments,
-        publicNoticeCompact: exactResponseCopy.message,
-      } : {}),
-      ariaLabel: exactResponseCopy?.message ?? `${actor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} to counter ${counterLabel}`,
-    };
-  }) ?? [];
+  const singleTargetNegationSettlement = projectSingleTargetNegationSettlement({
+    candidate: singleTargetNegationProofCandidate,
+    proof: clientPresentation.negationSettlement,
+    rootFrameId: clientPresentation.rootFrameId,
+    timeline: publicProjectionTimeline,
+  });
+  const singleTargetNegationResponses = projectSingleTargetNegationResponses({
+    candidate: singleTargetNegationProofCandidate,
+  });
   const singleTargetNegationUsesJourney = Boolean(singleTargetNegationProofCandidate
     && singleTargetNegationProofCandidate.root.cardKind !== "Duel"
     && !new Set<string>(["BarbarianInvasion", "RainingArrows", "Oath", "BumperHarvest"]).has(singleTargetNegationProofCandidate.root.cardKind!));
-  const singleTargetNegationPublicAction: PublicCardDisplayAction | null = singleTargetNegationProofCandidate
-    ? {
-      key: singleTargetNegationActionKey ?? "public-negation-read",
-      interactionId: singleTargetNegationProofCandidate.chain.interactionId,
-      rootFrameId: clientPresentation.rootFrameId ?? undefined,
-      rootEventId: singleTargetNegationProofCandidate.rootEvent.id,
-      sourceId: singleTargetNegationProofCandidate.root.source.id!,
-      targetId: singleTargetNegationProofCandidate.root.targets[0]!.id!,
-      cardKind: singleTargetNegationProofCandidate.root.cardKind!,
-      ...(singleTargetNegationUsesJourney ? { showNegationChainOrdinals: true } : {}),
-      cardFace: singleTargetNegationProofCandidate.rootEvent.card,
-      cardLabel: cardDefinition(singleTargetNegationProofCandidate.root.cardKind!).name.toUpperCase(),
-      ariaLabel: `${singleTargetNegationProofCandidate.root.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES[singleTargetNegationProofCandidate.root.cardKind!]} targeting ${singleTargetNegationProofCandidate.root.targets[0]!.name}`,
-      ...(singleTargetNegationUsesJourney && singleTargetNegationNarration ? {
-        publicNegationNarration: singleTargetNegationSettlement
-          ? finalizePublicNegationNarration(singleTargetNegationNarration, singleTargetNegationSettlement.outcome,
-            singleTargetNegationSettlement.eventId, publicSequenceForEvent(room.timeline, singleTargetNegationSettlement.eventId))
-          : singleTargetNegationNarration,
-      } : {}),
-      phaseNotice: singleTargetNegationUsesJourney && clientPresentation.stage === "NEGATION"
-        ? singleTargetNegationSettlement ? undefined : singleTargetNegationResponses.length ? "NEGATION RESPONSE" : "NEGATION MAY BE PLAYED"
-        : undefined,
-      ...(singleTargetNegationUsesJourney ? {
-        motion: {
-          type: singleTargetNegationProofCandidate.root.cardKind === "Dismantle"
-            || singleTargetNegationProofCandidate.root.cardKind === "Steal"
-            || singleTargetNegationProofCandidate.root.cardKind === "BorrowedSword" ? "single-target" as const : "negation" as const,
-          scopeKey: singleTargetNegationProofCandidate.root.cardKind === "Dismantle"
-            || singleTargetNegationProofCandidate.root.cardKind === "Steal"
-            ? [room.code, singleTargetNegationProofCandidate.rootEvent.id].join(":")
-            : [room.code, singleTargetNegationProofCandidate.chain.interactionId, singleTargetNegationProofCandidate.rootEvent.id].join(":"),
-          freshEventIds: [singleTargetNegationProofCandidate.rootEvent.id, ...singleTargetNegationResponses.map((response) => response.eventId)]
-            .filter((eventId) => !publicCardJourneySeenEventIds.has(eventId)),
-        },
-      } : {}),
-      ...(singleTargetNegationUsesJourney && singleTargetNegationSettlement ? {
-        settlement: {
-          ...singleTargetNegationSettlement,
-          exiting: activePublicNegationRead?.key === singleTargetNegationActionKey
-            && activePublicNegationRead.phase === "exiting" && activeNegationReadSettled,
-        },
-      } : {}),
-      ...(singleTargetNegationResponses.length ? {
-        publicCounterRead: {
-          eventId: singleTargetNegationResponses.at(-1)!.eventId,
-          exiting: activePublicNegationRead?.key === singleTargetNegationActionKey
-            && activePublicNegationRead.phase === "exiting" && activeNegationReadSettled,
-        },
-        responses: singleTargetNegationResponses,
-      } : {}),
-    }
-    : null;
-  const duelNegationPublicAction: PublicCardDisplayAction | null = duelPublicStageOwner.announcement === "NEGATION_OPEN" && duelNegationProofCandidate
-    ? {
-      key: ["duel", duelNegationProofCandidate.chain.interactionId, clientPresentation.rootFrameId!,
-        duelNegationProofCandidate.rootEvent.id, duelNegationProofCandidate.root.source.id!, duelNegationProofCandidate.root.targets[0]!.id!].join(":"),
-      interactionId: duelNegationProofCandidate.chain.interactionId!,
-      rootFrameId: clientPresentation.rootFrameId!,
-      checkpointId: clientPresentation.checkpointId ?? undefined,
-      presentationRevision: clientPresentation.presentationRevision ?? undefined,
-      rootEventId: duelNegationProofCandidate.rootEvent.id,
-      sourceId: duelNegationProofCandidate.root.source.id!,
-      targetId: duelNegationProofCandidate.root.targets[0]!.id!,
-      cardKind: "Duel",
-      cardFace: duelNegationProofCandidate.rootEvent.card,
-      cardLabel: "DUEL",
-      ariaLabel: `${duelNegationProofCandidate.root.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Duel} targeting ${duelNegationProofCandidate.root.targets[0]!.name}`,
-      ...(singleTargetNegationNarration ? { publicNegationNarration: singleTargetNegationNarration } : {}),
-      phaseNotice: duelNegationProofCandidate.responseNodes.length
-        ? "NEGATION RESPONSE"
-        : duelNegationProofCandidate.chain.rootEffectState === "BLOCKED" ? "DUEL NEGATED" : "NEGATION MAY BE PLAYED",
-      motion: {
-        type: "duel",
-        scopeKey: [room.code, duelNegationProofCandidate.chain.interactionId, clientPresentation.rootFrameId!, duelNegationProofCandidate.rootEvent.id].join(":"),
-        freshEventIds: [duelNegationProofCandidate.rootEvent.id, ...singleTargetNegationResponses.map((response) => response.eventId)]
-          .filter((eventId) => !publicCardJourneySeenEventIds.has(eventId)),
-      },
-      ...(duelNegationProofCandidate.responseNodes.length ? {
-        publicCounterRead: {
-          eventId: duelNegationProofCandidate.responseNodes.at(-1)!.event.id,
-          exiting: activePublicNegationRead?.action.rootEventId === duelNegationProofCandidate.rootEvent.id
-            && activePublicNegationRead.phase === "exiting" && activeNegationReadSettled,
-        },
-      } : {}),
-      ...(singleTargetNegationResponses.length ? { responses: singleTargetNegationResponses } : {}),
-    }
-    : null;
+  const singleTargetNegationPublicAction = buildSingleTargetNegationPublicAction({
+    candidate: singleTargetNegationProofCandidate,
+    actionKey: singleTargetNegationActionKey,
+    rootFrameId: clientPresentation.rootFrameId,
+    stage: clientPresentation.stage,
+    roomCode: room.code,
+    useJourney: singleTargetNegationUsesJourney,
+    narration: singleTargetNegationNarration,
+    settlement: singleTargetNegationSettlement,
+    settlementPublicSequence: singleTargetNegationSettlement
+      ? publicSequenceForEvent(publicProjectionTimeline, singleTargetNegationSettlement.eventId) ?? undefined
+      : undefined,
+    responses: singleTargetNegationResponses,
+    seenEventIds: publicCardJourneySeenEventIds,
+    counterReadExiting: activePublicNegationRead?.key === singleTargetNegationActionKey
+      && activePublicNegationRead.phase === "exiting" && activeNegationReadSettled,
+  });
+  const duelNegationPublicAction = buildDuelNegationPublicAction({
+    candidate: duelNegationProofCandidate,
+    stageOpen: duelPublicStageOwner.announcement === "NEGATION_OPEN",
+    rootFrameId: clientPresentation.rootFrameId,
+    checkpointId: clientPresentation.checkpointId,
+    presentationRevision: clientPresentation.presentationRevision,
+    roomCode: room.code,
+    narration: singleTargetNegationNarration,
+    responses: singleTargetNegationResponses,
+    seenEventIds: publicCardJourneySeenEventIds,
+    counterReadExiting: activePublicNegationRead?.action.rootEventId === duelNegationProofCandidate?.rootEvent.id
+      && activePublicNegationRead.phase === "exiting" && activeNegationReadSettled,
+  });
   const lustCostFrameCandidate = (() => {
     const notices = room.presentationSnapshot?.diaoChanSkillNotices ?? [];
     const settledRoots = new Set(notices.filter((notice) => notice.effectId === "diao_chan_lust" && notice.notice === "DUEL_RESULT")

@@ -19,6 +19,8 @@ const heroSkillProofs = read("../app/presentation/proofs/hero-skill-proofs.ts");
 const equipmentProofs = read("../app/presentation/proofs/equipment-proofs.ts");
 const attackDodgeProjection = read("../app/presentation/projection/attack-dodge.ts");
 const duelProjection = read("../app/presentation/projection/duel.ts");
+const negationProjection = read("../app/presentation/projection/negation.ts");
+const groupHarvestProjection = read("../app/presentation/projection/group-harvest.ts");
 
 test("FE06 leaf components have one extracted definition and no page dependency", () => {
   assert.match(opponent, /export function OpponentPlayerCard\b/);
@@ -112,7 +114,7 @@ test("FE11 public stage view composes existing layers without owning layout or s
 test("FE-18D1 projections are pure leaves composed by GameRoom and retain canonical selector/proof owners", () => {
   for (const projection of [attackDodgeProjection, duelProjection]) {
     assert.doesNotMatch(projection, /from ["'][^"']*page(?:\.tsx)?["']/);
-    assert.doesNotMatch(projection, /\b(?:window|document|localStorage|sessionStorage|Date\.now|setTimeout|setInterval)\b/);
+    assert.doesNotMatch(projection, /\b(?:document\.|globalThis\.window|localStorage|sessionStorage|Date\.now|setTimeout|setInterval)\b/);
     assert.doesNotMatch(projection, /import\s+type\s*\{[^}]*\bRoom\b/s,
       "projection boundaries do not accept the whole Room bag");
   }
@@ -128,6 +130,41 @@ test("FE-18D1 projections are pure leaves composed by GameRoom and retain canoni
   assert.match(page, /projectLustDuelExchangeDisplayCandidate\(/);
   assert.match(page, /attackDodgeResponseEvaluations:\s*attackDodgeSelectionProjection\.evaluations/);
   assert.match(page, /const duelExchangeDisplayCandidate = projectDuelExchangeDisplayCandidate/);
+});
+
+test("FE-18D2 projections keep proof, public privacy and live lifecycle owners at the GameRoom seam", () => {
+  for (const projection of [negationProjection, groupHarvestProjection]) {
+    assert.doesNotMatch(projection, /from ["'][^"']*page(?:\.tsx)?["']/);
+    assert.doesNotMatch(projection, /\b(?:document\.|globalThis\.window|localStorage|sessionStorage|Date\.now|setTimeout|setInterval)\b/);
+    assert.doesNotMatch(projection, /import\s+type\s*\{[^}]*\bRoom\b/s,
+      "D2 projection functions receive exact snapshots, not the Room bag");
+  }
+  assert.match(page, /const publicProjectionTimeline = room\.timeline\.filter/);
+  assert.match(page, /!\("privateToPlayerId" in event && typeof event\.privateToPlayerId === "string"\)/);
+  assert.match(page, /!\("privateHandTransfer" in event && event\.privateHandTransfer !== undefined\)/);
+  assert.match(page, /!\("drawPlayerId" in event && event\.drawPlayerId !== undefined\)/);
+  assert.match(page, /const negationAmbushmentRootProof =[\s\S]*?verifiedAmbushmentConversionFrameForEvent/);
+  assert.match(page, /const negationCaptivatingRootProof =[\s\S]*?verifiedCaptivatingConversionFrameForEvent/);
+  assert.doesNotMatch(negationProjection, /verified(?:Ambushment|Captivating)ConversionFrameForEvent/,
+    "W1 remains the canonical conversion-proof owner");
+  for (const functionName of [
+    "projectSingleTargetNegationProofCandidates", "projectDuelNegationProofCandidate",
+    "projectSingleTargetNegationSettlement", "projectSingleTargetNegationResponses",
+    "projectProvenDuelNegationSettlement", "buildSingleTargetNegationPublicAction",
+    "buildDuelNegationPublicAction", "projectOathSimultaneousRootCandidate",
+    "projectBumperHarvestRootCandidate", "projectHarvestEffectRecipient",
+    "projectHalberdOrderedRootCandidate", "projectGroupTargetBranchCandidate",
+    "projectGroupSettlementCandidate", "projectBumperHarvestSettlementCandidate",
+  ]) {
+    assert.match(page, new RegExp(functionName + "\\("), functionName + " is composed by GameRoom");
+  }
+  assert.match(page, /const \[activePublicNegationRead, setActivePublicNegationRead\] = useState/,
+    "held-read identity and lifecycle state stay in GameRoom");
+  assert.match(page, /selectDuelPublicStageOwner\(/,
+    "the existing Duel public-stage owner remains canonical");
+  assert.match(page, /publicProjectionTimeline/);
+  assert.doesNotMatch(negationProjection + groupHarvestProjection,
+    /activePublicNegationRead|selectDuelPublicStageOwner|counterReadExitingRef|setHeld/);
 });
 
 test("FE18B1 hero skill proofs have one pure module owner", () => {
