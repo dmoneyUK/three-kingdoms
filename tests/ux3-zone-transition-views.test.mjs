@@ -10,6 +10,12 @@ import {
 } from "../app/components/game/zones/judgement-transition-view.tsx";
 import { PublicDiscardCardTransition } from "../app/components/game/zones/discard-transition-view.tsx";
 import { PublicHandRevealCardTransition } from "../app/components/game/zones/hand-reveal-transition-view.tsx";
+import { CardAcquisitionSettlementResultLayer } from "../app/components/game/zones/card-acquisition-result-view.tsx";
+import {
+  markPrivateStealResultSeen,
+  privateStealParticipantScope,
+  privateStealResultWasSeen,
+} from "../app/presentation/lifecycle/private-acquisition-seen.ts";
 import {
   centerRelativeToTable,
   findAnchor,
@@ -21,9 +27,14 @@ const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "ut
 const judgementViewSource = readFileSync(new URL("../app/components/game/zones/judgement-transition-view.tsx", import.meta.url), "utf8");
 const discardViewSource = readFileSync(new URL("../app/components/game/zones/discard-transition-view.tsx", import.meta.url), "utf8");
 const handRevealViewSource = readFileSync(new URL("../app/components/game/zones/hand-reveal-transition-view.tsx", import.meta.url), "utf8");
+const acquisitionResultViewSource = readFileSync(new URL("../app/components/game/zones/card-acquisition-result-view.tsx", import.meta.url), "utf8");
+const privateAcquisitionSeenSource = readFileSync(new URL("../app/presentation/lifecycle/private-acquisition-seen.ts", import.meta.url), "utf8");
+const acquisitionTypesSource = readFileSync(new URL("../app/presentation/projection/acquisition-types.ts", import.meta.url), "utf8");
 const geometrySource = readFileSync(new URL("../app/components/game/zones/zone-view-geometry.ts", import.meta.url), "utf8");
 
 const card = { id: "lightning-physical", kind: "Lightning", suit: "♠", rank: "2" };
+const privateAcquisitionCard = { id: "synthetic-private-acquisition-face", kind: "Peach", suit: "♥", rank: "7" };
+const publicEquipmentCard = { id: "synthetic-public-equipment-face", kind: "ZhugeCrossbow", suit: "♦", rank: "5" };
 const event = {
   id: "judgement-event-original", type: "card", action: "activate", actorId: "source-player",
   card, publicSequence: 24, presentation: true,
@@ -239,21 +250,112 @@ function withMountedEnvironment(run) {
   }
 }
 
+function acquisitionFixture({ roomCode = "C3-SYNTHETIC-ROOM", viewerId = "taker-viewer", role = "TAKER", sourceZone = "hand", candidateHandFace = false } = {}) {
+  const eventId = "synthetic-acquisition-event";
+  const rootEventId = "synthetic-acquisition-root";
+  const action = {
+    eventId, rootEventId, acquisitionKind: "STEAL", sourceZone,
+    ...(sourceZone === "equipment" ? { affectedCardFace: publicEquipmentCard } : {}),
+    ...(sourceZone === "hand" && candidateHandFace ? { affectedCardFace: privateAcquisitionCard } : {}),
+  };
+  const candidate = { action, target: { name: "Synthetic Target" }, journeySettled: true };
+  const participant = viewerId ? {
+    semantics: "PRIVATE_PROVEN", roomCode, viewerId, role,
+    settlementEventId: eventId, rootEventId, rootResolutionId: "synthetic-resolution",
+    sourceId: "synthetic-source", targetId: "synthetic-target", acquisitionKind: "STEAL",
+    sourceZone: "hand", physicalCardId: privateAcquisitionCard.id,
+    committedAt: 1, eligibleUntil: Number.MAX_SAFE_INTEGER,
+    ...(role === "TAKER" ? { transferId: "synthetic-transfer" } : {}),
+    card: privateAcquisitionCard,
+  } : null;
+  return { roomCode, candidate, participant };
+}
+
+function withPrivateAcquisitionMountedEnvironment(run) {
+  const originals = {
+    window: globalThis.window,
+    document: globalThis.document,
+    resizeObserver: globalThis.ResizeObserver,
+    actEnvironment: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  };
+  const storage = new Map();
+  const pendingFrames = new Map();
+  const cancelledFrames = [];
+  let nextFrameId = 1;
+  const table = {
+    clientWidth: 390, clientHeight: 600, offsetWidth: 390, offsetHeight: 600, clientLeft: 0, clientTop: 0,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 390, bottom: 600, width: 390, height: 600 }),
+    querySelectorAll: () => [],
+  };
+  globalThis.window = {
+    innerWidth: 390, innerHeight: 844,
+    sessionStorage: {
+      getItem: (key) => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, String(value)),
+    },
+    requestAnimationFrame(callback) { const id = nextFrameId++; pendingFrames.set(id, callback); return id; },
+    cancelAnimationFrame(id) { cancelledFrames.push(id); pendingFrames.delete(id); },
+    addEventListener() {},
+    removeEventListener() {},
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+  };
+  globalThis.document = {
+    visibilityState: "visible",
+    querySelector: () => null,
+  };
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; this.disconnected = false; }
+    observe() {}
+    disconnect() { this.disconnected = true; }
+  };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const createNodeMock = (element) => {
+    const dataset = {};
+    for (const [key, value] of Object.entries(element.props)) {
+      if (key.startsWith("data-") && value !== undefined) {
+        dataset[key.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = value;
+      }
+    }
+    return {
+      dataset,
+      style: { visibility: "", left: "", top: "", width: "", height: "" },
+      isConnected: true,
+      getBoundingClientRect: () => ({ left: 20, top: 20, right: 110, bottom: 150, width: 90, height: 130 }),
+      closest: (selector) => selector === ".play-table" && element.props.className?.includes("public-result-card") ? table : null,
+    };
+  };
+  try {
+    return run({ createNodeMock, storage, pendingFrames, cancelledFrames });
+  } finally {
+    if (originals.window === undefined) delete globalThis.window; else globalThis.window = originals.window;
+    if (originals.document === undefined) delete globalThis.document; else globalThis.document = originals.document;
+    if (originals.resizeObserver === undefined) delete globalThis.ResizeObserver; else globalThis.ResizeObserver = originals.resizeObserver;
+    if (originals.actEnvironment === undefined) delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+    else globalThis.IS_REACT_ACT_ENVIRONMENT = originals.actEnvironment;
+  }
+}
+
 test("GameRoom imports the actual extracted views and their owned helpers have one definition", () => {
   assert.match(pageSource, /from "\.\/components\/game\/zones\/judgement-transition-view"/);
-  assert.match(pageSource, /from "\.\/components\/game\/zones\/zone-view-geometry"/);
   assert.match(pageSource, /<PublicJudgementOriginalReveal\b/);
   assert.match(pageSource, /<PublicJudgementCardTransition\b/);
   assert.match(pageSource, /from "\.\/components\/game\/zones\/discard-transition-view"/);
   assert.match(pageSource, /from "\.\/components\/game\/zones\/hand-reveal-transition-view"/);
   assert.match(pageSource, /<PublicDiscardCardTransition\b/);
   assert.match(pageSource, /<PublicHandRevealCardTransition\b/);
-  assert.doesNotMatch(pageSource, /function (?:PublicDiscardCardTransition|PublicHandRevealCardTransition|publicResultNominalCenter)\b/);
+  assert.match(pageSource, /from "\.\/components\/game\/zones\/card-acquisition-result-view"/);
+  assert.match(pageSource, /from "\.\/presentation\/lifecycle\/private-acquisition-seen"/);
+  assert.match(pageSource, /from "\.\/presentation\/projection\/acquisition-types"/);
+  assert.match(pageSource, /<CardAcquisitionSettlementResultLayer\b/);
+  assert.match(pageSource, /<PublicSettlementCardResult\b/);
+  assert.doesNotMatch(pageSource, /function (?:PublicDiscardCardTransition|PublicHandRevealCardTransition|publicResultNominalCenter|CardAcquisitionSettlementResultLayer|PublicSettlementCardResult|privateStealParticipantScope|privateStealResultWasSeen|markPrivateStealResultSeen)\b/);
   assert.doesNotMatch(pageSource, /function (?:PublicJudgementOriginalReveal|PublicJudgementCardTransition|measurePublicJudgementSafeCentre|observePublicJudgementSafeCentre|centerRelativeToTable|findAnchor|findEquipmentSlotAnchor)\b/);
   assert.match(judgementViewSource, /export function PublicJudgementOriginalReveal\b/);
   assert.match(judgementViewSource, /export function PublicJudgementCardTransition\b/);
   assert.match(discardViewSource, /export function PublicDiscardCardTransition\b/);
   assert.match(handRevealViewSource, /export function PublicHandRevealCardTransition\b/);
+  assert.match(discardViewSource, /from "\.\/zone-view-geometry"/);
+  assert.match(handRevealViewSource, /from "\.\/zone-view-geometry"/);
   assert.match(handRevealViewSource, /claimStart\(currentInputsRef\.current\.route\)/);
   assert.doesNotMatch(judgementViewSource, /from ["'][^"']*page(?:\.tsx)?["']/);
   assert.doesNotMatch(discardViewSource, /from ["'][^"']*page(?:\.tsx)?["']/);
@@ -261,6 +363,14 @@ test("GameRoom imports the actual extracted views and their owned helpers have o
   assert.match(geometrySource, /export function publicResultNominalCenter\(table: HTMLElement\)/);
   assert.match(geometrySource, /export function findAnchor\b/);
   assert.match(geometrySource, /export function findEquipmentSlotAnchor\b/);
+  assert.match(acquisitionResultViewSource, /export function CardAcquisitionSettlementResultLayer\b/);
+  assert.match(acquisitionResultViewSource, /export function PublicSettlementCardResult\b/);
+  assert.match(privateAcquisitionSeenSource, /const seenPrivateStealResultScopes = new Set<string>\(\)/);
+  assert.match(privateAcquisitionSeenSource, /export function privateStealParticipantScope\b/);
+  assert.match(privateAcquisitionSeenSource, /export function privateStealResultWasSeen\b/);
+  assert.match(privateAcquisitionSeenSource, /export function markPrivateStealResultSeen\b/);
+  assert.match(acquisitionTypesSource, /export type CardAcquisitionSettlementCandidate = \{/);
+  assert.doesNotMatch(acquisitionResultViewSource, /from ["'][^"']*page(?:\.tsx)?["']/);
 });
 
 test("the actual Discard transition keeps every exact physical face and rejects a route with a missing card", () => {
@@ -465,4 +575,92 @@ test("shared zone geometry keeps table-relative centres and exact semantic ancho
   const slots = { querySelectorAll: () => [wrongSlot, weapon] };
   assert.equal(findEquipmentSlotAnchor(slots, "player", "weapon"), weapon);
   assert.equal(findEquipmentSlotAnchor(slots, "other-player", "weapon"), null);
+});
+
+test("private acquisition scopes isolate viewer, participant role, and room for one settlement event", () => {
+  const taker = acquisitionFixture({ viewerId: "synthetic-taker", role: "TAKER" });
+  const formerOwner = acquisitionFixture({ viewerId: "synthetic-owner", role: "FORMER_OWNER" });
+  const otherViewer = acquisitionFixture({ viewerId: "synthetic-observer", role: "TAKER" });
+  const otherRoom = acquisitionFixture({ roomCode: "C3-OTHER-ROOM", viewerId: "synthetic-taker", role: "TAKER" });
+  assert.equal(taker.candidate.action.eventId, formerOwner.candidate.action.eventId,
+    "the synthetic viewers share the same settled public event");
+  const scopes = [taker, formerOwner, otherViewer, otherRoom].map(({ participant }) => privateStealParticipantScope(participant));
+  assert.equal(new Set(scopes).size, 4, "room, viewer, and authorized role each participate in private scope identity");
+  assert.ok(scopes.every((scope) => scope.includes(encodeURIComponent("synthetic-private-acquisition-face"))));
+});
+
+test("mounted private Hand result reveals once to its participants, then suppresses replay and stays anonymous for spectators", () => withPrivateAcquisitionMountedEnvironment(({ createNodeMock, cancelledFrames }) => {
+  const { roomCode, candidate, participant } = acquisitionFixture({
+    viewerId: "synthetic-authorized-taker", role: "TAKER", candidateHandFace: true,
+  });
+  const scope = privateStealParticipantScope(participant);
+  assert.equal(privateStealResultWasSeen(scope), false, "a first authorized private result has not been retired");
+  const render = (viewerParticipant) => TestRenderer.create(React.createElement(CardAcquisitionSettlementResultLayer, {
+    roomCode, hidden: false, candidate, participant: viewerParticipant,
+  }), { createNodeMock });
+
+  let first;
+  act(() => { first = render(participant); });
+  const firstCard = first.root.findByProps({ "data-public-result-event-id": candidate.action.eventId });
+  assert.equal(firstCard.props["data-public-result-face"], "private");
+  assert.equal(firstCard.props["data-public-result-card-id"], privateAcquisitionCard.id,
+    "the authorized participant receives the exact private CardFace during the initial reveal");
+  assert.equal(first.root.findByProps({ "data-settlement-card-id": privateAcquisitionCard.id }).props["data-settlement-card-id"],
+    privateAcquisitionCard.id);
+  assert.match(first.root.findByProps({ className: "table-resolution-layer public-result-card-layer" }).props["aria-label"],
+    /The card was added to your Hand\./);
+
+  const formerOwner = acquisitionFixture({ roomCode, viewerId: "synthetic-former-owner", role: "FORMER_OWNER" }).participant;
+  let ownerView;
+  act(() => { ownerView = render(formerOwner); });
+  const ownerResult = ownerView.root.findByProps({ "data-public-result-event-id": candidate.action.eventId });
+  assert.equal(ownerResult.props["data-public-result-face"], "private");
+  assert.equal(ownerResult.props["data-public-result-card-id"], privateAcquisitionCard.id);
+  assert.match(ownerView.root.findByProps({ className: "table-resolution-layer public-result-card-layer" }).props["aria-label"],
+    /The card was taken from your Hand\./);
+  act(() => ownerView.unmount());
+
+  markPrivateStealResultSeen(scope);
+  assert.equal(privateStealResultWasSeen(scope), true);
+  act(() => first.unmount());
+  assert.ok(cancelledFrames.length > 0, "the first-visible tracker is cancelled on unmount");
+
+  let revisited;
+  act(() => { revisited = render(participant); });
+  const revisitedCard = revisited.root.findByProps({ "data-public-result-event-id": candidate.action.eventId });
+  assert.equal(revisitedCard.props["data-public-result-face"], "anonymous-back");
+  assert.equal(revisitedCard.props["data-public-result-card-id"], undefined);
+  assert.equal(revisited.root.findAllByProps({ "data-settlement-card-id": privateAcquisitionCard.id }).length, 0,
+    "the historic private face is not replayed on remount");
+  assert.equal(revisited.root.findByProps({ className: "table-resolution-layer public-result-card-layer" }).props["aria-label"],
+    "Concealed Hand card result; identity hidden");
+  act(() => revisited.unmount());
+
+  let observer;
+  act(() => { observer = render(null); });
+  const observerCard = observer.root.findByProps({ "data-public-result-event-id": candidate.action.eventId });
+  assert.equal(observerCard.props["data-public-result-face"], "anonymous-back");
+  assert.equal(observerCard.props["data-public-result-card-id"], undefined);
+  assert.equal(observer.root.findAllByProps({ "data-settlement-card-id": privateAcquisitionCard.id }).length, 0,
+    "an unauthorized observer never receives the participant CardFace, even when the candidate carries the same private face");
+  assert.match(observer.root.findByProps({ className: "table-resolution-layer public-result-card-layer" }).props["aria-label"],
+    /A concealed Hand card was obtained/);
+  act(() => observer.unmount());
+}));
+
+test("visible Equipment acquisition keeps its public face independent of private participant projection", () => {
+  const { roomCode, candidate, participant } = acquisitionFixture({
+    viewerId: "synthetic-stale-participant", role: "TAKER", sourceZone: "equipment",
+  });
+  const markup = renderToStaticMarkup(React.createElement(CardAcquisitionSettlementResultLayer, {
+    roomCode, hidden: false, candidate, participant,
+  }));
+  assert.match(markup, /role="img" aria-label="Steal obtained Zhuge Crossbow from Synthetic Target"/);
+  assert.match(markup, /data-public-result-face="public"/);
+  assert.match(markup, /data-public-result-card-id="synthetic-public-equipment-face"/);
+  assert.match(markup, /data-settlement-card-id="synthetic-public-equipment-face"/);
+  assert.doesNotMatch(markup, /synthetic-private-acquisition-face/);
+  assert.equal(renderToStaticMarkup(React.createElement(CardAcquisitionSettlementResultLayer, {
+    roomCode, hidden: true, candidate, participant,
+  })), "", "the existing hide/revoke input continues to withhold the settlement view");
 });
