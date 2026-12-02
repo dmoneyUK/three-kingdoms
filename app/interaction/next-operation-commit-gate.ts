@@ -46,6 +46,27 @@ export type NextOperationJourneyReportRecord = Readonly<{
   arrived: boolean;
 }>;
 
+export type NextOperationJourneyActivationState = Readonly<{ identity: string; generation: number }>;
+export type NextOperationJourneyParkLedger = Readonly<{ scopeKey: string; claimKeys: ReadonlySet<string> }>;
+
+export function nextOperationJourneyActivationForIdentity(
+  current: NextOperationJourneyActivationState,
+  identity: string,
+): NextOperationJourneyActivationState {
+  return current.identity === identity
+    ? current
+    : { identity, generation: current.generation + 1 };
+}
+
+export function nextOperationJourneyParkLedgerForScope(
+  current: NextOperationJourneyParkLedger,
+  scopeKey: string,
+): NextOperationJourneyParkLedger {
+  return current.scopeKey === scopeKey
+    ? current
+    : { scopeKey, claimKeys: new Set<string>() };
+}
+
 type JourneyAction = Readonly<{
   key: string;
   rootEventId: string;

@@ -8,8 +8,10 @@ import {
   derivePublicForegroundArbitration,
   deriveNextOperationCommitGate,
   freshPublicCardJourneyEventIds,
+  nextOperationJourneyActivationForIdentity,
   nextOperationCommitExpectationMatches,
   nextOperationForegroundEventObligations,
+  nextOperationJourneyParkLedgerForScope,
   pendingNextOperationJourneyClaims,
   pendingNextOperationJourneyClaimsForAction,
   reconcileNextOperationJourneyReports,
@@ -186,6 +188,19 @@ test("journey claims are generation scoped and only exact live park reports comp
   const restartedReports = reconcileNextOperationJourneyReports({ existing: [], liveClaims: [secondA], retainedEventIds: new Set(), freshClaims: [secondA] });
   const staleAfterABA = completeNextOperationJourneyReport({ existing: restartedReports, currentClaims: [secondA], report: firstA, ownerAccepted: true });
   assert.equal(pendingNextOperationJourneyClaims({ currentClaims: [secondA], freshClaims: [secondA], reports: staleAfterABA }).length, 1);
+});
+
+test("journey activation and duplicate-park ledgers advance across A to B to A scopes", () => {
+  let activation = { identity: "A", generation: 1 };
+  activation = nextOperationJourneyActivationForIdentity(activation, "B");
+  activation = nextOperationJourneyActivationForIdentity(activation, "A");
+  assert.deepEqual(activation, { identity: "A", generation: 3 });
+
+  const existing = { scopeKey: "room-a/viewer-a/1", claimKeys: new Set(["claim-a"]) };
+  assert.equal(nextOperationJourneyParkLedgerForScope(existing, existing.scopeKey), existing);
+  const scoped = nextOperationJourneyParkLedgerForScope(existing, "room-b/viewer-a/1");
+  assert.deepEqual([...scoped.claimKeys], []);
+  assert.equal(scoped.scopeKey, "room-b/viewer-a/1");
 });
 
 test("zone journey arrival accepts only its exact fresh transition event", () => {

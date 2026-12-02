@@ -128,8 +128,10 @@ import {
   createNextOperationJourneyClaimsForAction,
   derivePublicForegroundArbitration,
   deriveNextOperationCommitGate,
+  nextOperationJourneyActivationForIdentity,
   nextOperationCommitExpectationMatches,
   nextOperationJourneyClaimMatches,
+  nextOperationJourneyParkLedgerForScope,
   nextOperationForegroundEventObligations,
   pendingNextOperationJourneyClaims,
   reconcileNextOperationJourneyReports,
@@ -2579,6 +2581,7 @@ export function InteractionStage({
   transitionKind = "NONE",
   resolvePlayerName,
   inspectPlayer = null,
+  deferCentralInspector = false,
   inspectPlayerCount = 0,
   judgementInFlight,
   equipmentArrivalPendingIds,
@@ -2588,12 +2591,13 @@ export function InteractionStage({
   transitionKind?: PresentationTransitionKind;
   resolvePlayerName: (playerId: string) => string | null | undefined;
   inspectPlayer?: LocalOpponentInspectionPresentation | null;
+  deferCentralInspector?: boolean;
   inspectPlayerCount?: number;
   judgementInFlight?: ReadonlySet<string>;
   equipmentArrivalPendingIds?: ReadonlySet<string>;
   nestedCardDetailDismissRef?: InspectorCardDetailDismissRef;
 }) {
-  if (inspectPlayer) {
+  if (inspectPlayer && !deferCentralInspector) {
     return <section className="interaction-stage interaction-stage-inspect-only" data-local-ui-mode="INSPECT" data-local-inspect-player-id={inspectPlayer.id}>
       <div className="opponent-inspection-layer">
         <div className="opponent-inspection-backdrop" aria-hidden="true" />
@@ -3143,6 +3147,165 @@ function publicCardDisplayDiscardH4Context(settlement: {
   } : {};
 }
 
+type PublicJourneyParkDiagnostic = Readonly<{
+  scopeKey: string;
+  result: "accepted" | "rejected";
+  reason: string;
+  ownerKind: string;
+  exactRetirementScheduled: boolean;
+  journeyReportAccepted: boolean;
+}>;
+
+type PaceDiagnosticAction = Readonly<{
+  rootEventId: string;
+  motion?: Readonly<{ type: string }> | null;
+  zoneTransition?: Readonly<{ eventId: string; claimId: string }> | null;
+}> | null;
+
+function paceBooleanAttribute(value: boolean): "true" | "false" {
+  return value ? "true" : "false";
+}
+
+function derivePaceJourneyDiagnostics(input: Readonly<{
+  scope: { roomCode: string; viewerId: string; sessionEpoch: number };
+  action: PaceDiagnosticAction;
+  pendingClaims: readonly NextOperationJourneyClaim[];
+  actionClaims: readonly NextOperationJourneyClaim[];
+  currentActionKind?: string | null;
+  selectedCardPresent: boolean;
+  activeEventId?: string | null;
+  queuedEventIds: readonly { id: string }[];
+  cursorEventId?: string | null;
+  obligations: readonly NextOperationPresentationObligation[];
+  seenEventIds: ReadonlySet<string>;
+  presentedEventIds: ReadonlySet<string>;
+  route: Readonly<{ kind: string; reason?: string }> | null;
+  targetPreviewRequested: boolean;
+  opponentInspectionRequested: boolean;
+  expandedOpponentRequested: boolean;
+  inspectorDeferred: boolean;
+  groupPreviewRequested: boolean;
+  targetCardPickerModal: boolean;
+  currentJourneyHasPriority: boolean;
+  rootActionTemporarilyBlocked: boolean;
+  blockerReason: string;
+  publicDisplayEnabled: boolean;
+  parkScopeKey: string;
+  park: PublicJourneyParkDiagnostic;
+}>): Readonly<{
+  dom: Readonly<Record<string, string>>;
+  trace: Readonly<Record<string, unknown>>;
+}> {
+  const claim = input.pendingClaims[0] ?? null;
+  const ownerEventId = claim?.eventId ?? input.action?.zoneTransition?.eventId ?? null;
+  const ownerObligations = ownerEventId
+    ? input.obligations.filter((obligation) => obligation.eventId === ownerEventId)
+    : [];
+  const ownerObligationKinds = [...new Set(ownerObligations.map((obligation) => obligation.kind))];
+  const currentScopeMatches = Boolean(claim && claim.roomCode === input.scope.roomCode
+    && claim.viewerId === input.scope.viewerId && claim.sessionEpoch === input.scope.sessionEpoch);
+  const ownerRootMatchesAction = Boolean(claim && input.action?.rootEventId === claim.rootEventId);
+  const ownerEventMatchesAction = Boolean(claim && input.actionClaims.some((candidate) => candidate.eventId === claim.eventId));
+  const ownerClaimMatchesAction = Boolean(claim
+    && input.actionClaims.some((candidate) => nextOperationJourneyClaimMatches(candidate, claim)));
+  const ownerGenerationMatchesAction = Boolean(claim
+    && input.actionClaims.some((candidate) => candidate.generation === claim.generation));
+  const activeEventMatches = Boolean(claim && input.activeEventId === claim.eventId);
+  const queuedEventMatches = Boolean(claim && input.queuedEventIds.some((event) => event.id === claim.eventId));
+  const cursorEventMatches = Boolean(claim && input.cursorEventId === claim.eventId);
+  const fresh = Boolean(claim);
+  const seen = Boolean(ownerEventId && input.seenEventIds.has(ownerEventId));
+  const retired = Boolean(ownerEventId && input.presentedEventIds.has(ownerEventId));
+  const routeStatus = input.route?.kind === "blocked-invalid-proof"
+    ? input.route.reason ?? input.route.kind : input.route?.kind ?? "none";
+  const inspectorRequested = input.opponentInspectionRequested || input.expandedOpponentRequested;
+  const inspectorMounted = inspectorRequested && !input.inspectorDeferred;
+  const parkIsCurrent = input.park.scopeKey === input.parkScopeKey;
+  const parkResult = parkIsCurrent ? input.park.result : "none";
+  const parkReason = parkIsCurrent ? input.park.reason : "none";
+  const parkOwnerKind = parkIsCurrent ? input.park.ownerKind : "none";
+  const exactRetirementScheduled = Boolean(parkIsCurrent && input.park.exactRetirementScheduled);
+  const journeyReportAccepted = Boolean(parkIsCurrent && input.park.journeyReportAccepted);
+
+  return {
+    dom: {
+      currentActionKind: input.currentActionKind ?? "none",
+      ownerMotion: input.action?.motion?.type ?? "none",
+      ownerClaimPresent: paceBooleanAttribute(Boolean(input.action?.zoneTransition)),
+      pendingJourneyCount: String(input.pendingClaims.length),
+      pendingObligationCount: String(input.obligations.length),
+      ownerObligationKinds: ownerObligationKinds.join("|") || "none",
+      ownerCurrentScope: paceBooleanAttribute(currentScopeMatches),
+      ownerRootMatch: paceBooleanAttribute(ownerRootMatchesAction),
+      ownerEventMatch: paceBooleanAttribute(ownerEventMatchesAction),
+      ownerClaimMatch: paceBooleanAttribute(ownerClaimMatchesAction),
+      ownerGenerationMatch: paceBooleanAttribute(ownerGenerationMatchesAction),
+      ownerActiveEventMatch: paceBooleanAttribute(activeEventMatches),
+      ownerQueueEventMatch: paceBooleanAttribute(queuedEventMatches),
+      ownerCursorEventMatch: paceBooleanAttribute(cursorEventMatches),
+      ownerFresh: paceBooleanAttribute(fresh),
+      ownerSeen: paceBooleanAttribute(seen),
+      ownerRetired: paceBooleanAttribute(retired || exactRetirementScheduled),
+      ownerRouteResult: routeStatus,
+      targetPreviewRequested: paceBooleanAttribute(input.targetPreviewRequested),
+      inspectorRequested: paceBooleanAttribute(inspectorRequested),
+      inspectorDeferred: paceBooleanAttribute(input.inspectorDeferred),
+      inspectorMounted: paceBooleanAttribute(inspectorMounted),
+      expandedOpponentRequested: paceBooleanAttribute(input.expandedOpponentRequested),
+      groupPreviewRequested: paceBooleanAttribute(input.groupPreviewRequested),
+      targetCardPickerModal: paceBooleanAttribute(input.targetCardPickerModal),
+      foregroundPriority: paceBooleanAttribute(input.currentJourneyHasPriority),
+      rootBlocked: paceBooleanAttribute(input.rootActionTemporarilyBlocked),
+      rootBlockReason: input.blockerReason,
+      publicDisplayEnabled: paceBooleanAttribute(input.publicDisplayEnabled),
+      eventReadPending: paceBooleanAttribute(ownerObligations.some((obligation) => obligation.kind === "event-read")),
+      journeyArrivalPending: paceBooleanAttribute(ownerObligations.some((obligation) => obligation.kind === "journey-arrival")),
+      lastParkResult: parkResult,
+      lastParkReason: parkReason,
+      lastParkOwner: parkOwnerKind,
+      lastParkRetired: paceBooleanAttribute(exactRetirementScheduled),
+      lastJourneyReportAccepted: paceBooleanAttribute(journeyReportAccepted),
+    },
+    trace: {
+      pendingJourneyClaimCount: input.pendingClaims.length,
+      pendingObligationCount: input.obligations.length,
+      pendingOwnerObligationKinds: ownerObligationKinds,
+      selectedActionKind: input.currentActionKind ?? "none",
+      selectedCardPresent: input.selectedCardPresent,
+      motion: input.action?.motion?.type ?? "none",
+      claimPresent: Boolean(input.action?.zoneTransition),
+      currentScopeMatches,
+      ownerRootMatchesAction,
+      ownerEventMatchesAction,
+      ownerClaimMatchesAction,
+      ownerGenerationMatchesAction,
+      activeEventMatches,
+      queuedEventMatches,
+      cursorEventMatches,
+      fresh,
+      seen,
+      retired,
+      routeStatus,
+      targetPreviewRequested: input.targetPreviewRequested,
+      inspectorRequested,
+      inspectorDeferred: input.inspectorDeferred,
+      inspectorMounted,
+      expandedOpponentRequested: input.expandedOpponentRequested,
+      groupPreviewRequested: input.groupPreviewRequested,
+      targetCardPickerModal: input.targetCardPickerModal,
+      currentJourneyHasPriority: input.currentJourneyHasPriority,
+      rootActionTemporarilyBlocked: input.rootActionTemporarilyBlocked,
+      blockerReason: input.blockerReason,
+      publicDisplayEnabled: input.publicDisplayEnabled,
+      lastParkResult: parkResult,
+      lastParkReason: parkReason,
+      lastParkOwner: parkOwnerKind,
+      exactRetirementScheduled,
+      journeyReportAccepted,
+    },
+  };
+}
+
 export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentationView, busy, busyAction = null, error, onAction, onRefreshRoom, onLeave, onPublicCounterReadVisible, onSwitchTestViewer = async () => undefined }: { room: Room; roomSessionStore: RoomSessionStore<Room>; sessionEpoch?: number; presentationView?: PresentationClientView; busy: boolean; busyAction?: string | null; error: string; onAction: (action: GameplayAction, extra?: Record<string, unknown>) => Promise<boolean>; onRefreshRoom: () => Promise<Room | false>; onLeave: () => void; onPublicCounterReadVisible: (identity: string, durationMs?: number, renew?: boolean) => void; onSwitchTestViewer?: (playerId: string) => Promise<void> }) {
   const currentDecision = useRoomSessionSelector(roomSessionStore, selectRoomSessionDecision, sameRoomSessionDecision);
   const nextOperationCommitExpectation: NextOperationCommitExpectation = {
@@ -3165,14 +3328,9 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const currentNextOperationJourneyClaimsRef = useRef<NextOperationJourneyClaim[]>([]);
   const publicCardJourneyActivationRef = useRef({ identity: "", generation: 0 });
   const completedPublicJourneyParkClaimsRef = useRef({ scopeKey: "", claimKeys: new Set<string>() });
-  const [publicJourneyParkDiagnostic, setPublicJourneyParkDiagnostic] = useState<{
-    scopeKey: string;
-    result: "accepted" | "rejected";
-    reason: string;
-    ownerKind: string;
-    exactRetirementScheduled: boolean;
-    journeyReportAccepted: boolean;
-  }>({ scopeKey: "", result: "rejected", reason: "not-yet-reported", ownerKind: "none", exactRetirementScheduled: false, journeyReportAccepted: false });
+  const [publicJourneyParkDiagnostic, setPublicJourneyParkDiagnostic] = useState<PublicJourneyParkDiagnostic>(
+    { scopeKey: "", result: "rejected", reason: "not-yet-reported", ownerKind: "none", exactRetirementScheduled: false, journeyReportAccepted: false },
+  );
   const [nextOperationJourneyReports, setNextOperationJourneyReports] = useState<NextOperationJourneyReportRecord[]>([]);
   const runNextOperationCommit = useCallback(async (
     action: NextOperationCommitAction,
@@ -9272,17 +9430,14 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     ? publicCardJourneyOwnershipIdentity(publicCardDisplayAction, room.code)
     : "";
   const publicCardJourneyActivationIdentity = JSON.stringify([room.code, room.meId, sessionEpoch, publicCardDisplayOwnershipIdentity]);
-  if (publicCardJourneyActivationRef.current.identity !== publicCardJourneyActivationIdentity) {
-    publicCardJourneyActivationRef.current = {
-      identity: publicCardJourneyActivationIdentity,
-      generation: publicCardJourneyActivationRef.current.generation + 1,
-    };
-  }
+  publicCardJourneyActivationRef.current = nextOperationJourneyActivationForIdentity(
+    publicCardJourneyActivationRef.current, publicCardJourneyActivationIdentity,
+  );
   const publicCardJourneyActivationGeneration = String(publicCardJourneyActivationRef.current.generation);
   const publicJourneyParkScopeKey = JSON.stringify([room.code, room.meId, sessionEpoch]);
-  if (completedPublicJourneyParkClaimsRef.current.scopeKey !== publicJourneyParkScopeKey) {
-    completedPublicJourneyParkClaimsRef.current = { scopeKey: publicJourneyParkScopeKey, claimKeys: new Set() };
-  }
+  completedPublicJourneyParkClaimsRef.current = nextOperationJourneyParkLedgerForScope(
+    completedPublicJourneyParkClaimsRef.current, publicJourneyParkScopeKey,
+  );
   const publicCardDisplayOwnershipScopeGeneration = publicCardDisplayAction
     ? [publicCardDisplayOwnershipIdentity, publicCardDisplayAction.motion?.scopeKey ?? publicCardDisplayAction.rootEventId, room.meId].join("\u001f")
     : "";
@@ -9422,8 +9577,6 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     groupScopePreviewActive: groupScopePreview.active,
   });
   const rootActionTemporarilyBlocked = publicForegroundArbitration.rootActionTemporarilyBlocked;
-  const foregroundOpponentInspectionPresentation = publicForegroundArbitration.deferCentralInspector
-    ? null : opponentInspectionPresentation;
   const retainPublicCardHistoryDuringInspection = Boolean((opponentInspectionPresentation || expandedOpponentId)
     && !targetPreviewPresentation
     && !(targetCardPickerInModal && !skillEffectActionCandidate)
@@ -9664,15 +9817,6 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     action: publicCardDisplayAction,
     activationGeneration: publicCardJourneyActivationGeneration,
   }), [publicCardDisplayAction, publicCardJourneyActivationGeneration, room.code, room.meId, sessionEpoch]);
-  const paceCurrentJourneyClaim = publicForegroundArbitration.pendingJourneyClaims[0] ?? null;
-  const paceJourneyClaimMatchesAction = Boolean(paceCurrentJourneyClaim
-    && nextOperationJourneyClaims.some((claim) => nextOperationJourneyClaimMatches(claim, paceCurrentJourneyClaim)));
-  const paceJourneyRootMatchesAction = Boolean(paceCurrentJourneyClaim
-    && publicCardDisplayAction?.rootEventId === paceCurrentJourneyClaim.rootEventId);
-  const paceJourneyEventMatchesAction = Boolean(paceCurrentJourneyClaim
-    && nextOperationJourneyClaims.some((claim) => claim.eventId === paceCurrentJourneyClaim.eventId));
-  const paceJourneyGenerationMatchesAction = Boolean(paceCurrentJourneyClaim
-    && nextOperationJourneyClaims.some((claim) => claim.generation === paceCurrentJourneyClaim.generation));
   const nextOperationJourneyClaimsKey = JSON.stringify(nextOperationJourneyClaims);
   const retainedJourneyEventIds = new Set(publicCardJourneyEventIds);
   currentNextOperationJourneyClaimsRef.current = nextOperationJourneyClaims;
@@ -9799,16 +9943,33 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     ...nextOperationJourneyObligations,
     ...nextOperationHoldObligations,
   ];
-  const paceOwnerEventId = paceCurrentJourneyClaim?.eventId ?? publicCardDisplayAction?.zoneTransition?.eventId ?? null;
-  const paceOwnerObligations = paceOwnerEventId
-    ? nextOperationPresentationObligations.filter((obligation) => obligation.eventId === paceOwnerEventId)
-    : [];
-  const paceParkDiagnosticIsCurrent = publicJourneyParkDiagnostic.scopeKey === JSON.stringify([room.code, room.meId, sessionEpoch]);
-  const paceParkResult = paceParkDiagnosticIsCurrent ? publicJourneyParkDiagnostic.result : "none";
-  const paceParkReason = paceParkDiagnosticIsCurrent ? publicJourneyParkDiagnostic.reason : "none";
-  const paceParkOwnerKind = paceParkDiagnosticIsCurrent ? publicJourneyParkDiagnostic.ownerKind : "none";
-  const paceExactRetirementScheduled = Boolean(paceParkDiagnosticIsCurrent && publicJourneyParkDiagnostic.exactRetirementScheduled);
-  const paceJourneyReportAccepted = Boolean(paceParkDiagnosticIsCurrent && publicJourneyParkDiagnostic.journeyReportAccepted);
+  const paceJourneyDiagnostics = derivePaceJourneyDiagnostics({
+    scope: { roomCode: room.code, viewerId: room.meId, sessionEpoch },
+    action: publicCardDisplayAction,
+    pendingClaims: publicForegroundArbitration.pendingJourneyClaims,
+    actionClaims: nextOperationJourneyClaims,
+    currentActionKind: room.currentAction?.kind,
+    selectedCardPresent: Boolean(selected),
+    activeEventId: activeEvent?.id,
+    queuedEventIds: eventQueue,
+    cursorEventId: publicH4PresentationCursor?.id,
+    obligations: nextOperationPresentationObligations,
+    seenEventIds: publicCardJourneySeenEventIds,
+    presentedEventIds,
+    route: activeEquipmentTransitionRoute,
+    targetPreviewRequested: Boolean(targetPreviewPresentation),
+    opponentInspectionRequested: Boolean(opponentInspectionPresentation),
+    expandedOpponentRequested: Boolean(expandedOpponentId),
+    inspectorDeferred: publicForegroundArbitration.deferCentralInspector,
+    groupPreviewRequested: groupScopePreview.active,
+    targetCardPickerModal: targetCardPickerInModal,
+    currentJourneyHasPriority: publicForegroundArbitration.currentJourneyHasPriority,
+    rootActionTemporarilyBlocked,
+    blockerReason: publicForegroundArbitration.blockerReason,
+    publicDisplayEnabled: publicCardDisplayEnabled,
+    parkScopeKey: publicJourneyParkScopeKey,
+    park: publicJourneyParkDiagnostic,
+  });
   const nextOperationGateRuntime = {
     expectation: nextOperationCommitExpectation,
     networkBusy: busy,
@@ -10814,46 +10975,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
         expandedOpponent: expandedOpponentId !== null,
         groupScopePreview: groupScopePreview.active,
       },
-      foregroundArbitration: {
-        pendingJourneyClaimCount: publicForegroundArbitration.pendingJourneyClaims.length,
-        pendingObligationCount: nextOperationPresentationObligations.length,
-        pendingOwnerObligationKinds: [...new Set(paceOwnerObligations.map((obligation) => obligation.kind))],
-        selectedActionKind: room.currentAction?.kind ?? "none",
-        selectedCardPresent: Boolean(selected),
-        motion: publicCardDisplayAction?.motion?.type ?? "none",
-        claimPresent: Boolean(publicCardDisplayAction?.zoneTransition),
-        currentScopeMatches: paceCurrentJourneyClaim?.roomCode === room.code
-          && paceCurrentJourneyClaim.viewerId === room.meId
-          && paceCurrentJourneyClaim.sessionEpoch === sessionEpoch,
-        ownerRootMatchesAction: paceJourneyRootMatchesAction,
-        ownerEventMatchesAction: paceJourneyEventMatchesAction,
-        ownerClaimMatchesAction: paceJourneyClaimMatchesAction,
-        ownerGenerationMatchesAction: paceJourneyGenerationMatchesAction,
-        activeEventMatches: Boolean(paceCurrentJourneyClaim && activeEvent?.id === paceCurrentJourneyClaim.eventId),
-        queuedEventMatches: Boolean(paceCurrentJourneyClaim && eventQueue.some((event) => event.id === paceCurrentJourneyClaim.eventId)),
-        cursorEventMatches: Boolean(paceCurrentJourneyClaim && publicH4PresentationCursor?.id === paceCurrentJourneyClaim.eventId),
-        fresh: Boolean(paceCurrentJourneyClaim),
-        seen: Boolean(paceOwnerEventId && publicCardJourneySeenEventIds.has(paceOwnerEventId)),
-        retired: Boolean(paceOwnerEventId && presentedEventIds.has(paceOwnerEventId)),
-        routeStatus: activeEquipmentTransitionRoute?.kind === "blocked-invalid-proof" ? activeEquipmentTransitionRoute.reason
-          : activeEquipmentTransitionRoute?.kind ?? "none",
-        targetPreviewRequested: Boolean(targetPreviewPresentation),
-        inspectorRequested: Boolean(opponentInspectionPresentation || expandedOpponentId),
-        inspectorDeferred: publicForegroundArbitration.deferCentralInspector,
-        inspectorMounted: Boolean(foregroundOpponentInspectionPresentation),
-        expandedOpponentRequested: Boolean(expandedOpponentId),
-        groupPreviewRequested: groupScopePreview.active,
-        targetCardPickerModal: targetCardPickerInModal,
-        currentJourneyHasPriority: publicForegroundArbitration.currentJourneyHasPriority,
-        rootActionTemporarilyBlocked,
-        blockerReason: publicForegroundArbitration.blockerReason,
-        publicDisplayEnabled: publicCardDisplayEnabled,
-        lastParkResult: paceParkResult,
-        lastParkReason: paceParkReason,
-        lastParkOwner: paceParkOwnerKind,
-        exactRetirementScheduled: paceExactRetirementScheduled,
-        journeyReportAccepted: paceJourneyReportAccepted,
-      },
+      foregroundArbitration: paceJourneyDiagnostics.trace,
     },
     hold: {
       eventId: activeAttackDodgeSettlement?.eventId ?? null,
@@ -11688,45 +11810,45 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       data-public-stage-layout-scope={publicCardDisplayAction?.rootEventId ?? undefined}
       data-public-card-journey-ownership-ready={publicCardJourneyOwnershipReady ? "true" : "false"}
       data-public-card-owned-history-count={publicDisplayOwnedResponseHistory.length}
-      data-pace-current-action-kind={room.currentAction?.kind ?? "none"}
-      data-pace-owner-motion={publicCardDisplayAction?.motion?.type ?? "none"}
-      data-pace-owner-claim-present={publicCardDisplayAction?.zoneTransition ? "true" : "false"}
-      data-pace-pending-journey-count={publicForegroundArbitration.pendingJourneyClaims.length}
-      data-pace-pending-obligation-count={nextOperationPresentationObligations.length}
-      data-pace-owner-obligation-kinds={[...new Set(paceOwnerObligations.map((obligation) => obligation.kind))].join("|") || "none"}
-      data-pace-owner-current-scope={paceCurrentJourneyClaim?.roomCode === room.code && paceCurrentJourneyClaim.viewerId === room.meId && paceCurrentJourneyClaim.sessionEpoch === sessionEpoch ? "true" : "false"}
-      data-pace-owner-root-match={paceJourneyRootMatchesAction ? "true" : "false"}
-      data-pace-owner-event-match={paceJourneyEventMatchesAction ? "true" : "false"}
-      data-pace-owner-claim-match={paceJourneyClaimMatchesAction ? "true" : "false"}
-      data-pace-owner-generation-match={paceJourneyGenerationMatchesAction ? "true" : "false"}
-      data-pace-owner-active-event-match={paceCurrentJourneyClaim && activeEvent?.id === paceCurrentJourneyClaim.eventId ? "true" : "false"}
-      data-pace-owner-queue-event-match={paceCurrentJourneyClaim && eventQueue.some((event) => event.id === paceCurrentJourneyClaim.eventId) ? "true" : "false"}
-      data-pace-owner-cursor-event-match={paceCurrentJourneyClaim && publicH4PresentationCursor?.id === paceCurrentJourneyClaim.eventId ? "true" : "false"}
-      data-pace-owner-fresh={paceCurrentJourneyClaim ? "true" : "false"}
-      data-pace-owner-seen={paceOwnerEventId && publicCardJourneySeenEventIds.has(paceOwnerEventId) ? "true" : "false"}
-      data-pace-owner-retired={paceOwnerEventId && presentedEventIds.has(paceOwnerEventId) || paceExactRetirementScheduled ? "true" : "false"}
-      data-pace-owner-route-result={activeEquipmentTransitionRoute?.kind === "blocked-invalid-proof" ? activeEquipmentTransitionRoute.reason : activeEquipmentTransitionRoute?.kind ?? "none"}
-      data-pace-target-preview-requested={targetPreviewPresentation ? "true" : "false"}
-      data-pace-inspector-requested={opponentInspectionPresentation || expandedOpponentId ? "true" : "false"}
-      data-pace-inspector-deferred={publicForegroundArbitration.deferCentralInspector ? "true" : "false"}
-      data-pace-inspector-mounted={foregroundOpponentInspectionPresentation ? "true" : "false"}
-      data-pace-expanded-opponent-requested={expandedOpponentId ? "true" : "false"}
-      data-pace-group-preview-requested={groupScopePreview.active ? "true" : "false"}
-      data-pace-target-card-picker-modal={targetCardPickerInModal ? "true" : "false"}
-      data-pace-foreground-priority={publicForegroundArbitration.currentJourneyHasPriority ? "true" : "false"}
-      data-pace-root-blocked={rootActionTemporarilyBlocked ? "true" : "false"}
-      data-pace-root-block-reason={publicForegroundArbitration.blockerReason}
-      data-pace-public-display-enabled={publicCardDisplayEnabled ? "true" : "false"}
-      data-pace-event-read-pending={paceOwnerObligations.some((obligation) => obligation.kind === "event-read") ? "true" : "false"}
-      data-pace-journey-arrival-pending={paceOwnerObligations.some((obligation) => obligation.kind === "journey-arrival") ? "true" : "false"}
-      data-pace-last-park-result={paceParkResult}
-      data-pace-last-park-reason={paceParkReason}
-      data-pace-last-park-owner={paceParkOwnerKind}
-      data-pace-last-park-retired={paceExactRetirementScheduled ? "true" : "false"}
-      data-pace-last-journey-report-accepted={paceJourneyReportAccepted ? "true" : "false"}
+      data-pace-current-action-kind={paceJourneyDiagnostics.dom.currentActionKind}
+      data-pace-owner-motion={paceJourneyDiagnostics.dom.ownerMotion}
+      data-pace-owner-claim-present={paceJourneyDiagnostics.dom.ownerClaimPresent}
+      data-pace-pending-journey-count={paceJourneyDiagnostics.dom.pendingJourneyCount}
+      data-pace-pending-obligation-count={paceJourneyDiagnostics.dom.pendingObligationCount}
+      data-pace-owner-obligation-kinds={paceJourneyDiagnostics.dom.ownerObligationKinds}
+      data-pace-owner-current-scope={paceJourneyDiagnostics.dom.ownerCurrentScope}
+      data-pace-owner-root-match={paceJourneyDiagnostics.dom.ownerRootMatch}
+      data-pace-owner-event-match={paceJourneyDiagnostics.dom.ownerEventMatch}
+      data-pace-owner-claim-match={paceJourneyDiagnostics.dom.ownerClaimMatch}
+      data-pace-owner-generation-match={paceJourneyDiagnostics.dom.ownerGenerationMatch}
+      data-pace-owner-active-event-match={paceJourneyDiagnostics.dom.ownerActiveEventMatch}
+      data-pace-owner-queue-event-match={paceJourneyDiagnostics.dom.ownerQueueEventMatch}
+      data-pace-owner-cursor-event-match={paceJourneyDiagnostics.dom.ownerCursorEventMatch}
+      data-pace-owner-fresh={paceJourneyDiagnostics.dom.ownerFresh}
+      data-pace-owner-seen={paceJourneyDiagnostics.dom.ownerSeen}
+      data-pace-owner-retired={paceJourneyDiagnostics.dom.ownerRetired}
+      data-pace-owner-route-result={paceJourneyDiagnostics.dom.ownerRouteResult}
+      data-pace-target-preview-requested={paceJourneyDiagnostics.dom.targetPreviewRequested}
+      data-pace-inspector-requested={paceJourneyDiagnostics.dom.inspectorRequested}
+      data-pace-inspector-deferred={paceJourneyDiagnostics.dom.inspectorDeferred}
+      data-pace-inspector-mounted={paceJourneyDiagnostics.dom.inspectorMounted}
+      data-pace-expanded-opponent-requested={paceJourneyDiagnostics.dom.expandedOpponentRequested}
+      data-pace-group-preview-requested={paceJourneyDiagnostics.dom.groupPreviewRequested}
+      data-pace-target-card-picker-modal={paceJourneyDiagnostics.dom.targetCardPickerModal}
+      data-pace-foreground-priority={paceJourneyDiagnostics.dom.foregroundPriority}
+      data-pace-root-blocked={paceJourneyDiagnostics.dom.rootBlocked}
+      data-pace-root-block-reason={paceJourneyDiagnostics.dom.rootBlockReason}
+      data-pace-public-display-enabled={paceJourneyDiagnostics.dom.publicDisplayEnabled}
+      data-pace-event-read-pending={paceJourneyDiagnostics.dom.eventReadPending}
+      data-pace-journey-arrival-pending={paceJourneyDiagnostics.dom.journeyArrivalPending}
+      data-pace-last-park-result={paceJourneyDiagnostics.dom.lastParkResult}
+      data-pace-last-park-reason={paceJourneyDiagnostics.dom.lastParkReason}
+      data-pace-last-park-owner={paceJourneyDiagnostics.dom.lastParkOwner}
+      data-pace-last-park-retired={paceJourneyDiagnostics.dom.lastParkRetired}
+      data-pace-last-journey-report-accepted={paceJourneyDiagnostics.dom.lastJourneyReportAccepted}
       style={mobileSeatRingLayoutStyle}
     >
-      <div className="interaction-safe-zone"><InteractionStage view={clientPresentation} transitionKind={presentationTransition.kind} resolvePlayerName={(playerId) => room.players.find((player) => player.id === playerId)?.name ?? null} inspectPlayer={foregroundOpponentInspectionPresentation} inspectPlayerCount={room.players.length} judgementInFlight={judgementInFlight} equipmentArrivalPendingIds={pendingEquipmentArrivalCardIds} nestedCardDetailDismissRef={nestedInspectorCardDetailDismissRef} /><StageSystemCluster
+      <div className="interaction-safe-zone"><InteractionStage view={clientPresentation} transitionKind={presentationTransition.kind} resolvePlayerName={(playerId) => room.players.find((player) => player.id === playerId)?.name ?? null} inspectPlayer={opponentInspectionPresentation} deferCentralInspector={publicForegroundArbitration.deferCentralInspector} inspectPlayerCount={room.players.length} judgementInFlight={judgementInFlight} equipmentArrivalPendingIds={pendingEquipmentArrivalCardIds} nestedCardDetailDismissRef={nestedInspectorCardDetailDismissRef} /><StageSystemCluster
         publicResponseTimerPending={seatCountdown?.kind === "response"}
         responseTimer={seatCountdown?.kind === "response"
           ? <Countdown key={seatCountdown.key} visibleAt={room.phase === "response" ? room.responseCountdownVisibleAt : 0} durationMs={seatCountdown.durationMs} deadline={seatCountdown.deadline} label={seatCountdown.label} responseTimer />
