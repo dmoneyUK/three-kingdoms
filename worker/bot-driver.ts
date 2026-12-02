@@ -18,6 +18,7 @@ import {
   type BotContinuationDelivery,
   type BotContinuationTransport,
 } from "./bot-continuation-transport";
+import type { BotProgressRecovery, BotRoomWakeTransport } from "./bot-progress";
 
 type BotStepInput = {
   code: string;
@@ -48,8 +49,12 @@ type SchedulerOptions = {
   maxStepsPerWakeup?: number;
   roomCode?: string;
   captureRuntimeCounters?: boolean;
-  /** Injected only by a future Queue consumer/local transport; no binding is provisioned here. */
+  /** Queue consumer/local continuation transport. */
   continuationTransport?: BotContinuationTransport;
+  /** Independent room alarm armed before a canonical D1 mutation. */
+  continuationRecovery?: BotProgressRecovery;
+  /** Queue wake for canonical timer checkpoints with no eligible Bot actor. */
+  roomWakeTransport?: BotRoomWakeTransport;
   delivery?: BotContinuationDelivery;
   clock?: () => number;
   random?: () => number;
@@ -57,7 +62,12 @@ type SchedulerOptions = {
 type BotDispatchResult = BotActionOutcome;
 
 const MAX_ATTEMPTS = 3;
-const MAX_ROOM_ACTIONS = 200;
+// This is a cumulative per-room safety budget, not the Queue scheduler step
+// allowance. Each Queue delivery still executes exactly one canonical action;
+// D69's Staging evidence showed 200 decisions could be consumed by a live
+// match before a legal terminal result, so the compatible Staging migration
+// raises only this bounded room budget to 400.
+const MAX_ROOM_ACTIONS = 400;
 const ROOM_LEASE_MS = 60_000;
 const WORK_LEASE_MS = 60_000;
 const MAX_ROOMS_PER_WAKEUP = 8;
@@ -258,6 +268,8 @@ export async function runBotScheduler(
   const clock = options.clock ?? (() => Date.now());
   const random = options.random ?? Math.random;
   const continuationTransport = options.continuationTransport;
+  const continuationRecovery = options.continuationRecovery;
+  const roomWakeTransport = options.roomWakeTransport;
   const delivery = options.delivery;
   const now = clock();
   // Use an empty sentinel instead of a nullable bind for the unscoped Cron
@@ -400,6 +412,29 @@ export async function runBotScheduler(
         if ((claimed.meta.changes ?? 0) <= 0) break;
         summary.steps++;
 
+        // Queue publication cannot be part of the D1 transaction. Arm the
+        // room Durable Object before entering the canonical action so a Worker
+        // dying after the game commit still has an independent at-least-once
+        // wake. The sampled deadline is installed after the next snapshot.
+        if (continuationRecovery) {
+          try {
+            await continuationRecovery.arm(candidate.code, clock() + 2_000);
+          } catch {
+            const retryAt = clock();
+            const attempts = work.attempts + 1;
+            const nextStatus: BotWorkStatus = attempts >= MAX_ATTEMPTS ? "failed" : "pending";
+            const updated = await db.prepare(`UPDATE bot_work SET status = ?, available_at = ?, error_code = 'dispatch_error',
+              lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
+              .bind(nextStatus, retryAt + (attempts === 1 ? 1_000 : 5_000), retryAt, work.decision_id, decisionLeaseToken).run();
+            if ((updated.meta.changes ?? 0) > 0) {
+              if (nextStatus === "failed") summary.failed++;
+              else summary.retries++;
+              logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", nextStatus, "dispatch_error", attempts);
+            }
+            break;
+          }
+        }
+
         const dispatchStartedAt = clock();
         const runtimeCounters = options.captureRuntimeCounters ? createBotRuntimeCounters() : undefined;
         let actionOutcome: BotActionOutcome;
@@ -444,6 +479,7 @@ export async function runBotScheduler(
             summary.failed++;
             logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "failed", "dispatch_rejected", work.attempts + 1, clock() - dispatchStartedAt);
           }
+          if (continuationRecovery) await continuationRecovery.clear(candidate.code).catch(() => {});
           break;
         }
         if (actionOutcome.kind === "unsupported") {
@@ -454,6 +490,7 @@ export async function runBotScheduler(
             summary.unsupported++;
             logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "unsupported", "unsupported_bot_decision", work.attempts + 1, clock() - dispatchStartedAt);
           }
+          if (continuationRecovery) await continuationRecovery.clear(candidate.code).catch(() => {});
           break;
         }
         if (actionOutcome.kind === "waiting_for_human") {
@@ -461,6 +498,7 @@ export async function runBotScheduler(
             lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
             .bind(clock(), work.decision_id, decisionLeaseToken).run();
           summary.waitingForHuman++;
+          if (continuationRecovery) await continuationRecovery.clear(candidate.code).catch(() => {});
           break;
         }
         if (actionOutcome.kind === "stale") {
@@ -471,6 +509,7 @@ export async function runBotScheduler(
             summary.stale++;
             logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "stale", "revision_changed", work.attempts + 1, clock() - dispatchStartedAt);
           }
+          if (continuationRecovery) await continuationRecovery.clear(candidate.code).catch(() => {});
           break;
         }
         if (actionOutcome.kind === "failed" && actionOutcome.retryable) {
@@ -486,6 +525,7 @@ export async function runBotScheduler(
             else summary.failed++;
             logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", nextStatus, "dispatch_error", attempts, clock() - dispatchStartedAt);
           }
+          if (continuationRecovery && !retry) await continuationRecovery.clear(candidate.code).catch(() => {});
           break;
         }
         if (actionOutcome.kind !== "committed" || actionOutcome.commitProof.roomId !== candidate.id
@@ -499,6 +539,7 @@ export async function runBotScheduler(
             summary.failed++;
             logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "failed", "dispatch_rejected", work.attempts + 1, clock() - dispatchStartedAt);
           }
+          if (continuationRecovery) await continuationRecovery.clear(candidate.code).catch(() => {});
           break;
         }
 
@@ -507,7 +548,12 @@ export async function runBotScheduler(
           const next = await botControllerSnapshot(candidate.code, false);
           const nextBotId = next?.eligibleBotIds[0] ?? null;
           const nextRevision = next?.actionRevision ?? null;
-          if (next && nextBotId && nextRevision && nextRevision !== room.actionRevision) {
+          // A shared response window may keep the same room revision while
+          // moving its authoritative responder to another Bot. Actor identity
+          // is therefore part of the handoff fence; revision-only checks would
+          // strand the window after the first Pass.
+          if (next && nextBotId && nextRevision
+            && (nextRevision !== room.actionRevision || nextBotId !== actorId)) {
             const availableAt = clock() + sampleBotDelayMs(next.pacingKind, random);
             const nextEvent = createBotContinuationEvent({
               roomId: candidate.id,
@@ -519,8 +565,13 @@ export async function runBotScheduler(
               pacingKind: next.pacingKind,
             });
             try {
+              // Arm the sampled deadline before publishing. If the Worker
+              // dies between the canonical D1 commit and Queue acceptance,
+              // the pre-armed room alarm still emits a recovery wake.
+              if (continuationRecovery) await continuationRecovery.arm(candidate.code, availableAt);
               const handoff = await persistAndPublishBotContinuation(db, nextEvent, continuationTransport);
               if (handoff.status === "missing") throw new Error("bot_continuation_durable_row_missing");
+              if (continuationRecovery) await continuationRecovery.clear(candidate.code).catch(() => {});
             } catch {
               // The canonical action is already committed. Keep this delivery
               // claimed until a Queue redelivery can retry the handoff; never
@@ -533,7 +584,31 @@ export async function runBotScheduler(
                 attempts: work.attempts + 1,
               });
             }
+          } else if (next?.wakeAt && next.wakeAt > clock() && roomWakeTransport) {
+            // A canonical commit can leave a timer-only checkpoint (for
+            // example the final Bumper Harvest hold or a shared response
+            // deadline) with no currently eligible Bot. Publish a room wake
+            // so the Queue consumer re-enters the canonical expiry path.
+            try {
+              if (continuationRecovery) await continuationRecovery.arm(candidate.code, next.wakeAt);
+              await roomWakeTransport.publish(candidate.code, next.wakeAt);
+              if (continuationRecovery) await continuationRecovery.clear(candidate.code).catch(() => {});
+            } catch {
+              handoffFailed = true;
+              emitBotDiagnostic(diagnostics, {
+                event: "bot_handoff_failure",
+                roomCode: candidate.code,
+                decisionId: work.decision_id,
+                attempts: work.attempts + 1,
+              });
+            }
+          } else if (continuationRecovery) {
+            await continuationRecovery.clear(candidate.code).catch(() => {});
           }
+        } else if (continuationRecovery) {
+          // The room is now human-owned or terminal; remove the fallback wake
+          // before acknowledging the completed Bot decision.
+          await continuationRecovery.clear(candidate.code).catch(() => {});
         }
         if (handoffFailed) {
           summary.retries++;

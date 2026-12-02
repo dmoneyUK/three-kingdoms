@@ -33,6 +33,37 @@
           "migrations_dir": "drizzle"
         }
       ],
+      "queues": {
+        "producers": [
+          {
+            "binding": "BOT_CONTINUATIONS",
+            "queue": "three-kingdoms-ai-staging-bot-progress"
+          }
+        ],
+        "consumers": [
+          {
+            "queue": "three-kingdoms-ai-staging-bot-progress",
+            "max_batch_size": 1,
+            "max_batch_timeout": 1,
+            "max_retries": 10,
+            "dead_letter_queue": "three-kingdoms-ai-staging-bot-progress-dlq"
+          }
+        ]
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "BOT_PROGRESS_DO",
+            "class_name": "BotProgressAlarm"
+          }
+        ]
+      },
+      "migrations": [
+        {
+          "tag": "aip-bot-progress-v1",
+          "new_sqlite_classes": ["BotProgressAlarm"]
+        }
+      ],
       "vars": {
         "BOT_AI_ENABLED": "false",
         "BOT_DEMO_ENABLED": "true",

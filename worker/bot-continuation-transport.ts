@@ -1,12 +1,10 @@
 /**
  * Server-owned continuation messages for the Bot progression transport.
  *
- * A future Cloudflare Queue adapter can map `availableAt` to Queue's integer
- * second delay.  This module deliberately has no Cloudflare binding: the
- * in-memory transport is the injectable local contract used until an Owner
- * approved resource plan provisions a Queue.  Messages contain only durable
- * room/actor/revision identity; never put cards, roles, tokens or projections
- * on this boundary.
+ * The Cloudflare Queue adapter maps `availableAt` to Queue's integer-second
+ * delay; the in-memory transport remains the injectable local contract used
+ * by fault-injection tests. Messages contain only durable room/actor/revision
+ * identity; never put cards, roles, tokens or projections on this boundary.
  */
 
 export type BotPacingKind =
@@ -21,7 +19,7 @@ export type BotPacingKind =
 
 type PacingRange = readonly [minimumMs: number, maximumMs: number];
 
-/** D62 proposed pacing ranges, quantized by sampleBotDelayMs for Queue. */
+/** D62 pacing ranges, quantized by sampleBotDelayMs for Queue. */
 export const BOT_PACING_RANGES_MS: Readonly<Record<BotPacingKind, PacingRange>> = Object.freeze({
   draw: [300, 800],
   response: [800, 2_000],

@@ -7,6 +7,16 @@ import { seedPlayingGame, type SeedPlayingGameInput } from "./test-playing-game"
 import { BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP, runBotScheduler, runBotStep, runBotStepOutcome } from "./bot-driver";
 import { runBotSchedulerWake, type BotSchedulerDiagnosticContext, type BotWakeSource } from "./bot-diagnostics";
 import { runBoundedPostWriteBotScheduler } from "./postwrite-bot-scheduler";
+import {
+  createBotProgressRecovery,
+  createBotRoomWakeTransport,
+  createBotQueueTransport,
+  isBotProgressQueueMessage,
+  isBotRoomWakeMessage,
+  type BotProgressNamespace,
+  type BotQueueBinding,
+} from "./bot-progress";
+import { BotProgressAlarm } from "./bot-progress-do";
 
 interface Env {
   ASSETS: Fetcher;
@@ -17,6 +27,8 @@ interface Env {
   BOT_POSTWRITE_SCHEDULER_ENABLED?: string;
   BOT_DIAGNOSTICS_ENABLED?: string;
   BOT_DIAGNOSTICS_PRIVATE_STAGING?: string;
+  BOT_CONTINUATIONS?: BotQueueBinding;
+  BOT_PROGRESS_DO?: BotProgressNamespace;
   CF_VERSION_METADATA?: { id: string; tag?: string; timestamp?: string };
   IMAGES: {
     input(stream: ReadableStream): {
@@ -26,6 +38,9 @@ interface Env {
     };
   };
 }
+
+type BotQueueMessage = { body: unknown };
+type BotQueueBatch = { messages: readonly BotQueueMessage[]; queue: string };
 
 let testCapabilityCleanup: (() => void) | null = null;
 let testCapabilitySetup: Promise<void> | null = null;
@@ -63,6 +78,31 @@ interface ExecutionContext {
 // const imageConfig: ImageConfig = { dangerouslyAllowSVG: true };
 
 const worker = {
+  async queue(batch: BotQueueBatch, env: Env): Promise<void> {
+    if (!env.BOT_CONTINUATIONS) return;
+    const transport = createBotQueueTransport(env.BOT_CONTINUATIONS);
+    const roomWakeTransport = createBotRoomWakeTransport(env.BOT_CONTINUATIONS);
+    const recovery = env.BOT_PROGRESS_DO ? createBotProgressRecovery(env.BOT_PROGRESS_DO) : undefined;
+    for (const message of batch.messages) {
+      if (!isBotProgressQueueMessage(message.body)) continue;
+      const diagnostics = botSchedulerDiagnostics(env, "queue");
+      const directDelivery = isBotRoomWakeMessage(message.body) ? undefined : message.body;
+      const outcome = await runBotScheduler(env.DB, {
+        roomCode: message.body.roomCode,
+        maxRoomsPerWakeup: 1,
+        maxStepsPerWakeup: 1,
+        continuationTransport: transport,
+        roomWakeTransport,
+        ...(recovery ? { continuationRecovery: recovery } : {}),
+        ...(directDelivery ? { delivery: directDelivery } : {}),
+      }, diagnostics);
+      // A valid Queue message that was already made stale is still safely
+      // acknowledged. D1 revision/CAS fencing makes duplicate delivery a
+      // no-op; unexpected scheduler exceptions must escape for Queue retry.
+      void outcome;
+    }
+  },
+
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
@@ -222,6 +262,20 @@ const worker = {
     const postWriteRequest = env.BOT_DEMO_ENABLED === "true"
       && (env.WTK_TEST_CAPABILITIES !== "1" || env.BOT_POSTWRITE_SCHEDULER_ENABLED === "true")
       && request.method === "POST" && url.pathname === "/api/rooms" ? request.clone() : null;
+    let progressPrearmed = false;
+    if (postWriteRequest && env.BOT_CONTINUATIONS && env.BOT_PROGRESS_DO) {
+      const body = await postWriteRequest.clone().json<{ code?: unknown; action?: unknown }>().catch(() => null);
+      const lobbyAdmissionWrite = body?.action === "create" || body?.action === "join"
+        || body?.action === "add_bot" || body?.action === "remove_bot"
+        || body?.action === "enable_all_bot_test_mode";
+      if (!lobbyAdmissionWrite && typeof body?.code === "string" && /^[A-Z0-9]{1,5}$/i.test(body.code)) {
+        const progressRoomCode = body.code.toUpperCase();
+        // This await is intentional: a gameplay write is not allowed to commit
+        // until the independent room alarm has been armed.
+        await createBotProgressRecovery(env.BOT_PROGRESS_DO).arm(progressRoomCode, Date.now() + 2_000);
+        progressPrearmed = true;
+      }
+    }
     const response = await handler.fetch(request, env, ctx);
     if (postWriteRequest && response.ok) {
       const diagnostics = botSchedulerDiagnostics(env, "postwrite");
@@ -232,9 +286,16 @@ const worker = {
       const lobbyAdmissionWrite = body?.action === "create" || body?.action === "join"
         || body?.action === "add_bot" || body?.action === "remove_bot"
         || body?.action === "enable_all_bot_test_mode";
-      if (!lobbyAdmissionWrite && typeof body?.code === "string" && /^[A-Z0-9]{5}$/i.test(body.code)) {
+      if (!lobbyAdmissionWrite && typeof body?.code === "string" && /^[A-Z0-9]{1,5}$/i.test(body.code)) {
         const roomCode = body.code.toUpperCase();
-        ctx.waitUntil(runBotSchedulerWake(diagnostics, () => runBoundedPostWriteBotScheduler(env.DB, roomCode, diagnostics)));
+        if (!progressPrearmed && env.BOT_CONTINUATIONS && env.BOT_PROGRESS_DO) {
+          ctx.waitUntil(createBotProgressRecovery(env.BOT_PROGRESS_DO).arm(roomCode, Date.now() + 2_000));
+        } else if (!env.BOT_CONTINUATIONS || !env.BOT_PROGRESS_DO) {
+          // Local API tests do not provision Cloudflare Queue/DO bindings. Keep
+          // their existing bounded fallback; isolated Staging always uses the
+          // event-driven path above.
+          ctx.waitUntil(runBotSchedulerWake(diagnostics, () => runBoundedPostWriteBotScheduler(env.DB, roomCode, diagnostics)));
+        }
       }
     } else if (postWriteRequest) {
       void postWriteRequest.body?.cancel().catch(() => {});
@@ -244,4 +305,5 @@ const worker = {
 
 };
 
+export { BotProgressAlarm };
 export default worker;

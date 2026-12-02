@@ -9,11 +9,12 @@ test("feature Staging uses the public fixed target without run-bound access gran
   assert.match(workflow, /STAGING_DEPLOY_TAG: aip-staging-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}-\$\{\{ github\.sha \}\}/);
   assert.match(workflow, /verify-ai-staging-deployment\.mjs/);
   assert.match(workflow, /four-bot-headless-integration\.mjs --run/);
+  assert.match(workflow, /four-bot-headless-integration\.mjs --full-match/);
   assert.doesNotMatch(workflow, /staging-room-reconnect\.spec\.mjs|playwright test --config tests\/browser\/staging-playwright/);
   assert.doesNotMatch(workflow, /__test\/run-bot-scheduler|cdn-cgi\/local\/scheduled/);
   assert.doesNotMatch(workflow, /Contain Staging|post-closure|S1 |S2 |manual grant|environment:\n\s+name: ai-staging/);
+  assert.match(workflow, /d1 migrations apply three-kingdoms-ai-staging-db --remote/);
   assert.match(workflow, /d1 migrations list three-kingdoms-ai-staging-db --remote/);
-  assert.doesNotMatch(workflow, /d1 migrations apply three-kingdoms-ai-staging-db/);
   assert.match(workflow, /refs\/heads\/feature\/smart-bot-player/);
 });
 test("keeps the Production deployment predicate and migration path unchanged", () => {

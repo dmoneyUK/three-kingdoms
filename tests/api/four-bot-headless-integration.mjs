@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 const baseUrl = process.env.GAME_TEST_URL ?? process.env.STAGING_URL ?? "http://localhost:3137";
 const OPERATION_TIMEOUT_MS = 10_000;
 const SMOKE_DEADLINE_MS = 180_000;
-const FULL_MATCH_DEADLINE_MS = 180_000;
+// A complete canonical match is a separate acceptance from the short smoke.
+// Keep a bounded no-progress window long enough for the real D62 pacing pool
+// to reach a winner after the 200-action historical budget boundary.
+const FULL_MATCH_DEADLINE_MS = 780_000;
+const MIN_SMOKE_REVISIONS = 15;
 
 function safeError(status, data) {
   if (status === 0 || status >= 500) return `transport-${status || "error"}`;
@@ -145,15 +149,15 @@ export async function runFourBotHeadless({ fullMatch = false, deadlineMs = fullM
     evidence(view, snapshot);
     const signature = JSON.stringify([view.status, view.phase, view.actionRevision, view.turnSeat, view.publicPresentationTurn?.epoch]);
     if (signature !== lastSignature) lastSignature = signature;
-    if (!fullMatch && snapshot.playingSeen && snapshot.epochs.size >= 3 && snapshot.revisions.size >= 5) break;
+    if (!fullMatch && snapshot.playingSeen && snapshot.epochs.size >= 4 && snapshot.revisions.size >= MIN_SMOKE_REVISIONS) break;
     if (fullMatch && view.status === "finished") break;
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
 
   assert.equal(snapshot.heroComplete, true, `the real Bot scheduler must complete all four Hero selections: ${JSON.stringify(snapshot.lastView)}`);
   assert.equal(snapshot.playingSeen, true, "the canonical engine must enter playing with four Bots");
-  assert.ok(snapshot.epochs.size >= 3, `expected consecutive Bot turn handoffs, observed ${snapshot.epochs.size} epochs: ${JSON.stringify(snapshot.lastView)}`);
-  assert.ok(snapshot.revisions.size >= 5, `expected committed Bot actions, observed ${snapshot.revisions.size} revisions`);
+  assert.ok(snapshot.epochs.size >= 4, `expected consecutive Bot turn handoffs, observed ${snapshot.epochs.size} epochs: ${JSON.stringify(snapshot.lastView)}`);
+  assert.ok(snapshot.revisions.size >= (fullMatch ? 5 : MIN_SMOKE_REVISIONS), `expected committed Bot actions, observed ${snapshot.revisions.size} revisions`);
   assert.equal(snapshot.privateIsolation, true, "controller observations must not include private Bot hands or roles");
   assert.equal(snapshot.publicIntegrity, true, "public physical-card transitions must remain unique");
   if (fullMatch) {

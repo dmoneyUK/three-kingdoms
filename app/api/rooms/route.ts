@@ -5234,7 +5234,11 @@ async function resumeGroupAfterDying(roomId: string, pending: DyingPending) {
 function defeatHandoffDecision(room: RoomRow, pending: DyingPending, players: PlayerRow[]) {
   if (pending.resumePending || pending.resumeTrigger || pending.resumeEffect || pending.sharedRescue) return null;
   const target = players.find((player) => player.id === pending.targetId);
-  if (!target || room.turn_seat === null || target.seat !== room.turn_seat || pending.resumePlayerId !== target.id) return null;
+  // A response/skill can kill the current turn owner while the interrupted
+  // effect still names its living source as the resume player (for example
+  // Stauchness after a Duel).  The dead turn owner still cannot resume the
+  // turn, so do not require resumePlayerId to equal target.id here.
+  if (!target || room.turn_seat === null || target.seat !== room.turn_seat) return null;
   const afterDefeat = players.map((player) => player.id === target.id ? { ...player, alive: 0, hp: 0 } : player);
   const decision = determineDefeatContinuation({
     players: afterDefeat,
@@ -5254,7 +5258,10 @@ function createDefeatHandoffCheckpoint(room: RoomRow, pending: DyingPending, nex
     version: 1,
     id: crypto.randomUUID(),
     targetId: pending.targetId,
-    resumePlayerId: pending.resumePlayerId,
+    // This checkpoint is specifically a turn-owner handoff.  Retaining the
+    // defeated target as the decision subject makes the CAS resume path advance
+    // even when the interrupted effect's source is still alive.
+    resumePlayerId: pending.targetId,
     expectedTurnSeat: room.turn_seat!,
     expectedTurnEpoch: room.turn_epoch,
     expectedPhase: room.phase ?? "resolving",
@@ -9626,6 +9633,8 @@ async function unlockedBotWindowResponses(room: RoomRow, pending: BotResponseWin
 export async function botControllerSnapshot(code: string, advanceExpiredWindows = false, roleBotId?: string): Promise<{
   roomId: string; status: RoomRow["status"]; botIds: string[]; eligibleBotIds: string[]; actionRevision: string;
   pacingKind: BotPacingKind;
+  /** Next canonical timer checkpoint that can advance without a Bot actor. */
+  wakeAt?: number;
   rolePolicyContext?: RolePolicyContext;
 } | null> {
   const room = await db().prepare("SELECT * FROM rooms WHERE code = ?").bind(code).first<RoomRow>();
@@ -9644,6 +9653,13 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   }
   const pending = parsePersistedPending(room.pending_json);
   const window = botResponseWindow(pending);
+  const now = Date.now();
+  const wakeCandidates = [
+    handoff?.deadline,
+    pending?.kind === "harvest" ? pending.completeAt : undefined,
+    window?.deadline,
+  ].filter((value): value is number => Number.isSafeInteger(value) && value > now);
+  const wakeAt = wakeCandidates.length ? Math.min(...wakeCandidates) : undefined;
   if (advanceExpiredWindows && room.status === "playing" && pending?.kind === "harvest" && pending.completeAt
     && Date.now() >= pending.completeAt) {
     await advanceHarvest(room.id);
@@ -9679,6 +9695,7 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   } : undefined;
   return { roomId: room.id, status: room.status, botIds, eligibleBotIds, pacingKind,
     actionRevision: botActionCheckpoint?.actionRevision ?? await actionRevisionFor(room, players, actorId),
+    ...(wakeAt ? { wakeAt } : {}),
     ...(rolePolicyContext ? { rolePolicyContext } : {}) };
 }
 

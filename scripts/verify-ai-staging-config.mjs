@@ -86,6 +86,22 @@ export function verifyAiStagingConfig(config) {
   if (JSON.stringify(config).includes(AI_STAGING_TARGET.productionDatabaseId)) {
     throw new Error("generated config contains the production D1 database ID");
   }
+  const queueName = "three-kingdoms-ai-staging-bot-progress";
+  const queueProducer = config?.queues?.producers?.find((producer) => producer?.binding === "BOT_CONTINUATIONS");
+  if (queueProducer?.queue !== queueName) {
+    throw new Error("AI Staging must bind the isolated Bot progress Queue producer");
+  }
+  const queueConsumer = config?.queues?.consumers?.find((consumer) => consumer?.queue === queueName);
+  if (!queueConsumer || queueConsumer.max_batch_size !== 1 || queueConsumer.max_batch_timeout !== 1) {
+    throw new Error("AI Staging Bot progress Queue must use one-message, short-timeout delivery");
+  }
+  const durableBinding = config?.durable_objects?.bindings?.find((binding) => binding?.name === "BOT_PROGRESS_DO");
+  if (durableBinding?.class_name !== "BotProgressAlarm") {
+    throw new Error("AI Staging must bind the room Bot progress Durable Object");
+  }
+  if (!config?.migrations?.some((migration) => migration?.new_sqlite_classes?.includes("BotProgressAlarm"))) {
+    throw new Error("AI Staging must include the additive Bot progress Durable Object migration");
+  }
 
   return Object.freeze({
     workerName: AI_STAGING_TARGET.workerName,
@@ -106,6 +122,8 @@ export function verifyAiStagingConfig(config) {
     publicStaging: true,
     versionMetadataBound: true,
     cleanupCronEnabled: false,
+    botProgressQueueName: queueName,
+    botProgressDurableObjectBound: true,
   });
 }
 

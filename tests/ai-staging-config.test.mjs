@@ -18,6 +18,12 @@ function validConfig() {
       database_name: AI_STAGING_TARGET.databaseName,
       database_id: AI_STAGING_TARGET.databaseId,
     }],
+    queues: {
+      producers: [{ binding: "BOT_CONTINUATIONS", queue: "three-kingdoms-ai-staging-bot-progress" }],
+      consumers: [{ queue: "three-kingdoms-ai-staging-bot-progress", max_batch_size: 1, max_batch_timeout: 1 }],
+    },
+    durable_objects: { bindings: [{ name: "BOT_PROGRESS_DO", class_name: "BotProgressAlarm" }] },
+    migrations: [{ tag: "aip-bot-progress-v1", new_sqlite_classes: ["BotProgressAlarm"] }],
   };
 }
 
@@ -41,6 +47,8 @@ test("accepts the exact isolated Staging Worker and D1 target", () => {
     botDemoHourlyAddLimitDisabled: false,
     botDiagnosticsEnabled: true,
     cleanupCronEnabled: false,
+    botProgressQueueName: "three-kingdoms-ai-staging-bot-progress",
+    botProgressDurableObjectBound: true,
   });
 });
 
@@ -63,6 +71,10 @@ test("AI Staging has no Cron trigger; cleanup is lazy and bounded", async () => 
   assert.equal(config.env?.["ai-staging"]?.vars?.BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT, undefined, "Staging preserves the hourly Bot-add guard");
   assert.equal(config.env?.["ai-staging"]?.vars?.BOT_DIAGNOSTICS_ENABLED, "true", "only AI Staging enables bounded Bot diagnostics");
   assert.equal(config.env?.["ai-staging"]?.vars?.BOT_DIAGNOSTICS_PRIVATE_STAGING, "true", "only AI Staging enables private Bot diagnostics");
+  assert.equal(config.queues, undefined, "default Worker must not bind the AI Staging Queue");
+  assert.equal(config.durable_objects, undefined, "default Worker must not bind the AI Staging Durable Object");
+  assert.equal(config.env?.["ai-staging"]?.queues?.producers?.[0]?.queue, "three-kingdoms-ai-staging-bot-progress");
+  assert.equal(config.env?.["ai-staging"]?.durable_objects?.bindings?.[0]?.class_name, "BotProgressAlarm");
 });
 
 test("rejects a default build artifact", () => {

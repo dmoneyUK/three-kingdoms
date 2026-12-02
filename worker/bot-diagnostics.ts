@@ -1,4 +1,4 @@
-export type BotWakeSource = "postwrite" | "cron";
+export type BotWakeSource = "postwrite" | "cron" | "queue";
 export type BotWorkStatus = "pending" | "claimed" | "waiting_for_human" | "consumed" | "unsupported" | "stale" | "failed";
 export type BotErrorCode =
   | "unsupported_bot_decision"

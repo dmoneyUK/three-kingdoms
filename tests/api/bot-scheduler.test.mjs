@@ -535,19 +535,20 @@ test("human turns and the exhausted per-room action budget leave bot actions unt
   assert.equal(query(`SELECT status FROM bot_work WHERE decision_id=${quote(delayedDecisionId)}`), "stale", "the next bot revision expires the abandoned human-era work");
   assert.equal((await state(code, token)).data.actionRevision, retryState.actionRevision, "a retry-exhausted decision is not dispatched");
 
-  // A new state revision cannot spend beyond the room's persisted 200-action budget.
+  // A new state revision cannot spend beyond the room's persisted 400-action
+  // cumulative safety budget. Queue deliveries remain one canonical action.
   setHand(bot.id, [card("Peach", "scheduler-budget-held")], 4, 4);
   setDeck(code, [card("Attack", "scheduler-budget-a"), card("Dodge", "scheduler-budget-b")]);
   setTurn(code, bot.seat, "draw");
   const budgetState = (await state(code, token)).data;
-  sql(`UPDATE bot_room_scheduler SET lease_token=NULL, lease_until=0, actions_reserved=200, updated_at=${Date.now()} WHERE room_id=${quote(roomId)}`);
+  sql(`UPDATE bot_room_scheduler SET lease_token=NULL, lease_until=0, actions_reserved=400, updated_at=${Date.now()} WHERE room_id=${quote(roomId)}`);
   const bounded = await runBotScheduler({ roomCode: code, maxStepsPerWakeup: 1, captureDiagnostics: true });
   assert.equal(bounded.data.steps, 0);
   assert.equal(bounded.data.failed, 1);
   assert.equal(bounded.data.diagnostics.filter((event) => event.event === "bot_work_transition" && event.errorCode === "action_budget_exhausted").length, 1);
   assert.equal(query(`SELECT error_code FROM bot_work WHERE room_id=${quote(roomId)} AND action_revision=${quote(budgetState.actionRevision)}`), "action_budget_exhausted");
   assert.equal((await state(code, token)).data.players.find((player) => player.id === bot.id).botStatus, "error");
-  assert.equal((await state(code, token)).data.actionRevision, budgetState.actionRevision, "the 200-action cap blocks dispatch");
+  assert.equal((await state(code, token)).data.actionRevision, budgetState.actionRevision, "the 400-action cap blocks dispatch");
   sql(`UPDATE rooms SET status='finished', phase='finished' WHERE code=${quote(code)}`);
 });
 
