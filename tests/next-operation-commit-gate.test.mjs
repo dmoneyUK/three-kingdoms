@@ -4,11 +4,13 @@ import {
   commitNextOperationIfReady,
   completeNextOperationJourneyReport,
   createNextOperationJourneyClaim,
+  createNextOperationJourneyClaimsForAction,
   deriveNextOperationCommitGate,
   freshPublicCardJourneyEventIds,
   nextOperationCommitExpectationMatches,
   nextOperationForegroundEventObligations,
   pendingNextOperationJourneyClaims,
+  pendingNextOperationJourneyClaimsForAction,
   reconcileNextOperationJourneyReports,
   shouldContinuePendingTurnJourneyDuringTargetPreview,
 } from "../app/interaction/next-operation-commit-gate.ts";
@@ -99,6 +101,8 @@ test("journey claims are generation scoped and only exact live park reports comp
   };
   const [eventId] = freshPublicCardJourneyEventIds(action);
   const claim = createNextOperationJourneyClaim({ ...scope, action, eventId });
+  assert.deepEqual(createNextOperationJourneyClaimsForAction({ scope, action }), [claim]);
+  assert.deepEqual(pendingNextOperationJourneyClaimsForAction({ scope, action, reports: [] }), [claim]);
   const differentGeneration = createNextOperationJourneyClaim({
     ...scope,
     sessionEpoch: scope.sessionEpoch + 1,
@@ -119,6 +123,7 @@ test("journey claims are generation scoped and only exact live park reports comp
   assert.equal(pendingNextOperationJourneyClaims({ currentClaims: [claim], freshClaims: [claim], reports }).length, 1, "stale scope cannot unlock the active generation");
   reports = completeNextOperationJourneyReport({ existing: reports, currentClaims: [claim], report: claim });
   assert.equal(pendingNextOperationJourneyClaims({ currentClaims: [claim], freshClaims: [claim], reports }).length, 0);
+  assert.deepEqual(pendingNextOperationJourneyClaimsForAction({ scope, action, reports }), []);
 });
 
 test("zone journey arrival accepts only its exact fresh transition event", () => {

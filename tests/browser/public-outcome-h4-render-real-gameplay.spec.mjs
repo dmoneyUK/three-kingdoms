@@ -1894,7 +1894,25 @@ test("next legal card stays prepared during real Equipment arrival and commits o
 
   // Journey retirement is owner-controlled; the gate re-enabling is the stable
   // observable proof that the actual presentation obligation completed.
-  await expect(confirm).toBeEnabled({ timeout: 20_000 });
+  await expect(confirm).toBeEnabled({ timeout: 20_000 }).catch(async (error) => {
+    console.log("PACE_GATE_DIAGNOSTIC", JSON.stringify({
+      pending: await page.locator("[data-next-operation-pending-obligations]").evaluateAll((items) => items.map((item) => item.getAttribute("data-next-operation-pending-obligations"))),
+      equipmentJourney: await equipmentJourney.evaluate((item) => ({
+        phase: item.getAttribute("data-public-card-journey-phase"),
+        role: item.getAttribute("data-public-card-journey-role"),
+        layoutPending: item.getAttribute("data-public-card-journey-layout-pending"),
+        layoutReason: item.getAttribute("data-public-card-journey-layout-reason"),
+        revealReadiness: item.getAttribute("data-public-card-reveal-readiness"),
+        connected: item.isConnected,
+      })).catch(() => null),
+      displays: await page.locator('[data-public-card-display="true"]').evaluateAll((items) => items.map((item) => ({
+        motion: item.getAttribute("data-public-card-motion"),
+        layoutPending: item.getAttribute("data-public-card-layout-pending"),
+        eventIdPresent: Boolean(item.getAttribute("data-public-card-event-id")),
+      }))),
+    }));
+    throw error;
+  });
   await expect(endButton).toBeEnabled({ timeout: 20_000 });
   await endButton.click();
   const endConfirmation = page.locator('[data-end-turn-confirmation="true"]');

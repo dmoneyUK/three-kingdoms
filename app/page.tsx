@@ -125,12 +125,12 @@ import { useActiveSkillDraftController } from "./interaction/active-skill-draft"
 import {
   commitNextOperationIfReady,
   completeNextOperationJourneyReport,
-  createNextOperationJourneyClaim,
+  createNextOperationJourneyClaimsForAction,
   deriveNextOperationCommitGate,
-  freshPublicCardJourneyEventIds,
   nextOperationCommitExpectationMatches,
   nextOperationForegroundEventObligations,
   pendingNextOperationJourneyClaims,
+  pendingNextOperationJourneyClaimsForAction,
   reconcileNextOperationJourneyReports,
   shouldContinuePendingTurnJourneyDuringTargetPreview,
   type NextOperationCommitAction,
@@ -9303,18 +9303,9 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const compactPublicPlayerNamesById = Object.fromEntries(room.players.flatMap((player) => player.hero
     ? [[player.id, heroName(player.hero)] as const]
     : []));
-  const nextOperationJourneyClaims = useMemo(() => publicCardDisplayAction
-    ? freshPublicCardJourneyEventIds(publicCardDisplayAction).map((eventId) => createNextOperationJourneyClaim({
-      sessionEpoch,
-      roomCode: room.code,
-      viewerId: room.meId,
-      action: publicCardDisplayAction,
-      eventId,
-    }))
-    : [], [publicCardDisplayAction, room.code, room.meId, sessionEpoch]);
-  const pendingTurnJourneyDuringTargetPreview = pendingNextOperationJourneyClaims({
-    currentClaims: nextOperationJourneyClaims,
-    freshClaims: nextOperationJourneyClaims,
+  const pendingTurnJourneyDuringTargetPreview = pendingNextOperationJourneyClaimsForAction({
+    scope: { roomCode: room.code, viewerId: room.meId, sessionEpoch },
+    action: publicCardDisplayAction,
     reports: nextOperationJourneyReports,
   }).length > 0;
   const keepPendingTurnJourneyRunningDuringTargetPreview = shouldContinuePendingTurnJourneyDuringTargetPreview({
@@ -9562,6 +9553,10 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       ? [publicCardDisplayAction.rootEventId, ...(publicCardDisplayAction.responses ?? []).map((response) => response.eventId)]
       : [];
   const publicCardJourneyEventIdKey = publicCardJourneyEventIds.join("|");
+  const nextOperationJourneyClaims = useMemo(() => createNextOperationJourneyClaimsForAction({
+    scope: { roomCode: room.code, viewerId: room.meId, sessionEpoch },
+    action: publicCardDisplayAction,
+  }), [publicCardDisplayAction, room.code, room.meId, sessionEpoch]);
   const nextOperationJourneyClaimsKey = JSON.stringify(nextOperationJourneyClaims);
   const retainedJourneyEventIds = new Set(publicCardJourneyEventIds);
   currentNextOperationJourneyClaimsRef.current = nextOperationJourneyClaims;

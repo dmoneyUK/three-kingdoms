@@ -279,6 +279,29 @@ export function pendingNextOperationJourneyClaims(input: Readonly<{
   });
 }
 
+export function createNextOperationJourneyClaimsForAction(input: Readonly<{
+  scope: NextOperationCommitScope;
+  action: JourneyAction | null | undefined;
+}>): NextOperationJourneyClaim[] {
+  const action = input.action;
+  if (!action) return [];
+  return freshPublicCardJourneyEventIds(action).map((eventId) => createNextOperationJourneyClaim({
+    ...input.scope,
+    action,
+    eventId,
+  }));
+}
+
+/** Pending fresh claims for the given action without making the caller install a React hook. */
+export function pendingNextOperationJourneyClaimsForAction(input: Readonly<{
+  scope: NextOperationCommitScope;
+  action: JourneyAction | null | undefined;
+  reports: readonly NextOperationJourneyReportRecord[];
+}>): NextOperationJourneyClaim[] {
+  const claims = createNextOperationJourneyClaimsForAction(input);
+  return pendingNextOperationJourneyClaims({ currentClaims: claims, freshClaims: claims, reports: input.reports });
+}
+
 export function requiredForegroundEventIds(input: Readonly<{
   events: readonly Readonly<{
     id: string;
