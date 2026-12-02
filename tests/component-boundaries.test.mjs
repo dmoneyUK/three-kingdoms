@@ -26,6 +26,7 @@ const privateAcquisitionProjection = read("../app/presentation/projection/privat
 const settlementCandidatesProjection = read("../app/presentation/projection/settlement-candidates.ts");
 const effectFramesProjection = read("../app/presentation/projection/effect-frames.ts");
 const publicActionProjection = read("../app/presentation/projection/public-action.ts");
+const publicStageModel = read("../app/presentation/projection/public-stage-model.ts");
 
 test("FE06 leaf components have one extracted definition and no page dependency", () => {
   assert.match(opponent, /export function OpponentPlayerCard\b/);
@@ -212,8 +213,10 @@ test("FE-18D5 public action projection is a pure leaf and leaves cursor, canonic
     "canonical Discard/H4 action ownership remains in GameRoom");
   assert.match(page, /derivePublicForegroundArbitration\(/,
     "the PACE foreground arbiter remains in its existing owner");
-  assert.match(page, /selectPublicH4AnnouncementOwner\(/,
-    "the H4 announcement selector remains canonical");
+  assert.match(page, /selectPublicStageH4Owner\(/,
+    "GameRoom composes H4 selection through the D6 stage projection");
+  assert.match(publicStageModel, /selectPublicH4AnnouncementOwner\(/,
+    "the D6 stage projection delegates to the canonical H4 announcement selector");
 });
 
 test("FE-18D3 settlement/acquisition projections stay pure leaves with viewer-private data at the composition seam", () => {
