@@ -104,7 +104,11 @@ async function runBotStepInternal(_db: Pick<D1Database, "prepare">, input: BotSt
   const invalidInput = { decisionId: input.decisionId ?? "invalid", actorId: input.botId ?? "invalid", actionRevision: input.actionRevision ?? "invalid", kind: "failed" as const, errorCode: "dispatch_rejected" as const, retryable: false };
   if (!code || !input.botId) return compactResult ? invalidInput : Response.json({ error: "A room code and bot ID are required." }, { status: 400 });
   const { beginBotCompactProjection, botControllerSnapshot, endBotCompactProjection, POST: postRoom } = await loadRoomRouteHandlers();
-  const room = await botControllerSnapshot(code);
+  // A delayed Queue delivery may arrive after a response or timer deadline.
+  // Re-enter the canonical expiry path before deciding whether this Bot is
+  // still legal; a plain snapshot would turn an expired window into a
+  // permanent waiting_for_human work row.
+  const room = await botControllerSnapshot(code, true);
   if (!room) return compactResult ? { ...invalidInput, actorId: input.botId, actionRevision: input.actionRevision ?? "missing", errorCode: "dispatch_rejected" } : Response.json({ error: "Room not found." }, { status: 404 });
   if (!room.botIds.includes(input.botId)) return compactResult ? { ...invalidInput, actorId: input.botId, actionRevision: room.actionRevision, errorCode: "dispatch_rejected" } : Response.json({ error: "The requested actor is not a bot in this room." }, { status: 403 });
   const decisionId = input.decisionId ?? crypto.randomUUID();
@@ -274,7 +278,7 @@ export async function runBotScheduler(
   const continuationTransport = options.continuationTransport;
   const continuationRecovery = options.continuationRecovery;
   const roomWakeTransport = options.roomWakeTransport;
-  const delivery = options.delivery;
+  let delivery = options.delivery;
   const now = clock();
   // Use an empty sentinel instead of a nullable bind for the unscoped Cron
   // query. It keeps the admission predicate explicit across local D1 and
@@ -334,7 +338,13 @@ export async function runBotScheduler(
         // while the message was delayed or redelivered, so the current legal
         // responder is always selected from the authoritative snapshot.
         if (delivery && (candidate.id !== delivery.roomId || candidate.code !== delivery.roomCode
-          || room.actionRevision !== delivery.actionRevision || delivery.availableAt > clock())) break;
+          || delivery.availableAt > clock())) break;
+        // The delivery revision is a fence for the original wake, not an
+        // instruction to abandon the current room. Expiry/recovery can
+        // advance the revision while this message is delayed. Re-read the
+        // authoritative actor below instead of acknowledging the message and
+        // leaving the new response window without a wake.
+        if (delivery && room.actionRevision !== delivery.actionRevision) delivery = undefined;
         const actorId = authoritativeBotActor(room.eligibleBotIds, delivery?.botId);
         if (!actorId || !room.actionRevision) break;
 
@@ -512,6 +522,18 @@ export async function runBotScheduler(
             summary.stale++;
             logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "stale", "revision_changed", work.attempts + 1, clock() - dispatchStartedAt);
           }
+          // A timer can expire between the scheduler snapshot and the
+          // canonical Bot POST. Preserve the wake and replay the current
+          // revision in this bounded wake instead of clearing recovery after
+          // a non-committed stale attempt. No action budget is consumed by the
+          // stale attempt, so the Queue one-step allowance remains intact.
+          const current = await botControllerSnapshot(candidate.code, true);
+          if (current && current.status === "playing" && current.eligibleBotIds.length > 0
+            && current.actionRevision !== room.actionRevision) {
+            summary.steps = Math.max(0, summary.steps - 1);
+            delivery = undefined;
+            continue;
+          }
           if (continuationRecovery) await continuationRecovery.clear(candidate.code).catch(() => {});
           break;
         }
@@ -548,7 +570,10 @@ export async function runBotScheduler(
 
         let handoffFailed = false;
         if (continuationTransport) {
-          const next = await botControllerSnapshot(candidate.code, false);
+          // The post-commit handoff must also observe a deadline that crossed
+          // while the canonical action was executing; otherwise it can publish
+          // no actor for an already-expired response window.
+          const next = await botControllerSnapshot(candidate.code, true);
           const nextBotId = next?.eligibleBotIds[0] ?? null;
           const nextRevision = next?.actionRevision ?? null;
           // A shared response window may keep the same room revision while
