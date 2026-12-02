@@ -18,6 +18,7 @@ const activeSkillDraftSource = readFileSync(new URL("../app/interaction/active-s
 const privateDeckReorderSource = readFileSync(new URL("../app/components/game/choices/private-deck-reorder-dialog.tsx", import.meta.url), "utf8");
 const privateCardDistributionSource = readFileSync(new URL("../app/components/game/choices/private-card-distribution-dialog.tsx", import.meta.url), "utf8");
 const publicCardDisplaySource = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
+const judgementZoneViewSource = readFileSync(new URL("../app/components/game/zones/judgement-transition-view.tsx", import.meta.url), "utf8");
 const opponentPlayerCardSource = readFileSync(new URL("../app/components/game/opponent-player-card.tsx", import.meta.url), "utf8");
 const localPlayerDockSource = readFileSync(new URL("../app/components/game/local-player-dock.tsx", import.meta.url), "utf8");
 const heroPortraitSource = readFileSync(new URL("../app/components/game/hero-portrait.tsx", import.meta.url), "utf8");
@@ -904,7 +905,9 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.doesNotMatch(html, /private-opponent-card/);
   assert.doesNotMatch(gameRoomSource, /function TableResolutionSequence|player-played-cards|table-played-card/, "the retired centre/settled-card renderer has no production owner");
   assert.doesNotMatch(gameRoomSource, /function PublicEquipmentCardTransition/, "equipment has no duplicate physical-transition renderer");
-  assert.match(gameRoomSource, /function PublicJudgementCardTransition/);
+  assert.match(gameRoomSource, /from "\.\/components\/game\/zones\/judgement-transition-view"/);
+  assert.doesNotMatch(gameRoomSource, /function PublicJudgementCardTransition/);
+  assert.match(judgementZoneViewSource, /export function PublicJudgementCardTransition/);
   assert.match(gameRoomSource, /function PublicDiscardCardTransition/);
   assert.match(gameRoomSource, /function PublicHandRevealCardTransition/);
   assert.doesNotMatch(gameRoomSource, /tablePresentationVisible|displayedSequenceEvents/);

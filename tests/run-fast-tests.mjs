@@ -43,6 +43,7 @@ const fastTests = [
   "tests/active-skill-draft-controller.test.mjs",
   "tests/presentation-v2.test.mjs",
   "tests/public-judgement-presentation.test.mjs",
+  "tests/ux3-zone-transition-views.test.mjs",
   "tests/entourage-presentation.test.mjs",
   "tests/presentation-snapshot.test.mjs",
   "tests/presentation-client.test.mjs",
