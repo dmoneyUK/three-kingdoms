@@ -10,6 +10,7 @@ Task: **AIP-BOT-RUNTIME-01 — IN PROGRESS**
 - D74 budget: initial implementation submitted; this follow-on API-runner safety correction is repair **1/4**.
 - GitHub Actions run `46995987400` (#1769) was cancelled before completion after inspection found the normal API suite would invoke the legacy manual-scheduler Track G driver. Lint/Fast and Browser smoke passed; API result is incomplete; Staging deployment never started. Production was not run.
 - Repair 1 removes that manual-wake match driver from automatic API CI while preserving it as explicit ad hoc tooling. Replacement exact-SHA run `46996763924` (#1770): Lint/Fast, API and Browser smoke **passed**; isolated Staging deployment job is in pre-deploy setup; Production is **skipped**.
+- GitHub API evidence: **531 tests**, **529 passed**, **2 skipped**, **0 failed** across 4 API shards plus the bounded Staging opt-out shard; real Worker/DO/Queue runtime shard **44/44** in **19.92 s**. Required named R01/R05/R09/R11/R12/R14/R16/R21/R24/R27/R28 actual-runtime cases passed; R20 is covered by the genuine multi-actor card scenario.
 - Staging D1/Queue/SQLite DO bindings and isolated Worker target were checked read-only; no Cloudflare resource, migration, or Production change made.
 
 ## Implementation and validation evidence
