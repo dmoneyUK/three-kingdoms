@@ -1886,6 +1886,14 @@ test("next legal card stays prepared during real Equipment arrival and commits o
   await expect(dock.locator(`[data-hand-card-id="${attack.id}"]`)).toHaveAttribute("data-card-selected", "true");
   const targetButton = page.getByRole("button", { name: `Select ${room.players[1].name}`, exact: true });
   await targetButton.click({ position: { x: 8, y: 8 } });
+  const playTable = page.locator(".play-table");
+  await expect(playTable).toHaveAttribute("data-pace-foreground-priority", "true");
+  await expect(playTable).toHaveAttribute("data-pace-inspector-requested", "true");
+  await expect(playTable).toHaveAttribute("data-pace-inspector-deferred", "true");
+  await expect(playTable).toHaveAttribute("data-pace-inspector-mounted", "false");
+  await expect(playTable).toHaveAttribute("data-pace-root-blocked", "false");
+  await expect(playTable).toHaveAttribute("data-pace-public-display-enabled", "true");
+  await expect(equipmentJourney).toBeVisible();
   await expect(confirm).toBeDisabled();
   await expect(confirm).toHaveAttribute("data-next-operation-commit-block-reason", "current-operation-presentation-pending");
   const endButton = dock.locator("button.end");
@@ -1903,6 +1911,22 @@ test("next legal card stays prepared during real Equipment arrival and commits o
       return {
         pending: [...document.querySelectorAll("[data-next-operation-pending-obligations]")]
           .map((item) => item.getAttribute("data-next-operation-pending-obligations")),
+        arbitration: (() => {
+          const stage = document.querySelector(".play-table");
+          if (!stage) return null;
+          const attributes = [
+            "current-action-kind", "owner-motion", "owner-claim-present", "pending-journey-count", "pending-obligation-count",
+            "owner-obligation-kinds", "owner-current-scope", "owner-root-match", "owner-event-match", "owner-claim-match",
+            "owner-generation-match", "owner-active-event-match", "owner-queue-event-match",
+            "owner-cursor-event-match", "owner-fresh", "owner-seen", "owner-retired", "owner-route-result",
+            "target-preview-requested", "inspector-requested", "inspector-deferred", "inspector-mounted",
+            "expanded-opponent-requested", "group-preview-requested", "target-card-picker-modal", "foreground-priority",
+            "root-blocked", "root-block-reason", "public-display-enabled", "event-read-pending", "journey-arrival-pending",
+            "last-park-result", "last-park-reason", "last-park-owner", "last-park-retired", "last-journey-report-accepted",
+          ];
+          return Object.fromEntries(attributes.map((name) => [name,
+            stage.getAttribute(`data-pace-${name}`)]));
+        })(),
         journey: journey ? {
           phase: journey.getAttribute("data-public-card-journey-phase"),
           role: journey.getAttribute("data-public-card-journey-role"),
@@ -1920,6 +1944,12 @@ test("next legal card stays prepared during real Equipment arrival and commits o
     if (error instanceof Error) error.message = `${error.message}\nPACE_GATE_DIAGNOSTIC=${JSON.stringify(diagnostic)}`;
     throw error;
   }
+  const weaponSlot = page.locator(`[data-player-equipment-slot-owner="${actor.id}"][data-slot="weapon"]`);
+  await expect(weaponSlot.locator(`[data-equipment-id="${weapon.id}"]`)).toHaveCount(1);
+  await expect(playTable).toHaveAttribute("data-pace-last-park-result", "accepted");
+  await expect(playTable).toHaveAttribute("data-pace-last-park-owner", "equipment");
+  await expect(playTable).toHaveAttribute("data-pace-last-park-retired", "true");
+  await expect(playTable).toHaveAttribute("data-pace-last-journey-report-accepted", "true");
   await expect(endButton).toBeEnabled({ timeout: 20_000 });
   await endButton.click();
   const endConfirmation = page.locator('[data-end-turn-confirmation="true"]');

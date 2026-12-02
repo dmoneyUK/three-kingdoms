@@ -3,9 +3,9 @@ import test from "node:test";
 import {
   commitNextOperationIfReady,
   completeNextOperationJourneyReport,
-  shouldBlockPublicCardRootAction,
   createNextOperationJourneyClaim,
   createNextOperationJourneyClaimsForAction,
+  derivePublicForegroundArbitration,
   deriveNextOperationCommitGate,
   freshPublicCardJourneyEventIds,
   nextOperationCommitExpectationMatches,
@@ -13,8 +13,6 @@ import {
   pendingNextOperationJourneyClaims,
   pendingNextOperationJourneyClaimsForAction,
   reconcileNextOperationJourneyReports,
-  shouldContinuePendingTurnJourneyDuringTargetPreview,
-  shouldTemporarilyBlockRootAction,
 } from "../app/interaction/next-operation-commit-gate.ts";
 
 const scope = { roomCode: "ABCDE", viewerId: "viewer-a", sessionEpoch: 4 };
@@ -55,66 +53,69 @@ test("authorized voluntary turn commits wait for exact current scoped obligation
   assert.equal(gate({ obligations: [{ ...pending, sessionEpoch: scope.sessionEpoch - 1 }] }).allowed, true);
 });
 
-test("legal turn target preparation does not pause a still-pending current journey", () => {
-  const validPreparation = {
-    targetPreviewActive: true,
-    currentAction: { kind: "turn" },
-    turnActionAuthorized: true,
-    triggerActionAuthorized: false,
-    hasPendingJourneyClaim: true,
-  };
-  assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview(validPreparation), true);
-  assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, targetPreviewActive: false }), false);
-  assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, currentAction: { kind: "response" } }), false);
-  assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, currentAction: null }), false);
-  assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, turnActionAuthorized: false }), false);
-  assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, turnActionAuthorized: false, triggerActionAuthorized: true }), true);
-  assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, hasPendingJourneyClaim: false }), false);
-});
-
-test("root public action blocking preserves existing preview exclusions around the pending turn journey", () => {
-  const preparation = {
-    targetPreviewActive: true,
-    keepPendingTurnJourneyRunning: true,
-    opponentInspectionActive: false,
-    targetCardPickerInModal: false,
-    skillEffectActionCandidate: false,
-    expandedOpponent: false,
-    groupScopePreviewActive: false,
-  };
-  assert.equal(shouldTemporarilyBlockRootAction(preparation), false);
-  assert.equal(shouldTemporarilyBlockRootAction({ ...preparation, keepPendingTurnJourneyRunning: false }), true);
-  assert.equal(shouldTemporarilyBlockRootAction({ ...preparation, opponentInspectionActive: true }), true);
-  assert.equal(shouldTemporarilyBlockRootAction({ ...preparation, targetCardPickerInModal: true }), true);
-  assert.equal(shouldTemporarilyBlockRootAction({ ...preparation, targetCardPickerInModal: true, skillEffectActionCandidate: true }), false);
-  assert.equal(shouldTemporarilyBlockRootAction({ ...preparation, expandedOpponent: true }), true);
-  assert.equal(shouldTemporarilyBlockRootAction({ ...preparation, groupScopePreviewActive: true }), true);
-});
-
-test("public root journey remains active only for a pending authorized turn preview", () => {
+test("current required Journey outranks co-occurring authorized turn target and Inspector previews", () => {
   const action = {
     key: "root-journey",
     rootEventId: "root-event",
     motion: { type: "single-target", scopeKey: "scope-1", freshEventIds: ["root-event"] },
   };
-  const preparation = {
+  const preparation = derivePublicForegroundArbitration({
     scope,
     action,
     reports: [],
-    targetPreviewActive: true,
-    currentAction: { kind: "turn" },
+    activationGeneration: "owner-1",
+    currentActionKind: "turn",
     turnActionAuthorized: true,
     triggerActionAuthorized: false,
-    opponentInspectionActive: false,
+    targetPreviewActive: true,
+    opponentInspectionRequested: true,
     targetCardPickerInModal: false,
     skillEffectActionCandidate: false,
-    expandedOpponent: false,
-    groupScopePreviewActive: false,
+    expandedOpponent: true,
+    groupScopePreviewActive: true,
+  });
+  assert.equal(preparation.pendingJourneyClaims.length, 1);
+  assert.equal(preparation.currentJourneyHasPriority, true);
+  assert.equal(preparation.deferCentralInspector, true);
+  assert.equal(preparation.rootActionTemporarilyBlocked, false);
+  assert.equal(preparation.blockerReason, "current-required-journey");
+});
+
+test("foreground arbitration fails closed for stale or unauthorized journeys and retains mandatory picker priority", () => {
+  const action = {
+    key: "root-journey",
+    rootEventId: "root-event",
+    motion: { type: "single-target", scopeKey: "scope-1", freshEventIds: ["root-event"] },
   };
-  assert.equal(shouldBlockPublicCardRootAction(preparation), false);
-  assert.equal(shouldBlockPublicCardRootAction({ ...preparation, currentAction: { kind: "response" } }), true);
-  assert.equal(shouldBlockPublicCardRootAction({ ...preparation, action: null }), true);
-  assert.equal(shouldBlockPublicCardRootAction({ ...preparation, opponentInspectionActive: true }), true);
+  const current = {
+    scope, action, reports: [], activationGeneration: "owner-1",
+    currentActionKind: "turn", turnActionAuthorized: true, triggerActionAuthorized: false,
+    targetPreviewActive: true, opponentInspectionRequested: true,
+    targetCardPickerInModal: false, skillEffectActionCandidate: false,
+    expandedOpponent: true, groupScopePreviewActive: true,
+  };
+  const arrived = { claim: derivePublicForegroundArbitration(current).pendingJourneyClaims[0], arrived: true };
+  const completed = derivePublicForegroundArbitration({ ...current, reports: [arrived] });
+  assert.equal(completed.currentJourneyHasPriority, false);
+  assert.equal(completed.deferCentralInspector, false);
+  assert.equal(completed.rootActionTemporarilyBlocked, true);
+  assert.equal(completed.blockerReason, "next-target-preview");
+
+  const unauthorized = derivePublicForegroundArbitration({ ...current, turnActionAuthorized: false });
+  assert.equal(unauthorized.currentJourneyHasPriority, false);
+  assert.equal(unauthorized.rootActionTemporarilyBlocked, true);
+  assert.equal(unauthorized.deferCentralInspector, false);
+
+  const mandatoryPicker = derivePublicForegroundArbitration({ ...current, targetCardPickerInModal: true });
+  assert.equal(mandatoryPicker.currentJourneyHasPriority, true);
+  assert.equal(mandatoryPicker.rootActionTemporarilyBlocked, true);
+  assert.equal(mandatoryPicker.deferCentralInspector, true);
+  assert.equal(mandatoryPicker.blockerReason, "mandatory-target-card-picker");
+
+  const mandatoryResponse = derivePublicForegroundArbitration({ ...current, currentActionKind: "response" });
+  assert.equal(mandatoryResponse.currentJourneyHasPriority, false);
+  assert.equal(mandatoryResponse.deferCentralInspector, false);
+  assert.equal(mandatoryResponse.rootActionTemporarilyBlocked, true);
 });
 
 test("mandatory response and trigger continuations bypass pacing while preserving authorization and network busy", () => {
@@ -169,11 +170,22 @@ test("journey claims are generation scoped and only exact live park reports comp
 
   let reports = reconcileNextOperationJourneyReports({ existing: [], liveClaims: [claim], retainedEventIds: new Set(), freshClaims: [claim] });
   assert.deepEqual(pendingNextOperationJourneyClaims({ currentClaims: [claim], freshClaims: [claim], reports }).map((item) => item.eventId), ["root-1"]);
-  reports = completeNextOperationJourneyReport({ existing: reports, currentClaims: [claim], report: differentGeneration });
+  reports = completeNextOperationJourneyReport({ existing: reports, currentClaims: [claim], report: differentGeneration, ownerAccepted: true });
   assert.equal(pendingNextOperationJourneyClaims({ currentClaims: [claim], freshClaims: [claim], reports }).length, 1, "stale scope cannot unlock the active generation");
-  reports = completeNextOperationJourneyReport({ existing: reports, currentClaims: [claim], report: claim });
+  reports = completeNextOperationJourneyReport({ existing: reports, currentClaims: [claim], report: claim, ownerAccepted: false });
+  assert.equal(pendingNextOperationJourneyClaims({ currentClaims: [claim], freshClaims: [claim], reports }).length, 1, "a rejected renderer park cannot complete the claim");
+  reports = completeNextOperationJourneyReport({ existing: reports, currentClaims: [claim], report: claim, ownerAccepted: true });
   assert.equal(pendingNextOperationJourneyClaims({ currentClaims: [claim], freshClaims: [claim], reports }).length, 0);
   assert.deepEqual(pendingNextOperationJourneyClaimsForAction({ scope, action, reports }), []);
+
+  const firstA = createNextOperationJourneyClaim({ ...scope, action, eventId, activationGeneration: "activation-1" });
+  const duringB = createNextOperationJourneyClaim({ ...scope, action: { ...action, key: "action-b" }, eventId, activationGeneration: "activation-2" });
+  const secondA = createNextOperationJourneyClaim({ ...scope, action, eventId, activationGeneration: "activation-3" });
+  assert.notEqual(firstA.generation, duringB.generation);
+  assert.notEqual(firstA.generation, secondA.generation, "reopening A after B cannot reuse the earlier callback generation");
+  const restartedReports = reconcileNextOperationJourneyReports({ existing: [], liveClaims: [secondA], retainedEventIds: new Set(), freshClaims: [secondA] });
+  const staleAfterABA = completeNextOperationJourneyReport({ existing: restartedReports, currentClaims: [secondA], report: firstA, ownerAccepted: true });
+  assert.equal(pendingNextOperationJourneyClaims({ currentClaims: [secondA], freshClaims: [secondA], reports: staleAfterABA }).length, 1);
 });
 
 test("zone journey arrival accepts only its exact fresh transition event", () => {

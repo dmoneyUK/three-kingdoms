@@ -29,68 +29,6 @@ export type NextOperationCommitGate = Readonly<{
   pendingObligationCount: number;
 }>;
 
-export function shouldContinuePendingTurnJourneyDuringTargetPreview(input: Readonly<{
-  targetPreviewActive: boolean;
-  currentAction?: Readonly<{ kind: string }> | null;
-  turnActionAuthorized: boolean;
-  triggerActionAuthorized: boolean;
-  hasPendingJourneyClaim: boolean;
-}>): boolean {
-  return input.targetPreviewActive
-    && input.currentAction?.kind === "turn"
-    && (input.turnActionAuthorized || input.triggerActionAuthorized)
-    && input.hasPendingJourneyClaim;
-}
-
-export function shouldTemporarilyBlockRootAction(input: Readonly<{
-  targetPreviewActive: boolean;
-  keepPendingTurnJourneyRunning: boolean;
-  opponentInspectionActive: boolean;
-  targetCardPickerInModal: boolean;
-  skillEffectActionCandidate: boolean;
-  expandedOpponent: boolean;
-  groupScopePreviewActive: boolean;
-}>): boolean {
-  return input.targetPreviewActive && !input.keepPendingTurnJourneyRunning
-    || input.opponentInspectionActive
-    || input.targetCardPickerInModal && !input.skillEffectActionCandidate
-    || input.expandedOpponent
-    || input.groupScopePreviewActive;
-}
-
-export function shouldBlockPublicCardRootAction(input: Readonly<{
-  scope: NextOperationCommitScope;
-  action: JourneyAction | null | undefined;
-  reports: readonly NextOperationJourneyReportRecord[];
-  targetPreviewActive: boolean;
-  currentAction?: Readonly<{ kind: string }> | null;
-  turnActionAuthorized: boolean;
-  triggerActionAuthorized: boolean;
-  opponentInspectionActive: boolean;
-  targetCardPickerInModal: boolean;
-  skillEffectActionCandidate: boolean;
-  expandedOpponent: boolean;
-  groupScopePreviewActive: boolean;
-}>): boolean {
-  const hasPendingJourney = pendingNextOperationJourneyClaimsForAction(input).length > 0;
-  const keepPendingTurnJourneyRunning = shouldContinuePendingTurnJourneyDuringTargetPreview({
-    targetPreviewActive: input.targetPreviewActive,
-    currentAction: input.currentAction,
-    turnActionAuthorized: input.turnActionAuthorized,
-    triggerActionAuthorized: input.triggerActionAuthorized,
-    hasPendingJourneyClaim: hasPendingJourney,
-  });
-  return shouldTemporarilyBlockRootAction({
-    targetPreviewActive: input.targetPreviewActive,
-    keepPendingTurnJourneyRunning,
-    opponentInspectionActive: input.opponentInspectionActive,
-    targetCardPickerInModal: input.targetCardPickerInModal,
-    skillEffectActionCandidate: input.skillEffectActionCandidate,
-    expandedOpponent: input.expandedOpponent,
-    groupScopePreviewActive: input.groupScopePreviewActive,
-  });
-}
-
 export type NextOperationJourneyClaim = Readonly<{
   roomCode: string;
   viewerId: string;
@@ -124,6 +62,69 @@ type JourneyAction = Readonly<{
   zoneTransition?: Readonly<{ claimId: string; eventId: string }> | null;
 }>;
 
+export type PublicForegroundArbitration = Readonly<{
+  pendingJourneyClaims: readonly NextOperationJourneyClaim[];
+  currentJourneyHasPriority: boolean;
+  deferCentralInspector: boolean;
+  rootActionTemporarilyBlocked: boolean;
+  blockerReason: "none" | "current-required-journey" | "next-target-preview" | "opponent-inspection"
+    | "expanded-opponent" | "group-scope-preview" | "mandatory-target-card-picker";
+}>;
+
+/**
+ * One typed decision owns both the current public Journey and a competing
+ * central Inspector. Only an exact live journey claim plus an authorized
+ * ordinary turn grants the narrow preparation-priority exception.
+ */
+export function derivePublicForegroundArbitration(input: Readonly<{
+  scope: NextOperationCommitScope;
+  action: JourneyAction | null | undefined;
+  reports: readonly NextOperationJourneyReportRecord[];
+  activationGeneration?: string;
+  currentActionKind: string | null | undefined;
+  turnActionAuthorized: boolean;
+  triggerActionAuthorized: boolean;
+  targetPreviewActive: boolean;
+  opponentInspectionRequested: boolean;
+  targetCardPickerInModal: boolean;
+  skillEffectActionCandidate: boolean;
+  expandedOpponent: boolean;
+  groupScopePreviewActive: boolean;
+}>): PublicForegroundArbitration {
+  const pendingJourneyClaims = pendingNextOperationJourneyClaimsForAction({
+    scope: input.scope,
+    action: input.action,
+    reports: input.reports,
+    activationGeneration: input.activationGeneration,
+  });
+  const authorizedTurnPreparation = input.currentActionKind === "turn"
+    && (input.turnActionAuthorized || input.triggerActionAuthorized);
+  const currentJourneyHasPriority = pendingJourneyClaims.length > 0 && authorizedTurnPreparation;
+  const mandatoryTargetCardPicker = input.targetCardPickerInModal && !input.skillEffectActionCandidate;
+  const deferCentralInspector = input.opponentInspectionRequested
+    && (currentJourneyHasPriority || mandatoryTargetCardPicker);
+  const rootActionTemporarilyBlocked = mandatoryTargetCardPicker || (!currentJourneyHasPriority && (
+    input.targetPreviewActive
+    || input.opponentInspectionRequested
+    || input.expandedOpponent
+    || input.groupScopePreviewActive
+  ));
+
+  const blockerReason = mandatoryTargetCardPicker ? "mandatory-target-card-picker"
+    : currentJourneyHasPriority ? "current-required-journey"
+      : input.targetPreviewActive ? "next-target-preview"
+        : input.opponentInspectionRequested ? "opponent-inspection"
+          : input.expandedOpponent ? "expanded-opponent"
+            : input.groupScopePreviewActive ? "group-scope-preview" : "none";
+  return {
+    pendingJourneyClaims,
+    currentJourneyHasPriority,
+    deferCentralInspector,
+    rootActionTemporarilyBlocked,
+    blockerReason,
+  };
+}
+
 export function nextOperationCommitExpectationMatches(
   expected: NextOperationCommitExpectation,
   current: NextOperationCommitExpectation,
@@ -135,7 +136,7 @@ export function nextOperationCommitExpectationMatches(
     && expected.currentActionKey === current.currentActionKey;
 }
 
-function sameJourneyClaim(left: NextOperationJourneyClaim, right: NextOperationJourneyClaim): boolean {
+export function nextOperationJourneyClaimMatches(left: NextOperationJourneyClaim, right: NextOperationJourneyClaim): boolean {
   return left.roomCode === right.roomCode
     && left.viewerId === right.viewerId
     && left.sessionEpoch === right.sessionEpoch
@@ -215,15 +216,18 @@ export function createNextOperationJourneyClaim(input: Readonly<{
   viewerId: string;
   action: JourneyAction;
   eventId: string;
+  activationGeneration?: string;
 }>): NextOperationJourneyClaim {
-  const generation = JSON.stringify([
+  const generationParts: (string | number)[] = [
     input.sessionEpoch,
     input.roomCode,
     input.viewerId,
     input.action.rootEventId,
     input.action.key,
     input.action.motion?.scopeKey ?? input.action.rootEventId,
-  ]);
+  ];
+  if (input.activationGeneration) generationParts.push(input.activationGeneration);
+  const generation = JSON.stringify(generationParts);
   const claimId = input.action.zoneTransition?.eventId === input.eventId
     ? input.action.zoneTransition.claimId
     : JSON.stringify([input.action.motion?.scopeKey ?? input.action.rootEventId, input.eventId]);
@@ -290,11 +294,11 @@ export function reconcileNextOperationJourneyReports(input: Readonly<{
   freshClaims: readonly NextOperationJourneyClaim[];
 }>): NextOperationJourneyReportRecord[] {
   const keep = input.existing.filter((record) => validClaim(record.claim)
-    && (input.liveClaims.some((claim) => sameJourneyClaim(claim, record.claim))
+    && (input.liveClaims.some((claim) => nextOperationJourneyClaimMatches(claim, record.claim))
       || input.retainedEventIds.has(record.claim.eventId)));
   const next = [...keep];
   for (const claim of input.freshClaims) {
-    if (!validClaim(claim) || next.some((record) => sameJourneyClaim(record.claim, claim))) continue;
+    if (!validClaim(claim) || next.some((record) => nextOperationJourneyClaimMatches(record.claim, claim))) continue;
     next.push({ claim, arrived: false });
   }
   return next;
@@ -305,12 +309,13 @@ export function completeNextOperationJourneyReport(input: Readonly<{
   existing: readonly NextOperationJourneyReportRecord[];
   currentClaims: readonly NextOperationJourneyClaim[];
   report: NextOperationJourneyArrivalReport;
+  ownerAccepted: boolean;
 }>): NextOperationJourneyReportRecord[] {
-  if (!validClaim(input.report)
-    || !input.currentClaims.some((claim) => sameJourneyClaim(claim, input.report))) return [...input.existing];
+  if (!input.ownerAccepted || !validClaim(input.report)
+    || !input.currentClaims.some((claim) => nextOperationJourneyClaimMatches(claim, input.report))) return [...input.existing];
   let matched = false;
   const next = input.existing.map((record) => {
-    if (!sameJourneyClaim(record.claim, input.report)) return record;
+    if (!nextOperationJourneyClaimMatches(record.claim, input.report)) return record;
     matched = true;
     return record.arrived ? record : { ...record, arrived: true };
   });
@@ -323,8 +328,8 @@ export function pendingNextOperationJourneyClaims(input: Readonly<{
   reports: readonly NextOperationJourneyReportRecord[];
 }>): NextOperationJourneyClaim[] {
   return input.currentClaims.filter((claim) => {
-    const report = input.reports.find((candidate) => sameJourneyClaim(candidate.claim, claim));
-    const fresh = input.freshClaims.some((candidate) => sameJourneyClaim(candidate, claim));
+    const report = input.reports.find((candidate) => nextOperationJourneyClaimMatches(candidate.claim, claim));
+    const fresh = input.freshClaims.some((candidate) => nextOperationJourneyClaimMatches(candidate, claim));
     return !report?.arrived && (fresh || report?.arrived === false);
   });
 }
@@ -332,6 +337,7 @@ export function pendingNextOperationJourneyClaims(input: Readonly<{
 export function createNextOperationJourneyClaimsForAction(input: Readonly<{
   scope: NextOperationCommitScope;
   action: JourneyAction | null | undefined;
+  activationGeneration?: string;
 }>): NextOperationJourneyClaim[] {
   const action = input.action;
   if (!action) return [];
@@ -339,6 +345,7 @@ export function createNextOperationJourneyClaimsForAction(input: Readonly<{
     ...input.scope,
     action,
     eventId,
+    activationGeneration: input.activationGeneration,
   }));
 }
 
@@ -347,6 +354,7 @@ export function pendingNextOperationJourneyClaimsForAction(input: Readonly<{
   scope: NextOperationCommitScope;
   action: JourneyAction | null | undefined;
   reports: readonly NextOperationJourneyReportRecord[];
+  activationGeneration?: string;
 }>): NextOperationJourneyClaim[] {
   const claims = createNextOperationJourneyClaimsForAction(input);
   return pendingNextOperationJourneyClaims({ currentClaims: claims, freshClaims: claims, reports: input.reports });
