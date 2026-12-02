@@ -25,6 +25,7 @@ const fastTests = [
   "tests/room-session-store.test.mjs",
   "tests/ux3-room-contracts.test.mjs",
   "tests/ux3-presentation-proofs.test.mjs",
+  "tests/ux3-presentation-projections.test.mjs",
   "tests/end-turn-confirmation.test.mjs",
   "tests/game-screen-recovery.test.mjs",
   "tests/local-precommit-selection.test.mjs",

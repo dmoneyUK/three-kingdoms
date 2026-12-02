@@ -17,6 +17,8 @@ const duelJourney = read("../app/presentation/journeys/duel-card-journey.tsx");
 const journeyRuntimeContract = read("../app/presentation/journeys/runtime-contract.ts");
 const heroSkillProofs = read("../app/presentation/proofs/hero-skill-proofs.ts");
 const equipmentProofs = read("../app/presentation/proofs/equipment-proofs.ts");
+const attackDodgeProjection = read("../app/presentation/projection/attack-dodge.ts");
+const duelProjection = read("../app/presentation/projection/duel.ts");
 
 test("FE06 leaf components have one extracted definition and no page dependency", () => {
   assert.match(opponent, /export function OpponentPlayerCard\b/);
@@ -105,6 +107,26 @@ test("FE11 public stage view composes existing layers without owning layout or s
   assert.match(page, /<PublicStageLayoutProvider\b[\s\S]*?<PublicStageView\b/);
   assert.doesNotMatch(publicStageView, /<(?:div|section|main|aside|span|article)\b|use(?:State|Effect|LayoutEffect)\s*\(/,
     "the composition adds no DOM wrapper, state, or effects");
+});
+
+test("FE-18D1 projections are pure leaves composed by GameRoom and retain canonical selector/proof owners", () => {
+  for (const projection of [attackDodgeProjection, duelProjection]) {
+    assert.doesNotMatch(projection, /from ["'][^"']*page(?:\.tsx)?["']/);
+    assert.doesNotMatch(projection, /\b(?:window|document|localStorage|sessionStorage|Date\.now|setTimeout|setInterval)\b/);
+    assert.doesNotMatch(projection, /import\s+type\s*\{[^}]*\bRoom\b/s,
+      "projection boundaries do not accept the whole Room bag");
+  }
+  assert.match(attackDodgeProjection, /attackDodgeResponseEventMatchesProof/);
+  assert.match(attackDodgeProjection, /isEntourageDodgeFor/);
+  assert.match(attackDodgeProjection, /selectAttackDodgeResponseCandidate/);
+  assert.match(duelProjection, /eventCards/);
+  assert.match(duelProjection, /diaoChanNoticeMatchesEvent/);
+  assert.match(page, /projectAttackDodgeResponseCandidates\(/);
+  assert.match(page, /projectAttackDodgeResponseDisplaySelection\(/);
+  assert.match(page, /projectDuelExchangeDisplayCandidate\(/);
+  assert.match(page, /projectLustDuelExchangeDisplayCandidate\(/);
+  assert.match(page, /const attackDodgeResponseEvaluations = attackDodgeCandidateProjection\.evaluations/);
+  assert.match(page, /const duelExchangeDisplayCandidate = projectDuelExchangeDisplayCandidate/);
 });
 
 test("FE18B1 hero skill proofs have one pure module owner", () => {

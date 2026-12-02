@@ -1260,6 +1260,8 @@ test("TypeScript semantic bindings resolve across every touched Journey module a
     "app/page.tsx",
     "app/presentation/lifecycle/private-hand-arrival-model.ts",
     "app/presentation/lifecycle/use-private-hand-arrivals.ts",
+    "app/presentation/projection/attack-dodge.ts",
+    "app/presentation/projection/duel.ts",
   ];
   const targetPaths = [...originalEightPaths, ...addedRuntimeScanPaths];
   const targetFiles = targetPaths.map((file) => path.resolve(cwd, file));
