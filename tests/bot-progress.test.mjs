@@ -11,6 +11,7 @@ import {
   isBotRoomWakeMessage,
 } from "../worker/bot-progress.ts";
 import { createBotContinuationEvent } from "../worker/bot-continuation-transport.ts";
+import { assertBotQueueAckSafe } from "../worker/bot-driver.ts";
 
 function fakeState() {
   const values = new Map();
@@ -105,4 +106,9 @@ test("Queue delivery actor is revalidated against the current legal responder", 
   assert.equal(authoritativeBotActor(["bot-2", "bot-1"], "bot-2"), "bot-2");
   assert.equal(authoritativeBotActor(["bot-2", "bot-1"], "bot-expired"), "bot-2");
   assert.equal(authoritativeBotActor([], "bot-expired"), null);
+});
+
+test("Queue consumer rejects retryable scheduler outcomes instead of acknowledging them", () => {
+  assert.doesNotThrow(() => assertBotQueueAckSafe({ retries: 0 }));
+  assert.throws(() => assertBotQueueAckSafe({ retries: 1 }), /bot_queue_retry_required/);
 });

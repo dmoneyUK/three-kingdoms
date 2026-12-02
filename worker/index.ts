@@ -4,7 +4,7 @@ import { createOpenAIMockDecisionPolicy } from "../ai/openai-decision-transport"
 import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } from "vinext/server/image-optimization";
 import handler from "vinext/server/app-router-entry";
 import { seedPlayingGame, type SeedPlayingGameInput } from "./test-playing-game";
-import { BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP, runBotScheduler, runBotStep, runBotStepOutcome } from "./bot-driver";
+import { assertBotQueueAckSafe, BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP, runBotScheduler, runBotStep, runBotStepOutcome } from "./bot-driver";
 import { runBotSchedulerWake, type BotSchedulerDiagnosticContext, type BotWakeSource } from "./bot-diagnostics";
 import { runBoundedPostWriteBotScheduler } from "./postwrite-bot-scheduler";
 import {
@@ -91,6 +91,7 @@ const worker = {
         roomCode: message.body.roomCode,
         maxRoomsPerWakeup: 1,
         maxStepsPerWakeup: 1,
+        queueWake: true,
         continuationTransport: transport,
         roomWakeTransport,
         ...(recovery ? { continuationRecovery: recovery } : {}),
@@ -98,8 +99,10 @@ const worker = {
       }, diagnostics);
       // A valid Queue message that was already made stale is still safely
       // acknowledged. D1 revision/CAS fencing makes duplicate delivery a
-      // no-op; unexpected scheduler exceptions must escape for Queue retry.
-      void outcome;
+      // no-op. A retryable scheduler outcome is the explicit exception to
+      // normal return: Cloudflare must redeliver the message instead of
+      // acknowledging a pending work row or an unproven post-commit handoff.
+      assertBotQueueAckSafe(outcome);
     }
   },
 

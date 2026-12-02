@@ -60,6 +60,8 @@ type SchedulerOptions = {
   /** Queue wake for canonical timer checkpoints with no eligible Bot actor. */
   roomWakeTransport?: BotRoomWakeTransport;
   delivery?: BotContinuationDelivery;
+  /** A Queue/DO wake must be retried when durable work is not yet safe to ack. */
+  queueWake?: boolean;
   clock?: () => number;
   random?: () => number;
 };
@@ -92,6 +94,16 @@ export type BotSchedulerSummary = {
   skippedLocked: number;
   runtimeCounters?: BotRuntimeCounters;
 };
+
+/**
+ * Cloudflare acknowledges a Queue batch when the consumer returns normally.
+ * A scheduler retry is therefore an explicit negative acknowledgement: keep
+ * the message available for redelivery instead of silently losing the next
+ * Bot wake after a post-commit or dispatch interruption.
+ */
+export function assertBotQueueAckSafe(outcome: Pick<BotSchedulerSummary, "retries">) {
+  if (outcome.retries > 0) throw new Error("bot_queue_retry_required");
+}
 
 async function loadRoomRouteHandlers() {
   // Keep the Cloudflare-only room route out of the Worker entry's eager module
@@ -278,6 +290,7 @@ export async function runBotScheduler(
   const continuationTransport = options.continuationTransport;
   const continuationRecovery = options.continuationRecovery;
   const roomWakeTransport = options.roomWakeTransport;
+  const queueWake = options.queueWake === true;
   let delivery = options.delivery;
   const now = clock();
   // Use an empty sentinel instead of a nullable bind for the unscoped Cron
@@ -337,8 +350,14 @@ export async function runBotScheduler(
         // a wake hint. A shared response window may have moved to another Bot
         // while the message was delayed or redelivered, so the current legal
         // responder is always selected from the authoritative snapshot.
-        if (delivery && (candidate.id !== delivery.roomId || candidate.code !== delivery.roomCode
-          || delivery.availableAt > clock())) break;
+        if (delivery && (candidate.id !== delivery.roomId || candidate.code !== delivery.roomCode)) break;
+        if (delivery && delivery.availableAt > clock()) {
+          if (queueWake) {
+            await continuationRecovery?.arm(candidate.code, delivery.availableAt).catch(() => {});
+            summary.retries++;
+          }
+          break;
+        }
         // The delivery revision is a fence for the original wake, not an
         // instruction to abandon the current room. Expiry/recovery can
         // advance the revision while this message is delayed. Re-read the
@@ -346,7 +365,13 @@ export async function runBotScheduler(
         // leaving the new response window without a wake.
         if (delivery && room.actionRevision !== delivery.actionRevision) delivery = undefined;
         const actorId = authoritativeBotActor(room.eligibleBotIds, delivery?.botId);
-        if (!actorId || !room.actionRevision) break;
+        if (!actorId || !room.actionRevision) {
+          if (queueWake && room.wakeAt && room.wakeAt > clock()) {
+            await continuationRecovery?.arm(candidate.code, room.wakeAt).catch(() => {});
+            summary.retries++;
+          }
+          break;
+        }
 
         // Any older decision is obsolete once the authoritative room revision
         // advances. An expired in-flight decision is safe to mark stale: the
@@ -376,8 +401,20 @@ export async function runBotScheduler(
           .bind(candidate.id, actorId, room.actionRevision).first<BotWorkRow>();
         if (!work) break;
         if (["consumed", "waiting_for_human", "unsupported", "stale", "failed"].includes(work.status)) break;
-        if (work.status === "claimed" && (work.lease_until ?? 0) > now) break;
-        if (work.available_at > now) break;
+        if (work.status === "claimed" && (work.lease_until ?? 0) > now) {
+          if (queueWake) {
+            await continuationRecovery?.arm(candidate.code, work.lease_until ?? now + WORK_LEASE_MS).catch(() => {});
+            summary.retries++;
+          }
+          break;
+        }
+        if (work.available_at > now) {
+          if (queueWake) {
+            await continuationRecovery?.arm(candidate.code, work.available_at).catch(() => {});
+            summary.retries++;
+          }
+          break;
+        }
         if (work.attempts >= MAX_ATTEMPTS) {
           if (await markWork(db, work, "failed", "retry_limit", now)) {
             summary.failed++;
