@@ -18,7 +18,11 @@ import {
   type BotContinuationDelivery,
   type BotContinuationTransport,
 } from "./bot-continuation-transport";
-import type { BotProgressRecovery, BotRoomWakeTransport } from "./bot-progress";
+import {
+  authoritativeBotActor,
+  type BotProgressRecovery,
+  type BotRoomWakeTransport,
+} from "./bot-progress";
 
 type BotStepInput = {
   code: string;
@@ -325,14 +329,13 @@ export async function runBotScheduler(
         const { botControllerSnapshot } = await loadRoomRouteHandlers();
         const room = await botControllerSnapshot(candidate.code, true);
         if (!room || room.status !== "heroes" && room.status !== "playing") break;
-        // A Queue delivery is bound to one authoritative revision and actor.
-        // Never fall back to the first currently eligible player: doing so can
-        // steal a multi-actor response window or replay a stale action.
+        // A Queue delivery is bound to the room revision, but its actor is only
+        // a wake hint. A shared response window may have moved to another Bot
+        // while the message was delayed or redelivered, so the current legal
+        // responder is always selected from the authoritative snapshot.
         if (delivery && (candidate.id !== delivery.roomId || candidate.code !== delivery.roomCode
           || room.actionRevision !== delivery.actionRevision || delivery.availableAt > clock())) break;
-        const actorId = delivery
-          ? room.eligibleBotIds.includes(delivery.botId) ? delivery.botId : null
-          : room.eligibleBotIds[0];
+        const actorId = authoritativeBotActor(room.eligibleBotIds, delivery?.botId);
         if (!actorId || !room.actionRevision) break;
 
         // Any older decision is obsolete once the authoritative room revision

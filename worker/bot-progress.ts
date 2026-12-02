@@ -42,6 +42,20 @@ export interface BotRoomWakeTransport {
   publish(roomCode: string, availableAt: number): Promise<void>;
 }
 
+/**
+ * A Queue continuation identifies the room revision that needs attention; its
+ * actor is only a wake hint.  The legal responder must be re-read from the
+ * authoritative room snapshot because a shared response window can move to a
+ * different Bot while the message is delayed or redelivered.
+ */
+export function authoritativeBotActor(
+  eligibleBotIds: readonly string[],
+  deliveredBotId?: string | null,
+): string | null {
+  if (deliveredBotId && eligibleBotIds.includes(deliveredBotId)) return deliveredBotId;
+  return eligibleBotIds[0] ?? null;
+}
+
 export interface BotProgressStub {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }

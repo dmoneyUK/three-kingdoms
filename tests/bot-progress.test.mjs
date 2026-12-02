@@ -6,6 +6,7 @@ import {
   createBotRoomWakeTransport,
   createBotQueueTransport,
   createRoomWakeMessage,
+  authoritativeBotActor,
   isBotProgressQueueMessage,
   isBotRoomWakeMessage,
 } from "../worker/bot-progress.ts";
@@ -98,4 +99,10 @@ test("room wake Queue adapter preserves a timer-only due time", async () => {
     message: createRoomWakeMessage("ABCDE", 12_001),
     options: { delaySeconds: 3 },
   }]);
+});
+
+test("Queue delivery actor is revalidated against the current legal responder", () => {
+  assert.equal(authoritativeBotActor(["bot-2", "bot-1"], "bot-2"), "bot-2");
+  assert.equal(authoritativeBotActor(["bot-2", "bot-1"], "bot-expired"), "bot-2");
+  assert.equal(authoritativeBotActor([], "bot-expired"), null);
 });
