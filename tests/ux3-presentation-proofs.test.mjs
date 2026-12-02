@@ -8,6 +8,15 @@ import {
   verifiedProdigalHealerCostFrameForEvent,
   verifiedStauchnessCostFrameForEvent,
 } from "../app/presentation/proofs/hero-skill-proofs.ts";
+import {
+  publicSerpentSpearAttackFrame,
+  verifiedFrostSwordEffectFrameForEvent,
+  verifiedGreenDragonBladeEffectFrameForEvent,
+  verifiedKirinBowEffectFrameForEvent,
+  verifiedRockCleavingAxeCostFrameForEvent,
+  verifiedSerpentSpearAttackFrameForEvent,
+  verifiedYinYangSwordsEffectFrameForEvent,
+} from "../app/presentation/proofs/equipment-proofs.ts";
 
 const owner = { id: "hua", name: "Hua Tuo", hero: "hua-tuo" };
 
@@ -245,4 +254,255 @@ test("Necromancy replacement requires the exact public original root and physica
   assert.equal(verifiedNecromancyJudgementFrameForEvent(
     [originalEvent, { ...replacementEvent, privateToPlayerId: simaYi.id }], effects, players, replacementEvent.id,
   ), null, "private replacement evidence cannot prove public judgement output");
+});
+
+function attackRoot(owner, target, id = "attack-root") {
+  return {
+    id, type: "card", action: "play", resolutionId: `${id}-resolution`,
+    card: { id: `${id}-card`, kind: "Attack", suit: "♠", rank: "7" },
+    player: owner.name, target: target.name,
+  };
+}
+
+function withPublicEffect(event, effect) {
+  return { ...event, publicCardEffects: [structuredClone(effect)] };
+}
+
+function equipmentProofFixture(
+  effectId, effectClass, outcome, materials, cards, eventType = "cards",
+  owner = { id: "equip-owner", name: "Equipment Owner", hero: "guan-yu" },
+  target = { id: "equip-target", name: "Equipment Target", hero: "sun-quan" },
+) {
+  const root = attackRoot(owner, target, `${effectId}-root`);
+  const eventId = `${effectId}-event`;
+  const effect = {
+    semantics: "PROVEN", eventId, effectId, effectClass, activationOwnerId: owner.id,
+    targetId: target.id, outcome, rootEventId: root.id, rootResolutionId: root.resolutionId,
+    cards, materials,
+  };
+  const event = {
+    id: eventId, type: eventType, action: "discard", resolutionId: `${eventId}-resolution`,
+    cards: eventType === "card" ? undefined : cards,
+    card: eventType === "card" ? cards[0] : undefined,
+    player: target.name, target: target.name,
+  };
+  return { owner, target, root, event: withPublicEffect(event, effect), effect, eventId };
+}
+
+function axeFixture() {
+  const owner = { id: "axe-owner", name: "Axe Owner" };
+  const target = { id: "axe-target", name: "Axe Target" };
+  const cards = [
+    { id: "axe-hand", kind: "Peach", suit: "♥", rank: "A" },
+    { id: "axe-dodge", kind: "Dodge", suit: "♣", rank: "2" },
+  ];
+  const root = attackRoot(owner, target, "axe-attack");
+  const eventId = "axe-cost";
+  const effect = {
+    semantics: "PROVEN", eventId, effectId: "rock_cleaving_axe_attack_dodged", effectClass: "COST",
+    activationOwnerId: owner.id, targetId: target.id, outcome: "FORCED_HIT",
+    rootEventId: root.id, rootResolutionId: root.resolutionId, cards,
+    materials: cards.map((card) => ({ cardId: card.id, ownerId: owner.id, fromZone: "HAND", toZone: "DISCARD" })),
+  };
+  const event = withPublicEffect({
+    id: eventId, type: "cards", action: "play", resolutionId: "axe-cost-resolution", cards,
+    player: owner.name, target: target.name,
+  }, effect);
+  return { owner, target, cards, root, event, effect, eventId };
+}
+
+test("FE18B2 Axe proof keeps physical cost faces and rejects event, owner, and duplicate mismatches", () => {
+  const fixture = axeFixture();
+  const proof = verifiedRockCleavingAxeCostFrameForEvent(
+    [fixture.root, fixture.event], [fixture.effect], [fixture.owner, fixture.target], fixture.eventId,
+  );
+  assert.ok(proof);
+  assert.deepEqual(proof.costCards.map(({ id, kind }) => [id, kind]), [
+    ["axe-hand", "Peach"], ["axe-dodge", "Dodge"],
+  ], "both ordered costs retain their committed physical card identities");
+
+  const wrongEvent = axeFixture();
+  assert.equal(verifiedRockCleavingAxeCostFrameForEvent(
+    [wrongEvent.root, wrongEvent.event], [wrongEvent.effect], [wrongEvent.owner, wrongEvent.target], "another-event",
+  ), null, "the selected event must identify the unique cost record");
+  const wrongOwner = axeFixture();
+  wrongOwner.effect.materials[0].ownerId = wrongOwner.target.id;
+  wrongOwner.event.publicCardEffects[0].materials[0].ownerId = wrongOwner.target.id;
+  assert.equal(verifiedRockCleavingAxeCostFrameForEvent(
+    [wrongOwner.root, wrongOwner.event], [wrongOwner.effect], [wrongOwner.owner, wrongOwner.target], wrongOwner.eventId,
+  ), null, "cost materials must remain owned by the proved Axe activation actor");
+  const duplicate = axeFixture();
+  assert.equal(verifiedRockCleavingAxeCostFrameForEvent(
+    [duplicate.root, duplicate.event], [duplicate.effect, duplicate.effect], [duplicate.owner, duplicate.target], duplicate.eventId,
+  ), null, "multiple projected proof candidates fail closed");
+});
+
+test("FE18B2 Kirin Bow requires an exact horse slot, target, and physical mounted card", () => {
+  const make = () => {
+    const owner = { id: "kirin-owner", name: "Kirin Owner" };
+    const target = { id: "kirin-target", name: "Kirin Target" };
+    const mount = { id: "real-red-hare", kind: "RedHare", suit: "♦", rank: "5" };
+    const root = attackRoot(owner, target, "kirin-attack");
+    const eventId = "kirin-effect";
+    const effect = {
+      semantics: "PROVEN", eventId, effectId: "kirin_bow_damage_about_to_apply", effectClass: "EFFECT",
+      activationOwnerId: owner.id, targetId: target.id, outcome: "MOUNT_DISCARDED_DAMAGE_CONTINUES",
+      rootEventId: root.id, rootResolutionId: root.resolutionId, cards: [mount],
+      materials: [{ cardId: mount.id, ownerId: target.id, fromZone: "EQUIPMENT", toZone: "DISCARD" }],
+    };
+    const event = withPublicEffect({
+      id: eventId, type: "cards", action: "discard", resolutionId: "kirin-effect-resolution", cards: [mount],
+      player: target.name, target: target.name,
+    }, effect);
+    return { owner, target, mount, root, event, effect, eventId };
+  };
+
+  const fixture = make();
+  const proof = verifiedKirinBowEffectFrameForEvent(
+    [fixture.root, fixture.event], [fixture.effect], [fixture.owner, fixture.target], fixture.eventId,
+  );
+  assert.ok(proof);
+  assert.equal(proof.mount.id, "real-red-hare");
+  assert.equal(proof.mount.kind, "RedHare");
+
+  const wrongSlot = make();
+  const nonHorse = { ...wrongSlot.mount, kind: "Attack" };
+  wrongSlot.event.cards = [nonHorse];
+  wrongSlot.event.publicCardEffects[0].cards = [nonHorse];
+  wrongSlot.effect.cards = [nonHorse];
+  wrongSlot.effect.materials[0].cardId = nonHorse.id;
+  wrongSlot.event.publicCardEffects[0].materials[0].cardId = nonHorse.id;
+  assert.equal(verifiedKirinBowEffectFrameForEvent(
+    [wrongSlot.root, wrongSlot.event], [wrongSlot.effect], [wrongSlot.owner, wrongSlot.target], wrongSlot.eventId,
+  ), null, "a non-equipment card cannot satisfy Kirin Bow's horse-slot claim");
+  const wrongPhysical = make();
+  wrongPhysical.effect.cards[0] = { ...wrongPhysical.mount, id: "other-mount" };
+  assert.equal(verifiedKirinBowEffectFrameForEvent(
+    [wrongPhysical.root, wrongPhysical.event], [wrongPhysical.effect], [wrongPhysical.owner, wrongPhysical.target], wrongPhysical.eventId,
+  ), null, "the effect cannot substitute a different physical equipment face");
+  const wrongTarget = make();
+  wrongTarget.effect.targetId = "other-target";
+  wrongTarget.event.publicCardEffects[0].targetId = "other-target";
+  assert.equal(verifiedKirinBowEffectFrameForEvent(
+    [wrongTarget.root, wrongTarget.event], [wrongTarget.effect], [wrongTarget.owner, wrongTarget.target], wrongTarget.eventId,
+  ), null, "the material owner and Attack target must be the exact proved target");
+  assert.equal(verifiedKirinBowEffectFrameForEvent(
+    [fixture.root, fixture.event], [fixture.effect, fixture.effect], [fixture.owner, fixture.target], fixture.eventId,
+  ), null, "ambiguous Kirin Bow effect candidates fail closed");
+});
+
+test("FE18B2 Frost Sword, Yin-Yang Swords, and Green Dragon Blade retain their real event materials", () => {
+  const actor = { id: "blade-owner", name: "Blade Owner" };
+  const target = { id: "blade-target", name: "Blade Target" };
+  const root = attackRoot(actor, target, "blade-root");
+
+  const frostCards = [
+    { id: "frost-hand", kind: "Attack", suit: "♠", rank: "8" },
+    { id: "frost-equipment", kind: "Peach", suit: "♥", rank: "Q" },
+  ];
+  const frostMaterials = frostCards.map((card, index) => ({
+    cardId: card.id, ownerId: target.id, fromZone: index === 0 ? "HAND" : "EQUIPMENT", toZone: "DISCARD",
+  }));
+  const frost = equipmentProofFixture(
+    "frost_sword_damage_about_to_apply", "EFFECT", "DAMAGE_PREVENTED", frostMaterials, frostCards,
+    "cards", actor, target,
+  );
+  const frostProof = verifiedFrostSwordEffectFrameForEvent(
+    [frost.root, frost.event], [frost.effect], [actor, target], frost.eventId,
+  );
+  assert.deepEqual(frostProof?.discardedCards.map(({ id }) => id), ["frost-hand", "frost-equipment"]);
+  const badFrost = equipmentProofFixture("frost_sword_damage_about_to_apply", "EFFECT", "DAMAGE_PREVENTED",
+    frostMaterials.map((material) => ({ ...material })), frostCards, "cards", actor, target);
+  badFrost.effect.materials[0].fromZone = "JUDGEMENT";
+  badFrost.event.publicCardEffects[0].materials[0].fromZone = "JUDGEMENT";
+  assert.equal(verifiedFrostSwordEffectFrameForEvent(
+    [badFrost.root, badFrost.event], [badFrost.effect], [actor, target], badFrost.eventId,
+  ), null, "Frost rejects a non-Hand/non-Equipment source claim");
+  assert.equal(verifiedFrostSwordEffectFrameForEvent(
+    [frost.root, frost.event], [frost.effect, frost.effect], [actor, target], frost.eventId,
+  ), null, "ambiguous Frost Sword effect candidates fail closed");
+
+  const yinyangCard = { id: "target-hand-card", kind: "Peach", suit: "♦", rank: "6" };
+  const yinyang = equipmentProofFixture("yin_yang_swords_attack_targeted", "EFFECT", "TARGET_DISCARDED",
+    [{ cardId: yinyangCard.id, ownerId: target.id, fromZone: "HAND", toZone: "DISCARD" }], [yinyangCard], "card", actor, target);
+  const yinyangProof = verifiedYinYangSwordsEffectFrameForEvent(
+    [yinyang.root, yinyang.event], [yinyang.effect], [actor, target], yinyang.eventId,
+  );
+  assert.equal(yinyangProof?.discardedCard.id, yinyangCard.id);
+  const badYinyang = structuredClone(yinyang);
+  badYinyang.effect.materials[0].cardId = "another-card";
+  assert.equal(verifiedYinYangSwordsEffectFrameForEvent(
+    [badYinyang.root, badYinyang.event], [badYinyang.effect], [actor, target], badYinyang.eventId,
+  ), null, "Yin-Yang Swords rejects a substituted physical card");
+  assert.equal(verifiedYinYangSwordsEffectFrameForEvent(
+    [yinyang.root, yinyang.event], [yinyang.effect, yinyang.effect], [actor, target], yinyang.eventId,
+  ), null, "ambiguous Yin-Yang Swords effect candidates fail closed");
+
+  const followUp = { id: "green-dragon-follow-up", kind: "Attack", suit: "♣", rank: "J" };
+  const followUpId = "green-dragon-follow-up-event";
+  const greenEffect = {
+    semantics: "PROVEN", eventId: followUpId, effectId: "green_dragon_blade_attack_dodged", effectClass: "EFFECT",
+    activationOwnerId: actor.id, targetId: target.id, outcome: "FOLLOW_UP_ATTACK_PLAYED",
+    rootEventId: root.id, rootResolutionId: root.resolutionId, cards: [followUp],
+    materials: [{ cardId: followUp.id, ownerId: actor.id, fromZone: "HAND", toZone: "DISCARD" }],
+  };
+  const greenEvent = withPublicEffect({
+    id: followUpId, type: "card", action: "play", playedAs: "attack", resolutionId: "follow-up-resolution",
+    card: followUp, player: actor.name, target: target.name,
+  }, greenEffect);
+  const greenProof = verifiedGreenDragonBladeEffectFrameForEvent(
+    [root, greenEvent], [greenEffect], [actor, target], followUpId,
+  );
+  assert.equal(greenProof?.followUpAttack.id, followUp.id);
+  const wrongOrder = verifiedGreenDragonBladeEffectFrameForEvent(
+    [greenEvent, root], [greenEffect], [actor, target], followUpId,
+  );
+  assert.equal(wrongOrder, null, "a later root record cannot prove an earlier follow-up Attack");
+  assert.equal(verifiedGreenDragonBladeEffectFrameForEvent(
+    [root, greenEvent], [greenEffect, greenEffect], [actor, target], followUpId,
+  ), null, "ambiguous Green Dragon Blade effect candidates fail closed");
+});
+
+test("FE18B2 Serpent Spear conversion keeps both physical cards distinct from effective Attack", () => {
+  const owner = { id: "spear-owner", name: "Spear Owner", hero: "zhao-yun" };
+  const target = { id: "spear-target", name: "Spear Target", hero: "sun-quan" };
+  const sourceCards = [
+    { id: "spear-peach", kind: "Peach", suit: "♥", rank: "7" },
+    { id: "spear-dodge", kind: "Dodge", suit: "♣", rank: "9" },
+  ];
+  const eventId = "spear-attack";
+  const effect = {
+    semantics: "PROVEN", eventId, effectId: "serpent_spear_attack", effectClass: "CONVERSION",
+    activationOwnerId: owner.id, targetId: target.id, resultingCardKind: "Attack", outcome: "AS_ATTACK",
+    attackContext: { kind: "DIRECT_ATTACK", providerId: owner.id, semanticActorId: owner.id, targetId: target.id },
+    cards: sourceCards,
+    materials: sourceCards.map((card) => ({ cardId: card.id, ownerId: owner.id, fromZone: "HAND", toZone: "DISCARD" })),
+  };
+  const event = withPublicEffect({
+    id: eventId, type: "cards", action: "play", playedAs: "attack", resolutionId: "spear-resolution",
+    actorId: owner.id, cards: sourceCards, player: owner.name, target: target.name,
+  }, effect);
+  const proof = verifiedSerpentSpearAttackFrameForEvent([event], [effect], [owner, target], eventId);
+  assert.ok(proof);
+  assert.deepEqual(proof.sourceCards.map(({ id, kind }) => [id, kind]), [
+    ["spear-peach", "Peach"], ["spear-dodge", "Dodge"],
+  ]);
+  assert.equal(proof.effect.resultingCardKind, "Attack");
+  const frame = publicSerpentSpearAttackFrame(proof, [owner, target]);
+  assert.ok(frame);
+  assert.equal(frame.frame.materials.map(({ card }) => card.kind).join(","), "Peach,Dodge");
+  assert.equal(frame.accessibleLabel,
+    "Spear Owner used [Serpent Spear] to play [Attack] against Spear Target with [7♥ Peach] and [9♣ Dodge].",
+    "the proof frame retains the existing accessible copy and both real physical faces");
+
+  const invalidMaterials = structuredClone(effect);
+  invalidMaterials.materials[1].cardId = "not-the-physical-dodge";
+  const invalidEvent = withPublicEffect(event, effect);
+  assert.equal(verifiedSerpentSpearAttackFrameForEvent(
+    [invalidEvent], [invalidMaterials], [owner, target], eventId,
+  ), null, "conversion material IDs must match both committed physical faces");
+  assert.equal(verifiedSerpentSpearAttackFrameForEvent([event], [effect, effect], [owner, target], eventId), null,
+    "ambiguous conversion proof candidates fail closed");
+  assert.equal(verifiedSerpentSpearAttackFrameForEvent([event], [effect], [owner, target], "other-event"), null,
+    "a proof cannot be selected under a different committed event ID");
 });

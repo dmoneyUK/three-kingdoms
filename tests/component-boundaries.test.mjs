@@ -16,6 +16,7 @@ const singleTargetJourney = read("../app/presentation/journeys/single-target-car
 const duelJourney = read("../app/presentation/journeys/duel-card-journey.tsx");
 const journeyRuntimeContract = read("../app/presentation/journeys/runtime-contract.ts");
 const heroSkillProofs = read("../app/presentation/proofs/hero-skill-proofs.ts");
+const equipmentProofs = read("../app/presentation/proofs/equipment-proofs.ts");
 
 test("FE06 leaf components have one extracted definition and no page dependency", () => {
   assert.match(opponent, /export function OpponentPlayerCard\b/);
@@ -106,7 +107,7 @@ test("FE11 public stage view composes existing layers without owning layout or s
     "the composition adds no DOM wrapper, state, or effects");
 });
 
-test("FE18B1 hero skill proofs have one pure module owner while Serpent Spear remains for B2", () => {
+test("FE18B1 hero skill proofs have one pure module owner", () => {
   const movedProofs = [
     "verifiedProdigalHealerCostFrameForEvent", "verifiedDivineWisdomCostFrameForEvent",
     "verifiedDauntlessCostFrameForEvent", "verifiedDauntlessEquipmentEffectFrameForEvent",
@@ -128,12 +129,38 @@ test("FE18B1 hero skill proofs have one pure module owner while Serpent Spear re
   }
   assert.match(page, /function publicNecromancyJudgementFrameForRoom\b/,
     "Necromancy candidate arbitration remains with GameRoom");
-  assert.match(page, /function verifiedSerpentSpearAttackFrameForEvent\b/,
-    "Serpent Spear proof remains in page until FE-18B2");
-  assert.match(page, /function publicSerpentSpearAttackFrame\b/,
-    "Serpent Spear frame builder remains in page until FE-18B2");
   assert.doesNotMatch(heroSkillProofs, /SerpentSpear|serpent_spear_attack/,
     "FE-18B1 does not absorb the equipment proof assigned to B2");
   assert.doesNotMatch(heroSkillProofs, /GameRoom|setTimeout|setInterval|requestAnimationFrame/,
     "proof validation adds no runtime or timer owner");
+});
+
+test("FE18B2 equipment proofs have one pure module owner and preserve page compatibility", () => {
+  const movedProofs = [
+    "verifiedSerpentSpearAttackFrameForEvent", "publicSerpentSpearAttackFrame",
+    "verifiedRockCleavingAxeCostFrameForEvent", "verifiedKirinBowEffectFrameForEvent",
+    "verifiedFrostSwordEffectFrameForEvent", "verifiedYinYangSwordsEffectFrameForEvent",
+    "verifiedGreenDragonBladeEffectFrameForEvent",
+  ];
+  assert.doesNotMatch(equipmentProofs, /from ["'][^"']*page(?:\.tsx)?["']/,
+    "equipment proof leaves cannot import the React page");
+  assert.match(page, /from "\.\/presentation\/proofs\/equipment-proofs"/);
+  assert.match(page, /export \{ verifiedRockCleavingAxeCostFrameForEvent \};/,
+    "the existing Axe proof export remains a direct compatibility re-export");
+  for (const name of movedProofs) {
+    assert.match(equipmentProofs, new RegExp(`export function ${name}\\b`), `${name} is implemented in the equipment module`);
+    assert.doesNotMatch(page, new RegExp(`function ${name}\\b`), `${name} has no duplicate page implementation`);
+  }
+  assert.match(equipmentProofs, /type VerifiedSerpentSpearAttackFrameProof\b/);
+  assert.match(equipmentProofs, /type VerifiedRockCleavingAxeCostFrameProof\b/);
+  assert.match(equipmentProofs, /type VerifiedKirinBowEffectFrameProof\b/);
+  assert.match(equipmentProofs, /type VerifiedFrostSwordEffectFrameProof\b/);
+  assert.match(equipmentProofs, /type VerifiedYinYangSwordsEffectFrameProof\b/);
+  assert.match(equipmentProofs, /type VerifiedGreenDragonBladeEffectFrameProof\b/);
+  for (const name of ["KirinBowAttackHitCandidate", "kirinBowEffectFrameActions", "freshKirinBowEffectEventId"]) {
+    assert.match(page, new RegExp(`(?:type|function) ${name}\\b`), `${name} stays at the page projection boundary`);
+    assert.doesNotMatch(equipmentProofs, new RegExp(`(?:type|function) ${name}\\b`), `${name} is not absorbed by B2`);
+  }
+  assert.doesNotMatch(equipmentProofs, /GameRoom|setTimeout|setInterval|requestAnimationFrame/,
+    "equipment proof validation adds no component, timer or lifecycle owner");
 });
