@@ -288,6 +288,7 @@ test("pure transition comparison fails closed for non-semantic results and keeps
 
 test("GameRoom uses the scoped store for its real InteractionStage and Attack/Dodge callsites", () => {
   const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const publicAction = readFileSync(new URL("../app/presentation/projection/public-action.ts", import.meta.url), "utf8");
   const publicStageView = readFileSync(new URL("../app/components/game/public-stage-view.tsx", import.meta.url), "utf8");
   assert.match(page, /import \{ createPresentationTransitionStore \} from "\.\/presentation\/presentation-transition-store"/);
   assert.doesNotMatch(page, /function createPresentationTransitionStore\s*\(/);
@@ -296,8 +297,10 @@ test("GameRoom uses the scoped store for its real InteractionStage and Attack/Do
   assert.match(page, /presentationTransitionStore\.previewPendingAttackDodgeEventIds\(presentationTransitionScope, clientPresentation\)/);
   assert.match(page, /useLayoutEffect\(\(\) => \{\s*presentationTransitionStore\.accept\(presentationTransitionScope, clientPresentation\)/);
   assert.match(page, /presentationTransitionStore\.accept\(presentationTransitionScope, clientPresentation\)/);
-  assert.match(page, /rootFresh: pendingAttackDodgeEventIds\.has\(rootAction\.rootEventId\)/);
-  assert.match(page, /responseFresh: pendingAttackDodgeEventIds\.has\(attackDodgeDisplayCandidate\.proof\.responseEventId\)/);
+  assert.match(page, /pendingAttackDodgeEventIds,/,
+    "GameRoom passes the canonical pending-event snapshot into public action composition");
+  assert.match(publicAction, /rootFresh: input\.pendingAttackDodgeEventIds\.has\(action\.rootEventId\)/);
+  assert.match(publicAction, /responseFresh: input\.pendingAttackDodgeEventIds\.has\(proof\.responseEventId\)/);
   assert.match(page, /<InteractionStage view=\{clientPresentation\} transitionKind=\{presentationTransition\.kind\}/);
   assert.match(page, /import \{ PublicStageView \} from "\.\/components\/game\/public-stage-view"/);
   assert.match(page, /<PublicStageLayoutProvider\b[^>]*>\s*<PublicStageView\b/);
