@@ -119,7 +119,7 @@ import { canUseAction, type CurrentAction, type GameplayAction, type PlayTargetR
 import { isOrdinaryTurnActionAuthorized, type OrdinaryTurnAction } from "../game/ordinary-turn-action";
 import { derivePrivateResponseGuidance } from "../game/private-response-guidance.ts";
 import { latestPublicMessages } from "../game/messages.js";
-import type { PresentationSnapshot, PresentationSnapshotDiaoChanSkillNotice, PresentationSnapshotPublicCardEffect } from "../game/presentation-snapshot";
+import type { PresentationSnapshotDiaoChanSkillNotice, PresentationSnapshotPublicCardEffect } from "../game/presentation-snapshot";
 import type { PresentationAttackDodgeResponse } from "../game/presentation-v2";
 import type { PublicPresentationEvent } from "../game/presentation-semantics";
 import { attackDodgeResponseProofKey, type AttackDodgeResponseRootIdentity } from "../game/attack-dodge-response-selection";
@@ -187,13 +187,13 @@ import { PublicStageLayoutProvider } from "./public-stage-layout-context";
 import { beginAttackDodgeUxTraceSession, exportAttackDodgeUxTrace, getAttackDodgeUxTraceId, getAttackDodgeUxTraceServerSnapshot, hasAttackDodgeUxTrace, isAttackDodgeUxTraceActive, recordAttackDodgeUxTrace, recordPublicGameRoomSnapshot, resumeAttackDodgeUxTraceSession, sanitizeAttackDodgeUxTraceData, stopAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "./attack-dodge-ux-trace";
 import { BUILD_LABEL, BUILD_SHA } from "./build-info";
 import { publicHeroCostAnnouncementLifecycle } from "../game/public-hero-cost-lifecycle";
-import { canClearPublicJourneyOwnership, selectPublicAnnouncementCandidate, selectPublicCardActionForCursor } from "../game/public-announcement";
+import { canClearPublicJourneyOwnership, selectPublicCardActionForCursor } from "../game/public-announcement";
 import { duelExchangeAttackNarration, selectDuelPublicStageOwner } from "../game/duel-public-stage-owner";
 import { isCommittedPublicEquipmentPlay, publicEquipmentArrivalCompletionMatches, publicEquipmentCardDisplayAction, routePublicEquipmentTransition } from "./public-equipment-transition";
 import { isM3JudgementTransitionEvent, publicCardRevealCompletionFromCommittedEvent, publicJudgementReplacementOwnsActiveTimer, publicJudgementReplacementRevealCompletion, publicJudgementTransitionMatches, publicJudgementTransitionSourceEventId, publicJudgementTransitionUsesCompletedPriorReveal, routePublicJudgementReveal, routePublicJudgementTransition, type PublicCardRevealCompletion } from "./public-judgement-transition";
 import { publicDiscardAnnouncement, routePublicDiscardTransition, type PublicDiscardTimelineEvent, type PublicDiscardTransitionRoute } from "./public-discard-transition";
 import { resolveCanonicalPublicDiscardPresentation } from "./public-discard-presentation-owner";
-import { normalizePublicDiscardSettlements, publicDiscardSettlementCopyForFacts, publicDiscardSettlementForMaterials, type CanonicalPublicDiscardSettlement, type PublicDiscardSettlementCopy } from "./public-discard-settlement";
+import { normalizePublicDiscardSettlements, publicDiscardSettlementCopyForFacts, publicDiscardSettlementForMaterials, type CanonicalPublicDiscardSettlement } from "./public-discard-settlement";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-session/room-command-gateway";
 import { RoomSessionStore, useRoomSessionSelector } from "./room-session/room-session-store";
 import { endTurnConfirmationScopeFor, useEndTurnConfirmation } from "./interaction/end-turn-confirmation";
@@ -6274,7 +6274,12 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     });
   }, [activeEvent, room.timeline, room.code, room.meId, selectedPublicCardAction, completedPublicCardReveals]);
   const publicStagePresentationSnapshot: PublicStagePresentationSnapshot | null = room.presentationSnapshot
-    ? (({ localControl: _viewerControl, viewerNegationChoice: _viewerNegationChoice, ...publicSnapshot }) => publicSnapshot)(room.presentationSnapshot)
+    ? ((snapshot) => {
+      const { localControl, viewerNegationChoice, ...publicSnapshot } = snapshot;
+      void localControl;
+      void viewerNegationChoice;
+      return publicSnapshot;
+    })(room.presentationSnapshot)
     : null;
   const publicStagePlayers = room.players.map(({ id, name, seat, alive }) => ({ id, name, seat, alive }));
   const publicStageFactInputs = [
@@ -6838,16 +6843,13 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     requireSafePlacement: true,
     protectActiveReveal: true,
   });
-  const publicEffectFrameState = publicEffectFrameOwnership({
+  const effectNoticeOwnedByPublicCardResult = publicEffectFrameOwnership({
     displayReady: publicCardDisplayReady,
     action: publicCardDisplayAction,
     interactionNarration: publicInteractionNarration,
     effectNoticeEventId: effectNotice?.eventId,
     acquisitionSettlements: cardAcquisitionSettlements,
   });
-  const activePublicEffectFrameAction = publicEffectFrameState.activeAction;
-  const activePublicEffectFrameEventIds = publicEffectFrameState.activeEventIds;
-  const effectNoticeOwnedByPublicCardResult = publicEffectFrameState.effectNoticeOwnedByPublicCardResult;
   const publicCardDisplayOwnsPresentation = publicCardDisplayOwnsStage({
     ready: publicCardDisplayReady,
     action: publicCardDisplayAction,

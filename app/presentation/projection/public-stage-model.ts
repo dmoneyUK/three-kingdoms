@@ -190,25 +190,17 @@ export function publicEffectFrameOwnership(input: {
   interactionNarration: PublicInteractionNarration | null;
   effectNoticeEventId?: string;
   acquisitionSettlements: Parameters<typeof publicRetaliationSettlementOwnsEvent>[1];
-}): {
-  activeAction: PublicCardDisplayAction | null;
-  activeEventIds: ReadonlySet<string>;
-  effectNoticeOwnedByPublicCardResult: boolean;
-} {
+}): boolean {
   const activeAction = input.displayReady && input.action?.publicCardEffectFrame ? input.action : null;
   const activeEventIds = new Set([
     activeAction?.publicCardEffectFrame?.eventId,
     activeAction?.publicCardEffectFrame?.activationEventId,
     activeAction?.settlement?.eventId,
   ].filter((eventId): eventId is string => Boolean(eventId)));
-  return {
-    activeAction,
-    activeEventIds,
-    effectNoticeOwnedByPublicCardResult: Boolean(input.effectNoticeEventId
-      && (activeEventIds.has(input.effectNoticeEventId)
-        || input.interactionNarration?.eventId === input.effectNoticeEventId
-        || publicRetaliationSettlementOwnsEvent(input.effectNoticeEventId, input.acquisitionSettlements))),
-  };
+  return Boolean(input.effectNoticeEventId
+    && (activeEventIds.has(input.effectNoticeEventId)
+      || input.interactionNarration?.eventId === input.effectNoticeEventId
+      || publicRetaliationSettlementOwnsEvent(input.effectNoticeEventId, input.acquisitionSettlements)));
 }
 
 export function publicCardDisplayOwnsStage(input: {

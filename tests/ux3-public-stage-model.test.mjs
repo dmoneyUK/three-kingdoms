@@ -267,16 +267,14 @@ test("FE-18D6 effect frames and public display ownership keep existing public ow
     publicCardEffectFrame: { eventId: "frame-event", activationEventId: "activation-event" },
     settlement: { eventId: "settlement-event" },
   };
-  const frame = publicEffectFrameOwnership({
+  const noticeOwned = publicEffectFrameOwnership({
     displayReady: true,
     action,
     interactionNarration,
     effectNoticeEventId: "settlement-event",
     acquisitionSettlements: [],
   });
-  assert.equal(frame.activeAction, action);
-  assert.deepEqual([...frame.activeEventIds], ["frame-event", "activation-event", "settlement-event"]);
-  assert.equal(frame.effectNoticeOwnedByPublicCardResult, true);
+  assert.equal(noticeOwned, true);
   assert.equal(publicCardDisplayOwnsStage({ ready: false, action, sourceName: "Zhao Yun", targetName: "Cao Cao" }), true);
 });
 
