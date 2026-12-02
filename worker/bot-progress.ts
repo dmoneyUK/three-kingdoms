@@ -1,59 +1,80 @@
-import {
-  botContinuationKey,
-  createBotContinuationEvent,
-  isBotContinuationEvent,
-  queueDelaySeconds,
-  type BotContinuationEvent,
-  type BotContinuationTransport,
-} from "./bot-continuation-transport";
+/**
+ * Room-scoped Bot runtime protocol. A Queue message is only an execution
+ * ticket; the Durable Object owns the durable wake lifecycle.
+ */
 
-/** A room-scoped wake carries no private game data. D1 remains authoritative. */
-export type BotRoomWakeMessage = {
-  version: 1;
-  kind: "room_wake";
-  roomCode: string;
-  availableAt: number;
+export type BotRoomIdentity = { roomId: string; roomCode: string };
+
+export type BotProgressTicket = BotRoomIdentity & {
+  version: 2;
+  generation: number;
+  ticketId: string;
 };
 
-export type BotProgressQueueMessage = BotContinuationEvent | BotRoomWakeMessage;
+export type BotActionKey = {
+  roomId: string;
+  actorId: string;
+  revision: string;
+};
 
-export function isBotRoomWakeMessage(value: unknown): value is BotRoomWakeMessage {
+export type BotProgressNext =
+  | {
+    kind: "bot";
+    actionKey: BotActionKey;
+    decisionId: string;
+    dueAt: number;
+  }
+  | { kind: "timer"; dueAt: number }
+  | { kind: "idle"; reason: "human" | "terminal" };
+
+export type BotProgressCompletion =
+  | { kind: "committed_or_stale"; completedDecisionId?: string; next: BotProgressNext }
+  | { kind: "deferred"; reason: "early" | "hold" | "room_lease" | "work_lease" | "active_intent"; until: number }
+  | { kind: "retryable_error"; stage: BotProgressStage; code: BotProgressErrorCode; retryAt: number; decisionId?: string }
+  | { kind: "idle"; reason: "human" | "terminal" | "missing" }
+  | { kind: "failed"; stage: BotProgressStage; code: BotProgressErrorCode; decisionId?: string };
+
+export type BotProgressStage = "prepare" | "claim" | "reconcile" | "dispatch" | "canonical_commit" | "alarm_set" | "queue_send" | "complete" | "d1_read";
+
+export type BotProgressErrorCode = "mutation_prepare_failed" | "mutation_expired" | "room_missing" | "room_identity_mismatch"
+  | "d1_unavailable" | "work_missing" | "same_key_still_eligible" | "dispatch_failed" | "canonical_rejected"
+  | "queue_send_failed" | "transport_exhausted" | "lease_fence_rejected" | "invalid_completion";
+
+export type BotProgressStateName = "idle" | "scheduled" | "issued" | "running" | "retry_scheduled" | "failed";
+
+export type BotProgressStatus = BotRoomIdentity & {
+  state: BotProgressStateName;
+  generation: number;
+  dueAt: number | null;
+  ticketId: string | null;
+  watchdogAt: number | null;
+  attempt: number;
+  transportAttempts: number;
+  lastError: { stage: BotProgressStage; code: BotProgressErrorCode } | null;
+  hasActionKey: boolean;
+  mutationIntentCount: number;
+  durable: true;
+};
+
+export type BotClaimResult =
+  | { disposition: "granted"; runToken: string; watchdogAt: number; durable: true }
+  | { disposition: "deferred" | "stale" | "covered"; dueAt: number | null; durable: true }
+  | { disposition: "retry"; delaySeconds: 2 | 5; durable: false };
+
+export function isBotProgressTicket(value: unknown): value is BotProgressTicket {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const message = value as Record<string, unknown>;
-  return message.version === 1
-    && message.kind === "room_wake"
-    && typeof message.roomCode === "string"
-    && /^[A-Z0-9]{1,5}$/.test(message.roomCode)
-    && typeof message.availableAt === "number"
-    && Number.isSafeInteger(message.availableAt)
-    && message.availableAt >= 0;
-}
-
-export function isBotProgressQueueMessage(value: unknown): value is BotProgressQueueMessage {
-  return isBotContinuationEvent(value) || isBotRoomWakeMessage(value);
+  const ticket = value as Record<string, unknown>;
+  const keys = Object.keys(ticket).sort();
+  return keys.join(",") === "generation,roomCode,roomId,ticketId,version"
+    && ticket.version === 2
+    && typeof ticket.roomId === "string" && /^[0-9a-f-]{36}$/i.test(ticket.roomId)
+    && typeof ticket.roomCode === "string" && /^[A-Z0-9]{1,5}$/.test(ticket.roomCode)
+    && typeof ticket.generation === "number" && Number.isSafeInteger(ticket.generation) && ticket.generation > 0
+    && typeof ticket.ticketId === "string" && /^[0-9a-f-]{36}$/i.test(ticket.ticketId);
 }
 
 export interface BotQueueBinding {
-  send(message: BotProgressQueueMessage, options?: { delaySeconds?: number }): Promise<void>;
-}
-
-/** A timer-only room wake carries no actor or private game state. */
-export interface BotRoomWakeTransport {
-  publish(roomCode: string, availableAt: number): Promise<void>;
-}
-
-/**
- * A Queue continuation identifies the room revision that needs attention; its
- * actor is only a wake hint.  The legal responder must be re-read from the
- * authoritative room snapshot because a shared response window can move to a
- * different Bot while the message is delayed or redelivered.
- */
-export function authoritativeBotActor(
-  eligibleBotIds: readonly string[],
-  deliveredBotId?: string | null,
-): string | null {
-  if (deliveredBotId && eligibleBotIds.includes(deliveredBotId)) return deliveredBotId;
-  return eligibleBotIds[0] ?? null;
+  send(message: BotProgressTicket): Promise<void>;
 }
 
 export interface BotProgressStub {
@@ -65,14 +86,38 @@ export interface BotProgressNamespace {
   get(id: unknown): BotProgressStub;
 }
 
-export interface BotProgressRecovery {
-  /** Arm the independent room wake before a canonical D1 mutation. */
+export type BotProgressRecovery = {
+  prepareMutation(identity: BotRoomIdentity, mutationId: string, expiresAt: number): Promise<void>;
+  finishMutation(identity: BotRoomIdentity, mutationId: string): Promise<void>;
+  claim(ticket: BotProgressTicket): Promise<BotClaimResult>;
+  complete(ticket: BotProgressTicket, runToken: string, result: BotProgressCompletion): Promise<{ durable: boolean; status: BotProgressStateName }>;
+  status(identity: BotRoomIdentity): Promise<BotProgressStatus>;
+};
+
+/** Legacy harness-only interfaces. Production Queue consumption never uses them. */
+export type LegacyBotProgressRecovery = {
   arm(roomCode: string, availableAt: number): Promise<void>;
-  /** Remove a fallback wake after a terminal or human-owned state is proven. */
   clear(roomCode: string): Promise<void>;
+};
+
+export type BotRoomWakeTransport = {
+  publish(roomCode: string, availableAt: number): Promise<void>;
+};
+
+export function authoritativeBotActor(eligibleBotIds: readonly string[], preferredBotId?: string | null) {
+  return preferredBotId && eligibleBotIds.includes(preferredBotId) ? preferredBotId : eligibleBotIds[0] ?? null;
 }
 
-function roomProgressRequest(path: "/arm" | "/clear", body: Record<string, unknown>) {
+function validIdentity(identity: BotRoomIdentity) {
+  return typeof identity.roomId === "string" && /^[0-9a-f-]{36}$/i.test(identity.roomId)
+    && typeof identity.roomCode === "string" && /^[A-Z0-9]{1,5}$/.test(identity.roomCode);
+}
+
+function validMutationId(value: string) {
+  return /^[0-9a-f-]{36}$/i.test(value);
+}
+
+function internalRequest(path: string, body: Record<string, unknown>) {
   return new Request(`https://bot-progress.invalid${path}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -80,60 +125,51 @@ function roomProgressRequest(path: "/arm" | "/clear", body: Record<string, unkno
   });
 }
 
-/**
- * Adapter used by the Worker and by the Durable Object. The namespace name is
- * the opaque room code, so an alarm is isolated to one room without exposing
- * player or card state in object storage or Queue messages.
- */
+/** Adapter for the binding-only v2 Durable Object protocol. */
 export function createBotProgressRecovery(namespace: BotProgressNamespace): BotProgressRecovery {
-  async function call(roomCode: string, path: "/arm" | "/clear", body: Record<string, unknown>) {
-    const id = namespace.idFromName(roomCode);
-    const response = await namespace.get(id).fetch(roomProgressRequest(path, body));
+  async function call<T>(identity: BotRoomIdentity, path: string, body: Record<string, unknown>): Promise<T> {
+    if (!validIdentity(identity)) throw new Error("bot_progress_invalid_room_identity");
+    const response = await namespace.get(namespace.idFromName(identity.roomId))
+      .fetch(internalRequest(path, { roomId: identity.roomId, roomCode: identity.roomCode, ...body }));
     if (!response.ok) throw new Error(`bot_progress_${path.slice(1)}_failed`);
+    return await response.json() as T;
   }
 
   return {
-    arm: (roomCode, availableAt) => call(roomCode, "/arm", { roomCode, availableAt }),
-    clear: (roomCode) => call(roomCode, "/clear", { roomCode }),
-  };
-}
-
-/** Queue producer adapter. Queue delivery is at-least-once; D1/CAS fences duplicates. */
-export function createBotQueueTransport(queue: BotQueueBinding, clock: () => number = () => Date.now()): BotContinuationTransport {
-  return {
-    async publish(event) {
-      if (!isBotContinuationEvent(event)) throw new Error("Invalid Bot continuation event.");
-      await queue.send(event, { delaySeconds: queueDelaySeconds(event.availableAt, clock()) });
+    async prepareMutation(identity, mutationId, expiresAt) {
+      if (!validMutationId(mutationId) || !Number.isSafeInteger(expiresAt) || expiresAt <= 0) {
+        throw new Error("bot_progress_invalid_mutation_intent");
+      }
+      await call(identity, "/prepare-mutation", { mutationId, expiresAt });
+    },
+    async finishMutation(identity, mutationId) {
+      if (!validMutationId(mutationId)) throw new Error("bot_progress_invalid_mutation_intent");
+      await call(identity, "/finish-mutation", { mutationId });
+    },
+    async claim(ticket) {
+      if (!isBotProgressTicket(ticket)) throw new Error("bot_progress_invalid_ticket");
+      const result = await call<unknown>(ticket, "/claim", ticket);
+      if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("bot_progress_invalid_claim_result");
+      const value = result as Record<string, unknown>;
+      if (value.disposition === "granted" && typeof value.runToken === "string" && /^[0-9a-f-]{36}$/i.test(value.runToken)
+        && typeof value.watchdogAt === "number" && value.durable === true) return value as BotClaimResult;
+      if (["deferred", "stale", "covered"].includes(String(value.disposition)) && value.durable === true
+        && (value.dueAt === null || typeof value.dueAt === "number")) return value as BotClaimResult;
+      if (value.disposition === "retry" && value.durable === false && (value.delaySeconds === 2 || value.delaySeconds === 5)) return value as BotClaimResult;
+      throw new Error("bot_progress_invalid_claim_result");
+    },
+    async complete(ticket, runToken, result) {
+      if (!isBotProgressTicket(ticket) || !validMutationId(runToken)) throw new Error("bot_progress_invalid_completion");
+      const completion = await call<unknown>(ticket, "/complete", { ...ticket, runToken, result });
+      if (!completion || typeof completion !== "object" || Array.isArray(completion)) throw new Error("bot_progress_invalid_completion_result");
+      const value = completion as Record<string, unknown>;
+      if (typeof value.durable !== "boolean" || !["idle", "scheduled", "issued", "running", "retry_scheduled", "failed"].includes(String(value.status))) {
+        throw new Error("bot_progress_invalid_completion_result");
+      }
+      return { durable: value.durable, status: value.status as BotProgressStateName };
+    },
+    async status(identity) {
+      return await call(identity, "/status", {}) as BotProgressStatus;
     },
   };
 }
-
-/** Queue adapter for canonical timer/deadline checkpoints with no Bot actor. */
-export function createBotRoomWakeTransport(queue: BotQueueBinding, clock: () => number = () => Date.now()): BotRoomWakeTransport {
-  return {
-    async publish(roomCode, availableAt) {
-      const message = createRoomWakeMessage(roomCode, availableAt);
-      await queue.send(message, { delaySeconds: queueDelaySeconds(availableAt, clock()) });
-    },
-  };
-}
-
-/**
- * The Durable Object alarm and direct Queue publish may both wake the same
- * revision. Keeping this helper explicit makes the idempotency boundary easy
- * to test: no message is acknowledged until D1's unique revision row fences
- * the canonical action.
- */
-export function createRoomWakeMessage(roomCode: string, availableAt: number): BotRoomWakeMessage {
-  const message: BotRoomWakeMessage = { version: 1, kind: "room_wake", roomCode, availableAt };
-  if (!isBotRoomWakeMessage(message)) throw new Error("Invalid Bot room wake message.");
-  return message;
-}
-
-export function sameContinuationRevision(left: Pick<BotContinuationEvent, "roomId" | "botId" | "actionRevision">, right: Pick<BotContinuationEvent, "roomId" | "botId" | "actionRevision">) {
-  return botContinuationKey(left) === botContinuationKey(right);
-}
-
-// Keep the constructor imported in this module's public graph so malformed
-// boundary messages cannot be created by an adapter without validation.
-export { createBotContinuationEvent };

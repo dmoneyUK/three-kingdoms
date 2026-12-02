@@ -1,0 +1,495 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { BotProgressAlarm } from "../worker/bot-progress-do.ts";
+
+const roomId = "10000000-0000-4000-8000-000000000001";
+const actorA = "20000000-0000-4000-8000-000000000001";
+const actorB = "20000000-0000-4000-8000-000000000002";
+const roomCode = "ABCDE";
+const storageKey = "bot-progress.runtime.v2";
+const id = (n) => `30000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+function setup({ start = 1_000, roomStatus = "playing", pending = null, send } = {}) {
+  let now = start;
+  let nextId = 10;
+  let alarmAt = null;
+  const values = new Map();
+  const sent = [];
+  const work = new Map();
+  const room = { id: roomId, code: roomCode, status: roomStatus, phase: "play", pending_json: pending };
+  const storage = {
+    async get(key) { return values.get(key); },
+    async put(key, value) { values.set(key, structuredClone(value)); },
+    async delete(key) { return values.delete(key); },
+    async setAlarm(value) { alarmAt = value; },
+    async deleteAlarm() { alarmAt = null; },
+  };
+  const DB = {
+    prepare(sql) {
+      let params = [];
+      return {
+        bind(...values_) { params = values_; return this; },
+        async first() {
+          if (/SELECT id, code, status, phase, pending_json FROM rooms WHERE id/.test(sql)) return room.id === params[0] ? structuredClone(room) : null;
+          if (/SELECT id, code, status FROM rooms WHERE id/.test(sql)) return room.id === params[0] ? { id: room.id, code: room.code, status: room.status } : null;
+          if (/SELECT\s+\(SELECT lease_until FROM bot_room_scheduler/.test(sql)) return { room_lease_until: 0, work_lease_until: 0 };
+          if (/SELECT COUNT\(\*\) AS count FROM bot_work/.test(sql)) {
+            return { count: [...work.values()].filter((row) => row.room_id === params[0] && ["pending", "claimed"].includes(row.status)).length };
+          }
+          if (/FROM bot_work WHERE decision_id = \? AND room_id = \?/.test(sql)) {
+            const row = work.get(params[0]);
+            return row?.room_id === params[1] ? structuredClone(row) : null;
+          }
+          if (/FROM bot_work WHERE room_id = \? AND bot_id = \? AND action_revision = \?/.test(sql)) {
+            const row = [...work.values()].find((candidate) => candidate.room_id === params[0]
+              && candidate.bot_id === params[1] && candidate.action_revision === params[2]);
+            return row ? structuredClone(row) : null;
+          }
+          if (/SELECT lease_until FROM bot_room_scheduler/.test(sql)) return { lease_until: 0 };
+          return null;
+        },
+      };
+    },
+  };
+  const queue = {
+    async send(ticket) {
+      sent.push(structuredClone(ticket));
+      if (send) await send(ticket, sent.length);
+    },
+  };
+  const state = { storage };
+  const durable = new BotProgressAlarm(state, { DB, BOT_CONTINUATIONS: queue }, {
+    now: () => now,
+    uuid: () => id(nextId++),
+  });
+  const request = async (path, body = {}) => durable.fetch(new Request(`https://do.invalid${path}`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ roomId, roomCode, ...body }),
+  }));
+  const issue = async () => {
+    const mutationId = id(nextId++);
+    const prepared = await request("/prepare-mutation", { mutationId, expiresAt: now + 10_000 });
+    assert.equal(prepared.status, 200);
+    const finished = await request("/finish-mutation", { mutationId });
+    assert.equal(finished.status, 200);
+    await durable.alarm();
+    assert.equal(sent.length > 0, true, "a due DO alarm must publish its single ticket");
+    return sent.at(-1);
+  };
+  const claim = async (ticket) => {
+    const response = await request("/claim", ticket);
+    return { response, body: await response.json() };
+  };
+  const complete = async (ticket, runToken, result) => {
+    const response = await request("/complete", { ...ticket, runToken, result });
+    return { response, body: await response.json() };
+  };
+  const seedWork = (row) => work.set(row.decision_id, { attempts: 0, lease_until: null, ...row });
+  return {
+    durable, request, issue, claim, complete, room, work, seedWork, values, sent,
+    get now() { return now; }, setNow(value) { now = value; },
+    get alarmAt() { return alarmAt; },
+    id: () => id(nextId++),
+  };
+}
+
+function nextBot(runtime, { actor = actorA, revision = "rev-2", dueAt = runtime.now + 500 } = {}) {
+  const decisionId = runtime.id();
+  runtime.seedWork({ decision_id: decisionId, room_id: roomId, bot_id: actor, action_revision: revision,
+    status: "pending", available_at: dueAt, lease_until: null });
+  return { kind: "bot", actionKey: { roomId, actorId: actor, revision }, decisionId, dueAt };
+}
+
+async function claimedTicket(runtime) {
+  const ticket = await runtime.issue();
+  const claim = await runtime.claim(ticket);
+  assert.equal(claim.response.status, 200);
+  assert.equal(claim.body.disposition, "granted");
+  return { ticket, runToken: claim.body.runToken };
+}
+
+test("R01 authenticated mutation leaves a durable first-Bot ticket and its successor", async () => {
+  const runtime = setup();
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const completedId = runtime.id();
+  runtime.seedWork({ decision_id: completedId, room_id: roomId, bot_id: actorA, action_revision: "rev-1", status: "consumed", available_at: runtime.now });
+  const next = nextBot(runtime);
+  const result = await runtime.complete(ticket, runToken, { kind: "committed_or_stale", completedDecisionId: completedId, next });
+  assert.equal(result.body.durable, true);
+  assert.equal(result.body.status, "scheduled");
+  assert.equal(runtime.alarmAt, next.dueAt);
+  assert.equal(runtime.values.get(storageKey).actionKey.actorId, actorA);
+});
+
+test("R02 malformed identity and ticket inputs cannot create an alarm", async () => {
+  const runtime = setup();
+  const badIdentity = await runtime.durable.fetch(new Request("https://do.invalid/prepare-mutation", {
+    method: "POST", body: JSON.stringify({ roomId: "not-a-room", roomCode, mutationId: id(1), expiresAt: runtime.now + 1_000 }),
+  }));
+  const badTicket = await runtime.request("/claim", { version: 1, roomId, roomCode, generation: 1, ticketId: id(2) });
+  assert.equal(badIdentity.status, 400);
+  assert.equal((await badTicket.json()).durable, false);
+  assert.equal(runtime.values.has(storageKey), false);
+  assert.equal(runtime.alarmAt, null);
+});
+
+test("R03 a no-Bot room can remain idle without a Durable Object dependency", async () => {
+  const runtime = setup({ roomStatus: "lobby" });
+  const observed = await runtime.request("/status");
+  assert.equal(observed.status, 200);
+  assert.equal((await observed.json()).state, "idle");
+  assert.equal(runtime.values.has(storageKey), false);
+  assert.equal(runtime.sent.length, 0);
+});
+
+test("R04 early tickets retain the canonical due time without incrementing attempts", async () => {
+  const runtime = setup();
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const deferred = await runtime.complete(ticket, runToken, { kind: "deferred", reason: "early", until: runtime.now + 4_000 });
+  assert.equal(deferred.body.status, "scheduled");
+  assert.equal(runtime.values.get(storageKey).attempt, 0);
+  assert.equal(runtime.alarmAt, runtime.now + 4_000);
+  runtime.setNow(runtime.now + 1_000);
+  await runtime.durable.alarm();
+  assert.equal(runtime.sent.length, 1, "early wake must not send another ticket");
+});
+
+test("R05 duplicate active claims grant one run token only", async () => {
+  const runtime = setup();
+  const ticket = await runtime.issue();
+  const first = await runtime.claim(ticket);
+  const duplicate = await runtime.claim(ticket);
+  assert.equal(first.body.disposition, "granted");
+  assert.equal(duplicate.body.disposition, "covered");
+  assert.equal(duplicate.body.durable, true);
+  assert.equal(runtime.values.get(storageKey).runToken, first.body.runToken);
+});
+
+test("R06 stale completion cannot replace a newer generation's running ticket", async () => {
+  const runtime = setup();
+  const oldTicket = await runtime.issue();
+  const oldClaim = await runtime.claim(oldTicket);
+  runtime.setNow(runtime.now + 60_001);
+  await runtime.durable.alarm();
+  await runtime.durable.alarm();
+  const nextTicket = runtime.sent.at(-1);
+  assert.ok(nextTicket.generation > oldTicket.generation);
+  const nextClaim = await runtime.claim(nextTicket);
+  assert.equal(nextClaim.body.disposition, "granted");
+  const stale = await runtime.complete(oldTicket, oldClaim.body.runToken, { kind: "idle", reason: "human" });
+  assert.equal(stale.body.durable, true);
+  const state = runtime.values.get(storageKey);
+  assert.equal(state.ticketId, nextTicket.ticketId);
+  assert.equal(state.runToken, nextClaim.body.runToken);
+  assert.equal(state.state, "running");
+});
+
+test("R07 later obligations cannot postpone an earlier durable alarm", async () => {
+  const runtime = setup();
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const later = nextBot(runtime, { dueAt: runtime.now + 8_000 });
+  const result = await runtime.complete(ticket, runToken, { kind: "committed_or_stale", next: later });
+  assert.equal(result.body.durable, true);
+  const mutationId = runtime.id();
+  await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 3_000 });
+  assert.equal(runtime.alarmAt, runtime.now + 3_000, "the earliest intent deadline owns the next alarm");
+});
+
+test("R08 a successful Queue send retains the same issued ticket and watchdog", async () => {
+  const runtime = setup();
+  const ticket = await runtime.issue();
+  assert.deepEqual(runtime.sent[0], ticket);
+  const stored = runtime.values.get(storageKey);
+  assert.equal(stored.state, "issued");
+  assert.equal(stored.ticketId, ticket.ticketId);
+  assert.equal(runtime.alarmAt, stored.watchdogAt);
+});
+
+test("R09 a rejected Queue send preserves its ticket for bounded watchdog retry", async () => {
+  let rejectFirst = true;
+  const runtime = setup({ send: async () => { if (rejectFirst) { rejectFirst = false; throw new Error("queue send rejected"); } } });
+  const mutationId = runtime.id();
+  await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 10_000 });
+  await runtime.request("/finish-mutation", { mutationId });
+  const firstAlarm = runtime.durable.alarm();
+  await firstAlarm;
+  const first = runtime.values.get(storageKey);
+  assert.equal(first.state, "issued");
+  assert.equal(first.transportAttempts, 1);
+  assert.equal(runtime.alarmAt, runtime.now + 2_000);
+  runtime.setNow(runtime.alarmAt);
+  await runtime.durable.alarm();
+  assert.equal(runtime.sent.length, 2);
+  assert.equal(runtime.sent[0].ticketId, runtime.sent[1].ticketId);
+  assert.equal(runtime.values.get(storageKey).state, "issued");
+});
+
+test("R10 accepted send with lost response reuses one idempotent ticket", async () => {
+  let sends = 0;
+  const runtime = setup({ send: async () => { sends += 1; if (sends === 1) throw new Error("accepted but response was lost"); } });
+  const mutationId = runtime.id();
+  await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 10_000 });
+  await runtime.request("/finish-mutation", { mutationId });
+  await runtime.durable.alarm();
+  const ticketId = runtime.sent[0].ticketId;
+  runtime.setNow(runtime.alarmAt);
+  await runtime.durable.alarm();
+  assert.equal(runtime.sent[0].ticketId, ticketId);
+  assert.equal(runtime.sent[1].ticketId, ticketId);
+  const first = await runtime.claim(runtime.sent[0]);
+  const duplicate = await runtime.claim(runtime.sent[1]);
+  assert.equal(first.body.disposition, "granted");
+  assert.equal(duplicate.body.disposition, "covered");
+});
+
+test("R11 crash after claim is recovered only after both D1 leases expire", async () => {
+  const runtime = setup();
+  const { ticket } = await claimedTicket(runtime);
+  runtime.setNow(runtime.now + 60_001);
+  await runtime.durable.alarm();
+  await runtime.durable.alarm();
+  const stored = runtime.values.get(storageKey);
+  assert.equal(stored.state, "issued");
+  assert.ok(stored.generation > ticket.generation);
+  assert.equal(runtime.sent.length, 2);
+});
+
+test("R12 crash after canonical commit does not reuse a consumed work key", async () => {
+  const runtime = setup();
+  const { ticket } = await claimedTicket(runtime);
+  const committedId = runtime.id();
+  runtime.seedWork({ decision_id: committedId, room_id: roomId, bot_id: actorA, action_revision: "rev-1", status: "consumed", available_at: runtime.now });
+  runtime.room.pending_json = null;
+  runtime.setNow(runtime.now + 60_001);
+  await runtime.durable.alarm();
+  await runtime.durable.alarm();
+  const stored = runtime.values.get(storageKey);
+  assert.equal(stored.state, "issued");
+  assert.notEqual(stored.ticketId, ticket.ticketId);
+  assert.equal(runtime.work.get(committedId).status, "consumed");
+});
+
+test("R13 persisted completion makes a redelivered old ticket safe to acknowledge", async () => {
+  const runtime = setup();
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const done = runtime.id();
+  runtime.seedWork({ decision_id: done, room_id: roomId, bot_id: actorA, action_revision: "rev-1", status: "consumed", available_at: runtime.now });
+  const next = nextBot(runtime);
+  await runtime.complete(ticket, runToken, { kind: "committed_or_stale", completedDecisionId: done, next });
+  const redelivery = await runtime.claim(ticket);
+  assert.equal(redelivery.body.disposition, "covered");
+  assert.equal(redelivery.body.durable, true);
+});
+
+test("R14 room lease contention schedules at the actual lease expiry", async () => {
+  const runtime = setup();
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const until = runtime.now + 18_000;
+  await runtime.complete(ticket, runToken, { kind: "deferred", reason: "room_lease", until });
+  assert.equal(runtime.values.get(storageKey).state, "scheduled");
+  assert.equal(runtime.alarmAt, until);
+  assert.equal(runtime.values.get(storageKey).attempt, 0);
+});
+
+test("R15 work lease contention does not consume a dispatch attempt", async () => {
+  const runtime = setup();
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const until = runtime.now + 21_000;
+  await runtime.complete(ticket, runToken, { kind: "deferred", reason: "work_lease", until });
+  assert.equal(runtime.values.get(storageKey).attempt, 0);
+  assert.equal(runtime.alarmAt, until);
+});
+
+test("R16 an expired run token cannot claim a fresh run or erase its successor", async () => {
+  const runtime = setup();
+  const ticket = await runtime.issue();
+  const expiredClaim = await runtime.claim(ticket);
+  runtime.setNow(runtime.now + 60_001);
+  await runtime.durable.alarm();
+  await runtime.durable.alarm();
+  const successor = runtime.sent.at(-1);
+  const oldCompletion = await runtime.complete(ticket, expiredClaim.body.runToken, { kind: "idle", reason: "terminal" });
+  assert.equal(oldCompletion.body.durable, true);
+  assert.equal(runtime.values.get(storageKey).ticketId, successor.ticketId);
+  assert.equal(runtime.values.get(storageKey).state, "issued");
+});
+
+test("R17 first and second actual failures use the persisted one-second and five-second retry times", async () => {
+  const runtime = setup();
+  const first = await claimedTicket(runtime);
+  const decisionId = runtime.id();
+  const row = { decision_id: decisionId, room_id: roomId, bot_id: actorA, action_revision: "rev-1", status: "pending", attempts: 1, available_at: runtime.now + 1_000 };
+  runtime.seedWork(row);
+  const firstFailure = await runtime.complete(first.ticket, first.runToken, {
+    kind: "retryable_error", stage: "dispatch", code: "dispatch_failed", decisionId, retryAt: row.available_at,
+  });
+  assert.equal(firstFailure.body.status, "retry_scheduled");
+  assert.equal(runtime.alarmAt, row.available_at);
+  runtime.setNow(row.available_at);
+  await runtime.durable.alarm();
+  const second = await runtime.claim(runtime.sent.at(-1));
+  assert.equal(second.body.disposition, "granted");
+  row.attempts = 2;
+  row.available_at = runtime.now + 5_000;
+  runtime.work.set(decisionId, { ...row });
+  const secondFailure = await runtime.complete(runtime.sent.at(-1), second.body.runToken, {
+    kind: "retryable_error", stage: "dispatch", code: "dispatch_failed", decisionId, retryAt: row.available_at,
+  });
+  assert.equal(secondFailure.body.status, "retry_scheduled");
+  assert.equal(runtime.alarmAt, row.available_at);
+});
+
+test("R18 third actual failure is explicit FAILED with no further alarm", async () => {
+  const runtime = setup();
+  const { ticket, runToken } = await claimedTicket(runtime);
+  runtime.values.get(storageKey).attempt = 2;
+  const decisionId = runtime.id();
+  runtime.seedWork({ decision_id: decisionId, room_id: roomId, bot_id: actorA, action_revision: "rev-1", status: "failed", attempts: 3, available_at: runtime.now });
+  const failure = await runtime.complete(ticket, runToken, { kind: "failed", stage: "dispatch", code: "dispatch_failed", decisionId });
+  assert.equal(failure.body.status, "failed");
+  assert.equal(runtime.values.get(storageKey).lastError.code, "dispatch_failed");
+  assert.equal(runtime.alarmAt, null);
+});
+
+test("R19 Queue transport exhaustion records a typed failure and stops retrying", async () => {
+  const runtime = setup({ send: async () => { throw new Error("queue unavailable"); } });
+  const mutationId = runtime.id();
+  await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 10_000 });
+  await runtime.request("/finish-mutation", { mutationId });
+  await runtime.durable.alarm();
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    runtime.setNow(runtime.alarmAt);
+    await runtime.durable.alarm();
+  }
+  const failed = runtime.values.get(storageKey);
+  assert.equal(failed.state, "failed");
+  assert.deepEqual(failed.lastError, { stage: "queue_send", code: "transport_exhausted" });
+  assert.equal(runtime.alarmAt, null);
+});
+
+test("R20 a response handoff can schedule a different actor at the same revision", async () => {
+  const runtime = setup();
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const done = runtime.id();
+  runtime.seedWork({ decision_id: done, room_id: roomId, bot_id: actorA, action_revision: "response-rev", status: "consumed", available_at: runtime.now });
+  const next = nextBot(runtime, { actor: actorB, revision: "response-rev", dueAt: runtime.now + 500 });
+  const result = await runtime.complete(ticket, runToken, { kind: "committed_or_stale", completedDecisionId: done, next });
+  assert.equal(result.body.status, "scheduled");
+  assert.equal(runtime.values.get(storageKey).actionKey.actorId, actorB);
+  assert.equal(runtime.values.get(storageKey).actionKey.revision, "response-rev");
+});
+
+test("R21 timer-only canonical checkpoint schedules exactly the stored deadline", async () => {
+  const deadline = 8_000;
+  const runtime = setup({ pending: JSON.stringify({ kind: "response", deadline }) });
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const result = await runtime.complete(ticket, runToken, { kind: "committed_or_stale", next: { kind: "timer", dueAt: deadline } });
+  assert.equal(result.body.status, "scheduled");
+  assert.equal(runtime.alarmAt, deadline);
+});
+
+test("R22 a validated human wait with no pending Bot work becomes idle", async () => {
+  const runtime = setup();
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const result = await runtime.complete(ticket, runToken, { kind: "committed_or_stale", next: { kind: "idle", reason: "human" } });
+  assert.equal(result.body.status, "idle");
+  assert.equal(runtime.alarmAt, null);
+});
+
+test("R23 terminal canonical state has no alarm", async () => {
+  const runtime = setup({ roomStatus: "finished" });
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const result = await runtime.complete(ticket, runToken, { kind: "committed_or_stale", next: { kind: "idle", reason: "terminal" } });
+  assert.equal(result.body.status, "idle");
+  assert.equal(runtime.alarmAt, null);
+});
+
+test("R24 mutation racing completion remains a durable successor", async () => {
+  const runtime = setup();
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const mutationId = runtime.id();
+  await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 10_000 });
+  const result = await runtime.complete(ticket, runToken, { kind: "committed_or_stale", next: nextBot(runtime) });
+  assert.equal(result.body.status, "scheduled");
+  assert.equal(runtime.values.get(storageKey).mutationIntents[mutationId].expiresAt, runtime.now + 10_000);
+  assert.equal(runtime.alarmAt, runtime.now + 10_000);
+});
+
+test("R25 interrupted authenticated mutation expires into a recoverable ticket", async () => {
+  const runtime = setup();
+  const mutationId = runtime.id();
+  await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 2_000 });
+  await runtime.durable.alarm();
+  assert.equal(runtime.sent.length, 0, "active mutation intent blocks a conflicting Bot execution");
+  runtime.setNow(runtime.now + 2_000);
+  await runtime.durable.alarm();
+  assert.equal(runtime.sent.length, 1, "expired intent is reconciled by its durable alarm");
+});
+
+test("R26 immutable room identity rejects a reused room code", async () => {
+  const runtime = setup();
+  await runtime.issue();
+  const response = await runtime.durable.fetch(new Request("https://do.invalid/status", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ roomId, roomCode: "ZZZZZ" }),
+  }));
+  assert.equal(response.status, 409);
+  assert.equal(runtime.values.get(storageKey).roomCode, roomCode);
+});
+
+test("R27 status observation does not alter revision, work or timer state", async () => {
+  const runtime = setup({ pending: JSON.stringify({ kind: "response", deadline: 7_000 }) });
+  const { ticket, runToken } = await claimedTicket(runtime);
+  await runtime.complete(ticket, runToken, { kind: "committed_or_stale", next: { kind: "timer", dueAt: 7_000 } });
+  const before = structuredClone(runtime.values.get(storageKey));
+  const alarmBefore = runtime.alarmAt;
+  for (let sample = 0; sample < 20; sample += 1) {
+    const response = await runtime.request("/status");
+    assert.equal(response.status, 200);
+    await response.json();
+  }
+  assert.deepEqual(runtime.values.get(storageKey), before);
+  assert.equal(runtime.alarmAt, alarmBefore);
+});
+
+test("R28 model path supports more than twelve consecutive ticket handoffs", async () => {
+  const runtime = setup();
+  let previousDecision = null;
+  for (let step = 0; step < 13; step += 1) {
+    const ticket = await runtime.issue();
+    const claim = await runtime.claim(ticket);
+    assert.equal(claim.body.disposition, "granted");
+    if (previousDecision) runtime.work.get(previousDecision).status = "consumed";
+    const completed = runtime.id();
+    runtime.seedWork({ decision_id: completed, room_id: roomId, bot_id: actorA, action_revision: `rev-${step}`, status: "consumed", available_at: runtime.now });
+    const next = nextBot(runtime, { revision: `rev-${step + 1}`, dueAt: runtime.now + 50 });
+    const result = await runtime.complete(ticket, claim.body.runToken, { kind: "committed_or_stale", completedDecisionId: completed, next });
+    assert.equal(result.body.status, "scheduled");
+    previousDecision = next.decisionId;
+    runtime.setNow(next.dueAt);
+  }
+  assert.equal(runtime.values.get(storageKey).generation, 14);
+});
+
+test("R29 a consumed action key that remains eligible fails loudly", async () => {
+  const runtime = setup();
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const done = runtime.id();
+  runtime.seedWork({ decision_id: done, room_id: roomId, bot_id: actorA, action_revision: "rev-1", status: "consumed", available_at: runtime.now });
+  const repeated = nextBot(runtime, { revision: "rev-2", dueAt: runtime.now + 100 });
+  runtime.work.get(repeated.decisionId).status = "consumed";
+  const result = await runtime.complete(ticket, runToken, { kind: "committed_or_stale", completedDecisionId: done, next: repeated });
+  assert.equal(result.body.status, "failed");
+  assert.equal(runtime.values.get(storageKey).lastError.code, "same_key_still_eligible");
+  assert.equal(runtime.alarmAt, null);
+});
+
+test("R30 status and Queue ticket contain no player-private data", async () => {
+  const runtime = setup();
+  const ticket = await runtime.issue();
+  const response = await runtime.request("/status");
+  const status = await response.json();
+  assert.deepEqual(Object.keys(ticket).sort(), ["generation", "roomCode", "roomId", "ticketId", "version"]);
+  assert.deepEqual(Object.keys(status).sort(), ["attempt", "durable", "dueAt", "generation", "hasActionKey", "lastError", "mutationIntentCount", "roomCode", "roomId", "state", "ticketId", "transportAttempts", "watchdogAt"].sort());
+  assert.doesNotMatch(JSON.stringify({ ticket, status }), /hand|role|token|private|cardId/i);
+});

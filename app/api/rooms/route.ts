@@ -59,6 +59,8 @@ import { appendSequencedLogRecord, decodePublicLog, publicEventSequencesFromLog,
 import { legacyLogMessages, roomLogTimeline } from "../../../game/room-log-decode";
 import { publicPresentationTimelineForTurn } from "../../../game/public-presentation-turn";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../../game/private-hand.js";
+import { BotMutationPrepareError, botMutationGuardedDatabase, withBotMutationGuard } from "../../../worker/bot-mutation-guard";
+import { createBotProgressRecovery, type BotProgressNamespace, type BotRoomIdentity } from "../../../worker/bot-progress";
 
 export const runtime = "edge";
 
@@ -259,21 +261,21 @@ function causalEnvelopeAtStage(room: RoomRow, causal: CausalContext | undefined,
 }
 
 async function recordAuditAction(room: RoomRow, actor: PlayerRow | null, actorName: string, action: string) {
-  const scope = await env.DB.prepare("SELECT room_id FROM audit_scope WHERE id = 1").first<{ room_id: string }>();
+  const scope = await db().prepare("SELECT room_id FROM audit_scope WHERE id = 1").first<{ room_id: string }>();
   if (scope?.room_id !== room.id) return;
   const storedPending = parse<Pending | null>(room.pending_json, null);
   const pending = storedPending;
   const actingPlayer = room.phase === "response" || room.phase === "dying"
     ? actionPlayerIdForPending(room, pending, [])
-    : (await env.DB.prepare("SELECT id FROM players WHERE room_id = ? AND seat = ?").bind(room.id, room.turn_seat).first<{ id: string }>())?.id ?? null;
-  await env.DB.prepare("INSERT INTO game_audit (room_id,event_type,actor_id,actor_name,action,phase_before,turn_seat_before,acting_player_before,detail_json,created_at) VALUES (?, 'action_submitted', ?, ?, ?, ?, ?, ?, ?, ?)")
+    : (await db().prepare("SELECT id FROM players WHERE room_id = ? AND seat = ?").bind(room.id, room.turn_seat).first<{ id: string }>())?.id ?? null;
+  await db().prepare("INSERT INTO game_audit (room_id,event_type,actor_id,actor_name,action,phase_before,turn_seat_before,acting_player_before,detail_json,created_at) VALUES (?, 'action_submitted', ?, ?, ?, ?, ?, ?, ?, ?)")
     .bind(room.id, actor?.id ?? null, (actor?.name ?? actorName) || null, action, room.phase, room.turn_seat, actingPlayer, JSON.stringify({ submitted: true }), Date.now()).run();
 }
 
 async function expireInactiveRoom(room: RoomRow) {
   if (room.status !== "playing" || room.phase === "resolving" || Date.now() - (room.last_activity_at ?? room.created_at) < ROOM_IDLE_TIMEOUT_MS) return false;
   const log = addHistory(parse<string[]>(room.log_json, []), "This game closes after five minutes with no game events.");
-  const closed = await env.DB.prepare("UPDATE rooms SET status = 'finished', phase = 'finished', pending_json = NULL, log_json = ? WHERE id = ? AND status = 'playing' AND last_activity_at <= ? AND phase IS ? AND (phase IS NULL OR phase <> 'resolving') AND pending_json IS ? AND log_json IS ?")
+  const closed = await db().prepare("UPDATE rooms SET status = 'finished', phase = 'finished', pending_json = NULL, log_json = ? WHERE id = ? AND status = 'playing' AND last_activity_at <= ? AND phase IS ? AND (phase IS NULL OR phase <> 'resolving') AND pending_json IS ? AND log_json IS ?")
     .bind(JSON.stringify(log), room.id, Date.now() - ROOM_IDLE_TIMEOUT_MS, room.phase, room.pending_json, room.log_json).run();
   return (closed.meta.changes ?? 0) > 0;
 }
@@ -4574,7 +4576,7 @@ async function advanceDefeatHandoffCheckpoint(roomId: string, observedPendingJso
   if (decision.kind !== "advance_turn" || decision.nextSeat !== checkpoint.nextTurnSeat) return true;
   // beginTurnStart() uses the checkpoint JSON as its exact expected pending
   // value, so concurrent GET/timer/Bot wakes can only create one new epoch.
-  await beginTurnStart(roomId, checkpoint.nextTurnSeat, observedPendingJson, "resolving", env.DB, checkpoint.expectedTurnSeat, botContext);
+  await beginTurnStart(roomId, checkpoint.nextTurnSeat, observedPendingJson, "resolving", db(), checkpoint.expectedTurnSeat, botContext);
   return true;
 }
 
@@ -4782,7 +4784,29 @@ async function beginMatch(roomId: string, players: PlayerRow[]) {
   if ((committed[0]?.meta.changes ?? 0) <= 0 || (committed.at(-1)?.meta.changes ?? 0) <= 0) return false;
   return true;
 }
-function db() { return sharedResponseDatabase(env.DB); }
+function db() { return botMutationGuardedDatabase(sharedResponseDatabase(env.DB)); }
+
+async function renewBotRuntimeLease(roomId: string, principal: BotActionPrincipal) {
+  const fence = principal.runtimeFence;
+  if (!fence || !/^[0-9a-f-]{36}$/i.test(fence.runToken)
+    || !/^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken) || !/^[0-9a-f-]{36}$/i.test(fence.workLeaseToken)) return false;
+  const now = Date.now();
+  const renewedUntil = now + 60_000;
+  const [work, room] = await db().batch([
+    db().prepare(`UPDATE bot_work SET lease_until = ?, updated_at = ?
+      WHERE room_id = ? AND decision_id = ? AND bot_id = ? AND action_revision = ? AND status = 'claimed'
+        AND lease_token = ? AND lease_until > ?
+        AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = ? AND lease_token = ? AND lease_until > ?)`)
+      .bind(renewedUntil, now, roomId, principal.decisionId, principal.botId, principal.actionRevision,
+        fence.workLeaseToken, now, roomId, fence.roomLeaseToken, now),
+    db().prepare(`UPDATE bot_room_scheduler SET lease_until = ?, updated_at = ?
+      WHERE room_id = ? AND lease_token = ? AND lease_until > ?
+        AND EXISTS (SELECT 1 FROM bot_work WHERE room_id = ? AND decision_id = ? AND status = 'claimed'
+          AND lease_token = ? AND lease_until > ?)`)
+      .bind(renewedUntil, now, roomId, fence.roomLeaseToken, now, roomId, principal.decisionId, fence.workLeaseToken, now),
+  ]);
+  return (work?.meta.changes ?? 0) > 0 && (room?.meta.changes ?? 0) > 0;
+}
 
 function handLossTriggerTransition(player: PlayerRow, beforeHand: Card[], afterHand: Card[],
   state: { phase: string | null; turnSeat: number | null; pending: Pending | null; log: string[] },
@@ -8777,10 +8801,11 @@ async function playCardRoomResponse(code: string, token: string, traceId: string
   return json({ room });
 }
 
-export async function GET(request: Request) {
+async function getRoomCore(request: Request) {
   const url = new URL(request.url);
   const code = (url.searchParams.get("code") ?? "").toUpperCase();
   const token = url.searchParams.get("token") ?? "";
+  if (url.searchParams.get("botRuntimeObserver") === "1") return botRuntimeObserverView(code, token);
   const requestedViewerId = url.searchParams.get("testViewerId");
   const requestedTraceId = url.searchParams.get("uxTraceId") ?? "";
   const uxTraceId = /^[a-zA-Z0-9-]{8,80}$/.test(requestedTraceId) ? requestedTraceId : null;
@@ -8877,8 +8902,8 @@ async function advanceSharedResponseWindow(roomId: string, code: string, token: 
   if (!window || !["response", "dying", "resolving"].includes(room.phase ?? "")) return;
   const now = Date.now();
   if (window.settlement && window.settlement.leaseUntil > now) return;
-  const rows = await responseWindowRows(env.DB, "shared_response_window_submissions", roomId, window.windowId);
-  const players = (await env.DB.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>()).results ?? [];
+  const rows = await responseWindowRows(db(), "shared_response_window_submissions", roomId, window.windowId);
+  const players = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>()).results ?? [];
   const livingParticipants = window.eligiblePlayerIds.filter((id) => players.some((player) => player.id === id && player.alive));
   if (!window.settlement && now < window.deadline && !allWindowParticipantsSubmitted(livingParticipants, window.deadline, rows)) return;
   const winner = await selectFirstValidIntent(window.priorityPlayerIds, window.deadline, rows, async (playerId, choice) => {
@@ -8900,7 +8925,7 @@ async function advanceSharedResponseWindow(roomId: string, code: string, token: 
     leaseUntil: now + SHARED_RESPONSE_SETTLEMENT_LEASE_MS,
     winner: winner ? { playerId: winner.actor.id, providerId: winner.choice.providerId, cardIds: winner.choice.cardIds, pending: winner.pending } : null } };
   const expectedPending = serializePending(claimed);
-  const claimedResult = await env.DB.prepare("UPDATE rooms SET pending_json = ?, phase = 'resolving' WHERE id = ? AND pending_json = ? AND phase = ?")
+  const claimedResult = await db().prepare("UPDATE rooms SET pending_json = ?, phase = 'resolving' WHERE id = ? AND pending_json = ? AND phase = ?")
     .bind(expectedPending, roomId, room.pending_json, room.phase).run();
   if ((claimedResult.meta.changes ?? 0) === 0) return;
   const claimedRoom = { ...room, phase: "resolving", pending_json: expectedPending };
@@ -8937,8 +8962,8 @@ async function advanceSharedResponseWindow(roomId: string, code: string, token: 
       }
     }
   });
-  const current = await env.DB.prepare("SELECT pending_json FROM rooms WHERE id = ?").bind(roomId).first<{ pending_json: string | null }>();
-  if (current?.pending_json !== expectedPending) await env.DB.prepare("DELETE FROM shared_response_window_submissions WHERE room_id = ? AND window_id = ?")
+  const current = await db().prepare("SELECT pending_json FROM rooms WHERE id = ?").bind(roomId).first<{ pending_json: string | null }>();
+  if (current?.pending_json !== expectedPending) await db().prepare("DELETE FROM shared_response_window_submissions WHERE room_id = ? AND window_id = ?")
     .bind(roomId, window.windowId).run();
 }
 
@@ -8950,7 +8975,7 @@ async function commitCanonicalResponse(input: {
 }): Promise<Response | null> {
   const { room, me, code, token, action, body, canonicalResponseKind, canonicalResponseSatisfied,
     canonicalResponseDeclined, responseExecution, uxTraceId, botContext = null } = input;
-  const db = sharedResponseDatabase(env.DB);
+  const db = botMutationGuardedDatabase(sharedResponseDatabase(env.DB));
   if (canonicalResponseKind === "borrowed_sword_attack" && (canonicalResponseSatisfied || canonicalResponseDeclined)) {
     if (!me) return json({ error: "Your player session is no longer valid." }, 403);
     const liveRoom = await db.prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
@@ -9652,13 +9677,18 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     return botControllerSnapshot(code, false, roleBotId);
   }
   const pending = parsePersistedPending(room.pending_json);
+  if (advanceExpiredWindows && room.status === "playing" && room.phase === "dying"
+    && pending?.kind === "dying" && pending.deadline > 0 && pending.deadline <= Date.now()) {
+    await expireDyingRescue(room.id);
+    return botControllerSnapshot(code, false, roleBotId);
+  }
   const window = botResponseWindow(pending);
-  const now = Date.now();
   const wakeCandidates = [
     handoff?.deadline,
     pending?.kind === "harvest" ? pending.completeAt : undefined,
+    pending?.kind === "dying" ? pending.deadline : undefined,
     window?.deadline,
-  ].filter((value): value is number => Number.isSafeInteger(value) && value > now);
+  ].filter((value): value is number => Number.isSafeInteger(value));
   const wakeAt = wakeCandidates.length ? Math.min(...wakeCandidates) : undefined;
   if (advanceExpiredWindows && room.status === "playing" && pending?.kind === "harvest" && pending.completeAt
     && Date.now() >= pending.completeAt) {
@@ -9699,7 +9729,7 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     ...(rolePolicyContext ? { rolePolicyContext } : {}) };
 }
 
-export async function POST(request: Request, routeContext?: unknown) {
+async function postRoomCore(request: Request, routeContext?: unknown) {
   const internalBot = isBotActionPrincipal(routeContext) ? routeContext : null;
   const botContext = getBotExecutionContext(internalBot);
   const compactBot = botContext !== null;
@@ -9737,7 +9767,7 @@ export async function POST(request: Request, routeContext?: unknown) {
   // Saved clients may still submit concrete names. Translate them once at the
   // HTTP boundary; the domain path below only receives semantic decisions.
   const name = cleanName(body.name);
-  const db = env.DB;
+  const db = botMutationGuardedDatabase(sharedResponseDatabase(env.DB));
 
   if (action === "create") {
     if (name.length < 2) return json({ error: "Enter a name with at least 2 characters." }, 400);
@@ -9763,7 +9793,8 @@ export async function POST(request: Request, routeContext?: unknown) {
   if (internalBot && room.id !== internalBot.roomId) return json({ error: "The internal bot decision targets a different room." }, 403);
   // Let the acting client submit its automatic decline at the deadline before
   // the general expiry check races that same request.
-  if (GAMEPLAY_ACTION_SET.has(action) && !["give_peach", "skip_rescue", "advance_timers"].includes(action)) await expireDyingRescue(room.id);
+  // Public expiry settlement is deferred until after the request has proved
+  // room membership below; the authenticated mutation guard then protects it.
 
   if (action === "join") {
     if (name.length < 2) return json({ error: "Enter a name with at least 2 characters." }, 400);
@@ -9795,6 +9826,12 @@ export async function POST(request: Request, routeContext?: unknown) {
     if (!bot) return json({ error: "The internal bot actor is no longer a bot in this room." }, 403);
     sessionPlayers = [bot];
   }
+  if (internalBot && action !== "bot_step" && (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO
+    && !await renewBotRuntimeLease(room.id, internalBot)) {
+    return json({ error: "The Bot execution lease expired before canonical mutation.", stale: true }, 409);
+  }
+  if (GAMEPLAY_ACTION_SET.has(action) && !["give_peach", "skip_rescue", "advance_timers"].includes(action)
+    && sessionPlayers.length > 0) await expireDyingRescue(room.id);
   let botActionCheckpoint = resumableBotActionCheckpoint(room, parseBotActionCheckpoint(room.pending_json), allRoomPlayers);
   let rawControllerPending = parsePersistedPending(room.pending_json);
   if (!internalBot && action !== "advance_timers" && room.phase === "response" && rawControllerPending?.kind === "response" && rawControllerPending.continuation.kind === "negation") {
@@ -9933,6 +9970,19 @@ export async function POST(request: Request, routeContext?: unknown) {
           }
         }
         compactOutcome = botContext.outcome ?? null;
+      }
+      if (compactBot && !response.ok && internalBot) {
+        emitBotDecisionDiagnostic(diagnosticContext, {
+          event: "bot_dispatch_failure",
+          roomCode: code,
+          decisionId: internalBot.decisionId,
+          phase: room.phase,
+          pendingKind: pendingKindForDiagnostic(pendingForController),
+          decisionPath,
+          selectedAction,
+          cause,
+          httpStatus: response.status,
+        });
       }
       // Private diagnostic reads are an explicitly authorized Staging-only
       // option.  A scheduler can keep the coarse LOG/OBS stream enabled while
@@ -10956,7 +11006,7 @@ export async function POST(request: Request, routeContext?: unknown) {
           || window.continuation.mode === "DYING_PEACH" && execution.consumeCardIds.length !== 1) return json({ error: "Choose a legal physical response from your own cards." }, 409);
         choice = { kind: "intent", providerId: execution.providerId, cardIds: execution.consumeCardIds };
       }
-      const result = await insertResponseWindowChoice(env.DB, "shared_response_window_submissions", {
+      const result = await insertResponseWindowChoice(db, "shared_response_window_submissions", {
         roomId: room.id, windowId: window.windowId, playerId: me.id, expectedPending: room.pending_json!, submission: choice, now: Date.now() });
       if (result === "conflict" || result === "closed") return json({ error: "This response is already locked or the window has closed.", stale: true, room: await viewerRoom() }, 409);
       if (result === "inserted") recordCanonicalBotCommit(botContext, room.id, "shared_submission", { kind: "submission", id: `${window.windowId}:${me.id}` });
@@ -14092,4 +14142,131 @@ export async function POST(request: Request, routeContext?: unknown) {
   }
 
   return json({ error: "Unknown action." }, 400);
+}
+
+async function botRuntimeObserverView(code: string, token: string) {
+  if (!/^[A-Z0-9]{1,5}$/.test(code) || !token) return json({ error: "An authenticated Test Mode controller is required." }, 403);
+  const room = await env.DB.prepare("SELECT * FROM rooms WHERE code = ?").bind(code).first<RoomRow>();
+  if (!room) return json({ error: "Room not found." }, 404);
+  const players = (await env.DB.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [];
+  const tokenHash = await hash(token);
+  const controller = players.find((player) => player.id === room.host_player_id && player.controller_type === "test"
+    && player.is_test_player === 1 && player.seat < 0 && player.token_hash === tokenHash);
+  if (!controller || !room.test_room || !allBotTestRoom(room, players)) return json({ error: "Observer access is limited to the authenticated all-Bot Test Mode controller." }, 403);
+  const snapshot = await botControllerSnapshot(code, false);
+  if (!snapshot) return json({ error: "The Test Mode room is not available to the Bot runtime." }, 409);
+  const progressNamespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+  if (!progressNamespace) return json({ error: "The Bot runtime observer is unavailable." }, 503);
+  const progress = await createBotProgressRecovery(progressNamespace).status({ roomId: room.id, roomCode: room.code });
+  const projection = await roomState(code, token);
+  if (!projection) return json({ error: "The Test Mode room could not be projected." }, 409);
+  const work = await env.DB.prepare(`SELECT
+      SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending_count,
+      SUM(CASE WHEN status = 'claimed' THEN 1 ELSE 0 END) AS claimed_count,
+      MIN(CASE WHEN status = 'pending' THEN available_at END) AS next_due_at,
+      MAX(CASE WHEN status = 'claimed' THEN lease_until END) AS lease_until,
+      MAX(attempts) AS attempts
+    FROM bot_work WHERE room_id = ? AND status IN ('pending', 'claimed')`).bind(room.id)
+    .first<{ pending_count: number | null; claimed_count: number | null; next_due_at: number | null; lease_until: number | null; attempts: number | null }>();
+  return json({
+    roomId: room.id,
+    status: projection.status,
+    phase: projection.phase,
+    currentActionKind: projection.currentAction?.kind ?? null,
+    revisionCorrelation: await hash(snapshot.actionRevision),
+    publicEpoch: Number.isSafeInteger(projection.publicPresentationTurn?.epoch) ? projection.publicPresentationTurn.epoch : null,
+    seatCount: players.length,
+    selectedHeroCount: players.filter((player) => Boolean(player.hero)).length,
+    heroComplete: players.length === 4 && players.every((player) => Boolean(player.hero)),
+    eligibleBot: snapshot.eligibleBotIds.length > 0,
+    canonicalDueAt: snapshot.wakeAt ?? null,
+    runtime: {
+      state: progress.state,
+      generation: progress.generation,
+      dueAt: progress.dueAt,
+      ticketId: progress.ticketId,
+      watchdogAt: progress.watchdogAt,
+      attempt: progress.attempt,
+      transportAttempts: progress.transportAttempts,
+      lastError: progress.lastError,
+      durable: progress.durable,
+    },
+    work: {
+      pendingCount: work?.pending_count ?? 0,
+      claimedCount: work?.claimed_count ?? 0,
+      nextDueAt: work?.next_due_at ?? null,
+      leaseUntil: work?.lease_until ?? null,
+      attempts: work?.attempts ?? 0,
+    },
+  });
+}
+
+async function authenticatedBotRoomIdentity(request: Request, routeContext?: unknown): Promise<BotRoomIdentity | null> {
+  const namespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+  const localLegacyHarness = (env as unknown as { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES === "1";
+  if (request.method !== "POST" && request.method !== "GET") return null;
+  const url = new URL(request.url);
+  if (request.method === "GET" && url.searchParams.get("botRuntimeObserver") === "1") return null;
+  let body: Record<string, unknown> = {};
+  if (request.method === "POST") {
+    const parsed: unknown = await request.clone().json().catch(() => null);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
+  }
+  const code = request.method === "GET" ? (url.searchParams.get("code") ?? "").trim().toUpperCase()
+    : String(body.code ?? "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5);
+  if (!/^[A-Z0-9]{1,5}$/.test(code)) return null;
+  const action = String(body.action ?? "");
+  if (request.method === "POST" && !GAMEPLAY_ACTION_SET.has(action) && action !== "start") return null;
+  try {
+    const room = await env.DB.prepare("SELECT id, code, status FROM rooms WHERE code = ?").bind(code).first<{ id: string; code: string; status: string }>();
+    if (!room || room.status !== "heroes" && room.status !== "playing" && !(request.method === "POST" && action === "start" && room.status === "lobby")) return null;
+    let authenticated = false;
+    if (isBotActionPrincipal(routeContext)) {
+      if (routeContext.roomId !== room.id) return null;
+      authenticated = Boolean(await env.DB.prepare("SELECT id FROM players WHERE room_id = ? AND id = ? AND controller_type = 'bot' AND is_test_player = 0")
+        .bind(room.id, routeContext.botId).first<{ id: string }>());
+    } else {
+      const token = request.method === "GET" ? url.searchParams.get("token") ?? "" : String(body.token ?? "");
+      if (!token) return null;
+      authenticated = Boolean(await env.DB.prepare("SELECT id FROM players WHERE room_id = ? AND token_hash = ? LIMIT 1")
+        .bind(room.id, await hash(token)).first<{ id: string }>());
+    }
+    if (!authenticated) return null;
+    const bots = await env.DB.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ? AND controller_type = 'bot' AND is_test_player = 0")
+      .bind(room.id).first<{ count: number }>();
+    if ((bots?.count ?? 0) < 1) return null;
+    if (!namespace) {
+      if (!localLegacyHarness) throw new BotMutationPrepareError();
+      return null;
+    }
+    return { roomId: room.id, roomCode: room.code };
+  } catch (error) {
+    if (error instanceof BotMutationPrepareError) throw error;
+    if (!localLegacyHarness) throw new BotMutationPrepareError();
+    return null;
+  }
+}
+
+export async function GET(request: Request) {
+  try {
+    const identity = await authenticatedBotRoomIdentity(request);
+    const namespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+    const recovery = namespace ? createBotProgressRecovery(namespace) : null;
+    return await withBotMutationGuard(identity, recovery, () => getRoomCore(request));
+  } catch (error) {
+    if (error instanceof BotMutationPrepareError) return json({ error: "Bot progression could not be durably prepared. Retry the request." }, 503);
+    throw error;
+  }
+}
+
+export async function POST(request: Request, routeContext?: unknown) {
+  try {
+    const identity = await authenticatedBotRoomIdentity(request, routeContext);
+    const namespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+    const recovery = namespace ? createBotProgressRecovery(namespace) : null;
+    return await withBotMutationGuard(identity, recovery, () => postRoomCore(request, routeContext));
+  } catch (error) {
+    if (error instanceof BotMutationPrepareError) return json({ error: "Bot progression could not be durably prepared. Retry the action." }, 503);
+    throw error;
+  }
 }

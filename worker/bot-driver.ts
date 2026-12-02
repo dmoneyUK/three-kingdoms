@@ -21,7 +21,11 @@ import {
 import {
   authoritativeBotActor,
   type BotProgressRecovery,
+  type LegacyBotProgressRecovery,
   type BotRoomWakeTransport,
+  type BotProgressCompletion,
+  type BotProgressStage,
+  type BotRoomIdentity,
 } from "./bot-progress";
 
 type BotStepInput = {
@@ -32,6 +36,7 @@ type BotStepInput = {
   diagnostics?: BotSchedulerDiagnosticContext;
   mockPolicy?: BotPolicy;
   runtimeCounters?: BotRuntimeCounters;
+  runtimeFence?: { runToken: string; roomLeaseToken: string; workLeaseToken: string };
 };
 
 type BotWorkRow = {
@@ -56,7 +61,7 @@ type SchedulerOptions = {
   /** Queue consumer/local continuation transport. */
   continuationTransport?: BotContinuationTransport;
   /** Independent room alarm armed before a canonical D1 mutation. */
-  continuationRecovery?: BotProgressRecovery;
+  continuationRecovery?: LegacyBotProgressRecovery;
   /** Queue wake for canonical timer checkpoints with no eligible Bot actor. */
   roomWakeTransport?: BotRoomWakeTransport;
   delivery?: BotContinuationDelivery;
@@ -116,11 +121,9 @@ async function runBotStepInternal(_db: Pick<D1Database, "prepare">, input: BotSt
   const invalidInput = { decisionId: input.decisionId ?? "invalid", actorId: input.botId ?? "invalid", actionRevision: input.actionRevision ?? "invalid", kind: "failed" as const, errorCode: "dispatch_rejected" as const, retryable: false };
   if (!code || !input.botId) return compactResult ? invalidInput : Response.json({ error: "A room code and bot ID are required." }, { status: 400 });
   const { beginBotCompactProjection, botControllerSnapshot, endBotCompactProjection, POST: postRoom } = await loadRoomRouteHandlers();
-  // A delayed Queue delivery may arrive after a response or timer deadline.
-  // Re-enter the canonical expiry path before deciding whether this Bot is
-  // still legal; a plain snapshot would turn an expired window into a
-  // permanent waiting_for_human work row.
-  const room = await botControllerSnapshot(code, true);
+  // Timer settlement belongs to executeBotProgressOne, where it is protected
+  // by a durable DO mutation intent. Decision inspection remains read-only.
+  const room = await botControllerSnapshot(code, false);
   if (!room) return compactResult ? { ...invalidInput, actorId: input.botId, actionRevision: input.actionRevision ?? "missing", errorCode: "dispatch_rejected" } : Response.json({ error: "Room not found." }, { status: 404 });
   if (!room.botIds.includes(input.botId)) return compactResult ? { ...invalidInput, actorId: input.botId, actionRevision: room.actionRevision, errorCode: "dispatch_rejected" } : Response.json({ error: "The requested actor is not a bot in this room." }, { status: 403 });
   const decisionId = input.decisionId ?? crypto.randomUUID();
@@ -143,6 +146,7 @@ async function runBotStepInternal(_db: Pick<D1Database, "prepare">, input: BotSt
     botId: input.botId,
     actionRevision: room.actionRevision,
     decisionId,
+    ...(input.runtimeFence ? { runtimeFence: input.runtimeFence } : {}),
     ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
     ...(input.mockPolicy ? { mockPolicy: input.mockPolicy } : {}),
   });
@@ -699,4 +703,393 @@ export async function runBotScheduler(
   }
 
   return summary;
+}
+
+type RuntimeRoom = { id: string; code: string; status: string; phase: string | null; pending_json: string | null };
+type RuntimeWork = BotWorkRow;
+type RuntimeSnapshot = Awaited<ReturnType<Awaited<ReturnType<typeof loadRoomRouteHandlers>>["botControllerSnapshot"]>>;
+
+const RUN_LEASE_MS = 60_000;
+
+async function acquireRuntimeRoomLease(db: Pick<D1Database, "prepare">, roomId: string, now: number, token: string) {
+  const result = await db.prepare(`INSERT INTO bot_room_scheduler
+    (room_id, lease_token, lease_until, actions_reserved, created_at, updated_at)
+    VALUES (?, ?, ?, 0, ?, ?)
+    ON CONFLICT(room_id) DO UPDATE SET lease_token = excluded.lease_token,
+      lease_until = excluded.lease_until, updated_at = excluded.updated_at
+    WHERE bot_room_scheduler.lease_until <= ?`)
+    .bind(roomId, token, now + RUN_LEASE_MS, now, now, now).run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
+async function releaseRuntimeRoomLease(db: Pick<D1Database, "prepare">, roomId: string, token: string) {
+  await db.prepare("UPDATE bot_room_scheduler SET lease_token = NULL, lease_until = 0, updated_at = ? WHERE room_id = ? AND lease_token = ?")
+    .bind(Date.now(), roomId, token).run();
+}
+
+async function reconcileRuntimeNext(
+  db: Pick<D1Database, "prepare">,
+  identity: BotRoomIdentity,
+  room: RuntimeRoom,
+  random: () => number,
+  fastTestPacing = false,
+): Promise<BotProgressCompletion> {
+  if (room.status === "finished") return { kind: "committed_or_stale", next: { kind: "idle", reason: "terminal" } };
+  if (room.status !== "playing" && room.status !== "heroes") return { kind: "idle", reason: "missing" };
+  const { botControllerSnapshot } = await loadRoomRouteHandlers();
+  const snapshot = await botControllerSnapshot(identity.roomCode, false);
+  if (!snapshot || snapshot.roomId !== identity.roomId) return { kind: "idle", reason: "missing" };
+  if (snapshot.status === "playing" && snapshot.eligibleBotIds.length === 0 && snapshot.wakeAt !== undefined) {
+    return { kind: "committed_or_stale", next: { kind: "timer", dueAt: snapshot.wakeAt } };
+  }
+  const actorId = authoritativeBotActor(snapshot.eligibleBotIds);
+  if (!actorId) {
+    if (snapshot.status === "heroes") return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
+    return { kind: "committed_or_stale", next: { kind: "idle", reason: "human" } };
+  }
+  if (!snapshot.actionRevision) return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
+
+  const now = Date.now();
+  let work = await db.prepare(`SELECT * FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
+    .bind(identity.roomId, actorId, snapshot.actionRevision).first<RuntimeWork>();
+  if (!work) {
+    const decisionId = crypto.randomUUID();
+    const availableAt = now + (fastTestPacing ? 0 : sampleBotDelayMs(snapshot.pacingKind, random));
+    await db.prepare(`INSERT OR IGNORE INTO bot_work
+      (decision_id, room_id, bot_id, action_revision, status, attempts, available_at, budget_reserved, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'pending', 0, ?, 0, ?, ?)`)
+      .bind(decisionId, identity.roomId, actorId, snapshot.actionRevision, availableAt, now, now).run();
+    work = await db.prepare(`SELECT * FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
+      .bind(identity.roomId, actorId, snapshot.actionRevision).first<RuntimeWork>();
+  }
+  if (!work) return { kind: "failed", stage: "reconcile", code: "work_missing" };
+  if (work.status === "consumed") return { kind: "failed", stage: "reconcile", code: "same_key_still_eligible" };
+  if (["unsupported", "failed", "stale", "waiting_for_human"].includes(work.status)) {
+    return { kind: "failed", stage: "reconcile", code: work.status === "stale" ? "invalid_completion" : "dispatch_failed" };
+  }
+  if (work.status === "claimed") {
+    const dueAt = (work.lease_until ?? 0) > now ? work.lease_until! : Math.max(now, work.available_at);
+    return { kind: "committed_or_stale", next: { kind: "bot", actionKey: { roomId: identity.roomId, actorId, revision: snapshot.actionRevision }, decisionId: work.decision_id, dueAt } };
+  }
+  if (work.status !== "pending") return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
+  return { kind: "committed_or_stale", next: { kind: "bot", actionKey: { roomId: identity.roomId, actorId, revision: snapshot.actionRevision }, decisionId: work.decision_id, dueAt: work.available_at } };
+}
+
+/** Execute one D74 Queue ticket. This path never publishes or arms its successor. */
+export async function executeBotProgressOne(
+  db: Pick<D1Database, "prepare" | "batch">,
+  identity: BotRoomIdentity,
+  runToken: string,
+  recovery: BotProgressRecovery,
+  options: { clock?: () => number; random?: () => number; dispatch?: typeof runBotStepOutcome; fastTestPacing?: boolean; diagnostics?: BotSchedulerDiagnosticContext } = {},
+): Promise<BotProgressCompletion> {
+  const clock = options.clock ?? (() => Date.now());
+  const random = options.random ?? Math.random;
+  const fastTestPacing = options.fastTestPacing === true;
+  let stage: BotProgressStage = "d1_read";
+  let room: RuntimeRoom | null;
+  try {
+    room = await db.prepare("SELECT id, code, status, phase, pending_json FROM rooms WHERE id = ?")
+      .bind(identity.roomId).first<RuntimeRoom>();
+  } catch {
+    return { kind: "retryable_error", stage: "d1_read", code: "d1_unavailable", retryAt: clock() + 1_000 };
+  }
+  if (!room) return { kind: "idle", reason: "missing" };
+  if (room.code !== identity.roomCode) return { kind: "failed", stage: "reconcile", code: "room_identity_mismatch" };
+  if (room.status === "finished") return { kind: "idle", reason: "terminal" };
+  if (room.status !== "playing" && room.status !== "heroes") return { kind: "idle", reason: "human" };
+
+  let handlers: Awaited<ReturnType<typeof loadRoomRouteHandlers>>;
+  let snapshot: RuntimeSnapshot;
+  try {
+    stage = "reconcile";
+    handlers = await loadRoomRouteHandlers();
+    snapshot = await handlers.botControllerSnapshot(identity.roomCode, false);
+  } catch {
+    return { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000 };
+  }
+  if (!snapshot || snapshot.roomId !== identity.roomId) return { kind: "idle", reason: "missing" };
+  if (snapshot.wakeAt !== undefined && snapshot.wakeAt <= clock()) {
+    const mutationId = crypto.randomUUID();
+    const expiresAt = clock() + 10_000;
+    stage = "prepare";
+    try {
+      await recovery.prepareMutation(identity, mutationId, expiresAt);
+    } catch {
+      emitBotDiagnostic(options.diagnostics, { event: "bot_progress_failure", roomCode: identity.roomCode,
+        stage: "prepare", code: "mutation_prepare_failed" });
+      return { kind: "retryable_error", stage: "prepare", code: "mutation_prepare_failed", retryAt: clock() + 1_000 };
+    }
+    let checkpointFailure = false;
+    try {
+      stage = "canonical_commit";
+      snapshot = await handlers.botControllerSnapshot(identity.roomCode, true);
+    } catch {
+      checkpointFailure = true;
+    }
+    try {
+      stage = "complete";
+      await recovery.finishMutation(identity, mutationId);
+    } catch {
+      emitBotDiagnostic(options.diagnostics, { event: "bot_progress_failure", roomCode: identity.roomCode,
+        stage: "complete", code: "d1_unavailable" });
+      return { kind: "retryable_error", stage: "complete", code: "d1_unavailable", retryAt: clock() + 1_000 };
+    }
+    if (checkpointFailure) {
+      emitBotDiagnostic(options.diagnostics, { event: "bot_progress_failure", roomCode: identity.roomCode,
+        stage: "canonical_commit", code: "canonical_rejected" });
+      return { kind: "retryable_error", stage: "canonical_commit", code: "canonical_rejected", retryAt: clock() + 1_000 };
+    }
+    if (!snapshot || snapshot.roomId !== identity.roomId) return { kind: "idle", reason: "missing" };
+    if (snapshot.wakeAt !== undefined && snapshot.wakeAt <= clock() && snapshot.eligibleBotIds.length === 0) {
+      return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
+    }
+    const latestRoom = await db.prepare("SELECT id, code, status, phase, pending_json FROM rooms WHERE id = ?")
+      .bind(identity.roomId).first<RuntimeRoom>();
+    return latestRoom ? reconcileRuntimeNext(db, identity, latestRoom, random, fastTestPacing) : { kind: "idle", reason: "missing" };
+  }
+
+  const actorId = authoritativeBotActor(snapshot.eligibleBotIds);
+  if (!actorId) return reconcileRuntimeNext(db, identity, room, random, fastTestPacing);
+  if (!snapshot.actionRevision) return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
+  const now = clock();
+  const roomLeaseToken = crypto.randomUUID();
+  try {
+    stage = "claim";
+    if (!await acquireRuntimeRoomLease(db, identity.roomId, now, roomLeaseToken)) {
+      const lease = await db.prepare("SELECT lease_until FROM bot_room_scheduler WHERE room_id = ?")
+        .bind(identity.roomId).first<{ lease_until: number | null }>();
+      return { kind: "deferred", reason: "room_lease", until: lease?.lease_until ?? now + RUN_LEASE_MS };
+    }
+  } catch {
+    return { kind: "retryable_error", stage: "claim", code: "d1_unavailable", retryAt: clock() + 1_000 };
+  }
+
+  let work: RuntimeWork | null = null;
+  let workLeaseToken: string | null = null;
+  let updateClaimedWork: ((status: BotWorkStatus, errorCode: BotErrorCode | null, availableAt?: number, attempts?: number) => Promise<boolean>) | null = null;
+  try {
+    stage = "reconcile";
+    work = await db.prepare(`SELECT * FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
+      .bind(identity.roomId, actorId, snapshot.actionRevision).first<RuntimeWork>();
+    if (!work) {
+      const proposedDecisionId = crypto.randomUUID();
+      const availableAt = now + (fastTestPacing ? 0 : sampleBotDelayMs(snapshot.pacingKind, random));
+      await db.prepare(`INSERT OR IGNORE INTO bot_work
+        (decision_id, room_id, bot_id, action_revision, status, attempts, available_at, budget_reserved, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'pending', 0, ?, 0, ?, ?)`)
+        .bind(proposedDecisionId, identity.roomId, actorId, snapshot.actionRevision, availableAt, now, now).run();
+      work = await db.prepare(`SELECT * FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
+        .bind(identity.roomId, actorId, snapshot.actionRevision).first<RuntimeWork>();
+    }
+    if (!work) return { kind: "failed", stage: "reconcile", code: "work_missing" };
+    if (work.status === "consumed") return { kind: "failed", stage: "reconcile", code: "same_key_still_eligible" };
+    if (["unsupported", "failed", "stale", "waiting_for_human"].includes(work.status)) {
+      return { kind: "failed", stage: "reconcile", code: "dispatch_failed" };
+    }
+    if (work.status === "claimed" && (work.lease_until ?? 0) > now) {
+      return { kind: "deferred", reason: "work_lease", until: work.lease_until! };
+    }
+    if (work.available_at > now) return { kind: "deferred", reason: "early", until: work.available_at };
+    if (work.attempts >= MAX_ATTEMPTS) {
+      const failed = await db.prepare(`UPDATE bot_work SET status = 'failed', error_code = 'dispatch_error', lease_token = NULL,
+        lease_until = NULL, updated_at = ? WHERE decision_id = ? AND room_id = ? AND attempts >= ?
+          AND (status = 'pending' OR (status = 'claimed' AND COALESCE(lease_until, 0) <= ?))
+          AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = ? AND lease_token = ? AND lease_until > ?)`)
+        .bind(now, work.decision_id, identity.roomId, MAX_ATTEMPTS, now, identity.roomId, roomLeaseToken, now).run();
+      return (failed.meta.changes ?? 0) > 0
+        ? { kind: "failed", stage: "dispatch", code: "dispatch_failed", decisionId: work.decision_id }
+        : { kind: "deferred", reason: "work_lease", until: now + RUN_LEASE_MS };
+    }
+
+    const stalePending = await db.prepare(`UPDATE bot_work SET status = 'stale', error_code = 'revision_changed', updated_at = ?
+      WHERE room_id = ? AND status = 'pending' AND action_revision != ?
+        AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = ? AND lease_token = ? AND lease_until > ?)`)
+      .bind(now, identity.roomId, snapshot.actionRevision, identity.roomId, roomLeaseToken, now).run();
+    void stalePending;
+
+    stage = "claim";
+    if (!work.budget_reserved) {
+      const reserved = await db.prepare(`UPDATE bot_room_scheduler SET actions_reserved = actions_reserved + 1, updated_at = ?
+        WHERE room_id = ? AND lease_token = ? AND lease_until > ? AND actions_reserved < ?`)
+        .bind(now, identity.roomId, roomLeaseToken, now, MAX_ROOM_ACTIONS).run();
+      if ((reserved.meta.changes ?? 0) <= 0) return { kind: "failed", stage: "claim", code: "dispatch_failed" };
+      const marked = await db.prepare(`UPDATE bot_work SET budget_reserved = 1, updated_at = ? WHERE decision_id = ? AND status = 'pending'
+        AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = ? AND lease_token = ? AND lease_until > ?)`)
+        .bind(now, work.decision_id, identity.roomId, roomLeaseToken, now).run();
+      if ((marked.meta.changes ?? 0) <= 0) return { kind: "deferred", reason: "room_lease", until: now + RUN_LEASE_MS };
+    }
+
+    const ownedWorkLeaseToken = crypto.randomUUID();
+    workLeaseToken = ownedWorkLeaseToken;
+    const claimed = await db.prepare(`UPDATE bot_work SET status = 'claimed', attempts = attempts + 1,
+      lease_token = ?, lease_until = ?, error_code = NULL, updated_at = ?
+      WHERE decision_id = ? AND attempts < ? AND available_at <= ?
+        AND (status = 'pending' OR (status = 'claimed' AND COALESCE(lease_until, 0) <= ?))
+        AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = ? AND lease_token = ? AND lease_until > ?)`)
+      .bind(ownedWorkLeaseToken, now + RUN_LEASE_MS, now, work.decision_id, MAX_ATTEMPTS, now, now,
+        identity.roomId, roomLeaseToken, now).run();
+    if ((claimed.meta.changes ?? 0) <= 0) {
+      const current = await db.prepare("SELECT * FROM bot_work WHERE decision_id = ?").bind(work.decision_id).first<RuntimeWork>();
+      if (current?.status === "claimed" && (current.lease_until ?? 0) > now) return { kind: "deferred", reason: "work_lease", until: current.lease_until! };
+      return { kind: "deferred", reason: "room_lease", until: now + RUN_LEASE_MS };
+    }
+    work = { ...work, attempts: work.attempts + 1, status: "claimed", lease_token: ownedWorkLeaseToken, lease_until: now + RUN_LEASE_MS };
+
+    const owned = (sql: string) => db.prepare(sql);
+    const updateWork = async (status: BotWorkStatus, errorCode: BotErrorCode | null, availableAt = clock(), attempts?: number) => {
+      const updated = await owned(`UPDATE bot_work SET status = ?, error_code = ?, available_at = ?,
+        attempts = COALESCE(?, attempts), lease_token = NULL, lease_until = NULL, updated_at = ?
+        WHERE decision_id = ? AND status = 'claimed' AND lease_token = ? AND lease_until > ?
+          AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = ? AND lease_token = ? AND lease_until > ?)`)
+        .bind(status, errorCode, availableAt, attempts ?? null, clock(), work!.decision_id, ownedWorkLeaseToken, clock(),
+          identity.roomId, roomLeaseToken, clock()).run();
+      const changed = (updated.meta.changes ?? 0) > 0;
+      if (changed && work) work = { ...work, status, error_code: errorCode, available_at: availableAt,
+        attempts: attempts ?? work.attempts, lease_token: null, lease_until: null };
+      return changed;
+    };
+    updateClaimedWork = updateWork;
+
+    stage = "dispatch";
+    const actionOutcome = await (options.dispatch ?? runBotStepOutcome)(db, {
+      code: identity.roomCode,
+      botId: actorId,
+      actionRevision: snapshot.actionRevision,
+      decisionId: work.decision_id,
+      runtimeFence: { runToken, roomLeaseToken, workLeaseToken: ownedWorkLeaseToken },
+      diagnostics: options.diagnostics,
+    });
+    stage = "canonical_commit";
+    const correlated = isBotActionOutcome(actionOutcome)
+      && actionOutcome.decisionId === work.decision_id && actionOutcome.actorId === actorId
+      && actionOutcome.actionRevision === snapshot.actionRevision;
+    if (!correlated) {
+      const failed = await updateWork("failed", "dispatch_rejected");
+      return failed ? { kind: "failed", stage: "dispatch", code: "invalid_completion", decisionId: work.decision_id }
+        : { kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS };
+    }
+    if (actionOutcome.kind === "committed") {
+      const proof = actionOutcome.commitProof;
+      if (proof.roomId !== identity.roomId || proof.decisionId !== work.decision_id || proof.actorId !== actorId
+        || proof.actionRevision !== snapshot.actionRevision) {
+        const failed = await updateWork("failed", "dispatch_rejected");
+        return failed ? { kind: "failed", stage: "canonical_commit", code: "invalid_completion", decisionId: work.decision_id }
+          : { kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS };
+      }
+      if (!await updateWork("consumed", null)) {
+        const current = await db.prepare("SELECT lease_until FROM bot_work WHERE decision_id = ? AND room_id = ?")
+          .bind(work.decision_id, identity.roomId).first<{ lease_until: number | null }>();
+        return { kind: "deferred", reason: "work_lease", until: Math.max(clock(), current?.lease_until ?? clock() + RUN_LEASE_MS) };
+      }
+      const latestRoom = await db.prepare("SELECT id, code, status, phase, pending_json FROM rooms WHERE id = ?")
+        .bind(identity.roomId).first<RuntimeRoom>();
+      if (!latestRoom || latestRoom.code !== identity.roomCode) return { kind: "idle", reason: "missing" };
+      if (latestRoom.status === "finished") return { kind: "committed_or_stale", completedDecisionId: work.decision_id, next: { kind: "idle", reason: "terminal" } };
+      const { botControllerSnapshot: readSnapshot } = await loadRoomRouteHandlers();
+      const next = await readSnapshot(identity.roomCode, false);
+      if (!next || next.roomId !== identity.roomId) return { kind: "idle", reason: "missing" };
+      const nextActor = authoritativeBotActor(next.eligibleBotIds);
+      if (nextActor && next.actionRevision) {
+      let nextWork = await db.prepare("SELECT decision_id, bot_id, action_revision, status, available_at, lease_until FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?")
+          .bind(identity.roomId, nextActor, next.actionRevision).first<{ decision_id: string; bot_id: string; action_revision: string; status: string; available_at: number; lease_until: number | null }>();
+        if (!nextWork) {
+          const nextDue = clock() + (fastTestPacing ? 0 : sampleBotDelayMs(next.pacingKind, random));
+          const nextDecisionId = crypto.randomUUID();
+          await db.prepare(`INSERT OR IGNORE INTO bot_work
+            (decision_id, room_id, bot_id, action_revision, status, attempts, available_at, budget_reserved, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'pending', 0, ?, 0, ?, ?)`)
+            .bind(nextDecisionId, identity.roomId, nextActor, next.actionRevision, nextDue, clock(), clock()).run();
+          nextWork = await db.prepare("SELECT decision_id, bot_id, action_revision, status, available_at, lease_until FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?")
+            .bind(identity.roomId, nextActor, next.actionRevision).first<{ decision_id: string; bot_id: string; action_revision: string; status: string; available_at: number; lease_until: number | null }>();
+        }
+        if (!nextWork) return { kind: "failed", stage: "reconcile", code: "work_missing" };
+        if (nextWork.status === "consumed") return { kind: "failed", stage: "reconcile", code: "same_key_still_eligible" };
+        if (["failed", "unsupported", "stale", "waiting_for_human"].includes(nextWork.status)) return { kind: "failed", stage: "reconcile", code: "dispatch_failed" };
+        const dueAt = nextWork.status === "claimed" && (nextWork.lease_until ?? 0) > clock() ? nextWork.lease_until! : nextWork.available_at;
+        return { kind: "committed_or_stale", completedDecisionId: work.decision_id,
+          next: { kind: "bot", actionKey: { roomId: identity.roomId, actorId: nextActor, revision: next.actionRevision }, decisionId: nextWork.decision_id, dueAt } };
+      }
+      if (next.status === "playing" && next.wakeAt !== undefined) {
+        return { kind: "committed_or_stale", completedDecisionId: work.decision_id, next: { kind: "timer", dueAt: next.wakeAt } };
+      }
+      return { kind: "committed_or_stale", completedDecisionId: work.decision_id, next: { kind: "idle", reason: next.status === "finished" ? "terminal" : "human" } };
+    }
+    if (actionOutcome.kind === "stale") {
+      await updateWork("stale", "revision_changed", clock(), Math.max(0, work.attempts - 1));
+      const latestRoom = await db.prepare("SELECT id, code, status, phase, pending_json FROM rooms WHERE id = ?")
+        .bind(identity.roomId).first<RuntimeRoom>();
+      const next = latestRoom ? await reconcileRuntimeNext(db, identity, latestRoom, random, fastTestPacing) : { kind: "idle" as const, reason: "missing" as const };
+      return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
+    }
+    if (actionOutcome.kind === "waiting_for_human") {
+      await updateWork("waiting_for_human", null, clock(), Math.max(0, work.attempts - 1));
+      const latestRoom = await db.prepare("SELECT id, code, status, phase, pending_json FROM rooms WHERE id = ?")
+        .bind(identity.roomId).first<RuntimeRoom>();
+      const next = latestRoom ? await reconcileRuntimeNext(db, identity, latestRoom, random, fastTestPacing) : { kind: "idle" as const, reason: "missing" as const };
+      return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
+    }
+    if (actionOutcome.kind === "unsupported") {
+      const failed = await updateWork("unsupported", "unsupported_bot_decision");
+      return failed ? { kind: "failed", stage: "dispatch", code: "canonical_rejected", decisionId: work.decision_id }
+        : { kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS };
+    }
+    if (actionOutcome.kind === "failed" && actionOutcome.retryable) {
+      const attempts = work.attempts;
+      if (attempts >= MAX_ATTEMPTS) {
+        const failed = await updateWork("failed", "dispatch_error");
+        return failed ? { kind: "failed", stage: "dispatch", code: "dispatch_failed", decisionId: work.decision_id }
+          : { kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS };
+      }
+      const retryAt = clock() + (attempts === 1 ? 1_000 : 5_000);
+      if (!await updateWork("pending", "dispatch_error", retryAt)) return { kind: "retryable_error", stage: "dispatch", code: "lease_fence_rejected", retryAt, decisionId: work.decision_id };
+      return { kind: "retryable_error", stage: "dispatch", code: "dispatch_failed", retryAt, decisionId: work.decision_id };
+    }
+    const failed = await updateWork("failed", "dispatch_rejected");
+    return failed ? { kind: "failed", stage: "dispatch", code: "canonical_rejected", decisionId: work.decision_id }
+      : { kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS };
+  } catch {
+    if (work && workLeaseToken && updateClaimedWork) {
+      if (["consumed", "stale", "waiting_for_human"].includes(work.status)) {
+        return { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000, decisionId: work.decision_id };
+      }
+      if (work.status === "claimed") {
+        try {
+          const latestHandlers = await loadRoomRouteHandlers();
+          const latest = await latestHandlers.botControllerSnapshot(identity.roomCode, false);
+          if (!latest || latest.roomId !== identity.roomId || latest.actionRevision !== work.action_revision
+            || !latest.eligibleBotIds.includes(work.bot_id)) {
+            if (await updateClaimedWork("stale", "revision_changed", clock(), Math.max(0, work.attempts - 1))) {
+              const latestRoom = await db.prepare("SELECT id, code, status, phase, pending_json FROM rooms WHERE id = ?")
+                .bind(identity.roomId).first<RuntimeRoom>();
+              const next = latestRoom ? await reconcileRuntimeNext(db, identity, latestRoom, random, fastTestPacing) : { kind: "idle" as const, reason: "missing" as const };
+              return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
+            }
+          } else if (work.attempts >= MAX_ATTEMPTS) {
+            const failed = await updateClaimedWork("failed", "dispatch_error");
+            return failed ? { kind: "failed", stage, code: "dispatch_failed", decisionId: work.decision_id }
+              : { kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS };
+          } else {
+            const retryAt = clock() + (work.attempts === 1 ? 1_000 : 5_000);
+            if (await updateClaimedWork("pending", "dispatch_error", retryAt)) {
+              return { kind: "retryable_error", stage, code: "dispatch_failed", retryAt, decisionId: work.decision_id };
+            }
+          }
+          const current = await db.prepare("SELECT status, lease_until, available_at FROM bot_work WHERE decision_id = ? AND room_id = ?")
+            .bind(work.decision_id, identity.roomId).first<{ status: string; lease_until: number | null; available_at: number }>();
+          if (current?.status === "pending") return { kind: "retryable_error", stage, code: "dispatch_failed", retryAt: current.available_at, decisionId: work.decision_id };
+          if (current?.status === "claimed") return { kind: "deferred", reason: "work_lease", until: Math.max(clock(), current.lease_until ?? clock() + RUN_LEASE_MS) };
+          if (current && ["consumed", "stale", "waiting_for_human"].includes(current.status)) {
+            return { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000, decisionId: work.decision_id };
+          }
+          return { kind: "failed", stage: "complete", code: "invalid_completion" };
+        } catch {
+          return { kind: "deferred", reason: "work_lease", until: Math.max(clock(), work.lease_until ?? clock() + RUN_LEASE_MS) };
+        }
+      }
+    }
+    return { kind: "retryable_error", stage, code: stage === "d1_read" ? "d1_unavailable" : "dispatch_failed", retryAt: clock() + 1_000 };
+  } finally {
+    await releaseRuntimeRoomLease(db, identity.roomId, roomLeaseToken);
+  }
 }

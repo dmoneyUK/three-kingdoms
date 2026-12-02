@@ -7,6 +7,8 @@ const fastTests = [
   "tests/bot-outcome.test.mjs",
   "tests/bot-continuation-transport.test.mjs",
   "tests/bot-progress.test.mjs",
+  "tests/bot-orchestrator-state.test.mjs",
+  "tests/bot-headless-observer.test.mjs",
   "tests/bot-diagnostics.test.mjs",
   "tests/postwrite-bot-scheduler.test.mjs",
   "tests/room-log-decode.test.mjs",

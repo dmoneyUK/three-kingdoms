@@ -1,3 +1,5 @@
+import type { BotProgressErrorCode, BotProgressStage } from "./bot-progress";
+
 export type BotWakeSource = "postwrite" | "cron" | "queue";
 export type BotWorkStatus = "pending" | "claimed" | "waiting_for_human" | "consumed" | "unsupported" | "stale" | "failed";
 export type BotErrorCode =
@@ -55,7 +57,14 @@ type BotSchedulerSummaryEvent = {
   retries: number;
 };
 
-export type BotDiagnosticEvent = BotWorkTransitionEvent | BotSchedulerErrorEvent | BotHandoffFailureEvent | BotSchedulerSummaryEvent;
+type BotProgressFailureEvent = {
+  event: "bot_progress_failure";
+  roomCode: string;
+  stage: BotProgressStage;
+  code: BotProgressErrorCode;
+};
+
+export type BotDiagnosticEvent = BotWorkTransitionEvent | BotSchedulerErrorEvent | BotHandoffFailureEvent | BotSchedulerSummaryEvent | BotProgressFailureEvent;
 
 export type BotDecisionDiagnosticContext = {
   enabled: boolean;
@@ -154,7 +163,19 @@ export type BotDiagnosticIncompleteEvent = {
   missingFields: string[];
 };
 
-export type BotDecisionDiagnosticEvent = BotDecisionContextEvent | BotDecisionEvaluationEvent | BotDecisionResultEvent | BotDiagnosticIncompleteEvent;
+export type BotDispatchFailureEvent = {
+  event: "bot_dispatch_failure";
+  roomCode: string;
+  decisionId: string;
+  phase: string | null;
+  pendingKind: string | null;
+  decisionPath: string;
+  selectedAction: string | null;
+  cause: string;
+  httpStatus: number;
+};
+
+export type BotDecisionDiagnosticEvent = BotDecisionContextEvent | BotDecisionEvaluationEvent | BotDecisionResultEvent | BotDiagnosticIncompleteEvent | BotDispatchFailureEvent;
 
 export type BotSchedulerOutcome = {
   roomsConsidered: number;
@@ -202,7 +223,7 @@ function writeLine(context: BotSchedulerDiagnosticContext, line: string, level: 
 }
 
 export function emitBotDiagnostic(context: BotSchedulerDiagnosticContext | undefined, event: BotDiagnosticEvent) {
-  if (!context?.enabled || context.wakeSource !== "postwrite" && context.wakeSource !== "cron") return;
+  if (!context?.enabled || !["postwrite", "cron", "queue"].includes(context.wakeSource)) return;
 
   try {
     const common = {
@@ -242,6 +263,19 @@ export function emitBotDiagnostic(context: BotSchedulerDiagnosticContext | undef
     if (event.event === "bot_scheduler_error") {
       const record = { ...common, level: "error", errorCode: "scheduler_rejected" };
       writeLine(context, JSON.stringify(record), record.level);
+      return;
+    }
+
+    if (event.event === "bot_progress_failure") {
+      const roomCode = safeRoomCode(event.roomCode);
+      if (!roomCode) return;
+      const stages = new Set<BotProgressStage>(["prepare", "claim", "reconcile", "dispatch", "canonical_commit", "alarm_set", "queue_send", "complete", "d1_read"]);
+      const codes = new Set<BotProgressErrorCode>(["mutation_prepare_failed", "mutation_expired", "room_missing", "room_identity_mismatch",
+        "d1_unavailable", "work_missing", "same_key_still_eligible", "dispatch_failed", "canonical_rejected", "queue_send_failed",
+        "transport_exhausted", "lease_fence_rejected", "invalid_completion"]);
+      if (!stages.has(event.stage) || !codes.has(event.code)) return;
+      const record = { ...common, level: "error", roomCode, stage: event.stage, errorCode: event.code };
+      writeLine(context, JSON.stringify(record), "error");
       return;
     }
 
@@ -341,10 +375,39 @@ function safePrivateOption(option: BotDecisionOption): BotDecisionOption | null 
 
 /** Emits only fixed, allowlisted private Staging decision fields; it cannot throw into gameplay. */
 export function emitBotDecisionDiagnostic(context: BotDecisionDiagnosticContext | undefined, event: BotDecisionDiagnosticEvent) {
-  if (!context?.enabled || !context.privateStagingEnabled) return;
+  if (!context?.enabled) return;
   try {
     const roomCode = safeRoomCode(event.roomCode);
     const decisionId = safeDecisionId(event.decisionId);
+    if (event.event === "bot_dispatch_failure") {
+      if (!roomCode || !decisionId || !DECISION_CAUSES.has(event.cause)) return;
+      const phase = event.phase === null ? null : safePrivateText(event.phase, 24);
+      const pendingKind = event.pendingKind === null ? null : safePrivateText(event.pendingKind, 40);
+      const decisionPath = safePrivateText(event.decisionPath, 64);
+      const selectedAction = event.selectedAction === null ? null : safePrivateText(event.selectedAction, 40);
+      if (event.phase !== null && !phase || event.pendingKind !== null && !pendingKind || !decisionPath
+        || event.selectedAction !== null && !selectedAction || !Number.isInteger(event.httpStatus) || event.httpStatus < 400 || event.httpStatus > 599) return;
+      const record = {
+        component: "bot_scheduler",
+        schemaVersion: BOT_DIAGNOSTIC_VERSION,
+        eventTimeUtc: new Date().toISOString(),
+        scriptVersion: safePrivateId(context.scriptVersion) ?? "unavailable",
+        ...(context.wakeSource ? { wakeSource: context.wakeSource } : {}),
+        level: event.httpStatus >= 500 ? "error" : "warn",
+        event: event.event,
+        roomCode,
+        decisionId,
+        phase,
+        pendingKind,
+        decisionPath,
+        selectedAction,
+        cause: event.cause,
+        httpStatus: event.httpStatus,
+      };
+      writeLine(context as BotSchedulerDiagnosticContext, JSON.stringify(record), record.level);
+      return;
+    }
+    if (!context.privateStagingEnabled) return;
     const actionRevision = safePrivateText(event.actionRevision, 512);
     const botSeat = safeNullableNumber(event.botSeat, 7);
     const hero = safePrivateText(event.hero, 64);

@@ -10,6 +10,7 @@ export type BotActionPrincipalInput = {
   botId: string;
   actionRevision: string;
   decisionId: string;
+  runtimeFence?: { runToken: string; roomLeaseToken: string; workLeaseToken: string };
   diagnostics?: BotSchedulerDiagnosticContext;
   mockPolicy?: BotPolicy;
   runtimeCounters?: BotRuntimeCounters;
@@ -42,6 +43,7 @@ export function createBotActionPrincipal(input: BotActionPrincipalInput): BotAct
     botId: input.botId,
     actionRevision: input.actionRevision,
     decisionId: input.decisionId,
+    ...(input.runtimeFence ? { runtimeFence: input.runtimeFence } : {}),
     ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
     ...(input.mockPolicy ? { mockPolicy: input.mockPolicy } : {}),
     [BOT_ACTION_CAPABILITY]: true as const,

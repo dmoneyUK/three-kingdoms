@@ -144,6 +144,42 @@ test("private decision diagnostics fail closed when the Staging gate is off or a
   assert.equal(lines.length, 0);
 });
 
+test("safe dispatch failure diagnostics distinguish canonical 5xx without logging private decision state", () => {
+  const lines = [];
+  emitBotDecisionDiagnostic({ enabled: true, privateStagingEnabled: false, wakeSource: "queue", sink: (line) => lines.push(line) }, {
+    event: "bot_dispatch_failure", roomCode: "PU99V", decisionId,
+    phase: "response", pendingKind: "shared_response_window", decisionPath: "bot_step.response",
+    selectedAction: "decline_response", cause: "dispatch_threw", httpStatus: 500,
+    hand: ["private-card"], role: "Lord", token: "private-token",
+  });
+  assert.equal(lines.length, 1);
+  const event = JSON.parse(lines[0]);
+  assert.equal(event.event, "bot_dispatch_failure");
+  assert.equal(event.httpStatus, 500);
+  assert.equal(event.selectedAction, "decline_response");
+  assert.equal(event.pendingKind, "shared_response_window");
+  assert.equal(event.hand, undefined);
+  assert.equal(event.role, undefined);
+  assert.equal(event.token, undefined);
+  assert.equal(JSON.stringify(event).includes("private"), false);
+});
+
+test("Queue runtime failures emit a typed privacy-safe lifecycle diagnostic", () => {
+  const lines = [];
+  emitBotDiagnostic({ enabled: true, wakeSource: "queue", sink: (line) => lines.push(line) }, {
+    event: "bot_progress_failure", roomCode: "c4474", stage: "canonical_commit", code: "canonical_rejected",
+    token: "must-not-log", hand: ["private-card"], role: "Lord",
+  });
+  assert.equal(lines.length, 1);
+  const event = JSON.parse(lines[0]);
+  assert.equal(event.roomCode, "C4474");
+  assert.equal(event.stage, "canonical_commit");
+  assert.equal(event.errorCode, "canonical_rejected");
+  assert.equal(event.token, undefined);
+  assert.equal(event.hand, undefined);
+  assert.equal(event.role, undefined);
+});
+
 test("oversized or malformed private hand capture emits an explicit incomplete marker", () => {
   const lines = [];
   const hand = Array.from({ length: 109 }, (_, index) => ({ cardId: `private-card-${index}`, canonicalKind: "Dodge", canonicalName: "Dodge", suit: "♠", rank: "A" }));

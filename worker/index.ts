@@ -4,15 +4,11 @@ import { createOpenAIMockDecisionPolicy } from "../ai/openai-decision-transport"
 import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } from "vinext/server/image-optimization";
 import handler from "vinext/server/app-router-entry";
 import { seedPlayingGame, type SeedPlayingGameInput } from "./test-playing-game";
-import { assertBotQueueAckSafe, BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP, runBotScheduler, runBotStep, runBotStepOutcome } from "./bot-driver";
-import { runBotSchedulerWake, type BotSchedulerDiagnosticContext, type BotWakeSource } from "./bot-diagnostics";
-import { runBoundedPostWriteBotScheduler } from "./postwrite-bot-scheduler";
+import { BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP, executeBotProgressOne, runBotScheduler, runBotStep, runBotStepOutcome } from "./bot-driver";
+import { emitBotDiagnostic, runBotSchedulerWake, type BotSchedulerDiagnosticContext, type BotWakeSource } from "./bot-diagnostics";
 import {
   createBotProgressRecovery,
-  createBotRoomWakeTransport,
-  createBotQueueTransport,
-  isBotProgressQueueMessage,
-  isBotRoomWakeMessage,
+  isBotProgressTicket,
   type BotProgressNamespace,
   type BotQueueBinding,
 } from "./bot-progress";
@@ -22,6 +18,7 @@ interface Env {
   ASSETS: Fetcher;
   DB: D1Database;
   WTK_TEST_CAPABILITIES?: string;
+  BOT_TEST_FAST_PACING?: string;
   BOT_DEMO_ENABLED?: string;
   BOT_TEST_MODE_ENABLED?: string;
   BOT_POSTWRITE_SCHEDULER_ENABLED?: string;
@@ -39,11 +36,15 @@ interface Env {
   };
 }
 
-type BotQueueMessage = { body: unknown };
+type BotQueueMessage = { body: unknown; ack?(): void; retry?(options?: { delaySeconds?: number }): void };
 type BotQueueBatch = { messages: readonly BotQueueMessage[]; queue: string };
 
 let testCapabilityCleanup: (() => void) | null = null;
 let testCapabilitySetup: Promise<void> | null = null;
+let localBotQueuePaused = false;
+const localBotQueueTickets = new Map<string, import("./bot-progress").BotProgressTicket>();
+const localBotQueueHeldRooms = new Set<string>();
+const localBotQueueDeliveryBudgets = new Map<string, number>();
 
 async function setupTestCapabilities(env: Env) {
   if (env.WTK_TEST_CAPABILITIES !== "1" || testCapabilityCleanup) return;
@@ -56,8 +57,9 @@ async function setupTestCapabilities(env: Env) {
 function botSchedulerDiagnostics(env: Env, wakeSource: BotWakeSource, sink?: BotSchedulerDiagnosticContext["sink"]): BotSchedulerDiagnosticContext {
   return {
     enabled: env.BOT_DIAGNOSTICS_ENABLED === "true",
-    privateStagingEnabled: env.BOT_DIAGNOSTICS_PRIVATE_STAGING === "true"
-      || env.WTK_TEST_CAPABILITIES === "1" && Boolean(sink),
+    // D74 runtime evidence is strictly sanitized, including local test output.
+    // Never enable private hand/role decision traces through the runtime path.
+    privateStagingEnabled: false,
     scriptVersion: env.CF_VERSION_METADATA?.id ?? (env.WTK_TEST_CAPABILITIES === "1" && sink ? "local-test" : "unavailable"),
     wakeSource,
     maxSuccessfulTransitions: BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP * 2,
@@ -79,30 +81,57 @@ interface ExecutionContext {
 
 const worker = {
   async queue(batch: BotQueueBatch, env: Env): Promise<void> {
-    if (!env.BOT_CONTINUATIONS) return;
-    const transport = createBotQueueTransport(env.BOT_CONTINUATIONS);
-    const roomWakeTransport = createBotRoomWakeTransport(env.BOT_CONTINUATIONS);
-    const recovery = env.BOT_PROGRESS_DO ? createBotProgressRecovery(env.BOT_PROGRESS_DO) : undefined;
+    const recovery = env.BOT_PROGRESS_DO ? createBotProgressRecovery(env.BOT_PROGRESS_DO) : null;
     for (const message of batch.messages) {
-      if (!isBotProgressQueueMessage(message.body)) continue;
-      const diagnostics = botSchedulerDiagnostics(env, "queue");
-      const directDelivery = isBotRoomWakeMessage(message.body) ? undefined : message.body;
-      const outcome = await runBotScheduler(env.DB, {
-        roomCode: message.body.roomCode,
-        maxRoomsPerWakeup: 1,
-        maxStepsPerWakeup: 1,
-        queueWake: true,
-        continuationTransport: transport,
-        roomWakeTransport,
-        ...(recovery ? { continuationRecovery: recovery } : {}),
-        ...(directDelivery ? { delivery: directDelivery } : {}),
-      }, diagnostics);
-      // A valid Queue message that was already made stale is still safely
-      // acknowledged. D1 revision/CAS fencing makes duplicate delivery a
-      // no-op. A retryable scheduler outcome is the explicit exception to
-      // normal return: Cloudflare must redeliver the message instead of
-      // acknowledging a pending work row or an unproven post-commit handoff.
-      assertBotQueueAckSafe(outcome);
+      const ack = () => message.ack?.();
+      const retry = (delaySeconds: 2 | 5 = 2) => message.retry?.({ delaySeconds });
+      if (!isBotProgressTicket(message.body)) {
+        console.warn(JSON.stringify({ event: "bot_progress_invalid_ticket", queue: batch.queue }));
+        ack();
+        continue;
+      }
+      if (!recovery) {
+        retry(5);
+        continue;
+      }
+      const ticket = message.body;
+      const testDeliveryBudget = env.WTK_TEST_CAPABILITIES === "1" ? localBotQueueDeliveryBudgets.get(ticket.roomId) : undefined;
+      if (env.WTK_TEST_CAPABILITIES === "1" && (localBotQueuePaused || localBotQueueHeldRooms.has(ticket.roomId) || testDeliveryBudget === 0)) {
+        localBotQueueTickets.set(ticket.roomId, ticket);
+        ack();
+        continue;
+      }
+      let claim;
+      try { claim = await recovery.claim(ticket); }
+      catch {
+        retry(2);
+        continue;
+      }
+      if (claim.disposition !== "granted") {
+        if (claim.durable) ack(); else retry(claim.delaySeconds);
+        continue;
+      }
+      if (testDeliveryBudget !== undefined) localBotQueueDeliveryBudgets.set(ticket.roomId, Math.max(0, testDeliveryBudget - 1));
+      let result;
+      const diagnostics = botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line));
+      try {
+        result = await executeBotProgressOne(env.DB, { roomId: ticket.roomId, roomCode: ticket.roomCode }, claim.runToken, recovery, {
+          fastTestPacing: env.WTK_TEST_CAPABILITIES === "1" && env.BOT_TEST_FAST_PACING === "true",
+          diagnostics,
+        });
+      } catch {
+        emitBotDiagnostic(diagnostics, { event: "bot_progress_failure", roomCode: ticket.roomCode,
+          stage: "dispatch", code: "dispatch_failed" });
+        result = { kind: "retryable_error" as const, stage: "dispatch" as const, code: "dispatch_failed" as const, retryAt: Date.now() + 1_000 };
+      }
+      try {
+        const completed = await recovery.complete(ticket, claim.runToken, result);
+        if (completed.durable) ack(); else retry(2);
+      } catch {
+        // The DO running watchdog remains the independent obligation. Queue
+        // redelivery is only a transport retry, never a second owner.
+        retry(2);
+      }
     }
   },
 
@@ -113,21 +142,162 @@ const worker = {
       testCapabilityCleanup?.();
       testCapabilityCleanup = null;
       testCapabilitySetup = null;
+      localBotQueuePaused = false;
+      localBotQueueTickets.clear();
+      localBotQueueHeldRooms.clear();
+      localBotQueueDeliveryBudgets.clear();
       return new Response("ok");
+    }
+    if (url.pathname === "/__test/bot-runtime-control" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "POST") {
+      const body = await request.json<{
+        op?: unknown; roomId?: unknown; roomCode?: unknown; ticket?: unknown; mutationId?: unknown;
+        dropComplete?: unknown; raceMutation?: unknown; steps?: unknown;
+      }>().catch(() => ({}));
+      const op = body.op;
+      if (op === "pause-queue") {
+        localBotQueuePaused = true;
+        localBotQueueTickets.clear();
+        return Response.json({ paused: true });
+      }
+      if (op === "resume-queue") {
+        localBotQueuePaused = false;
+        return Response.json({ paused: false });
+      }
+      if (typeof body.roomId !== "string" || !/^[0-9a-f-]{36}$/i.test(body.roomId)
+        || typeof body.roomCode !== "string" || !/^[A-Z0-9]{1,5}$/.test(body.roomCode)) {
+        return Response.json({ error: "A local Test Mode room identity is required." }, { status: 400 });
+      }
+      const identity = { roomId: body.roomId, roomCode: body.roomCode };
+      const testRoom = await env.DB.prepare(`SELECT 1 FROM rooms WHERE id = ? AND code = ? AND test_room = 1
+        AND EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND controller_type = 'test' AND is_test_player = 1)`)
+        .bind(identity.roomId, identity.roomCode).first();
+      if (!testRoom) return Response.json({ error: "Only a local all-Bot Test Mode fixture is available." }, { status: 404 });
+      if (op === "limit-queue-messages") {
+        if (typeof body.steps !== "number" || !Number.isSafeInteger(body.steps) || body.steps < 1 || body.steps > 64) {
+          return Response.json({ error: "A local Queue delivery budget between 1 and 64 is required." }, { status: 400 });
+        }
+        localBotQueueDeliveryBudgets.set(identity.roomId, body.steps);
+        return Response.json({ remainingDeliveries: body.steps });
+      }
+      if (op === "hold-room") {
+        localBotQueueHeldRooms.add(identity.roomId);
+        localBotQueueTickets.delete(identity.roomId);
+        return Response.json({ held: true });
+      }
+      if (op === "captured-ticket") {
+        const ticket = localBotQueueTickets.get(identity.roomId);
+        return ticket ? Response.json({ ticket }) : Response.json({ error: "No local Queue ticket has been captured." }, { status: 404 });
+      }
+      const namespace = env.BOT_PROGRESS_DO;
+      if (!namespace) return Response.json({ error: "The local Durable Object binding is unavailable." }, { status: 503 });
+      const stub = namespace.get(namespace.idFromName(identity.roomId));
+      const recovery = createBotProgressRecovery(namespace);
+      if (op === "fail-next-queue-send") {
+        const response = await stub.fetch("https://bot-progress.invalid/__test/fail-next-queue-send", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ...identity, count: 1 }),
+        });
+        return new Response(await response.text(), { status: response.status, headers: { "content-type": "application/json" } });
+      }
+      if (op === "expire-watchdog") {
+        const response = await stub.fetch("https://bot-progress.invalid/__test/expire-watchdog", {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(identity),
+        });
+        return new Response(await response.text(), { status: response.status, headers: { "content-type": "application/json" } });
+      }
+      if (op === "claim") {
+        if (!isBotProgressTicket(body.ticket) || body.ticket.roomId !== identity.roomId || body.ticket.roomCode !== identity.roomCode) {
+          return Response.json({ error: "The local ticket does not match its room." }, { status: 400 });
+        }
+        return Response.json(await recovery.claim(body.ticket));
+      }
+      if (op === "finish-mutation") {
+        if (typeof body.mutationId !== "string") return Response.json({ error: "A mutation ID is required." }, { status: 400 });
+        await recovery.finishMutation(identity, body.mutationId);
+        return Response.json({ finished: true });
+      }
+      if (op === "run-ticket") {
+        if (!isBotProgressTicket(body.ticket) || body.ticket.roomId !== identity.roomId || body.ticket.roomCode !== identity.roomCode) {
+          return Response.json({ error: "The local ticket does not match its room." }, { status: 400 });
+        }
+        const claim = await recovery.claim(body.ticket);
+        if (claim.disposition !== "granted") return Response.json({ claim });
+        const result = await executeBotProgressOne(env.DB, identity, claim.runToken, recovery, {
+          fastTestPacing: env.BOT_TEST_FAST_PACING === "true" || env.WTK_TEST_CAPABILITIES === "1",
+          diagnostics: botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line)),
+        });
+        if (body.dropComplete === true) {
+          return Response.json({ claim, result, completion: null, syntheticBoundary: "canonical_commit_before_do_complete" });
+        }
+        let mutationId: string | null = null;
+        if (body.raceMutation === true) {
+          mutationId = crypto.randomUUID();
+          await recovery.prepareMutation(identity, mutationId, Date.now() + 10_000);
+        }
+        const completion = await recovery.complete(body.ticket, claim.runToken, result);
+        return Response.json({ claim, result, completion, mutationId });
+      }
+      return Response.json({ error: "Unsupported local Bot runtime control operation." }, { status: 400 });
+    }
+    if (url.pathname === "/__test/bot-runtime-capabilities" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "GET") {
+      return Response.json({
+        d1: Boolean(env.DB),
+        queue: Boolean(env.BOT_CONTINUATIONS),
+        durableObject: Boolean(env.BOT_PROGRESS_DO),
+        legacySchedulerEnabled: env.BOT_POSTWRITE_SCHEDULER_ENABLED === "true",
+      });
+    }
+    if (url.pathname === "/__test/bot-runtime-status" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "GET") {
+      const roomId = url.searchParams.get("roomId") ?? "";
+      const roomCode = url.searchParams.get("roomCode") ?? "";
+      const namespace = env.BOT_PROGRESS_DO;
+      if (!namespace || !/^[0-9a-f-]{36}$/i.test(roomId) || !/^[A-Z0-9]{1,5}$/.test(roomCode)) {
+        return Response.json({ error: "A local Bot runtime room identity is required." }, { status: 400 });
+      }
+      try {
+        const recovery = createBotProgressRecovery(namespace);
+        return Response.json(await recovery.status({ roomId, roomCode }));
+      } catch {
+        return Response.json({ error: "Local Bot runtime status is unavailable." }, { status: 503 });
+      }
     }
     if (url.pathname === "/__test/seed-playing-game" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "POST") {
       const body = await request.json<SeedPlayingGameInput>().catch(() => ({}));
       try {
-        return Response.json(await seedPlayingGame(env.DB, body));
+        const fixture = await seedPlayingGame(env.DB, body);
+        if (body.botRuntime === true) {
+          if (!env.BOT_PROGRESS_DO || !fixture.token) return Response.json({ error: "Local Bot runtime fixture bindings are unavailable." }, { status: 503 });
+          const identity = { roomId: fixture.roomId, roomCode: fixture.code };
+          if (body.runtimeTest?.testDeliveryBudget !== undefined) {
+            localBotQueueDeliveryBudgets.set(identity.roomId, body.runtimeTest.testDeliveryBudget);
+          }
+          const recovery = createBotProgressRecovery(env.BOT_PROGRESS_DO);
+          if (body.runtimeTest?.queueSendFailures === 1) {
+            const stub = env.BOT_PROGRESS_DO.get(env.BOT_PROGRESS_DO.idFromName(identity.roomId));
+            const injected = await stub.fetch("https://bot-progress.invalid/__test/fail-next-queue-send", {
+              method: "POST", headers: { "content-type": "application/json" },
+              body: JSON.stringify({ ...identity, count: 1 }),
+            });
+            if (!injected.ok) return Response.json({ error: "Local Queue send fault injection was refused." }, { status: 503 });
+          }
+          const mutationId = crypto.randomUUID();
+          await recovery.prepareMutation(identity, mutationId, Date.now() + 10_000);
+          await recovery.finishMutation(identity, mutationId);
+        }
+        return Response.json(fixture);
       } catch (error) {
         return Response.json({ error: error instanceof Error ? error.message : "Invalid test fixture." }, { status: 400 });
       }
     }
     if (url.pathname === "/__test/run-bot-step" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "POST") {
-      const body = await request.json<{ code?: unknown; botId?: unknown; actionRevision?: unknown; decisionId?: unknown; mockChoiceKind?: unknown; compactOutcome?: unknown }>().catch(() => ({}));
+      const body = await request.json<{ code?: unknown; botId?: unknown; actionRevision?: unknown; decisionId?: unknown; mockChoiceKind?: unknown; compactOutcome?: unknown; runtimeFence?: unknown }>().catch(() => ({}));
+      const runtimeFence = body.runtimeFence && typeof body.runtimeFence === "object" && !Array.isArray(body.runtimeFence)
+        ? body.runtimeFence as Record<string, unknown> : null;
       if (typeof body.code !== "string" || typeof body.botId !== "string"
         || body.actionRevision !== undefined && typeof body.actionRevision !== "string"
         || body.decisionId !== undefined && typeof body.decisionId !== "string"
+        || body.runtimeFence !== undefined && (!runtimeFence || !["runToken", "roomLeaseToken", "workLeaseToken"].every((key) =>
+          typeof runtimeFence[key] === "string" && /^[0-9a-f-]{36}$/i.test(runtimeFence[key] as string)))
         || body.mockChoiceKind !== undefined && !BOT_CHOICE_KINDS.includes(body.mockChoiceKind as BotChoiceKind)
         || body.compactOutcome !== undefined && typeof body.compactOutcome !== "boolean") {
         return Response.json({ error: "A valid room, bot, and optional revision/decision ID are required." }, { status: 400 });
@@ -137,6 +307,11 @@ const worker = {
         botId: body.botId,
         ...(typeof body.actionRevision === "string" ? { actionRevision: body.actionRevision } : {}),
         ...(typeof body.decisionId === "string" ? { decisionId: body.decisionId } : {}),
+        ...(runtimeFence ? { runtimeFence: {
+          runToken: runtimeFence.runToken as string,
+          roomLeaseToken: runtimeFence.roomLeaseToken as string,
+          workLeaseToken: runtimeFence.workLeaseToken as string,
+        } } : {}),
         ...(body.mockChoiceKind ? { mockPolicy: createOpenAIMockDecisionPolicy({
           enabled: "true",
           model: "ci-mock",
@@ -171,6 +346,10 @@ const worker = {
       }
       const capturedLines: string[] = [];
       const diagnostics = botSchedulerDiagnostics(env, "cron", body.captureDiagnostics === true ? (line) => capturedLines.push(line) : undefined);
+      // Legacy Scheduler regressions run only behind WTK_TEST_CAPABILITIES and
+      // explicitly request an in-memory capture. Keep their decision fixtures
+      // inspectable without enabling private diagnostics on Queue/Staging.
+      if (body.captureDiagnostics === true) diagnostics.privateStagingEnabled = true;
       const outcome = await runBotSchedulerWake(diagnostics, () => runBotScheduler(env.DB, {
         ...(typeof body.roomCode === "string" ? { roomCode: body.roomCode.toUpperCase() } : {}),
         ...(typeof body.maxRoomsPerWakeup === "number" ? { maxRoomsPerWakeup: body.maxRoomsPerWakeup } : {}),
@@ -262,48 +441,7 @@ const worker = {
       }, allowedWidths);
     }
 
-    const postWriteRequest = env.BOT_DEMO_ENABLED === "true"
-      && (env.WTK_TEST_CAPABILITIES !== "1" || env.BOT_POSTWRITE_SCHEDULER_ENABLED === "true")
-      && request.method === "POST" && url.pathname === "/api/rooms" ? request.clone() : null;
-    let progressPrearmed = false;
-    if (postWriteRequest && env.BOT_CONTINUATIONS && env.BOT_PROGRESS_DO) {
-      const body = await postWriteRequest.clone().json<{ code?: unknown; action?: unknown }>().catch(() => null);
-      const lobbyAdmissionWrite = body?.action === "create" || body?.action === "join"
-        || body?.action === "add_bot" || body?.action === "remove_bot"
-        || body?.action === "enable_all_bot_test_mode";
-      if (!lobbyAdmissionWrite && typeof body?.code === "string" && /^[A-Z0-9]{1,5}$/i.test(body.code)) {
-        const progressRoomCode = body.code.toUpperCase();
-        // This await is intentional: a gameplay write is not allowed to commit
-        // until the independent room alarm has been armed.
-        await createBotProgressRecovery(env.BOT_PROGRESS_DO).arm(progressRoomCode, Date.now() + 2_000);
-        progressPrearmed = true;
-      }
-    }
-    const response = await handler.fetch(request, env, ctx);
-    if (postWriteRequest && response.ok) {
-      const diagnostics = botSchedulerDiagnostics(env, "postwrite");
-      const body = await postWriteRequest.json<{ code?: unknown; action?: unknown }>().catch(() => null);
-      // Lobby admission writes do not create an actionable Bot decision. Do
-      // not queue a wake for them: an add_bot request can otherwise race the
-      // canonical start wake and leave one of the two room leases stale.
-      const lobbyAdmissionWrite = body?.action === "create" || body?.action === "join"
-        || body?.action === "add_bot" || body?.action === "remove_bot"
-        || body?.action === "enable_all_bot_test_mode";
-      if (!lobbyAdmissionWrite && typeof body?.code === "string" && /^[A-Z0-9]{1,5}$/i.test(body.code)) {
-        const roomCode = body.code.toUpperCase();
-        if (!progressPrearmed && env.BOT_CONTINUATIONS && env.BOT_PROGRESS_DO) {
-          ctx.waitUntil(createBotProgressRecovery(env.BOT_PROGRESS_DO).arm(roomCode, Date.now() + 2_000));
-        } else if (!env.BOT_CONTINUATIONS || !env.BOT_PROGRESS_DO) {
-          // Local API tests do not provision Cloudflare Queue/DO bindings. Keep
-          // their existing bounded fallback; isolated Staging always uses the
-          // event-driven path above.
-          ctx.waitUntil(runBotSchedulerWake(diagnostics, () => runBoundedPostWriteBotScheduler(env.DB, roomCode, diagnostics)));
-        }
-      }
-    } else if (postWriteRequest) {
-      void postWriteRequest.body?.cancel().catch(() => {});
-    }
-    return response;
+    return handler.fetch(request, env, ctx);
   },
 
 };

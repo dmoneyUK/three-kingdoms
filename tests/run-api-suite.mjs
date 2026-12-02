@@ -21,6 +21,7 @@ const shardGroups = [
   ["tests/api/da-qiao.test.mjs", "tests/api/equipment.test.mjs", "tests/api/gongsun-zan.test.mjs", "tests/api/judgement.test.mjs", "tests/api/ma-chao.test.mjs", "tests/api/eight-trigrams-failed-response.test.mjs", "tests/api/lobby-heroes-wei.test.mjs", "tests/api/lightning-overindulgence-preset.test.mjs", "tests/api/bot-scheduler.test.mjs", "tests/api/normal-bot-match-driver.test.mjs", "tests/api/free-budget-runtime-benchmark.test.mjs", "tests/api/concurrency.test.mjs", "tests/api/yue-jin-dauntless.test.mjs", "tests/api/huang-yueying.test.mjs", "tests/api/lady-gan.test.mjs", "tests/api/sun-shangxiang.test.mjs", "tests/api/hua-tuo.test.mjs", "tests/api/diao-chan.test.mjs", "tests/api/hua-xiong.test.mjs", "tests/api/pan-feng.test.mjs", "tests/api/huang-gai.test.mjs", "tests/api/public-activity.test.mjs"],
   ["tests/api/shared-response-window.test.mjs", "tests/api/privacy-response.test.mjs", "tests/api/heroes-wu-shu.test.mjs", "tests/api/stratagems.test.mjs", "tests/api/group-root-public-card-proof.test.mjs", "tests/api/borrowed-sword.test.mjs", "tests/api/play-target-eligibility.test.mjs", "tests/api/presentation-semantics.test.mjs", "tests/api/presentation-v2-engine.test.mjs", "tests/api/presentation-causality.test.mjs", "tests/api/zhuge-liang.test.mjs", "tests/api/normal-draw-public-outcome.test.mjs", "tests/api/peach-public-outcome.test.mjs"],
   ["tests/api/four-bot-test-mode.test.mjs"],
+  ["tests/api/bot-runtime-integration.test.mjs", "tests/api/bot-card-scenarios.test.mjs"],
 ];
 const assigned = shardGroups.flat();
 if (assigned.length !== files.length || new Set(assigned).size !== files.length || files.some((file) => !assigned.includes(file))) {
@@ -78,6 +79,7 @@ function runShard(shardFiles, index, attempt, { label = `api-shard-${index + 1}`
 
 const results = [];
 for (const [index, shardFiles] of shardGroups.entries()) {
+  if (shardFiles.includes("tests/api/bot-runtime-integration.test.mjs")) continue;
   const isolatedFourBotMode = shardFiles.includes("tests/api/four-bot-test-mode.test.mjs");
   let result = await runShard(shardFiles, index, 1, {
     envOverrides: { GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT: isolatedFourBotMode ? "true" : "false" },
@@ -117,6 +119,26 @@ if (shouldRetryApiShard({
   });
 }
 results.push(optOutResult);
+
+// This dedicated shard rebuilds with CLOUDFLARE_ENV=ai-staging and runs the
+// actual local Worker, D1, SQLite Durable Object, and Queue consumer. It is
+// intentionally last so the earlier API shards keep their default config.
+const botRuntimeStartedAt = performance.now();
+const botRuntime = spawn(process.execPath, ["tests/run-bot-runtime-tests.mjs", "--all"], {
+  cwd: root,
+  env: { ...process.env, GAME_TEST_PORT: "3157", GAME_TEST_INSPECTOR_PORT: "9257" },
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let botRuntimeOutput = "";
+for (const stream of [botRuntime.stdout, botRuntime.stderr]) stream.on("data", (chunk) => {
+  const text = chunk.toString();
+  botRuntimeOutput += text;
+  process.stdout.write(`[bot-runtime] ${text.replaceAll("\n", "\n[bot-runtime] ")}`);
+});
+const botRuntimeCode = await new Promise((resolve) => botRuntime.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))));
+results.push({ index: shardGroups.length, label: "bot-runtime", code: Number(botRuntimeCode), output: botRuntimeOutput, wranglerLog: "" });
+console.log(`Bot runtime shard elapsed=${((performance.now() - botRuntimeStartedAt) / 1000).toFixed(2)}s`);
+
 const durationMs = performance.now() - startedAt;
 const testCount = results.reduce((count, result) => count + Number(result.output.match(/^\s*(?:#|ℹ)\s+tests\s+(\d+)\s*$/m)?.[1] ?? 0), 0);
 console.log(`\nTiming: API tests=${testCount}, duration=${(durationMs / 1000).toFixed(2)}s, files=${files.length}, shards=${shardGroups.length} plus focused Staging opt-out`);

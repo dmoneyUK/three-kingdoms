@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { cardDefinition } from "../game/cards.ts";
+import { CARD_DEFINITIONS, cardDefinition } from "../game/cards.ts";
 import { STANDARD_HEROES } from "../game/heroes.ts";
 import { STANDARD_108_DECK } from "../game/standard-deck.ts";
+import { BOT_CARD_COVERAGE_MANIFEST } from "./bot-card-coverage-manifest.mjs";
 
 // Maps deck entries to the canonical decisions the Bot must handle. The
 // assertions check manifest completeness. The API suite exercises execution.
@@ -44,6 +46,28 @@ test("every physical Standard deck kind has a Bot decision family", () => {
   assert.deepEqual([...new Set(STANDARD_108_DECK.map(({ kind }) => kind))].sort(), Object.keys(standardCardDecision).sort());
   for (const [kind, family] of Object.entries(standardCardDecision)) {
     if (family.startsWith("equipment")) assert.ok(cardDefinition(kind).equipmentSlot, kind);
+  }
+});
+
+test("the Bot card matrix classifies every registry identity and resolves each row to a focused fixture", () => {
+  assert.deepEqual(Object.keys(BOT_CARD_COVERAGE_MANIFEST).sort(), Object.keys(CARD_DEFINITIONS).sort(),
+    "a new card registry identity must be supported or explicitly classified unsupported");
+  const standardKinds = new Set(STANDARD_108_DECK.map(({ kind }) => kind));
+  const runtimeFixture = readFileSync("tests/api/bot-card-scenarios.test.mjs", "utf8");
+  for (const [kind, row] of Object.entries(BOT_CARD_COVERAGE_MANIFEST)) {
+    assert.ok(existsSync(row.fixture), `${kind} fixture ${row.fixture} must exist`);
+    if (!standardKinds.has(kind)) {
+      assert.ok(row.classification?.startsWith("unsupported-"), `${kind} is outside the physical Standard deck and needs an explicit reason`);
+      assert.ok(row.reason?.trim(), `${kind} needs a precise exclusion reason`);
+      continue;
+    }
+    assert.equal(row.classification, undefined, `${kind} is a physical Standard card and cannot be silently excluded`);
+    for (const field of ["legalDecision", "effect", "response", "successor"]) {
+      assert.ok(typeof row[field] === "string" && row[field].trim(), `${kind} needs a ${field} assertion in the matrix`);
+    }
+    assert.ok(standardCardDecision[kind], `${kind} needs its AI decision family`);
+    assert.ok(typeof row.runtime === "string" && row.runtime.trim(), `${kind} must map to a real Worker/D1/DO/Queue execution scenario`);
+    assert.ok(runtimeFixture.includes(row.runtime), `${kind} runtime evidence must name an executable integration scenario`);
   }
 });
 
