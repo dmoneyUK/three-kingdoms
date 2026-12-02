@@ -3,6 +3,8 @@ import type { BotSchedulerDiagnosticContext, BotSchedulerOutcome } from "./bot-d
 
 type SchedulerDatabase = Pick<D1Database, "prepare">;
 
+const MAX_POSTWRITE_SCHEDULER_PASSES = 3;
+
 export type PostWriteBotScheduler = (
   db: SchedulerDatabase,
   options: { roomCode: string; maxStepsPerWakeup: number },
@@ -23,5 +25,26 @@ export function runBoundedPostWriteBotScheduler(
   diagnostics: BotSchedulerDiagnosticContext,
   scheduler: PostWriteBotScheduler = runBotScheduler,
 ): Promise<BotSchedulerOutcome> {
-  return scheduler(db, { roomCode, maxStepsPerWakeup: BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP }, diagnostics);
+  return (async () => {
+    const total: BotSchedulerOutcome = {
+      roomsConsidered: 0,
+      roomsLocked: 0,
+      steps: 0,
+      consumed: 0,
+      unsupported: 0,
+      stale: 0,
+      failed: 0,
+      retries: 0,
+    };
+    for (let pass = 0; pass < MAX_POSTWRITE_SCHEDULER_PASSES; pass += 1) {
+      const outcome = await scheduler(db, { roomCode, maxStepsPerWakeup: BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP }, diagnostics);
+      for (const key of Object.keys(total) as (keyof BotSchedulerOutcome)[]) total[key] += outcome[key];
+      // A zero-step wake proves that the room is waiting for a human, terminal,
+      // stale, or otherwise not currently eligible. A non-zero wake may have
+      // exposed the next Bot-owned revision, so continue room-scoped delivery
+      // up to this fixed cap without invoking Cron or sleeping in the Worker.
+      if (outcome.steps === 0) break;
+    }
+    return total;
+  })();
 }
