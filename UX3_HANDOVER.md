@@ -15,6 +15,7 @@ UX2 contract anchor at fork: `136c2788a2589b536d7a8883c7bad8d961690fca` (`docs/U
 | FE-18D3 | `746eff2cc892af868a310f7c9f30b31abc44bb09` | Run `46958705603`: all five jobs pass; D17 Worker version `63284c41-ebe6-416c-83cd-771875251746` |
 | FE-18D4 | `0d527e1a27ad322085bad2fe1de9a6d3c8bb5a18` | Run `46965773273`: all five jobs pass; D17 Worker version `8ed13a71-dbb7-4453-8aec-638792c75b43` |
 | FE-18D5 | `7b60b0998b333a1523650f66c0a49d516ae6907b` | Run `46975589300`: all five jobs pass; D17 Worker version `05c740b6-9196-4b4d-974c-8b61108265ae` |
+| FE-18D6 | `4346a6987279ebe57d7b283e32420445d3ba0286` | Run `46983947073`: all five jobs pass; D17 Worker version `692a6b61-4516-4d10-af11-6900481f16fd` |
 
 ## FE-18D1 — Attack/Dodge and Duel projections
 
@@ -91,9 +92,30 @@ Changed paths: `app/page.tsx`, `app/presentation/projection/effect-frames.ts`, `
 - Browser Smoke — job `143766168738` PASS; 17/17.
 - D17 shared Worker deployment — job `143770579785` PASS. The deployment checkout and generated-target guard used the exact source SHA. Worker Version ID `8ed13a71-dbb7-4453-8aec-638792c75b43` deployed to `https://three-kingdoms.dai-jinge.workers.dev`; root and `/api/health` smoke requests succeeded. No landing-page build marker was present, so live-page source attribution was not independently observed.
 
-**Next authorized unit:** FE-18D6, public-stage model projection. Start from D5's exact green source `7b60b0998b333a1523650f66c0a49d516ae6907b` plus this verified documentation-only checkpoint; consume the selected D5 public action and immutable public cursor/facts, preserve H4/PAC privacy and readiness owners, and keep queue advancement and actual paint acknowledgement in GameRoom.
+**Batch disposition:** FE-18D6 was the final released W2 unit and is complete. Stop for the Manager's independent consolidated review. W3/W4 remain unreleased. Owner iPhone acceptance for W1 remains a separate pending human gate.
 
-**Current unit:** FE-18D6, public-stage model projection, starting from D5's exact green source `7b60b0998b333a1523650f66c0a49d516ae6907b` plus this verified documentation-only checkpoint.
+## FE-18D6 — public-stage model projection
+
+**Result:** complete. One feature commit `477169c6` and two evidence-driven CI repair commits `7a10f111`, `4346a698` used (2/4 repairs). Feature paths are `app/page.tsx`, `app/presentation/projection/public-stage-model.ts`, `tests/ux3-public-stage-model.test.mjs`, and Fast registration; the final correction changes only `tests/component-boundaries.test.mjs`. GameRoom remains the composition root. Private retaliation/Fanjian overlays remain at that seam; canonical H4 owner selection, duplicate suppression, PACE arbitration, actual paint/read, H4 lifecycle and queue advancement remain with their existing owners. No gameplay, server/API, protocol, renderer, CSS/layout, workflow, dependency, UX2/AI branch or their handovers changed.
+
+**First-divergence ledger:**
+
+| Failure | First divergence / evidence | Classification and smallest correction |
+| --- | --- | --- |
+| Initial exact-SHA Lint/Fast, run `46981346821`, source `477169c6` | ESLint identified seven unused bindings left after D6 moved the projections: `PresentationSnapshot`, `selectPublicAnnouncementCandidate`, `PublicDiscardSettlementCopy`, `_viewerControl`, `_viewerNegationChoice`, `activePublicEffectFrameAction`, and `activePublicEffectFrameEventIds`. The same job's Fast suite was 861/862; `tests/component-boundaries.test.mjs:215` still required `selectPublicH4AnnouncementOwner()` in `page.tsx`. Build and both shared-target guards passed; API and Browser Smoke passed; D17 was skipped by the failed gate. | Implementation lint defect: removed obsolete bindings in repair 1 `7a10f111`, preserving the existing private overlay and projection inputs. Separate TEST_DEFECT: D6 moved the canonical selector call into `public-stage-model.ts`, which still invokes the existing `selectPublicH4AnnouncementOwner`; updated the assertion to verify GameRoom calls `selectPublicStageH4Owner` and the D6 model delegates to the canonical selector. No production behavior change. |
+| Repeated Fast failure, run `46982178358`, source `7a10f111` | Full remote lint, build and guards passed; Fast again failed the same stale line-215 source-location expectation (861/862). Staging guard passed; API passed; Browser Smoke passed 17/17; D17 was skipped because Fast failed. Local reproduction confirmed that exact assertion. | Same confirmed TEST_DEFECT, no new product failure. The focused corrected boundary + D6 projection suite passed 19/19 with `node --import tsx`; targeted ESLint and `git diff --check` passed. The test-only correction is repair 2/4, commit `4346a698`; its exact-SHA run passed as recorded below. |
+
+**Focused validation:** corrected component-boundary + D6 model tests passed 19/19; targeted ESLint and `git diff --check` passed. No local Browser/UI/device test was run.
+
+**Exact-SHA CI and D17 deployment:** [run `46983947073`](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46983947073), source `4346a6987279ebe57d7b283e32420445d3ba0286`, all five jobs PASS:
+
+- UX3 staging config guard — job `143832403116` PASS.
+- Lint/Build/shared target guards/Fast — job `143832402593` PASS; Fast 862/862.
+- API — job `143832403137` PASS; 397/397 across two shards.
+- Browser Smoke — job `143832403042` PASS; 17/17.
+- D17 shared Worker deployment — job `143835162605` PASS. Deployment checkout ref and target guard used exact source SHA `4346a6987279ebe57d7b283e32420445d3ba0286`; generated target was Worker `three-kingdoms` / D1 `three-kingdoms-db`. Wrangler deployed `https://three-kingdoms.dai-jinge.workers.dev`, Worker Version ID `692a6b61-4516-4d10-af11-6900481f16fd`; root and `/api/health` smoke requests succeeded. No remote D1 migration was run. The landing page had no build-SHA marker, so live-page source attribution was not independently observed.
+
+**Stop:** await Manager's independent W2 review. Do not begin W3/W4. Owner device acceptance remains independent.
 
 **FE-18D5 pre-edit audit:** material source is still exactly `0d527e1a27ad322085bad2fe1de9a6d3c8bb5a18`; `cca99fa7` changes only this Agent handoff. The authorized action-selection seam is currently in `app/page.tsx` around lines 6103–6583: Lust action assembly, pre-acquisition action construction, post-acquisition action construction, and the outer `pre ?? acquisition ?? post` selection. No existing failure or product regression was observed; this is a bounded pure-projection extraction. The concrete parity risks are exact lazy precedence, the explicit `null` when a matching ordinary-root branch has no physical face, and preserving the canonical acquisition, H4/discard, PACE and effect-frame owners. Baseline focused regressions passed 40/40 across component boundaries, D2, D3, D4 and PACE commit-gate tests. No production edits had been made at this checkpoint.
 
