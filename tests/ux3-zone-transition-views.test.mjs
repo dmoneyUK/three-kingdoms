@@ -8,14 +8,19 @@ import {
   PublicJudgementCardTransition,
   PublicJudgementOriginalReveal,
 } from "../app/components/game/zones/judgement-transition-view.tsx";
+import { PublicDiscardCardTransition } from "../app/components/game/zones/discard-transition-view.tsx";
+import { PublicHandRevealCardTransition } from "../app/components/game/zones/hand-reveal-transition-view.tsx";
 import {
   centerRelativeToTable,
   findAnchor,
   findEquipmentSlotAnchor,
+  publicResultNominalCenter,
 } from "../app/components/game/zones/zone-view-geometry.ts";
 
 const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
 const judgementViewSource = readFileSync(new URL("../app/components/game/zones/judgement-transition-view.tsx", import.meta.url), "utf8");
+const discardViewSource = readFileSync(new URL("../app/components/game/zones/discard-transition-view.tsx", import.meta.url), "utf8");
+const handRevealViewSource = readFileSync(new URL("../app/components/game/zones/hand-reveal-transition-view.tsx", import.meta.url), "utf8");
 const geometrySource = readFileSync(new URL("../app/components/game/zones/zone-view-geometry.ts", import.meta.url), "utf8");
 
 const card = { id: "lightning-physical", kind: "Lightning", suit: "♠", rank: "2" };
@@ -23,6 +28,69 @@ const event = {
   id: "judgement-event-original", type: "card", action: "activate", actorId: "source-player",
   card, publicSequence: 24, presentation: true,
 };
+const discardCards = [card, { id: "second-physical-card", kind: "Dodge", suit: "♥", rank: "3" }];
+const discardEvent = { id: "public-discard-event", type: "cards", cards: discardCards };
+
+function discardRoute(overrides = {}) {
+  return {
+    kind: "public-discard-transition", claimId: "discard-claim", eventId: discardEvent.id,
+    scope: { roomCode: "ROOM", viewerId: "viewer", generation: "g1" },
+    transitions: discardCards.map((item) => ({
+      physicalCardId: item.id,
+      from: { zone: "HAND", ownerId: "source-player" },
+      to: { zone: "DISCARD", ownerId: null },
+    })),
+    ...overrides,
+  };
+}
+
+const handRevealEvent = { id: "public-hand-reveal-event", type: "card", action: "reveal", card };
+
+function handRevealRoute(overrides = {}) {
+  return {
+    kind: "public-hand-reveal-transition", claimId: "hand-reveal-claim",
+    scope: { roomCode: "ROOM", viewerId: "viewer", generation: "g1" },
+    eventId: handRevealEvent.id, physicalCardId: card.id,
+    sourcePlayerId: "source-player", destinationPlayerId: "target-player",
+    ...overrides,
+  };
+}
+
+function withMinimalZoneDom(run) {
+  const originals = {
+    window: globalThis.window,
+    document: globalThis.document,
+    actEnvironment: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  };
+  const timers = new Map();
+  const documentListenersAdded = [];
+  const documentListenersRemoved = [];
+  let nextTimerId = 1;
+  globalThis.window = {
+    innerWidth: 390,
+    innerHeight: 844,
+    setTimeout(callback) { const id = nextTimerId++; timers.set(id, callback); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.document = {
+    visibilityState: "visible",
+    hidden: false,
+    querySelector: () => null,
+    addEventListener: (name, callback) => documentListenersAdded.push([name, callback]),
+    removeEventListener: (name, callback) => documentListenersRemoved.push([name, callback]),
+  };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  try {
+    return run({ timers, documentListenersAdded, documentListenersRemoved });
+  } finally {
+    if (originals.window === undefined) delete globalThis.window; else globalThis.window = originals.window;
+    if (originals.document === undefined) delete globalThis.document; else globalThis.document = originals.document;
+    if (originals.actEnvironment === undefined) delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+    else globalThis.IS_REACT_ACT_ENVIRONMENT = originals.actEnvironment;
+  }
+}
 
 function revealRoute(overrides = {}) {
   return {
@@ -176,13 +244,114 @@ test("GameRoom imports the actual extracted views and their owned helpers have o
   assert.match(pageSource, /from "\.\/components\/game\/zones\/zone-view-geometry"/);
   assert.match(pageSource, /<PublicJudgementOriginalReveal\b/);
   assert.match(pageSource, /<PublicJudgementCardTransition\b/);
+  assert.match(pageSource, /from "\.\/components\/game\/zones\/discard-transition-view"/);
+  assert.match(pageSource, /from "\.\/components\/game\/zones\/hand-reveal-transition-view"/);
+  assert.match(pageSource, /<PublicDiscardCardTransition\b/);
+  assert.match(pageSource, /<PublicHandRevealCardTransition\b/);
+  assert.doesNotMatch(pageSource, /function (?:PublicDiscardCardTransition|PublicHandRevealCardTransition|publicResultNominalCenter)\b/);
   assert.doesNotMatch(pageSource, /function (?:PublicJudgementOriginalReveal|PublicJudgementCardTransition|measurePublicJudgementSafeCentre|observePublicJudgementSafeCentre|centerRelativeToTable|findAnchor|findEquipmentSlotAnchor)\b/);
   assert.match(judgementViewSource, /export function PublicJudgementOriginalReveal\b/);
   assert.match(judgementViewSource, /export function PublicJudgementCardTransition\b/);
+  assert.match(discardViewSource, /export function PublicDiscardCardTransition\b/);
+  assert.match(handRevealViewSource, /export function PublicHandRevealCardTransition\b/);
+  assert.match(handRevealViewSource, /claimStart\(currentInputsRef\.current\.route\)/);
   assert.doesNotMatch(judgementViewSource, /from ["'][^"']*page(?:\.tsx)?["']/);
+  assert.doesNotMatch(discardViewSource, /from ["'][^"']*page(?:\.tsx)?["']/);
+  assert.doesNotMatch(handRevealViewSource, /from ["'][^"']*page(?:\.tsx)?["']/);
+  assert.match(geometrySource, /export function publicResultNominalCenter\(table: HTMLElement\)/);
   assert.match(geometrySource, /export function findAnchor\b/);
   assert.match(geometrySource, /export function findEquipmentSlotAnchor\b/);
 });
+
+test("the actual Discard transition keeps every exact physical face and rejects a route with a missing card", () => {
+  const route = discardRoute();
+  const markup = renderToStaticMarkup(React.createElement(PublicDiscardCardTransition, {
+    event: discardEvent, route, players: [], myTableIndex: 0, onPresented() {},
+  }));
+  assert.match(markup, /role="status" aria-label="Public discarded cards"/);
+  for (const item of discardCards) {
+    assert.match(markup, new RegExp(`data-public-zone-transition-card-id="${item.id}"`));
+    assert.match(markup, new RegExp(`data-settlement-card-id="${item.id}"`));
+    assert.match(markup, /class="active-table-reveal direct-discard public-discard-neutral"/);
+  }
+  assert.match(markup, /data-public-zone-transition-destination="DISCARD"/);
+  assert.equal(renderToStaticMarkup(React.createElement(PublicDiscardCardTransition, {
+    event: discardEvent,
+    route: discardRoute({ transitions: [...route.transitions, { ...route.transitions[0], physicalCardId: "uncommitted-card" }] }),
+    players: [], myTableIndex: 0, onPresented() {},
+  })), "", "a route that names an absent physical face is withheld");
+});
+
+test("the actual Discard transition completes only after every exact animation and calls the claim once", () => withMinimalZoneDom(({ timers, documentListenersAdded, documentListenersRemoved }) => {
+  const route = discardRoute();
+  const presented = [];
+  let renderer;
+  act(() => {
+    renderer = TestRenderer.create(React.createElement(PublicDiscardCardTransition, {
+      event: discardEvent, route, players: [], myTableIndex: 0,
+      onPresented: (nextRoute) => presented.push(nextRoute),
+    }), { createNodeMock: () => null });
+  });
+  try {
+    const first = renderer.root.findByProps({ "data-public-zone-transition-card-id": discardCards[0].id });
+    const second = renderer.root.findByProps({ "data-public-zone-transition-card-id": discardCards[1].id });
+    const target = {};
+    act(() => first.props.onAnimationEnd({ target: {}, currentTarget: target, animationName: "revealedCardsToDiscard" }));
+    act(() => first.props.onAnimationEnd({ target, currentTarget: target, animationName: "other" }));
+    assert.deepEqual(presented, [], "unrelated target/name does not complete the entire group");
+    act(() => first.props.onAnimationEnd({ target, currentTarget: target, animationName: "revealedCardsToDiscard" }));
+    assert.deepEqual(presented, [], "one completed CardFace does not retire a multi-card claim");
+    act(() => second.props.onAnimationEnd({ target, currentTarget: target, animationName: "revealedCardsToDiscard" }));
+    act(() => second.props.onAnimationEnd({ target, currentTarget: target, animationName: "revealedCardsToDiscard" }));
+    assert.deepEqual(presented, [route], "the exact claim retires only once when every card finishes");
+  } finally {
+    act(() => renderer.unmount());
+  }
+  assert.equal(timers.size, 0, "the bounded fallback timer is cleared on unmount");
+  assert.deepEqual(documentListenersRemoved, documentListenersAdded, "the visibility listener is removed");
+}));
+
+test("the actual Hand Reveal keeps its exact public CardFace, accessibility contract and once-only animation completion", () => withMinimalZoneDom(() => {
+  const route = handRevealRoute();
+  const markup = renderToStaticMarkup(React.createElement(PublicHandRevealCardTransition, {
+    event: handRevealEvent, route, players: [], myTableIndex: 0,
+    claimStart: () => true, onPresented() {},
+  }));
+  assert.match(markup, /role="status" aria-label="Publicly revealed card transferred to hand"/);
+  assert.match(markup, /class="active-table-reveal public-hand-transfer public-hand-transfer-preflight"/);
+  assert.match(markup, /data-public-zone-transition-event-id="public-hand-reveal-event"/);
+  assert.match(markup, /data-public-zone-transition-card-id="lightning-physical"/);
+  assert.match(markup, /data-public-zone-transition-destination="HAND"/);
+  assert.match(markup, /data-settlement-card-id="lightning-physical"/);
+
+  const presented = [];
+  let renderer;
+  act(() => {
+    renderer = TestRenderer.create(React.createElement(PublicHandRevealCardTransition, {
+      event: handRevealEvent, route, players: [], myTableIndex: 0,
+      claimStart: () => true,
+      onPresented: (nextRoute) => presented.push(nextRoute),
+    }), { createNodeMock: () => null });
+  });
+  try {
+    const reveal = renderer.root.findByProps({ "data-public-zone-transition-destination": "HAND" });
+    const target = {};
+    act(() => reveal.props.onAnimationEnd({ target: {}, currentTarget: target, animationName: "revealedCardToHand" }));
+    assert.deepEqual(presented, [], "an unrelated DOM target cannot retire the route");
+    act(() => reveal.props.onAnimationEnd({ target, currentTarget: target, animationName: "revealedCardsToDiscard" }));
+    assert.deepEqual(presented, [], "a different transition animation cannot retire the route");
+    act(() => reveal.props.onAnimationEnd({ target, currentTarget: target, animationName: "revealedCardToHand" }));
+    act(() => reveal.props.onAnimationEnd({ target, currentTarget: target, animationName: "revealedCardToHand" }));
+    assert.deepEqual(presented, [route], "the matching physical-card animation completes once");
+  } finally {
+    act(() => renderer.unmount());
+  }
+}));
+
+test("the shared nominal result centre fails closed when the table has no measured public seat", () => withMinimalZoneDom(() => {
+  assert.equal(publicResultNominalCenter(makeBox()), null,
+    "missing public seat geometry does not fabricate a nominal card centre");
+}));
 
 test("the actual original and replacement Judgement reveals retain exact claim, event, card, and accessible identity", () => {
   const original = renderToStaticMarkup(React.createElement(PublicJudgementOriginalReveal, { event, route: revealRoute() }));

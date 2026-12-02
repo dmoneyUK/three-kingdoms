@@ -19,6 +19,8 @@ const privateDeckReorderSource = readFileSync(new URL("../app/components/game/ch
 const privateCardDistributionSource = readFileSync(new URL("../app/components/game/choices/private-card-distribution-dialog.tsx", import.meta.url), "utf8");
 const publicCardDisplaySource = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
 const judgementZoneViewSource = readFileSync(new URL("../app/components/game/zones/judgement-transition-view.tsx", import.meta.url), "utf8");
+const discardZoneViewSource = readFileSync(new URL("../app/components/game/zones/discard-transition-view.tsx", import.meta.url), "utf8");
+const handRevealZoneViewSource = readFileSync(new URL("../app/components/game/zones/hand-reveal-transition-view.tsx", import.meta.url), "utf8");
 const opponentPlayerCardSource = readFileSync(new URL("../app/components/game/opponent-player-card.tsx", import.meta.url), "utf8");
 const localPlayerDockSource = readFileSync(new URL("../app/components/game/local-player-dock.tsx", import.meta.url), "utf8");
 const heroPortraitSource = readFileSync(new URL("../app/components/game/hero-portrait.tsx", import.meta.url), "utf8");
@@ -908,8 +910,12 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.match(gameRoomSource, /from "\.\/components\/game\/zones\/judgement-transition-view"/);
   assert.doesNotMatch(gameRoomSource, /function PublicJudgementCardTransition/);
   assert.match(judgementZoneViewSource, /export function PublicJudgementCardTransition/);
-  assert.match(gameRoomSource, /function PublicDiscardCardTransition/);
-  assert.match(gameRoomSource, /function PublicHandRevealCardTransition/);
+  assert.match(gameRoomSource, /from "\.\/components\/game\/zones\/discard-transition-view"/);
+  assert.match(gameRoomSource, /from "\.\/components\/game\/zones\/hand-reveal-transition-view"/);
+  assert.doesNotMatch(gameRoomSource, /function (?:PublicDiscardCardTransition|PublicHandRevealCardTransition)/);
+  assert.match(discardZoneViewSource, /export function PublicDiscardCardTransition/);
+  assert.match(handRevealZoneViewSource, /export function PublicHandRevealCardTransition/);
+  assert.match(handRevealZoneViewSource, /claimStart\(currentInputsRef\.current\.route\)/);
   assert.doesNotMatch(gameRoomSource, /tablePresentationVisible|displayedSequenceEvents/);
   assert.doesNotMatch(publicCardDisplaySource, /static-fallback|public-card-display-static-card/, "public CardFace display fails closed without a typed Journey owner");
   assert.doesNotMatch(globalStyleSource, /player-played-cards|table-played-card|public-card-display-static-card|activeCardJourney|sequenceCardsToDiscard/);

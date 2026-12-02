@@ -78,7 +78,7 @@ import { cardDefinition, isAttackCard } from "../game/cards";
 import { createPublicStageVisibleHoldPolicy } from "../game/public-stage-layout";
 import type { Card, CardKind } from "../game/model";
 import { MAX_AVAILABLE_CLASSIC_PLAYERS, roomAvailabilityLimit } from "../game/room-availability";
-import { PUBLIC_DISCARD_CARD_DISPLAY_MS, PUBLIC_DISCARD_HANDOFF_MS } from "../game/public-discard-handoff";
+import { PUBLIC_DISCARD_CARD_DISPLAY_MS } from "../game/public-discard-handoff";
 import { STANDARD_PRESET_CARD_KINDS, TEST_HAND_PRESET_OPTIONS, testHandPresetCompatibilityError, testHandPresetFor, type TestHandPreset, type TestHandPresetId } from "../game/test-hand-presets";
 import { baselineHand, pendingPrivateHandCardIds, PRIVATE_HAND_REVEAL_DURATION_MS, updatePrivateHand } from "../game/private-hand.js";
 import { beginAutomaticDrawAttempt, createAutomaticDrawAttempt, normalDrawCandidateTransferIds, normalDrawDecisionIdentity, normalDrawPresentationBatch, normalDrawPresentationView, normalDrawPrivateCardIds, normalDrawQueuedH4DisplayDuration, normalDrawStageEventId, prepareAutomaticDrawAttempt, reconcileAutomaticDrawAttempt } from "../game/normal-draw-decision.js";
@@ -107,17 +107,18 @@ import { createPrecommitScopeForAction, derivePrecommitOwnerControls, type Preco
 import { buildGroupScopePreview } from "../game/group-scope-preview";
 import { derivePublicActivityStatus, derivePublicInteractionNarration, derivePublicNegationNarration, isPublicInteractionOutcomeFact, type PublicInteractionNarration } from "../game/public-activity";
 import { CardFace, CardRankSuit } from "./card-face";
-import { fixedPublicStationaryLane, publicStationaryCardPlacement } from "./public-upper-anchor";
 import { CardPoolPanel, type CardPoolPanelProps, type PublicCardPoolChoice, type PublicTargetPoolView, type TargetCardPoolChoice, type TargetCardPoolZone } from "./card-pool-panel";
 import { BattlefieldChoiceStage, useBattlefieldChoicePlacement } from "./battlefield-choice-stage";
 import { CardDetailsPreview, type CardDetailsContext } from "./card-details-preview";
 import { createPublicCardEffectFrameView, publicCardActionKey, publicCardJourneyOwnershipIdentity, publicCardMotionForCommittedCard, type PublicCardDisplayAction, type PublicNegationNarration, type PublicSkillEventAnnouncement } from "./public-card-display";
 import { PublicStageView } from "./components/game/public-stage-view";
 import { PublicJudgementCardTransition, PublicJudgementOriginalReveal } from "./components/game/zones/judgement-transition-view";
-import { centerRelativeToTable, findAnchor, findEquipmentSlotAnchor } from "./components/game/zones/zone-view-geometry";
+import { PublicDiscardCardTransition } from "./components/game/zones/discard-transition-view";
+import { PublicHandRevealCardTransition } from "./components/game/zones/hand-reveal-transition-view";
+import { publicResultNominalCenter } from "./components/game/zones/zone-view-geometry";
 import { publicNegationResponseCopy, publicPlayCardFaceReferenceForFact } from "./presentation/projection/public-play-card-reference";
 import { VerifiedPlayerCopy } from "./verified-player-copy";
-import { PublicStageLayoutProvider, publicStageCoordinateSpaceForTable } from "./public-stage-layout-context";
+import { PublicStageLayoutProvider } from "./public-stage-layout-context";
 import { beginAttackDodgeUxTraceSession, exportAttackDodgeUxTrace, getAttackDodgeUxTraceId, getAttackDodgeUxTraceServerSnapshot, hasAttackDodgeUxTrace, isAttackDodgeUxTraceActive, recordAttackDodgeUxTrace, recordPublicGameRoomSnapshot, resumeAttackDodgeUxTraceSession, sanitizeAttackDodgeUxTraceData, stopAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "./attack-dodge-ux-trace";
 import { BUILD_LABEL, BUILD_SHA } from "./build-info";
 import { compactLustDuelOrderMessage, compactLustDuelResultMessage } from "./lust-public-copy";
@@ -11941,143 +11942,9 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
 
 
 
-function publicResultNominalCenter(table: HTMLElement) {
-  const coordinates = publicStageCoordinateSpaceForTable(table);
-  const lane = coordinates ? fixedPublicStationaryLane(table, coordinates) : null;
-  return lane ? { centerX: lane.centerX, centerY: lane.centerY } : null;
-}
 
-function PublicDiscardCardTransition({ event, route, players, myTableIndex, onPresented }: {
-  event: GameEvent;
-  route: PublicDiscardTransitionRoute;
-  players: Player[];
-  myTableIndex: number;
-  onPresented: (route: PublicDiscardTransitionRoute) => void;
-}) {
-  const items = useMemo(() => {
-    const cardsById = new Map(eventCards(event).map((card) => [card.id, card]));
-    return route.transitions.flatMap((transition) => {
-      const card = cardsById.get(transition.physicalCardId);
-      return card ? [{ transition, card }] : [];
-    });
-  }, [event, route.transitions]);
-  const revealRefs = useRef(new Map<string, HTMLDivElement>());
-  const groupRef = useRef<HTMLDivElement>(null);
-  const completedRef = useRef<{ claimId: string; cardIds: Set<string> }>({ claimId: route.claimId, cardIds: new Set() });
-  const latestPresentationRef = useRef({ route, onPresented });
 
-  useEffect(() => {
-    latestPresentationRef.current = { route, onPresented };
-  }, [onPresented, route]);
 
-  useEffect(() => {
-    let retired = false;
-    const retire = () => {
-      if (retired) return;
-      retired = true;
-      const current = latestPresentationRef.current;
-      current.onPresented(current.route);
-    };
-    const fallback = window.setTimeout(retire, PUBLIC_DISCARD_HANDOFF_MS);
-    const visibilityChanged = () => {
-      if (document.visibilityState !== "visible") retire();
-    };
-    document.addEventListener("visibilitychange", visibilityChanged);
-    return () => {
-      window.clearTimeout(fallback);
-      document.removeEventListener("visibilitychange", visibilityChanged);
-    };
-  }, [route.claimId]);
-
-  useLayoutEffect(() => {
-    completedRef.current = { claimId: route.claimId, cardIds: new Set() };
-  }, [route.claimId]);
-
-  useLayoutEffect(() => {
-    const table = Array.from(revealRefs.current.values())[0]?.closest<HTMLElement>(".play-table");
-    const shell = table?.closest<HTMLElement>(".game-shell");
-    if (!table || !shell) return;
-    const localPlayerId = players[myTableIndex]?.id;
-    const discard = findAnchor(shell, "data-discard-anchor", "true");
-    const sources = items.map(({ transition, card }) => {
-      if (transition.from.zone === "EQUIPMENT") {
-        return transition.from.slot ? findEquipmentSlotAnchor(shell, transition.from.ownerId, transition.from.slot) : null;
-      }
-      if (transition.from.zone === "JUDGEMENT") {
-        return findAnchor(shell, "data-judgement-id", card.id)
-          ?? findAnchor(shell, "data-player-anchor", transition.from.ownerId);
-      }
-      return transition.from.ownerId === localPlayerId
-        ? findAnchor(shell, "data-hand-card-id", card.id)
-          ?? findAnchor(shell, "data-card-origin-anchor", transition.from.ownerId)
-          ?? findAnchor(shell, "data-player-anchor", transition.from.ownerId)
-        : findAnchor(shell, "data-player-anchor", transition.from.ownerId);
-    });
-    const measure = () => {
-      const preferredCenter = publicResultNominalCenter(table);
-      const layout = preferredCenter
-        ? layoutPublicResultCards(items.length, { width: table.clientWidth, height: table.clientHeight }, preferredCenter) : null;
-      if (groupRef.current) groupRef.current.dataset.publicDiscardLayout = layout ? `${layout.rows}-rows` : "blocked";
-      items.forEach(({ card }, itemIndex) => {
-        const reveal = revealRefs.current.get(card.id);
-        const placement = layout?.placements[itemIndex];
-        if (!reveal) return;
-        if (!layout || !placement) {
-          reveal.style.visibility = "hidden";
-          return;
-        }
-        reveal.style.visibility = "visible";
-        const source = sources[itemIndex];
-        const origin = source ? centerRelativeToTable(table, source) : { x: table.clientWidth / 2, y: table.clientHeight / 2 };
-        const destination = discard ? centerRelativeToTable(table, discard) : { x: table.clientWidth / 2, y: table.clientHeight / 2 };
-        reveal.style.setProperty("--origin-x", `${origin.x}px`);
-        reveal.style.setProperty("--origin-y", `${origin.y}px`);
-        reveal.style.setProperty("--discard-reveal-x", `${placement.centerX}px`);
-        reveal.style.setProperty("--discard-reveal-y", `${placement.centerY}px`);
-        reveal.style.setProperty("--discard-card-width", `${layout.cardWidth}px`);
-        reveal.style.setProperty("--discard-card-height", `${layout.cardHeight}px`);
-        reveal.style.setProperty("--discard-x", `${destination.x}px`);
-        reveal.style.setProperty("--discard-y", `${destination.y}px`);
-      });
-    };
-    measure();
-    const blockedFallback = window.requestAnimationFrame(() => {
-      if (groupRef.current?.dataset.publicDiscardLayout === "blocked") {
-        latestPresentationRef.current.onPresented(latestPresentationRef.current.route);
-      }
-    });
-    const resizeObserver = new ResizeObserver(measure);
-    resizeObserver.observe(table);
-    if (discard) resizeObserver.observe(discard);
-    sources.forEach((source) => { if (source) resizeObserver.observe(source); });
-    window.addEventListener("resize", measure);
-    return () => {
-      resizeObserver.disconnect();
-      window.removeEventListener("resize", measure);
-      window.cancelAnimationFrame(blockedFallback);
-    };
-  }, [items, myTableIndex, players]);
-
-  if (items.length !== route.transitions.length) return null;
-  return <div ref={groupRef} className="table-resolution-layer public-zone-transition-layer public-discard-transition-group" role="status" aria-label="Public discarded cards">
-    {items.map(({ card }) => <div
-      ref={(node) => { if (node) revealRefs.current.set(card.id, node); else revealRefs.current.delete(card.id); }}
-      className="active-table-reveal direct-discard public-discard-neutral"
-      data-settlement-event-id={event.id}
-      data-public-zone-transition-event-id={route.eventId}
-      data-public-zone-transition-card-id={card.id}
-      data-public-zone-transition-destination="DISCARD"
-      key={`${route.claimId}:${card.id}`}
-      onAnimationEnd={(animation) => {
-        if (animation.target !== animation.currentTarget || animation.animationName !== "revealedCardsToDiscard") return;
-        if (completedRef.current.claimId !== route.claimId) completedRef.current = { claimId: route.claimId, cardIds: new Set() };
-        if (completedRef.current.cardIds.has(card.id)) return;
-        completedRef.current.cardIds.add(card.id);
-        if (completedRef.current.cardIds.size === items.length) onPresented(route);
-      }}><div><CardFace card={card} settlementCardId={card.id} /></div>
-    </div>)}
-  </div>;
-}
 
 type PublicSettlementCardResult = {
   eventId: string;
@@ -12200,153 +12067,5 @@ function PublicSettlementCardResult({ result }: { result: PublicSettlementCardRe
           ? <div className="public-card-result-back" aria-label="Card back; identity hidden" />
           : null}
     </div>
-  </div>;
-}
-
-function PublicHandRevealCardTransition({ event, route, players, myTableIndex, claimStart, onPresented }: {
-  event: CardEvent & { type: "card" };
-  route: PublicHandRevealTransitionRoute;
-  players: Player[];
-  myTableIndex: number;
-  claimStart: (route: PublicHandRevealTransitionRoute) => boolean;
-  onPresented: (route: PublicHandRevealTransitionRoute) => void;
-}) {
-  const revealRef = useRef<HTMLDivElement>(null);
-  const currentInputsRef = useRef({ players, myTableIndex, route, claimStart, onPresented });
-  useLayoutEffect(() => {
-    currentInputsRef.current = { players, myTableIndex, route, claimStart, onPresented };
-  }, [players, myTableIndex, route, claimStart, onPresented]);
-  const completedRef = useRef(false);
-  const initialViewerRef = useRef(route.scope.viewerId);
-  const complete = useCallback(() => {
-    if (completedRef.current) return;
-    completedRef.current = true;
-    const current = currentInputsRef.current;
-    recordAttackDodgeUxTrace("public-hand-reveal-lifecycle", { status: "completion-requested", roomCode: current.route.scope.roomCode, viewerId: current.route.scope.viewerId, eventId: current.route.eventId, physicalCardId: current.route.physicalCardId, claimId: current.route.claimId });
-    current.onPresented(current.route);
-  }, []);
-  useLayoutEffect(() => {
-    if (initialViewerRef.current === route.scope.viewerId) return;
-    recordAttackDodgeUxTrace("public-hand-reveal-lifecycle", { status: "viewer-layout-interrupted", roomCode: route.scope.roomCode, viewerId: route.scope.viewerId, eventId: route.eventId, physicalCardId: route.physicalCardId, claimId: route.claimId });
-    complete();
-  }, [complete, route.claimId, route.eventId, route.physicalCardId, route.scope.roomCode, route.scope.viewerId]);
-  useLayoutEffect(() => {
-    const reveal = revealRef.current;
-    const table = reveal?.closest<HTMLElement>(".play-table");
-    const shell = table?.closest<HTMLElement>(".game-shell");
-    if (!reveal || !table || !shell) return;
-    const trace = (status: string, animation?: AnimationEvent) => {
-      if (!isAttackDodgeUxTraceActive()) return;
-      const current = currentInputsRef.current.route;
-      const rect = (element: Element | null) => {
-        if (!element) return null;
-        const bounds = element.getBoundingClientRect();
-        const style = getComputedStyle(element);
-        return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height, visibility: style.visibility, display: style.display };
-      };
-      recordAttackDodgeUxTrace("public-hand-reveal-lifecycle", {
-        status, roomCode: current.scope.roomCode, viewerId: current.scope.viewerId, eventId: current.eventId, physicalCardId: current.physicalCardId, claimId: current.claimId,
-        animationName: animation?.animationName, elapsed: animation?.elapsedTime, className: reveal.className,
-        animations: typeof reveal.getAnimations === "function" ? reveal.getAnimations().map((item) => ({ name: "animationName" in item ? String(item.animationName) : "", state: item.playState, time: typeof item.currentTime === "number" ? item.currentTime : null })) : [],
-        card: rect(reveal.querySelector(".played-card")), h4: rect(table.querySelector("[data-public-card-announcement-fixed-upper='true']")), pac: rect(table.querySelector("[data-public-activity-chip='true']")),
-      });
-    };
-    trace("layout-setup");
-    const { players: initialPlayers, myTableIndex: initialIndex } = currentInputsRef.current;
-    const localPlayerId = initialPlayers[initialIndex]?.id;
-    const playerAnchor = (playerId: string) => playerId === localPlayerId
-      ? findAnchor(shell, "data-card-origin-anchor", playerId) ?? findAnchor(shell, "data-player-anchor", playerId)
-      : findAnchor(shell, "data-player-anchor", playerId);
-    const source = playerAnchor(route.sourcePlayerId);
-    const destination = playerAnchor(route.destinationPlayerId);
-    const measure = () => {
-      const origin = source ? centerRelativeToTable(table, source) : { x: table.clientWidth / 2, y: table.clientHeight / 2 };
-      const target = destination ? centerRelativeToTable(table, destination) : { x: table.clientWidth / 2, y: table.clientHeight / 2 };
-      const revealCard = reveal.querySelector<HTMLElement>(".played-card");
-      const revealCardStyle = revealCard ? window.getComputedStyle(revealCard) : null;
-      const cardWidth = Number.parseFloat(revealCardStyle?.width ?? "") || 108;
-      const cardHeight = Number.parseFloat(revealCardStyle?.height ?? "") || 156;
-      const coordinates = publicStageCoordinateSpaceForTable(table);
-      const placement = coordinates
-        ? publicStationaryCardPlacement(table, { width: cardWidth, height: cardHeight }, coordinates)
-        : null;
-      if (!placement) {
-        reveal.dataset.publicRevealStationaryPlacement = "unavailable";
-        return false;
-      }
-      delete reveal.dataset.publicRevealStationaryPlacement;
-      const revealCenter = {
-        x: (placement.tableLocalRect.left + placement.tableLocalRect.right) / 2,
-        y: (placement.tableLocalRect.top + placement.tableLocalRect.bottom) / 2,
-      };
-
-      reveal.style.setProperty("--origin-x", `${origin.x}px`);
-      reveal.style.setProperty("--origin-y", `${origin.y}px`);
-      reveal.style.setProperty("--hand-x", `${target.x}px`);
-      reveal.style.setProperty("--hand-y", `${target.y}px`);
-      reveal.style.setProperty("--public-reveal-x", `${revealCenter.x}px`);
-      reveal.style.setProperty("--public-reveal-y", `${revealCenter.y}px`);
-      return true;
-    };
-    // Let the committed H4 reach its first layout, then select one immutable
-    // route before enabling the CSS animation. Polls must not retarget it.
-    let secondFrame = 0;
-    const firstFrame = requestAnimationFrame(() => {
-      secondFrame = requestAnimationFrame(() => {
-        if (!reveal.isConnected || completedRef.current) return;
-        if (!measure()) {
-          trace("no-safe-corridor");
-          complete();
-          return;
-        }
-        if (!currentInputsRef.current.claimStart(currentInputsRef.current.route)) {
-          trace("duplicate-start-suppressed");
-          complete();
-          return;
-        }
-        trace("route-locked");
-        reveal.classList.remove("public-hand-transfer-preflight");
-      });
-    });
-    const initialViewport = [window.innerWidth, window.innerHeight, window.visualViewport?.width, window.visualViewport?.height];
-    const settleInterrupted = () => {
-      const next = [window.innerWidth, window.innerHeight, window.visualViewport?.width, window.visualViewport?.height];
-      if (next.some((value, index) => value !== initialViewport[index])) complete();
-    };
-    const settleCancelled = (event: AnimationEvent) => {
-      if (event.target === reveal && event.animationName === "revealedCardToHand") { trace("animationcancel", event); complete(); }
-    };
-    const traceAnimation = (event: AnimationEvent) => { if (event.target === reveal) trace(event.type, event); };
-    reveal.addEventListener("animationstart", traceAnimation);
-    reveal.addEventListener("animationend", traceAnimation);
-    const settleHidden = () => { if (document.hidden) complete(); };
-    reveal.addEventListener("animationcancel", settleCancelled);
-    window.addEventListener("resize", settleInterrupted);
-    window.visualViewport?.addEventListener("resize", settleInterrupted);
-    document.addEventListener("visibilitychange", settleHidden);
-    if (document.hidden) complete();
-    return () => {
-      cancelAnimationFrame(firstFrame);
-      cancelAnimationFrame(secondFrame);
-      trace("layout-cleanup");
-      reveal.removeEventListener("animationstart", traceAnimation);
-      reveal.removeEventListener("animationend", traceAnimation);
-      reveal.removeEventListener("animationcancel", settleCancelled);
-      window.removeEventListener("resize", settleInterrupted);
-      window.visualViewport?.removeEventListener("resize", settleInterrupted);
-      document.removeEventListener("visibilitychange", settleHidden);
-      queueMicrotask(() => { if (!reveal.isConnected) complete(); });
-    };
-  }, [complete, route.eventId, route.physicalCardId, route.destinationPlayerId, route.sourcePlayerId]);
-
-  return <div className="table-resolution-layer public-zone-transition-layer" role="status" aria-label="Publicly revealed card transferred to hand">
-    <div ref={revealRef} className="active-table-reveal public-hand-transfer public-hand-transfer-preflight"
-      data-settlement-event-id={event.id} data-public-zone-transition-event-id={route.eventId}
-      data-public-zone-transition-card-id={route.physicalCardId} data-public-zone-transition-destination="HAND"
-      onAnimationEnd={(animation) => {
-        if (animation.target !== animation.currentTarget
-          || animation.animationName !== "revealedCardToHand") return;
-        complete();
-      }}><div data-public-card-copy-anchor-event-id={event.id}><CardFace card={event.card} settlementCardId={route.physicalCardId} /></div></div>
   </div>;
 }

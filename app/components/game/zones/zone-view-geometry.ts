@@ -1,3 +1,6 @@
+import { publicStageCoordinateSpaceForTable } from "../../../public-stage-layout-context";
+import { fixedPublicStationaryLane } from "../../../public-upper-anchor";
+
 export type TablePoint = { x: number; y: number };
 
 export function centerRelativeToTable(table: HTMLElement, element: HTMLElement): TablePoint {
@@ -14,4 +17,10 @@ export function findAnchor(root: ParentNode, attribute: string, value: string): 
 export function findEquipmentSlotAnchor(root: ParentNode, ownerId: string, slot: string): HTMLElement | null {
   return Array.from(root.querySelectorAll<HTMLElement>("[data-player-equipment-slot-owner][data-slot]"))
     .find((element) => element.dataset.playerEquipmentSlotOwner === ownerId && element.dataset.slot === slot) ?? null;
+}
+
+export function publicResultNominalCenter(table: HTMLElement) {
+  const coordinates = publicStageCoordinateSpaceForTable(table);
+  const lane = coordinates ? fixedPublicStationaryLane(table, coordinates) : null;
+  return lane ? { centerX: lane.centerX, centerY: lane.centerY } : null;
 }
