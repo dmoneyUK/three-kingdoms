@@ -25,6 +25,7 @@ const acquisitionProjection = read("../app/presentation/projection/acquisition.t
 const privateAcquisitionProjection = read("../app/presentation/projection/private-acquisition.ts");
 const settlementCandidatesProjection = read("../app/presentation/projection/settlement-candidates.ts");
 const effectFramesProjection = read("../app/presentation/projection/effect-frames.ts");
+const publicActionProjection = read("../app/presentation/projection/public-action.ts");
 
 test("FE06 leaf components have one extracted definition and no page dependency", () => {
   assert.match(opponent, /export function OpponentPlayerCard\b/);
@@ -188,8 +189,31 @@ test("FE-18D4 effect-frame projection consumes canonical proofs and leaves lifec
     "Prodigal lifecycle state remains composed by GameRoom");
   assert.match(page, /resolveCanonicalPublicDiscardPresentation\(/,
     "canonical same-event discard owner stays at the existing page composition seam");
-  assert.match(page, /selectNonHeroLivePublicCardAction\(/,
-    "public action arbitration remains with the existing page owner");
+  assert.match(page, /selectPostAcquisitionPublicAction\(/,
+    "GameRoom composes the selected public action through the D5 leaf");
+});
+
+test("FE-18D5 public action projection is a pure leaf and leaves cursor, canonical selectors and PACE in GameRoom", () => {
+  assert.doesNotMatch(publicActionProjection, /from ["'][^"']*\/projection\//,
+    "D5 consumes immutable GameRoom values without projection-to-projection imports");
+  assert.doesNotMatch(publicActionProjection, /\b(?:Room|GameRoom)\b|\b(?:document\.|window\.|Date\.now|setTimeout|setInterval|localStorage|sessionStorage)\b/);
+  assert.match(publicActionProjection, /export function selectPreAcquisitionPublicAction\b/);
+  assert.match(publicActionProjection, /export function selectPostAcquisitionPublicAction\b/);
+  assert.match(publicActionProjection, /singleTargetNegationOwnsRoot/);
+  assert.match(page, /selectPreAcquisitionPublicAction\(/);
+  assert.match(page, /buildPreAcquisitionPublicAction\(/);
+  assert.match(page, /nonHeroLivePublicCardActionBeforeAcquisition\s*\?\?\s*cardAcquisitionDisplayAction\(/,
+    "the canonical D3 acquisition owner remains the middle nullish stage");
+  assert.match(page, /preAcquisitionOrCardAcquisitionAction\s*\?\?\s*selectPostAcquisitionPublicAction\(/,
+    "post-acquisition action construction remains lazy behind both earlier stages");
+  assert.doesNotMatch(page, /function selectNonHeroLivePublicCardAction\b/);
+  assert.match(page, /const publicH4PresentationCursor = activeEvent \?\? eventQueue\[0\] \?\? null/);
+  assert.match(page, /resolveCanonicalPublicDiscardPresentation\(/,
+    "canonical Discard/H4 action ownership remains in GameRoom");
+  assert.match(page, /derivePublicForegroundArbitration\(/,
+    "the PACE foreground arbiter remains in its existing owner");
+  assert.match(page, /selectPublicH4AnnouncementOwner\(/,
+    "the H4 announcement selector remains canonical");
 });
 
 test("FE-18D3 settlement/acquisition projections stay pure leaves with viewer-private data at the composition seam", () => {

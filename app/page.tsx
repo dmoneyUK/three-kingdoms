@@ -85,7 +85,7 @@ import {
 } from "./presentation/projection/event-helpers";
 import {
   diaoChanNoticeMatchesEvent,
-  lustPublicCardEffectFrame,
+  lustPublicCardEffectFrame as buildLustPublicCardEffectFrame,
   verifiedAmbushmentConversionFrameForEvent,
   verifiedCaptivatingConversionFrameForEvent,
   verifiedLustCostFrameForEvent,
@@ -154,11 +154,17 @@ import {
   projectSelectedActionEffectFrames,
   projectSerpentSpearGroupResponseDisplayAction,
 } from "./presentation/projection/effect-frames";
+import {
+  buildPreAcquisitionPublicAction,
+  lustDuelEffectAccessibleMessage,
+  selectPostAcquisitionPublicAction,
+  selectPreAcquisitionPublicAction,
+  singleTargetNegationOwnsRoot as projectSingleTargetNegationOwnsRoot,
+} from "./presentation/projection/public-action";
 import { VerifiedPlayerCopy } from "./verified-player-copy";
 import { PublicStageLayoutProvider } from "./public-stage-layout-context";
 import { beginAttackDodgeUxTraceSession, exportAttackDodgeUxTrace, getAttackDodgeUxTraceId, getAttackDodgeUxTraceServerSnapshot, hasAttackDodgeUxTrace, isAttackDodgeUxTraceActive, recordAttackDodgeUxTrace, recordPublicGameRoomSnapshot, resumeAttackDodgeUxTraceSession, sanitizeAttackDodgeUxTraceData, stopAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "./attack-dodge-ux-trace";
 import { BUILD_LABEL, BUILD_SHA } from "./build-info";
-import { compactLustDuelOrderMessage, compactLustDuelResultMessage } from "./lust-public-copy";
 import { publicHeroCostAnnouncementLifecycle } from "../game/public-hero-cost-lifecycle";
 import { canClearPublicJourneyOwnership, selectPublicAnnouncementCandidate, selectPublicCardActionForCursor } from "../game/public-announcement";
 import { duelExchangeAttackNarration, selectDuelPublicStageOwner } from "../game/duel-public-stage-owner";
@@ -1656,20 +1662,6 @@ export function HeroDetailsPreview({ hero, onClose, returnFocusTo }: { hero: Her
 }
 
 function heroName(id?: string | null) { return id ? id.split("-").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ") : "Unknown"; }
-function lustDuelOrderMessage(
-  first: { id: string; name: string; hero?: string | null },
-  second: { id: string; name: string; hero?: string | null },
-  firstActor: { id: string; name: string; hero?: string | null },
-) {
-  return compactLustDuelOrderMessage(first, second, firstActor) ?? "LUST Duel order unavailable.";
-}
-function lustDuelOrderAccessibleMessage(
-  first: { name: string; hero?: string | null },
-  second: { name: string; hero?: string | null },
-  firstActor: { name: string; hero?: string | null },
-) {
-  return `${first.name} vs. ${second.name} · ${firstActor.name} attacks first.`;
-}
 function heroSkillNames(hero: Pick<Hero, "id" | "skills">) { return hero.skills?.map((skill) => skill.name) ?? [heroSkillName(hero.id) ?? "Hero"]; }
 function heroSkillName(id?: string | null) { return id ? HEROES.find((hero) => hero.id === id)?.skills[0]?.name ?? null : null; }
 const SERPENT_SPEAR_LABEL = cardDefinition("SerpentSpear").name;
@@ -6100,488 +6092,141 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   });
   const canonicalDiscardEffectFrameSeeds = publicEffectFrameActions.canonicalDiscardEffectFrameSeeds;
   const heroPublicCardEffectFrameActionCandidates = publicEffectFrameActions.heroPublicCardEffectFrameActionCandidates;
-  const lustDuelPublicAction: PublicCardDisplayAction | null = lustDuelExchangeDisplayCandidate ? {
-    key: ["lust-duel", lustDuelExchangeDisplayCandidate.exchange.interactionId,
-      lustDuelExchangeDisplayCandidate.exchange.rootFrameId,
-      lustDuelExchangeDisplayCandidate.exchange.root.activationEventId,
-      lustDuelExchangeDisplayCandidate.exchange.root.costEventId].join(":"),
-    interactionId: lustDuelExchangeDisplayCandidate.exchange.interactionId,
-    rootFrameId: lustDuelExchangeDisplayCandidate.exchange.rootFrameId,
-    rootEventId: lustDuelExchangeDisplayCandidate.exchange.root.costEventId,
-    sourceId: lustDuelExchangeDisplayCandidate.exchange.root.ownerId,
-    targetId: null,
-    cardFace: lustDuelExchangeDisplayCandidate.costFrame.costCard,
-    cardLabel: "LUST",
-    ariaLabel: lustDuelExchangeDisplayCandidate.settlementCopy?.message
-      ?? `Diao Chan used Lust: ${lustDuelOrderAccessibleMessage(lustDuelExchangeDisplayCandidate.costFrame.firstParticipant, lustDuelExchangeDisplayCandidate.costFrame.secondParticipant, lustDuelExchangeDisplayCandidate.costFrame.firstActor)}`,
-    publicNotice: lustDuelExchangeDisplayCandidate.settlementCopy?.message
-      ?? (lustDuelExchangeDisplayCandidate.responses.at(-1)?.responseEvent.type === "message"
-      ? lustDuelExchangeDisplayCandidate.responses.at(-1)?.responseActor.name + " provided an Attack in the Lust Duel."
-      : undefined),
-    motion: {
-      type: "lust-duel",
-      scopeKey: [room.code, lustDuelExchangeDisplayCandidate.exchange.interactionId,
-        lustDuelExchangeDisplayCandidate.exchange.rootFrameId,
-        lustDuelExchangeDisplayCandidate.exchange.root.activationEventId].join(":"),
-      freshEventIds: [lustDuelExchangeDisplayCandidate.exchange.root.costEventId,
-        ...lustDuelExchangeDisplayCandidate.responses.map(({ response }) => response.responseEventId)]
-        .filter((eventId) => !publicCardJourneySeenEventIds.has(eventId)),
-    },
-    lustCostFrame: {
-      activationEventId: lustDuelExchangeDisplayCandidate.exchange.root.activationEventId,
-      title: "LUST",
-      message: lustDuelOrderMessage(lustDuelExchangeDisplayCandidate.costFrame.firstParticipant, lustDuelExchangeDisplayCandidate.costFrame.secondParticipant, lustDuelExchangeDisplayCandidate.costFrame.firstActor),
-      accessibleMessage: lustDuelOrderAccessibleMessage(lustDuelExchangeDisplayCandidate.costFrame.firstParticipant, lustDuelExchangeDisplayCandidate.costFrame.secondParticipant, lustDuelExchangeDisplayCandidate.costFrame.firstActor),
-      compactMessage: compactLustDuelOrderMessage(lustDuelExchangeDisplayCandidate.costFrame.firstParticipant, lustDuelExchangeDisplayCandidate.costFrame.secondParticipant, lustDuelExchangeDisplayCandidate.costFrame.firstActor) ?? undefined,
-    },
-    publicCardEffectFrame: lustPublicCardEffectFrame(lustDuelExchangeDisplayCandidate.costFrame, room.players,
-      lustDuelOrderAccessibleMessage(lustDuelExchangeDisplayCandidate.costFrame.firstParticipant, lustDuelExchangeDisplayCandidate.costFrame.secondParticipant, lustDuelExchangeDisplayCandidate.costFrame.firstActor)),
-    ...(lustDuelExchangeDisplayCandidate.exchange.settlement ? {
-      publicNoticeCompact: compactLustDuelResultMessage(
-        room.players.find((player) => player.id === lustDuelExchangeDisplayCandidate.exchange.settlement?.failedPlayerId)?.name,
-        room.players.find((player) => player.id === lustDuelExchangeDisplayCandidate.exchange.settlement?.damageSourceId)?.name,
-        lustDuelExchangeDisplayCandidate.exchange.settlement.damageAmount,
-      ),
-    } : {}),
-    ...(lustDuelExchangeDisplayCandidate.exchange.settlement ? {
-      settlement: {
-        eventId: lustDuelExchangeDisplayCandidate.exchange.settlement.eventId,
-        outcome: lustDuelExchangeDisplayCandidate.exchange.settlement.outcome === "DAMAGE_APPLIED"
-          ? "LUST_DUEL_DAMAGE_APPLIED" as const : "LUST_DUEL_DAMAGE_PREVENTED" as const,
-        exiting: false,
-        readRemainingMs: lustDuelExchangeDisplayCandidate.exchange.settlement.readRemainingMs,
+  const lustDuelPublicActionCandidate = lustDuelExchangeDisplayCandidate ? {
+    exchange: lustDuelExchangeDisplayCandidate.exchange,
+    costFrame: {
+      costCard: lustDuelExchangeDisplayCandidate.costFrame.costCard,
+      firstParticipant: {
+        id: lustDuelExchangeDisplayCandidate.costFrame.firstParticipant.id,
+        name: lustDuelExchangeDisplayCandidate.costFrame.firstParticipant.name,
       },
-    } : {}),
-      ...(lustDuelExchangeDisplayCandidate.responses.length ? {
-      responses: lustDuelExchangeDisplayCandidate.responses.map(({ response, responseActor, responseTarget, cardFaces, responseEvent, serpentFrame }) => ({
-        eventId: response.responseEventId,
-        ordinal: response.ordinal,
-        actorId: response.responseActorId,
-        actorName: responseActor.name,
-        targetName: responseTarget.name,
-        ...(cardFaces.length ? { cardFace: cardFaces[0], cardFaces } : {}),
-        ...(serpentFrame ? {
-          publicNotice: serpentFrame.publicNotice,
-          publicNoticeSegments: serpentFrame.publicNoticeSegments,
-          publicNoticeCompact: serpentFrame.publicNoticeCompact,
-          publicCardEffectFrame: serpentFrame.frame,
-        } : {}),
-        ...(responseEvent.playedAs?.toLowerCase() === "attack" && cardFaces.some((card) => card.kind !== "Attack")
-          ? { semanticLabel: "AS ATTACK" }
-          : {}),
-        ariaLabel: serpentFrame?.accessibleLabel ?? `${responseActor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} targeting ${responseTarget.name}`,
-      })),
-    } : {}),
+      secondParticipant: {
+        id: lustDuelExchangeDisplayCandidate.costFrame.secondParticipant.id,
+        name: lustDuelExchangeDisplayCandidate.costFrame.secondParticipant.name,
+      },
+      firstActor: {
+        id: lustDuelExchangeDisplayCandidate.costFrame.firstActor.id,
+        name: lustDuelExchangeDisplayCandidate.costFrame.firstActor.name,
+      },
+    },
+    responses: lustDuelExchangeDisplayCandidate.responses,
+    settlementCopy: lustDuelExchangeDisplayCandidate.settlementCopy
+      ? { message: lustDuelExchangeDisplayCandidate.settlementCopy.message }
+      : null,
   } : null;
-  const singleTargetNegationOwnsRoot = Boolean(singleTargetNegationUsesJourney && singleTargetNegationProofCandidate
-    && (!rootAction || rootAction.rootEventId === singleTargetNegationProofCandidate.rootEvent.id));
-  function selectNonHeroLivePublicCardAction(): PublicCardDisplayAction | null {
-  const nonHeroLivePublicCardActionBeforeAcquisition: PublicCardDisplayAction | null = heldPublicNegationReadAction
-    ? heldPublicNegationReadAction
-    : serpentSpearGroupResponseDisplayAction
-    ? serpentSpearGroupResponseDisplayAction
-    : lustDuelPublicAction
-    ? lustDuelPublicAction
-    : groupSettlementCandidate
-    ? {
-      key: ["group", groupSettlementCandidate.settlement.interactionId, groupSettlementCandidate.settlement.groupFrameId, groupSettlementCandidate.rootEvent.id].join(":"),
-      rootEventId: groupSettlementCandidate.rootEvent.id,
-      interactionId: groupSettlementCandidate.settlement.interactionId,
-      rootFrameId: groupSettlementCandidate.settlement.groupFrameId,
-      sourceId: groupSettlementCandidate.settlement.sourceId,
-      targetId: null,
-      cardFace: groupSettlementCandidate.rootEvent.card,
-      cardKind: groupSettlementCandidate.settlement.cardKind,
-      cardLabel: cardDefinition(groupSettlementCandidate.settlement.cardKind).name.toUpperCase(),
-      publicResolvedCount: { count: groupSettlementCandidate.targets.length, noun: "targets" },
-      ariaLabel: `${groupSettlementCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES[groupSettlementCandidate.settlement.cardKind]}. ${groupSettlementCandidate.targets.length} targets resolved.`,
-      motion: {
-        type: "group-root",
-        scopeKey: [room.code, groupSettlementCandidate.settlement.interactionId,
-          groupSettlementCandidate.settlement.groupFrameId, groupSettlementCandidate.rootEvent.id].join(":"),
-        // A settlement may be the first state seen by a late joiner. Reconstruct
-        // it parked; settlement is never a new root-card commitment.
-        freshEventIds: [],
-      },
-      settlement: { eventId: groupSettlementCandidate.settlement.eventId, outcome: "GROUP_RESOLVED", exiting: groupSettlementCandidate.exiting },
-    }
-    : bumperHarvestSettlementCandidate
-    ? {
-      key: ["bumper-harvest", bumperHarvestSettlementCandidate.settlement.interactionId, bumperHarvestSettlementCandidate.settlement.rootFrameId, bumperHarvestSettlementCandidate.rootEvent.id].join(":"),
-      rootEventId: bumperHarvestSettlementCandidate.rootEvent.id,
-      sourceId: bumperHarvestSettlementCandidate.settlement.sourceId,
-      targetId: null,
-      cardFace: bumperHarvestSettlementCandidate.rootEvent.card,
-      cardKind: "BumperHarvest",
-      cardLabel: cardDefinition("BumperHarvest").name.toUpperCase(),
-      publicResolvedCount: { count: bumperHarvestSettlementCandidate.targets.length, noun: "choices" },
-      ariaLabel: `${bumperHarvestSettlementCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.BumperHarvest}. ${bumperHarvestSettlementCandidate.targets.length} choices resolved.`,
-      settlement: { eventId: bumperHarvestSettlementCandidate.settlement.eventId, outcome: "BUMPER_HARVEST_RESOLVED", exiting: bumperHarvestSettlementCandidate.exiting },
-    }
-    : oathSimultaneousRootCandidate
-    ? {
-      key: ["oath", oathSimultaneousRootCandidate.scope.interactionId, oathSimultaneousRootCandidate.scope.rootFrameId, oathSimultaneousRootCandidate.rootEvent.id].join(":"),
-      rootEventId: oathSimultaneousRootCandidate.rootEvent.id,
-      sourceId: oathSimultaneousRootCandidate.scope.sourceId,
-      targetId: null,
-      cardFace: oathSimultaneousRootCandidate.rootEvent.card,
-      cardKind: "Oath",
-      cardLabel: cardDefinition("Oath").name.toUpperCase(),
-      ariaLabel: `${oathSimultaneousRootCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Oath}.`,
-      phaseNotice: oathSimultaneousRootCandidate.responses.length ? "NEGATION RESPONSE" : "NEGATION MAY BE PLAYED",
-      motion: {
-        type: "negation",
-        scopeKey: [room.code, oathSimultaneousRootCandidate.scope.interactionId, oathSimultaneousRootCandidate.rootEvent.id].join(":"),
-        freshEventIds: [oathSimultaneousRootCandidate.rootEvent.id, ...oathSimultaneousRootCandidate.responses.map((response) => response.eventId)]
-          .filter((eventId) => !publicCardJourneySeenEventIds.has(eventId)),
-      },
-      ...(oathSimultaneousRootCandidate.responses.length ? { responses: oathSimultaneousRootCandidate.responses } : {}),
-    }
-    : bumperHarvestRootCandidate
-    ? {
-      key: ["bumper-harvest", bumperHarvestRootCandidate.progress.interactionId, bumperHarvestRootCandidate.progress.rootFrameId, bumperHarvestRootCandidate.rootEvent.id].join(":"),
-      rootEventId: bumperHarvestRootCandidate.rootEvent.id,
-      interactionId: bumperHarvestRootCandidate.progress.interactionId,
-      rootFrameId: bumperHarvestRootCandidate.progress.rootFrameId,
-      checkpointId: bumperHarvestRootCandidate.progress.checkpointId,
-      sourceId: bumperHarvestRootCandidate.progress.sourceId,
-      targetId: null,
-      cardFace: bumperHarvestRootCandidate.rootEvent.card,
-      ...(harvestPublicNarration ? { publicNegationNarration: harvestPublicNarration } : {}),
-      ...(bumperHarvestRootCandidate.publicResponseHistory.length ? {
-        responseHistory: bumperHarvestRootCandidate.publicResponseHistory,
-      } : {}),
-      ...(bumperHarvestRootCandidate.isNegationScene ? {
-        ...(bumperHarvestRootCandidate.currentParticipantIsProven && bumperHarvestRootCandidate.negationProofIsValid ? {
-          phaseNotice: bumperHarvestRootCandidate.responses.length ? "NEGATION RESPONSE" : "NEGATION MAY BE PLAYED",
-        } : {}),
-        ...(harvestEffectRecipient ? { harvestEffectRecipient } : {}),
-        ...(bumperHarvestRootCandidate.responses.length ? { responses: bumperHarvestRootCandidate.responses } : {}),
-      } : {}),
-      // Keep the authentic root in one journey after Negation closes and the
-      // Harvest chooser becomes active. The previous static fallback pinned
-      // that same physical card to the lower-left corner, detached from its
-      // publicly proven author. Reuse the root scope and never replay a reveal
-      // when entering the chooser phase.
-      motion: {
-        type: bumperHarvestRootCandidate.isNegationScene ? "negation" as const : "group-root" as const,
-        scopeKey: [room.code, bumperHarvestRootCandidate.progress.interactionId, bumperHarvestRootCandidate.rootEvent.id].join(":"),
-        freshEventIds: bumperHarvestRootCandidate.isNegationScene
-          ? [bumperHarvestRootCandidate.rootEvent.id, ...bumperHarvestRootCandidate.responses.map((response) => response.eventId)]
-            .filter((eventId) => !publicCardJourneySeenEventIds.has(eventId))
-          : [],
-      },
-      cardKind: "BumperHarvest",
-      cardLabel: cardDefinition("BumperHarvest").name.toUpperCase(),
-      ariaLabel: `${bumperHarvestRootCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.BumperHarvest}.`,
-    }
-    : halberdOrderedRootCandidate
-    ? {
-      key: ["halberd-ordered-attack", halberdOrderedRootCandidate.rootProof.interactionId, halberdOrderedRootCandidate.rootProof.groupFrameId, halberdOrderedRootCandidate.rootProof.rootEventId].join(":"),
-      rootEventId: halberdOrderedRootCandidate.rootProof.rootEventId,
-      interactionId: halberdOrderedRootCandidate.rootProof.interactionId,
-      rootFrameId: halberdOrderedRootCandidate.rootProof.groupFrameId,
-      sourceId: halberdOrderedRootCandidate.rootProof.sourceId,
-      targetId: null,
-      cardFace: halberdOrderedRootCandidate.rootEvent.card,
-      cardKind: "Attack",
-      ariaLabel: `${halberdOrderedRootCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack}.`,
-    }
-    : groupTargetBranchCandidate
-    ? {
-      key: ["group", groupTargetBranchCandidate.group.interactionId, groupTargetBranchCandidate.group.groupFrameId, groupTargetBranchCandidate.rootEvent.id].join(":"),
-      rootEventId: groupTargetBranchCandidate.rootEvent.id,
-      interactionId: groupTargetBranchCandidate.group.interactionId,
-      rootFrameId: groupTargetBranchCandidate.group.groupFrameId,
-      checkpointId: groupTargetBranchCandidate.group.checkpointId,
-      presentationRevision: groupTargetBranchCandidate.group.presentationRevision,
-      sourceId: groupTargetBranchCandidate.source.id,
-      targetId: null,
-      cardFace: groupTargetBranchCandidate.rootEvent.card,
-      motion: {
-        type: "group-root",
-        scopeKey: [room.code, groupTargetBranchCandidate.group.interactionId,
-          groupTargetBranchCandidate.group.groupFrameId, groupTargetBranchCandidate.rootEvent.id].join(":"),
-        freshEventIds: [groupTargetBranchCandidate.rootEvent.id,
-          ...groupTargetBranchCandidate.responseHistory.map((response) => response.eventId),
-          ...groupTargetBranchCandidate.responses.map((response) => response.eventId)]
-          .filter((eventId) => !publicCardJourneySeenEventIds.has(eventId)),
-      },
-      ...(groupTargetNegationNarration ? { publicNegationNarration: groupTargetNegationNarration } : {}),
-      ...(groupTargetBranchCandidate.responseHistory.length
-        ? { responseHistory: groupTargetBranchCandidate.responseHistory } : {}),
-      ...(groupTargetBranchCandidate.groupTargetEffectScope ? {
-        phaseNotice: groupTargetBranchCandidate.responses.length ? "NEGATION RESPONSE" : "NEGATION MAY BE PLAYED",
-        ...(groupTargetBranchCandidate.responses.length ? { responses: groupTargetBranchCandidate.responses } : {}),
-      } : {}),
-      cardKind: groupTargetBranchCandidate.group.cardKind,
-      cardLabel: cardDefinition(groupTargetBranchCandidate.group.cardKind).name.toUpperCase(),
-      ariaLabel: `${groupTargetBranchCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES[groupTargetBranchCandidate.group.cardKind]}.`,
-    }
-    : skillEffectActionCandidate
-    ? {
-      key: ["effect", skillEffectActionCandidate.action.effectId, skillEffectActionCandidate.action.rootEventId, skillEffectActionCandidate.action.sourceId, skillEffectActionCandidate.action.targetId].join(":"),
-      rootEventId: skillEffectActionCandidate.action.rootEventId,
-      sourceId: skillEffectActionCandidate.action.sourceId,
-      targetId: skillEffectActionCandidate.action.targetId,
-      cardLabel: "SOWING DISTRUST",
-      ariaLabel: `${skillEffectActionCandidate.source.name} used Sowing Distrust targeting ${skillEffectActionCandidate.target.name}`,
-    }
-    : skillEffectSettlementCandidate
-    ? {
-      key: ["effect", skillEffectSettlementCandidate.action.effectId, skillEffectSettlementCandidate.action.rootEventId, skillEffectSettlementCandidate.action.sourceId, skillEffectSettlementCandidate.action.targetId, "settled", skillEffectSettlementCandidate.action.eventId].join(":"),
-      rootEventId: skillEffectSettlementCandidate.action.rootEventId,
-      sourceId: skillEffectSettlementCandidate.action.sourceId,
-      targetId: skillEffectSettlementCandidate.action.targetId,
-      cardLabel: "SOWING DISTRUST",
-      ariaLabel: `${skillEffectSettlementCandidate.source.name} used Sowing Distrust targeting ${skillEffectSettlementCandidate.target.name}. Resolved: ${skillEffectSettlementCandidate.action.outcome === "SUITS_MATCHED" ? "suits matched" : "suits differed"}`,
-      settlement: { eventId: skillEffectSettlementCandidate.action.eventId, outcome: skillEffectSettlementCandidate.action.outcome, exiting: skillEffectSettlementCandidate.exiting },
-    }
-    : dismantleSettlementCandidate
-    ? {
-      key: ["dismantle-settlement", dismantleSettlementCandidate.action.rootEventId, dismantleSettlementCandidate.action.eventId].join(":"),
-      rootEventId: dismantleSettlementCandidate.action.rootEventId,
-      ...(dismantleSettlementCandidate.action.rootInteractionId ? { interactionId: dismantleSettlementCandidate.action.rootInteractionId } : {}),
-      ...(dismantleSettlementCandidate.action.rootFrameId ? { rootFrameId: dismantleSettlementCandidate.action.rootFrameId } : {}),
-      sourceId: dismantleSettlementCandidate.action.sourceId,
-      targetId: dismantleSettlementCandidate.action.targetId,
-      cardKind: "Dismantle",
-      cardFace: dismantleSettlementCandidate.rootEvent.card,
-      cardLabel: "BURNING BRIDGE",
-      ariaLabel: `${dismantleSettlementCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Dismantle} targeting ${dismantleSettlementCandidate.target.name}`,
-      motion: {
-        type: "single-target",
-        scopeKey: [room.code, dismantleSettlementCandidate.action.rootEventId].join(":"),
-        freshEventIds: publicCardJourneySeenEventIds.has(dismantleSettlementCandidate.action.rootEventId)
-          ? []
-          : [dismantleSettlementCandidate.action.rootEventId],
-      },
-      settlement: {
-        eventId: dismantleSettlementCandidate.action.eventId,
-        rootEventId: dismantleSettlementCandidate.action.rootEventId,
-        rootResolutionId: dismantleSettlementCandidate.action.rootResolutionId,
-        sourceId: dismantleSettlementCandidate.action.sourceId,
-        targetId: dismantleSettlementCandidate.action.targetId,
-        outcome: dismantleSettlementCandidate.action.outcome,
-        exiting: dismantleSettlementCandidate.exiting,
-        targetCardMovement: {
-          sourceZone: dismantleSettlementCandidate.action.sourceZone,
-          affectedCardOwnerId: dismantleSettlementCandidate.action.affectedCardOwnerId,
-          destinationZone: dismantleSettlementCandidate.action.destinationZone,
-          destinationOwnerId: dismantleSettlementCandidate.action.destinationOwnerId,
-          ...(dismantleSettlementCandidate.action.affectedCardFace ? { affectedCardFace: dismantleSettlementCandidate.action.affectedCardFace } : {}),
-        },
-      },
-    }
+  const singleTargetNegationOwnsRoot = projectSingleTargetNegationOwnsRoot({
+    useJourney: singleTargetNegationUsesJourney,
+    candidate: singleTargetNegationProofCandidate,
+    rootAction,
+  });
+  const preAcquisitionPublicActionPlan = selectPreAcquisitionPublicAction({
+    heldNegationAction: heldPublicNegationReadAction,
+    serpentGroupResponseAction: serpentSpearGroupResponseDisplayAction,
+    lustDuel: lustDuelPublicActionCandidate,
+    groupSettlement: groupSettlementCandidate,
+    bumperHarvestSettlement: bumperHarvestSettlementCandidate,
+    oathRoot: oathSimultaneousRootCandidate,
+    bumperHarvestRoot: bumperHarvestRootCandidate,
+    halberdRoot: halberdOrderedRootCandidate,
+    groupTargetBranch: groupTargetBranchCandidate,
+    skillEffectAction: skillEffectActionCandidate,
+    skillEffectSettlement: skillEffectSettlementCandidate,
+    dismantleSettlement: dismantleSettlementCandidate,
+    harvestPublicNarration,
+    harvestEffectRecipient,
+    groupTargetNegationNarration,
+  });
+  const lustPublicCardEffectFrame = preAcquisitionPublicActionPlan?.kind === "lust-duel"
+    && lustDuelExchangeDisplayCandidate
+    ? buildLustPublicCardEffectFrame(
+      lustDuelExchangeDisplayCandidate.costFrame,
+      room.players,
+      lustDuelEffectAccessibleMessage(preAcquisitionPublicActionPlan.candidate),
+    )
     : null;
-  const nonHeroLivePublicCardActionAfterAcquisition: PublicCardDisplayAction | null = attackHitSettlementCandidate
-    ? {
-      key: ["attack-hit-settlement", attackHitSettlementCandidate.action.rootEventId, attackHitSettlementCandidate.action.eventId].join(":"),
-      rootEventId: attackHitSettlementCandidate.action.rootEventId,
-      sourceId: attackHitSettlementCandidate.action.sourceId,
-      targetId: attackHitSettlementCandidate.action.targetId,
-      cardKind: "Attack",
-      cardFace: attackHitSerpentSpearFrame && attackHitSettlementCandidate.serpentSpearProof
-        ? attackHitSettlementCandidate.serpentSpearProof.sourceCards[0]
-        : attackHitSettlementCandidate.rootEvent.type === "card" ? attackHitSettlementCandidate.rootEvent.card : undefined,
-      cardLabel: attackHitSerpentSpearFrame ? "SERPENT SPEAR · AS ATTACK" : "ATTACK",
-      ariaLabel: attackHitSerpentSpearFrame?.accessibleLabel
-        ?? `${attackHitSettlementCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} targeting ${attackHitSettlementCandidate.target.name}`,
-      ...(attackHitSerpentSpearFrame ? {
-        publicNotice: attackHitSerpentSpearFrame.publicNotice,
-        publicNoticeSegments: attackHitSerpentSpearFrame.publicNoticeSegments,
-        publicNoticeCompact: attackHitSerpentSpearFrame.publicNoticeCompact,
-        publicCardEffectFrame: attackHitSerpentSpearFrame.frame,
-      } : {}),
-      motion: {
-        type: "attack-dodge",
-        scopeKey: [room.code, attackHitSettlementCandidate.action.rootEventId].join(":"),
-        rootFresh: pendingAttackDodgeEventIds.has(attackHitSettlementCandidate.action.rootEventId),
-        responseFresh: false,
-        deflectionFresh: false,
-      },
-      settlement: { eventId: attackHitSettlementCandidate.action.eventId, outcome: attackHitSettlementCandidate.action.outcome, exiting: attackHitSettlementCandidate.exiting },
-    }
-    : duelNegationPublicAction && !duelExchangeDisplayCandidate
-    ? duelNegationPublicAction
-    : duelExchangeDisplayCandidate && duelPublicStageOwner.stageOwner === "DUEL_EXCHANGE"
-    ? {
-      key: ["duel", duelExchangeDisplayCandidate.exchange.interactionId, duelExchangeDisplayCandidate.exchange.rootFrameId, duelExchangeDisplayCandidate.exchange.root.eventId, duelExchangeDisplayCandidate.exchange.root.sourceId, duelExchangeDisplayCandidate.exchange.root.targetId].join(":"),
-      interactionId: duelExchangeDisplayCandidate.exchange.interactionId,
-      rootFrameId: duelExchangeDisplayCandidate.exchange.rootFrameId,
-      checkpointId: duelExchangeDisplayCandidate.exchange.checkpointId,
-      presentationRevision: duelExchangeDisplayCandidate.exchange.presentationRevision,
-      rootEventId: duelExchangeDisplayCandidate.exchange.root.eventId,
-      sourceId: duelExchangeDisplayCandidate.exchange.root.sourceId,
-      targetId: duelExchangeDisplayCandidate.exchange.root.targetId,
-      cardKind: "Duel",
-      cardFace: duelExchangeDisplayCandidate.rootEvent.card,
-      cardLabel: "DUEL",
-      ariaLabel: `${duelExchangeDisplayCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Duel} targeting ${duelExchangeDisplayCandidate.target.name}`,
-      suppressAnnouncement: !duelExchangeAttackCopy,
-      ...(duelExchangeAttackCopy ? {
-        publicNotice: duelExchangeAttackFaceCopy?.message ?? duelExchangeAttackCopy.message,
-        publicNoticeCompact: duelExchangeAttackFaceCopy?.message ?? duelExchangeAttackCopy.compactMessage,
-        ...(duelExchangeAttackFaceCopy ? { publicNoticeSegments: duelExchangeAttackFaceCopy.segments } : {}),
-        publicNoticeEventId: duelExchangeAttackCopy.eventId,
-      } : {}),
-      motion: {
-        type: "duel",
-        scopeKey: [room.code, duelExchangeDisplayCandidate.exchange.interactionId, duelExchangeDisplayCandidate.exchange.rootFrameId, duelExchangeDisplayCandidate.exchange.root.eventId].join(":"),
-        freshEventIds: [
-          duelExchangeDisplayCandidate.exchange.root.eventId,
-          ...duelExchangeDisplayCandidate.negationResponses.map(({ response }) => response.responseEventId),
-          ...duelExchangeDisplayCandidate.responses.map(({ response }) => response.responseEventId),
-        ].filter((eventId) => !publicCardJourneySeenEventIds.has(eventId)),
-      },
-      ...(duelExchangeDisplayCandidate.negationResponses.length || duelExchangeDisplayCandidate.responses.length ? {
-        responses: [
-          ...duelExchangeDisplayCandidate.negationResponses.map(({ response, responseEvent, responseActor }) => ({
-            eventId: response.responseEventId,
-            ordinal: response.ordinal,
-            actorId: response.responseActorId,
-            actorName: responseActor.name,
-            cardFace: responseEvent.card,
-          ariaLabel: `${responseActor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} during ${duelExchangeDisplayCandidate.source.name}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Duel}.`,
-          })),
-          ...duelExchangeDisplayCandidate.responses.map(({ response, responseEvent, responseActor, responseTarget, cardFaces, serpentFrame }) => ({
-            eventId: response.responseEventId,
-            ordinal: duelExchangeDisplayCandidate.negationResponses.length + response.ordinal,
-            actorId: response.responseActorId,
-            actorName: responseActor.name,
-            cardFace: cardFaces[0],
-            cardFaces,
-            ...(serpentFrame ? {
-              publicNotice: serpentFrame.publicNotice,
-              publicNoticeSegments: serpentFrame.publicNoticeSegments,
-              publicNoticeCompact: serpentFrame.publicNoticeCompact,
-              publicCardEffectFrame: serpentFrame.frame,
-            } : {}),
-            ...(cardFaces.some((card) => card.kind !== "Attack") && responseEvent.playedAs?.toLowerCase() === "attack"
-              ? { semanticLabel: "AS ATTACK" }
-              : {}),
-            ariaLabel: serpentFrame?.accessibleLabel ?? `${responseActor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} targeting ${responseTarget.name}`,
-          })),
-        ],
-      } : {}),
-    }
-    : singleTargetNegationOwnsRoot
-    ? singleTargetNegationPublicAction
-    : rootAction && !attackDodgeResponseOwnsCurrentRoot
-    ? !rootActionCardFace ? null : {
-      key: publicCardActionKey(rootAction),
-      interactionId: rootAction.interactionId,
-      rootFrameId: rootAction.rootFrameId,
-      rootEventId: rootAction.rootEventId,
-      sourceId: rootAction.sourceId,
-      physicalActorId: rootAction.physicalActorId,
-      physicalActorName: room.players.find((player) => player.id === rootAction.physicalActorId)?.name,
-      ...(room.presentationSnapshot?.sharedResponseContributions?.find((proof) => proof.eventId === rootAction.rootEventId)
-        ? { publicNotice: room.presentationSnapshot.sharedResponseContributions.find((proof) => proof.eventId === rootAction.rootEventId)!.message } : {}),
-      targetId: rootAction.targetId,
-      cardKind: rootAction.cardKind,
-      cardFace: rootActionCardFace,
-      cardLabel: rootActionSerpentSpearFrame ? "SERPENT SPEAR · AS ATTACK" : rootActionName?.toUpperCase() ?? "ACTION",
-      ariaLabel: rootActionSerpentSpearFrame?.accessibleLabel
-        ?? `${room.players.find((player) => player.id === rootAction.sourceId)?.name ?? "Unknown player"} played ${rootActionName ?? "an action"}${rootAction.targetId ? ` targeting ${room.players.find((player) => player.id === rootAction.targetId)?.name ?? "the target"}` : ""}`,
-      ...(rootAction.action === "ATTACK" ? {
-        motion: {
-          type: "attack-dodge" as const,
-          scopeKey: [room.code, rootAction.rootEventId].join(":"),
-          rootFresh: pendingAttackDodgeEventIds.has(rootAction.rootEventId),
-          responseFresh: false,
-          deflectionFresh: false,
-        },
-        ...(rootActionSerpentSpearFrame ? {
-          publicNotice: rootActionSerpentSpearFrame.publicNotice,
-          publicNoticeSegments: rootActionSerpentSpearFrame.publicNoticeSegments,
-          publicNoticeCompact: rootActionSerpentSpearFrame.publicNoticeCompact,
-          publicCardEffectFrame: rootActionSerpentSpearFrame.frame,
-        } : {}),
-        ...(!rootActionSerpentSpearFrame && rootAction.targetId === room.meId
-          && room.currentAction?.kind === "response"
-          && room.currentAction.requirement === "dodge"
-          && room.currentAction.actorId === room.meId
-          && canUseAction(room.currentAction, "respond")
-          ? { publicNotice: `${room.players.find((player) => player.id === rootAction.sourceId)?.name ?? "A player"} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} on you. ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} or Skip.` }
-          : {}),
-      } : rootAction.cardKind === "Dismantle" || rootAction.cardKind === "Steal" ? {
-        motion: {
-          type: "single-target" as const,
-          scopeKey: [room.code, rootAction.rootEventId].join(":"),
-          freshEventIds: publicCardJourneySeenEventIds.has(rootAction.rootEventId) ? [] : [rootAction.rootEventId],
-        },
-      } : {}),
-    }
-    : attackDodgeDisplayCandidate
-      ? {
-        key: [attackDodgeDisplayCandidate.proof.interactionId, attackDodgeDisplayCandidate.proof.rootFrameId, attackDodgeDisplayCandidate.proof.rootEventId, attackDodgeDisplayCandidate.proof.responseEventId].join(":"),
-        interactionId: attackDodgeDisplayCandidate.proof.interactionId,
-        rootFrameId: attackDodgeDisplayCandidate.proof.rootFrameId,
-        rootEventId: attackDodgeDisplayCandidate.proof.rootEventId,
-        sourceId: attackDodgeDisplayCandidate.proof.rootSourceId,
-        targetId: attackDodgeDisplayCandidate.proof.targetId,
-        cardKind: "Attack",
-        cardFace: attackDodgeSerpentSpearFrame && attackDodgeSerpentSpearProof
-          ? attackDodgeSerpentSpearProof.sourceCards[0]
-          : attackDodgeDisplayCandidate.rootEvent.type === "card" ? attackDodgeDisplayCandidate.rootEvent.card : undefined,
-        cardLabel: attackDodgeSerpentSpearFrame ? "SERPENT SPEAR · AS ATTACK" : "ATTACK",
-        ariaLabel: attackDodgeSerpentSpearFrame?.accessibleLabel
-          ?? `${room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.rootSourceId)?.name ?? "Unknown player"} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} targeting ${room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.targetId)?.name ?? "unknown player"}`,
-        ...(attackDodgeSerpentSpearFrame ? {
-          publicNotice: attackDodgeSerpentSpearFrame.publicNotice,
-          publicNoticeSegments: attackDodgeSerpentSpearFrame.publicNoticeSegments,
-          publicNoticeCompact: attackDodgeSerpentSpearFrame.publicNoticeCompact,
-          publicCardEffectFrame: attackDodgeSerpentSpearFrame.frame,
-        } : {}),
-        motion: {
-          type: "attack-dodge",
-          scopeKey: [room.code, attackDodgeDisplayCandidate.proof.rootEventId].join(":"),
-          rootFresh: pendingAttackDodgeEventIds.has(attackDodgeDisplayCandidate.proof.rootEventId),
-          responseFresh: pendingAttackDodgeEventIds.has(attackDodgeDisplayCandidate.proof.responseEventId),
-          deflectionFresh: false,
-        },
-        settlement: {
-          eventId: attackDodgeDisplayCandidate.proof.responseEventId,
-          outcome: "ATTACK_BLOCKED_BY_DODGE",
-          publicOutcomeMessage: entourageAttackBlockMessage(attackDodgeDisplayCandidate.proof, room.players),
-          exiting: visibleActiveAttackDodgeSettlement?.eventId === attackDodgeDisplayCandidate.proof.responseEventId
-            && visibleActiveAttackDodgeSettlement.phase === "exiting",
-        },
-        response: {
-          eventId: attackDodgeDisplayCandidate.proof.responseEventId,
-          actorId: attackDodgeDisplayCandidate.proof.responseActorId,
-          actorName: room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.responseActorId)?.name ?? "Unknown player",
-          cardFace: attackDodgeDisplayCandidate.responseEvent.card,
-          semanticAction: "DODGE",
-          ...((attackDodgeDisplayCandidate.proof.responsePhysicalCardKind === "Attack" && attackDodgeDisplayCandidate.proof.responsePlayedAs === "dodge")
-            || attackDodgeDisplayCandidate.proof.responseConversionEffectId === "zhen_ji_black_card_dodge"
-            ? { semanticLabel: "AS DODGE" }
-            : {}),
-          ariaLabel: attackDodgeDisplayCandidate.proof.responsePhysicalCardKind === "Attack"
-            ? `${room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.responseActorId)?.name ?? "Unknown player"} used ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} as ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} against ${room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.rootSourceId)?.name ?? "Unknown player"}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} on ${room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.targetId)?.name ?? "the target"}`
-            : `${room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.responseActorId)?.name ?? "Unknown player"} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} against ${room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.rootSourceId)?.name ?? "Unknown player"}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} on ${room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.targetId)?.name ?? "the target"}`,
-        },
-      }
-    : singleTargetNegationProofCandidate
-      ? singleTargetNegationPublicAction
-    : selfTargetCandidate
-      ? {
-        key: ["self", selfTargetCandidate.action.rootEventId, selfTargetCandidate.action.resolutionId, selfTargetCandidate.action.sourceId].join(":"),
-        rootEventId: selfTargetCandidate.action.rootEventId,
-        sourceId: selfTargetCandidate.action.sourceId,
-        targetId: selfTargetCandidate.action.targetId,
-        cardFace: selfTargetCandidate.event.card,
-        cardKind: "Peach",
-        cardLabel: "PEACH",
-        ariaLabel: `${selfTargetCandidate.source.name} used ${PUBLIC_H4_CARD_KIND_REFERENCES.Peach} on self`,
-      }
-      : null;
-  return nonHeroLivePublicCardActionBeforeAcquisition
-    ?? cardAcquisitionDisplayAction(stealSettlementCandidate, room.code, publicCardJourneySeenEventIds)
-    ?? nonHeroLivePublicCardActionAfterAcquisition;
-  }
-  const nonHeroPublicCardActionCandidate = selectNonHeroLivePublicCardAction();
+  const nonHeroLivePublicCardActionBeforeAcquisition = buildPreAcquisitionPublicAction(
+    preAcquisitionPublicActionPlan,
+    {
+      roomCode: room.code,
+      seenEventIds: publicCardJourneySeenEventIds,
+      players: preAcquisitionPublicActionPlan?.kind === "lust-duel"
+        ? room.players.map(({ id, name }) => ({ id, name }))
+        : [],
+      lustPublicCardEffectFrame,
+    },
+  );
+  const preAcquisitionOrCardAcquisitionAction = nonHeroLivePublicCardActionBeforeAcquisition
+    ?? cardAcquisitionDisplayAction(stealSettlementCandidate, room.code, publicCardJourneySeenEventIds);
+  const rootActionSharedResponseContribution = rootAction
+    ? room.presentationSnapshot?.sharedResponseContributions?.find((proof) => proof.eventId === rootAction.rootEventId)
+    : undefined;
+  const rootActionAttackResponseNotice = rootAction?.action === "ATTACK"
+    && !rootActionSerpentSpearFrame
+    && rootAction.targetId === room.meId
+    && room.currentAction?.kind === "response"
+    && room.currentAction.requirement === "dodge"
+    && room.currentAction.actorId === room.meId
+    && canUseAction(room.currentAction, "respond")
+    ? (room.players.find((player) => player.id === rootAction.sourceId)?.name ?? "A player")
+      + " played " + PUBLIC_H4_CARD_KIND_REFERENCES.Attack + " on you. "
+      + PUBLIC_H4_CARD_KIND_REFERENCES.Dodge + " or Skip."
+    : undefined;
+  const nonHeroPublicCardActionCandidate = preAcquisitionOrCardAcquisitionAction
+    ?? selectPostAcquisitionPublicAction({
+      attackHit: attackHitSettlementCandidate,
+      duelNegationAction: duelNegationPublicAction,
+      duelExchange: duelExchangeDisplayCandidate,
+      duelStageOwner: duelPublicStageOwner.stageOwner,
+      singleTargetOwnsRoot: singleTargetNegationOwnsRoot,
+      singleTargetAction: singleTargetNegationPublicAction,
+      rootAction,
+      rootCardFace: rootActionCardFace,
+      attackDodgeOwnsCurrentRoot: attackDodgeResponseOwnsCurrentRoot,
+      attackDodge: attackDodgeDisplayCandidate,
+      fallbackNegationCandidate: Boolean(singleTargetNegationProofCandidate),
+      selfTarget: selfTargetCandidate,
+      roomCode: room.code,
+      seenEventIds: publicCardJourneySeenEventIds,
+      pendingAttackDodgeEventIds,
+      attackHitSerpentFrame: attackHitSerpentSpearFrame,
+      duelExchangeAttackCopy,
+      duelExchangeAttackFaceCopy,
+      rootActionKey: rootAction ? publicCardActionKey(rootAction) : "",
+      rootActionName,
+      rootActionPhysicalActorName: rootAction
+        ? room.players.find((player) => player.id === rootAction.physicalActorId)?.name
+        : undefined,
+      rootActionSourceName: rootAction
+        ? room.players.find((player) => player.id === rootAction.sourceId)?.name
+        : undefined,
+      rootActionTargetName: rootAction?.targetId
+        ? room.players.find((player) => player.id === rootAction.targetId)?.name
+        : undefined,
+      rootActionHasSharedNotice: Boolean(rootActionSharedResponseContribution),
+      rootActionSharedNotice: rootActionSharedResponseContribution?.message,
+      rootActionSerpentFrame: rootActionSerpentSpearFrame,
+      rootActionAttackResponseNotice,
+      attackDodgeSerpentFrame: attackDodgeSerpentSpearFrame,
+      attackDodgeSerpentProofPresent: Boolean(attackDodgeSerpentSpearFrame && attackDodgeSerpentSpearProof),
+      attackDodgeRootSerpentPhysicalCard: attackDodgeSerpentSpearFrame && attackDodgeSerpentSpearProof
+        ? attackDodgeSerpentSpearProof.sourceCards[0]
+        : undefined,
+      attackDodgeBlockMessage: attackDodgeDisplayCandidate
+        ? entourageAttackBlockMessage(attackDodgeDisplayCandidate.proof, room.players)
+        : undefined,
+      attackDodgeSettlementExiting: Boolean(attackDodgeDisplayCandidate
+        && visibleActiveAttackDodgeSettlement?.eventId === attackDodgeDisplayCandidate.proof.responseEventId
+        && visibleActiveAttackDodgeSettlement.phase === "exiting"),
+      attackDodgeRootSourceName: attackDodgeDisplayCandidate
+        ? room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.rootSourceId)?.name
+        : undefined,
+      attackDodgeTargetName: attackDodgeDisplayCandidate
+        ? room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.targetId)?.name
+        : undefined,
+      attackDodgeResponseActorName: attackDodgeDisplayCandidate
+        ? room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.responseActorId)?.name
+        : undefined,
+    });
   const publicCardActionCheckpointEventId = (action: PublicCardDisplayAction) =>
     action.publicNegationNarration?.latestCommittedEventId
     ?? action.settlement?.eventId
