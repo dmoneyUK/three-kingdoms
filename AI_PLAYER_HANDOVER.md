@@ -2,7 +2,7 @@
 
 Branch: `feature/smart-bot-player`
 Design reviewed: **AIP-D61 / AIP-D62 (2026-12-01)** under **AIP-AUTO-8**
-Task: **AIP-CD-SIMPLE-01 — IN_PROGRESS (repair 2/4)**
+Task: **AIP-CD-SIMPLE-01 — IN_PROGRESS (repair 3/4)**
 
 ## Current implementation
 
@@ -21,7 +21,8 @@ Task: **AIP-CD-SIMPLE-01 — IN_PROGRESS (repair 2/4)**
 - Hosted Smoke ran against the public Staging URL from `2026-12-01T23:27:48Z` to `23:44:03Z` (975 seconds) and failed the genuine one-human/three-Bot test: `[staging-safe] failed test_1 errors=1`. No Cron endpoint, recovery request, access header, temporary credential, or retry was used. The reporter deliberately emits no raw error, room token, URL, phase or revision, and the failed run produced no sanitized diagnostic attachment; therefore the exact stalled phase/revision is not available from this evidence. Under AIP-D61, the real AI-game failure is a product blocker, not a Cron/CI failure to mask.
 - Staging remains online and its cleanup-only `*/15 * * * *` schedule remains configured. No Cron invocation or shutdown was performed. The existing initial plus repair-1 commits consume one repair slot; three task-scoped repair slots remain, but none is spent on this product failure.
 - Owner-directed repair 2 addresses the concrete Hosted stall: the prior one-step post-write wake could consume the first Bot action but could not wake consecutive Bot actions because internal Bot writes bypass the Worker POST hook and the new Cron is cleanup-only. The room-scoped wake now uses the existing bounded `BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP` cap (4), retaining the canonical executor, lease/CAS, action budget and no-Cron recovery. Focused post-write scheduler assertions were updated to prove the bounded four-step continuation.
+- Repair 2 CI run `46773555957` exact SHA `c3fe1b52ccfd972f24a2278db56aff080c10821a` passed Lint/Fast, API, Browser, Staging safety/config/build/deploy/version/health checks and kept Production **SKIPPED**, but Hosted Smoke still failed after 555 seconds with the reporter's generic `errors=1`. Repair 3 adds the required fixed-phase safe failure fields (code, phase, status, opaque action revision, seats, pending kind, elapsed time and label) and a regression test; it does not expose room codes, tokens, URLs, headers or private state.
 
 ## Next bounded action
 
-Run the focused post-write test and targeted lint/diff checks, commit and push repair 2, then inspect exact-SHA CI and the bounded public Hosted Smoke. Do not invoke Cron recovery or deploy Production. If this concrete continuation still fails, use the remaining repair budget to fix the next evidenced in-scope defect rather than stopping for intermediate approval.
+Run the focused smoke-diagnostic/reporter tests and targeted lint/diff checks, commit and push repair 3, then inspect exact-SHA CI and the bounded public Hosted Smoke. Do not invoke Cron recovery or deploy Production. If the next run identifies a concrete runtime continuation defect, use the final repair slot for that defect; do not rerun an unchanged failure.

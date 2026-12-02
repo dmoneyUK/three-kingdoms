@@ -2,6 +2,16 @@
 // default error formatter may include a full request URL, POST body or stack;
 // this reporter emits only categorical fields. It never serializes an error
 // message, stack, URL, request body, headers, cookies or free-form assertion.
+const SAFE_PROGRESS_FAILURE = /^staging_bot_progress_failure\s+code=([A-Za-z0-9_-]+)\s+phase=([A-Za-z0-9._~-]+)\s+status=([A-Za-z0-9._~-]+)\s+revision=([A-Za-z0-9._~-]+)\s+turnSeat=([A-Za-z0-9._~-]+)\s+actorSeat=([A-Za-z0-9._~-]+)\s+pending=([A-Za-z0-9._~-]+)\s+elapsedMs=(\d+)\s+label=([A-Za-z0-9._~-]+)$/;
+
+export function summarizeSafeError(error) {
+  const message = typeof error?.message === "string" ? error.message : "";
+  const match = message.match(SAFE_PROGRESS_FAILURE);
+  if (!match) return null;
+  const [, code, phase, status, revision, turnSeat, actorSeat, pending, elapsedMs, label] = match;
+  return `code=${code} phase=${phase} status=${status} revision=${revision} turnSeat=${turnSeat} actorSeat=${actorSeat} pending=${pending} elapsedMs=${elapsedMs} label=${label}`;
+}
+
 export default class StagingSafeReporter {
   constructor() {
     this.canary = process.env.STAGING_ARTIFACT_CANARY ?? "";
@@ -22,7 +32,8 @@ export default class StagingSafeReporter {
     const outcome = result.status === "passed" ? "passed" : result.status;
     const safeTitle = `test_${this.completed}`;
     const errorCount = Array.isArray(result.errors) ? result.errors.length : 0;
-    this.write(`[staging-safe] ${outcome} ${safeTitle} errors=${errorCount}\n`);
+    const diagnostic = errorCount === 1 ? summarizeSafeError(result.errors[0]) : null;
+    this.write(`[staging-safe] ${outcome} ${safeTitle} errors=${errorCount}${diagnostic ? ` ${diagnostic}` : ""}\n`);
   }
 
   onEnd(result) {

@@ -17,6 +17,23 @@ function unsupportedBots(room) {
   return (room.players ?? []).filter((player) => player.isBot && ["unsupported", "error"].includes(player.botStatus));
 }
 
+function safeDiagnosticToken(value, fallback = "unknown") {
+  const token = String(value ?? fallback).replace(/[^A-Za-z0-9._~-]/g, "_").slice(0, 80);
+  return token || fallback;
+}
+
+function botProgressFailure({ code, label, room, elapsedMs }) {
+  const actor = room?.players?.find(({ id }) => id === room.actionPlayerId);
+  const status = room?.status ?? "unknown";
+  const phase = room?.phase ?? "unknown";
+  const revision = room?.actionRevision ?? "unknown";
+  const turnSeat = room?.turnSeat ?? "unknown";
+  const actorSeat = actor?.seat ?? "unknown";
+  const pendingKind = room?.pending?.kind ?? (room?.pendingHarvest ? "harvest" : room?.pendingBorrowedSword ? "borrowed_sword" : "none");
+  const elapsed = Number.isFinite(elapsedMs) ? Math.max(0, Math.round(elapsedMs)) : 0;
+  return new Error(`staging_bot_progress_failure code=${safeDiagnosticToken(code)} phase=${safeDiagnosticToken(phase)} status=${safeDiagnosticToken(status)} revision=${safeDiagnosticToken(revision)} turnSeat=${safeDiagnosticToken(turnSeat)} actorSeat=${safeDiagnosticToken(actorSeat)} pending=${safeDiagnosticToken(pendingKind)} elapsedMs=${elapsed} label=${safeDiagnosticToken(label)}`);
+}
+
 function humanContinuation(room, hostId) {
   const decision = room.currentAction;
   if (decision?.actorId !== hostId || decision.sharedWindow?.locked) return null;
@@ -93,11 +110,11 @@ async function waitForRoom(request, roomCode, token, predicate, {
     if (predicate(latest)) return latest;
     const stateHandled = await onState?.(latest);
     if (progressTimeoutMs && !stateHandled && Date.now() - lastProgressAt >= progressTimeoutMs) {
-      throw new Error(`No authoritative revision progress waiting for ${label}; latest state: ${JSON.stringify({ code: roomCode, status: latest?.status, phase: latest?.phase, turnSeat: latest?.turnSeat, actorSeat: latest?.players?.find(({ id }) => id === latest.actionPlayerId)?.seat })}`);
+      throw botProgressFailure({ code: "no_revision_progress", label, room: latest, elapsedMs: Date.now() - startedAt });
     }
     await new Promise((resolve) => setTimeout(resolve, 400));
   }
-  throw new Error(`Timed out waiting for ${label}; latest state: ${JSON.stringify({ code: roomCode, status: latest?.status, phase: latest?.phase, turnSeat: latest?.turnSeat, actorSeat: latest?.players?.find(({ id }) => id === latest.actionPlayerId)?.seat })}`);
+  throw botProgressFailure({ code: "wait_timeout", label, room: latest, elapsedMs: Date.now() - startedAt });
 }
 
 async function readRoom(request, roomCode, token) {
@@ -208,7 +225,9 @@ test("mobile browser creates a Staging room, runs genuine bots, and rejoins afte
         await page.waitForTimeout(300);
       }
     }
-    if (currentRoom?.status !== "playing") throw new Error("The normal bot room did not reach the playing phase within 90 seconds.");
+    if (currentRoom?.status !== "playing") {
+      throw botProgressFailure({ code: "hero_phase_timeout", label: "hero_selection", room: currentRoom, elapsedMs: Date.now() - heroDeadline + 90_000 });
+    }
     const bots = currentRoom.players.filter((player) => player.isBot);
     expect(bots).toHaveLength(3);
     expect(bots.every((player) => player.generalReady && player.hero)).toBe(true);
@@ -307,7 +326,8 @@ test("mobile browser creates a Staging room, runs genuine bots, and rejoins afte
     const humanTurnCompleted = await waitForRoom(request, roomCode, created.token, (room) => room.status === "playing" && room.turnSeat !== hostSeat, { timeoutMs: 10_000, label: "human turn completion" });
     // Random legal hands can chain group, Negation and delegated responses.
     // A stalled room fails on the bounded no-revision-progress deadline.
-    const hardCycleDeadline = Date.now() + 11 * 60_000;
+    const botCycleStartedAt = Date.now();
+    const hardCycleDeadline = botCycleStartedAt + 11 * 60_000;
     const noProgressTimeoutMs = 180_000;
     let botTurnDeadline = Math.min(hardCycleDeadline, Date.now() + noProgressTimeoutMs);
     let lastCycleRevision = humanTurnCompleted.actionRevision;
@@ -342,17 +362,14 @@ test("mobile browser creates a Staging room, runs genuine bots, and rejoins afte
       if (botCycleResult.ok) break;
       await new Promise((resolve) => setTimeout(resolve, 1_000));
     }
-    expect(botCycleResult.ok, JSON.stringify({
-      code: roomCode,
-      timeout: Date.now() >= hardCycleDeadline ? "cycle_budget" : "no_revision_progress",
-      outcome: botCycleResult.outcome,
-      completedBotNames,
-      phase: currentRoom.phase,
-      pendingKind: currentRoom.pending?.kind ?? null,
-      actorSeat: currentRoom.players.find(({ id }) => id === currentRoom.actionPlayerId)?.seat,
-      turnSeat: currentRoom.turnSeat,
-      botStatuses: currentRoom.players.filter(({ isBot }) => isBot).map(({ seat, botStatus }) => ({ seat, botStatus })),
-    })).toBe(true);
+    if (!botCycleResult.ok) {
+      throw botProgressFailure({
+        code: Date.now() >= hardCycleDeadline ? "cycle_budget" : "no_revision_progress",
+        label: `bot_cycle_${botCycleResult.outcome}`,
+        room: currentRoom,
+        elapsedMs: Date.now() - botCycleStartedAt,
+      });
+    }
     let rejoinCheckpoint = { ok: false, outcome: "not_checked" };
     const classifyCurrentCheckpoint = (room) => {
       rejoinCheckpoint = classifyRejoinCheckpoint({ room, hostId });
