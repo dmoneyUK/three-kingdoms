@@ -31,7 +31,7 @@ export { MandatoryChoiceDialog } from "./components/game/choices/mandatory-choic
 import { isEntourageDodgeFor } from "../game/entourage-presentation";
 
 import type { CardEvent, CardGroupEvent, GameEvent, PrivateStealParticipantResult, Room } from "./room-session/room-contracts";
-import { projectAttackDodgeResponseCandidates, projectAttackDodgeResponseDisplaySelection } from "./presentation/projection/attack-dodge";
+import { projectAttackDodgeResponseDisplay } from "./presentation/projection/attack-dodge";
 import { projectDuelExchangeDisplayCandidate, projectLustDuelExchangeDisplayCandidate, type DuelSerpentFrameEvidence, type LustCostFrameProjection, type PublicPlayerIdentity } from "./presentation/projection/duel";
 import {
   appendUniqueEvents,
@@ -5585,117 +5585,137 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     }] : [],
     publicActionEvents: attackDodgePublicActions,
   };
-  const attackDodgeProofs = clientPresentation.attackDodgeResponses ?? [];
-  const rootSerpentProofFacts = attackDodgeProofs.map((proof) => {
-    const rootEvents = room.timeline.filter((event) => event.id === proof.rootEventId);
-    const rootEvent = rootEvents.length === 1 && rootEvents[0].type === "cards" ? rootEvents[0] : null;
-    const serpentProof = rootEvent
-      ? verifiedSerpentSpearAttackFrameForEvent(room.timeline, room.presentationSnapshot?.publicCardEffects ?? [], room.players, rootEvent.id)
+  const {
+    attackDodgeResponseEvaluations,
+    attackDodgeResponseCandidates,
+    attackDodgeHoldSupersessionReason,
+    attackDodgeHoldSuperseded,
+    visibleActiveAttackDodgeSettlement,
+    attackDodgeResponsesForCurrentRoot,
+    activeAttackDodgeSettlementProofKey,
+    attackDodgeResponsesForActiveSettlement,
+    pendingAttackDodgeResponseProofKeys,
+    attackDodgeResponseSelection,
+    attackDodgeResponseCandidate,
+    attackDodgeCandidateSelectionReason,
+    attackDodgeCandidateWasRetired,
+    attackDodgeCandidateIsSupersededHold,
+    attackDodgeDisplayCandidate,
+    duelExchangeDisplayCandidate,
+    lustDuelExchangeDisplayCandidate,
+  } = (() => {
+    const attackDodgeProofs = clientPresentation.attackDodgeResponses ?? [];
+    const rootSerpentProofFacts = attackDodgeProofs.map((proof) => {
+      const rootEvents = room.timeline.filter((event) => event.id === proof.rootEventId);
+      const rootEvent = rootEvents.length === 1 && rootEvents[0].type === "cards" ? rootEvents[0] : null;
+      const serpentProof = rootEvent
+        ? verifiedSerpentSpearAttackFrameForEvent(room.timeline, room.presentationSnapshot?.publicCardEffects ?? [], room.players, rootEvent.id)
+        : null;
+      return serpentProof ? {
+        eventId: serpentProof.effect.eventId,
+        ownerId: serpentProof.owner.id,
+        targetId: serpentProof.target?.id ?? null,
+      } : null;
+    });
+    const attackDodgeSelectionProjection = projectAttackDodgeResponseDisplay({
+      proofs: attackDodgeProofs,
+      rootSerpentProofFacts,
+      timeline: room.timeline,
+      publicActionEvents: attackDodgePublicActions,
+      roomCode: room.code,
+      lifecycleProgress: attackDodgeLifecycleProgress,
+      currentRoot: currentAttackRootIdentity,
+      activeSettlement: activeAttackDodgeSettlement ? {
+        eventId: activeAttackDodgeSettlement.eventId,
+        proof: activeAttackDodgeSettlement.proof,
+        lifecycle: activeAttackDodgeSettlement.lifecycle,
+        phase: activeAttackDodgeSettlement.phase,
+      } : null,
+      pendingTransitions: presentationTransitionSnapshot.pendingAttackDodgeTransitions,
+      capturedEventIds: attackDodgeSettlementCapturedEventIdsSnapshot,
+      persistedRetiredEventIds: persistedRetiredAttackDodgeEvents,
+    });
+    const visibleActiveSettlement = attackDodgeSelectionProjection.holdSuperseded
+      ? null : activeAttackDodgeSettlement;
+    const publicDuelPlayers: PublicPlayerIdentity[] = room.players.map(({ id, name }) => ({ id, name }));
+    const publicCardEffects = room.presentationSnapshot?.publicCardEffects ?? [];
+    const duelAndLustResponseEvents = [
+      ...(clientPresentation.duelExchange?.responses ?? []),
+      ...(clientPresentation.lustDuelExchange?.responses ?? []),
+    ].flatMap((response) => {
+      const events = room.timeline.filter((event) => event.id === response.responseEventId);
+      return events.length === 1 && events[0].type === "cards" ? [response.responseEventId] : [];
+    });
+    const duelSerpentFrames: DuelSerpentFrameEvidence[] = [...new Set(duelAndLustResponseEvents)].flatMap((eventId) => {
+      const proof = verifiedSerpentSpearAttackFrameForEvent(room.timeline, publicCardEffects, room.players, eventId);
+      if (!proof?.effect.attackContext) return [];
+      const publicFrame = publicSerpentSpearAttackFrame(proof, room.players);
+      return publicFrame ? [{ eventId, attackContext: proof.effect.attackContext, frame: publicFrame.frame }] : [];
+    });
+    const duelExchangeDisplayCandidate = projectDuelExchangeDisplayCandidate({
+      exchange: clientPresentation.duelExchange,
+      timeline: room.timeline,
+      players: publicDuelPlayers,
+      publicCardEffects,
+      serpentFrames: duelSerpentFrames,
+    });
+    const lustExchange = clientPresentation.lustDuelExchange;
+    const lustCostFrameProof = lustExchange?.semantics === "PROVEN"
+      && lustExchange.root.ownerId !== lustExchange.root.firstParticipantId
+      && lustExchange.root.ownerId !== lustExchange.root.secondParticipantId
+      && lustExchange.root.firstParticipantId !== lustExchange.root.secondParticipantId
+      ? verifiedLustCostFrameForEvent(room.timeline,
+        room.presentationSnapshot?.diaoChanSkillNotices ?? [], publicCardEffects, room.players, lustExchange.root.activationEventId)
       : null;
-    return serpentProof ? {
-      eventId: serpentProof.effect.eventId,
-      ownerId: serpentProof.owner.id,
-      targetId: serpentProof.target?.id ?? null,
+    const lustCostFrameProjection: LustCostFrameProjection | null = lustCostFrameProof ? {
+      activation: {
+        eventId: lustCostFrameProof.activation.eventId,
+        costEventId: lustCostFrameProof.activation.costEventId,
+      },
+      activationEvent: { resolutionId: lustCostFrameProof.activationEvent.resolutionId },
+      costEvent: { id: lustCostFrameProof.costEvent.id, resolutionId: lustCostFrameProof.costEvent.resolutionId },
+      costCard: lustCostFrameProof.costCard,
+      owner: { id: lustCostFrameProof.owner.id, name: lustCostFrameProof.owner.name },
+      firstParticipant: { id: lustCostFrameProof.firstParticipant.id, name: lustCostFrameProof.firstParticipant.name },
+      secondParticipant: { id: lustCostFrameProof.secondParticipant.id, name: lustCostFrameProof.secondParticipant.name },
+      firstActor: { id: lustCostFrameProof.firstActor.id, name: lustCostFrameProof.firstActor.name },
     } : null;
-  });
-  const attackDodgeCandidateProjection = projectAttackDodgeResponseCandidates({
-    proofs: attackDodgeProofs,
-    rootSerpentProofFacts,
-    timeline: room.timeline,
-    publicActionEvents: attackDodgePublicActions,
-    roomCode: room.code,
-    lifecycleProgress: attackDodgeLifecycleProgress,
-  });
-  const attackDodgeResponseEvaluations = attackDodgeCandidateProjection.evaluations;
-  const attackDodgeResponseCandidates = attackDodgeCandidateProjection.candidates;
-  const attackDodgeSelectionProjection = projectAttackDodgeResponseDisplaySelection({
-    candidates: attackDodgeResponseCandidates,
-    currentRoot: currentAttackRootIdentity,
-    activeSettlement: activeAttackDodgeSettlement ? {
-      eventId: activeAttackDodgeSettlement.eventId,
-      proof: activeAttackDodgeSettlement.proof,
-      lifecycle: activeAttackDodgeSettlement.lifecycle,
-      phase: activeAttackDodgeSettlement.phase,
-    } : null,
-    lifecycleProgress: attackDodgeLifecycleProgress,
-    pendingTransitions: presentationTransitionSnapshot.pendingAttackDodgeTransitions,
-    capturedEventIds: attackDodgeSettlementCapturedEventIdsSnapshot,
-    persistedRetiredEventIds: persistedRetiredAttackDodgeEvents,
-  });
-  const attackDodgeHoldSupersessionReason = attackDodgeSelectionProjection.holdSupersessionReason;
-  const attackDodgeHoldSuperseded = attackDodgeSelectionProjection.holdSuperseded;
-  const visibleActiveAttackDodgeSettlement = attackDodgeSelectionProjection.holdSuperseded
-    ? null : activeAttackDodgeSettlement;
-  const attackDodgeResponsesForCurrentRoot = attackDodgeSelectionProjection.responsesForCurrentRoot;
-  const activeAttackDodgeSettlementProofKey = attackDodgeSelectionProjection.activeSettlementProofKey;
-  const attackDodgeResponsesForActiveSettlement = attackDodgeSelectionProjection.responsesForActiveSettlement;
-  const pendingAttackDodgeResponseProofKeys = attackDodgeSelectionProjection.newlyObservedProofKeys;
-  const attackDodgeResponseSelection = attackDodgeSelectionProjection.responseSelection;
-  const attackDodgeResponseCandidate = attackDodgeSelectionProjection.candidate;
-  const attackDodgeCandidateSelectionReason = attackDodgeResponseSelection.reason;
-  const attackDodgeCandidateWasRetired = attackDodgeSelectionProjection.candidateWasRetired;
-  const attackDodgeCandidateIsSupersededHold = attackDodgeSelectionProjection.candidateIsSupersededHold;
-  const attackDodgeDisplayCandidate = attackDodgeSelectionProjection.displayCandidate;
-
-  const publicDuelPlayers: PublicPlayerIdentity[] = room.players.map(({ id, name }) => ({ id, name }));
-  const publicCardEffects = room.presentationSnapshot?.publicCardEffects ?? [];
-  const duelAndLustResponseEvents = [
-    ...(clientPresentation.duelExchange?.responses ?? []),
-    ...(clientPresentation.lustDuelExchange?.responses ?? []),
-  ].flatMap((response) => {
-    const events = room.timeline.filter((event) => event.id === response.responseEventId);
-    return events.length === 1 && events[0].type === "cards" ? [response.responseEventId] : [];
-  });
-  const duelSerpentFrames: DuelSerpentFrameEvidence[] = [...new Set(duelAndLustResponseEvents)].flatMap((eventId) => {
-    const proof = verifiedSerpentSpearAttackFrameForEvent(room.timeline, publicCardEffects, room.players, eventId);
-    if (!proof?.effect.attackContext) return [];
-    const publicFrame = publicSerpentSpearAttackFrame(proof, room.players);
-    return publicFrame ? [{ eventId, attackContext: proof.effect.attackContext, frame: publicFrame.frame }] : [];
-  });
-  const duelExchangeDisplayCandidate = projectDuelExchangeDisplayCandidate({
-    exchange: clientPresentation.duelExchange,
-    timeline: room.timeline,
-    players: publicDuelPlayers,
-    publicCardEffects,
-    serpentFrames: duelSerpentFrames,
-  });
-  const lustExchange = clientPresentation.lustDuelExchange;
-  const lustCostFrameProof = lustExchange?.semantics === "PROVEN"
-    && lustExchange.root.ownerId !== lustExchange.root.firstParticipantId
-    && lustExchange.root.ownerId !== lustExchange.root.secondParticipantId
-    && lustExchange.root.firstParticipantId !== lustExchange.root.secondParticipantId
-    ? verifiedLustCostFrameForEvent(room.timeline,
-      room.presentationSnapshot?.diaoChanSkillNotices ?? [], publicCardEffects, room.players, lustExchange.root.activationEventId)
-    : null;
-  const lustCostFrameProjection: LustCostFrameProjection | null = lustCostFrameProof ? {
-    activation: {
-      eventId: lustCostFrameProof.activation.eventId,
-      costEventId: lustCostFrameProof.activation.costEventId,
-    },
-    activationEvent: { resolutionId: lustCostFrameProof.activationEvent.resolutionId },
-    costEvent: { id: lustCostFrameProof.costEvent.id, resolutionId: lustCostFrameProof.costEvent.resolutionId },
-    costCard: lustCostFrameProof.costCard,
-    owner: { id: lustCostFrameProof.owner.id, name: lustCostFrameProof.owner.name },
-    firstParticipant: { id: lustCostFrameProof.firstParticipant.id, name: lustCostFrameProof.firstParticipant.name },
-    secondParticipant: { id: lustCostFrameProof.secondParticipant.id, name: lustCostFrameProof.secondParticipant.name },
-    firstActor: { id: lustCostFrameProof.firstActor.id, name: lustCostFrameProof.firstActor.name },
-  } : null;
-  const projectedLustDuelExchange = projectLustDuelExchangeDisplayCandidate({
-    exchange: lustExchange,
-    costFrame: lustCostFrameProjection,
-    timeline: room.timeline,
-    players: publicDuelPlayers,
-    publicCardEffects,
-    diaoChanSkillNotices: room.presentationSnapshot?.diaoChanSkillNotices ?? [],
-    serpentFrames: duelSerpentFrames,
-  });
-  const lustDuelSettlementCopy = projectedLustDuelExchange?.settlementNotice
-    ? diaoChanNoticeCopy(projectedLustDuelExchange.settlementNotice, room.players)
-    : null;
-  const lustDuelExchangeDisplayCandidate = projectedLustDuelExchange && lustCostFrameProof
-    && (!projectedLustDuelExchange.settlementNotice || lustDuelSettlementCopy)
-    ? { ...projectedLustDuelExchange, costFrame: lustCostFrameProof, settlementCopy: lustDuelSettlementCopy }
-    : null;
+    const projectedLustDuelExchange = projectLustDuelExchangeDisplayCandidate({
+      exchange: lustExchange,
+      costFrame: lustCostFrameProjection,
+      timeline: room.timeline,
+      players: publicDuelPlayers,
+      publicCardEffects,
+      diaoChanSkillNotices: room.presentationSnapshot?.diaoChanSkillNotices ?? [],
+      serpentFrames: duelSerpentFrames,
+    });
+    const lustDuelSettlementCopy = projectedLustDuelExchange?.settlementNotice
+      ? diaoChanNoticeCopy(projectedLustDuelExchange.settlementNotice, room.players)
+      : null;
+    const lustDuelExchangeDisplayCandidate = projectedLustDuelExchange && lustCostFrameProof
+      && (!projectedLustDuelExchange.settlementNotice || lustDuelSettlementCopy)
+      ? { ...projectedLustDuelExchange, costFrame: lustCostFrameProof, settlementCopy: lustDuelSettlementCopy }
+      : null;
+    return {
+      attackDodgeResponseEvaluations: attackDodgeSelectionProjection.evaluations,
+      attackDodgeResponseCandidates: attackDodgeSelectionProjection.candidates,
+      attackDodgeHoldSupersessionReason: attackDodgeSelectionProjection.holdSupersessionReason,
+      attackDodgeHoldSuperseded: attackDodgeSelectionProjection.holdSuperseded,
+      visibleActiveAttackDodgeSettlement: visibleActiveSettlement,
+      attackDodgeResponsesForCurrentRoot: attackDodgeSelectionProjection.responsesForCurrentRoot,
+      activeAttackDodgeSettlementProofKey: attackDodgeSelectionProjection.activeSettlementProofKey,
+      attackDodgeResponsesForActiveSettlement: attackDodgeSelectionProjection.responsesForActiveSettlement,
+      pendingAttackDodgeResponseProofKeys: attackDodgeSelectionProjection.newlyObservedProofKeys,
+      attackDodgeResponseSelection: attackDodgeSelectionProjection.responseSelection,
+      attackDodgeResponseCandidate: attackDodgeSelectionProjection.candidate,
+      attackDodgeCandidateSelectionReason: attackDodgeSelectionProjection.responseSelection.reason,
+      attackDodgeCandidateWasRetired: attackDodgeSelectionProjection.candidateWasRetired,
+      attackDodgeCandidateIsSupersededHold: attackDodgeSelectionProjection.candidateIsSupersededHold,
+      attackDodgeDisplayCandidate: attackDodgeSelectionProjection.displayCandidate,
+      duelExchangeDisplayCandidate,
+      lustDuelExchangeDisplayCandidate,
+    };
+  })();
   const singleTargetNegationProofCandidates = (() => {
     const negationStage = buildInteractionStageView(clientPresentation, (playerId) => room.players.find((player) => player.id === playerId)?.name ?? null);
     const chain = buildReactionChainView(negationStage);

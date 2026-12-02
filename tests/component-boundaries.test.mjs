@@ -121,11 +121,12 @@ test("FE-18D1 projections are pure leaves composed by GameRoom and retain canoni
   assert.match(attackDodgeProjection, /selectAttackDodgeResponseCandidate/);
   assert.match(duelProjection, /eventCards/);
   assert.match(duelProjection, /diaoChanNoticeMatchesEvent/);
-  assert.match(page, /projectAttackDodgeResponseCandidates\(/);
-  assert.match(page, /projectAttackDodgeResponseDisplaySelection\(/);
+  assert.match(page, /projectAttackDodgeResponseDisplay\(/);
+  assert.doesNotMatch(page, /projectAttackDodgeResponseCandidates\(|projectAttackDodgeResponseDisplaySelection\(/,
+    "GameRoom consumes the combined Attack/Dodge projection result in one composition seam");
   assert.match(page, /projectDuelExchangeDisplayCandidate\(/);
   assert.match(page, /projectLustDuelExchangeDisplayCandidate\(/);
-  assert.match(page, /const attackDodgeResponseEvaluations = attackDodgeCandidateProjection\.evaluations/);
+  assert.match(page, /attackDodgeResponseEvaluations:\s*attackDodgeSelectionProjection\.evaluations/);
   assert.match(page, /const duelExchangeDisplayCandidate = projectDuelExchangeDisplayCandidate/);
 });
 

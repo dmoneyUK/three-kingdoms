@@ -177,3 +177,20 @@ export function projectAttackDodgeResponseDisplaySelection(input: {
     displayCandidate,
   };
 }
+
+type AttackDodgeResponseDisplayInput = Parameters<typeof projectAttackDodgeResponseCandidates>[0]
+  & Omit<Parameters<typeof projectAttackDodgeResponseDisplaySelection>[0], "candidates">;
+
+export function projectAttackDodgeResponseDisplay(input: AttackDodgeResponseDisplayInput) {
+  const candidateProjection = projectAttackDodgeResponseCandidates(input);
+  const selectionProjection = projectAttackDodgeResponseDisplaySelection({
+    candidates: candidateProjection.candidates,
+    currentRoot: input.currentRoot,
+    activeSettlement: input.activeSettlement,
+    lifecycleProgress: input.lifecycleProgress,
+    pendingTransitions: input.pendingTransitions,
+    capturedEventIds: input.capturedEventIds,
+    persistedRetiredEventIds: input.persistedRetiredEventIds,
+  });
+  return { ...candidateProjection, ...selectionProjection };
+}

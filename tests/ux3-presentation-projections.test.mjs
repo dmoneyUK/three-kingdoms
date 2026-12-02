@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   projectAttackDodgeResponseCandidates,
+  projectAttackDodgeResponseDisplay,
   projectAttackDodgeResponseDisplaySelection,
 } from "../app/presentation/projection/attack-dodge.ts";
 import {
@@ -64,6 +65,33 @@ test("D1 Attack/Dodge projection accepts one exact physical response and preserv
 
   const wrongActor = attackDodgeProjection({ proof: { ...dodgeProof, responseActorId: "source" } });
   assert.ok(wrongActor.evaluations[0].reasons.includes("responder-target-mismatch"));
+});
+
+test("D1 combined Attack/Dodge projection preserves evaluation and selection outputs", () => {
+  const timeline = [attackRoot, dodgeEvent];
+  const publicActionEvents = attackDodgePublicActionEvents(timeline);
+  const lifecycleProgress = attackDodgeProgress(publicActionEvents);
+  const input = {
+    proofs: [dodgeProof], rootSerpentProofFacts: [null], timeline, publicActionEvents,
+    roomCode: "room", lifecycleProgress,
+    currentRoot: {
+      rootEventId: attackRoot.id, interactionId: dodgeProof.interactionId, rootFrameId: dodgeProof.rootFrameId,
+      sourceId: dodgeProof.rootSourceId, targetId: dodgeProof.targetId,
+    },
+    activeSettlement: null, pendingTransitions: [], capturedEventIds: new Set(), persistedRetiredEventIds: new Set(),
+  };
+  const candidateProjection = projectAttackDodgeResponseCandidates(input);
+  const selectionProjection = projectAttackDodgeResponseDisplaySelection({
+    candidates: candidateProjection.candidates,
+    currentRoot: input.currentRoot,
+    activeSettlement: input.activeSettlement,
+    lifecycleProgress,
+    pendingTransitions: input.pendingTransitions,
+    capturedEventIds: input.capturedEventIds,
+    persistedRetiredEventIds: input.persistedRetiredEventIds,
+  });
+
+  assert.deepEqual(projectAttackDodgeResponseDisplay(input), { ...candidateProjection, ...selectionProjection });
 });
 
 test("D1 allows only a proof-bound Entourage Dodge to use a responder other than the Attack target", () => {
