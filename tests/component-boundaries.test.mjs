@@ -24,6 +24,7 @@ const groupHarvestProjection = read("../app/presentation/projection/group-harves
 const acquisitionProjection = read("../app/presentation/projection/acquisition.ts");
 const privateAcquisitionProjection = read("../app/presentation/projection/private-acquisition.ts");
 const settlementCandidatesProjection = read("../app/presentation/projection/settlement-candidates.ts");
+const effectFramesProjection = read("../app/presentation/projection/effect-frames.ts");
 
 test("FE06 leaf components have one extracted definition and no page dependency", () => {
   assert.match(opponent, /export function OpponentPlayerCard\b/);
@@ -170,6 +171,27 @@ test("FE-18D2 projections keep proof, public privacy and live lifecycle owners a
     /activePublicNegationRead|selectDuelPublicStageOwner|counterReadExitingRef|setHeld/);
 });
 
+test("FE-18D4 effect-frame projection consumes canonical proofs and leaves lifecycle and action ownership in GameRoom", () => {
+  assert.doesNotMatch(effectFramesProjection, /from ["'][^"']*page(?:\.tsx)?["']/);
+  assert.doesNotMatch(effectFramesProjection, /\b(?:document\.|globalThis\.window|localStorage|sessionStorage|Date\.now|setTimeout|setInterval)\b/);
+  assert.doesNotMatch(effectFramesProjection, /\buse(?:State|Effect|LayoutEffect|Memo|Ref)\s*\(/);
+  assert.match(effectFramesProjection, /from ["'][^"']*proofs\/hero-skill-proofs["']/);
+  assert.match(effectFramesProjection, /from ["'][^"']*proofs\/equipment-proofs["']/);
+  assert.match(effectFramesProjection, /verifiedSerpentSpearAttackFrameForEvent/);
+  assert.match(effectFramesProjection, /createPublicCardEffectFrameView/);
+  assert.match(page, /projectPublicEffectFrameCandidates\(/);
+  assert.match(page, /projectPublicEffectFrameActions\(/);
+  assert.match(page, /projectRootSerpentSpearFrames\(/);
+  assert.match(page, /projectSerpentSpearGroupResponseDisplayAction\(/);
+  assert.match(page, /projectSelectedActionEffectFrames\(/);
+  assert.match(page, /const prodigalHealerAnnouncementLifecycle\s*=/,
+    "Prodigal lifecycle state remains composed by GameRoom");
+  assert.match(page, /resolveCanonicalPublicDiscardPresentation\(/,
+    "canonical same-event discard owner stays at the existing page composition seam");
+  assert.match(page, /selectNonHeroLivePublicCardAction\(/,
+    "public action arbitration remains with the existing page owner");
+});
+
 test("FE-18D3 settlement/acquisition projections stay pure leaves with viewer-private data at the composition seam", () => {
   const projections = [acquisitionProjection, privateAcquisitionProjection, settlementCandidatesProjection];
   for (const projection of projections) {
@@ -252,7 +274,8 @@ test("FE18B2 equipment proofs have one pure module owner and preserve page compa
   assert.match(equipmentProofs, /type VerifiedYinYangSwordsEffectFrameProof\b/);
   assert.match(equipmentProofs, /type VerifiedGreenDragonBladeEffectFrameProof\b/);
   for (const name of ["KirinBowAttackHitCandidate", "kirinBowEffectFrameActions", "freshKirinBowEffectEventId"]) {
-    assert.match(page, new RegExp(`(?:type|function) ${name}\\b`), `${name} stays at the page projection boundary`);
+    assert.match(effectFramesProjection, new RegExp(`export (?:type|function) ${name}\\b`), `${name} has one D4 projection owner`);
+    assert.doesNotMatch(page, new RegExp(`(?:type|function) ${name}\\b`), `${name} has no duplicate page definition`);
     assert.doesNotMatch(equipmentProofs, new RegExp(`(?:type|function) ${name}\\b`), `${name} is not absorbed by B2`);
   }
   assert.doesNotMatch(equipmentProofs, /GameRoom|setTimeout|setInterval|requestAnimationFrame/,

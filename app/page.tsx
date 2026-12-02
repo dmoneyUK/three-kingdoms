@@ -87,30 +87,16 @@ import {
   diaoChanNoticeMatchesEvent,
   lustPublicCardEffectFrame,
   verifiedAmbushmentConversionFrameForEvent,
-  verifiedAttackConversionFrameForEvent,
-  verifiedBetrothmentCostFrameForEvent,
-  verifiedBraveheartDodgeResponseFrameForEvent,
   verifiedCaptivatingConversionFrameForEvent,
-  verifiedDauntlessCostFrameForEvent,
-  verifiedDauntlessEquipmentEffectFrameForEvent,
-  verifiedDivineWisdomCostFrameForEvent,
-  verifiedEmpressDowagerDodgeResponseFrameForEvent,
-  verifiedEquilibriumCostFrameForEvent,
-  verifiedFirstAidConversionFrameForEvent,
   verifiedLustCostFrameForEvent,
   verifiedNecromancyJudgementFrameForEvent,
-  verifiedProdigalHealerCostFrameForEvent,
   verifiedStauchnessCostFrameForEvent,
 } from "./presentation/proofs/hero-skill-proofs";
 import type { VerifiedNecromancyJudgementFrameProof } from "./presentation/proofs/hero-skill-proofs";
 import {
   publicSerpentSpearAttackFrame,
-  verifiedFrostSwordEffectFrameForEvent,
-  verifiedGreenDragonBladeEffectFrameForEvent,
-  verifiedKirinBowEffectFrameForEvent,
   verifiedRockCleavingAxeCostFrameForEvent,
   verifiedSerpentSpearAttackFrameForEvent,
-  verifiedYinYangSwordsEffectFrameForEvent,
 } from "./presentation/proofs/equipment-proofs";
 export { verifiedStauchnessCostFrameForEvent };
 export { verifiedRockCleavingAxeCostFrameForEvent };
@@ -134,7 +120,7 @@ import { isOrdinaryTurnActionAuthorized, type OrdinaryTurnAction } from "../game
 import { derivePrivateResponseGuidance } from "../game/private-response-guidance.ts";
 import { latestPublicMessages } from "../game/messages.js";
 import type { PresentationSnapshot, PresentationSnapshotDiaoChanSkillNotice, PresentationSnapshotPublicCardEffect } from "../game/presentation-snapshot";
-import type { PresentationAttackDodgeResponse, PresentationAttackHitSettlementProof } from "../game/presentation-v2";
+import type { PresentationAttackDodgeResponse } from "../game/presentation-v2";
 import type { PublicPresentationEvent } from "../game/presentation-semantics";
 import { attackDodgeResponseProofKey, type AttackDodgeResponseRootIdentity } from "../game/attack-dodge-response-selection";
 import { attackDodgePublicActionEvents, attackHitSettlementSupersessionReason, parseRetiredAttackDodgeCompositionSnapshot, persistRetiredAttackDodgeComposition, retiredAttackDodgeCompositionServerSnapshot, retiredAttackDodgeCompositionStorageSnapshot, subscribeRetiredAttackDodgeComposition, type AttackDodgeSettlementHoldIdentity, type AttackHitSettlementHoldIdentity } from "../game/attack-dodge-settlement-lifecycle";
@@ -160,6 +146,14 @@ import { CardAcquisitionSettlementResultLayer, PublicSettlementCardResult } from
 import { privateStealParticipantScope, privateStealResultWasSeen } from "./presentation/lifecycle/private-acquisition-seen";
 import type { CardAcquisitionSettlementCandidate } from "./presentation/projection/acquisition-types";
 import { publicPlayCardFaceReferenceForFact } from "./presentation/projection/public-play-card-reference";
+import {
+  freshKirinBowEffectEventId,
+  projectPublicEffectFrameActions,
+  projectPublicEffectFrameCandidates,
+  projectRootSerpentSpearFrames,
+  projectSelectedActionEffectFrames,
+  projectSerpentSpearGroupResponseDisplayAction,
+} from "./presentation/projection/effect-frames";
 import { VerifiedPlayerCopy } from "./verified-player-copy";
 import { PublicStageLayoutProvider } from "./public-stage-layout-context";
 import { beginAttackDodgeUxTraceSession, exportAttackDodgeUxTrace, getAttackDodgeUxTraceId, getAttackDodgeUxTraceServerSnapshot, hasAttackDodgeUxTrace, isAttackDodgeUxTraceActive, recordAttackDodgeUxTrace, recordPublicGameRoomSnapshot, resumeAttackDodgeUxTraceSession, sanitizeAttackDodgeUxTraceData, stopAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "./attack-dodge-ux-trace";
@@ -170,9 +164,8 @@ import { canClearPublicJourneyOwnership, selectPublicAnnouncementCandidate, sele
 import { duelExchangeAttackNarration, selectDuelPublicStageOwner } from "../game/duel-public-stage-owner";
 import { isCommittedPublicEquipmentPlay, publicEquipmentArrivalCompletionMatches, publicEquipmentCardDisplayAction, routePublicEquipmentTransition } from "./public-equipment-transition";
 import { isM3JudgementTransitionEvent, publicCardRevealCompletionFromCommittedEvent, publicJudgementReplacementOwnsActiveTimer, publicJudgementReplacementRevealCompletion, publicJudgementTransitionMatches, publicJudgementTransitionSourceEventId, publicJudgementTransitionUsesCompletedPriorReveal, routePublicJudgementReveal, routePublicJudgementTransition, type PublicCardRevealCompletion } from "./public-judgement-transition";
-import { latestSerpentSpearGroupResponseEventId } from "../game/serpent-spear-group-response-routing";
 import { publicDiscardAnnouncement, routePublicDiscardTransition, type PublicDiscardTimelineEvent, type PublicDiscardTransitionRoute } from "./public-discard-transition";
-import { resolveCanonicalPublicDiscardPresentation, type CanonicalPublicDiscardEffectFrameSeed } from "./public-discard-presentation-owner";
+import { resolveCanonicalPublicDiscardPresentation } from "./public-discard-presentation-owner";
 import { normalizePublicDiscardSettlements, publicDiscardSettlementCopyForFacts, publicDiscardSettlementForMaterials, type CanonicalPublicDiscardSettlement, type PublicDiscardSettlementCopy } from "./public-discard-settlement";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-session/room-command-gateway";
 import { RoomSessionStore, useRoomSessionSelector } from "./room-session/room-session-store";
@@ -267,48 +260,6 @@ function canonicalPublicDiscardPresentationForMaterials(
     settlements: [presentation.settlement], eventId, physicalCardIds,
   });
   return matched === presentation.settlement ? presentation : null;
-}
-
-function canonicalPublicDiscardEffectFrameSeed(input: {
-  key: string;
-  effect: PresentationSnapshotPublicCardEffect;
-  ownerNamesById: Readonly<Record<string, string>>;
-  sourceId: string;
-  targetId: string | null;
-  cardLabel: string;
-  title: string;
-  motionScopeKey: string;
-  freshEventIds: readonly string[];
-  titlePresentation?: "compact-single-line";
-  showMaterialCount?: boolean;
-  preferredLaneTopOffset?: number;
-  suppressAnnouncement?: boolean;
-  relatedDamageSettlement?: NonNullable<PublicCardDisplayAction["settlement"]>;
-  motion?: PublicCardDisplayAction["motion"];
-  lustCostFrame?: PublicCardDisplayAction["lustCostFrame"];
-  interactionId?: string;
-  rootFrameId?: string;
-}): CanonicalPublicDiscardEffectFrameSeed {
-  return {
-    effect: input.effect,
-    key: input.key,
-    sourceId: input.sourceId,
-    targetId: input.targetId,
-    cardLabel: input.cardLabel,
-    visualTitle: input.title,
-    motionScopeKey: input.motionScopeKey,
-    freshEventIds: input.freshEventIds,
-    ownerNamesById: input.ownerNamesById,
-    ...(input.interactionId ?? input.effect.interactionId ? { interactionId: input.interactionId ?? input.effect.interactionId } : {}),
-    ...(input.rootFrameId ?? input.effect.rootFrameId ? { rootFrameId: input.rootFrameId ?? input.effect.rootFrameId } : {}),
-    ...(input.titlePresentation ? { titlePresentation: input.titlePresentation } : {}),
-    ...(input.showMaterialCount !== undefined ? { showMaterialCount: input.showMaterialCount } : {}),
-    ...(input.preferredLaneTopOffset !== undefined ? { preferredLaneTopOffset: input.preferredLaneTopOffset } : {}),
-    ...(input.suppressAnnouncement ? { suppressAnnouncement: true } : {}),
-    ...(input.relatedDamageSettlement ? { relatedDamageSettlement: input.relatedDamageSettlement } : {}),
-    ...(input.motion ? { motion: input.motion } : {}),
-    ...(input.lustCostFrame ? { lustCostFrame: input.lustCostFrame } : {}),
-  };
 }
 
 type NormalDrawPresentationState = {
@@ -507,66 +458,6 @@ function publicJudgementCursorForH4(timeline: readonly GameEvent[], eventId?: st
   if (!eventId) return null;
   return { eventId, order: publicSequenceForEvent(timeline, eventId) };
 }
-
-type KirinBowAttackHitCandidate = {
-  action: PresentationAttackHitSettlementProof & { eventId: string };
-  exiting: boolean;
-} | null;
-
-function kirinBowEffectFrameActions(
-  candidate: VerifiedKirinBowEffectFrameProof | null,
-  snapshot: PresentationSnapshot | null | undefined,
-  players: readonly Player[],
-  roomCode: string,
-  seenEventIds: ReadonlySet<string>,
-  attackHit: KirinBowAttackHitCandidate,
-): { effectSeed: CanonicalPublicDiscardEffectFrameSeed | null; damageSeed: CanonicalPublicDiscardEffectFrameSeed | null } {
-  if (!candidate) return { effectSeed: null, damageSeed: null };
-
-  const effectFact = uniquePublicH4Facts([
-    ...(snapshot?.publicEventFacts ?? []),
-    ...(snapshot?.retainedPublicEventFacts ?? []),
-  ]).find((fact) => fact.eventId === candidate.effect.eventId
-    && fact.category === "EFFECT_APPLIED"
-    && fact.rootEventId === candidate.effect.rootEventId
-    && fact.resolutionId === candidate.effect.rootResolutionId);
-  const effectSeed = canonicalPublicDiscardEffectFrameSeed({
-    key: ["kirin-bow-effect", candidate.effectEvent.id].join(":"),
-    effect: candidate.effect,
-    ownerNamesById: Object.fromEntries(players.map((player) => [player.id, player.name])),
-    sourceId: candidate.activationOwner.id,
-    targetId: candidate.materialOwner.id,
-    cardLabel: "KIRIN BOW · DISCARD",
-    title: "KIRIN BOW · DISCARD",
-    titlePresentation: "compact-single-line",
-    showMaterialCount: false,
-    interactionId: candidate.effect.interactionId ?? effectFact?.identity.interactionId,
-    rootFrameId: candidate.effect.rootFrameId ?? effectFact?.identity.rootFrameId,
-    motionScopeKey: [roomCode, "kirin_bow_damage_about_to_apply", candidate.effectEvent.id].join(":"),
-    freshEventIds: seenEventIds.has(candidate.effectEvent.id) ? [] : [candidate.effectEvent.id],
-  });
-  const hit = attackHit?.action;
-  if (!hit || hit.outcome !== "ATTACK_DAMAGE_APPLIED"
-    || candidate.effect.rootEventId !== hit.rootEventId || candidate.effect.rootResolutionId !== hit.rootResolutionId
-    || candidate.effect.activationOwnerId !== hit.sourceId || candidate.effect.targetId !== hit.targetId) {
-    return { effectSeed, damageSeed: null };
-  }
-  return {
-    effectSeed,
-    damageSeed: {
-      ...effectSeed,
-      relatedDamageSettlement: { eventId: hit.eventId, outcome: hit.outcome, exiting: attackHit.exiting },
-    },
-  };
-}
-
-function freshKirinBowEffectEventId(action: PublicCardDisplayAction | null | undefined): string | undefined {
-  const effectFrame = action?.publicCardEffectFrame;
-  return effectFrame?.effectId === "kirin_bow_damage_about_to_apply"
-    && action.motion?.freshEventIds.includes(effectFrame.eventId) ? effectFrame.eventId : undefined;
-}
-
-
 
 type LocalTargetPreviewPresentation = { id: string; name: string; hero: Hero | null; hp: number | null; maxHp: number | null };
 type LocalTargetPreviewSubmission = { targetId: string; presentationKey: string; actionRevision: string; currentActionKey: string };
@@ -5889,139 +5780,32 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const rootActionEvents = rootAction ? room.timeline.filter((event) => event.id === rootAction.rootEventId) : [];
   const rootActionEvent = rootAction ? rootActionEvents.length === 1 ? rootActionEvents[0] : null
     : oathSimultaneousRootCandidate?.rootEvent ?? bumperHarvestRootCandidate?.rootEvent ?? halberdOrderedRootCandidate?.rootEvent ?? groupTargetBranchCandidate?.rootEvent ?? skillEffectActionCandidate?.rootEvent ?? skillEffectSettlementCandidate?.rootEvent ?? dismantleSettlementCandidate?.rootEvent ?? stealSettlementCandidate?.rootEvent ?? attackHitSettlementCandidate?.rootEvent ?? duelExchangeDisplayCandidate?.rootEvent ?? attackDodgeDisplayCandidate?.rootEvent ?? singleTargetNegationProofCandidate?.rootEvent ?? groupSettlementCandidate?.rootEvent ?? null;
-  const rootActionSerpentSpearProof = rootAction?.action === "ATTACK"
-    && "conversionId" in rootAction && rootAction.conversionId === "serpent_spear_attack"
-    ? verifiedSerpentSpearAttackFrameForEvent(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      room.players,
-      rootAction.rootEventId,
-    )
-    : null;
-  const rootActionMatchesSerpentSpearProof = Boolean(rootActionSerpentSpearProof && rootAction?.action === "ATTACK"
-    && "conversionId" in rootAction && rootAction.conversionId === "serpent_spear_attack"
-    && (rootAction.physicalActorId ?? rootAction.sourceId) === rootActionSerpentSpearProof.owner.id
-    && rootAction.targetId === rootActionSerpentSpearProof.target?.id
-    && rootAction.materialCardIds.length === 2
-    && rootAction.materialCardIds.every((cardId, index) => cardId === rootActionSerpentSpearProof?.sourceCards[index]?.id));
-  const rootActionAmbushmentProof = rootAction?.action === "STRATAGEM" && rootAction.cardKind === "Dismantle"
-    && rootActionEvent?.type === "card"
-    ? verifiedAmbushmentConversionFrameForEvent(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      room.players,
-      rootAction.rootEventId,
-      rootActionEvent.card.id,
-    )
-    : null;
-  const rootActionCaptivatingProof = rootAction?.action === "STRATAGEM" && rootAction.cardKind === "Overindulgence"
-    && rootActionEvent?.type === "card"
-    ? verifiedCaptivatingConversionFrameForEvent(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      room.players,
-      rootAction.rootEventId,
-      rootActionEvent.card.id,
-    )
-    : null;
-  const rootActionMatchesAmbushmentProof = Boolean(rootActionAmbushmentProof
-    && rootActionAmbushmentProof.owner.id === rootAction?.sourceId
-    && rootActionAmbushmentProof.target.id === rootAction?.targetId);
-  const rootActionMatchesCaptivatingProof = Boolean(rootActionCaptivatingProof
-    && rootActionCaptivatingProof.owner.id === rootAction?.sourceId
-    && rootActionCaptivatingProof.target.id === rootAction?.targetId);
-  const rootActionSerpentSpearFrame = rootActionMatchesSerpentSpearProof && rootActionSerpentSpearProof
-    ? publicSerpentSpearAttackFrame(rootActionSerpentSpearProof, room.players)
-    : null;
-  const attackDodgeSerpentSpearProof = attackDodgeDisplayCandidate?.rootEvent.type === "cards"
-    ? verifiedSerpentSpearAttackFrameForEvent(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      room.players,
-      attackDodgeDisplayCandidate.rootEvent.id,
-    )
-    : null;
-  const attackDodgeMatchesSerpentSpearProof = Boolean(attackDodgeSerpentSpearProof && attackDodgeDisplayCandidate
-    && attackDodgeSerpentSpearProof.owner.id === attackDodgeDisplayCandidate.proof.rootSourceId
-    && attackDodgeSerpentSpearProof.target?.id === attackDodgeDisplayCandidate.proof.targetId);
-  const attackDodgeSerpentSpearFrame = attackDodgeMatchesSerpentSpearProof && attackDodgeSerpentSpearProof
-    ? publicSerpentSpearAttackFrame(attackDodgeSerpentSpearProof, room.players)
-    : null;
-  const attackHitSerpentSpearFrame = attackHitSettlementCandidate?.serpentSpearProof
-    ? publicSerpentSpearAttackFrame(attackHitSettlementCandidate.serpentSpearProof, room.players)
-    : null;
-  const serpentSpearGroupResponseDisplayAction: PublicCardDisplayAction | null = (() => {
-    const group = room.presentationV2?.groupResolution;
-    if (!group || group.semantics !== "PROVEN" || group.cardKind !== "BarbarianInvasion"
-      || !group.interactionId || !group.groupFrameId || !group.rootCardProof
-      || group.rootCardProof.semantics !== "PROVEN" || group.rootCardProof.cardKind !== "BarbarianInvasion"
-      || group.rootCardProof.interactionId !== group.interactionId || group.rootCardProof.groupFrameId !== group.groupFrameId) return null;
-    const candidates = room.presentationSnapshot?.publicCardEffects.filter((effect) => effect.effectId === "serpent_spear_attack"
-      && effect.attackContext?.kind === "GROUP_RESPONSE"
-      && effect.attackContext.groupCardKind === "BarbarianInvasion"
-      && effect.rootEventId === group.rootCardProof?.rootEventId
-      && effect.rootResolutionId === group.rootCardProof?.rootEventResolutionId
-      && effect.interactionId === group.interactionId && effect.rootFrameId === group.groupFrameId
-      && effect.attackContext.rootEventId === group.rootCardProof?.rootEventId
-      && effect.attackContext.rootResolutionId === group.rootCardProof?.rootEventResolutionId
-      && effect.attackContext.interactionId === group.interactionId
-      && effect.attackContext.rootFrameId === group.groupFrameId
-      && effect.attackContext.participantIds.length === group.targetIds.length
-      && effect.attackContext.participantIds.every((id, index) => id === group.targetIds[index])) ?? [];
-    const latestResponseEventId = latestSerpentSpearGroupResponseEventId(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      {
-        interactionId: group.interactionId,
-        groupFrameId: group.groupFrameId,
-        rootEventId: group.rootCardProof.rootEventId,
-        rootResolutionId: group.rootCardProof.rootEventResolutionId,
-        participantIds: group.targetIds,
-      },
-    );
-    const candidate = candidates.find((effect) => effect.eventId === latestResponseEventId) ?? null;
-    const proof = candidate
-      ? verifiedSerpentSpearAttackFrameForEvent(room.timeline, room.presentationSnapshot?.publicCardEffects ?? [], room.players, candidate.eventId)
-      : null;
-    if (!proof || proof.effect.attackContext?.kind !== "GROUP_RESPONSE"
-      || proof.semanticActor.id !== proof.effect.targetId
-      || !group.targetIds.includes(proof.semanticActor.id)
-      || !group.participantProgress?.some((participant) => participant.playerId === proof.semanticActor.id)
-      || proof.effect.attackContext.rootEventId !== group.rootCardProof.rootEventId
-      || proof.effect.attackContext.rootResolutionId !== group.rootCardProof.rootEventResolutionId
-      || proof.effect.attackContext.interactionId !== group.interactionId
-      || proof.effect.attackContext.rootFrameId !== group.groupFrameId
-      || proof.effect.attackContext.participantOrdinal !== group.targetIds.indexOf(proof.semanticActor.id) + 1) return null;
-    const event = proof.conversionEvent;
-    if (room.timeline.some((later) => later.presentation !== false && !later.privateToPlayerId
-      && (later.type === "card" || later.type === "cards")
-      && ["play", "equip", "activate"].includes(later.action)
-      && (later.publicSequence ?? -1) > (event.publicSequence ?? -1))) return null;
-    const frame = publicSerpentSpearAttackFrame(proof, room.players);
-    if (!frame) return null;
-    return {
-      key: ["serpent-spear-group-response", group.interactionId, group.groupFrameId, event.id].join(":"),
-      interactionId: group.interactionId,
-      rootFrameId: group.groupFrameId,
-      rootEventId: event.id,
-      sourceId: proof.owner.id,
-      targetId: null,
-      cardFace: proof.sourceCards[0],
-      cardKind: "Attack",
-      cardLabel: "SERPENT SPEAR · AS ATTACK",
-      ariaLabel: frame.accessibleLabel,
-      publicNotice: frame.publicNotice,
-      publicNoticeSegments: frame.publicNoticeSegments,
-      publicNoticeCompact: frame.publicNoticeCompact,
-      publicNoticeEventId: event.id,
-      publicCardEffectFrame: frame.frame,
-      motion: {
-        type: "single-target",
-        scopeKey: [room.code, "serpent-spear-group-response", group.interactionId, group.groupFrameId, event.id].join(":"),
-        freshEventIds: publicCardJourneySeenEventIds.has(event.id) ? [] : [event.id],
-      },
-    };
-  })();
+  const serpentSpearFrameProjection = projectRootSerpentSpearFrames({
+    rootAction: rootAction ?? null,
+    rootActionEvent: rootActionEvent ?? null,
+    attackDodgeCandidate: attackDodgeDisplayCandidate,
+    attackHitSerpentSpearProof: attackHitSettlementCandidate?.serpentSpearProof ?? null,
+    timeline: room.timeline,
+    effects: room.presentationSnapshot?.publicCardEffects ?? [],
+    players: room.players,
+  });
+  const {
+    rootActionSerpentSpearProof,
+    rootActionMatchesAmbushmentProof,
+    rootActionMatchesCaptivatingProof,
+    rootActionSerpentSpearFrame,
+    attackDodgeSerpentSpearProof,
+    attackDodgeSerpentSpearFrame,
+    attackHitSerpentSpearFrame,
+  } = serpentSpearFrameProjection;
+  const serpentSpearGroupResponseDisplayAction = projectSerpentSpearGroupResponseDisplayAction({
+    group: room.presentationV2?.groupResolution ?? null,
+    timeline: room.timeline,
+    effects: room.presentationSnapshot?.publicCardEffects ?? [],
+    players: room.players,
+    roomCode: room.code,
+    seenEventIds: publicCardJourneySeenEventIds,
+  });
   const rootActionCardFace = rootActionSerpentSpearFrame && rootActionSerpentSpearProof
     ? rootActionSerpentSpearProof.sourceCards[0]
     : rootAction && rootActionEvent?.type === "card"
@@ -6276,58 +6060,15 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       && activePublicNegationRead.action.rootEventId === duelNegationProofCandidate.rootEvent.id
       && activePublicNegationRead.phase === "exiting" && activeNegationReadSettled),
   });
-  const lustCostFrameCandidate = (() => {
-    const notices = room.presentationSnapshot?.diaoChanSkillNotices ?? [];
-    const settledRoots = new Set(notices.filter((notice) => notice.effectId === "diao_chan_lust" && notice.notice === "DUEL_RESULT")
-      .map((notice) => notice.rootEventId));
-    const unsettledActivations = notices.filter((notice) => notice.effectId === "diao_chan_lust"
-      && notice.notice === "ACTIVATION" && !settledRoots.has(notice.eventId));
-    const proved = unsettledActivations.flatMap((notice) => {
-      const frame = verifiedLustCostFrameForEvent(room.timeline, notices,
-        room.presentationSnapshot?.publicCardEffects ?? [], room.players, notice.eventId);
-      return frame ? [frame] : [];
-    });
-    if (proved.length !== 1) return null;
-    const frame = proved[0];
-    const activeLust = room.pendingDuel?.lust;
-    if (room.pendingDuel && (!activeLust || activeLust.rootEventId !== frame.activation.eventId)) return null;
-    return frame;
-  })();
-  const publicDiscardOwnerNames = Object.fromEntries(room.players.map((player) => [player.id, player.name]));
-  const lustCostFrameSeed = lustCostFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["lust-cost", lustCostFrameCandidate.activation.eventId, lustCostFrameCandidate.costEvent.id].join(":"),
-      effect: lustCostFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: lustCostFrameCandidate.activation.sourceId, targetId: null,
-      cardLabel: "LUST COST", title: "LUST",
-      motionScopeKey: [room.code, lustCostFrameCandidate.activation.eventId, lustCostFrameCandidate.costEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(lustCostFrameCandidate.costEvent.id)
-        ? [] : [lustCostFrameCandidate.costEvent.id],
-      motion: {
-        type: "lust-cost",
-        scopeKey: [room.code, lustCostFrameCandidate.activation.eventId, lustCostFrameCandidate.costEvent.id].join(":"),
-        freshEventIds: publicCardJourneySeenEventIds.has(lustCostFrameCandidate.costEvent.id)
-          ? [] : [lustCostFrameCandidate.costEvent.id],
-      },
-      lustCostFrame: {
-        activationEventId: lustCostFrameCandidate.activation.eventId,
-        title: "LUST",
-        message: lustDuelOrderMessage(lustCostFrameCandidate.firstParticipant, lustCostFrameCandidate.secondParticipant, lustCostFrameCandidate.firstActor),
-        accessibleMessage: lustDuelOrderAccessibleMessage(lustCostFrameCandidate.firstParticipant, lustCostFrameCandidate.secondParticipant, lustCostFrameCandidate.firstActor),
-        compactMessage: compactLustDuelOrderMessage(lustCostFrameCandidate.firstParticipant, lustCostFrameCandidate.secondParticipant, lustCostFrameCandidate.firstActor) ?? undefined,
-      },
-    })
-    : null;
-  const prodigalHealerCostFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "hua_tuo_prodigal_healer"
-      && effect.effectClass === "COST")
-      .flatMap((effect) => {
-        const frame = verifiedProdigalHealerCostFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.costEvent) - room.timeline.indexOf(left.costEvent))[0] ?? null;
-  })();
+  const publicEffectFrameCandidates = projectPublicEffectFrameCandidates({
+    timeline: room.timeline,
+    effects: room.presentationSnapshot?.publicCardEffects ?? [],
+    players: room.players,
+    diaoChanSkillNotices: room.presentationSnapshot?.diaoChanSkillNotices ?? [],
+    hasPendingDuel: Boolean(room.pendingDuel),
+    pendingLustRootEventId: room.pendingDuel?.lust?.rootEventId ?? null,
+  });
+  const prodigalHealerCostFrameCandidate = publicEffectFrameCandidates.prodigalHealerCostFrameCandidate;
   const prodigalHealerAnnouncementLifecycle = prodigalHealerCostFrameCandidate
     ? publicHeroCostAnnouncementLifecycle({
       roomCode: room.code,
@@ -6345,304 +6086,20 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     if (!supersededProdigalHealerEventId) return;
     markProdigalHealerFrameRead(supersededProdigalHealerEventId);
   }, [markProdigalHealerFrameRead, supersededProdigalHealerEventId]);
-  const prodigalHealerCostFrameSeed = prodigalHealerCostFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["prodigal-healer-cost", prodigalHealerCostFrameCandidate.costEvent.id].join(":"),
-      effect: prodigalHealerCostFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: prodigalHealerCostFrameCandidate.owner.id, targetId: prodigalHealerCostFrameCandidate.target.id,
-      cardLabel: "PRODIGAL HEALER COST", title: "PRODIGAL HEALER",
-      motionScopeKey: [room.code, "hua_tuo_prodigal_healer", prodigalHealerCostFrameCandidate.costEvent.id].join(":"),
-      freshEventIds: retiredProdigalHealerFrameEventIds.has(prodigalHealerCostFrameCandidate.costEvent.id)
-        ? [] : [prodigalHealerCostFrameCandidate.costEvent.id],
-      suppressAnnouncement: prodigalHealerAnnouncementLifecycle.status !== "active",
-    })
-    : null;
-  const divineWisdomCostFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "lady_gan_divine_wisdom"
-      && effect.effectClass === "COST")
-      .flatMap((effect) => {
-        const frame = verifiedDivineWisdomCostFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.costEvent) - room.timeline.indexOf(left.costEvent))[0] ?? null;
-  })();
-  const divineWisdomCostFrameSeed = divineWisdomCostFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["divine-wisdom-cost", divineWisdomCostFrameCandidate.costEvent.id].join(":"),
-      effect: divineWisdomCostFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: divineWisdomCostFrameCandidate.owner.id, targetId: null,
-      cardLabel: "DIVINE WISDOM COST", title: "DIVINE WISDOM",
-      motionScopeKey: [room.code, "lady_gan_divine_wisdom", divineWisdomCostFrameCandidate.costEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(divineWisdomCostFrameCandidate.costEvent.id)
-        ? [] : [divineWisdomCostFrameCandidate.costEvent.id],
-    })
-    : null;
-  const dauntlessCostFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "yue_jin_dauntless"
-      && effect.effectClass === "COST")
-      .flatMap((effect) => {
-        const frame = verifiedDauntlessCostFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.costEvent) - room.timeline.indexOf(left.costEvent))[0] ?? null;
-  })();
-  const dauntlessCostFrameSeed = dauntlessCostFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["dauntless-cost", dauntlessCostFrameCandidate.costEvent.id].join(":"),
-      effect: dauntlessCostFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: dauntlessCostFrameCandidate.owner.id, targetId: dauntlessCostFrameCandidate.target.id,
-      cardLabel: "DAUNTLESS COST", title: "DAUNTLESS",
-      motionScopeKey: [room.code, "yue_jin_dauntless", dauntlessCostFrameCandidate.costEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(dauntlessCostFrameCandidate.costEvent.id)
-        ? [] : [dauntlessCostFrameCandidate.costEvent.id],
-    })
-    : null;
-  const dauntlessEquipmentEffectFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "yue_jin_dauntless"
-      && effect.effectClass === "EFFECT")
-      .flatMap((effect) => {
-        const frame = verifiedDauntlessEquipmentEffectFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.effectEvent) - room.timeline.indexOf(left.effectEvent))[0] ?? null;
-  })();
-  const dauntlessEquipmentEffectFrameSeed = dauntlessEquipmentEffectFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["dauntless-equipment-effect", dauntlessEquipmentEffectFrameCandidate.effectEvent.id].join(":"),
-      effect: dauntlessEquipmentEffectFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: dauntlessEquipmentEffectFrameCandidate.materialOwner.id, targetId: null,
-      cardLabel: "DAUNTLESS · EQUIPMENT EFFECT", title: "DAUNTLESS · EQUIPMENT EFFECT",
-      motionScopeKey: [room.code, "yue_jin_dauntless-equipment-effect", dauntlessEquipmentEffectFrameCandidate.effectEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(dauntlessEquipmentEffectFrameCandidate.effectEvent.id)
-        ? [] : [dauntlessEquipmentEffectFrameCandidate.effectEvent.id],
-    })
-    : null;
-  const betrothmentCostFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "sun_shangxiang_betrothment"
-      && effect.effectClass === "COST")
-      .flatMap((effect) => {
-        const frame = verifiedBetrothmentCostFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.costEvent) - room.timeline.indexOf(left.costEvent))[0] ?? null;
-  })();
-  const betrothmentCostFrameSeed = betrothmentCostFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["betrothment-cost", betrothmentCostFrameCandidate.costEvent.id].join(":"),
-      effect: betrothmentCostFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: betrothmentCostFrameCandidate.owner.id, targetId: betrothmentCostFrameCandidate.target.id,
-      cardLabel: "BETROTHMENT COST", title: "BETROTHMENT",
-      motionScopeKey: [room.code, "sun_shangxiang_betrothment", betrothmentCostFrameCandidate.costEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(betrothmentCostFrameCandidate.costEvent.id)
-        ? [] : [betrothmentCostFrameCandidate.costEvent.id],
-    })
-    : null;
-  const equilibriumCostFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "sun_quan_zhiheng"
-      && effect.effectClass === "COST")
-      .flatMap((effect) => {
-        const frame = verifiedEquilibriumCostFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.costEvent) - room.timeline.indexOf(left.costEvent))[0] ?? null;
-  })();
-  const equilibriumCostFrameSeed = equilibriumCostFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["equilibrium-cost", equilibriumCostFrameCandidate.costEvent.id].join(":"),
-      effect: equilibriumCostFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: equilibriumCostFrameCandidate.owner.id, targetId: null,
-      cardLabel: "EQUILIBRIUM COST", title: "EQUILIBRIUM",
-      motionScopeKey: [room.code, "sun_quan_zhiheng", equilibriumCostFrameCandidate.costEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(equilibriumCostFrameCandidate.costEvent.id)
-        ? [] : [equilibriumCostFrameCandidate.costEvent.id],
-    })
-    : null;
-  const firstAidConversionFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "hua_tuo_first_aid")
-      .flatMap((effect) => {
-        const frame = verifiedFirstAidConversionFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.conversionEvent) - room.timeline.indexOf(left.conversionEvent))[0] ?? null;
-  })();
-  const firstAidConversionFrameAction: PublicCardDisplayAction | null = firstAidConversionFrameCandidate ? {
-    key: ["first-aid-conversion", firstAidConversionFrameCandidate.conversionEvent.id].join(":"),
-    rootEventId: firstAidConversionFrameCandidate.conversionEvent.id,
-    sourceId: firstAidConversionFrameCandidate.owner.id,
-    targetId: firstAidConversionFrameCandidate.target.id,
-    cardKind: "Peach",
-    cardFace: firstAidConversionFrameCandidate.sourceCard,
-    cardLabel: "FIRST AID · AS PEACH",
-    ariaLabel: `${firstAidConversionFrameCandidate.owner.name} used First Aid to play ${publicH4CardFaceReference(firstAidConversionFrameCandidate.sourceCard, "a card")} as ${PUBLIC_H4_CARD_KIND_REFERENCES.Peach} for ${firstAidConversionFrameCandidate.target.name}'s Dying response.`,
-    publicNotice: `${firstAidConversionFrameCandidate.owner.name} used First Aid to play ${publicH4CardFaceReference(firstAidConversionFrameCandidate.sourceCard, "a card")} AS ${PUBLIC_H4_CARD_KIND_REFERENCES.Peach} for ${firstAidConversionFrameCandidate.target.name}.`,
-    publicNoticeCompact: `First Aid: ${firstAidConversionFrameCandidate.owner.name} used ${publicH4CardFaceReference(firstAidConversionFrameCandidate.sourceCard, "a card")} AS ${PUBLIC_H4_CARD_KIND_REFERENCES.Peach} for ${firstAidConversionFrameCandidate.target.name}.`,
-    motion: {
-      type: "single-target",
-      scopeKey: [room.code, "hua_tuo_first_aid", firstAidConversionFrameCandidate.conversionEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(firstAidConversionFrameCandidate.conversionEvent.id)
-        ? [] : [firstAidConversionFrameCandidate.conversionEvent.id],
-    },
-    publicCardEffectFrame: createPublicCardEffectFrameView(firstAidConversionFrameCandidate.effect, {
-      title: "FIRST AID · AS PEACH",
-      titleParts: { skillName: "FIRST AID", effectLabel: "AS PEACH" },
-      accessibleLabel: `${firstAidConversionFrameCandidate.owner.name} used First Aid. ${publicH4CardFaceReference(firstAidConversionFrameCandidate.sourceCard, "a card")} was played as ${PUBLIC_H4_CARD_KIND_REFERENCES.Peach} for ${firstAidConversionFrameCandidate.target.name}'s Dying response.`,
-      activationOwnerName: firstAidConversionFrameCandidate.owner.name,
-      ownerNamesById: Object.fromEntries(room.players.map((player) => [player.id, player.name])),
-    }) ?? undefined,
-  } : null;
-  const stauchnessCostFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "xiahou_dun_ganglie"
-      && effect.effectClass === "COST")
-      .flatMap((effect) => {
-        const frame = verifiedStauchnessCostFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.costEvent) - room.timeline.indexOf(left.costEvent))[0] ?? null;
-  })();
-  const stauchnessCostFrameSeed = stauchnessCostFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["stauchness-cost", stauchnessCostFrameCandidate.costEvent.id].join(":"),
-      effect: stauchnessCostFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: stauchnessCostFrameCandidate.activationOwner.id, targetId: stauchnessCostFrameCandidate.materialOwner.id,
-      cardLabel: "STAUCHNESS · TWO HAND CARDS", title: "STAUCHNESS",
-      motionScopeKey: [room.code, "xiahou_dun_ganglie", stauchnessCostFrameCandidate.costEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(stauchnessCostFrameCandidate.costEvent.id)
-        ? [] : [stauchnessCostFrameCandidate.costEvent.id],
-    })
-    : null;
-  const rockCleavingAxeCostFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "rock_cleaving_axe_attack_dodged"
-      && effect.effectClass === "COST")
-      .flatMap((effect) => {
-        const frame = verifiedRockCleavingAxeCostFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.costEvent) - room.timeline.indexOf(left.costEvent))[0] ?? null;
-  })();
-  const rockCleavingAxeCostFrameSeed = rockCleavingAxeCostFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["rock-cleaving-axe-cost", rockCleavingAxeCostFrameCandidate.costEvent.id].join(":"),
-      effect: rockCleavingAxeCostFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: rockCleavingAxeCostFrameCandidate.activationOwner.id, targetId: rockCleavingAxeCostFrameCandidate.target.id,
-      cardLabel: "ROCK CLEAVING AXE · TWO CARD COST", title: "ROCK CLEAVING AXE · FORCE HIT",
-      motionScopeKey: [room.code, "rock_cleaving_axe_attack_dodged", rockCleavingAxeCostFrameCandidate.costEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(rockCleavingAxeCostFrameCandidate.costEvent.id)
-        ? [] : [rockCleavingAxeCostFrameCandidate.costEvent.id],
-    })
-    : null;
-  const kirinBowEffectFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "kirin_bow_damage_about_to_apply"
-      && effect.effectClass === "EFFECT")
-      .flatMap((effect) => {
-        const frame = verifiedKirinBowEffectFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.effectEvent) - room.timeline.indexOf(left.effectEvent))[0] ?? null;
-  })();
-  const { effectSeed: kirinBowEffectFrameSeed, damageSeed: kirinBowDamageFrameSeed } = kirinBowEffectFrameActions(
-    kirinBowEffectFrameCandidate,
-    room.presentationSnapshot,
-    room.players,
-    room.code,
-    publicCardJourneySeenEventIds,
-    attackHitSettlementCandidate,
-  );
-  const frostSwordEffectFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "frost_sword_damage_about_to_apply"
-      && effect.effectClass === "EFFECT")
-      .flatMap((effect) => {
-        const frame = verifiedFrostSwordEffectFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.effectEvent) - room.timeline.indexOf(left.effectEvent))[0] ?? null;
-  })();
-  const frostSwordEffectFrameSeed = frostSwordEffectFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["frost-sword-effect", frostSwordEffectFrameCandidate.effectEvent.id].join(":"),
-      effect: frostSwordEffectFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: frostSwordEffectFrameCandidate.materialOwner.id, targetId: null,
-      cardLabel: "FROST SWORD · DISCARD", title: "FROST SWORD · DISCARD",
-      titlePresentation: "compact-single-line", showMaterialCount: false, preferredLaneTopOffset: 8,
-      motionScopeKey: [room.code, "frost_sword_damage_about_to_apply", frostSwordEffectFrameCandidate.effectEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(frostSwordEffectFrameCandidate.effectEvent.id)
-        ? [] : [frostSwordEffectFrameCandidate.effectEvent.id],
-    })
-    : null;
-  const yinYangSwordsEffectFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "yin_yang_swords_attack_targeted"
-      && effect.effectClass === "EFFECT")
-      .flatMap((effect) => {
-        const frame = verifiedYinYangSwordsEffectFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.effectEvent) - room.timeline.indexOf(left.effectEvent))[0] ?? null;
-  })();
-  const yinYangSwordsEffectFrameSeed = yinYangSwordsEffectFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["yin-yang-swords-effect", yinYangSwordsEffectFrameCandidate.effectEvent.id].join(":"),
-      effect: yinYangSwordsEffectFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: yinYangSwordsEffectFrameCandidate.materialOwner.id, targetId: null,
-      cardLabel: "YIN-YANG SWORDS · HAND DISCARD", title: "YIN-YANG SWORDS · TARGET DISCARD",
-      motionScopeKey: [room.code, "yin_yang_swords_attack_targeted", yinYangSwordsEffectFrameCandidate.effectEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(yinYangSwordsEffectFrameCandidate.effectEvent.id)
-        ? [] : [yinYangSwordsEffectFrameCandidate.effectEvent.id],
-    })
-    : null;
-  const greenDragonBladeEffectFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "green_dragon_blade_attack_dodged"
-      && effect.effectClass === "EFFECT")
-      .flatMap((effect) => {
-        const frame = verifiedGreenDragonBladeEffectFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.effectEvent) - room.timeline.indexOf(left.effectEvent))[0] ?? null;
-  })();
-  const greenDragonBladeEffectFrameAction: PublicCardDisplayAction | null = greenDragonBladeEffectFrameCandidate ? {
-    key: ["green-dragon-blade-follow-up", greenDragonBladeEffectFrameCandidate.effectEvent.id].join(":"),
-    rootEventId: greenDragonBladeEffectFrameCandidate.effectEvent.id,
-    sourceId: greenDragonBladeEffectFrameCandidate.activationOwner.id,
-    targetId: greenDragonBladeEffectFrameCandidate.target.id,
-    cardFace: greenDragonBladeEffectFrameCandidate.followUpAttack,
-    cardLabel: "GREEN DRAGON BLADE · FOLLOW-UP ATTACK",
-    ariaLabel: `${greenDragonBladeEffectFrameCandidate.activationOwner.name} used ${PUBLIC_H4_CARD_KIND_REFERENCES.GreenDragonBlade} after ${greenDragonBladeEffectFrameCandidate.target.name} dodged the original ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack}. The real ${publicH4CardFaceReference(greenDragonBladeEffectFrameCandidate.followUpAttack, "Attack")} is a new follow-up, not a cost, and keeps its ordinary ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} response.`,
-    publicNotice: `${greenDragonBladeEffectFrameCandidate.activationOwner.name} used ${PUBLIC_H4_CARD_KIND_REFERENCES.GreenDragonBlade} to play a new ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} on ${greenDragonBladeEffectFrameCandidate.target.name} after the original ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} was dodged.`,
-    publicNoticeCompact: `${PUBLIC_H4_CARD_KIND_REFERENCES.GreenDragonBlade}: ${greenDragonBladeEffectFrameCandidate.activationOwner.name} played a new ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} on ${greenDragonBladeEffectFrameCandidate.target.name}.`,
-    motion: {
-      type: "single-target",
-      scopeKey: [room.code, "green_dragon_blade_attack_dodged", greenDragonBladeEffectFrameCandidate.effectEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(greenDragonBladeEffectFrameCandidate.effectEvent.id)
-        ? [] : [greenDragonBladeEffectFrameCandidate.effectEvent.id],
-    },
-    publicCardEffectFrame: createPublicCardEffectFrameView(greenDragonBladeEffectFrameCandidate.effect, {
-      title: "GREEN DRAGON BLADE · FOLLOW-UP ATTACK",
-      accessibleLabel: `${greenDragonBladeEffectFrameCandidate.activationOwner.name} used ${PUBLIC_H4_CARD_KIND_REFERENCES.GreenDragonBlade} after ${greenDragonBladeEffectFrameCandidate.target.name} dodged the original ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack}. This is a new physical ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} card, not a weapon cost; it keeps its ordinary ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} response.`,
-      activationOwnerName: greenDragonBladeEffectFrameCandidate.activationOwner.name,
-      ownerNamesById: Object.fromEntries(room.players.map((player) => [player.id, player.name])),
-    }) ?? undefined,
-  } : null;
-  const canonicalDiscardEffectFrameSeeds = [
-    lustCostFrameSeed, prodigalHealerCostFrameSeed, divineWisdomCostFrameSeed, dauntlessCostFrameSeed,
-    dauntlessEquipmentEffectFrameSeed, betrothmentCostFrameSeed, equilibriumCostFrameSeed,
-    stauchnessCostFrameSeed, rockCleavingAxeCostFrameSeed, kirinBowDamageFrameSeed ?? kirinBowEffectFrameSeed,
-    frostSwordEffectFrameSeed, yinYangSwordsEffectFrameSeed,
-  ].filter((seed): seed is CanonicalPublicDiscardEffectFrameSeed => seed !== null
-    && !(seed.effect.eventId === prodigalHealerCostFrameCandidate?.costEvent.id
-      && prodigalHealerAnnouncementLifecycle.status === "superseded"));
-  const heroPublicCardEffectFrameActionCandidates = [
-    firstAidConversionFrameAction, necromancyJudgementFrame.action, greenDragonBladeEffectFrameAction,
-  ].filter((action): action is PublicCardDisplayAction => action !== null);
+  const publicEffectFrameActions = projectPublicEffectFrameActions({
+    candidates: publicEffectFrameCandidates,
+    roomCode: room.code,
+    players: room.players,
+    seenEventIds: publicCardJourneySeenEventIds,
+    retiredProdigalHealerEventIds: retiredProdigalHealerFrameEventIds,
+    prodigalAnnouncementSuppressed: prodigalHealerAnnouncementLifecycle.status !== "active",
+    prodigalAnnouncementSuperseded: prodigalHealerAnnouncementLifecycle.status === "superseded",
+    snapshot: room.presentationSnapshot,
+    attackHit: attackHitSettlementCandidate,
+    necromancyAction: necromancyJudgementFrame.action,
+  });
+  const canonicalDiscardEffectFrameSeeds = publicEffectFrameActions.canonicalDiscardEffectFrameSeeds;
+  const heroPublicCardEffectFrameActionCandidates = publicEffectFrameActions.heroPublicCardEffectFrameActionCandidates;
   const lustDuelPublicAction: PublicCardDisplayAction | null = lustDuelExchangeDisplayCandidate ? {
     key: ["lust-duel", lustDuelExchangeDisplayCandidate.exchange.interactionId,
       lustDuelExchangeDisplayCandidate.exchange.rootFrameId,
@@ -7359,141 +6816,19 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const selectedLustOrderOwnsActivityBand = Boolean(selectedPublicCardAction
     && (selectedPublicCardAction.motion?.type === "lust-cost" || selectedPublicCardAction.motion?.type === "lust-duel")
     && (publicActivityStatus.kind === "response"));
-  const attackConversionFrameCandidate = (() => {
-    if (!selectedPublicCardAction || selectedPublicCardAction.motion?.type !== "attack-dodge"
-      || selectedPublicCardAction.cardKind !== "Attack" || !selectedPublicCardAction.cardFace) return null;
-    const specs: readonly AttackConversionFrameSpec[] = [
-      { effectId: "guan_yu_red_card_attack", hero: "guan-yu", skillName: "God of War", title: "GOD OF WAR · AS ATTACK", titleParts: { skillName: "GOD OF WAR", effectLabel: "AS ATTACK" }, sourceKind: "RED_NON_ATTACK" },
-      { effectId: "zhao_yun_dodge_as_attack", hero: "zhao-yun", skillName: "Braveheart", title: "BRAVEHEART · DODGE AS ATTACK", titleParts: { skillName: "BRAVEHEART", effectLabel: "DODGE AS ATTACK" }, sourceKind: "DODGE" },
-    ];
-    const candidates = specs.flatMap((spec) => {
-      const proof = verifiedAttackConversionFrameForEvent(
-        room.timeline,
-        room.presentationSnapshot?.publicCardEffects ?? [],
-        room.players,
-        selectedPublicCardAction.rootEventId,
-        spec,
-      );
-      return proof && (selectedPublicCardAction.physicalActorId ?? selectedPublicCardAction.sourceId) === proof.owner.id
-        && selectedPublicCardAction.targetId === proof.target.id
-        && selectedPublicCardAction.cardFace.id === proof.sourceCard.id
-        ? [{ proof, spec }] : [];
-    });
-    if (candidates.length !== 1) return null;
-    const { proof, spec } = candidates[0];
-    const sourceCard = publicH4CardFaceReference(proof.sourceCard, "a card");
-    const publicNotice = `${proof.owner.name} used ${spec.skillName}: ${sourceCard} AS ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack}, targeting ${proof.conversionEvent.target}.`;
-    const accessibleLabel = `${proof.owner.name} used ${spec.skillName}. ${sourceCard} was played as ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} targeting ${proof.conversionEvent.target}.`;
-    const publicCardEffectFrame = createPublicCardEffectFrameView(proof.effect, {
-      title: spec.title,
-      titleParts: spec.titleParts,
-      accessibleLabel,
-      activationOwnerName: proof.owner.name,
-      ownerNamesById: Object.fromEntries(room.players.map((player) => [player.id, player.name])),
-    });
-    return publicCardEffectFrame ? { proof, spec, publicNotice, accessibleLabel, publicCardEffectFrame } : null;
-  })();
-  const ambushmentConversionFrameCandidate = (() => {
-    if (!selectedPublicCardAction || selectedPublicCardAction.cardKind !== "Dismantle" || !selectedPublicCardAction.cardFace) return null;
-    const proof = verifiedAmbushmentConversionFrameForEvent(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      room.players,
-      selectedPublicCardAction.rootEventId,
-      selectedPublicCardAction.cardFace.id,
-    );
-    if (!proof || selectedPublicCardAction.sourceId !== proof.owner.id
-      || selectedPublicCardAction.targetId !== proof.target.id) return null;
-    const sourceCard = publicH4CardFaceReference(proof.sourceCard, "a card");
-    const publicNotice = `${proof.owner.name} used Ambushment AS ${PUBLIC_H4_CARD_KIND_REFERENCES.Dismantle} on ${proof.target.name}.`;
-    const accessibleLabel = `${proof.owner.name} used Ambushment. ${sourceCard} was played as ${PUBLIC_H4_CARD_KIND_REFERENCES.Dismantle} targeting ${proof.target.name}.`;
-    const publicCardEffectFrame = createPublicCardEffectFrameView(proof.effect, {
-      title: "AMBUSHMENT · AS BURNING BRIDGES",
-      titleParts: { skillName: "AMBUSHMENT", effectLabel: "AS BURNING BRIDGES" },
-      accessibleLabel,
-      activationOwnerName: proof.owner.name,
-      ownerNamesById: Object.fromEntries(room.players.map((player) => [player.id, player.name])),
-    });
-    return publicCardEffectFrame ? { proof, publicNotice, accessibleLabel, publicCardEffectFrame } : null;
-  })();
-  const captivatingConversionFrameCandidate = (() => {
-    if (!selectedPublicCardAction || selectedPublicCardAction.cardKind !== "Overindulgence"
-      || !selectedPublicCardAction.cardFace) return null;
-    const proof = verifiedCaptivatingConversionFrameForEvent(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      room.players,
-      selectedPublicCardAction.rootEventId,
-      selectedPublicCardAction.cardFace.id,
-    );
-    if (!proof || selectedPublicCardAction.sourceId !== proof.owner.id
-      || selectedPublicCardAction.targetId !== proof.target.id) return null;
-    const sourceCard = publicH4CardFaceReference(proof.sourceCard, "a card");
-    const publicNotice = `${proof.owner.name} used Captivating: ${sourceCard} AS ${PUBLIC_H4_CARD_KIND_REFERENCES.Overindulgence} on ${proof.target.name}.`;
-    const accessibleLabel = `${proof.owner.name} used Captivating. ${sourceCard} was played as ${PUBLIC_H4_CARD_KIND_REFERENCES.Overindulgence} targeting ${proof.target.name}.`;
-    const publicCardEffectFrame = createPublicCardEffectFrameView(proof.effect, {
-      title: "CAPTIVATING · AS OVERINDULGENCE",
-      titleParts: { skillName: "CAPTIVATING", effectLabel: "AS OVERINDULGENCE" },
-      accessibleLabel,
-      activationOwnerName: proof.owner.name,
-      ownerNamesById: Object.fromEntries(room.players.map((player) => [player.id, player.name])),
-    });
-    return publicCardEffectFrame ? { proof, publicNotice, accessibleLabel, publicCardEffectFrame } : null;
-  })();
-  const braveheartDodgeResponseFrameCandidate = (() => {
-    const response = selectedPublicCardAction?.response;
-    if (!selectedPublicCardAction || selectedPublicCardAction.motion?.type !== "attack-dodge"
-      || !response?.cardFace) return null;
-    const proof = verifiedBraveheartDodgeResponseFrameForEvent(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      clientPresentation.attackDodgeResponses ?? [],
-      room.players,
-      selectedPublicCardAction.rootEventId,
-      response.eventId,
-      response.cardFace.id,
-    );
-    if (!proof || selectedPublicCardAction.sourceId !== proof.attackSource.id
-      || selectedPublicCardAction.targetId !== proof.target.id || response.actorId !== proof.owner.id) return null;
-    const sourceCard = publicH4CardFaceReference(proof.sourceCard, "a card");
-    const publicNotice = `${proof.owner.name} used Braveheart: ${sourceCard} AS ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} against ${proof.attackSource.name}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack}.`;
-    const accessibleLabel = `${proof.owner.name} used Braveheart. ${sourceCard} was played as ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} against ${proof.attackSource.name}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} on ${proof.target.name}.`;
-    const publicCardEffectFrame = createPublicCardEffectFrameView(proof.effect, {
-      title: "BRAVEHEART · ATTACK AS DODGE",
-      titleParts: { skillName: "BRAVEHEART", effectLabel: "ATTACK AS DODGE" },
-      accessibleLabel,
-      activationOwnerName: proof.owner.name,
-      ownerNamesById: Object.fromEntries(room.players.map((player) => [player.id, player.name])),
-    });
-    return publicCardEffectFrame ? { proof, publicNotice, accessibleLabel, publicCardEffectFrame } : null;
-  })();
-  const empressDowagerDodgeResponseFrameCandidate = (() => {
-    const response = selectedPublicCardAction?.response;
-    if (!selectedPublicCardAction || selectedPublicCardAction.motion?.type !== "attack-dodge"
-      || !response?.cardFace) return null;
-    const proof = verifiedEmpressDowagerDodgeResponseFrameForEvent(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      clientPresentation.attackDodgeResponses ?? [],
-      room.players,
-      selectedPublicCardAction.rootEventId,
-      response.eventId,
-      response.cardFace.id,
-    );
-    if (!proof || selectedPublicCardAction.sourceId !== proof.attackSource.id
-      || selectedPublicCardAction.targetId !== proof.target.id || response.actorId !== proof.owner.id) return null;
-    const sourceCard = publicH4CardFaceReference(proof.sourceCard, "a card");
-    const publicNotice = `${proof.owner.name} used Empress Dowager: ${sourceCard} AS ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} against ${proof.attackSource.name}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack}.`;
-    const accessibleLabel = `${proof.owner.name} used Empress Dowager. ${sourceCard} was played as ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} against ${proof.attackSource.name}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} on ${proof.target.name}.`;
-    const publicCardEffectFrame = createPublicCardEffectFrameView(proof.effect, {
-      title: "EMPRESS DOWAGER · AS DODGE",
-      titleParts: { skillName: "EMPRESS DOWAGER", effectLabel: "AS DODGE" },
-      accessibleLabel,
-      activationOwnerName: proof.owner.name,
-      ownerNamesById: Object.fromEntries(room.players.map((player) => [player.id, player.name])),
-    });
-    return publicCardEffectFrame ? { proof, publicNotice, accessibleLabel, publicCardEffectFrame } : null;
-  })();
+  const {
+    attackConversionFrameCandidate,
+    ambushmentConversionFrameCandidate,
+    captivatingConversionFrameCandidate,
+    braveheartDodgeResponseFrameCandidate,
+    empressDowagerDodgeResponseFrameCandidate,
+  } = projectSelectedActionEffectFrames({
+    selectedAction: selectedPublicCardAction,
+    timeline: room.timeline,
+    effects: room.presentationSnapshot?.publicCardEffects ?? [],
+    attackDodgeResponses: clientPresentation.attackDodgeResponses ?? [],
+    players: room.players,
+  });
   const publicAnnouncementIdentity = selectedPublicCardAction ? (() => {
     const identity = room.presentationSnapshot?.identity;
     const interaction = room.presentationSnapshot?.interaction;

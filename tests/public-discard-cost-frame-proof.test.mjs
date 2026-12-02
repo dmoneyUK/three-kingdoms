@@ -248,6 +248,7 @@ test("ordinary discard and verified Dismantle use the shared owner descriptor", 
 test("discard proof and selected actions have one copy source, before cursor selection", () => {
   const source = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
   const proofSource = readFileSync(new URL("../app/presentation/proofs/hero-skill-proofs.ts", import.meta.url), "utf8");
+  const frameProjectionSource = readFileSync(new URL("../app/presentation/projection/effect-frames.ts", import.meta.url), "utf8");
   const ownerSource = readFileSync(new URL("../app/public-discard-presentation-owner.ts", import.meta.url), "utf8");
   const proofBuilders = proofSource.match(/export function verifiedStauchnessCostFrameForEvent\([\s\S]*?^\}/m)?.[0] ?? "";
   assert.ok(proofBuilders, "the Stauchness proof remains in its extracted proof owner");
@@ -258,8 +259,8 @@ test("discard proof and selected actions have one copy source, before cursor sel
   assert.doesNotMatch(source, /attachCanonicalPublicDiscardCopy|withCanonicalPublicDiscardCopy/);
   assert.match(source, /resolveCanonicalPublicDiscardPresentation\(/,
     "the pure shared resolver keeps discard ownership analysis outside the React Hook control-flow graph");
-  assert.match(source, /const canonicalDiscardEffectFrameSeeds = \[[\s\S]*?stauchnessCostFrameSeed,[\s\S]*?rockCleavingAxeCostFrameSeed,[\s\S]*?kirinBowDamageFrameSeed \?\? kirinBowEffectFrameSeed,[\s\S]*?frostSwordEffectFrameSeed/,
-    "Stauchness, Axe, Kirin and Frost enter the shared canonical seed/factory route");
+  assert.match(frameProjectionSource, /const canonicalDiscardEffectFrameSeeds = \[[\s\S]*?stauchnessCostFrameSeed,[\s\S]*?rockCleavingAxeCostFrameSeed,[\s\S]*?kirinBowDamageFrameSeed \?\? kirinBowEffectFrameSeed,[\s\S]*?frostSwordEffectFrameSeed/,
+    "Stauchness, Axe, Kirin and Frost remain ordered in the extracted shared canonical seed/factory projection");
   assert.doesNotMatch(source, /(?:prodigalHealer|divineWisdom|dauntless|betrothment|equilibrium|stauchness|rockCleavingAxe|kirinBow|frostSword|yinYangSwords)\w*FrameAction\s*:/,
     "individual discard skills no longer build independent Frame Actions");
   assert.match(ownerSource, /selectCanonicalPublicDiscardRenderOwner\(/,
