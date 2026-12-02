@@ -125,14 +125,13 @@ import { useActiveSkillDraftController } from "./interaction/active-skill-draft"
 import {
   commitNextOperationIfReady,
   completeNextOperationJourneyReport,
+  shouldBlockPublicCardRootAction,
   createNextOperationJourneyClaimsForAction,
   deriveNextOperationCommitGate,
   nextOperationCommitExpectationMatches,
   nextOperationForegroundEventObligations,
   pendingNextOperationJourneyClaims,
-  pendingNextOperationJourneyClaimsForAction,
   reconcileNextOperationJourneyReports,
-  shouldContinuePendingTurnJourneyDuringTargetPreview,
   type NextOperationCommitAction,
   type NextOperationCommitExpectation,
   type NextOperationCommitGate,
@@ -9303,21 +9302,20 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const compactPublicPlayerNamesById = Object.fromEntries(room.players.flatMap((player) => player.hero
     ? [[player.id, heroName(player.hero)] as const]
     : []));
-  const pendingTurnJourneyDuringTargetPreview = pendingNextOperationJourneyClaimsForAction({
+  const rootActionTemporarilyBlocked = shouldBlockPublicCardRootAction({
     scope: { roomCode: room.code, viewerId: room.meId, sessionEpoch },
     action: publicCardDisplayAction,
     reports: nextOperationJourneyReports,
-  }).length > 0;
-  const keepPendingTurnJourneyRunningDuringTargetPreview = shouldContinuePendingTurnJourneyDuringTargetPreview({
     targetPreviewActive: Boolean(targetPreviewPresentation),
-    currentActionKind: room.currentAction?.kind ?? null,
-    turnActionAuthorized: ordinaryTurnActionSurfaceAuthorized || ordinaryTurnActionAuthorized("trigger"),
-    hasPendingJourneyClaim: pendingTurnJourneyDuringTargetPreview,
+    currentAction: room.currentAction,
+    turnActionAuthorized: ordinaryTurnActionSurfaceAuthorized,
+    triggerActionAuthorized: ordinaryTurnActionAuthorized("trigger"),
+    opponentInspectionActive: Boolean(opponentInspectionPresentation),
+    targetCardPickerInModal,
+    skillEffectActionCandidate: Boolean(skillEffectActionCandidate),
+    expandedOpponent: Boolean(expandedOpponentId),
+    groupScopePreviewActive: groupScopePreview.active,
   });
-  const rootActionTemporarilyBlocked = Boolean((targetPreviewPresentation && !keepPendingTurnJourneyRunningDuringTargetPreview)
-    || opponentInspectionPresentation
-    || targetCardPickerInModal && !skillEffectActionCandidate
-    || expandedOpponentId || groupScopePreview.active);
   const retainPublicCardHistoryDuringInspection = Boolean((opponentInspectionPresentation || expandedOpponentId)
     && !targetPreviewPresentation
     && !(targetCardPickerInModal && !skillEffectActionCandidate)

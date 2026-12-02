@@ -1894,25 +1894,32 @@ test("next legal card stays prepared during real Equipment arrival and commits o
 
   // Journey retirement is owner-controlled; the gate re-enabling is the stable
   // observable proof that the actual presentation obligation completed.
-  await expect(confirm).toBeEnabled({ timeout: 20_000 }).catch(async (error) => {
-    console.log("PACE_GATE_DIAGNOSTIC", JSON.stringify({
-      pending: await page.locator("[data-next-operation-pending-obligations]").evaluateAll((items) => items.map((item) => item.getAttribute("data-next-operation-pending-obligations"))),
-      equipmentJourney: await equipmentJourney.evaluate((item) => ({
-        phase: item.getAttribute("data-public-card-journey-phase"),
-        role: item.getAttribute("data-public-card-journey-role"),
-        layoutPending: item.getAttribute("data-public-card-journey-layout-pending"),
-        layoutReason: item.getAttribute("data-public-card-journey-layout-reason"),
-        revealReadiness: item.getAttribute("data-public-card-reveal-readiness"),
-        connected: item.isConnected,
-      })).catch(() => null),
-      displays: await page.locator('[data-public-card-display="true"]').evaluateAll((items) => items.map((item) => ({
-        motion: item.getAttribute("data-public-card-motion"),
-        layoutPending: item.getAttribute("data-public-card-layout-pending"),
-        eventIdPresent: Boolean(item.getAttribute("data-public-card-event-id")),
-      }))),
-    }));
+  try {
+    await expect(confirm).toBeEnabled({ timeout: 20_000 });
+  } catch (error) {
+    const diagnostic = await page.evaluate((eventId) => {
+      const journey = [...document.querySelectorAll(".public-card-journey-card")]
+        .find((item) => item.getAttribute("data-public-zone-transition-event-id") === eventId);
+      return {
+        pending: [...document.querySelectorAll("[data-next-operation-pending-obligations]")]
+          .map((item) => item.getAttribute("data-next-operation-pending-obligations")),
+        journey: journey ? {
+          phase: journey.getAttribute("data-public-card-journey-phase"),
+          role: journey.getAttribute("data-public-card-journey-role"),
+          layoutPending: journey.getAttribute("data-public-card-journey-layout-pending"),
+          layoutReason: journey.getAttribute("data-public-card-journey-layout-reason"),
+          revealReadiness: journey.getAttribute("data-public-card-reveal-readiness"),
+        } : null,
+        displays: [...document.querySelectorAll('[data-public-card-display="true"]')].map((item) => ({
+          motion: item.getAttribute("data-public-card-motion"),
+          layoutPending: item.getAttribute("data-public-card-layout-pending"),
+          eventIdPresent: Boolean(item.getAttribute("data-public-card-event-id")),
+        })),
+      };
+    }, equipmentEvent.id).catch(() => ({ unavailable: true }));
+    if (error instanceof Error) error.message = `${error.message}\nPACE_GATE_DIAGNOSTIC=${JSON.stringify(diagnostic)}`;
     throw error;
-  });
+  }
   await expect(endButton).toBeEnabled({ timeout: 20_000 });
   await endButton.click();
   const endConfirmation = page.locator('[data-end-turn-confirmation="true"]');

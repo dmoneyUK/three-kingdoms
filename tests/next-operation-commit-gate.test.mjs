@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   commitNextOperationIfReady,
   completeNextOperationJourneyReport,
+  shouldBlockPublicCardRootAction,
   createNextOperationJourneyClaim,
   createNextOperationJourneyClaimsForAction,
   deriveNextOperationCommitGate,
@@ -13,6 +14,7 @@ import {
   pendingNextOperationJourneyClaimsForAction,
   reconcileNextOperationJourneyReports,
   shouldContinuePendingTurnJourneyDuringTargetPreview,
+  shouldTemporarilyBlockRootAction,
 } from "../app/interaction/next-operation-commit-gate.ts";
 
 const scope = { roomCode: "ABCDE", viewerId: "viewer-a", sessionEpoch: 4 };
@@ -56,15 +58,63 @@ test("authorized voluntary turn commits wait for exact current scoped obligation
 test("legal turn target preparation does not pause a still-pending current journey", () => {
   const validPreparation = {
     targetPreviewActive: true,
-    currentActionKind: "turn",
+    currentAction: { kind: "turn" },
     turnActionAuthorized: true,
+    triggerActionAuthorized: false,
     hasPendingJourneyClaim: true,
   };
   assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview(validPreparation), true);
   assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, targetPreviewActive: false }), false);
-  assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, currentActionKind: "response" }), false);
+  assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, currentAction: { kind: "response" } }), false);
+  assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, currentAction: null }), false);
   assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, turnActionAuthorized: false }), false);
+  assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, turnActionAuthorized: false, triggerActionAuthorized: true }), true);
   assert.equal(shouldContinuePendingTurnJourneyDuringTargetPreview({ ...validPreparation, hasPendingJourneyClaim: false }), false);
+});
+
+test("root public action blocking preserves existing preview exclusions around the pending turn journey", () => {
+  const preparation = {
+    targetPreviewActive: true,
+    keepPendingTurnJourneyRunning: true,
+    opponentInspectionActive: false,
+    targetCardPickerInModal: false,
+    skillEffectActionCandidate: false,
+    expandedOpponent: false,
+    groupScopePreviewActive: false,
+  };
+  assert.equal(shouldTemporarilyBlockRootAction(preparation), false);
+  assert.equal(shouldTemporarilyBlockRootAction({ ...preparation, keepPendingTurnJourneyRunning: false }), true);
+  assert.equal(shouldTemporarilyBlockRootAction({ ...preparation, opponentInspectionActive: true }), true);
+  assert.equal(shouldTemporarilyBlockRootAction({ ...preparation, targetCardPickerInModal: true }), true);
+  assert.equal(shouldTemporarilyBlockRootAction({ ...preparation, targetCardPickerInModal: true, skillEffectActionCandidate: true }), false);
+  assert.equal(shouldTemporarilyBlockRootAction({ ...preparation, expandedOpponent: true }), true);
+  assert.equal(shouldTemporarilyBlockRootAction({ ...preparation, groupScopePreviewActive: true }), true);
+});
+
+test("public root journey remains active only for a pending authorized turn preview", () => {
+  const action = {
+    key: "root-journey",
+    rootEventId: "root-event",
+    motion: { type: "single-target", scopeKey: "scope-1", freshEventIds: ["root-event"] },
+  };
+  const preparation = {
+    scope,
+    action,
+    reports: [],
+    targetPreviewActive: true,
+    currentAction: { kind: "turn" },
+    turnActionAuthorized: true,
+    triggerActionAuthorized: false,
+    opponentInspectionActive: false,
+    targetCardPickerInModal: false,
+    skillEffectActionCandidate: false,
+    expandedOpponent: false,
+    groupScopePreviewActive: false,
+  };
+  assert.equal(shouldBlockPublicCardRootAction(preparation), false);
+  assert.equal(shouldBlockPublicCardRootAction({ ...preparation, currentAction: { kind: "response" } }), true);
+  assert.equal(shouldBlockPublicCardRootAction({ ...preparation, action: null }), true);
+  assert.equal(shouldBlockPublicCardRootAction({ ...preparation, opponentInspectionActive: true }), true);
 });
 
 test("mandatory response and trigger continuations bypass pacing while preserving authorization and network busy", () => {

@@ -31,14 +31,64 @@ export type NextOperationCommitGate = Readonly<{
 
 export function shouldContinuePendingTurnJourneyDuringTargetPreview(input: Readonly<{
   targetPreviewActive: boolean;
-  currentActionKind: string | null;
+  currentAction?: Readonly<{ kind: string }> | null;
   turnActionAuthorized: boolean;
+  triggerActionAuthorized: boolean;
   hasPendingJourneyClaim: boolean;
 }>): boolean {
   return input.targetPreviewActive
-    && input.currentActionKind === "turn"
-    && input.turnActionAuthorized
+    && input.currentAction?.kind === "turn"
+    && (input.turnActionAuthorized || input.triggerActionAuthorized)
     && input.hasPendingJourneyClaim;
+}
+
+export function shouldTemporarilyBlockRootAction(input: Readonly<{
+  targetPreviewActive: boolean;
+  keepPendingTurnJourneyRunning: boolean;
+  opponentInspectionActive: boolean;
+  targetCardPickerInModal: boolean;
+  skillEffectActionCandidate: boolean;
+  expandedOpponent: boolean;
+  groupScopePreviewActive: boolean;
+}>): boolean {
+  return input.targetPreviewActive && !input.keepPendingTurnJourneyRunning
+    || input.opponentInspectionActive
+    || input.targetCardPickerInModal && !input.skillEffectActionCandidate
+    || input.expandedOpponent
+    || input.groupScopePreviewActive;
+}
+
+export function shouldBlockPublicCardRootAction(input: Readonly<{
+  scope: NextOperationCommitScope;
+  action: JourneyAction | null | undefined;
+  reports: readonly NextOperationJourneyReportRecord[];
+  targetPreviewActive: boolean;
+  currentAction?: Readonly<{ kind: string }> | null;
+  turnActionAuthorized: boolean;
+  triggerActionAuthorized: boolean;
+  opponentInspectionActive: boolean;
+  targetCardPickerInModal: boolean;
+  skillEffectActionCandidate: boolean;
+  expandedOpponent: boolean;
+  groupScopePreviewActive: boolean;
+}>): boolean {
+  const hasPendingJourney = pendingNextOperationJourneyClaimsForAction(input).length > 0;
+  const keepPendingTurnJourneyRunning = shouldContinuePendingTurnJourneyDuringTargetPreview({
+    targetPreviewActive: input.targetPreviewActive,
+    currentAction: input.currentAction,
+    turnActionAuthorized: input.turnActionAuthorized,
+    triggerActionAuthorized: input.triggerActionAuthorized,
+    hasPendingJourneyClaim: hasPendingJourney,
+  });
+  return shouldTemporarilyBlockRootAction({
+    targetPreviewActive: input.targetPreviewActive,
+    keepPendingTurnJourneyRunning,
+    opponentInspectionActive: input.opponentInspectionActive,
+    targetCardPickerInModal: input.targetCardPickerInModal,
+    skillEffectActionCandidate: input.skillEffectActionCandidate,
+    expandedOpponent: input.expandedOpponent,
+    groupScopePreviewActive: input.groupScopePreviewActive,
+  });
 }
 
 export type NextOperationJourneyClaim = Readonly<{
