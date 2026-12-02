@@ -21,6 +21,9 @@ const attackDodgeProjection = read("../app/presentation/projection/attack-dodge.
 const duelProjection = read("../app/presentation/projection/duel.ts");
 const negationProjection = read("../app/presentation/projection/negation.ts");
 const groupHarvestProjection = read("../app/presentation/projection/group-harvest.ts");
+const acquisitionProjection = read("../app/presentation/projection/acquisition.ts");
+const privateAcquisitionProjection = read("../app/presentation/projection/private-acquisition.ts");
+const settlementCandidatesProjection = read("../app/presentation/projection/settlement-candidates.ts");
 
 test("FE06 leaf components have one extracted definition and no page dependency", () => {
   assert.match(opponent, /export function OpponentPlayerCard\b/);
@@ -165,6 +168,37 @@ test("FE-18D2 projections keep proof, public privacy and live lifecycle owners a
   assert.match(page, /publicProjectionTimeline/);
   assert.doesNotMatch(negationProjection + groupHarvestProjection,
     /activePublicNegationRead|selectDuelPublicStageOwner|counterReadExitingRef|setHeld/);
+});
+
+test("FE-18D3 settlement/acquisition projections stay pure leaves with viewer-private data at the composition seam", () => {
+  const projections = [acquisitionProjection, privateAcquisitionProjection, settlementCandidatesProjection];
+  for (const projection of projections) {
+    assert.doesNotMatch(projection, /from ["'][^"']*page(?:\.tsx)?["']/);
+    assert.doesNotMatch(projection, /\b(?:document\.|globalThis\.window|localStorage|sessionStorage|Date\.now|setTimeout|setInterval)\b/);
+    assert.doesNotMatch(projection, /import\s+type\s*\{[^}]*\bRoom\b/s,
+      "D3 projection functions receive exact snapshots, not the Room bag");
+  }
+  assert.doesNotMatch(acquisitionProjection, /PrivateStealParticipantResult|privateParticipant|privateResultScope/,
+    "public acquisition candidates cannot read viewer-private participant results");
+  assert.match(privateAcquisitionProjection, /ViewerScopedPrivateAcquisitionNarration/);
+  assert.match(privateAcquisitionProjection, /sessionEpoch/);
+  assert.match(privateAcquisitionProjection, /participantMatchesCurrentScope/);
+  assert.match(settlementCandidatesProjection, /verifiedSerpentSpearAttackFrameForEvent/,
+    "the existing canonical W1 Serpent proof remains the Attack Hit proof owner");
+  assert.match(settlementCandidatesProjection, /publicCardPlayProvesEffectiveKind/,
+    "Dismantle conversions retain the canonical effective-card proof owner");
+  for (const name of [
+    "freshCardAcquisitionSettlements", "cardAcquisitionSettlementCandidate", "cardAcquisitionDisplayAction",
+    "privateAcquisitionParticipantBeforeExpiry", "currentPrivateAcquisitionParticipantResult", "cardAcquisitionNarration",
+    "projectSkillEffectActionCandidate", "projectSkillEffectSettlementCandidate", "projectDismantleSettlementCandidate",
+    "projectAttackHitSettlementCandidate", "projectFanjianSettlementNarration",
+  ]) assert.match(page, new RegExp(`${name}\\(`), `${name} is composed by GameRoom`);
+  assert.match(page, /privateAcquisitionPreExpiry \? room\.serverNow \?\? Date\.now\(\) : null/,
+    "the fallback clock remains lazy until the original pre-clock guards pass");
+  assert.match(page, /scopedRetaliationSettlementNarration\.scope\.sessionEpoch === sessionEpoch/,
+    "viewer-private narration is unwrapped only at the matching room/viewer/session composition seam");
+  assert.doesNotMatch(page, /function cardAcquisitionSettlementEventMatches|function freshCardAcquisitionSettlements|function currentPrivateAcquisitionParticipantResult|function cardAcquisitionDisplayAction|function cardAcquisitionNarration/,
+    "D3 proof and selection functions have a single module owner");
 });
 
 test("FE18B1 hero skill proofs have one pure module owner", () => {

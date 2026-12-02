@@ -30,7 +30,7 @@ export { MandatoryChoiceDialog } from "./components/game/choices/mandatory-choic
 
 import { isEntourageDodgeFor } from "../game/entourage-presentation";
 
-import type { CardEvent, CardGroupEvent, GameEvent, PrivateStealParticipantResult, Room } from "./room-session/room-contracts";
+import type { CardEvent, CardGroupEvent, GameEvent, Room } from "./room-session/room-contracts";
 import { projectAttackDodgeResponseDisplay } from "./presentation/projection/attack-dodge";
 import { projectDuelExchangeDisplayCandidate, projectLustDuelExchangeDisplayCandidate, type DuelSerpentFrameEvidence, type LustCostFrameProjection, type PublicPlayerIdentity } from "./presentation/projection/duel";
 import {
@@ -56,6 +56,23 @@ import {
   projectHarvestEffectRecipient,
   projectOathSimultaneousRootCandidate,
 } from "./presentation/projection/group-harvest";
+import {
+  cardAcquisitionDisplayAction,
+  cardAcquisitionSettlementCandidate,
+  freshCardAcquisitionSettlements,
+} from "./presentation/projection/acquisition";
+import {
+  cardAcquisitionNarration,
+  currentPrivateAcquisitionParticipantResult,
+  privateAcquisitionParticipantBeforeExpiry,
+} from "./presentation/projection/private-acquisition";
+import {
+  attackHitSettlementCandidate as projectAttackHitSettlementCandidate,
+  dismantleSettlementCandidate as projectDismantleSettlementCandidate,
+  fanjianSettlementNarration as projectFanjianSettlementNarration,
+  skillEffectActionCandidate as projectSkillEffectActionCandidate,
+  skillEffectSettlementCandidate as projectSkillEffectSettlementCandidate,
+} from "./presentation/projection/settlement-candidates";
 import {
   appendUniqueEvents,
   describeEvent,
@@ -119,7 +136,6 @@ import { latestPublicMessages } from "../game/messages.js";
 import type { PresentationSnapshot, PresentationSnapshotDiaoChanSkillNotice, PresentationSnapshotPublicCardEffect } from "../game/presentation-snapshot";
 import type { PresentationAttackDodgeResponse, PresentationAttackHitSettlementProof } from "../game/presentation-v2";
 import type { PublicPresentationEvent } from "../game/presentation-semantics";
-import { publicCardPlayProvesEffectiveKind } from "../game/presentation-v2";
 import { attackDodgeResponseProofKey, type AttackDodgeResponseRootIdentity } from "../game/attack-dodge-response-selection";
 import { attackDodgePublicActionEvents, attackHitSettlementSupersessionReason, parseRetiredAttackDodgeCompositionSnapshot, persistRetiredAttackDodgeComposition, retiredAttackDodgeCompositionServerSnapshot, retiredAttackDodgeCompositionStorageSnapshot, subscribeRetiredAttackDodgeComposition, type AttackDodgeSettlementHoldIdentity, type AttackHitSettlementHoldIdentity } from "../game/attack-dodge-settlement-lifecycle";
 import { latestProvenPublicEventSequence, publicDismantleSettlementIdentityFromEvent, publicDismantleSettlementRetirementKey, publicDismantleSettlementRetirementReason } from "../game/public-target-card-settlement-lifecycle";
@@ -877,194 +893,6 @@ type ActiveCardAcquisitionSettlementState = {
   journeySettled: boolean;
   h4VisibleSinceMs: number | null;
 };
-
-function cardAcquisitionSettlementEventMatches(event: GameEvent, proof: PresentationCardAcquisitionSettlement) {
-  if (event.type !== "message") return false;
-  if (proof.acquisitionKind === "STEAL") {
-    const eventProof = event.publicStealSettlement;
-    return eventProof?.semantics === proof.semantics && eventProof.rootEventId === proof.rootEventId
-      && eventProof.rootResolutionId === proof.rootResolutionId && eventProof.sourceId === proof.sourceId
-      && eventProof.targetId === proof.targetId && eventProof.outcome === proof.outcome;
-  }
-  const eventProof = event.publicCardAcquisitionSettlement;
-  return eventProof?.semantics === proof.semantics && eventProof.acquisitionKind === proof.acquisitionKind
-    && eventProof.providerId === proof.providerId && eventProof.rootEventId === proof.rootEventId
-    && eventProof.rootResolutionId === proof.rootResolutionId && eventProof.interactionId === proof.interactionId
-    && eventProof.rootFrameId === proof.rootFrameId && eventProof.sourceId === proof.sourceId
-    && eventProof.targetId === proof.targetId && eventProof.outcome === proof.outcome
-    && eventProof.sourceZone === proof.sourceZone && eventProof.affectedCardOwnerId === proof.affectedCardOwnerId
-    && eventProof.destinationZone === proof.destinationZone && eventProof.destinationOwnerId === proof.destinationOwnerId
-    && eventProof.affectedCardFace?.id === proof.affectedCardFace?.id
-    && eventProof.affectedCardFace?.kind === proof.affectedCardFace?.kind
-    && eventProof.affectedCardFace?.suit === proof.affectedCardFace?.suit
-    && eventProof.affectedCardFace?.rank === proof.affectedCardFace?.rank;
-}
-
-function freshCardAcquisitionSettlements(events: readonly GameEvent[], settlements: readonly PresentationCardAcquisitionSettlement[]) {
-  return events.flatMap((event) => {
-    const matches = settlements.filter((proof) => proof.eventId === event.id);
-    return matches.length === 1 && cardAcquisitionSettlementEventMatches(event, matches[0]) ? matches : [];
-  });
-}
-
-function cardAcquisitionSettlementCandidate(
-  room: Room,
-  settlements: readonly PresentationCardAcquisitionSettlement[],
-  active: ActiveCardAcquisitionSettlementState | null,
-  liveRootEventId: string | null,
-): CardAcquisitionSettlementCandidate | null {
-  const settlement = settlements.find((candidate) => candidate.eventId === active?.eventId);
-  const expectedOutcome = settlement?.acquisitionKind === "RETALIATION" ? "RETALIATION_RESOLVED" : "STEAL_RESOLVED";
-  if (!settlement || settlement.semantics !== "PROVEN" || settlement.outcome !== expectedOutcome
-    || active?.roomCode !== room.code || active.rootEventId !== settlement.rootEventId
-    || active.actionRevision !== (room.actionRevision ?? null)
-    || liveRootEventId && liveRootEventId !== settlement.rootEventId) return null;
-  const rootEvents = room.timeline.filter((event) => event.id === settlement.rootEventId);
-  const settlementEvents = room.timeline.filter((event) => event.id === settlement.eventId);
-  if (rootEvents.length !== 1 || settlementEvents.length !== 1) return null;
-  const rootEvent = rootEvents[0];
-  const settlementEvent = settlementEvents[0];
-  if (rootEvent.presentation === false || typeof rootEvent.privateToPlayerId === "string"
-    || rootEvent.resolutionId !== settlement.rootResolutionId || settlementEvent.type !== "message"
-    || settlementEvent.presentation === false || typeof settlementEvent.privateToPlayerId === "string"
-    || settlementEvent.importance !== "essential" || settlementEvent.finalResult !== true
-    || settlementEvent.resolutionId !== settlement.rootResolutionId) return null;
-  if (settlement.acquisitionKind === "STEAL") {
-    const eventProof = settlementEvent.publicStealSettlement;
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.card.kind !== "Steal"
-      || eventProof?.semantics !== settlement.semantics || eventProof.rootEventId !== settlement.rootEventId
-      || eventProof.rootResolutionId !== settlement.rootResolutionId || eventProof.sourceId !== settlement.sourceId
-      || eventProof.targetId !== settlement.targetId || eventProof.outcome !== "STEAL_RESOLVED"
-      || eventProof.sourceZone !== settlement.sourceZone || eventProof.affectedCardOwnerId !== settlement.affectedCardOwnerId
-      || eventProof.destinationZone !== settlement.destinationZone || eventProof.destinationOwnerId !== settlement.destinationOwnerId
-      || eventProof.affectedCardFace?.id !== settlement.affectedCardFace?.id
-      || eventProof.affectedCardFace?.kind !== settlement.affectedCardFace?.kind
-      || eventProof.affectedCardFace?.suit !== settlement.affectedCardFace?.suit
-      || eventProof.affectedCardFace?.rank !== settlement.affectedCardFace?.rank) return null;
-  } else {
-    const eventProof = settlementEvent.publicCardAcquisitionSettlement;
-    if (eventProof?.semantics !== settlement.semantics || eventProof.acquisitionKind !== "RETALIATION"
-      || eventProof.providerId !== settlement.providerId || eventProof.rootEventId !== settlement.rootEventId
-      || eventProof.rootResolutionId !== settlement.rootResolutionId || eventProof.interactionId !== settlement.interactionId
-      || eventProof.rootFrameId !== settlement.rootFrameId || eventProof.sourceId !== settlement.sourceId
-      || eventProof.targetId !== settlement.targetId || eventProof.outcome !== "RETALIATION_RESOLVED"
-      || eventProof.sourceZone !== settlement.sourceZone || eventProof.affectedCardOwnerId !== settlement.affectedCardOwnerId
-      || eventProof.destinationZone !== settlement.destinationZone || eventProof.destinationOwnerId !== settlement.destinationOwnerId
-      || eventProof.affectedCardFace?.id !== settlement.affectedCardFace?.id
-      || eventProof.affectedCardFace?.kind !== settlement.affectedCardFace?.kind
-      || eventProof.affectedCardFace?.suit !== settlement.affectedCardFace?.suit
-      || eventProof.affectedCardFace?.rank !== settlement.affectedCardFace?.rank
-      || !settlement.interactionId || !settlement.rootFrameId) return null;
-  }
-  const source = room.players.find((player) => player.id === settlement.sourceId);
-  const target = room.players.find((player) => player.id === settlement.targetId);
-  if (!source?.name || !target?.name || source.id === target.id) return null;
-  return {
-    action: settlement, rootEvent, settlementEvent, source, target,
-    exiting: active?.exiting === true,
-    journeySettled: active?.journeySettled === true,
-    h4VisibleSinceMs: active?.h4VisibleSinceMs ?? null,
-  };
-}
-
-function currentPrivateAcquisitionParticipantResult(
-  result: PrivateStealParticipantResult | null | undefined,
-  candidate: CardAcquisitionSettlementCandidate | null,
-  viewerSwitchPending: boolean,
-  room: Room,
-) {
-  const action = candidate?.action;
-  if (!result || !action || viewerSwitchPending
-    || action.acquisitionKind === "STEAL" && !candidate.journeySettled
-    || result.roomCode !== room.code || result.viewerId !== room.meId
-    || result.settlementEventId !== action.eventId || result.rootEventId !== action.rootEventId
-    || result.rootResolutionId !== action.rootResolutionId || result.sourceId !== action.sourceId
-    || result.targetId !== action.targetId || action.sourceZone !== "hand"
-    || (result.acquisitionKind ?? "STEAL") !== action.acquisitionKind
-    || result.sourceZone !== "hand" || result.physicalCardId !== result.card.id
-    || (room.serverNow ?? Date.now()) > result.eligibleUntil
-    || result.role === "TAKER" && (room.meId !== action.sourceId || !result.transferId)
-    || result.role === "FORMER_OWNER" && room.meId !== action.targetId) return null;
-  return result;
-}
-
-function cardAcquisitionDisplayAction(
-  candidate: CardAcquisitionSettlementCandidate | null,
-  roomCode: string,
-  seenEventIds: ReadonlySet<string>,
-): PublicCardDisplayAction | null {
-  if (!candidate) return null;
-  const action = candidate.action;
-  if (action.acquisitionKind === "STEAL" && candidate.rootEvent.type !== "card") return null;
-  const cardFace = action.acquisitionKind === "STEAL" && candidate.rootEvent.type === "card"
-    ? candidate.rootEvent.card : undefined;
-  const acquiredFace = action.affectedCardFace;
-  const acquiredCardLabel = publicH4CardFaceReference(acquiredFace, "a Hand card");
-  const isRetaliation = action.acquisitionKind === "RETALIATION";
-  return {
-    key: ["card-acquisition-settlement", action.acquisitionKind, action.rootEventId, action.eventId].join(":"),
-    rootEventId: action.rootEventId,
-    interactionId: action.interactionId,
-    rootFrameId: action.rootFrameId,
-    sourceId: action.sourceId,
-    targetId: action.targetId,
-    ...(cardFace ? { cardKind: "Steal" as const, cardFace } : {}),
-    cardLabel: isRetaliation ? "RETALIATION" : "STEAL",
-    ariaLabel: isRetaliation
-      ? `${candidate.source.name} used Retaliation to obtain ${acquiredCardLabel} from ${candidate.target.name}.`
-      : `${candidate.source.name} played Steal targeting ${candidate.target.name}`,
-    motion: {
-      type: "single-target",
-      scopeKey: [roomCode, action.rootEventId].join(":"),
-      freshEventIds: isRetaliation || seenEventIds.has(action.rootEventId) ? [] : [action.rootEventId],
-    },
-    settlement: {
-      eventId: action.eventId,
-      rootResolutionId: action.rootResolutionId,
-      outcome: action.outcome,
-      exiting: candidate.exiting,
-      targetCardMovement: {
-        sourceZone: action.sourceZone,
-        affectedCardOwnerId: action.affectedCardOwnerId,
-        destinationZone: action.destinationZone,
-        destinationOwnerId: action.destinationOwnerId,
-        ...(action.affectedCardFace ? { affectedCardFace: action.affectedCardFace } : {}),
-      },
-    },
-  };
-}
-
-function cardAcquisitionNarration(
-  candidate: CardAcquisitionSettlementCandidate | null,
-  privateParticipant: PrivateStealParticipantResult | null,
-  currentInteractionEventId: string | null | undefined,
-  timeline: readonly GameEvent[],
-): PublicInteractionNarration | null {
-  if (!candidate || candidate.action.acquisitionKind !== "RETALIATION" || currentInteractionEventId !== candidate.action.eventId) return null;
-  const { action, source, target } = candidate;
-  const card = action.affectedCardFace
-    ?? (privateParticipant?.acquisitionKind === "RETALIATION" && privateParticipant.settlementEventId === action.eventId
-      ? privateParticipant.card : undefined);
-  const copy = publicH4Copy([
-    { id: source.id, name: source.name }, " used Retaliation to obtain ",
-    publicH4CardFaceReference(card, "a Hand card"),
-    " from ", { id: target.id, name: target.name }, ".",
-  ]);
-  return {
-    eventId: action.eventId,
-    publicSequence: publicSequenceForEvent(timeline, action.eventId),
-    rootEventId: action.rootEventId,
-    interactionId: action.interactionId ?? "",
-    rootFrameId: action.rootFrameId ?? "",
-    actorId: action.sourceId,
-    headline: copy.message,
-    headlineSegments: copy.segments,
-    compactHeadline: copy.message,
-    accessibleLabel: copy.message,
-    latestCommittedEventId: action.eventId,
-    phase: "FINAL",
-  };
-}
 
 function publicInteractionNarrationForStage(
   retaliation: PublicInteractionNarration | null,
@@ -5888,30 +5716,11 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     && rootAction.rootFrameId === attackDodgeResponseCandidate.proof.rootFrameId
     && rootAction.sourceId === attackDodgeResponseCandidate.proof.rootSourceId
     && rootAction.targetId === attackDodgeResponseCandidate.proof.targetId);
-  const skillEffectActionCandidate = (() => {
-    const action = clientPresentation.skillEffectAction;
-    if (!action || action.semantics !== "PROVEN" || action.effectId !== "zhou_yu_fanjian"
-      || action.sourceId === action.targetId) return null;
-    const rootEvents = room.timeline.filter((event) => event.id === action.rootEventId);
-    if (rootEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    if (rootEvent.type !== "message" || rootEvent.presentation === false
-      || rootEvent.publicSkillEffect?.effectId !== action.effectId
-      || rootEvent.publicSkillEffect.sourceId !== action.sourceId
-      || rootEvent.publicSkillEffect.targetId !== action.targetId) return null;
-    const rootFact = rootEvent.publicFact;
-    const rootIdentity = rootFact?.committedIdentity;
-    if (action.interactionId && (rootFact?.semantics !== "PROVEN" || rootFact.visibility !== "PUBLIC"
-      || rootFact.category !== "SKILL_USED" || rootFact.rootEventId !== rootEvent.id
-      || rootFact.actorId !== action.sourceId || rootFact.affectedPlayerIds?.length !== 1
-      || rootFact.affectedPlayerIds[0] !== action.targetId || rootFact.effect?.kind !== "targeted_skill"
-      || rootFact.interactionId !== action.interactionId || rootFact.frameId !== action.rootFrameId
-      || rootIdentity?.interactionId !== action.interactionId || rootIdentity.rootFrameId !== action.rootFrameId)) return null;
-    const source = room.players.find((player) => player.id === action.sourceId);
-    const target = room.players.find((player) => player.id === action.targetId);
-    if (!source?.name || !target?.name) return null;
-    return { action, rootEvent, source, target };
-  })();
+  const skillEffectActionCandidate = projectSkillEffectActionCandidate({
+    action: clientPresentation.skillEffectAction,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+  });
   const publicAnnouncementTimelineEventIds = room.timeline
     .filter((event) => event.presentation !== false && !event.privateToPlayerId)
     .map((event) => event.id);
@@ -5919,83 +5728,17 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     event.type === "card" && (event.action === "play" || event.action === "equip") && event.presentation !== false && !event.privateToPlayerId
       ? [event.id]
       : []);
-  const skillEffectSettlementCandidate = (() => {
-    const settlement = skillEffectSettlements.find((candidate) => candidate.eventId === activeSkillEffectSettlement?.eventId);
-    if (!settlement || settlement.semantics !== "PROVEN" || settlement.effectId !== "zhou_yu_fanjian") return null;
-    const rootEvents = room.timeline.filter((event) => event.id === settlement.rootEventId);
-    const settlementEvents = room.timeline.filter((event) => event.id === settlement.eventId);
-    if (rootEvents.length !== 1 || settlementEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    const settlementEvent = settlementEvents[0];
-    const revealEvents = room.timeline.filter((event) => event.id === settlement.revealEventId);
-    const revealEvent = revealEvents.length === 1 ? revealEvents[0] : null;
-    const transition = revealEvent?.type === "card" ? revealEvent.publicZoneTransition : null;
-    const rootFact = rootEvent.type === "message" ? rootEvent.publicFact : undefined;
-    const rootIdentity = rootFact?.committedIdentity;
-    const resultProof = settlementEvent.type === "message" ? settlementEvent.publicSkillEffectSettlement : undefined;
-    if (rootEvent.type !== "message" || rootEvent.presentation === false
-      || rootEvent.publicSkillEffect?.effectId !== settlement.effectId
-      || rootEvent.publicSkillEffect.sourceId !== settlement.sourceId
-      || rootEvent.publicSkillEffect.targetId !== settlement.targetId
-      || rootFact?.semantics !== "PROVEN" || rootFact.visibility !== "PUBLIC" || rootFact.category !== "SKILL_USED"
-      || rootFact.rootEventId !== settlement.rootEventId || rootFact.actorId !== settlement.sourceId
-      || rootFact.affectedPlayerIds?.length !== 1 || rootFact.affectedPlayerIds[0] !== settlement.targetId
-      || rootFact.effect?.kind !== "targeted_skill" || rootFact.interactionId !== settlement.interactionId
-      || rootIdentity?.interactionId !== settlement.interactionId || rootIdentity.rootFrameId !== settlement.rootFrameId
-      || settlementEvent.type !== "message" || settlementEvent.presentation === false
-      || settlementEvent.importance !== "essential" || settlementEvent.finalResult !== true
-      || resultProof?.semantics !== settlement.semantics || resultProof.effectId !== settlement.effectId
-      || resultProof.rootEventId !== settlement.rootEventId || resultProof.sourceId !== settlement.sourceId
-      || resultProof.targetId !== settlement.targetId || resultProof.outcome !== settlement.outcome
-      || resultProof.interactionId !== settlement.interactionId || resultProof.rootFrameId !== settlement.rootFrameId
-      || resultProof.guess !== settlement.guess || resultProof.revealEventId !== settlement.revealEventId
-      || resultProof.physicalCardId !== settlement.physicalCardId
-      || resultProof.damage?.outcome !== settlement.damage.outcome || resultProof.damage?.amount !== settlement.damage.amount
-      || resultProof.damage?.eventId !== settlement.damage.eventId
-      || revealEvents.length !== 1 || revealEvent?.type !== "card" || revealEvent.presentation === false
-      || revealEvent.privateToPlayerId || revealEvent.action !== "reveal"
-      || revealEvent.card.id !== settlement.physicalCardId
-      || settlement.outcome === "SUITS_MATCHED" && revealEvent.card.suit !== settlement.guess
-      || settlement.outcome === "SUITS_DIFFERED" && revealEvent.card.suit === settlement.guess
-      || transition?.semantics !== "PROVEN" || transition.visibility !== "PUBLIC"
-      || transition.eventId !== settlement.revealEventId || transition.physicalCardId !== settlement.physicalCardId
-      || transition.rootEventId !== settlement.rootEventId
-      || transition.from.zone !== "HAND" || transition.from.ownerId !== settlement.sourceId
-      || transition.to.zone !== "HAND" || transition.to.ownerId !== settlement.targetId
-      || room.timeline.indexOf(revealEvent) >= room.timeline.indexOf(settlementEvent)) return null;
-    if (settlement.damage.outcome === "NO_DAMAGE") {
-      if (settlement.outcome !== "SUITS_MATCHED" || settlement.guess !== revealEvent.card.suit
-        || settlement.damage.amount !== 0 || settlement.damage.eventId) return null;
-    } else {
-      const damageEvent = room.timeline.find((event) => event.id === settlement.damage.eventId);
-      const damageFact = damageEvent?.publicFact;
-      const damageIdentity = damageFact?.committedIdentity;
-      const category = settlement.damage.outcome;
-      if (settlement.outcome !== "SUITS_DIFFERED" || settlement.guess === revealEvent.card.suit
-        || !damageEvent || damageEvent.type !== "message" || damageEvent.presentation === false || damageEvent.privateToPlayerId
-        || damageFact?.semantics !== "PROVEN" || damageFact.visibility !== "PUBLIC"
-        || damageFact.category !== category || damageFact.interactionId !== settlement.interactionId
-        || damageFact.frameId !== settlement.rootFrameId || damageIdentity?.interactionId !== settlement.interactionId
-        || damageIdentity.rootFrameId !== settlement.rootFrameId || damageFact.actorId !== settlement.sourceId
-        || damageFact.affectedPlayerIds?.length !== 1 || damageFact.affectedPlayerIds[0] !== settlement.targetId
-        || damageFact.amount !== settlement.damage.amount
-        || room.timeline.indexOf(damageEvent) <= room.timeline.indexOf(settlementEvent)) return null;
-    }
-    const source = room.players.find((player) => player.id === settlement.sourceId);
-    const target = room.players.find((player) => player.id === settlement.targetId);
-    if (!source?.name || !target?.name) return null;
-    const currentSettlementEventId = selectPublicAnnouncementCandidate([
-      {
-        value: settlement.eventId,
-        rootEventId: settlement.rootEventId,
-        checkpointEventId: settlement.damage.eventId ?? settlement.eventId,
-        priority: 0,
-        supersedeOnNewerPublicPlay: true,
-      },
-    ], publicAnnouncementTimelineEventIds, laterPublicCardPlayEventIds);
-    if (currentSettlementEventId !== settlement.eventId) return null;
-    return { action: settlement, rootEvent, settlementEvent, revealEvent, source, target, exiting: activeSkillEffectSettlement?.exiting === true };
-  })();
+  const skillEffectSettlementCandidate = projectSkillEffectSettlementCandidate({
+    settlements: skillEffectSettlements,
+    active: activeSkillEffectSettlement ? {
+      eventId: activeSkillEffectSettlement.eventId,
+      exiting: activeSkillEffectSettlement.exiting,
+    } : null,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+    publicAnnouncementTimelineEventIds,
+    laterPublicCardPlayEventIds,
+  });
   const activeDismantleSettlementRetirementReason = activeDismantleSettlement
     ? publicDismantleSettlementRetirementReason(activeDismantleSettlement, {
       roomCode: room.code,
@@ -6006,67 +5749,50 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       latestPublicSequence: latestDismantleSettlementPublicSequence,
     }, retiredDismantleSettlementIds.current)
     : null;
-  const dismantleSettlementCandidate = (() => {
-    const settlement = dismantleSettlements.find((candidate) => candidate.eventId === activeDismantleSettlement?.eventId);
-    if (!settlement || settlement.semantics !== "PROVEN" || settlement.outcome !== "DISMANTLE_RESOLVED") return null;
-    if (activeDismantleSettlementRetirementReason
-      || activeDismantleSettlement?.roomCode !== room.code
-      || activeDismantleSettlement.rootEventId !== settlement.rootEventId
-      || activeDismantleSettlement.publicSequence !== publicSequenceForEvent(room.timeline, settlement.eventId)) return null;
-    const liveRootEventId = clientPresentation.rootAction?.rootEventId;
-    if (liveRootEventId && liveRootEventId !== settlement.rootEventId) return null;
-    const rootEvents = room.timeline.filter((event) => event.id === settlement.rootEventId);
-    const settlementEvents = room.timeline.filter((event) => event.id === settlement.eventId);
-    if (rootEvents.length !== 1 || settlementEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    const settlementEvent = settlementEvents[0];
-    if (rootEvent.type !== "card" || rootEvent.presentation === false || rootEvent.action !== "play"
-      || rootEvent.resolutionId !== settlement.rootResolutionId
-      || settlementEvent.type !== "card" || settlementEvent.presentation === false || settlementEvent.action !== "discard"
-      || settlementEvent.importance !== "essential" || settlementEvent.finalResult !== true
-      || settlementEvent.resolutionId !== settlement.rootResolutionId
-      || settlementEvent.publicDismantleSettlement?.semantics !== settlement.semantics
-      || settlementEvent.publicDismantleSettlement.rootEventId !== settlement.rootEventId
-      || settlementEvent.publicDismantleSettlement.rootResolutionId !== settlement.rootResolutionId
-      || settlementEvent.publicDismantleSettlement.sourceId !== settlement.sourceId
-      || settlementEvent.publicDismantleSettlement.targetId !== settlement.targetId
-      || settlementEvent.publicDismantleSettlement.outcome !== settlement.outcome
-      || settlementEvent.publicDismantleSettlement.sourceZone !== settlement.sourceZone
-      || settlementEvent.publicDismantleSettlement.affectedCardOwnerId !== settlement.affectedCardOwnerId
-      || settlementEvent.publicDismantleSettlement.destinationZone !== settlement.destinationZone
-      || settlementEvent.publicDismantleSettlement.destinationOwnerId !== settlement.destinationOwnerId
-      || settlementEvent.publicDismantleSettlement.rootInteractionId !== settlement.rootInteractionId
-      || settlementEvent.publicDismantleSettlement.rootFrameId !== settlement.rootFrameId
-      || settlementEvent.publicDismantleSettlement.rootPhysicalCard?.id !== settlement.rootPhysicalCard?.id
-      || settlementEvent.publicDismantleSettlement.rootPhysicalCard?.kind !== settlement.rootPhysicalCard?.kind
-      || settlementEvent.publicDismantleSettlement.rootPhysicalCard?.suit !== settlement.rootPhysicalCard?.suit
-      || settlementEvent.publicDismantleSettlement.rootPhysicalCard?.rank !== settlement.rootPhysicalCard?.rank
-      || settlementEvent.publicDismantleSettlement.resultingCardKind !== settlement.resultingCardKind
-      || settlementEvent.publicDismantleSettlement.affectedCardFace?.id !== settlement.affectedCardFace?.id
-      || settlementEvent.publicDismantleSettlement.affectedCardFace?.kind !== settlement.affectedCardFace?.kind
-      || settlementEvent.publicDismantleSettlement.affectedCardFace?.suit !== settlement.affectedCardFace?.suit
-      || settlementEvent.publicDismantleSettlement.affectedCardFace?.rank !== settlement.affectedCardFace?.rank
-      || settlementEvent.card.id !== settlement.affectedCardFace?.id
-      || settlementEvent.card.kind !== settlement.affectedCardFace?.kind
-      || settlementEvent.card.suit !== settlement.affectedCardFace?.suit
-      || settlementEvent.card.rank !== settlement.affectedCardFace?.rank) return null;
-    const rootPhysicalCard = settlement.rootPhysicalCard ?? rootEvent.card;
-    if (!rootPhysicalCard || !publicCardPlayProvesEffectiveKind(rootEvent, rootPhysicalCard, "Dismantle", settlement.sourceId, settlement.targetId)) return null;
-    const source = room.players.find((player) => player.id === settlement.sourceId);
-    const target = room.players.find((player) => player.id === settlement.targetId);
-    if (!source?.name || !target?.name || source.id === target.id) return null;
-    return {
-      action: settlement, rootEvent, settlementEvent, source, target,
-      exiting: activeDismantleSettlement?.exiting === true,
-      journeySettled: activeDismantleSettlement?.journeySettled === true,
-      h4VisibleSinceMs: activeDismantleSettlement?.h4VisibleSinceMs ?? null,
-    };
-  })();
-  const stealSettlementCandidate = cardAcquisitionSettlementCandidate(
-    room, cardAcquisitionSettlements, activeStealSettlement, clientPresentation.rootAction?.rootEventId ?? null,
-  );
+  const dismantleSettlementCandidate = projectDismantleSettlementCandidate({
+    settlements: dismantleSettlements,
+    active: activeDismantleSettlement ? {
+      eventId: activeDismantleSettlement.eventId,
+      roomCode: activeDismantleSettlement.roomCode,
+      rootEventId: activeDismantleSettlement.rootEventId,
+      publicSequence: activeDismantleSettlement.publicSequence,
+      exiting: activeDismantleSettlement.exiting,
+      journeySettled: activeDismantleSettlement.journeySettled,
+      h4VisibleSinceMs: activeDismantleSettlement.h4VisibleSinceMs,
+    } : null,
+    retirementReason: activeDismantleSettlementRetirementReason,
+    roomCode: room.code,
+    liveRootEventId: clientPresentation.rootAction?.rootEventId ?? null,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+  });
+  const stealSettlementCandidate = cardAcquisitionSettlementCandidate({
+    code: room.code,
+    actionRevision: room.actionRevision ?? null,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+    settlements: cardAcquisitionSettlements,
+    active: activeStealSettlement ? {
+      eventId: activeStealSettlement.eventId,
+      roomCode: activeStealSettlement.roomCode,
+      rootEventId: activeStealSettlement.rootEventId,
+      actionRevision: activeStealSettlement.actionRevision,
+      exiting: activeStealSettlement.exiting,
+      journeySettled: activeStealSettlement.journeySettled,
+      h4VisibleSinceMs: activeStealSettlement.h4VisibleSinceMs,
+    } : null,
+    liveRootEventId: clientPresentation.rootAction?.rootEventId ?? null,
+  });
+  const privateAcquisitionPreExpiry = privateAcquisitionParticipantBeforeExpiry({
+    result: activePrivateStealParticipantResult,
+    candidate: stealSettlementCandidate,
+    viewerSwitchPending: privateStealViewerSwitchPending,
+    roomCode: room.code,
+    viewerId: room.meId,
+  });
   const privateStealSettlementParticipant = currentPrivateAcquisitionParticipantResult(
-    activePrivateStealParticipantResult, stealSettlementCandidate, privateStealViewerSwitchPending, room,
+    privateAcquisitionPreExpiry,
+    privateAcquisitionPreExpiry ? room.serverNow ?? Date.now() : null,
   );
   const currentPrivateStealSettlementScope = privateStealSettlementParticipant
     ? privateStealParticipantScope(privateStealSettlementParticipant)
@@ -6149,42 +5875,17 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     })
     : null;
   const attackHitSettlementSuperseded = Boolean(attackHitSettlementRetirementReason);
-  const attackHitSettlementCandidate = (() => {
-    if (attackHitSettlementSuperseded) return null;
-    const settlement = attackHitSettlements.find((candidate) => candidate.eventId === activeAttackHitSettlement?.eventId);
-    if (!settlement || settlement.semantics !== "PROVEN" || settlement.outcome !== "ATTACK_DAMAGE_APPLIED") return null;
-    const rootEvents = room.timeline.filter((event) => event.id === settlement.rootEventId);
-    const settlementEvents = room.timeline.filter((event) => event.id === settlement.eventId);
-    if (rootEvents.length !== 1 || settlementEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    const settlementEvent = settlementEvents[0];
-    const serpentSpearProof = rootEvent.type === "cards"
-      ? verifiedSerpentSpearAttackFrameForEvent(room.timeline, room.presentationSnapshot?.publicCardEffects ?? [], room.players, rootEvent.id)
-      : null;
-    const physicalAttackRoot = rootEvent.type === "card" && rootEvent.card.kind === "Attack" && rootEvent.playedAs === undefined;
-    const serpentAttackRoot = Boolean(serpentSpearProof?.target
-      && serpentSpearProof.owner.id === settlement.sourceId && serpentSpearProof.target.id === settlement.targetId);
-    if ((rootEvent.type !== "card" && rootEvent.type !== "cards") || rootEvent.presentation === false || rootEvent.privateToPlayerId
-      || rootEvent.action !== "play" || !(physicalAttackRoot || serpentAttackRoot)
-      || rootEvent.resolutionId !== settlement.rootResolutionId
-      || settlementEvent.type !== "message" || settlementEvent.presentation === false
-      || settlementEvent.importance !== "essential" || settlementEvent.finalResult !== true
-      || settlementEvent.resolutionId !== settlement.rootResolutionId
-      || settlementEvent.publicAttackHitSettlement?.semantics !== settlement.semantics
-      || settlementEvent.publicAttackHitSettlement.rootEventId !== settlement.rootEventId
-      || settlementEvent.publicAttackHitSettlement.rootResolutionId !== settlement.rootResolutionId
-      || settlementEvent.publicAttackHitSettlement.sourceId !== settlement.sourceId
-      || settlementEvent.publicAttackHitSettlement.targetId !== settlement.targetId
-      || settlementEvent.publicAttackHitSettlement.outcome !== settlement.outcome) return null;
-    const source = room.players.find((player) => player.id === settlement.sourceId);
-    const target = room.players.find((player) => player.id === settlement.targetId);
-    if (!source?.name || !target?.name || source.id === target.id) return null;
-    return {
-      action: settlement, rootEvent, settlementEvent, source, target,
-      serpentSpearProof: serpentAttackRoot ? serpentSpearProof : null,
-      exiting: activeAttackHitSettlement?.exiting === true,
-    };
-  })();
+  const attackHitSettlementCandidate = projectAttackHitSettlementCandidate({
+    settlements: attackHitSettlements,
+    active: activeAttackHitSettlement ? {
+      eventId: activeAttackHitSettlement.eventId,
+      exiting: activeAttackHitSettlement.exiting,
+    } : null,
+    supersessionReason: attackHitSettlementRetirementReason,
+    timeline: publicProjectionTimeline,
+    players: room.players,
+    publicCardEffects: room.presentationSnapshot?.publicCardEffects ?? [],
+  });
   const rootActionEvents = rootAction ? room.timeline.filter((event) => event.id === rootAction.rootEventId) : [];
   const rootActionEvent = rootAction ? rootActionEvents.length === 1 ? rootActionEvents[0] : null
     : oathSimultaneousRootCandidate?.rootEvent ?? bumperHarvestRootCandidate?.rootEvent ?? halberdOrderedRootCandidate?.rootEvent ?? groupTargetBranchCandidate?.rootEvent ?? skillEffectActionCandidate?.rootEvent ?? skillEffectSettlementCandidate?.rootEvent ?? dismantleSettlementCandidate?.rootEvent ?? stealSettlementCandidate?.rootEvent ?? attackHitSettlementCandidate?.rootEvent ?? duelExchangeDisplayCandidate?.rootEvent ?? attackDodgeDisplayCandidate?.rootEvent ?? singleTargetNegationProofCandidate?.rootEvent ?? groupSettlementCandidate?.rootEvent ?? null;
@@ -7562,34 +7263,20 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     presentedEventIds,
     superseded: activeEventSupersedesDiscard,
   });
-  const fanjianSettlementNarration: PublicInteractionNarration | null = skillEffectSettlementCandidate ? (() => {
-    const settlement = skillEffectSettlementCandidate.action;
-    const card = skillEffectSettlementCandidate.revealEvent.card;
-    const firstLine = `${skillEffectSettlementCandidate.target.name} guessed ${settlement.guess}; revealed ${publicH4CardFaceReference(card, "a card")}.`;
-    const effectLine = settlement.outcome === "SUITS_MATCHED"
-      ? "Suits match; no damage."
-      : settlement.damage.outcome === "DAMAGE_PREVENTED"
-        ? `Suits differ; ${skillEffectSettlementCandidate.target.name}'s damage was prevented.`
-        : `Suits differ; ${skillEffectSettlementCandidate.target.name} takes ${settlement.damage.amount} damage.`;
-    return {
-      eventId: settlement.eventId,
-      publicSequence: publicSequenceForEvent(room.timeline, settlement.eventId),
-      rootEventId: settlement.rootEventId,
-      interactionId: settlement.interactionId,
-      rootFrameId: settlement.rootFrameId,
-      actorId: settlement.targetId,
-      headline: firstLine,
-      compactHeadline: firstLine,
-      accessibleLabel: `${firstLine} ${effectLine}`,
-      supportingMessage: effectLine,
-      compactSupportingMessage: effectLine,
-      latestCommittedEventId: settlement.damage.eventId ?? settlement.eventId,
-      phase: "FINAL",
-    };
-  })() : null;
-  const retaliationSettlementNarration = cardAcquisitionNarration(
-    stealSettlementCandidate, privateStealSettlementParticipant, currentInteractionFact?.eventId, room.timeline,
-  );
+  const fanjianSettlementNarration = projectFanjianSettlementNarration(skillEffectSettlementCandidate, publicProjectionTimeline);
+  const scopedRetaliationSettlementNarration = cardAcquisitionNarration({
+    candidate: stealSettlementCandidate,
+    privateParticipant: privateStealSettlementParticipant,
+    scope: { roomCode: room.code, viewerId: room.meId, sessionEpoch },
+    viewerSwitchPending: privateStealViewerSwitchPending,
+    currentInteractionEventId: currentInteractionFact?.eventId,
+    timeline: publicProjectionTimeline,
+  });
+  const retaliationSettlementNarration = scopedRetaliationSettlementNarration?.scope.roomCode === room.code
+    && scopedRetaliationSettlementNarration.scope.viewerId === room.meId
+    && scopedRetaliationSettlementNarration.scope.sessionEpoch === sessionEpoch
+    ? scopedRetaliationSettlementNarration.narration
+    : null;
   const stagePublicInteractionNarration = publicInteractionNarrationForStage(
     retaliationSettlementNarration,
     fanjianSettlementNarration,

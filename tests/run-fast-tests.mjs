@@ -27,6 +27,7 @@ const fastTests = [
   "tests/ux3-presentation-proofs.test.mjs",
   "tests/ux3-presentation-projections.test.mjs",
   "tests/ux3-negation-group-projections.test.mjs",
+  "tests/ux3-acquisition-projections.test.mjs",
   "tests/end-turn-confirmation.test.mjs",
   "tests/game-screen-recovery.test.mjs",
   "tests/local-precommit-selection.test.mjs",
