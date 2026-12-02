@@ -185,19 +185,19 @@ test("formats Negation response and exact counter target from their proven physi
 });
 
 test("the production Negation formatter consumes only the validated root or prior chain node", () => {
-  const source = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
-  const start = source.indexOf("const singleTargetNegationResponses =");
-  const end = source.indexOf("const singleTargetNegationUsesJourney", start);
+  const source = readFileSync(new URL("../app/presentation/projection/negation.ts", import.meta.url), "utf8");
+  const start = source.indexOf("export function projectSingleTargetNegationResponses(");
+  const end = source.indexOf("\nexport function finalizePublicNegationNarration", start);
   assert.ok(start >= 0 && end > start);
-  const caller = source.slice(start, end);
-  assert.match(caller, /candidate\.root\.source\.id/);
-  assert.match(caller, /candidate\.rootEvent\.card/);
-  assert.match(caller, /candidate\.responseNodes\[counterTarget\.index\]/,
+  const projection = source.slice(start, end);
+  assert.match(projection, /candidate\.root\.source\.id/);
+  assert.match(projection, /candidate\.rootEvent\.card/);
+  assert.match(projection, /candidate\.responseNodes\[counterTarget\.index\]/,
     "a prior response uses the exact proof-ordered predecessor node");
-  assert.match(caller, /counterTarget\.index === index - 1/,
+  assert.match(projection, /counterTarget\.index === index - 1/,
     "the chain predecessor must be the already verified counter target");
-  assert.match(caller, /publicNegationResponseCopy\(/);
-  assert.doesNotMatch(caller, /(?:room\.myHand|privateHand|privateCards)/i,
+  assert.match(projection, /publicNegationResponseCopy\(/);
+  assert.doesNotMatch(projection, /(?:room\.myHand|privateHand|privateCards)/i,
     "the H4 formatter does not consult private card state");
 });
 

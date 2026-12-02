@@ -6571,8 +6571,9 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     narration: singleTargetNegationNarration,
     responses: singleTargetNegationResponses,
     seenEventIds: publicCardJourneySeenEventIds,
-    counterReadExiting: activePublicNegationRead?.action.rootEventId === duelNegationProofCandidate?.rootEvent.id
-      && activePublicNegationRead.phase === "exiting" && activeNegationReadSettled,
+    counterReadExiting: Boolean(activePublicNegationRead && duelNegationProofCandidate
+      && activePublicNegationRead.action.rootEventId === duelNegationProofCandidate.rootEvent.id
+      && activePublicNegationRead.phase === "exiting" && activeNegationReadSettled),
   });
   const lustCostFrameCandidate = (() => {
     const notices = room.presentationSnapshot?.diaoChanSkillNotices ?? [];
