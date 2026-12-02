@@ -9,7 +9,7 @@ Task: **AIP-BOT-RUNTIME-01 — IN PROGRESS**
 - Current source SHA: `f9ae4932807692b977fce059cd13326798b5eb55`; pushed to `origin/feature/smart-bot-player` (initial implementation plus repair 1).
 - D74 budget: initial implementation submitted; this follow-on API-runner safety correction is repair **1/4**.
 - GitHub Actions run `46995987400` (#1769) was cancelled before completion after inspection found the normal API suite would invoke the legacy manual-scheduler Track G driver. Lint/Fast and Browser smoke passed; API result is incomplete; Staging deployment never started. Production was not run.
-- Repair 1 removes that manual-wake match driver from automatic API CI while preserving it as explicit ad hoc tooling. Replacement exact-SHA GitHub Actions run `46996763924` (#1770) is in progress.
+- Repair 1 removes that manual-wake match driver from automatic API CI while preserving it as explicit ad hoc tooling. Replacement exact-SHA run `46996763924` (#1770): Lint/Fast **passed**; API and Browser smoke **in progress**; Staging is waiting on these gates; Production has not run.
 - Staging D1/Queue/SQLite DO bindings and isolated Worker target were checked read-only; no Cloudflare resource, migration, or Production change made.
 
 ## Implementation and validation evidence
@@ -24,4 +24,4 @@ Task: **AIP-BOT-RUNTIME-01 — IN PROGRESS**
 
 ## Next bounded action
 
-Inspect every job for run `46995987400`. Repair any in-scope failure within the remaining budget. If all required jobs pass, verify the exact isolated Staging Worker version, health and bounded D64 headless smoke, confirm Production is skipped, then update this handover with terminal evidence and set **PENDING_REVIEW**. No full match, browser Bot debugging, Cron, paid resource, or self-acceptance.
+Inspect every job for run `46996763924`. Repair any in-scope failure within the remaining budget. If all required jobs pass, verify the exact isolated Staging Worker version, health and bounded D64 headless smoke, confirm Production is skipped, then update this handover with terminal evidence and set **PENDING_REVIEW**. No full match, browser Bot debugging, Cron, paid resource, or self-acceptance.
