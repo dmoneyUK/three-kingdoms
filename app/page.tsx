@@ -132,12 +132,12 @@ import { buildLocalTargetSelectionView } from "../game/local-target-selection";
 import { buildConsoleDecisionDisplay, triggerDecisionInstruction, viewerNegationAcknowledgement, type ConsoleDecisionKind, type ConsoleSelectionFact } from "../game/console-decision";
 import { createPrecommitScopeForAction, derivePrecommitOwnerControls, type PrecommitOwnerKind } from "./local-precommit-selection";
 import { buildGroupScopePreview } from "../game/group-scope-preview";
-import { derivePublicActivityStatus, derivePublicInteractionNarration, derivePublicNegationNarration, isPublicInteractionOutcomeFact, type PublicInteractionNarration } from "../game/public-activity";
+import { derivePublicActivityStatus, isPublicInteractionOutcomeFact, type PublicInteractionNarration } from "../game/public-activity";
 import { CardFace, CardRankSuit } from "./card-face";
 import { CardPoolPanel, type CardPoolPanelProps, type PublicCardPoolChoice, type PublicTargetPoolView, type TargetCardPoolChoice, type TargetCardPoolZone } from "./card-pool-panel";
 import { BattlefieldChoiceStage, useBattlefieldChoicePlacement } from "./battlefield-choice-stage";
 import { CardDetailsPreview, type CardDetailsContext } from "./card-details-preview";
-import { createPublicCardEffectFrameView, publicCardActionKey, publicCardJourneyOwnershipIdentity, publicCardMotionForCommittedCard, type PublicCardDisplayAction, type PublicSkillEventAnnouncement } from "./public-card-display";
+import { createPublicCardEffectFrameView, publicCardActionKey, publicCardJourneyOwnershipIdentity, publicCardMotionForCommittedCard, type PublicCardDisplayAction } from "./public-card-display";
 import { PublicStageView } from "./components/game/public-stage-view";
 import { PublicJudgementCardTransition, PublicJudgementOriginalReveal } from "./components/game/zones/judgement-transition-view";
 import { PublicDiscardCardTransition } from "./components/game/zones/discard-transition-view";
@@ -146,6 +146,27 @@ import { CardAcquisitionSettlementResultLayer, PublicSettlementCardResult } from
 import { privateStealParticipantScope, privateStealResultWasSeen } from "./presentation/lifecycle/private-acquisition-seen";
 import type { CardAcquisitionSettlementCandidate } from "./presentation/projection/acquisition-types";
 import { publicPlayCardFaceReferenceForFact } from "./presentation/projection/public-play-card-reference";
+import {
+  derivePublicStageInteractionNarration,
+  derivePublicStageNegationNarration,
+  hasDedicatedPublicCardZoneOwner,
+  isPublicStageNegationPresentation,
+  narratablePublicStageFacts,
+  publicBeautyNotice,
+  publicBeautyNoticeEligible,
+  publicCardDisplayOwnsStage,
+  publicCardDisplayReadiness,
+  publicDisplayOwnedResponseHistory as selectPublicDisplayOwnedResponseHistory,
+  publicEffectFrameOwnership,
+  publicStageDiscardCandidate,
+  publicStageDiscardH4Context,
+  publicStageDiscardIsSuperseded,
+  selectPublicStageCurrentFact,
+  selectPublicStageH4Owner,
+  type PublicBeautyNoticeInput,
+  type PublicCardFaceReferencesByEventId,
+  type PublicStagePresentationSnapshot,
+} from "./presentation/projection/public-stage-model";
 import {
   freshKirinBowEffectEventId,
   projectPublicEffectFrameActions,
@@ -208,7 +229,7 @@ import {
 import { useOrdinaryPlayDraft, type OrdinaryPlayDraftTargetLifecycleInput } from "./interaction/use-ordinary-play-draft";
 import { useResponseDraft } from "./interaction/use-response-draft";
 import { routePublicHandRevealTransition, type PublicHandRevealTimelineEvent, type PublicHandRevealTransitionRoute } from "./public-hand-reveal-transition";
-import { coalesceLinkedJudgementActivationQueue, coalescePresentationQueue, presentationEventBlocksActions, publicH4FactAtPresentationCursor, publicRetaliationSettlementOwnsEvent, selectPublicH4AnnouncementOwner, uniquePublicH4Facts, type PublicPresentationRoute } from "./public-presentation-routing";
+import { coalesceLinkedJudgementActivationQueue, coalescePresentationQueue, presentationEventBlocksActions, publicRetaliationSettlementOwnsEvent, uniquePublicH4Facts, type PublicPresentationRoute } from "./public-presentation-routing";
 import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer } from "../game/public-presentation-turn";
 import { publicActionAnnouncementOverride, publicEffectFrameOwnsInteractionRoot, publicInteractionNarrationBelongsToAction, publicInteractionNarrationWithJudgement, publicJudgementH4OwnerInput, publicJudgementNarrationBelongsToAction, publicJudgementNarrationForPresentation, publicJudgementPresentationAtCursor, publicJudgementReplacementFrameMatches, publicJudgementReplacementFrameOwnsCursor, selectJudgementAwarePublicCardAction, type PublicJudgementPresentation } from "../game/public-judgement-presentation";
 
@@ -791,35 +812,6 @@ type ActiveCardAcquisitionSettlementState = {
   h4VisibleSinceMs: number | null;
 };
 
-function publicInteractionNarrationForStage(
-  retaliation: PublicInteractionNarration | null,
-  fanjian: PublicInteractionNarration | null,
-  currentFact: { rootEventId?: string; eventId: string; identity: { interactionId: string; rootFrameId: string } } | null,
-  snapshot: PresentationSnapshot | null,
-  players: readonly Player[],
-  liveKirinBowEffectEventId?: string,
-  retaliationSettlementOwnsCurrentFact = false,
-  committedPublicFacts: readonly PublicPresentationEvent[] = [],
-  canonicalDiscardCopy?: PublicDiscardSettlementCopy,
-  publicCardFaceReferenceForFact?: (fact: PresentationSnapshot["publicEventFacts"][number]) => string | null,
-): PublicInteractionNarration | null {
-  if (retaliation) return retaliation;
-  if (fanjian) return fanjian;
-  if (!currentFact?.rootEventId || retaliationSettlementOwnsCurrentFact) return null;
-  return derivePublicInteractionNarration({
-    snapshot,
-    players,
-    rootEventId: currentFact.rootEventId,
-    interactionId: currentFact.identity.interactionId,
-    rootFrameId: currentFact.identity.rootFrameId,
-    eventId: currentFact.eventId,
-    committedPublicFacts,
-    ...(publicCardFaceReferenceForFact ? { publicCardFaceReferenceForFact } : {}),
-    ...(canonicalDiscardCopy ? { canonicalDiscardCopy } : {}),
-    ...(liveKirinBowEffectEventId ? { liveKirinBowEffectEventId } : {}),
-  });
-}
-
 function retaliationSettlementH4IsActive(
   candidate: CardAcquisitionSettlementCandidate | null,
   active: ActiveCardAcquisitionSettlementState | null,
@@ -904,13 +896,6 @@ function sharedContributionDisplayAction(room: Room, domainPublicCardDisplayActi
       }) ?? undefined } : {}),
       ...(serpentFrame ? { publicCardEffectFrame: serpentFrame.frame } : {}),
       motion: { type: "single-target", scopeKey: `${room.code}:shared-contribution:${proof.eventId}`, freshEventIds: seenEventIds.has(proof.eventId) ? [] : [proof.eventId] } };
-}
-
-function shouldSuppressDuplicatePublicCardAnnouncement(
-  owner: { eventId: string; owner: string } | null,
-  interactionEventId: string | undefined,
-) {
-  return Boolean(owner && owner.owner !== "PublicCardDisplay" && owner.eventId === interactionEventId);
 }
 
 export function hpDisplay(hp: number | null) { return hp !== null && hp <= 0 ? `${hp} HP` : "♥".repeat(Math.max(0, hp ?? 0)); }
@@ -2295,29 +2280,6 @@ function entourageAttackBlockMessage(proof: PresentationAttackDodgeResponse, pla
   return source && target && helper
     ? `${source}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} on ${target} was blocked by ${helper}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge}.`
     : undefined;
-}
-
-function publicDiscardAnnouncementCandidate(input: {
-  announcement: { eventId: string; order: number; cards?: readonly { id: string }[] | null } | null;
-  presentedEventIds: ReadonlySet<string>;
-  superseded: boolean;
-}) {
-  const announcement = input.announcement;
-  if (!announcement || input.presentedEventIds.has(announcement.eventId) || input.superseded) return null;
-  const materialIds = announcement.cards?.map((card) => card.id);
-  return materialIds?.length
-    ? { eventId: announcement.eventId, order: announcement.order, materialIds }
-    : { eventId: announcement.eventId, order: announcement.order };
-}
-
-function publicCardDisplayDiscardH4Context(settlement: {
-  eventId: string;
-  cards?: readonly { id: string }[] | null;
-} | null | undefined) {
-  return settlement ? {
-    discardEventId: settlement.eventId,
-    discardMaterialIds: settlement.cards?.map((card) => card.id),
-  } : {};
 }
 
 type PublicJourneyParkDiagnostic = Readonly<{
@@ -6311,56 +6273,68 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       completedReveals: completedPublicCardReveals,
     });
   }, [activeEvent, room.timeline, room.code, room.meId, selectedPublicCardAction, completedPublicCardReveals]);
-  const selectedCardHasDedicatedZoneOwner = Boolean(selectedPublicCardAction?.cardFace && (
-    activeEquipmentZoneTransition?.physicalCardId === selectedPublicCardAction.cardFace.id
-    || activeJudgementZoneTransition?.physicalCardId === selectedPublicCardAction.cardFace.id
-    || publicJudgementCardIds.has(selectedPublicCardAction.cardFace.id)
-    || activePublicDiscardTransition?.transitions.some((transition) => transition.physicalCardId === selectedPublicCardAction.cardFace?.id)
-    || activePublicHandRevealTransition?.physicalCardId === selectedPublicCardAction.cardFace.id
-  ));
-  const selectedActionIsNegationPresentation = Boolean(selectedPublicCardAction
-    && (selectedPublicCardAction.motion?.type === "negation"
-      || room.presentationSnapshot?.interaction?.stage === "NEGATION"));
-  const genericPublicFactNarration = selectedPublicCardAction && selectedActionIsNegationPresentation
-    ? derivePublicNegationNarration({
-      snapshot: room.presentationSnapshot,
-      players: room.players,
-      rootEventId: selectedPublicCardAction.rootEventId,
-      publicCardFaceReferenceForFact: (fact) => publicPlayCardFaceReferenceForFact(fact, room.timeline),
-    })
+  const publicStagePresentationSnapshot: PublicStagePresentationSnapshot | null = room.presentationSnapshot
+    ? (({ localControl: _viewerControl, viewerNegationChoice: _viewerNegationChoice, ...publicSnapshot }) => publicSnapshot)(room.presentationSnapshot)
     : null;
-  const narratableInteractionFacts = uniquePublicH4Facts([
-    ...(room.presentationSnapshot?.publicEventFacts ?? []),
-    ...(room.presentationSnapshot?.retainedPublicEventFacts ?? []),
+  const publicStagePlayers = room.players.map(({ id, name, seat, alive }) => ({ id, name, seat, alive }));
+  const publicStageFactInputs = [
+    ...(publicStagePresentationSnapshot?.publicEventFacts ?? []),
+    ...(publicStagePresentationSnapshot?.retainedPublicEventFacts ?? []),
     ...queuedPublicH4Facts.values(),
-  ].filter((fact) => fact.rootEventId && (
-        isPublicInteractionOutcomeFact(fact)
-      )));
+  ];
+  const selectedCardHasDedicatedZoneOwner = hasDedicatedPublicCardZoneOwner({
+    cardId: selectedPublicCardAction?.cardFace?.id,
+    equipmentCardId: activeEquipmentZoneTransition?.physicalCardId,
+    judgementCardId: activeJudgementZoneTransition?.physicalCardId,
+    publicJudgementCardIds,
+    discardCardIds: activePublicDiscardTransition?.transitions.map((transition) => transition.physicalCardId) ?? [],
+    handRevealCardId: activePublicHandRevealTransition?.physicalCardId,
+  });
+  const selectedActionIsNegationPresentation = isPublicStageNegationPresentation({
+    action: selectedPublicCardAction,
+    interactionStage: publicStagePresentationSnapshot?.interaction?.stage,
+  });
+  const narratableInteractionFacts = narratablePublicStageFacts({
+    publicFacts: publicStagePresentationSnapshot?.publicEventFacts ?? [],
+    retainedFacts: publicStagePresentationSnapshot?.retainedPublicEventFacts ?? [],
+    queuedFacts: [...queuedPublicH4Facts.values()],
+  });
   const currentPublicJudgementNarration = publicJudgementNarrationForPresentation(currentPublicJudgementPresentation);
-  const { fact: currentFactAtPresentationCursor, isExactCursorFact: cursorPublicH4Fact } = publicH4FactAtPresentationCursor(
-    narratableInteractionFacts,
-    publicH4PresentationCursor ? { id: publicH4PresentationCursor.id, publicSequence: publicH4PresentationCursor.publicSequence } : null,
+  const { factAtCursor: currentFactAtPresentationCursor, isExactCursorFact: cursorPublicH4Fact, currentInteractionFact } = selectPublicStageCurrentFact({
+    facts: narratableInteractionFacts,
+    cursor: publicH4PresentationCursor ? { id: publicH4PresentationCursor.id, publicSequence: publicH4PresentationCursor.publicSequence } : null,
+    interactionStage: publicStagePresentationSnapshot?.interaction?.stage,
+    retainedPublicEvent: publicStagePresentationSnapshot?.retainedPublicEvent ?? null,
+    timelineEventIds: publicAnnouncementTimelineEventIds,
+    laterPublicPlayEventIds: laterPublicCardPlayEventIds,
+  });
+  const publicStageFaceReferenceRootIds = new Set([
+    selectedPublicCardAction?.rootEventId,
+    currentInteractionFact?.rootEventId,
+  ].filter((eventId): eventId is string => Boolean(eventId)));
+  const publicStageCardFaceReferencesByEventId: PublicCardFaceReferencesByEventId = Object.fromEntries(
+    uniquePublicH4Facts(publicStageFactInputs)
+      .filter((fact) => publicStageFaceReferenceRootIds.has(fact.rootEventId ?? fact.eventId)
+        || publicStageFaceReferenceRootIds.has(fact.eventId))
+      .flatMap((fact) => {
+        const reference = publicPlayCardFaceReferenceForFact(fact, room.timeline);
+        return reference ? [[fact.eventId, reference] as const] : [];
+      }),
   );
-  const currentInteractionFactCandidate = room.presentationSnapshot?.interaction?.stage !== "NEGATION"
-    ? publicH4PresentationCursor
-      ? currentFactAtPresentationCursor
-      : currentFactAtPresentationCursor ?? room.presentationSnapshot?.retainedPublicEvent
-    : null;
-  const currentInteractionFact = currentInteractionFactCandidate
-    ? selectPublicAnnouncementCandidate([
-      {
-        value: currentInteractionFactCandidate,
-        rootEventId: currentInteractionFactCandidate.rootEventId ?? currentInteractionFactCandidate.eventId,
-        checkpointEventId: currentInteractionFactCandidate.eventId,
-        priority: 1,
-        supersedeOnNewerPublicPlay: !cursorPublicH4Fact,
-      },
-    ], publicAnnouncementTimelineEventIds, laterPublicCardPlayEventIds)
-    : null;
-  const activeEventSupersedesDiscard = Boolean(activeEvent && activeEvent.id !== latestPublicDiscardAnnouncement?.eventId
-    && Number.isSafeInteger((activeEvent as GameEvent & { publicSequence?: number }).publicSequence)
-    && ((activeEvent as GameEvent & { publicSequence?: number }).publicSequence ?? -1) > (latestPublicDiscardAnnouncement?.order ?? -1));
-  const publicDiscardCandidate = publicDiscardAnnouncementCandidate({
+  const genericPublicFactNarration = derivePublicStageNegationNarration({
+    snapshot: publicStagePresentationSnapshot,
+    players: publicStagePlayers,
+    action: selectedPublicCardAction,
+    isNegationPresentation: selectedActionIsNegationPresentation,
+    faceReferencesByEventId: publicStageCardFaceReferencesByEventId,
+  });
+  const activeEventSupersedesDiscard = publicStageDiscardIsSuperseded({
+    cursorEventId: activeEvent?.id,
+    cursorPublicSequence: activeEvent ? (activeEvent as GameEvent & { publicSequence?: number }).publicSequence : undefined,
+    discardEventId: latestPublicDiscardAnnouncement?.eventId,
+    discardOrder: latestPublicDiscardAnnouncement?.order,
+  });
+  const publicDiscardCandidate = publicStageDiscardCandidate({
     announcement: latestPublicDiscardAnnouncement,
     presentedEventIds,
     superseded: activeEventSupersedesDiscard,
@@ -6379,20 +6353,24 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     && scopedRetaliationSettlementNarration.scope.sessionEpoch === sessionEpoch
     ? scopedRetaliationSettlementNarration.narration
     : null;
-  const stagePublicInteractionNarration = publicInteractionNarrationForStage(
-    retaliationSettlementNarration,
-    fanjianSettlementNarration,
-    currentInteractionFact,
-    room.presentationSnapshot,
-    room.players,
-    freshKirinBowEffectEventId(selectedPublicCardAction),
-    publicRetaliationSettlementOwnsEvent(currentInteractionFact?.eventId, cardAcquisitionSettlements),
-    [...queuedPublicH4Facts.values()],
-    currentInteractionFact
+  const derivedPublicStageNarration = retaliationSettlementNarration || fanjianSettlementNarration
+    ? null
+    : derivePublicStageInteractionNarration({
+    snapshot: publicStagePresentationSnapshot,
+    players: publicStagePlayers,
+    currentFact: currentInteractionFact,
+    liveKirinBowEffectEventId: freshKirinBowEffectEventId(selectedPublicCardAction),
+    retaliationSettlementOwnsCurrentFact: publicRetaliationSettlementOwnsEvent(currentInteractionFact?.eventId, cardAcquisitionSettlements),
+    committedPublicFacts: [...queuedPublicH4Facts.values()],
+    canonicalDiscardCopy: currentInteractionFact
       ? canonicalPublicDiscardPresentationByEvent.get(currentInteractionFact.eventId)?.copy
       : undefined,
-    (fact) => publicPlayCardFaceReferenceForFact(fact, room.timeline),
-  );
+    faceReferencesByEventId: publicStageCardFaceReferencesByEventId,
+  });
+  // These viewer-scoped overlays intentionally retain their original GameRoom precedence.
+  const stagePublicInteractionNarration = retaliationSettlementNarration
+    ?? fanjianSettlementNarration
+    ?? derivedPublicStageNarration;
   const publicInteractionNarration = publicInteractionNarrationWithJudgement(
     stagePublicInteractionNarration,
     currentPublicJudgementNarration,
@@ -6769,13 +6747,17 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const retainDuelHistoryDuringInspection = Boolean(
     (publicCardDisplayAction?.motion?.type === "duel" || publicCardDisplayAction?.motion?.type === "lust-duel")
     && retainPublicCardHistoryDuringInspection);
-  const publicCardDisplayEnabled = Boolean(publicCardDisplayAction?.motion && rootActionSource?.name
-    && (publicCardDisplayAction.targetId === null || rootActionTarget?.name)
-    && !rootActionTemporarilyBlocked);
+  const publicCardDisplayReadinessState = publicCardDisplayReadiness({
+    action: publicCardDisplayAction,
+    sourceName: rootActionSource?.name,
+    targetName: rootActionTarget?.name,
+    rootActionBlocked: rootActionTemporarilyBlocked,
+  });
+  const publicCardDisplayEnabled = publicCardDisplayReadinessState.enabled;
   // The initial LUST order copy names the proven first actor, so it owns the
   // centre band only until the first public Duel response is committed.
   const lustOrderOwnsActivityBand = Boolean(publicCardDisplayEnabled && selectedLustOrderOwnsActivityBand);
-  const publicCardDisplayReady = publicCardDisplayEnabled;
+  const publicCardDisplayReady = publicCardDisplayReadinessState.ready;
   const targetCardChoiceAnnouncement = publicCardDisplayAction && room.pendingTargetCard
     && rootActionSource?.name && rootActionTarget?.name
     && room.pendingTargetCard.actorId === room.meId
@@ -6856,50 +6838,48 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     requireSafePlacement: true,
     protectActiveReveal: true,
   });
-  const activePublicEffectFrameAction = publicCardDisplayReady && publicCardDisplayAction?.publicCardEffectFrame
-    ? publicCardDisplayAction : null;
-  const activePublicEffectFrameEventIds = new Set([
-    activePublicEffectFrameAction?.publicCardEffectFrame?.eventId,
-    activePublicEffectFrameAction?.publicCardEffectFrame?.activationEventId,
-    activePublicEffectFrameAction?.settlement?.eventId,
-  ].filter((eventId): eventId is string => Boolean(eventId)));
-  const effectNoticeOwnedByPublicCardResult = Boolean(effectNotice
-    && (activePublicEffectFrameEventIds.has(effectNotice.eventId)
-      || publicInteractionNarration?.eventId === effectNotice.eventId
-      || publicRetaliationSettlementOwnsEvent(effectNotice.eventId, cardAcquisitionSettlements)));
-  const publicCardDisplayOwnsPresentation = Boolean(publicCardDisplayReady
-    || publicCardDisplayAction?.motion?.type === "attack-dodge"
-      && rootActionSource?.name
-      && (publicCardDisplayAction.targetId === null || rootActionTarget?.name)
-    || publicCardDisplayAction?.motion?.type === "duel" && rootActionSource?.name && rootActionTarget?.name
-    || publicCardDisplayAction?.motion?.type === "lust-duel" && rootActionSource?.name
-    || (publicCardDisplayAction?.motion?.type === "single-target" || publicCardDisplayAction?.motion?.type === "negation" || publicCardDisplayAction?.motion?.type === "group-root")
-      && rootActionSource?.name
-      && (publicCardDisplayAction.targetId === null || rootActionTarget?.name));
-  const beautyNotice: PublicSkillEventAnnouncement | null = effectNotice?.beautyRootEventId
-    && effectNotice.beautySourceId && effectNotice.beautyProofEventId && effectNotice.beautyPhase
+  const publicEffectFrameState = publicEffectFrameOwnership({
+    displayReady: publicCardDisplayReady,
+    action: publicCardDisplayAction,
+    interactionNarration: publicInteractionNarration,
+    effectNoticeEventId: effectNotice?.eventId,
+    acquisitionSettlements: cardAcquisitionSettlements,
+  });
+  const activePublicEffectFrameAction = publicEffectFrameState.activeAction;
+  const activePublicEffectFrameEventIds = publicEffectFrameState.activeEventIds;
+  const effectNoticeOwnedByPublicCardResult = publicEffectFrameState.effectNoticeOwnedByPublicCardResult;
+  const publicCardDisplayOwnsPresentation = publicCardDisplayOwnsStage({
+    ready: publicCardDisplayReady,
+    action: publicCardDisplayAction,
+    sourceName: rootActionSource?.name,
+    targetName: rootActionTarget?.name,
+  });
+  const scopedPublicBeautyNoticeInput: PublicBeautyNoticeInput | null = effectNotice
+    && effectNotice.roomCode === room.code && effectNotice.viewerId === room.meId
     ? {
-      semantics: "PROVEN",
-      kind: "SKILL_OUTCOME",
       eventId: effectNotice.eventId,
-      publicSequence: publicSequenceForEvent(room.timeline, effectNotice.eventId),
-      rootEventId: effectNotice.beautyRootEventId,
-      sourceId: effectNotice.beautySourceId,
-      proofEventId: effectNotice.beautyProofEventId,
-      phase: effectNotice.beautyPhase,
       heading: effectNotice.heading,
       message: effectNotice.message,
       segments: effectNotice.segments,
       exiting: effectNotice.exiting,
+      beautyRootEventId: effectNotice.beautyRootEventId,
+      beautySourceId: effectNotice.beautySourceId,
+      beautyProofEventId: effectNotice.beautyProofEventId,
+      beautyPhase: effectNotice.beautyPhase,
     }
     : null;
-  const beautyNoticeEligible = beautyNotice
-    && effectNotice?.roomCode === room.code
-    && effectNotice.viewerId === room.meId
-    && Boolean(beautyNotice.sourceId && beautyNotice.proofEventId)
-    && !publicCardDisplayOwnsPresentation
-    && !publicInteractionNarration;
-  const publicH4Owner = selectPublicH4AnnouncementOwner({
+  const beautyNotice = publicBeautyNotice(scopedPublicBeautyNoticeInput,
+    scopedPublicBeautyNoticeInput ? publicSequenceForEvent(room.timeline, scopedPublicBeautyNoticeInput.eventId) : undefined);
+  const beautyNoticeEligible = publicBeautyNoticeEligible({
+    notice: beautyNotice,
+    scopeMatches: Boolean(scopedPublicBeautyNoticeInput),
+    cardDisplayOwnsPresentation: publicCardDisplayOwnsPresentation,
+    interactionNarration: publicInteractionNarration,
+  });
+  const {
+    owner: publicH4Owner,
+    suppressDuplicatePublicCardAnnouncement,
+  } = selectPublicStageH4Owner({
     fact: publicInteractionNarration ? currentInteractionFact : null,
     factIsActive: Boolean(publicH4PresentationCursor && cursorPublicH4Fact),
     judgement: publicJudgementH4OwnerInput({
@@ -6917,15 +6897,13 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       ...(publicCardDisplayAction.publicCardEffectFrame?.rootEventId
         ? { causalRootEventId: publicCardDisplayAction.publicCardEffectFrame.rootEventId }
         : {}),
-      ...publicCardDisplayDiscardH4Context(publicCardDisplayAction.publicDiscardSettlement),
+      ...publicStageDiscardH4Context(publicCardDisplayAction.publicDiscardSettlement),
     } : null,
     discard: publicDiscardCandidate,
     skillEvent: beautyNoticeEligible && beautyNotice ? { eventId: beautyNotice.eventId } : null,
+    interactionEventId: publicInteractionNarration?.eventId,
   });
   const publicDiscardOwnsAnnouncement = publicH4Owner?.owner === "PublicDiscardAnnouncementLayer";
-  const suppressDuplicatePublicCardAnnouncement = shouldSuppressDuplicatePublicCardAnnouncement(
-    publicH4Owner, publicInteractionNarration?.eventId,
-  );
   const visibleBeautyAnnouncement = publicH4Owner?.owner === "PublicSkillEventAnnouncementLayer" ? beautyNotice : null;
   const activeStealSettlementSequence = activeStealSettlement
     ? publicSequenceForEvent(room.timeline, activeStealSettlement.eventId)
@@ -7300,21 +7278,22 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     }, 0);
     return () => window.clearTimeout(timer);
   }, [room.code, room.timeline, publicCardDisplayAction?.motion?.type, publicCardDisplayReady, publicCardJourneyEventIdKey]);
-  const duelJourneyOwnsRootAndAttacks = publicCardDisplayAction?.motion?.type === "duel"
-    || publicCardDisplayAction?.motion?.type === "lust-duel";
   const publicCardJourneyOwnershipReady = Boolean(publicCardDisplayAction
     && publicCardJourneyOwnership.ready
     && publicCardJourneyOwnership.roomCode === room.code
-    && publicCardJourneyOwnership.actionKey === publicCardDisplayOwnershipIdentity);
-  const publicDisplayOwnedResponseHistory = publicCardJourneyOwnershipReady && publicCardDisplayAction
-    ? (publicCardDisplayAction.responseHistory ?? []).filter((response) => {
-      const responseCards = response.cardFaces ?? (response.cardFace ? [response.cardFace] : []);
-      return publicCardJourneyOwnership.eventIds.has(response.eventId)
-        && responseCards.length > 0
-        && responseCards.every((card) => publicCardJourneyOwnership.cardIds.has(card.id))
-        && (!duelJourneyOwnsRootAndAttacks || Number.isInteger(response.ordinal));
-    })
-    : [];
+    && publicCardJourneyOwnership.viewerId === room.meId
+    && publicCardJourneyOwnership.actionKey === publicCardDisplayOwnershipIdentity
+    && publicCardJourneyOwnership.scopeGeneration === publicCardDisplayOwnershipScopeGeneration);
+  const publicDisplayOwnedResponseHistory = selectPublicDisplayOwnedResponseHistory({
+    action: publicCardDisplayAction,
+    ownership: publicCardJourneyOwnership,
+    expected: {
+      roomCode: room.code,
+      viewerId: room.meId,
+      actionKey: publicCardDisplayOwnershipIdentity,
+      scopeGeneration: publicCardDisplayOwnershipScopeGeneration,
+    },
+  });
   const visibleNegationReadAction = singleTargetNegationActionKey
     && (publicCardDisplayAction?.key === singleTargetNegationActionKey
       || publicCardDisplayAction?.cardKind === "Duel" && publicCardDisplayAction.rootEventId === duelNegationProofCandidate?.rootEvent.id)
