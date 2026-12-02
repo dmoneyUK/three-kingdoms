@@ -2,7 +2,7 @@
 
 Branch: `feature/smart-bot-player`
 Design reviewed: **AIP-D68 (2026-12-02)** under **AIP-AUTO-8**
-Task: **AIP-BOT-PROGRESS-01 — PENDING_REVIEW at the Queue provisioning/resource-plan gate**
+Task: **AIP-BOT-PROGRESS-01 — BLOCKED at the existing D62 progression and Queue provisioning gates; awaiting Reviewer/Planner/Owner**
 
 ## Current bounded delivery
 
@@ -18,9 +18,12 @@ Task: **AIP-BOT-PROGRESS-01 — PENDING_REVIEW at the Queue provisioning/resourc
 - Targeted API Scheduler suite: **37 passed, 0 failed, 1 expected skipped** (38 total), including the existing long-room evidence of 203 public events and 150 seeded Bot-work rows and the genuine 1-human/3-Bot progression regressions.
 - `npm run build` passed; targeted ESLint and `git diff --check` passed.
 - These are local Worker/D1 tests. No Queue was provisioned, no Queue binding or migration was added, no paid resource was used, and no Staging/Production resource was changed by this source-only validation.
+- Source commit `1b9d9ba1cf845d2cdb93c6784efbe42ba7f7e25d` was pushed to `feature/smart-bot-player`. Exact GitHub Actions Run [46871257886](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46871257886), attempt 1: Lint/Fast, API (488 total: 488 passed, 0 failed), and Browser/UI passed; Production `deploy` was **SKIPPED**.
+- Existing isolated AI Staging deployed and health-checked the exact SHA: Worker `three-kingdoms-ai-staging`, deploy tag `aip-staging-46871257886-1-1b9d9ba1cf845d2cdb93c6784efbe42ba7f7e25d`, version `adbf4641-a0b3-4d17-844e-513cad85b284`, created `2026-12-02T11:34:50.671065Z`; `/api/health` returned `{"ok":true,"worker":"available"}`. Safety checks, generated target, dry-run, and no-pending-migration checks passed.
+- The real D64 Hosted four-Bot smoke failed at its 210-second outer watchdog with the known D62 progression evidence: only 2 epochs, `status=playing`, `phase=response`, `currentAction=response`, `pending.kind=response`, all four genuine Bot seats waiting, and log tail `BOT 4 begins the match.`, `BOT 4 draws 2 cards.`, `BOT 4 plays Barbarian Invasion.`. This is a product continuation blocker, not a CI/deploy failure; no repair was spent.
 
 ## Owner gate / remaining risk
 
 - D68 requires Owner approval of the concrete Free-plan Queue resource/binding, quota and CPU evidence, batch/wait/retry settings, and any minimal durability change before provisioning. This delivery intentionally stops before that gate.
 - The local D1-row-before-publish contract proves recoverable pending handoff and idempotent retry at the transport boundary; it does **not** claim an atomic D1/Queue transaction. Existing game commits do not yet persist a durable commit/outbox marker in the same D1 transaction, so cloud recovery across a Worker crash between game commit and Queue publish cannot be certified without the approved Queue/atomic-handoff design. Do not claim that guarantee or wire the optional transport into production before that decision.
-- Next bounded step after Owner approval: provision only the approved isolated Free Queue/binding (or approved minimal schema/transport change), connect a real Queue consumer to the canonical executor, then run the D68 crash/duplicate/deadline and four-Bot headless evidence. Production remains prohibited. Reviewer/Planner/Owner must review this handover; the Agent does not mark `ACCEPTED`.
+- Next bounded step after both gates: provision only the approved isolated Free Queue/binding (or approved minimal schema/transport change), connect a real Queue consumer to the canonical executor, then run the D68 crash/duplicate/deadline and four-Bot headless evidence. Production remains prohibited. Reviewer/Planner/Owner must review this handover; the Agent does not mark `ACCEPTED`.
