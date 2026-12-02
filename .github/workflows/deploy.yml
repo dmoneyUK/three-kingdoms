@@ -121,7 +121,7 @@ jobs:
           cache: "npm"
       - run: npm ci
       - name: Verify Staging safety checks
-        run: node --test tests/ai-staging-config.test.mjs tests/ai-staging-workflow.test.mjs tests/browser/staging-room-reconnect-diagnostics.test.mjs tests/browser/staging-room-reconnect-logic.test.mjs
+        run: node --test tests/ai-staging-config.test.mjs tests/ai-staging-deployment.test.mjs tests/ai-staging-workflow.test.mjs tests/browser/staging-room-reconnect-diagnostics.test.mjs tests/browser/staging-room-reconnect-logic.test.mjs
       - name: Build for the Staging environment
         run: npm run build
         env:
@@ -154,7 +154,8 @@ jobs:
           set -euo pipefail
           mkdir -p "$STAGING_EVIDENCE_DIR"
           npx wrangler deployments list --name three-kingdoms-ai-staging --config dist/server/wrangler.json --json > "$STAGING_EVIDENCE_DIR/deployments.json"
-          node scripts/verify-ai-staging-deployment.mjs "$STAGING_EVIDENCE_DIR/deployments.json"
+          npx wrangler versions list --name three-kingdoms-ai-staging --config dist/server/wrangler.json --json > "$STAGING_EVIDENCE_DIR/versions.json"
+          node scripts/verify-ai-staging-deployment.mjs "$STAGING_EVIDENCE_DIR/deployments.json" "$STAGING_EVIDENCE_DIR/versions.json"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
