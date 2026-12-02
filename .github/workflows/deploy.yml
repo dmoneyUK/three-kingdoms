@@ -122,8 +122,6 @@ jobs:
       - run: npm ci
       - name: Verify Staging safety checks
         run: node --test tests/ai-staging-config.test.mjs tests/ai-staging-workflow.test.mjs tests/browser/staging-room-reconnect-diagnostics.test.mjs tests/browser/staging-room-reconnect-logic.test.mjs
-      - name: Install Chromium for mobile Staging smoke
-        run: npx playwright install --with-deps chromium
       - name: Build for the Staging environment
         run: npm run build
         env:
@@ -167,8 +165,10 @@ jobs:
           curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --max-time 30 "$STAGING_URL/api/health" | tee "$STAGING_EVIDENCE_DIR/health.json"
           curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --max-time 30 "$STAGING_URL/" > "$STAGING_EVIDENCE_DIR/index.html"
           test -s "$STAGING_EVIDENCE_DIR/index.html"
-      - name: Run bounded public Staging mobile AI smoke
-        run: timeout 1200s npx playwright test --config tests/browser/staging-playwright.config.mjs
+      - name: Run bounded public Staging headless four-Bot smoke
+        run: timeout 210s node tests/api/four-bot-headless-integration.mjs --run
+        env:
+          GAME_TEST_URL: ${{ env.STAGING_URL }}
       - name: Prepare sanitized Staging artifacts
         if: always()
         run: node scripts/prepare-staging-artifacts.mjs
@@ -179,7 +179,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: staging-mobile-smoke-evidence
+          name: staging-headless-bot-smoke-evidence
           path: |
             .wrangler/staging-safe-artifacts/
             .wrangler/ai-staging/

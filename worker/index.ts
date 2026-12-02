@@ -7,13 +7,14 @@ import { seedPlayingGame, type SeedPlayingGameInput } from "./test-playing-game"
 import { BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP, runBotScheduler, runBotStep, runBotStepOutcome } from "./bot-driver";
 import { runBotSchedulerWake, type BotSchedulerDiagnosticContext, type BotWakeSource } from "./bot-diagnostics";
 import { runBoundedPostWriteBotScheduler } from "./postwrite-bot-scheduler";
-import { runStagingMaintenance } from "./staging-maintenance.mjs";
 
 interface Env {
   ASSETS: Fetcher;
   DB: D1Database;
   WTK_TEST_CAPABILITIES?: string;
   BOT_DEMO_ENABLED?: string;
+  BOT_TEST_MODE_ENABLED?: string;
+  BOT_POSTWRITE_SCHEDULER_ENABLED?: string;
   BOT_DIAGNOSTICS_ENABLED?: string;
   BOT_DIAGNOSTICS_PRIVATE_STAGING?: string;
   CF_VERSION_METADATA?: { id: string; tag?: string; timestamp?: string };
@@ -53,11 +54,6 @@ function botSchedulerDiagnostics(env: Env, wakeSource: BotWakeSource, sink?: Bot
 interface ExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
   passThroughOnException(): void;
-}
-
-interface ScheduledController {
-  cron: string;
-  scheduledTime: number;
 }
 
 // Image security config. SVG sources with .svg extension auto-skip the
@@ -223,13 +219,20 @@ const worker = {
       }, allowedWidths);
     }
 
-    const postWriteRequest = env.BOT_DEMO_ENABLED === "true" && env.WTK_TEST_CAPABILITIES !== "1"
+    const postWriteRequest = env.BOT_DEMO_ENABLED === "true"
+      && (env.WTK_TEST_CAPABILITIES !== "1" || env.BOT_POSTWRITE_SCHEDULER_ENABLED === "true")
       && request.method === "POST" && url.pathname === "/api/rooms" ? request.clone() : null;
     const response = await handler.fetch(request, env, ctx);
     if (postWriteRequest && response.ok) {
       const diagnostics = botSchedulerDiagnostics(env, "postwrite");
-      const body = await postWriteRequest.json<{ code?: unknown }>().catch(() => null);
-      if (typeof body?.code === "string" && /^[A-Z0-9]{5}$/i.test(body.code)) {
+      const body = await postWriteRequest.json<{ code?: unknown; action?: unknown }>().catch(() => null);
+      // Lobby admission writes do not create an actionable Bot decision. Do
+      // not queue a wake for them: an add_bot request can otherwise race the
+      // canonical start wake and leave one of the two room leases stale.
+      const lobbyAdmissionWrite = body?.action === "create" || body?.action === "join"
+        || body?.action === "add_bot" || body?.action === "remove_bot"
+        || body?.action === "enable_all_bot_test_mode";
+      if (!lobbyAdmissionWrite && typeof body?.code === "string" && /^[A-Z0-9]{5}$/i.test(body.code)) {
         const roomCode = body.code.toUpperCase();
         ctx.waitUntil(runBotSchedulerWake(diagnostics, () => runBoundedPostWriteBotScheduler(env.DB, roomCode, diagnostics)));
       }
@@ -239,18 +242,6 @@ const worker = {
     return response;
   },
 
-  scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
-    if (env.BOT_DEMO_ENABLED !== "true") return;
-    ctx.waitUntil(runStagingMaintenance(env.DB).then((summary) => {
-      if (env.BOT_DIAGNOSTICS_ENABLED === "true" && env.BOT_DIAGNOSTICS_PRIVATE_STAGING === "true") {
-        console.log(JSON.stringify({ event: "staging_maintenance_summary", ...summary }));
-      }
-    }).catch(() => {
-      if (env.BOT_DIAGNOSTICS_ENABLED === "true" && env.BOT_DIAGNOSTICS_PRIVATE_STAGING === "true") {
-        console.error(JSON.stringify({ event: "staging_maintenance_error", errorCode: "maintenance_failed" }));
-      }
-    }));
-  },
 };
 
 export default worker;

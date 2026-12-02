@@ -12,8 +12,7 @@ function validConfig() {
     preview_urls: false,
     version_metadata: { binding: "CF_VERSION_METADATA" },
     observability: { enabled: true, head_sampling_rate: 1, logs: { invocation_logs: false } },
-    vars: { BOT_AI_ENABLED: "false", BOT_DEMO_ENABLED: "true", BOT_DIAGNOSTICS_ENABLED: "true", BOT_DIAGNOSTICS_PRIVATE_STAGING: "true" },
-    triggers: { crons: ["*/15 * * * *"] },
+    vars: { BOT_AI_ENABLED: "false", BOT_DEMO_ENABLED: "true", BOT_TEST_MODE_ENABLED: "true", BOT_DIAGNOSTICS_ENABLED: "true", BOT_DIAGNOSTICS_PRIVATE_STAGING: "true" },
     d1_databases: [{
       binding: "DB",
       database_name: AI_STAGING_TARGET.databaseName,
@@ -38,13 +37,14 @@ test("accepts the exact isolated Staging Worker and D1 target", () => {
     versionMetadataBound: true,
     botAiEnabled: false,
     botDemoEnabled: true,
+    botTestModeEnabled: true,
     botDemoHourlyAddLimitDisabled: false,
     botDiagnosticsEnabled: true,
-    cleanupCronEnabled: true,
+    cleanupCronEnabled: false,
   });
 });
 
-test("the cleanup Cron is configured only in the AI Staging Wrangler environment", async () => {
+test("AI Staging has no Cron trigger; cleanup is lazy and bounded", async () => {
   const path = fileURLToPath(new URL("../wrangler.jsonc", import.meta.url));
   const config = JSON.parse(await readFile(path, "utf8"));
   assert.equal(config.triggers, undefined, "root/default production config has no Cron trigger");
@@ -52,12 +52,14 @@ test("the cleanup Cron is configured only in the AI Staging Wrangler environment
   assert.deepEqual(config.env?.["ai-staging"]?.observability, { enabled: true, head_sampling_rate: 1, logs: { invocation_logs: false } });
   assert.equal(config.env?.["ai-staging"]?.preview_urls, false, "AI Staging must not publish preview URLs");
   assert.equal(config.observability?.logs?.invocation_logs, undefined, "default Worker keeps existing invocation log behavior");
-  assert.deepEqual(config.env?.["ai-staging"]?.triggers?.crons, ["*/15 * * * *"]);
+  assert.equal(config.env?.["ai-staging"]?.triggers, undefined);
   assert.notEqual(config.vars?.BOT_DEMO_ENABLED, "true", "root/default Worker cannot enable bot demo seats");
+  assert.notEqual(config.vars?.BOT_TEST_MODE_ENABLED, "true", "root/default Worker cannot enable all-Bot Test Mode");
   assert.notEqual(config.vars?.BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT, "true", "root/default Worker cannot disable the hourly Bot-add guard");
   assert.notEqual(config.vars?.BOT_DIAGNOSTICS_ENABLED, "true", "root/default Worker cannot enable Bot diagnostics");
   assert.notEqual(config.vars?.BOT_DIAGNOSTICS_PRIVATE_STAGING, "true", "root/default Worker cannot enable private Bot diagnostics");
   assert.equal(config.env?.["ai-staging"]?.vars?.BOT_DEMO_ENABLED, "true", "only AI Staging enables the deterministic bot demo");
+  assert.equal(config.env?.["ai-staging"]?.vars?.BOT_TEST_MODE_ENABLED, "true", "only AI Staging enables all-Bot Test Mode");
   assert.equal(config.env?.["ai-staging"]?.vars?.BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT, undefined, "Staging preserves the hourly Bot-add guard");
   assert.equal(config.env?.["ai-staging"]?.vars?.BOT_DIAGNOSTICS_ENABLED, "true", "only AI Staging enables bounded Bot diagnostics");
   assert.equal(config.env?.["ai-staging"]?.vars?.BOT_DIAGNOSTICS_PRIVATE_STAGING, "true", "only AI Staging enables private Bot diagnostics");
@@ -109,8 +111,8 @@ test("rejects unsafe Worker flags, AI enablement, or extra D1 bindings", () => {
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), vars: { BOT_AI_ENABLED: "true" } }), /BOT_AI_ENABLED/);
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), vars: { BOT_AI_ENABLED: "false", BOT_DEMO_ENABLED: "false" } }), /BOT_DEMO_ENABLED/);
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), vars: { ...validConfig().vars, STAGING_ACCESS_REQUIRED: "true" } }), /retired run-bound access/);
-  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), vars: { BOT_AI_ENABLED: "false", BOT_DEMO_ENABLED: "true", BOT_DIAGNOSTICS_ENABLED: "false" } }), /BOT_DIAGNOSTICS_ENABLED/);
+  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), vars: { ...validConfig().vars, BOT_DIAGNOSTICS_ENABLED: "false" } }), /BOT_DIAGNOSTICS_ENABLED/);
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), vars: { ...validConfig().vars, BOT_DIAGNOSTICS_PRIVATE_STAGING: "false" } }), /BOT_DIAGNOSTICS_PRIVATE_STAGING/);
-  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), triggers: {} }), /fifteen-minute cleanup Cron/);
+  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), triggers: { crons: ["*/15 * * * *"] } }), /must not have a Cron/);
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), d1_databases: [...validConfig().d1_databases, {}] }), /exactly one/);
 });

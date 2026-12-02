@@ -43,6 +43,9 @@ export function verifyAiStagingConfig(config) {
   if (config?.vars?.BOT_DEMO_ENABLED !== "true") {
     throw new Error("BOT_DEMO_ENABLED must be the string true in the verified Staging deployment config");
   }
+  if (config?.vars?.BOT_TEST_MODE_ENABLED !== "true") {
+    throw new Error("BOT_TEST_MODE_ENABLED must be the string true only in the verified AI Staging config");
+  }
   if (config?.vars?.BOT_DIAGNOSTICS_ENABLED !== "true") {
     throw new Error("BOT_DIAGNOSTICS_ENABLED must be the string true only in the verified Staging deployment config");
   }
@@ -63,8 +66,8 @@ export function verifyAiStagingConfig(config) {
   if (config?.vars?.BOT_DIAGNOSTICS_PRIVATE_STAGING === "true" && config.targetEnvironment !== "ai-staging") {
     throw new Error("private Bot diagnostics may only be enabled for AI Staging");
   }
-  if (config?.triggers?.crons?.length !== 1 || config.triggers.crons[0] !== "*/15 * * * *") {
-    throw new Error("the Staging Worker must have exactly the bounded fifteen-minute cleanup Cron");
+  if (config?.triggers?.crons?.length || Object.hasOwn(config ?? {}, "crons")) {
+    throw new Error("the AI Staging Worker must not have a Cron trigger; cleanup is lazy and bounded");
   }
   if (!Array.isArray(config?.d1_databases) || config.d1_databases.length !== 1) {
     throw new Error("generated config must contain exactly one D1 binding");
@@ -96,12 +99,13 @@ export function verifyAiStagingConfig(config) {
     headSamplingRate: 1,
     botAiEnabled: false,
     botDemoEnabled: true,
+    botTestModeEnabled: true,
     botDemoHourlyAddLimitDisabled: false,
     botDiagnosticsEnabled: true,
     privateStagingBotDiagnosticsEnabled: true,
     publicStaging: true,
     versionMetadataBound: true,
-    cleanupCronEnabled: true,
+    cleanupCronEnabled: false,
   });
 }
 

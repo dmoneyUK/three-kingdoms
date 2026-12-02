@@ -8,7 +8,9 @@ test("feature Staging uses the public fixed target without run-bound access gran
   assert.doesNotMatch(workflow, /STAGING_AUTHORIZED_|STAGING_AUTHORIZATION_EXPIRES|STAGING_HISTORICAL_CREDENTIAL_DISPOSITION|STAGING_CONTROLLED_ACCESS|STAGING_ACCESS_|ai-staging-lifecycle|prepare-ai-staging-access/);
   assert.match(workflow, /STAGING_DEPLOY_TAG: aip-staging-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}-\$\{\{ github\.sha \}\}/);
   assert.match(workflow, /verify-ai-staging-deployment\.mjs/);
-  assert.match(workflow, /timeout 1200s npx playwright test/);
+  assert.match(workflow, /four-bot-headless-integration\.mjs --run/);
+  assert.doesNotMatch(workflow, /staging-room-reconnect\.spec\.mjs|playwright test --config tests\/browser\/staging-playwright/);
+  assert.doesNotMatch(workflow, /__test\/run-bot-scheduler|cdn-cgi\/local\/scheduled/);
   assert.doesNotMatch(workflow, /Contain Staging|post-closure|S1 |S2 |manual grant|environment:\n\s+name: ai-staging/);
   assert.match(workflow, /d1 migrations list three-kingdoms-ai-staging-db --remote/);
   assert.doesNotMatch(workflow, /d1 migrations apply three-kingdoms-ai-staging-db/);

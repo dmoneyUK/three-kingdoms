@@ -211,9 +211,12 @@ const NEGATION_WINDOW_MS = 8_000;
 const NEGATION_SETTLEMENT_LEASE_MS = 30_000;
 const ROOM_IDLE_TIMEOUT_MS = 5 * 60_000;
 const MAX_BOT_SEATS_PER_ROOM = 3;
+const MAX_TEST_BOT_SEATS_PER_ROOM = 4;
 const MAX_BOT_DEMO_ACTIVE_ROOMS = 8;
 const MAX_BOT_ADDS_PER_HOUR = 12;
 const botDemoEnabled = () => (env as typeof env & { BOT_DEMO_ENABLED?: string }).BOT_DEMO_ENABLED === "true";
+const testModeEnabled = () => (env as typeof env & { BOT_TEST_MODE_ENABLED?: string }).BOT_TEST_MODE_ENABLED === "true"
+  || (env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES === "1";
 const botDemoHourlyAddLimitDisabled = () => (env as typeof env & { BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT?: string }).BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT === "true";
 // Human decisions do not begin their clock until the client has finished the
 // public presentation and explicitly arms it.
@@ -362,7 +365,7 @@ function currentHeroOptions(value: string | null): Hero[] {
 }
 
 function generalSelectionOrder(players: PlayerRow[]) {
-  return [...players].sort((left, right) => {
+  return players.filter((player) => player.seat >= 0).sort((left, right) => {
     if (left.role === "Lord" && right.role !== "Lord") return -1;
     if (left.role !== "Lord" && right.role === "Lord") return 1;
     return left.seat - right.seat;
@@ -373,11 +376,29 @@ function nextGeneralSelector(players: PlayerRow[]) {
   return generalSelectionOrder(players).find((player) => !player.hero) ?? null;
 }
 
+function isTestControllerPlayer(player: PlayerRow | null | undefined) {
+  return Boolean(player && player.seat < 0 && player.controller_type === "test" && player.is_test_player === 1);
+}
+
+function seatedPlayers(players: PlayerRow[]) {
+  return players.filter((player) => player.seat >= 0);
+}
+
+function allBotTestRoom(room: RoomRow, players: PlayerRow[]) {
+  if (!room.test_room) return false;
+  const controller = players.find((player) => player.id === room.host_player_id);
+  const participants = seatedPlayers(players);
+  return isTestControllerPlayer(controller)
+    && participants.length <= MAX_TEST_BOT_SEATS_PER_ROOM
+    && participants.every((player) => player.controller_type === "bot" && player.is_test_player === 0);
+}
+
 function hostControlledTestRoster(room: RoomRow, players: PlayerRow[], hostTokenHash: string) {
-  return players.length >= 4
-    && players.length <= room.max_players
-    && players.some((player) => player.id === room.host_player_id && player.token_hash === hostTokenHash)
-    && players.every((player) => player.id === room.host_player_id
+  const participants = seatedPlayers(players);
+  return participants.length >= 4
+    && participants.length <= room.max_players
+    && players.some((player) => player.id === room.host_player_id && player.seat >= 0 && player.token_hash === hostTokenHash)
+    && participants.every((player) => player.id === room.host_player_id
       ? player.token_hash === hostTokenHash
       : player.is_test_player === 1 && player.token_hash === hostTokenHash);
 }
@@ -477,7 +498,7 @@ async function beginStandardHeroSelection(roomId: string, players: PlayerRow[], 
   if (botDemoRoom) startBindings.push(activeRoomCutoff, MAX_BOT_DEMO_ACTIVE_ROOMS);
   const startRoom = db().prepare(`UPDATE rooms SET status = 'heroes', turn_seat = NULL, phase = ?, pending_json = NULL
       WHERE id = ? AND status = 'lobby'
-        AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id) = ?
+        AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id AND seat >= 0) = ?
         AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id) <= MIN(rooms.max_players, ?)
         ${activeBotRoomGuard}`)
     .bind(...startBindings);
@@ -4699,7 +4720,8 @@ async function continueTurnEndEvent(room: RoomRow, continuation: TurnEndTriggerC
 async function beginMatch(roomId: string, players: PlayerRow[]) {
   const room = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
   if (!room || room.status !== "heroes") return false;
-  const seatSet = new Set(players.map((player) => player.seat));
+  const participants = seatedPlayers(players);
+  const seatSet = new Set(participants.map((player) => player.seat));
   const configured = testPresetFromRoom(room, seatSet);
   if (configured.error || !configured.preset) throw new Error(configured.error ?? "The saved test-hand preset is invalid.");
   if (room.test_room) {
@@ -4707,13 +4729,17 @@ async function beginMatch(roomId: string, players: PlayerRow[]) {
     if (compatibilityError) throw new Error(compatibilityError);
   }
   if (room.test_room) {
-    const host = players.find((player) => player.id === room.host_player_id);
-    if (!host || players.some((player) => player.id !== host.id && (player.is_test_player !== 1 || player.token_hash !== host.token_hash))) {
-      throw new Error("A test room may contain only its host and host-controlled Test Players.");
+    if (allBotTestRoom(room, players)) {
+      if (participants.length !== MAX_TEST_BOT_SEATS_PER_ROOM) throw new Error("An all-Bot test room requires exactly four genuine Bot seats.");
+    } else {
+      const host = participants.find((player) => player.id === room.host_player_id);
+      if (!host || participants.some((player) => player.id !== host.id && (player.is_test_player !== 1 || player.token_hash !== host.token_hash))) {
+        throw new Error("A test room may contain only its host and host-controlled Test Players.");
+      }
     }
   }
   const deck = makeDeck();
-  const openingHands = players.map((player) => ({ player, cards: [] as Card[] }));
+  const openingHands = participants.map((player) => ({ player, cards: [] as Card[] }));
   for (const entry of openingHands) {
     for (const kind of configured.preset.handsBySeat[entry.player.seat] ?? []) {
       const physicalIndex = deck.findIndex((card) => card.kind === kind);
@@ -4722,10 +4748,10 @@ async function beginMatch(roomId: string, players: PlayerRow[]) {
     }
     entry.cards = shuffle([...entry.cards, ...deck.splice(0, Math.max(0, 4 - entry.cards.length))]);
   }
-  let openingLog = [`${(players.find((player) => player.role === "Lord") ?? players[0]).name} begins the match.`];
+  let openingLog = [`${(participants.find((player) => player.role === "Lord") ?? participants[0]).name} begins the match.`];
   for (const { player, cards } of openingHands) for (const drawn of cards) openingLog = addPrivateDrawEvent(openingLog, player, drawn, true);
   const claim = `initial-deal:${crypto.randomUUID()}`;
-  const lord = players.find((player) => player.role === "Lord") ?? players[0];
+  const lord = participants.find((player) => player.role === "Lord") ?? participants[0];
   const lordOpening = openingHands.find((entry) => entry.player.id === lord.id);
   const lordHero = STANDARD_HEROES.find((candidate) => candidate.id === lord.hero);
   const lordMaxHp = lordHero?.hp ?? lord.max_hp ?? 0;
@@ -8196,6 +8222,18 @@ function legalActionsFor(room: RoomRow, actor: PlayerRow | undefined, pending: P
     ? (["skip_rescue", ...(responseDecisionFor(pending, responseContext(actor, players, room.turn_seat))?.options.length ? ["respond"] : []), ...(hand.some((card) => card.kind === "Peach") ? ["give_peach"] : [])] as GameplayAction[])
     : [];
   if (room.phase === "response") {
+    if (pending?.kind === "negation_window") {
+      if (!pending.seatOrderPlayerIds.includes(actor.id)) return [];
+      const response = responseForNegationWindow(pending, actor);
+      const options = responseDecisionFor(response, responseContext(actor, players, room.turn_seat))?.options ?? [];
+      return ["decline_response", ...(options.length ? ["respond"] : [])] as GameplayAction[];
+    }
+    if (pending?.kind === "shared_response_window") {
+      const response = sharedResponseForPlayer(pending, actor);
+      if (!response) return [];
+      const options = responseDecisionFor(response, responseContext(actor, players, room.turn_seat))?.options ?? [];
+      return ["decline_response", ...(options.length ? ["respond"] : [])] as GameplayAction[];
+    }
     if (!pending || !("actorId" in pending) || pending.actorId !== actor.id) return [];
     const response = pending?.kind === "response" ? pending : null;
     if (response) {
@@ -8324,7 +8362,12 @@ async function roomState(code: string, token?: string, includeAttackDodgeDiagnos
   const room = await db.prepare("SELECT * FROM rooms WHERE code = ?").bind(code).first<RoomRow>();
   if (!room) return null;
   const result = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-  const players = result.results ?? [];
+  const allPlayers = result.results ?? [];
+  // An all-Bot Test Mode room keeps its authenticated controller as a
+  // non-seated identity. It may observe the public room, but it must never be
+  // projected as a fifth participant or receive a player-private hand.
+  const controllerOnly = Boolean(room.test_room && isTestControllerPlayer(allPlayers.find((player) => player.id === room.host_player_id)));
+  const players = controllerOnly ? seatedPlayers(allPlayers) : allPlayers;
   const latestBotWorkStatus = new Map<string, string>();
   if (players.some((player) => player.controller_type === "bot")) {
     const botWork = await db.prepare(`SELECT bot_id, status FROM (
@@ -8371,11 +8414,12 @@ async function roomState(code: string, token?: string, includeAttackDodgeDiagnos
   const defeatHandoffInProgress = room.phase === "resolving" && Boolean(parseDefeatHandoffCheckpoint(room.pending_json));
   const internalCheckpointInProgress = turnEndInProgress || recoveryInProgress || defeatHandoffInProgress;
   const actualActionPlayerId = discardTurnHandoff || internalCheckpointInProgress ? null : actionPlayerIdForPending(room, pending, players);
-  const sessionPlayers = players.filter((player) => player.token_hash === tokenHash);
+  const sessionPlayers = allPlayers.filter((player) => player.token_hash === tokenHash);
   // A host token may control the host plus generated test seats. In a mixed
   // room, only project an active seat when that seat belongs to this token;
   // otherwise keep the host as the private fallback perspective.
-  const isTestController = sessionPlayers.length > 1 && sessionPlayers.some((player) => player.id === room.host_player_id);
+  const isTestController = sessionPlayers.some((player) => player.id === room.host_player_id)
+    && (sessionPlayers.length > 1 || controllerOnly);
   const heroSelectionPlayer = room.status === "heroes" ? nextGeneralSelector(players) : null;
   const projectedActionPlayerId = heroSelectionPlayer?.id ?? actualActionPlayerId;
   const controlledPlayerIds = new Set(sessionPlayers.map((player) => player.id));
@@ -9581,8 +9625,9 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   rolePolicyContext?: RolePolicyContext;
 } | null> {
   const room = await db().prepare("SELECT * FROM rooms WHERE code = ?").bind(code).first<RoomRow>();
-  if (!room || room.test_room || !botDemoEnabled()) return null;
+  if (!room || !botDemoEnabled()) return null;
   const players = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [];
+  if (room.test_room && !allBotTestRoom(room, players)) return null;
   const botIds = players.filter((player) => player.controller_type === "bot" && !player.is_test_player).map(({ id }) => id);
   if (advanceExpiredWindows && room.phase === "resolving" && room.pending_json
     && (await advanceDefeatHandoffCheckpoint(room.id, room.pending_json) || await advanceRecoveryCheckpoint(room.id, room.pending_json))) return botControllerSnapshot(code, false, roleBotId);
@@ -9672,9 +9717,10 @@ export async function POST(request: Request, routeContext?: unknown) {
     if (name.length < 2) return json({ error: "Enter a name with at least 2 characters." }, 400);
     const roomId = crypto.randomUUID(); const playerId = crypto.randomUUID(); const token = newToken(); const tokenHash = await hash(token); let code = randomCode();
     for (let attempt = 0; attempt < 4; attempt++) { const exists = await db.prepare("SELECT 1 FROM rooms WHERE code = ?").bind(code).first(); if (!exists) break; code = randomCode(); }
+    const createdAt = Date.now();
     const inserts = [
-      db.prepare("INSERT INTO rooms (id, code, host_player_id, status, max_players, created_at) VALUES (?, ?, ?, 'lobby', ?, ?)").bind(roomId, code, playerId, MAX_AVAILABLE_CLASSIC_PLAYERS, Date.now()),
-      db.prepare("INSERT INTO players (id, room_id, name, token_hash, seat, connected_at) VALUES (?, ?, ?, ?, 0, ?)").bind(playerId, roomId, name, tokenHash, Date.now()),
+      db.prepare("INSERT INTO rooms (id, code, host_player_id, status, max_players, created_at) VALUES (?, ?, ?, 'lobby', ?, ?)").bind(roomId, code, playerId, MAX_AVAILABLE_CLASSIC_PLAYERS, createdAt),
+      db.prepare("INSERT INTO players (id, room_id, name, token_hash, seat, connected_at) VALUES (?, ?, ?, ?, 0, ?)").bind(playerId, roomId, name, tokenHash, createdAt),
     ];
     await db.batch(inserts);
     return json({ token, room: await roomState(code, token) }, 201);
@@ -9735,12 +9781,31 @@ export async function POST(request: Request, routeContext?: unknown) {
   let pendingForController = rawControllerPending;
   let actionPlayerIdForController = room.status === "heroes" ? nextGeneralSelector(allRoomPlayers)?.id
     : botActionCheckpoint?.actorId ?? actionPlayerIdForPending(room, pendingForController, allRoomPlayers);
-  let isTestController = sessionPlayers.length > 1 && sessionPlayers.some((player) => player.id === room.host_player_id);
+  const controllerOnly = Boolean(room.test_room && isTestControllerPlayer(allRoomPlayers.find((player) => player.id === room.host_player_id)));
+  let isTestController = sessionPlayers.some((player) => player.id === room.host_player_id)
+    && (sessionPlayers.length > 1 || controllerOnly);
   const controlledPlayerIds = new Set(sessionPlayers.map((player) => player.id));
   const controllerFallback = sessionPlayers.find((player) => player.id === room.host_player_id) ?? sessionPlayers[0];
   let me = isTestController
     ? actionPlayerIdForController && controlledPlayerIds.has(actionPlayerIdForController) ? allRoomPlayers.find((player) => player.id === actionPlayerIdForController) ?? controllerFallback : controllerFallback
     : sessionPlayers[0];
+
+  if (action === "enable_all_bot_test_mode") {
+    if (!botDemoEnabled() || !testModeEnabled()) return json({ error: "All-Bot Test Mode is not enabled in this environment." }, 404);
+    const host = sessionPlayers.find((player) => player.id === room.host_player_id
+      && player.controller_type === "human" && player.is_test_player === 0 && player.seat >= 0);
+    if (!host) return json({ error: "Only the authenticated room Host can enable All-Bot Test Mode." }, 403);
+    if (room.status !== "lobby") return json({ error: "All-Bot Test Mode can only be enabled before the match starts." }, 409);
+    if (room.test_room) return json({ error: "This room is already a Test Mode room." }, 409);
+    const seated = seatedPlayers(allRoomPlayers);
+    if (seated.length !== 1 || seated[0]?.id !== host.id) return json({ error: "All-Bot Test Mode requires a room with only its Host." }, 409);
+    const enabled = await db.batch([
+      db.prepare("UPDATE rooms SET test_room = 1, test_hand_preset_json = ?, test_hand_config_revision = 0 WHERE id = ? AND host_player_id = ? AND status = 'lobby' AND test_room = 0 AND (SELECT COUNT(*) FROM players WHERE room_id = ? AND seat >= 0) = 1").bind(JSON.stringify(testHandPresetFor("random")), room.id, host.id, room.id),
+      db.prepare("UPDATE players SET seat = -1, ready = 1, alive = 0, is_test_player = 1, controller_type = 'test' WHERE id = ? AND room_id = ? AND token_hash = ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND test_room = 1 AND status = 'lobby')").bind(host.id, room.id, tokenHash, room.id),
+    ]);
+    if ((enabled[0]?.meta.changes ?? 0) <= 0 || (enabled[1]?.meta.changes ?? 0) <= 0) return json({ error: "The room changed before Test Mode could be enabled. Refresh and try again." }, 409);
+    return json({ room: await roomState(code, token) });
+  }
   const controllerWindow = internalBot ? botResponseWindow(pendingForController) : null;
   const botWindowResponse = controllerWindow
     ? (await unlockedBotWindowResponses(room, controllerWindow, allRoomPlayers)).find(({ actorId }) => actorId === internalBot?.botId)
@@ -9752,7 +9817,9 @@ export async function POST(request: Request, routeContext?: unknown) {
     if (!bot || bot.id !== internalBot.botId || (controllerWindow ? !botWindowResponse : actionPlayerIdForController !== bot.id)) {
       return json({ error: "The bot is not the current server-authorized actor." , stale: true }, 409);
     }
-    if (expectedRevision !== internalBot.actionRevision) return json({ error: "The bot action revision is stale." , stale: true }, 409);
+    if (expectedRevision !== internalBot.actionRevision) {
+      return json({ error: "The bot action revision is stale." , stale: true }, 409);
+    }
     if (room.status === "heroes" && action !== "bot_step" && action !== "choose_hero"
       || room.status === "playing" && action !== "bot_step" && !internalBotPlayActions.includes(action)) {
       return json({ error: "The internal bot action does not match the current game stage." }, 409);
@@ -9945,7 +10012,9 @@ export async function POST(request: Request, routeContext?: unknown) {
     }
     if (room.status === "heroes") {
       const selector = nextGeneralSelector(allRoomPlayers);
-      const hero = selector?.id === actor.id ? currentHeroOptions(selector.hero_options_json)[0] : null;
+      const hero = selector?.id === actor.id
+        ? currentHeroOptions(selector.hero_options_json).find((option) => !allRoomPlayers.some((player) => player.id !== selector.id && player.hero === option.id)) ?? null
+        : null;
       if (!hero) {
         emitEvaluation(null, "no_supported_action");
         return finishDecision(json({ state: "unsupported", code: "UNSUPPORTED_BOT_DECISION", actionRevision: internalBot.actionRevision }), null, "no_supported_action");
@@ -10610,11 +10679,14 @@ export async function POST(request: Request, routeContext?: unknown) {
   }
   if (action === "add_bot" || action === "remove_bot") {
     if (!botDemoEnabled()) return json({ error: "The bot demo is not enabled in this environment." }, 404);
-    if (!sessionPlayers.some((player) => player.id === room.host_player_id && player.controller_type === "human" && player.is_test_player === 0)) {
+    const allBotTestMode = allBotTestRoom(room, allRoomPlayers);
+    const authorizedHost = sessionPlayers.some((player) => player.id === room.host_player_id
+      && (player.controller_type === "human" && player.is_test_player === 0 || allBotTestMode && isTestControllerPlayer(player)));
+    if (!authorizedHost) {
       return json({ error: "Only the authenticated host can change bot seats." }, 403);
     }
     if (room.status !== "lobby") return json({ error: "Bot seats can only be changed before the match starts." }, 409);
-    if (room.test_room) return json({ error: "Bots cannot be added to a host-controlled test game." }, 409);
+    if (room.test_room && !allBotTestMode) return json({ error: "Bots cannot be added to a host-controlled Test Player game." }, 409);
 
     if (action === "add_bot") {
       const requestId = typeof body.requestId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.requestId)
@@ -10626,13 +10698,18 @@ export async function POST(request: Request, routeContext?: unknown) {
         if (existing.controller_type !== "bot") return json({ error: "That request ID is already in use." }, 409);
         return json({ room: await roomState(code, token) });
       }
-      const testSeatCount = await db.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ? AND is_test_player = 1").bind(room.id).first<{ count: number }>();
+      const testSeatCount = await db.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ? AND is_test_player = 1 AND seat >= 0").bind(room.id).first<{ count: number }>();
       if ((testSeatCount?.count ?? 0) > 0) return json({ error: "Bot seats cannot be mixed with host-controlled Test Players." }, 409);
-      const roster = await db.prepare("SELECT seat FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<{ seat: number }>();
+      const roster = await db.prepare("SELECT seat FROM players WHERE room_id = ? AND seat >= 0 ORDER BY seat").bind(room.id).all<{ seat: number }>();
       const occupiedSeats = new Set((roster.results ?? []).map((player) => player.seat));
+      const botCount = await db.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ? AND controller_type = 'bot'").bind(room.id).first<{ count: number }>();
       let seat = 0;
-      while (seat < room.max_players && occupiedSeats.has(seat)) seat++;
-      if (seat >= room.max_players) return json({ error: "This room is full." }, 409);
+      const maxBotSeats = allBotTestMode ? MAX_TEST_BOT_SEATS_PER_ROOM : MAX_BOT_SEATS_PER_ROOM;
+      const seatLimit = allBotTestMode ? MAX_TEST_BOT_SEATS_PER_ROOM : roomAvailabilityLimit(room.max_players);
+      while (seat < seatLimit && occupiedSeats.has(seat)) seat++;
+      if (seat >= seatLimit || (botCount?.count ?? 0) >= maxBotSeats) {
+        return json({ error: allBotTestMode ? "An all-Bot Test Mode room may contain at most four Bot seats." : "This room has reached the three-Bot limit." }, 409);
+      }
 
       if (!botDemoHourlyAddLimitDisabled()) {
         const rateNow = Date.now();
@@ -10655,13 +10732,13 @@ export async function POST(request: Request, routeContext?: unknown) {
           (id, room_id, name, token_hash, seat, ready, connected_at, controller_type, controller_request_id)
           SELECT ?, rooms.id, ?, ?, ?, 0, ?, 'bot', ?
           FROM rooms
-          WHERE rooms.id = ? AND rooms.host_player_id = ? AND rooms.status = 'lobby' AND rooms.test_room = 0
+          WHERE rooms.id = ? AND rooms.host_player_id = ? AND rooms.status = 'lobby' AND (rooms.test_room = 0 OR ? = 1)
             AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id) < rooms.max_players
             AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id AND controller_type = 'bot') < ?
-            AND NOT EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND is_test_player = 1)
+            AND NOT EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND is_test_player = 1 AND seat >= 0)
             AND NOT EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND seat = ?)
             AND NOT EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND controller_request_id = ?)`)
-          .bind(botId, `BOT ${seat + 1}`, noLoginTokenHash, seat, Date.now(), requestId, room.id, room.host_player_id, MAX_BOT_SEATS_PER_ROOM, seat, requestId)
+          .bind(botId, `BOT ${seat + 1}`, noLoginTokenHash, seat, Date.now(), requestId, room.id, room.host_player_id, allBotTestMode ? 1 : 0, maxBotSeats, seat, requestId)
           .run();
       } catch (error) {
         if (!(error instanceof Error) || !error.message.includes("UNIQUE constraint failed")) throw error;
@@ -10680,8 +10757,8 @@ export async function POST(request: Request, routeContext?: unknown) {
     if (typeof body.botId !== "string" || body.botId.length > 80) return json({ error: "A bot seat ID is required." }, 400);
     const removed = await db.prepare(`DELETE FROM players
       WHERE id = ? AND room_id = ? AND controller_type = 'bot' AND is_test_player = 0
-        AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'lobby' AND host_player_id = ? AND test_room = 0)`)
-      .bind(body.botId, room.id, room.id, room.host_player_id).run();
+        AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'lobby' AND host_player_id = ? AND (test_room = 0 OR ? = 1))`)
+      .bind(body.botId, room.id, room.id, room.host_player_id, allBotTestMode ? 1 : 0).run();
     if ((removed.meta.changes ?? 0) <= 0) {
       const target = await db.prepare("SELECT controller_type FROM players WHERE id = ? AND room_id = ?").bind(body.botId, room.id).first<{ controller_type: string }>();
       return json({ error: target ? "Only a bot seat can be removed." : "That bot seat is no longer available." }, 409);
@@ -10760,7 +10837,8 @@ export async function POST(request: Request, routeContext?: unknown) {
     pendingForController = rawCurrentPending;
     actionPlayerIdForController = room.status === "heroes" ? nextGeneralSelector(allRoomPlayers)?.id
       : botActionCheckpoint?.actorId ?? actionPlayerIdForPending(room, pendingForController, allRoomPlayers);
-    isTestController = sessionPlayers.length > 1 && sessionPlayers.some((player) => player.id === room.host_player_id);
+    isTestController = sessionPlayers.some((player) => player.id === room.host_player_id)
+      && (sessionPlayers.length > 1 || controllerOnly);
     me = isTestController
       ? actionPlayerIdForController && sessionPlayers.some((player) => player.id === actionPlayerIdForController) ? allRoomPlayers.find((player) => player.id === actionPlayerIdForController) ?? controllerFallback : controllerFallback
       : sessionPlayers[0];
@@ -13025,6 +13103,7 @@ export async function POST(request: Request, routeContext?: unknown) {
   if (action === "add_test_players") {
     if (!me || me.id !== room.host_player_id) return json({ error: "Only the host can add test players." }, 403);
     if (room.status !== "lobby") return json({ error: "Test players can only be added before the match starts." }, 409);
+    if (isTestControllerPlayer(me)) return json({ error: "All-Bot Test Mode cannot add host-controlled Test Players." }, 409);
     const existingBots = await db.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ? AND controller_type = 'bot'").bind(room.id).first<{ count: number }>();
     if ((existingBots?.count ?? 0) > 0) return json({ error: "Test Players cannot be mixed with genuine bot seats." }, 409);
     const requestedCount = body.count;
@@ -13079,14 +13158,15 @@ export async function POST(request: Request, routeContext?: unknown) {
       return json({ error: "The saved preset changed. Refresh the lobby before saving again.", stale: true }, 409);
     }
     const participants = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-    if (!hostControlledTestRoster(room, participants.results ?? [], tokenHash)) {
+    const participantRows = participants.results ?? [];
+    if (!allBotTestRoom(room, participantRows) && !hostControlledTestRoster(room, participantRows, tokenHash)) {
       return json({ error: "Test-hand presets require only the host and host-controlled Test Players." }, 409);
     }
     const requestConfig = {
       id: body.presetId,
       ...(Object.prototype.hasOwnProperty.call(body, "handsBySeat") ? { handsBySeat: body.handsBySeat } : {}),
     };
-    const validated = validateTestHandPreset(requestConfig, new Set((participants.results ?? []).map((player) => player.seat)));
+    const validated = validateTestHandPreset(requestConfig, new Set(seatedPlayers(participants.results ?? []).map((player) => player.seat)));
     if (validated.error || !validated.preset) return json({ error: validated.error ?? "Choose a valid starting-hand preset." }, 400);
     const updated = await db.prepare("UPDATE rooms SET test_hand_preset_json = ?, test_hand_config_revision = test_hand_config_revision + 1 WHERE id = ? AND status = 'lobby' AND test_room = 1 AND test_hand_config_revision = ?")
       .bind(JSON.stringify(validated.preset), room.id, room.test_hand_config_revision).run();
@@ -13098,10 +13178,15 @@ export async function POST(request: Request, routeContext?: unknown) {
     if (room.status !== "lobby") return json({ error: "The lobby is no longer open." }, 409);
     if (!me || me.id !== room.host_player_id) return json({ error: "Only the host can start the match." }, 403);
     const result = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-    const players = result.results ?? [];
+    const allPlayers = result.results ?? [];
+    const players = seatedPlayers(allPlayers);
     if (players.length < MIN_CLASSIC_PLAYERS || players.length > roomAvailabilityLimit(room.max_players)) return json({ error: "Classic mode needs 4–6 players." }, 409);
     if (room.test_room) {
-      if (!hostControlledTestRoster(room, players, tokenHash)) return json({ error: "A test game may contain only the host and host-controlled Test Players." }, 409);
+      if (allBotTestRoom(room, allPlayers)) {
+        if (players.length !== MAX_TEST_BOT_SEATS_PER_ROOM) return json({ error: "All-Bot Test Mode requires exactly four genuine Bot seats before start." }, 409);
+      } else if (!hostControlledTestRoster(room, allPlayers, tokenHash)) {
+        return json({ error: "A test game may contain only the host and host-controlled Test Players." }, 409);
+      }
       const seatSet = new Set(players.map((player) => player.seat));
       const preset = testPresetFromRoom(room, seatSet);
       if (preset.error || !preset.preset) return json({ error: preset.error ?? "The saved test-hand preset is invalid." }, 409);
@@ -13138,7 +13223,7 @@ export async function POST(request: Request, routeContext?: unknown) {
       return json({ error: taken ? "That hero was just selected. Choose another." : "That general choice is stale. Refresh the table and try again.", stale: true, room: await roomState(code, token) }, 409);
     }
     recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: selector.id });
-    const remaining = await db.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ? AND hero IS NULL").bind(room.id).first<{ count: number }>();
+    const remaining = await db.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ? AND seat >= 0 AND hero IS NULL").bind(room.id).first<{ count: number }>();
     if ((remaining?.count ?? 0) === 0) {
       const ready = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
       const readyPlayers = ready.results ?? [];

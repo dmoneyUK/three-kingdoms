@@ -39,7 +39,6 @@ type BotRoomRow = { id: string; code: string; bot_count: number };
 type SchedulerOptions = { maxRoomsPerWakeup?: number; maxStepsPerWakeup?: number; roomCode?: string; captureRuntimeCounters?: boolean };
 type BotDispatchResult = BotActionOutcome;
 
-const MAX_BOT_SEATS_PER_ROOM = 3;
 const MAX_ATTEMPTS = 3;
 const MAX_ROOM_ACTIONS = 200;
 const ROOM_LEASE_MS = 60_000;
@@ -248,7 +247,12 @@ export async function runBotScheduler(
       COALESCE(bot_room_scheduler.updated_at, 0) AS scheduler_updated_at
     FROM rooms JOIN players ON players.room_id = rooms.id
     LEFT JOIN bot_room_scheduler ON bot_room_scheduler.room_id = rooms.id
-    WHERE rooms.status IN ('heroes', 'playing') AND rooms.test_room = 0
+    WHERE rooms.status IN ('heroes', 'playing')
+      AND (rooms.test_room = 0 OR (rooms.test_room = 1 AND EXISTS (
+        SELECT 1 FROM players AS test_controller
+        WHERE test_controller.room_id = rooms.id AND test_controller.id = rooms.host_player_id
+          AND test_controller.controller_type = 'test' AND test_controller.is_test_player = 1 AND test_controller.seat < 0
+      )))
       AND (? = '' OR rooms.code = ?)
       -- A global Cron wake may only touch a room with recent activity or a
       -- live human. Explicit post-write/diagnostic room targeting remains
@@ -261,7 +265,7 @@ export async function runBotScheduler(
           AND active_human.connected_at >= ?))
       AND players.controller_type = 'bot' AND players.is_test_player = 0
     GROUP BY rooms.id, rooms.code, rooms.created_at, bot_room_scheduler.updated_at
-    HAVING COUNT(players.id) BETWEEN 1 AND ?
+    HAVING COUNT(players.id) BETWEEN 1 AND CASE WHEN rooms.test_room = 1 THEN 4 ELSE 3 END
     ORDER BY CASE
       WHEN EXISTS (SELECT 1 FROM players AS human WHERE human.room_id = rooms.id
         AND human.controller_type = 'human' AND human.is_test_player = 0 AND human.connected_at >= ?) THEN 0
@@ -269,7 +273,7 @@ export async function runBotScheduler(
       ELSE 2 END ASC,
       scheduler_updated_at, rooms.created_at LIMIT ?`)
     .bind(requestedRoomCode, requestedRoomCode, requestedRoomCode,
-      now - RECENT_ROOM_ACTIVITY_MS, now - LIVE_HUMAN_PRESENCE_MS, MAX_BOT_SEATS_PER_ROOM,
+      now - RECENT_ROOM_ACTIVITY_MS, now - LIVE_HUMAN_PRESENCE_MS,
       now - LIVE_HUMAN_PRESENCE_MS, now - RECENT_ROOM_ACTIVITY_MS, roomLimit).all<BotRoomRow>();
   const rooms = roomsResult.results ?? [];
 

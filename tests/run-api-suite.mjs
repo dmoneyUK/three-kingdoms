@@ -12,7 +12,7 @@ const files = readdirSync(new URL("./api/", import.meta.url))
   .sort()
   .map((file) => `tests/api/${file}`);
 
-// Keep two isolated groups explicit and run them sequentially. Each shard owns
+// Keep isolated groups explicit and run them sequentially. Each shard owns
 // a local Wrangler/Miniflare/D1 process tree; concurrent shards have produced
 // intermittent `fetch failed` errors in otherwise unrelated API scenarios.
 // Serial execution bounds the local Worker count without skipping tests or
@@ -20,6 +20,7 @@ const files = readdirSync(new URL("./api/", import.meta.url))
 const shardGroups = [
   ["tests/api/da-qiao.test.mjs", "tests/api/equipment.test.mjs", "tests/api/gongsun-zan.test.mjs", "tests/api/judgement.test.mjs", "tests/api/ma-chao.test.mjs", "tests/api/eight-trigrams-failed-response.test.mjs", "tests/api/lobby-heroes-wei.test.mjs", "tests/api/lightning-overindulgence-preset.test.mjs", "tests/api/bot-scheduler.test.mjs", "tests/api/normal-bot-match-driver.test.mjs", "tests/api/free-budget-runtime-benchmark.test.mjs", "tests/api/concurrency.test.mjs", "tests/api/yue-jin-dauntless.test.mjs", "tests/api/huang-yueying.test.mjs", "tests/api/lady-gan.test.mjs", "tests/api/sun-shangxiang.test.mjs", "tests/api/hua-tuo.test.mjs", "tests/api/diao-chan.test.mjs", "tests/api/hua-xiong.test.mjs", "tests/api/pan-feng.test.mjs", "tests/api/huang-gai.test.mjs", "tests/api/public-activity.test.mjs"],
   ["tests/api/shared-response-window.test.mjs", "tests/api/privacy-response.test.mjs", "tests/api/heroes-wu-shu.test.mjs", "tests/api/stratagems.test.mjs", "tests/api/group-root-public-card-proof.test.mjs", "tests/api/borrowed-sword.test.mjs", "tests/api/play-target-eligibility.test.mjs", "tests/api/presentation-semantics.test.mjs", "tests/api/presentation-v2-engine.test.mjs", "tests/api/presentation-causality.test.mjs", "tests/api/zhuge-liang.test.mjs", "tests/api/normal-draw-public-outcome.test.mjs", "tests/api/peach-public-outcome.test.mjs"],
+  ["tests/api/four-bot-test-mode.test.mjs"],
 ];
 const assigned = shardGroups.flat();
 if (assigned.length !== files.length || new Set(assigned).size !== files.length || files.some((file) => !assigned.includes(file))) {
@@ -77,8 +78,9 @@ function runShard(shardFiles, index, attempt, { label = `api-shard-${index + 1}`
 
 const results = [];
 for (const [index, shardFiles] of shardGroups.entries()) {
+  const isolatedFourBotMode = shardFiles.includes("tests/api/four-bot-test-mode.test.mjs");
   let result = await runShard(shardFiles, index, 1, {
-    envOverrides: { GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT: "false" },
+    envOverrides: { GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT: isolatedFourBotMode ? "true" : "false" },
   });
   if (shouldRetryApiShard({
     code: result.code,
@@ -89,7 +91,7 @@ for (const [index, shardFiles] of shardGroups.entries()) {
   })) {
     console.error(`[api-shard-${index + 1}] Retrying the full shard once after Wrangler's known ProxyWorker network disconnect; a new local D1 is created.`);
     result = await runShard(shardFiles, index, 2, {
-      envOverrides: { GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT: "false" },
+      envOverrides: { GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT: isolatedFourBotMode ? "true" : "false" },
     });
   }
   results.push(result);
@@ -97,7 +99,7 @@ for (const [index, shardFiles] of shardGroups.entries()) {
 // Exercise the explicit AI Staging quota opt-out against a fresh local D1.
 // The full API shards above keep the flag absent and prove the default 12/hour cap.
 const optOutLabel = "bot-hourly-limit-opt-out";
-let optOutResult = await runShard(["tests/api/bot-scheduler.test.mjs"], 2, 1, {
+let optOutResult = await runShard(["tests/api/bot-scheduler.test.mjs"], 3, 1, {
   label: optOutLabel,
   envOverrides: { GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT: "true" },
 });
@@ -109,7 +111,7 @@ if (shouldRetryApiShard({
   attempt: 1,
 })) {
   console.error(`[${optOutLabel}] Retrying the focused opt-out regression once after Wrangler's known ProxyWorker network disconnect; a new local D1 is created.`);
-  optOutResult = await runShard(["tests/api/bot-scheduler.test.mjs"], 2, 2, {
+  optOutResult = await runShard(["tests/api/bot-scheduler.test.mjs"], 3, 2, {
     label: optOutLabel,
     envOverrides: { GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT: "true" },
   });

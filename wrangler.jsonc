@@ -25,9 +25,6 @@
           "invocation_logs": false
         }
       },
-      "triggers": {
-        "crons": ["*/15 * * * *"]
-      },
       "d1_databases": [
         {
           "binding": "DB",
@@ -39,6 +36,7 @@
       "vars": {
         "BOT_AI_ENABLED": "false",
         "BOT_DEMO_ENABLED": "true",
+        "BOT_TEST_MODE_ENABLED": "true",
         "BOT_DIAGNOSTICS_ENABLED": "true",
         "BOT_DIAGNOSTICS_PRIVATE_STAGING": "true"
       }
