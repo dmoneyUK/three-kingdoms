@@ -1,29 +1,26 @@
 # Smart Bot Player — Coding Agent Handover
 
-Branch: `feature/smart-bot-player`  
-Design reviewed: **AIP-D70** (latest design also contains D71/D72; D72's separate scenario unit was not started) under **AIP-AUTO-8**
-Task: **AIP-BOT-PROGRESS-01 — PENDING_REVIEW**
+Branch: `feature/smart-bot-player`
+Design: **AIP-D74**
+Task: **AIP-BOT-RUNTIME-01 — IN PROGRESS**
 
-## D70 change and safety boundary
+## Source and delivery state
 
-- Removed the automatic `--full-match` invocation from `.github/workflows/deploy.yml`.
-- Retained `tests/api/four-bot-headless-integration.mjs --full-match` only as an explicit ad-hoc capability under D71; no full-match run was started in this delivery and no full-match process remains running.
-- Required Hosted Smoke remains `timeout 210s ... --run`, with the script's 180-second internal deadline and early exit only after genuine progression checkpoints. No Cron, browser polling, Worker sleep, step-limit increase, direct D1 mutation, or Production deployment was added.
+- Source SHA: `98b79558ad8547008b4f30923d464c28e74f3132`; pushed to `origin/feature/smart-bot-player`.
+- D74 budget: initial implementation submitted; **0/4 repair submissions used**.
+- Exact-SHA GitHub Actions run `46995987400` (#1769) is in progress. Node 22 Lint passed; build, Fast, API, Browser smoke, and dependent Staging deployment have not reached terminal status. Production status is not yet observed.
+- Staging D1/Queue/SQLite DO bindings and isolated Worker target were checked read-only; no Cloudflare resource, migration, or Production change made.
 
-## Source and focused validation
+## Implementation and validation evidence
 
-- Current source SHA: `ccc7735bae89b835d1c1a645c701a50a6218665c` (pushed to `origin/feature/smart-bot-player`). Runtime source remains the previously delivered `cf88dab0b908957f0e4e26e8ea1f7df50d9d6c7e`; this D70 change is workflow/test-contract only.
-- `node --test tests/ai-staging-workflow.test.mjs`: **2 passed, 0 failed**. The assertions require the bounded `--run` smoke and reject automatic `--full-match`.
-- Worktree was clean before this handover update; no local Wrangler, smoke, scheduler, or diagnostic process remains.
+- Implemented D74 DO-owned durable wake state, single-ticket Queue transport, generation/ticket/run-token fencing, mutation intents, lease-aware driver, authenticated canonical mutation integration, sanitized diagnostics, and bounded all-Bot Test Mode observer.
+- Corrected the observed `botControllerSnapshot` reference error, shared-response route's guarded-D1 variable shadowing 500, and R09 test's premature success on an intermediate DO state.
+- Local real Worker + D1 + SQLite DO + Queue runtime suite: **15/15**, about **8.0 s**, including required R01/R05/R09/R11/R12/R14/R16/R20/R21/R24/R27/R28 paths, R02/R03, and two card regressions.
+- Local real Worker/card scenario matrix: **33/33**, **7.79 s**, including standard card identities, `target_card`, multi-actor responses, rescue/timer/response paths, and >12 canonical actions. Every scenario was under 10 s.
+- State-machine, observer, diagnostics, registry tests: **53/53**, about **0.70 s**. Default build: **7.8 s**. Fast suite: **929/929** in **48.23 s**. Targeted ESLint and `git diff --check` passed.
+- Full local `npm run lint` on Node 26.3 overflows React Hooks rule traversal at unchanged `app/page.tsx:3143`; changed-file targeted ESLint passes. GitHub Node 22 Lint is the full gate and has passed on this SHA.
+- At read time, Staging D1 reported 794,498 rows read and 11,844 rows written in 24h (database-specific; not account aggregate). Wrangler Queue info exposes bindings but not daily operation usage. Public Free-tier limits: [D1](https://developers.cloudflare.com/d1/platform/pricing/), [Queues](https://developers.cloudflare.com/queues/platform/pricing/), [Workers](https://developers.cloudflare.com/workers/platform/limits/). No claim of account-wide usage is made.
 
-## Exact CI/CD evidence
+## Next bounded action
 
-- GitHub Actions run [46927148844](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46927148844), exact head `ccc7735bae89b835d1c1a645c701a50a6218665c`: API `143625012585` **success**, Lint/Fast `143625013221` **success**, Browser `143625013419` **success**, Staging `143630224368` **failure**, Production `143630227583` **SKIPPED**.
-- Staging safety checks, build, generated-target verification, dry-run, isolated D1 migration checks, Worker deployment and `/api/health` all passed. Deployment tag: `aip-staging-46927148844-1-ccc7735bae89b835d1c1a645c701a50a6218665c`; Worker version: `16d477bb-db82-4518-a07f-6c1076145487`.
-- The bounded Smoke itself failed at its 180-second deadline: it observed only **3** turn epochs and ended in `phase=response`, `currentAction=target_card`; Bot 1 (`simayi`) was `thinking` while the other Bots were `waiting_for_human`. The sanitized log tail records the Burning Bridges negation window resolving for BOT 3, with no subsequent committed Bot handoff. This is a real hosted progression failure, not a full-match acceptance failure.
-
-## Review state
-
-The D70 full-match requirement is cancelled and is not a blocker. The required Hosted Smoke did not reach its genuine checkpoints on this exact run, so the task remains **PENDING_REVIEW** and is not marked accepted. No full-match rerun, D72 scenario implementation, or Production action was started.
-
-Next bounded action: Reviewer/Planner to decide the separate hosted Smoke progression defect follow-up; do not restore a full-match gate.
+Inspect every job for run `46995987400`. Repair any in-scope failure within the remaining budget. If all required jobs pass, verify the exact isolated Staging Worker version, health and bounded D64 headless smoke, confirm Production is skipped, then update this handover with terminal evidence and set **PENDING_REVIEW**. No full match, browser Bot debugging, Cron, paid resource, or self-acceptance.
