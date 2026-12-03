@@ -216,16 +216,6 @@ const worker = {
         });
         return new Response(await response.text(), { status: response.status, headers: { "content-type": "application/json" } });
       }
-      if (op === "held-dispatch-status") {
-        const held = localBotDispatchHolds.get(identity.roomId);
-        return Response.json({ held: Boolean(held), started: held?.started ?? false });
-      }
-      if (op === "held-dispatch-release") {
-        const held = localBotDispatchHolds.get(identity.roomId);
-        if (!held) return Response.json({ error: "No local Bot dispatch is being held." }, { status: 404 });
-        held.release();
-        return Response.json({ released: true });
-      }
       if (op === "claim") {
         if (!isBotProgressTicket(body.ticket) || body.ticket.roomId !== identity.roomId || body.ticket.roomCode !== identity.roomCode) {
           return Response.json({ error: "The local ticket does not match its room." }, { status: 400 });
