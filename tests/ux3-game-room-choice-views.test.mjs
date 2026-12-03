@@ -230,6 +230,8 @@ test("unified target view renders public target facts without hidden identities 
   const payload = ["hand:1"];
   const submissions = [];
   const props = {
+    "aria-hidden": false,
+    "data-target-card-pool-layout": "central",
     stageKey: "revision-8:target-player",
     stageRef: null,
     actorId: "viewer",
@@ -362,6 +364,7 @@ test("GameRoom keeps the four original guards, sibling order, placement owners, 
   assert.ok(gameRoom.includes("const endTurnCommitGate ="));
   assert.ok(composition.includes("submitCombinedChoice(triggerChoice, triggerSelectedKeys)"));
   assert.ok(composition.includes("targetCardDraft.submitKeys(pendingTargetCardSelectedKeys)"));
+  assert.ok(composition.includes("aria-hidden={!pendingTargetCardPoolPlacement.ready}"));
   assert.ok(!viewSource.includes("useState("));
   assert.ok(!viewSource.includes("useEffect("));
   assert.ok(!viewSource.includes("document."));

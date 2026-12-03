@@ -6376,6 +6376,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
         }}
       />}
       {pendingTargetCardUsesUnifiedModal && pendingTargetCardPoolZones.length > 0 && pendingTargetCardSelectableSelection && pendingTargetCardSelectableTarget && pendingTargetCardPublicPool && room.pendingTargetCard && pendingTargetCardActionName && <TargetCardChoiceView
+        aria-hidden={!pendingTargetCardPoolPlacement.ready}
+        data-target-card-pool-layout="central"
         stageKey={(room.actionRevision ?? "") + ":" + pendingTargetCardSelectableTarget.id}
         stageRef={pendingTargetCardPoolPlacement.ref}
         actorId={room.meId}

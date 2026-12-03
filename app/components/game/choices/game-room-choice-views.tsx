@@ -137,6 +137,8 @@ export function CombinedChoiceView({
 }
 
 export type TargetCardChoiceViewProps = {
+  "aria-hidden": boolean;
+  "data-target-card-pool-layout": "central";
   stageKey: string;
   stageRef: Ref<HTMLDivElement>;
   actorId: string;
@@ -153,6 +155,8 @@ export type TargetCardChoiceViewProps = {
 };
 
 export function TargetCardChoiceView({
+  "aria-hidden": ariaHidden,
+  "data-target-card-pool-layout": targetPoolLayout,
   stageKey,
   stageRef,
   actorId,
@@ -178,12 +182,12 @@ export function TargetCardChoiceView({
     data-target-card-choice-action-revision={actionRevision ?? undefined}
     data-target-card-pool-revision={actionRevision ?? undefined}
     data-target-card-pool-top={top ?? undefined}
-    data-target-card-pool-layout="central"
+    data-target-card-pool-layout={targetPoolLayout}
     data-target-card-pool-root-overlap={rootCardOverlap ? "true" : undefined}
     data-target-card-pool-root-event-id={rootEventId}
     data-target-card-pool-merge-miss={mergeMiss}
     data-target-card-pool-ready={ready ? "true" : "false"}
-    aria-hidden={!ready}
+    aria-hidden={ariaHidden}
     style={{
       top: top === null ? undefined : top + "px",
       left: insets ? insets.left + "px" : undefined,
