@@ -10,8 +10,16 @@ import { normalizeRoomData } from "../game/room-safety.js";
 import { buildPresentationClientView } from "../game/presentation-client.ts";
 import { buildGroupScopePreview } from "../game/group-scope-preview.ts";
 import { IMPLEMENTED_STANDARD_HEROES } from "../game/heroes.ts";
+import { HERO_PASSIVE_SKILL_NAMES as actionCopyPassiveSkills, HERO_SKILL_EFFECT_IDS as actionCopySkillEffects,
+  HERO_SKILL_RESPONSE_IDS as actionCopySkillResponses } from "../app/interaction/game-room-action-copy.ts";
 
 const card = (id, kind = "Attack", suit = "♠") => ({ id, kind, suit, rank: "A" });
+
+test("page compatibility exports are the direct action-copy registry bindings", () => {
+  assert.equal(HERO_SKILL_EFFECT_IDS, actionCopySkillEffects);
+  assert.equal(HERO_PASSIVE_SKILL_NAMES, actionCopyPassiveSkills);
+  assert.equal(HERO_SKILL_RESPONSE_IDS, actionCopySkillResponses);
+});
 
 function renderGameRoom(props) {
   const roomSessionStore = new RoomSessionStore();

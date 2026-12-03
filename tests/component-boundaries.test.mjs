@@ -37,6 +37,10 @@ const publicPresentationTrace = read("../app/presentation/diagnostics/use-public
 const publicEventQueueLifecycle = read("../app/presentation/lifecycle/use-public-event-queue.ts");
 const localDetailsController = read("../app/interaction/use-local-details-controller.ts");
 const interactionStage = read("../app/components/game/interaction-stage.tsx");
+const judgementRuntime = read("../app/presentation/projection/judgement-runtime.ts");
+const settlementComposition = read("../app/presentation/projection/settlement-composition.ts");
+const completeJudgementReplacement = read("../app/presentation/lifecycle/complete-judgement-replacement.ts");
+const gameRoomActionCopy = read("../app/interaction/game-room-action-copy.ts");
 
 test("FE06 leaf components have one extracted definition and no page dependency", () => {
   assert.match(opponent, /export function OpponentPlayerCard\b/);
@@ -400,12 +404,38 @@ test("FE18B1 hero skill proofs have one pure module owner", () => {
     assert.match(heroSkillProofs, new RegExp(`export function ${name}\\b`), `${name} is implemented in the proof module`);
     assert.doesNotMatch(page, new RegExp(`function ${name}\\b`), `${name} has no duplicate page implementation`);
   }
-  assert.match(page, /function publicNecromancyJudgementFrameForRoom\b/,
-    "Necromancy candidate arbitration remains with GameRoom");
+  assert.match(judgementRuntime, /export function publicNecromancyJudgementFrameForCursor\b/,
+    "Necromancy selection is owned by the narrow projection module");
+  assert.doesNotMatch(page, /function publicNecromancyJudgementFrameFor(?:Room|GameRoom)\b/);
   assert.doesNotMatch(heroSkillProofs, /SerpentSpear|serpent_spear_attack/,
     "FE-18B1 does not absorb the equipment proof assigned to B2");
   assert.doesNotMatch(heroSkillProofs, /GameRoom|setTimeout|setInterval|requestAnimationFrame/,
     "proof validation adds no runtime or timer owner");
+});
+
+test("FE-18G3E4 selectors, retirement and action copy have one narrow module owner", () => {
+  for (const [source, names] of [
+    [judgementRuntime, ["publicJudgementReplacementRevealIdentity", "publicJudgementReplacementTimerIdentity", "publicJudgementReplacementRuntime", "publicJudgementPresentationForCursor"]],
+    [settlementComposition, ["canonicalPublicDiscardPresentationForMaterials", "retaliationSettlementH4IsActive", "targetCardSettlementPresentation", "sharedContributionDisplayAction"]],
+    [gameRoomActionCopy, ["conciseActionLabel", "stablePrecommitOwnerLabel", "playTargetRejectionCopy", "targetCardActionName", "entourageAttackBlockMessage"]],
+    [completeJudgementReplacement, ["completePublicCardRevealAndRetireReplacement"]],
+  ]) for (const name of names) {
+    assert.match(source, new RegExp(`export function ${name}\\b`), `${name} has one module owner`);
+    assert.doesNotMatch(page, new RegExp(`function ${name}\\b`), `${name} is not duplicated in GameRoom`);
+  }
+  for (const name of ["HERO_SKILL_EFFECT_IDS", "HERO_PASSIVE_SKILL_NAMES", "HERO_SKILL_RESPONSE_IDS", "LOCAL_DOCK_INLINE_TRIGGER_CHOICE_EFFECT_IDS", "SERPENT_SPEAR_LABEL"]) {
+    assert.match(gameRoomActionCopy, new RegExp(`export const ${name}\\b`), `${name} is owned by action copy`);
+  }
+  assert.match(page, /export \{ HERO_PASSIVE_SKILL_NAMES, HERO_SKILL_EFFECT_IDS, HERO_SKILL_RESPONSE_IDS \} from "\.\/interaction\/game-room-action-copy"/,
+    "the existing public page bindings remain direct exports");
+  assert.doesNotMatch(settlementComposition, /\bRoom\b|presentationSnapshot/,
+    "settlement composition consumes only its narrow typed projection");
+  assert.doesNotMatch(judgementRuntime, /\bRoom\b|GameRoom/,
+    "Judgement selection receives explicit event/projection inputs rather than GameRoom context");
+  assert.doesNotMatch(completeJudgementReplacement, /use(?:Effect|State|Ref)|setTimeout|setInterval|requestAnimationFrame/,
+    "replacement completion adds no hook, timer or renderer owner");
+  assert.doesNotMatch(gameRoomActionCopy, /CurrentAction|canUseAction|privateResponseGuidanceForRoom/,
+    "action copy does not absorb authorization or private-response guidance");
 });
 
 test("FE18B2 equipment proofs have one pure module owner and preserve page compatibility", () => {

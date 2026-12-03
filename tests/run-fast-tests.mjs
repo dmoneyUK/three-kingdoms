@@ -82,6 +82,7 @@ const fastTests = [
   "tests/attack-dodge-ux-trace.test.mjs",
   "tests/public-card-announcement.test.mjs",
   "tests/ux3-public-journey-runtime.test.mjs",
+  "tests/ux3-judgement-runtime-composition.test.mjs",
   "tests/public-h4-copy.test.mjs",
   "tests/public-play-card-reference.test.mjs",
   "tests/public-card-effect-frame-layout.test.mjs",
