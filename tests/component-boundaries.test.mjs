@@ -34,6 +34,7 @@ const systemControls = read("../app/components/game/game-system-controls.tsx");
 const gameErrorBoundary = read("../app/components/game/game-room-error-boundary.tsx");
 const paceDiagnostics = read("../app/presentation/diagnostics/pace-journey-diagnostics.ts");
 const publicPresentationTrace = read("../app/presentation/diagnostics/use-public-presentation-trace.ts");
+const publicEventQueueLifecycle = read("../app/presentation/lifecycle/use-public-event-queue.ts");
 
 test("FE06 leaf components have one extracted definition and no page dependency", () => {
   assert.match(opponent, /export function OpponentPlayerCard\b/);
@@ -186,6 +187,23 @@ test("FE-18D2 projections keep proof, public privacy and live lifecycle owners a
   assert.match(page, /publicProjectionTimeline/);
   assert.doesNotMatch(negationProjection + groupHarvestProjection,
     /activePublicNegationRead|selectDuelPublicStageOwner|counterReadExitingRef|setHeld/);
+});
+
+test("FE-18G3C queue lifecycle is a narrow leaf and leaves mixed ingress ownership in GameRoom", () => {
+  assert.doesNotMatch(publicEventQueueLifecycle, /from ["'][^"']*page(?:\.tsx)?["']/);
+  assert.match(publicEventQueueLifecycle, /Pick<Room,[\s\S]*?"pendingTargetCard"[\s\S]*?"players"[\s\S]*?"timeline"/,
+    "the self-target helper accepts only its exact pending fields, players and timeline");
+  assert.match(publicEventQueueLifecycle, /coalescePresentationQueue\(/);
+  assert.match(publicEventQueueLifecycle, /coalesceLinkedJudgementActivationQueue\(/);
+  assert.doesNotMatch(publicEventQueueLifecycle, /\b(?:seenEvents|optimisticallyPresentedCards|pendingGroupSettlementEventIds)\b|\bonAction\b|\bfetch\s*\(/,
+    "fresh/seen, optimistic physical-card and Group proof ownership stay with their existing GameRoom families");
+  assert.match(publicEventQueueLifecycle, /setProcessedTimelineKey/,
+    "the existing processed timeline key remains queue state with its original initializer at the call site");
+  const visibleFilter = page.slice(page.indexOf("const visible = fresh.filter"), page.indexOf("admitVisiblePublicEventQueue(", page.indexOf("const visible = fresh.filter")));
+  assert.match(visibleFilter, /optimisticallyPresentedCards\.current\.delete\(event\.card\.id\)/);
+  assert.match(visibleFilter, /event\.cards\.map\(\(card\) => optimisticallyPresentedCards\.current\.delete\(card\.id\)\)/);
+  assert.equal((page.match(/admitVisiblePublicEventQueue\(/g) ?? []).length, 1,
+    "GameRoom keeps one queue admission call after its unchanged cross-family proof/fresh-event filter");
 });
 
 test("FE-18D4 effect-frame projection consumes canonical proofs and leaves lifecycle and action ownership in GameRoom", () => {

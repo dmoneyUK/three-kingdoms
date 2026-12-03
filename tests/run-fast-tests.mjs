@@ -36,6 +36,7 @@ const fastTests = [
   "tests/ux3-console-view.test.mjs",
   "tests/ux3-group-harvest-lifecycle.test.mjs",
   "tests/ux3-skill-notice-lifecycle.test.mjs",
+  "tests/ux3-public-event-queue-lifecycle.test.mjs",
   "tests/ux3-target-card-lifecycle.test.mjs",
   "tests/ux3-attack-settlement-lifecycle.test.mjs",
   "tests/ux3-negation-read-lifecycle.test.mjs",

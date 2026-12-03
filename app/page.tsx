@@ -24,6 +24,21 @@ import { usePublicPresentationTrace, usePublicPresentationTraceSampleRef } from 
 import { admitDiaoChanEffectNotice, diaoChanNoticeCopy, useEffectNoticeQueue } from "./presentation/lifecycle/use-effect-notice-queue";
 import { useSkillEffectSettlementRead } from "./presentation/lifecycle/use-skill-effect-settlement";
 import { useRoomEntrySession } from "./room-session/use-room-entry-session";
+import {
+  admitVisiblePublicEventQueue,
+  pendingSelfTargetActionWindow,
+  timelineEventsFrom,
+  useActivePublicEventTimer,
+  usePresentedPublicEventIdsState,
+  usePublicEventQueuePromotionEffect,
+  usePublicEventQueueState,
+  usePublicSelfTargetWindowState,
+  useQueuedPublicH4FactsCleanupEffect,
+  useQueuedPublicH4FactsState,
+  useSelfTargetWindowCloseEffect,
+  useSelfTargetWindowCloseGateEffect,
+  useSelfTargetWindowStartEffect,
+} from "./presentation/lifecycle/use-public-event-queue";
 import { WaitingRoom as WaitingRoomView } from "./components/room-entry/waiting-room";
 import { HeroSelection as HeroSelectionView } from "./components/room-entry/hero-selection";
 import { HeroDetailsPreview as HeroDetailsPreviewView } from "./components/room-entry/hero-details";
@@ -90,7 +105,6 @@ import {
   appendUniqueEvents,
   describeEvent,
   eventCards,
-  eventImportance,
   isJudgementReveal,
   publicSequenceForEvent,
   retainsAtPlayer,
@@ -287,7 +301,7 @@ import {
 import { useOrdinaryPlayDraft, type OrdinaryPlayDraftTargetLifecycleInput } from "./interaction/use-ordinary-play-draft";
 import { useResponseDraft } from "./interaction/use-response-draft";
 import { routePublicHandRevealTransition, type PublicHandRevealTimelineEvent, type PublicHandRevealTransitionRoute } from "./public-hand-reveal-transition";
-import { coalesceLinkedJudgementActivationQueue, coalescePresentationQueue, presentationEventBlocksActions, publicRetaliationSettlementOwnsEvent, uniquePublicH4Facts, type PublicPresentationRoute } from "./public-presentation-routing";
+import { presentationEventBlocksActions, publicRetaliationSettlementOwnsEvent, uniquePublicH4Facts, type PublicPresentationRoute } from "./public-presentation-routing";
 import { publicActionAnnouncementOverride, publicEffectFrameOwnsInteractionRoot, publicInteractionNarrationBelongsToAction, publicInteractionNarrationWithJudgement, publicJudgementH4OwnerInput, publicJudgementNarrationBelongsToAction, publicJudgementNarrationForPresentation, publicJudgementPresentationAtCursor, publicJudgementReplacementFrameMatches, publicJudgementReplacementFrameOwnsCursor, selectJudgementAwarePublicCardAction, type PublicJudgementPresentation } from "../game/public-judgement-presentation";
 
 export { HERO_ART_BY_ID, HeroPortrait } from "./components/game/hero-portrait";
@@ -897,95 +911,7 @@ export function calculateHandCardStep(handRailWidth: number, cardsOrCount: numbe
   const naturalStep = (handRailWidth - cardWidth) / (count - 1);
   return Math.min(cardWidth, Math.max(cardWidth * 0.75, naturalStep));
 }
-function publicPlayerName(name: string) { return name; }
 function delayUntil(deadline: number) { return Math.max(0, deadline - Date.now()); }
-
-function pendingSelfTargetActionWindow(room: Room) {
-  const sourceId = room.pendingTargetCard?.sourceId ?? room.pendingNegation?.sourceId ?? room.pendingDuel?.sourceId ?? room.pendingAttack?.sourceId ?? room.pendingGreenDragon?.sourceId ?? room.pendingRockCleaving?.sourceId ?? room.pendingFrostSword?.sourceId ?? room.pendingGroup?.sourceId;
-  const source = room.players.find((player) => player.id === sourceId);
-  if (!source) return [];
-  const expectedName = room.pendingTargetCard ? cardDefinition(room.pendingTargetCard.cardKind).name : room.pendingNegation?.cardName ?? (room.pendingDuel ? "Duel" : room.pendingGroup ? room.pendingGroup.cardKind === "SkyPiercingHalberdAttack" ? "Attack" : cardDefinition(room.pendingGroup.cardKind).name : room.pendingAttack || room.pendingGreenDragon || room.pendingRockCleaving ? "Attack" : null);
-  const sequenceStartCardId = room.pendingGreenDragon?.sequenceStartCardId || room.pendingRockCleaving?.sequenceStartCardId || room.pendingAttack?.sequenceStartCardId;
-  const sourceName = publicPlayerName(source.name);
-  const initiatingIndex = [...room.timeline].map((event, index) => ({ event, index })).reverse().find(({ event }) => sequenceStartCardId
-    ? eventCards(event).some((card) => card.id === sequenceStartCardId)
-    : event.type === "card" && event.action !== "gain" && event.action !== "reveal" && publicPlayerName(event.player) === sourceName && (!expectedName || cardDefinition(event.card.kind).name === expectedName))?.index ?? -1;
-  if (initiatingIndex < 0) return [];
-  return room.timeline.slice(initiatingIndex).filter((event) => event.presentation !== false);
-}
-
-function timelineEventsFrom(room: Room, startId: string) {
-  const startIndex = room.timeline.findIndex((event) => event.id === startId);
-  return startIndex < 0 ? [] : room.timeline.slice(startIndex).filter((event) => event.presentation !== false);
-}
-
-function applyLinkedPublicPresentationQueue(input: {
-  activeEvent: GameEvent | null;
-  eventQueue: GameEvent[];
-  visible: GameEvent[];
-  immediatelyPresented: Set<string>;
-  judgements: readonly PublicJudgementPresentation[];
-  queuedPublicH4Facts: ReadonlyMap<string, PublicPresentationEvent>;
-  projectedPublicH4FactsById: ReadonlyMap<string, PublicPresentationEvent>;
-  optimisticPlay: boolean;
-  selfTargetWindowRevision: { current: number };
-  setQueuedPublicH4Facts: Dispatch<SetStateAction<Map<string, PublicPresentationEvent>>>;
-  setPresentedEventIds: Dispatch<SetStateAction<Set<string>>>;
-  setSelfTargetWindowClosing: Dispatch<SetStateAction<boolean>>;
-  setActiveEvent: Dispatch<SetStateAction<GameEvent | null>>;
-  setEventQueue: Dispatch<SetStateAction<GameEvent[]>>;
-  setSelfTargetWindowEvents: Dispatch<SetStateAction<GameEvent[]>>;
-}) {
-  const linkedJudgementActivations = input.judgements.flatMap((presentation) =>
-    presentation.activationEventId ? [{ activationEventId: presentation.activationEventId, originalEventId: presentation.judgementId }] : []);
-  const resolutionQueue = coalescePresentationQueue(input.eventQueue, input.visible, new Set([
-    ...input.queuedPublicH4Facts.keys(), ...input.projectedPublicH4FactsById.keys(),
-  ]));
-  const coalescedJudgementQueue = coalesceLinkedJudgementActivationQueue(
-    input.activeEvent, resolutionQueue, input.visible, linkedJudgementActivations,
-  );
-  const newlyQueuedFacts = coalescedJudgementQueue.incoming.flatMap((event) => {
-    const fact = input.projectedPublicH4FactsById.get(event.id);
-    return fact ? [[event.id, fact] as const] : [];
-  });
-  if (newlyQueuedFacts.length) input.setQueuedPublicH4Facts((current) => {
-    const next = new Map(current);
-    newlyQueuedFacts.forEach(([eventId, fact]) => next.set(eventId, fact));
-    return next;
-  });
-  const retiredIds = coalescedJudgementQueue.retiredActivationEventIds;
-  if (input.immediatelyPresented.size || retiredIds.length) {
-    input.setPresentedEventIds((ids) => new Set([...ids, ...input.immediatelyPresented, ...retiredIds]));
-  }
-  if (retiredIds.length) {
-    const retiredActivationIds = new Set(retiredIds);
-    input.setQueuedPublicH4Facts((current) => {
-      if (![...retiredActivationIds].some((eventId) => current.has(eventId))) return current;
-      const next = new Map(current);
-      retiredActivationIds.forEach((eventId) => next.delete(eventId));
-      return next;
-    });
-  }
-  if (!input.visible.length && !retiredIds.length) return;
-  if (input.visible.length) {
-    input.setSelfTargetWindowClosing(false);
-    const cardsArrived = input.visible.some((event) => eventCards(event).length > 0);
-    if (cardsArrived) input.selfTargetWindowRevision.current += 1;
-  }
-  const latestResolutionId = input.visible.map((event) => event.resolutionId).filter(Boolean).at(-1);
-  const clearStaleActiveEvent = Boolean(input.visible.length && latestResolutionId && input.activeEvent?.resolutionId
-    && input.activeEvent.resolutionId !== latestResolutionId && eventImportance(input.activeEvent) === "informational"
-    && !input.queuedPublicH4Facts.has(input.activeEvent.id));
-  if (clearStaleActiveEvent) input.setActiveEvent(null);
-  const nextQueue = [...coalescedJudgementQueue.queue];
-  let nextActiveEvent = clearStaleActiveEvent ? null : coalescedJudgementQueue.activeEvent;
-  if (!input.optimisticPlay && !nextActiveEvent && nextQueue.length) nextActiveEvent = nextQueue.shift() ?? null;
-  if (clearStaleActiveEvent || nextActiveEvent?.id !== input.activeEvent?.id) input.setActiveEvent(nextActiveEvent);
-  if (nextActiveEvent && nextActiveEvent.id !== input.activeEvent?.id && retainsAtPlayer(nextActiveEvent)) {
-    input.setSelfTargetWindowEvents((events) => appendUniqueEvents(events, [nextActiveEvent!]));
-  }
-  input.setEventQueue(nextQueue);
-}
 
 const UI_TIMING = {
   turnDrawStart: 100,
@@ -1418,7 +1344,19 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       onMetrics: (next) => setMobileSeatRingMetrics((current) => sameMobileSeatRingMetrics(current, next) ? current : next),
     });
   }, [isPhoneViewport, room.code, room.meId, room.players.length]);
-  const initialSelfTargetWindow = pendingSelfTargetActionWindow(room);
+  const pendingSelfTargetActionWindowInput = {
+    pendingTargetCard: room.pendingTargetCard,
+    pendingNegation: room.pendingNegation,
+    pendingDuel: room.pendingDuel,
+    pendingAttack: room.pendingAttack,
+    pendingGreenDragon: room.pendingGreenDragon,
+    pendingRockCleaving: room.pendingRockCleaving,
+    pendingFrostSword: room.pendingFrostSword,
+    pendingGroup: room.pendingGroup,
+    players: room.players,
+    timeline: room.timeline,
+  };
+  const initialSelfTargetWindow = pendingSelfTargetActionWindow(pendingSelfTargetActionWindowInput);
   const clientPresentation = useMemo(() => presentationView ?? buildPresentationClientView(room.presentationSnapshot ?? null, room.meId), [presentationView, room.presentationSnapshot, room.meId]);
   const skillEffectSettlements = clientPresentation.skillEffectSettlements ?? NO_SKILL_EFFECT_SETTLEMENTS;
   const dismantleSettlements = clientPresentation.dismantleSettlements ?? NO_DISMANTLE_SETTLEMENTS;
@@ -1667,8 +1605,9 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     ? []
     : privateDrawArrivals.map((receipt) => receipt.card),
   [privateDrawArrivals, privateDrawPresentation.playerId, privateStealViewerSwitchPending, room.meId]);
-  const [eventQueue, setEventQueue] = useState<GameEvent[]>([]); const [activeEvent, setActiveEvent] = useState<GameEvent | null>(null); const seenEvents = useRef(new Set((room.timeline ?? []).map((event) => event.id)));
-  const [queuedPublicH4Facts, setQueuedPublicH4Facts] = useState<Map<string, PublicPresentationEvent>>(() => new Map());
+  const { eventQueue, setEventQueue, activeEvent, setActiveEvent } = usePublicEventQueueState();
+  const seenEvents = useRef(new Set((room.timeline ?? []).map((event) => event.id)));
+  const { queuedPublicH4Facts, setQueuedPublicH4Facts } = useQueuedPublicH4FactsState();
   const queuedPublicH4RoomCode = useRef(room.code);
   const effectNoticeScope = useRef(JSON.stringify([room.code, room.meId]));
   const pendingGroupSettlementEventIds = useRef(new Set<string>());
@@ -1722,7 +1661,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const [activePublicNegationRead, setActivePublicNegationReadRef] = useNegationReadState();
   // Events already present when the screen mounts have no new animation to
   // wait for. New event IDs enter this set only after their presentation ends.
-  const [presentedEventIds, setPresentedEventIds] = useState<Set<string>>(() => new Set((room.timeline ?? []).map((event) => event.id)));
+  const { presentedEventIds, setPresentedEventIds } = usePresentedPublicEventIdsState(room.timeline ?? []);
   const startedPublicHandRevealKeys = useRef(new Set<string>());
   const claimPublicHandRevealStart = useCallback((transition: PublicHandRevealTransitionRoute) => {
     const key = `${transition.scope.roomCode}\u001f${transition.eventId}\u001f${transition.physicalCardId}`;
@@ -1789,6 +1728,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       setActiveEvent,
       setEventQueue,
     });
+    // Queue setters are stable native useState dispatches returned by the lifecycle hook; preserve the original callback dependencies.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const [publicCardJourneyOwnership, setPublicCardJourneyOwnership] = useState<{
     roomCode: string;
@@ -1840,11 +1781,11 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     : new Set((room.timeline ?? []).map((event) => event.id));
   // Bounds public selfTargetActions to the live resolution window; this state
   // is not a physical-card renderer or a second ownership path.
-  const [selfTargetWindowEvents, setSelfTargetWindowEvents] = useState<GameEvent[]>(initialSelfTargetWindow);
-  const [selfTargetWindowClosing, setSelfTargetWindowClosing] = useState(false);
-  const [selfTargetWindowStartId, setSelfTargetWindowStartId] = useState(initialSelfTargetWindow[0]?.id ?? "");
-  const selfTargetWindowRevision = useRef(0);
-  const [processedTimelineKey, setProcessedTimelineKey] = useState(() => room.timeline.map((event) => event.id).join("|"));
+  const {
+    selfTargetWindowEvents, setSelfTargetWindowEvents, selfTargetWindowClosing, setSelfTargetWindowClosing,
+    selfTargetWindowStartId, setSelfTargetWindowStartId, selfTargetWindowRevision,
+    processedTimelineKey, setProcessedTimelineKey,
+  } = usePublicSelfTargetWindowState(initialSelfTargetWindow, room.timeline);
   const card = room.myHand.find((item) => item.id === selected); const current = room.players.find((player) => player.seat === room.turnSeat); const me = room.players.find((player) => player.id === room.meId); const localHero = heroDefinition(me?.hero); const targetPlayer = room.players.find((player) => player.id === target); const pendingTargetPlayer = room.players.find((player) => player.id === room.pendingTargetCard?.targetId); const pickerTarget = pendingTargetPlayer ?? targetPlayer;
   const excessCards = Math.max(0, room.myHand.length - (me?.hp ?? 0));
   // Zone-transition presenters index the server-ordered player snapshot.
@@ -3242,10 +3183,10 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     const accepted = await onAction("choose_harvest", { cardId: submission.cardId });
     if (!accepted) setHarvestSubmitting(null);
   };
-  const livePendingSelfTargetEvents = pendingSelfTargetActionWindow(room);
+  const livePendingSelfTargetEvents = pendingSelfTargetActionWindow(pendingSelfTargetActionWindowInput);
   const livePendingSelfTargetStartId = livePendingSelfTargetEvents[0]?.id ?? "";
   const effectiveSelfTargetStartId = livePendingSelfTargetStartId || selfTargetWindowStartId;
-  const scopedTimelineSelfTargetEvents = (effectiveSelfTargetStartId ? timelineEventsFrom(room, effectiveSelfTargetStartId) : livePendingSelfTargetEvents).filter(retainsAtPlayer);
+  const scopedTimelineSelfTargetEvents = (effectiveSelfTargetStartId ? timelineEventsFrom(room.timeline, effectiveSelfTargetStartId) : livePendingSelfTargetEvents).filter(retainsAtPlayer);
   const scopedSelfTargetEventIds = new Set(scopedTimelineSelfTargetEvents.map((event) => event.id));
   const scopedSelfTargetCardIds = new Set(scopedTimelineSelfTargetEvents.flatMap(eventCards).map((item) => item.id));
   const scopedLocalSelfTargetEvents = effectiveSelfTargetStartId
@@ -3286,6 +3227,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       || !publicJudgementTransitionMatches(activeEvent, transition)) return;
     setPresentedEventIds((ids) => ids.has(transition.eventId) ? ids : new Set([...ids, transition.eventId]));
     setActiveEvent((currentEvent) => currentEvent?.id === transition.eventId ? null : currentEvent);
+    // Queue setters are stable native useState dispatches returned by the lifecycle hook; preserve the original callback dependencies.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeEvent, clientPresentation, presentedEventIds, room.code, room.meId, room.presentationSnapshot, room.timeline]);
   const markPublicDiscardTransitionPresented = useCallback((transition: PublicDiscardTransitionRoute) => {
     if (transition.scope.roomCode !== room.code || transition.scope.viewerId !== room.meId
@@ -3301,6 +3244,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       || JSON.stringify(refreshed.transitions) !== JSON.stringify(transition.transitions)) return;
     setPresentedEventIds((ids) => ids.has(transition.eventId) ? ids : new Set([...ids, transition.eventId]));
     setActiveEvent((currentEvent) => currentEvent?.id === transition.eventId ? null : currentEvent);
+    // Queue setters are stable native useState dispatches returned by the lifecycle hook; preserve the original callback dependencies.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeEvent, presentedEventIds, room.code, room.meId, room.timeline]);
   useEffect(() => {
     const announcement = latestPublicDiscardAnnouncement;
@@ -3309,6 +3254,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       || !Number.isSafeInteger(current.publicSequence) || (current.publicSequence ?? -1) <= announcement.order
       || current.type === "message" || presentedEventIds.has(announcement.eventId)) return;
     setPresentedEventIds((ids) => ids.has(announcement.eventId) ? ids : new Set([...ids, announcement.eventId]));
+    // Queue setter is a stable native useState dispatch returned by the lifecycle hook; preserve the original effect dependencies.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeEvent, latestPublicDiscardAnnouncement, presentedEventIds]);
   const markPublicHandRevealTransitionPresented = useCallback((transition: PublicHandRevealTransitionRoute) => {
     if (transition.scope.roomCode !== room.code || transition.scope.viewerId !== room.meId
@@ -3327,6 +3274,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     recordAttackDodgeUxTrace("public-hand-reveal-lifecycle", { status: "retired", roomCode: room.code, viewerId: room.meId, eventId: transition.eventId, physicalCardId: transition.physicalCardId, claimId: transition.claimId });
     setPresentedEventIds((ids) => ids.has(transition.eventId) ? ids : new Set([...ids, transition.eventId]));
     setActiveEvent((currentEvent) => currentEvent?.id === transition.eventId ? null : currentEvent);
+    // Queue setters are stable native useState dispatches returned by the lifecycle hook; preserve the original callback dependencies.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeEvent, presentedEventIds, room.code, room.meId, room.timeline]);
   const judgementInFlight = new Set([
     ...pendingPresentationEvents.flatMap((event) => settlesInJudgement(event)
@@ -3641,7 +3590,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       }
       return true;
     });
-    applyLinkedPublicPresentationQueue({
+    admitVisiblePublicEventQueue({
       activeEvent,
       eventQueue,
       visible,
@@ -3669,7 +3618,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     setEffectNotices,
   });
   useEffect(() => { if (!optimisticPlay) return; const timer = setTimeout(() => setOptimisticPlay(null), UI_TIMING.playedCard); return () => clearTimeout(timer); }, [optimisticPlay]);
-  useEffect(() => { if (!livePendingSelfTargetStartId || livePendingSelfTargetStartId === selfTargetWindowStartId) return; const timer = setTimeout(() => setSelfTargetWindowStartId(livePendingSelfTargetStartId), 0); return () => clearTimeout(timer); }, [livePendingSelfTargetStartId, selfTargetWindowStartId]);
+  useSelfTargetWindowStartEffect({ livePendingSelfTargetStartId, selfTargetWindowStartId, setSelfTargetWindowStartId });
   useEffect(() => {
     if (!harvestSubmitting) return;
     const stale = harvestSubmitting.roomCode !== room.code
@@ -3687,72 +3636,41 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     const clearTimer = setTimeout(() => setTurnNotice(""), UI_TIMING.turnDrawStart);
     return () => { clearTimeout(noticeTimer); clearTimeout(clearTimer); };
   }, [room.status, room.phase, room.turnSeat, room.currentAction, current?.name]);
-  useEffect(() => { if (optimisticPlay || activeEvent || !eventQueue.length) return; const timer = setTimeout(() => { const next = eventQueue[0]; setActiveEvent(next); if (retainsAtPlayer(next)) setSelfTargetWindowEvents((events) => appendUniqueEvents(events, [next])); setEventQueue((queue) => queue.slice(1)); }, 0); return () => clearTimeout(timer); }, [optimisticPlay, activeEvent, eventQueue]);
-  useEffect(() => {
-    if (!activeEventTimerEventId) return;
-    const timerContext = presentationTimerDiagnosticContextRef.current;
-    const traceTimer = (status: "scheduled" | "cancelled" | "fired" | "equipment-arrival-exempt" | "zone-transition-exempt" | "judgement-replacement-exempt") => recordAttackDodgeUxTrace("public-event-presentation-timer", {
-      status,
-      eventId: activeEventTimerEventId,
-      eventKind: activeEventTimerKind,
-      stableIdentity: activeEventTimerIdentity,
-      durationMs: activeEventDisplayDuration,
-      timerMode: activeEquipmentJourneyClaimId ? "equipment-arrival" : activeJudgementReplacementKey ? "judgement-replacement" : activeJudgementTransitionKey || activePublicDiscardTransitionKey || activePublicHandRevealTransitionKey ? "zone-transition" : "timed-reveal",
-      equipmentJourneyClaimId: activeEquipmentJourneyClaimId || undefined,
-      judgementReplacementIdentity: activeJudgementReplacementKey || undefined,
-      ...timerContext,
-    });
-    if (activeEquipmentJourneyClaimId) {
-      traceTimer("equipment-arrival-exempt");
-      return;
-    }
-    if (activeJudgementReplacementKey) {
-      traceTimer("judgement-replacement-exempt");
-      return;
-    }
-    if (activeJudgementTransitionKey) {
-      traceTimer("zone-transition-exempt");
-      return;
-    }
-    if (activePublicDiscardTransitionKey) {
-      traceTimer("zone-transition-exempt");
-      return;
-    }
-    if (activePublicHandRevealTransitionKey) {
-      traceTimer("zone-transition-exempt");
-      return;
-    }
-    let fired = false;
-    traceTimer("scheduled");
-    const timer = setTimeout(() => {
-      fired = true;
-      traceTimer("fired");
-      setQueuedPublicH4Facts((current) => {
-        if (!current.has(activeEventTimerEventId)) return current;
-        const next = new Map(current);
-        next.delete(activeEventTimerEventId);
-        return next;
-      });
-      setPresentedEventIds((ids) => ids.has(activeEventTimerEventId) ? ids : new Set([...ids, activeEventTimerEventId]));
-      setActiveEvent((currentEvent) => currentEvent?.id === activeEventTimerEventId ? null : currentEvent);
-    }, activeEventDisplayDuration);
-    return () => {
-      clearTimeout(timer);
-      if (!fired) traceTimer("cancelled");
-    };
-  }, [activeEventTimerEventId, activeEventTimerKind, activeEventTimerIdentity, activeEventDisplayDuration, activeEquipmentJourneyClaimId, activeJudgementReplacementKey, activeJudgementTransitionKey, activePublicDiscardTransitionKey, activePublicHandRevealTransitionKey]);
-  useEffect(() => {
-    const pendingIds = new Set([activeEvent, ...eventQueue].flatMap((event) => event ? [event.id] : []));
-    setQueuedPublicH4Facts((current) => {
-      const next = new Map(current);
-      for (const eventId of current.keys()) {
-        if (!pendingIds.has(eventId) && presentedEventIds.has(eventId)) next.delete(eventId);
-      }
-      return next.size === current.size ? current : next;
-    });
-  }, [activeEvent, eventQueue, presentedEventIds]);
-  useEffect(() => { const resolutionPending = room.phase === "response" || room.phase === "dying" || room.phase === "resolving"; if (optimisticPlay || activeEvent || eventQueue.length || hasUnseenPresentations || resolutionPending || selfTargetWindowClosing || !selfTargetWindowEvents.length) return; const timer = setTimeout(() => setSelfTargetWindowClosing(true), 0); return () => clearTimeout(timer); }, [optimisticPlay, activeEvent, eventQueue.length, hasUnseenPresentations, room.phase, selfTargetWindowClosing, selfTargetWindowEvents.length]);
-  useEffect(() => { if (!selfTargetWindowClosing) return; const closingRevision = selfTargetWindowRevision.current; const timer = setTimeout(() => { if (selfTargetWindowRevision.current !== closingRevision) { setSelfTargetWindowClosing(false); return; } setSelfTargetWindowEvents([]); setSelfTargetWindowStartId(""); setSelfTargetWindowClosing(false); }, UI_TIMING.selfTargetWindowClose); return () => clearTimeout(timer); }, [selfTargetWindowClosing]);
+  usePublicEventQueuePromotionEffect({ optimisticPlay, activeEvent, eventQueue, setActiveEvent, setEventQueue, setSelfTargetWindowEvents });
+  useActivePublicEventTimer({
+    activeEventTimerEventId,
+    activeEventTimerKind,
+    activeEventTimerIdentity,
+    activeEventDisplayDuration,
+    activeEquipmentJourneyClaimId,
+    activeJudgementReplacementKey,
+    activeJudgementTransitionKey,
+    activePublicDiscardTransitionKey,
+    activePublicHandRevealTransitionKey,
+    presentationTimerDiagnosticContextRef,
+    setQueuedPublicH4Facts,
+    setPresentedEventIds,
+    setActiveEvent,
+  });
+  useQueuedPublicH4FactsCleanupEffect({ activeEvent, eventQueue, presentedEventIds, setQueuedPublicH4Facts });
+  useSelfTargetWindowCloseGateEffect({
+    optimisticPlay,
+    activeEvent,
+    eventQueueCount: eventQueue.length,
+    hasUnseenPresentations,
+    phase: room.phase,
+    selfTargetWindowClosing,
+    selfTargetWindowEventCount: selfTargetWindowEvents.length,
+    setSelfTargetWindowClosing,
+  });
+  useSelfTargetWindowCloseEffect({
+    selfTargetWindowClosing,
+    selfTargetWindowRevision,
+    closeDelayMs: UI_TIMING.selfTargetWindowClose,
+    setSelfTargetWindowEvents,
+    setSelfTargetWindowStartId,
+    setSelfTargetWindowClosing,
+  });
   useLayoutEffect(() => {
     if (normalDrawVisible || !privateDrawVisible || privateDrawArrivals.length === 0 || activeEvent || eventQueue.length > 0) return;
     const unobservedArrivals = privateDrawArrivals.filter((receipt) => receipt.visibleSinceWallMs === null);
@@ -5507,6 +5425,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       exactEquipmentClaimMatches, exactRetirementScheduled: equipmentOwnerExpected,
     });
     return true;
+    // Queue setters are stable native useState dispatches returned by the lifecycle hook; preserve the original callback dependencies.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [markProdigalHealerFrameRead, markPublicCardJourneyEventParked,
     activeEquipmentZoneTransition, activeEvent, clientPresentation, presentedEventIds, publicCardDisplayAction,
     queuedPublicH4Facts, room.code, room.meId, roomSessionStore, sessionEpoch]);
