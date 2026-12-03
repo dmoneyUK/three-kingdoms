@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import {
+  BOT_PROGRESS_PROFILES,
   BOT_SMOKE_DEADLINE_MS,
+  BOT_SMOKE_WATCHDOG_MS,
   advanceBotProgressTracker,
+  botProgressTimingSummary,
   createBotProgressTracker,
+  selectBotHeadlessProfile,
 } from "../bot-headless-observer.mjs";
 
 const baseUrl = process.env.GAME_TEST_URL ?? process.env.STAGING_URL ?? "http://localhost:3137";
@@ -21,33 +25,47 @@ function safeError(status, data) {
   return message.replace(/[A-Z0-9]{5}/g, "<room>").slice(0, 160);
 }
 
-async function jsonFetch(url, init = {}) {
+async function jsonFetch(url, init = {}, deadlineAt = null) {
+  const remainingMs = deadlineAt === null ? REQUEST_TIMEOUT_MS : deadlineAt - Date.now();
+  if (remainingMs <= 0) return { status: 0, data: null, timedOut: true };
+  const timeoutMs = Math.min(REQUEST_TIMEOUT_MS, remainingMs);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(url, { ...init, signal: controller.signal });
     const text = await response.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch { /* Report a bounded status only. */ }
-    return { status: response.status, data };
+    return { status: response.status, data, timedOut: false };
   } catch {
-    return { status: 0, data: null };
+    return { status: 0, data: null, timedOut: true };
   } finally {
     clearTimeout(timer);
   }
 }
 
-function post(action, values = {}) {
+function post(action, values = {}, deadlineAt = null) {
   return jsonFetch(`${baseUrl}/api/rooms`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ action, ...values }),
-  });
+  }, deadlineAt);
 }
 
-function observe(code, token) {
+function observe(code, token, deadlineAt = null) {
   const query = new URLSearchParams({ code, token, botRuntimeObserver: "1" });
-  return jsonFetch(`${baseUrl}/api/rooms?${query}`);
+  return jsonFetch(`${baseUrl}/api/rooms?${query}`, {}, deadlineAt);
+}
+
+function throwProgressFailure(result, label = "Bot runtime failure") {
+  const failure = result.failure ?? { code: "unknown_failure", trace: {} };
+  const classification = failure.trace?.deadlineClassification;
+  const failureLabel = failure.code === "smoke_deadline"
+    ? classification === "budget_exceeded_with_recent_progress"
+      ? "Hosted integration budget exceeded with recent progress"
+      : "Hosted integration stalled at its fixed budget"
+    : label;
+  throw new Error(`${failureLabel}: ${JSON.stringify(failure)}`);
 }
 
 function assertObserverPrivacy(view) {
@@ -63,9 +81,22 @@ function assertObserverPrivacy(view) {
     "the public projection must omit private fields while allowing canonical public timer names such as discard_turn_handoff");
 }
 
-export async function runFourBotHeadless({ fullMatch = false, deadlineMs = fullMatch ? FULL_MATCH_DEADLINE_MS : BOT_SMOKE_DEADLINE_MS, onRoomCreated } = {}) {
+export async function runFourBotHeadless({ fullMatch = false,
+  profile = fullMatch ? BOT_PROGRESS_PROFILES.FULL_MATCH : BOT_PROGRESS_PROFILES.LOCAL_SUSTAINED,
+  deadlineMs = fullMatch ? FULL_MATCH_DEADLINE_MS : BOT_SMOKE_DEADLINE_MS,
+  onRoomCreated } = {}) {
+  if (![BOT_PROGRESS_PROFILES.LOCAL_SUSTAINED, BOT_PROGRESS_PROFILES.HOSTED_INTEGRATION, BOT_PROGRESS_PROFILES.FULL_MATCH].includes(profile)) {
+    throw new TypeError(`Unsupported four-Bot progression profile: ${String(profile)}`);
+  }
+  if (fullMatch !== (profile === BOT_PROGRESS_PROFILES.FULL_MATCH)) {
+    throw new TypeError("Full-match ad hoc mode must be selected separately from the two smoke profiles.");
+  }
+  if (profile === BOT_PROGRESS_PROFILES.HOSTED_INTEGRATION && deadlineMs > BOT_SMOKE_DEADLINE_MS) {
+    throw new RangeError(`Hosted integration smoke cannot exceed ${BOT_SMOKE_DEADLINE_MS}ms.`);
+  }
   const startedAt = Date.now();
-  const created = await post("create", { name: "Headless Test Controller" });
+  const overallDeadline = startedAt + deadlineMs;
+  const created = await post("create", { name: "Headless Test Controller" }, overallDeadline);
   assert.equal(created.status, 201, `all-Bot Test Mode create failed: ${safeError(created.status, created.data)}`);
   const code = created.data?.room?.code;
   const token = created.data?.token;
@@ -73,96 +104,146 @@ export async function runFourBotHeadless({ fullMatch = false, deadlineMs = fullM
   assert.equal(typeof token, "string", "Test Mode must return an authenticated controller credential");
   if (typeof onRoomCreated === "function") await onRoomCreated({ code, token });
 
-  const enabled = await post("enable_all_bot_test_mode", { code, token });
+  const enabled = await post("enable_all_bot_test_mode", { code, token }, overallDeadline);
   assert.equal(enabled.status, 200, `all-Bot Test Mode enable failed: ${safeError(enabled.status, enabled.data)}`);
   assert.equal(enabled.data.room.isTestController, true);
   assert.equal(enabled.data.room.players.length, 0, "the controller never occupies a player seat");
   for (let index = 0; index < 4; index += 1) {
-    const added = await post("add_bot", { code, token, requestId: crypto.randomUUID() });
+    const added = await post("add_bot", { code, token, requestId: crypto.randomUUID() }, overallDeadline);
     assert.equal(added.status, 201, `Bot ${index + 1} admission failed: ${safeError(added.status, added.data)}`);
   }
-  const fifth = await post("add_bot", { code, token, requestId: crypto.randomUUID() });
+  const fifth = await post("add_bot", { code, token, requestId: crypto.randomUUID() }, overallDeadline);
   assert.equal(fifth.status, 409, "Test Mode must reject a fifth Bot seat");
   const configured = await post("configure_test_hands", {
     code, token, presetId: "custom", handsBySeat: FOUR_BOT_SMOKE_HANDS_BY_SEAT, expectedRevision: 0,
-  });
+  }, overallDeadline);
   assert.equal(configured.status, 200, `Test Mode fixture configuration failed: ${safeError(configured.status, configured.data)}`);
 
-  const started = await post("start", { code, token });
+  const started = await post("start", { code, token }, overallDeadline);
   assert.equal(started.status, 200, `canonical all-Bot start failed: ${safeError(started.status, started.data)}`);
   assert.equal(started.data?.room?.players?.length, 4, "canonical start must contain four seated Bots");
   assert.equal(started.data?.room?.isTestController, true);
   assert.equal(started.data?.room?.myHand?.length, 0, "controller has no private hand projection");
   assert.ok(started.data.room.players.every((player) => player.isBot === true && player.isTestPlayer !== true));
 
-  let tracker = createBotProgressTracker(startedAt);
+  const setupAndStartAt = Date.now();
+  if (setupAndStartAt >= overallDeadline) {
+    throw new Error(`Four-Bot smoke deadline reached during setup; elapsedMs=${setupAndStartAt - startedAt}`);
+  }
+  let tracker = createBotProgressTracker(startedAt, profile, { setupAndStartAt });
   let latestResult = null;
   let last = null;
-  const overallDeadline = startedAt + deadlineMs;
+  let deadlineObservationAvailable = false;
+  let deadlineDiagnosticRead = false;
   while (Date.now() < overallDeadline) {
-    const response = await observe(code, token);
+    const requestStartedAt = Date.now();
+    const response = await observe(code, token, overallDeadline);
     const now = Date.now();
+    const observerRequestDurationMs = now - requestStartedAt;
+    const atDeadline = now >= overallDeadline;
+    if (atDeadline) deadlineDiagnosticRead = true;
     if (response.status !== 200 || !response.data || typeof response.data !== "object") {
       const result = advanceBotProgressTracker(tracker, { requestTimedOut: response.status === 0,
+        ...(atDeadline ? { overallTimeout: true } : {}), observerRequestDurationMs,
         roomId: null, status: null, phase: null, eligibleBot: false, runtime: { state: "failed" }, work: {} }, now);
-      throw new Error(`headless observer failed: ${JSON.stringify(result.failure ?? { status: response.status, error: safeError(response.status, response.data) })}`);
+      tracker = result.tracker;
+      latestResult = result;
+      if (atDeadline && result.failure?.code === "smoke_deadline") break;
+      throwProgressFailure(result, `headless observer failed: ${safeError(response.status, response.data)}`);
     }
     const view = response.data;
     assertObserverPrivacy(view);
     last = view;
-    const result = advanceBotProgressTracker(tracker, { ...view, allBotMode: true }, now);
+    if (atDeadline) deadlineObservationAvailable = true;
+    const result = advanceBotProgressTracker(tracker, { ...view, allBotMode: true,
+      observerRequestDurationMs, ...(atDeadline ? { overallTimeout: true } : {}) }, now);
     tracker = result.tracker;
     latestResult = result;
-    if (result.failure) throw new Error(`Bot runtime stalled: ${JSON.stringify(result.failure)}`);
+    if (result.failure) {
+      if (atDeadline && result.failure.code === "smoke_deadline") break;
+      throwProgressFailure(result, "Bot runtime failed before the Hosted Integration checkpoints");
+    }
     if (!fullMatch && result.success) break;
     if (fullMatch && view.status === "finished") break;
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    const remainingMs = overallDeadline - Date.now();
+    if (remainingMs > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(250, remainingMs)));
   }
 
   // Take one final read at the fixed deadline so a failure carries the latest
   // sanitized runtime state before the independent 210-second watchdog.
-  if (!fullMatch && !latestResult?.success && Date.now() >= overallDeadline) {
-    const response = await observe(code, token);
+  if (!fullMatch && !latestResult?.success && Date.now() >= overallDeadline
+    && !deadlineObservationAvailable && (!deadlineDiagnosticRead || latestResult?.failure?.code === "smoke_deadline")) {
+    const diagnosticDeadline = Math.min(startedAt + BOT_SMOKE_WATCHDOG_MS, Date.now() + REQUEST_TIMEOUT_MS);
+    const requestStartedAt = Date.now();
+    const response = await observe(code, token, diagnosticDeadline);
     const now = Date.now();
+    const observerRequestDurationMs = now - requestStartedAt;
+    deadlineDiagnosticRead = true;
     if (response.status === 200 && response.data && typeof response.data === "object") {
       assertObserverPrivacy(response.data);
       last = response.data;
       latestResult = advanceBotProgressTracker(tracker,
-        { ...last, allBotMode: true, overallTimeout: true }, now);
+        { ...last, allBotMode: true, observerRequestDurationMs, overallTimeout: true }, now);
     } else {
       latestResult = advanceBotProgressTracker(tracker, {
         ...(last ?? {}), allBotMode: true, overallTimeout: true,
+        requestTimedOut: response.status === 0, observerRequestDurationMs,
         finalObservationAvailable: false, finalObservationStatus: response.status,
       }, now);
     }
     tracker = latestResult.tracker;
-    if (latestResult.failure) throw new Error(`Bot runtime stalled: ${JSON.stringify(latestResult.failure)}`);
+    if (latestResult.failure) throwProgressFailure(latestResult, "Bot runtime failed at the fixed smoke deadline");
   }
+  if (latestResult?.failure) throwProgressFailure(latestResult, "Bot runtime failed before Hosted Integration checkpoints");
 
   assert.ok(last, "the smoke must receive an authenticated observer result");
   const finalTracker = tracker;
   if (fullMatch) assert.equal(last.status, "finished", `ad hoc full match did not finish before its explicit deadline`);
-  else {
+  else if (profile === BOT_PROGRESS_PROFILES.LOCAL_SUSTAINED) {
     assert.equal(finalTracker.heroComplete, true, "all four genuine Bot Heroes must be selected");
     assert.equal(finalTracker.playingSeen, true, "the canonical engine must enter play");
     assert.ok(finalTracker.epochs.size >= 4, `expected four public turn epochs; observed ${finalTracker.epochs.size}`);
     assert.ok(finalTracker.revisions.size >= 15, `expected 15 committed action revisions; observed ${finalTracker.revisions.size}`);
+  } else {
+    assert.equal(finalTracker.heroComplete, true, "all four genuine Bot Heroes must be selected");
+    assert.equal(finalTracker.playingSeen, true, "the canonical engine must enter play");
+    assert.notEqual(finalTracker.handoffEpoch, null, "a real monotonic playing-epoch handoff is required");
+    assert.ok(finalTracker.successorRevisions.size >= 2, "two distinct authoritative revisions are required after handoff");
+    assert.equal(finalTracker.successorPlayObserved, true, "the successor Bot must reach a play phase after handoff");
+    assert.ok(finalTracker.revisions.size >= 15, `expected at least 15 distinct observed revision correlations; observed ${finalTracker.revisions.size}`);
+    assert.ok(latestResult?.success, "the final in-budget observation must prove a healthy durable next obligation or prior-success terminal");
   }
-  return {
-    mode: fullMatch ? "full-match-ad-hoc" : "hosted-smoke",
+  const result = {
+    mode: profile,
     elapsedMs: Date.now() - startedAt,
     status: last.status,
     phase: last.phase,
     heroComplete: finalTracker.heroComplete,
-    turnEpochs: finalTracker.epochs.size,
-    committedRevisions: finalTracker.revisions.size,
     privateIsolation: true,
   };
+  if (profile === BOT_PROGRESS_PROFILES.HOSTED_INTEGRATION) {
+    Object.assign(result, {
+      firstPlayingEpoch: finalTracker.firstPlayingEpoch,
+      handoffEpoch: finalTracker.handoffEpoch,
+      lastPlayingEpoch: finalTracker.lastPlayingEpoch,
+      observedPlayingEpochs: finalTracker.playingEpochs.size,
+      observedRevisions: finalTracker.revisions.size,
+      observedPlayingRevisions: finalTracker.playingRevisions.size,
+      successorRevisions: finalTracker.successorRevisions.size,
+      phaseTiming: botProgressTimingSummary(finalTracker),
+    });
+  } else {
+    Object.assign(result, {
+      turnEpochs: finalTracker.epochs.size,
+      committedRevisions: finalTracker.revisions.size,
+    });
+  }
+  return result;
 }
 
 if (process.argv.includes("--run")) {
-  const fullMatch = process.argv.includes("--full-match");
-  runFourBotHeadless({ fullMatch })
+  const selection = selectBotHeadlessProfile(process.argv.slice(2));
+  runFourBotHeadless(selection)
     .then((result) => console.log(JSON.stringify(result)))
     .catch((error) => {
       console.error(error instanceof Error ? error.message.slice(0, 4_000) : "four-Bot headless integration failed");

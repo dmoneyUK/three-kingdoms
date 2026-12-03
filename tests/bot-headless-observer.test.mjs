@@ -18,6 +18,60 @@ function observation(overrides = {}) {
   };
 }
 
+const PROFILE = Object.freeze({ local: "local-sustained", hosted: "hosted-integration", fullMatch: "full-match-ad-hoc" });
+
+function hostedObservation(overrides = {}) {
+  return observation({
+    allBotMode: true,
+    humanEligible: false,
+    heroComplete: true,
+    status: "playing",
+    phase: "play",
+    eligibleBot: true,
+    canonicalObligationKind: "bot_action",
+    canonicalDueAt: null,
+    runtime: { state: "scheduled", generation: 1, durable: true, dueAt: 30_000, watchdogAt: null, ticketId: "test-ticket", attempt: 0 },
+    work: { status: "pending", pendingCount: 1, claimedCount: 0, matchesCurrentAction: true, nextDueAt: 30_000, leaseUntil: null, attempts: 0 },
+    ...overrides,
+  });
+}
+
+function runObservations(profile, samples, startedAt = 0, setupAndStartAt = null) {
+  let tracker = createBotProgressTracker(startedAt, profile, { setupAndStartAt });
+  let result = null;
+  for (const { at, view } of samples) {
+    result = advanceBotProgressTracker(tracker, view, at);
+    tracker = result.tracker;
+  }
+  return result;
+}
+
+function hostedPrefix({ firstPlayingEpoch = 1, revisionCount = 15, firstRevision = "hosted-revision-1", startAt = 0 } = {}) {
+  const samples = [{ at: startAt, view: hostedObservation({ status: "heroes", phase: "heroes", publicEpoch: 0,
+    revisionCorrelation: "hero-selection", eligibleBot: false, humanEligible: true, allBotMode: false }) }];
+  let at = startAt + 100;
+  let revision = 1;
+  samples.push({ at, view: hostedObservation({ publicEpoch: firstPlayingEpoch, revisionCorrelation: firstRevision }) });
+  revision += 1;
+  while (revision <= revisionCount) {
+    at += 100;
+    samples.push({ at, view: hostedObservation({ publicEpoch: firstPlayingEpoch,
+      revisionCorrelation: `hosted-revision-${revision}` }) });
+    revision += 1;
+  }
+  return samples;
+}
+
+function hostedReadySamples() {
+  const samples = hostedPrefix({ revisionCount: 15 });
+  const prior = samples.at(-1).view.revisionCorrelation;
+  samples.push({ at: samples.at(-1).at + 100, view: hostedObservation({ publicEpoch: 2,
+    phase: "draw", revisionCorrelation: "hosted-revision-16" }) });
+  samples.push({ at: samples.at(-1).at + 100, view: hostedObservation({ publicEpoch: 2,
+    phase: "play", revisionCorrelation: "hosted-revision-17" }) });
+  return { samples, prior };
+}
+
 test("observer progress changes only when a canonical revision or public turn epoch changes", () => {
   const first = advanceBotProgressTracker(createBotProgressTracker(1_000), observation(), 1_100);
   assert.equal(first.lastProgressAt, 1_100);
@@ -290,4 +344,216 @@ test("failure trace is bounded and excludes private hands, roles and tokens", ()
   const trace = JSON.stringify(result.failure.trace);
   assert.match(trace, /10000000-0000-4000-8000-000000000001/);
   assert.doesNotMatch(trace, /privateHand|secret|Rebel|role|token/i);
+});
+
+test("H01 four selected heroes and active play do not pass without a real playing-epoch handoff", () => {
+  const samples = [0, 1, 2].map((publicEpoch) => ({ at: publicEpoch * 100,
+    view: hostedObservation({ status: "heroes", phase: "heroes", publicEpoch,
+      revisionCorrelation: `hero-${publicEpoch}`, eligibleBot: false, humanEligible: true, allBotMode: false }) }));
+  for (let index = 1; index <= 15; index += 1) samples.push({ at: 500 + index * 100,
+    view: hostedObservation({ publicEpoch: 3, revisionCorrelation: `playing-${index}` }) });
+  const result = runObservations(PROFILE.hosted, samples);
+  assert.equal(result.tracker.heroComplete, true);
+  assert.equal(result.tracker.playingSeen, true);
+  assert.equal(result.tracker.handoffEpoch, null);
+  assert.equal(result.success, false, "lobby/hero epochs and a live play phase cannot substitute for turn handoff");
+});
+
+test("H02 epoch zero is only the first playing baseline and nonplaying epochs never prove handoff", () => {
+  const samples = [{ at: 0, view: hostedObservation({ publicEpoch: 0, revisionCorrelation: "baseline-0" }) }];
+  for (const publicEpoch of [1, 2, 3]) samples.push({ at: publicEpoch * 100,
+    view: hostedObservation({ status: "heroes", phase: "heroes", publicEpoch,
+      revisionCorrelation: `nonplaying-${publicEpoch}`, eligibleBot: false, humanEligible: true, allBotMode: false }) });
+  for (let index = 1; index <= 15; index += 1) samples.push({ at: 500 + index * 100,
+    view: hostedObservation({ publicEpoch: 0, revisionCorrelation: `baseline-revision-${index}` }) });
+  const result = runObservations(PROFILE.hosted, samples);
+  assert.equal(result.tracker.firstPlayingEpoch, 0);
+  assert.equal(result.tracker.handoffEpoch, null);
+  assert.equal(result.success, false);
+});
+
+test("H03 a later epoch with no changed revision or only one successor revision does not pass", () => {
+  const samples = hostedPrefix({ revisionCount: 15 });
+  const lastRevision = samples.at(-1).view.revisionCorrelation;
+  samples.push({ at: samples.at(-1).at + 100, view: hostedObservation({ publicEpoch: 2,
+    phase: "draw", revisionCorrelation: lastRevision }) });
+  let result = runObservations(PROFILE.hosted, samples);
+  assert.equal(result.tracker.handoffEpoch, 2);
+  assert.equal(result.tracker.successorRevisions?.size ?? 0, 0, "the epoch-only transition cannot count an unchanged revision");
+  assert.equal(result.success, false);
+
+  samples.push({ at: samples.at(-1).at + 100, view: hostedObservation({ publicEpoch: 2,
+    phase: "play", revisionCorrelation: "only-successor-revision" }) });
+  result = runObservations(PROFILE.hosted, samples);
+  assert.equal(result.tracker.successorRevisions?.size, 1);
+  assert.equal(result.success, false, "one changed successor revision is insufficient");
+  samples.push({ at: samples.at(-1).at + 100, view: hostedObservation({ publicEpoch: 1,
+    phase: "play", revisionCorrelation: "backwards-epoch-revision" }) });
+  result = runObservations(PROFILE.hosted, samples);
+  assert.equal(result.tracker.lastPlayingEpoch, 2, "a backwards playing epoch cannot replace the monotonic high-water mark");
+  assert.equal(result.tracker.successorRevisions.size, 1, "a backwards epoch cannot add successor proof");
+  assert.equal(result.success, false);
+});
+
+test("H04 a real later epoch with draw-to-play revision changes and 15 observed revisions passes immediately", () => {
+  const { samples } = hostedReadySamples();
+  const timedSamples = samples.map((sample, index) => ({ ...sample,
+    view: { ...sample.view, observerRequestDurationMs: index + 10 } }));
+  const result = runObservations(PROFILE.hosted, timedSamples, 0, 50);
+  assert.equal(result.success, true);
+  assert.equal(result.failure, null);
+  assert.equal(result.tracker.firstPlayingEpoch, 1);
+  assert.equal(result.tracker.handoffEpoch, 2);
+  assert.equal(result.tracker.successorRevisions.size, 2);
+  assert.equal(result.tracker.successorPlayObserved, true);
+  assert.ok(result.tracker.revisions.size >= 15);
+  assert.equal(result.tracker.profile, PROFILE.hosted);
+  assert.equal(result.phaseTiming.setupAndStartMs, 50);
+  assert.equal(result.phaseTiming.firstPlayingMs, 100);
+  assert.equal(result.phaseTiming.firstHandoffMs, samples.at(-2).at);
+  assert.equal(result.phaseTiming.successorProofMs, samples.at(-1).at);
+  assert.equal(result.phaseTiming.observerRequestCount, samples.length);
+  assert.equal(result.phaseTiming.observerRequestWallMs.min, 10);
+  assert.equal(result.phaseTiming.observerRequestWallMs.max, samples.length + 9);
+});
+
+test("H05 runtime failure, ownerless stall and overdue obligation beat nominal hosted success", () => {
+  const { samples } = hostedReadySamples();
+  const ready = runObservations(PROFILE.hosted, samples).tracker;
+  const nominal = hostedObservation({ publicEpoch: 2, revisionCorrelation: "hosted-revision-17" });
+
+  const runtimeFailure = advanceBotProgressTracker(ready, hostedObservation({ ...nominal,
+    runtime: { state: "failed", durable: false, lastError: { stage: "dispatch", code: "dispatch_failed" } } }), 2_000);
+  assert.equal(runtimeFailure.failure.code, "runtime_failed");
+  assert.equal(runtimeFailure.success, false);
+
+  const ownerless = hostedObservation({ ...nominal, eligibleBot: false, humanEligible: false,
+    canonicalObligationKind: null, canonicalDueAt: null,
+    runtime: { state: "idle", generation: 1, durable: true, dueAt: null, watchdogAt: null },
+    work: { status: null, pendingCount: 0, claimedCount: 0, matchesCurrentAction: false },
+  });
+  const ownerlessTracker = { ...ready, noActionKey: "hosted-revision-17|2", noActionSince: 0 };
+  const stalled = advanceBotProgressTracker(ownerlessTracker, ownerless, 10_000);
+  assert.equal(stalled.failure.code, "all_bot_no_action_or_wake");
+  assert.equal(stalled.success, false);
+
+  const dueAt = 1_000;
+  const overdue = advanceBotProgressTracker(ready, hostedObservation({ ...nominal, canonicalDueAt: dueAt,
+    runtime: { state: "scheduled", generation: 2, durable: true, dueAt, watchdogAt: null },
+  }), dueAt + 10_001);
+  assert.equal(overdue.failure.code, "eligible_bot_past_due");
+  assert.equal(overdue.success, false);
+
+  const terminalAfterFullProof = advanceBotProgressTracker(ready, hostedObservation({ status: "finished",
+    eligibleBot: false, canonicalDueAt: null, canonicalObligationKind: null,
+    runtime: { state: "idle", generation: 3, durable: false, dueAt: null, watchdogAt: null },
+    work: { status: null, pendingCount: 0, claimedCount: 0, matchesCurrentAction: false },
+  }), 2_100);
+  assert.equal(terminalAfterFullProof.failure, null);
+  assert.equal(terminalAfterFullProof.success, true, "a genuine terminal is accepted only after an earlier full hosted proof");
+});
+
+test("H06 durable future holds and authoritative revision progress are not classified as stalls", () => {
+  const first = advanceBotProgressTracker(createBotProgressTracker(0, PROFILE.hosted), hostedObservation({
+    eligibleBot: false, canonicalObligationKind: "discard_turn_handoff", canonicalDueAt: 50_000,
+    runtime: { state: "scheduled", generation: 4, durable: true, dueAt: 50_000, watchdogAt: 110_000 },
+    work: { status: null, pendingCount: 0, claimedCount: 0, matchesCurrentAction: false },
+  }), 10_000);
+  assert.equal(first.failure, null);
+  const progressed = advanceBotProgressTracker(first.tracker, hostedObservation({
+    eligibleBot: false, canonicalObligationKind: "discard_turn_handoff", canonicalDueAt: 60_000,
+    revisionCorrelation: "timer-transition-revision", runtime: { state: "scheduled", generation: 5,
+      durable: true, dueAt: 60_000, watchdogAt: 120_000 },
+    work: { status: null, pendingCount: 0, claimedCount: 0, matchesCurrentAction: false },
+  }), 20_000);
+  assert.equal(progressed.progressed, true);
+  assert.equal(progressed.failure, null);
+});
+
+test("H07 local sustained profile keeps the four-epoch and fifteen-revision gate; full match stays separate", async () => {
+  let local = createBotProgressTracker(0);
+  assert.equal(local.profile ?? PROFILE.local, PROFILE.local, "existing callers default to the local sustained profile");
+  let result = null;
+  for (let index = 1; index <= 15; index += 1) {
+    result = advanceBotProgressTracker(local, hostedObservation({ publicEpoch: (index - 1) % 4,
+      revisionCorrelation: `local-revision-${index}` }), index * 100);
+    local = result.tracker;
+  }
+  assert.equal(local.epochs.size, 4);
+  assert.equal(local.revisions.size, 15);
+  assert.equal(result.success, true);
+
+  let fullMatch = createBotProgressTracker(0, PROFILE.fullMatch);
+  for (let index = 1; index <= 15; index += 1) {
+    result = advanceBotProgressTracker(fullMatch, hostedObservation({ publicEpoch: (index - 1) % 4,
+      revisionCorrelation: `full-match-revision-${index}` }), index * 100);
+    fullMatch = result.tracker;
+  }
+  assert.equal(result.success, false, "the ad hoc full match cannot use either shortened smoke checkpoint");
+});
+
+test("H08 sanitized epoch 1 to 2 draw/play replay uses an explicit synthetic revision prefix", () => {
+  // The historic artifact contains only bounded epoch/revision checkpoints,
+  // not every poll. This synthetic prefix supplies the 15-revision threshold;
+  // this test does not reclassify the historical Actions run as passing.
+  const samples = [];
+  for (let index = 1; index <= 13; index += 1) samples.push({ at: index * 100,
+    view: hostedObservation({ status: "heroes", phase: "heroes", publicEpoch: 0,
+      revisionCorrelation: `synthetic-prefix-${index}`, eligibleBot: false, humanEligible: true, allBotMode: false }) });
+  const wake = { runtime: { state: "scheduled", generation: 1, durable: true, dueAt: 250_000,
+    watchdogAt: null, ticketId: "test-ticket", attempt: 0 },
+  work: { status: "pending", pendingCount: 1, claimedCount: 0, matchesCurrentAction: true,
+    nextDueAt: 250_000, leaseUntil: null, attempts: 0 } };
+  samples.push({ at: 160_000, view: hostedObservation({ ...wake, publicEpoch: 1, revisionCorrelation: "logged-epoch-1" }) });
+  samples.push({ at: 166_901, view: hostedObservation({ ...wake, publicEpoch: 2, phase: "draw", revisionCorrelation: "logged-epoch-2-draw" }) });
+  samples.push({ at: 175_647, view: hostedObservation({ ...wake, publicEpoch: 2, phase: "play", revisionCorrelation: "logged-epoch-2-play" }) });
+  const result = runObservations(PROFILE.hosted, samples);
+  assert.equal(result.success, true);
+  assert.equal(result.tracker.firstPlayingEpoch, 1);
+  assert.equal(result.tracker.handoffEpoch, 2);
+  assert.equal(result.tracker.successorRevisions.size, 2);
+  assert.equal(result.tracker.successorProofAt, 175_647);
+});
+
+test("H09 a final read beyond 180 seconds cannot pass, and timeout evidence stays bounded and private-safe", () => {
+  const { samples } = hostedReadySamples();
+  const ready = runObservations(PROFILE.hosted, samples);
+  assert.equal(ready.success, true, "the hosted checkpoints can pass before the fixed deadline");
+  const timeout = advanceBotProgressTracker(ready.tracker, hostedObservation({ overallTimeout: true,
+    privateHand: ["hidden-card"], role: "Rebel", token: "controller-secret", pending_json: "private-json",
+  }), 180_001);
+  assert.equal(timeout.failure.code, "smoke_deadline");
+  assert.equal(timeout.success, false);
+  assert.equal(timeout.failure.trace.deadlineClassification, "budget_exceeded_with_recent_progress");
+  assert.ok(timeout.failure.trace.transitions.length <= 12);
+  const serialized = JSON.stringify(timeout.failure.trace);
+  assert.doesNotMatch(serialized, /hidden-card|Rebel|controller-secret|private-json|pending_json/i);
+});
+
+test("transition diagnostics deduplicate identical polls without elapsed time in the identity key", () => {
+  const first = advanceBotProgressTracker(createBotProgressTracker(0), hostedObservation({
+    revisionCorrelation: "transition-a", publicEpoch: 1, phase: "draw",
+  }), 100);
+  const repeat = advanceBotProgressTracker(first.tracker, hostedObservation({
+    revisionCorrelation: "transition-a", publicEpoch: 1, phase: "draw",
+  }), 200);
+  const third = advanceBotProgressTracker(repeat.tracker, hostedObservation({
+    revisionCorrelation: "transition-a", publicEpoch: 1, phase: "draw",
+  }), 300);
+  assert.equal(third.tracker.transitions.length, 1);
+  assert.equal(third.tracker.transitions[0].elapsedMs, 100, "the retained transition keeps its original observation timestamp");
+  const next = advanceBotProgressTracker(third.tracker, hostedObservation({
+    revisionCorrelation: "transition-b", publicEpoch: 1, phase: "play",
+  }), 400);
+  assert.equal(next.tracker.transitions.length, 2);
+  assert.equal(next.tracker.transitions[1].elapsedMs, 400);
+});
+
+test("CLI selects hosted smoke explicitly and preserves default local plus full-match separation", async () => {
+  const { selectBotHeadlessProfile } = await import("./bot-headless-observer.mjs");
+  assert.equal(typeof selectBotHeadlessProfile, "function", "the profile selector is a deterministic pure helper");
+  assert.deepEqual(selectBotHeadlessProfile([]), { profile: PROFILE.local, fullMatch: false });
+  assert.deepEqual(selectBotHeadlessProfile(["--run"]), { profile: PROFILE.hosted, fullMatch: false });
+  assert.deepEqual(selectBotHeadlessProfile(["--run", "--full-match"]), { profile: PROFILE.fullMatch, fullMatch: true });
+  assert.deepEqual(selectBotHeadlessProfile(["--full-match"]), { profile: PROFILE.fullMatch, fullMatch: true });
 });

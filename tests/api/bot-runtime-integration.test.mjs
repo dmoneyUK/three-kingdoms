@@ -206,6 +206,7 @@ test("C07/D64 local headless smoke reaches four epochs and fifteen revisions on 
   let result;
   try {
     result = await runFourBotHeadless({
+      profile: "local-sustained",
       deadlineMs: 10_000,
       onRoomCreated: ({ code, token }) => {
         const roomId = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
