@@ -14,8 +14,8 @@ Independent worktree `/Users/jingedai/.codex/worktrees/ux3-w3-20261202`, branch 
 | FE-18E2 | `57e12142d26991a0ae375a9f23027deb09cd9c91` | Run `47006643030` passed all five jobs; Fast 878/878, API 397/397, Browser 17/17; Worker `0b163452-33ca-4373-8122-ab0dc20af159`. |
 | FE-18F1 | `a68acedc9704bbb03dd9f3a806883cd713fbeca1` | Run `47011076044` passed all five jobs; Fast 884/884, API 397/397, Browser 17/17; Worker `557651ab-cf66-46e2-bf8d-c991edb9cd54`. |
 | FE-18F2 | `eb2799e4562771ed66d64a574bd66ba478658cc2` | Run `47014859138` passed all five jobs; Fast 889/889, API 397/397, Browser 17/17; Worker `1d2e3a1f-cba4-4180-badb-87a7f6157bb9`. |
-| FE-18F3 | next | Current bounded task. Start from F2 source SHA above plus this documentation-only checkpoint. |
-| FE-18F4 | not started | — |
+| FE-18F3 | `07397cdafb98d411dceb39631eb467f7771586bc` | Run `47019749509` passed all five jobs; Fast 896/896, API 397/397, Browser 17/17; Worker `f7b2e76a-3a11-4275-865f-c438608bdecf`. |
+| FE-18F4 | current | Start from F3 source SHA above plus this documentation-only checkpoint. |
 
 ## FE-18E2 — Console view and action slots
 
@@ -62,6 +62,22 @@ Independent worktree `/Users/jingedai/.codex/worktrees/ux3-w3-20261202`, branch 
 - API — job `143941671578` PASS; 397/397 across two shards.
 - Browser Smoke — job `143941671638` PASS; 17/17.
 - D17 deployment — job `143943759828` PASS. Exact-source build passed the shared target guard; deployment to `https://three-kingdoms.dai-jinge.workers.dev` and root plus `/api/health` smoke requests succeeded. Worker Version ID `1d2e3a1f-cba4-4180-badb-87a7f6157bb9`. No D1 migration was run. No build-SHA marker was present in the live root response, so that response cannot independently attribute live page content to this SHA.
+
+## FE-18F3 — Attack Hit and Attack/Dodge settlement lifecycle
+
+**Result:** complete in one functional commit `07397cdafb98d411dceb39631eb467f7771586bc` (0/4 CI repair commits). Extracted the early Attack Hit state and separate Attack Hit / Attack-Dodge state and late lifecycle effects into `app/presentation/lifecycle/use-attack-hit-settlement.ts` and `use-attack-dodge-settlement.ts`. Shared retirement composition/ref/store/subscription/publisher and Hit proof ingress remain GameRoom-owned. Existing game lifecycle helpers, transition store, public proof/D1 selection, trace, event/card/target identities, timer and RAF behavior, readiness reset, elapsed-time math, reduced motion, fade and retirement semantics remain in force.
+
+**Focused verification:** 99/99 tests passed across nine directly affected files, including seven new mounted lifecycle cases for visible parked Hit identity/two-frame readiness, Dodge capture and duplicate suppression, hidden pause/resume and remaining hold, persisted retirement/remount, trace/report parity and A→B→A stale callback isolation. `git diff --check` passed. Scoped ESLint had 0 errors and 5 existing warnings; exact CI's full React Compiler lint passed. No local Browser/device tests were run.
+
+**First-divergence ledger:** (1) The first mounted-test run exposed a fixture that did not mark the card/result visible and omitted the Dodge composition; classified TEST_DEFECT, corrected fixture only. (2) A red A→B→A runtime test showed a cleared old-room Dodge timer callback could persist/publish its stale composition into the currently displayed room, although state setters guarded the event/phase. Classified PRODUCT_DEFECT: stale callback crossed the shared retirement scope. Added the smallest current-room guard at the shared publication seam; the regression failed before and passed after. (3) Local standalone `tsc --noEmit` reported broad pre-existing project/environment diagnostics (including missing Cloudflare ambient declarations and existing page/route errors); no diagnostics named either new F3 lifecycle module. It is not the project acceptance gate; exact CI Lint/Build both passed. No unrelated type debt was changed.
+
+**Exact-SHA CI:** [run `47019749509`](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47019749509), exact source `07397cdafb98d411dceb39631eb467f7771586bc`, conclusion `success`:
+
+- UX3 staging config guard — job `143958173939` PASS; 52/52 guard tests and offline generated-target safety checks passed.
+- Lint/Build/shared-deploy guards/Fast — job `143958174048` PASS; full ESLint and build passed, Fast 896/896.
+- API — job `143958174014` PASS; 397/397 across two shards (215 + 182).
+- Browser Smoke — job `143958173677` PASS; 17/17.
+- D17 deployment — job `143960144544` PASS. Exact-source build passed the shared target guard, deployed to `https://three-kingdoms.dai-jinge.workers.dev`, and root plus `/api/health` smoke requests succeeded. Worker Version ID `f7b2e76a-3a11-4275-865f-c438608bdecf`. No D1 migration was run. The live root had no build-SHA marker, so the smoke response cannot independently attribute page content to this SHA.
 
 ## Owner-only acceptance
 
