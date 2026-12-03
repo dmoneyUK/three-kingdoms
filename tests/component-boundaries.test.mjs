@@ -27,6 +27,7 @@ const settlementCandidatesProjection = read("../app/presentation/projection/sett
 const effectFramesProjection = read("../app/presentation/projection/effect-frames.ts");
 const publicActionProjection = read("../app/presentation/projection/public-action.ts");
 const publicStageModel = read("../app/presentation/projection/public-stage-model.ts");
+const consoleController = read("../app/interaction/console-controller.ts");
 
 test("FE06 leaf components have one extracted definition and no page dependency", () => {
   assert.match(opponent, /export function OpponentPlayerCard\b/);
@@ -248,6 +249,25 @@ test("FE-18D3 settlement/acquisition projections stay pure leaves with viewer-pr
     "viewer-private narration is unwrapped only at the matching room/viewer/session composition seam");
   assert.doesNotMatch(page, /function cardAcquisitionSettlementEventMatches|function freshCardAcquisitionSettlements|function currentPrivateAcquisitionParticipantResult|function cardAcquisitionDisplayAction|function cardAcquisitionNarration/,
     "D3 proof and selection functions have a single module owner");
+});
+
+test("FE-18E1 Console decisions and copy have one narrow pure controller owner", () => {
+  assert.doesNotMatch(consoleController, /from ["'][^"']*page(?:\.tsx)?["']/);
+  assert.doesNotMatch(consoleController, /\b(?:useState|useEffect|useRef|useCallback|onAction|fetch)\b/);
+  assert.doesNotMatch(consoleController, /\bRoom\b/, "the controller receives narrow player, CurrentAction, and presentation facts");
+  for (const name of [
+    "buildDecisionPresentation", "buildConsoleVerifiedCopies", "selectConsoleKind",
+    "selectConsoleSelection", "selectConsolePrimaryCandidates", "selectConsoleResponseDecline",
+    "selectConsoleInstruction", "selectEndTurnConfirmationAuthorizationReason",
+  ]) assert.match(consoleController, new RegExp(`export function ${name}\\b`), `${name} has one controller owner`);
+  assert.match(page, /export \{ buildConsoleVerifiedCopies, buildDecisionPresentation \} from "\.\/interaction\/console-controller"/,
+    "page compatibility exports remain a direct controller re-export");
+  assert.match(page, /buildConsoleDecisionDisplay\(/,
+    "the established canonical Console arbitration remains the final display owner");
+  assert.match(page, /viewerNegationAcknowledgement\(/,
+    "the current-window private acknowledgement remains with its canonical owner");
+  assert.doesNotMatch(page, /export function buildDecisionPresentation|export function buildConsoleVerifiedCopies|function decisionLabel\(|function decisionInstruction\(/,
+    "GameRoom has no duplicate Console decision/copy implementation");
 });
 
 test("FE18B1 hero skill proofs have one pure module owner", () => {

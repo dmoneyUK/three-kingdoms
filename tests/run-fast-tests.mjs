@@ -29,6 +29,7 @@ const fastTests = [
   "tests/ux3-effect-frames.test.mjs",
   "tests/ux3-public-action-projection.test.mjs",
   "tests/ux3-public-stage-model.test.mjs",
+  "tests/ux3-console-controller.test.mjs",
   "tests/ux3-negation-group-projections.test.mjs",
   "tests/ux3-acquisition-projections.test.mjs",
   "tests/end-turn-confirmation.test.mjs",

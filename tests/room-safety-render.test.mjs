@@ -14,6 +14,7 @@ import { BUILD_SHA } from "../app/build-info.ts";
 
 const card = (id, kind = "Attack") => ({ id, kind, suit: "♠", rank: "A" });
 const gameRoomSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const consoleControllerSource = readFileSync(new URL("../app/interaction/console-controller.ts", import.meta.url), "utf8");
 const activeSkillDraftSource = readFileSync(new URL("../app/interaction/active-skill-draft.ts", import.meta.url), "utf8");
 const privateDeckReorderSource = readFileSync(new URL("../app/components/game/choices/private-deck-reorder-dialog.tsx", import.meta.url), "utf8");
 const privateCardDistributionSource = readFileSync(new URL("../app/components/game/choices/private-card-distribution-dialog.tsx", import.meta.url), "utf8");
@@ -76,7 +77,7 @@ test("shared card-pool footer uses same-sized semantic Skip and Confirm actions"
 });
 
 test("shared pool actions do not relabel specialized non-pool controls", () => {
-  assert.match(gameRoomSource, /const responseDeclineLabel = borrowedSwordForcedChoiceActive \? "Give up Weapon" : declineAcceptsDamage \? "TAKE DAMAGE" : sharedNegationWindow \? "Pass" : "Skip";/);
+  assert.match(consoleControllerSource, /const responseDeclineLabel = facts\.borrowedSwordForcedChoiceActive \? "Give up Weapon"[\s\S]*?facts\.sharedNegationWindow \? "Pass" : "Skip";/);
   assert.match(gameRoomSource, /end-turn-confirmation__confirm/);
   assert.match(gameRoomSource, />Confirm End<\/button>/);
   const stargazingSource = privateDeckReorderSource;

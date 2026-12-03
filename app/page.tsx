@@ -9,7 +9,7 @@ import {
   publicH4Copy,
   publicH4RankSuitReference,
 } from "../game/public-h4-copy";
-import { verifiedPlayerCopy, type VerifiedPlayerCopySegment } from "../game/verified-player-copy";
+import { verifiedPlayerCopy } from "../game/verified-player-copy";
 import { runSharedResponseExpiryAttempt } from "../game/shared-response-expiry";
 import { gameplayDeclineButtonClassName } from "./semantic-action-style";
 import { projectPublicEquipmentTargetPool } from "./public-equipment-target-pool";
@@ -125,11 +125,29 @@ import type { PublicPresentationEvent } from "../game/presentation-semantics";
 import { attackDodgeResponseProofKey, type AttackDodgeResponseRootIdentity } from "../game/attack-dodge-response-selection";
 import { attackDodgePublicActionEvents, attackHitSettlementSupersessionReason, parseRetiredAttackDodgeCompositionSnapshot, persistRetiredAttackDodgeComposition, retiredAttackDodgeCompositionServerSnapshot, retiredAttackDodgeCompositionStorageSnapshot, subscribeRetiredAttackDodgeComposition, type AttackDodgeSettlementHoldIdentity, type AttackHitSettlementHoldIdentity } from "../game/attack-dodge-settlement-lifecycle";
 import { latestProvenPublicEventSequence, publicDismantleSettlementIdentityFromEvent, publicDismantleSettlementRetirementKey, publicDismantleSettlementRetirementReason } from "../game/public-target-card-settlement-lifecycle";
-import { buildDyingHandoffView, buildInteractionStageView, buildPresentationClientView, buildPresentationDecisionStatus, buildReactionChainView, projectInteractionSeatRoles, type PresentationClientView } from "../game/presentation-client";
+import { buildDyingHandoffView, buildInteractionStageView, buildPresentationClientView, buildReactionChainView, projectInteractionSeatRoles, type PresentationClientView } from "../game/presentation-client";
 import type { PresentationTransitionKind } from "../game/presentation-transition";
 import { createPresentationTransitionStore } from "./presentation/presentation-transition-store";
 import { buildLocalTargetSelectionView } from "../game/local-target-selection";
-import { buildConsoleDecisionDisplay, triggerDecisionInstruction, viewerNegationAcknowledgement, type ConsoleDecisionKind, type ConsoleSelectionFact } from "../game/console-decision";
+import { buildConsoleDecisionDisplay, viewerNegationAcknowledgement } from "../game/console-decision";
+import {
+  buildConsoleVerifiedCopies,
+  buildDecisionPresentation,
+  selectConsoleAuthoritativeDecision,
+  selectConsoleDecisionBusy,
+  selectConsoleInstruction,
+  selectConsoleKind,
+  selectConsoleLocalCancel,
+  selectConsolePrimaryCandidates,
+  selectConsoleResponseDecline,
+  selectConsoleSecondaryControls,
+  selectConsoleSelection,
+  selectEndTurnConfirmationAuthorizationReason,
+  selectLocalSemanticResponseGuidance,
+  selectPrivateTurnGuidance,
+} from "./interaction/console-controller";
+export { buildConsoleVerifiedCopies, buildDecisionPresentation } from "./interaction/console-controller";
+export type { DecisionPresentation } from "./interaction/console-controller";
 import { createPrecommitScopeForAction, derivePrecommitOwnerControls, type PrecommitOwnerKind } from "./local-precommit-selection";
 import { buildGroupScopePreview } from "../game/group-scope-preview";
 import { derivePublicActivityStatus, isPublicInteractionOutcomeFact, type PublicInteractionNarration } from "../game/public-activity";
@@ -1689,8 +1707,6 @@ const getPhoneViewportSnapshot = () => typeof window !== "undefined"
   && typeof window.matchMedia === "function"
   && window.matchMedia("(max-width: 520px)").matches;
 
-function phaseName(phase?: string | null) { return phase?.startsWith("draw") ? "Draw Phase" : phase?.startsWith("play") ? "Play Phase" : phase === "discard" ? "Discard Phase" : phase === "response" ? "Response" : phase === "dying" ? "Dying Rescue" : phase === "resolving" ? "Waiting for the next public update." : phase === "finished" ? "Finished" : ""; }
-
 export function presentationViewKey(view: PresentationClientView) {
   return JSON.stringify([
     view.hasInteraction,
@@ -1787,244 +1803,6 @@ export function InteractionStage({
       <small>{dyingHandoff.guidance}</small>
     </p>
   </section>;
-}
-
-export type DecisionPresentation = {
-  phaseLabel: string;
-  turnOwner: string;
-  actionOwner: string;
-  primaryStatus: string;
-  supportingInstruction: string;
-  isViewerRequiredActor: boolean;
-  isWaiting: boolean;
-  isResolving: boolean;
-  isDecision: boolean;
-  interaction?: {
-    stage: PresentationClientView["stage"];
-    sourceId: string | null;
-    currentParticipantId: string | null;
-    decisionActorId: string | null;
-    activeResolverId: string | null;
-    stableKind: PresentationClientView["stableKind"];
-    isLocalDecisionActor: boolean;
-    hasLocalControl: boolean;
-  };
-};
-
-type LustTargetNameOrder = { firstId: string; firstName: string; secondId: string; secondName: string };
-
-export function buildConsoleVerifiedCopies(input: {
-  room: Room;
-  decisionPresentation: DecisionPresentation;
-  clientPresentation: PresentationClientView;
-  consoleInstruction: string;
-  consoleDisplayInstruction: string;
-  controlsVisible: boolean;
-  localWaitAlreadyPublic: boolean;
-  negationWindowSubmitted: boolean;
-  localSemanticResponseGuidance: boolean;
-  activeLocalPlayTargetMessage?: string;
-  activeLocalPlayTargetSegments?: readonly VerifiedPlayerCopySegment[];
-  lustTargetOrder: LustTargetNameOrder | null;
-}) {
-  const statusText = input.localWaitAlreadyPublic ? "NO ACTION NEEDED"
-    : input.negationWindowSubmitted ? "WAITING FOR OTHERS"
-      : input.localSemanticResponseGuidance ? "YOUR RESPONSE"
-        : input.controlsVisible ? "YOUR DECISION"
-          : input.decisionPresentation.isWaiting ? input.decisionPresentation.primaryStatus : "GAME STATUS";
-  const waitingActorId = input.clientPresentation.decisionActorId
-    ?? (input.decisionPresentation.isWaiting ? input.room.currentAction?.actorId ?? input.room.actionPlayerId : null);
-  const waitingActor = waitingActorId ? input.room.players.find((player) => player.id === waitingActorId) : null;
-  const waitingActorCopy = input.decisionPresentation.isWaiting && waitingActor?.name
-    ? verifiedPlayerCopy(["WAITING FOR ", { id: waitingActor.id, name: waitingActor.name.toUpperCase() }])
-    : null;
-  const statusSegments = statusText === waitingActorCopy?.message ? waitingActorCopy.segments : undefined;
-
-  const candidates = [] as ReturnType<typeof verifiedPlayerCopy>[];
-  const borrowedSword = input.room.pendingBorrowedSword;
-  if (input.room.phase === "response" && input.room.isMyAction && borrowedSword?.stage === "choose_target") {
-    const holder = input.room.players.find((player) => player.id === borrowedSword.holderId);
-    if (holder?.name) candidates.push(verifiedPlayerCopy(["Choose who ", { id: holder.id, name: holder.name }, " must Attack."]));
-  }
-  if (input.room.phase === "response" && input.room.isMyAction && borrowedSword?.stage === "force_attack" && borrowedSword.holderId === input.room.meId) {
-    const target = input.room.players.find((player) => player.id === borrowedSword.targetId);
-    if (target?.name) candidates.push(verifiedPlayerCopy(["Play Attack on ", { id: target.id, name: target.name }, ", or give up your Weapon."]));
-  }
-  const pendingTargetCard = input.room.pendingTargetCard;
-  if (pendingTargetCard && pendingTargetCard.actorId === input.room.meId && pendingTargetCard.sourceId === input.room.meId
-    && pendingTargetCard.targetId !== input.room.meId && input.room.currentAction?.kind === "target_card"
-    && input.room.currentAction.actorId === input.room.meId && input.room.currentAction.legalActions.includes("choose_target_card")) {
-    const target = input.room.players.find((player) => player.id === pendingTargetCard.targetId);
-    if (target?.name) {
-      const operation = pendingTargetCard.cardKind === "Steal" ? "take" : "discard";
-      candidates.push(verifiedPlayerCopy(["Choose one card to ", operation, " from ", { id: target.id, name: target.name }]));
-    }
-  }
-  const currentParticipantId = input.decisionPresentation.interaction?.currentParticipantId;
-  if (input.decisionPresentation.isWaiting && input.decisionPresentation.interaction?.stage && currentParticipantId) {
-    const currentParticipant = input.room.players.find((player) => player.id === currentParticipantId);
-    if (currentParticipant?.name) {
-      const stageLabel = presentationStageLabel(input.decisionPresentation.interaction.stage);
-      candidates.push(verifiedPlayerCopy([`${stageLabel} · `, { id: currentParticipant.id, name: currentParticipant.name }]));
-    }
-  }
-  const displayInstruction = input.activeLocalPlayTargetMessage ?? input.consoleDisplayInstruction;
-  const instructionCandidate = input.activeLocalPlayTargetMessage
-    ? input.activeLocalPlayTargetSegments ? { message: input.activeLocalPlayTargetMessage, segments: input.activeLocalPlayTargetSegments } : null
-    : candidates.find((candidate) => candidate.message === input.consoleInstruction && candidate.message === displayInstruction);
-  const lustCopy = input.lustTargetOrder
-    ? verifiedPlayerCopy(["Attack order: ", { id: input.lustTargetOrder.firstId, name: input.lustTargetOrder.firstName }, " first → ",
-      { id: input.lustTargetOrder.secondId, name: input.lustTargetOrder.secondName }, " second."])
-    : null;
-
-  return {
-    statusText,
-    statusSegments,
-    displayInstruction,
-    instructionSegments: instructionCandidate?.segments,
-    lustCopy,
-  };
-}
-
-function projectedPlayerName(room: Pick<Room, "players">, playerId: string | null | undefined, fallback: string) {
-  return room.players.find((player) => player.id === playerId)?.name ?? fallback;
-}
-
-function decisionLabel(action: CurrentAction, reason: string) {
-  if (action.kind === "dying" || action.requirement === "peach") return "Play Peach";
-  if (action.kind === "target_card") return "Choose a target card";
-  if (action.kind === "borrowed_sword") return "Choose a target";
-  if (action.kind === "deck_reorder") return "Reorder the deck";
-  if (action.kind === "card_distribution") return "Assign the cards";
-  if (action.kind === "trigger") {
-    const labels = action.triggerOptions?.map((option) => option.label).filter(Boolean) ?? [];
-    return labels.length === 1 ? labels[0] : "Choose an optional ability";
-  }
-  if (action.requirement === "dodge") return "Dodge the Attack";
-  if (action.requirement === "attack") return "Play Attack";
-  if (action.requirement === "negate") return "Play Negation";
-  if (action.kind === "response") return "Choose a response";
-  return reason || "Choose an action";
-}
-
-function decisionInstruction(action: CurrentAction, reason: string) {
-  if (action.kind === "trigger") {
-    const option = action.triggerOptions?.[0];
-    if (option) {
-      if (isStauchnessConsequenceOption(option)) return "Choose a Stauchness consequence.";
-      return triggerDecisionInstruction(option.label, option.description, action.declineAction === "decline_trigger" || action.legalActions.includes("decline_trigger"));
-    }
-  }
-  return reason || "Make the required choice.";
-}
-
-function presentationStageLabel(stage: PresentationClientView["stage"]) {
-  if (!stage) return "Active interaction";
-  return stage.split("_").map((part) => part.charAt(0) + part.slice(1).toLowerCase()).join(" ");
-}
-
-function buildPresentationDecisionPresentation(
-  room: Pick<Room, "players" | "turnSeat" | "phase" | "status">,
-  view: PresentationClientView,
-): DecisionPresentation {
-  const semantic = buildPresentationDecisionStatus(view);
-  const turnOwner = projectedPlayerName(room, room.players.find((player) => player.seat === room.turnSeat)?.id, "The current player");
-  const phaseLabel = phaseName(room.phase) || "Game state";
-  const actionOwner = semantic.decisionActorId
-    ? projectedPlayerName(room, semantic.decisionActorId, "the decision actor")
-    : "the active interaction";
-  const stageLabel = presentationStageLabel(semantic.stage);
-  const currentParticipant = projectedPlayerName(room, semantic.currentParticipantId, "the current participant");
-  const isWaiting = semantic.isDecision && !semantic.isLocalDecisionActor;
-  const interaction = {
-    stage: semantic.stage,
-    sourceId: semantic.sourceId,
-    currentParticipantId: semantic.currentParticipantId,
-    decisionActorId: semantic.decisionActorId,
-    activeResolverId: semantic.activeResolverId,
-    stableKind: semantic.stableKind,
-    isLocalDecisionActor: semantic.isLocalDecisionActor,
-    hasLocalControl: semantic.hasLocalControl,
-  };
-  if (room.status === "finished") {
-    return { phaseLabel, turnOwner, actionOwner, primaryStatus: "The match has ended", supportingInstruction: "", isViewerRequiredActor: false, isWaiting: false, isResolving: false, isDecision: false, interaction };
-  }
-  if (semantic.isDecision && semantic.isLocalDecisionActor) {
-    return { phaseLabel, turnOwner, actionOwner, primaryStatus: stageLabel, supportingInstruction: `${stageLabel} · ${currentParticipant}`, isViewerRequiredActor: true, isWaiting: false, isResolving: false, isDecision: true, interaction };
-  }
-  if (isWaiting) {
-    return { phaseLabel, turnOwner, actionOwner, primaryStatus: `WAITING FOR ${actionOwner.toUpperCase()}`, supportingInstruction: `${stageLabel} · ${currentParticipant}`, isViewerRequiredActor: false, isWaiting: true, isResolving: false, isDecision: true, interaction };
-  }
-  return { phaseLabel, turnOwner, actionOwner, primaryStatus: stageLabel, supportingInstruction: stageLabel, isViewerRequiredActor: false, isWaiting: false, isResolving: false, isDecision: false, interaction };
-}
-
-/**
- * Translate the authoritative room projection into presentation copy only.
- * This deliberately does not inspect cards, heroes, or client selections to
- * decide legality; controls continue to use the projected capabilities below.
- */
-export function buildDecisionPresentation(room: Pick<Room, "players" | "meId" | "turnSeat" | "phase" | "status" | "actionPlayerId" | "actionReason" | "isMyAction" | "currentAction" | "pendingTargetCard">, presentationView?: PresentationClientView): DecisionPresentation {
-  const pendingTargetCard = room.pendingTargetCard;
-  const activeTargetCardChoice = pendingTargetCard !== undefined
-    && pendingTargetCard !== null
-    && pendingTargetCard.actorId === room.meId
-    && pendingTargetCard.sourceId === room.meId
-    && pendingTargetCard.targetId !== room.meId
-    && room.currentAction?.kind === "target_card"
-    && room.currentAction.actorId === room.meId
-    && room.currentAction.legalActions.includes("choose_target_card");
-  if (activeTargetCardChoice && pendingTargetCard) {
-    const target = projectedPlayerName(room, pendingTargetCard.targetId, "the target");
-    const operation = pendingTargetCard.cardKind === "Steal" ? "take" : "discard";
-    const guidance = `Choose one card to ${operation} from ${target}`;
-    const semantic = presentationView?.hasInteraction
-      ? buildPresentationDecisionPresentation(room, presentationView)
-      : null;
-    return {
-      phaseLabel: semantic?.phaseLabel ?? phaseName(room.phase) ?? "Response Phase",
-      turnOwner: semantic?.turnOwner ?? projectedPlayerName(room, room.players.find((player) => player.seat === room.turnSeat)?.id, "The current player"),
-      actionOwner: projectedPlayerName(room, room.currentAction.actorId, "You"),
-      primaryStatus: guidance,
-      supportingInstruction: guidance,
-      isViewerRequiredActor: true,
-      isWaiting: false,
-      isResolving: false,
-      isDecision: true,
-      interaction: semantic?.interaction,
-    };
-  }
-  // A turn action supersedes a retained public decision only when the
-  // authoritative actor has advanced beyond that decision's actor.
-  const currentTurnOwnerId = room.players.find((player) => player.seat === room.turnSeat)?.id ?? null;
-  const turnAdvancedPastInteraction = presentationView?.hasInteraction
-    && room.currentAction?.kind === "turn"
-    && currentTurnOwnerId !== presentationView.decisionActorId;
-  if (presentationView?.hasInteraction && !turnAdvancedPastInteraction) {
-    return buildPresentationDecisionPresentation(room, presentationView);
-  }
-  const turnOwner = projectedPlayerName(room, room.players.find((player) => player.seat === room.turnSeat)?.id, "The current player");
-  const action = room.currentAction;
-  const actionOwner = projectedPlayerName(room, room.actionPlayerId ?? action?.actorId, "the acting player");
-  const phaseLabel = phaseName(room.phase) || "Game state";
-  const isResolving = room.phase === "resolving" || action?.kind === "none";
-  const isDecision = Boolean(action && action.kind !== "turn" && action.kind !== "none" && action.actorId);
-  const isViewerRequiredActor = Boolean(action && room.isMyAction && isDecision);
-  const isWaiting = Boolean(isDecision && !isViewerRequiredActor);
-  const reason = action?.reason || room.actionReason || "";
-
-  if (room.status === "finished") {
-    return { phaseLabel, turnOwner, actionOwner, primaryStatus: "The match has ended", supportingInstruction: "", isViewerRequiredActor: false, isWaiting: false, isResolving: false, isDecision: false };
-  }
-  if (isResolving) {
-    return { phaseLabel, turnOwner, actionOwner, primaryStatus: "No action needed.", supportingInstruction: "Waiting for the next public update.", isViewerRequiredActor: false, isWaiting: true, isResolving: true, isDecision: false };
-  }
-  if (isDecision && isViewerRequiredActor) {
-    return { phaseLabel, turnOwner, actionOwner, primaryStatus: decisionLabel(action!, reason), supportingInstruction: decisionInstruction(action!, reason), isViewerRequiredActor: true, isWaiting: false, isResolving: false, isDecision: true };
-  }
-  if (isWaiting) {
-    return { phaseLabel, turnOwner, actionOwner, primaryStatus: `WAITING FOR ${actionOwner.toUpperCase()}`, supportingInstruction: reason || "The current decision belongs to that player.", isViewerRequiredActor: false, isWaiting: true, isResolving: false, isDecision: true };
-  }
-  return { phaseLabel, turnOwner, actionOwner, primaryStatus: `${turnOwner}'s turn`, supportingInstruction: phaseLabel, isViewerRequiredActor: false, isWaiting: false, isResolving: false, isDecision: false };
 }
 
 function pendingKind(room: Room) { return room.pending?.kind ?? null; }
@@ -5178,7 +4956,23 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       }
     }
   };
-  const decisionPresentation = buildDecisionPresentation(room, clientPresentation);
+  const decisionPresentation = buildDecisionPresentation({
+    players: room.players.map(({ id, name, seat }) => ({ id, name, seat })),
+    meId: room.meId,
+    turnSeat: room.turnSeat,
+    phase: room.phase,
+    status: room.status,
+    actionPlayerId: room.actionPlayerId,
+    actionReason: room.actionReason,
+    isMyAction: room.isMyAction,
+    currentAction: room.currentAction,
+    pendingTargetCard: room.pendingTargetCard ? {
+      sourceId: room.pendingTargetCard.sourceId,
+      actorId: room.pendingTargetCard.actorId,
+      targetId: room.pendingTargetCard.targetId,
+      cardKind: room.pendingTargetCard.cardKind,
+    } : room.pendingTargetCard,
+  }, clientPresentation);
   const publicActivityStatus = derivePublicActivityStatus({
     status: room.status,
     phase: room.phase,
@@ -8565,25 +8359,35 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       : triggerResponse && triggerSelectionUsesCards
         ? { eligibleIds: triggerCardOption?.selection?.type === "cards" ? triggerCardOption.selection.eligibleCardIds : [], selectedIds: triggerSelectedCardIds, max: triggerSelectionMax, disabled: busy || !responseDecisionReady, onToggle: (cardId: string) => setSerpentSelected((ids) => ids.includes(cardId) ? ids.filter((id) => id !== cardId) : ids.length < triggerSelectionMax ? [...ids, cardId] : ids) }
         : null;
-  const consoleKind: ConsoleDecisionKind = canChooseTargetCard || targetCardPickerOption ? "target-card"
-    : borrowedSwordTargetSelectionActive || borrowedSwordForcedChoiceActive ? "borrowed-sword"
-    : activeSkillSelection || activeSkillTargetSelection ? "active-skill"
-    : triggerResponse ? "trigger"
-    : canRespond ? (room.currentAction?.requirement === "dodge" ? "response" : room.currentAction?.requirement === "attack" ? "duel" : room.currentAction?.requirement === "negate" ? "judgement" : "response")
-    : rescueDecisionReady ? "rescue"
-    : canChooseHarvest || privateDistribution || privateDeckReorder ? "special"
-    : room.isMyTurn && room.phase === "discard" ? "discard"
-    : room.currentAction?.kind === "turn" && currentActionOwnedByViewer ? "turn"
-    : room.currentAction?.kind === "none" || !room.currentAction ? "rest"
-    : "waiting";
-  const endTurnConfirmationAuthorizationReason = !room.isMyTurn ? "not-viewer-turn"
-    : !room.isMyAction ? "current-action-not-owned-by-viewer"
-      : !isPlayPhaseForDisplay ? "play-phase-not-actionable"
-        : consoleKind !== "turn" ? "console-not-in-turn-mode"
-          : room.currentAction?.kind !== "turn" ? "current-action-not-turn"
-            : room.currentAction.actorId !== room.meId ? "current-action-actor-mismatch"
-              : !ordinaryTurnActionAuthorized("end_turn") ? "end-turn-not-in-authorized-turn"
-                : null;
+  const consoleKind = selectConsoleKind({
+    canChooseTargetCard,
+    hasTargetCardPicker: Boolean(targetCardPickerOption),
+    borrowedSwordTargetSelectionActive,
+    borrowedSwordForcedChoiceActive,
+    activeSkillSelection: Boolean(activeSkillSelection),
+    activeSkillTargetSelection,
+    triggerResponse,
+    canRespond,
+    responseRequirement: room.currentAction?.requirement,
+    rescueDecisionReady,
+    canChooseHarvest,
+    hasPrivateDistribution: Boolean(privateDistribution),
+    hasPrivateDeckReorder: Boolean(privateDeckReorder),
+    isMyTurn: room.isMyTurn,
+    phase: room.phase,
+    currentActionKind: room.currentAction?.kind ?? null,
+    currentActionOwnedByViewer,
+  });
+  const endTurnConfirmationAuthorizationReason = selectEndTurnConfirmationAuthorizationReason({
+    isMyTurn: room.isMyTurn,
+    isMyAction: room.isMyAction,
+    isPlayPhaseForDisplay,
+    consoleKind,
+    currentActionKind: room.currentAction?.kind ?? null,
+    currentActionActorId: room.currentAction?.actorId,
+    viewerId: room.meId,
+    ordinaryEndTurnAuthorized: ordinaryTurnActionAuthorized("end_turn"),
+  });
   const endTurnConfirmationAuthorized = endTurnConfirmationAuthorizationReason === null;
   const endTurnConfirmationIsCurrent = Boolean(
     endTurnConfirmationIdentity === endTurnConfirmationScope
@@ -8648,25 +8452,35 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       return submitted;
     });
   };
-  const consoleSelection: ConsoleSelectionFact | undefined = daqiaoDeflectionSelectionActive
-    ? { active: true, hasInput: daqiaoDeflectionCardCount > 0 || daqiaoDeflectionTargetCount > 0, count: daqiaoDeflectionCardCount + daqiaoDeflectionTargetCount, min: 2, max: 2, summary: "" }
-    : lustLocalSelectionActive && activeSkillSelection
+  const consoleSelection = selectConsoleSelection({
+    daqiaoDeflection: daqiaoDeflectionSelectionActive
+      ? { active: true, hasInput: daqiaoDeflectionCardCount > 0 || daqiaoDeflectionTargetCount > 0, count: daqiaoDeflectionCardCount + daqiaoDeflectionTargetCount, min: 2, max: 2, summary: "" }
+      : undefined,
+    lust: lustLocalSelectionActive && activeSkillSelection
       ? { active: true, hasInput: activeSkillSelectedCardIds.length > 0 || activeSkillSelectedTargetIds.length > 0, count: activeSkillSelectedCardIds.length + activeSkillSelectedTargetIds.length, min: activeSkillSelection.min + activeSkillTargetMin, max: activeSkillSelection.max + activeSkillTargetMax, summary: "" }
-    : borrowedSwordTargetSelectionActive
-      ? { active: true, hasInput: localTargetSelection.selectedTargetIds.length > 0, count: localTargetSelection.selectedTargetIds.length, min: 1, max: 1, summary: `${localTargetSelection.selectedTargetIds.length}/1 selected` }
-    : localTargetSelection.selectionActive
+      : undefined,
+    borrowedSwordTarget: borrowedSwordTargetSelectionActive
+      ? { active: true, hasInput: localTargetSelection.selectedTargetIds.length > 0, count: localTargetSelection.selectedTargetIds.length, min: 1, max: 1, summary: localTargetSelection.selectedTargetIds.length + "/1 selected" }
+      : undefined,
+    localTarget: localTargetSelection.selectionActive
       ? { active: true, hasInput: localTargetSelection.canCancel, count: localTargetSelection.selectedTargetIds.length, min: localTargetSelection.minTargetCount, max: localTargetSelection.maxTargetCount, summary: localTargetSelection.instruction }
-    : activeSkillSelection && activeSkillStateIsCurrent
-      ? { active: true, hasInput: activeSkillSelectedCardIds.length > 0 || activeSkillSelectedTargetIds.length > 0, count: activeSkillSelectedCardIds.length + activeSkillSelectedTargetIds.length, min: activeSkillSelection.min, max: activeSkillSelection.max, summary: `${activeSkillSelectedCardIds.length} card${activeSkillSelectedCardIds.length === 1 ? "" : "s"} selected` }
-      : triggerSelection
-        ? { active: true, hasInput: triggerSelectedCardIds.length > 0 || triggerSelectionKeys.length > 0 || Boolean(triggerChoice), count: triggerSelectedCardIds.length || triggerSelectionKeys.length, min: triggerSelectionUsesCards ? triggerSelection.min : triggerChoice ? triggerSelection.cardCountByChoice?.[triggerChoice] ?? 0 : 0, max: triggerSelectionUsesCards ? triggerSelection.max : triggerChoice ? triggerSelection.cardCountByChoice?.[triggerChoice] ?? 0 : 0, summary: `${triggerSelectedCardIds.length || triggerSelectionKeys.length} selected` }
-    : !targetCardPickerUsesSharedTriggerPool && targetCardPickerOption && targetCardPickerSelection
-        ? { active: true, hasInput: targetCardPickerSelectedKeys.length > 0, count: targetCardPickerSelectedKeys.length, min: targetCardPickerSelection.min, max: targetCardPickerSelection.max, summary: `${targetCardPickerSelectedKeys.length} card key${targetCardPickerSelectedKeys.length === 1 ? "" : "s"} selected` }
-      : selectedResponseProvider?.selection?.type === "cards"
-          ? { active: true, hasInput: responseSelectedCardIds.length > 0, count: responseSelectedCardIds.length, min: selectedResponseProvider.selection.min, max: selectedResponseProvider.selection.max, summary: `${responseSelectedCardIds.length} card${responseSelectedCardIds.length === 1 ? "" : "s"} selected` }
-          : room.phase === "discard"
-            ? { active: true, hasInput: discardSelected.length > 0, count: discardSelected.length, min: excessCards, max: excessCards, summary: `${discardSelected.length} of ${excessCards} selected` }
-            : undefined;
+      : undefined,
+    activeSkill: activeSkillSelection && activeSkillStateIsCurrent
+      ? { active: true, hasInput: activeSkillSelectedCardIds.length > 0 || activeSkillSelectedTargetIds.length > 0, count: activeSkillSelectedCardIds.length + activeSkillSelectedTargetIds.length, min: activeSkillSelection.min, max: activeSkillSelection.max, summary: activeSkillSelectedCardIds.length + " card" + (activeSkillSelectedCardIds.length === 1 ? "" : "s") + " selected" }
+      : undefined,
+    trigger: triggerSelection
+      ? { active: true, hasInput: triggerSelectedCardIds.length > 0 || triggerSelectionKeys.length > 0 || Boolean(triggerChoice), count: triggerSelectedCardIds.length || triggerSelectionKeys.length, min: triggerSelectionUsesCards ? triggerSelection.min : triggerChoice ? triggerSelection.cardCountByChoice?.[triggerChoice] ?? 0 : 0, max: triggerSelectionUsesCards ? triggerSelection.max : triggerChoice ? triggerSelection.cardCountByChoice?.[triggerChoice] ?? 0 : 0, summary: (triggerSelectedCardIds.length || triggerSelectionKeys.length) + " selected" }
+      : undefined,
+    targetCardPicker: !targetCardPickerUsesSharedTriggerPool && targetCardPickerOption && targetCardPickerSelection
+      ? { active: true, hasInput: targetCardPickerSelectedKeys.length > 0, count: targetCardPickerSelectedKeys.length, min: targetCardPickerSelection.min, max: targetCardPickerSelection.max, summary: targetCardPickerSelectedKeys.length + " card key" + (targetCardPickerSelectedKeys.length === 1 ? "" : "s") + " selected" }
+      : undefined,
+    responseProvider: selectedResponseProvider?.selection?.type === "cards"
+      ? { active: true, hasInput: responseSelectedCardIds.length > 0, count: responseSelectedCardIds.length, min: selectedResponseProvider.selection.min, max: selectedResponseProvider.selection.max, summary: responseSelectedCardIds.length + " card" + (responseSelectedCardIds.length === 1 ? "" : "s") + " selected" }
+      : undefined,
+    discard: room.phase === "discard"
+      ? { active: true, hasInput: discardSelected.length > 0, count: discardSelected.length, min: excessCards, max: excessCards, summary: discardSelected.length + " of " + excessCards + " selected" }
+      : undefined,
+  });
   const turnConversionPrecommitControls = serpentMode
     ? serpentPrecommitControls
     : wushengMode === "play"
@@ -8680,82 +8494,47 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       ? longdanPrecommitControls
       : null;
   const turnActionCommitGate = serpentMode ? serpentAttackCommitGate : playCardCommitGate;
-  const consolePrimaryCandidates = [
-    ...(borrowedSwordTargetSelectionActive && canUseAction(room.currentAction, "choose_borrowed_sword_target") ? [{ id: "borrowed-sword", label: "Confirm", enabled: localTargetSelection.canConfirm, priority: 80 }] : []),
-    ...(activeSkillSelection || activeSkillTargetSelection ? [{ id: "active-skill", label: activeSkillPrecommitControls.primaryLabel ?? "Confirm", enabled: activeSkillPrecommitControls.primaryEnabled && activeSkillCommitGate.allowed, priority: 70 }] : []),
-    ...(targetCardPickerInLocalDock ? [{ id: "target-card-picker", label: "Confirm", enabled: targetCardPickerSelectionComplete && !responseControlsDisabled, priority: 70 }] : []),
-    ...(triggerResponse && canUseAction(room.currentAction, "trigger") && selectedTriggerOption?.selection?.type === "cards" ? [{ id: "trigger-cards", label: genericPrecommitControls.primaryLabel ?? "Confirm", enabled: genericTriggerPrecommitOption?.effectId === selectedTriggerOption.effectId ? genericPrecommitControls.primaryEnabled : triggerSubmissionComplete, priority: 70 }] : []),
-    ...(triggerResponse && canUseAction(room.currentAction, "trigger") && selectedTriggerOption?.selection?.type === "target" ? [{ id: "trigger-target", label: genericPrecommitControls.primaryLabel ?? "Confirm", enabled: genericTriggerPrecommitOption?.effectId === selectedTriggerOption.effectId ? genericPrecommitControls.primaryEnabled : localTargetSelection.canConfirm, priority: 70 }] : []),
-    ...(canRespond && selectedResponseProvider ? [{ id: "response", label: responseConversionPrecommitControls?.primaryLabel ?? genericPrecommitControls.primaryLabel ?? "Confirm", enabled: responseConversionPrecommitControls?.primaryEnabled ?? (genericResponsePrecommitOption?.providerId === selectedResponseProvider.providerId ? genericPrecommitControls.primaryEnabled : canUseAction(room.currentAction, "respond") && responseSelectionComplete), priority: 60 }] : []),
-    ...(dyingFirstAidSelectionActive ? [{ id: "first-aid", label: "Confirm", enabled: canUseAction(room.currentAction, "respond") && responseSelectionComplete, priority: 65 }] : []),
-    ...(sharedDyingPeachAvailable ? [{ id: "shared-dying-peach", label: "Confirm", enabled: sharedDyingPeachSelectionComplete, priority: 66 }] : []),
-    ...(rescueDecisionReady && !canRespond && !sharedDyingPeachWindowActive ? [{ id: "rescue", label: "Peach", enabled: canUseAction(room.currentAction, "give_peach") && card?.kind === "Peach", priority: 60 }] : []),
-    ...(room.isMyTurn && room.phase === "discard" && currentActionOwnedByViewer ? [{ id: "discard", label: `Discard ${excessCards} selected`, enabled: canUseAction(room.currentAction, "discard_cards") && discardSelected.length === excessCards, priority: 60 }] : []),
-    ...(consoleKind === "turn" && ordinaryTurnActionSurfaceAuthorized ? [{ id: "turn", label: turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play"), enabled: ordinaryTurnCardActionAuthorized && turnActionCommitGate.allowed && (turnConversionPrecommitControls?.primaryEnabled ?? (serpentMode ? canDeclareAttack && serpentSelected.length === 2 && attackTargetsValid : Boolean(card) && (!selectedCanPlayAsAttack || canDeclareAttack) && (!selectedCardNeedsTarget || selectedPlayTargetsValid) && (!(["Dodge", "Negation"].includes(card?.kind ?? "")) || selectedCanPlayAsAttack))), priority: 40 }] : []),
-  ];
+  const consolePrimaryCandidates = selectConsolePrimaryCandidates({
+    borrowedSword: { visible: borrowedSwordTargetSelectionActive && canUseAction(room.currentAction, "choose_borrowed_sword_target"), label: "Confirm", enabled: localTargetSelection.canConfirm },
+    activeSkill: { visible: Boolean(activeSkillSelection || activeSkillTargetSelection), label: activeSkillPrecommitControls.primaryLabel ?? "Confirm", enabled: activeSkillPrecommitControls.primaryEnabled && activeSkillCommitGate.allowed },
+    targetCardPicker: { visible: targetCardPickerInLocalDock, label: "Confirm", enabled: targetCardPickerSelectionComplete && !responseControlsDisabled },
+    triggerCards: { visible: Boolean(triggerResponse && canUseAction(room.currentAction, "trigger") && selectedTriggerOption?.selection?.type === "cards"), label: genericPrecommitControls.primaryLabel ?? "Confirm", enabled: genericTriggerPrecommitOption?.effectId === selectedTriggerOption?.effectId ? genericPrecommitControls.primaryEnabled : triggerSubmissionComplete },
+    triggerTarget: { visible: Boolean(triggerResponse && canUseAction(room.currentAction, "trigger") && selectedTriggerOption?.selection?.type === "target"), label: genericPrecommitControls.primaryLabel ?? "Confirm", enabled: genericTriggerPrecommitOption?.effectId === selectedTriggerOption?.effectId ? genericPrecommitControls.primaryEnabled : localTargetSelection.canConfirm },
+    response: { visible: Boolean(canRespond && selectedResponseProvider), label: responseConversionPrecommitControls?.primaryLabel ?? genericPrecommitControls.primaryLabel ?? "Confirm", enabled: Boolean(selectedResponseProvider && (responseConversionPrecommitControls?.primaryEnabled ?? (genericResponsePrecommitOption?.providerId === selectedResponseProvider.providerId ? genericPrecommitControls.primaryEnabled : canUseAction(room.currentAction, "respond") && responseSelectionComplete))) },
+    firstAid: { visible: dyingFirstAidSelectionActive, label: "Confirm", enabled: canUseAction(room.currentAction, "respond") && responseSelectionComplete },
+    sharedDyingPeach: { visible: sharedDyingPeachAvailable, label: "Confirm", enabled: sharedDyingPeachSelectionComplete },
+    rescue: { visible: Boolean(rescueDecisionReady && !canRespond && !sharedDyingPeachWindowActive), label: "Peach", enabled: canUseAction(room.currentAction, "give_peach") && card?.kind === "Peach" },
+    discard: { visible: Boolean(room.isMyTurn && room.phase === "discard" && currentActionOwnedByViewer), label: "Discard " + excessCards + " selected", enabled: canUseAction(room.currentAction, "discard_cards") && discardSelected.length === excessCards },
+    turn: { visible: consoleKind === "turn" && ordinaryTurnActionSurfaceAuthorized, label: turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play"), enabled: ordinaryTurnCardActionAuthorized && turnActionCommitGate.allowed && (turnConversionPrecommitControls?.primaryEnabled ?? (serpentMode ? canDeclareAttack && serpentSelected.length === 2 && attackTargetsValid : Boolean(card) && (!selectedCanPlayAsAttack || canDeclareAttack) && (!selectedCardNeedsTarget || selectedPlayTargetsValid) && (!(["Dodge", "Negation"].includes(card?.kind ?? "")) || selectedCanPlayAsAttack))) },
+  });
   const consoleIsDecisionActor = currentActionOwnedByViewer;
-  const currentPublicGroupResponse = (() => {
-    const group = clientPresentation.groupResolution;
-    if (!currentActionOwnedByViewer
-      || !clientPresentation.hasInteraction
-      || clientPresentation.stage !== "GROUP_RESOLUTION"
-      || !clientPresentation.interactionId
-      || !group
-      || group.interactionId !== clientPresentation.interactionId
-      || clientPresentation.currentParticipantId !== room.meId
-      || group.currentParticipantId !== room.meId
-      || !group.participants.some((participant) => participant.playerId === room.meId
-        && (participant.status === "CURRENT" || participant.status === "PAUSED"))) return null;
-    return group;
-  })();
-  const groupDamageResponseDecline = Boolean(
-    currentPublicGroupResponse
-    && room.currentAction?.kind === "response"
-    && (room.currentAction.requirement === "attack" || room.currentAction.requirement === "dodge")
-    && canUseAction(room.currentAction, "decline_response"),
-  );
+  const {
+    rainingArrowsDamageDecline,
+    responseDeclineLabel,
+  } = selectConsoleResponseDecline({
+    currentAction: room.currentAction,
+    viewerId: room.meId,
+    viewerIsDecisionActor: currentActionOwnedByViewer,
+    canDeclineResponse: canUseAction(room.currentAction, "decline_response"),
+    clientPresentation: {
+      hasInteraction: clientPresentation.hasInteraction,
+      interactionId: clientPresentation.interactionId,
+      stage: clientPresentation.stage,
+      currentParticipantId: clientPresentation.currentParticipantId,
+      activeTargetIds: clientPresentation.activeTargetIds,
+      rootAction: clientPresentation.rootAction,
+      duelExchange: clientPresentation.duelExchange,
+      groupResolution: clientPresentation.groupResolution,
+    },
+    borrowedSwordForcedChoiceActive,
+    sharedNegationWindow,
+  });
   const privateResponseGuidance = privateResponseGuidanceForRoom(room, {
     currentAction: room.currentAction,
     viewerId: room.meId,
     viewerIsDecisionActor: currentActionOwnedByViewer,
     publicScene: clientPresentation,
   });
-  const negationWindowSubmitted = sharedNegationWindow && room.pendingNegation?.submitted === true;
-  const responseRequirementForDecline = room.currentAction?.requirement;
-  // Require a proven damage-causing interaction; the available response cards do not define the decline's consequence.
-  const attackDamageResponseDecline = Boolean(
-    currentActionOwnedByViewer
-    && room.currentAction?.kind === "response"
-    && responseRequirementForDecline === "dodge"
-    && canUseAction(room.currentAction, "decline_response")
-    && clientPresentation.hasInteraction
-    && clientPresentation.stage === "ATTACK_RESPONSE"
-    && clientPresentation.currentParticipantId === room.meId
-    && clientPresentation.activeTargetIds.includes(room.meId)
-    && clientPresentation.rootAction?.semantics === "PROVEN"
-    && clientPresentation.rootAction.action === "ATTACK"
-    && clientPresentation.rootAction.targetId === room.meId,
-  );
-  const duelDamageResponseDecline = Boolean(
-    currentActionOwnedByViewer
-    && room.currentAction?.kind === "response"
-    && responseRequirementForDecline === "attack"
-    && canUseAction(room.currentAction, "decline_response")
-    && clientPresentation.hasInteraction
-    && clientPresentation.stage === "DUEL_EXCHANGE"
-    && clientPresentation.duelExchange?.semantics === "PROVEN"
-    && clientPresentation.duelExchange.currentParticipantId === room.meId,
-  );
-  const declineAcceptsDamage = Boolean(
-    currentActionOwnedByViewer
-    && room.currentAction?.kind === "response"
-    && canUseAction(room.currentAction, "decline_response")
-    && (attackDamageResponseDecline || duelDamageResponseDecline || groupDamageResponseDecline),
-  );
-  const responseDeclineLabel = borrowedSwordForcedChoiceActive ? "Give up Weapon" : declineAcceptsDamage ? "TAKE DAMAGE" : sharedNegationWindow ? "Pass" : "Skip";
-  const rainingArrowsDamageDecline = Boolean(currentPublicGroupResponse?.cardKind === "RainingArrows"
-    && room.currentAction?.requirement === "dodge"
-    && canUseAction(room.currentAction, "decline_response"));
   const rainingArrowsDodgeProviderCardIds = new Set(
     rainingArrowsDamageDecline
       && responseSelection?.type === "cards"
@@ -8773,25 +8552,28 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     && !longdanMode
     && room.myHand.some((item) => rainingArrowsDodgeProviderCardIds.has(item.id)),
   );
-  const responseRequirement = room.currentAction?.requirement;
-  const localSemanticResponseGuidance = Boolean(
-    consoleIsDecisionActor
-    && room.currentAction?.kind === "response"
-    && canRespond
-    && genericResponse
-    && responseRequirement
-    && semanticResponseOptions.some((option) => option.satisfies === responseRequirement),
-  );
+  const localSemanticResponseGuidance = selectLocalSemanticResponseGuidance({
+    viewerIsDecisionActor: consoleIsDecisionActor,
+    currentAction: room.currentAction,
+    canRespond,
+    genericResponse: Boolean(genericResponse),
+    semanticResponseOptions,
+  });
   const negationResponseGuidance = Boolean(
     localSemanticResponseGuidance
-    && responseRequirement === "negate"
-    && responseDamageAction === "decline_response"
+    && room.currentAction?.requirement === "negate"
+    && responseDamageAction === "decline_response",
   );
   const localWaitAlreadyPublic = decisionPresentation.isWaiting
     && publicActivityStatus.kind !== "none"
     && publicActivityStatus.kind !== "turn"
     && publicActivityStatus.kind !== "finished";
-  const consoleAuthoritativeDecision = Boolean(room.currentAction && room.currentAction.kind !== "none" && (consoleIsDecisionActor || room.isMyTurn && room.currentAction.kind === "turn" && currentActionOwnedByViewer));
+  const consoleAuthoritativeDecision = selectConsoleAuthoritativeDecision({
+    currentAction: room.currentAction,
+    viewerIsDecisionActor: consoleIsDecisionActor,
+    isMyTurn: room.isMyTurn,
+    currentActionOwnedByViewer,
+  });
   const privateNegationAcknowledgement = viewerNegationAcknowledgement(room.presentationSnapshot, room.currentAction?.negationWindowId, room.phase);
   const privateHarvestChoiceGuidance = canChooseHarvest
     ? activeHarvestSubmission
@@ -8800,20 +8582,16 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
         ? "1 card selected in Bumper Harvest. Tap Confirm."
         : "Choose 1 card from Bumper Harvest, then tap Confirm."
     : null;
-  const privateTurnGuidance = (() => {
-    const action = room.currentAction;
-    if (!action || action.kind !== "turn" || !currentActionOwnedByViewer) return null;
-    if (room.phase?.startsWith("draw") && canUseAction(action, "draw")) return "Draw your cards.";
-    if (!isPlayPhaseForDisplay) return null;
-    const canPlayCard = canUseAction(action, "play_card");
-    const canUseHeroSkill = canUseAction(action, "trigger") && Boolean(action.triggerOptions?.length);
-    const canEndPlay = canUseAction(action, "end_turn");
-    const available = [canPlayCard ? "Play an eligible card" : "", canUseHeroSkill ? "use an available Hero skill" : ""]
-      .filter(Boolean);
-    if (available.length) return `${available.join(" or ")}${canEndPlay ? ", or end the Play Phase" : ""}.`;
-    if (canEndPlay) return "Finish the Play Phase.";
-    return null;
-  })();
+  const privateTurnAction = room.currentAction?.kind === "turn" && currentActionOwnedByViewer ? room.currentAction : null;
+  const privateTurnGuidance = selectPrivateTurnGuidance(privateTurnAction ? {
+    isCurrentViewerTurn: true,
+    isDrawPhase: Boolean(room.phase?.startsWith("draw")),
+    canDraw: Boolean(room.phase?.startsWith("draw") && canUseAction(privateTurnAction, "draw")),
+    isPlayPhase: isPlayPhaseForDisplay,
+    canPlayCard: Boolean(isPlayPhaseForDisplay && canUseAction(privateTurnAction, "play_card")),
+    canUseHeroSkill: Boolean(isPlayPhaseForDisplay && canUseAction(privateTurnAction, "trigger") && Boolean(privateTurnAction.triggerOptions?.length)),
+    canEndPlay: Boolean(isPlayPhaseForDisplay && canUseAction(privateTurnAction, "end_turn")),
+  } : null);
   const privateSharedAcknowledgement = !sharedWindowExpired && room.currentAction?.sharedWindow?.locked
     ? room.currentAction.sharedWindow.choice === "pass" ? "Skipped. Waiting for the window to resolve." : "Response submitted. Waiting for the window to resolve." : null;
   const privateSharedGuidance = !sharedWindowExpired && room.currentAction?.sharedWindow ? room.currentAction.reason : null;
@@ -8821,41 +8599,50 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     && currentOperationPresentationPending
     ? "Waiting for the current action to finish."
     : null;
-  const consoleInstruction = pacingWaitGuidance ?? (sharedWindowExpired ? "Waiting for window resolution." : null) ?? privateSharedAcknowledgement ?? privateSharedGuidance ?? privateNegationAcknowledgement ?? privateHarvestChoiceGuidance ?? (borrowedSwordTargetSelectionActive
-    ? `Choose who ${room.players.find((player) => player.id === room.pendingBorrowedSword?.holderId)?.name ?? "the Weapon holder"} must Attack.`
-    : borrowedSwordForcedChoiceActive
-    ? `Play Attack on ${room.players.find((player) => player.id === room.pendingBorrowedSword?.targetId)?.name ?? "the selected target"}, or give up your Weapon.`
-    : room.publicDiscardHandoff
-    ? "No action needed."
-    : localWaitAlreadyPublic || publicActivityStatus.kind === "none" && !consoleIsDecisionActor
-    ? "No action needed."
-    : room.currentAction?.kind === "turn" && !currentActionOwnedByViewer
-    ? "No action needed."
-    : lustLocalSelectionActive && activeSkillSelection
-    ? `Select ${activeSkillSelection.min} card${activeSkillSelection.min === 1 ? "" : "s"} and ${activeSkillTargetMin} Duel participant${activeSkillTargetMin === 1 ? "" : "s"}.`
-    : sharedNegationWindow
-    ? room.currentAction?.reason || "Negation response window"
-    : negationResponseGuidance
-      ? "Play Negation or Skip."
-    : privateResponseGuidance
-      ? privateResponseGuidance
-    : consoleIsDecisionActor
-    ? room.currentAction?.kind === "trigger" ? decisionInstruction(room.currentAction, room.currentAction.reason) : privateTurnGuidance ?? decisionPresentation.primaryStatus
-    : decisionPresentation.isWaiting
-      ? decisionPresentation.supportingInstruction
-      : privateTurnGuidance || room.currentAction?.reason || decisionPresentation.supportingInstruction);
+  const lustSelectionInstruction = lustLocalSelectionActive && activeSkillSelection
+    ? "Select " + activeSkillSelection.min + " card" + (activeSkillSelection.min === 1 ? "" : "s") + " and " + activeSkillTargetMin + " Duel participant" + (activeSkillTargetMin === 1 ? "" : "s") + "."
+    : null;
+  const consolePlayerNames = room.players.map(({ id, name }) => ({ id, name }));
+  const consolePendingBorrowedSword = room.pendingBorrowedSword
+    ? { holderId: room.pendingBorrowedSword.holderId, targetId: room.pendingBorrowedSword.targetId, stage: room.pendingBorrowedSword.stage }
+    : null;
+  const consoleInstruction = selectConsoleInstruction({
+    pacingWaitGuidance,
+    sharedWindowExpired,
+    privateSharedAcknowledgement,
+    privateSharedGuidance,
+    privateNegationAcknowledgement,
+    privateHarvestChoiceGuidance,
+    borrowedSwordTargetSelectionActive,
+    borrowedSwordForcedChoiceActive,
+    pendingBorrowedSword: consolePendingBorrowedSword,
+    players: consolePlayerNames,
+    publicDiscardHandoff: Boolean(room.publicDiscardHandoff),
+    localWaitAlreadyPublic,
+    publicActivityKind: publicActivityStatus.kind,
+    consoleIsDecisionActor,
+    currentAction: room.currentAction,
+    lustSelectionActive: Boolean(lustSelectionInstruction),
+    lustSelectionInstruction,
+    sharedNegationWindow,
+    negationResponseGuidance,
+    privateResponseGuidance,
+    privateTurnGuidance,
+    decisionPresentation,
+  });
   const consoleDecline = responseDamageAction || triggerDeclineAction ? { label: responseDamageAction === "decline_response" ? responseDeclineLabel : "Skip", enabled: true } : null;
   const canClearTargetCardPickerSelection = Boolean(
     targetCardPickerOption
     && (!activeSkillOption || activeSkillOption.effectId !== targetCardPickerOption.effectId)
     && targetCardPickerSelectedKeys.length > 0,
   );
-  const consoleSecondaryControls = [
-    ...(genericTriggerOptions.map((option) => option.selection ? stablePrecommitOwnerLabel(option.label) : option.label)),
-    ...(genericResponseOptions.map((option) => option.label)),
-    ...(canFormSerpentAttack ? [SERPENT_SPEAR_LABEL] : []),
-    ...(ordinaryTurnEndAuthorized ? ["End"] : []),
-  ].filter((label, index, all) => Boolean(label) && all.indexOf(label) === index);
+  const consoleSecondaryControls = selectConsoleSecondaryControls({
+    triggerControls: genericTriggerOptions.map((option) => option.selection ? stablePrecommitOwnerLabel(option.label) : option.label),
+    responseControls: genericResponseOptions.map((option) => option.label),
+    canFormSerpentAttack: Boolean(canFormSerpentAttack),
+    serpentSpearLabel: SERPENT_SPEAR_LABEL,
+    ordinaryTurnEndAuthorized,
+  });
   const ordinaryPlayTargetSelection = Boolean(
     ordinaryTurnPlayAuthorized
     && consoleKind === "turn"
@@ -8863,21 +8650,24 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     && !serpentMode
     && !normalHasProviderCancelSurface,
   );
-  const consoleLocalCancelVisible = !fiveSeatPhoneAttackMode && !lustLocalSelectionActive && (
-    localTargetCancelVisible && !triggerHasProviderCancelSurface && !normalHasProviderCancelSurface && !genericPrecommitControls.ownerCanRetapToExit && !ordinaryPlayTargetSelection
-    || Boolean(canChooseTargetCard && !pendingTargetCardUsesUnifiedModal)
-    || canClearTargetCardPickerSelection
-  ) && !fanjianTargetSelectionActive;
-  const consoleLocalCancelEnabled = consoleLocalCancelVisible && !lustLocalSelectionActive && (
-    localTargetCancelEnabled
-    || Boolean(canChooseTargetCard && !pendingTargetCardUsesUnifiedModal)
-    || canClearTargetCardPickerSelection
-  ) && !fanjianTargetSelectionActive;
+  const { visible: consoleLocalCancelVisible, enabled: consoleLocalCancelEnabled } = selectConsoleLocalCancel({
+    fiveSeatPhoneAttackMode,
+    lustLocalSelectionActive,
+    localTargetCancelVisible,
+    triggerHasProviderCancelSurface,
+    normalHasProviderCancelSurface,
+    genericPrecommitOwnerCanRetap: genericPrecommitControls.ownerCanRetapToExit,
+    ordinaryPlayTargetSelection,
+    targetCardSelectionCancelAvailable: Boolean(canChooseTargetCard && !pendingTargetCardUsesUnifiedModal),
+    pickerSelectionClearable: canClearTargetCardPickerSelection,
+    localTargetCancelEnabled,
+    fanjianTargetSelectionActive,
+  });
   const ordinaryTurnDecisionSurface = consoleKind === "turn"
     && ordinaryTurnPlayAuthorized
     && !activeSkillSelection
     && !activeSkillTargetSelection;
-  const consoleDecisionBusy = busy || activeSkillSelectionBusy && !ordinaryTurnDecisionSurface;
+  const consoleDecisionBusy = selectConsoleDecisionBusy({ busy, activeSkillSelectionBusy, ordinaryTurnDecisionSurface });
   const consoleDecision = buildConsoleDecisionDisplay({
     kind: consoleKind,
     instruction: consoleInstruction,
@@ -8891,14 +8681,32 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     secondaryControls: consoleSecondaryControls,
   });
   const consoleCopyPresentation = buildConsoleVerifiedCopies({
-    room,
+    room: {
+      players: consolePlayerNames,
+      meId: room.meId,
+      phase: room.phase,
+      isMyAction: room.isMyAction,
+      actionPlayerId: room.actionPlayerId,
+      currentAction: room.currentAction,
+      pendingBorrowedSword: consolePendingBorrowedSword,
+      pendingTargetCard: room.pendingTargetCard ? {
+        sourceId: room.pendingTargetCard.sourceId,
+        actorId: room.pendingTargetCard.actorId,
+        targetId: room.pendingTargetCard.targetId,
+        cardKind: room.pendingTargetCard.cardKind,
+      } : null,
+    },
     decisionPresentation,
-    clientPresentation,
+    clientPresentation: {
+      decisionActorId: clientPresentation.decisionActorId,
+      stage: clientPresentation.stage,
+      currentParticipantId: clientPresentation.currentParticipantId,
+    },
     consoleInstruction,
     consoleDisplayInstruction: consoleDecision.instruction,
     controlsVisible: consoleDecision.controlsVisible,
     localWaitAlreadyPublic,
-    negationWindowSubmitted,
+    negationWindowSubmitted: sharedNegationWindow && room.pendingNegation?.submitted === true,
     localSemanticResponseGuidance: Boolean(localSemanticResponseGuidance),
     activeLocalPlayTargetMessage: activeLocalPlayTargetNotice?.message,
     activeLocalPlayTargetSegments: activeLocalPlayTargetNotice?.segments,

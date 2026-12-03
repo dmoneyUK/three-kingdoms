@@ -69,9 +69,9 @@ test("Console name fragments are built only from current authoritative player ID
     { id: "p3", name: "Target Player" },
   ];
   const base = {
-    room: { meId: "p1", players, phase: "response", isMyAction: true, actionPlayerId: null, currentAction: null, pendingBorrowedSword: null, pendingTargetCard: null },
+    room: { players, meId: "p1", phase: "response", isMyAction: true, actionPlayerId: null, currentAction: null, pendingBorrowedSword: null, pendingTargetCard: null },
     decisionPresentation: { isWaiting: false, primaryStatus: "Choose a response" },
-    clientPresentation: { decisionActorId: null },
+    clientPresentation: { decisionActorId: null, stage: null, currentParticipantId: null },
     consoleInstruction: "No action needed.",
     consoleDisplayInstruction: "No action needed.",
     controlsVisible: true,
@@ -107,7 +107,7 @@ test("Console name fragments are built only from current authoritative player ID
 
   const borrowed = buildConsoleVerifiedCopies({
     ...base,
-    room: { ...base.room, pendingBorrowedSword: { stage: "choose_target", holderId: "p2" } },
+    room: { ...base.room, pendingBorrowedSword: { stage: "choose_target", holderId: "p2", targetId: "p3" } },
     consoleInstruction: "Choose who Weapon Holder must Attack.",
     consoleDisplayInstruction: "Choose who Weapon Holder must Attack.",
   });
