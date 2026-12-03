@@ -42,6 +42,7 @@ const settlementComposition = read("../app/presentation/projection/settlement-co
 const completeJudgementReplacement = read("../app/presentation/lifecycle/complete-judgement-replacement.ts");
 const gameRoomActionCopy = read("../app/interaction/game-room-action-copy.ts");
 const publicPresentationTraceModel = read("../app/presentation/diagnostics/public-presentation-trace-model.ts");
+const gameRoomChoiceViews = read("../app/components/game/choices/game-room-choice-views.tsx");
 
 test("FE06 leaf components have one extracted definition and no page dependency", () => {
   assert.match(opponent, /export function OpponentPlayerCard\b/);
@@ -257,6 +258,25 @@ test("FE-18D5 public action projection is a pure leaf and leaves cursor, canonic
     "GameRoom composes H4 selection through the D6 stage projection");
   assert.match(publicStageModel, /selectPublicH4AnnouncementOwner\(/,
     "the D6 stage projection delegates to the canonical H4 announcement selector");
+});
+
+test("FE-18G3E6 choice views are typed leaves that preserve GameRoom state and layout ownership", () => {
+  for (const viewName of ["HarvestChoiceView", "CombinedChoiceView", "TargetCardChoiceView", "EndTurnConfirmationView"]) {
+    assert.match(gameRoomChoiceViews, new RegExp("export function " + viewName + "\\b"));
+    assert.doesNotMatch(gameRoomChoiceViews, new RegExp("function " + viewName + "\\b[^]*?from [\"'][^\"']*page(?:\\.tsx)?[\"']"));
+  }
+  assert.match(gameRoomChoiceViews, /export type HarvestChoiceViewProps/);
+  assert.match(gameRoomChoiceViews, /export type CombinedChoiceViewProps/);
+  assert.match(gameRoomChoiceViews, /export type TargetCardChoiceViewProps/);
+  assert.match(gameRoomChoiceViews, /export type EndTurnConfirmationViewProps/);
+  assert.match(gameRoomChoiceViews, /CardPoolPanelProps/);
+  assert.match(gameRoomChoiceViews, /key=\{stageKey\}/);
+  assert.doesNotMatch(gameRoomChoiceViews, /use(?:State|Effect|LayoutEffect|Ref)\s*\(|\bdocument\.|\bwindow\./);
+  assert.doesNotMatch(gameRoomChoiceViews, /\b(?:Room|CurrentAction|handCards|privateHand)\b/,
+    "choice leaves receive only projected display props and callbacks");
+  assert.match(page, /from ["']\.\/components\/game\/choices\/game-room-choice-views["']/);
+  assert.match(page, /const combinedChoicePlacement = useBattlefieldChoicePlacement\(/);
+  assert.match(page, /const pendingTargetCardPoolPlacement = useBattlefieldChoicePlacement\(/);
 });
 
 test("FE-18D3 settlement/acquisition projections stay pure leaves with viewer-private data at the composition seam", () => {

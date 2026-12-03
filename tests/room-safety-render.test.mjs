@@ -14,6 +14,7 @@ import { BUILD_SHA } from "../app/build-info.ts";
 
 const card = (id, kind = "Attack") => ({ id, kind, suit: "♠", rank: "A" });
 const gameRoomSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const gameRoomChoiceViewsSource = readFileSync(new URL("../app/components/game/choices/game-room-choice-views.tsx", import.meta.url), "utf8");
 const gameSystemControlsSource = readFileSync(new URL("../app/components/game/game-system-controls.tsx", import.meta.url), "utf8");
 const heroSelectionSource = readFileSync(new URL("../app/components/room-entry/hero-selection.tsx", import.meta.url), "utf8");
 const heroDetailsSource = readFileSync(new URL("../app/components/room-entry/hero-details.tsx", import.meta.url), "utf8");
@@ -86,8 +87,8 @@ test("shared card-pool footer uses same-sized semantic Skip and Confirm actions"
 
 test("shared pool actions do not relabel specialized non-pool controls", () => {
   assert.match(consoleControllerSource, /const responseDeclineLabel = facts\.borrowedSwordForcedChoiceActive \? "Give up Weapon"[\s\S]*?facts\.sharedNegationWindow \? "Pass" : "Skip";/);
-  assert.match(gameRoomSource, /end-turn-confirmation__confirm/);
-  assert.match(gameRoomSource, />Confirm End<\/button>/);
+  assert.match(gameRoomChoiceViewsSource, /end-turn-confirmation__confirm/);
+  assert.match(gameRoomChoiceViewsSource, />Confirm End<\/button>/);
   const stargazingSource = privateDeckReorderSource;
   assert.equal((stargazingSource.match(/<CardPoolDecisionFooter/g) ?? []).length, 1);
   assert.match(stargazingSource, /confirmAction=\{\{\s*accessibleLabel: "CONFIRM",\s*disabled: disabled \|\| !complete,\s*onClick: \(\) => onSubmit\(arrangement.top, arrangement.bottom\)/);
@@ -98,10 +99,10 @@ test("shared pool actions do not relabel specialized non-pool controls", () => {
   assert.match(gameRoomSource, /turnConversionPrecommitControls\?\.primaryEnabled/);
   assert.match(consoleViewSource, /data-serpent-spear-control="true"[^\n]*aria-label=\{serpentSpear\.label\}[^\n]*aria-pressed=\{serpentSpear\.active\}/);
   assert.doesNotMatch(gameRoomSource, /serpentMode \? "Form Attack"|serpentMode \? "Normal"/);
-  const endTurnStart = gameRoomSource.indexOf('data-end-turn-confirmation="true"');
-  const endTurnEnd = gameRoomSource.indexOf("</BattlefieldChoiceStage>}", endTurnStart);
+  const endTurnStart = gameRoomChoiceViewsSource.indexOf('data-end-turn-confirmation="true"');
+  const endTurnEnd = gameRoomChoiceViewsSource.indexOf("</BattlefieldChoiceStage>", endTurnStart);
   assert.ok(endTurnStart >= 0 && endTurnEnd > endTurnStart, "End Turn keeps its own confirmation stage");
-  assert.doesNotMatch(gameRoomSource.slice(endTurnStart, endTurnEnd), /CardPoolDecisionFooter/);
+  assert.doesNotMatch(gameRoomChoiceViewsSource.slice(endTurnStart, endTurnEnd), /CardPoolDecisionFooter/);
 });
 
 test("authorized End confirmation uses the fixed battlefield foreground without placement readiness", () => {
@@ -110,7 +111,7 @@ test("authorized End confirmation uses the fixed battlefield foreground without 
   assert.ok(start >= 0 && end > start, "the End confirmation authority block is present");
   const endConfirmationSource = gameRoomSource.slice(start, end);
   assert.doesNotMatch(endConfirmationSource, /endTurnConfirmationPlacement|placement-not-ready/);
-  assert.match(gameRoomSource, /data-end-turn-confirmation-placement="fixed-foreground"/);
+  assert.match(gameRoomChoiceViewsSource, /data-end-turn-confirmation-placement="fixed-foreground"/);
   assert.match(sequenceStyleSource, /\.game-shell \.play-table > \.battlefield-choice-stage \{[^}]*top:\s*50%;/s);
   assert.match(sequenceStyleSource, /\.game-shell \.play-table > \.end-turn-confirmation-stage \{\s*visibility:\s*visible;\s*z-index:\s*40;/);
   assert.doesNotMatch(sequenceStyleSource, /end-turn-confirmation-stage\[data-end-turn-confirmation-ready="false"\]\s*\{\s*visibility:\s*hidden/);

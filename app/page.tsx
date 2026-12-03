@@ -11,6 +11,7 @@ import { normalizeHandChoiceKeys, projectEligibleHandChoices, toggleHandChoiceKe
 import { isMobileSeatRingEnabled, mobileSeatRingTopology } from "./layout/mobile-seat-ring";
 import type { LocalOpponentInspectionPresentation } from "./components/game/opponent-public-inspector";
 import { InteractionStage } from "./components/game/interaction-stage";
+import { CombinedChoiceView, EndTurnConfirmationView, HarvestChoiceView, TargetCardChoiceView } from "./components/game/choices/game-room-choice-views";
 export { InteractionStage };
 import { LocalPlayerDock } from "./components/game/local-player-dock";
 import { Brand } from "./components/room-entry/entry-brand";
@@ -227,8 +228,8 @@ export type { DecisionPresentation } from "./interaction/console-controller";
 import { createPrecommitScopeForAction, derivePrecommitOwnerControls, type PrecommitOwnerKind } from "./local-precommit-selection";
 import { buildGroupScopePreview } from "../game/group-scope-preview";
 import { derivePublicActivityStatus, isPublicInteractionOutcomeFact } from "../game/public-activity";
-import { CardPoolPanel, type CardPoolPanelProps, type PublicCardPoolChoice, type PublicTargetPoolView, type TargetCardPoolChoice, type TargetCardPoolZone } from "./card-pool-panel";
-import { BattlefieldChoiceStage, useBattlefieldChoicePlacement } from "./battlefield-choice-stage";
+import { type CardPoolPanelProps, type PublicCardPoolChoice, type PublicTargetPoolView, type TargetCardPoolChoice, type TargetCardPoolZone } from "./card-pool-panel";
+import { useBattlefieldChoicePlacement } from "./battlefield-choice-stage";
 import { CardDetailsPreview } from "./card-details-preview";
 import { publicCardActionKey, publicCardJourneyOwnershipIdentity, publicCardMotionForCommittedCard, type PublicCardDisplayAction } from "./public-card-display";
 import { PublicStageView } from "./components/game/public-stage-view";
@@ -6325,163 +6326,103 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       <CardAcquisitionSettlementResultLayer roomCode={room.code} hidden={activeStealSettlementMustHide}
         candidate={stealSettlementCandidate} participant={privateStealSettlementParticipant} />
       {activePublicHandRevealTransition && activeEvent?.type === "card" && <PublicHandRevealCardTransition key={activePublicHandRevealTransition.claimId} event={activeEvent} route={activePublicHandRevealTransition} players={room.players} myTableIndex={myTableIndex} claimStart={claimPublicHandRevealStart} onPresented={markPublicHandRevealTransitionPresented} />}
-      {harvestDisplay && <BattlefieldChoiceStage
-        key={harvestDisplay.revealEventId ?? "bumper-harvest-public-pool"}
-        ref={harvestStageRef}
-        className="game-event-stage harvest-choice-stage"
-        mode={canChooseHarvest ? "actor-select" : "public-readonly"}
+      {harvestDisplay && <HarvestChoiceView
+        stageKey={harvestDisplay.revealEventId ?? "bumper-harvest-public-pool"}
+        stageRef={harvestStageRef}
+        canChoose={canChooseHarvest}
+        actorId={room.meId}
+        actionRevision={harvestActionRevision}
+        rootEventId={room.publicHarvestPool?.rootEventId ?? room.presentationV2?.bumperHarvestProgress?.rootEventId}
+        revealEventId={harvestDisplay.revealEventId ?? undefined}
         accessibilityLabel={harvestReadOnlyDuringNegation ? "Bumper Harvest public cards during Negation" : "Bumper Harvest revealed cards"}
-        data-harvest-actor={canChooseHarvest ? room.meId : undefined}
-        data-harvest-readonly={canChooseHarvest ? undefined : "true"}
-        data-harvest-choice-authorized={canChooseHarvest ? "true" : "false"}
-        data-harvest-choice-action-revision={canChooseHarvest ? harvestActionRevision : undefined}
-        data-harvest-root-event-id={room.publicHarvestPool?.rootEventId ?? room.presentationV2?.bumperHarvestProgress?.rootEventId}
-        data-harvest-reveal-event-id={harvestDisplay.revealEventId ?? undefined}
-        data-harvest-panel-top={harvestStageTop ?? undefined}
-        style={{
-          // The safe-placement hook computes this stage top as the panel's
-          // actual top. Do not vertically recenter the panel in the remaining
-          // full-height grid, or a 40px chooser footer shifts it by 20px.
-          alignItems: "start",
-          top: harvestStageTop === null ? undefined : `${harvestStageTop}px`,
-          left: harvestStageInsets ? `${harvestStageInsets.left}px` : undefined,
-          right: harvestStageInsets ? `${harvestStageInsets.right}px` : undefined,
-        }}
-      >
-        {harvestPoolProps && <CardPoolPanel {...harvestPoolProps} />}
-      </BattlefieldChoiceStage>}
+        top={harvestStageTop}
+        insets={harvestStageInsets}
+        panelProps={harvestPoolProps}
+      />}
       <div className="play-center" aria-hidden="true"><div className="draw-stack" data-draw-anchor="true" /><div className="discard-stack" data-discard-anchor="true" /></div>
-      {combinedChoiceTriggerOption && combinedChoiceSelection && combinedChoicePoolTarget && combinedChoicePoolZones.length > 0 && <BattlefieldChoiceStage
-        key={`${room.actionRevision ?? ""}:${combinedChoiceTriggerOption.effectId}:${room.meId}`}
-        ref={combinedChoicePlacement.ref}
-        className="game-event-stage harvest-choice-stage card-pool-target-stage fanjian-combined-stage"
-        mode="actor-target-select"
-        accessibilityLabel="Sowing Distrust: choose a suit and one hidden card"
-        data-fanjian-combined-choice="true"
-        data-fanjian-choice-actor={room.meId}
-        data-fanjian-choice-action-revision={room.actionRevision ?? undefined}
-        data-target-card-pool-layout="central"
-        data-target-card-pool-top={combinedChoicePlacement.top ?? undefined}
-        data-target-card-pool-ready={combinedChoicePlacement.ready ? "true" : "false"}
-        aria-hidden={!combinedChoicePlacement.ready}
-        style={{
-          top: combinedChoicePlacement.top === null ? undefined : `${combinedChoicePlacement.top}px`,
-          left: combinedChoicePlacement.insets ? `${combinedChoicePlacement.insets.left}px` : undefined,
-          right: combinedChoicePlacement.insets?.width ? "auto" : combinedChoicePlacement.insets ? `${combinedChoicePlacement.insets.right}px` : undefined,
-          width: combinedChoicePlacement.insets?.width ? `${combinedChoicePlacement.insets.width}px` : undefined,
-          "--fanjian-combined-max-height": combinedChoicePlacement.maxHeight === null ? undefined : `${combinedChoicePlacement.maxHeight}px`,
-        } as CSSProperties}
-      >
-        <CardPoolPanel
-          mode="actor-target-select"
-          title="SOWING DISTRUST"
-          instruction="Choose a suit and one hidden card."
-          accessibilityLabel="Sowing Distrust combined choice"
-          publicTarget={combinedChoicePoolTarget}
-          zones={combinedChoicePoolZones}
-          scrollHint={combinedChoiceSelection.eligibleKeys.length > 4 ? "Swipe to see all" : undefined}
-          handCountHeading={`Hand (${combinedChoiceSelection.eligibleKeys.length})`}
-          handRailDescription={combinedChoiceSelection.eligibleKeys.length > 4 ? "Swipe horizontally to reach all hidden Hand positions." : undefined}
-          selectionControls={<div className="fanjian-combined-controls">
-            <fieldset className="fanjian-combined-suits">
-              <legend className="card-details-sr-only">Choose a suit</legend>
-              <div role="group" aria-label="Choose a suit" className="fanjian-combined-suit-options">
-                {combinedChoiceSelection.choices.map((choice) => <button
-                  key={choice.id}
-                  type="button"
-                  data-suit-color={choice.id === "♥" || choice.id === "♦" ? "red" : "black"}
-                  className={triggerChoice === choice.id ? "selected" : ""}
-                  disabled={triggerControlsDisabled}
-                  aria-pressed={triggerChoice === choice.id}
-                  aria-label={choice.label.replace(/^[^\s]+\s*/, "")}
-                  onClick={() => setTriggerChoice(choice.id)}
-                >{choice.id}</button>)}
-              </div>
-            </fieldset>
-          </div>}
-          selectionCount=""
-          confirmAccessibleLabel="Confirm Sowing Distrust selection"
-          disabled={triggerControlsDisabled}
-          confirmDisabled={triggerControlsDisabled || !combinedChoiceSelection.choices.some((choice) => choice.id === triggerChoice) || triggerSelectedKeys.filter((key) => combinedChoiceSelection.eligibleKeys.includes(key)).length !== 1}
-          error={error}
-          onToggle={(key) => {
+      {combinedChoiceTriggerOption && combinedChoiceSelection && combinedChoicePoolTarget && combinedChoicePoolZones.length > 0 && <CombinedChoiceView
+        stageKey={(room.actionRevision ?? "") + ":" + combinedChoiceTriggerOption.effectId + ":" + room.meId}
+        stageRef={combinedChoicePlacement.ref}
+        actorId={room.meId}
+        actionRevision={room.actionRevision ?? undefined}
+        top={combinedChoicePlacement.top}
+        insets={combinedChoicePlacement.insets}
+        maxHeight={combinedChoicePlacement.maxHeight}
+        ready={combinedChoicePlacement.ready}
+        suitOptions={combinedChoiceSelection.choices}
+        selectedSuit={triggerChoice}
+        onSelectSuit={setTriggerChoice}
+        panelProps={{
+          mode: "actor-target-select",
+          title: "SOWING DISTRUST",
+          instruction: "Choose a suit and one hidden card.",
+          accessibilityLabel: "Sowing Distrust combined choice",
+          publicTarget: combinedChoicePoolTarget,
+          zones: combinedChoicePoolZones,
+          scrollHint: combinedChoiceSelection.eligibleKeys.length > 4 ? "Swipe to see all" : undefined,
+          handCountHeading: "Hand (" + combinedChoiceSelection.eligibleKeys.length + ")",
+          handRailDescription: combinedChoiceSelection.eligibleKeys.length > 4 ? "Swipe horizontally to reach all hidden Hand positions." : undefined,
+          selectionCount: "",
+          confirmAccessibleLabel: "Confirm Sowing Distrust selection",
+          disabled: triggerControlsDisabled,
+          confirmDisabled: triggerControlsDisabled || !combinedChoiceSelection.choices.some((choice) => choice.id === triggerChoice) || triggerSelectedKeys.filter((key) => combinedChoiceSelection.eligibleKeys.includes(key)).length !== 1,
+          error: error,
+          onToggle: (key) => {
             if (!combinedChoiceSelection.eligibleKeys.includes(key)) return;
             setTriggerSelectedKeys((keys) => keys.includes(key) ? [] : [key]);
-          }}
-          onConfirm={() => void submitCombinedChoice(triggerChoice, triggerSelectedKeys)}
-          onInfo={() => {}}
-        />
-      </BattlefieldChoiceStage>}
-      {pendingTargetCardUsesUnifiedModal && pendingTargetCardPoolZones.length > 0 && pendingTargetCardSelectableSelection && pendingTargetCardSelectableTarget && pendingTargetCardPublicPool && room.pendingTargetCard && pendingTargetCardActionName && <BattlefieldChoiceStage
-        key={`${room.actionRevision ?? ""}:${pendingTargetCardSelectableTarget.id}`}
-        ref={pendingTargetCardPoolPlacement.ref}
-        className="game-event-stage harvest-choice-stage card-pool-target-stage"
-        mode="actor-target-select"
-        accessibilityLabel={`${pendingTargetCardActionName} target card selection`}
-        data-target-card-choice-actor={room.meId}
-        data-target-card-choice-target={pendingTargetCardSelectableTarget.id}
-        data-target-card-choice-action-revision={room.actionRevision ?? undefined}
-        data-target-card-pool-revision={room.actionRevision ?? undefined}
-        data-target-card-pool-top={pendingTargetCardPoolPlacement.top ?? undefined}
-        data-target-card-pool-layout="central"
-        data-target-card-pool-root-overlap={pendingTargetCardPoolPlacement.rootCardOverlap ? "true" : undefined}
-        data-target-card-pool-root-event-id={targetCardChoiceSharedCopyReady ? publicCardDisplayAction?.rootEventId : undefined}
-        data-target-card-pool-merge-miss={targetCardPoolCompactLayout ? undefined : targetCardChoiceMergeMiss}
-        data-target-card-pool-ready={pendingTargetCardPoolPlacement.ready ? "true" : "false"}
-        aria-hidden={!pendingTargetCardPoolPlacement.ready}
-        style={{
-          top: pendingTargetCardPoolPlacement.top === null ? undefined : `${pendingTargetCardPoolPlacement.top}px`,
-          left: pendingTargetCardPoolPlacement.insets ? `${pendingTargetCardPoolPlacement.insets.left}px` : undefined,
-          right: pendingTargetCardPoolPlacement.insets
-            ? pendingTargetCardPoolPlacement.insets.width ? "auto" : `${pendingTargetCardPoolPlacement.insets.right}px`
-            : undefined,
-          width: pendingTargetCardPoolPlacement.insets?.width ? `${pendingTargetCardPoolPlacement.insets.width}px` : undefined,
+          },
+          onConfirm: () => void submitCombinedChoice(triggerChoice, triggerSelectedKeys),
+          onInfo: () => {},
         }}
-      >
-        <CardPoolPanel
-          mode="actor-target-select"
-          title={targetCardChoiceStageTitle}
-          instruction={targetCardChoiceInstruction}
-          accessibilityLabel={targetCardChoicePanelLabel}
-          publicTarget={pendingTargetCardPublicPool}
-          zones={pendingTargetCardPoolZones}
-          scrollHint={pendingTargetCardSelectableSelection.eligibleKeys.length > 4 ? "Swipe to see all" : undefined}
-          selectionCount={`${pendingTargetCardSelectedKeys.length} / ${pendingTargetCardSelectableSelection.max} selected`}
-          confirmAccessibleLabel={`Confirm ${pendingTargetCardActionName} selection`}
-          disabled={busy || !canUseAction(room.currentAction, "choose_target_card")}
-          confirmDisabled={busy || !pendingTargetCardSelectionComplete || !canUseAction(room.currentAction, "choose_target_card")}
-          error={error}
-          onToggle={targetCardDraft.toggleKey}
-          onConfirm={() => targetCardDraft.submitKeys(pendingTargetCardSelectedKeys)}
-          onInfo={(card, trigger) => openCardDetails(card, "public-zone", trigger)}
-        />
-      </BattlefieldChoiceStage>}
-      {endTurnConfirmationIsCurrent && <BattlefieldChoiceStage
-        className="game-event-stage harvest-choice-stage end-turn-confirmation-stage"
-        mode="actor-select"
-        accessibilityLabel="End turn confirmation"
-        data-end-turn-confirmation="true"
-        data-end-turn-confirmation-ready={endTurnCommitGate.allowed ? "true" : "false"}
-        data-end-turn-confirmation-placement="fixed-foreground"
-        data-end-turn-placement-reason="fixed-foreground"
-      >
-        <section className="card-pool-panel card-pool-panel--end-turn-confirmation harvest-choice-panel harvest-choice-panel--actor end-turn-confirmation-panel" role="dialog" aria-modal="false" aria-labelledby="end-turn-confirmation-title">
-          <header className="card-pool-panel__heading end-turn-confirmation__heading">
-            <b id="end-turn-confirmation-title">End your Play Phase?</b>
-          </header>
-          <footer className="card-pool-panel__footer end-turn-confirmation__actions">
-            <button ref={endTurnConfirmationCancelRef} type="button" className="end end-turn-confirmation__cancel" disabled={endTurnConfirmationSubmitting} onClick={() => {
-              if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-cancel", { result: "cancelled", requestSent: false });
-              closeEndTurnConfirmation(true);
-            }}>Cancel</button>
-            <button type="button" className="primary end-turn-confirmation__confirm" data-next-operation-commit-block-reason={endTurnCommitGate.allowed ? undefined : endTurnCommitGate.reason} disabled={busy || !ordinaryTurnActionAuthorized("end_turn") || !endTurnCommitGate.allowed || endTurnConfirmationSubmitting} onPointerDown={() => {
-              if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-hit", {
-                control: "confirm-end", position: "fixed-foreground", busy,
-              });
-            }} onClick={() => { void confirmEndTurn(); }}>Confirm End</button>
-          </footer>
-        </section>
-      </BattlefieldChoiceStage>}
+      />}
+      {pendingTargetCardUsesUnifiedModal && pendingTargetCardPoolZones.length > 0 && pendingTargetCardSelectableSelection && pendingTargetCardSelectableTarget && pendingTargetCardPublicPool && room.pendingTargetCard && pendingTargetCardActionName && <TargetCardChoiceView
+        stageKey={(room.actionRevision ?? "") + ":" + pendingTargetCardSelectableTarget.id}
+        stageRef={pendingTargetCardPoolPlacement.ref}
+        actorId={room.meId}
+        targetId={pendingTargetCardSelectableTarget.id}
+        actionRevision={room.actionRevision ?? undefined}
+        accessibilityLabel={pendingTargetCardActionName + " target card selection"}
+        top={pendingTargetCardPoolPlacement.top}
+        insets={pendingTargetCardPoolPlacement.insets}
+        rootCardOverlap={pendingTargetCardPoolPlacement.rootCardOverlap}
+        rootEventId={targetCardChoiceSharedCopyReady ? publicCardDisplayAction?.rootEventId : undefined}
+        mergeMiss={targetCardPoolCompactLayout ? undefined : targetCardChoiceMergeMiss}
+        ready={pendingTargetCardPoolPlacement.ready}
+        panelProps={{
+          mode: "actor-target-select",
+          title: targetCardChoiceStageTitle,
+          instruction: targetCardChoiceInstruction,
+          accessibilityLabel: targetCardChoicePanelLabel,
+          publicTarget: pendingTargetCardPublicPool,
+          zones: pendingTargetCardPoolZones,
+          scrollHint: pendingTargetCardSelectableSelection.eligibleKeys.length > 4 ? "Swipe to see all" : undefined,
+          selectionCount: pendingTargetCardSelectedKeys.length + " / " + pendingTargetCardSelectableSelection.max + " selected",
+          confirmAccessibleLabel: "Confirm " + pendingTargetCardActionName + " selection",
+          disabled: busy || !canUseAction(room.currentAction, "choose_target_card"),
+          confirmDisabled: busy || !pendingTargetCardSelectionComplete || !canUseAction(room.currentAction, "choose_target_card"),
+          error: error,
+          onToggle: targetCardDraft.toggleKey,
+          onConfirm: () => targetCardDraft.submitKeys(pendingTargetCardSelectedKeys),
+          onInfo: (card, trigger) => openCardDetails(card, "public-zone", trigger),
+        }}
+      />}
+      {endTurnConfirmationIsCurrent && <EndTurnConfirmationView
+        ready={endTurnCommitGate.allowed}
+        commitBlockReason={endTurnCommitGate.allowed ? undefined : endTurnCommitGate.reason}
+        confirmDisabled={busy || !ordinaryTurnActionAuthorized("end_turn") || !endTurnCommitGate.allowed || endTurnConfirmationSubmitting}
+        submitting={endTurnConfirmationSubmitting}
+        cancelButtonRef={endTurnConfirmationCancelRef}
+        onCancel={() => {
+          if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-cancel", { result: "cancelled", requestSent: false });
+          closeEndTurnConfirmation(true);
+        }}
+        onConfirmPointerDown={() => {
+          if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-hit", {
+            control: "confirm-end", position: "fixed-foreground", busy,
+          });
+        }}
+        onConfirm={() => { void confirmEndTurn(); }}
+      />}
       {targetCardPickerInModal && targetCardPickerOption && targetCardPickerSelection && targetCardPickerTarget && <TargetCardPicker poolPlayerCount={room.players.length} poolScope={[room.code, room.meId, room.actionRevision ?? "", targetCardPickerOption.effectId, targetCardPickerSelection.targetId].join("\u001f")} onInfoCard={(card, trigger) => openCardDetails(card, "public-zone", trigger)} option={targetCardPickerOption} compact={targetCardPickerUsesUnifiedModal} forceSharedPool={targetCardPickerOption.effectId === "kirin_bow_damage_about_to_apply"} kirinBowPool={targetCardPickerKirinBowPool} selection={targetCardPickerSelection} target={targetCardPickerTarget} selectedKeys={triggerSelectedKeys} disabled={triggerControlsDisabled} canDecline={Boolean(consoleDecision.authoritativeDecline)} showCancel={targetCardPickerOption.effectId !== "sima_yi_fankui" && targetCardPickerOption.effectId !== "kirin_bow_damage_about_to_apply" && (targetCardPickerUsesUnifiedModal || consoleDecision.localCancel.visible && (!activeSkillOption || activeSkillOption.effectId !== targetCardPickerOption.effectId))} error={error} onToggle={(key) => setTriggerSelectedKeys((keys) => { const validKeys = keys.filter((selectedKey) => targetCardPickerSelection.eligibleKeys.includes(selectedKey)); return validKeys.includes(key) ? validKeys.filter((selectedKey) => selectedKey !== key) : validKeys.length < targetCardPickerSelection.max ? [...validKeys, key] : validKeys; })} onUse={submitTargetCardPicker} onCancel={cancelTargetCardPicker} onDecline={() => onAction("decline_trigger")} />}
       {triggerResponse && responseDecisionReady && choiceTriggerOption?.selection?.type === "choice" && <MandatoryChoiceDialog option={choiceTriggerOption} selection={choiceTriggerOption.selection} hand={room.myHand} selectedChoice={triggerChoice} selectedKeys={triggerSelectionKeys} disabled={triggerControlsDisabled} error={error} playerCount={room.players.length} placementKey={[room.code, room.meId, room.actionRevision ?? "", choiceTriggerOption.effectId].join("\u001f")} onChoice={(choice) => { setTriggerChoice(choice); setTriggerSelectedKeys([]); }} onToggle={(key) => { const validKeys = triggerSelectedKeys.filter((selectedKey) => choiceTriggerOption.selection?.type === "choice" && choiceTriggerOption.selection.eligibleHandKeys.includes(selectedKey)); const required = choiceTriggerOption.selection?.type === "choice" ? choiceTriggerOption.selection.cardCountByChoice?.[triggerChoice] ?? (triggerChoice === "discard" ? 1 : 0) : 0; setTriggerSelectedKeys(validKeys.includes(key) ? validKeys.filter((selectedKey) => selectedKey !== key) : validKeys.length < required ? [...validKeys, key] : validKeys); }} onConfirm={(choice, cardKeys) => onAction("trigger", { providerId: choiceTriggerOption.effectId, choice, ...(cardKeys.length ? { cardKeys } : {}) })} />}
       {room.status === "finished" && <div className="victory-banner"><span>MATCH COMPLETE</span><b>{room.log.at(-1)?.replace("! The match is over.", "")}</b><small>All roles are now revealed at the table.</small></div>}
