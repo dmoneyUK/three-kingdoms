@@ -14160,6 +14160,8 @@ async function botRuntimeObserverView(code: string, token: string) {
   const progress = await createBotProgressRecovery(progressNamespace).status({ roomId: room.id, roomCode: room.code });
   const projection = await roomState(code, token);
   if (!projection) return json({ error: "The Test Mode room could not be projected." }, 409);
+  const botSeats = players.filter((player) => player.seat >= 0
+    && player.controller_type === "bot" && player.is_test_player === 0);
   const currentBotId = authoritativeBotActor(snapshot.eligibleBotIds) ?? "";
   const currentRevision = snapshot.actionRevision ?? "";
   const work = await env.DB.prepare(`SELECT
@@ -14179,9 +14181,9 @@ async function botRuntimeObserverView(code: string, token: string) {
     currentActionKind: projection.currentAction?.kind ?? null,
     revisionCorrelation: await hash(snapshot.actionRevision),
     publicEpoch: Number.isSafeInteger(projection.publicPresentationTurn?.epoch) ? projection.publicPresentationTurn.epoch : null,
-    seatCount: players.length,
-    selectedHeroCount: players.filter((player) => Boolean(player.hero)).length,
-    heroComplete: players.length === 4 && players.every((player) => Boolean(player.hero)),
+    seatCount: botSeats.length,
+    selectedHeroCount: botSeats.filter((player) => Boolean(player.hero)).length,
+    heroComplete: botSeats.length === 4 && botSeats.every((player) => Boolean(player.hero)),
     eligibleBot: snapshot.eligibleBotIds.length > 0,
     canonicalDueAt: snapshot.wakeAt ?? null,
     runtime: {

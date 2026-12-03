@@ -1,30 +1,35 @@
 # Smart Bot Player — Coding Agent Handover
 
-Branch: `feature/smart-bot-player`
-Design: **AIP-D74**
+Branch: `feature/smart-bot-player`  
+Design: **AIP-D74**  
 Task: **AIP-BOT-RUNTIME-01 — IN PROGRESS**
 
-## Source and repair budget
+## Current repair
 
-- Current source SHA: `6ac05cbdb264358325b206c9ab5f914384f605fa`, pushed to `origin/feature/smart-bot-player`.
-- Initial implementation plus repairs 1 and 2 are submitted; **2/4 repair submissions remain**. Repair 2 scopes the read-only observer to the canonical eligible Bot and exact action revision.
-- No new Cloudflare resource or D1 migration was added; the existing isolated migration step found no pending migrations. No Cron or Production change was made. Existing AI Staging remains the D61 open target. The bounded Wrangler tail exited and its temporary logs were removed.
+- Base source: `6ac05cbdb264358325b206c9ab5f914384f605fa`; the current observer fix and regression are locally validated and await source commit. Initial implementation plus repairs 1–2 are submitted; this is repair 3/4, leaving one source repair submission after it.
+- `app/api/rooms/route.ts` now counts only seated genuine Bot participants for `seatCount`, `selectedHeroCount`, and `heroComplete`. The Test Mode controller has a `players` row but seat `-1`; it must not make the four-seat completion predicate impossible.
+- `tests/api/bot-runtime-integration.test.mjs` adds an unrestricted actual Worker/SQLite DO/Queue case that waits only for the D64 30-second hero-selection ceiling. R01's existing one-message Queue fault fixture is preserved unchanged.
 
-## Exact-SHA CI and Staging evidence
+## Hosted failure and evidence
 
-- Current GitHub Actions run `47001481528` targets exactly `6ac05cb…`. Lint/Fast and Browser smoke passed; API tests are still running. Staging has not started on this run; verify Production is skipped after completion.
-- Previous run `46996763924` (#1770), SHA `f9ae493…`: API passed (531 tests: 529 passed, 2 skipped, 0 failed); Staging safety, build, target verification, dry-run, isolated migration check, deploy and health passed; Production was skipped.
-- Previous Staging version: `610208d0-4053-4af7-8104-7121079c4860`. Its bounded Headless smoke failed at `2026-12-02 23:50:51Z` with `eligible_bot_past_due` on a playing Bot action.
-- Diagnosis from that trace and read-only D1 evidence: the observer used the earliest pending work row for the whole room, although it belonged to the previous response revision. It became `stale`; the current play-revision row was due at `1796255457212` and was later consumed as the room advanced to epoch 2. This confirms an observer false positive, not a runtime stall.
+- Exact-SHA run `47001481528`, source `6ac05cb…`: Lint/Fast, API and Browser jobs passed. Staging safety/build/target/dry-run/migration/deploy/health passed; deployed version `0267b80c-80a3-4801-ae0e-4b3e2b7ff374`. Production was `SKIPPED`.
+- The 180-second hosted smoke failed only its final `heroComplete` assertion. A bounded read-only D1 query of that test room, taken after the smoke ended, showed `playing` / `play-struck`, 4 genuine Bot seats with 4 selected Heroes, turn epoch 4, 211 audit rows and 37 consumed Bot Work rows. The smoke failure therefore came from observer counting, not proof of a Bot stall. The room had continued progressing after the runner exited; do not describe this as a full-match run.
+- The preceding hosted failure on `f9ae493…` was a separate observer false positive: an old-revision pending row was treated as the current action's deadline. Repair 2 fixed it by matching canonical Bot actor and exact action revision.
 
-## Validation and limits
+## Local validation
 
-- Before repair 2, focused local D74 suites passed: real Worker/DO/Queue runtime 15/15 (~8.0s), card scenarios 33/33 (~7.79s), state/observer/diagnostic models 53/53 (~0.70s).
-- Repair 2 local validation: observer tests 10/10 (~0.10s); targeted ESLint and `git diff --check` passed. Local isolated Worker build 6.6s; actual local Worker/D1/SQLite DO/Queue R01 and R21/R27 passed 2/2 (3.69s; cases 0.41s and 3.12s). R01 confirmed current actor/revision matching; R21/R27 confirmed observer reads do not mutate the timer checkpoint.
-- Prior sanitized Workers Trace sample: HTTP GET CPU 17/20ms with wall time 869/880ms; Queue CPU 27ms with wall time 6408ms. These sparse samples do not prove CPU safety. Effective account tier is unverified: Wrangler's OAuth can deploy/read Staging but the subscription API returned 403 for billing access. Cloudflare dashboard sign-in is awaiting a decision on a new GitHub `user:email` authorization; no such permission has been granted.
-- Read-only Staging D1 snapshot: 794,498 rows read and 11,844 written in 24h for this database only. Queue daily operation usage is not exposed by the inspected Wrangler info; no account-wide usage is claimed.
-- Existing local full `npm run lint` on Node 26.3 overflows React Hooks traversal at unchanged `app/page.tsx:3143`; changed-file lint passes and GitHub Node 22 Lint passed.
+- New observer regression: actual local Worker/D1/SQLite DO/Queue, 4/4 Bot Heroes and observer completion passed in 0.46s.
+- Preserved R01: actual local Worker/D1/SQLite DO/Queue, one canonical Hero action and durable successor passed in 0.43s.
+- Full local Bot runtime shard: 12/12 passed in 7.54s; isolated AI Staging build took 6.82s. Targeted ESLint and `git diff --check` passed.
+- An intermediate attempt to extend R01 to all four Heroes failed because that test intentionally limits delivery to one Queue message. It was reverted; a separate unrestricted real-runtime regression now covers completion.
+- No full match or browser Bot debugging was run. No local runtime process remains.
+
+## Resource and release limits
+
+- No new Cloudflare resource, migration, Cron, Production change or plan change. Existing isolated AI Staging remains the deployment target.
+- Worker settings show standard usage with no explicit `limits.cpu_ms`; actual account tier/effective CPU limit is not verified. Wrangler subscription access returned 403 for billing permission. A prior D1 snapshot was 794,498 rows read and 11,844 written in 24 hours for this Staging database only; it is not account-wide usage. Queue daily usage is not available from inspected Wrangler info. Do not claim Free-tier CPU or quota safety from these samples.
+- The Cloudflare dashboard OAuth request for additional GitHub `user:email` permission remains unapproved; no new account permission was granted.
 
 ## Next action
 
-Inspect the API job on run `47001481528`. Complete account-tier/CPU verification before claiming Cloudflare Free safety. If all CI/CD safety conditions pass, verify the exact Staging Worker version and health, then run one bounded D64 Headless smoke (no full match or browser Bot debugging). Keep the post-activation window within the workflow limit, verify Production is skipped, and update this Handover with evidence. Do not set PENDING_REVIEW until every D74 gate is satisfied.
+Commit and push this locally passing repair, then verify all jobs for its exact source SHA, isolated Staging deployment/health and bounded D64 smoke; verify Production remains skipped. Diagnose any new hosted failure from its exact trace before using the final repair slot. Refresh this handover with the source SHA, run, actual smoke evidence and remaining budget. Do not mark `PENDING_REVIEW` until all D74 gates pass; do not self-accept or start another task.

@@ -174,6 +174,31 @@ test("R01 actual local Worker start automatically delivers Queue tickets and dur
     pendingWork: latest.data.work.pendingCount, claimedWork: latest.data.work.claimedCount }));
 });
 
+test("authenticated observer counts only genuine Bot seats and completes all four Hero selections", { timeout: 40_000 }, async () => {
+  const room = await createAllBotTestRoom("observer-hero-count");
+  const configured = await request("configure_test_hands", { ...room, presetId: "random", expectedRevision: 0 });
+  assert.equal(configured.status, 200, JSON.stringify(configured.data));
+  const started = await request("start", room);
+  assert.equal(started.status, 200, JSON.stringify(started.data));
+
+  const beganAt = Date.now();
+  const deadline = beganAt + 30_000;
+  let latest = await observer(room.code, room.token);
+  while (latest.status === 200 && Date.now() < deadline) {
+    assertSanitizedObserver(latest.data);
+    assert.equal(latest.data.seatCount, 4, "the authenticated non-seated controller is not a Bot seat");
+    assert.ok(latest.data.selectedHeroCount >= 0 && latest.data.selectedHeroCount <= 4);
+    if (latest.data.heroComplete) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    latest = await observer(room.code, room.token);
+  }
+  assert.equal(latest.status, 200, JSON.stringify(latest.data));
+  assert.equal(latest.data.selectedHeroCount, 4, "the canonical Worker must select one Hero for each genuine Bot seat");
+  assert.equal(latest.data.heroComplete, true, "the non-seated Test Mode controller cannot prevent Hero completion");
+  console.log(JSON.stringify({ case: "observer-hero-count", elapsedMs: Date.now() - beganAt,
+    seatCount: latest.data.seatCount, selectedHeroCount: latest.data.selectedHeroCount }));
+});
+
 test("R05 actual SQLite DO grants one active claim and covers the duplicate ticket", { timeout: 10_000 }, async () => {
   await runtimeControl("pause-queue");
   try {
