@@ -141,7 +141,7 @@ function instrumentOwners() {
 test("G2 Home composes one session owner and preserves the existing route boundary", () => {
   const home = pageSource.slice(pageSource.indexOf("export default function Home()"), pageSource.indexOf("\n\nconst SERPENT_SPEAR_LABEL"));
   const sessionContract = hookSource.slice(hookSource.indexOf("type RoomEntrySession"), hookSource.indexOf("export function useRoomEntrySession"));
-  assert.match(home, /^export default function Home\(\) \{\n  const \{/,
+  assert.match(home, /^export default function Home\(\) \{\n {2}const \{/,
     "the new hook occupies Home's original first-hook slot");
   assert.match(pageSource, /import \{ useRoomEntrySession \} from "\.\/room-session\/use-room-entry-session"/);
   assert.match(home, /const\s*\{[\s\S]*?\}\s*=\s*useRoomEntrySession\(\);/);

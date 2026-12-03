@@ -65,16 +65,18 @@ test("session retirement wipes private projection once and rejects stale viewer 
   assert.equal(notifications, 3, "repeating the same retirement is a no-op");
 });
 
-test("Home owns Room through one Gateway publication callback and renders the store snapshot", () => {
-  const source = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
-  const home = source.slice(source.indexOf("export default function Home()"), source.indexOf("\nfunction Brand()"));
-  assert.match(home, /new RoomSessionStore<Room>\(\)/);
-  assert.match(home, /useSyncExternalStore\(roomSessionStore\.subscribe, roomSessionStore\.getSnapshot, roomSessionStore\.getServerSnapshot\)/);
-  assert.match(home, /onSessionChange: \(view\) => \{[\s\S]*?roomSessionStore\.setSession\(view\)/);
-  assert.match(home, /onRoom: \(nextRoom, source\) => \{[\s\S]*?roomSessionStore\.publish\(nextRoom\)/);
-  assert.equal((home.match(/roomSessionStore\.publish\(/g) ?? []).length, 1);
-  assert.doesNotMatch(home, /useState<Room \| null>/);
-  assert.doesNotMatch(home, /setRoom\(/);
-  assert.match(source, /useRoomSessionSelector\(roomSessionStore, selectRoomSessionDecision, sameRoomSessionDecision\)/);
-  assert.match(source, /currentAction: currentDecision\?\.currentAction \?\? null/);
+test("Home's extracted session owner publishes Room through one Gateway store", () => {
+  const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const session = readFileSync(new URL("../app/room-session/use-room-entry-session.ts", import.meta.url), "utf8");
+  const home = page.slice(page.indexOf("export default function Home()"), page.indexOf("\n\nconst SERPENT_SPEAR_LABEL"));
+  assert.match(home, /useRoomEntrySession\(\)/);
+  assert.match(session, /new RoomSessionStore<Room>\(\)/);
+  assert.match(session, /useSyncExternalStore\(roomSessionStore\.subscribe, roomSessionStore\.getSnapshot, roomSessionStore\.getServerSnapshot\)/);
+  assert.match(session, /onSessionChange: \(view\) => \{[\s\S]*?roomSessionStore\.setSession\(view\)/);
+  assert.match(session, /onRoom: \(nextRoom, source\) => \{[\s\S]*?roomSessionStore\.publish\(nextRoom\)/);
+  assert.equal((session.match(/roomSessionStore\.publish\(/g) ?? []).length, 1);
+  assert.doesNotMatch(session, /useState<Room \| null>/);
+  assert.doesNotMatch(session, /setRoom\(/);
+  assert.match(page, /useRoomSessionSelector\(roomSessionStore, selectRoomSessionDecision, sameRoomSessionDecision\)/);
+  assert.match(page, /currentAction: currentDecision\?\.currentAction \?\? null/);
 });
