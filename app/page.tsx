@@ -282,6 +282,7 @@ import { isCommittedPublicEquipmentPlay, publicEquipmentArrivalCompletionMatches
 import { isM3JudgementTransitionEvent, publicJudgementTransitionMatches, publicJudgementTransitionSourceEventId, publicJudgementTransitionUsesCompletedPriorReveal, routePublicJudgementReveal, routePublicJudgementTransition, type PublicCardRevealCompletion } from "./public-judgement-transition";
 import { completePublicCardRevealAndRetireReplacement } from "./presentation/lifecycle/complete-judgement-replacement";
 import { publicJudgementPresentationForCursor, publicJudgementReplacementRuntime } from "./presentation/projection/judgement-runtime";
+import type { CardAcquisitionSettlementCandidate } from "./presentation/projection/acquisition-types";
 import { canonicalPublicDiscardPresentationForMaterials, sharedContributionDisplayAction, retaliationSettlementH4IsActive, targetCardSettlementPresentation, type CanonicalPublicDiscardPresentation } from "./presentation/projection/settlement-composition";
 import { conciseActionLabel, entourageAttackBlockMessage, HERO_PASSIVE_SKILL_NAMES, HERO_SKILL_EFFECT_IDS, HERO_SKILL_RESPONSE_IDS, LOCAL_DOCK_INLINE_TRIGGER_CHOICE_EFFECT_IDS, playTargetRejectionCopy, SERPENT_SPEAR_LABEL, stablePrecommitOwnerLabel, targetCardActionName } from "./interaction/game-room-action-copy";
 export { HERO_PASSIVE_SKILL_NAMES, HERO_SKILL_EFFECT_IDS, HERO_SKILL_RESPONSE_IDS } from "./interaction/game-room-action-copy";
@@ -3560,7 +3561,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     timeline: publicProjectionTimeline,
     players: publicProjectionPlayers,
   });
-  const stealSettlementCandidate = cardAcquisitionSettlementCandidate({
+  const stealSettlementCandidate: CardAcquisitionSettlementCandidate | null = cardAcquisitionSettlementCandidate({
     code: room.code,
     actionRevision: room.actionRevision ?? null,
     timeline: publicProjectionTimeline,
