@@ -3,7 +3,7 @@
 Branch: `feature/smart-bot-player`
 
 Design: **AIP-D75**
-Task: **AIP-BOT-OBSERVER-01 — IN_PROGRESS**
+Task: **AIP-BOT-OBSERVER-01 — BLOCKED on required Staging smoke**
 
 ## AIP-BOT-RUNTIME-01
 
@@ -19,7 +19,8 @@ Task: **AIP-BOT-OBSERVER-01 — IN_PROGRESS**
 ## Current unit: AIP-BOT-OBSERVER-01
 
 - D75 scope only: preserve `startedAt` across tracker updates; fail fast for timer-only canonical checkpoints without a durable wake while respecting future holds, actual timer progress, legitimate human waits and terminal rooms.
-- Deterministic tests were added first and reproduced the elapsed `NaN`, missing timer fail-fast, and terminal stale-error failures; the focused observer suite now passes 17/17.
-- Focused model validation: R01–R30 30/30 passed (`node --import tsx --test tests/bot-orchestrator-state.test.mjs`). Local isolated Worker R21/R27 timer/observer regression passed 1/1 in 3.15s after a local build; no remote deployment was used for that check. Targeted ESLint and `git diff --check` pass.
-- Exact-SHA Actions and the normal isolated Staging smoke are pending the feature-branch source push; this workflow deploys Staging as CI, not to obtain resource metrics. Production is expected to be skipped and must be verified from the run.
-- Baseline: `65761fddca6947bc3cf16482e4e609d642c05c3c`. No scheduler redesign, card-suite expansion, resource instrumentation, longer smoke or full match was run.
+- Source `03321aece94ab43446a6da6859c3c0e29ecb6352` is pushed; this is the initial D75 submission with 0/4 repairs used. Deterministic tests were added first and reproduced elapsed `NaN`, missed timer fail-fast and stale terminal-error failures; the observer suite now passes 17/17.
+- Local evidence: R01–R30 model 30/30; actual local Worker R21/R27 timer/observer regression 1/1 in 3.15s after local build; targeted ESLint and `git diff --check` pass.
+- Exact-SHA Actions [47037272037](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47037272037): Lint/Fast, API and Browser passed. Staging safety, isolated D1 migration check, deploy and health passed. Worker version `235131ed-71e0-4079-b397-4f5b16883d0e` (version 90, 100%). The required bounded smoke failed at 180s: `expected four public turn epochs; observed 2`. Production `deploy` was `SKIPPED`.
+- The smoke result does not identify an observer defect; this unit changes only the test observer and its tests, and D75 excludes scheduler/gameplay changes, longer smoke and full matches. No in-scope code cause is evidenced, so the required hosted gate remains unresolved. Resume only with a separately scoped runtime-progress task/review direction; do not expand this unit or retry solely for resource metrics.
+- No scheduler redesign, card-suite expansion, resource instrumentation, longer smoke or full match was run. Baseline: `65761fddca6947bc3cf16482e4e609d642c05c3c`.
