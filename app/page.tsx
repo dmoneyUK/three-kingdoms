@@ -11,12 +11,28 @@ import { gameplayDeclineButtonClassName } from "./semantic-action-style";
 import { projectPublicEquipmentTargetPool } from "./public-equipment-target-pool";
 import { normalizeHandChoiceKeys, projectEligibleHandChoices, toggleHandChoiceKey } from "./hand-choice-selection";
 import { isMobileSeatRingEnabled, mobileSeatRingTopology } from "./layout/mobile-seat-ring";
-import { OpponentPublicInspector, type InspectorCardDetailDismissRef, type LocalOpponentInspectionPresentation } from "./components/game/opponent-public-inspector";
+import type { LocalOpponentInspectionPresentation } from "./components/game/opponent-public-inspector";
+import { InteractionStage } from "./components/game/interaction-stage";
+export { InteractionStage };
 import { LocalPlayerDock } from "./components/game/local-player-dock";
 import { Brand } from "./components/room-entry/entry-brand";
 import { LandingView } from "./components/room-entry/landing-view";
 import { Countdown, GameSystemMenu, PrivateDrawCountdown, StageSystemCluster, TraceDownloadControl } from "./components/game/game-system-controls";
 import { PrivateDrawView } from "./components/game/private-draw-view";
+import {
+  useCardDetailsCloseCallbacks,
+  useCardDetailsReturnFocusRefs,
+  useCardDetailsState,
+  useHeroDetailsCallbacks,
+  useHeroDetailsScopeResetEffect,
+  useHeroDetailsState,
+  useInvalidCardDetailsSourceEffect,
+  useLocalDetailsEscapeEffect,
+  useNestedInspectorCardDetailDismissRef,
+  useOpenCardDetailsCallback,
+  useOpponentInspectionCallbacks,
+  useOpponentInspectionState,
+} from "./interaction/use-local-details-controller";
 import { GameRoomErrorBoundary } from "./components/game/game-room-error-boundary";
 export { Countdown } from "./components/game/game-system-controls";
 export { GameRoomErrorBoundary } from "./components/game/game-room-error-boundary";
@@ -197,8 +213,7 @@ import type { PublicPresentationEvent } from "../game/presentation-semantics";
 import { attackDodgeResponseProofKey, type AttackDodgeResponseRootIdentity } from "../game/attack-dodge-response-selection";
 import { attackDodgePublicActionEvents, attackHitSettlementSupersessionReason, parseRetiredAttackDodgeCompositionSnapshot, persistRetiredAttackDodgeComposition, retiredAttackDodgeCompositionServerSnapshot, retiredAttackDodgeCompositionStorageSnapshot, subscribeRetiredAttackDodgeComposition, type AttackHitSettlementHoldIdentity } from "../game/attack-dodge-settlement-lifecycle";
 import { latestProvenPublicEventSequence, publicDismantleSettlementIdentityFromEvent, publicDismantleSettlementRetirementKey, publicDismantleSettlementRetirementReason } from "../game/public-target-card-settlement-lifecycle";
-import { buildDyingHandoffView, buildInteractionStageView, buildPresentationClientView, buildReactionChainView, projectInteractionSeatRoles, type PresentationClientView } from "../game/presentation-client";
-import type { PresentationTransitionKind } from "../game/presentation-transition";
+import { buildInteractionStageView, buildPresentationClientView, buildReactionChainView, projectInteractionSeatRoles, type PresentationClientView } from "../game/presentation-client";
 import { createPresentationTransitionStore } from "./presentation/presentation-transition-store";
 import { buildLocalTargetSelectionView } from "../game/local-target-selection";
 import { buildConsoleDecisionDisplay, viewerNegationAcknowledgement } from "../game/console-decision";
@@ -225,7 +240,7 @@ import { buildGroupScopePreview } from "../game/group-scope-preview";
 import { derivePublicActivityStatus, isPublicInteractionOutcomeFact, type PublicInteractionNarration } from "../game/public-activity";
 import { CardPoolPanel, type CardPoolPanelProps, type PublicCardPoolChoice, type PublicTargetPoolView, type TargetCardPoolChoice, type TargetCardPoolZone } from "./card-pool-panel";
 import { BattlefieldChoiceStage, useBattlefieldChoicePlacement } from "./battlefield-choice-stage";
-import { CardDetailsPreview, type CardDetailsContext } from "./card-details-preview";
+import { CardDetailsPreview } from "./card-details-preview";
 import { createPublicCardEffectFrameView, publicCardActionKey, publicCardJourneyOwnershipIdentity, publicCardMotionForCommittedCard, type PublicCardDisplayAction } from "./public-card-display";
 import { PublicStageView } from "./components/game/public-stage-view";
 import { PublicJudgementCardTransition, PublicJudgementOriginalReveal } from "./components/game/zones/judgement-transition-view";
@@ -863,63 +878,6 @@ function supportsLocalEquipmentTargetSelection(selection: PublicTargetCardSelect
 
 
 
-export function InteractionStage({
-  view,
-  transitionKind = "NONE",
-  resolvePlayerName,
-  inspectPlayer = null,
-  deferCentralInspector = false,
-  inspectPlayerCount = 0,
-  judgementInFlight,
-  equipmentArrivalPendingIds,
-  nestedCardDetailDismissRef,
-}: {
-  view: PresentationClientView;
-  transitionKind?: PresentationTransitionKind;
-  resolvePlayerName: (playerId: string) => string | null | undefined;
-  inspectPlayer?: LocalOpponentInspectionPresentation | null;
-  deferCentralInspector?: boolean;
-  inspectPlayerCount?: number;
-  judgementInFlight?: ReadonlySet<string>;
-  equipmentArrivalPendingIds?: ReadonlySet<string>;
-  nestedCardDetailDismissRef?: InspectorCardDetailDismissRef;
-}) {
-  if (inspectPlayer && !deferCentralInspector) {
-    return <section className="interaction-stage interaction-stage-inspect-only" data-local-ui-mode="INSPECT" data-local-inspect-player-id={inspectPlayer.id}>
-      <div className="opponent-inspection-layer">
-        <div className="opponent-inspection-backdrop" aria-hidden="true" />
-        <div className="opponent-inspection-floating-shell">
-        <OpponentPublicInspector key={inspectPlayer.id} player={inspectPlayer} playerCount={inspectPlayerCount} judgementInFlight={judgementInFlight} equipmentArrivalPendingIds={equipmentArrivalPendingIds} nestedCardDetailDismissRef={nestedCardDetailDismissRef} />
-        </div>
-      </div>
-    </section>;
-  }
-
-  const stage = buildInteractionStageView(view, resolvePlayerName);
-  const dyingHandoff = buildDyingHandoffView(stage);
-  if (!dyingHandoff.visible) return null;
-  return <section
-    className="interaction-stage interaction-stage-dying"
-    aria-label="Dying rescue handoff"
-    data-interaction-id={stage.interactionId ?? undefined}
-    data-checkpoint-id={stage.checkpointId ?? undefined}
-    data-presentation-revision={stage.presentationRevision ?? undefined}
-    data-stage="DYING"
-    data-continuity={dyingHandoff.continuity.relation}
-    data-parent-frame-id={dyingHandoff.parentFrameId ?? undefined}
-    data-presentation-transition={transitionKind}
-  >
-    <p className="dying-handoff-compact" data-dying-handoff="proven" data-dying-player-id={dyingHandoff.dyingPlayer.id ?? undefined} data-dying-decision-actor-id={dyingHandoff.decisionActor.id ?? undefined} data-dying-resolver-id={dyingHandoff.activeResolver.id ?? undefined} data-dying-continuity={dyingHandoff.continuity.relation} data-dying-parent-frame-id={dyingHandoff.parentFrameId ?? undefined}>
-      <strong>{dyingHandoff.dyingPlayer.name}</strong>
-      <span>{dyingHandoff.statusLabel}</span>
-      {dyingHandoff.decisionActor.id && <small>{dyingHandoff.decisionActor.name} decides</small>}
-      <small>{dyingHandoff.guidance}</small>
-    </p>
-  </section>;
-}
-
-
-
 type HeroSkillButtonModel = {
   name: string;
   description: string;
@@ -1133,7 +1091,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const [harvestDraft, setHarvestDraft] = useState<{ viewerId: string; actorId: string; actionRevision: string; cardId: string } | null>(null);
   const [harvestSubmitting, setHarvestSubmitting] = useState<{ roomCode: string; viewerId: string; actorId: string; actionRevision: string; cardId: string; playerId: string; playerName: string } | null>(null);
   const harvestLocalIdentityRef = useRef({ roomCode: room.code, viewerId: room.meId });
-  const [expandedOpponentId, setExpandedOpponentId] = useState<string | null>(null);
+  const [expandedOpponentId, setExpandedOpponentId] = useOpponentInspectionState();
   const [optimisticPlay, setOptimisticPlay] = useState<GameEvent | null>(null);
   const responseProviderClearRef = useRef<() => void>(() => {});
   const clearResponseProvider = useCallback(() => responseProviderClearRef.current(), []);
@@ -1159,10 +1117,16 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
 
   const [effectNotices, setEffectNotices] = useState<EffectNoticeState[]>([]);
   const effectNotice = effectNotices[0] ?? null;
-  const [infoCard, setInfoCard] = useState<Card | null>(null);
-  const [infoCardContext, setInfoCardContext] = useState<CardDetailsContext>("private-hand");
-  const [infoCardEquipmentSourceId, setInfoCardEquipmentSourceId] = useState<string | null>(null);
-  const [infoCardSourceIdentity, setInfoCardSourceIdentity] = useState<{ roomCode: string; viewerId: string; actionRevision: string | number | null } | null>(null);
+  const {
+    infoCard,
+    setInfoCard,
+    infoCardContext,
+    setInfoCardContext,
+    infoCardEquipmentSourceId,
+    setInfoCardEquipmentSourceId,
+    infoCardSourceIdentity,
+    setInfoCardSourceIdentity,
+  } = useCardDetailsState();
   const infoCardDeckReorderSourceActive = room.currentAction?.kind === "deck_reorder"
     && room.currentAction.actorId === room.meId
     && room.isMyAction;
@@ -1179,7 +1143,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     && (!infoCardEquipmentSourceId || Boolean(room.players.find((player) => player.id === room.meId)?.equipmentCards.some((card) => card.id === infoCardEquipmentSourceId)))
   );
   const visibleInfoCard = infoCardSourceAvailable ? infoCard : null;
-  const [infoHero, setInfoHero] = useState<Hero | null>(null);
+  const [infoHero, setInfoHero] = useHeroDetailsState();
   const harvestDisplay = room.pendingHarvest ?? room.publicHarvestPool;
   const harvestReadOnlyDuringNegation = Boolean(room.publicHarvestPool && !room.pendingHarvest);
   const harvestPending = Boolean(harvestDisplay);
@@ -1198,19 +1162,13 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const harvestStageRef = harvestPlacement.ref;
   const harvestStageTop = harvestPlacement.top;
   const harvestStageInsets = harvestPlacement.insets;
-  const cardInfoReturnFocusRef = useRef<HTMLElement | null>(null);
-  const heroInfoReturnFocusRef = useRef<HTMLElement | null>(null);
-  const closeCardDetails = useCallback((restoreFocus = true) => {
-    const trigger = cardInfoReturnFocusRef.current;
-    cardInfoReturnFocusRef.current = null;
-    setInfoCardEquipmentSourceId(null);
-    setInfoCardSourceIdentity(null);
-    setInfoCard(null);
-    if (restoreFocus && trigger?.isConnected) window.requestAnimationFrame(() => {
-      if (trigger.isConnected) trigger.focus({ preventScroll: true });
-    });
-  }, []);
-  const closePrivateHandDetails = useCallback(() => closeCardDetails(false), [closeCardDetails]);
+  const { cardInfoReturnFocusRef, heroInfoReturnFocusRef } = useCardDetailsReturnFocusRefs();
+  const { closeCardDetails, closePrivateHandDetails } = useCardDetailsCloseCallbacks({
+    cardInfoReturnFocusRef,
+    setInfoCardEquipmentSourceId,
+    setInfoCardSourceIdentity,
+    setInfoCard,
+  });
   const ordinaryPlayDraftScope = useMemo(() => ({
     roomCode: room.code,
     viewerId: room.meId,
@@ -1251,70 +1209,45 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     setSerpentSelected,
   } = ordinaryPlayDraft;
   const target = targetIds[0] ?? "";
-  const openCardDetails = useCallback((card: Card, context: CardDetailsContext, trigger?: HTMLElement | null) => {
-    if (context === "private-deck-reorder" && !(
-      room.currentAction?.kind === "deck_reorder"
-      && room.currentAction.actorId === room.meId
-      && room.isMyAction
-      && room.currentAction.deckReorder?.cards.some((current) => current.id === card.id)
-    )) return;
-    if (infoCard?.id === card.id && infoCardContext === context && infoCardSourceAvailable) {
-      closeCardDetails();
-      return;
-    }
-    const equipmentSourceId = trigger?.closest<HTMLElement>("[data-equipment-id]")?.dataset.equipmentId ?? null;
-    cardInfoReturnFocusRef.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-    heroInfoReturnFocusRef.current = null;
-    setInfoCardEquipmentSourceId(equipmentSourceId);
-    setInfoCardSourceIdentity(context === "private-deck-reorder"
-      ? { roomCode: room.code, viewerId: room.meId, actionRevision: room.actionRevision ?? null }
-      : null);
-    setInfoCardContext(context);
-    setInfoHero(null);
-    setInfoCard(card);
-  }, [closeCardDetails, infoCard?.id, infoCardContext, infoCardSourceAvailable, room.actionRevision, room.code, room.currentAction, room.isMyAction, room.meId]);
-  const closeHeroDetails = useCallback((restoreFocus = true) => {
-    const trigger = heroInfoReturnFocusRef.current;
-    heroInfoReturnFocusRef.current = null;
-    setInfoHero(null);
-    if (restoreFocus && trigger?.isConnected) window.requestAnimationFrame(() => {
-      if (trigger.isConnected) trigger.focus({ preventScroll: true });
-    });
-  }, []);
-  const openHeroDetails = useCallback((hero: Hero, trigger: HTMLElement) => {
-    if (infoHero?.id === hero.id) {
-      closeHeroDetails();
-      return;
-    }
-    heroInfoReturnFocusRef.current = trigger;
-    cardInfoReturnFocusRef.current = null;
-    setInfoCardEquipmentSourceId(null);
-    setInfoCardSourceIdentity(null);
-    setInfoCard(null);
-    setInfoHero(hero);
-  }, [closeHeroDetails, infoHero?.id]);
-  const opponentInspectionReturnFocusRef = useRef<HTMLElement | null>(null);
-  const openOpponentInspection = useCallback((playerId: string, trigger?: HTMLElement | null) => {
-    const activeElement = typeof document !== "undefined" && typeof HTMLElement !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    opponentInspectionReturnFocusRef.current = trigger ?? activeElement;
-    setExpandedOpponentId(playerId);
-  }, []);
-  const closeOpponentInspection = useCallback((restoreFocus = true) => {
-    const trigger = opponentInspectionReturnFocusRef.current;
-    opponentInspectionReturnFocusRef.current = null;
-    setExpandedOpponentId(null);
-    if (restoreFocus && trigger?.isConnected) window.requestAnimationFrame(() => {
-      if (trigger.isConnected) trigger.focus({ preventScroll: true });
-    });
-  }, []);
-  const toggleOpponentInspection = useCallback((playerId: string, trigger?: HTMLElement | null) => {
-    if (expandedOpponentId === playerId) {
-      closeOpponentInspection(false);
-      return;
-    }
-    openOpponentInspection(playerId, trigger);
-  }, [closeOpponentInspection, expandedOpponentId, openOpponentInspection]);
-  const nestedInspectorCardDetailDismissRef = useRef<(() => boolean) | null>(null);
+  const deckReorderCardIds = room.currentAction?.kind === "deck_reorder"
+    ? room.currentAction.deckReorder?.cards ?? null
+    : null;
+  const openCardDetails = useOpenCardDetailsCallback({
+    roomCode: room.code,
+    viewerId: room.meId,
+    actionRevision: room.actionRevision ?? null,
+    currentActionIdentity: room.currentAction,
+    isMyAction: room.isMyAction,
+    deckReorderAuthorized: infoCardDeckReorderSourceActive,
+    deckReorderCardIds,
+    infoCard,
+    infoCardContext,
+    infoCardSourceAvailable,
+    cardInfoReturnFocusRef,
+    heroInfoReturnFocusRef,
+    setInfoCardEquipmentSourceId,
+    setInfoCardSourceIdentity,
+    setInfoCardContext,
+    setInfoHero,
+    setInfoCard,
+    closeCardDetails,
+  });
+  const { closeHeroDetails, openHeroDetails } = useHeroDetailsCallbacks({
+    heroInfoReturnFocusRef,
+    cardInfoReturnFocusRef,
+    infoHero,
+    setInfoHero,
+    setInfoCardEquipmentSourceId,
+    setInfoCardSourceIdentity,
+    setInfoCard,
+  });
+  const {
+    opponentInspectionReturnFocusRef,
+    openOpponentInspection,
+    closeOpponentInspection,
+    toggleOpponentInspection,
+  } = useOpponentInspectionCallbacks({ expandedOpponentId, setExpandedOpponentId });
+  const nestedInspectorCardDetailDismissRef = useNestedInspectorCardDetailDismissRef();
   const [submittedTargetPreview, setSubmittedTargetPreview] = useState<LocalTargetPreviewSubmission | null>(null);
   const { automaticResponseTimeout, automaticRescueSkip } = useAutomaticResponseTimeoutRefs();
   const [turnNotice, setTurnNotice] = useState(""); const onActionRef = useRef(onAction);
@@ -3466,11 +3399,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     if (!normalDrawVisible || !normalDrawPresentation?.transferIds.length) return;
     rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds);
   }, [normalDrawPresentation, normalDrawVisible]);
-  useEffect(() => {
-    if (infoCardSourceAvailable) return;
-    const timer = window.setTimeout(() => closeCardDetails(false), 0);
-    return () => window.clearTimeout(timer);
-  }, [closeCardDetails, infoCardSourceAvailable]);
+  useInvalidCardDetailsSourceEffect({ infoCardSourceAvailable, closeCardDetails });
   const gamePreviewScopeRef = useRef({ roomCode: room.code, viewerId: room.meId });
   useEffect(() => {
     const scopeChanged = gamePreviewScopeRef.current.roomCode !== room.code || gamePreviewScopeRef.current.viewerId !== room.meId;
@@ -3484,8 +3413,21 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     opponentInspectionReturnFocusRef.current = null;
     setExpandedOpponentId(null);
   }, [closeCardDetails, closeHeroDetails, room.code, room.meId]);
-  useEffect(() => { if (!visibleInfoCard && !infoHero && !expandedOpponentId) return; const close = (event: KeyboardEvent) => { if (event.key !== "Escape") return; if (visibleInfoCard) { closeCardDetails(); return; } if (infoHero) { closeHeroDetails(); return; } if (nestedInspectorCardDetailDismissRef.current?.()) return; closeOpponentInspection(); }; window.addEventListener("keydown", close); return () => window.removeEventListener("keydown", close); }, [visibleInfoCard, infoHero, expandedOpponentId, closeCardDetails, closeHeroDetails, closeOpponentInspection]);
-  useEffect(() => { heroInfoReturnFocusRef.current = null; const timer = setTimeout(() => setInfoHero(null), 0); return () => clearTimeout(timer); }, [room.code, room.meId]);
+  useLocalDetailsEscapeEffect({
+    visibleInfoCard,
+    infoHero,
+    expandedOpponentId,
+    closeCardDetails,
+    closeHeroDetails,
+    nestedInspectorCardDetailDismissRef,
+    closeOpponentInspection,
+  });
+  useHeroDetailsScopeResetEffect({
+    roomCode: room.code,
+    viewerId: room.meId,
+    heroInfoReturnFocusRef,
+    setInfoHero,
+  });
   useEffect(() => { const timer = setTimeout(() => { setDiscardSelected([]); }, 0); return () => clearTimeout(timer); }, [room.code, room.turnSeat, room.phase, room.meId]);
   useEffect(() => {
     if (stauchnessChoiceSelectionIdentityRef.current === stauchnessChoiceSelectionIdentity) return;

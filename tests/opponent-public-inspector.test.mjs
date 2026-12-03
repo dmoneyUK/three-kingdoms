@@ -8,6 +8,7 @@ import { OpponentPublicInspector } from "../app/components/game/opponent-public-
 
 const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
 const inspectorSource = readFileSync(new URL("../app/components/game/opponent-public-inspector.tsx", import.meta.url), "utf8");
+const interactionStageSource = readFileSync(new URL("../app/components/game/interaction-stage.tsx", import.meta.url), "utf8");
 const privateSentinels = ["PRIVATE-HAND-CARD-IDENTITY", "PRIVATE-HIDDEN-ROLE", "PRIVATE-VIEWER-TOKEN"];
 const equipment = { id: "public-equipment-1", kind: "ZhugeCrossbow", suit: "♣", rank: "A" };
 const judgement = { id: "public-judgement-1", kind: "Lightning", suit: "♠", rank: "2" };
@@ -62,13 +63,17 @@ function withInspectorEnvironment(run) {
 }
 
 test("GameRoom wires the extracted Inspector from its public-only projection", () => {
-  assert.match(pageSource, /from "\.\/components\/game\/opponent-public-inspector"/);
-  assert.match(pageSource, /<OpponentPublicInspector\b[^>]*nestedCardDetailDismissRef=\{nestedCardDetailDismissRef\}/);
+  assert.match(pageSource, /import \{ InteractionStage \} from "\.\/components\/game\/interaction-stage"/);
+  assert.match(pageSource, /export \{ InteractionStage \}/, "page preserves the direct compatibility export");
+  assert.match(interactionStageSource, /<OpponentPublicInspector\b[^>]*nestedCardDetailDismissRef=\{nestedCardDetailDismissRef\}/);
   assert.match(pageSource, /inspectPlayer=\{opponentInspectionPresentation\}/);
   assert.match(pageSource, /nestedCardDetailDismissRef=\{nestedInspectorCardDetailDismissRef\}/);
   assert.doesNotMatch(pageSource, /function OpponentPublicInspector\s*\(/);
+  assert.doesNotMatch(pageSource, /function InteractionStage\s*\(/);
   assert.match(inspectorSource, /export function OpponentPublicInspector\s*\(/);
   assert.doesNotMatch(inspectorSource, /from ["'][^"']*page(?:\.tsx)?["']/);
+  assert.match(interactionStageSource, /export function InteractionStage\s*\(/);
+  assert.doesNotMatch(interactionStageSource, /from ["'][^"']*page(?:\.tsx)?["']/);
 
   const projection = pageSource.match(/const opponentInspectionPresentation: LocalOpponentInspectionPresentation \| null = inspectionPlayer \? \{([\s\S]*?)\} : null;/);
   assert.ok(projection, "GameRoom builds the Inspector presentation from an identified opponent");

@@ -35,6 +35,8 @@ const gameErrorBoundary = read("../app/components/game/game-room-error-boundary.
 const paceDiagnostics = read("../app/presentation/diagnostics/pace-journey-diagnostics.ts");
 const publicPresentationTrace = read("../app/presentation/diagnostics/use-public-presentation-trace.ts");
 const publicEventQueueLifecycle = read("../app/presentation/lifecycle/use-public-event-queue.ts");
+const localDetailsController = read("../app/interaction/use-local-details-controller.ts");
+const interactionStage = read("../app/components/game/interaction-stage.tsx");
 
 test("FE06 leaf components have one extracted definition and no page dependency", () => {
   assert.match(opponent, /export function OpponentPlayerCard\b/);
@@ -351,6 +353,31 @@ test("FE-18G3A system diagnostics have narrow component, PACE and DOM-trace owne
   assert.match(publicPresentationTrace, /kind: "hand-rail-bounds-only"/,
     "Hand diagnostics remain bounds-only");
   assert.match(publicPresentationTrace, /JSON\.parse\(snapshotJson\)/);
+});
+
+test("FE-18G3E3 local details and InteractionStage stay in page-independent leaf modules", () => {
+  assert.match(page, /useOpponentInspectionState\(\)/,
+    "GameRoom calls the extracted presentation-state hook at its original slot");
+  assert.match(page, /useCardDetailsState\(\)/);
+  assert.match(page, /useHeroDetailsState\(\)/);
+  assert.doesNotMatch(page, /(?:export )?function InteractionStage\s*\(/,
+    "InteractionStage has no duplicate page implementation");
+  assert.match(page, /import \{ InteractionStage \} from "\.\/components\/game\/interaction-stage"/);
+  assert.match(page, /export \{ InteractionStage \}/,
+    "the direct page compatibility binding is retained");
+  assert.match(interactionStage, /export function InteractionStage\s*\(/);
+  assert.match(interactionStage, /buildDyingHandoffView\(stage\)/,
+    "the proven dying handoff stays in the moved view");
+  for (const source of [localDetailsController, interactionStage]) {
+    assert.doesNotMatch(source, /from ["'][^"']*page(?:\.tsx)?["']/,
+      "new leaf modules cannot depend on the page composition");
+  }
+  assert.doesNotMatch(localDetailsController, /\bRoom\b|\bCurrentAction\b/,
+    "local details receives no broad Room or CurrentAction owner");
+  assert.match(page, /const gamePreviewScopeRef = useRef\(\{ roomCode: room\.code, viewerId: room\.meId \}\)/,
+    "mixed scope cleanup remains at the GameRoom composition seam");
+  assert.match(page, /setTriggerSelectedKeys\(\[\]\);[\s\S]*setTriggerChoice\(""\);[\s\S]*triggerChoiceSubmissionRef\.current = ""/,
+    "scope reset continues to clear the interleaved trigger drafts and submission refs");
 });
 
 test("FE18B1 hero skill proofs have one pure module owner", () => {

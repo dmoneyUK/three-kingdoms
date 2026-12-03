@@ -1034,7 +1034,7 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.match(sequenceStyleSource, /\.opponent-player-card\s*\{\s*--opponent-seat-inspect-portrait-reserve: 26px/, "side-column Inspect geometry accounts for its measured 18px status band");
   assert.match(sequenceStyleSource, /\.opponent-judgement-status[\s\S]*\.opponent-judgement-indicators[\s\S]*display: flex/, "Judgement markers use the shared status band");
   assert.match(sequenceStyleSource, /@container opponent-status \(max-width: 82px\)[\s\S]*\.opponent-judgement-overflow \{ display: grid; \}/, "narrow Seats retain a bounded count summary");
-  assert.match(gameRoomSource, /const \[expandedOpponentId, setExpandedOpponentId\] = useState<string \| null>\(null\)/, "inspection is presentation-local state");
+  assert.match(gameRoomSource, /const \[expandedOpponentId, setExpandedOpponentId\] = useOpponentInspectionState\(\)/, "GameRoom calls the local Inspector state hook at its original state slot");
   assert.match(opponentPlayerCardSource, /targetSelectionActive \? onTarget\(trigger\) : onInspect\(trigger\)/, "target selection takes priority over inspection while inspection retains its opener for focus return");
   // Inspect placement, projected public details, and concealed-hand redaction are behavior-tested in tests/browser/opponent-inspect-hero-focus.spec.mjs.
   // The seat Hero-info click behavior is also tested in tests/browser/opponent-inspect-hero-focus.spec.mjs.
