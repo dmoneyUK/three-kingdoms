@@ -8,6 +8,12 @@ import {
 const baseUrl = process.env.GAME_TEST_URL ?? process.env.STAGING_URL ?? "http://localhost:3137";
 const REQUEST_TIMEOUT_MS = 10_000;
 const FULL_MATCH_DEADLINE_MS = 780_000; // D71: explicit ad hoc only; never invoked automatically.
+export const FOUR_BOT_SMOKE_HANDS_BY_SEAT = Object.freeze({
+  0: Object.freeze(["Attack", "Attack", "Dodge", "Dodge"]),
+  1: Object.freeze(["Attack", "Attack", "Dodge", "Dodge"]),
+  2: Object.freeze(["Attack", "Attack", "Dodge", "Dodge"]),
+  3: Object.freeze(["Attack", "Attack", "Dodge", "Dodge"]),
+});
 
 function safeError(status, data) {
   if (status === 0 || status >= 500) return `transport-${status || "error"}`;
@@ -53,7 +59,7 @@ function assertObserverPrivacy(view) {
   assert.doesNotMatch(serialized, /hand|role|token|pending_json|private/i);
 }
 
-export async function runFourBotHeadless({ fullMatch = false, deadlineMs = fullMatch ? FULL_MATCH_DEADLINE_MS : BOT_SMOKE_DEADLINE_MS } = {}) {
+export async function runFourBotHeadless({ fullMatch = false, deadlineMs = fullMatch ? FULL_MATCH_DEADLINE_MS : BOT_SMOKE_DEADLINE_MS, onRoomCreated } = {}) {
   const startedAt = Date.now();
   const created = await post("create", { name: "Headless Test Controller" });
   assert.equal(created.status, 201, `all-Bot Test Mode create failed: ${safeError(created.status, created.data)}`);
@@ -61,6 +67,7 @@ export async function runFourBotHeadless({ fullMatch = false, deadlineMs = fullM
   const token = created.data?.token;
   assert.match(String(code), /^[A-Z0-9]{5}$/, "Test Mode must return an opaque room code");
   assert.equal(typeof token, "string", "Test Mode must return an authenticated controller credential");
+  if (typeof onRoomCreated === "function") await onRoomCreated({ code, token });
 
   const enabled = await post("enable_all_bot_test_mode", { code, token });
   assert.equal(enabled.status, 200, `all-Bot Test Mode enable failed: ${safeError(enabled.status, enabled.data)}`);
@@ -72,7 +79,9 @@ export async function runFourBotHeadless({ fullMatch = false, deadlineMs = fullM
   }
   const fifth = await post("add_bot", { code, token, requestId: crypto.randomUUID() });
   assert.equal(fifth.status, 409, "Test Mode must reject a fifth Bot seat");
-  const configured = await post("configure_test_hands", { code, token, presetId: "random", expectedRevision: 0 });
+  const configured = await post("configure_test_hands", {
+    code, token, presetId: "custom", handsBySeat: FOUR_BOT_SMOKE_HANDS_BY_SEAT, expectedRevision: 0,
+  });
   assert.equal(configured.status, 200, `Test Mode fixture configuration failed: ${safeError(configured.status, configured.data)}`);
 
   const started = await post("start", { code, token });

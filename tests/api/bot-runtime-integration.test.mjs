@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
+import { runFourBotHeadless } from "./four-bot-headless-integration.mjs";
 import { baseUrl, card, query, request, quote } from "./harness.mjs";
 
 const ACTIVE_RUNTIME_STATES = new Set(["scheduled", "issued", "running", "retry_scheduled"]);
@@ -172,6 +173,23 @@ test("R01 actual local Worker start automatically delivers Queue tickets and dur
   console.log(JSON.stringify({ case: "R01", elapsedMs: Date.now() - (deadline - 9_500), phase: latest.data.phase,
     runtimeState: latest.data.runtime.state, generation: latest.data.runtime.generation,
     pendingWork: latest.data.work.pendingCount, claimedWork: latest.data.work.claimedCount }));
+});
+
+test("D64 local headless smoke reaches four turn epochs and fifteen revisions on the real Queue runtime", { timeout: 20_000 }, async () => {
+  const startedAt = Date.now();
+  const result = await runFourBotHeadless({
+    deadlineMs: 10_000,
+    onRoomCreated: ({ code, token }) => {
+      const roomId = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
+      roomsCreatedInTest.push({ code, token, roomId });
+    },
+  });
+  assert.equal(result.heroComplete, true);
+  assert.equal(result.status, "playing");
+  assert.ok(result.turnEpochs >= 4);
+  assert.ok(result.committedRevisions >= 15);
+  console.log(JSON.stringify({ case: "D64-local-headless-smoke", elapsedMs: Date.now() - startedAt,
+    turnEpochs: result.turnEpochs, committedRevisions: result.committedRevisions }));
 });
 
 test("authenticated observer counts only genuine Bot seats and completes all four Hero selections", { timeout: 40_000 }, async () => {

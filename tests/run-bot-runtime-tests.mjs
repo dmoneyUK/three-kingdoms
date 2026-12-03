@@ -42,6 +42,9 @@ const testEnv = {
   GAME_TEST_INSPECTOR_PORT: String(inspectorPort),
 };
 testEnv.GAME_TEST_BOT_FAST_PACING = "true";
+// This dedicated local shard creates multiple four-Bot rooms in one D1; the
+// regular API suite separately verifies the default hourly cap.
+testEnv.GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT = "true";
 delete testEnv.CLOUDFLARE_ENV;
 if (process.env.GAME_TEST_NAME_PATTERN) testEnv.GAME_TEST_NAME_PATTERN = process.env.GAME_TEST_NAME_PATTERN;
 const runner = spawn(process.execPath, ["tests/run-tests.mjs"], { cwd: root, env: testEnv, stdio: "inherit" });
