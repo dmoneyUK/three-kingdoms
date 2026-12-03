@@ -2,32 +2,27 @@
 
 Branch: `feature/smart-bot-player`
 Design: **AIP-D79**
-Task: **AIP-SYNC-04 — BLOCKED / MANAGER_REVIEW_REQUIRED**
-Remote baseline: `c37dd1fcf4c3b0b385af9aa7f971c3fbb83dd3b6`
-Local corrective source commit: `b1bcf9de9ccadd030def0f8df108608db1302aa4` (unpushed); current repair submissions: **0/4**.
+Task: **AIP-SYNC-04 — IN_PROGRESS**
+Pinned UX3 W1–W3 merge: `749ce4ab30b126bbdc430541393b40c07eca3529`
+Latest remote design/source baseline: `c37dd1fcf4c3b0b385af9aa7f971c3fbb83dd3b6`
+Local corrective source commits: `b1bcf9de9ccadd030def0f8df108608db1302aa4`, `9e2f7d044d6724ab198962ae68e560c3607136ca`; not yet pushed. Current correction round: **0/4 repair submissions used**.
 
-## Implemented correction
+## Sync and implementation
 
-- Added independent `local-sustained`, `hosted-integration`, and `full-match-ad-hoc` profiles. Existing callers and C07 retain the strict local four-epoch / 15-revision gate; full-match remains separate.
-- Hosted completion now requires four real Bot seats and selected heroes, canonical play, a monotonic later playing epoch, two distinct successor revisions including play-phase progress, at least 15 observed revision correlations, privacy, no hard runtime/owner/overdue failure, and a durable next obligation (or terminal state after prior full proof). The 180-second smoke limit and bounded final diagnostic read remain enforced.
-- Added H01–H09 deterministic cases, profile-selection coverage, phase/request timing, typed deadline evidence, and transition deduplication that excludes `elapsedMs` from identity while retaining the original timestamp.
-- Changed files are limited to the four D79-approved test files. No gameplay, API, Worker, AI, Scheduler, Queue, DO, configuration, UX3, or workflow source changed.
+- The pinned UX3 W3 commit `0a08e7960725988584dc740c0cfa5f8f6969ff98` is an ancestor of the branch. Merge `749ce4a` has parents AI `7fbf9a3303c958003fa47f2b47e416d307c35306` and the pinned UX3 W3 source. W1–W3 are integrated; no W4 or UX3 branch changes.
+- D79 adds independent `local-sustained`, `hosted-integration`, and `full-match-ad-hoc` profiles. C07 keeps the local four-epoch / 15-revision gate. Hosted requires four genuine Bots/heroes, canonical play, monotonic turn handoff, two changed successor revisions including play progress, 15 observed revision correlations, a durable next obligation, privacy and hard-failure checks. Deadline remains 180 seconds.
+- H01–H09, timing diagnostics and Transition dedup regression are implemented. Smoke output now reports its exact `roomCode` at creation and exact `roomId` on completion, so the specific Test Mode room can be closed after each run without guessing.
+- Source changes are limited to D79 test files. No gameplay, API, Worker, AI, Scheduler, Queue, DO, UX3, workflow or Production code changed.
 
-## Local validation
+## Validation
 
-- Observer and H01–H09 suite: **33/33 passed**.
-- Runtime integration suite: **22/22 passed**, including C01–C09 and C07’s four-epoch / 15-revision checkpoint.
-- Card scenario suite: **33/33 passed**, including R28’s >12 canonical actions.
-- Staging-workflow contract tests: **2/2 passed**; targeted ESLint, both changed integration-file `node --check` checks, and `git diff --check` passed. Runtime/card runners exercised their required local builds.
-- Separate normal-pacing local Hosted Integration Smoke: **PASS in 37,143 ms**; four heroes, private isolation true, playing epoch 1 → handoff epoch 2, 17 distinct observed revisions (13 in play phase), two successor revisions, durable next obligation; 135 observer requests, wall min/median/max **11/24/46 ms**. This is local integration evidence, not Cloudflare CPU evidence.
-- An earlier attempt inside the accelerated API harness failed `invalid_completion`; that harness forces fast test pacing. The isolated normal-pacing local Worker/D1/Queue/DO run above passed. No production runtime change was made.
+- Observer/H01–H09: **33/33 passed**; Runtime: **22/22 passed**; Card scenarios: **33/33 passed**; Staging-workflow contract: **2/2 passed**.
+- After adding exact room identity to smoke output, focused C07 passed **1/1** with a local Staging build. Targeted ESLint, changed-file syntax checks, and `git diff --check` passed.
+- Separate normal-pacing local Hosted Integration Smoke: **PASS in 37,143 ms**; epoch 1 → 2 handoff, 17 distinct observed revisions, two successor revisions, private isolation true and a durable next obligation. Observer request wall min/median/max: **11/24/46 ms**. This is local evidence, not Cloudflare CPU evidence.
+- The earlier exact Actions run `47121106347` is the pre-correction D78 run and its Hosted Smoke failed at the fixed deadline. No Actions run or Staging deployment exists yet for the corrective source SHA.
 
-## Staging safety gate and delivery state
+## Staging room and next delivery
 
-Before any new cloud run, the single D79-authorized read-only query inspected exact prior Smoke room `ce0b5a2d-0f0c-4f42-9d30-ce92542e380d` at **2026-12-03 14:34:55 UTC**: `playing`, phase `play`, epoch **21**, last activity **14:34:32 UTC**; aggregate work was **126 consumed / 18 stale**, with no pending or claimed work; action budget **144/400** and lease until **14:35:30.036 UTC**. The result was **291 rows read, 0 written, no database change**. No private payload was selected. This established that the prior room was active at the check; no later state is claimed.
-
-D79 prohibits an overlapping Hosted Smoke while the known room is active and provides no authorized room-cancellation path. The feature-branch push starts the normal deploy/Hosted Smoke workflow, so no corrective push, CI run, or redeployment was started. The previous D78 Actions run **47121106347** remains the old-baseline failure; it is not evidence for this source. Production was not deployed or modified. No further D1 reads, monitoring, wake, or cleanup action was performed. Cloudflare CPU/account usage remains **UNVERIFIED**.
-
-## Resume point
-
-Keep this task and the local correction. Manager must resolve the D79 old-room safety condition before the normal feature-branch CI/CD push can safely run. Then push this correction once, verify exact-SHA Fast/API/Browser and isolated Staging Hosted Smoke, Production `SKIPPED`, and update this handover. Do not start W4, GET-02, AI gameplay, full-match, or another task. Do not mark `PENDING_REVIEW` until the required gates pass.
+- D79’s first read-only check at 14:34:55 UTC found old room `ce0b5a2d-0f0c-4f42-9d30-ce92542e380d` playing. After the Owner authorized closing test rooms, a targeted recheck around 17:39 UTC found the exact room already `finished` (`test_room=1`, 4 Bots, 1 controller, 0 human players), with no pending/claimed work and scheduler lease 0. It had 177 consumed / 27 stale work rows and 204/400 reserved actions. That query read 5,869 rows and wrote 0; no mutation was needed. No later state is claimed.
+- Owner directed that each Staging test room be closed after its run. After each Hosted Smoke, use its emitted exact identity; if still active, close only that verified all-Bot Test Mode room, preserve history, fabricate no winner, then verify terminal status, no pending/claimed work and lease 0. Do not touch Production.
+- Next: push the complete local correction once to `feature/smart-bot-player` and inspect exact-SHA Lint/Fast, API, Browser, Staging deploy/health/Hosted Smoke and Production `SKIPPED`. On failures, diagnose and repair in scope; use up to four repair submissions in this round, checking each exact SHA. Close and verify each created Staging room after its run. Mark `PENDING_REVIEW` only when all D79 gates pass. Do not start W4 or another task.
