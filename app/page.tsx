@@ -16,6 +16,7 @@ import { LocalPlayerDock } from "./components/game/local-player-dock";
 import { Brand } from "./components/room-entry/entry-brand";
 import { LandingView } from "./components/room-entry/landing-view";
 import { Countdown, GameSystemMenu, PrivateDrawCountdown, StageSystemCluster, TraceDownloadControl } from "./components/game/game-system-controls";
+import { PrivateDrawView } from "./components/game/private-draw-view";
 import { GameRoomErrorBoundary } from "./components/game/game-room-error-boundary";
 export { Countdown } from "./components/game/game-system-controls";
 export { GameRoomErrorBoundary } from "./components/game/game-room-error-boundary";
@@ -140,7 +141,16 @@ import { normalDrawCandidateTransferIds, normalDrawPresentationBatch, normalDraw
 import { AUTOMATIC_DRAW_INITIAL_DELAY_MS, AutomaticNormalDrawController } from "./interaction/automatic-normal-draw-controller";
 import { useAutomaticResponseTimeoutRefs, useAutomaticResponseTimeouts } from "./interaction/use-automatic-response-timeouts";
 import { selectPrivateHandDockCards } from "./presentation/lifecycle/private-hand-arrival-model";
-import { usePrivateHandArrivals } from "./presentation/lifecycle/use-private-hand-arrivals";
+import {
+  privateHandTimelineEvents,
+  readSeenPrivateHandTransfers,
+  rememberPrivateHandTransfers,
+  useKnownPrivateHandCards,
+  usePrivateDrawPresentationState,
+  usePrivateHandArrivalAdapter,
+  visiblePrivateDrawArrivalReceipts,
+  withNormalDrawPresentation,
+} from "./presentation/lifecycle/use-private-draw-presentation";
 import { GROUP_SETTLEMENT_READ_MS, INTERACTION_SETTLEMENT_FADE_MS, useGroupSettlementEffects, useGroupSettlementState } from "./presentation/lifecycle/use-group-settlement";
 import { HARVEST_SETTLEMENT_READ_MS, HARVEST_SETTLEMENT_REDUCED_READ_MS, useHarvestSettlementEffects, useHarvestSettlementState } from "./presentation/lifecycle/use-harvest-settlement";
 import {
@@ -213,7 +223,6 @@ export type { DecisionPresentation } from "./interaction/console-controller";
 import { createPrecommitScopeForAction, derivePrecommitOwnerControls, type PrecommitOwnerKind } from "./local-precommit-selection";
 import { buildGroupScopePreview } from "../game/group-scope-preview";
 import { derivePublicActivityStatus, isPublicInteractionOutcomeFact, type PublicInteractionNarration } from "../game/public-activity";
-import { CardFace } from "./card-face";
 import { CardPoolPanel, type CardPoolPanelProps, type PublicCardPoolChoice, type PublicTargetPoolView, type TargetCardPoolChoice, type TargetCardPoolZone } from "./card-pool-panel";
 import { BattlefieldChoiceStage, useBattlefieldChoicePlacement } from "./battlefield-choice-stage";
 import { CardDetailsPreview, type CardDetailsContext } from "./card-details-preview";
@@ -343,54 +352,7 @@ function canonicalPublicDiscardPresentationForMaterials(
   return matched === presentation.settlement ? presentation : null;
 }
 
-type NormalDrawPresentationState = {
-  roomCode: string;
-  viewerId: string;
-  eventId: string;
-  cards: Card[];
-  transferIds: string[];
-  expiresAtWallMs: number;
-  visibleSinceMs: number | null;
-};
-type PrivateDrawPresentationState = {
-  playerId: string;
-  normalDraw: NormalDrawPresentationState | null;
-};
-type NormalDrawPresentationUpdate = NormalDrawPresentationState | null | ((current: NormalDrawPresentationState | null) => NormalDrawPresentationState | null);
-
-function withNormalDrawPresentation(state: PrivateDrawPresentationState, update: NormalDrawPresentationUpdate) {
-  const normalDraw = typeof update === "function" ? update(state.normalDraw) : update;
-  return state.normalDraw === normalDraw ? state : { ...state, normalDraw };
-}
-
 type EffectNoticeState = EffectNoticeQueueEntry;
-
-function privateHandTransferScope(roomCode: string, playerId: string) {
-  return `wtk:private-hand-arrivals:v1:${roomCode}:${playerId}`;
-}
-
-function readSeenPrivateHandTransfers(roomCode: string, playerId: string) {
-  try {
-    if (typeof window === "undefined") return new Set<string>();
-    const raw = window.sessionStorage.getItem(privateHandTransferScope(roomCode, playerId));
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    return new Set(Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === "string") : []);
-  } catch { return new Set<string>(); }
-}
-
-function rememberPrivateHandTransfers(roomCode: string, playerId: string, ids: readonly string[]) {
-  try {
-    if (typeof window === "undefined" || !ids.length) return;
-    const key = privateHandTransferScope(roomCode, playerId);
-    const existing = readSeenPrivateHandTransfers(roomCode, playerId);
-    for (const id of ids) existing.add(id);
-    window.sessionStorage.setItem(key, JSON.stringify([...existing].slice(-500)));
-  } catch { /* A blocked session store must not prevent the private Hand update. */ }
-}
-
-function privateHandTimelineEvents(timeline: readonly GameEvent[]) {
-  return timeline.flatMap((event) => event.type === "card" ? [event] : []);
-}
 
 type PublicNecromancyJudgementFrameCandidate = VerifiedNecromancyJudgementFrameProof & {
   judgementPresentation: PublicJudgementPresentation;
@@ -1356,7 +1318,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const [submittedTargetPreview, setSubmittedTargetPreview] = useState<LocalTargetPreviewSubmission | null>(null);
   const { automaticResponseTimeout, automaticRescueSkip } = useAutomaticResponseTimeoutRefs();
   const [turnNotice, setTurnNotice] = useState(""); const onActionRef = useRef(onAction);
-  const [privateDrawPresentation, setPrivateDrawPresentation] = useState<PrivateDrawPresentationState>({ playerId: room.meId, normalDraw: null });
+  const [privateDrawPresentation, setPrivateDrawPresentation] = usePrivateDrawPresentationState(room.meId);
   const normalDrawPresentation = privateDrawPresentation.normalDraw;
   const [privateStealViewerSwitchPending, setPrivateStealViewerSwitchPending] = useState(false);
   const activePrivateStealParticipantResult = room.privateStealParticipantResult?.viewerId === room.meId
@@ -1364,24 +1326,25 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     : null;
   const privateStealTransferId = activePrivateStealParticipantResult?.role === "TAKER" ? activePrivateStealParticipantResult.transferId : null;
   const privateHandEvents = useMemo(() => privateHandTimelineEvents(room.timeline).filter((event) => !privateStealTransferId || event.id !== privateStealTransferId), [privateStealTransferId, room.timeline]);
-  const knownHandCards = useRef<{ roomCode: string; baseline: ReturnType<typeof baselineHand> } | null>(null);
-  if (!knownHandCards.current || knownHandCards.current.roomCode !== room.code) {
-    knownHandCards.current = { roomCode: room.code, baseline: baselineHand(room.meId, room.myHand, privateHandEvents, {
-      now: room.serverNow ?? Date.now(),
-      seenTransferIds: readSeenPrivateHandTransfers(room.code, room.meId),
-    }) };
-  }
+  const knownHandCards = useKnownPrivateHandCards({
+    roomCode: room.code,
+    viewerId: room.meId,
+    hand: room.myHand,
+    privateHandEvents,
+    serverNow: room.serverNow,
+  });
   const {
     arrivals: privateHandArrivalReceipts,
     admit: admitPrivateHandArrivalReceipts,
     markVisible: markPrivateHandArrivalVisible,
     retireTransfers: retirePrivateHandArrivalTransfers,
-  } = usePrivateHandArrivals({
+  } = usePrivateHandArrivalAdapter({
     roomCode: room.code,
     viewerId: room.meId,
     hand: room.myHand,
+    privateHandEvents,
+    serverNow: room.serverNow,
     holdMs: UI_TIMING.privateDraw,
-    onRetire: rememberPrivateHandTransfers,
   });
   const privateDrawArrivals = useMemo(() => privateHandArrivalReceipts.filter((receipt) =>
     !(activePrivateStealParticipantResult?.role === "TAKER" && receipt.cardId === activePrivateStealParticipantResult.physicalCardId)),
@@ -3414,32 +3377,15 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       const stage = Array.from(document.querySelectorAll<HTMLElement>("[data-private-hand-arrival-stage]"))
         .find((element) => element.dataset.privateHandArrivalRoomCode === room.code
           && element.dataset.privateHandArrivalViewerId === room.meId) ?? null;
-      const stageStyle = stage ? window.getComputedStyle(stage) : null;
-      const stageVisible = Boolean(stage && stage.isConnected && stage.getClientRects().length > 0
-        && stageStyle?.display !== "none" && stageStyle?.visibility !== "hidden" && Number(stageStyle?.opacity ?? 1) > 0.01);
-      if (stageVisible && stage) {
-        const faces = [...stage.querySelectorAll<HTMLElement>(".private-draw-row > .played-card")];
-        if (faces.length !== privateDrawArrivals.length) {
-          if (frames < 120) frame = window.requestAnimationFrame(observeVisibleArrivalCards);
-          return;
-        }
-        for (const receipt of unobservedArrivals) {
-          const face = faces[privateDrawArrivals.findIndex((candidate) => candidate.transferId === receipt.transferId
-            && candidate.cardId === receipt.cardId)];
-          if (!face) continue;
-          const faceStyle = window.getComputedStyle(face);
-          const faceRect = face.getBoundingClientRect();
-          const rowRect = face.parentElement?.getBoundingClientRect();
-          const visibleLeft = Math.max(0, faceRect.left, rowRect?.left ?? faceRect.left);
-          const visibleTop = Math.max(0, faceRect.top, rowRect?.top ?? faceRect.top);
-          const visibleRight = Math.min(window.innerWidth, faceRect.right, rowRect?.right ?? faceRect.right);
-          const visibleBottom = Math.min(window.innerHeight, faceRect.bottom, rowRect?.bottom ?? faceRect.bottom);
-          const faceVisible = face.getClientRects().length > 0 && faceStyle.visibility !== "hidden"
-            && faceStyle.display !== "none" && Number(faceStyle.opacity) > 0.01
-            && visibleRight > visibleLeft && visibleBottom > visibleTop;
-          if (faceVisible) markPrivateHandArrivalVisible(receipt.transferId, receipt.cardId);
-        }
-      }
+      const visibleArrivals = stage ? visiblePrivateDrawArrivalReceipts({
+        stage,
+        arrivals: privateDrawArrivals,
+        unobservedArrivals,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        getComputedStyle: (element) => window.getComputedStyle(element),
+      }) : null;
+      for (const receipt of visibleArrivals ?? []) markPrivateHandArrivalVisible(receipt.transferId, receipt.cardId);
       if (frames < 120) frame = window.requestAnimationFrame(observeVisibleArrivalCards);
     };
     frame = window.requestAnimationFrame(observeVisibleArrivalCards);
@@ -6840,17 +6786,15 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
           && <div key={effectNotice.eventId} className={`effect-notice${effectNotice.exiting ? " is-exiting" : ""}`} role="status" aria-live="polite" aria-atomic="true" data-effect-notice-event-id={effectNotice.eventId} data-diao-chan-beauty-root-event-id={effectNotice.beautyRootEventId} data-diao-chan-beauty-source-id={effectNotice.beautySourceId} data-diao-chan-beauty-proof-event-id={effectNotice.beautyProofEventId} data-diao-chan-beauty-phase={effectNotice.beautyPhase}><span>{effectNotice.heading}</span><b>{effectNotice.message}</b></div>}
       </div>
       {turnNotice && !borrowedSwordContinuationConsole && <div className="turn-notice" role="status"><span>TURN BEGINS</span><b>{turnNotice}</b></div>}
-      {privateDrawVisible && <div className="played-card-stage private-draw-stage" role="status" data-normal-draw-event-id={normalDrawStageEventIdValue}
-        data-private-hand-arrival-stage={!normalDrawVisible && privateDrawArrivals.length > 0 ? "true" : undefined}
-        data-private-hand-arrival-room-code={!normalDrawVisible && privateDrawArrivals.length > 0 ? room.code : undefined}
-        data-private-hand-arrival-viewer-id={!normalDrawVisible && privateDrawArrivals.length > 0 ? room.meId : undefined}
-        data-private-hand-arrival-card-count={!normalDrawVisible && privateDrawArrivals.length > 0 ? privateDrawArrivals.length : undefined}>
-        <div className="private-draw-content"><div className="private-draw-row" role="region" aria-label="Private drawn cards; scroll horizontally to view all" tabIndex={visiblePrivateDrawCards.length > 3 ? 0 : undefined}>
-          {normalDrawVisible
-            ? visiblePrivateDrawCards.map((drawn) => <CardFace card={drawn} key={drawn.id} />)
-            : privateDrawArrivals.map((arrival) => <CardFace card={arrival.card} key={arrival.transferId} />)}
-        </div></div>
-      </div>}
+      <PrivateDrawView
+        visible={privateDrawVisible}
+        normalDrawVisible={normalDrawVisible}
+        normalDrawEventId={normalDrawStageEventIdValue}
+        roomCode={room.code}
+        viewerId={room.meId}
+        normalDrawCards={visiblePrivateDrawCards}
+        genericArrivals={privateDrawArrivals.map(({ transferId, card }) => ({ transferId, card }))}
+      />
       {privateDistribution && !presentationBusy && <PrivateCardDistributionDialog key={room.actionRevision} cards={privateDistribution.cards} players={room.players.filter((player) => privateDistribution.eligibleRecipientIds.includes(player.id) && player.alive)} disabled={busy} error={error} onSubmit={(assignments) => onAction("trigger", { providerId: "private_card_distribution", assignments })} />}
       {privateDeckReorder && <PrivateDeckReorderDialog key={room.actionRevision} cards={privateDeckReorder.cards} minTop={privateDeckReorder.minTop} maxTop={privateDeckReorder.maxTop} disabled={busy} error={error} onCardDetails={(card, trigger) => openCardDetails(card, "private-deck-reorder", trigger)} onSubmit={(topCardIds, bottomCardIds) => onAction("trigger", { providerId: "private_deck_reorder", topCardIds, bottomCardIds })} />}
       {activeJudgementRevealRoute && activeEvent?.type === "card" && <PublicJudgementOriginalReveal event={activeEvent} route={activeJudgementRevealRoute} />}

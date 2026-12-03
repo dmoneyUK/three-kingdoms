@@ -9,6 +9,7 @@ const fastTests = [
   "tests/test-hand-presets.test.mjs",
   "tests/private-hand.test.mjs",
   "tests/private-hand-arrival-lifecycle.test.mjs",
+  "tests/ux3-private-draw-composition.test.mjs",
   "tests/normal-draw-decision.test.mjs",
   "tests/ux3-automatic-command-lifecycle.test.mjs",
   "tests/game-messages.test.mjs",
