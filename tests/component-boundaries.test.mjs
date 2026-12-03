@@ -30,6 +30,10 @@ const publicActionProjection = read("../app/presentation/projection/public-actio
 const publicStageModel = read("../app/presentation/projection/public-stage-model.ts");
 const consoleController = read("../app/interaction/console-controller.ts");
 const consoleView = read("../app/components/game/console-view.tsx");
+const systemControls = read("../app/components/game/game-system-controls.tsx");
+const gameErrorBoundary = read("../app/components/game/game-room-error-boundary.tsx");
+const paceDiagnostics = read("../app/presentation/diagnostics/pace-journey-diagnostics.ts");
+const publicPresentationTrace = read("../app/presentation/diagnostics/use-public-presentation-trace.ts");
 
 test("FE06 leaf components have one extracted definition and no page dependency", () => {
   assert.match(opponent, /export function OpponentPlayerCard\b/);
@@ -289,12 +293,46 @@ test("FE-18E2 Console view owns only explicit presentation and action slots", ()
     "the extracted view has no hook, network or command owner");
   assert.match(consoleView, /ref=\{endTurnRef\}/, "End retains its externally owned focus ref");
   assert.match(page, /<ConsoleGuidance[\s\S]*?systemMenu=\{<GameSystemMenu/,
-    "GameSystemMenu stays in GameRoom and enters through the explicit guidance slot");
+    "GameRoom composes the extracted system menu through the explicit guidance slot");
   assert.match(page, /<ConsoleActionExtras\s+inlineChoices=\{consoleInlineChoiceControls\}[\s\S]*?serpentSpear=\{consoleSerpentSpearControl\}/);
   assert.match(page, /<ConsoleActionSlots\s+borrowedSwordCancel=\{consoleActionSlotControls\.borrowedSwordCancel\}[\s\S]*?endTurn=\{consoleActionSlotControls\.endTurn\}/,
     "each action control is passed through a named, typed prop");
   assert.match(page, /nextOperationGateReaderRef\.current\("end_turn", nextOperationCommitExpectation\)/,
     "End keeps its click-time PACE gate in GameRoom");
+});
+
+test("FE-18G3A system diagnostics have narrow component, PACE and DOM-trace owners", () => {
+  for (const name of ["Countdown", "PrivateDrawCountdown", "TraceDownloadControl", "GameSystemMenu", "StageSystemCluster"]) {
+    assert.match(systemControls, new RegExp(`export function ${name}\\b`), `${name} has one system-controls owner`);
+    assert.doesNotMatch(page, new RegExp(`(?:export )?function ${name}\\b`), `${name} is not duplicated in page.tsx`);
+  }
+  assert.match(systemControls, /durationMs=\{durationMs\}/,
+    "PrivateDrawCountdown receives the existing cadence as an explicit primitive");
+  assert.match(page, /<PrivateDrawCountdown[\s\S]*?durationMs=\{UI_TIMING\.privateDraw\}/,
+    "GameRoom retains the canonical private draw cadence");
+  assert.match(page, /export \{ Countdown \} from "\.\/components\/game\/game-system-controls"/);
+  assert.match(page, /export \{ GameRoomErrorBoundary \} from "\.\/components\/game\/game-room-error-boundary"/);
+  assert.match(gameErrorBoundary, /export class GameRoomErrorBoundary/);
+  assert.match(gameErrorBoundary, /TraceDownloadControl/);
+  for (const source of [systemControls, gameErrorBoundary, paceDiagnostics, publicPresentationTrace]) {
+    assert.doesNotMatch(source, /from ["'][^"']*page(?:\.tsx)?["']/,
+      "the diagnostic leaf modules do not depend on the page composition");
+  }
+  assert.match(paceDiagnostics, /export function derivePaceJourneyDiagnostics/);
+  assert.doesNotMatch(paceDiagnostics, /deriveNextOperationCommitGate|commitNextOperationIfReady|fetch\s*\(/,
+    "PACE trace derivation stays observational and cannot authorize or submit actions");
+  assert.match(page, /deriveNextOperationCommitGate\(/,
+    "the existing PACE gate remains in GameRoom");
+  assert.match(page, /const publicRootTraceLastSampleRef = usePublicPresentationTraceSampleRef\(\)/,
+    "the sample ref remains at its original early hook slot");
+  assert.match(page, /usePublicPresentationTrace\(attackDodgeTraceSnapshotJson, room\.code, publicRootTraceLastSampleRef\)/,
+    "the original late trace effect receives only its serialized snapshot, room code and original ref");
+  assert.match(publicPresentationTrace, /window\.setInterval\(measureDom, 500\)/);
+  assert.match(publicPresentationTrace, /const trackedSelector = \[/,
+    "the DOM trace keeps its selector allowlist");
+  assert.match(publicPresentationTrace, /kind: "hand-rail-bounds-only"/,
+    "Hand diagnostics remain bounds-only");
+  assert.match(publicPresentationTrace, /JSON\.parse\(snapshotJson\)/);
 });
 
 test("FE18B1 hero skill proofs have one pure module owner", () => {

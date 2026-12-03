@@ -14,6 +14,7 @@ import { BUILD_SHA } from "../app/build-info.ts";
 
 const card = (id, kind = "Attack") => ({ id, kind, suit: "♠", rank: "A" });
 const gameRoomSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const gameSystemControlsSource = readFileSync(new URL("../app/components/game/game-system-controls.tsx", import.meta.url), "utf8");
 const heroSelectionSource = readFileSync(new URL("../app/components/room-entry/hero-selection.tsx", import.meta.url), "utf8");
 const heroDetailsSource = readFileSync(new URL("../app/components/room-entry/hero-details.tsx", import.meta.url), "utf8");
 const consoleViewSource = readFileSync(new URL("../app/components/game/console-view.tsx", import.meta.url), "utf8");
@@ -51,7 +52,7 @@ function assertNoTransientBusyGuidance(html) {
 
 test("game messages start minimized while retaining the fold control", () => {
   assert.match(gameRoomSource, /const \[messagesCollapsed, setMessagesCollapsed\] = useState\(true\)/);
-  assert.match(gameRoomSource, /aria-label=\{messagesCollapsed \? "Expand game messages" : "Collapse game messages"\}/);
+  assert.match(gameSystemControlsSource, /aria-label=\{messagesCollapsed \? "Expand game messages" : "Collapse game messages"\}/);
 });
 
 test("shared card-pool footer uses same-sized semantic Skip and Confirm actions", () => {
