@@ -115,6 +115,18 @@ import { selectPrivateHandDockCards } from "./presentation/lifecycle/private-han
 import { usePrivateHandArrivals } from "./presentation/lifecycle/use-private-hand-arrivals";
 import { GROUP_SETTLEMENT_READ_MS, INTERACTION_SETTLEMENT_FADE_MS, useGroupSettlementEffects, useGroupSettlementState } from "./presentation/lifecycle/use-group-settlement";
 import { HARVEST_SETTLEMENT_READ_MS, HARVEST_SETTLEMENT_REDUCED_READ_MS, useHarvestSettlementEffects, useHarvestSettlementState } from "./presentation/lifecycle/use-harvest-settlement";
+import {
+  PUBLIC_TARGET_CARD_SETTLEMENT_READ_MS,
+  useAcquisitionSettlementFade,
+  useDismantleSettlementFade,
+  usePrivateStealSettlementReactivation,
+  useRetaliationSettlementJourneyReadiness,
+  useTargetCardSettlementRetirement,
+  useTargetCardSettlementState,
+  useTargetCardSettlementVisibleRead,
+  type ActiveCardAcquisitionSettlementState,
+  type TargetCardSettlementOutcome,
+} from "./presentation/lifecycle/use-target-card-settlement";
 import { mergeEffectNoticeQueue, type EffectNoticeQueueEntry } from "./effect-notice-queue.js";
 import { getResponseOptions } from "../game/responses";
 import { HEROES } from "../game/heroes";
@@ -164,7 +176,7 @@ import { PublicJudgementCardTransition, PublicJudgementOriginalReveal } from "./
 import { PublicDiscardCardTransition } from "./components/game/zones/discard-transition-view";
 import { PublicHandRevealCardTransition } from "./components/game/zones/hand-reveal-transition-view";
 import { CardAcquisitionSettlementResultLayer, PublicSettlementCardResult } from "./components/game/zones/card-acquisition-result-view";
-import { privateStealParticipantScope, privateStealResultWasSeen } from "./presentation/lifecycle/private-acquisition-seen";
+import { privateStealParticipantScope } from "./presentation/lifecycle/private-acquisition-seen";
 import type { CardAcquisitionSettlementCandidate } from "./presentation/projection/acquisition-types";
 import { publicPlayCardFaceReferenceForFact } from "./presentation/projection/public-play-card-reference";
 import {
@@ -821,17 +833,6 @@ function publicJudgementPresentationForGameRoom(room: Room, cursor: { id: string
   );
 }
 
-type ActiveCardAcquisitionSettlementState = {
-  eventId: string;
-  roomCode: string;
-  rootEventId: string;
-  actionRevision: string | null;
-  privateResultScope?: string;
-  exiting: boolean;
-  journeySettled: boolean;
-  h4VisibleSinceMs: number | null;
-};
-
 function retaliationSettlementH4IsActive(
   candidate: CardAcquisitionSettlementCandidate | null,
   active: ActiveCardAcquisitionSettlementState | null,
@@ -846,7 +847,6 @@ function retaliationSettlementH4IsActive(
     && (h4Owner.owner === "PublicInteractionAnnouncementLayer" || h4Owner.owner === "PublicCardDisplay"));
 }
 
-type TargetCardSettlementOutcome = "DISMANTLE_RESOLVED" | "STEAL_RESOLVED" | "RETALIATION_RESOLVED";
 function targetCardSettlementPresentation<TD, TS>(
   retaliationH4Active: boolean,
   displayAction: PublicCardDisplayAction | null,
@@ -1034,7 +1034,7 @@ const UI_TIMING = {
   interactionSettlementReduced: HARVEST_SETTLEMENT_REDUCED_READ_MS,
   // The selected-card result and its settlement copy need three full seconds
   // of actual visible reading time, independent of polling and reduced motion.
-  publicTargetCardSettlementRead: 3_000,
+  publicTargetCardSettlementRead: PUBLIC_TARGET_CARD_SETTLEMENT_READ_MS,
   // Group outcomes are public to every seat; keep the shared result visible
   // across the active-game polling interval so remote viewers can read it.
   groupSettlementRead: GROUP_SETTLEMENT_READ_MS,
@@ -2585,20 +2585,15 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const pendingGroupSettlementEventIds = useRef(new Set<string>());
   const seenDiaoChanNoticeEventIds = useRef(new Set((room.presentationSnapshot?.diaoChanSkillNotices ?? []).map((notice) => notice.eventId)));
   const [activeSkillEffectSettlement, setActiveSkillEffectSettlement] = useState<{ eventId: string; exiting: boolean } | null>(null);
-  const [activeDismantleSettlement, setActiveDismantleSettlement] = useState<{
-    eventId: string;
-    roomCode: string;
-    rootEventId: string;
-    actionRevision: string | null;
-    turnSeat: number;
-    sourceSeat: number;
-    publicSequence: number;
-    exiting: boolean;
-    journeySettled: boolean;
-    h4VisibleSinceMs: number | null;
-  } | null>(null);
-  const retiredDismantleSettlementIds = useRef(new Set<string>());
-  const [activeStealSettlement, setActiveStealSettlement] = useState<ActiveCardAcquisitionSettlementState | null>(null);
+  const {
+    activeDismantleSettlement,
+    setActiveDismantleSettlement,
+    retiredDismantleSettlementIds,
+    activeStealSettlement,
+    setActiveStealSettlement,
+    setActiveDismantleSettlementRef,
+    setActiveStealSettlementRef,
+  } = useTargetCardSettlementState();
   const [activeAttackHitSettlement, setActiveAttackHitSettlement] = useState<{ eventId: string; exiting: boolean; firstRenderedAt: number | null; lifecycle: AttackHitSettlementHoldIdentity } | null>(null);
   const [activeGroupSettlement, setActiveGroupSettlement] = useGroupSettlementState();
   const setActiveGroupSettlementRef = useRef(setActiveGroupSettlement);
@@ -5440,72 +5435,18 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const currentPrivateStealSettlementScope = privateStealSettlementParticipant
     ? privateStealParticipantScope(privateStealSettlementParticipant)
     : null;
-  useEffect(() => {
-    const result = activePrivateStealParticipantResult;
-    if (privateStealViewerSwitchPending || !result || result.viewerId !== room.meId || result.roomCode !== room.code
-      || (room.serverNow ?? Date.now()) > result.eligibleUntil
-      || result.role === "TAKER" && (room.meId !== result.sourceId || !result.transferId)
-      || result.role === "FORMER_OWNER" && room.meId !== result.targetId
-      || privateStealResultWasSeen(privateStealParticipantScope(result))) return;
-    const settlements = room.presentationV2?.cardAcquisitionSettlements.filter((candidate) => candidate.eventId === result.settlementEventId) ?? [];
-    const settlement = settlements.length === 1 ? settlements[0] : null;
-    const rootEvents = room.timeline.filter((event) => event.id === result.rootEventId);
-    const settlementEvents = room.timeline.filter((event) => event.id === result.settlementEventId);
-    const rootEvent = rootEvents.length === 1 ? rootEvents[0] : null;
-    const settlementEvent = settlementEvents.length === 1 ? settlementEvents[0] : null;
-    if (!settlement || settlement.semantics !== "PROVEN"
-      || settlement.outcome !== (settlement.acquisitionKind === "RETALIATION" ? "RETALIATION_RESOLVED" : "STEAL_RESOLVED")
-      || (result.acquisitionKind ?? "STEAL") !== settlement.acquisitionKind
-      || settlement.sourceZone !== "hand" || settlement.rootEventId !== result.rootEventId
-      || settlement.rootResolutionId !== result.rootResolutionId || settlement.sourceId !== result.sourceId
-      || settlement.targetId !== result.targetId || settlement.affectedCardFace
-      || !rootEvent || rootEvent.presentation === false || typeof rootEvent.privateToPlayerId === "string"
-      || rootEvent.resolutionId !== result.rootResolutionId
-      || settlementEvent?.type !== "message" || settlementEvent.finalResult !== true
-      || settlementEvent.presentation === false || typeof settlementEvent.privateToPlayerId === "string") return;
-    if (settlement.acquisitionKind === "STEAL") {
-      if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.card.kind !== "Steal"
-        || settlementEvent.publicStealSettlement?.semantics !== "PROVEN"
-        || settlementEvent.publicStealSettlement.rootEventId !== result.rootEventId
-        || settlementEvent.publicStealSettlement.rootResolutionId !== result.rootResolutionId
-        || settlementEvent.publicStealSettlement.sourceId !== result.sourceId
-        || settlementEvent.publicStealSettlement.targetId !== result.targetId
-        || settlementEvent.publicStealSettlement.sourceZone !== "hand") return;
-    } else {
-      const proof = settlementEvent.publicCardAcquisitionSettlement;
-      if (proof?.semantics !== "PROVEN" || proof.acquisitionKind !== "RETALIATION"
-        || proof.rootEventId !== result.rootEventId || proof.rootResolutionId !== result.rootResolutionId
-        || proof.sourceId !== result.sourceId || proof.targetId !== result.targetId || proof.sourceZone !== "hand"
-        || proof.affectedCardFace !== undefined) return;
-    }
-    setActiveStealSettlement((current) => {
-      const privateResultScope = privateStealParticipantScope(result);
-      if (current?.eventId === result.settlementEventId && !current.exiting) {
-        if (current.roomCode !== room.code || current.rootEventId !== result.rootEventId
-          || current.actionRevision !== (room.actionRevision ?? null)) return current;
-        const journeySettled = settlement.acquisitionKind === "STEAL" || current.journeySettled;
-        if (current.privateResultScope === privateResultScope && current.journeySettled === journeySettled) return current;
-        return {
-          ...current,
-          privateResultScope,
-          journeySettled,
-          h4VisibleSinceMs: current.privateResultScope === privateResultScope ? current.h4VisibleSinceMs : null,
-        };
-      }
-      return {
-        eventId: result.settlementEventId,
-        roomCode: result.roomCode,
-        rootEventId: result.rootEventId,
-        actionRevision: room.actionRevision ?? null,
-        privateResultScope,
-        exiting: false,
-        journeySettled: settlement.acquisitionKind === "STEAL",
-        h4VisibleSinceMs: null,
-      };
-    });
-  }, [activePrivateStealParticipantResult, privateStealViewerSwitchPending, room.actionRevision, room.code, room.meId,
-    room.presentationV2?.cardAcquisitionSettlements, room.serverNow, room.timeline,
-    stealSettlementCandidate?.action.eventId, stealSettlementCandidate?.journeySettled]);
+  usePrivateStealSettlementReactivation({
+    activePrivateStealParticipantResult,
+    privateStealViewerSwitchPending,
+    roomCode: room.code,
+    viewerId: room.meId,
+    actionRevision: room.actionRevision,
+    serverNow: room.serverNow,
+    cardAcquisitionSettlements: room.presentationV2?.cardAcquisitionSettlements,
+    timeline: room.timeline,
+    stealSettlementCandidate,
+    setActiveStealSettlementRef,
+  });
   const attackHitSettlementRetirementReason = activeAttackHitSettlement
     ? attackHitSettlementSupersessionReason(activeAttackHitSettlement.lifecycle, {
       roomCode: room.code,
@@ -6735,32 +6676,14 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const retaliationSettlementH4Active = retaliationSettlementH4IsActive(
     stealSettlementCandidate, activeStealSettlement, activeStealSettlementMustHide, publicInteractionNarration, publicH4Owner,
   );
-  useEffect(() => {
-    const settlement = stealSettlementCandidate?.action;
-    const active = activeStealSettlement;
-    if (settlement?.acquisitionKind !== "RETALIATION" || !active || active.eventId !== settlement.eventId
-      || active.journeySettled || activeStealSettlementMustHide || !retaliationSettlementH4Active) return;
-    const trySettle = () => {
-      const copy = [...document.querySelectorAll<HTMLElement>("[data-public-h4-event-id]")]
-        .find((element) => element.dataset.publicH4EventId === settlement.eventId
-          && element.dataset.publicCardAnnouncementDelivery === "VISIBLE"
-          && element.dataset.publicH4Owner === publicH4Owner?.owner);
-      if (copy) {
-        setActiveStealSettlement((current) => current?.eventId === settlement.eventId && !current.journeySettled
-          ? { ...current, journeySettled: true }
-          : current);
-      }
-    };
-    const observer = new MutationObserver(trySettle);
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true,
-      attributeFilter: ["data-public-card-announcement-delivery", "data-public-h4-owner", "style", "class"] });
-    trySettle();
-    return () => {
-      observer.disconnect();
-    };
-  }, [activeStealSettlement?.eventId, activeStealSettlement?.journeySettled, activeStealSettlementMustHide,
-    publicH4Owner?.owner, retaliationSettlementH4Active, stealSettlementCandidate?.action.eventId,
-    stealSettlementCandidate?.action.acquisitionKind]);
+  useRetaliationSettlementJourneyReadiness({
+    activeStealSettlement,
+    activeStealSettlementMustHide,
+    retaliationSettlementH4Active,
+    publicH4Owner,
+    stealSettlementCandidate,
+    setActiveStealSettlementRef,
+  });
   const publicCardJourneyEventIds = publicCardDisplayAction?.motion?.type === "zone-transition"
     ? [publicCardDisplayAction.rootEventId]
     : publicCardDisplayAction?.motion?.type === "attack-dodge"
@@ -7226,176 +7149,49 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const activeTargetCardSettlementExiting = Boolean(activeTargetCardSettlement?.eventId === activeTargetCardSettlementEventId
     && activeTargetCardSettlement.exiting);
   const activeDismantleSettlementEventKey = activeDismantleSettlement?.eventId ?? null;
-  useEffect(() => {
-    const liveRootEventId = clientPresentation.rootAction?.rootEventId;
-    if (activeDismantleSettlement && activeDismantleSettlementRetirementReason) {
-      retiredDismantleSettlementIds.current.add(publicDismantleSettlementRetirementKey(activeDismantleSettlement));
-      setActiveDismantleSettlement((current) => current?.eventId === activeDismantleSettlement.eventId
-        && current.roomCode === activeDismantleSettlement.roomCode ? null : current);
-    }
-
-    if (!activeStealSettlement) return;
-    const currentScope = currentPrivateStealSettlementScope;
-    const canReplaceViewerOwner = Boolean(activeStealSettlement.privateResultScope && currentScope
-      && currentScope !== activeStealSettlement.privateResultScope && !privateStealViewerSwitchPending
-      && !privateStealResultWasSeen(currentScope));
-    const privateOwnerWasRevoked = Boolean(activeStealSettlement.privateResultScope
-      && currentScope !== activeStealSettlement.privateResultScope
-      && !privateStealViewerSwitchPending && !canReplaceViewerOwner);
-    const rootWasSuperseded = Boolean(liveRootEventId && liveRootEventId !== activeStealSettlement.rootEventId);
-    const shouldRetire = activeStealSettlement.roomCode !== room.code
-      || activeStealSettlement.actionRevision !== (room.actionRevision ?? null)
-      || activeStealSettlementHasNewerH4Owner || activeStealSettlementHasNewerDiscardTransition
-      || rootWasSuperseded || privateOwnerWasRevoked;
-    if (shouldRetire) {
-      setActiveStealSettlement((current) => current?.eventId === activeStealSettlement.eventId ? null : current);
-    }
-  }, [activeDismantleSettlement, activeDismantleSettlementEventKey, activeDismantleSettlementRetirementReason, activeStealSettlement,
-    activeStealSettlementHasNewerH4Owner, activeStealSettlementHasNewerDiscardTransition,
-    clientPresentation.rootAction?.rootEventId, currentPrivateStealSettlementScope,
-    privateStealViewerSwitchPending, room.actionRevision, room.code]);
-  useEffect(() => {
-    if (!activeTargetCardSettlementEventId || !activeTargetCardSettlementJourneySettled
-      || activeTargetCardSettlementOutcome !== "RETALIATION_RESOLVED" && !publicCardDisplayReady
-      || activeTargetCardSettlementOutcome === "RETALIATION_RESOLVED" && !retaliationSettlementH4Active
-      || activeTargetCardSettlementExiting
-      || activeTargetCardSettlement?.roomCode !== room.code
-      || activeTargetCardSettlementOutcome === "STEAL_RESOLVED" && activeStealSettlementMustHide) return;
-    const eventId = activeTargetCardSettlementEventId;
-    const outcome = activeTargetCardSettlementOutcome;
-    let visibleSinceMs = activeTargetCardSettlement.h4VisibleSinceMs;
-    let visibleFrames = visibleSinceMs === null ? 0 : 2;
-    let unreadableSinceMs: number | null = null;
-    let frameId = 0;
-    const updateVisibleSince = (next: number | null) => {
-      if (outcome === "DISMANTLE_RESOLVED") {
-        setActiveDismantleSettlement((current) => current?.eventId === eventId && current.h4VisibleSinceMs !== next
-          ? { ...current, h4VisibleSinceMs: next }
-          : current);
-      } else {
-        setActiveStealSettlement((current) => current?.eventId === eventId && current.h4VisibleSinceMs !== next
-          ? { ...current, h4VisibleSinceMs: next }
-          : current);
-      }
-    };
-    const resetVisibleReadWhenHidden = () => {
-      if (document.visibilityState === "visible") return;
-      visibleSinceMs = null;
-      visibleFrames = 0;
-      unreadableSinceMs = null;
-      updateVisibleSince(null);
-    };
-    const isVisibleInViewport = (element: HTMLElement | null | undefined) => {
-      if (!element || !element.isConnected || document.visibilityState !== "visible") return false;
-      const rect = element.getBoundingClientRect();
-      const style = window.getComputedStyle(element);
-      if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) <= 0.01
-        || rect.width <= 0 || rect.height <= 0 || rect.left < 0 || rect.top < 0
-        || rect.right > window.innerWidth || rect.bottom > window.innerHeight) return false;
-      for (let parent = element.parentElement; parent; parent = parent.parentElement) {
-        const parentStyle = window.getComputedStyle(parent);
-        if (parentStyle.display === "none" || parentStyle.visibility === "hidden" || Number(parentStyle.opacity) <= 0.01) return false;
-        if (parent.matches('[data-public-card-display="true"]')) break;
-      }
-      return true;
-    };
-    const hasReadableH4 = () => {
-      const display = outcome === "RETALIATION_RESOLVED" ? null : [...document.querySelectorAll<HTMLElement>('[data-public-card-display="true"]')]
-        .find((element) => element.dataset.publicCardSettlementEventId === eventId
-          && element.dataset.publicCardSettlementOutcome === outcome
-          && element.dataset.publicCardReady === "true");
-      const copy = outcome === "RETALIATION_RESOLVED"
-        ? [...document.querySelectorAll<HTMLElement>("[data-public-h4-event-id]")]
-          .find((element) => element.dataset.publicH4EventId === eventId
-            && element.dataset.publicH4Owner === publicH4Owner?.owner)
-        : display?.querySelector<HTMLElement>('[data-public-card-announcement="true"]');
-      if (outcome === "RETALIATION_RESOLVED") {
-        if (!retaliationSettlementH4Active || !copy || copy.dataset.publicCardAnnouncementDelivery !== "VISIBLE"
-          || copy.getAttribute("aria-label") !== publicInteractionNarration?.accessibleLabel
-          || !isVisibleInViewport(copy)) return false;
-      } else if (!display || !copy || copy.dataset.publicCardResult !== outcome
-        || copy.dataset.publicCardAnnouncementDelivery !== "VISIBLE" || !isVisibleInViewport(copy)) return false;
-      const concealedHandSteal = (outcome === "STEAL_RESOLVED" || outcome === "RETALIATION_RESOLVED")
-        && stealSettlementCandidate?.action.eventId === eventId
-        && stealSettlementCandidate.action.sourceZone === "hand";
-      if (concealedHandSteal || outcome === "RETALIATION_RESOLVED") {
-        const resultCard = [...document.querySelectorAll<HTMLElement>("[data-public-result-event-id]")]
-          .find((element) => element.dataset.publicResultEventId === eventId);
-        if (!resultCard || resultCard.dataset.publicResultLayout !== "placed" || !isVisibleInViewport(resultCard)) return false;
-      }
-      const copyRect = copy.getBoundingClientRect();
-      const blockingOverlay = [...document.querySelectorAll<HTMLElement>(
-        ".public-activity-chip, .visible-countdown, .opponent-inspection-floating-shell, .card-details-panel, .hero-details-panel, .card-pool-target-stage",
-      )].some((overlay) => {
-        const rect = overlay.getBoundingClientRect();
-        const style = window.getComputedStyle(overlay);
-        if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) <= 0.01 || rect.width <= 0 || rect.height <= 0) return false;
-        return copyRect.left < rect.right && copyRect.right > rect.left
-          && copyRect.top < rect.bottom && copyRect.bottom > rect.top;
-      });
-      return !blockingOverlay;
-    };
-    const sampleVisibleRead = (now: number) => {
-      if (!hasReadableH4()) {
-        if (visibleSinceMs !== null && unreadableSinceMs === null) unreadableSinceMs = now;
-        frameId = window.requestAnimationFrame(sampleVisibleRead);
-        return;
-      }
-      if (visibleSinceMs !== null && unreadableSinceMs !== null) {
-        visibleSinceMs += now - unreadableSinceMs;
-        unreadableSinceMs = null;
-        updateVisibleSince(visibleSinceMs);
-      }
-      visibleFrames += 1;
-      if (visibleSinceMs === null && visibleFrames >= 2) {
-        visibleSinceMs = now;
-        updateVisibleSince(now);
-      }
-      const turnReady = room.status === "playing" && publicActivityStatus.kind === "turn";
-      const concealedHandSteal = (outcome === "STEAL_RESOLVED" || outcome === "RETALIATION_RESOLVED")
-        && stealSettlementCandidate?.action.eventId === eventId
-        && stealSettlementCandidate.action.sourceZone === "hand";
-      const requiredReadMs = outcome === "DISMANTLE_RESOLVED" || concealedHandSteal || outcome === "RETALIATION_RESOLVED"
-        ? UI_TIMING.publicTargetCardSettlementRead
-        : turnReady ? 2_000 : UI_TIMING.publicTargetCardSettlementRead;
-      if (visibleSinceMs !== null && now - visibleSinceMs >= requiredReadMs) {
-        if (outcome === "DISMANTLE_RESOLVED") {
-          setActiveDismantleSettlement((current) => current?.eventId === eventId ? { ...current, exiting: true } : current);
-        } else {
-          setActiveStealSettlement((current) => current?.eventId === eventId ? { ...current, exiting: true } : current);
-        }
-        return;
-      }
-      frameId = window.requestAnimationFrame(sampleVisibleRead);
-    };
-    document.addEventListener("visibilitychange", resetVisibleReadWhenHidden);
-    frameId = window.requestAnimationFrame(sampleVisibleRead);
-    return () => {
-      document.removeEventListener("visibilitychange", resetVisibleReadWhenHidden);
-      window.cancelAnimationFrame(frameId);
-    };
-  }, [activeTargetCardSettlement?.eventId, activeTargetCardSettlement?.exiting, activeTargetCardSettlement?.journeySettled,
-    activeTargetCardSettlement?.h4VisibleSinceMs, activeTargetCardSettlement?.roomCode,
-    activeTargetCardSettlementEventId, activeTargetCardSettlementExiting, activeTargetCardSettlementJourneySettled,
-    activeTargetCardSettlementOutcome, activeStealSettlementMustHide, publicActivityStatus.kind, publicCardDisplayReady,
-    publicH4Owner?.owner, retaliationSettlementH4Active, room.code, room.status,
-    stealSettlementCandidate?.action.eventId, stealSettlementCandidate?.action.sourceZone]);
-  useEffect(() => {
-    if (!activeDismantleSettlement?.exiting) return;
-    const eventId = activeDismantleSettlement.eventId;
-    const identity = activeDismantleSettlement;
-    const timer = window.setTimeout(() => {
-      retiredDismantleSettlementIds.current.add(publicDismantleSettlementRetirementKey(identity));
-      setActiveDismantleSettlement((current) => current?.eventId === eventId && current.roomCode === identity.roomCode ? null : current);
-    }, UI_TIMING.interactionSettlementFade);
-    return () => window.clearTimeout(timer);
-  }, [activeDismantleSettlement?.eventId, activeDismantleSettlement?.exiting]);
-  useEffect(() => {
-    if (!activeStealSettlement?.exiting) return;
-    const eventId = activeStealSettlement.eventId;
-    const timer = window.setTimeout(() => setActiveStealSettlement((current) => current?.eventId === eventId ? null : current), UI_TIMING.interactionSettlementFade);
-    return () => window.clearTimeout(timer);
-  }, [activeStealSettlement?.eventId, activeStealSettlement?.exiting]);
+  useTargetCardSettlementRetirement({
+    activeDismantleSettlement,
+    activeDismantleSettlementEventKey,
+    activeDismantleSettlementRetirementReason,
+    retiredDismantleSettlementIds,
+    activeStealSettlement,
+    currentPrivateStealSettlementScope,
+    privateStealViewerSwitchPending,
+    activeStealSettlementHasNewerH4Owner,
+    activeStealSettlementHasNewerDiscardTransition,
+    clientRootEventId: clientPresentation.rootAction?.rootEventId,
+    actionRevision: room.actionRevision,
+    roomCode: room.code,
+    setActiveDismantleSettlementRef,
+    setActiveStealSettlementRef,
+  });
+  useTargetCardSettlementVisibleRead({
+    activeTargetCardSettlement,
+    activeTargetCardSettlementEventId,
+    activeTargetCardSettlementJourneySettled,
+    activeTargetCardSettlementExiting,
+    activeTargetCardSettlementOutcome,
+    activeStealSettlementMustHide,
+    publicActivityKind: publicActivityStatus.kind,
+    publicCardDisplayReady,
+    publicH4Owner,
+    retaliationSettlementH4Active,
+    roomCode: room.code,
+    roomStatus: room.status,
+    stealSettlementCandidate,
+    publicInteractionAccessibleLabel: publicInteractionNarration?.accessibleLabel,
+    setActiveDismantleSettlementRef,
+    setActiveStealSettlementRef,
+  });
+  useDismantleSettlementFade({
+    activeDismantleSettlement,
+    retiredDismantleSettlementIds,
+    setActiveDismantleSettlementRef,
+  });
+  useAcquisitionSettlementFade({
+    activeStealSettlement,
+    setActiveStealSettlementRef,
+  });
   const activeAttackHitSettlementEventId = publicCardDisplayAction?.settlement?.outcome === "ATTACK_DAMAGE_APPLIED"
     ? publicCardDisplayAction.settlement.eventId
     : null;

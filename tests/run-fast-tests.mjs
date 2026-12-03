@@ -32,6 +32,7 @@ const fastTests = [
   "tests/ux3-console-controller.test.mjs",
   "tests/ux3-console-view.test.mjs",
   "tests/ux3-group-harvest-lifecycle.test.mjs",
+  "tests/ux3-target-card-lifecycle.test.mjs",
   "tests/ux3-negation-group-projections.test.mjs",
   "tests/ux3-acquisition-projections.test.mjs",
   "tests/end-turn-confirmation.test.mjs",
