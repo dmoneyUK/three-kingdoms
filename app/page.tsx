@@ -4,7 +4,6 @@ import { sharedResponseContributions } from "../game/shared-response-contributio
 import {
   publicH4CardFaceReference,
   PUBLIC_H4_CARD_KIND_REFERENCES,
-  publicH4Copy,
   publicH4RankSuitReference,
 } from "../game/public-h4-copy";
 import { verifiedPlayerCopy } from "../game/verified-player-copy";
@@ -22,6 +21,8 @@ export { Countdown } from "./components/game/game-system-controls";
 export { GameRoomErrorBoundary } from "./components/game/game-room-error-boundary";
 import { derivePaceJourneyDiagnostics } from "./presentation/diagnostics/pace-journey-diagnostics";
 import { usePublicPresentationTrace, usePublicPresentationTraceSampleRef } from "./presentation/diagnostics/use-public-presentation-trace";
+import { admitDiaoChanEffectNotice, diaoChanNoticeCopy, useEffectNoticeQueue } from "./presentation/lifecycle/use-effect-notice-queue";
+import { useSkillEffectSettlementRead } from "./presentation/lifecycle/use-skill-effect-settlement";
 import { useRoomEntrySession } from "./room-session/use-room-entry-session";
 import { WaitingRoom as WaitingRoomView } from "./components/room-entry/waiting-room";
 import { HeroSelection as HeroSelectionView } from "./components/room-entry/hero-selection";
@@ -96,7 +97,6 @@ import {
   settlesInJudgement,
 } from "./presentation/projection/event-helpers";
 import {
-  diaoChanNoticeMatchesEvent,
   lustPublicCardEffectFrame as buildLustPublicCardEffectFrame,
   verifiedAmbushmentConversionFrameForEvent,
   verifiedCaptivatingConversionFrameForEvent,
@@ -162,7 +162,7 @@ import { canUseAction, type CurrentAction, type GameplayAction, type PlayTargetR
 import { isOrdinaryTurnActionAuthorized, type OrdinaryTurnAction } from "../game/ordinary-turn-action";
 import { derivePrivateResponseGuidance } from "../game/private-response-guidance.ts";
 import { latestPublicMessages } from "../game/messages.js";
-import type { PresentationSnapshotDiaoChanSkillNotice, PresentationSnapshotPublicCardEffect } from "../game/presentation-snapshot";
+import type { PresentationSnapshotPublicCardEffect } from "../game/presentation-snapshot";
 import type { PresentationAttackDodgeResponse } from "../game/presentation-v2";
 import type { PublicPresentationEvent } from "../game/presentation-semantics";
 import { attackDodgeResponseProofKey, type AttackDodgeResponseRootIdentity } from "../game/attack-dodge-response-selection";
@@ -379,37 +379,6 @@ function rememberPrivateHandTransfers(roomCode: string, playerId: string, ids: r
 function privateHandTimelineEvents(timeline: readonly GameEvent[]) {
   return timeline.flatMap((event) => event.type === "card" ? [event] : []);
 }
-
-function diaoChanNoticeCopy(proof: PresentationSnapshotDiaoChanSkillNotice, players: readonly Player[]) {
-  const owner = players.find((player) => player.id === proof.sourceId && player.hero === "diao-chan");
-  if (!owner) return null;
-  if (proof.effectId === "diao_chan_lust" && proof.notice === "ACTIVATION") {
-    const first = players.find((player) => player.id === proof.firstParticipantId);
-    const second = players.find((player) => player.id === proof.secondParticipantId);
-    const firstActor = players.find((player) => player.id === proof.firstActorId);
-    if (!first || !second || !firstActor) return null;
-    return { heading: "LUST", message: `Diao Chan used Lust: ${first.name} and ${second.name} enter a Duel. ${firstActor.name} plays Attack first.` };
-  }
-  if (proof.effectId === "diao_chan_lust" && proof.notice === "DUEL_RESULT") {
-    const failed = players.find((player) => player.id === proof.failedPlayerId);
-    const damageSource = players.find((player) => player.id === proof.damageSourceId);
-    if (!failed || !damageSource) return null;
-    return { heading: "LUST · RESULT", message: proof.damageAmount === 0
-      ? `${failed.name} failed to play Attack; Duel damage was prevented.`
-      : `${failed.name} failed to play Attack; ${proof.damageAmount} Duel damage from ${damageSource.name} applies.` };
-  }
-  if (proof.effectId === "diao_chan_beauty_outshining_moon" && proof.notice === "ACTIVATION") {
-    return { heading: "BEAUTY", ...publicH4Copy([owner, " activated Beauty Outshining the Moon."]) };
-  }
-  if (proof.effectId === "diao_chan_beauty_outshining_moon" && proof.notice === "DRAWN" && proof.drawCount === 1) {
-    return { heading: "BEAUTY", ...publicH4Copy([owner, " used Beauty and drew 1 card."]) };
-  }
-  return null;
-}
-
-
-
-
 
 type PublicNecromancyJudgementFrameCandidate = VerifiedNecromancyJudgementFrameProof & {
   judgementPresentation: PublicJudgementPresentation;
@@ -3633,52 +3602,20 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     if (freshBumperHarvestSettlements.length === 1) setActiveBumperHarvestSettlementRef.current({ eventId: freshBumperHarvestSettlements[0].eventId, exiting: false });
     const projectedDiaoChanNotices = room.presentationSnapshot?.diaoChanSkillNotices ?? [];
     const queuedNotices = room.timeline.flatMap((event) => {
-      if (event.type !== "message" || !event.id.trim()
-        || room.timeline.filter((candidate) => candidate.id === event.id).length !== 1) return [];
-      const proofs = projectedDiaoChanNotices.filter((proof) => proof.eventId === event.id);
-      if (proofs.length === 1 && diaoChanNoticeMatchesEvent(event.publicDiaoChanNotice, proofs[0])
-        && !seenDiaoChanNoticeEventIds.current.has(event.id)) {
-        const proof = proofs[0];
-        const linkedBeautyDrawExists = proof.effectId === "diao_chan_beauty_outshining_moon" && proof.notice === "ACTIVATION"
-          && projectedDiaoChanNotices.some((candidate) => {
-            if (candidate.effectId !== "diao_chan_beauty_outshining_moon" || candidate.notice !== "DRAWN"
-              || candidate.rootEventId !== proof.rootEventId || candidate.sourceId !== proof.sourceId) return false;
-            const drawEvents = room.timeline.filter((candidateEvent) => candidateEvent.id === candidate.eventId);
-            return drawEvents.length === 1 && drawEvents[0].type === "message"
-              && diaoChanNoticeMatchesEvent(drawEvents[0].publicDiaoChanNotice, candidate);
-          });
-        if (linkedBeautyDrawExists) {
-          seenDiaoChanNoticeEventIds.current.add(event.id);
-          return [];
-        }
-        const committedLustFrame = proofs[0].effectId === "diao_chan_lust" && proofs[0].notice === "ACTIVATION"
-          && !lustFramePresentationBlocked
-          ? verifiedLustCostFrameForEvent(room.timeline, projectedDiaoChanNotices,
-            room.presentationSnapshot?.publicCardEffects ?? [], room.players, event.id)
-          : null;
-        if (committedLustFrame) {
-          seenDiaoChanNoticeEventIds.current.add(event.id);
-          return [];
-        }
-        const copy = diaoChanNoticeCopy(proofs[0], room.players);
-        if (copy) {
-          seenDiaoChanNoticeEventIds.current.add(event.id);
-          return [{
-            roomCode: room.code,
-            viewerId: room.meId,
-            eventId: proof.effectId === "diao_chan_beauty_outshining_moon" ? proof.rootEventId : event.id,
-            ...copy,
-            exiting: false,
-            ...(proof.effectId === "diao_chan_beauty_outshining_moon" ? {
-              beautyRootEventId: proof.rootEventId,
-              beautySourceId: proof.sourceId,
-              beautyProofEventId: proof.eventId,
-              beautyPhase: proof.notice,
-            } : {}),
-          }];
-        }
-      }
-      return [];
+      if (event.type !== "message") return [];
+      const admission = admitDiaoChanEffectNotice({
+        event,
+        timeline: room.timeline,
+        proofs: projectedDiaoChanNotices,
+        publicCardEffects: room.presentationSnapshot?.publicCardEffects ?? [],
+        players: room.players,
+        seenEventIds: seenDiaoChanNoticeEventIds.current,
+        roomCode: room.code,
+        viewerId: room.meId,
+        lustFramePresentationBlocked,
+      });
+      if (admission.seenEventId) seenDiaoChanNoticeEventIds.current.add(admission.seenEventId);
+      return admission.notice ? [admission.notice] : [];
     });
     if (queuedNotices.length) setEffectNotices((current) => mergeEffectNoticeQueue(current, queuedNotices));
     const immediatelyPresented = new Set<string>();
@@ -3723,26 +3660,14 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     });
     setProcessedTimelineKey(timelineKey);
   }, [room.timeline, timelineKey, room.code, room.meId, room.phase, room.turnSeat, room.status, room.players, room.actionRevision, room.presentationSnapshot?.diaoChanSkillNotices, room.presentationSnapshot?.publicCardEffects, room.presentationSnapshot?.publicEventFacts, room.presentationSnapshot?.retainedPublicEventFacts, room.presentationSnapshot?.publicJudgementPresentations, lustFramePresentationBlocked, optimisticPlay, activeEvent, activeGroupSettlement?.eventId, eventQueue, skillEffectSettlements, dismantleSettlements, stealSettlements, cardAcquisitionSettlements, attackHitSettlements, persistedRetiredAttackDodgeEvents, clientPresentation.rootAction?.rootEventId, clientPresentation.groupSettlements, clientPresentation.bumperHarvestSettlements, validatedJudgementTransitionSourceEventIds, latestDismantleSettlementPublicSequence]);
-  const effectNoticeEventId = effectNotice?.eventId ?? "";
-  const effectNoticeProofEventId = effectNotice?.beautyProofEventId ?? effectNoticeEventId;
-  const effectNoticeRoomCode = effectNotice?.roomCode ?? "";
-  const effectNoticeViewerId = effectNotice?.viewerId ?? "";
-  useEffect(() => {
-    if (!effectNoticeEventId || !effectNoticeProofEventId) return;
-    if (effectNoticeRoomCode !== room.code || effectNoticeViewerId !== room.meId) return;
-    const eventId = effectNoticeEventId;
-    const proofEventId = effectNoticeProofEventId;
-    const roomCode = effectNoticeRoomCode;
-    const viewerId = effectNoticeViewerId;
-    const exitTimer = window.setTimeout(() => setEffectNotices((current) => current.map((notice) => notice.eventId === eventId
-      && (notice.beautyProofEventId ?? notice.eventId) === proofEventId
-      && notice.roomCode === roomCode && notice.viewerId === viewerId ? { ...notice, exiting: true } : notice)),
-    Math.max(0, UI_TIMING.effectNotice - UI_TIMING.effectNoticeExit));
-    const removeTimer = window.setTimeout(() => setEffectNotices((current) => current[0]?.eventId === eventId
-      && (current[0]?.beautyProofEventId ?? current[0]?.eventId) === proofEventId
-      && current[0]?.roomCode === roomCode && current[0]?.viewerId === viewerId ? current.slice(1) : current), UI_TIMING.effectNotice);
-    return () => { window.clearTimeout(exitTimer); window.clearTimeout(removeTimer); };
-  }, [effectNoticeEventId, effectNoticeProofEventId, effectNoticeRoomCode, effectNoticeViewerId, room.code, room.meId]);
+  useEffectNoticeQueue({
+    effectNotice,
+    roomCode: room.code,
+    viewerId: room.meId,
+    effectNoticeDurationMs: UI_TIMING.effectNotice,
+    effectNoticeExitMs: UI_TIMING.effectNoticeExit,
+    setEffectNotices,
+  });
   useEffect(() => { if (!optimisticPlay) return; const timer = setTimeout(() => setOptimisticPlay(null), UI_TIMING.playedCard); return () => clearTimeout(timer); }, [optimisticPlay]);
   useEffect(() => { if (!livePendingSelfTargetStartId || livePendingSelfTargetStartId === selfTargetWindowStartId) return; const timer = setTimeout(() => setSelfTargetWindowStartId(livePendingSelfTargetStartId), 0); return () => clearTimeout(timer); }, [livePendingSelfTargetStartId, selfTargetWindowStartId]);
   useEffect(() => {
@@ -6152,17 +6077,13 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     activeNegationReadIdentityMatches,
     activeNegationReadSettled,
   });
-  useEffect(() => {
-    const settlementEventId = activeSkillEffectSettlement?.eventId;
-    if (!settlementEventId || activeSkillEffectSettlement.exiting) return;
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const timer = window.setTimeout(() => {
-      setActiveSkillEffectSettlement((current) => current?.eventId === settlementEventId
-        ? { ...current, exiting: true }
-        : current);
-    }, reducedMotion ? UI_TIMING.interactionSettlementReduced : UI_TIMING.interactionSettlement - UI_TIMING.interactionSettlementFade);
-    return () => window.clearTimeout(timer);
-  }, [activeSkillEffectSettlement?.eventId, activeSkillEffectSettlement?.exiting]);
+  useSkillEffectSettlementRead({
+    settlement: activeSkillEffectSettlement,
+    setSettlement: setActiveSkillEffectSettlement,
+    interactionSettlementMs: UI_TIMING.interactionSettlement,
+    interactionSettlementReducedMs: UI_TIMING.interactionSettlementReduced,
+    interactionSettlementFadeMs: UI_TIMING.interactionSettlementFade,
+  });
   const targetCardSettlement = targetCardSettlementPresentation(
     retaliationSettlementH4Active, publicCardDisplayAction, activeDismantleSettlement,
     activeStealSettlement, stealSettlementCandidate,
