@@ -14,6 +14,8 @@ import { BUILD_SHA } from "../app/build-info.ts";
 
 const card = (id, kind = "Attack") => ({ id, kind, suit: "♠", rank: "A" });
 const gameRoomSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const heroSelectionSource = readFileSync(new URL("../app/components/room-entry/hero-selection.tsx", import.meta.url), "utf8");
+const heroDetailsSource = readFileSync(new URL("../app/components/room-entry/hero-details.tsx", import.meta.url), "utf8");
 const consoleViewSource = readFileSync(new URL("../app/components/game/console-view.tsx", import.meta.url), "utf8");
 const consoleControllerSource = readFileSync(new URL("../app/interaction/console-controller.ts", import.meta.url), "utf8");
 const activeSkillDraftSource = readFileSync(new URL("../app/interaction/active-skill-draft.ts", import.meta.url), "utf8");
@@ -604,10 +606,10 @@ test("hero selection shows the effective viewer's private role", () => {
   for (const asset of ["hero-cao-cao.jpg", "hero-liu-bei.jpg", "hero-sun-quan.jpg", "hero-sima-yi.jpg", "hero-xiahou-dun.jpg", "hero-zhang-liao.avif", "hero-zhang-liao.jpg", "hero-zhang-fei.jpg", "hero-zhen-ji.jpg", "hero-xu-chu.jpg", "hero-guo-jia.jpg", "hero-yue-jin.jpg", "hero-ma-chao.jpg", "hero-daqiao.jpg", "hero-zhuge-liang.jpg", "hero-zhao-yun.jpg", "hero-guan-yu.jpg", "hero-gan-ning.jpg", "hero-huang-gai.jpg", "hero-lv-meng.jpg", "hero-lady-gan.jpg", "hero-huang-yueying.jpg", "hero-zhou-yu.jpg", "hero-diao-chan.jpg", "hero-lv-bu.jpg", "hero-hua-tuo.jpg", "hero-sun-shangxiang.jpg", "hero-lu-xun.jpg", "hero-pan-feng.jpg", "hero-hua-xiong.jpg"]) {
     assert.ok(existsSync(new URL(`../public/${asset}`, import.meta.url)), `${asset} is checked in`);
   }
-  assert.match(gameRoomSource, /const \[infoHero, setInfoHero\] = useState<Hero \| null>\(null\)/);
-  assert.match(gameRoomSource, /className=\{`hero-choice-wrap \$\{effectiveSelected === hero\.id \? "selected" : ""\}`\}/);
-  assert.match(gameRoomSource, /onClick=\{\(\) => setInfoHero\(hero\)\}/);
-  assert.match(gameRoomSource, /\{infoHero && me && <HeroDetailsPreview hero=\{infoHero\}/);
+  assert.match(heroSelectionSource, /const \[infoHero, setInfoHero\] = useState<Hero \| null>\(null\)/);
+  assert.match(heroSelectionSource, /className=\{`hero-choice-wrap \$\{effectiveSelected === hero\.id \? "selected" : ""\}`\}/);
+  assert.match(heroSelectionSource, /onClick=\{\(\) => setInfoHero\(hero\)\}/);
+  assert.match(gameRoomSource, /\{infoHero && me && <HeroDetailsPreviewView hero=\{infoHero\}/);
   const artHeroes = ["cao-cao", "liu-bei", "sun-quan", "simayi", "xiahou-dun"].map((id) => STANDARD_HEROES.find((hero) => hero.id === id));
   assert.ok(artHeroes.every(Boolean));
   const zhangLiao = STANDARD_HEROES.find((hero) => hero.id === "zhang-liao");
@@ -967,7 +969,10 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.match(dockZonesRule, /pointer-events: none/, "transparent Skills/Equipment panel space passes pointer hits through");
   assert.match(sequenceStyleSource, /\.local-dock-zones \.hero-skill-button \{ position: relative; z-index: 70; pointer-events: auto; \}/, "real Skill buttons remain independently hit-testable in the uncovered area");
   assert.match(sequenceStyleSource, /\.local-dock-zones \.local-zone-card-button,\s*\.local-dock-zones \.zone-info-button \{ z-index: 70; pointer-events: auto; \}/, "real Equipment and info controls remain independently hit-testable in the uncovered area");
-  assert.match(gameRoomSource, /ResizeObserver[\s\S]*handRailWidth[\s\S]*calculateHandCardStep/);
+  assert.match(heroDetailsSource, /new ResizeObserver\(measureSafeStage\)/, "Hero details retains its seat/dock measurement observer in its extracted view");
+  assert.match(heroDetailsSource, /visualViewport\?\.addEventListener\("resize", measureSafeStage\)/);
+  assert.match(gameRoomSource, /new ResizeObserver\(updateMetrics\)/, "GameRoom retains the independent Hand measurement observer");
+  assert.match(gameRoomSource, /handRailWidth[\s\S]*calculateHandCardStep/);
   assert.doesNotMatch(sequenceStyleSource, /margin-left: -38px|margin-left: -34px/);
   assert.match(html, /class="hand-card-visual"[\s\S]*class="game-card/);
   assert.doesNotMatch(html, /class="card-info-button"/);

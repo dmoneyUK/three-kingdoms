@@ -15,9 +15,15 @@ import { gameplayDeclineButtonClassName } from "./semantic-action-style";
 import { projectPublicEquipmentTargetPool } from "./public-equipment-target-pool";
 import { normalizeHandChoiceKeys, projectEligibleHandChoices, toggleHandChoiceKey } from "./hand-choice-selection";
 import { EMPTY_MOBILE_SEAT_RING_METRICS, isMobileSeatRingEnabled, mobileSeatRingTopology, sameMobileSeatRingMetrics, subscribeMobileSeatRingMeasurements, type MobileSeatRingMetrics } from "./layout/mobile-seat-ring";
-import { HeroPortrait } from "./components/game/hero-portrait";
 import { OpponentPublicInspector, type InspectorCardDetailDismissRef, type LocalOpponentInspectionPresentation } from "./components/game/opponent-public-inspector";
 import { LocalPlayerDock } from "./components/game/local-player-dock";
+import { Brand, Role } from "./components/room-entry/entry-brand";
+import { WaitingRoom as WaitingRoomView } from "./components/room-entry/waiting-room";
+import { HeroSelection as HeroSelectionView } from "./components/room-entry/hero-selection";
+import { HeroDetailsPreview as HeroDetailsPreviewView } from "./components/room-entry/hero-details";
+export { WaitingRoom } from "./components/room-entry/waiting-room";
+export { HeroSelection } from "./components/room-entry/hero-selection";
+export { HeroInfoDialog, HeroDetailsPreview } from "./components/room-entry/hero-details";
 import { ConsoleActionExtras, ConsoleActionSlots, ConsoleGuidance, type ConsoleActionExtrasProps, type ConsoleActionSlotsProps } from "./components/game/console-view";
 import { OpponentPlayerCard } from "./components/game/opponent-player-card";
 import type { Hero, Player } from "./components/game/player-types";
@@ -106,9 +112,7 @@ import { Component, CSSProperties, FormEvent, KeyboardEventHandler, ReactNode, u
 import { cardDefinition, isAttackCard } from "../game/cards";
 import { createPublicStageVisibleHoldPolicy } from "../game/public-stage-layout";
 import type { Card, CardKind } from "../game/model";
-import { MAX_AVAILABLE_CLASSIC_PLAYERS, roomAvailabilityLimit } from "../game/room-availability";
 import { PUBLIC_DISCARD_CARD_DISPLAY_MS } from "../game/public-discard-handoff";
-import { STANDARD_PRESET_CARD_KINDS, TEST_HAND_PRESET_OPTIONS, testHandPresetCompatibilityError, testHandPresetFor, type TestHandPreset, type TestHandPresetId } from "../game/test-hand-presets";
 import { baselineHand, pendingPrivateHandCardIds, PRIVATE_HAND_REVEAL_DURATION_MS, updatePrivateHand } from "../game/private-hand.js";
 import { beginAutomaticDrawAttempt, createAutomaticDrawAttempt, normalDrawCandidateTransferIds, normalDrawDecisionIdentity, normalDrawPresentationBatch, normalDrawPresentationView, normalDrawPrivateCardIds, normalDrawQueuedH4DisplayDuration, normalDrawStageEventId, prepareAutomaticDrawAttempt, reconcileAutomaticDrawAttempt } from "../game/normal-draw-decision.js";
 import { selectPrivateHandDockCards } from "./presentation/lifecycle/private-hand-arrival-model";
@@ -148,7 +152,7 @@ import {
 } from "./presentation/lifecycle/use-negation-read";
 import { mergeEffectNoticeQueue, type EffectNoticeQueueEntry } from "./effect-notice-queue.js";
 import { getResponseOptions } from "../game/responses";
-import { HEROES } from "../game/heroes";
+import { heroDefinition, heroName } from "./components/hero-view-helpers";
 import { canUseAction, type CurrentAction, type GameplayAction, type PlayTargetRejectionView } from "../game/protocol.js";
 import { isOrdinaryTurnActionAuthorized, type OrdinaryTurnAction } from "../game/ordinary-turn-action";
 import { derivePrivateResponseGuidance } from "../game/private-response-guidance.ts";
@@ -1441,8 +1445,26 @@ export default function Home() {
     const presentationTurnKey = [room.code, room.meId, room.publicPresentationTurn?.epoch ?? 0, room.publicPresentationTurn?.retireAll ? "finished" : "active"].join(":");
     return <>{connectionStatus}<GameRoomErrorBoundary key={presentationTurnKey} room={room} onRecover={retryGameScreen} onLeave={leave}><GameRoom room={room} roomSessionStore={roomSessionStore} sessionEpoch={sessionView.epoch} presentationView={presentationView ?? buildPresentationClientView(null, null)} busy={busy || connectionInterrupted} busyAction={busyAction} error={error} onAction={send} onRefreshRoom={() => fetchRoom({ viewerId: sessionView.viewerId ?? room.meId, forceFresh: true, reason: "game-screen-refresh" })} onLeave={leave} onPublicCounterReadVisible={notePublicCounterReadVisible} onSwitchTestViewer={switchTestViewer} /></GameRoomErrorBoundary></>;
   }
-  if (room?.status === "heroes") return <>{connectionStatus}<HeroSelection room={room} busy={busy || connectionInterrupted} error={error} onChoose={(heroId) => send("choose_hero", { heroId })} onLeave={leave} /></>;
-  if (room) return <>{connectionStatus}<WaitingRoom room={room} busy={busy || connectionInterrupted} error={error} onStart={() => send("start")} onAddTestPlayers={(count) => send("add_test_players", { count })} onEnableTestRoom={() => send("enable_test_room")} onConfigureTestHands={(presetId, handsBySeat, expectedRevision) => send("configure_test_hands", { presetId, handsBySeat, expectedRevision })} onLeave={leave} /></>;
+  if (room?.status === "heroes") return <>{connectionStatus}<HeroSelectionView room={{
+    code: room.code,
+    isTestController: room.isTestController,
+    meId: room.meId,
+    myRole: room.myRole,
+    myHeroOptions: room.myHeroOptions,
+    players: room.players.map((player) => ({ id: player.id, name: player.name, seat: player.seat, hero: player.hero, generalReady: player.generalReady })),
+    isMyAction: room.isMyAction,
+    actionPlayerId: room.actionPlayerId,
+    isTestRoom: room.isTestRoom,
+  }} busy={busy || connectionInterrupted} error={error} onChoose={(heroId) => send("choose_hero", { heroId })} onLeave={leave} /></>;
+  if (room) return <>{connectionStatus}<WaitingRoomView room={{
+    code: room.code,
+    status: room.status,
+    maxPlayers: room.maxPlayers,
+    isHost: room.isHost,
+    isTestRoom: room.isTestRoom,
+    testHandPreset: room.testHandPreset,
+    players: room.players.map((player) => ({ id: player.id, name: player.name, seat: player.seat, isHost: player.isHost, isTestPlayer: player.isTestPlayer, generalReady: player.generalReady })),
+  }} busy={busy || connectionInterrupted} error={error} onStart={() => send("start")} onAddTestPlayers={(count) => send("add_test_players", { count })} onEnableTestRoom={() => send("enable_test_room")} onConfigureTestHands={(presetId, handsBySeat, expectedRevision) => send("configure_test_hands", { presetId, handsBySeat, expectedRevision })} onLeave={leave} /></>;
 
   return (
     <main className="landing-shell">
@@ -1475,197 +1497,6 @@ export default function Home() {
   );
 }
 
-function Brand() { return <div className="brand"><span className="brand-mark">三</span><div><strong>Three Kingdoms</strong><small>Classic card game</small></div></div>; }
-function Role({ title, glyph }: { title: string; glyph: string }) { return <div className="mini-role"><b>{glyph}</b><span>{title}</span></div>; }
-
-type TestHandDraft = Record<number, Array<CardKind | "">>;
-
-function testHandDraftFrom(preset: TestHandPreset | null): TestHandDraft {
-  return Object.fromEntries(Object.entries(preset?.handsBySeat ?? {}).map(([seat, kinds]) => [Number(seat), [...kinds]]));
-}
-
-type WaitingRoomProps = {
-  room: Room;
-  busy: boolean;
-  error: string;
-  onStart: () => void;
-  onAddTestPlayers: (count: number) => void;
-  onEnableTestRoom: () => void;
-  onConfigureTestHands: (presetId: TestHandPresetId, handsBySeat: Record<number, CardKind[]>, expectedRevision: number) => void;
-  onLeave: () => void;
-};
-
-export function WaitingRoom(props: WaitingRoomProps) {
-  const { room } = props;
-  const key = `${room.code}:${room.isTestRoom ? "test" : "normal"}:${room.testHandPreset?.revision ?? 0}`;
-  return <WaitingRoomEditor key={key} {...props} />;
-}
-
-function WaitingRoomEditor({ room, busy, error, onStart, onAddTestPlayers, onEnableTestRoom, onConfigureTestHands, onLeave }: WaitingRoomProps) {
-  const share = async () => { await navigator.clipboard?.writeText(room.code); };
-  const playerLimit = roomAvailabilityLimit(room.maxPlayers);
-  const displaySeatCount = Math.max(playerLimit, ...room.players.map((player) => player.seat + 1));
-  const overCapacityLegacyLobby = room.status === "lobby" && room.maxPlayers > MAX_AVAILABLE_CLASSIC_PLAYERS && room.players.length > MAX_AVAILABLE_CLASSIC_PLAYERS;
-  const canStart = room.players.length >= 4 && room.players.length <= playerLimit;
-  const availableTestPlayerSeats = Math.max(0, playerLimit - room.players.length);
-  const [testPlayerCount, setTestPlayerCount] = useState(() => Math.max(1, Math.min(3, 4 - room.players.length)));
-  const selectedTestPlayerCount = Math.min(testPlayerCount, availableTestPlayerSeats);
-  const savedPreset = room.testHandPreset;
-  const [selectedPreset, setSelectedPreset] = useState<TestHandPresetId>(savedPreset?.id ?? "random");
-  const [customDraft, setCustomDraft] = useState<TestHandDraft>(() => testHandDraftFrom(savedPreset?.id === "custom" ? savedPreset : null));
-  const currentSeatOrder = room.players.map((player) => player.seat).sort((left, right) => left - right);
-  const currentSeats = new Set(currentSeatOrder);
-
-  const customHands = Object.fromEntries(Object.entries(customDraft)
-    .map(([seat, kinds]) => [Number(seat), kinds.filter((kind): kind is CardKind => Boolean(kind))])
-    .filter(([, kinds]) => (kinds as CardKind[]).length > 0)) as Record<number, CardKind[]>;
-  const handsForPreview = selectedPreset === "custom" ? customHands : testHandPresetFor(selectedPreset, currentSeatOrder).handsBySeat;
-  const selectedPresetCompatibilityError = testHandPresetCompatibilityError(selectedPreset, currentSeats);
-  const savedPresetCompatibilityError = savedPreset ? testHandPresetCompatibilityError(savedPreset.id, currentSeats) : null;
-  const savedCustomHands = savedPreset?.id === "custom" ? savedPreset.handsBySeat : {};
-  const presetDirty = room.isTestRoom && (selectedPreset !== (savedPreset?.id ?? "random")
-    || selectedPreset === "custom" && JSON.stringify(customHands) !== JSON.stringify(savedCustomHands));
-  const handLabel = (kinds: CardKind[]) => kinds.map((kind) => cardDefinition(kind).name).join(" · ");
-  const updateCustomCard = (seat: number, slot: number, value: string) => {
-    setCustomDraft((current) => {
-      const kinds = [...(current[seat] ?? [])];
-      while (kinds.length <= slot) kinds.push("");
-      kinds[slot] = value as CardKind | "";
-      return { ...current, [seat]: kinds };
-    });
-  };
-  const savePreset = () => onConfigureTestHands(selectedPreset, selectedPreset === "custom" ? customHands : handsForPreview, savedPreset?.revision ?? 0);
-
-  return <main className="lobby-shell"><header className="topbar"><Brand /><div className="room"><span className="live-dot" /> ROOM <b>{room.code}</b></div><button className="text-button" onClick={onLeave}>Leave room</button></header>
-    <section className="lobby-content"><div className="lobby-heading"><span className="eyebrow">THE GENERALS ASSEMBLE</span><h1>Waiting room</h1>{room.isTestRoom && <span className="test-game-label">TEST GAME · HOST CONTROLLED</span>}<p>Share this code with your friends. The game can start when 4–6 players have joined.</p><button className="copy-code" onClick={share}><span>{room.code}</span><small>Tap to copy room code</small></button></div>
-      {overCapacityLegacyLobby && <p className="room-cap-notice" role="status">This legacy lobby has more than six players. Starting and new joins are disabled under the current 4–6 player limit; all existing players remain listed.</p>}
-      <div className="seat-grid">{Array.from({ length: displaySeatCount }, (_, seat) => { const player = room.players.find((item) => item.seat === seat); return <div className={`seat ${player ? "filled" : ""}`} key={seat}>{player ? <><span className="seat-number">{seat + 1}</span><div className="seal">{player.name[0].toUpperCase()}</div><b>{player.name}</b><small>{player.isHost ? "HOST" : player.isTestPlayer ? "TEST PLAYER" : "PLAYER"}</small></> : <><span className="seat-number">{seat + 1}</span><div className="empty-seal">+</div><b>Open seat</b><small>WAITING FOR PLAYER</small></>}</div>; })}</div>
-      <div className="lobby-actions"><span>{room.players.length} / {playerLimit} players</span><div className="host-actions">{room.isHost && <>{availableTestPlayerSeats > 0 && <div className="test-player-add-control"><label className="test-player-count-label"><span>TEST PLAYERS TO ADD</span><select aria-label="Test players to add" value={selectedTestPlayerCount} disabled={busy} onChange={(event) => setTestPlayerCount(Number(event.target.value))}>{Array.from({ length: availableTestPlayerSeats }, (_, index) => index + 1).map((count) => <option value={count} key={count}>{count} player{count === 1 ? "" : "s"}</option>)}</select></label><button className="test-button" disabled={busy || selectedTestPlayerCount < 1} onClick={() => onAddTestPlayers(selectedTestPlayerCount)}>+ Add {selectedTestPlayerCount} Test Player{selectedTestPlayerCount === 1 ? "" : "s"}</button></div>}{!room.isTestRoom && <button className="test-mode-button" disabled={busy || !canStart} onClick={onEnableTestRoom}>Enable Test Game</button>}<button className="gold-button" disabled={busy || !canStart || room.isTestRoom && (!savedPreset || presetDirty || Boolean(savedPresetCompatibilityError))} onClick={onStart}>{busy ? "Preparing…" : room.players.length < 4 ? `Need ${4 - room.players.length} more` : "Start game"}</button></>}{!room.isHost && <p>Waiting for the host to start…</p>}</div></div>
-      {room.isTestRoom && room.isHost && savedPreset && <section className="test-preset-panel" aria-label="Preset Hands configuration">
-        <div className="test-preset-heading"><div><span className="eyebrow">HOST TEST CONTROLS</span><h2>Preset Hands</h2></div><span className="preset-revision">Saved · v{savedPreset.revision}</span></div>
-        <label className="preset-select-label"><span>STARTING-HAND SCENARIO</span><select aria-label="Preset Hands" value={selectedPreset} disabled={busy} onChange={(event) => setSelectedPreset(event.target.value as TestHandPresetId)}>{TEST_HAND_PRESET_OPTIONS.map((option) => <option value={option.id} key={option.id}>{option.name}</option>)}</select></label>
-        {selectedPresetCompatibilityError && <p className="preset-summary-warning" role="status">{selectedPresetCompatibilityError}</p>}
-        {savedPresetCompatibilityError && !selectedPresetCompatibilityError && <p className="preset-summary-warning" role="status">{savedPresetCompatibilityError} Choose and save another scenario before starting.</p>}
-        {selectedPreset === "custom" ? <div className="preset-seat-grid">{room.players.map((player) => <fieldset className="preset-seat" key={player.id}><legend>Seat {player.seat + 1} · {player.name}</legend>{Array.from({ length: 4 }, (_, slot) => <label key={slot}><span>Card {slot + 1}</span><select aria-label={`${player.name} starting card ${slot + 1}`} value={customDraft[player.seat]?.[slot] ?? ""} disabled={busy} onChange={(event) => updateCustomCard(player.seat, slot, event.target.value)}><option value="">Fill randomly</option>{STANDARD_PRESET_CARD_KINDS.map((kind) => <option value={kind} key={kind}>{cardDefinition(kind).name}</option>)}</select></label>)}</fieldset>)}</div>
-          : <div className="preset-seat-grid preset-summary">{selectedPreset === "random" ? <p>All four opening cards per player are dealt randomly from the shuffled Standard deck.</p> : room.players.filter((player) => handsForPreview[player.seat]?.length).map((player) => <div className="preset-seat-summary" key={player.id}><b>Seat {player.seat + 1} · {player.name}</b><span>{handLabel(handsForPreview[player.seat] ?? [])}</span></div>)}</div>}
-        <div className="preset-actions"><p>Specified cards keep their real Standard-deck suit, rank and physical ID. Unspecified slots are dealt randomly.</p><button className="test-button" disabled={busy || !presetDirty || Boolean(selectedPresetCompatibilityError)} onClick={savePreset}>{busy ? "Saving…" : "Save Preset"}</button></div>
-      </section>}
-      {room.isTestRoom && !room.isHost && <p className="test-room-note">This is a host-controlled TEST GAME. Starting-hand configuration is private to the host.</p>}
-      {error && <p className="error" role="alert">{error}</p>}</section></main>;
-}
-
-export function HeroSelection({ room, busy, error, onChoose, onLeave }: { room: Room; busy: boolean; error: string; onChoose: (heroId: string) => void; onLeave: () => void }) {
-  const [selected, setSelected] = useState(room.myHeroOptions[0]?.id ?? "");
-  const [infoHero, setInfoHero] = useState<Hero | null>(null);
-  const me = room.players.find((player) => player.id === room.meId);
-  const roleLabel = room.myRole ?? "Role pending";
-  const waiting = Boolean(me?.hero) || !room.isMyAction;
-  const chosenCount = room.players.filter((player) => player.generalReady).length;
-  const effectiveSelected = room.myHeroOptions.some((hero) => hero.id === selected) ? selected : room.myHeroOptions[0]?.id ?? "";
-  const testHeroMode = room.isTestRoom && Boolean(room.isTestController);
-  const selectedTestHero = room.myHeroOptions.find((hero) => hero.id === effectiveSelected) ?? null;
-  const selector = room.players.find((player) => player.id === room.actionPlayerId);
-  const waitingMessage = me?.hero ? `Waiting for the other players · ${chosenCount}/${room.players.length} ready` : `Waiting for ${selector?.name ?? "the current seat"} to choose · ${chosenCount}/${room.players.length} ready`;
-  return <main className="hero-shell"><header className="topbar"><Brand /><div className="room"><span className="live-dot" /> ROOM <b>{room.code}</b><span>Choose a hero</span></div><button className="text-button" onClick={onLeave}>Exit</button></header>
-    <section className="hero-stage"><div className="hero-stage-head"><span className="eyebrow">{room.isTestController ? `TEST CONTROLLER · ${me?.name?.toUpperCase()}` : "GENERAL SELECTION"}</span><h1>{me?.hero ? "Your general is chosen" : room.isMyAction ? "Choose your general" : "Waiting for selection"}</h1><div className="hero-role-banner" role="status" aria-label={`Your secret role is ${roleLabel}`}><span>YOUR SECRET ROLE</span><strong>{roleLabel}</strong></div><p>{waiting ? waitingMessage : testHeroMode ? `Choose a specific hero for Seat ${(me?.seat ?? 0) + 1}. Each implemented Standard hero can be assigned once.` : room.myRole === "Lord" ? "As Lord, choose from five generals. Your identity will be visible at the table." : "Choose one of your three private candidates."}</p></div>
-      {waiting ? <div className="chosen-wait"><div className="seal">{me?.hero ? "✓" : "…"}</div>{me?.hero && (() => { const chosenHero = heroDefinition(me.hero); return chosenHero ? <div className="chosen-hero-art" data-hero-id={chosenHero.id}><HeroPortrait hero={chosenHero} /></div> : null; })()}<b>{me?.hero ? heroName(me.hero) : `Waiting for ${selector?.name ?? "the current seat"}`}</b><span>{me?.hero ? "Locked in" : "Your private candidates are ready."}</span><div className="ready-list">{room.players.map((player) => <small key={player.id} className={player.generalReady ? "ready" : ""}>{player.name} {player.generalReady ? testHeroMode && player.hero ? `· ${heroName(player.hero)}` : "✓" : "…"}</small>)}</div></div> : testHeroMode ? <div className="test-hero-picker" data-testid="test-hero-picker"><label htmlFor="test-hero-choice"><span>HERO FOR SEAT {(me?.seat ?? 0) + 1} · {me?.name}</span><select id="test-hero-choice" aria-label={`Choose a test hero for ${me?.name ?? "this seat"}`} value={effectiveSelected} disabled={busy} onChange={(event) => setSelected(event.target.value)}>{room.myHeroOptions.map((hero) => <option value={hero.id} key={hero.id}>{hero.name} · {hero.faction}</option>)}</select></label>{selectedTestHero && <div className="test-hero-preview"><div className="test-hero-portrait" data-hero-id={selectedTestHero.id}><HeroPortrait hero={selectedTestHero} /></div><div className="test-hero-summary"><span>{selectedTestHero.faction} · {"♥".repeat(selectedTestHero.hp)} · {selectedTestHero.hp} HP</span><h2>{selectedTestHero.name}</h2><p>{heroSkillNames(selectedTestHero).join(" · ")}</p></div><button type="button" className="hero-info-button" aria-label={`View ${selectedTestHero.name} information`} onClick={() => setInfoHero(selectedTestHero)}>i</button></div>}<p className="test-hero-guidance">Only unused, implemented Standard heroes are offered. Confirm to assign this hero to the current test seat.</p></div> : <div className={`hero-choice-grid hero-choice-grid-${room.myHeroOptions.length}`}>{room.myHeroOptions.map((hero) => <div className={`hero-choice-wrap ${effectiveSelected === hero.id ? "selected" : ""}`} key={hero.id}><button type="button" aria-label={`Select ${hero.name}`} aria-pressed={effectiveSelected === hero.id} className={`hero-choice ${hero.faction.toLowerCase()} ${effectiveSelected === hero.id ? "selected" : ""}`} onClick={() => setSelected(hero.id)}><span className="faction">{hero.faction}</span><div className="hero-monogram" data-hero-id={hero.id}><HeroPortrait hero={hero} /></div><h2>{hero.name}</h2><span className="hero-hp">{"♥".repeat(hero.hp)}</span><p>{heroSkillNames(hero).join(" · ")}</p><i>{effectiveSelected === hero.id ? "SELECTED" : "CHOOSE"}</i></button><button type="button" className="hero-info-button" aria-label={`View ${hero.name} information`} onClick={() => setInfoHero(hero)}>i</button></div>)}</div>}
-      {!waiting && <div className="hero-confirm"><span>{testHeroMode ? "Each hero can be assigned to one test seat only." : "General choices remain private until the match begins."}</span><button className="gold-button" disabled={busy || !effectiveSelected} onClick={() => onChoose(effectiveSelected)}>{busy ? "Locking in…" : `Confirm ${room.myHeroOptions.find((hero) => hero.id === effectiveSelected)?.name ?? "hero"}`}</button></div>}{error && <p className="error hero-error" role="alert">{error}</p>}{infoHero && <HeroInfoDialog hero={infoHero} onClose={() => setInfoHero(null)} />}
-    </section></main>;
-}
-
-export function HeroInfoDialog({ hero, onClose }: { hero: Hero; onClose: () => void }) {
-  const skills = hero.skills?.length ? hero.skills : [{ name: hero.skill ?? "Hero Skill", description: hero.ability }];
-  return <div className="card-info-backdrop" role="presentation" onClick={(event) => event.target === event.currentTarget && onClose()}><section className="card-info-dialog hero-info-dialog" role="dialog" aria-modal="true" aria-labelledby="hero-info-title"><button type="button" className="card-info-close" onClick={onClose} aria-label="Close hero information">×</button><span>HERO INFORMATION</span><small>{hero.faction} · {"♥".repeat(hero.hp)} · {hero.hp} HP</small><h2 id="hero-info-title">{hero.name}</h2>{skills.map((skill) => <div className="hero-info-skill-block" key={skill.name}><strong className="hero-info-skill">{skill.name}</strong><p>{skill.description}</p></div>)}<em>Only you can see this information.</em></section></div>;
-}
-
-export function HeroDetailsPreview({ hero, onClose, returnFocusTo }: { hero: Hero; onClose: (restoreFocus?: boolean) => void; returnFocusTo: HTMLElement | null }) {
-  const stageRef = useRef<HTMLDivElement | null>(null);
-  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
-  const panelRef = useRef<HTMLElement | null>(null);
-  const skills = hero.skills?.length ? hero.skills : [{ name: hero.skill ?? "Hero Skill", description: hero.ability }];
-
-  useLayoutEffect(() => {
-    const stage = stageRef.current;
-    const table = stage?.closest(".play-table") as HTMLElement | null;
-    const dock = document.querySelector<HTMLElement>(".local-player-dock");
-    if (!stage || !table) return;
-
-    const initialStyle = getComputedStyle(stage);
-    const baseTop = Number.parseFloat(initialStyle.top) || 0;
-    const baseBottom = Number.parseFloat(initialStyle.bottom) || 0;
-    const seats = [...table.querySelectorAll<HTMLElement>(".player-board .opponent-player-card[data-player-anchor]")];
-    const measureSafeStage = () => {
-      const tableRect = table.getBoundingClientRect();
-      const panelBounds = panelRef.current?.getBoundingClientRect();
-      const intersectingSeatBottoms = panelBounds
-        ? seats.map((seat) => seat.getBoundingClientRect()).filter((seat) => seat.left < panelBounds.right && seat.right > panelBounds.left).map((seat) => seat.bottom)
-        : [];
-      const seatBottom = Math.max(0, ...intersectingSeatBottoms);
-      const dockTop = dock?.getBoundingClientRect().top;
-      const requiredTop = seatBottom ? Math.ceil(seatBottom + 8 - tableRect.top) : baseTop;
-      const top = Math.min(Math.max(baseTop, requiredTop), Math.max(0, tableRect.height - baseBottom - 1));
-      const requiredBottom = dockTop === undefined ? baseBottom : Math.ceil(tableRect.bottom - (dockTop - 8));
-      const bottom = Math.min(Math.max(baseBottom, requiredBottom), Math.max(0, tableRect.height - top - 1));
-      if (stage.style.top !== `${top}px`) stage.style.top = `${top}px`;
-      if (stage.style.bottom !== `${bottom}px`) stage.style.bottom = `${bottom}px`;
-    };
-
-    measureSafeStage();
-    window.addEventListener("resize", measureSafeStage);
-    window.visualViewport?.addEventListener("resize", measureSafeStage);
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measureSafeStage);
-    observer?.observe(table);
-    if (dock) observer?.observe(dock);
-    seats.forEach((seat) => observer?.observe(seat));
-    return () => {
-      window.removeEventListener("resize", measureSafeStage);
-      window.visualViewport?.removeEventListener("resize", measureSafeStage);
-      observer?.disconnect();
-    };
-  }, []);
-
-  useEffect(() => {
-    closeButtonRef.current?.focus({ preventScroll: true });
-  }, []);
-
-  useEffect(() => {
-    const dismissOutsideTap = (event: PointerEvent) => {
-      const target = event.target;
-      if (target instanceof Node && panelRef.current?.contains(target)) return;
-      // Let the opener receive its click so it can toggle this preview closed.
-      if (target instanceof Node && returnFocusTo?.contains(target)) return;
-      // The battlefield stage has pointer-events:none outside its panel, so
-      // dismissing here leaves the underlying gameplay control fully usable.
-      onClose(false);
-    };
-    document.addEventListener("pointerdown", dismissOutsideTap);
-    return () => document.removeEventListener("pointerdown", dismissOutsideTap);
-  }, [onClose, returnFocusTo]);
-
-  return <div ref={stageRef} className="card-details-stage hero-details-stage" data-hero-details-stage="true">
-    <section ref={panelRef} className="hero-details-panel" role="dialog" aria-modal="false" aria-labelledby="hero-details-title">
-      <div className="hero-details-profile">
-        <div className="hero-details-art" role="img" aria-label={`${hero.name} portrait`} data-hero-id={hero.id}><HeroPortrait hero={hero} /></div>
-        <div className="hero-details-identity">
-          <h2 id="hero-details-title">{hero.name}</h2>
-        </div>
-        <button ref={closeButtonRef} type="button" className="card-info-close hero-details-close" onClick={() => onClose()} aria-label={`Close ${hero.name} details`}>×</button>
-      </div>
-      {/* The scrollable skills region needs keyboard focus to expose long descriptions. */}
-      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
-      <div className="hero-details-skills" role="region" aria-label={`${hero.name} skills and descriptions`} tabIndex={0}>
-        {skills.map((skill) => <section className="hero-details-skill" key={skill.name}>
-          <h3>{skill.name}</h3>
-          <p>{skill.description}</p>
-        </section>)}
-      </div>
-    </section>
-  </div>;
-}
-
-function heroName(id?: string | null) { return id ? id.split("-").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ") : "Unknown"; }
-function heroSkillNames(hero: Pick<Hero, "id" | "skills">) { return hero.skills?.map((skill) => skill.name) ?? [heroSkillName(hero.id) ?? "Hero"]; }
-function heroSkillName(id?: string | null) { return id ? HEROES.find((hero) => hero.id === id)?.skills[0]?.name ?? null : null; }
 const SERPENT_SPEAR_LABEL = cardDefinition("SerpentSpear").name;
 function conciseActionLabel(label: string) {
   return ({ "Play Attack": "Attack", "Play Dodge": "Dodge", "Play Negation": "Negate", "Use Serpent Spear": SERPENT_SPEAR_LABEL } as Record<string, string>)[label] ?? label;
@@ -1673,11 +1504,6 @@ function conciseActionLabel(label: string) {
 function stablePrecommitOwnerLabel(label: string) {
   return conciseActionLabel(label).replace(/^Use\s+/i, "").trim();
 }
-function heroDefinition(id?: string | null): Hero | null {
-  const hero = HEROES.find((candidate) => candidate.id === id);
-  return hero ? { id: hero.id, name: hero.name, faction: hero.faction, hp: hero.hp, ability: hero.ability, skills: hero.skills, skill: heroSkillName(hero.id) ?? undefined } : null;
-}
-
 function playTargetRejectionCopy(cardKind: CardKind, target: { id: string; name: string }, rejection: PlayTargetRejectionView | undefined) {
   const player = { id: target.id, name: target.name };
   if (!rejection) return verifiedPlayerCopy(["Target eligibility is unavailable. Refresh the game state before choosing."]);
@@ -8849,7 +8675,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       />
       </PublicStageLayoutProvider>
       {visibleInfoCard && <CardDetailsPreview card={visibleInfoCard} context={infoCardContext} onClose={closeCardDetails} returnFocusTo={cardInfoReturnFocusRef.current} />}
-      {infoHero && me && <HeroDetailsPreview hero={infoHero} onClose={closeHeroDetails} returnFocusTo={heroInfoReturnFocusRef.current} />}
+      {infoHero && me && <HeroDetailsPreviewView hero={infoHero} onClose={closeHeroDetails} returnFocusTo={heroInfoReturnFocusRef.current} />}
     </section>
     <footer className="play-command">
     <LocalPlayerDock player={me} hero={localHero} selfTargetable={localDockSelfTargetable} selfTargetSelected={localDockSelfTargetSelected} onSelfTarget={() => { closeOpponentInspection(false); setTarget(room.meId); targetCardDraft.clearIndex(); }} isGroupPreview={groupScopePreview.affectedPlayerIds.includes(room.meId)} interactionRoles={projectInteractionSeatRoles(clientPresentation, room.meId)} onHeroInfo={openHeroDetails} onInfoCard={(card, trigger) => openCardDetails(card, "public-zone", trigger)} equipmentSelection={localEquipmentSelection} hiddenCardIds={judgementInFlight} equipmentArrivalPendingIds={pendingEquipmentArrivalCardIds} attackResponsePrompt={Boolean(rootAction?.action === "ATTACK" && rootActionCardFace && rootAction.targetId === room.meId && room.currentAction?.kind === "response" && room.currentAction.requirement === "dodge" && room.currentAction.actorId === room.meId && canUseAction(room.currentAction, "respond"))} preserveGuidanceHeight={Boolean(activeAttackHitSettlement || attackHitSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeGroupSettlement || clientPresentation.groupSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeBumperHarvestSettlement || clientPresentation.bumperHarvestSettlements.some((proof) => !processedEventIds.has(proof.eventId)))}
