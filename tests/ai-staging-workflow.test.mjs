@@ -8,7 +8,7 @@ test("feature Staging uses the public fixed target without run-bound access gran
   assert.doesNotMatch(workflow, /STAGING_AUTHORIZED_|STAGING_AUTHORIZATION_EXPIRES|STAGING_HISTORICAL_CREDENTIAL_DISPOSITION|STAGING_CONTROLLED_ACCESS|STAGING_ACCESS_|ai-staging-lifecycle|prepare-ai-staging-access/);
   assert.match(workflow, /STAGING_DEPLOY_TAG: aip-staging-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}-\$\{\{ github\.sha \}\}/);
   assert.match(workflow, /verify-ai-staging-deployment\.mjs/);
-  assert.match(workflow, /timeout 210s node tests\/api\/four-bot-headless-integration\.mjs --run/);
+  assert.match(workflow, /timeout 210s node --import tsx tests\/api\/four-bot-headless-integration\.mjs --run/);
   assert.doesNotMatch(workflow, /four-bot-headless-integration\.mjs --full-match/);
   assert.doesNotMatch(workflow, /staging-room-reconnect\.spec\.mjs|playwright test --config tests\/browser\/staging-playwright/);
   assert.doesNotMatch(workflow, /__test\/run-bot-scheduler|cdn-cgi\/local\/scheduled/);

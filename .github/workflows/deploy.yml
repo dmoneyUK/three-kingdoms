@@ -168,7 +168,7 @@ jobs:
           curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --max-time 30 "$STAGING_URL/" > "$STAGING_EVIDENCE_DIR/index.html"
           test -s "$STAGING_EVIDENCE_DIR/index.html"
       - name: Run bounded public Staging headless four-Bot smoke
-        run: timeout 210s node tests/api/four-bot-headless-integration.mjs --run
+        run: timeout 210s node --import tsx tests/api/four-bot-headless-integration.mjs --run
         env:
           GAME_TEST_URL: ${{ env.STAGING_URL }}
       # D70/D71: canonical --full-match remains available only for an
