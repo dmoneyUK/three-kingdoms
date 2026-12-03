@@ -69,9 +69,98 @@ test("unrelated pending rows do not satisfy an eligible Bot with no durable wake
 
 test("future canonical holds are not reported as stalls before their deadline", () => {
   const previous = createBotProgressTracker(0);
-  const held = observation({ eligibleBot: false, canonicalDueAt: 120_000, runtime: { state: "idle" } });
-  assert.equal(advanceBotProgressTracker(previous, held, 90_000).failure, null);
-  assert.equal(advanceBotProgressTracker(previous, { ...held, status: "finished" }, 180_000).failure, null);
+  const held = observation({ eligibleBot: false, canonicalDueAt: 120_000,
+    runtime: { state: "scheduled", generation: 5, dueAt: 120_000, watchdogAt: 180_000, durable: true } });
+  assert.equal(advanceBotProgressTracker(previous, held, 90_000).failure, null,
+    "a proven durable wake for a future canonical timer is a legitimate long hold");
+  assert.equal(advanceBotProgressTracker(previous, { ...held, status: "finished" }, 180_000).failure, null,
+    "terminal rooms never fail as timer stalls");
+});
+
+test("tracker preserves the original start across three observations and emits finite elapsedMs", () => {
+  const startedAt = 1_000;
+  const first = advanceBotProgressTracker(createBotProgressTracker(startedAt), observation(), 1_100);
+  const second = advanceBotProgressTracker(first.tracker, observation(), 1_700);
+  const failed = advanceBotProgressTracker(second.tracker, observation({
+    runtime: { state: "failed", lastError: { stage: "dispatch", code: "dispatch_failed" } },
+  }), 2_500);
+  assert.equal(failed.failure.code, "runtime_failed");
+  assert.equal(failed.failure.trace.elapsedMs, 1_500);
+  assert.equal(Number.isFinite(failed.failure.trace.elapsedMs), true);
+});
+
+test("timer-only canonical checkpoint has no false positive before a durable future wake", () => {
+  const previous = createBotProgressTracker(0);
+  const timer = observation({ eligibleBot: false, canonicalDueAt: 120_000,
+    runtime: { state: "scheduled", generation: 7, dueAt: 120_000, watchdogAt: 180_000, durable: true },
+    work: { pendingCount: 1, claimedCount: 0, matchesCurrentAction: false, nextDueAt: 5_000, leaseUntil: null, attempts: 0 },
+  });
+  const result = advanceBotProgressTracker(previous, timer, 119_999);
+  assert.equal(result.failure, null);
+  assert.equal(result.success, false);
+});
+
+test("timer-only checkpoint fails fast when its canonical wake has no durable obligation", () => {
+  const startedAt = 1_000;
+  const tracker = createBotProgressTracker(startedAt);
+  const lostWake = observation({ eligibleBot: false, canonicalDueAt: 60_000,
+    runtime: { state: "idle", generation: 8, dueAt: 2_000, watchdogAt: null, durable: true },
+    work: { pendingCount: 2, claimedCount: 0, matchesCurrentAction: false, nextDueAt: 3_000, leaseUntil: null, attempts: 0 },
+  });
+  const first = advanceBotProgressTracker(tracker, lostWake, 2_000);
+  assert.equal(first.failure, null, "allow a bounded observer consistency grace");
+  const result = advanceBotProgressTracker(first.tracker, lostWake, 12_001);
+  assert.equal(result.failure.code, "timer_without_durable_wake");
+  assert.equal(result.failure.trace.expectedDueAt, 60_000,
+    "stale Bot work and an idle runtime deadline must not replace the canonical timer due");
+});
+
+test("timer checkpoint at its canonical due time remains within the delivery grace", () => {
+  const dueAt = 20_000;
+  const timerDue = observation({ eligibleBot: false, canonicalDueAt: dueAt,
+    runtime: { state: "scheduled", generation: 9, dueAt, watchdogAt: dueAt + 60_000, durable: true },
+  });
+  const result = advanceBotProgressTracker(createBotProgressTracker(dueAt - 100), timerDue, dueAt);
+  assert.equal(result.failure, null);
+});
+
+test("overdue timer-only checkpoint fails at canonical due plus ten seconds", () => {
+  const dueAt = 20_000;
+  const timer = observation({ eligibleBot: false, canonicalDueAt: dueAt,
+    runtime: { state: "scheduled", generation: 10, dueAt, watchdogAt: dueAt + 60_000, durable: true },
+  });
+  const beforeGrace = advanceBotProgressTracker(createBotProgressTracker(dueAt - 100), timer, dueAt + 9_999);
+  assert.equal(beforeGrace.failure, null);
+  const overdue = advanceBotProgressTracker(beforeGrace.tracker, timer, dueAt + 10_000);
+  assert.equal(overdue.failure.code, "timer_past_due");
+  assert.equal(overdue.failure.trace.expectedDueAt, dueAt);
+});
+
+test("timer revision progress resets the checkpoint and follows the next canonical deadline", () => {
+  const dueAt = 10_000;
+  const first = observation({ eligibleBot: false, canonicalDueAt: dueAt,
+    runtime: { state: "scheduled", generation: 11, dueAt, watchdogAt: 70_000, durable: true },
+  });
+  const tracker = advanceBotProgressTracker(createBotProgressTracker(1_000), first, 9_000).tracker;
+  const progressed = observation({ eligibleBot: false, canonicalDueAt: 30_000, revisionCorrelation: "revision-b", publicEpoch: 3,
+    runtime: { state: "scheduled", generation: 12, dueAt: 30_000, watchdogAt: 90_000, durable: true },
+  });
+  const result = advanceBotProgressTracker(tracker, progressed, 20_000);
+  assert.equal(result.progressed, true);
+  assert.equal(result.lastProgressAt, 20_000);
+  assert.equal(result.failure, null);
+});
+
+test("legitimate human waits and terminal rooms are not timer failures", () => {
+  const previous = createBotProgressTracker(0);
+  const human = observation({ eligibleBot: false, canonicalDueAt: null,
+    runtime: { state: "idle", generation: 0, dueAt: null, watchdogAt: null, durable: true },
+  });
+  assert.equal(advanceBotProgressTracker(previous, human, 180_000).failure, null);
+  const terminal = observation({ status: "finished", eligibleBot: false, canonicalDueAt: 1_000,
+    runtime: { state: "failed", generation: 1, dueAt: 1_000, durable: true },
+  });
+  assert.equal(advanceBotProgressTracker(previous, terminal, 180_000).failure, null);
 });
 
 test("active lease beyond the 60 second checkpoint deadline is a smoke-budget failure", () => {

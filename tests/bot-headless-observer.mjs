@@ -10,15 +10,29 @@ function finiteTime(value) {
 }
 
 function expectedWake(observation) {
+  const canonicalDueAt = finiteTime(observation.canonicalDueAt);
+  if (observation.eligibleBot !== true) return canonicalDueAt;
+
   const currentActionWork = observation.work?.matchesCurrentAction === true;
+  const runtimeHasWake = activeRuntimeStates.has(observation.runtime?.state)
+    && observation.runtime?.durable !== false;
   const candidates = [
-    observation.canonicalDueAt,
-    observation.runtime?.dueAt,
-    observation.runtime?.watchdogAt,
+    canonicalDueAt,
+    runtimeHasWake ? observation.runtime?.dueAt : null,
+    runtimeHasWake ? observation.runtime?.watchdogAt : null,
     currentActionWork ? observation.work?.nextDueAt : null,
     currentActionWork ? observation.work?.leaseUntil : null,
   ].map(finiteTime).filter((value) => value !== null);
   return candidates.length ? Math.min(...candidates) : null;
+}
+
+function hasDurableTimerWake(observation, dueAt) {
+  const state = observation.runtime?.state;
+  if (!activeRuntimeStates.has(state) || observation.runtime?.durable !== true) return false;
+  if (finiteTime(observation.runtime?.dueAt) === dueAt) return true;
+  return (state === "issued" || state === "running")
+    && typeof observation.runtime?.ticketId === "string"
+    && finiteTime(observation.runtime?.watchdogAt) !== null;
 }
 
 function progressKey(observation) {
@@ -62,9 +76,19 @@ function safeTrace(observation, elapsedMs, expectedDueAt) {
 export function advanceBotProgressTracker(previous, observation, now) {
   const key = progressKey(observation);
   const progressed = previous.progressKey === null || key !== previous.progressKey;
+  const canonicalDueAt = finiteTime(observation.canonicalDueAt);
+  const timerOnly = observation.status === "playing" && observation.eligibleBot !== true && canonicalDueAt !== null;
+  const generation = Number.isSafeInteger(observation.runtime?.generation) ? observation.runtime.generation : "unknown";
+  const timerKey = timerOnly ? `${key}|${observation.currentActionKind ?? ""}|${canonicalDueAt}|${generation}` : null;
+  const timerObservedAt = timerKey === null ? null
+    : timerKey === previous.timerCheckpointKey && Number.isSafeInteger(previous.timerObservedAt)
+      ? previous.timerObservedAt : now;
   const tracker = {
+    startedAt: previous.startedAt,
     progressKey: key,
     lastProgressAt: progressed ? now : previous.lastProgressAt,
+    timerCheckpointKey: timerKey,
+    timerObservedAt,
     epochs: new Set(previous.epochs),
     revisions: new Set(previous.revisions),
     heroComplete: previous.heroComplete || observation.heroComplete === true,
@@ -79,10 +103,20 @@ export function advanceBotProgressTracker(previous, observation, now) {
   const fail = (code) => { result.failure = { code, trace: safeTrace(observation, elapsedMs, expectedDueAt) }; };
 
   if (observation.requestTimedOut === true) fail("observer_request_timeout");
+  else if (observation.status === "finished") {
+    // Terminal room state supersedes any stale runtime failure or timer record.
+  }
   else if (observation.runtime?.state === "failed") fail("runtime_failed");
-  else if (observation.status === "finished" || observation.eligibleBot !== true) {
-    // A canonical terminal room, a legitimate human decision, or a canonical
-    // future hold is not a Bot stall.
+  else if (timerOnly) {
+    const durableWake = hasDurableTimerWake(observation, canonicalDueAt);
+    const sameRevision = previous.progressKey !== null && !progressed;
+    if (sameRevision && now >= canonicalDueAt + BOT_STALL_GRACE_MS) fail("timer_past_due");
+    else if (!durableWake && now - timerObservedAt >= BOT_STALL_GRACE_MS) fail("timer_without_durable_wake");
+    else if (durableWake && now >= canonicalDueAt && now - tracker.lastProgressAt > BOT_CHECKPOINT_DEADLINE_MS) {
+      fail("checkpoint_exceeded_smoke_budget");
+    }
+  } else if (observation.eligibleBot !== true) {
+    // A legitimate human decision has no Bot obligation to monitor.
   } else if (!activeRuntimeStates.has(observation.runtime?.state)
     || expectedDueAt === null && observation.work?.matchesCurrentAction !== true) {
     fail("eligible_bot_without_durable_wake");
@@ -98,5 +132,6 @@ export function advanceBotProgressTracker(previous, observation, now) {
 }
 
 export function createBotProgressTracker(startedAt) {
-  return { startedAt, progressKey: null, lastProgressAt: startedAt, epochs: new Set(), revisions: new Set(), heroComplete: false, playingSeen: false };
+  return { startedAt, progressKey: null, lastProgressAt: startedAt, timerCheckpointKey: null,
+    timerObservedAt: null, epochs: new Set(), revisions: new Set(), heroComplete: false, playingSeen: false };
 }

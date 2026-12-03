@@ -1,21 +1,25 @@
 # Smart Bot Player — Coding Agent Handover
 
-Branch: `feature/smart-bot-player`  
-Design: **AIP-D74**  
-Task: **AIP-BOT-RUNTIME-01 — BLOCKED on required Cloudflare resource evidence**
+Branch: `feature/smart-bot-player`
 
-## Delivered
+Design: **AIP-D75**
+Task: **AIP-BOT-OBSERVER-01 — IN_PROGRESS**
 
-- Source: `a35a2e8c13d9e3ee265f212e535c644c63764548`, pushed to `origin/feature/smart-bot-player`. Initial submission plus all four allowed source repairs are used; no material repair remains.
-- Exact-SHA Actions run [47009741607](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47009741607) passed: Lint/Fast, API, Browser startup/H4, isolated Staging safety/build/target/dry-run/migration/deploy/health and D64 Headless smoke. Production `deploy` was `SKIPPED`.
-- Staging deployment tag `aip-staging-47009741607-1-a35a2e8c13d9e3ee265f212e535c644c63764548`; Worker version `53cedc4a-29c6-43e9-aaac-439197687f75` (version 89, 100%). Health returned `{"ok":true,"worker":"available"}`.
-- D64 real public four-Bot smoke passed in 144,164ms: `playing`, `heroComplete=true`, 4 turn epochs, 17 committed revisions, `privateIsolation=true`. No browser Bot test, full match, manual scheduler wake, Cron or direct remote D1 mutation was used. CI smoke and local test processes exited.
-- Local actual Worker/SQLite D1/SQLite DO/Queue validation: Bot Runtime 13/13 in 15.89s; D64 local case 8.34s (8 epochs, 15 revisions); Bot card scenarios 33/33 in 8.74s. Targeted ESLint and `git diff --check` passed. The previous hosted smoke failure was fixed by correcting four-seat observer counting; the final run uses a deterministic Attack/Dodge initial hand. Local-only rate-limit isolation leaves the ordinary API cap test unchanged.
+## AIP-BOT-RUNTIME-01
 
-## Resource evidence and blocker
+- Functional delivery: **PENDING_REVIEW** at source `a35a2e8c13d9e3ee265f212e535c644c63764548`; exact-SHA Actions [47009741607](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47009741607) passed required Lint/Fast, API, Browser and isolated Staging jobs; Production was `SKIPPED`.
+- D74 budget: initial submission plus **4/4** source repairs used. Preserve this exhausted record; D75 observer work is a separate unit.
+- Existing isolated Staging evidence: Worker `53cedc4a-29c6-43e9-aaac-439197687f75` (version 89, 100%); D64 real public four-Bot smoke passed in 144,164ms with 4 epochs, 17 committed revisions and private isolation. This is not a full match.
 
-- Read-only `wrangler d1 info` for the isolated `three-kingdoms-ai-staging-db` reported 14,503,936 bytes, 10 tables, and (database only) 24-hour totals of 44,372 read queries, 7,728 write queries, 768,988 rows read and 24,079 rows written. This is not account-wide or attributable only to run 47009741607. One-hour D1 Insights was read after the smoke; it aggregates query activity and does not isolate the run's total operations.
-- The deployed config has no explicit `limits.cpu_ms`. The available Wrangler OAuth scopes include account/Worker/D1 access but no Workers Analytics or billing/plan read scope; the prior subscription lookup returned 403. Therefore the effective Staging CPU limit, invocation CPU usage and account-wide Free quota/remaining usage are **not verified**. The 144-second smoke wall time is not Worker CPU.
-- D74 requires actual CPU and Free-quota evidence before PENDING_REVIEW. This is an external Cloudflare read-permission blocker, not a code/test failure. Obtain read-only Workers Analytics and plan/usage access (or authoritative dashboard evidence), then record it before submitting for independent review. Do not spend another source repair, deploy again, or start D72/full-match work.
+## Resource evidence
 
-Staging remains the existing isolated AI Staging target; no background diagnostic process or Cron was started. Production was not modified.
+- Cloudflare effective CPU limits/usage and account-wide plan/quota/remaining usage: **UNVERIFIED** because authoritative read access was unavailable. This is a separate resource/release gate, not a functional delivery blocker. Do not redeploy or rerun tests to obtain these metrics.
+- Existing read-only isolated-D1 rolling 24-hour totals: 768,988 rows read and 24,079 written; these are neither per-smoke nor account totals. No resource polling or monitoring is active.
+
+## Current unit: AIP-BOT-OBSERVER-01
+
+- D75 scope only: preserve `startedAt` across tracker updates; fail fast for timer-only canonical checkpoints without a durable wake while respecting future holds, actual timer progress, legitimate human waits and terminal rooms.
+- Deterministic tests were added first and reproduced the elapsed `NaN`, missing timer fail-fast, and terminal stale-error failures; the focused observer suite now passes 17/17.
+- Focused model validation: R01–R30 30/30 passed (`node --import tsx --test tests/bot-orchestrator-state.test.mjs`). Local isolated Worker R21/R27 timer/observer regression passed 1/1 in 3.15s after a local build; no remote deployment was used for that check. Targeted ESLint and `git diff --check` pass.
+- Exact-SHA Actions and the normal isolated Staging smoke are pending the feature-branch source push; this workflow deploys Staging as CI, not to obtain resource metrics. Production is expected to be skipped and must be verified from the run.
+- Baseline: `65761fddca6947bc3cf16482e4e609d642c05c3c`. No scheduler redesign, card-suite expansion, resource instrumentation, longer smoke or full match was run.
