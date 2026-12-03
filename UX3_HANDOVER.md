@@ -13,8 +13,8 @@ Independent worktree `/Users/jingedai/.codex/worktrees/ux3-w3-20261202`, branch 
 | FE-18E1 | `3c0ac80d905656e0a9db18ec8a3c4c5e7fa18ef3` | Run `47002360682` passed all five jobs; Fast 874/874, API 397/397, Browser 17/17; Worker `9c44d6df-0fba-460a-a8ac-23af5a6b0b93`. |
 | FE-18E2 | `57e12142d26991a0ae375a9f23027deb09cd9c91` | Run `47006643030` passed all five jobs; Fast 878/878, API 397/397, Browser 17/17; Worker `0b163452-33ca-4373-8122-ab0dc20af159`. |
 | FE-18F1 | `a68acedc9704bbb03dd9f3a806883cd713fbeca1` | Run `47011076044` passed all five jobs; Fast 884/884, API 397/397, Browser 17/17; Worker `557651ab-cf66-46e2-bf8d-c991edb9cd54`. |
-| FE-18F2 | next | Current bounded task. Start from F1 source SHA above plus this documentation-only checkpoint. |
-| FE-18F3 | not started | — |
+| FE-18F2 | `eb2799e4562771ed66d64a574bd66ba478658cc2` | Run `47014859138` passed all five jobs; Fast 889/889, API 397/397, Browser 17/17; Worker `1d2e3a1f-cba4-4180-badb-87a7f6157bb9`. |
+| FE-18F3 | next | Current bounded task. Start from F2 source SHA above plus this documentation-only checkpoint. |
 | FE-18F4 | not started | — |
 
 ## FE-18E2 — Console view and action slots
@@ -46,6 +46,22 @@ Independent worktree `/Users/jingedai/.codex/worktrees/ux3-w3-20261202`, branch 
 - API — job `143928784902` PASS; 397/397 across two shards.
 - Browser Smoke — job `143928784719` PASS; 17/17.
 - D17 deployment — job `143931859333` PASS. The exact-source build passed the shared target guard, deployed to `https://three-kingdoms.dai-jinge.workers.dev`, and root plus `/api/health` smoke requests passed. Worker Version ID `557651ab-cf66-46e2-bf8d-c991edb9cd54`. No D1 migration was run. The live root had no build-SHA marker, so the smoke response cannot independently attribute live page content to this SHA.
+
+## FE-18F2 — Target-card settlement lifecycle
+
+**Result:** complete in one functional commit `eb2799e4` (0/4 CI repair commits). Extracted the existing Dismantle and Steal/Retaliation state and lifecycle effects into `app/presentation/lifecycle/use-target-card-settlement.ts`. GameRoom retains the single timeline ingress, W1 proof/private-seen owners, event admission, target-card/H4/PAC projections and composition, and the existing journey callback and update order. The extracted effects retain their prior hook slots, dependency members/order, event/root/revision/viewer checks, private scope/revoke behavior, exact visible H4/owner/copy checks, two-frame readiness, viewport/overlay checks, hidden-tab reset, read-time compensation and independent fade behavior. No public private-face state or second event/seen owner was added.
+
+**Focused verification:** 95/95 tests passed across the new deterministic lifecycle tests and directly affected target-card, private-hand, room-safety, component-boundary and public-journey suites; `git diff --check` passed. The new tests cover mismatched event/outcome, H4 owner/label, blocked placement/overlays, two-frame read timing, hidden reset, stale cleanup/StrictMode, exact Retaliation observer admission, private proof expiry/mismatch/viewer/room, owner replacement/revocation, and root/revision retirement. Existing Browser Smoke remained unchanged. No local Browser/device tests were run.
+
+**First-divergence ledger:** (1) A direct `node --test` invocation did not load the repository's TSX test imports; the supported `node --import tsx --test` invocation passed. (2) The first new retirement assertion treated the returned ref object as a Set; corrected it to assert `ref.current`, then all tests passed. Both were test/command defects; no production correction was needed. The first local full targeted ESLint invocation hit the known `react-hooks/rules-of-hooks` analyzer stack overflow in the large `page.tsx` (line 2224). With only that analyzer disabled, scoped lint had 0 errors and 5 existing warnings. Exact CI's full React Compiler lint passed. Effect dependency arrays were preserved; the pre-existing accessible-label capture omission is documented and intentionally unchanged per D22.26.
+
+**Exact-SHA CI:** [run `47014859138`](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47014859138), exact source `eb2799e4562771ed66d64a574bd66ba478658cc2`, conclusion `success`:
+
+- UX3 staging config guard — job `143941671251` PASS.
+- Lint/Build/shared-deploy guards/Fast — job `143941671473` PASS; Fast 889/889 and full React Compiler lint passed.
+- API — job `143941671578` PASS; 397/397 across two shards.
+- Browser Smoke — job `143941671638` PASS; 17/17.
+- D17 deployment — job `143943759828` PASS. Exact-source build passed the shared target guard; deployment to `https://three-kingdoms.dai-jinge.workers.dev` and root plus `/api/health` smoke requests succeeded. Worker Version ID `1d2e3a1f-cba4-4180-badb-87a7f6157bb9`. No D1 migration was run. No build-SHA marker was present in the live root response, so that response cannot independently attribute live page content to this SHA.
 
 ## Owner-only acceptance
 
