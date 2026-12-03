@@ -6,7 +6,7 @@ Task: **AIP-BOT-RUNTIME-01 — IN PROGRESS**
 
 ## Current repair
 
-- Base source: `6ac05cbdb264358325b206c9ab5f914384f605fa`; the current observer fix and regression are locally validated and await source commit. Initial implementation plus repairs 1–2 are submitted; this is repair 3/4, leaving one source repair submission after it.
+- Current source SHA: `7fb4e9b2403597abda6524a07f2729675c149f04`, pushed to `origin/feature/smart-bot-player`. Initial implementation plus repairs 1–3 are submitted; one source repair submission remains.
 - `app/api/rooms/route.ts` now counts only seated genuine Bot participants for `seatCount`, `selectedHeroCount`, and `heroComplete`. The Test Mode controller has a `players` row but seat `-1`; it must not make the four-seat completion predicate impossible.
 - `tests/api/bot-runtime-integration.test.mjs` adds an unrestricted actual Worker/SQLite DO/Queue case that waits only for the D64 30-second hero-selection ceiling. R01's existing one-message Queue fault fixture is preserved unchanged.
 
@@ -15,6 +15,7 @@ Task: **AIP-BOT-RUNTIME-01 — IN PROGRESS**
 - Exact-SHA run `47001481528`, source `6ac05cb…`: Lint/Fast, API and Browser jobs passed. Staging safety/build/target/dry-run/migration/deploy/health passed; deployed version `0267b80c-80a3-4801-ae0e-4b3e2b7ff374`. Production was `SKIPPED`.
 - The 180-second hosted smoke failed only its final `heroComplete` assertion. A bounded read-only D1 query of that test room, taken after the smoke ended, showed `playing` / `play-struck`, 4 genuine Bot seats with 4 selected Heroes, turn epoch 4, 211 audit rows and 37 consumed Bot Work rows. The smoke failure therefore came from observer counting, not proof of a Bot stall. The room had continued progressing after the runner exited; do not describe this as a full-match run.
 - The preceding hosted failure on `f9ae493…` was a separate observer false positive: an old-revision pending row was treated as the current action's deadline. Repair 2 fixed it by matching canonical Bot actor and exact action revision.
+- Exact-SHA GitHub Actions run `47005708395` targets `7fb4e9b…`; at handover update, Lint/Fast, API and Browser jobs are in progress. Staging and Production results are not yet available.
 
 ## Local validation
 
@@ -32,4 +33,4 @@ Task: **AIP-BOT-RUNTIME-01 — IN PROGRESS**
 
 ## Next action
 
-Commit and push this locally passing repair, then verify all jobs for its exact source SHA, isolated Staging deployment/health and bounded D64 smoke; verify Production remains skipped. Diagnose any new hosted failure from its exact trace before using the final repair slot. Refresh this handover with the source SHA, run, actual smoke evidence and remaining budget. Do not mark `PENDING_REVIEW` until all D74 gates pass; do not self-accept or start another task.
+Verify every job for run `47005708395`, its exact source SHA, isolated Staging deployment/health, bounded D64 smoke and Production skip. Diagnose any new hosted failure from its exact trace before using the final repair slot. Refresh this handover with actual deployment/smoke evidence and remaining budget. Do not mark `PENDING_REVIEW` until all D74 gates pass; do not self-accept or start another task.
