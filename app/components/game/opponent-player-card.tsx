@@ -7,9 +7,11 @@ import { HeroPortrait } from "./hero-portrait";
 import { LOCAL_EQUIPMENT_SLOTS, type LocalEquipmentSlot } from "./equipment-slots";
 import type { Hero, Player } from "./player-types";
 
-type OpponentPlayerCardProps = {
+export type OpponentPlayerPresentation = Pick<Player, "id" | "name" | "hp" | "maxHp" | "alive" | "equipmentCards" | "judgementCards" | "isHost" | "isTestPlayer">;
+
+export type OpponentPlayerCardProps = {
   totalPlayers: number;
-  player: Player;
+  player: OpponentPlayerPresentation;
   viewerId: string;
   playerHero: Hero | null;
   relativeIndex: number;

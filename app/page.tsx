@@ -10,7 +10,7 @@ import { verifiedPlayerCopy } from "../game/verified-player-copy";
 import { gameplayDeclineButtonClassName } from "./semantic-action-style";
 import { projectPublicEquipmentTargetPool } from "./public-equipment-target-pool";
 import { normalizeHandChoiceKeys, projectEligibleHandChoices, toggleHandChoiceKey } from "./hand-choice-selection";
-import { EMPTY_MOBILE_SEAT_RING_METRICS, isMobileSeatRingEnabled, mobileSeatRingTopology, sameMobileSeatRingMetrics, subscribeMobileSeatRingMeasurements, type MobileSeatRingMetrics } from "./layout/mobile-seat-ring";
+import { isMobileSeatRingEnabled, mobileSeatRingTopology } from "./layout/mobile-seat-ring";
 import { OpponentPublicInspector, type InspectorCardDetailDismissRef, type LocalOpponentInspectionPresentation } from "./components/game/opponent-public-inspector";
 import { LocalPlayerDock } from "./components/game/local-player-dock";
 import { Brand } from "./components/room-entry/entry-brand";
@@ -46,14 +46,17 @@ export { WaitingRoom } from "./components/room-entry/waiting-room";
 export { HeroSelection } from "./components/room-entry/hero-selection";
 export { HeroInfoDialog, HeroDetailsPreview } from "./components/room-entry/hero-details";
 import { ConsoleActionExtras, ConsoleActionSlots, ConsoleGuidance, type ConsoleActionExtrasProps, type ConsoleActionSlotsProps } from "./components/game/console-view";
-import { OpponentPlayerCard } from "./components/game/opponent-player-card";
+import { LocalHandView, type LocalHandCardViewModel } from "./components/game/local-hand-view";
+import { PlayerBoardView } from "./components/game/player-board-view";
 import type { Hero, Player } from "./components/game/player-types";
-import { suitColorClass } from "./components/game/card-suit-style";
 import { PrivateDeckReorderDialog } from "./components/game/choices/private-deck-reorder-dialog";
 import { PrivateCardDistributionDialog } from "./components/game/choices/private-card-distribution-dialog";
 import { MandatoryChoiceDialog } from "./components/game/choices/mandatory-choice-dialog";
 import { TargetCardPicker, supportsAuthoritativeTargetCardSelection, type PublicTargetCardSelection } from "./components/game/choices/target-card-picker";
 import { isStauchnessConsequenceOption } from "./components/game/choices/choice-semantics";
+import { usePlayerBoardMeasurementEffect, usePlayerBoardMeasurementState } from "./presentation/layout/use-player-board-measurement";
+import { calculateHandCardStep, captureHandViewportSnapshot, useHandRailLayout, useHandRailMeasurementState, useHandRailMetricsEffect, useHandSelectedCardRevealEffect, useHandViewportAnchorEffect } from "./presentation/layout/use-hand-rail-measurement";
+export { calculateHandCardStep } from "./presentation/layout/use-hand-rail-measurement";
 export { MandatoryChoiceDialog } from "./components/game/choices/mandatory-choice-dialog";
 
 import { isEntourageDodgeFor } from "../game/entourage-presentation";
@@ -208,7 +211,7 @@ export type { DecisionPresentation } from "./interaction/console-controller";
 import { createPrecommitScopeForAction, derivePrecommitOwnerControls, type PrecommitOwnerKind } from "./local-precommit-selection";
 import { buildGroupScopePreview } from "../game/group-scope-preview";
 import { derivePublicActivityStatus, isPublicInteractionOutcomeFact, type PublicInteractionNarration } from "../game/public-activity";
-import { CardFace, CardRankSuit } from "./card-face";
+import { CardFace } from "./card-face";
 import { CardPoolPanel, type CardPoolPanelProps, type PublicCardPoolChoice, type PublicTargetPoolView, type TargetCardPoolChoice, type TargetCardPoolZone } from "./card-pool-panel";
 import { BattlefieldChoiceStage, useBattlefieldChoicePlacement } from "./battlefield-choice-stage";
 import { CardDetailsPreview, type CardDetailsContext } from "./card-details-preview";
@@ -905,12 +908,6 @@ function sharedContributionDisplayAction(room: Room, domainPublicCardDisplayActi
 }
 
 export function hpDisplay(hp: number | null) { return hp !== null && hp <= 0 ? `${hp} HP` : "♥".repeat(Math.max(0, hp ?? 0)); }
-export function calculateHandCardStep(handRailWidth: number, cardsOrCount: number | readonly string[], cardWidth = 68) {
-  const count = typeof cardsOrCount === "number" ? cardsOrCount : cardsOrCount.length;
-  if (count <= 1 || handRailWidth <= 0) return cardWidth;
-  const naturalStep = (handRailWidth - cardWidth) / (count - 1);
-  return Math.min(cardWidth, Math.max(cardWidth * 0.75, naturalStep));
-}
 function delayUntil(deadline: number) { return Math.max(0, deadline - Date.now()); }
 
 const UI_TIMING = {
@@ -1189,41 +1186,6 @@ export const HERO_SKILL_RESPONSE_IDS: Record<string, Record<string, readonly str
   "hua-tuo": { "First Aid": ["hua_tuo_first_aid"] },
 };
 
-type HandViewportCardPosition = { id: string; index: number; left: number; center: number; visible: boolean };
-type HandViewportSnapshot = {
-  viewerId: string | null;
-  handKey: string;
-  anchorId: string | null;
-  anchorIndex: number;
-  cards: HandViewportCardPosition[];
-};
-
-function captureHandViewportSnapshot(rail: HTMLElement, viewerId: string | null): HandViewportSnapshot {
-  const viewport = rail.getBoundingClientRect();
-  const cards = Array.from(rail.querySelectorAll<HTMLElement>("[data-hand-card-id]")).map((slot, index) => {
-    const bounds = slot.getBoundingClientRect();
-    return {
-      id: slot.dataset.handCardId ?? "",
-      index,
-      left: bounds.left - viewport.left,
-      center: (bounds.left + bounds.right) / 2 - viewport.left,
-      visible: bounds.left < viewport.right && bounds.right > viewport.left,
-    };
-  });
-  const viewportCenter = viewport.width / 2;
-  const anchor = cards
-    .filter((card) => card.visible)
-    .map((card) => ({ card, distance: Math.abs(card.center - viewportCenter) }))
-    .sort((left, right) => left.distance - right.distance || left.card.index - right.card.index)[0]?.card ?? null;
-  return {
-    viewerId,
-    handKey: cards.map((card) => card.id).join("|"),
-    anchorId: anchor?.id ?? null,
-    anchorIndex: anchor?.index ?? 0,
-    cards,
-  };
-}
-
 function entouragePrivateConsoleInstruction(room: Room): string | null {
   const action = room.currentAction;
   if (!room.isMyAction || action?.actorId !== room.meId || action?.kind !== "response"
@@ -1324,26 +1286,9 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     return () => clearTimeout(timer);
   }, [sharedWindowIdentity, publicSharedWindowDeadline, publicSharedWindowStage]);
   const isPhoneViewport = useSyncExternalStore(subscribeToPhoneViewport, getPhoneViewportSnapshot, () => false);
-  const playerBoardRef = useRef<HTMLDivElement | null>(null);
-  const [mobileSeatRingMetrics, setMobileSeatRingMetrics] = useState<MobileSeatRingMetrics>(EMPTY_MOBILE_SEAT_RING_METRICS);
-  useLayoutEffect(() => {
-    const totalPlayers = room.players.length;
-    const supportedMobileRing = isMobileSeatRingEnabled(isPhoneViewport, totalPlayers);
-    const resetMetrics = () => setMobileSeatRingMetrics((current) => sameMobileSeatRingMetrics(current, EMPTY_MOBILE_SEAT_RING_METRICS)
-      ? current
-      : EMPTY_MOBILE_SEAT_RING_METRICS);
-    if (!supportedMobileRing) {
-      resetMetrics();
-      return;
-    }
-    const board = playerBoardRef.current;
-    if (!board) return;
-    return subscribeMobileSeatRingMeasurements({
-      board,
-      totalPlayers,
-      onMetrics: (next) => setMobileSeatRingMetrics((current) => sameMobileSeatRingMetrics(current, next) ? current : next),
-    });
-  }, [isPhoneViewport, room.code, room.meId, room.players.length]);
+  const playerBoardMeasurement = usePlayerBoardMeasurementState();
+  const { playerBoardRef, mobileSeatRingMetrics } = playerBoardMeasurement;
+  usePlayerBoardMeasurementEffect(playerBoardMeasurement, isPhoneViewport, room.code, room.meId, room.players.length);
   const pendingSelfTargetActionWindowInput = {
     pendingTargetCard: room.pendingTargetCard,
     pendingNegation: room.pendingNegation,
@@ -1378,10 +1323,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   useLayoutEffect(() => {
     presentationTransitionStore.accept(presentationTransitionScope, clientPresentation);
   }, [clientPresentation, presentationTransitionScope, presentationTransitionStore]);
-  const handRailRef = useRef<HTMLDivElement | null>(null);
-  const handViewportSnapshotRef = useRef<HandViewportSnapshot | null>(null);
-  const [handRailWidth, setHandRailWidth] = useState(0);
-  const [handCardFaceWidth, setHandCardFaceWidth] = useState(68);
+  const handRailMeasurement = useHandRailMeasurementState();
+  const { handRailRef, handViewportSnapshotRef, handRailWidth, handCardFaceWidth } = handRailMeasurement;
   const [harvestDraft, setHarvestDraft] = useState<{ viewerId: string; actorId: string; actionRevision: string; cardId: string } | null>(null);
   const [harvestSubmitting, setHarvestSubmitting] = useState<{ roomCode: string; viewerId: string; actorId: string; actionRevision: string; cardId: string; playerId: string; playerName: string } | null>(null);
   const harvestLocalIdentityRef = useRef({ roomCode: room.code, viewerId: room.meId });
@@ -2569,65 +2512,10 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     : responseCardSelectionActive && (busy || !responseCardAllowed(item))
       || rescueDecisionReady && !canRespond && !dyingFirstAidSelectionActive && item.kind !== "Peach";
   const timelineKey = room.timeline.map((event) => event.id).join("|");
-  useLayoutEffect(() => {
-    const rail = handRailRef.current;
-    if (!rail) return;
-    const updateMetrics = () => {
-      setHandRailWidth(rail.clientWidth);
-      const faceWidth = Number.parseFloat(window.getComputedStyle(rail).getPropertyValue("--hand-card-face-width"));
-      if (Number.isFinite(faceWidth) && faceWidth > 0) setHandCardFaceWidth(faceWidth);
-    };
-    updateMetrics();
-    window.addEventListener("resize", updateMetrics);
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(updateMetrics);
-    observer?.observe(rail);
-    const shell = rail.closest<HTMLElement>(".game-shell");
-    if (shell) observer?.observe(shell);
-    return () => {
-      window.removeEventListener("resize", updateMetrics);
-      observer?.disconnect();
-    };
-  }, [room.meId]);
-  const handCardKey = room.myHand.map((item) => item.id).join("|");
-  const handCardLayout = useMemo(() => ({
-    cardWidth: handCardFaceWidth,
-    step: calculateHandCardStep(handRailWidth, handCardKey ? handCardKey.split("|") : [], handCardFaceWidth),
-    measured: handRailWidth > 0,
-  }), [handRailWidth, handCardFaceWidth, handCardKey]);
-  const handOverflows = handRailWidth > 0 && room.myHand.length > 1
-    && handCardLayout.cardWidth + (room.myHand.length - 1) * handCardLayout.step > handRailWidth + 1;
-  useLayoutEffect(() => {
-    const rail = handRailRef.current;
-    if (!rail) return;
-    const previous = handViewportSnapshotRef.current;
-    if (previous && previous.viewerId === room.meId && previous.handKey !== handCardKey) {
-      const currentIds = new Set(handCardKey ? handCardKey.split("|") : []);
-      const nearestByIndex = (cards: HandViewportCardPosition[]) => cards
-        .filter((card) => currentIds.has(card.id))
-        .sort((left, right) => Math.abs(left.index - previous.anchorIndex) - Math.abs(right.index - previous.anchorIndex) || left.index - right.index)[0];
-      const anchor = previous.anchorId && currentIds.has(previous.anchorId)
-        ? previous.cards.find((card) => card.id === previous.anchorId)
-        : nearestByIndex(previous.cards.filter((card) => card.visible)) ?? nearestByIndex(previous.cards);
-      const slot = anchor && Array.from(rail.querySelectorAll<HTMLElement>("[data-hand-card-id]"))
-        .find((element) => element.dataset.handCardId === anchor.id);
-      if (anchor && slot) {
-        const viewport = rail.getBoundingClientRect();
-        rail.scrollLeft += slot.getBoundingClientRect().left - (viewport.left + anchor.left);
-      }
-    }
-    handViewportSnapshotRef.current = captureHandViewportSnapshot(rail, room.meId);
-  }, [handCardKey, room.meId]);
-  useLayoutEffect(() => {
-    const rail = handRailRef.current;
-    const selectedCard = rail?.querySelector<HTMLElement>(".card-slot.single-selected");
-    if (!rail || !selectedCard) return;
-    const viewport = rail.getBoundingClientRect();
-    const cardBounds = selectedCard.getBoundingClientRect();
-    // Reveal only the newly selected card, without resetting a user's pan on
-    // unrelated room updates or while they browse away from that selection.
-    if (cardBounds.left < viewport.left) rail.scrollLeft += cardBounds.left - viewport.left;
-    else if (cardBounds.right > viewport.right) rail.scrollLeft += cardBounds.right - viewport.right;
-  }, [selected, room.meId]);
+  useHandRailMetricsEffect(handRailMeasurement, room.meId);
+  const { handCardKey, handCardLayout, handOverflows } = useHandRailLayout(room.myHand, handRailWidth, handCardFaceWidth);
+  useHandViewportAnchorEffect(handRailMeasurement, room.meId, handCardKey);
+  useHandSelectedCardRevealEffect(handRailMeasurement, selected, room.meId);
   const historyTimeline = room.timelineHistory ?? room.timeline;
   const gameMessages = useMemo(() => latestPublicMessages(historyTimeline, describeEvent), [historyTimeline]);
   // A response is one decision, even when it has several providers.  Do not
@@ -7278,8 +7166,14 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       {triggerResponse && responseDecisionReady && choiceTriggerOption?.selection?.type === "choice" && <MandatoryChoiceDialog option={choiceTriggerOption} selection={choiceTriggerOption.selection} hand={room.myHand} selectedChoice={triggerChoice} selectedKeys={triggerSelectionKeys} disabled={triggerControlsDisabled} error={error} playerCount={room.players.length} placementKey={[room.code, room.meId, room.actionRevision ?? "", choiceTriggerOption.effectId].join("\u001f")} onChoice={(choice) => { setTriggerChoice(choice); setTriggerSelectedKeys([]); }} onToggle={(key) => { const validKeys = triggerSelectedKeys.filter((selectedKey) => choiceTriggerOption.selection?.type === "choice" && choiceTriggerOption.selection.eligibleHandKeys.includes(selectedKey)); const required = choiceTriggerOption.selection?.type === "choice" ? choiceTriggerOption.selection.cardCountByChoice?.[triggerChoice] ?? (triggerChoice === "discard" ? 1 : 0) : 0; setTriggerSelectedKeys(validKeys.includes(key) ? validKeys.filter((selectedKey) => selectedKey !== key) : validKeys.length < required ? [...validKeys, key] : validKeys); }} onConfirm={(choice, cardKeys) => onAction("trigger", { providerId: choiceTriggerOption.effectId, choice, ...(cardKeys.length ? { cardKeys } : {}) })} />}
       {room.status === "finished" && <div className="victory-banner"><span>MATCH COMPLETE</span><b>{room.log.at(-1)?.replace("! The match is over.", "")}</b><small>All roles are now revealed at the table.</small></div>}
       {groupScopePreview.active && <p className="group-scope-preview-label" data-group-scope-preview={groupScopePreview.cardKind ?? undefined} role="status">PREVIEW · {groupScopePreview.label}</p>}
-      <div ref={playerBoardRef} className="player-board" aria-label="Players" data-player-count={room.players.length} data-seat-topology={room.players.length >= 5 ? "side-column" : "top-row"} data-mobile-top-ring={mobileSeatRingEnabled ? "true" : undefined} data-mobile-top-capacity={mobileSeatRingEnabled ? mobileSeatRingMetrics.topCapacity : undefined} data-mobile-side-count={mobileSeatRingEnabled ? mobileSideSeatCount : undefined} data-measured-board-width={mobileSeatRingEnabled ? mobileSeatRingMetrics.boardWidth : undefined} style={playerBoardStyle}>
-        {room.players.filter((player) => player.id !== room.meId).map((player) => {
+      <PlayerBoardView
+        boardRef={playerBoardRef}
+        totalPlayers={room.players.length}
+        mobileSeatRingEnabled={mobileSeatRingEnabled}
+        mobileSeatRingMetrics={mobileSeatRingMetrics}
+        mobileSideSeatCount={mobileSideSeatCount}
+        style={playerBoardStyle}
+        seats={room.players.filter((player) => player.id !== room.meId).map((player) => {
           const relativeIndex = seatRelativeIndices.get(player.id) ?? 0;
           const playTargetRejection = currentPlayTargetEligibility?.rejections.find((entry) => entry.targetId === player.id);
           const selectedPlayKind = serpentMode ? "Attack" : selectedCanPlayAsAttack ? "Attack" : card?.kind ?? "Attack";
@@ -7296,27 +7190,36 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
           );
           const blockedTargetReason = blockedTargetCopy.message;
           const interactionRoles = projectInteractionSeatRoles(clientPresentation, player.id);
-          return <OpponentPlayerCard
-            key={`square-${player.id}`}
-            totalPlayers={room.players.length}
-            player={player}
-            viewerId={room.meId}
-            playerHero={heroDefinition(player.hero)}
-            relativeIndex={relativeIndex}
-            mobileSeatRing={{ enabled: mobileSeatRingEnabled, topCapacity: mobileSeatTopCount, boardWidth: mobileSeatRingMetrics.boardWidth, seatWidth: mobileSeatRingMetrics.seatWidth, seatHeight: mobileSeatRingMetrics.seatHeight, gap: mobileSeatRingMetrics.gap, leftInset: mobileSeatRingMetrics.leftInset, topStep: mobileSeatRingMetrics.topStep }}
-            isTurn={player.seat === room.turnSeat}
-            isSelectedTarget={borrowedSwordTargetId === player.id || (activeSkillTargetMode ? activeSkillSelectedTargetIds.includes(player.id) : targetIds.includes(player.id) && (!normalTargetSelectionActive || playTargetEligibleIds.has(player.id)))}
-            isGroupPreview={groupScopePreview.affectedPlayerIds.includes(player.id)}
-            interactionRoles={interactionRoles}
-            targetSelectionActive={targetSelectionActive}
-            showSeparateInspectAffordance={!fiveSeatPhoneAttackMode}
-            targetAttemptEnabled={normalTargetSelectionActive}
-            targetAttemptDescription={normalTargetSelectionActive && !targetablePlayer ? blockedTargetReason : null}
-            isInspected={expandedOpponentId === player.id}
-            targetablePlayer={targetablePlayer}
-            daqiaoDeflectionTargetMode={daqiaoDeflectionSelectionActive}
-            testViewerController={Boolean(room.isTestController)}
-            onTarget={(trigger) => {
+          return {
+            totalPlayers: room.players.length,
+            player: {
+              id: player.id,
+              name: player.name,
+              hp: player.hp,
+              maxHp: player.maxHp,
+              alive: player.alive,
+              equipmentCards: player.equipmentCards,
+              judgementCards: player.judgementCards,
+              isHost: player.isHost,
+              isTestPlayer: player.isTestPlayer,
+            },
+            viewerId: room.meId,
+            playerHero: heroDefinition(player.hero),
+            relativeIndex,
+            mobileSeatRing: { enabled: mobileSeatRingEnabled, topCapacity: mobileSeatTopCount, boardWidth: mobileSeatRingMetrics.boardWidth, seatWidth: mobileSeatRingMetrics.seatWidth, seatHeight: mobileSeatRingMetrics.seatHeight, gap: mobileSeatRingMetrics.gap, leftInset: mobileSeatRingMetrics.leftInset, topStep: mobileSeatRingMetrics.topStep },
+            isTurn: player.seat === room.turnSeat,
+            isSelectedTarget: borrowedSwordTargetId === player.id || (activeSkillTargetMode ? activeSkillSelectedTargetIds.includes(player.id) : targetIds.includes(player.id) && (!normalTargetSelectionActive || playTargetEligibleIds.has(player.id))),
+            isGroupPreview: groupScopePreview.affectedPlayerIds.includes(player.id),
+            interactionRoles,
+            targetSelectionActive,
+            showSeparateInspectAffordance: !fiveSeatPhoneAttackMode,
+            targetAttemptEnabled: normalTargetSelectionActive,
+            targetAttemptDescription: normalTargetSelectionActive && !targetablePlayer ? blockedTargetReason : null,
+            isInspected: expandedOpponentId === player.id,
+            targetablePlayer,
+            daqiaoDeflectionTargetMode: daqiaoDeflectionSelectionActive,
+            testViewerController: Boolean(room.isTestController),
+            onTarget: (trigger?: HTMLButtonElement | null) => {
               if (normalTargetSelectionActive) {
                 if (!playTargetEligibleIds.has(player.id)) {
                   setLocalPlayTargetNotice({
@@ -7341,9 +7244,9 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
               if (borrowedSwordTargetSelectionActive) chooseBorrowedSwordTarget(player.id);
               else { setTarget(player.id); targetCardDraft.clearIndex(); }
               if (!daqiaoDeflectionSelectionActive) openOpponentInspection(player.id, trigger);
-            }}
-            onInspect={(trigger) => toggleOpponentInspection(player.id, trigger)}
-            onSwitchTestViewer={(playerId) => {
+            },
+            onInspect: (trigger?: HTMLButtonElement | null) => toggleOpponentInspection(player.id, trigger),
+            onSwitchTestViewer: (playerId: string) => {
               setPrivateStealViewerSwitchPending(true);
               setPrivateDrawPresentation({ playerId, normalDraw: null });
               setHarvestDraft(null);
@@ -7352,17 +7255,17 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
               setSerpentSelected([]); setTriggerSelectedKeys([]); setTriggerChoice("");
               closeCardDetails(false); closeHeroDetails(false); closeOpponentInspection(false);
               void onSwitchTestViewer(playerId).finally(() => setPrivateStealViewerSwitchPending(false));
-            }}
-            judgementInFlight={judgementInFlight}
-            serpentSelected={serpentSelected}
-            triggerResponse={triggerResponse}
-            triggerSelectionUsesCards={triggerSelectionUsesCards}
-            responseDecisionReady={responseDecisionReady}
-            triggerCardOption={triggerCardOption}
-            onToggleEquipment={(cardId) => setSerpentSelected((ids) => ids.includes(cardId) ? ids.filter((id) => id !== cardId) : ids.length < (triggerResponse && triggerSelectionUsesCards ? triggerSelectionMax : 2) ? [...ids, cardId] : ids)}
-          />;
+            },
+            judgementInFlight,
+            serpentSelected,
+            triggerResponse,
+            triggerSelectionUsesCards,
+            responseDecisionReady,
+            triggerCardOption,
+            onToggleEquipment: (cardId: string) => setSerpentSelected((ids) => ids.includes(cardId) ? ids.filter((id) => id !== cardId) : ids.length < (triggerResponse && triggerSelectionUsesCards ? triggerSelectionMax : 2) ? [...ids, cardId] : ids),
+          };
         })}
-      </div>
+      />
       {seatCountdown?.kind === "rescue" && <Countdown key={seatCountdown.key} visibleAt={room.phase === "response" ? room.responseCountdownVisibleAt : 0} durationMs={seatCountdown.durationMs} deadline={seatCountdown.deadline} label={seatCountdown.label} />}
       <PublicStageLayoutProvider roomId={room.code} scopeId={publicCardDisplayAction?.rootEventId ?? null} viewerId={room.meId} interactionId={publicCardDisplayAction?.interactionId ?? null}>
       <PublicStageView
@@ -7493,8 +7396,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
           invalidResponse={invalidResponseState}
         />
       }>
-        <div className="local-hand-section" data-five-seat-phone-attack-mode={fiveSeatPhoneAttackMode ? "true" : undefined} data-raining-arrows-dodge-providers={rainingArrowsHasHandDodgeProvider ? "available" : undefined}>
-          <div className="local-hand" data-card-origin-anchor={room.meId} aria-label="Your hand">{(() => {
+        {(() => {
             const multiSelectMode = room.phase === "discard" || Boolean(activeSkillSelection || serpentMode || responseSelectionMax > 1 || triggerSelectionMax > 1 || stauchnessChoiceActive);
             const responseSelectionLimit = triggerResponse && triggerSelectionUsesCards ? triggerSelection.max : responseSelectionUsesCards ? responseSelection.max : 2;
             const toggleHandCard = (item: Card) => {
@@ -7520,8 +7422,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
               else { setSelected((id) => id === item.id ? "" : item.id); setTarget(""); }
               targetCardDraft.clearIndex();
             };
-            const renderHandCard = (item: Card, index: number) => {
-              const definition = cardDefinition(item.kind);
+            const renderHandCard = (item: Card, index: number): LocalHandCardViewModel => {
               const costSelection = serpentMode || canRespond && responseSelectionUsesCards && responseSelectionMax > 1 || triggerResponse && triggerSelectionUsesCards && triggerSelectionMax > 1;
               const stauchnessKey = stauchnessEligibleKeyByCardId.get(item.id);
               const stauchnessCardSelected = Boolean(stauchnessKey && stauchnessSelectedKeys.includes(stauchnessKey));
@@ -7547,22 +7448,29 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
               const inspectionDetailsSelected = inspectFocused && !actionDetailsSelected;
               const detailsCard = actionDetailsSelected ? selectedHandDetailsCard : inspectionDetailsSelected ? item : null;
               const skillModeEligible = wushengMode && wushengEligibleCardIds.has(item.id) || longdanMode && longdanEligibleCardIds.has(item.id) || activeSkillSelection?.eligibleCardIds.includes(item.id) === true;
-              return <div className={`card-slot ${singleSelected ? "single-selected" : ""} ${multiSelected ? "multi-selected" : ""} ${detailsSelected ? "details-selected" : ""} ${inspectFocused ? "inspect-focused" : ""}`} data-hand-card-id={item.id} data-card-selected={isSelected ? "true" : "false"} data-card-inspect-focused={inspectFocused ? "true" : "false"} key={`rail-${item.id}`} style={{ marginLeft: index === 0 ? 0 : `${handCardLayout.step - handCardLayout.cardWidth}px`, ...(multiSelected ? { zIndex: 100 + Math.max(0, selectedCardIds.length - multiSelectionOrder) } : {}) }}>
-                {(detailsSelected || inspectionDetailsSelected) && <span className="hand-card-details-frame" aria-hidden="true" />}
-                <div className="hand-card-visual">
-                  <button aria-pressed={isSelected} aria-label={`${isSelected ? "Deselect" : "Select"} ${definition.name}`} disabled={cardActionDisabled} onClick={() => { if (!cardActionDisabled) toggleHandCard(item); }} className={`game-card ${item.kind.toLowerCase()} ${suitColorClass(item.suit)} ${isSelected ? "selected" : ""} ${skillModeEligible ? "hero-skill-eligible" : ""}`}>
-                    <CardRankSuit card={item} hand /><span className="card-name-mark">{definition.name}</span><strong>{definition.category} card</strong>
-                  </button>
-                  {fiveSeatPhoneAttackMode && singleSelected && item.kind === "Attack" && <button type="button" className="hand-card-retap-extension" aria-label={`Deselect ${definition.name}`} onClick={() => { if (!cardActionDisabled) toggleHandCard(item); }} />}
-                  {inspectionAvailable && <button type="button" className="hand-card-inspection-action" data-testid="hand-card-inspection-action" aria-label={`Inspect ${definition.name}`} aria-pressed={inspectFocused} onClick={() => {
-                    if (inspectFocused) {
-                      setInspectOnlyHandCardId("");
-                      if (infoCardContext === "private-hand") closeCardDetails(false);
-                    } else setInspectOnlyHandCardId(item.id);
-                  }} />}
-                  {detailsCard && <button type="button" className="hand-card-details-action" data-testid="hand-card-details-action" aria-label={`Details for ${definition.name}`} onClick={(event) => openCardDetails(detailsCard, "private-hand", event.currentTarget)}><span className="hand-card-details-icon" aria-hidden="true">i</span></button>}
-                </div>
-              </div>;
+              return {
+                item,
+                selected: isSelected,
+                singleSelected,
+                multiSelected,
+                detailsSelected,
+                inspectFocused,
+                cardActionDisabled,
+                skillModeEligible,
+                inspectionAvailable,
+                inspectionDetailsSelected,
+                detailsCard,
+                marginLeft: index === 0 ? 0 : `${handCardLayout.step - handCardLayout.cardWidth}px`,
+                ...(multiSelected ? { zIndex: 100 + Math.max(0, selectedCardIds.length - multiSelectionOrder) } : {}),
+                onSelect: () => { if (!cardActionDisabled) toggleHandCard(item); },
+                onInspectionToggle: () => {
+                  if (inspectFocused) {
+                    setInspectOnlyHandCardId("");
+                    if (infoCardContext === "private-hand") closeCardDetails(false);
+                  } else setInspectOnlyHandCardId(item.id);
+                },
+                onDetails: (trigger) => { if (detailsCard) openCardDetails(detailsCard, "private-hand", trigger); },
+              };
             };
             const pendingPrivateCards = pendingPrivateHandCardIds(room.meId, room.myHand, privateHandEvents, {
               now: room.serverNow ?? Date.now(),
@@ -7575,11 +7483,18 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
               genericReceipts: privateDrawArrivals,
               normalDrawCardIds: normalDrawPrivateCardIds(normalDrawPresentation, room.code, room.meId, Date.now(), UI_TIMING.privateDraw),
             });
-            // The native scroll region needs keyboard focus; it has no custom selection role.
-            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
-            return <div ref={handRailRef} onScroll={(event) => { handViewportSnapshotRef.current = captureHandViewportSnapshot(event.currentTarget, room.meId); }} className="local-hand-rail" data-hand-layout={handCardLayout.measured ? "measured" : "pending"} style={{ justifyContent: handCardsInDock.length === 1 ? "center" : "flex-start" }} data-hand-overflow={handOverflows ? "true" : "false"} tabIndex={handOverflows ? 0 : undefined} role="region" aria-label={handOverflows ? "Hand cards — scroll horizontally to browse" : "Hand cards"}>{handCardsInDock.map((item, index) => renderHandCard(item, index))}</div>;
-          })()}</div>
-        </div>
+            return <LocalHandView
+              viewerId={room.meId}
+              fiveSeatPhoneAttackMode={fiveSeatPhoneAttackMode}
+              rainingArrowsHasHandDodgeProvider={rainingArrowsHasHandDodgeProvider}
+              railRef={handRailRef}
+              onRailScroll={(rail) => { handViewportSnapshotRef.current = captureHandViewportSnapshot(rail, room.meId); }}
+              layout={handCardLayout}
+              overflows={handOverflows}
+              centerSingleCard={handCardsInDock.length === 1}
+              cards={handCardsInDock.map(renderHandCard)}
+            />;
+          })()}
       <div className="turn-controls" data-console-surface="local-operation" data-ordinary-play-target-selection={ordinaryPlayTargetSelection ? "true" : undefined} data-skip-visible={consoleDecline?.label === "Skip" ? "true" : undefined} aria-label="Local operation console">
         <ConsoleActionExtras
           inlineChoices={consoleInlineChoiceControls}
