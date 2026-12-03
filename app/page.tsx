@@ -18,6 +18,7 @@ import { EMPTY_MOBILE_SEAT_RING_METRICS, isMobileSeatRingEnabled, mobileSeatRing
 import { HeroPortrait } from "./components/game/hero-portrait";
 import { OpponentPublicInspector, type InspectorCardDetailDismissRef, type LocalOpponentInspectionPresentation } from "./components/game/opponent-public-inspector";
 import { LocalPlayerDock } from "./components/game/local-player-dock";
+import { ConsoleActionExtras, ConsoleActionSlots, ConsoleGuidance, type ConsoleActionExtrasProps, type ConsoleActionSlotsProps } from "./components/game/console-view";
 import { OpponentPlayerCard } from "./components/game/opponent-player-card";
 import type { Hero, Player } from "./components/game/player-types";
 import { suitColorClass } from "./components/game/card-suit-style";
@@ -200,7 +201,6 @@ import {
   selectPreAcquisitionPublicAction,
   singleTargetNegationOwnsRoot as projectSingleTargetNegationOwnsRoot,
 } from "./presentation/projection/public-action";
-import { VerifiedPlayerCopy } from "./verified-player-copy";
 import { PublicStageLayoutProvider } from "./public-stage-layout-context";
 import { beginAttackDodgeUxTraceSession, exportAttackDodgeUxTrace, getAttackDodgeUxTraceId, getAttackDodgeUxTraceServerSnapshot, hasAttackDodgeUxTrace, isAttackDodgeUxTraceActive, recordAttackDodgeUxTrace, recordPublicGameRoomSnapshot, resumeAttackDodgeUxTraceSession, sanitizeAttackDodgeUxTraceData, stopAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "./attack-dodge-ux-trace";
 import { BUILD_LABEL, BUILD_SHA } from "./build-info";
@@ -8763,6 +8763,199 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       }
       : { ...shared, mode: "public-readonly" as const };
   })() : null;
+  const consoleInlineChoiceControls: ConsoleActionExtrasProps["inlineChoices"] = triggerResponse && responseDecisionReady && inlineChoiceTriggerOption?.selection?.type === "choice"
+    ? inlineChoiceTriggerOption.selection.choices.map((choice) => ({
+      key: `${inlineChoiceTriggerOption.effectId}:${choice.id}`,
+      providerId: inlineChoiceTriggerOption.effectId,
+      actionId: choice.id,
+      providerLabel: inlineChoiceTriggerOption.label,
+      label: choice.label,
+      disabled: responseControlsDisabled || !canUseAction(room.currentAction, "trigger"),
+      onClick: () => { void onAction("trigger", { providerId: inlineChoiceTriggerOption.effectId, choice: choice.id }); },
+    }))
+    : [];
+  const consoleTriggerExtraControls: ConsoleActionExtrasProps["triggerOptions"] = triggerResponse
+    ? genericTriggerOptions.flatMap((option) => {
+      if (option.selection?.type === "target_cards" || option.selection?.type === "choice" && option.allowDecline === false) return [];
+      if (!option.selection) return [{
+        kind: "action" as const,
+        key: option.effectId,
+        label: option.label,
+        disabled: triggerControlsDisabled,
+        onClick: () => onAction("trigger", { providerId: option.effectId }),
+      }];
+      const active = responseProviderId === option.effectId;
+      return [{
+        kind: "selection" as const,
+        key: option.effectId,
+        label: stablePrecommitOwnerLabel(option.label),
+        active,
+        description: option.description,
+        disabled: triggerControlsDisabled,
+        providerId: option.effectId,
+        onClick: () => responseDraft.toggleGenericProviderDraft(option.effectId, genericTriggerOptions.map((candidate) => candidate.effectId), clearResponseCrossControllerDrafts),
+      }];
+    })
+    : [];
+  const consoleResponseExtraControls: ConsoleActionExtrasProps["responseOptions"] = canRespond && genericResponse && semanticResponseOptions.length > 0
+    ? genericResponseOptions.map((option) => {
+      if (option.selection) {
+        const active = responseProviderId === option.providerId;
+        return {
+          kind: "selection" as const,
+          key: option.providerId,
+          label: option.label,
+          active,
+          description: option.description,
+          disabled: physicalResponseControlsDisabled,
+          providerId: option.providerId,
+          onClick: () => responseDraft.toggleGenericProviderDraft(option.providerId, genericResponseOptions.map((candidate) => candidate.providerId), clearResponseCrossControllerDrafts),
+        };
+      }
+      return {
+        kind: "action" as const,
+        key: option.providerId,
+        label: option.label,
+        disabled: physicalResponseControlsDisabled,
+        busy,
+        onClick: () => { void responseDraft.submitResponseProvider(option); },
+      };
+    })
+    : [];
+  const consoleSerpentSpearControl: ConsoleActionExtrasProps["serpentSpear"] = consoleKind === "turn" && canFormSerpentAttack ? {
+    label: SERPENT_SPEAR_LABEL,
+    active: serpentMode,
+    title: serpentMode ? "Tap again to cancel this selection." : `Use ${SERPENT_SPEAR_LABEL}`,
+    disabled: busy || !ordinaryTurnSerpentAuthorized,
+    onClick: () => { if (!ordinaryTurnSerpentAuthorized) return; clearLocalPrecommitDrafts(); if (!serpentMode) setSerpentMode(true); },
+  } : null;
+  const consoleActionSlotControls: ConsoleActionSlotsProps = {
+    borrowedSwordCancel: borrowedSwordTargetSelectionActive && consoleDecision.localCancel.visible ? {
+      label: "Cancel",
+      disabled: busy || presentationBusy || !consoleDecision.localCancel.enabled,
+      onClick: cancelLocalTargetSelection,
+    } : null,
+    targetCardPickerClear: targetCardPickerInLocalDock && canClearTargetCardPickerSelection ? {
+      label: "Clear selection",
+      disabled: responseControlsDisabled || !consoleDecision.localCancel.enabled,
+      onClick: cancelTargetCardPicker,
+    } : null,
+    triggerTargetCancel: triggerResponse && triggerTargetMode && consoleDecision.localCancel.visible && localTargetSelection.canCancel && !triggerHasProviderCancelSurface ? {
+      label: "Cancel",
+      disabled: responseControlsDisabled || !consoleDecision.localCancel.enabled,
+      onClick: cancelLocalTargetSelection,
+    } : null,
+    activeSkillCancel: (activeSkillSelection || activeSkillTargetSelection) && activeSkillTargetMode && consoleDecision.localCancel.visible && localTargetSelection.canCancel ? {
+      label: "Cancel",
+      disabled: busy || !consoleDecision.localCancel.enabled,
+      onClick: cancelLocalTargetSelection,
+    } : null,
+    ordinaryTargetCancel: consoleKind === "turn" && normalTargetSelectionActive && !ordinaryPlayTargetSelection && consoleDecision.localCancel.visible && localTargetSelection.canCancel && !normalHasProviderCancelSurface ? {
+      label: "Cancel",
+      disabled: busy || presentationBusy && !normalTurnTargetActionAuthorized || !consoleDecision.localCancel.enabled,
+      onClick: cancelLocalTargetSelection,
+    } : null,
+    sharedDyingPeach: sharedDyingPeachAvailable && consolePrimaryId === "shared-dying-peach" ? {
+      sharedDyingPeach: true,
+      label: busy ? "Confirming…" : "Confirm",
+      disabled: !ordinaryPlayDraft.isCurrentScope() || busy || presentationBusy || !sharedDyingPeachSelectionComplete || !canUseAction(room.currentAction, "respond") || !consoleDecision.primary?.enabled,
+      onClick: () => { if (sharedDyingPeachOption) void responseDraft.submitResponseProvider(sharedDyingPeachOption); },
+    } : null,
+    rescuePeach: rescueDecisionReady && !canRespond && !sharedDyingPeachWindowActive && consolePrimaryId === "rescue" ? {
+      label: busy ? "Playing…" : "Peach",
+      disabled: !ordinaryPlayDraft.isCurrentScope() || busy || card?.kind !== "Peach" || !consoleDecision.primary?.enabled,
+      onClick: () => { if (ordinaryPlayDraft.isCurrentScope() && card?.kind === "Peach") void onAction("give_peach", { cardId: card.id }); setSelected(""); },
+    } : null,
+    firstAid: dyingFirstAidSelectionActive && consolePrimaryId === "first-aid" ? {
+      label: busy ? "Confirming…" : "Confirm",
+      disabled: !ordinaryPlayDraft.isCurrentScope() || busy || presentationBusy || !responseSelectionComplete || !canUseAction(room.currentAction, "respond") || !consoleDecision.primary?.enabled,
+      onClick: () => { void responseDraft.submitResponseProvider(); },
+    } : null,
+    borrowedSwordTarget: borrowedSwordTargetSelectionActive && consolePrimaryId === "borrowed-sword" ? {
+      label: busy ? "Confirming…" : "Confirm",
+      disabled: !ordinaryPlayDraft.isCurrentScope() || busy || presentationBusy || !localTargetSelection.canConfirm || !consoleDecision.primary?.enabled,
+      onClick: () => { void confirmBorrowedSwordTarget(); },
+    } : null,
+    targetCardPicker: targetCardPickerInLocalDock && consolePrimaryId === "target-card-picker" ? {
+      label: busy ? "Confirming…" : "Confirm",
+      disabled: responseControlsDisabled || !targetCardPickerSelectionComplete || !consoleDecision.primary?.enabled,
+      onClick: () => { void submitTargetCardPicker(targetCardPickerSelectedKeys); },
+    } : null,
+    triggerCards: triggerResponse && selectedTriggerOption?.selection?.type === "cards" && consolePrimaryId === "trigger-cards" ? {
+      label: "Confirm",
+      disabled: !ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !triggerSubmissionComplete || !consoleDecision.primary?.enabled,
+      onClick: () => ordinaryPlayDraft.isCurrentScope() && submitWithLocalTargetPreview(() => onAction("trigger", { providerId: selectedTriggerOption.effectId, ...(triggerSelectedCardIds.length === 1 ? { cardId: triggerSelectedCardIds[0] } : { cardIds: triggerSelectedCardIds }), ...(triggerTargetSelection ? { targetId: targetIds[0] } : {}) })),
+    } : null,
+    triggerTarget: triggerResponse && selectedTriggerOption?.selection?.type === "target" && triggerTargetSelection && consolePrimaryId === "trigger-target" ? {
+      label: "Confirm",
+      disabled: !ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !localTargetSelection.canConfirm || !consoleDecision.primary?.enabled,
+      onClick: () => ordinaryPlayDraft.isCurrentScope() && submitWithLocalTargetPreview(() => onAction("trigger", { providerId: selectedTriggerOption.effectId, targetIds })),
+    } : null,
+    activeSkill: (activeSkillSelection || activeSkillTargetSelection) && consolePrimaryId === "active-skill" ? {
+      label: "Confirm",
+      nextOperationCommitBlockReason: activeSkillCommitGate.allowed ? undefined : activeSkillCommitGate.reason,
+      disabled: busy || !ordinaryTurnActionAuthorized("trigger") || !activeSkillCommitGate.allowed || !activeSkillConfirmEnabled || !consoleDecision.primary?.enabled,
+      onClick: () => { void runNextOperationCommit("trigger", nextOperationCommitExpectation, () => activeSkillDraftController.confirm({ authorized: !busy && ordinaryTurnActionAuthorized("trigger") && activeSkillCommitGate.allowed && consoleDecision.primary?.enabled === true, ready: activeSkillConfirmEnabled, submit: (submission) => submitWithLocalTargetPreview(() => onAction("trigger", submission)) })); },
+    } : null,
+    response: canRespond && genericResponse && semanticResponseOptions.length > 0 && selectedResponseProvider && consolePrimaryId === "response" ? {
+      label: busy ? "Confirming…" : "Confirm",
+      disabled: !ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !responseSelectionComplete || !consoleDecision.primary?.enabled,
+      onClick: () => { void responseDraft.submitResponseProvider(); },
+    } : null,
+    discard: room.isMyTurn && room.phase === "discard" && consolePrimaryId === "discard" ? {
+      label: busy ? "Discarding…" : `Discard ${excessCards} selected`,
+      disabled: busy || discardSelected.length !== excessCards || !consoleDecision.primary?.enabled,
+      onClick: () => onAction("discard_cards", { cardIds: discardSelected }),
+    } : null,
+    ordinaryTurn: ordinaryTurnCardActionAuthorized && consoleKind === "turn" && consolePrimaryId === "turn" ? {
+      label: busy ? "Playing…" : turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play"),
+      nextOperationCommitBlockReason: turnActionCommitGate.allowed ? undefined : turnActionCommitGate.reason,
+      disabled: !ordinaryPlayDraft.isCurrentScope() || busy || !turnActionCommitGate.allowed || !canDeclareAttack && (serpentMode || selectedCanPlayAsAttack) || serpentMode && (serpentSelected.length !== 2 || !attackTargetsValid) || !serpentMode && (!card || selectedCardNeedsTarget && !selectedPlayTargetsValid || (["Dismantle", "Steal", "Duel", "Overindulgence", "RationsDepleted", "BorrowedSword"].includes(card.kind) && !target) || card?.kind === "BorrowedSword" && !borrowedSwordPlayTargetIds.includes(target) || !selectedCanPlayAsAttack && (card.kind === "Dodge" || card.kind === "Negation")) || !consoleDecision.primary?.enabled,
+      onClick: serpentMode ? playSerpentAttack : play,
+    } : null,
+    rescueDecline: rescueDecisionReady && !canRespond && consoleDecision.authoritativeDecline ? {
+      className: gameplayDeclineButtonClassName(busy ? "Skipping…" : "Skip"),
+      label: busy ? "Skipping…" : "Skip",
+      disabled: busy || !consoleDecision.authoritativeDecline.enabled,
+      onClick: () => { void onAction("skip_rescue"); setSelected(""); },
+    } : null,
+    triggerDecline: triggerResponse && triggerDeclineAction && (!targetCardPickerInModal || targetCardPickerInLocalDock) && consoleDecision.authoritativeDecline ? {
+      className: gameplayDeclineButtonClassName("Skip"),
+      label: "Skip",
+      disabled: responseControlsDisabled || !consoleDecision.authoritativeDecline.enabled,
+      onClick: () => onAction("decline_trigger"),
+    } : null,
+    responseDecline: canRespond && consoleDecision.authoritativeDecline ? {
+      className: gameplayDeclineButtonClassName(responseDeclineLabel),
+      label: responseDeclineLabel,
+      disabled: responseControlsDisabled || !responseDamageAction || !consoleDecision.authoritativeDecline.enabled,
+      onClick: () => responseDamageAction && onAction(responseDamageAction),
+    } : null,
+    endTurn: ordinaryTurnEndAuthorized && consoleKind === "turn" ? {
+      nextOperationCommitBlockReason: endTurnCommitGate.allowed ? undefined : endTurnCommitGate.reason,
+      endTurnBlockReason: busy ? "gameplay-request-busy"
+        : !canUseAction(room.currentAction, "end_turn") ? "end-turn-not-in-current-action-legal-actions"
+          : endTurnConfirmationAuthorizationReason ?? "ready",
+      disabled: busy || !ordinaryTurnActionAuthorized("end_turn") || !endTurnCommitGate.allowed || endTurnConfirmationSubmitting,
+      label: busy ? "Finishing…" : "End",
+      onClick: () => {
+        const latestGate = nextOperationGateReaderRef.current("end_turn", nextOperationCommitExpectation);
+        const reason = !latestGate.allowed ? latestGate.reason : endTurnConfirmationAuthorizationReason
+          ?? (!ordinaryTurnActionAuthorized("end_turn") ? "end-turn-not-in-authorized-turn" : null)
+          ?? (endTurnConfirmation.isSubmissionInFlight ? "submission-already-in-flight" : null);
+        if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-button-click", {
+          result: reason ? "blocked" : "confirmation-open-requested",
+          reason: reason ?? "authorized",
+          busy,
+          actionKind: room.currentAction?.kind ?? null,
+          actorMatchesViewer: room.currentAction?.actorId === room.meId,
+          actionRevisionPresent: Boolean(room.actionRevision),
+        });
+        if (!reason) endTurnConfirmation.open();
+      },
+    } : null,
+  };
+
   return <main className="game-shell" data-room-phase={room.phase} data-room-action-revision={room.actionRevision} data-current-action-actor-id={room.currentAction?.actorId ?? ""} data-presentation-kind={clientPresentation.stableKind} data-presentation-has-interaction={clientPresentation.hasInteraction ? "true" : "false"} data-presentation-local-control={clientPresentation.hasLocalControl ? "true" : "false"} data-presentation-transition={presentationTransition.kind}><header className="topbar"><Brand /><div className="room"><span className="live-dot" /> ROOM <b>{room.code}</b></div></header>
     <AutomaticNormalDrawController
       room={room}
@@ -9196,65 +9389,44 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
           })}
         </section>
       } guidance={
-        <div className="console-guidance" data-console-guidance="true">
-          <div className="console-guidance-row">
-            <div
-              className={`decision-status ${consoleDecision.controlsVisible ? "decision-status-active" : ""}`}
-              data-console-decision-kind={consoleDecision.kind}
-              data-console-coherent={consoleDecision.coherent ? "true" : "false"}
-              data-console-primary={consoleDecision.primary?.label ?? "none"}
-              data-console-primary-enabled={consoleDecision.primary?.enabled ? "true" : "false"}
-              data-console-selection-count={consoleDecision.selectionCount ?? undefined}
-              data-console-local-cancel={consoleDecision.localCancel.visible ? "true" : "false"}
-              data-console-authoritative-decline={consoleDecision.authoritativeDecline ? "true" : "false"}
-              data-console-negation-window={sharedNegationWindow ? "true" : "false"}
-              data-console-response-presentation-ready={responsePresentationReady ? "true" : "false"}
-              data-console-response-decision-ready={responseDecisionReady ? "true" : "false"}
-              data-console-presentation-busy={presentationBusy ? "true" : "false"}
-              data-console-presentation-busy-causes={JSON.stringify(presentationBusyCauses)}
-              data-console-ordinary-turn-play-authorized={ordinaryTurnPlayAuthorized ? "true" : "false"}
-              data-console-active-event-id={activeEventTimerEventId || undefined}
-              data-console-active-event-kind={activeEventTimerKind || undefined}
-              data-console-active-event-timer-mode={activeEventTimerEventId ? activeEquipmentJourneyClaimId ? "equipment-arrival" : "timed-reveal" : "idle"}
-              data-console-active-skill-selection-busy={activeSkillSelectionBusy ? "true" : "false"}
-              data-console-network-busy={busy ? "true" : "false"}
-              data-next-operation-commit-block-reason={nextOperationCommitBlockReason ?? undefined}
-              data-next-operation-pending-obligations={currentOperationPresentationPending ? currentTurnPacingGate.pendingObligationCount : undefined}
-              data-lust-local-selection={lustLocalSelectionActive ? "true" : undefined}
-              data-local-target-notice={activeLocalPlayTargetNotice ? activeLocalPlayTargetNotice.stale ? "stale" : "rejected" : undefined}
-              role="status"
-              aria-live="polite"
-              aria-atomic="true"
-            >
-              {!combinedChoiceTriggerOption && !borrowedSwordContinuationConsole && !lustLocalSelectionActive && !privateNegationAcknowledgement && !localWaitAlreadyPublic && !(publicActivityStatus.kind === "none" && !consoleIsDecisionActor) && !(consoleIsDecisionActor && room.currentAction?.kind === "trigger") && <small>
-                <VerifiedPlayerCopy message={consoleCopyPresentation.statusText} segments={consoleCopyPresentation.statusSegments} />
-              </small>}
-              {!combinedChoiceTriggerOption && <strong>
-                <VerifiedPlayerCopy
-                  message={consoleCopyPresentation.displayInstruction}
-                  segments={consoleCopyPresentation.instructionSegments}
-                />
-              </strong>}
-              {lustTargetOrder && <em className="lust-order-guidance" data-testid="lust-order-guidance">
-                <VerifiedPlayerCopy
-                  message={consoleCopyPresentation.lustCopy?.message ?? ""}
-                  segments={consoleCopyPresentation.lustCopy?.segments}
-                  playerClassNameForOrdinal={(ordinal) => ordinal === 1 ? "lust-second-actor" : undefined}
-                />
-              </em>}
-              {daqiaoDeflectionSelectionActive
-                ? <div className="deflection-selection-guidance" data-testid="deflection-selection-guidance" role="group" aria-label="Deflection selections">
-                  <span data-daqiao-selection="card">Discard card: {daqiaoDeflectionCardCount}/1 {daqiaoDeflectionCardCount === 1 ? "✓" : "— Select an eligible hand or equipment card"}</span>
-                  <span data-daqiao-selection="target">Transfer target: {daqiaoDeflectionTargetCount}/1 {daqiaoDeflectionTargetCount === 1 ? "✓" : "— Tap an eligible hero portrait"}</span>
-                  {daqiaoDeflectionCardCount === 1 && daqiaoDeflectionTargetCount === 1 && <strong>Ready to redirect Attack</strong>}
-                </div>
-                : !negationResponseGuidance && consoleDecision.selectionSummary && <em>{consoleDecision.selectionSummary}</em>}
-
-            </div>
-            <GameSystemMenu onLeave={onLeave} messages={gameMessages} messagesCollapsed={messagesCollapsed} onToggleMessages={() => setMessagesCollapsed((collapsed) => !collapsed)} />
-          </div>
-          {invalidResponseState && <p className="error" role="status">Waiting for the latest response state…</p>}
-        </div>
+        <ConsoleGuidance
+          decisionKind={consoleDecision.kind}
+          controlsVisible={consoleDecision.controlsVisible}
+          decisionCoherent={consoleDecision.coherent}
+          primaryLabel={consoleDecision.primary?.label ?? null}
+          primaryEnabled={Boolean(consoleDecision.primary?.enabled)}
+          selectionCount={consoleDecision.selectionCount}
+          localCancelVisible={consoleDecision.localCancel.visible}
+          authoritativeDeclineAvailable={Boolean(consoleDecision.authoritativeDecline)}
+          sharedNegationWindow={sharedNegationWindow}
+          responsePresentationReady={responsePresentationReady}
+          responseDecisionReady={responseDecisionReady}
+          presentationBusy={presentationBusy}
+          presentationBusyCauses={presentationBusyCauses}
+          ordinaryTurnPlayAuthorized={ordinaryTurnPlayAuthorized}
+          activeEventTimerEventId={activeEventTimerEventId}
+          activeEventTimerKind={activeEventTimerKind}
+          activeEquipmentJourneyClaimId={activeEquipmentJourneyClaimId}
+          activeSkillSelectionBusy={activeSkillSelectionBusy}
+          networkBusy={busy}
+          nextOperationCommitBlockReason={nextOperationCommitBlockReason ?? null}
+          pendingObligationCount={currentOperationPresentationPending ? currentTurnPacingGate.pendingObligationCount : undefined}
+          lustLocalSelectionActive={lustLocalSelectionActive}
+          localTargetNotice={activeLocalPlayTargetNotice ? activeLocalPlayTargetNotice.stale ? "stale" : "rejected" : undefined}
+          statusVisible={!combinedChoiceTriggerOption && !borrowedSwordContinuationConsole && !lustLocalSelectionActive && !privateNegationAcknowledgement && !localWaitAlreadyPublic && !(publicActivityStatus.kind === "none" && !consoleIsDecisionActor) && !(consoleIsDecisionActor && room.currentAction?.kind === "trigger")}
+          statusCopy={{ message: consoleCopyPresentation.statusText, segments: consoleCopyPresentation.statusSegments }}
+          instructionVisible={!combinedChoiceTriggerOption}
+          instructionCopy={{ message: consoleCopyPresentation.displayInstruction, segments: consoleCopyPresentation.instructionSegments }}
+          showLustOrder={Boolean(lustTargetOrder)}
+          lustCopy={consoleCopyPresentation.lustCopy ?? null}
+          daqiaoDeflectionSelectionActive={daqiaoDeflectionSelectionActive}
+          daqiaoDeflectionCardCount={daqiaoDeflectionCardCount}
+          daqiaoDeflectionTargetCount={daqiaoDeflectionTargetCount}
+          showSelectionSummary={Boolean(!negationResponseGuidance && consoleDecision.selectionSummary)}
+          selectionSummary={consoleDecision.selectionSummary ?? null}
+          systemMenu={<GameSystemMenu onLeave={onLeave} messages={gameMessages} messagesCollapsed={messagesCollapsed} onToggleMessages={() => setMessagesCollapsed((collapsed) => !collapsed)} />}
+          invalidResponse={invalidResponseState}
+        />
       }>
         <div className="local-hand-section" data-five-seat-phone-attack-mode={fiveSeatPhoneAttackMode ? "true" : undefined} data-raining-arrows-dodge-providers={rainingArrowsHasHandDodgeProvider ? "available" : undefined}>
           <div className="local-hand" data-card-origin-anchor={room.meId} aria-label="Your hand">{(() => {
@@ -9344,71 +9516,35 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
           })()}</div>
         </div>
       <div className="turn-controls" data-console-surface="local-operation" data-ordinary-play-target-selection={ordinaryPlayTargetSelection ? "true" : undefined} data-skip-visible={consoleDecline?.label === "Skip" ? "true" : undefined} aria-label="Local operation console">
-        <div data-action-extras="true">
-          {triggerResponse && responseDecisionReady && inlineChoiceTriggerOption?.selection?.type === "choice" && inlineChoiceTriggerOption.selection.choices.map((choice) => <button type="button" key={`${inlineChoiceTriggerOption.effectId}:${choice.id}`} className="serpent-control" data-trigger-choice-provider={inlineChoiceTriggerOption.effectId} data-trigger-choice-action={choice.id} aria-label={`${inlineChoiceTriggerOption.label}: ${choice.label}`} disabled={responseControlsDisabled || !canUseAction(room.currentAction, "trigger")} onClick={() => void onAction("trigger", { providerId: inlineChoiceTriggerOption.effectId, choice: choice.id })}>{choice.label}</button>)}
-          {triggerResponse && genericTriggerOptions.map((option) => {
-            if (option.selection?.type === "target_cards" || option.selection?.type === "choice" && option.allowDecline === false) return null;
-            if (!option.selection) return <button key={option.effectId} className="serpent-control" disabled={triggerControlsDisabled} onClick={() => onAction("trigger", { providerId: option.effectId })}>{`Use ${option.label}`}</button>;
-            const active = responseProviderId === option.effectId;
-            const label = stablePrecommitOwnerLabel(option.label);
-            return <button key={option.effectId} className={`serpent-control ${active ? "active" : ""}`} aria-label={label} aria-pressed={active} title={active ? "Tap again to cancel this selection." : option.description} data-precommit-provider={option.effectId} disabled={triggerControlsDisabled} onClick={() => responseDraft.toggleGenericProviderDraft(option.effectId, genericTriggerOptions.map((candidate) => candidate.effectId), clearResponseCrossControllerDrafts)}>{label}</button>;
-          })}
-          {canRespond && genericResponse && semanticResponseOptions.length > 0 && genericResponseOptions.map((option) => {
-            if (option.selection) {
-              const active = responseProviderId === option.providerId;
-              return <button key={option.providerId} className={`serpent-control ${active ? "active" : ""}`} aria-label={option.label} aria-pressed={active} title={active ? "Tap again to cancel this selection." : option.description} data-precommit-provider={option.providerId} disabled={physicalResponseControlsDisabled} onClick={() => responseDraft.toggleGenericProviderDraft(option.providerId, genericResponseOptions.map((candidate) => candidate.providerId), clearResponseCrossControllerDrafts)}>{option.label}</button>;
-            }
-            return <button key={option.providerId} className="serpent-control" disabled={physicalResponseControlsDisabled} onClick={() => void responseDraft.submitResponseProvider(option)}>{busy ? "Resolving…" : option.label}</button>;
-          })}
-          {consoleKind === "turn" && canFormSerpentAttack && <button className={`serpent-control ${serpentMode ? "active" : ""}`} data-serpent-spear-control="true" data-precommit-owner="serpent_spear_attack" aria-label={SERPENT_SPEAR_LABEL} title={serpentMode ? "Tap again to cancel this selection." : `Use ${SERPENT_SPEAR_LABEL}`} aria-pressed={serpentMode} disabled={busy || !ordinaryTurnSerpentAuthorized} onClick={() => { if (!ordinaryTurnSerpentAuthorized) return; clearLocalPrecommitDrafts(); if (!serpentMode) setSerpentMode(true); }}>{SERPENT_SPEAR_LABEL}</button>}
-        </div>
-        <div data-action-slots="true">
-          <div data-action-slot="cancel">
-            {borrowedSwordTargetSelectionActive && consoleDecision.localCancel.visible && <button className="end local-target-cancel" disabled={busy || presentationBusy || !consoleDecision.localCancel.enabled} onClick={cancelLocalTargetSelection}>Cancel</button>}
-            {targetCardPickerInLocalDock && canClearTargetCardPickerSelection && <button className="end local-target-cancel" disabled={responseControlsDisabled || !consoleDecision.localCancel.enabled} onClick={cancelTargetCardPicker}>Clear selection</button>}
-            {triggerResponse && triggerTargetMode && consoleDecision.localCancel.visible && localTargetSelection.canCancel && !triggerHasProviderCancelSurface && <button className="end local-target-cancel" disabled={responseControlsDisabled || !consoleDecision.localCancel.enabled} onClick={cancelLocalTargetSelection}>Cancel</button>}
-            {(activeSkillSelection || activeSkillTargetSelection) && activeSkillTargetMode && consoleDecision.localCancel.visible && localTargetSelection.canCancel && <button className="end local-target-cancel" disabled={busy || !consoleDecision.localCancel.enabled} onClick={cancelLocalTargetSelection}>Cancel</button>}
-            {consoleKind === "turn" && normalTargetSelectionActive && !ordinaryPlayTargetSelection && consoleDecision.localCancel.visible && localTargetSelection.canCancel && !normalHasProviderCancelSurface && <button className="end local-target-cancel" disabled={busy || presentationBusy && !normalTurnTargetActionAuthorized || !consoleDecision.localCancel.enabled} onClick={cancelLocalTargetSelection}>Cancel</button>}
-          </div>
-          <div data-action-slot="primary">
-            {sharedDyingPeachAvailable && consolePrimaryId === "shared-dying-peach" && <button className="primary" data-shared-dying-peach-confirm="true" disabled={!ordinaryPlayDraft.isCurrentScope() || busy || presentationBusy || !sharedDyingPeachSelectionComplete || !canUseAction(room.currentAction, "respond") || !consoleDecision.primary?.enabled} onClick={() => { if (sharedDyingPeachOption) void responseDraft.submitResponseProvider(sharedDyingPeachOption); }}>{busy ? "Confirming…" : "Confirm"}</button>}
-            {rescueDecisionReady && !canRespond && !sharedDyingPeachWindowActive && consolePrimaryId === "rescue" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || busy || card?.kind !== "Peach" || !consoleDecision.primary?.enabled} onClick={() => { if (ordinaryPlayDraft.isCurrentScope() && card?.kind === "Peach") void onAction("give_peach", { cardId: card.id }); setSelected(""); }}>{busy ? "Playing…" : "Peach"}</button>}
-            {dyingFirstAidSelectionActive && consolePrimaryId === "first-aid" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || busy || presentationBusy || !responseSelectionComplete || !canUseAction(room.currentAction, "respond") || !consoleDecision.primary?.enabled} onClick={() => void responseDraft.submitResponseProvider()}>{busy ? "Confirming…" : "Confirm"}</button>}
-            {borrowedSwordTargetSelectionActive && consolePrimaryId === "borrowed-sword" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || busy || presentationBusy || !localTargetSelection.canConfirm || !consoleDecision.primary?.enabled} onClick={() => void confirmBorrowedSwordTarget()}>{busy ? "Confirming…" : "Confirm"}</button>}
-            {targetCardPickerInLocalDock && consolePrimaryId === "target-card-picker" && <button className="primary" disabled={responseControlsDisabled || !targetCardPickerSelectionComplete || !consoleDecision.primary?.enabled} onClick={() => void submitTargetCardPicker(targetCardPickerSelectedKeys)}>{busy ? "Confirming…" : "Confirm"}</button>}
-            {triggerResponse && selectedTriggerOption?.selection?.type === "cards" && consolePrimaryId === "trigger-cards" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !triggerSubmissionComplete || !consoleDecision.primary?.enabled} onClick={() => ordinaryPlayDraft.isCurrentScope() && submitWithLocalTargetPreview(() => onAction("trigger", { providerId: selectedTriggerOption.effectId, ...(triggerSelectedCardIds.length === 1 ? { cardId: triggerSelectedCardIds[0] } : { cardIds: triggerSelectedCardIds }), ...(triggerTargetSelection ? { targetId: targetIds[0] } : {}) }))}>Confirm</button>}
-            {triggerResponse && selectedTriggerOption?.selection?.type === "target" && triggerTargetSelection && consolePrimaryId === "trigger-target" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !localTargetSelection.canConfirm || !consoleDecision.primary?.enabled} onClick={() => ordinaryPlayDraft.isCurrentScope() && submitWithLocalTargetPreview(() => onAction("trigger", { providerId: selectedTriggerOption.effectId, targetIds }))}>Confirm</button>}
-            {(activeSkillSelection || activeSkillTargetSelection) && consolePrimaryId === "active-skill" && <button className="primary" data-next-operation-commit-block-reason={activeSkillCommitGate.allowed ? undefined : activeSkillCommitGate.reason} disabled={busy || !ordinaryTurnActionAuthorized("trigger") || !activeSkillCommitGate.allowed || !activeSkillConfirmEnabled || !consoleDecision.primary?.enabled} onClick={() => void runNextOperationCommit("trigger", nextOperationCommitExpectation, () => activeSkillDraftController.confirm({ authorized: !busy && ordinaryTurnActionAuthorized("trigger") && activeSkillCommitGate.allowed && consoleDecision.primary?.enabled === true, ready: activeSkillConfirmEnabled, submit: (submission) => submitWithLocalTargetPreview(() => onAction("trigger", submission)) }))}>Confirm</button>}
-            {canRespond && genericResponse && semanticResponseOptions.length > 0 && selectedResponseProvider && consolePrimaryId === "response" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !responseSelectionComplete || !consoleDecision.primary?.enabled} onClick={() => void responseDraft.submitResponseProvider()}>{busy ? "Confirming…" : "Confirm"}</button>}
-            {room.isMyTurn && room.phase === "discard" && consolePrimaryId === "discard" && <button className="primary" disabled={busy || discardSelected.length !== excessCards || !consoleDecision.primary?.enabled} onClick={() => onAction("discard_cards", { cardIds: discardSelected })}>{busy ? "Discarding…" : `Discard ${excessCards} selected`}</button>}
-            {ordinaryTurnCardActionAuthorized && consoleKind === "turn" && consolePrimaryId === "turn" && <button className="primary" data-next-operation-commit-block-reason={turnActionCommitGate.allowed ? undefined : turnActionCommitGate.reason} disabled={!ordinaryPlayDraft.isCurrentScope() || busy || !turnActionCommitGate.allowed || !canDeclareAttack && (serpentMode || selectedCanPlayAsAttack) || serpentMode && (serpentSelected.length !== 2 || !attackTargetsValid) || !serpentMode && (!card || selectedCardNeedsTarget && !selectedPlayTargetsValid || (["Dismantle", "Steal", "Duel", "Overindulgence", "RationsDepleted", "BorrowedSword"].includes(card.kind) && !target) || card?.kind === "BorrowedSword" && !borrowedSwordPlayTargetIds.includes(target) || !selectedCanPlayAsAttack && (card.kind === "Dodge" || card.kind === "Negation")) || !consoleDecision.primary?.enabled} onClick={serpentMode ? playSerpentAttack : play}>{busy ? "Playing…" : turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play")}</button>}
-          </div>
-          <div data-action-slot="decline">
-            {rescueDecisionReady && !canRespond && consoleDecision.authoritativeDecline && <button className={gameplayDeclineButtonClassName(busy ? "Skipping…" : "Skip")} disabled={busy || !consoleDecision.authoritativeDecline.enabled} onClick={() => { void onAction("skip_rescue"); setSelected(""); }}>{busy ? "Skipping…" : "Skip"}</button>}
-            {triggerResponse && triggerDeclineAction && (!targetCardPickerInModal || targetCardPickerInLocalDock) && consoleDecision.authoritativeDecline && <button className={gameplayDeclineButtonClassName("Skip")} disabled={responseControlsDisabled || !consoleDecision.authoritativeDecline.enabled} onClick={() => onAction("decline_trigger")}>Skip</button>}
-            {canRespond && consoleDecision.authoritativeDecline && <button className={gameplayDeclineButtonClassName(responseDeclineLabel)} disabled={responseControlsDisabled || !responseDamageAction || !consoleDecision.authoritativeDecline.enabled} onClick={() => responseDamageAction && onAction(responseDamageAction)}>{responseDeclineLabel}</button>}
-            {ordinaryTurnEndAuthorized && consoleKind === "turn" && <button ref={endTurnConfirmationButtonRef} className="end" data-next-operation-commit-block-reason={endTurnCommitGate.allowed ? undefined : endTurnCommitGate.reason}
-              data-end-turn-block-reason={busy ? "gameplay-request-busy"
-                : !canUseAction(room.currentAction, "end_turn") ? "end-turn-not-in-current-action-legal-actions"
-                  : endTurnConfirmationAuthorizationReason ?? "ready"}
-              disabled={busy || !ordinaryTurnActionAuthorized("end_turn") || !endTurnCommitGate.allowed || endTurnConfirmationSubmitting}
-              onClick={() => {
-                const latestGate = nextOperationGateReaderRef.current("end_turn", nextOperationCommitExpectation);
-                const reason = !latestGate.allowed ? latestGate.reason : endTurnConfirmationAuthorizationReason
-                  ?? (!ordinaryTurnActionAuthorized("end_turn") ? "end-turn-not-in-authorized-turn" : null)
-                  ?? (endTurnConfirmation.isSubmissionInFlight ? "submission-already-in-flight" : null);
-                if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-button-click", {
-                  result: reason ? "blocked" : "confirmation-open-requested",
-                  reason: reason ?? "authorized",
-                  busy,
-                  actionKind: room.currentAction?.kind ?? null,
-                  actorMatchesViewer: room.currentAction?.actorId === room.meId,
-                  actionRevisionPresent: Boolean(room.actionRevision),
-                });
-                if (!reason) endTurnConfirmation.open();
-              }}>{busy ? "Finishing…" : "End"}</button>}
-          </div>
-        </div>
+        <ConsoleActionExtras
+          inlineChoices={consoleInlineChoiceControls}
+          triggerOptions={consoleTriggerExtraControls}
+          responseOptions={consoleResponseExtraControls}
+          serpentSpear={consoleSerpentSpearControl}
+        />
+        <ConsoleActionSlots
+          borrowedSwordCancel={consoleActionSlotControls.borrowedSwordCancel}
+          targetCardPickerClear={consoleActionSlotControls.targetCardPickerClear}
+          triggerTargetCancel={consoleActionSlotControls.triggerTargetCancel}
+          activeSkillCancel={consoleActionSlotControls.activeSkillCancel}
+          ordinaryTargetCancel={consoleActionSlotControls.ordinaryTargetCancel}
+          sharedDyingPeach={consoleActionSlotControls.sharedDyingPeach}
+          rescuePeach={consoleActionSlotControls.rescuePeach}
+          firstAid={consoleActionSlotControls.firstAid}
+          borrowedSwordTarget={consoleActionSlotControls.borrowedSwordTarget}
+          targetCardPicker={consoleActionSlotControls.targetCardPicker}
+          triggerCards={consoleActionSlotControls.triggerCards}
+          triggerTarget={consoleActionSlotControls.triggerTarget}
+          activeSkill={consoleActionSlotControls.activeSkill}
+          response={consoleActionSlotControls.response}
+          discard={consoleActionSlotControls.discard}
+          ordinaryTurn={consoleActionSlotControls.ordinaryTurn}
+          rescueDecline={consoleActionSlotControls.rescueDecline}
+          triggerDecline={consoleActionSlotControls.triggerDecline}
+          responseDecline={consoleActionSlotControls.responseDecline}
+          endTurnRef={endTurnConfirmationButtonRef}
+          endTurn={consoleActionSlotControls.endTurn}
+        />
       </div>
       </LocalPlayerDock>
     </footer>

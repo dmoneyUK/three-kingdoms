@@ -28,6 +28,7 @@ const effectFramesProjection = read("../app/presentation/projection/effect-frame
 const publicActionProjection = read("../app/presentation/projection/public-action.ts");
 const publicStageModel = read("../app/presentation/projection/public-stage-model.ts");
 const consoleController = read("../app/interaction/console-controller.ts");
+const consoleView = read("../app/components/game/console-view.tsx");
 
 test("FE06 leaf components have one extracted definition and no page dependency", () => {
   assert.match(opponent, /export function OpponentPlayerCard\b/);
@@ -268,6 +269,23 @@ test("FE-18E1 Console decisions and copy have one narrow pure controller owner",
     "the current-window private acknowledgement remains with its canonical owner");
   assert.doesNotMatch(page, /export function buildDecisionPresentation|export function buildConsoleVerifiedCopies|function decisionLabel\(|function decisionInstruction\(/,
     "GameRoom has no duplicate Console decision/copy implementation");
+});
+
+test("FE-18E2 Console view owns only explicit presentation and action slots", () => {
+  for (const name of ["ConsoleGuidance", "ConsoleActionExtras", "ConsoleActionSlots"]) {
+    assert.match(consoleView, new RegExp(`export function ${name}\\b`), `${name} has one view owner`);
+  }
+  assert.doesNotMatch(consoleView, /from ["'][^"']*page(?:\.tsx)?["']/);
+  assert.doesNotMatch(consoleView, /\b(?:useState|useEffect|useLayoutEffect|useRef|useCallback|useMemo|onAction|fetch)\b/,
+    "the extracted view has no hook, network or command owner");
+  assert.match(consoleView, /ref=\{endTurnRef\}/, "End retains its externally owned focus ref");
+  assert.match(page, /<ConsoleGuidance[\s\S]*?systemMenu=\{<GameSystemMenu/,
+    "GameSystemMenu stays in GameRoom and enters through the explicit guidance slot");
+  assert.match(page, /<ConsoleActionExtras\s+inlineChoices=\{consoleInlineChoiceControls\}[\s\S]*?serpentSpear=\{consoleSerpentSpearControl\}/);
+  assert.match(page, /<ConsoleActionSlots\s+borrowedSwordCancel=\{consoleActionSlotControls\.borrowedSwordCancel\}[\s\S]*?endTurn=\{consoleActionSlotControls\.endTurn\}/,
+    "each action control is passed through a named, typed prop");
+  assert.match(page, /nextOperationGateReaderRef\.current\("end_turn", nextOperationCommitExpectation\)/,
+    "End keeps its click-time PACE gate in GameRoom");
 });
 
 test("FE18B1 hero skill proofs have one pure module owner", () => {

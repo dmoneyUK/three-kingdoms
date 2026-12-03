@@ -14,6 +14,7 @@ import { BUILD_SHA } from "../app/build-info.ts";
 
 const card = (id, kind = "Attack") => ({ id, kind, suit: "♠", rank: "A" });
 const gameRoomSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const consoleViewSource = readFileSync(new URL("../app/components/game/console-view.tsx", import.meta.url), "utf8");
 const consoleControllerSource = readFileSync(new URL("../app/interaction/console-controller.ts", import.meta.url), "utf8");
 const activeSkillDraftSource = readFileSync(new URL("../app/interaction/active-skill-draft.ts", import.meta.url), "utf8");
 const privateDeckReorderSource = readFileSync(new URL("../app/components/game/choices/private-deck-reorder-dialog.tsx", import.meta.url), "utf8");
@@ -88,7 +89,7 @@ test("shared pool actions do not relabel specialized non-pool controls", () => {
   assert.doesNotMatch(stargazingSource, /unassigned|REVEALED CARDS|COMPLETE STARGAZING|deck-reorder-menu-toggle|deck-reorder-progress/);
   assert.match(gameRoomSource, /turnConversionPrecommitControls\?\.primaryLabel/);
   assert.match(gameRoomSource, /turnConversionPrecommitControls\?\.primaryEnabled/);
-  assert.match(gameRoomSource, /data-serpent-spear-control="true"[^\n]*aria-label=\{SERPENT_SPEAR_LABEL\}[^\n]*aria-pressed=\{serpentMode\}/);
+  assert.match(consoleViewSource, /data-serpent-spear-control="true"[^\n]*aria-label=\{serpentSpear\.label\}[^\n]*aria-pressed=\{serpentSpear\.active\}/);
   assert.doesNotMatch(gameRoomSource, /serpentMode \? "Form Attack"|serpentMode \? "Normal"/);
   const endTurnStart = gameRoomSource.indexOf('data-end-turn-confirmation="true"');
   const endTurnEnd = gameRoomSource.indexOf("</BattlefieldChoiceStage>}", endTurnStart);
