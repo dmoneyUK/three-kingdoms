@@ -127,6 +127,18 @@ import {
   type ActiveCardAcquisitionSettlementState,
   type TargetCardSettlementOutcome,
 } from "./presentation/lifecycle/use-target-card-settlement";
+import {
+  ATTACK_HIT_SETTLEMENT_FADE_MS,
+  ATTACK_HIT_SETTLEMENT_READ_MS,
+  useAttackHitSettlementEffects,
+  useAttackHitSettlementState,
+} from "./presentation/lifecycle/use-attack-hit-settlement";
+import {
+  ATTACK_DODGE_SETTLEMENT_FADE_MS,
+  ATTACK_DODGE_SETTLEMENT_READ_MS,
+  useAttackDodgeSettlementEffects,
+  useAttackDodgeSettlementState,
+} from "./presentation/lifecycle/use-attack-dodge-settlement";
 import { mergeEffectNoticeQueue, type EffectNoticeQueueEntry } from "./effect-notice-queue.js";
 import { getResponseOptions } from "../game/responses";
 import { HEROES } from "../game/heroes";
@@ -138,7 +150,7 @@ import type { PresentationSnapshotDiaoChanSkillNotice, PresentationSnapshotPubli
 import type { PresentationAttackDodgeResponse } from "../game/presentation-v2";
 import type { PublicPresentationEvent } from "../game/presentation-semantics";
 import { attackDodgeResponseProofKey, type AttackDodgeResponseRootIdentity } from "../game/attack-dodge-response-selection";
-import { attackDodgePublicActionEvents, attackHitSettlementSupersessionReason, parseRetiredAttackDodgeCompositionSnapshot, persistRetiredAttackDodgeComposition, retiredAttackDodgeCompositionServerSnapshot, retiredAttackDodgeCompositionStorageSnapshot, subscribeRetiredAttackDodgeComposition, type AttackDodgeSettlementHoldIdentity, type AttackHitSettlementHoldIdentity } from "../game/attack-dodge-settlement-lifecycle";
+import { attackDodgePublicActionEvents, attackHitSettlementSupersessionReason, parseRetiredAttackDodgeCompositionSnapshot, persistRetiredAttackDodgeComposition, retiredAttackDodgeCompositionServerSnapshot, retiredAttackDodgeCompositionStorageSnapshot, subscribeRetiredAttackDodgeComposition, type AttackHitSettlementHoldIdentity } from "../game/attack-dodge-settlement-lifecycle";
 import { latestProvenPublicEventSequence, publicDismantleSettlementIdentityFromEvent, publicDismantleSettlementRetirementKey, publicDismantleSettlementRetirementReason } from "../game/public-target-card-settlement-lifecycle";
 import { buildDyingHandoffView, buildInteractionStageView, buildPresentationClientView, buildReactionChainView, projectInteractionSeatRoles, type PresentationClientView } from "../game/presentation-client";
 import type { PresentationTransitionKind } from "../game/presentation-transition";
@@ -270,28 +282,8 @@ export { LocalPlayerDock } from "./components/game/local-player-dock";
 export { projectSideColumnSeat } from "./components/game/opponent-player-card";
 export { buildActiveSkillSubmission, normalizeActiveCardSkillSelection } from "./interaction/active-skill-draft";
 
-type ActiveAttackDodgeSettlement = {
-  eventId: string;
-  proof: PresentationAttackDodgeResponse;
-  action: PublicCardDisplayAction;
-  lifecycle: AttackDodgeSettlementHoldIdentity;
-  phase: "reading" | "exiting" | "complete";
-  remainingMs: number;
-};
 type RetiredAttackDodgeComposition = { roomCode: string; eventIds: Set<string>; cardIds: Set<string> };
 type ActivePublicNegationRead = { key: string; action: PublicCardDisplayAction; expiresAt: number; phase: "reading" | "elapsed" | "live" | "settlement-pending" | "exiting" };
-
-function persistAttackDodgeSettlementRetirement(held: ActiveAttackDodgeSettlement): RetiredAttackDodgeComposition {
-  let storage: Storage | null = null;
-  try {
-    if (typeof window !== "undefined") storage = window.localStorage;
-  } catch { /* In-memory retirement remains available when persistent storage is blocked. */ }
-  const eventIds = [held.lifecycle.rootEventId, held.lifecycle.responseEventId];
-  const cardIds = [held.action.cardFace?.id, ...(held.action.publicCardEffectFrame?.materials.map(({ card }) => card.id) ?? []), held.action.response?.cardFace?.id]
-    .filter((id): id is string => Boolean(id));
-  const persisted = persistRetiredAttackDodgeComposition(storage, held.lifecycle.roomCode, eventIds, cardIds);
-  return { roomCode: held.lifecycle.roomCode, eventIds: new Set(persisted.eventIds), cardIds: new Set(persisted.cardIds) };
-}
 
 function persistAttackHitSettlementRetirement(held: AttackHitSettlementHoldIdentity): RetiredAttackDodgeComposition {
   let storage: Storage | null = null;
@@ -1039,13 +1031,13 @@ const UI_TIMING = {
   // across the active-game polling interval so remote viewers can read it.
   groupSettlementRead: GROUP_SETTLEMENT_READ_MS,
   interactionSettlementFade: INTERACTION_SETTLEMENT_FADE_MS,
-  attackHitSettlementRead: 2_000,
-  attackHitSettlementFade: 180,
+  attackHitSettlementRead: ATTACK_HIT_SETTLEMENT_READ_MS,
+  attackHitSettlementFade: ATTACK_HIT_SETTLEMENT_FADE_MS,
   publicCounterRead: 3000,
   publicCardJourneyRead: 4_380,
-  attackDodgeResultRead: 2_000,
+  attackDodgeResultRead: ATTACK_DODGE_SETTLEMENT_READ_MS,
   publicCounterSettlementConfirm: 120,
-  publicCounterFade: 180,
+  publicCounterFade: ATTACK_DODGE_SETTLEMENT_FADE_MS,
 } as const;
 const NO_SKILL_EFFECT_SETTLEMENTS = [] as const;
 const NO_DISMANTLE_SETTLEMENTS = [] as const;
@@ -2594,15 +2586,19 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     setActiveDismantleSettlementRef,
     setActiveStealSettlementRef,
   } = useTargetCardSettlementState();
-  const [activeAttackHitSettlement, setActiveAttackHitSettlement] = useState<{ eventId: string; exiting: boolean; firstRenderedAt: number | null; lifecycle: AttackHitSettlementHoldIdentity } | null>(null);
+  const [activeAttackHitSettlement, setActiveAttackHitSettlement] = useAttackHitSettlementState();
   const [activeGroupSettlement, setActiveGroupSettlement] = useGroupSettlementState();
   const setActiveGroupSettlementRef = useRef(setActiveGroupSettlement);
   const [activeBumperHarvestSettlement, setActiveBumperHarvestSettlement] = useHarvestSettlementState();
   const setActiveBumperHarvestSettlementRef = useRef(setActiveBumperHarvestSettlement);
-  const [activeAttackDodgeSettlement, setActiveAttackDodgeSettlement] = useState<ActiveAttackDodgeSettlement | null>(null);
-  const attackDodgeSettlementCapturedEventIds = useRef(new Set<string>());
-  const [attackDodgeSettlementCapturedEventIdsSnapshot, setAttackDodgeSettlementCapturedEventIdsSnapshot] = useState<ReadonlySet<string>>(() => new Set());
-  const attackDodgeSettlementRetirementLoggedEventIds = useRef(new Set<string>());
+  const {
+    activeAttackDodgeSettlement,
+    setActiveAttackDodgeSettlement,
+    attackDodgeSettlementCapturedEventIds,
+    attackDodgeSettlementCapturedEventIdsSnapshot,
+    setAttackDodgeSettlementCapturedEventIdsSnapshot,
+    attackDodgeSettlementRetirementLoggedEventIds,
+  } = useAttackDodgeSettlementState();
   const retiredAttackDodgeComposition = useRef<RetiredAttackDodgeComposition>({ roomCode: room.code, eventIds: new Set(), cardIds: new Set() });
   const publishRetiredAttackDodgeComposition = useCallback((composition: RetiredAttackDodgeComposition) => {
     retiredAttackDodgeComposition.current = composition;
@@ -7197,95 +7193,17 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     : null;
   const activeAttackHitSettlementExiting = publicCardDisplayAction?.settlement?.outcome === "ATTACK_DAMAGE_APPLIED"
     && publicCardDisplayAction.settlement.exiting;
-  useEffect(() => {
-    if (!activeAttackHitSettlementEventId || activeAttackHitSettlement?.eventId !== activeAttackHitSettlementEventId
-      || activeAttackHitSettlement.exiting || attackHitSettlementSuperseded) return;
-    const resetVisibleHold = () => {
-      if (activeAttackHitSettlement.firstRenderedAt === null) return;
-      setActiveAttackHitSettlement((current) => current?.eventId === activeAttackHitSettlementEventId && !current.exiting
-        ? { ...current, firstRenderedAt: null }
-        : current);
-    };
-    if (!publicCardDisplayReady) {
-      resetVisibleHold();
-      return;
-    }
-
-    const hasVisibleSettlementComposition = () => {
-      const display = [...document.querySelectorAll<HTMLElement>('[data-public-card-display="true"]')]
-        .find((element) => element.dataset.publicCardSettlementEventId === activeAttackHitSettlementEventId);
-      const primaryCard = display?.querySelector<HTMLElement>("[data-public-card-primary-card='true']");
-      const cardFace = primaryCard?.querySelector<HTMLElement>(".played-card");
-      const result = display?.querySelector<HTMLElement>('[data-public-card-result="ATTACK_DAMAGE_APPLIED"]');
-      const visible = (element: Element | null | undefined) => {
-        if (!element) return false;
-        const style = window.getComputedStyle(element);
-        const bounds = element.getBoundingClientRect();
-        return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) > 0
-          && bounds.width > 0 && bounds.height > 0;
-      };
-      return display?.dataset.publicCardReady === "true"
-        && display.dataset.publicCardRootEventId === activeAttackHitSettlement.lifecycle.rootEventId
-        && display.dataset.publicCardTargetId === activeAttackHitSettlement.lifecycle.targetId
-        && display.dataset.publicCardId === activeAttackHitSettlement.lifecycle.rootCardId
-        && primaryCard?.dataset.publicCardJourneyPhase === "parked"
-        && visible(cardFace) && visible(result);
-    };
-
-    let frameId = 0;
-    let visibleSince = activeAttackHitSettlement.firstRenderedAt;
-    let visibleFrames = visibleSince === null ? 0 : 2;
-    const checkVisibleHold = (now: number) => {
-      const visibleComposition = hasVisibleSettlementComposition();
-      if (!visibleComposition) {
-        visibleSince = null;
-        visibleFrames = 0;
-        resetVisibleHold();
-        frameId = window.requestAnimationFrame(checkVisibleHold);
-        return;
-      }
-      visibleFrames += 1;
-      if (visibleSince === null && visibleFrames >= 2) {
-        visibleSince = now;
-        onPublicCounterReadVisible(`attack-hit:${activeAttackHitSettlementEventId}`, UI_TIMING.attackHitSettlementRead, true);
-        setActiveAttackHitSettlement((current) => current?.eventId === activeAttackHitSettlementEventId
-          && current.firstRenderedAt === null
-          ? { ...current, firstRenderedAt: now }
-          : current);
-      }
-      if (visibleSince !== null && now - visibleSince >= UI_TIMING.attackHitSettlementRead) {
-        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-          recordAttackHitSettlementRetirement(activeAttackHitSettlement.lifecycle);
-          setActiveAttackHitSettlement((current) => current?.eventId === activeAttackHitSettlementEventId ? null : current);
-        } else {
-          setActiveAttackHitSettlement((current) => current?.eventId === activeAttackHitSettlementEventId
-            ? { ...current, exiting: true }
-            : current);
-        }
-        return;
-      }
-      frameId = window.requestAnimationFrame(checkVisibleHold);
-    };
-    frameId = window.requestAnimationFrame(checkVisibleHold);
-    return () => {
-      window.cancelAnimationFrame(frameId);
-    };
-  }, [activeAttackHitSettlement, activeAttackHitSettlementEventId, attackHitSettlementSuperseded, onPublicCounterReadVisible, recordAttackHitSettlementRetirement, publicCardDisplayReady]);
-  useEffect(() => {
-    if (!activeAttackHitSettlementExiting || !activeAttackHitSettlementEventId
-      || activeAttackHitSettlement?.eventId !== activeAttackHitSettlementEventId) return;
-    const timer = window.setTimeout(() => {
-      recordAttackHitSettlementRetirement(activeAttackHitSettlement.lifecycle);
-      setActiveAttackHitSettlement((current) => current?.eventId === activeAttackHitSettlementEventId ? null : current);
-    }, UI_TIMING.attackHitSettlementFade);
-    return () => window.clearTimeout(timer);
-  }, [activeAttackHitSettlement, activeAttackHitSettlementExiting, activeAttackHitSettlementEventId, recordAttackHitSettlementRetirement]);
-  useEffect(() => {
-    if (!activeAttackHitSettlement || !attackHitSettlementRetirementReason) return;
-    // The candidate is already hidden by the render-time retirement reason;
-    // persist that identity without causing a cascading state update here.
-    recordAttackHitSettlementRetirement(activeAttackHitSettlement.lifecycle);
-  }, [activeAttackHitSettlement, attackHitSettlementRetirementReason, recordAttackHitSettlementRetirement]);
+  useAttackHitSettlementEffects({
+    activeAttackHitSettlement,
+    setActiveAttackHitSettlement,
+    activeAttackHitSettlementEventId,
+    activeAttackHitSettlementExiting,
+    attackHitSettlementSuperseded,
+    publicCardDisplayReady,
+    onPublicCounterReadVisible,
+    recordAttackHitSettlementRetirement,
+    attackHitSettlementRetirementReason,
+  });
   const activeGroupSettlementEventId = publicCardDisplayAction?.settlement?.outcome === "GROUP_RESOLVED"
     ? publicCardDisplayAction.settlement.eventId
     : null;
@@ -7337,162 +7255,33 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     && publicCardDisplayAction?.response?.eventId === visibleActiveAttackDodgeSettlement.eventId
     ? visibleActiveAttackDodgeSettlement.remainingMs
     : null;
-  useEffect(() => {
-    const held = activeAttackDodgeSettlement;
-    const reason = attackDodgeHoldSupersessionReason;
-    if (!held || !reason || attackDodgeSettlementRetirementLoggedEventIds.current.has(held.eventId)) return;
-    attackDodgeSettlementRetirementLoggedEventIds.current.add(held.eventId);
-    const superseded = persistAttackDodgeSettlementRetirement(held);
-    const priorComposition = retiredAttackDodgeComposition.current.roomCode === held.lifecycle.roomCode
-      ? retiredAttackDodgeComposition.current
-      : { roomCode: held.lifecycle.roomCode, eventIds: new Set<string>(), cardIds: new Set<string>() };
-    superseded.eventIds.forEach((eventId) => priorComposition.eventIds.add(eventId));
-    superseded.cardIds.forEach((cardId) => priorComposition.cardIds.add(cardId));
-    publishRetiredAttackDodgeComposition(priorComposition);
-    recordAttackDodgeUxTrace("attack-dodge-settlement-retired", {
-      reason,
-      rootEventId: held.lifecycle.rootEventId,
-      responseEventId: held.lifecycle.responseEventId,
-      roomPhase: room.phase,
-      turnSeat: room.turnSeat,
-      currentActionKind: room.currentAction?.kind ?? null,
-      currentActionTriggerEvent: room.currentAction?.triggerEvent ?? null,
-    });
-  }, [activeAttackDodgeSettlement, attackDodgeHoldSupersessionReason, room.currentAction?.kind, room.currentAction?.triggerEvent, room.phase, room.turnSeat, publishRetiredAttackDodgeComposition]);
-  useEffect(() => {
-    const action = publicCardDisplayAction;
-    const proof = attackDodgeDisplayCandidate?.proof;
-    if (!activeAttackDodgeSettlementEventId || !publicCardDisplayReady
-      || !action?.response || action.response.eventId !== activeAttackDodgeSettlementEventId
-      || !proof || proof.responseEventId !== activeAttackDodgeSettlementEventId
-      || persistedRetiredAttackDodgeEvents.has(proof.rootEventId)
-      || persistedRetiredAttackDodgeEvents.has(proof.responseEventId)
-      || attackDodgeSettlementAlreadyActive
-      || attackDodgeSettlementCapturedEventIds.current.has(activeAttackDodgeSettlementEventId)) return;
-    attackDodgeSettlementCapturedEventIds.current.add(activeAttackDodgeSettlementEventId);
-    setAttackDodgeSettlementCapturedEventIdsSnapshot((current) => {
-      if (current.has(activeAttackDodgeSettlementEventId)) return current;
-      return new Set([...current, activeAttackDodgeSettlementEventId]);
-    });
-    const retired = retiredAttackDodgeComposition.current.roomCode === room.code
-      ? retiredAttackDodgeComposition.current
-      : { roomCode: room.code, eventIds: new Set<string>(), cardIds: new Set<string>() };
-    retired.eventIds.add(proof.rootEventId);
-    retired.eventIds.add(proof.responseEventId);
-    if (action.cardFace?.id) retired.cardIds.add(action.cardFace.id);
-    if (action.response.cardFace?.id) retired.cardIds.add(action.response.cardFace.id);
-    publishRetiredAttackDodgeComposition(retired);
-    setActiveAttackDodgeSettlement({
-      eventId: activeAttackDodgeSettlementEventId,
-      proof,
-      action,
-      lifecycle: {
-        roomCode: room.code,
-        phase: room.phase,
-        turnSeat: room.turnSeat,
-        rootEventId: proof.rootEventId,
-        responseEventId: proof.responseEventId,
-        interactionId: proof.interactionId,
-        rootFrameId: proof.rootFrameId,
-        sourceId: proof.rootSourceId,
-        targetId: proof.targetId,
-        publicActionEventIds: attackDodgePublicActions.map((event) => event.eventId),
-      },
-      phase: "reading",
-      remainingMs: UI_TIMING.attackDodgeResultRead,
-    });
-  }, [attackDodgeDisplayCandidate, attackDodgeSettlementAlreadyActive, activeAttackDodgeSettlementEventId, attackDodgePublicActions, persistedRetiredAttackDodgeEvents, room.code, room.phase, room.turnSeat, publicCardDisplayAction, publicCardDisplayReady, publishRetiredAttackDodgeComposition]);
-  useEffect(() => {
-    if (!activeAttackDodgeSettlementReadingEventId || activeAttackDodgeSettlementRemainingMs === null || !publicCardDisplayReady) return;
-    const held = visibleActiveAttackDodgeSettlement;
-    const eventId = activeAttackDodgeSettlementReadingEventId;
-    const remainingMs = activeAttackDodgeSettlementRemainingMs;
-    let frameId = 0;
-    let stableVisibleFrames = 0;
-    let visibleSince: number | null = null;
-    let timer: number | null = null;
-    let elapsed = false;
-    const visible = (element: Element | null | undefined) => {
-      if (!element) return false;
-      const style = window.getComputedStyle(element);
-      const bounds = element.getBoundingClientRect();
-      return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) > 0
-        && bounds.width > 0 && bounds.height > 0;
-    };
-    const hasVisibleResultCard = () => {
-      const display = [...document.querySelectorAll<HTMLElement>('[data-public-card-display="true"]')]
-        .find((element) => element.dataset.publicCardEventId === eventId);
-      const primaryCard = display?.querySelector<HTMLElement>("[data-public-card-primary-card='true']");
-      const cardFace = primaryCard?.querySelector<HTMLElement>(".played-card");
-      const result = display?.querySelector<HTMLElement>('[data-public-card-result="ATTACK_BLOCKED_BY_DODGE"]');
-      return display?.dataset.publicCardReady === "true"
-        && display.dataset.publicCardSettlementEventId === eventId
-        && display.dataset.publicCardSettlementOutcome === "ATTACK_BLOCKED_BY_DODGE"
-        && display.dataset.publicCardRootEventId === held?.lifecycle.rootEventId
-        && display.dataset.publicCardActorId === held?.proof.responseActorId
-        && display.dataset.publicCardId === held?.action.response?.cardFace?.id
-        && primaryCard?.dataset.publicCardJourneyPhase === "parked"
-        && visible(cardFace) && visible(result);
-    };
-    const retire = () => {
-      elapsed = true;
-      if (held?.eventId === eventId && held.phase === "reading") {
-        const retired = persistAttackDodgeSettlementRetirement(held);
-        const composition = retiredAttackDodgeComposition.current.roomCode === held.lifecycle.roomCode
-          ? retiredAttackDodgeComposition.current
-          : { roomCode: held.lifecycle.roomCode, eventIds: new Set<string>(), cardIds: new Set<string>() };
-        retired.eventIds.forEach((retiredEventId) => composition.eventIds.add(retiredEventId));
-        retired.cardIds.forEach((retiredCardId) => composition.cardIds.add(retiredCardId));
-        publishRetiredAttackDodgeComposition(composition);
-      }
-      const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      setActiveAttackDodgeSettlement((current) => current?.eventId === eventId && current.phase === "reading"
-        ? { ...current, phase: reducedMotion ? "complete" : "exiting", remainingMs: 0 }
-        : current);
-    };
-    const checkVisibleComposition = (now: number) => {
-      if (!hasVisibleResultCard()) {
-        if (visibleSince !== null) {
-          const visibleMs = now - visibleSince;
-          visibleSince = null;
-          stableVisibleFrames = 0;
-          setActiveAttackDodgeSettlement((current) => current?.eventId === eventId && current.phase === "reading"
-            ? { ...current, remainingMs: Math.max(0, current.remainingMs - visibleMs) }
-            : current);
-        }
-        frameId = window.requestAnimationFrame(checkVisibleComposition);
-        return;
-      }
-      stableVisibleFrames += 1;
-      if (visibleSince === null && stableVisibleFrames >= 2) {
-        visibleSince = now;
-        onPublicCounterReadVisible(`attack-dodge:${eventId}`, remainingMs, true);
-        timer = window.setTimeout(retire, Math.max(0, remainingMs));
-      }
-      frameId = window.requestAnimationFrame(checkVisibleComposition);
-    };
-    frameId = window.requestAnimationFrame(checkVisibleComposition);
-    return () => {
-      window.cancelAnimationFrame(frameId);
-      if (timer !== null) window.clearTimeout(timer);
-      if (visibleSince !== null && !elapsed) {
-        const visibleMs = performance.now() - visibleSince;
-        setActiveAttackDodgeSettlement((current) => current?.eventId === eventId && current.phase === "reading"
-          ? { ...current, remainingMs: Math.max(0, current.remainingMs - visibleMs) }
-          : current);
-      }
-    };
-  }, [visibleActiveAttackDodgeSettlement, activeAttackDodgeSettlementReadingEventId, activeAttackDodgeSettlementRemainingMs, onPublicCounterReadVisible, publicCardDisplayReady, publishRetiredAttackDodgeComposition]);
-  useEffect(() => {
-    if (!activeAttackDodgeSettlementExitingEventId) return;
-    const eventId = activeAttackDodgeSettlementExitingEventId;
-    const timer = window.setTimeout(() => {
-      setActiveAttackDodgeSettlement((current) => current?.eventId === eventId && current.phase === "exiting"
-        ? { ...current, phase: "complete" }
-        : current);
-    }, UI_TIMING.publicCounterFade);
-    return () => window.clearTimeout(timer);
-  }, [activeAttackDodgeSettlementExitingEventId]);
+  useAttackDodgeSettlementEffects({
+    activeAttackDodgeSettlement,
+    setActiveAttackDodgeSettlement,
+    attackDodgeSettlementCapturedEventIds,
+    setAttackDodgeSettlementCapturedEventIdsSnapshot,
+    attackDodgeSettlementRetirementLoggedEventIds,
+    attackDodgeHoldSupersessionReason,
+    roomPhase: room.phase,
+    roomTurnSeat: room.turnSeat,
+    currentActionKind: room.currentAction?.kind,
+    currentActionTriggerEvent: room.currentAction?.triggerEvent,
+    publishRetiredAttackDodgeComposition,
+    activeAttackDodgeSettlementEventId,
+    publicCardDisplayReady,
+    publicCardDisplayAction,
+    attackDodgeDisplayCandidate,
+    persistedRetiredAttackDodgeEvents,
+    attackDodgeSettlementAlreadyActive,
+    attackDodgePublicActions,
+    roomCode: room.code,
+    visibleActiveAttackDodgeSettlement,
+    activeAttackDodgeSettlementReadingEventId,
+    activeAttackDodgeSettlementRemainingMs,
+    activeAttackDodgeSettlementExitingEventId,
+    onPublicCounterReadVisible,
+    retiredAttackDodgeComposition,
+  });
   const attackDodgeTraceSeat = (playerId: string | null | undefined) => playerId
     ? room.players.find((player) => player.id === playerId)?.seat ?? null
     : null;
