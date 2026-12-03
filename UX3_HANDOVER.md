@@ -12,8 +12,8 @@ Independent worktree `/Users/jingedai/.codex/worktrees/ux3-w3-20261202`, branch 
 | --- | --- | --- |
 | FE-18E1 | `3c0ac80d905656e0a9db18ec8a3c4c5e7fa18ef3` | Run `47002360682` passed all five jobs; Fast 874/874, API 397/397, Browser 17/17; Worker `9c44d6df-0fba-460a-a8ac-23af5a6b0b93`. |
 | FE-18E2 | `57e12142d26991a0ae375a9f23027deb09cd9c91` | Run `47006643030` passed all five jobs; Fast 878/878, API 397/397, Browser 17/17; Worker `0b163452-33ca-4373-8122-ab0dc20af159`. |
-| FE-18F1 | next | Current bounded task. Start from E2 source SHA above plus this documentation-only checkpoint. |
-| FE-18F2 | not started | — |
+| FE-18F1 | `a68acedc9704bbb03dd9f3a806883cd713fbeca1` | Run `47011076044` passed all five jobs; Fast 884/884, API 397/397, Browser 17/17; Worker `557651ab-cf66-46e2-bf8d-c991edb9cd54`. |
+| FE-18F2 | next | Current bounded task. Start from F1 source SHA above plus this documentation-only checkpoint. |
 | FE-18F3 | not started | — |
 | FE-18F4 | not started | — |
 
@@ -32,6 +32,20 @@ Independent worktree `/Users/jingedai/.codex/worktrees/ux3-w3-20261202`, branch 
 - API — job `143913434341` PASS; 397/397 across two shards.
 - Browser Smoke — job `143913433841` PASS; 17/17.
 - D17 deployment — job `143916409475` PASS. Deployment checkout and `NEXT_PUBLIC_BUILD_SHA` were the exact E2 source SHA. The generated target guard verified Worker `three-kingdoms` / D1 `three-kingdoms-db`; deployment to `https://three-kingdoms.dai-jinge.workers.dev` and root plus `/api/health` smoke requests succeeded. Worker Version ID `0b163452-33ca-4373-8122-ab0dc20af159`. No D1 migration was run. The live root had no build-SHA marker, so the post-deploy page response cannot independently attribute its content to this SHA.
+
+## FE-18F1 — Group and Harvest settlement lifecycle
+
+**Result:** complete in one functional commit `a68acedc` (0/4 CI repair commits). Extracted the distinct Group and Harvest state/effect owners into `app/presentation/lifecycle/use-group-settlement.ts` and `use-harvest-settlement.ts`. GameRoom retains shared fresh/seen timeline ingress, proof admission, pending Group proof IDs, traces and cross-family admission. Existing hook positions and dependency arrays, timer/reduced-motion behavior, identity guards, cleanup, read/fade timing, and separate Group/Harvest semantics are preserved. No gameplay or layout behavior change was intended.
+
+**Focused verification:** 14/14 lifecycle and D2 projection tests passed; 110/110 mounted GameRoom/lifecycle/journey/boundary regressions passed; `git diff --check` passed. Targeted ESLint had 0 errors and 8 warnings matching the prior baseline. The initial test-harness issues (fake-clock tracking, renderer element reuse, unsupported settlement metadata assertions, and conditional Hook probes) were corrected before commit; they were test defects, not production failures. No local Browser/device tests were run.
+
+**Exact-SHA CI:** [run `47011076044`](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47011076044), exact source `a68acedc9704bbb03dd9f3a806883cd713fbeca1`, conclusion `success`:
+
+- UX3 staging config guard — job `143928784965` PASS.
+- Lint/Build/shared-deploy guards/Fast — job `143928784500` PASS; Fast 884/884.
+- API — job `143928784902` PASS; 397/397 across two shards.
+- Browser Smoke — job `143928784719` PASS; 17/17.
+- D17 deployment — job `143931859333` PASS. The exact-source build passed the shared target guard, deployed to `https://three-kingdoms.dai-jinge.workers.dev`, and root plus `/api/health` smoke requests passed. Worker Version ID `557651ab-cf66-46e2-bf8d-c991edb9cd54`. No D1 migration was run. The live root had no build-SHA marker, so the smoke response cannot independently attribute live page content to this SHA.
 
 ## Owner-only acceptance
 
