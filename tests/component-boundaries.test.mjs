@@ -20,6 +20,7 @@ const equipmentProofs = read("../app/presentation/proofs/equipment-proofs.ts");
 const attackDodgeProjection = read("../app/presentation/projection/attack-dodge.ts");
 const duelProjection = read("../app/presentation/projection/duel.ts");
 const negationProjection = read("../app/presentation/projection/negation.ts");
+const negationReadLifecycle = read("../app/presentation/lifecycle/use-negation-read.ts");
 const groupHarvestProjection = read("../app/presentation/projection/group-harvest.ts");
 const acquisitionProjection = read("../app/presentation/projection/acquisition.ts");
 const privateAcquisitionProjection = read("../app/presentation/projection/private-acquisition.ts");
@@ -166,8 +167,16 @@ test("FE-18D2 projections keep proof, public privacy and live lifecycle owners a
   ]) {
     assert.match(page, new RegExp(functionName + "\\("), functionName + " is composed by GameRoom");
   }
-  assert.match(page, /const \[activePublicNegationRead, setActivePublicNegationRead\] = useState/,
-    "held-read identity and lifecycle state stay in GameRoom");
+  assert.match(negationReadLifecycle, /export type ActivePublicNegationRead\s*=/,
+    "the held-read identity type has one F4 lifecycle owner");
+  assert.match(negationReadLifecycle, /export function useNegationReadState\(/,
+    "the held-read state stays in its authorized lifecycle module");
+  assert.match(negationReadLifecycle, /export function useNegationReadLifecycle\(/,
+    "the visible read timer/effect owner stays in the F4 lifecycle module");
+  assert.match(page, /const \[activePublicNegationRead, setActivePublicNegationReadRef\] = useNegationReadState\(/,
+    "GameRoom retains the held public read at its existing state slot");
+  assert.match(page, /useNegationReadLifecycle\(\{/,
+    "GameRoom composes the lifecycle with current proof-backed inputs");
   assert.match(page, /selectDuelPublicStageOwner\(/,
     "the existing Duel public-stage owner remains canonical");
   assert.match(page, /publicProjectionTimeline/);
