@@ -113,6 +113,8 @@ import { baselineHand, pendingPrivateHandCardIds, PRIVATE_HAND_REVEAL_DURATION_M
 import { beginAutomaticDrawAttempt, createAutomaticDrawAttempt, normalDrawCandidateTransferIds, normalDrawDecisionIdentity, normalDrawPresentationBatch, normalDrawPresentationView, normalDrawPrivateCardIds, normalDrawQueuedH4DisplayDuration, normalDrawStageEventId, prepareAutomaticDrawAttempt, reconcileAutomaticDrawAttempt } from "../game/normal-draw-decision.js";
 import { selectPrivateHandDockCards } from "./presentation/lifecycle/private-hand-arrival-model";
 import { usePrivateHandArrivals } from "./presentation/lifecycle/use-private-hand-arrivals";
+import { GROUP_SETTLEMENT_READ_MS, INTERACTION_SETTLEMENT_FADE_MS, useGroupSettlementEffects, useGroupSettlementState } from "./presentation/lifecycle/use-group-settlement";
+import { HARVEST_SETTLEMENT_READ_MS, HARVEST_SETTLEMENT_REDUCED_READ_MS, useHarvestSettlementEffects, useHarvestSettlementState } from "./presentation/lifecycle/use-harvest-settlement";
 import { mergeEffectNoticeQueue, type EffectNoticeQueueEntry } from "./effect-notice-queue.js";
 import { getResponseOptions } from "../game/responses";
 import { HEROES } from "../game/heroes";
@@ -1028,15 +1030,15 @@ const UI_TIMING = {
   effectNotice: 2400,
   effectNoticeExit: 160,
   selfTargetWindowClose: 700,
-  interactionSettlement: 600,
-  interactionSettlementReduced: 120,
+  interactionSettlement: HARVEST_SETTLEMENT_READ_MS,
+  interactionSettlementReduced: HARVEST_SETTLEMENT_REDUCED_READ_MS,
   // The selected-card result and its settlement copy need three full seconds
   // of actual visible reading time, independent of polling and reduced motion.
   publicTargetCardSettlementRead: 3_000,
   // Group outcomes are public to every seat; keep the shared result visible
   // across the active-game polling interval so remote viewers can read it.
-  groupSettlementRead: 2400,
-  interactionSettlementFade: 150,
+  groupSettlementRead: GROUP_SETTLEMENT_READ_MS,
+  interactionSettlementFade: INTERACTION_SETTLEMENT_FADE_MS,
   attackHitSettlementRead: 2_000,
   attackHitSettlementFade: 180,
   publicCounterRead: 3000,
@@ -2598,8 +2600,10 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const retiredDismantleSettlementIds = useRef(new Set<string>());
   const [activeStealSettlement, setActiveStealSettlement] = useState<ActiveCardAcquisitionSettlementState | null>(null);
   const [activeAttackHitSettlement, setActiveAttackHitSettlement] = useState<{ eventId: string; exiting: boolean; firstRenderedAt: number | null; lifecycle: AttackHitSettlementHoldIdentity } | null>(null);
-  const [activeGroupSettlement, setActiveGroupSettlement] = useState<{ eventId: string; exiting: boolean } | null>(null);
-  const [activeBumperHarvestSettlement, setActiveBumperHarvestSettlement] = useState<{ eventId: string; exiting: boolean } | null>(null);
+  const [activeGroupSettlement, setActiveGroupSettlement] = useGroupSettlementState();
+  const setActiveGroupSettlementRef = useRef(setActiveGroupSettlement);
+  const [activeBumperHarvestSettlement, setActiveBumperHarvestSettlement] = useHarvestSettlementState();
+  const setActiveBumperHarvestSettlementRef = useRef(setActiveBumperHarvestSettlement);
   const [activeAttackDodgeSettlement, setActiveAttackDodgeSettlement] = useState<ActiveAttackDodgeSettlement | null>(null);
   const attackDodgeSettlementCapturedEventIds = useRef(new Set<string>());
   const [attackDodgeSettlementCapturedEventIdsSnapshot, setAttackDodgeSettlementCapturedEventIdsSnapshot] = useState<ReadonlySet<string>>(() => new Set());
@@ -4492,7 +4496,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     }
     if (freshGroupSettlements.length === 1) {
       pendingGroupSettlementEventIds.current.delete(freshGroupSettlements[0].eventId);
-      setActiveGroupSettlement({ eventId: freshGroupSettlements[0].eventId, exiting: false });
+      setActiveGroupSettlementRef.current({ eventId: freshGroupSettlements[0].eventId, exiting: false });
     }
     const freshBumperHarvestSettlements = fresh.flatMap((event) => {
       if (event.type !== "message") return [];
@@ -4507,7 +4511,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
         ? [proof]
         : [];
     });
-    if (freshBumperHarvestSettlements.length === 1) setActiveBumperHarvestSettlement({ eventId: freshBumperHarvestSettlements[0].eventId, exiting: false });
+    if (freshBumperHarvestSettlements.length === 1) setActiveBumperHarvestSettlementRef.current({ eventId: freshBumperHarvestSettlements[0].eventId, exiting: false });
     const projectedDiaoChanNotices = room.presentationSnapshot?.diaoChanSkillNotices ?? [];
     const queuedNotices = room.timeline.flatMap((event) => {
       if (event.type !== "message" || !event.id.trim()
@@ -7491,45 +7495,25 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     : null;
   const activeGroupSettlementExiting = publicCardDisplayAction?.settlement?.outcome === "GROUP_RESOLVED"
     && publicCardDisplayAction.settlement.exiting;
-  useEffect(() => {
-    if (!activeGroupSettlementEventId || !publicCardDisplayReady
-      || activeGroupSettlement?.eventId !== activeGroupSettlementEventId || activeGroupSettlement.exiting) return;
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const timer = window.setTimeout(() => {
-      setActiveGroupSettlement((current) => current?.eventId === activeGroupSettlementEventId
-        ? reducedMotion ? null : { ...current, exiting: true }
-        : current);
-    }, UI_TIMING.groupSettlementRead - (reducedMotion ? 0 : UI_TIMING.interactionSettlementFade));
-    return () => window.clearTimeout(timer);
-  }, [activeGroupSettlement?.eventId, activeGroupSettlement?.exiting, activeGroupSettlementEventId, publicCardDisplayReady]);
-  useEffect(() => {
-    if (!activeGroupSettlementExiting || !activeGroupSettlementEventId
-      || activeGroupSettlement?.eventId !== activeGroupSettlementEventId) return;
-    const timer = window.setTimeout(() => setActiveGroupSettlement((current) => current?.eventId === activeGroupSettlementEventId ? null : current), UI_TIMING.interactionSettlementFade);
-    return () => window.clearTimeout(timer);
-  }, [activeGroupSettlement?.eventId, activeGroupSettlementExiting, activeGroupSettlementEventId]);
+  useGroupSettlementEffects({
+    activeGroupSettlement,
+    activeGroupSettlementEventId,
+    activeGroupSettlementExiting,
+    publicCardDisplayReady,
+    setActiveGroupSettlementRef,
+  });
   const activeBumperHarvestSettlementEventId = publicCardDisplayAction?.settlement?.outcome === "BUMPER_HARVEST_RESOLVED"
     ? publicCardDisplayAction.settlement.eventId
     : null;
   const activeBumperHarvestSettlementExiting = publicCardDisplayAction?.settlement?.outcome === "BUMPER_HARVEST_RESOLVED"
     && publicCardDisplayAction.settlement.exiting;
-  useEffect(() => {
-    if (!activeBumperHarvestSettlementEventId || !publicCardDisplayReady
-      || activeBumperHarvestSettlement?.eventId !== activeBumperHarvestSettlementEventId || activeBumperHarvestSettlement.exiting) return;
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const timer = window.setTimeout(() => {
-      setActiveBumperHarvestSettlement((current) => current?.eventId === activeBumperHarvestSettlementEventId
-        ? reducedMotion ? null : { ...current, exiting: true }
-        : current);
-    }, reducedMotion ? UI_TIMING.interactionSettlementReduced : UI_TIMING.interactionSettlement - UI_TIMING.interactionSettlementFade);
-    return () => window.clearTimeout(timer);
-  }, [activeBumperHarvestSettlement?.eventId, activeBumperHarvestSettlement?.exiting, activeBumperHarvestSettlementEventId, publicCardDisplayReady]);
-  useEffect(() => {
-    if (!activeBumperHarvestSettlementExiting || !activeBumperHarvestSettlementEventId
-      || activeBumperHarvestSettlement?.eventId !== activeBumperHarvestSettlementEventId) return;
-    const timer = window.setTimeout(() => setActiveBumperHarvestSettlement((current) => current?.eventId === activeBumperHarvestSettlementEventId ? null : current), UI_TIMING.interactionSettlementFade);
-    return () => window.clearTimeout(timer);
-  }, [activeBumperHarvestSettlement?.eventId, activeBumperHarvestSettlementExiting, activeBumperHarvestSettlementEventId]);
+  useHarvestSettlementEffects({
+    activeBumperHarvestSettlement,
+    activeBumperHarvestSettlementEventId,
+    activeBumperHarvestSettlementExiting,
+    publicCardDisplayReady,
+    setActiveBumperHarvestSettlementRef,
+  });
   const activeAttackDodgeSettlementEventId = publicCardDisplayAction?.settlement?.outcome === "ATTACK_BLOCKED_BY_DODGE"
     ? publicCardDisplayAction.settlement.eventId
     : null;
