@@ -15,7 +15,7 @@ Independent worktree `/Users/jingedai/.codex/worktrees/ux3-w3-20261202`, branch 
 | FE-18F1 | `a68acedc9704bbb03dd9f3a806883cd713fbeca1` | Run `47011076044` passed all five jobs; Fast 884/884, API 397/397, Browser 17/17; Worker `557651ab-cf66-46e2-bf8d-c991edb9cd54`. |
 | FE-18F2 | `eb2799e4562771ed66d64a574bd66ba478658cc2` | Run `47014859138` passed all five jobs; Fast 889/889, API 397/397, Browser 17/17; Worker `1d2e3a1f-cba4-4180-badb-87a7f6157bb9`. |
 | FE-18F3 | `07397cdafb98d411dceb39631eb467f7771586bc` | Run `47019749509` passed all five jobs; Fast 896/896, API 397/397, Browser 17/17; Worker `f7b2e76a-3a11-4275-865f-c438608bdecf`. |
-| FE-18F4 | current | In progress from F3 source SHA above plus this documentation-only checkpoint; focused verification 115/115 and scoped lint complete, exact-SHA CI/D17 pending. |
+| FE-18F4 | `0a08e7960725988584dc740c0cfa5f8f6969ff98` | Run `47023501041` final attempt passed all five jobs; Fast 902/902, API 397/397, Browser 17/17, guard 52/52; D17 Worker `1ea9e1f2-0e8d-4450-9418-3e26bd7604d1`. |
 
 ## FE-18E2 — Console view and action slots
 
@@ -79,13 +79,25 @@ Independent worktree `/Users/jingedai/.codex/worktrees/ux3-w3-20261202`, branch 
 - Browser Smoke — job `143958173677` PASS; 17/17.
 - D17 deployment — job `143960144544` PASS. Exact-source build passed the shared target guard, deployed to `https://three-kingdoms.dai-jinge.workers.dev`, and root plus `/api/health` smoke requests succeeded. Worker Version ID `f7b2e76a-3a11-4275-865f-c438608bdecf`. No D1 migration was run. The live root had no build-SHA marker, so the smoke response cannot independently attribute page content to this SHA.
 
-## FE-18F4 — Negation read lifecycle (in progress)
+## FE-18F4 — Negation read lifecycle (complete)
 
 **First-divergence ledger:** (1) The first mounted run had three failures: two fixtures kept a visible candidate after settlement even though production constructs `negationStage`/its proof candidate only at `stage === "NEGATION"`, while settled requires leaving NEGATION; the third marked initial A as mismatched while A was still selected, producing a harness clear/restart loop. TEST_DEFECT. Updated the mounted inputs to follow the actual stage/key transition; no production behavior was changed for these observations. Corrected run passed 115/115 across 11 files (new lifecycle 6/6); those first-run failed assertions are now resolved. (2) Initial scoped ESLint found two unused imports left by extraction; removed them. (3) The React dependency analyzer cannot infer that a passed `useState` setter ref is stable. The hook retains all six original effect dependency arrays exactly and annotates the five intentional stable-ref omissions; the new hook/test/registry targeted lint passes cleanly. Scoped `page.tsx` lint with the known large-file rules-of-hooks analyzer disabled reports 0 errors / 5 existing warnings. Exact CI full React Compiler lint remains the gate. `react-test-renderer` deprecation notices are test-runner output, not failures.
 
-**Exact-CI first failure:** Run `47023014125`, Lint/Fast job `143969110591`, failed test `tests/component-boundaries.test.mjs` (“held-read identity and lifecycle state stay in GameRoom”). That assertion still required the old `useState` declaration in `page.tsx`; D22.26 authorizes moving the state/type into `use-negation-read.ts`. This is a stale ownership assertion (TEST_DEFECT), not a product/runtime failure. Update it to enforce the new authorized lifecycle owner plus the unchanged GameRoom composition and W2 projection/privacy boundaries. No production change is indicated.
+**Exact-CI first failure:** Run `47023014125`, Lint/Fast job `143969110591`, failed test `tests/component-boundaries.test.mjs` (“held-read identity and lifecycle state stay in GameRoom”). That assertion still required the old `useState` declaration in `page.tsx`; D22.26 authorizes moving the state/type into `use-negation-read.ts`. This was a stale ownership assertion (TEST_DEFECT), not a product/runtime failure. Repair commit `0a08e796` updates the boundary to enforce the authorized lifecycle owner, GameRoom composition, and unchanged W2 projection/privacy boundaries; no production change was needed for this CI failure.
+
+**Second exact-CI first divergence:** The initial attempt of repair run `47023501041`, Browser job `143971923652`, failed after the local Wrangler Worker had reported ready and then exited with code 1 after 13,988 ms. Diagnostics reported `knownProxyLogMatch=false`, `networkDisconnectMarker=false`, `restartEligibleUnderExistingPolicy=false`, `messageCategory=UNKNOWN`, fingerprint `cff0940d691ca3ae`; raw `.wrangler/browser-worker.log` was absent from workflow logs and artifacts. The first affected tests then received `ECONNREFUSED 127.0.0.1:3137`, so those browser/game assertions were NOT_REACHED. Classification: ENVIRONMENT_FAILURE (CI-local Worker termination confirmed; underlying cause unresolved). F4 production code was identical to the prior commit whose Browser job passed; the only intervening source change was the boundary-test correction. No product patch was justified. The single authorized same-SHA transient retry passed Browser smoke 17/17.
+
+**Final exact-SHA CI and D17:** [run `47023501041`](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47023501041), final attempt on source `0a08e7960725988584dc740c0cfa5f8f6969ff98`, conclusion `success`:
+
+- Lint/Fast — job `143974816486` PASS; full React Compiler lint/build/config guard passed; fast tests 902/902.
+- UX3 staging config guard — job `143974816748` PASS; 52/52 guard tests and generated isolated config/unsafe-target checks passed.
+- API — job `143974817949` PASS; 397/397 across two shards.
+- Browser Smoke — job `143974814515` PASS; 17/17.
+- D17 shared Worker deployment — job `143976882109` PASS; generated shared target verified offline immediately before deployment; deployed to `https://three-kingdoms.dai-jinge.workers.dev`, and root plus `/api/health` smoke requests succeeded. Worker Version ID `1ea9e1f2-0e8d-4450-9418-3e26bd7604d1`. The smoke step reported no landing-page build marker, so it did not independently attribute live page content to this SHA. No remote D1 migration was run.
+
+**W3 completion checkpoint:** The finite E1–F4 batch is complete. Functional source commit `2567fafb` plus one in-scope CI repair commit `0a08e796` are pushed to `origin/ux3` (repair budget used: 1/4). Focused tests passed 115/115 across 11 files; scoped lint completed as recorded above. No local Browser/device validation was run. Stop here for Manager independent source review; do not start W4. Owner iPhone acceptance remains pending and is a separate human verdict.
 
 
 ## Owner-only acceptance
 
-W1 HAND-01, H4-01R, and PACE-01R iPhone acceptance remains pending. Engineering CI, deployment, and Manager review do not imply device acceptance.
+Owner iPhone acceptance remains pending. Engineering CI, deployment, and Manager review do not imply device acceptance.
