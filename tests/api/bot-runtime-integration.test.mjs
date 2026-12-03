@@ -204,12 +204,14 @@ test("R01 actual local Worker start automatically delivers Queue tickets and dur
 test("C07/D64 local headless smoke reaches four epochs and fifteen revisions on the automatic real Queue runtime", { timeout: 20_000 }, async () => {
   const startedAt = Date.now();
   let result;
+  let createdRoom = null;
   try {
     result = await runFourBotHeadless({
       profile: "local-sustained",
       deadlineMs: 10_000,
       onRoomCreated: ({ code, token }) => {
         const roomId = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
+        createdRoom = { code, roomId };
         roomsCreatedInTest.push({ code, token, roomId });
       },
     });
@@ -221,6 +223,8 @@ test("C07/D64 local headless smoke reaches four epochs and fifteen revisions on 
   }
   assert.equal(result.heroComplete, true);
   assert.equal(result.status, "playing");
+  assert.equal(result.roomCode, createdRoom.code, "the smoke reports the exact Test Mode room for post-run cleanup");
+  assert.equal(result.roomId, createdRoom.roomId, "the observer identity is preserved for exact post-run cleanup");
   assert.ok(result.turnEpochs >= 4);
   assert.ok(result.committedRevisions >= 15);
   console.log(JSON.stringify({ case: "D64-local-headless-smoke", elapsedMs: Date.now() - startedAt,

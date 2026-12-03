@@ -215,6 +215,8 @@ export async function runFourBotHeadless({ fullMatch = false,
   }
   const result = {
     mode: profile,
+    roomCode: code,
+    roomId: last.roomId,
     elapsedMs: Date.now() - startedAt,
     status: last.status,
     phase: last.phase,
@@ -243,7 +245,9 @@ export async function runFourBotHeadless({ fullMatch = false,
 
 if (process.argv.includes("--run")) {
   const selection = selectBotHeadlessProfile(process.argv.slice(2));
-  runFourBotHeadless(selection)
+  runFourBotHeadless({ ...selection,
+    onRoomCreated: ({ code }) => console.log(JSON.stringify({ event: "test_room_created", roomCode: code })),
+  })
     .then((result) => console.log(JSON.stringify(result)))
     .catch((error) => {
       console.error(error instanceof Error ? error.message.slice(0, 4_000) : "four-Bot headless integration failed");
