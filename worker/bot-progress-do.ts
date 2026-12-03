@@ -10,6 +10,22 @@ import {
   type BotProgressTicket,
   type BotRoomIdentity,
 } from "./bot-progress";
+import {
+  BOT_TEST_STOP_MAX_AGE_MS,
+  BOT_TEST_STOP_MAX_ATTEMPTS,
+  BOT_TEST_STOP_RECOVERY_MS,
+  armBotTestSmokeLifecycle,
+  closeBotTestLifecycleRoom,
+  initialBotTestLifecycle,
+  inspectBotTestLifecycleRoom,
+  mayScheduleBotTestWork,
+  normalizeBotTestLifecycle,
+  planBotTestLifecycleDrain,
+  requestBotTestLifecycleStop,
+  type BotTestLifecycle,
+  type BotTestLifecycleProbe,
+  type BotTestLifecycleStopResult,
+} from "./bot-test-lifecycle";
 
 type StorageLike = {
   get<T = unknown>(key: string): Promise<T | undefined>;
@@ -17,9 +33,10 @@ type StorageLike = {
   delete(key: string): Promise<boolean>;
   setAlarm(scheduledTime: number): Promise<void>;
   deleteAlarm(): Promise<void>;
+  getAlarm(): Promise<number | null>;
 };
 
-type D1Like = Pick<D1Database, "prepare">;
+type D1Like = Pick<D1Database, "prepare" | "batch">;
 
 export type BotProgressDurableObjectState = { storage: StorageLike };
 
@@ -52,6 +69,7 @@ type StoredBotProgress = BotRoomIdentity & {
   mutationIntents: Record<string, MutationIntent>;
   completedTicketId: string | null;
   completedRunToken: string | null;
+  lifecycle?: BotTestLifecycle;
 };
 
 type RoomProbe = { id: string; code: string; status: string; phase: string | null; pending_json: string | null };
@@ -61,6 +79,7 @@ type LeaseProbe = { room_lease_until: number | null; work_lease_until: number | 
 const STORAGE_KEY = "bot-progress.runtime.v2";
 const LEGACY_WAKE_KEY = "wake";
 const TEST_QUEUE_SEND_FAILURES_KEY = "bot-progress.test.queue-send-failures";
+const TEST_LIFECYCLE_FAULT_KEY = "bot-progress.test.lifecycle-fault";
 const MUTATION_EXECUTION_BOUND_MS = 10_000;
 const QUEUE_TRANSPORT_RETRY_MS = [2_000, 5_000] as const;
 const MAX_QUEUE_TRANSPORT_ATTEMPTS = 3;
@@ -149,7 +168,8 @@ function hasCanonicalImmediateCheckpoint(room: RoomProbe) {
 
 function initialState(identity: BotRoomIdentity): StoredBotProgress {
   return { ...identity, version: 2, state: "idle", generation: 0, dueAt: null, ticketId: null, runToken: null, watchdogAt: null,
-    attempt: 0, transportAttempts: 0, lastError: null, actionKey: null, mutationVersion: 0, mutationIntents: {}, completedTicketId: null, completedRunToken: null };
+    attempt: 0, transportAttempts: 0, lastError: null, actionKey: null, mutationVersion: 0, mutationIntents: {},
+    completedTicketId: null, completedRunToken: null, lifecycle: initialBotTestLifecycle() };
 }
 
 function earliestIntentExpiry(state: StoredBotProgress) {
@@ -159,7 +179,11 @@ function earliestIntentExpiry(state: StoredBotProgress) {
 
 function nextAlarmAt(state: StoredBotProgress) {
   const scheduleDue = Object.keys(state.mutationIntents).length || state.state === "issued" || state.state === "running" ? null : state.dueAt;
-  const candidates = [scheduleDue, state.watchdogAt, earliestIntentExpiry(state)].filter((value): value is number => value !== null && Number.isSafeInteger(value));
+  const lifecycle = normalizeBotTestLifecycle(state.lifecycle);
+  const lifecycleDue = lifecycle.closure === "closed" || lifecycle.closure === "failed" ? null
+    : lifecycle.closure === "draining" ? null : lifecycle.smokeExpiresAt;
+  const candidates = [scheduleDue, state.watchdogAt, earliestIntentExpiry(state), lifecycleDue]
+    .filter((value): value is number => value !== null && Number.isSafeInteger(value));
   return candidates.length ? Math.min(...candidates) : null;
 }
 
@@ -229,7 +253,10 @@ export class BotProgressAlarm {
     const current = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
     if (!current) return initialState(identity);
     if (current.roomId !== identity.roomId || current.roomCode !== identity.roomCode) throw new Error("bot_progress_room_identity_mismatch");
-    return current;
+    // D80 is an additive extension of the existing v2 record. Records written
+    // before lifecycle support remain valid and acquire the inert `none`
+    // state when next persisted.
+    return { ...current, lifecycle: normalizeBotTestLifecycle(current.lifecycle) };
   }
 
   private async persist(state: StoredBotProgress) {
@@ -243,6 +270,192 @@ export class BotProgressAlarm {
 
   private async responseState(identity: BotRoomIdentity) {
     return await this.serialized(async () => publicStatus(await this.load(identity)));
+  }
+
+  private async armSmokeLifecycle(identity: BotRoomIdentity) {
+    const result = await this.serialized(async () => {
+      const inspected = await inspectBotTestLifecycleRoom(this.env.DB, identity, this.now());
+      if (inspected.kind !== "ready" || inspected.snapshot.room.status !== "lobby"
+        || inspected.snapshot.players.filter((player) => player.seat >= 0).length !== 4) {
+        throw new Error("lifecycle_room_not_ready");
+      }
+      const current = await this.load(identity);
+      const lifecycle = normalizeBotTestLifecycle(current.lifecycle);
+      if (lifecycle.smokeExpiresAt !== null) {
+        if (lifecycle.closure !== "none" || lifecycle.stopRequestedAt !== null) throw new Error("lifecycle_already_stopping");
+        return lifecycle.smokeExpiresAt;
+      }
+      current.lifecycle = armBotTestSmokeLifecycle(lifecycle, this.now());
+      await this.persist(current);
+      return current.lifecycle.smokeExpiresAt!;
+    });
+    return { armed: true as const, smokeExpiresAt: result };
+  }
+
+  private async requestLifecycleStop(identity: BotRoomIdentity): Promise<BotTestLifecycleStopResult> {
+    await this.serialized(async () => {
+      const current = await this.load(identity);
+      const lifecycle = normalizeBotTestLifecycle(current.lifecycle);
+      if (lifecycle.closure === "none") {
+        current.lifecycle = requestBotTestLifecycleStop(lifecycle, this.now());
+        if (current.state === "idle" || current.state === "scheduled" || current.state === "retry_scheduled" || current.state === "failed") {
+          current.state = "idle";
+          current.generation += 1;
+          current.dueAt = this.now() + BOT_TEST_STOP_RECOVERY_MS;
+          current.ticketId = null;
+          current.runToken = null;
+          current.watchdogAt = null;
+          current.actionKey = null;
+        }
+        await this.persist(current);
+      } else if (lifecycle.stopRequestedAt === null && lifecycle.closure !== "closed") {
+        current.lifecycle = requestBotTestLifecycleStop(lifecycle, this.now());
+        await this.persist(current);
+      }
+    });
+    if (this.env.WTK_TEST_CAPABILITIES === "1"
+      && await this.state.storage.get<string>(TEST_LIFECYCLE_FAULT_KEY) === "after-stop-latch") {
+      await this.state.storage.delete(TEST_LIFECYCLE_FAULT_KEY);
+      throw new Error("test_lifecycle_interrupted_after_stop_latch");
+    }
+    return await this.drainLifecycle(identity);
+  }
+
+  /** Run one bounded, serialized stop attempt after the durable stop latch. */
+  private async drainLifecycle(identity: BotRoomIdentity): Promise<BotTestLifecycleStopResult> {
+    return await this.serialized(async () => {
+      const now = this.now();
+      const current = await this.load(identity);
+      const lifecycle = normalizeBotTestLifecycle(current.lifecycle);
+      if (lifecycle.closure === "none" || lifecycle.stopRequestedAt === null) {
+        return { roomId: identity.roomId, closure: "failed", runtimeIdle: false,
+          pendingWorkCount: 0, claimedWorkCount: 0, leaseActive: false, errorCode: "stop_not_requested" };
+      }
+
+      const inspected = await inspectBotTestLifecycleRoom(this.env.DB, identity, now);
+      if (inspected.kind === "invalid") {
+        return this.failLifecycle(current, inspected.errorCode);
+      }
+      const probe = inspected.snapshot;
+      if (lifecycle.closure === "closed") {
+        const verified = await this.verifyClosed(current, probe, now);
+        if (verified) return this.resultFromProbe(identity.roomId,
+          probe.stopMarkerPresent ? "closed" : "already_terminal", true, probe);
+        return this.failLifecycle(current, "closed_readback_failed");
+      }
+      if (lifecycle.closure === "failed") {
+        return { roomId: identity.roomId, closure: "failed", runtimeIdle: false,
+          pendingWorkCount: probe.pendingWorkCount, claimedWorkCount: probe.claimedWorkCount,
+          leaseActive: true, errorCode: lifecycle.lastError ?? "stop_attempts_exhausted" };
+      }
+      const activeMutationExpiries = Object.values(current.mutationIntents)
+        .map((intent) => intent.expiresAt).filter((expiry) => expiry > now);
+      const plan = planBotTestLifecycleDrain({ now, lifecycle,
+        runtimeState: current.state, runtimeWatchdogAt: current.watchdogAt,
+        activeMutationExpiries, roomLeaseUntil: probe.roomLeaseUntil,
+        maxWorkLeaseUntil: probe.maxWorkLeaseUntil, claimedWithoutLease: probe.claimedWithoutLease });
+      if (plan.kind === "failed") return this.failLifecycle(current,
+        lifecycle.attempt >= BOT_TEST_STOP_MAX_ATTEMPTS || now - lifecycle.stopRequestedAt >= BOT_TEST_STOP_MAX_AGE_MS
+          ? "stop_attempts_exhausted" : "writer_state_unproven");
+      if (plan.kind === "wait") {
+        if (current.state === "running") current.watchdogAt = Math.max(current.watchdogAt ?? plan.wakeAt, plan.wakeAt);
+        else current.dueAt = plan.wakeAt;
+        await this.persist(current);
+        return this.resultFromProbe(identity.roomId, "pending", false, probe, plan.wakeAt);
+      }
+      if (plan.kind !== "close") return this.failLifecycle(current, "invalid_stop_plan");
+      if (lifecycle.attempt >= BOT_TEST_STOP_MAX_ATTEMPTS || now - lifecycle.stopRequestedAt >= BOT_TEST_STOP_MAX_AGE_MS) {
+        return this.failLifecycle(current, "stop_attempts_exhausted");
+      }
+
+      // Fence every queued/issued grant before touching canonical D1 state.
+      // If this storage write succeeds and the D1 batch or a later storage
+      // write is interrupted, the alarm remains an independent recovery path.
+      current.lifecycle = { ...lifecycle, attempt: lifecycle.attempt + 1 };
+      current.generation += 1;
+      current.state = "idle";
+      current.dueAt = now + BOT_TEST_STOP_RECOVERY_MS;
+      current.ticketId = null;
+      current.runToken = null;
+      current.watchdogAt = null;
+      current.actionKey = null;
+      current.transportAttempts = 0;
+      current.lastError = null;
+      await this.persist(current);
+
+      const closed = await closeBotTestLifecycleRoom(this.env.DB, identity, now);
+      if (this.env.WTK_TEST_CAPABILITIES === "1"
+        && await this.state.storage.get<string>(TEST_LIFECYCLE_FAULT_KEY) === "after-d1-close") {
+        await this.state.storage.delete(TEST_LIFECYCLE_FAULT_KEY);
+        throw new Error("test_lifecycle_interrupted_after_d1_close");
+      }
+      if (closed.closure === "failed") return this.failLifecycle(current, closed.errorCode ?? "room_close_failed");
+      if (closed.closure === "pending") {
+        const reread = await inspectBotTestLifecycleRoom(this.env.DB, identity, now);
+        if (reread.kind === "invalid") return this.failLifecycle(current, reread.errorCode);
+        const wakeAt = reread.kind === "busy" ? reread.nextAttemptAt ?? now + BOT_TEST_STOP_RECOVERY_MS
+          : now + BOT_TEST_STOP_RECOVERY_MS;
+        current.dueAt = wakeAt;
+        await this.persist(current);
+        return this.resultFromProbe(identity.roomId, "pending", false, reread.snapshot, wakeAt);
+      }
+
+      // D1 is terminal and quiescent. The terminal DO latch is stored before
+      // alarm deletion; a retried stop call repairs either partial write.
+      current.lifecycle = { ...current.lifecycle!, closure: "closed", lastError: null };
+      current.generation += 1;
+      current.state = "idle";
+      current.dueAt = null;
+      current.ticketId = null;
+      current.runToken = null;
+      current.watchdogAt = null;
+      current.actionKey = null;
+      current.mutationIntents = {};
+      current.transportAttempts = 0;
+      current.lastError = null;
+      await this.persist(current);
+      const readback = await inspectBotTestLifecycleRoom(this.env.DB, identity, this.now());
+      if (readback.kind !== "ready" || !await this.verifyClosed(current, readback.snapshot, this.now())) {
+        return this.failLifecycle(current, "closed_readback_failed");
+      }
+      return this.resultFromProbe(identity.roomId, closed.closure, true, readback.snapshot);
+    });
+  }
+
+  private async verifyClosed(state: StoredBotProgress,
+    probe: BotTestLifecycleProbe, now: number) {
+    if (probe.room.status !== "finished" || probe.pendingWorkCount !== 0 || probe.claimedWorkCount !== 0
+      || probe.roomLeaseUntil > now || (probe.maxWorkLeaseUntil ?? 0) > now || probe.claimedWithoutLease
+      || state.state !== "idle" || state.ticketId !== null || state.runToken !== null || state.actionKey !== null) return false;
+    const stored = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
+    if (!stored || stored.generation !== state.generation
+      || normalizeBotTestLifecycle(stored.lifecycle).closure !== "closed") return false;
+    return await this.state.storage.getAlarm() === null;
+  }
+
+  private resultFromProbe(roomId: string, closure: BotTestLifecycleStopResult["closure"], runtimeIdle: boolean,
+    probe: BotTestLifecycleProbe, nextAttemptAt?: number): BotTestLifecycleStopResult {
+    return { roomId, closure, runtimeIdle, pendingWorkCount: probe.pendingWorkCount,
+      claimedWorkCount: probe.claimedWorkCount,
+      leaseActive: probe.roomLeaseUntil > this.now() || (probe.maxWorkLeaseUntil ?? 0) > this.now() || probe.claimedWithoutLease,
+      ...(nextAttemptAt ? { nextAttemptAt } : {}) };
+  }
+
+  private async failLifecycle(current: StoredBotProgress, errorCode: string): Promise<BotTestLifecycleStopResult> {
+    const lifecycle = normalizeBotTestLifecycle(current.lifecycle);
+    current.lifecycle = { ...lifecycle, closure: "failed", attempt: BOT_TEST_STOP_MAX_ATTEMPTS,
+      lastError: /^[a-z0-9_]{1,48}$/.test(errorCode) ? errorCode : "stop_failed" };
+    current.generation += 1;
+    current.state = "failed";
+    current.dueAt = null;
+    current.ticketId = null;
+    current.runToken = null;
+    current.watchdogAt = null;
+    current.actionKey = null;
+    current.mutationIntents = {};
+    await this.persist(current);
+    return { roomId: current.roomId, closure: "failed", runtimeIdle: false,
+      pendingWorkCount: 0, claimedWorkCount: 0, leaseActive: true, errorCode: current.lifecycle.lastError ?? "stop_failed" };
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -281,6 +494,61 @@ export class BotProgressAlarm {
         return Response.json({ error: "Local watchdog delivery failed." }, { status: 503 });
       }
     }
+    if (this.env.WTK_TEST_CAPABILITIES === "1" && path === "/__test/lifecycle-control" && request.method === "POST") {
+      const operation = body.operation;
+      try {
+        if (operation === "fault-after-stop-latch" || operation === "fault-after-d1-close") {
+          await this.state.storage.put(TEST_LIFECYCLE_FAULT_KEY,
+            operation === "fault-after-stop-latch" ? "after-stop-latch" : "after-d1-close");
+          return Response.json({ injected: operation });
+        }
+        if (operation === "expire-smoke-deadline" || operation === "expire-stop-watchdog") {
+          const changed = await this.serialized(async () => {
+            const current = await this.load(identity);
+            const lifecycle = normalizeBotTestLifecycle(current.lifecycle);
+            if (operation === "expire-smoke-deadline") {
+              if (lifecycle.smokeExpiresAt === null || lifecycle.stopRequestedAt !== null) return false;
+              current.lifecycle = { ...lifecycle, smokeExpiresAt: this.now() - 1 };
+            } else {
+              if (lifecycle.closure !== "draining" || lifecycle.stopRequestedAt === null || current.state !== "running") return false;
+              current.watchdogAt = this.now() - 1;
+            }
+            await this.persist(current);
+            return true;
+          });
+          return Response.json(changed ? { armed: true } : { armed: false }, { status: changed ? 200 : 409 });
+        }
+        if (operation === "status") {
+          const current = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
+          if (!current) return Response.json({ exists: false, alarmAt: await this.state.storage.getAlarm() });
+          return Response.json({ exists: true, state: current.state, generation: current.generation,
+            ticketId: current.ticketId, runTokenPresent: Boolean(current.runToken),
+            pendingIntentCount: Object.keys(current.mutationIntents ?? {}).length,
+            lifecycle: normalizeBotTestLifecycle(current.lifecycle), alarmAt: await this.state.storage.getAlarm() });
+        }
+      } catch {
+        return Response.json({ error: "Local lifecycle boundary injection failed." }, { status: 503 });
+      }
+      return Response.json({ error: "Unsupported local lifecycle operation." }, { status: 400 });
+    }
+
+    if (path === "/arm-smoke-lifecycle" && request.method === "POST") {
+      try { return Response.json(await this.armSmokeLifecycle(identity)); }
+      catch (error) {
+        const code = error instanceof Error && error.message === "lifecycle_room_not_ready" ? 409 : 503;
+        return Response.json({ error: "The Test Mode lifecycle could not be armed." }, { status: code });
+      }
+    }
+
+    if (path === "/request-stop" && request.method === "POST") {
+      try {
+        const result = await this.requestLifecycleStop(identity);
+        return Response.json(result, { status: result.closure === "failed" ? 503 : result.closure === "pending" ? 202 : 200 });
+      } catch {
+        return Response.json({ roomId: identity.roomId, closure: "failed", runtimeIdle: false,
+          pendingWorkCount: 0, claimedWorkCount: 0, leaseActive: true, errorCode: "stop_unavailable" }, { status: 503 });
+      }
+    }
 
     if (path === "/prepare-mutation" && request.method === "POST") {
       const now = this.now();
@@ -289,6 +557,7 @@ export class BotProgressAlarm {
       try {
         const state = await this.serialized(async () => {
           const current = await this.load(identity);
+          if (!mayScheduleBotTestWork(current.lifecycle)) return null;
           for (const [id, intent] of Object.entries(current.mutationIntents)) if (intent.expiresAt <= now) delete current.mutationIntents[id];
           if (!current.mutationIntents[body.mutationId as string]) {
             current.mutationIntents[body.mutationId as string] = { expiresAt: body.expiresAt as number };
@@ -314,7 +583,7 @@ export class BotProgressAlarm {
           await this.persist(current);
           return publicStatus(current);
         });
-        if (!state) return Response.json({ error: "Too many active room mutations." }, { status: 503 });
+        if (!state) return Response.json({ error: "Bot runtime is stopping or has too many active room mutations." }, { status: 503 });
         return Response.json({ prepared: true, state: state.state, generation: state.generation, durable: true });
       } catch {
         return Response.json({ error: "Bot runtime mutation preparation failed." }, { status: 503 });
@@ -331,6 +600,11 @@ export class BotProgressAlarm {
           delete current.mutationIntents[body.mutationId as string];
           current.mutationVersion += 1;
           const now = this.now();
+          if (!mayScheduleBotTestWork(current.lifecycle)) {
+            if (current.state === "running") current.watchdogAt = Math.min(current.watchdogAt ?? now, now);
+            await this.persist(current);
+            return publicStatus(current);
+          }
           if (current.state === "idle" || current.state === "failed") {
             current.state = "scheduled";
             current.generation += 1;
@@ -351,6 +625,8 @@ export class BotProgressAlarm {
           await this.persist(current);
           return publicStatus(current);
         });
+        const current = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
+        if (current && normalizeBotTestLifecycle(current.lifecycle).closure === "draining") await this.drainLifecycle(identity);
         return Response.json({ finished: true, state: status.state, generation: status.generation, durable: true });
       } catch {
         return Response.json({ error: "Bot runtime mutation completion was not persisted." }, { status: 503 });
@@ -366,6 +642,7 @@ export class BotProgressAlarm {
         const persisted = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
         if (!persisted) return { disposition: "retry" as const, delaySeconds: 2 as const, durable: false as const };
         const current = await this.load(identity);
+        if (!mayScheduleBotTestWork(current.lifecycle)) return { disposition: "stale" as const, dueAt: null, durable: true as const };
         const now = this.now();
         for (const [id, intent] of Object.entries(current.mutationIntents)) if (intent.expiresAt <= now) delete current.mutationIntents[id];
         if (Object.keys(current.mutationIntents).length > 0) {
@@ -431,9 +708,24 @@ export class BotProgressAlarm {
         const current = await this.load(identity);
         if (current.completedTicketId === ticket.ticketId && current.completedRunToken === runToken) return { status: current.state, durable: true };
         if (current.state !== "running" || current.generation !== ticket.generation || current.ticketId !== ticket.ticketId || current.runToken !== runToken) {
-          const durable = current.state === "scheduled" || current.state === "retry_scheduled" || current.state === "issued"
+          const durable = !mayScheduleBotTestWork(current.lifecycle)
+            || current.state === "scheduled" || current.state === "retry_scheduled" || current.state === "issued"
             || current.state === "running" || Object.keys(current.mutationIntents).length > 0;
           return { status: current.state, durable };
+        }
+        if (normalizeBotTestLifecycle(current.lifecycle).closure === "draining") {
+          current.completedTicketId = ticket.ticketId;
+          current.completedRunToken = runToken;
+          current.state = "idle";
+          current.generation += 1;
+          current.dueAt = null;
+          current.ticketId = null;
+          current.runToken = null;
+          current.watchdogAt = null;
+          current.actionKey = null;
+          current.lastError = null;
+          await this.persist(current);
+          return { status: current.state, durable: true };
         }
         if (current.mutationVersion !== mutationVersion) {
           current.state = "scheduled";
@@ -617,6 +909,11 @@ export class BotProgressAlarm {
         await this.persist(current);
         return { status: current.state, durable: true };
       });
+      const afterCompletion = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
+      if (afterCompletion && (normalizeBotTestLifecycle(afterCompletion.lifecycle).closure === "draining"
+        || normalizeBotTestLifecycle(afterCompletion.lifecycle).smokeExpiresAt !== null && probe.room?.status === "finished")) {
+        await this.requestLifecycleStop(identity);
+      }
       return Response.json(completion);
     }
 
@@ -746,6 +1043,31 @@ export class BotProgressAlarm {
   }
 
   async alarm(): Promise<void> {
+    const lifecycleAction = await this.serialized(async () => {
+      const stored = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
+      if (!stored) return "none" as const;
+      const state = await this.load(stored);
+      const lifecycle = normalizeBotTestLifecycle(state.lifecycle);
+      if (lifecycle.closure === "closed" || lifecycle.closure === "failed") {
+        await this.state.storage.deleteAlarm();
+        return "terminal" as const;
+      }
+      if (lifecycle.closure === "draining" || lifecycle.stopRequestedAt !== null
+        || lifecycle.smokeExpiresAt !== null && lifecycle.smokeExpiresAt <= this.now()) {
+        if (lifecycle.stopRequestedAt === null) state.lifecycle = requestBotTestLifecycleStop(lifecycle, this.now());
+        if (state.state !== "running") state.dueAt ??= this.now() + BOT_TEST_STOP_RECOVERY_MS;
+        await this.persist(state);
+        return "drain" as const;
+      }
+      return "none" as const;
+    });
+    if (lifecycleAction === "terminal") return;
+    if (lifecycleAction === "drain") {
+      const stored = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
+      if (stored) await this.drainLifecycle(stored);
+      return;
+    }
+
     const snapshot = await this.serialized(async () => {
       const state = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
       if (!state) {
@@ -760,6 +1082,11 @@ export class BotProgressAlarm {
         return null;
       }
       const now = this.now();
+      const lifecycle = normalizeBotTestLifecycle(state.lifecycle);
+      if (!mayScheduleBotTestWork(lifecycle)) {
+        await this.persist({ ...state, lifecycle });
+        return null;
+      }
       for (const [id, intent] of Object.entries(state.mutationIntents)) if (intent.expiresAt <= now) delete state.mutationIntents[id];
       if (state.state === "idle" || state.state === "failed") {
         if (Object.keys(state.mutationIntents).length === 0) {
@@ -817,7 +1144,11 @@ export class BotProgressAlarm {
       return { kind: "send" as const, state: structuredClone(state), ticket: this.ticket(state) };
     });
 
-    if (!snapshot) return;
+    if (!snapshot) {
+      const stored = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
+      if (stored && normalizeBotTestLifecycle(stored.lifecycle).closure === "draining") await this.drainLifecycle(stored);
+      return;
+    }
     if (snapshot.kind === "running") {
       await this.recoverRunning(snapshot.state);
       return;
@@ -890,6 +1221,18 @@ export class BotProgressAlarm {
       const current = await this.load(observed);
       if (current.state !== "running" || current.generation !== observed.generation || current.ticketId !== observed.ticketId
         || current.runToken !== observed.runToken) return;
+      if (!mayScheduleBotTestWork(current.lifecycle)) {
+        current.state = "idle";
+        current.generation += 1;
+        current.ticketId = null;
+        current.runToken = null;
+        current.watchdogAt = null;
+        current.dueAt = null;
+        current.actionKey = null;
+        current.lastError = null;
+        await this.persist(current);
+        return;
+      }
       current.state = "scheduled";
       current.generation += 1; // fences a late completion from the old run
       current.ticketId = null;
@@ -902,6 +1245,10 @@ export class BotProgressAlarm {
       current.lastError = null;
       await this.persist(current);
     });
+    const current = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
+    if (current && normalizeBotTestLifecycle(current.lifecycle).closure === "draining") {
+      await this.drainLifecycle(observed);
+    }
   }
 
   private async deferRecovery(observed: StoredBotProgress, until: number, error: StoredBotProgress["lastError"], advanceAttempt = true) {

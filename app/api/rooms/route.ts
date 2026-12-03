@@ -60,6 +60,7 @@ import { publicPresentationTimelineForTurn } from "../../../game/public-presenta
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../../game/private-hand.js";
 import { BotMutationPrepareError, botMutationGuardedDatabase, withBotMutationGuard } from "../../../worker/bot-mutation-guard";
 import { authoritativeBotActor, createBotProgressRecovery, type BotProgressNamespace, type BotRoomIdentity } from "../../../worker/bot-progress";
+import { isAuthorizedAllBotTestRoster } from "../../../worker/bot-test-lifecycle";
 
 export const runtime = "edge";
 
@@ -9953,7 +9954,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     && sessionPlayers.length > 0) await expireDyingRescue(room.id);
   let botActionCheckpoint = resumableBotActionCheckpoint(room, parseBotActionCheckpoint(room.pending_json), allRoomPlayers);
   let rawControllerPending = parsePersistedPending(room.pending_json);
-  if (!internalBot && action !== "advance_timers" && room.phase === "response" && rawControllerPending?.kind === "response" && rawControllerPending.continuation.kind === "negation") {
+  if (action !== "stop_all_bot_test" && !internalBot && action !== "advance_timers" && room.phase === "response" && rawControllerPending?.kind === "response" && rawControllerPending.continuation.kind === "negation") {
     await advanceNegation(room.id);
     room = await db.prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>() ?? room;
     allPlayers = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
@@ -9991,7 +9992,40 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       db.prepare("UPDATE players SET seat = -1, ready = 1, alive = 0, is_test_player = 1, controller_type = 'test' WHERE id = ? AND room_id = ? AND token_hash = ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND test_room = 1 AND status = 'lobby')").bind(host.id, room.id, tokenHash, room.id),
     ]);
     if ((enabled[0]?.meta.changes ?? 0) <= 0 || (enabled[1]?.meta.changes ?? 0) <= 0) return json({ error: "The room changed before Test Mode could be enabled. Refresh and try again." }, 409);
-    return json({ room: await roomState(code, token) });
+    return json({ roomId: room.id, room: await roomState(code, token) });
+  }
+
+  if (action === "stop_all_bot_test") {
+    const stopNamespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+    const suppliedCode = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
+    const suppliedRoomId = typeof body.roomId === "string" ? body.roomId : "";
+    if (internalBot) return json({ error: "Only the authenticated Test Mode controller can stop this room." }, 403);
+    if (!botDemoEnabled() || !testModeEnabled() || !stopNamespace) return json({ error: "Test Mode lifecycle is unavailable in this environment." }, 404);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(suppliedRoomId)
+      || suppliedRoomId !== room.id || suppliedCode !== room.code) {
+      return json({ error: "The room identity does not match this Test Mode room." }, 403);
+    }
+    const controller = sessionPlayers.find((player) => player.id === room.host_player_id
+      && player.token_hash === tokenHash && player.seat < 0
+      && player.controller_type === "test" && player.is_test_player === 1);
+    if (!controller || !isAuthorizedAllBotTestRoster(room, allRoomPlayers)) {
+      return json({ error: "Only the authenticated non-seated controller of an all-Bot Test Mode room can stop it." }, 403);
+    }
+    try {
+      const result = await createBotProgressRecovery(stopNamespace).requestTestLifecycleStop({ roomId: room.id, roomCode: room.code });
+      const sanitized = {
+        roomId: room.id,
+        closure: result.closure,
+        runtimeIdle: result.runtimeIdle,
+        pendingWorkCount: result.pendingWorkCount,
+        claimedWorkCount: result.claimedWorkCount,
+        leaseActive: result.leaseActive,
+      };
+      return json(sanitized, result.closure === "failed" ? 503 : result.closure === "pending" ? 202 : 200);
+    } catch {
+      return json({ roomId: room.id, closure: "failed", runtimeIdle: false,
+        pendingWorkCount: 0, claimedWorkCount: 0, leaseActive: true }, 503);
+    }
   }
   const botWindowResponseEntry = controllerWindow
     ? (await unlockedWindowResponses(room, controllerWindow, allRoomPlayers)).find(({ actorId }) => actorId === internalBot?.botId)
@@ -13397,6 +13431,23 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       if (preset.error || !preset.preset) return json({ error: preset.error ?? "The saved test-hand preset is invalid." }, 409);
       const compatibilityError = testHandPresetCompatibilityError(preset.preset.id, seatSet);
       if (compatibilityError) return json({ error: compatibilityError }, 409);
+    }
+    if (body.smokeLifecycle === true) {
+      const startNamespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+      const controller = allPlayers.find((player) => player.id === room.host_player_id
+        && player.token_hash === tokenHash && player.seat < 0
+        && player.controller_type === "test" && player.is_test_player === 1);
+      if (!botDemoEnabled() || !testModeEnabled() || !startNamespace || !room.test_room
+        || !controller || !allBotTestRoom(room, allPlayers) || players.length !== 4) {
+        return json({ error: "Smoke lifecycle requires an enabled four-Bot Test Mode controller." }, 403);
+      }
+      try {
+        await createBotProgressRecovery(startNamespace).armSmokeLifecycle({ roomId: room.id, roomCode: room.code });
+      } catch {
+        return json({ error: "The Test Mode smoke lifecycle could not be durably armed." }, 503);
+      }
+    } else if (Object.hasOwn(body, "smokeLifecycle") && body.smokeLifecycle !== false) {
+      return json({ error: "Invalid smoke lifecycle option." }, 400);
     }
     const started = await beginStandardHeroSelection(room.id, players, Boolean(room.test_room));
     if (started === "active_room_limit") return json({ error: "The Staging bot demo already has eight active rooms. Try again after a room finishes." }, 429, { "Retry-After": "60" });

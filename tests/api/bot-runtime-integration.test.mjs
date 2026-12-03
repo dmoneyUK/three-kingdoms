@@ -8,7 +8,24 @@ const ACTIVE_RUNTIME_STATES = new Set(["scheduled", "issued", "running", "retry_
 const roomsCreatedInTest = [];
 
 afterEach(async () => {
-  for (const room of roomsCreatedInTest.splice(0)) await runtimeControl("hold-room", room);
+  for (const room of roomsCreatedInTest.splice(0)) {
+    if (room.token && room.code && room.roomId) {
+      const cleanupDeadline = Date.now() + 10_000;
+      let stopped;
+      do {
+        stopped = await request("stop_all_bot_test", { code: room.code, token: room.token, roomId: room.roomId });
+        if (stopped.status === 200 && ["closed", "already_terminal"].includes(stopped.data?.closure)
+          && stopped.data?.runtimeIdle === true && stopped.data?.pendingWorkCount === 0
+          && stopped.data?.claimedWorkCount === 0 && stopped.data?.leaseActive === false) break;
+        if (stopped.status !== 202 || stopped.data?.closure !== "pending") {
+          assert.fail(`Test Mode lifecycle cleanup failed: ${JSON.stringify(stopped.data)}`);
+        }
+        if (Date.now() < cleanupDeadline) await new Promise((resolve) => setTimeout(resolve, 50));
+      } while (Date.now() < cleanupDeadline);
+      assert.equal(stopped.status, 200, `Test Mode lifecycle did not close before cleanup deadline: ${JSON.stringify(stopped.data)}`);
+    }
+    await runtimeControl("hold-room", room);
+  }
 });
 
 async function observer(code, token) {
@@ -28,6 +45,21 @@ async function localRuntimeStatus(roomId, roomCode) {
   const params = new URLSearchParams({ roomId, roomCode });
   const response = await fetch(`${baseUrl}/__test/bot-runtime-status?${params}`);
   return { status: response.status, data: await response.json() };
+}
+
+async function localLifecycleStatus(room) {
+  return await runtimeControl("lifecycle-status", room);
+}
+
+async function waitForLifecycleClosed(room, timeoutMs = 6_000) {
+  const deadline = Date.now() + timeoutMs;
+  let latest;
+  while (Date.now() < deadline) {
+    latest = await localLifecycleStatus(room);
+    if (latest.lifecycle?.closure === "closed" && latest.alarmAt === null) return latest;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  assert.fail(`the automatic Durable Object Alarm did not close the Test Mode room: ${JSON.stringify(latest)}`);
 }
 
 async function createAllBotTestRoom(label) {
@@ -209,10 +241,10 @@ test("C07/D64 local headless smoke reaches four epochs and fifteen revisions on 
     result = await runFourBotHeadless({
       profile: "local-sustained",
       deadlineMs: 10_000,
-      onRoomCreated: ({ code, token }) => {
-        const roomId = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
+      onRoomCreated: ({ roomId }) => {
+        const code = query(`SELECT code FROM rooms WHERE id=${quote(roomId)}`);
         createdRoom = { code, roomId };
-        roomsCreatedInTest.push({ code, token, roomId });
+        roomsCreatedInTest.push({ code, roomId });
       },
     });
   } catch (error) {
@@ -223,8 +255,8 @@ test("C07/D64 local headless smoke reaches four epochs and fifteen revisions on 
   }
   assert.equal(result.heroComplete, true);
   assert.equal(result.status, "playing");
-  assert.equal(result.roomCode, createdRoom.code, "the smoke reports the exact Test Mode room for post-run cleanup");
   assert.equal(result.roomId, createdRoom.roomId, "the observer identity is preserved for exact post-run cleanup");
+  assert.equal(result.closure, "closed", "local sustained smoke verifies its room was automatically closed");
   assert.ok(result.turnEpochs >= 4);
   assert.ok(result.committedRevisions >= 15);
   console.log(JSON.stringify({ case: "D64-local-headless-smoke", elapsedMs: Date.now() - startedAt,
@@ -490,6 +522,13 @@ test("R05 actual SQLite DO grants one active claim and covers the duplicate tick
     assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND attempts > 0`), "0",
       "duplicate active claims must not start a canonical action");
     assert.equal((await localRuntimeStatus(room.roomId, room.code)).data.state, "running");
+    const stopping = await request("stop_all_bot_test", { code: room.code, token: room.token, roomId: room.roomId });
+    assert.equal(stopping.status, 202, JSON.stringify(stopping.data));
+    const completed = await runtimeControl("complete-held", room, { ticket, runToken: first.runToken });
+    assert.equal(completed.completion.durable, true);
+    const closed = await request("stop_all_bot_test", { code: room.code, token: room.token, roomId: room.roomId });
+    assert.equal(closed.status, 200, JSON.stringify(closed.data));
+    assert.equal(closed.data.closure, "closed");
   } finally {
     await runtimeControl("resume-queue");
   }
@@ -704,5 +743,254 @@ test("R03 a normal no-Bot room remains independent of Bot runtime state", { time
   assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(roomId)}`), "0");
   const state = await request("start", { code, token });
   assert.notEqual(state.status, 200, "a normal room without a full player roster cannot start from this setup");
+  assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(roomId)}`), "lobby");
+});
+
+test("L01 an authenticated lifecycle smoke closes its own four-Bot room after healthy progress", { timeout: 15_000 }, async () => {
+  const room = await createAllBotTestRoom("L01 lifecycle smoke");
+  const configured = await request("configure_test_hands", { ...room, presetId: "random", expectedRevision: 0 });
+  assert.equal(configured.status, 200, JSON.stringify(configured.data));
+  const started = await request("start", { ...room, smokeLifecycle: true });
+  assert.equal(started.status, 200, JSON.stringify(started.data));
+  const progressDeadline = Date.now() + 8_000;
+  while (Date.now() < progressDeadline && consumedBotActions(room) === 0) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(consumedBotActions(room) > 0, "the room must have real canonical Bot progress before stopping");
+  const stopped = await request("stop_all_bot_test", { ...room, roomId: room.roomId });
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.data));
+  assert.deepEqual(stopped.data, {
+    roomId: room.roomId, closure: "closed", runtimeIdle: true,
+    pendingWorkCount: 0, claimedWorkCount: 0, leaseActive: false,
+  });
+  assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "finished");
+  assert.equal(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)} AND event_key='all-bot-test-lifecycle-stop-v1'`), "1");
+  const duplicate = await request("stop_all_bot_test", { ...room, roomId: room.roomId });
+  assert.equal(duplicate.status, 200, JSON.stringify(duplicate.data));
+  assert.equal(duplicate.data.closure, "closed");
+  assert.equal(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)} AND event_key='all-bot-test-lifecycle-stop-v1'`), "1",
+    "an idempotent repeated stop keeps exactly one non-presentation marker");
+});
+
+test("L02 invalid identity, credentials, ordinary rooms, and mixed Test Players cannot trigger close mutation", { timeout: 15_000 }, async () => {
+  const room = await createAllBotTestRoom("L02 auth boundaries");
+  const beforeStatus = await localRuntimeStatus(room.roomId, room.code);
+  const beforeRoom = query(`SELECT json_object('status',status,'phase',phase,'epoch',turn_epoch,'log',log_json) FROM rooms WHERE id=${quote(room.roomId)}`);
+  const wrongToken = await request("stop_all_bot_test", { ...room, token: "invalid-controller-token", roomId: room.roomId });
+  assert.equal(wrongToken.status, 403);
+  const wrongCode = await request("stop_all_bot_test", { ...room, code: "ZZZZZ", roomId: room.roomId });
+  assert.equal(wrongCode.status, 404);
+  const wrongUuid = await request("stop_all_bot_test", { ...room, roomId: "10000000-0000-4000-8000-000000000001" });
+  assert.equal(wrongUuid.status, 403);
+  const afterStatus = await localRuntimeStatus(room.roomId, room.code);
+  assert.deepEqual(afterStatus.data, beforeStatus.data, "unauthorized attempts leave Durable Object state unchanged");
+  assert.equal(query(`SELECT json_object('status',status,'phase',phase,'epoch',turn_epoch,'log',log_json) FROM rooms WHERE id=${quote(room.roomId)}`), beforeRoom);
+
+  const ordinary = await request("create", { name: "L02 ordinary host" });
+  assert.equal(ordinary.status, 201);
+  const ordinaryId = query(`SELECT id FROM rooms WHERE code=${quote(ordinary.data.room.code)}`);
+  const ordinaryStop = await request("stop_all_bot_test", { code: ordinary.data.room.code,
+    token: ordinary.data.token, roomId: ordinaryId });
+  assert.equal(ordinaryStop.status, 403);
+  assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(ordinaryId)}`), "lobby");
+
+  const mixed = await request("create", { name: "L02 mixed host" });
+  const mixedRoom = { code: mixed.data.room.code, token: mixed.data.token };
+  const mixedId = query(`SELECT id FROM rooms WHERE code=${quote(mixedRoom.code)}`);
+  assert.equal((await request("add_test_players", { ...mixedRoom, count: 3 })).status, 200);
+  assert.equal((await request("enable_test_room", mixedRoom)).status, 200);
+  const mixedBefore = query(`SELECT json_object('status',status,'phase',phase,'epoch',turn_epoch) FROM rooms WHERE id=${quote(mixedId)}`);
+  const mixedStop = await request("stop_all_bot_test", { ...mixedRoom, roomId: mixedId });
+  assert.equal(mixedStop.status, 403);
+  assert.equal(query(`SELECT json_object('status',status,'phase',phase,'epoch',turn_epoch) FROM rooms WHERE id=${quote(mixedId)}`), mixedBefore);
+});
+
+test("L03 an incomplete authorized Test Mode lobby closes after setup failure while a normal lobby remains open", { timeout: 12_000 }, async () => {
+  const created = await request("create", { name: "L03 incomplete controller" });
+  assert.equal(created.status, 201);
+  const room = { code: created.data.room.code, token: created.data.token };
+  const enabled = await request("enable_all_bot_test_mode", room);
+  assert.equal(enabled.status, 200, JSON.stringify(enabled.data));
+  assert.equal(enabled.data.room.players.length, 0);
+  const stopped = await request("stop_all_bot_test", { ...room, roomId: enabled.data.roomId });
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.data));
+  assert.equal(stopped.data.closure, "closed");
+  assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(enabled.data.roomId)}`), "finished");
+
+  const normal = await request("create", { name: "L03 ordinary lobby" });
+  const normalId = query(`SELECT id FROM rooms WHERE code=${quote(normal.data.room.code)}`);
+  const refused = await request("stop_all_bot_test", { code: normal.data.room.code, token: normal.data.token, roomId: normalId });
+  assert.equal(refused.status, 403);
+  assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(normalId)}`), "lobby");
+});
+
+test("L05 a queued ticket issued before stop is stale and cannot execute afterward", { timeout: 15_000 }, async () => {
+  await runtimeControl("pause-queue");
+  try {
+    const room = await createAllBotTestRoom("L05 queued ticket stop");
+    const before = await localRuntimeStatus(room.roomId, room.code);
+    const started = await request("start", room);
+    assert.equal(started.status, 200, JSON.stringify(started.data));
+    const ticket = await capturedTicket(room, before.data.generation);
+    const stopped = await request("stop_all_bot_test", { ...room, roomId: room.roomId });
+    assert.equal(stopped.status, 200, JSON.stringify(stopped.data));
+    assert.equal(stopped.data.closure, "closed");
+    const late = await runtimeControl("claim", room, { ticket });
+    assert.equal(late.disposition, "stale");
+    assert.equal(late.durable, true, "the Queue consumer can acknowledge the covered stale delivery");
+    assert.equal(consumedBotActions(room), 0);
+    assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "finished");
+  } finally {
+    await runtimeControl("resume-queue");
+  }
+});
+
+test("L06 a real running grant and admitted mutation intent hold closure; completion drains without a successor", { timeout: 15_000 }, async () => {
+  await runtimeControl("pause-queue");
+  let heldRoom;
+  try {
+    heldRoom = await createAllBotTestRoom("L06 active writer drain");
+    const before = await localRuntimeStatus(heldRoom.roomId, heldRoom.code);
+    const started = await request("start", heldRoom);
+    assert.equal(started.status, 200, JSON.stringify(started.data));
+    const ticket = await capturedTicket(heldRoom, before.data.generation);
+    const claim = await runtimeControl("claim", heldRoom, { ticket });
+    assert.equal(claim.disposition, "granted");
+    assert.equal(claim.durable, true);
+    assert.equal(typeof claim.runToken, "string");
+    const mutationId = crypto.randomUUID();
+    await runtimeControl("prepare-test-mutation", heldRoom, { mutationId });
+    const active = await localLifecycleStatus(heldRoom);
+    assert.equal(active.state, "running", "the real Durable Object owns the claimed ticket");
+    assert.equal(active.pendingIntentCount, 1, "a real mutation intent was admitted before the stop latch");
+
+    const stopped = await request("stop_all_bot_test", { ...heldRoom, roomId: heldRoom.roomId });
+    assert.equal(stopped.status, 202, JSON.stringify(stopped.data));
+    assert.equal(stopped.data.closure, "pending");
+    assert.equal(stopped.data.runtimeIdle, false);
+    assert.notEqual(query(`SELECT status FROM rooms WHERE id=${quote(heldRoom.roomId)}`), "finished",
+      "an admitted in-flight mutation intent must prevent premature room closure");
+
+    const completed = await runtimeControl("complete-held", heldRoom, { ticket, runToken: claim.runToken });
+    assert.equal(completed.completion.durable, true);
+    assert.equal(completed.completion.status, "idle");
+    await runtimeControl("finish-mutation", heldRoom, { mutationId });
+
+    const final = await request("stop_all_bot_test", { ...heldRoom, roomId: heldRoom.roomId });
+    assert.equal(final.status, 200, JSON.stringify(final.data));
+    assert.equal(final.data.closure, "closed");
+    assert.equal(consumedBotActions(heldRoom), 0, "the stopped decision did not commit a game action");
+    assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(heldRoom.roomId)} AND status IN ('pending','claimed')`), "0");
+    assert.equal((await localLifecycleStatus(heldRoom)).lifecycle.closure, "closed");
+  } finally {
+    await runtimeControl("resume-queue");
+  }
+});
+
+test("L08 a stop-latch interruption is recovered by the automatic Durable Object Alarm", { timeout: 12_000 }, async () => {
+  const room = await createAllBotTestRoom("L08 stop latch recovery");
+  await runtimeControl("lifecycle-control", room, { operation: "fault-after-stop-latch" });
+  const interrupted = await request("stop_all_bot_test", { ...room, roomId: room.roomId });
+  assert.equal(interrupted.status, 503, JSON.stringify(interrupted.data));
+  const latched = await localLifecycleStatus(room);
+  assert.equal(latched.lifecycle.closure, "draining");
+  assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "lobby",
+    "the simulated interruption happened before canonical D1 close");
+  const closed = await waitForLifecycleClosed(room);
+  assert.equal(closed.lifecycle.closure, "closed");
+  assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "finished");
+  assert.equal(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)} AND event_key='all-bot-test-lifecycle-stop-v1'`), "1");
+});
+
+test("L09 an interrupted DO persist after D1 close recovers without a duplicate history marker", { timeout: 12_000 }, async () => {
+  const room = await createAllBotTestRoom("L09 post-D1 recovery");
+  await runtimeControl("lifecycle-control", room, { operation: "fault-after-d1-close" });
+  const interrupted = await request("stop_all_bot_test", { ...room, roomId: room.roomId });
+  assert.equal(interrupted.status, 503, JSON.stringify(interrupted.data));
+  assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "finished",
+    "the injected process interruption occurs after the canonical D1 batch");
+  assert.equal(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)} AND event_key='all-bot-test-lifecycle-stop-v1'`), "1");
+  const closed = await waitForLifecycleClosed(room);
+  assert.equal(closed.lifecycle.closure, "closed");
+  assert.equal(closed.alarmAt, null);
+  assert.equal(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)} AND event_key='all-bot-test-lifecycle-stop-v1'`), "1");
+});
+
+test("L11 the fixed fallback Alarm closes a hosted Test Mode room after the runner stops", { timeout: 12_000 }, async () => {
+  await runtimeControl("pause-queue");
+  try {
+    const room = await createAllBotTestRoom("L11 runner-death fallback");
+    const configured = await request("configure_test_hands", { ...room, presetId: "random", expectedRevision: 0 });
+    assert.equal(configured.status, 200);
+    const started = await request("start", { ...room, smokeLifecycle: true });
+    assert.equal(started.status, 200, JSON.stringify(started.data));
+    const armed = await localLifecycleStatus(room);
+    assert.equal(armed.lifecycle.closure, "none");
+    assert.ok(armed.lifecycle.smokeExpiresAt > Date.now());
+    await runtimeControl("lifecycle-control", room, { operation: "expire-smoke-deadline" });
+    const closed = await waitForLifecycleClosed(room);
+    assert.equal(closed.lifecycle.closure, "closed");
+    assert.equal(closed.alarmAt, null);
+    assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "finished");
+  } finally {
+    await runtimeControl("resume-queue");
+  }
+});
+
+test("L12 closure freezes a resolving checkpoint and proves resource release without a post-close revision", { timeout: 12_000 }, async () => {
+  await runtimeControl("pause-queue");
+  try {
+    const room = await createSeededRuntimeRoom("L12 resolving freeze", { runtimeTest: { checkpoint: "negation_window" } });
+    const before = query(`SELECT json_object('phase',phase,'pending',pending_json,'epoch',turn_epoch,'log',log_json,'deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(room.roomId)}`);
+    const cardsBefore = query(`SELECT group_concat(id || ':' || hand_json || ':' || judgement_json || ':' || equipment_json, '|') FROM (SELECT id,hand_json,judgement_json,equipment_json FROM players WHERE room_id=${quote(room.roomId)} ORDER BY seat)`);
+    const stopped = await request("stop_all_bot_test", { code: room.code, token: room.token, roomId: room.roomId });
+    assert.equal(stopped.status, 200, JSON.stringify(stopped.data));
+    assert.equal(stopped.data.runtimeIdle, true);
+    assert.equal(stopped.data.pendingWorkCount, 0);
+    assert.equal(stopped.data.claimedWorkCount, 0);
+    assert.equal(stopped.data.leaseActive, false);
+    const afterClose = query(`SELECT json_object('phase',phase,'pending',pending_json,'epoch',turn_epoch,'log',log_json,'deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(room.roomId)}`);
+    const cardsAfter = query(`SELECT group_concat(id || ':' || hand_json || ':' || judgement_json || ':' || equipment_json, '|') FROM (SELECT id,hand_json,judgement_json,equipment_json FROM players WHERE room_id=${quote(room.roomId)} ORDER BY seat)`);
+    assert.notEqual(JSON.parse(before).pending, null, "the fixture preserves an active resolving-response checkpoint");
+    assert.equal(JSON.parse(afterClose).pending, JSON.parse(before).pending);
+    assert.equal(JSON.parse(afterClose).epoch, JSON.parse(before).epoch);
+    assert.equal(JSON.parse(afterClose).log, JSON.parse(before).log, "the cancellation marker is not appended to presentation history");
+    assert.equal(JSON.parse(afterClose).deck, JSON.parse(before).deck);
+    assert.equal(JSON.parse(afterClose).discard, JSON.parse(before).discard);
+    assert.equal(cardsAfter, cardsBefore, "physical cards remain in their existing private zones");
+    const closed = await localLifecycleStatus(room);
+    assert.equal(closed.lifecycle.closure, "closed");
+    assert.equal(closed.alarmAt, null);
+    const frozen = query(`SELECT json_object('pending',pending_json,'epoch',turn_epoch,'log',log_json) FROM rooms WHERE id=${quote(room.roomId)}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(query(`SELECT json_object('pending',pending_json,'epoch',turn_epoch,'log',log_json) FROM rooms WHERE id=${quote(room.roomId)}`), frozen,
+      "a read-only post-close sample does not advance state");
+    const frozenResources = query(`SELECT json_object('pending',pending_json,'epoch',turn_epoch,'log',log_json,'deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(room.roomId)}`);
+    const staleTimers = await request("advance_timers", { code: room.code, token: room.token });
+    assert.ok([200, 409].includes(staleTimers.status), JSON.stringify(staleTimers.data));
+    assert.equal(query(`SELECT json_object('pending',pending_json,'epoch',turn_epoch,'log',log_json,'deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(room.roomId)}`),
+      frozenResources,
+      "the terminal checkpoint remains inert after a stale timer request");
+    assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status IN ('pending','claimed')`), "0");
+    assert.equal(Number(query(`SELECT COALESCE(MAX(lease_until),0) FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`)) <= Date.now(), true);
+  } finally {
+    await runtimeControl("resume-queue");
+  }
+});
+
+test("L15 Normal Mode retains human-plus-three Bot admission and refuses Test Mode shutdown", { timeout: 12_000 }, async () => {
+  const created = await request("create", { name: "L15 Normal Mode human" });
+  assert.equal(created.status, 201);
+  const room = { code: created.data.room.code, token: created.data.token };
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(room.code)}`);
+  for (let index = 0; index < 3; index += 1) {
+    const added = await request("add_bot", { ...room, requestId: crypto.randomUUID() });
+    assert.equal(added.status, 201, JSON.stringify(added.data));
+  }
+  const fourth = await request("add_bot", { ...room, requestId: crypto.randomUUID() });
+  assert.equal(fourth.status, 409);
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)} AND controller_type='bot' AND is_test_player=0`), "3");
+  const denied = await request("stop_all_bot_test", { ...room, roomId });
+  assert.equal(denied.status, 403);
   assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(roomId)}`), "lobby");
 });

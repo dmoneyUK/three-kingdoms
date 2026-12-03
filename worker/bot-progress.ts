@@ -57,6 +57,17 @@ export type BotProgressStatus = BotRoomIdentity & {
   durable: true;
 };
 
+export type BotTestLifecycleResult = {
+  roomId: string;
+  closure: "pending" | "closed" | "already_terminal" | "failed";
+  runtimeIdle: boolean;
+  pendingWorkCount: number;
+  claimedWorkCount: number;
+  leaseActive: boolean;
+  nextAttemptAt?: number;
+  errorCode?: string;
+};
+
 export type BotClaimResult =
   | { disposition: "granted"; runToken: string; watchdogAt: number; durable: true }
   | { disposition: "deferred" | "stale" | "covered"; dueAt: number | null; durable: true }
@@ -92,6 +103,8 @@ export type BotProgressRecovery = {
   finishMutation(identity: BotRoomIdentity, mutationId: string): Promise<void>;
   claim(ticket: BotProgressTicket): Promise<BotClaimResult>;
   complete(ticket: BotProgressTicket, runToken: string, result: BotProgressCompletion): Promise<{ durable: boolean; status: BotProgressStateName }>;
+  armSmokeLifecycle(identity: BotRoomIdentity): Promise<{ smokeExpiresAt: number }>;
+  requestTestLifecycleStop(identity: BotRoomIdentity): Promise<BotTestLifecycleResult>;
   status(identity: BotRoomIdentity): Promise<BotProgressStatus>;
 };
 
@@ -168,6 +181,26 @@ export function createBotProgressRecovery(namespace: BotProgressNamespace): BotP
         throw new Error("bot_progress_invalid_completion_result");
       }
       return { durable: value.durable, status: value.status as BotProgressStateName };
+    },
+    async armSmokeLifecycle(identity) {
+      const value = await call<unknown>(identity, "/arm-smoke-lifecycle", {});
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("bot_progress_invalid_lifecycle_arm");
+      const result = value as Record<string, unknown>;
+      if (result.armed !== true || typeof result.smokeExpiresAt !== "number" || !Number.isSafeInteger(result.smokeExpiresAt)) {
+        throw new Error("bot_progress_invalid_lifecycle_arm");
+      }
+      return { smokeExpiresAt: result.smokeExpiresAt };
+    },
+    async requestTestLifecycleStop(identity) {
+      const value = await call<unknown>(identity, "/request-stop", {});
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("bot_progress_invalid_lifecycle_result");
+      const result = value as Record<string, unknown>;
+      if (result.roomId !== identity.roomId || !["pending", "closed", "already_terminal", "failed"].includes(String(result.closure))
+        || typeof result.runtimeIdle !== "boolean" || !Number.isSafeInteger(result.pendingWorkCount)
+        || !Number.isSafeInteger(result.claimedWorkCount) || typeof result.leaseActive !== "boolean") {
+        throw new Error("bot_progress_invalid_lifecycle_result");
+      }
+      return result as BotTestLifecycleResult;
     },
     async status(identity) {
       return await call(identity, "/status", {}) as BotProgressStatus;

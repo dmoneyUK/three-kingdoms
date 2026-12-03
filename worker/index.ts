@@ -152,6 +152,7 @@ const worker = {
       const body = await request.json<{
         op?: unknown; roomId?: unknown; roomCode?: unknown; ticket?: unknown; mutationId?: unknown;
         dropComplete?: unknown; raceMutation?: unknown; steps?: unknown;
+        operation?: unknown; runToken?: unknown;
       }>().catch(() => ({}));
       const op = body.op;
       if (op === "pause-queue") {
@@ -205,11 +206,47 @@ const worker = {
         });
         return new Response(await response.text(), { status: response.status, headers: { "content-type": "application/json" } });
       }
+      if (op === "lifecycle-control" || op === "lifecycle-status") {
+        const stub = env.BOT_PROGRESS_DO?.get(env.BOT_PROGRESS_DO.idFromName(identity.roomId));
+        if (!stub) return Response.json({ error: "The local Durable Object binding is unavailable." }, { status: 503 });
+        const operation = op === "lifecycle-status" ? "status" : body.operation;
+        const response = await stub.fetch("https://bot-progress.invalid/__test/lifecycle-control", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ...identity, operation }),
+        });
+        return new Response(await response.text(), { status: response.status, headers: { "content-type": "application/json" } });
+      }
+      if (op === "held-dispatch-status") {
+        const held = localBotDispatchHolds.get(identity.roomId);
+        return Response.json({ held: Boolean(held), started: held?.started ?? false });
+      }
+      if (op === "held-dispatch-release") {
+        const held = localBotDispatchHolds.get(identity.roomId);
+        if (!held) return Response.json({ error: "No local Bot dispatch is being held." }, { status: 404 });
+        held.release();
+        return Response.json({ released: true });
+      }
       if (op === "claim") {
         if (!isBotProgressTicket(body.ticket) || body.ticket.roomId !== identity.roomId || body.ticket.roomCode !== identity.roomCode) {
           return Response.json({ error: "The local ticket does not match its room." }, { status: 400 });
         }
         return Response.json(await recovery.claim(body.ticket));
+      }
+      if (op === "prepare-test-mutation") {
+        if (typeof body.mutationId !== "string" || !/^[0-9a-f-]{36}$/i.test(body.mutationId)) {
+          return Response.json({ error: "A local mutation ID is required." }, { status: 400 });
+        }
+        await recovery.prepareMutation(identity, body.mutationId, Date.now() + 10_000);
+        return Response.json({ prepared: true });
+      }
+      if (op === "complete-held") {
+        if (!isBotProgressTicket(body.ticket) || body.ticket.roomId !== identity.roomId || body.ticket.roomCode !== identity.roomCode
+          || typeof body.runToken !== "string" || !/^[0-9a-f-]{36}$/i.test(body.runToken)) {
+          return Response.json({ error: "The local running grant is invalid." }, { status: 400 });
+        }
+        const completion = await recovery.complete(body.ticket, body.runToken,
+          { kind: "deferred", reason: "active_intent", until: Date.now() + 1_000 });
+        return Response.json({ completion });
       }
       if (op === "finish-mutation") {
         if (typeof body.mutationId !== "string") return Response.json({ error: "A mutation ID is required." }, { status: 400 });

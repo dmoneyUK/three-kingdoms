@@ -159,8 +159,11 @@ export async function persistAndPublishBotContinuation(
 ): Promise<PersistedContinuationResult> {
   const inserted = await db.prepare(`INSERT OR IGNORE INTO bot_work
     (decision_id, room_id, bot_id, action_revision, status, attempts, available_at, budget_reserved, created_at, updated_at)
-    VALUES (?, ?, ?, ?, 'pending', 0, ?, 0, ?, ?)`)
-    .bind(event.decisionId, event.roomId, event.botId, event.actionRevision, event.availableAt, event.availableAt, event.availableAt)
+    SELECT ?, ?, ?, ?, 'pending', 0, ?, 0, ?, ?
+    WHERE EXISTS (SELECT 1 FROM rooms WHERE id = ? AND code = ? AND status IN ('heroes','playing'))
+      AND EXISTS (SELECT 1 FROM players WHERE room_id = ? AND id = ? AND controller_type = 'bot' AND is_test_player = 0)`)
+    .bind(event.decisionId, event.roomId, event.botId, event.actionRevision, event.availableAt, event.availableAt, event.availableAt,
+      event.roomId, event.roomCode, event.roomId, event.botId)
     .run();
   const durable = await db.prepare(`SELECT decision_id, bot_id, action_revision, status, available_at
     FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)

@@ -214,11 +214,12 @@ export async function runBotStepOutcome(_db: Pick<D1Database, "prepare">, input:
 async function acquireRoomLease(db: Pick<D1Database, "prepare">, roomId: string, now: number, leaseToken: string) {
   const result = await db.prepare(`INSERT INTO bot_room_scheduler
     (room_id, lease_token, lease_until, actions_reserved, created_at, updated_at)
-    VALUES (?, ?, ?, 0, ?, ?)
+    SELECT ?, ?, ?, 0, ?, ? WHERE EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status IN ('heroes','playing'))
     ON CONFLICT(room_id) DO UPDATE SET lease_token = excluded.lease_token,
       lease_until = excluded.lease_until, updated_at = excluded.updated_at
-    WHERE bot_room_scheduler.lease_until <= ?`)
-    .bind(roomId, leaseToken, now + ROOM_LEASE_MS, now, now, now).run();
+    WHERE bot_room_scheduler.lease_until <= ?
+      AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status IN ('heroes','playing'))`)
+    .bind(roomId, leaseToken, now + ROOM_LEASE_MS, now, now, roomId, now, roomId).run();
   return (result.meta.changes ?? 0) > 0;
 }
 
@@ -228,10 +229,14 @@ async function markWork(
   status: BotWorkStatus,
   errorCode: BotErrorCode,
   now: number,
+  roomLeaseToken: string,
 ) {
   const result = await db.prepare(`UPDATE bot_work SET status = ?, error_code = ?, lease_token = NULL,
-    lease_until = NULL, updated_at = ? WHERE decision_id = ? AND status = ?`)
-    .bind(status, errorCode, now, work.decision_id, work.status).run();
+    lease_until = NULL, updated_at = ? WHERE decision_id = ? AND status = ?
+      AND EXISTS (SELECT 1 FROM rooms WHERE id = bot_work.room_id AND status IN ('heroes','playing'))
+      AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = bot_work.room_id
+        AND lease_token = ? AND lease_until > ?)`)
+    .bind(status, errorCode, now, work.decision_id, work.status, roomLeaseToken, now).run();
   return (result.meta.changes ?? 0) > 0;
 }
 
@@ -387,8 +392,11 @@ export async function runBotScheduler(
         for (const obsolete of obsoleteWork.results ?? []) {
           const updated = await db.prepare(`UPDATE bot_work SET status = 'stale', error_code = 'revision_changed',
             lease_token = NULL, lease_until = NULL, updated_at = ?
-            WHERE decision_id = ? AND status = ? AND action_revision <> ?`)
-            .bind(clock(), obsolete.decision_id, obsolete.status, room.actionRevision).run();
+            WHERE decision_id = ? AND status = ? AND action_revision <> ?
+              AND EXISTS (SELECT 1 FROM rooms WHERE id = bot_work.room_id AND status IN ('heroes','playing'))
+              AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = bot_work.room_id
+                AND lease_token = ? AND lease_until > ?)`)
+            .bind(clock(), obsolete.decision_id, obsolete.status, room.actionRevision, roomLeaseToken, clock()).run();
           if ((updated.meta.changes ?? 0) > 0) {
             summary.stale++;
             logWorkTransition(diagnostics, candidate.code, obsolete.decision_id, obsolete.status, "stale", "revision_changed", obsolete.attempts);
@@ -399,8 +407,12 @@ export async function runBotScheduler(
         const proposedDecisionId = crypto.randomUUID();
         await db.prepare(`INSERT OR IGNORE INTO bot_work
           (decision_id, room_id, bot_id, action_revision, status, attempts, available_at, budget_reserved, created_at, updated_at)
-          VALUES (?, ?, ?, ?, 'pending', 0, ?, 0, ?, ?)`)
-          .bind(proposedDecisionId, candidate.id, actorId, room.actionRevision, now, now, now).run();
+          SELECT ?, ?, ?, ?, 'pending', 0, ?, 0, ?, ?
+          WHERE EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status IN ('heroes','playing'))
+            AND EXISTS (SELECT 1 FROM players WHERE room_id = ? AND id = ? AND controller_type = 'bot' AND is_test_player = 0)
+            AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = ? AND lease_token = ? AND lease_until > ?)`)
+          .bind(proposedDecisionId, candidate.id, actorId, room.actionRevision, now, now, now,
+            candidate.id, candidate.id, actorId, candidate.id, roomLeaseToken, now).run();
         const work = await db.prepare(`SELECT * FROM bot_work
           WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
           .bind(candidate.id, actorId, room.actionRevision).first<BotWorkRow>();
@@ -421,7 +433,7 @@ export async function runBotScheduler(
           break;
         }
         if (work.attempts >= MAX_ATTEMPTS) {
-          if (await markWork(db, work, "failed", "retry_limit", now)) {
+          if (await markWork(db, work, "failed", "retry_limit", now, roomLeaseToken)) {
             summary.failed++;
             logWorkTransition(diagnostics, candidate.code, work.decision_id, work.status, "failed", "retry_limit", work.attempts);
           }
@@ -431,12 +443,12 @@ export async function runBotScheduler(
         if (!work.budget_reserved) {
           await db.prepare(`INSERT OR IGNORE INTO bot_room_scheduler
             (room_id, lease_token, lease_until, actions_reserved, created_at, updated_at)
-            VALUES (?, ?, ?, 0, ?, ?)`)
-            .bind(candidate.id, roomLeaseToken, now + ROOM_LEASE_MS, now, now).run();
+            SELECT ?, ?, ?, 0, ?, ? WHERE EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status IN ('heroes','playing'))`)
+            .bind(candidate.id, roomLeaseToken, now + ROOM_LEASE_MS, now, now, candidate.id).run();
           const budget = await db.prepare(`SELECT actions_reserved, lease_token FROM bot_room_scheduler WHERE room_id = ?`)
             .bind(candidate.id).first<{ actions_reserved: number; lease_token: string | null }>();
           if (budget?.lease_token !== roomLeaseToken || budget.actions_reserved >= MAX_ROOM_ACTIONS) {
-            if (await markWork(db, work, "failed", "action_budget_exhausted", now)) {
+            if (await markWork(db, work, "failed", "action_budget_exhausted", now, roomLeaseToken)) {
               summary.failed++;
               logWorkTransition(diagnostics, candidate.code, work.decision_id, work.status, "failed", "action_budget_exhausted", work.attempts);
             }
@@ -445,25 +457,32 @@ export async function runBotScheduler(
           // Reserve once per decision before dispatch. The cap is deliberately
           // conservative if a Worker dies between reservation and claim.
           const reserved = await db.prepare(`UPDATE bot_room_scheduler SET actions_reserved = actions_reserved + 1, updated_at = ?
-            WHERE room_id = ? AND lease_token = ? AND actions_reserved < ?`)
-            .bind(now, candidate.id, roomLeaseToken, MAX_ROOM_ACTIONS).run();
+            WHERE room_id = ? AND lease_token = ? AND lease_until > ? AND actions_reserved < ?
+              AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status IN ('heroes','playing'))`)
+            .bind(now, candidate.id, roomLeaseToken, now, MAX_ROOM_ACTIONS, candidate.id).run();
           if ((reserved.meta.changes ?? 0) <= 0) {
-            if (await markWork(db, work, "failed", "action_budget_exhausted", now)) {
+            if (await markWork(db, work, "failed", "action_budget_exhausted", now, roomLeaseToken)) {
               summary.failed++;
               logWorkTransition(diagnostics, candidate.code, work.decision_id, work.status, "failed", "action_budget_exhausted", work.attempts);
             }
             break;
           }
-          await db.prepare("UPDATE bot_work SET budget_reserved = 1 WHERE decision_id = ? AND budget_reserved = 0")
-            .bind(work.decision_id).run();
+          await db.prepare(`UPDATE bot_work SET budget_reserved = 1 WHERE decision_id = ? AND budget_reserved = 0
+            AND EXISTS (SELECT 1 FROM rooms WHERE id = bot_work.room_id AND status IN ('heroes','playing'))
+            AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = bot_work.room_id
+              AND lease_token = ? AND lease_until > ?)`)
+            .bind(work.decision_id, roomLeaseToken, now).run();
         }
 
         const decisionLeaseToken = crypto.randomUUID();
         const claimed = await db.prepare(`UPDATE bot_work SET status = 'claimed', attempts = attempts + 1,
           lease_token = ?, lease_until = ?, error_code = NULL, updated_at = ?
           WHERE decision_id = ? AND attempts < ? AND available_at <= ?
-            AND (status = 'pending' OR (status = 'claimed' AND COALESCE(lease_until, 0) <= ?))`)
-          .bind(decisionLeaseToken, now + WORK_LEASE_MS, now, work.decision_id, MAX_ATTEMPTS, now, now).run();
+            AND (status = 'pending' OR (status = 'claimed' AND COALESCE(lease_until, 0) <= ?))
+            AND EXISTS (SELECT 1 FROM rooms WHERE id = bot_work.room_id AND status IN ('heroes','playing'))
+            AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = bot_work.room_id
+              AND lease_token = ? AND lease_until > ?)`)
+          .bind(decisionLeaseToken, now + WORK_LEASE_MS, now, work.decision_id, MAX_ATTEMPTS, now, now, roomLeaseToken, now).run();
         if ((claimed.meta.changes ?? 0) <= 0) break;
         summary.steps++;
 
@@ -479,8 +498,11 @@ export async function runBotScheduler(
             const attempts = work.attempts + 1;
             const nextStatus: BotWorkStatus = attempts >= MAX_ATTEMPTS ? "failed" : "pending";
             const updated = await db.prepare(`UPDATE bot_work SET status = ?, available_at = ?, error_code = 'dispatch_error',
-              lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
-              .bind(nextStatus, retryAt + (attempts === 1 ? 1_000 : 5_000), retryAt, work.decision_id, decisionLeaseToken).run();
+              lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ? AND lease_until > ?
+                AND EXISTS (SELECT 1 FROM rooms WHERE id = bot_work.room_id AND status IN ('heroes','playing'))
+                AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = bot_work.room_id AND lease_token = ? AND lease_until > ?)`)
+              .bind(nextStatus, retryAt + (attempts === 1 ? 1_000 : 5_000), retryAt, work.decision_id, decisionLeaseToken, retryAt,
+                roomLeaseToken, retryAt).run();
             if ((updated.meta.changes ?? 0) > 0) {
               if (nextStatus === "failed") summary.failed++;
               else summary.retries++;
@@ -508,8 +530,11 @@ export async function runBotScheduler(
           const transientStatus: BotWorkStatus = attempts >= MAX_ATTEMPTS ? "failed" : "pending";
           const retryAt = clock();
           const updated = await db.prepare(`UPDATE bot_work SET status = ?, available_at = ?, error_code = 'dispatch_error',
-            lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
-            .bind(transientStatus, retryAt + (attempts === 1 ? 1_000 : 5_000), retryAt, work.decision_id, decisionLeaseToken).run();
+            lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ? AND lease_until > ?
+              AND EXISTS (SELECT 1 FROM rooms WHERE id = bot_work.room_id AND status IN ('heroes','playing'))
+              AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = bot_work.room_id AND lease_token = ? AND lease_until > ?)`)
+            .bind(transientStatus, retryAt + (attempts === 1 ? 1_000 : 5_000), retryAt, work.decision_id, decisionLeaseToken, retryAt,
+              roomLeaseToken, retryAt).run();
           if ((updated.meta.changes ?? 0) > 0) {
             if (transientStatus === "failed") summary.failed++;
             else summary.retries++;
@@ -527,9 +552,12 @@ export async function runBotScheduler(
         const correlated = isBotActionOutcome(actionOutcome) && actionOutcome.decisionId === expectedOutcome.decisionId
           && actionOutcome.actorId === expectedOutcome.actorId && actionOutcome.actionRevision === expectedOutcome.actionRevision;
         if (!correlated) {
+          const failedAt = clock();
           const updated = await db.prepare(`UPDATE bot_work SET status = 'failed', error_code = 'dispatch_rejected',
-            lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
-            .bind(clock(), work.decision_id, decisionLeaseToken).run();
+            lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ? AND lease_until > ?
+              AND EXISTS (SELECT 1 FROM rooms WHERE id = bot_work.room_id AND status IN ('heroes','playing'))
+              AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = bot_work.room_id AND lease_token = ? AND lease_until > ?)`)
+            .bind(failedAt, work.decision_id, decisionLeaseToken, failedAt, roomLeaseToken, failedAt).run();
           if ((updated.meta.changes ?? 0) > 0) {
             summary.failed++;
             logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "failed", "dispatch_rejected", work.attempts + 1, clock() - dispatchStartedAt);
@@ -538,9 +566,12 @@ export async function runBotScheduler(
           break;
         }
         if (actionOutcome.kind === "unsupported") {
+          const failedAt = clock();
           const updated = await db.prepare(`UPDATE bot_work SET status = 'unsupported', error_code = 'unsupported_bot_decision',
-            lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
-            .bind(clock(), work.decision_id, decisionLeaseToken).run();
+            lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ? AND lease_until > ?
+              AND EXISTS (SELECT 1 FROM rooms WHERE id = bot_work.room_id AND status IN ('heroes','playing'))
+              AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = bot_work.room_id AND lease_token = ? AND lease_until > ?)`)
+            .bind(failedAt, work.decision_id, decisionLeaseToken, failedAt, roomLeaseToken, failedAt).run();
           if ((updated.meta.changes ?? 0) > 0) {
             summary.unsupported++;
             logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "unsupported", "unsupported_bot_decision", work.attempts + 1, clock() - dispatchStartedAt);
@@ -549,17 +580,23 @@ export async function runBotScheduler(
           break;
         }
         if (actionOutcome.kind === "waiting_for_human") {
+          const settledAt = clock();
           await db.prepare(`UPDATE bot_work SET status = 'waiting_for_human', error_code = NULL,
-            lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
-            .bind(clock(), work.decision_id, decisionLeaseToken).run();
+            lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ? AND lease_until > ?
+              AND EXISTS (SELECT 1 FROM rooms WHERE id = bot_work.room_id AND status IN ('heroes','playing'))
+              AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = bot_work.room_id AND lease_token = ? AND lease_until > ?)`)
+            .bind(settledAt, work.decision_id, decisionLeaseToken, settledAt, roomLeaseToken, settledAt).run();
           summary.waitingForHuman++;
           if (continuationRecovery) await continuationRecovery.clear(candidate.code).catch(() => {});
           break;
         }
         if (actionOutcome.kind === "stale") {
+          const staleAt = clock();
           const updated = await db.prepare(`UPDATE bot_work SET status = 'stale', error_code = 'revision_changed',
-            lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
-            .bind(clock(), work.decision_id, decisionLeaseToken).run();
+            lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ? AND lease_until > ?
+              AND EXISTS (SELECT 1 FROM rooms WHERE id = bot_work.room_id AND status IN ('heroes','playing'))
+              AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = bot_work.room_id AND lease_token = ? AND lease_until > ?)`)
+            .bind(staleAt, work.decision_id, decisionLeaseToken, staleAt, roomLeaseToken, staleAt).run();
           if ((updated.meta.changes ?? 0) > 0) {
             summary.stale++;
             logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "stale", "revision_changed", work.attempts + 1, clock() - dispatchStartedAt);
@@ -585,8 +622,11 @@ export async function runBotScheduler(
           const nextStatus: BotWorkStatus = retry ? "pending" : "failed";
           const retryAt = clock();
           const updated = await db.prepare(`UPDATE bot_work SET status = ?, available_at = ?, error_code = 'dispatch_error',
-            lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
-            .bind(nextStatus, retryAt + (attempts === 1 ? 1_000 : 5_000), retryAt, work.decision_id, decisionLeaseToken).run();
+            lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ? AND lease_until > ?
+              AND EXISTS (SELECT 1 FROM rooms WHERE id = bot_work.room_id AND status IN ('heroes','playing'))
+              AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = bot_work.room_id AND lease_token = ? AND lease_until > ?)`)
+            .bind(nextStatus, retryAt + (attempts === 1 ? 1_000 : 5_000), retryAt, work.decision_id, decisionLeaseToken, retryAt,
+              roomLeaseToken, retryAt).run();
           if ((updated.meta.changes ?? 0) > 0) {
             if (retry) summary.retries++;
             else summary.failed++;
@@ -599,9 +639,12 @@ export async function runBotScheduler(
           || actionOutcome.commitProof.decisionId !== expectedOutcome.decisionId
           || actionOutcome.commitProof.actorId !== expectedOutcome.actorId
           || actionOutcome.commitProof.actionRevision !== expectedOutcome.actionRevision) {
+          const failedAt = clock();
           const updated = await db.prepare(`UPDATE bot_work SET status = 'failed', error_code = 'dispatch_rejected',
-            lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
-            .bind(clock(), work.decision_id, decisionLeaseToken).run();
+            lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ? AND lease_until > ?
+              AND EXISTS (SELECT 1 FROM rooms WHERE id = bot_work.room_id AND status IN ('heroes','playing'))
+              AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = bot_work.room_id AND lease_token = ? AND lease_until > ?)`)
+            .bind(failedAt, work.decision_id, decisionLeaseToken, failedAt, roomLeaseToken, failedAt).run();
           if ((updated.meta.changes ?? 0) > 0) {
             summary.failed++;
             logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "failed", "dispatch_rejected", work.attempts + 1, clock() - dispatchStartedAt);
@@ -684,9 +727,12 @@ export async function runBotScheduler(
           summary.retries++;
           break;
         }
+        const consumedAt = clock();
         const consumed = await db.prepare(`UPDATE bot_work SET status = 'consumed', error_code = NULL,
-          lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ?`)
-          .bind(clock(), work.decision_id, decisionLeaseToken).run();
+          lease_token = NULL, lease_until = NULL, updated_at = ? WHERE decision_id = ? AND lease_token = ? AND lease_until > ?
+            AND EXISTS (SELECT 1 FROM rooms WHERE id = bot_work.room_id AND status IN ('heroes','playing'))
+            AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = bot_work.room_id AND lease_token = ? AND lease_until > ?)`)
+          .bind(consumedAt, work.decision_id, decisionLeaseToken, consumedAt, roomLeaseToken, consumedAt).run();
         if ((consumed.meta.changes ?? 0) > 0) {
           summary.consumed++;
           logWorkTransition(diagnostics, candidate.code, work.decision_id, "claimed", "consumed", undefined, work.attempts + 1, clock() - dispatchStartedAt);
@@ -698,8 +744,9 @@ export async function runBotScheduler(
       }
     } finally {
       await db.prepare(`UPDATE bot_room_scheduler SET lease_token = NULL, lease_until = 0, updated_at = ?
-        WHERE room_id = ? AND lease_token = ?`)
-        .bind(clock(), candidate.id, roomLeaseToken).run();
+        WHERE room_id = ? AND lease_token = ?
+          AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status IN ('heroes','playing'))`)
+        .bind(clock(), candidate.id, roomLeaseToken, candidate.id).run();
     }
   }
 
@@ -724,17 +771,19 @@ function canonicalSnapshotFailure(snapshot: RuntimeSnapshot): BotProgressComplet
 async function acquireRuntimeRoomLease(db: Pick<D1Database, "prepare">, roomId: string, now: number, token: string) {
   const result = await db.prepare(`INSERT INTO bot_room_scheduler
     (room_id, lease_token, lease_until, actions_reserved, created_at, updated_at)
-    VALUES (?, ?, ?, 0, ?, ?)
+    SELECT ?, ?, ?, 0, ?, ? WHERE EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status IN ('heroes','playing'))
     ON CONFLICT(room_id) DO UPDATE SET lease_token = excluded.lease_token,
       lease_until = excluded.lease_until, updated_at = excluded.updated_at
-    WHERE bot_room_scheduler.lease_until <= ?`)
-    .bind(roomId, token, now + RUN_LEASE_MS, now, now, now).run();
+    WHERE bot_room_scheduler.lease_until <= ?
+      AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status IN ('heroes','playing'))`)
+    .bind(roomId, token, now + RUN_LEASE_MS, now, now, roomId, now, roomId).run();
   return (result.meta.changes ?? 0) > 0;
 }
 
 async function releaseRuntimeRoomLease(db: Pick<D1Database, "prepare">, roomId: string, token: string) {
-  await db.prepare("UPDATE bot_room_scheduler SET lease_token = NULL, lease_until = 0, updated_at = ? WHERE room_id = ? AND lease_token = ?")
-    .bind(Date.now(), roomId, token).run();
+  await db.prepare(`UPDATE bot_room_scheduler SET lease_token = NULL, lease_until = 0, updated_at = ?
+    WHERE room_id = ? AND lease_token = ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status IN ('heroes','playing'))`)
+    .bind(Date.now(), roomId, token, roomId).run();
 }
 
 async function reconcileRuntimeNext(
@@ -777,8 +826,11 @@ async function reconcileRuntimeNext(
     const availableAt = now + (fastTestPacing ? 0 : sampleBotDelayMs(snapshot.pacingKind, random));
     await db.prepare(`INSERT OR IGNORE INTO bot_work
       (decision_id, room_id, bot_id, action_revision, status, attempts, available_at, budget_reserved, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 'pending', 0, ?, 0, ?, ?)`)
-      .bind(decisionId, identity.roomId, actorId, snapshot.actionRevision, availableAt, now, now).run();
+      SELECT ?, ?, ?, ?, 'pending', 0, ?, 0, ?, ?
+      WHERE EXISTS (SELECT 1 FROM rooms WHERE id = ? AND code = ? AND status IN ('heroes','playing'))
+        AND EXISTS (SELECT 1 FROM players WHERE room_id = ? AND id = ? AND controller_type = 'bot' AND is_test_player = 0)`)
+      .bind(decisionId, identity.roomId, actorId, snapshot.actionRevision, availableAt, now, now,
+        identity.roomId, identity.roomCode, identity.roomId, actorId).run();
     work = await db.prepare(`SELECT * FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
       .bind(identity.roomId, actorId, snapshot.actionRevision).first<RuntimeWork>();
   }
