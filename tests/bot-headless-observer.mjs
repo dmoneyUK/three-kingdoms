@@ -10,12 +10,13 @@ function finiteTime(value) {
 }
 
 function expectedWake(observation) {
+  const currentActionWork = observation.work?.matchesCurrentAction === true;
   const candidates = [
     observation.canonicalDueAt,
     observation.runtime?.dueAt,
     observation.runtime?.watchdogAt,
-    observation.work?.nextDueAt,
-    observation.work?.leaseUntil,
+    currentActionWork ? observation.work?.nextDueAt : null,
+    currentActionWork ? observation.work?.leaseUntil : null,
   ].map(finiteTime).filter((value) => value !== null);
   return candidates.length ? Math.min(...candidates) : null;
 }
@@ -48,6 +49,7 @@ function safeTrace(observation, elapsedMs, expectedDueAt) {
     work: {
       pendingCount: observation.work?.pendingCount ?? 0,
       claimedCount: observation.work?.claimedCount ?? 0,
+      matchesCurrentAction: observation.work?.matchesCurrentAction === true,
       nextDueAt: observation.work?.nextDueAt ?? null,
       leaseUntil: observation.work?.leaseUntil ?? null,
       attempts: observation.work?.attempts ?? 0,
@@ -82,7 +84,7 @@ export function advanceBotProgressTracker(previous, observation, now) {
     // A canonical terminal room, a legitimate human decision, or a canonical
     // future hold is not a Bot stall.
   } else if (!activeRuntimeStates.has(observation.runtime?.state)
-    || expectedDueAt === null && observation.work?.pendingCount === 0 && observation.work?.claimedCount === 0) {
+    || expectedDueAt === null && observation.work?.matchesCurrentAction !== true) {
     fail("eligible_bot_without_durable_wake");
   } else if (expectedDueAt !== null && now > expectedDueAt + BOT_STALL_GRACE_MS) {
     fail("eligible_bot_past_due");

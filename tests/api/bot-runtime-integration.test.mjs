@@ -112,7 +112,8 @@ function assertSanitizedObserver(view) {
   assert.deepEqual(Object.keys(view.runtime).sort(), [
     "attempt", "dueAt", "durable", "generation", "lastError", "state", "ticketId", "transportAttempts", "watchdogAt",
   ].sort());
-  assert.deepEqual(Object.keys(view.work).sort(), ["attempts", "claimedCount", "leaseUntil", "nextDueAt", "pendingCount"].sort());
+  assert.deepEqual(Object.keys(view.work).sort(), ["attempts", "claimedCount", "leaseUntil", "matchesCurrentAction", "nextDueAt", "pendingCount"].sort());
+  assert.equal(typeof view.work.matchesCurrentAction, "boolean");
   const serialized = JSON.stringify(view);
   assert.doesNotMatch(serialized, /hand|role|token|pending_json|private/i);
 }
@@ -151,7 +152,11 @@ test("R01 actual local Worker start automatically delivers Queue tickets and dur
       && (view.runtime.durable === true || view.work.pendingCount + view.work.claimedCount > 0);
     const firstBotCommitted = view.selectedHeroCount >= 1 && progressed;
     const successorDurable = view.work.pendingCount + view.work.claimedCount > 0;
-    if (firstBotCommitted && durable && successorDurable && view.runtime.state !== "running") break;
+    if (firstBotCommitted && durable && successorDurable && view.runtime.state !== "running") {
+      assert.equal(view.work.matchesCurrentAction, true,
+        "the authenticated observer must find the durable work row for the exact next eligible Bot and action revision");
+      break;
+    }
     await new Promise((resolve) => setTimeout(resolve, 250));
     latest = await observer(room.code, room.token);
   }

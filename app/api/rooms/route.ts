@@ -60,7 +60,7 @@ import { legacyLogMessages, roomLogTimeline } from "../../../game/room-log-decod
 import { publicPresentationTimelineForTurn } from "../../../game/public-presentation-turn";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../../game/private-hand.js";
 import { BotMutationPrepareError, botMutationGuardedDatabase, withBotMutationGuard } from "../../../worker/bot-mutation-guard";
-import { createBotProgressRecovery, type BotProgressNamespace, type BotRoomIdentity } from "../../../worker/bot-progress";
+import { authoritativeBotActor, createBotProgressRecovery, type BotProgressNamespace, type BotRoomIdentity } from "../../../worker/bot-progress";
 
 export const runtime = "edge";
 
@@ -14160,14 +14160,18 @@ async function botRuntimeObserverView(code: string, token: string) {
   const progress = await createBotProgressRecovery(progressNamespace).status({ roomId: room.id, roomCode: room.code });
   const projection = await roomState(code, token);
   if (!projection) return json({ error: "The Test Mode room could not be projected." }, 409);
+  const currentBotId = authoritativeBotActor(snapshot.eligibleBotIds) ?? "";
+  const currentRevision = snapshot.actionRevision ?? "";
   const work = await env.DB.prepare(`SELECT
       SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending_count,
       SUM(CASE WHEN status = 'claimed' THEN 1 ELSE 0 END) AS claimed_count,
-      MIN(CASE WHEN status = 'pending' THEN available_at END) AS next_due_at,
-      MAX(CASE WHEN status = 'claimed' THEN lease_until END) AS lease_until,
-      MAX(attempts) AS attempts
-    FROM bot_work WHERE room_id = ? AND status IN ('pending', 'claimed')`).bind(room.id)
-    .first<{ pending_count: number | null; claimed_count: number | null; next_due_at: number | null; lease_until: number | null; attempts: number | null }>();
+      SUM(CASE WHEN bot_id = ? AND action_revision = ? THEN 1 ELSE 0 END) AS current_action_count,
+      MIN(CASE WHEN status = 'pending' AND bot_id = ? AND action_revision = ? THEN available_at END) AS next_due_at,
+      MAX(CASE WHEN status = 'claimed' AND bot_id = ? AND action_revision = ? THEN lease_until END) AS lease_until,
+      MAX(CASE WHEN bot_id = ? AND action_revision = ? THEN attempts END) AS attempts
+    FROM bot_work WHERE room_id = ? AND status IN ('pending', 'claimed')`)
+    .bind(currentBotId, currentRevision, currentBotId, currentRevision, currentBotId, currentRevision, currentBotId, currentRevision, room.id)
+    .first<{ pending_count: number | null; claimed_count: number | null; current_action_count: number | null; next_due_at: number | null; lease_until: number | null; attempts: number | null }>();
   return json({
     roomId: room.id,
     status: projection.status,
@@ -14194,6 +14198,7 @@ async function botRuntimeObserverView(code: string, token: string) {
     work: {
       pendingCount: work?.pending_count ?? 0,
       claimedCount: work?.claimed_count ?? 0,
+      matchesCurrentAction: (work?.current_action_count ?? 0) > 0,
       nextDueAt: work?.next_due_at ?? null,
       leaseUntil: work?.lease_until ?? null,
       attempts: work?.attempts ?? 0,

@@ -13,7 +13,7 @@ function observation(overrides = {}) {
     heroComplete: true,
     eligibleBot: true,
     runtime: { state: "scheduled", generation: 4, dueAt: 20_000, ticketId: "opaque-ticket", watchdogAt: null, attempt: 0, lastError: null },
-    work: { pendingCount: 1, claimedCount: 0, nextDueAt: 20_000, leaseUntil: null, attempts: 0 },
+    work: { pendingCount: 1, claimedCount: 0, matchesCurrentAction: true, nextDueAt: 20_000, leaseUntil: null, attempts: 0 },
     ...overrides,
   };
 }
@@ -39,9 +39,32 @@ test("explicit failed state or eligible Bot with no durable wake fails immediate
 
 test("due grace is strict at ten seconds and fails immediately after the grace", () => {
   const previous = { ...createBotProgressTracker(0), progressKey: "revision-a|2", lastProgressAt: 0 };
-  const due = observation({ runtime: { state: "scheduled", dueAt: 10_000, watchdogAt: null }, work: { pendingCount: 1, claimedCount: 0, nextDueAt: 10_000 } });
+  const due = observation({ runtime: { state: "scheduled", dueAt: 10_000, watchdogAt: null }, work: { pendingCount: 1, claimedCount: 0, matchesCurrentAction: true, nextDueAt: 10_000 } });
   assert.equal(advanceBotProgressTracker(previous, due, 20_000).failure, null);
   assert.equal(advanceBotProgressTracker(previous, due, 20_001).failure.code, "eligible_bot_past_due");
+});
+
+test("pending work from an older action cannot make the current Bot look overdue", () => {
+  const previous = { ...createBotProgressTracker(0), progressKey: "revision-a|2", lastProgressAt: 17_000 };
+  const current = observation({
+    runtime: { state: "issued", dueAt: 17_000, watchdogAt: 40_000 },
+    work: { pendingCount: 2, claimedCount: 0, matchesCurrentAction: false, nextDueAt: 10_000, leaseUntil: null, attempts: 0 },
+  });
+  assert.equal(advanceBotProgressTracker(previous, current, 20_001).failure, null);
+  const overdue = advanceBotProgressTracker(previous, current, 27_001);
+  assert.equal(overdue.failure.code, "eligible_bot_past_due");
+  assert.equal(overdue.failure.trace.expectedDueAt, 17_000,
+    "the failure trace must report the current durable runtime deadline, not an unrelated old work row");
+});
+
+test("unrelated pending rows do not satisfy an eligible Bot with no durable wake", () => {
+  const staleRowsOnly = observation({
+    runtime: { state: "idle", dueAt: null, watchdogAt: null },
+    work: { pendingCount: 2, claimedCount: 0, matchesCurrentAction: false, nextDueAt: 10_000, leaseUntil: null, attempts: 0 },
+  });
+  const result = advanceBotProgressTracker(createBotProgressTracker(0), staleRowsOnly, 1);
+  assert.equal(result.failure.code, "eligible_bot_without_durable_wake");
+  assert.equal(result.failure.trace.expectedDueAt, null);
 });
 
 test("future canonical holds are not reported as stalls before their deadline", () => {
