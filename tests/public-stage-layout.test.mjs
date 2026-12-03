@@ -882,8 +882,12 @@ test("production stationary callers seed from nominal table-local geometry and r
   const display = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
   const context = readFileSync(new URL("../app/public-stage-layout-context.tsx", import.meta.url), "utf8");
   const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const geometry = readFileSync(new URL("../app/components/game/zones/zone-view-geometry.ts", import.meta.url), "utf8");
+  const discardView = readFileSync(new URL("../app/components/game/zones/discard-transition-view.tsx", import.meta.url), "utf8");
+  const handRevealView = readFileSync(new URL("../app/components/game/zones/hand-reveal-transition-view.tsx", import.meta.url), "utf8");
+  const acquisitionResultView = readFileSync(new URL("../app/components/game/zones/card-acquisition-result-view.tsx", import.meta.url), "utf8");
   const resultLayout = readFileSync(new URL("../app/public-result-layout.ts", import.meta.url), "utf8");
-  const resultCallers = page.slice(page.indexOf("function publicResultNominalCenter"), page.indexOf("function PublicHandRevealCardTransition"));
+  const resultCallers = `${discardView}\n${handRevealView}\n${acquisitionResultView}`;
   const stageLayout = readFileSync(new URL("../game/public-stage-layout.ts", import.meta.url), "utf8");
   assert.match(display, /publicStationaryCardPlacement\(table, size, coordinates/);
   assert.doesNotMatch(display, /requireProtectedClearance|respectFixedUpperH4|fixedPublicBands|centerRevealCardInSafeBattlefield|singleTargetBattlefieldRevealCard/);
@@ -893,8 +897,9 @@ test("production stationary callers seed from nominal table-local geometry and r
   assert.match(context, /obstacles: phase === "REVEAL" \? \[\] : obstacles/);
   assert.doesNotMatch(context, /compactWidth|compactAnnouncement/);
   assert.doesNotMatch(context, /localVisualPrimary|\?\? visualPrimary\.left|\?\? visualPrimary\.top/);
-  assert.match(page, /publicResultNominalCenter\(table\)/);
-  assert.match(page, /preferredCenter/);
+  assert.match(geometry, /export function publicResultNominalCenter\(table: HTMLElement\)/);
+  assert.match(resultCallers, /publicResultNominalCenter\(table\)/);
+  assert.match(acquisitionResultView, /preferredCenter/);
   assert.doesNotMatch(page, /PUBLIC_RESULT_PROTECTED_SELECTORS|publicResultObstacles|PublicResultObstacle/);
   assert.doesNotMatch(resultCallers, /MutationObserver|obstacle|intersects|PublicResultObstacle/);
   assert.doesNotMatch(page, /requestedCardTop|plannedH4Bottom|publicRevealH4Route|public-hand-reveal-width|public-hand-reveal-height/);

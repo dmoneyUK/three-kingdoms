@@ -1,0 +1,182 @@
+"use client";
+
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Card } from "../../../game/model";
+import {
+  activePrivateHandArrivalReceipts,
+  admitPrivateHandArrivals,
+  emptyPrivateHandArrivalState,
+  markPrivateHandArrivalVisible,
+  privateHandArrivalScopeKey,
+  retireExpiredPrivateHandArrivals,
+  type PrivateHandArrivalState,
+  type PrivateHandArrivalTransfer,
+} from "./private-hand-arrival-model";
+
+type PrivateHandArrivalScopeToken = { key: string; roomCode: string; viewerId: string };
+
+export function usePrivateHandArrivals({
+  roomCode,
+  viewerId,
+  hand,
+  holdMs,
+  onRetire,
+}: {
+  roomCode: string;
+  viewerId: string;
+  hand: readonly Card[];
+  holdMs: number;
+  onRetire: (roomCode: string, viewerId: string, transferIds: readonly string[]) => void;
+}) {
+  const scopeKey = privateHandArrivalScopeKey(roomCode, viewerId);
+  const scopeToken = useMemo<PrivateHandArrivalScopeToken>(() => ({ key: scopeKey, roomCode, viewerId }), [roomCode, scopeKey, viewerId]);
+  const [state, setState] = useState<PrivateHandArrivalState>(() => emptyPrivateHandArrivalState(scopeKey));
+  const [clockNow, setClockNow] = useState(0);
+  const stateRef = useRef(state);
+  const handRef = useRef(hand);
+  const tokenRef = useRef<PrivateHandArrivalScopeToken | null>(null);
+  const onRetireRef = useRef(onRetire);
+
+  useLayoutEffect(() => { stateRef.current = state; }, [state]);
+  useLayoutEffect(() => { handRef.current = hand; }, [hand]);
+  useLayoutEffect(() => { onRetireRef.current = onRetire; }, [onRetire]);
+
+  const recordRetirement = useCallback((token: PrivateHandArrivalScopeToken, transferIds: readonly string[]) => {
+    if (!transferIds.length) return;
+    onRetireRef.current(token.roomCode, token.viewerId, transferIds);
+  }, []);
+
+  useLayoutEffect(() => {
+    const previousToken = tokenRef.current;
+    if (previousToken && previousToken !== scopeToken) {
+      const previousState = stateRef.current;
+      if (previousState.scopeKey === previousToken.key) {
+        recordRetirement(previousToken, previousState.receipts.map((receipt) => receipt.transferId));
+      }
+    }
+    tokenRef.current = scopeToken;
+    if (stateRef.current.scopeKey !== scopeKey) {
+      const next = emptyPrivateHandArrivalState(scopeKey);
+      stateRef.current = next;
+      setState(next);
+    }
+    return () => {
+      if (tokenRef.current !== scopeToken) return;
+      const current = stateRef.current;
+      if (current.scopeKey === scopeKey) recordRetirement(scopeToken, current.receipts.map((receipt) => receipt.transferId));
+      tokenRef.current = null;
+    };
+  }, [recordRetirement, scopeKey, scopeToken]);
+
+  const admit = useCallback((
+    transfers: readonly PrivateHandArrivalTransfer[],
+    cards: readonly Card[],
+    serverNow: number,
+  ) => {
+    if (tokenRef.current !== scopeToken) return;
+    const previous = stateRef.current;
+    const wallNow = Date.now();
+    const next = admitPrivateHandArrivals(previous, {
+      scopeKey,
+      transfers,
+      cards,
+      serverNow,
+      wallNow,
+    });
+    setClockNow(wallNow);
+    if (next === previous) return;
+    const previousRetired = new Set(previous.retiredTransferIds);
+    const newlyRetired = next.retiredTransferIds.filter((transferId) => !previousRetired.has(transferId));
+    stateRef.current = next;
+    setState(next);
+    recordRetirement(scopeToken, newlyRetired);
+  }, [recordRetirement, scopeKey, scopeToken]);
+
+  const markVisible = useCallback((transferId: string, cardId: string) => {
+    if (tokenRef.current !== scopeToken) return;
+    const previous = stateRef.current;
+    const wallNow = Date.now();
+    const next = markPrivateHandArrivalVisible(previous, {
+      scopeKey,
+      transferId,
+      cardId,
+      handCardIds: new Set(handRef.current.map((card) => card.id)),
+      wallNow,
+      holdMs,
+    });
+    setClockNow(wallNow);
+    if (next === previous) return;
+    stateRef.current = next;
+    setState(next);
+  }, [holdMs, scopeKey, scopeToken]);
+
+  const retireTransfers = useCallback((transferIds: readonly string[]) => {
+    if (tokenRef.current !== scopeToken || transferIds.length === 0) return;
+    const previous = stateRef.current;
+    const retired = new Set(previous.retiredTransferIds);
+    const newlyRetired = transferIds.filter((transferId) => transferId && !retired.has(transferId));
+    const requested = new Set(transferIds);
+    const receipts = previous.receipts.filter((receipt) => !requested.has(receipt.transferId));
+    if (newlyRetired.length === 0 && receipts.length === previous.receipts.length) return;
+    const next = {
+      ...previous,
+      receipts,
+      retiredTransferIds: [...new Set([...previous.retiredTransferIds, ...transferIds])],
+    };
+    stateRef.current = next;
+    setState(next);
+    recordRetirement(scopeToken, newlyRetired);
+  }, [recordRetirement, scopeToken]);
+
+  const retireExpired = useCallback((wallNow = Date.now()) => {
+    if (tokenRef.current !== scopeToken) return;
+    setClockNow(wallNow);
+    const previous = stateRef.current;
+    const result = retireExpiredPrivateHandArrivals(previous, wallNow);
+    if (result.state === previous) return;
+    stateRef.current = result.state;
+    setState(result.state);
+    recordRetirement(scopeToken, result.retiredTransferIds);
+  }, [recordRetirement, scopeToken]);
+
+  const scopedState = state.scopeKey === scopeKey ? state : emptyPrivateHandArrivalState(scopeKey);
+  const receipts = activePrivateHandArrivalReceipts(scopedState, scopeKey, hand, clockNow);
+  const currentCardsById = new Map(hand.map((card) => [card.id, card]));
+  const arrivals = receipts.flatMap((receipt) => {
+    const card = currentCardsById.get(receipt.cardId);
+    return card ? [{ ...receipt, card }] : [];
+  });
+
+  useEffect(() => {
+    if (scopedState.receipts.length === 0) return;
+    const dueAt = Math.min(...scopedState.receipts.map((receipt) => receipt.releaseAtWallMs));
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const arm = () => {
+      const remaining = dueAt - Date.now();
+      if (remaining <= 0) {
+        retireExpired(Date.now());
+        return;
+      }
+      timer = setTimeout(() => {
+        if (Date.now() < dueAt) arm();
+        else retireExpired(Date.now());
+      }, remaining);
+    };
+    arm();
+    return () => { if (timer) clearTimeout(timer); };
+  }, [retireExpired, scopedState]);
+
+  useEffect(() => {
+    const reconcile = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") retireExpired(Date.now());
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", reconcile);
+    if (typeof window !== "undefined") window.addEventListener("focus", reconcile);
+    return () => {
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", reconcile);
+      if (typeof window !== "undefined") window.removeEventListener("focus", reconcile);
+    };
+  }, [retireExpired]);
+
+  return { arrivals, admit, markVisible, retireTransfers };
+}

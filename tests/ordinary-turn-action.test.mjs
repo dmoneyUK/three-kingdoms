@@ -64,3 +64,22 @@ test("ordinary action controls and handlers use per-action CurrentAction authori
   assert.match(source, /ordinaryTurnCardActionAuthorized && consoleKind === "turn" && consolePrimaryId === "turn"/);
   assert.match(source, /ordinaryTurnEndAuthorized && consoleKind === "turn"/);
 });
+
+test("PACE wraps every voluntary turn submission while leaving current responses on their existing path", () => {
+  const source = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const consoleViewSource = readFileSync(new URL("../app/components/game/console-view.tsx", import.meta.url), "utf8");
+  assert.match(source, /await runNextOperationCommit\("play_card", nextOperationCommitExpectation, async \(\) => \{/);
+  assert.match(source, /await runNextOperationCommit\(action, nextOperationCommitExpectation, async \(\) => \{/);
+  assert.match(source, /void runNextOperationCommit\("trigger", nextOperationCommitExpectation,/);
+  assert.match(source, /await runNextOperationCommit\("end_turn", nextOperationCommitExpectation, async \(\) => \{/);
+  assert.match(source, /!turnActionCommitGate\.allowed/);
+  assert.match(source, /!activeSkillCommitGate\.allowed/);
+  assert.match(source, /!endTurnCommitGate\.allowed/);
+  assert.match(source, /immediateSkillCommitBlocked = Boolean\(!skill\.retapToExit && room\.currentAction\?\.kind === "turn"\s*&& currentOperationPresentationPending\)/,
+    "an immediate no-selection skill cannot bypass a pending turn presentation");
+  assert.match(source, /disabled=\{!skill\.enabled[\s\S]*?\|\| immediateSkillCommitBlocked\}/,
+    "the rendered immediate-skill control carries the pacing guard");
+  assert.match(source, /responseDraft\.submitResponseProvider\(\)/, "mandatory response submission retains its existing handler");
+  assert.match(consoleViewSource, /data-next-operation-commit-block-reason=\{nextOperationCommitBlockReason \?\? undefined\}/,
+    "the Console exposes only the sanitized pacing reason for assertions");
+});

@@ -131,12 +131,15 @@ export function normalDrawPresentationView({
   hasActiveEvent,
   queuedEventCount,
   now,
+  presentationDurationMs = 3_000,
 }) {
   const cursorEventId = activeEventId ?? queuedEventId ?? "";
   const scopeMatches = Boolean(state && state.roomCode === roomCode && state.viewerId === viewerId);
   const cursorMatches = scopeMatches && state.eventId === cursorEventId;
-  const proofStillFresh = Boolean(state
-    && (state.visibleSinceMs !== null || now < state.expiresAtWallMs));
+  const releaseAt = state?.visibleSinceMs !== null && state?.visibleSinceMs !== undefined
+    ? state.visibleSinceMs + presentationDurationMs
+    : state?.expiresAtWallMs;
+  const proofStillFresh = Boolean(state && Number.isFinite(releaseAt) && now < releaseAt);
   const visible = Boolean(scopeMatches && proofStillFresh
     && (state.visibleSinceMs !== null || cursorMatches));
   const stageVisible = visible
@@ -144,10 +147,33 @@ export function normalDrawPresentationView({
   return { visible, cards: visible ? state.cards : fallbackCards, stageVisible };
 }
 
-export function normalDrawPrivateCardIds(state, roomCode, viewerId) {
+export function normalDrawPrivateCardIds(state, roomCode, viewerId, now = Date.now(), presentationDurationMs = 3_000) {
+  const releaseAt = state?.visibleSinceMs !== null && state?.visibleSinceMs !== undefined
+    ? state.visibleSinceMs + presentationDurationMs
+    : state?.expiresAtWallMs;
   return state?.roomCode === roomCode && state.viewerId === viewerId
+    && Number.isFinite(releaseAt) && now < releaseAt
     ? state.cards.map((card) => card.id)
     : [];
+}
+
+/** Only a viewer-owned public Draw Phase message can reserve a deck receipt for Normal Draw proof pairing. */
+export function normalDrawCandidateTransferIds(transfers, events, viewerId) {
+  if (!Array.isArray(transfers) || !Array.isArray(events) || typeof viewerId !== "string" || !viewerId) return [];
+  const rootsById = new Map();
+  for (const event of events) {
+    if (!event?.id) continue;
+    const matches = rootsById.get(event.id) ?? [];
+    rootsById.set(event.id, [...matches, event]);
+  }
+  return transfers.flatMap((transfer) => {
+    if (transfer.sourceZone !== "deck" || transfer.initialDeal === true
+      || typeof transfer.rootEventId !== "string" || !transfer.rootEventId) return [];
+    const roots = rootsById.get(transfer.rootEventId) ?? [];
+    return roots.length === 1 && roots[0].type === "message" && roots[0].drawPlayerId === viewerId
+      ? [transfer.transferId]
+      : [];
+  });
 }
 
 /** Links recipient-private physical arrivals to one committed normal Draw H4. */

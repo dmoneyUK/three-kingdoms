@@ -12,6 +12,8 @@ import { PublicActivityChip } from "../app/public-activity-chip.tsx";
 import { hasExactZoneTransitionClaim } from "../app/presentation/journeys/journey-utils.ts";
 import { fixedPublicH4Band, parkedCardSize } from "../app/public-upper-anchor.ts";
 import { publicStageCoordinateToTableLocal } from "../game/public-stage-layout.ts";
+import { publicH4CardKindReference, publicH4Copy } from "../game/public-h4-copy.ts";
+import { presentationNarrationForCommittedCopy } from "../app/presentation/journeys/attack-dodge-card-journey.tsx";
 
 const transitionAttributes = [
   "data-public-zone-transition-event-id",
@@ -33,6 +35,16 @@ const claim = {
   slot: "weapon",
   h4EventId: rootEventId,
 };
+
+test("Attack/Dodge presentation narration follows committed copy and yields to Negation", () => {
+  const narration = { eventId: "response-1", headline: "Exact committed response." };
+  assert.equal(presentationNarrationForCommittedCopy(narration, "Stale narration.", null), undefined,
+    "stale narration cannot shadow a different committed H4 fact");
+  assert.equal(presentationNarrationForCommittedCopy(narration, narration.headline, null), narration,
+    "matching narration remains eligible when its committed headline is exact");
+  assert.equal(presentationNarrationForCommittedCopy(narration, narration.headline, { eventId: "negation-1" }), undefined,
+    "Negation keeps presentation ownership");
+});
 
 function fakeRect(left, top, width, height) {
   return { x: left, y: top, left, top, width, height, right: left + width, bottom: top + height };
@@ -315,7 +327,9 @@ function mountableStageNodeMatches(node, selector) {
   });
 }
 
-function mountProductionPublicStage(environment, action, primaryRect = fakeRect(175, 220, 90, 135), { withActivity = false } = {}) {
+function mountProductionPublicStage(environment, action, primaryRect = fakeRect(175, 220, 90, 135), {
+  withActivity = false, sourceName = "Journey source", targetName = null,
+} = {}) {
   const nodes = [];
   let display = null;
   const originalTableQuery = environment.table.querySelectorAll.bind(environment.table);
@@ -388,7 +402,9 @@ function mountProductionPublicStage(environment, action, primaryRect = fakeRect(
     nodes.push(node);
     return node;
   };
-  const children = [React.createElement(PublicCardDisplay, { ...publicCardDisplayProps(action), key: "display" })];
+  const children = [React.createElement(PublicCardDisplay, {
+    ...publicCardDisplayProps(action), sourceName, targetName, key: "display",
+  })];
   if (withActivity) children.push(React.createElement(PublicActivityChip, {
     key: "activity", status: { kind: "response", text: "Waiting for response" }, roomId: "ROOM", viewerId, seatLayoutKey: "4",
   }));
@@ -1250,7 +1266,14 @@ test("TypeScript semantic bindings resolve across every touched Journey module a
     "app/presentation/announcement/public-card-announcement.tsx",
     "app/public-upper-anchor.ts",
   ];
-  const addedRuntimeScanPaths = ["app/public-activity-chip.tsx", "app/page.tsx"];
+  const addedRuntimeScanPaths = [
+    "app/public-activity-chip.tsx",
+    "app/page.tsx",
+    "app/presentation/lifecycle/private-hand-arrival-model.ts",
+    "app/presentation/lifecycle/use-private-hand-arrivals.ts",
+    "app/presentation/projection/attack-dodge.ts",
+    "app/presentation/projection/duel.ts",
+  ];
   const targetPaths = [...originalEightPaths, ...addedRuntimeScanPaths];
   const targetFiles = targetPaths.map((file) => path.resolve(cwd, file));
   const program = ts.createProgram({ rootNames: targetFiles, options: parsed.options });
@@ -1281,7 +1304,7 @@ test("TypeScript semantic bindings resolve across every touched Journey module a
       return [`${relativePath}:${position.line + 1}:${position.character + 1} TS${diagnostic.code} ${identifier?.getText(source) ?? "<unresolved syntax>"}`];
     });
   });
-  assert.deepEqual(addedRuntimeBindings, [], "the PAC and page consumers have no unresolved runtime/value references");
+  assert.deepEqual(addedRuntimeBindings, [], "the PAC, page and private arrival consumers have no unresolved runtime/value references");
 
   // D52 closes the former Journey-only scan gap.  Scan every first-party
   // runtime module in the merged AI/UX3 tree with the same project options;
@@ -1372,4 +1395,90 @@ test("shared H4 generation wakeup and early-clear diagnostics stay scoped and fa
     "shared primary coordinates compare client-space DOMRect edges to the client-space layout");
   assert.doesNotMatch(display, /localRect\.(?:left|top|right|bottom) - shared\.layout\.card\./,
     "table-local coordinates are not compared with the shared client-space rectangle");
+});
+
+test("mounted Attack/Dodge H4 keeps the proof-selected physical response over conflicting narration", async () => {
+  const environment = installLayoutEnvironment();
+  const responseEventId = "mounted-response-copy-dodge-event";
+  const attacker = { id: sourceId, name: "Journey source" };
+  const defender = { id: "journey-dodge-actor", name: "Journey defender" };
+  const target = { id: "journey-target", name: "Journey target" };
+  const attack = { id: "mounted-response-copy-attack", kind: "Attack", rank: "7", suit: "♠" };
+  const dodge = { id: "mounted-response-copy-dodge", kind: "Dodge", rank: "8", suit: "♥" };
+  const narration = publicH4Copy([
+    defender, " played ", publicH4CardKindReference("Dodge"), " against ", attacker, "'s ",
+    publicH4CardKindReference("Attack"), ".",
+  ]);
+  const action = actionFor({
+    type: "attack-dodge", scopeKey: "mounted-response-copy-attack-scope",
+    rootFresh: false, responseFresh: true, deflectionFresh: false,
+  });
+  Object.assign(action, {
+    rootEventId: "mounted-response-copy-attack-event",
+    sourceId: attacker.id,
+    targetId: target.id,
+    cardKind: "Attack",
+    cardFace: attack,
+    settlement: { eventId: responseEventId, outcome: "ATTACK_BLOCKED_BY_DODGE", exiting: false },
+    response: {
+      eventId: responseEventId, actorId: defender.id, actorName: defender.name, cardFace: dodge,
+      semanticAction: "DODGE", ariaLabel: `${defender.name} played [${dodge.rank}${dodge.suit} Dodge] against ${attacker.name}'s [Attack] on ${target.name}`,
+    },
+    publicInteractionNarration: {
+      eventId: responseEventId, rootEventId: action.rootEventId, actorId: defender.id,
+      headline: narration.message, headlineSegments: narration.segments, compactHeadline: narration.message,
+      accessibleLabel: narration.message, latestCommittedEventId: responseEventId,
+    },
+  });
+  let stage;
+  try {
+    await act(async () => {
+      stage = mountProductionPublicStage(environment, action, fakeRect(175, 220, 90, 135), {
+        sourceName: attacker.name, targetName: target.name,
+      });
+    });
+    stage.sync();
+    const renderedH4 = () => stage.renderer.root.findAll((node) =>
+      node.props["data-public-card-announcement"] === "true"
+      && node.props["data-public-card-announcement-event-id"] === responseEventId).at(-1);
+    const textOf = (node) => node.children.map((child) => typeof child === "string" ? child : textOf(child)).join("");
+    const expected = `${defender.name} played [${dodge.rank}${dodge.suit} Dodge] against ${attacker.name}'s [${attack.rank}${attack.suit} Attack] on ${target.name}.`;
+    const h4 = renderedH4();
+    assert.ok(h4, "the production H4 renderer owns the selected response event");
+    assert.equal(textOf(h4.findByType("b")), expected);
+    assert.equal(h4.findByType("b").props["aria-label"], expected);
+    assert.equal(h4.props["data-public-card-copy-source"], "resolved-response");
+    assert.equal(h4.props["data-public-card-response-copy-status"], "matched");
+    const updatedNarration = publicH4Copy([
+      defender, " played ", publicH4CardKindReference("Dodge"), " against ", attacker, "'s ",
+      publicH4CardKindReference("Attack"), " (updated narration).",
+    ]);
+    const updatedAction = {
+      ...action,
+      publicInteractionNarration: {
+        ...action.publicInteractionNarration,
+        headline: updatedNarration.message, headlineSegments: updatedNarration.segments,
+        compactHeadline: updatedNarration.message, accessibleLabel: updatedNarration.message,
+      },
+    };
+    await act(async () => {
+      stage.renderer.update(React.createElement(PublicStageLayoutProvider, {
+        roomId: "ROOM", scopeId: updatedAction.rootEventId, viewerId,
+        interactionId: updatedAction.interactionId ?? null,
+      }, React.createElement(React.Fragment, null, React.createElement(PublicCardDisplay, {
+        ...publicCardDisplayProps(updatedAction), sourceName: attacker.name, targetName: target.name,
+        key: "display",
+      }))));
+    });
+    stage.sync();
+    const rerenderedH4 = renderedH4();
+    assert.ok(rerenderedH4, "the same-event rerender remains attached to the selected response");
+    assert.equal(textOf(rerenderedH4.findByType("b")), expected,
+      "updated kind-only narration cannot replace the selected physical response during measurement/render");
+    assert.equal(rerenderedH4.findByType("b").props["aria-label"], expected);
+
+  } finally {
+    if (stage?.renderer) await act(async () => stage.renderer.unmount());
+    environment.restore();
+  }
 });

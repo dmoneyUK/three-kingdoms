@@ -85,6 +85,23 @@ test("an equipped physical card routes once only after the actual server slot co
   assert.equal(action?.zoneTransition.h4EventId, event.id);
   assert.equal(publicEquipmentArrivalCompletionMatches({ route: first, claim: action.zoneTransition, roomCode: "ROOM", viewerId: "viewer-1" }), true);
   assert.equal(publicEquipmentArrivalCompletionMatches({ route: first, claim: action.zoneTransition, roomCode: "OTHER", viewerId: "viewer-1" }), false);
+  assert.equal(publicEquipmentArrivalCompletionMatches({ route: first, claim: action.zoneTransition, roomCode: "ROOM", viewerId: "viewer-1", presentedEventIds: new Set([event.id]) }), false,
+    "an already retired route cannot accept a duplicate park callback");
+  for (const [field, value] of [
+    ["claimId", "another-transition"],
+    ["eventId", "another-event"],
+    ["physicalCardId", "another-physical-card"],
+    ["ownerId", "another-owner"],
+    ["slot", "armor"],
+    ["h4EventId", "another-h4-event"],
+  ]) {
+    assert.equal(publicEquipmentArrivalCompletionMatches({
+      route: first,
+      claim: { ...action.zoneTransition, [field]: value },
+      roomCode: "ROOM",
+      viewerId: "viewer-1",
+    }), false, `a mismatched ${field} cannot accept the equipment park callback`);
+  }
   assert.deepEqual(route(event, [{ id: ownerId, equipmentCards: [] }], snapshot, clientView(), [], equipFact), {
     kind: "blocked-invalid-proof", reason: "zone-proof-mismatch",
   }, "a missing or already-replaced slot cannot be treated as an arrival");

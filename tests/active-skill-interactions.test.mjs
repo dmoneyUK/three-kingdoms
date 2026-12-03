@@ -17,7 +17,7 @@ function renderGameRoom(props) {
   const roomSessionStore = new RoomSessionStore();
   roomSessionStore.setSession({ roomCode: props.room.code, viewerId: props.room.meId, epoch: 1, active: true });
   roomSessionStore.publish(props.room);
-  return React.createElement(GameRoomComponent, { ...props, roomSessionStore });
+  return React.createElement(GameRoomComponent, { ...props, roomSessionStore, sessionEpoch: 1 });
 }
 
 function installRenderEnvironment() {

@@ -9,7 +9,7 @@ import {
   publicH4Copy,
   publicH4RankSuitReference,
 } from "../game/public-h4-copy";
-import { verifiedPlayerCopy, type VerifiedPlayerCopySegment } from "../game/verified-player-copy";
+import { verifiedPlayerCopy } from "../game/verified-player-copy";
 import { runSharedResponseExpiryAttempt } from "../game/shared-response-expiry";
 import { gameplayDeclineButtonClassName } from "./semantic-action-style";
 import { projectPublicEquipmentTargetPool } from "./public-equipment-target-pool";
@@ -18,6 +18,7 @@ import { EMPTY_MOBILE_SEAT_RING_METRICS, isMobileSeatRingEnabled, mobileSeatRing
 import { HeroPortrait } from "./components/game/hero-portrait";
 import { OpponentPublicInspector, type InspectorCardDetailDismissRef, type LocalOpponentInspectionPresentation } from "./components/game/opponent-public-inspector";
 import { LocalPlayerDock } from "./components/game/local-player-dock";
+import { ConsoleActionExtras, ConsoleActionSlots, ConsoleGuidance, type ConsoleActionExtrasProps, type ConsoleActionSlotsProps } from "./components/game/console-view";
 import { OpponentPlayerCard } from "./components/game/opponent-player-card";
 import type { Hero, Player } from "./components/game/player-types";
 import { suitColorClass } from "./components/game/card-suit-style";
@@ -30,7 +31,49 @@ export { MandatoryChoiceDialog } from "./components/game/choices/mandatory-choic
 
 import { isEntourageDodgeFor } from "../game/entourage-presentation";
 
-import type { CardEvent, CardGroupEvent, GameEvent, PrivateStealParticipantResult, Room } from "./room-session/room-contracts";
+import type { CardEvent, CardGroupEvent, GameEvent, Room } from "./room-session/room-contracts";
+import { projectAttackDodgeResponseDisplay } from "./presentation/projection/attack-dodge";
+import { projectDuelExchangeDisplayCandidate, projectLustDuelExchangeDisplayCandidate, type DuelSerpentFrameEvidence, type LustCostFrameProjection, type PublicPlayerIdentity } from "./presentation/projection/duel";
+import {
+  buildDuelNegationPublicAction,
+  buildSingleTargetNegationPublicAction,
+  deriveSingleTargetNegationNarration,
+  finalizePublicNegationNarration,
+  projectDuelNegationProofCandidate,
+  projectProvenDuelNegationSettlement,
+  projectSingleTargetNegationProofCandidates,
+  projectSingleTargetNegationResponses,
+  projectSingleTargetNegationSettlement,
+  singleTargetNegationActionKey as projectSingleTargetNegationActionKey,
+} from "./presentation/projection/negation";
+import {
+  deriveGroupTargetNegationNarration,
+  deriveHarvestPublicNarration,
+  projectBumperHarvestRootCandidate,
+  projectBumperHarvestSettlementCandidate,
+  projectGroupSettlementCandidate,
+  projectGroupTargetBranchCandidate,
+  projectHalberdOrderedRootCandidate,
+  projectHarvestEffectRecipient,
+  projectOathSimultaneousRootCandidate,
+} from "./presentation/projection/group-harvest";
+import {
+  cardAcquisitionDisplayAction,
+  cardAcquisitionSettlementCandidate,
+  freshCardAcquisitionSettlements,
+} from "./presentation/projection/acquisition";
+import {
+  cardAcquisitionNarration,
+  currentPrivateAcquisitionParticipantResult,
+  privateAcquisitionParticipantBeforeExpiry,
+} from "./presentation/projection/private-acquisition";
+import {
+  attackHitSettlementCandidate as projectAttackHitSettlementCandidate,
+  dismantleSettlementCandidate as projectDismantleSettlementCandidate,
+  fanjianSettlementNarration as projectFanjianSettlementNarration,
+  skillEffectActionCandidate as projectSkillEffectActionCandidate,
+  skillEffectSettlementCandidate as projectSkillEffectSettlementCandidate,
+} from "./presentation/projection/settlement-candidates";
 import {
   appendUniqueEvents,
   describeEvent,
@@ -43,35 +86,66 @@ import {
 } from "./presentation/projection/event-helpers";
 import {
   diaoChanNoticeMatchesEvent,
-  lustPublicCardEffectFrame,
+  lustPublicCardEffectFrame as buildLustPublicCardEffectFrame,
   verifiedAmbushmentConversionFrameForEvent,
-  verifiedAttackConversionFrameForEvent,
-  verifiedBetrothmentCostFrameForEvent,
-  verifiedBraveheartDodgeResponseFrameForEvent,
   verifiedCaptivatingConversionFrameForEvent,
-  verifiedDauntlessCostFrameForEvent,
-  verifiedDauntlessEquipmentEffectFrameForEvent,
-  verifiedDivineWisdomCostFrameForEvent,
-  verifiedEmpressDowagerDodgeResponseFrameForEvent,
-  verifiedEquilibriumCostFrameForEvent,
-  verifiedFirstAidConversionFrameForEvent,
   verifiedLustCostFrameForEvent,
   verifiedNecromancyJudgementFrameForEvent,
-  verifiedProdigalHealerCostFrameForEvent,
   verifiedStauchnessCostFrameForEvent,
 } from "./presentation/proofs/hero-skill-proofs";
 import type { VerifiedNecromancyJudgementFrameProof } from "./presentation/proofs/hero-skill-proofs";
+import {
+  publicSerpentSpearAttackFrame,
+  verifiedRockCleavingAxeCostFrameForEvent,
+  verifiedSerpentSpearAttackFrameForEvent,
+} from "./presentation/proofs/equipment-proofs";
 export { verifiedStauchnessCostFrameForEvent };
+export { verifiedRockCleavingAxeCostFrameForEvent };
 
 import { Component, CSSProperties, FormEvent, KeyboardEventHandler, ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import { cardDefinition, isAttackCard } from "../game/cards";
 import { createPublicStageVisibleHoldPolicy } from "../game/public-stage-layout";
 import type { Card, CardKind } from "../game/model";
 import { MAX_AVAILABLE_CLASSIC_PLAYERS, roomAvailabilityLimit } from "../game/room-availability";
-import { PUBLIC_DISCARD_CARD_DISPLAY_MS, PUBLIC_DISCARD_HANDOFF_MS } from "../game/public-discard-handoff";
+import { PUBLIC_DISCARD_CARD_DISPLAY_MS } from "../game/public-discard-handoff";
 import { STANDARD_PRESET_CARD_KINDS, TEST_HAND_PRESET_OPTIONS, testHandPresetCompatibilityError, testHandPresetFor, type TestHandPreset, type TestHandPresetId } from "../game/test-hand-presets";
 import { baselineHand, pendingPrivateHandCardIds, PRIVATE_HAND_REVEAL_DURATION_MS, updatePrivateHand } from "../game/private-hand.js";
-import { beginAutomaticDrawAttempt, createAutomaticDrawAttempt, normalDrawDecisionIdentity, normalDrawPresentationBatch, normalDrawPresentationView, normalDrawPrivateCardIds, normalDrawQueuedH4DisplayDuration, normalDrawStageEventId, prepareAutomaticDrawAttempt, reconcileAutomaticDrawAttempt } from "../game/normal-draw-decision.js";
+import { beginAutomaticDrawAttempt, createAutomaticDrawAttempt, normalDrawCandidateTransferIds, normalDrawDecisionIdentity, normalDrawPresentationBatch, normalDrawPresentationView, normalDrawPrivateCardIds, normalDrawQueuedH4DisplayDuration, normalDrawStageEventId, prepareAutomaticDrawAttempt, reconcileAutomaticDrawAttempt } from "../game/normal-draw-decision.js";
+import { selectPrivateHandDockCards } from "./presentation/lifecycle/private-hand-arrival-model";
+import { usePrivateHandArrivals } from "./presentation/lifecycle/use-private-hand-arrivals";
+import { GROUP_SETTLEMENT_READ_MS, INTERACTION_SETTLEMENT_FADE_MS, useGroupSettlementEffects, useGroupSettlementState } from "./presentation/lifecycle/use-group-settlement";
+import { HARVEST_SETTLEMENT_READ_MS, HARVEST_SETTLEMENT_REDUCED_READ_MS, useHarvestSettlementEffects, useHarvestSettlementState } from "./presentation/lifecycle/use-harvest-settlement";
+import {
+  PUBLIC_TARGET_CARD_SETTLEMENT_READ_MS,
+  useAcquisitionSettlementFade,
+  useDismantleSettlementFade,
+  usePrivateStealSettlementReactivation,
+  useRetaliationSettlementJourneyReadiness,
+  useTargetCardSettlementRetirement,
+  useTargetCardSettlementState,
+  useTargetCardSettlementVisibleRead,
+  type ActiveCardAcquisitionSettlementState,
+  type TargetCardSettlementOutcome,
+} from "./presentation/lifecycle/use-target-card-settlement";
+import {
+  ATTACK_HIT_SETTLEMENT_FADE_MS,
+  ATTACK_HIT_SETTLEMENT_READ_MS,
+  useAttackHitSettlementEffects,
+  useAttackHitSettlementState,
+} from "./presentation/lifecycle/use-attack-hit-settlement";
+import {
+  ATTACK_DODGE_SETTLEMENT_READ_MS,
+  useAttackDodgeSettlementEffects,
+  useAttackDodgeSettlementState,
+} from "./presentation/lifecycle/use-attack-dodge-settlement";
+import {
+  PUBLIC_NEGATION_COUNTER_READ_MS,
+  PUBLIC_NEGATION_FADE_MS,
+  PUBLIC_NEGATION_JOURNEY_READ_MS,
+  PUBLIC_NEGATION_SETTLEMENT_CONFIRM_MS,
+  useNegationReadLifecycle,
+  useNegationReadState,
+} from "./presentation/lifecycle/use-negation-read";
 import { mergeEffectNoticeQueue, type EffectNoticeQueueEntry } from "./effect-notice-queue.js";
 import { getResponseOptions } from "../game/responses";
 import { HEROES } from "../game/heroes";
@@ -79,46 +153,122 @@ import { canUseAction, type CurrentAction, type GameplayAction, type PlayTargetR
 import { isOrdinaryTurnActionAuthorized, type OrdinaryTurnAction } from "../game/ordinary-turn-action";
 import { derivePrivateResponseGuidance } from "../game/private-response-guidance.ts";
 import { latestPublicMessages } from "../game/messages.js";
-import type { PresentationSnapshot, PresentationSnapshotDiaoChanSkillNotice, PresentationSnapshotPublicCardEffect } from "../game/presentation-snapshot";
-import type { PresentationAttackDodgeResponse, PresentationAttackHitSettlementProof } from "../game/presentation-v2";
+import type { PresentationSnapshotDiaoChanSkillNotice, PresentationSnapshotPublicCardEffect } from "../game/presentation-snapshot";
+import type { PresentationAttackDodgeResponse } from "../game/presentation-v2";
 import type { PublicPresentationEvent } from "../game/presentation-semantics";
-import { attackDodgeResponseEventMatchesProof, publicCardPlayProvesEffectiveKind } from "../game/presentation-v2";
-import { attackDodgeResponseMatchesRoot, attackDodgeResponseProofKey, selectAttackDodgeResponseCandidate, type AttackDodgeResponseRootIdentity } from "../game/attack-dodge-response-selection";
-import { attackDodgePublicActionEvents, attackDodgeSettlementSupersessionReason, attackHitSettlementSupersessionReason, parseRetiredAttackDodgeCompositionSnapshot, persistRetiredAttackDodgeComposition, retiredAttackDodgeCompositionServerSnapshot, retiredAttackDodgeCompositionStorageSnapshot, subscribeRetiredAttackDodgeComposition, type AttackDodgeSettlementHoldIdentity, type AttackHitSettlementHoldIdentity } from "../game/attack-dodge-settlement-lifecycle";
+import { attackDodgeResponseProofKey, type AttackDodgeResponseRootIdentity } from "../game/attack-dodge-response-selection";
+import { attackDodgePublicActionEvents, attackHitSettlementSupersessionReason, parseRetiredAttackDodgeCompositionSnapshot, persistRetiredAttackDodgeComposition, retiredAttackDodgeCompositionServerSnapshot, retiredAttackDodgeCompositionStorageSnapshot, subscribeRetiredAttackDodgeComposition, type AttackHitSettlementHoldIdentity } from "../game/attack-dodge-settlement-lifecycle";
 import { latestProvenPublicEventSequence, publicDismantleSettlementIdentityFromEvent, publicDismantleSettlementRetirementKey, publicDismantleSettlementRetirementReason } from "../game/public-target-card-settlement-lifecycle";
-import { buildDyingHandoffView, buildInteractionStageView, buildPresentationClientView, buildPresentationDecisionStatus, buildReactionChainView, projectInteractionSeatRoles, type PresentationClientView } from "../game/presentation-client";
+import { buildDyingHandoffView, buildInteractionStageView, buildPresentationClientView, buildReactionChainView, projectInteractionSeatRoles, type PresentationClientView } from "../game/presentation-client";
 import type { PresentationTransitionKind } from "../game/presentation-transition";
 import { createPresentationTransitionStore } from "./presentation/presentation-transition-store";
 import { buildLocalTargetSelectionView } from "../game/local-target-selection";
-import { buildConsoleDecisionDisplay, triggerDecisionInstruction, viewerNegationAcknowledgement, type ConsoleDecisionKind, type ConsoleSelectionFact } from "../game/console-decision";
+import { buildConsoleDecisionDisplay, viewerNegationAcknowledgement } from "../game/console-decision";
+import {
+  buildConsoleVerifiedCopies,
+  buildDecisionPresentation,
+  selectConsoleAuthoritativeDecision,
+  selectConsoleDecisionBusy,
+  selectConsoleInstruction,
+  selectConsoleKind,
+  selectConsoleLocalCancel,
+  selectConsolePrimaryCandidates,
+  selectConsoleResponseDecline,
+  selectConsoleSecondaryControls,
+  selectConsoleSelection,
+  selectEndTurnConfirmationAuthorizationReason,
+  selectLocalSemanticResponseGuidance,
+  selectPrivateTurnGuidance,
+} from "./interaction/console-controller";
+export { buildConsoleVerifiedCopies, buildDecisionPresentation } from "./interaction/console-controller";
+export type { DecisionPresentation } from "./interaction/console-controller";
 import { createPrecommitScopeForAction, derivePrecommitOwnerControls, type PrecommitOwnerKind } from "./local-precommit-selection";
 import { buildGroupScopePreview } from "../game/group-scope-preview";
-import { derivePublicActivityStatus, derivePublicInteractionNarration, derivePublicNegationNarration, isPublicInteractionOutcomeFact, type PublicInteractionNarration } from "../game/public-activity";
+import { derivePublicActivityStatus, isPublicInteractionOutcomeFact, type PublicInteractionNarration } from "../game/public-activity";
 import { CardFace, CardRankSuit } from "./card-face";
-import { fixedPublicStationaryLane, publicStationaryCardPlacement } from "./public-upper-anchor";
 import { CardPoolPanel, type CardPoolPanelProps, type PublicCardPoolChoice, type PublicTargetPoolView, type TargetCardPoolChoice, type TargetCardPoolZone } from "./card-pool-panel";
 import { BattlefieldChoiceStage, useBattlefieldChoicePlacement } from "./battlefield-choice-stage";
 import { CardDetailsPreview, type CardDetailsContext } from "./card-details-preview";
-import { createPublicCardEffectFrameView, stationaryBattlefieldCardRect, publicCardActionKey, publicCardJourneyOwnershipIdentity, publicCardMotionForCommittedCard, type PublicCardDisplayAction, type PublicNegationNarration, type PublicSkillEventAnnouncement } from "./public-card-display";
+import { createPublicCardEffectFrameView, publicCardActionKey, publicCardJourneyOwnershipIdentity, publicCardMotionForCommittedCard, type PublicCardDisplayAction } from "./public-card-display";
 import { PublicStageView } from "./components/game/public-stage-view";
-import { VerifiedPlayerCopy } from "./verified-player-copy";
-import { PublicStageLayoutProvider, publicStageCoordinateSpaceForTable } from "./public-stage-layout-context";
+import { PublicJudgementCardTransition, PublicJudgementOriginalReveal } from "./components/game/zones/judgement-transition-view";
+import { PublicDiscardCardTransition } from "./components/game/zones/discard-transition-view";
+import { PublicHandRevealCardTransition } from "./components/game/zones/hand-reveal-transition-view";
+import { CardAcquisitionSettlementResultLayer, PublicSettlementCardResult } from "./components/game/zones/card-acquisition-result-view";
+import { privateStealParticipantScope } from "./presentation/lifecycle/private-acquisition-seen";
+import type { CardAcquisitionSettlementCandidate } from "./presentation/projection/acquisition-types";
+import { publicPlayCardFaceReferenceForFact } from "./presentation/projection/public-play-card-reference";
+import {
+  derivePublicStageInteractionNarration,
+  derivePublicStageNegationNarration,
+  hasDedicatedPublicCardZoneOwner,
+  isPublicStageNegationPresentation,
+  narratablePublicStageFacts,
+  publicBeautyNotice,
+  publicBeautyNoticeEligible,
+  publicCardDisplayOwnsStage,
+  publicCardDisplayReadiness,
+  publicDisplayOwnedResponseHistory as selectPublicDisplayOwnedResponseHistory,
+  publicEffectFrameOwnership,
+  publicStageDiscardCandidate,
+  publicStageDiscardH4Context,
+  publicStageDiscardIsSuperseded,
+  selectPublicStageCurrentFact,
+  selectPublicStageH4Owner,
+  type PublicBeautyNoticeInput,
+  type PublicCardFaceReferencesByEventId,
+  type PublicStagePresentationSnapshot,
+} from "./presentation/projection/public-stage-model";
+import {
+  freshKirinBowEffectEventId,
+  projectPublicEffectFrameActions,
+  projectPublicEffectFrameCandidates,
+  projectRootSerpentSpearFrames,
+  projectSelectedActionEffectFrames,
+  projectSerpentSpearGroupResponseDisplayAction,
+} from "./presentation/projection/effect-frames";
+import {
+  buildPreAcquisitionPublicAction,
+  lustDuelEffectAccessibleMessage,
+  selectPostAcquisitionPublicAction,
+  selectPreAcquisitionPublicAction,
+  singleTargetNegationOwnsRoot as projectSingleTargetNegationOwnsRoot,
+} from "./presentation/projection/public-action";
+import { PublicStageLayoutProvider } from "./public-stage-layout-context";
 import { beginAttackDodgeUxTraceSession, exportAttackDodgeUxTrace, getAttackDodgeUxTraceId, getAttackDodgeUxTraceServerSnapshot, hasAttackDodgeUxTrace, isAttackDodgeUxTraceActive, recordAttackDodgeUxTrace, recordPublicGameRoomSnapshot, resumeAttackDodgeUxTraceSession, sanitizeAttackDodgeUxTraceData, stopAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "./attack-dodge-ux-trace";
 import { BUILD_LABEL, BUILD_SHA } from "./build-info";
-import { compactLustDuelOrderMessage, compactLustDuelResultMessage } from "./lust-public-copy";
 import { publicHeroCostAnnouncementLifecycle } from "../game/public-hero-cost-lifecycle";
-import { canClearPublicJourneyOwnership, selectPublicAnnouncementCandidate, selectPublicCardActionForCursor } from "../game/public-announcement";
+import { canClearPublicJourneyOwnership, selectPublicCardActionForCursor } from "../game/public-announcement";
 import { duelExchangeAttackNarration, selectDuelPublicStageOwner } from "../game/duel-public-stage-owner";
 import { isCommittedPublicEquipmentPlay, publicEquipmentArrivalCompletionMatches, publicEquipmentCardDisplayAction, routePublicEquipmentTransition } from "./public-equipment-transition";
-import { isM3JudgementTransitionEvent, publicCardRevealCompletionFromCommittedEvent, publicJudgementReplacementOwnsActiveTimer, publicJudgementReplacementRevealCompletion, publicJudgementTransitionMatches, publicJudgementTransitionSourceEventId, publicJudgementTransitionUsesCompletedPriorReveal, publicJudgementTransitionUsesExistingRevealOwner, routePublicJudgementReveal, routePublicJudgementTransition, type PublicCardRevealCompletion, type PublicJudgementRevealRoute } from "./public-judgement-transition";
-import { latestSerpentSpearGroupResponseEventId } from "../game/serpent-spear-group-response-routing";
+import { isM3JudgementTransitionEvent, publicCardRevealCompletionFromCommittedEvent, publicJudgementReplacementOwnsActiveTimer, publicJudgementReplacementRevealCompletion, publicJudgementTransitionMatches, publicJudgementTransitionSourceEventId, publicJudgementTransitionUsesCompletedPriorReveal, routePublicJudgementReveal, routePublicJudgementTransition, type PublicCardRevealCompletion } from "./public-judgement-transition";
 import { publicDiscardAnnouncement, routePublicDiscardTransition, type PublicDiscardTimelineEvent, type PublicDiscardTransitionRoute } from "./public-discard-transition";
-import { resolveCanonicalPublicDiscardPresentation, type CanonicalPublicDiscardEffectFrameSeed } from "./public-discard-presentation-owner";
-import { normalizePublicDiscardSettlements, publicDiscardSettlementCopyForFacts, publicDiscardSettlementForMaterials, type CanonicalPublicDiscardSettlement, type PublicDiscardSettlementCopy } from "./public-discard-settlement";
+import { resolveCanonicalPublicDiscardPresentation } from "./public-discard-presentation-owner";
+import { normalizePublicDiscardSettlements, publicDiscardSettlementCopyForFacts, publicDiscardSettlementForMaterials, type CanonicalPublicDiscardSettlement } from "./public-discard-settlement";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-session/room-command-gateway";
 import { RoomSessionStore, useRoomSessionSelector } from "./room-session/room-session-store";
 import { endTurnConfirmationScopeFor, useEndTurnConfirmation } from "./interaction/end-turn-confirmation";
 import { useActiveSkillDraftController } from "./interaction/active-skill-draft";
+import {
+  commitNextOperationIfReady,
+  completeNextOperationJourneyReport,
+  createNextOperationJourneyClaimsForAction,
+  derivePublicForegroundArbitration,
+  deriveNextOperationCommitGate,
+  nextOperationJourneyActivationForIdentity,
+  nextOperationCommitExpectationMatches,
+  nextOperationJourneyClaimMatches,
+  nextOperationJourneyParkLedgerForScope,
+  nextOperationForegroundEventObligations,
+  pendingNextOperationJourneyClaims,
+  reconcileNextOperationJourneyReports,
+  type NextOperationCommitAction,
+  type NextOperationCommitExpectation,
+  type NextOperationCommitGate,
+  type NextOperationJourneyClaim,
+  type NextOperationJourneyReportRecord,
+  type NextOperationPresentationObligation,
+} from "./interaction/next-operation-commit-gate";
 import { useTargetCardDraft } from "./interaction/use-target-card-draft";
 import {
   deriveOrdinaryTargetEligibilityActionAvailable,
@@ -129,9 +279,8 @@ import {
 } from "./interaction/ordinary-play-draft";
 import { useOrdinaryPlayDraft, type OrdinaryPlayDraftTargetLifecycleInput } from "./interaction/use-ordinary-play-draft";
 import { useResponseDraft } from "./interaction/use-response-draft";
-import { layoutPublicResultCards } from "./public-result-layout";
 import { routePublicHandRevealTransition, type PublicHandRevealTimelineEvent, type PublicHandRevealTransitionRoute } from "./public-hand-reveal-transition";
-import { coalesceLinkedJudgementActivationQueue, coalescePresentationQueue, presentationEventBlocksActions, publicH4FactAtPresentationCursor, publicRetaliationSettlementOwnsEvent, selectPublicH4AnnouncementOwner, uniquePublicH4Facts, type PublicPresentationRoute } from "./public-presentation-routing";
+import { coalesceLinkedJudgementActivationQueue, coalescePresentationQueue, presentationEventBlocksActions, publicRetaliationSettlementOwnsEvent, uniquePublicH4Facts, type PublicPresentationRoute } from "./public-presentation-routing";
 import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer } from "../game/public-presentation-turn";
 import { publicActionAnnouncementOverride, publicEffectFrameOwnsInteractionRoot, publicInteractionNarrationBelongsToAction, publicInteractionNarrationWithJudgement, publicJudgementH4OwnerInput, publicJudgementNarrationBelongsToAction, publicJudgementNarrationForPresentation, publicJudgementPresentationAtCursor, publicJudgementReplacementFrameMatches, publicJudgementReplacementFrameOwnsCursor, selectJudgementAwarePublicCardAction, type PublicJudgementPresentation } from "../game/public-judgement-presentation";
 
@@ -140,52 +289,7 @@ export { LocalPlayerDock } from "./components/game/local-player-dock";
 export { projectSideColumnSeat } from "./components/game/opponent-player-card";
 export { buildActiveSkillSubmission, normalizeActiveCardSkillSelection } from "./interaction/active-skill-draft";
 
-type ActiveAttackDodgeSettlement = {
-  eventId: string;
-  proof: PresentationAttackDodgeResponse;
-  action: PublicCardDisplayAction;
-  lifecycle: AttackDodgeSettlementHoldIdentity;
-  phase: "reading" | "exiting" | "complete";
-  remainingMs: number;
-};
 type RetiredAttackDodgeComposition = { roomCode: string; eventIds: Set<string>; cardIds: Set<string> };
-type ActivePublicNegationRead = { key: string; action: PublicCardDisplayAction; expiresAt: number; phase: "reading" | "elapsed" | "live" | "settlement-pending" | "exiting" };
-
-function finalizePublicNegationNarration(
-  narration: PublicNegationNarration,
-  outcome: "ROOT_CANCELLED" | "ROOT_RESTORED",
-  settlementEventId: string,
-  settlementPublicSequence?: number,
-): PublicNegationNarration {
-  const rootEffectState = outcome === "ROOT_CANCELLED" ? "BLOCKED" : "ACTIVE";
-  const disposition = outcome === "ROOT_CANCELLED" ? "cancelled" : "restored";
-  const publicHeadline = `The ${narration.rootLabel} is ${disposition}.`;
-  return {
-    ...narration,
-    eventId: settlementEventId,
-    ...(settlementPublicSequence !== undefined ? { publicSequence: settlementPublicSequence } : {}),
-    phase: "FINAL",
-    rootEffectState,
-    headline: publicHeadline,
-    compactHeadline: publicHeadline,
-    supportingMessage: "",
-    compactSupportingMessage: "",
-    accessibleLabel: publicHeadline,
-  };
-}
-
-function persistAttackDodgeSettlementRetirement(held: ActiveAttackDodgeSettlement): RetiredAttackDodgeComposition {
-  let storage: Storage | null = null;
-  try {
-    if (typeof window !== "undefined") storage = window.localStorage;
-  } catch { /* In-memory retirement remains available when persistent storage is blocked. */ }
-  const eventIds = [held.lifecycle.rootEventId, held.lifecycle.responseEventId];
-  const cardIds = [held.action.cardFace?.id, ...(held.action.publicCardEffectFrame?.materials.map(({ card }) => card.id) ?? []), held.action.response?.cardFace?.id]
-    .filter((id): id is string => Boolean(id));
-  const persisted = persistRetiredAttackDodgeComposition(storage, held.lifecycle.roomCode, eventIds, cardIds);
-  return { roomCode: held.lifecycle.roomCode, eventIds: new Set(persisted.eventIds), cardIds: new Set(persisted.cardIds) };
-}
-
 function persistAttackHitSettlementRetirement(held: AttackHitSettlementHoldIdentity): RetiredAttackDodgeComposition {
   let storage: Storage | null = null;
   try {
@@ -214,48 +318,6 @@ function canonicalPublicDiscardPresentationForMaterials(
   return matched === presentation.settlement ? presentation : null;
 }
 
-function canonicalPublicDiscardEffectFrameSeed(input: {
-  key: string;
-  effect: PresentationSnapshotPublicCardEffect;
-  ownerNamesById: Readonly<Record<string, string>>;
-  sourceId: string;
-  targetId: string | null;
-  cardLabel: string;
-  title: string;
-  motionScopeKey: string;
-  freshEventIds: readonly string[];
-  titlePresentation?: "compact-single-line";
-  showMaterialCount?: boolean;
-  preferredLaneTopOffset?: number;
-  suppressAnnouncement?: boolean;
-  relatedDamageSettlement?: NonNullable<PublicCardDisplayAction["settlement"]>;
-  motion?: PublicCardDisplayAction["motion"];
-  lustCostFrame?: PublicCardDisplayAction["lustCostFrame"];
-  interactionId?: string;
-  rootFrameId?: string;
-}): CanonicalPublicDiscardEffectFrameSeed {
-  return {
-    effect: input.effect,
-    key: input.key,
-    sourceId: input.sourceId,
-    targetId: input.targetId,
-    cardLabel: input.cardLabel,
-    visualTitle: input.title,
-    motionScopeKey: input.motionScopeKey,
-    freshEventIds: input.freshEventIds,
-    ownerNamesById: input.ownerNamesById,
-    ...(input.interactionId ?? input.effect.interactionId ? { interactionId: input.interactionId ?? input.effect.interactionId } : {}),
-    ...(input.rootFrameId ?? input.effect.rootFrameId ? { rootFrameId: input.rootFrameId ?? input.effect.rootFrameId } : {}),
-    ...(input.titlePresentation ? { titlePresentation: input.titlePresentation } : {}),
-    ...(input.showMaterialCount !== undefined ? { showMaterialCount: input.showMaterialCount } : {}),
-    ...(input.preferredLaneTopOffset !== undefined ? { preferredLaneTopOffset: input.preferredLaneTopOffset } : {}),
-    ...(input.suppressAnnouncement ? { suppressAnnouncement: true } : {}),
-    ...(input.relatedDamageSettlement ? { relatedDamageSettlement: input.relatedDamageSettlement } : {}),
-    ...(input.motion ? { motion: input.motion } : {}),
-    ...(input.lustCostFrame ? { lustCostFrame: input.lustCostFrame } : {}),
-  };
-}
-
 type NormalDrawPresentationState = {
   roomCode: string;
   viewerId: string;
@@ -267,8 +329,6 @@ type NormalDrawPresentationState = {
 };
 type PrivateDrawPresentationState = {
   playerId: string;
-  cards: Card[];
-  transferIds: string[];
   normalDraw: NormalDrawPresentationState | null;
 };
 type NormalDrawPresentationUpdate = NormalDrawPresentationState | null | ((current: NormalDrawPresentationState | null) => NormalDrawPresentationState | null);
@@ -314,32 +374,6 @@ function privateHandTimelineEvents(timeline: readonly GameEvent[]) {
   return timeline.flatMap((event) => event.type === "card" ? [event] : []);
 }
 
-function privateStealParticipantScope(result: PrivateStealParticipantResult) {
-  return [result.acquisitionKind === "RETALIATION" ? "wtk:private-acquisition-result:v1" : "wtk:private-steal-result:v1",
-    result.roomCode, result.viewerId, result.settlementEventId, result.role, result.physicalCardId]
-    .map((part) => encodeURIComponent(part)).join(":");
-}
-
-const seenPrivateStealResultScopes = new Set<string>();
-
-function privateStealResultWasSeen(scope: string) {
-  if (seenPrivateStealResultScopes.has(scope)) return true;
-  try {
-    if (typeof window === "undefined") return true;
-    if (window.sessionStorage.getItem(scope) === "1") {
-      seenPrivateStealResultScopes.add(scope);
-      return true;
-    }
-  } catch { return true; }
-  return false;
-}
-
-function markPrivateStealResultSeen(scope: string) {
-  seenPrivateStealResultScopes.add(scope);
-  try { if (typeof window !== "undefined") window.sessionStorage.setItem(scope, "1"); }
-  catch { /* A blocked session store must not prevent the settlement from resolving. */ }
-}
-
 function diaoChanNoticeCopy(proof: PresentationSnapshotDiaoChanSkillNotice, players: readonly Player[]) {
   const owner = players.find((player) => player.id === proof.sourceId && player.hero === "diao-chan");
   if (!owner) return null;
@@ -365,146 +399,6 @@ function diaoChanNoticeCopy(proof: PresentationSnapshotDiaoChanSkillNotice, play
     return { heading: "BEAUTY", ...publicH4Copy([owner, " used Beauty and drew 1 card."]) };
   }
   return null;
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-type VerifiedSerpentSpearAttackFrameProof = {
-  conversionEvent: CardGroupEvent;
-  effect: PresentationSnapshotPublicCardEffect;
-  sourceCards: readonly [Card, Card];
-  owner: Player;
-  semanticActor: Player;
-  target: Player | null;
-};
-
-
-
-
-
-
-
-function verifiedSerpentSpearAttackFrameForEvent(
-  timeline: readonly GameEvent[],
-  effects: readonly PresentationSnapshotPublicCardEffect[],
-  players: readonly Player[],
-  eventId: string,
-): VerifiedSerpentSpearAttackFrameProof | null {
-  const eventMatches = timeline.filter((event) => event.id === eventId);
-  const conversionEvent = eventMatches.length === 1 && eventMatches[0].type === "cards" ? eventMatches[0] : null;
-  if (!conversionEvent || conversionEvent.presentation === false || conversionEvent.privateToPlayerId
-    || conversionEvent.action !== "play" || conversionEvent.playedAs !== "attack"
-    || !conversionEvent.resolutionId || conversionEvent.cards.length !== 2
-    || new Set(conversionEvent.cards.map((card) => card.id)).size !== 2) return null;
-
-  const projectedMatches = effects.filter((effect) => effect.eventId === conversionEvent.id
-    && effect.effectId === "serpent_spear_attack");
-  const rawMatches = (conversionEvent.publicCardEffects ?? []).filter((effect) => effect.effectId === "serpent_spear_attack");
-  if (projectedMatches.length !== 1 || rawMatches.length !== 1) return null;
-  const effect = projectedMatches[0];
-  const rawEffect = rawMatches[0];
-  const owner = players.find((player) => player.id === effect.activationOwnerId);
-  const context = effect.attackContext;
-  const semanticActor = context ? players.find((player) => player.id === context.semanticActorId) : null;
-  const targetId = context && "targetId" in context ? context.targetId : null;
-  const target = targetId ? players.find((player) => player.id === targetId) ?? null : null;
-  const projectedCards = effect.cards;
-  if (!context || !owner?.name || !semanticActor?.name || targetId && !target?.name
-    || effect.semantics !== "PROVEN" || rawEffect.semantics !== "PROVEN"
-    || effect.eventId !== conversionEvent.id || rawEffect.eventId !== conversionEvent.id
-    || effect.effectClass !== "CONVERSION" || rawEffect.effectClass !== "CONVERSION"
-    || JSON.stringify(effect.attackContext) !== JSON.stringify(rawEffect.attackContext)
-    || effect.activationEventId !== undefined || rawEffect.activationEventId !== undefined
-    || effect.activationOwnerId !== rawEffect.activationOwnerId || effect.activationOwnerId !== owner.id
-    || context.providerId !== owner.id
-    || effect.resultingCardKind !== "Attack" || rawEffect.resultingCardKind !== "Attack"
-    || effect.outcome !== "AS_ATTACK" || rawEffect.outcome !== "AS_ATTACK"
-    || effect.materials.length !== 2 || rawEffect.materials.length !== 2 || projectedCards.length !== 2) return null;
-
-  const materialsMatch = conversionEvent.cards.every((sourceCard, index) => {
-    const material = effect.materials[index];
-    const rawMaterial = rawEffect.materials[index];
-    const projectedCard = projectedCards[index];
-    return Boolean(material && rawMaterial && projectedCard
-      && sourceCard.id === material.cardId && sourceCard.id === rawMaterial.cardId && sourceCard.id === projectedCard.id
-      && sourceCard.kind === projectedCard.kind && sourceCard.suit === projectedCard.suit && sourceCard.rank === projectedCard.rank
-      && material.ownerId === owner.id && rawMaterial.ownerId === owner.id
-      && material.fromZone === "HAND" && rawMaterial.fromZone === "HAND"
-      && material.toZone === "DISCARD" && rawMaterial.toZone === "DISCARD");
-  });
-  if (!materialsMatch || conversionEvent.player !== owner.name || conversionEvent.actorId !== owner.id
-    || context.kind === "DIRECT_ATTACK" && (semanticActor.id !== owner.id || target?.id === owner.id || conversionEvent.target !== target?.name)
-    || context.kind === "GROUP_RESPONSE" && (context.semanticActorId !== effect.targetId
-      || context.groupCardKind !== "BarbarianInvasion"
-      || !context.interactionId || !context.rootFrameId || !context.participantIds.length
-      || new Set(context.participantIds).size !== context.participantIds.length
-      || !context.participantIds.includes(context.semanticActorId)
-      || context.participantIds.indexOf(context.semanticActorId) + 1 !== context.participantOrdinal
-      || effect.rootEventId !== context.rootEventId || effect.rootResolutionId !== context.rootResolutionId
-      || effect.interactionId !== context.interactionId || effect.rootFrameId !== context.rootFrameId)
-    || context.kind !== "GROUP_RESPONSE" && (!target || conversionEvent.target !== target.name)) return null;
-  if (context.kind === "BORROWED_SWORD") {
-    const roots = timeline.filter((candidate) => candidate.id === context.borrowedSwordEventId);
-    const root = roots.length === 1 ? roots[0] : null;
-    if (!root || root.type !== "card" || root.card.kind !== "BorrowedSword"
-      || root.card.id !== context.borrowedSwordCardId || root.resolutionId !== context.borrowedSwordResolutionId
-      || root.actorId !== context.borrowerId || root.target !== semanticActor.name) return null;
-  }
-  return { conversionEvent, effect, sourceCards: [conversionEvent.cards[0], conversionEvent.cards[1]], owner, semanticActor, target };
-}
-function publicSerpentSpearAttackFrame(
-  proof: VerifiedSerpentSpearAttackFrameProof,
-  players: readonly Player[],
-) {
-  const materials = proof.sourceCards.map((card) => publicH4CardFaceReference(card, "a card")).join(" and ");
-  const spear = PUBLIC_H4_CARD_KIND_REFERENCES.SerpentSpear;
-  const attack = PUBLIC_H4_CARD_KIND_REFERENCES.Attack;
-  const owner = { id: proof.owner.id, name: proof.owner.name };
-  const semanticActor = { id: proof.semanticActor.id, name: proof.semanticActor.name };
-  const target = proof.target ? { id: proof.target.id, name: proof.target.name } : null;
-  const context = proof.effect.attackContext!;
-  const borrower = context.kind === "BORROWED_SWORD"
-    ? players.find((player) => player.id === context.borrowerId) : null;
-  const semanticActorQualifier = owner.id === semanticActor.id ? [] : [" for ", semanticActor] as const;
-  const copy = context.kind === "DIRECT_ATTACK" && target
-    ? verifiedPlayerCopy([owner, " used ", spear, " to play ", attack, " against ", target, " with ", materials, "."])
-    : context.kind === "DUEL_RESPONSE"
-      ? verifiedPlayerCopy([owner, " used ", spear, " to respond to ", PUBLIC_H4_CARD_KIND_REFERENCES.Duel, ...semanticActorQualifier, " with ", materials, " as ", attack, "."])
-      : context.kind === "LUST_DUEL_RESPONSE"
-        ? verifiedPlayerCopy([owner, " used ", spear, " to respond to a Lust Duel", ...semanticActorQualifier, " with ", materials, " as ", attack, "."])
-        : context.kind === "GROUP_RESPONSE"
-          ? verifiedPlayerCopy([owner, " used ", spear, " to respond to ", PUBLIC_H4_CARD_KIND_REFERENCES[context.groupCardKind], ...semanticActorQualifier, " with ", materials, " as ", attack, "."])
-          : context.kind === "BORROWED_SWORD" && target && borrower?.name
-            ? verifiedPlayerCopy([owner, " used ", spear, " to answer ", borrower, "'s ", PUBLIC_H4_CARD_KIND_REFERENCES.BorrowedSword, " with ", attack, " against ", target, " using ", materials, "."])
-            : context.kind === "INFLUENCING_RESPONSE" && target
-              ? verifiedPlayerCopy([owner, " used ", spear, " to provide ", attack, " for ", semanticActor, " against ", target, " with ", materials, "."])
-              : null;
-  if (!copy) return null;
-  const publicNotice = copy.message;
-  const accessibleLabel = copy.message;
-  const frame = createPublicCardEffectFrameView(proof.effect, {
-    title: "SERPENT SPEAR · AS ATTACK",
-    titleParts: { skillName: "SERPENT SPEAR", effectLabel: "AS ATTACK" },
-    accessibleLabel,
-    activationOwnerName: proof.owner.name,
-    ownerNamesById: Object.fromEntries(players.map((player) => [player.id, player.name])),
-  });
-  return frame ? { frame, publicNotice, publicNoticeSegments: copy.segments, publicNoticeCompact: copy.message, accessibleLabel } : null;
 }
 
 
@@ -620,443 +514,6 @@ function publicJudgementCursorForH4(timeline: readonly GameEvent[], eventId?: st
   if (!eventId) return null;
   return { eventId, order: publicSequenceForEvent(timeline, eventId) };
 }
-
-
-type VerifiedRockCleavingAxeCostFrameProof = {
-  costEvent: CardGroupEvent;
-  effect: PresentationSnapshotPublicCardEffect;
-  rootEvent: CardEvent | CardGroupEvent;
-  costCards: readonly [Card, Card];
-  activationOwner: Player;
-  target: Player;
-};
-export function verifiedRockCleavingAxeCostFrameForEvent(
-  timeline: readonly GameEvent[],
-  effects: readonly PresentationSnapshotPublicCardEffect[],
-  players: readonly Player[],
-  eventId: string,
-): VerifiedRockCleavingAxeCostFrameProof | null {
-  const eventMatches = timeline.filter((event) => event.id === eventId);
-  const costEvent = eventMatches.length === 1 && eventMatches[0].type === "cards"
-    ? eventMatches[0] : null;
-  if (!costEvent || costEvent.presentation === false || costEvent.privateToPlayerId
-    || costEvent.action !== "play" || !costEvent.resolutionId || costEvent.cards.length !== 2
-    || new Set(costEvent.cards.map((card) => card.id)).size !== 2) return null;
-
-  const projectedMatches = effects.filter((effect) => effect.eventId === costEvent.id
-    && effect.effectId === "rock_cleaving_axe_attack_dodged" && effect.effectClass === "COST");
-  const rawMatches = (costEvent.publicCardEffects ?? []).filter((effect) =>
-    effect.effectId === "rock_cleaving_axe_attack_dodged" && effect.effectClass === "COST");
-  if (projectedMatches.length !== 1 || rawMatches.length !== 1) return null;
-  const effect = projectedMatches[0];
-  const rawEffect = rawMatches[0];
-  const rootEventId = effect.rootEventId;
-  const rootResolutionId = effect.rootResolutionId;
-  const targetId = effect.targetId;
-  if (effect.semantics !== "PROVEN" || rawEffect.semantics !== "PROVEN"
-    || effect.eventId !== costEvent.id || rawEffect.eventId !== costEvent.id
-    || effect.activationEventId !== undefined || rawEffect.activationEventId !== undefined
-    || effect.activationOwnerId !== rawEffect.activationOwnerId
-    || !targetId || targetId !== rawEffect.targetId
-    || effect.outcome !== "FORCED_HIT" || rawEffect.outcome !== "FORCED_HIT"
-    || !rootEventId || rootEventId !== rawEffect.rootEventId || rootEventId === costEvent.id
-    || !rootResolutionId || rootResolutionId !== rawEffect.rootResolutionId
-    || effect.cards.length !== 2 || effect.materials.length !== 2 || rawEffect.materials.length !== 2) return null;
-
-  const materialsMatch = effect.materials.every((material, index) => {
-    const rawMaterial = rawEffect.materials[index];
-    const projectedCard = effect.cards[index];
-    const costCard = costEvent.cards[index];
-    return Boolean(rawMaterial && projectedCard && costCard
-      && material.cardId === costCard.id && rawMaterial.cardId === costCard.id
-      && projectedCard.id === costCard.id && projectedCard.kind === costCard.kind
-      && projectedCard.suit === costCard.suit && projectedCard.rank === costCard.rank
-      && material.ownerId === effect.activationOwnerId && rawMaterial.ownerId === effect.activationOwnerId
-      && (material.fromZone === "HAND" || material.fromZone === "EQUIPMENT")
-      && rawMaterial.fromZone === material.fromZone
-      && material.toZone === "DISCARD" && rawMaterial.toZone === "DISCARD");
-  });
-  if (!materialsMatch) return null;
-
-  const rootMatches = timeline.filter((event) => event.id === rootEventId);
-  const rootEvent = rootMatches.length === 1 && (rootMatches[0].type === "card" || rootMatches[0].type === "cards")
-    ? rootMatches[0] : null;
-  if (!rootEvent || rootEvent.presentation === false || rootEvent.privateToPlayerId
-    || !rootEvent.resolutionId || rootEvent.resolutionId !== rootResolutionId || rootEvent.action !== "play") return null;
-
-  const activationOwner = players.find((player) => player.id === effect.activationOwnerId);
-  const target = players.find((player) => player.id === targetId);
-  const isAttackRoot = rootEvent.type === "card"
-    ? rootEvent.card.kind === "Attack" || rootEvent.playedAs === "attack"
-    : rootEvent.playedAs === "attack" && rootEvent.cards.length === 2
-      && (rootEvent.publicCardEffects ?? []).some((rootEffect) => rootEffect.semantics === "PROVEN"
-        && rootEffect.effectId === "serpent_spear_attack" && rootEffect.effectClass === "CONVERSION"
-        && rootEffect.resultingCardKind === "Attack" && rootEffect.outcome === "AS_ATTACK"
-        && rootEffect.activationOwnerId === activationOwner?.id && rootEffect.targetId === target?.id);
-  if (!activationOwner?.name || !target?.name || activationOwner.id === target.id || !isAttackRoot
-    || rootEvent.player !== activationOwner.name || rootEvent.target !== target.name
-    || costEvent.player !== activationOwner.name || costEvent.target !== target.name) return null;
-  return { costEvent, effect, rootEvent, costCards: [costEvent.cards[0], costEvent.cards[1]], activationOwner, target };
-}
-type VerifiedKirinBowEffectFrameProof = {
-  effectEvent: CardGroupEvent;
-  effect: PresentationSnapshotPublicCardEffect;
-  rootEvent: CardEvent | CardGroupEvent;
-  mount: Card;
-  activationOwner: Player;
-  materialOwner: Player;
-};
-function verifiedKirinBowEffectFrameForEvent(
-  timeline: readonly GameEvent[],
-  effects: readonly PresentationSnapshotPublicCardEffect[],
-  players: readonly Player[],
-  eventId: string,
-): VerifiedKirinBowEffectFrameProof | null {
-  const eventMatches = timeline.filter((event) => event.id === eventId);
-  const effectEvent = eventMatches.length === 1 && eventMatches[0].type === "cards"
-    ? eventMatches[0] : null;
-  if (!effectEvent || effectEvent.presentation === false || effectEvent.privateToPlayerId
-    || effectEvent.action !== "discard" || !effectEvent.resolutionId || effectEvent.cards.length !== 1) return null;
-
-  const projectedMatches = effects.filter((effect) => effect.eventId === effectEvent.id
-    && effect.effectId === "kirin_bow_damage_about_to_apply" && effect.effectClass === "EFFECT");
-  const rawMatches = (effectEvent.publicCardEffects ?? []).filter((effect) =>
-    effect.effectId === "kirin_bow_damage_about_to_apply" && effect.effectClass === "EFFECT");
-  if (projectedMatches.length !== 1 || rawMatches.length !== 1) return null;
-  const effect = projectedMatches[0];
-  const rawEffect = rawMatches[0];
-  const mount = effectEvent.cards[0];
-  const targetId = effect.targetId;
-  const rootEventId = effect.rootEventId;
-  const rootResolutionId = effect.rootResolutionId;
-  const [material] = effect.materials;
-  const [rawMaterial] = rawEffect.materials;
-  const [projectedCard] = effect.cards;
-  const mountSlot = cardDefinition(mount.kind).equipmentSlot;
-  if ((mountSlot !== "offensiveHorse" && mountSlot !== "defensiveHorse")
-    || effect.semantics !== "PROVEN" || rawEffect.semantics !== "PROVEN"
-    || effect.eventId !== effectEvent.id || rawEffect.eventId !== effectEvent.id
-    || effect.activationEventId !== undefined || rawEffect.activationEventId !== undefined
-    || effect.activationOwnerId !== rawEffect.activationOwnerId
-    || !targetId || targetId !== rawEffect.targetId
-    || effect.outcome !== "MOUNT_DISCARDED_DAMAGE_CONTINUES" || rawEffect.outcome !== "MOUNT_DISCARDED_DAMAGE_CONTINUES"
-    || !rootEventId || rootEventId !== rawEffect.rootEventId || rootEventId === effectEvent.id
-    || !rootResolutionId || rootResolutionId !== rawEffect.rootResolutionId
-    || effect.cards.length !== 1 || effect.materials.length !== 1 || rawEffect.materials.length !== 1
-    || !material || !rawMaterial || !projectedCard
-    || material.cardId !== mount.id || rawMaterial.cardId !== mount.id || projectedCard.id !== mount.id
-    || material.ownerId !== targetId || rawMaterial.ownerId !== targetId
-    || material.fromZone !== "EQUIPMENT" || rawMaterial.fromZone !== "EQUIPMENT"
-    || material.toZone !== "DISCARD" || rawMaterial.toZone !== "DISCARD"
-    || projectedCard.kind !== mount.kind || projectedCard.suit !== mount.suit || projectedCard.rank !== mount.rank) return null;
-
-  const rootMatches = timeline.filter((event) => event.id === rootEventId);
-  const rootEvent = rootMatches.length === 1 && (rootMatches[0].type === "card" || rootMatches[0].type === "cards")
-    ? rootMatches[0] : null;
-  if (!rootEvent || rootEvent.presentation === false || rootEvent.privateToPlayerId
-    || !rootEvent.resolutionId || rootEvent.resolutionId !== rootResolutionId || rootEvent.action !== "play") return null;
-
-  const activationOwner = players.find((player) => player.id === effect.activationOwnerId);
-  const materialOwner = players.find((player) => player.id === targetId);
-  const isAttackRoot = rootEvent.type === "card"
-    ? rootEvent.card.kind === "Attack" || rootEvent.playedAs === "attack"
-    : rootEvent.playedAs === "attack" && rootEvent.cards.length === 2
-      && (rootEvent.publicCardEffects ?? []).some((rootEffect) => rootEffect.semantics === "PROVEN"
-        && rootEffect.effectId === "serpent_spear_attack" && rootEffect.effectClass === "CONVERSION"
-        && rootEffect.resultingCardKind === "Attack" && rootEffect.outcome === "AS_ATTACK"
-        && rootEffect.activationOwnerId === activationOwner?.id && rootEffect.targetId === materialOwner?.id);
-  if (!activationOwner?.name || !materialOwner?.name || activationOwner.id === materialOwner.id || !isAttackRoot
-    || rootEvent.player !== activationOwner.name || rootEvent.target !== materialOwner.name
-    || effectEvent.player !== materialOwner.name || effectEvent.target !== materialOwner.name) return null;
-  return { effectEvent, effect, rootEvent, mount, activationOwner, materialOwner };
-}
-
-type KirinBowAttackHitCandidate = {
-  action: PresentationAttackHitSettlementProof & { eventId: string };
-  exiting: boolean;
-} | null;
-
-function kirinBowEffectFrameActions(
-  candidate: VerifiedKirinBowEffectFrameProof | null,
-  snapshot: PresentationSnapshot | null | undefined,
-  players: readonly Player[],
-  roomCode: string,
-  seenEventIds: ReadonlySet<string>,
-  attackHit: KirinBowAttackHitCandidate,
-): { effectSeed: CanonicalPublicDiscardEffectFrameSeed | null; damageSeed: CanonicalPublicDiscardEffectFrameSeed | null } {
-  if (!candidate) return { effectSeed: null, damageSeed: null };
-
-  const effectFact = uniquePublicH4Facts([
-    ...(snapshot?.publicEventFacts ?? []),
-    ...(snapshot?.retainedPublicEventFacts ?? []),
-  ]).find((fact) => fact.eventId === candidate.effect.eventId
-    && fact.category === "EFFECT_APPLIED"
-    && fact.rootEventId === candidate.effect.rootEventId
-    && fact.resolutionId === candidate.effect.rootResolutionId);
-  const effectSeed = canonicalPublicDiscardEffectFrameSeed({
-    key: ["kirin-bow-effect", candidate.effectEvent.id].join(":"),
-    effect: candidate.effect,
-    ownerNamesById: Object.fromEntries(players.map((player) => [player.id, player.name])),
-    sourceId: candidate.activationOwner.id,
-    targetId: candidate.materialOwner.id,
-    cardLabel: "KIRIN BOW · DISCARD",
-    title: "KIRIN BOW · DISCARD",
-    titlePresentation: "compact-single-line",
-    showMaterialCount: false,
-    interactionId: candidate.effect.interactionId ?? effectFact?.identity.interactionId,
-    rootFrameId: candidate.effect.rootFrameId ?? effectFact?.identity.rootFrameId,
-    motionScopeKey: [roomCode, "kirin_bow_damage_about_to_apply", candidate.effectEvent.id].join(":"),
-    freshEventIds: seenEventIds.has(candidate.effectEvent.id) ? [] : [candidate.effectEvent.id],
-  });
-  const hit = attackHit?.action;
-  if (!hit || hit.outcome !== "ATTACK_DAMAGE_APPLIED"
-    || candidate.effect.rootEventId !== hit.rootEventId || candidate.effect.rootResolutionId !== hit.rootResolutionId
-    || candidate.effect.activationOwnerId !== hit.sourceId || candidate.effect.targetId !== hit.targetId) {
-    return { effectSeed, damageSeed: null };
-  }
-  return {
-    effectSeed,
-    damageSeed: {
-      ...effectSeed,
-      relatedDamageSettlement: { eventId: hit.eventId, outcome: hit.outcome, exiting: attackHit.exiting },
-    },
-  };
-}
-
-function freshKirinBowEffectEventId(action: PublicCardDisplayAction | null | undefined): string | undefined {
-  const effectFrame = action?.publicCardEffectFrame;
-  return effectFrame?.effectId === "kirin_bow_damage_about_to_apply"
-    && action.motion?.freshEventIds.includes(effectFrame.eventId) ? effectFrame.eventId : undefined;
-}
-
-type VerifiedFrostSwordEffectFrameProof = {
-  effectEvent: CardGroupEvent;
-  effect: PresentationSnapshotPublicCardEffect;
-  rootEvent: CardEvent | CardGroupEvent;
-  discardedCards: readonly [Card, Card];
-  activationOwner: Player;
-  materialOwner: Player;
-};
-function verifiedFrostSwordEffectFrameForEvent(
-  timeline: readonly GameEvent[],
-  effects: readonly PresentationSnapshotPublicCardEffect[],
-  players: readonly Player[],
-  eventId: string,
-): VerifiedFrostSwordEffectFrameProof | null {
-  const eventMatches = timeline.filter((event) => event.id === eventId);
-  const effectEvent = eventMatches.length === 1 && eventMatches[0].type === "cards"
-    ? eventMatches[0] : null;
-  if (!effectEvent || effectEvent.presentation === false || effectEvent.privateToPlayerId
-    || effectEvent.action !== "discard" || !effectEvent.resolutionId || effectEvent.cards.length !== 2
-    || new Set(effectEvent.cards.map((card) => card.id)).size !== 2) return null;
-
-  const projectedMatches = effects.filter((effect) => effect.eventId === effectEvent.id
-    && effect.effectId === "frost_sword_damage_about_to_apply" && effect.effectClass === "EFFECT");
-  const rawMatches = (effectEvent.publicCardEffects ?? []).filter((effect) =>
-    effect.effectId === "frost_sword_damage_about_to_apply" && effect.effectClass === "EFFECT");
-  if (projectedMatches.length !== 1 || rawMatches.length !== 1) return null;
-  const effect = projectedMatches[0];
-  const rawEffect = rawMatches[0];
-  const targetId = effect.targetId;
-  const rootEventId = effect.rootEventId;
-  const rootResolutionId = effect.rootResolutionId;
-  if (effect.semantics !== "PROVEN" || rawEffect.semantics !== "PROVEN"
-    || effect.eventId !== effectEvent.id || rawEffect.eventId !== effectEvent.id
-    || effect.activationEventId !== undefined || rawEffect.activationEventId !== undefined
-    || effect.activationOwnerId !== rawEffect.activationOwnerId
-    || !targetId || targetId !== rawEffect.targetId
-    || effect.outcome !== "DAMAGE_PREVENTED" || rawEffect.outcome !== "DAMAGE_PREVENTED"
-    || !rootEventId || rootEventId !== rawEffect.rootEventId || rootEventId === effectEvent.id
-    || !rootResolutionId || rootResolutionId !== rawEffect.rootResolutionId
-    || effect.cards.length !== 2 || effect.materials.length !== 2 || rawEffect.materials.length !== 2) return null;
-
-  const materialsMatch = effect.materials.every((material, index) => {
-    const rawMaterial = rawEffect.materials[index];
-    const projectedCard = effect.cards[index];
-    const discardedCard = effectEvent.cards[index];
-    return Boolean(rawMaterial && projectedCard && discardedCard
-      && material.cardId === discardedCard.id && rawMaterial.cardId === discardedCard.id
-      && projectedCard.id === discardedCard.id && projectedCard.kind === discardedCard.kind
-      && projectedCard.suit === discardedCard.suit && projectedCard.rank === discardedCard.rank
-      && material.ownerId === targetId && rawMaterial.ownerId === targetId
-      && (material.fromZone === "HAND" || material.fromZone === "EQUIPMENT")
-      && rawMaterial.fromZone === material.fromZone
-      && material.toZone === "DISCARD" && rawMaterial.toZone === "DISCARD");
-  });
-  if (!materialsMatch) return null;
-
-  const rootMatches = timeline.filter((event) => event.id === rootEventId);
-  const rootEvent = rootMatches.length === 1 && (rootMatches[0].type === "card" || rootMatches[0].type === "cards")
-    ? rootMatches[0] : null;
-  if (!rootEvent || rootEvent.presentation === false || rootEvent.privateToPlayerId
-    || !rootEvent.resolutionId || rootEvent.resolutionId !== rootResolutionId || rootEvent.action !== "play") return null;
-
-  const activationOwner = players.find((player) => player.id === effect.activationOwnerId);
-  const materialOwner = players.find((player) => player.id === targetId);
-  const isAttackRoot = rootEvent.type === "card"
-    ? rootEvent.card.kind === "Attack" || rootEvent.playedAs === "attack"
-    : rootEvent.playedAs === "attack" && rootEvent.cards.length === 2
-      && (rootEvent.publicCardEffects ?? []).some((rootEffect) => rootEffect.semantics === "PROVEN"
-        && rootEffect.effectId === "serpent_spear_attack" && rootEffect.effectClass === "CONVERSION"
-        && rootEffect.resultingCardKind === "Attack" && rootEffect.outcome === "AS_ATTACK"
-        && rootEffect.activationOwnerId === activationOwner?.id && rootEffect.targetId === materialOwner?.id);
-  if (!activationOwner?.name || !materialOwner?.name || activationOwner.id === materialOwner.id || !isAttackRoot
-    || rootEvent.player !== activationOwner.name || rootEvent.target !== materialOwner.name
-    || effectEvent.player !== materialOwner.name || effectEvent.target !== materialOwner.name) return null;
-  return {
-    effectEvent, effect, rootEvent,
-    discardedCards: [effectEvent.cards[0], effectEvent.cards[1]],
-    activationOwner, materialOwner,
-  };
-}
-type VerifiedYinYangSwordsEffectFrameProof = {
-  effectEvent: CardEvent;
-  effect: PresentationSnapshotPublicCardEffect;
-  rootEvent: CardEvent | CardGroupEvent;
-  discardedCard: Card;
-  activationOwner: Player;
-  materialOwner: Player;
-};
-function verifiedYinYangSwordsEffectFrameForEvent(
-  timeline: readonly GameEvent[],
-  effects: readonly PresentationSnapshotPublicCardEffect[],
-  players: readonly Player[],
-  eventId: string,
-): VerifiedYinYangSwordsEffectFrameProof | null {
-  const eventMatches = timeline.filter((event) => event.id === eventId);
-  const effectEvent = eventMatches.length === 1 && eventMatches[0].type === "card"
-    ? eventMatches[0] : null;
-  if (!effectEvent || effectEvent.presentation === false || effectEvent.privateToPlayerId
-    || effectEvent.action !== "discard" || !effectEvent.resolutionId) return null;
-
-  const projectedMatches = effects.filter((effect) => effect.eventId === effectEvent.id
-    && effect.effectId === "yin_yang_swords_attack_targeted" && effect.effectClass === "EFFECT");
-  const rawMatches = (effectEvent.publicCardEffects ?? []).filter((effect) =>
-    effect.effectId === "yin_yang_swords_attack_targeted" && effect.effectClass === "EFFECT");
-  if (projectedMatches.length !== 1 || rawMatches.length !== 1) return null;
-  const effect = projectedMatches[0];
-  const rawEffect = rawMatches[0];
-  const discardedCard = effectEvent.card;
-  const targetId = effect.targetId;
-  const rootEventId = effect.rootEventId;
-  const rootResolutionId = effect.rootResolutionId;
-  const [material] = effect.materials;
-  const [rawMaterial] = rawEffect.materials;
-  const [projectedCard] = effect.cards;
-  if (effect.semantics !== "PROVEN" || rawEffect.semantics !== "PROVEN"
-    || effect.eventId !== effectEvent.id || rawEffect.eventId !== effectEvent.id
-    || effect.activationEventId !== undefined || rawEffect.activationEventId !== undefined
-    || effect.activationOwnerId !== rawEffect.activationOwnerId
-    || !targetId || targetId !== rawEffect.targetId
-    || effect.outcome !== "TARGET_DISCARDED" || rawEffect.outcome !== "TARGET_DISCARDED"
-    || !rootEventId || rootEventId !== rawEffect.rootEventId || rootEventId === effectEvent.id
-    || !rootResolutionId || rootResolutionId !== rawEffect.rootResolutionId
-    || effect.cards.length !== 1 || effect.materials.length !== 1 || rawEffect.materials.length !== 1
-    || !material || !rawMaterial || !projectedCard
-    || material.cardId !== discardedCard.id || rawMaterial.cardId !== discardedCard.id || projectedCard.id !== discardedCard.id
-    || material.ownerId !== targetId || rawMaterial.ownerId !== targetId
-    || material.fromZone !== "HAND" || rawMaterial.fromZone !== "HAND"
-    || material.toZone !== "DISCARD" || rawMaterial.toZone !== "DISCARD"
-    || projectedCard.kind !== discardedCard.kind || projectedCard.suit !== discardedCard.suit
-    || projectedCard.rank !== discardedCard.rank) return null;
-
-  const rootMatches = timeline.filter((event) => event.id === rootEventId);
-  const rootEvent = rootMatches.length === 1 && (rootMatches[0].type === "card" || rootMatches[0].type === "cards")
-    ? rootMatches[0] : null;
-  if (!rootEvent || rootEvent.presentation === false || rootEvent.privateToPlayerId
-    || !rootEvent.resolutionId || rootEvent.resolutionId !== rootResolutionId || rootEvent.action !== "play") return null;
-
-  const activationOwner = players.find((player) => player.id === effect.activationOwnerId);
-  const materialOwner = players.find((player) => player.id === targetId);
-  const isAttackRoot = rootEvent.type === "card"
-    ? rootEvent.card.kind === "Attack" || rootEvent.playedAs === "attack"
-    : rootEvent.playedAs === "attack" && rootEvent.cards.length === 2
-      && (rootEvent.publicCardEffects ?? []).some((rootEffect) => rootEffect.semantics === "PROVEN"
-        && rootEffect.effectId === "serpent_spear_attack" && rootEffect.effectClass === "CONVERSION"
-        && rootEffect.resultingCardKind === "Attack" && rootEffect.outcome === "AS_ATTACK"
-        && rootEffect.activationOwnerId === activationOwner?.id && rootEffect.targetId === materialOwner?.id);
-  if (!activationOwner?.name || !materialOwner?.name || activationOwner.id === materialOwner.id || !isAttackRoot
-    || rootEvent.player !== activationOwner.name || rootEvent.target !== materialOwner.name
-    || effectEvent.player !== materialOwner.name || effectEvent.target !== materialOwner.name) return null;
-  return { effectEvent, effect, rootEvent, discardedCard, activationOwner, materialOwner };
-}
-type VerifiedGreenDragonBladeEffectFrameProof = {
-  effectEvent: CardEvent & { type: "card" };
-  effect: PresentationSnapshotPublicCardEffect;
-  rootEvent: CardEvent | CardGroupEvent;
-  followUpAttack: Card;
-  activationOwner: Player;
-  target: Player;
-};
-function verifiedGreenDragonBladeEffectFrameForEvent(
-  timeline: readonly GameEvent[],
-  effects: readonly PresentationSnapshotPublicCardEffect[],
-  players: readonly Player[],
-  eventId: string,
-): VerifiedGreenDragonBladeEffectFrameProof | null {
-  const eventMatches = timeline.filter((event) => event.id === eventId);
-  const effectEvent = eventMatches.length === 1 && eventMatches[0].type === "card"
-    ? eventMatches[0] : null;
-  if (!effectEvent || effectEvent.presentation === false || effectEvent.privateToPlayerId
-    || effectEvent.action !== "play" || !effectEvent.resolutionId
-    || effectEvent.card.kind !== "Attack" || (effectEvent.playedAs && effectEvent.playedAs !== "attack")) return null;
-
-  const projectedMatches = effects.filter((effect) => effect.eventId === effectEvent.id
-    && effect.effectId === "green_dragon_blade_attack_dodged" && effect.effectClass === "EFFECT");
-  const rawMatches = (effectEvent.publicCardEffects ?? []).filter((effect) =>
-    effect.effectId === "green_dragon_blade_attack_dodged" && effect.effectClass === "EFFECT");
-  if (projectedMatches.length !== 1 || rawMatches.length !== 1) return null;
-  const effect = projectedMatches[0];
-  const rawEffect = rawMatches[0];
-  const followUpAttack = effectEvent.card;
-  const rootEventId = effect.rootEventId;
-  const rootResolutionId = effect.rootResolutionId;
-  const targetId = effect.targetId;
-  const [material] = effect.materials;
-  const [rawMaterial] = rawEffect.materials;
-  const [projectedCard] = effect.cards;
-  if (effect.semantics !== "PROVEN" || rawEffect.semantics !== "PROVEN"
-    || effect.eventId !== effectEvent.id || rawEffect.eventId !== effectEvent.id
-    || effect.activationEventId !== undefined || rawEffect.activationEventId !== undefined
-    || effect.activationOwnerId !== rawEffect.activationOwnerId
-    || !targetId || targetId !== rawEffect.targetId
-    || effect.outcome !== "FOLLOW_UP_ATTACK_PLAYED" || rawEffect.outcome !== "FOLLOW_UP_ATTACK_PLAYED"
-    || !rootEventId || rootEventId !== rawEffect.rootEventId || rootEventId === effectEvent.id
-    || !rootResolutionId || rootResolutionId !== rawEffect.rootResolutionId
-    || effect.cards.length !== 1 || effect.materials.length !== 1 || rawEffect.materials.length !== 1
-    || !material || !rawMaterial || !projectedCard
-    || material.cardId !== followUpAttack.id || rawMaterial.cardId !== followUpAttack.id || projectedCard.id !== followUpAttack.id
-    || projectedCard.kind !== followUpAttack.kind || projectedCard.suit !== followUpAttack.suit || projectedCard.rank !== followUpAttack.rank
-    || material.ownerId !== effect.activationOwnerId || rawMaterial.ownerId !== effect.activationOwnerId
-    || material.fromZone !== "HAND" || rawMaterial.fromZone !== "HAND"
-    || material.toZone !== "DISCARD" || rawMaterial.toZone !== "DISCARD") return null;
-
-  const rootMatches = timeline.filter((event) => event.id === rootEventId);
-  const rootEvent = rootMatches.length === 1 && (rootMatches[0].type === "card" || rootMatches[0].type === "cards")
-    ? rootMatches[0] : null;
-  if (!rootEvent || rootEvent.presentation === false || rootEvent.privateToPlayerId
-    || !rootEvent.resolutionId || rootEvent.resolutionId !== rootResolutionId
-    || rootEvent.action !== "play" || timeline.indexOf(rootEvent) >= timeline.indexOf(effectEvent)) return null;
-
-  const activationOwner = players.find((player) => player.id === effect.activationOwnerId);
-  const target = players.find((player) => player.id === targetId);
-  const rootIsAttack = rootEvent.type === "card"
-    ? rootEvent.playedAs === "attack" || rootEvent.card.kind === "Attack" && rootEvent.playedAs === undefined
-    : rootEvent.playedAs === "attack" && rootEvent.cards.length === 2
-      && new Set(rootEvent.cards.map((card) => card.id)).size === 2
-      && (rootEvent.publicCardEffects ?? []).filter((rootEffect) => rootEffect.semantics === "PROVEN"
-        && rootEffect.effectId === "serpent_spear_attack" && rootEffect.effectClass === "CONVERSION"
-        && rootEffect.resultingCardKind === "Attack" && rootEffect.outcome === "AS_ATTACK"
-        && rootEffect.activationOwnerId === activationOwner?.id && rootEffect.targetId === target?.id).length === 1;
-  if (!activationOwner?.name || !target?.name || activationOwner.id === target.id || !rootIsAttack
-    || rootEvent.player !== activationOwner.name || rootEvent.target !== target.name
-    || rootEvent.actorId && rootEvent.actorId !== activationOwner.id
-    || effectEvent.player !== activationOwner.name || effectEvent.target !== target.name
-    || effectEvent.actorId && effectEvent.actorId !== activationOwner.id) return null;
-  return { effectEvent, effect, rootEvent, followUpAttack, activationOwner, target };
-}
-
-
 
 type LocalTargetPreviewPresentation = { id: string; name: string; hero: Hero | null; hp: number | null; maxHp: number | null };
 type LocalTargetPreviewSubmission = { targetId: string; presentationKey: string; actionRevision: string; currentActionKey: string };
@@ -1373,243 +830,6 @@ function publicJudgementPresentationForGameRoom(room: Room, cursor: { id: string
   );
 }
 
-type ActiveCardAcquisitionSettlementState = {
-  eventId: string;
-  roomCode: string;
-  rootEventId: string;
-  actionRevision: string | null;
-  privateResultScope?: string;
-  exiting: boolean;
-  journeySettled: boolean;
-  h4VisibleSinceMs: number | null;
-};
-
-type CardAcquisitionSettlementCandidate = {
-  action: PresentationCardAcquisitionSettlement;
-  rootEvent: GameEvent;
-  settlementEvent: Extract<GameEvent, { type: "message" }>;
-  source: Player;
-  target: Player;
-  exiting: boolean;
-  journeySettled: boolean;
-  h4VisibleSinceMs: number | null;
-};
-
-function cardAcquisitionSettlementEventMatches(event: GameEvent, proof: PresentationCardAcquisitionSettlement) {
-  if (event.type !== "message") return false;
-  if (proof.acquisitionKind === "STEAL") {
-    const eventProof = event.publicStealSettlement;
-    return eventProof?.semantics === proof.semantics && eventProof.rootEventId === proof.rootEventId
-      && eventProof.rootResolutionId === proof.rootResolutionId && eventProof.sourceId === proof.sourceId
-      && eventProof.targetId === proof.targetId && eventProof.outcome === proof.outcome;
-  }
-  const eventProof = event.publicCardAcquisitionSettlement;
-  return eventProof?.semantics === proof.semantics && eventProof.acquisitionKind === proof.acquisitionKind
-    && eventProof.providerId === proof.providerId && eventProof.rootEventId === proof.rootEventId
-    && eventProof.rootResolutionId === proof.rootResolutionId && eventProof.interactionId === proof.interactionId
-    && eventProof.rootFrameId === proof.rootFrameId && eventProof.sourceId === proof.sourceId
-    && eventProof.targetId === proof.targetId && eventProof.outcome === proof.outcome
-    && eventProof.sourceZone === proof.sourceZone && eventProof.affectedCardOwnerId === proof.affectedCardOwnerId
-    && eventProof.destinationZone === proof.destinationZone && eventProof.destinationOwnerId === proof.destinationOwnerId
-    && eventProof.affectedCardFace?.id === proof.affectedCardFace?.id
-    && eventProof.affectedCardFace?.kind === proof.affectedCardFace?.kind
-    && eventProof.affectedCardFace?.suit === proof.affectedCardFace?.suit
-    && eventProof.affectedCardFace?.rank === proof.affectedCardFace?.rank;
-}
-
-function freshCardAcquisitionSettlements(events: readonly GameEvent[], settlements: readonly PresentationCardAcquisitionSettlement[]) {
-  return events.flatMap((event) => {
-    const matches = settlements.filter((proof) => proof.eventId === event.id);
-    return matches.length === 1 && cardAcquisitionSettlementEventMatches(event, matches[0]) ? matches : [];
-  });
-}
-
-function cardAcquisitionSettlementCandidate(
-  room: Room,
-  settlements: readonly PresentationCardAcquisitionSettlement[],
-  active: ActiveCardAcquisitionSettlementState | null,
-  liveRootEventId: string | null,
-): CardAcquisitionSettlementCandidate | null {
-  const settlement = settlements.find((candidate) => candidate.eventId === active?.eventId);
-  const expectedOutcome = settlement?.acquisitionKind === "RETALIATION" ? "RETALIATION_RESOLVED" : "STEAL_RESOLVED";
-  if (!settlement || settlement.semantics !== "PROVEN" || settlement.outcome !== expectedOutcome
-    || active?.roomCode !== room.code || active.rootEventId !== settlement.rootEventId
-    || active.actionRevision !== (room.actionRevision ?? null)
-    || liveRootEventId && liveRootEventId !== settlement.rootEventId) return null;
-  const rootEvents = room.timeline.filter((event) => event.id === settlement.rootEventId);
-  const settlementEvents = room.timeline.filter((event) => event.id === settlement.eventId);
-  if (rootEvents.length !== 1 || settlementEvents.length !== 1) return null;
-  const rootEvent = rootEvents[0];
-  const settlementEvent = settlementEvents[0];
-  if (rootEvent.presentation === false || typeof rootEvent.privateToPlayerId === "string"
-    || rootEvent.resolutionId !== settlement.rootResolutionId || settlementEvent.type !== "message"
-    || settlementEvent.presentation === false || typeof settlementEvent.privateToPlayerId === "string"
-    || settlementEvent.importance !== "essential" || settlementEvent.finalResult !== true
-    || settlementEvent.resolutionId !== settlement.rootResolutionId) return null;
-  if (settlement.acquisitionKind === "STEAL") {
-    const eventProof = settlementEvent.publicStealSettlement;
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.card.kind !== "Steal"
-      || eventProof?.semantics !== settlement.semantics || eventProof.rootEventId !== settlement.rootEventId
-      || eventProof.rootResolutionId !== settlement.rootResolutionId || eventProof.sourceId !== settlement.sourceId
-      || eventProof.targetId !== settlement.targetId || eventProof.outcome !== "STEAL_RESOLVED"
-      || eventProof.sourceZone !== settlement.sourceZone || eventProof.affectedCardOwnerId !== settlement.affectedCardOwnerId
-      || eventProof.destinationZone !== settlement.destinationZone || eventProof.destinationOwnerId !== settlement.destinationOwnerId
-      || eventProof.affectedCardFace?.id !== settlement.affectedCardFace?.id
-      || eventProof.affectedCardFace?.kind !== settlement.affectedCardFace?.kind
-      || eventProof.affectedCardFace?.suit !== settlement.affectedCardFace?.suit
-      || eventProof.affectedCardFace?.rank !== settlement.affectedCardFace?.rank) return null;
-  } else {
-    const eventProof = settlementEvent.publicCardAcquisitionSettlement;
-    if (eventProof?.semantics !== settlement.semantics || eventProof.acquisitionKind !== "RETALIATION"
-      || eventProof.providerId !== settlement.providerId || eventProof.rootEventId !== settlement.rootEventId
-      || eventProof.rootResolutionId !== settlement.rootResolutionId || eventProof.interactionId !== settlement.interactionId
-      || eventProof.rootFrameId !== settlement.rootFrameId || eventProof.sourceId !== settlement.sourceId
-      || eventProof.targetId !== settlement.targetId || eventProof.outcome !== "RETALIATION_RESOLVED"
-      || eventProof.sourceZone !== settlement.sourceZone || eventProof.affectedCardOwnerId !== settlement.affectedCardOwnerId
-      || eventProof.destinationZone !== settlement.destinationZone || eventProof.destinationOwnerId !== settlement.destinationOwnerId
-      || eventProof.affectedCardFace?.id !== settlement.affectedCardFace?.id
-      || eventProof.affectedCardFace?.kind !== settlement.affectedCardFace?.kind
-      || eventProof.affectedCardFace?.suit !== settlement.affectedCardFace?.suit
-      || eventProof.affectedCardFace?.rank !== settlement.affectedCardFace?.rank
-      || !settlement.interactionId || !settlement.rootFrameId) return null;
-  }
-  const source = room.players.find((player) => player.id === settlement.sourceId);
-  const target = room.players.find((player) => player.id === settlement.targetId);
-  if (!source?.name || !target?.name || source.id === target.id) return null;
-  return {
-    action: settlement, rootEvent, settlementEvent, source, target,
-    exiting: active?.exiting === true,
-    journeySettled: active?.journeySettled === true,
-    h4VisibleSinceMs: active?.h4VisibleSinceMs ?? null,
-  };
-}
-
-function currentPrivateAcquisitionParticipantResult(
-  result: PrivateStealParticipantResult | null | undefined,
-  candidate: CardAcquisitionSettlementCandidate | null,
-  viewerSwitchPending: boolean,
-  room: Room,
-) {
-  const action = candidate?.action;
-  if (!result || !action || viewerSwitchPending
-    || action.acquisitionKind === "STEAL" && !candidate.journeySettled
-    || result.roomCode !== room.code || result.viewerId !== room.meId
-    || result.settlementEventId !== action.eventId || result.rootEventId !== action.rootEventId
-    || result.rootResolutionId !== action.rootResolutionId || result.sourceId !== action.sourceId
-    || result.targetId !== action.targetId || action.sourceZone !== "hand"
-    || (result.acquisitionKind ?? "STEAL") !== action.acquisitionKind
-    || result.sourceZone !== "hand" || result.physicalCardId !== result.card.id
-    || (room.serverNow ?? Date.now()) > result.eligibleUntil
-    || result.role === "TAKER" && (room.meId !== action.sourceId || !result.transferId)
-    || result.role === "FORMER_OWNER" && room.meId !== action.targetId) return null;
-  return result;
-}
-
-function cardAcquisitionDisplayAction(
-  candidate: CardAcquisitionSettlementCandidate | null,
-  roomCode: string,
-  seenEventIds: ReadonlySet<string>,
-): PublicCardDisplayAction | null {
-  if (!candidate) return null;
-  const action = candidate.action;
-  if (action.acquisitionKind === "STEAL" && candidate.rootEvent.type !== "card") return null;
-  const cardFace = action.acquisitionKind === "STEAL" && candidate.rootEvent.type === "card"
-    ? candidate.rootEvent.card : undefined;
-  const acquiredFace = action.affectedCardFace;
-  const acquiredCardLabel = publicH4CardFaceReference(acquiredFace, "a Hand card");
-  const isRetaliation = action.acquisitionKind === "RETALIATION";
-  return {
-    key: ["card-acquisition-settlement", action.acquisitionKind, action.rootEventId, action.eventId].join(":"),
-    rootEventId: action.rootEventId,
-    interactionId: action.interactionId,
-    rootFrameId: action.rootFrameId,
-    sourceId: action.sourceId,
-    targetId: action.targetId,
-    ...(cardFace ? { cardKind: "Steal" as const, cardFace } : {}),
-    cardLabel: isRetaliation ? "RETALIATION" : "STEAL",
-    ariaLabel: isRetaliation
-      ? `${candidate.source.name} used Retaliation to obtain ${acquiredCardLabel} from ${candidate.target.name}.`
-      : `${candidate.source.name} played Steal targeting ${candidate.target.name}`,
-    motion: {
-      type: "single-target",
-      scopeKey: [roomCode, action.rootEventId].join(":"),
-      freshEventIds: isRetaliation || seenEventIds.has(action.rootEventId) ? [] : [action.rootEventId],
-    },
-    settlement: {
-      eventId: action.eventId,
-      rootResolutionId: action.rootResolutionId,
-      outcome: action.outcome,
-      exiting: candidate.exiting,
-      targetCardMovement: {
-        sourceZone: action.sourceZone,
-        affectedCardOwnerId: action.affectedCardOwnerId,
-        destinationZone: action.destinationZone,
-        destinationOwnerId: action.destinationOwnerId,
-        ...(action.affectedCardFace ? { affectedCardFace: action.affectedCardFace } : {}),
-      },
-    },
-  };
-}
-
-function cardAcquisitionNarration(
-  candidate: CardAcquisitionSettlementCandidate | null,
-  privateParticipant: PrivateStealParticipantResult | null,
-  currentInteractionEventId: string | null | undefined,
-  timeline: readonly GameEvent[],
-): PublicInteractionNarration | null {
-  if (!candidate || candidate.action.acquisitionKind !== "RETALIATION" || currentInteractionEventId !== candidate.action.eventId) return null;
-  const { action, source, target } = candidate;
-  const card = action.affectedCardFace
-    ?? (privateParticipant?.acquisitionKind === "RETALIATION" && privateParticipant.settlementEventId === action.eventId
-      ? privateParticipant.card : undefined);
-  const copy = publicH4Copy([
-    { id: source.id, name: source.name }, " used Retaliation to obtain ",
-    publicH4CardFaceReference(card, "a Hand card"),
-    " from ", { id: target.id, name: target.name }, ".",
-  ]);
-  return {
-    eventId: action.eventId,
-    publicSequence: publicSequenceForEvent(timeline, action.eventId),
-    rootEventId: action.rootEventId,
-    interactionId: action.interactionId ?? "",
-    rootFrameId: action.rootFrameId ?? "",
-    actorId: action.sourceId,
-    headline: copy.message,
-    headlineSegments: copy.segments,
-    compactHeadline: copy.message,
-    accessibleLabel: copy.message,
-    latestCommittedEventId: action.eventId,
-    phase: "FINAL",
-  };
-}
-
-function publicInteractionNarrationForStage(
-  retaliation: PublicInteractionNarration | null,
-  fanjian: PublicInteractionNarration | null,
-  currentFact: { rootEventId?: string; eventId: string; identity: { interactionId: string; rootFrameId: string } } | null,
-  snapshot: PresentationSnapshot | null,
-  players: readonly Player[],
-  liveKirinBowEffectEventId?: string,
-  retaliationSettlementOwnsCurrentFact = false,
-  committedPublicFacts: readonly PublicPresentationEvent[] = [],
-  canonicalDiscardCopy?: PublicDiscardSettlementCopy,
-): PublicInteractionNarration | null {
-  if (retaliation) return retaliation;
-  if (fanjian) return fanjian;
-  if (!currentFact?.rootEventId || retaliationSettlementOwnsCurrentFact) return null;
-  return derivePublicInteractionNarration({
-    snapshot,
-    players,
-    rootEventId: currentFact.rootEventId,
-    interactionId: currentFact.identity.interactionId,
-    rootFrameId: currentFact.identity.rootFrameId,
-    eventId: currentFact.eventId,
-    committedPublicFacts,
-    ...(canonicalDiscardCopy ? { canonicalDiscardCopy } : {}),
-    ...(liveKirinBowEffectEventId ? { liveKirinBowEffectEventId } : {}),
-  });
-}
-
 function retaliationSettlementH4IsActive(
   candidate: CardAcquisitionSettlementCandidate | null,
   active: ActiveCardAcquisitionSettlementState | null,
@@ -1624,7 +844,6 @@ function retaliationSettlementH4IsActive(
     && (h4Owner.owner === "PublicInteractionAnnouncementLayer" || h4Owner.owner === "PublicCardDisplay"));
 }
 
-type TargetCardSettlementOutcome = "DISMANTLE_RESOLVED" | "STEAL_RESOLVED" | "RETALIATION_RESOLVED";
 function targetCardSettlementPresentation<TD, TS>(
   retaliationH4Active: boolean,
   displayAction: PublicCardDisplayAction | null,
@@ -1694,13 +913,6 @@ function sharedContributionDisplayAction(room: Room, domainPublicCardDisplayActi
       }) ?? undefined } : {}),
       ...(serpentFrame ? { publicCardEffectFrame: serpentFrame.frame } : {}),
       motion: { type: "single-target", scopeKey: `${room.code}:shared-contribution:${proof.eventId}`, freshEventIds: seenEventIds.has(proof.eventId) ? [] : [proof.eventId] } };
-}
-
-function shouldSuppressDuplicatePublicCardAnnouncement(
-  owner: { eventId: string; owner: string } | null,
-  interactionEventId: string | undefined,
-) {
-  return Boolean(owner && owner.owner !== "PublicCardDisplay" && owner.eventId === interactionEventId);
 }
 
 export function hpDisplay(hp: number | null) { return hp !== null && hp <= 0 ? `${hp} HP` : "♥".repeat(Math.max(0, hp ?? 0)); }
@@ -1815,22 +1027,22 @@ const UI_TIMING = {
   effectNotice: 2400,
   effectNoticeExit: 160,
   selfTargetWindowClose: 700,
-  interactionSettlement: 600,
-  interactionSettlementReduced: 120,
+  interactionSettlement: HARVEST_SETTLEMENT_READ_MS,
+  interactionSettlementReduced: HARVEST_SETTLEMENT_REDUCED_READ_MS,
   // The selected-card result and its settlement copy need three full seconds
   // of actual visible reading time, independent of polling and reduced motion.
-  publicTargetCardSettlementRead: 3_000,
+  publicTargetCardSettlementRead: PUBLIC_TARGET_CARD_SETTLEMENT_READ_MS,
   // Group outcomes are public to every seat; keep the shared result visible
   // across the active-game polling interval so remote viewers can read it.
-  groupSettlementRead: 2400,
-  interactionSettlementFade: 150,
-  attackHitSettlementRead: 2_000,
-  attackHitSettlementFade: 180,
-  publicCounterRead: 3000,
-  publicCardJourneyRead: 4_380,
-  attackDodgeResultRead: 2_000,
-  publicCounterSettlementConfirm: 120,
-  publicCounterFade: 180,
+  groupSettlementRead: GROUP_SETTLEMENT_READ_MS,
+  interactionSettlementFade: INTERACTION_SETTLEMENT_FADE_MS,
+  attackHitSettlementRead: ATTACK_HIT_SETTLEMENT_READ_MS,
+  attackHitSettlementFade: ATTACK_HIT_SETTLEMENT_FADE_MS,
+  publicCounterRead: PUBLIC_NEGATION_COUNTER_READ_MS,
+  publicCardJourneyRead: PUBLIC_NEGATION_JOURNEY_READ_MS,
+  attackDodgeResultRead: ATTACK_DODGE_SETTLEMENT_READ_MS,
+  publicCounterSettlementConfirm: PUBLIC_NEGATION_SETTLEMENT_CONFIRM_MS,
+  publicCounterFade: PUBLIC_NEGATION_FADE_MS,
 } as const;
 const NO_SKILL_EFFECT_SETTLEMENTS = [] as const;
 const NO_DISMANTLE_SETTLEMENTS = [] as const;
@@ -1842,9 +1054,8 @@ export default function Home() {
   const [code, setCode] = useState("");
   const [roomSessionStore] = useState(() => new RoomSessionStore<Room>());
   const room = useSyncExternalStore(roomSessionStore.subscribe, roomSessionStore.getSnapshot, roomSessionStore.getServerSnapshot);
-  // Keep the mount-only readiness contract used by the reconnect smoke.  The
-  // marker intentionally appears only after the client has mounted; it is not
-  // a gameplay or Gateway readiness signal.
+  // Hydration readiness marker used by the reconnect smoke; it is not a
+  // gameplay or Gateway readiness signal.
   const [clientReady, setClientReady] = useState(false);
   const [sessionView, setSessionView] = useState<RoomSessionView>({ roomCode: "", viewerId: null, epoch: 0, active: false });
   const [busy, setBusy] = useState(false);
@@ -1932,8 +1143,7 @@ export default function Home() {
   }, [gateway, acceptPublicPresentationTurn, roomSessionStore]);
 
   useEffect(() => {
-    // This is the deliberate mount-only SSR/hydration readiness marker used
-    // by the reconnect smoke, not a derived state synchronization.
+    // Deliberate mount-only readiness marker, not derived state synchronization.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setClientReady(true);
   }, []);
@@ -2238,7 +1448,7 @@ export default function Home() {
 
   if (room?.status === "started" || room?.status === "playing" || room?.status === "finished") {
     const presentationTurnKey = [room.code, room.meId, room.publicPresentationTurn?.epoch ?? 0, room.publicPresentationTurn?.retireAll ? "finished" : "active"].join(":");
-    return <>{connectionStatus}<GameRoomErrorBoundary key={presentationTurnKey} room={room} onRecover={retryGameScreen} onLeave={leave}><GameRoom room={room} roomSessionStore={roomSessionStore} presentationView={presentationView ?? buildPresentationClientView(null, null)} busy={busy || connectionInterrupted} busyAction={busyAction} error={error} onAction={send} onRefreshRoom={() => fetchRoom({ viewerId: sessionView.viewerId ?? room.meId, forceFresh: true, reason: "game-screen-refresh" })} onLeave={leave} onPublicCounterReadVisible={notePublicCounterReadVisible} onSwitchTestViewer={switchTestViewer} /></GameRoomErrorBoundary></>;
+    return <>{connectionStatus}<GameRoomErrorBoundary key={presentationTurnKey} room={room} onRecover={retryGameScreen} onLeave={leave}><GameRoom room={room} roomSessionStore={roomSessionStore} sessionEpoch={sessionView.epoch} presentationView={presentationView ?? buildPresentationClientView(null, null)} busy={busy || connectionInterrupted} busyAction={busyAction} error={error} onAction={send} onRefreshRoom={() => fetchRoom({ viewerId: sessionView.viewerId ?? room.meId, forceFresh: true, reason: "game-screen-refresh" })} onLeave={leave} onPublicCounterReadVisible={notePublicCounterReadVisible} onSwitchTestViewer={switchTestViewer} /></GameRoomErrorBoundary></>;
   }
   if (room?.status === "heroes") return <>{connectionStatus}<HeroSelection room={room} busy={busy || connectionInterrupted} error={error} onChoose={(heroId) => send("choose_hero", { heroId })} onLeave={leave} /></>;
   if (room) return <>{connectionStatus}<WaitingRoom room={room} busy={busy || connectionInterrupted} error={error} onStart={() => send("start")} onAddTestPlayers={(count) => send("add_test_players", { count })} onAddBot={() => send("add_bot", { requestId: crypto.randomUUID() })} onRemoveBot={(botId) => send("remove_bot", { botId })} onEnableTestRoom={() => send("enable_test_room")} onConfigureTestHands={(presetId, handsBySeat, expectedRevision) => send("configure_test_hands", { presetId, handsBySeat, expectedRevision })} onLeave={leave} /></>;
@@ -2470,20 +1680,6 @@ export function HeroDetailsPreview({ hero, onClose, returnFocusTo }: { hero: Her
 }
 
 function heroName(id?: string | null) { return id ? id.split("-").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ") : "Unknown"; }
-function lustDuelOrderMessage(
-  first: { id: string; name: string; hero?: string | null },
-  second: { id: string; name: string; hero?: string | null },
-  firstActor: { id: string; name: string; hero?: string | null },
-) {
-  return compactLustDuelOrderMessage(first, second, firstActor) ?? "LUST Duel order unavailable.";
-}
-function lustDuelOrderAccessibleMessage(
-  first: { name: string; hero?: string | null },
-  second: { name: string; hero?: string | null },
-  firstActor: { name: string; hero?: string | null },
-) {
-  return `${first.name} vs. ${second.name} · ${firstActor.name} attacks first.`;
-}
 function heroSkillNames(hero: Pick<Hero, "id" | "skills">) { return hero.skills?.map((skill) => skill.name) ?? [heroSkillName(hero.id) ?? "Hero"]; }
 function heroSkillName(id?: string | null) { return id ? HEROES.find((hero) => hero.id === id)?.skills[0]?.name ?? null : null; }
 const SERPENT_SPEAR_LABEL = cardDefinition("SerpentSpear").name;
@@ -2525,8 +1721,6 @@ const subscribeToPhoneViewport = (onChange: () => void) => {
 const getPhoneViewportSnapshot = () => typeof window !== "undefined"
   && typeof window.matchMedia === "function"
   && window.matchMedia("(max-width: 520px)").matches;
-
-function phaseName(phase?: string | null) { return phase?.startsWith("draw") ? "Draw Phase" : phase?.startsWith("play") ? "Play Phase" : phase === "discard" ? "Discard Phase" : phase === "response" ? "Response" : phase === "dying" ? "Dying Rescue" : phase === "resolving" ? "Waiting for the next public update." : phase === "finished" ? "Finished" : ""; }
 
 export function presentationViewKey(view: PresentationClientView) {
   return JSON.stringify([
@@ -2576,6 +1770,7 @@ export function InteractionStage({
   transitionKind = "NONE",
   resolvePlayerName,
   inspectPlayer = null,
+  deferCentralInspector = false,
   inspectPlayerCount = 0,
   judgementInFlight,
   equipmentArrivalPendingIds,
@@ -2585,12 +1780,13 @@ export function InteractionStage({
   transitionKind?: PresentationTransitionKind;
   resolvePlayerName: (playerId: string) => string | null | undefined;
   inspectPlayer?: LocalOpponentInspectionPresentation | null;
+  deferCentralInspector?: boolean;
   inspectPlayerCount?: number;
   judgementInFlight?: ReadonlySet<string>;
   equipmentArrivalPendingIds?: ReadonlySet<string>;
   nestedCardDetailDismissRef?: InspectorCardDetailDismissRef;
 }) {
-  if (inspectPlayer) {
+  if (inspectPlayer && !deferCentralInspector) {
     return <section className="interaction-stage interaction-stage-inspect-only" data-local-ui-mode="INSPECT" data-local-inspect-player-id={inspectPlayer.id}>
       <div className="opponent-inspection-layer">
         <div className="opponent-inspection-backdrop" aria-hidden="true" />
@@ -2622,244 +1818,6 @@ export function InteractionStage({
       <small>{dyingHandoff.guidance}</small>
     </p>
   </section>;
-}
-
-export type DecisionPresentation = {
-  phaseLabel: string;
-  turnOwner: string;
-  actionOwner: string;
-  primaryStatus: string;
-  supportingInstruction: string;
-  isViewerRequiredActor: boolean;
-  isWaiting: boolean;
-  isResolving: boolean;
-  isDecision: boolean;
-  interaction?: {
-    stage: PresentationClientView["stage"];
-    sourceId: string | null;
-    currentParticipantId: string | null;
-    decisionActorId: string | null;
-    activeResolverId: string | null;
-    stableKind: PresentationClientView["stableKind"];
-    isLocalDecisionActor: boolean;
-    hasLocalControl: boolean;
-  };
-};
-
-type LustTargetNameOrder = { firstId: string; firstName: string; secondId: string; secondName: string };
-
-export function buildConsoleVerifiedCopies(input: {
-  room: Room;
-  decisionPresentation: DecisionPresentation;
-  clientPresentation: PresentationClientView;
-  consoleInstruction: string;
-  consoleDisplayInstruction: string;
-  controlsVisible: boolean;
-  localWaitAlreadyPublic: boolean;
-  negationWindowSubmitted: boolean;
-  localSemanticResponseGuidance: boolean;
-  activeLocalPlayTargetMessage?: string;
-  activeLocalPlayTargetSegments?: readonly VerifiedPlayerCopySegment[];
-  lustTargetOrder: LustTargetNameOrder | null;
-}) {
-  const statusText = input.localWaitAlreadyPublic ? "NO ACTION NEEDED"
-    : input.negationWindowSubmitted ? "WAITING FOR OTHERS"
-      : input.localSemanticResponseGuidance ? "YOUR RESPONSE"
-        : input.controlsVisible ? "YOUR DECISION"
-          : input.decisionPresentation.isWaiting ? input.decisionPresentation.primaryStatus : "GAME STATUS";
-  const waitingActorId = input.clientPresentation.decisionActorId
-    ?? (input.decisionPresentation.isWaiting ? input.room.currentAction?.actorId ?? input.room.actionPlayerId : null);
-  const waitingActor = waitingActorId ? input.room.players.find((player) => player.id === waitingActorId) : null;
-  const waitingActorCopy = input.decisionPresentation.isWaiting && waitingActor?.name
-    ? verifiedPlayerCopy(["WAITING FOR ", { id: waitingActor.id, name: waitingActor.name.toUpperCase() }])
-    : null;
-  const statusSegments = statusText === waitingActorCopy?.message ? waitingActorCopy.segments : undefined;
-
-  const candidates = [] as ReturnType<typeof verifiedPlayerCopy>[];
-  const borrowedSword = input.room.pendingBorrowedSword;
-  if (input.room.phase === "response" && input.room.isMyAction && borrowedSword?.stage === "choose_target") {
-    const holder = input.room.players.find((player) => player.id === borrowedSword.holderId);
-    if (holder?.name) candidates.push(verifiedPlayerCopy(["Choose who ", { id: holder.id, name: holder.name }, " must Attack."]));
-  }
-  if (input.room.phase === "response" && input.room.isMyAction && borrowedSword?.stage === "force_attack" && borrowedSword.holderId === input.room.meId) {
-    const target = input.room.players.find((player) => player.id === borrowedSword.targetId);
-    if (target?.name) candidates.push(verifiedPlayerCopy(["Play Attack on ", { id: target.id, name: target.name }, ", or give up your Weapon."]));
-  }
-  const pendingTargetCard = input.room.pendingTargetCard;
-  if (pendingTargetCard && pendingTargetCard.actorId === input.room.meId && pendingTargetCard.sourceId === input.room.meId
-    && pendingTargetCard.targetId !== input.room.meId && input.room.currentAction?.kind === "target_card"
-    && input.room.currentAction.actorId === input.room.meId && input.room.currentAction.legalActions.includes("choose_target_card")) {
-    const target = input.room.players.find((player) => player.id === pendingTargetCard.targetId);
-    if (target?.name) {
-      const operation = pendingTargetCard.cardKind === "Steal" ? "take" : "discard";
-      candidates.push(verifiedPlayerCopy(["Choose one card to ", operation, " from ", { id: target.id, name: target.name }]));
-    }
-  }
-  const currentParticipantId = input.decisionPresentation.interaction?.currentParticipantId;
-  if (input.decisionPresentation.isWaiting && input.decisionPresentation.interaction?.stage && currentParticipantId) {
-    const currentParticipant = input.room.players.find((player) => player.id === currentParticipantId);
-    if (currentParticipant?.name) {
-      const stageLabel = presentationStageLabel(input.decisionPresentation.interaction.stage);
-      candidates.push(verifiedPlayerCopy([`${stageLabel} · `, { id: currentParticipant.id, name: currentParticipant.name }]));
-    }
-  }
-  const displayInstruction = input.activeLocalPlayTargetMessage ?? input.consoleDisplayInstruction;
-  const instructionCandidate = input.activeLocalPlayTargetMessage
-    ? input.activeLocalPlayTargetSegments ? { message: input.activeLocalPlayTargetMessage, segments: input.activeLocalPlayTargetSegments } : null
-    : candidates.find((candidate) => candidate.message === input.consoleInstruction && candidate.message === displayInstruction);
-  const lustCopy = input.lustTargetOrder
-    ? verifiedPlayerCopy(["Attack order: ", { id: input.lustTargetOrder.firstId, name: input.lustTargetOrder.firstName }, " first → ",
-      { id: input.lustTargetOrder.secondId, name: input.lustTargetOrder.secondName }, " second."])
-    : null;
-
-  return {
-    statusText,
-    statusSegments,
-    displayInstruction,
-    instructionSegments: instructionCandidate?.segments,
-    lustCopy,
-  };
-}
-
-function projectedPlayerName(room: Pick<Room, "players">, playerId: string | null | undefined, fallback: string) {
-  return room.players.find((player) => player.id === playerId)?.name ?? fallback;
-}
-
-function decisionLabel(action: CurrentAction, reason: string) {
-  if (action.kind === "dying" || action.requirement === "peach") return "Play Peach";
-  if (action.kind === "target_card") return "Choose a target card";
-  if (action.kind === "borrowed_sword") return "Choose a target";
-  if (action.kind === "deck_reorder") return "Reorder the deck";
-  if (action.kind === "card_distribution") return "Assign the cards";
-  if (action.kind === "trigger") {
-    const labels = action.triggerOptions?.map((option) => option.label).filter(Boolean) ?? [];
-    return labels.length === 1 ? labels[0] : "Choose an optional ability";
-  }
-  if (action.requirement === "dodge") return "Dodge the Attack";
-  if (action.requirement === "attack") return "Play Attack";
-  if (action.requirement === "negate") return "Play Negation";
-  if (action.kind === "response") return "Choose a response";
-  return reason || "Choose an action";
-}
-
-function decisionInstruction(action: CurrentAction, reason: string) {
-  if (action.kind === "trigger") {
-    const option = action.triggerOptions?.[0];
-    if (option) {
-      if (isStauchnessConsequenceOption(option)) return "Choose a Stauchness consequence.";
-      return triggerDecisionInstruction(option.label, option.description, action.declineAction === "decline_trigger" || action.legalActions.includes("decline_trigger"));
-    }
-  }
-  return reason || "Make the required choice.";
-}
-
-function presentationStageLabel(stage: PresentationClientView["stage"]) {
-  if (!stage) return "Active interaction";
-  return stage.split("_").map((part) => part.charAt(0) + part.slice(1).toLowerCase()).join(" ");
-}
-
-function buildPresentationDecisionPresentation(
-  room: Pick<Room, "players" | "turnSeat" | "phase" | "status">,
-  view: PresentationClientView,
-): DecisionPresentation {
-  const semantic = buildPresentationDecisionStatus(view);
-  const turnOwner = projectedPlayerName(room, room.players.find((player) => player.seat === room.turnSeat)?.id, "The current player");
-  const phaseLabel = phaseName(room.phase) || "Game state";
-  const actionOwner = semantic.decisionActorId
-    ? projectedPlayerName(room, semantic.decisionActorId, "the decision actor")
-    : "the active interaction";
-  const stageLabel = presentationStageLabel(semantic.stage);
-  const currentParticipant = projectedPlayerName(room, semantic.currentParticipantId, "the current participant");
-  const isWaiting = semantic.isDecision && !semantic.isLocalDecisionActor;
-  const interaction = {
-    stage: semantic.stage,
-    sourceId: semantic.sourceId,
-    currentParticipantId: semantic.currentParticipantId,
-    decisionActorId: semantic.decisionActorId,
-    activeResolverId: semantic.activeResolverId,
-    stableKind: semantic.stableKind,
-    isLocalDecisionActor: semantic.isLocalDecisionActor,
-    hasLocalControl: semantic.hasLocalControl,
-  };
-  if (room.status === "finished") {
-    return { phaseLabel, turnOwner, actionOwner, primaryStatus: "The match has ended", supportingInstruction: "", isViewerRequiredActor: false, isWaiting: false, isResolving: false, isDecision: false, interaction };
-  }
-  if (semantic.isDecision && semantic.isLocalDecisionActor) {
-    return { phaseLabel, turnOwner, actionOwner, primaryStatus: stageLabel, supportingInstruction: `${stageLabel} · ${currentParticipant}`, isViewerRequiredActor: true, isWaiting: false, isResolving: false, isDecision: true, interaction };
-  }
-  if (isWaiting) {
-    return { phaseLabel, turnOwner, actionOwner, primaryStatus: `WAITING FOR ${actionOwner.toUpperCase()}`, supportingInstruction: `${stageLabel} · ${currentParticipant}`, isViewerRequiredActor: false, isWaiting: true, isResolving: false, isDecision: true, interaction };
-  }
-  return { phaseLabel, turnOwner, actionOwner, primaryStatus: stageLabel, supportingInstruction: stageLabel, isViewerRequiredActor: false, isWaiting: false, isResolving: false, isDecision: false, interaction };
-}
-
-/**
- * Translate the authoritative room projection into presentation copy only.
- * This deliberately does not inspect cards, heroes, or client selections to
- * decide legality; controls continue to use the projected capabilities below.
- */
-export function buildDecisionPresentation(room: Pick<Room, "players" | "meId" | "turnSeat" | "phase" | "status" | "actionPlayerId" | "actionReason" | "isMyAction" | "currentAction" | "pendingTargetCard">, presentationView?: PresentationClientView): DecisionPresentation {
-  const pendingTargetCard = room.pendingTargetCard;
-  const activeTargetCardChoice = pendingTargetCard !== undefined
-    && pendingTargetCard !== null
-    && pendingTargetCard.actorId === room.meId
-    && pendingTargetCard.sourceId === room.meId
-    && pendingTargetCard.targetId !== room.meId
-    && room.currentAction?.kind === "target_card"
-    && room.currentAction.actorId === room.meId
-    && room.currentAction.legalActions.includes("choose_target_card");
-  if (activeTargetCardChoice && pendingTargetCard) {
-    const target = projectedPlayerName(room, pendingTargetCard.targetId, "the target");
-    const operation = pendingTargetCard.cardKind === "Steal" ? "take" : "discard";
-    const guidance = `Choose one card to ${operation} from ${target}`;
-    const semantic = presentationView?.hasInteraction
-      ? buildPresentationDecisionPresentation(room, presentationView)
-      : null;
-    return {
-      phaseLabel: semantic?.phaseLabel ?? phaseName(room.phase) ?? "Response Phase",
-      turnOwner: semantic?.turnOwner ?? projectedPlayerName(room, room.players.find((player) => player.seat === room.turnSeat)?.id, "The current player"),
-      actionOwner: projectedPlayerName(room, room.currentAction.actorId, "You"),
-      primaryStatus: guidance,
-      supportingInstruction: guidance,
-      isViewerRequiredActor: true,
-      isWaiting: false,
-      isResolving: false,
-      isDecision: true,
-      interaction: semantic?.interaction,
-    };
-  }
-  // A turn action supersedes a retained public decision only when the
-  // authoritative actor has advanced beyond that decision's actor.
-  const currentTurnOwnerId = room.players.find((player) => player.seat === room.turnSeat)?.id ?? null;
-  const turnAdvancedPastInteraction = presentationView?.hasInteraction
-    && room.currentAction?.kind === "turn"
-    && currentTurnOwnerId !== presentationView.decisionActorId;
-  if (presentationView?.hasInteraction && !turnAdvancedPastInteraction) {
-    return buildPresentationDecisionPresentation(room, presentationView);
-  }
-  const turnOwner = projectedPlayerName(room, room.players.find((player) => player.seat === room.turnSeat)?.id, "The current player");
-  const action = room.currentAction;
-  const actionOwner = projectedPlayerName(room, room.actionPlayerId ?? action?.actorId, "the acting player");
-  const phaseLabel = phaseName(room.phase) || "Game state";
-  const isResolving = room.phase === "resolving" || action?.kind === "none";
-  const isDecision = Boolean(action && action.kind !== "turn" && action.kind !== "none" && action.actorId);
-  const isViewerRequiredActor = Boolean(action && room.isMyAction && isDecision);
-  const isWaiting = Boolean(isDecision && !isViewerRequiredActor);
-  const reason = action?.reason || room.actionReason || "";
-
-  if (room.status === "finished") {
-    return { phaseLabel, turnOwner, actionOwner, primaryStatus: "The match has ended", supportingInstruction: "", isViewerRequiredActor: false, isWaiting: false, isResolving: false, isDecision: false };
-  }
-  if (isResolving) {
-    return { phaseLabel, turnOwner, actionOwner, primaryStatus: "No action needed.", supportingInstruction: "Waiting for the next public update.", isViewerRequiredActor: false, isWaiting: true, isResolving: true, isDecision: false };
-  }
-  if (isDecision && isViewerRequiredActor) {
-    return { phaseLabel, turnOwner, actionOwner, primaryStatus: decisionLabel(action!, reason), supportingInstruction: decisionInstruction(action!, reason), isViewerRequiredActor: true, isWaiting: false, isResolving: false, isDecision: true };
-  }
-  if (isWaiting) {
-    return { phaseLabel, turnOwner, actionOwner, primaryStatus: `WAITING FOR ${actionOwner.toUpperCase()}`, supportingInstruction: reason || "The current decision belongs to that player.", isViewerRequiredActor: false, isWaiting: true, isResolving: false, isDecision: true };
-  }
-  return { phaseLabel, turnOwner, actionOwner, primaryStatus: `${turnOwner}'s turn`, supportingInstruction: phaseLabel, isViewerRequiredActor: false, isWaiting: false, isResolving: false, isDecision: false };
 }
 
 function pendingKind(room: Room) { return room.pending?.kind ?? null; }
@@ -2910,9 +1868,9 @@ export function Countdown({ durationMs, deadline = 0, visibleAt = 0, label = "Co
   </div>;
 }
 
-function PrivateDrawCountdown({ cards, visible, seat }: { cards: readonly Card[]; visible: boolean; seat: { kind: "response" | "harvest" | "rescue" } | null }) {
+function PrivateDrawCountdown({ cards, visible, deadline, seat }: { cards: readonly Card[]; visible: boolean; deadline: number; seat: { kind: "response" | "harvest" | "rescue" } | null }) {
   if (!visible) return null;
-  return <Countdown key={cards.map((card) => card.id).join("-")} durationMs={UI_TIMING.privateDraw} label="Cards close in" compactEvent suppressed={seat?.kind === "response" || seat?.kind === "harvest"} />;
+  return <Countdown key={cards.map((card) => card.id).join("-")} durationMs={UI_TIMING.privateDraw} deadline={deadline} label="Cards close in" compactEvent suppressed={seat?.kind === "response" || seat?.kind === "harvest"} />;
 }
 
 function TraceDownloadControl({ buttonClassName, fallbackClassName, onKeyDown }: {
@@ -3117,33 +2075,218 @@ function entourageAttackBlockMessage(proof: PresentationAttackDodgeResponse, pla
     : undefined;
 }
 
-function publicDiscardAnnouncementCandidate(input: {
-  announcement: { eventId: string; order: number; cards?: readonly { id: string }[] | null } | null;
+type PublicJourneyParkDiagnostic = Readonly<{
+  scopeKey: string;
+  result: "accepted" | "rejected";
+  reason: string;
+  ownerKind: string;
+  exactRetirementScheduled: boolean;
+  journeyReportAccepted: boolean;
+}>;
+
+type PaceDiagnosticAction = Readonly<{
+  rootEventId: string;
+  motion?: Readonly<{ type: string }> | null;
+  zoneTransition?: Readonly<{ eventId: string; claimId: string }> | null;
+}> | null;
+
+function paceBooleanAttribute(value: boolean): "true" | "false" {
+  return value ? "true" : "false";
+}
+
+function derivePaceJourneyDiagnostics(input: Readonly<{
+  scope: { roomCode: string; viewerId: string; sessionEpoch: number };
+  action: PaceDiagnosticAction;
+  pendingClaims: readonly NextOperationJourneyClaim[];
+  actionClaims: readonly NextOperationJourneyClaim[];
+  currentAction?: Readonly<{ kind: string }> | null;
+  selectedCardPresent: boolean;
+  activeEvent?: Readonly<{ id: string }> | null;
+  queuedEventIds: readonly { id: string }[];
+  cursor?: Readonly<{ id: string }> | null;
+  obligations: readonly NextOperationPresentationObligation[];
+  seenEventIds: ReadonlySet<string>;
   presentedEventIds: ReadonlySet<string>;
-  superseded: boolean;
-}) {
-  const announcement = input.announcement;
-  if (!announcement || input.presentedEventIds.has(announcement.eventId) || input.superseded) return null;
-  const materialIds = announcement.cards?.map((card) => card.id);
-  return materialIds?.length
-    ? { eventId: announcement.eventId, order: announcement.order, materialIds }
-    : { eventId: announcement.eventId, order: announcement.order };
+  route: Readonly<{ kind: string; reason?: string }> | null;
+  targetPreviewRequested: boolean;
+  opponentInspectionRequested: boolean;
+  expandedOpponentRequested: boolean;
+  inspectorDeferred: boolean;
+  groupPreviewRequested: boolean;
+  targetCardPickerModal: boolean;
+  currentJourneyHasPriority: boolean;
+  rootActionTemporarilyBlocked: boolean;
+  blockerReason: string;
+  publicDisplayEnabled: boolean;
+  parkScopeKey: string;
+  park: PublicJourneyParkDiagnostic;
+}>): Readonly<{
+  dom: Readonly<Record<string, string>>;
+  trace: Readonly<Record<string, unknown>>;
+}> {
+  const claim = input.pendingClaims[0] ?? null;
+  const ownerEventId = claim?.eventId ?? input.action?.zoneTransition?.eventId ?? null;
+  const ownerObligations = ownerEventId
+    ? input.obligations.filter((obligation) => obligation.eventId === ownerEventId)
+    : [];
+  const ownerObligationKinds = [...new Set(ownerObligations.map((obligation) => obligation.kind))];
+  const currentScopeMatches = Boolean(claim && claim.roomCode === input.scope.roomCode
+    && claim.viewerId === input.scope.viewerId && claim.sessionEpoch === input.scope.sessionEpoch);
+  const ownerRootMatchesAction = Boolean(claim && input.action?.rootEventId === claim.rootEventId);
+  const ownerEventMatchesAction = Boolean(claim && input.actionClaims.some((candidate) => candidate.eventId === claim.eventId));
+  const ownerClaimMatchesAction = Boolean(claim
+    && input.actionClaims.some((candidate) => nextOperationJourneyClaimMatches(candidate, claim)));
+  const ownerGenerationMatchesAction = Boolean(claim
+    && input.actionClaims.some((candidate) => candidate.generation === claim.generation));
+  const activeEventMatches = Boolean(claim && input.activeEvent?.id === claim.eventId);
+  const queuedEventMatches = Boolean(claim && input.queuedEventIds.some((event) => event.id === claim.eventId));
+  const cursorEventMatches = Boolean(claim && input.cursor?.id === claim.eventId);
+  const fresh = Boolean(claim);
+  const seen = Boolean(ownerEventId && input.seenEventIds.has(ownerEventId));
+  const retired = Boolean(ownerEventId && input.presentedEventIds.has(ownerEventId));
+  const routeStatus = input.route?.kind === "blocked-invalid-proof"
+    ? input.route.reason ?? input.route.kind : input.route?.kind ?? "none";
+  const inspectorRequested = input.opponentInspectionRequested || input.expandedOpponentRequested;
+  const inspectorMounted = inspectorRequested && !input.inspectorDeferred;
+  const parkIsCurrent = input.park.scopeKey === input.parkScopeKey;
+  const parkResult = parkIsCurrent ? input.park.result : "none";
+  const parkReason = parkIsCurrent ? input.park.reason : "none";
+  const parkOwnerKind = parkIsCurrent ? input.park.ownerKind : "none";
+  const exactRetirementScheduled = Boolean(parkIsCurrent && input.park.exactRetirementScheduled);
+  const journeyReportAccepted = Boolean(parkIsCurrent && input.park.journeyReportAccepted);
+
+  return {
+    dom: {
+      currentActionKind: input.currentAction?.kind ?? "none",
+      ownerMotion: input.action?.motion?.type ?? "none",
+      ownerClaimPresent: paceBooleanAttribute(Boolean(input.action?.zoneTransition)),
+      pendingJourneyCount: String(input.pendingClaims.length),
+      pendingObligationCount: String(input.obligations.length),
+      ownerObligationKinds: ownerObligationKinds.join("|") || "none",
+      ownerCurrentScope: paceBooleanAttribute(currentScopeMatches),
+      ownerRootMatch: paceBooleanAttribute(ownerRootMatchesAction),
+      ownerEventMatch: paceBooleanAttribute(ownerEventMatchesAction),
+      ownerClaimMatch: paceBooleanAttribute(ownerClaimMatchesAction),
+      ownerGenerationMatch: paceBooleanAttribute(ownerGenerationMatchesAction),
+      ownerActiveEventMatch: paceBooleanAttribute(activeEventMatches),
+      ownerQueueEventMatch: paceBooleanAttribute(queuedEventMatches),
+      ownerCursorEventMatch: paceBooleanAttribute(cursorEventMatches),
+      ownerFresh: paceBooleanAttribute(fresh),
+      ownerSeen: paceBooleanAttribute(seen),
+      ownerRetired: paceBooleanAttribute(retired || exactRetirementScheduled),
+      ownerRouteResult: routeStatus,
+      targetPreviewRequested: paceBooleanAttribute(input.targetPreviewRequested),
+      inspectorRequested: paceBooleanAttribute(inspectorRequested),
+      inspectorDeferred: paceBooleanAttribute(input.inspectorDeferred),
+      inspectorMounted: paceBooleanAttribute(inspectorMounted),
+      expandedOpponentRequested: paceBooleanAttribute(input.expandedOpponentRequested),
+      groupPreviewRequested: paceBooleanAttribute(input.groupPreviewRequested),
+      targetCardPickerModal: paceBooleanAttribute(input.targetCardPickerModal),
+      foregroundPriority: paceBooleanAttribute(input.currentJourneyHasPriority),
+      rootBlocked: paceBooleanAttribute(input.rootActionTemporarilyBlocked),
+      rootBlockReason: input.blockerReason,
+      publicDisplayEnabled: paceBooleanAttribute(input.publicDisplayEnabled),
+      eventReadPending: paceBooleanAttribute(ownerObligations.some((obligation) => obligation.kind === "event-read")),
+      journeyArrivalPending: paceBooleanAttribute(ownerObligations.some((obligation) => obligation.kind === "journey-arrival")),
+      lastParkResult: parkResult,
+      lastParkReason: parkReason,
+      lastParkOwner: parkOwnerKind,
+      lastParkRetired: paceBooleanAttribute(exactRetirementScheduled),
+      lastJourneyReportAccepted: paceBooleanAttribute(journeyReportAccepted),
+    },
+    trace: {
+      pendingJourneyClaimCount: input.pendingClaims.length,
+      pendingObligationCount: input.obligations.length,
+      pendingOwnerObligationKinds: ownerObligationKinds,
+      selectedActionKind: input.currentAction?.kind ?? "none",
+      selectedCardPresent: input.selectedCardPresent,
+      motion: input.action?.motion?.type ?? "none",
+      claimPresent: Boolean(input.action?.zoneTransition),
+      currentScopeMatches,
+      ownerRootMatchesAction,
+      ownerEventMatchesAction,
+      ownerClaimMatchesAction,
+      ownerGenerationMatchesAction,
+      activeEventMatches,
+      queuedEventMatches,
+      cursorEventMatches,
+      fresh,
+      seen,
+      retired,
+      routeStatus,
+      targetPreviewRequested: input.targetPreviewRequested,
+      inspectorRequested,
+      inspectorDeferred: input.inspectorDeferred,
+      inspectorMounted,
+      expandedOpponentRequested: input.expandedOpponentRequested,
+      groupPreviewRequested: input.groupPreviewRequested,
+      targetCardPickerModal: input.targetCardPickerModal,
+      currentJourneyHasPriority: input.currentJourneyHasPriority,
+      rootActionTemporarilyBlocked: input.rootActionTemporarilyBlocked,
+      blockerReason: input.blockerReason,
+      publicDisplayEnabled: input.publicDisplayEnabled,
+      lastParkResult: parkResult,
+      lastParkReason: parkReason,
+      lastParkOwner: parkOwnerKind,
+      exactRetirementScheduled,
+      journeyReportAccepted,
+    },
+  };
 }
 
-function publicCardDisplayDiscardH4Context(settlement: {
-  eventId: string;
-  cards?: readonly { id: string }[] | null;
-} | null | undefined) {
-  return settlement ? {
-    discardEventId: settlement.eventId,
-    discardMaterialIds: settlement.cards?.map((card) => card.id),
-  } : {};
-}
-
-export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, presentationView, busy, busyAction = null, error, onAction, onRefreshRoom, onLeave, onPublicCounterReadVisible, onSwitchTestViewer = async () => undefined }: { room: Room; roomSessionStore?: RoomSessionStore<Room>; presentationView?: PresentationClientView; busy: boolean; busyAction?: string | null; error: string; onAction: (action: GameplayAction, extra?: Record<string, unknown>) => Promise<boolean>; onRefreshRoom: () => Promise<Room | false>; onLeave: () => void; onPublicCounterReadVisible: (identity: string, durationMs?: number, renew?: boolean) => void; onSwitchTestViewer?: (playerId: string) => Promise<void> }) {
-  const [fallbackRoomSessionStore] = useState(() => new RoomSessionStore<Room>());
-  const roomSessionStore = providedRoomSessionStore ?? fallbackRoomSessionStore;
+export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentationView, busy, busyAction = null, error, onAction, onRefreshRoom, onLeave, onPublicCounterReadVisible, onSwitchTestViewer = async () => undefined }: { room: Room; roomSessionStore: RoomSessionStore<Room>; sessionEpoch?: number; presentationView?: PresentationClientView; busy: boolean; busyAction?: string | null; error: string; onAction: (action: GameplayAction, extra?: Record<string, unknown>) => Promise<boolean>; onRefreshRoom: () => Promise<Room | false>; onLeave: () => void; onPublicCounterReadVisible: (identity: string, durationMs?: number, renew?: boolean) => void; onSwitchTestViewer?: (playerId: string) => Promise<void> }) {
   const currentDecision = useRoomSessionSelector(roomSessionStore, selectRoomSessionDecision, sameRoomSessionDecision);
+  const nextOperationCommitExpectation: NextOperationCommitExpectation = {
+    scope: { roomCode: room.code, viewerId: room.meId, sessionEpoch },
+    actionRevision: room.actionRevision ?? "",
+    currentActionKey: currentActionViewKey(room.currentAction),
+  };
+  const nextOperationGateRuntimeRef = useRef<{
+    expectation: NextOperationCommitExpectation;
+    networkBusy: boolean;
+    obligations: readonly NextOperationPresentationObligation[];
+    renderedTimelineIds: ReadonlySet<string>;
+    presentedEventIds: ReadonlySet<string>;
+    committedH4EventIds: ReadonlySet<string>;
+  } | null>(null);
+  const nextOperationGateReaderRef = useRef<(action: NextOperationCommitAction, expected: NextOperationCommitExpectation) => NextOperationCommitGate>(
+    () => ({ allowed: false, reason: "session-scope-stale", pendingObligationCount: 0 }),
+  );
+  const nextOperationCommitInFlightRef = useRef(false);
+  const currentNextOperationJourneyClaimsRef = useRef<NextOperationJourneyClaim[]>([]);
+  const publicCardJourneyActivationRef = useRef({ identity: "", generation: 0 });
+  const completedPublicJourneyParkClaimsRef = useRef({ scopeKey: "", claimKeys: new Set<string>() });
+  const [publicJourneyParkDiagnostic, setPublicJourneyParkDiagnostic] = useState<PublicJourneyParkDiagnostic>(
+    { scopeKey: "", result: "rejected", reason: "not-yet-reported", ownerKind: "none", exactRetirementScheduled: false, journeyReportAccepted: false },
+  );
+  const [nextOperationJourneyReports, setNextOperationJourneyReports] = useState<NextOperationJourneyReportRecord[]>([]);
+  const runNextOperationCommit = useCallback(async (
+    action: NextOperationCommitAction,
+    expected: NextOperationCommitExpectation,
+    commit: () => boolean | Promise<boolean>,
+  ) => {
+    let claimed = false;
+    const result = await commitNextOperationIfReady(() => {
+      const current = nextOperationGateReaderRef.current(action, expected);
+      if (!current.allowed) return current;
+      if (nextOperationCommitInFlightRef.current) {
+        return { allowed: false, reason: "gameplay-request-busy", pendingObligationCount: current.pendingObligationCount };
+      }
+      nextOperationCommitInFlightRef.current = true;
+      claimed = true;
+      return current;
+    }, async () => {
+      try { return await commit(); }
+      finally { if (claimed) nextOperationCommitInFlightRef.current = false; }
+    });
+    if (!result.committed && isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("next-operation-commit", {
+      result: "blocked",
+      action,
+      reason: result.gate.reason,
+      pendingObligationCount: result.gate.pendingObligationCount,
+    });
+    return result;
+  }, []);
   const endTurnConfirmationScope = currentDecision ? endTurnConfirmationScopeFor(currentDecision) : "";
   const endTurnConfirmation = useEndTurnConfirmation(endTurnConfirmationScope);
   const endTurnConfirmationIdentity = endTurnConfirmation.identity;
@@ -3414,25 +2557,40 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
   const automaticResponseTimeout = useRef("");
   const automaticRescueSkip = useRef("");
   const [turnNotice, setTurnNotice] = useState(""); const onActionRef = useRef(onAction);
-  const [privateDrawPresentation, setPrivateDrawPresentation] = useState<PrivateDrawPresentationState>({ playerId: room.meId, cards: [], transferIds: [], normalDraw: null });
+  const [privateDrawPresentation, setPrivateDrawPresentation] = useState<PrivateDrawPresentationState>({ playerId: room.meId, normalDraw: null });
   const normalDrawPresentation = privateDrawPresentation.normalDraw;
   const [privateStealViewerSwitchPending, setPrivateStealViewerSwitchPending] = useState(false);
   const activePrivateStealParticipantResult = room.privateStealParticipantResult?.viewerId === room.meId
     ? room.privateStealParticipantResult
     : null;
   const privateStealTransferId = activePrivateStealParticipantResult?.role === "TAKER" ? activePrivateStealParticipantResult.transferId : null;
-  const privateDrawCards = useMemo(() => privateStealViewerSwitchPending || privateDrawPresentation.playerId !== room.meId
-    ? []
-    : privateDrawPresentation.cards.filter((card) => !(activePrivateStealParticipantResult?.role === "TAKER" && card.id === activePrivateStealParticipantResult.physicalCardId)),
-  [activePrivateStealParticipantResult, privateDrawPresentation, privateStealViewerSwitchPending, room.meId]);
   const privateHandEvents = useMemo(() => privateHandTimelineEvents(room.timeline).filter((event) => !privateStealTransferId || event.id !== privateStealTransferId), [privateStealTransferId, room.timeline]);
-  const knownHandCards = useRef<ReturnType<typeof baselineHand> | null>(null);
-  if (!knownHandCards.current) {
-    knownHandCards.current = baselineHand(room.meId, room.myHand, privateHandEvents, {
+  const knownHandCards = useRef<{ roomCode: string; baseline: ReturnType<typeof baselineHand> } | null>(null);
+  if (!knownHandCards.current || knownHandCards.current.roomCode !== room.code) {
+    knownHandCards.current = { roomCode: room.code, baseline: baselineHand(room.meId, room.myHand, privateHandEvents, {
       now: room.serverNow ?? Date.now(),
       seenTransferIds: readSeenPrivateHandTransfers(room.code, room.meId),
-    });
+    }) };
   }
+  const {
+    arrivals: privateHandArrivalReceipts,
+    admit: admitPrivateHandArrivalReceipts,
+    markVisible: markPrivateHandArrivalVisible,
+    retireTransfers: retirePrivateHandArrivalTransfers,
+  } = usePrivateHandArrivals({
+    roomCode: room.code,
+    viewerId: room.meId,
+    hand: room.myHand,
+    holdMs: UI_TIMING.privateDraw,
+    onRetire: rememberPrivateHandTransfers,
+  });
+  const privateDrawArrivals = useMemo(() => privateHandArrivalReceipts.filter((receipt) =>
+    !(activePrivateStealParticipantResult?.role === "TAKER" && receipt.cardId === activePrivateStealParticipantResult.physicalCardId)),
+  [activePrivateStealParticipantResult, privateHandArrivalReceipts]);
+  const privateDrawCards = useMemo(() => privateStealViewerSwitchPending || privateDrawPresentation.playerId !== room.meId
+    ? []
+    : privateDrawArrivals.map((receipt) => receipt.card),
+  [privateDrawArrivals, privateDrawPresentation.playerId, privateStealViewerSwitchPending, room.meId]);
   const [eventQueue, setEventQueue] = useState<GameEvent[]>([]); const [activeEvent, setActiveEvent] = useState<GameEvent | null>(null); const seenEvents = useRef(new Set((room.timeline ?? []).map((event) => event.id)));
   const [queuedPublicH4Facts, setQueuedPublicH4Facts] = useState<Map<string, PublicPresentationEvent>>(() => new Map());
   const queuedPublicH4RoomCode = useRef(room.code);
@@ -3440,27 +2598,28 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
   const pendingGroupSettlementEventIds = useRef(new Set<string>());
   const seenDiaoChanNoticeEventIds = useRef(new Set((room.presentationSnapshot?.diaoChanSkillNotices ?? []).map((notice) => notice.eventId)));
   const [activeSkillEffectSettlement, setActiveSkillEffectSettlement] = useState<{ eventId: string; exiting: boolean } | null>(null);
-  const [activeDismantleSettlement, setActiveDismantleSettlement] = useState<{
-    eventId: string;
-    roomCode: string;
-    rootEventId: string;
-    actionRevision: string | null;
-    turnSeat: number;
-    sourceSeat: number;
-    publicSequence: number;
-    exiting: boolean;
-    journeySettled: boolean;
-    h4VisibleSinceMs: number | null;
-  } | null>(null);
-  const retiredDismantleSettlementIds = useRef(new Set<string>());
-  const [activeStealSettlement, setActiveStealSettlement] = useState<ActiveCardAcquisitionSettlementState | null>(null);
-  const [activeAttackHitSettlement, setActiveAttackHitSettlement] = useState<{ eventId: string; exiting: boolean; firstRenderedAt: number | null; lifecycle: AttackHitSettlementHoldIdentity } | null>(null);
-  const [activeGroupSettlement, setActiveGroupSettlement] = useState<{ eventId: string; exiting: boolean } | null>(null);
-  const [activeBumperHarvestSettlement, setActiveBumperHarvestSettlement] = useState<{ eventId: string; exiting: boolean } | null>(null);
-  const [activeAttackDodgeSettlement, setActiveAttackDodgeSettlement] = useState<ActiveAttackDodgeSettlement | null>(null);
-  const attackDodgeSettlementCapturedEventIds = useRef(new Set<string>());
-  const [attackDodgeSettlementCapturedEventIdsSnapshot, setAttackDodgeSettlementCapturedEventIdsSnapshot] = useState<ReadonlySet<string>>(() => new Set());
-  const attackDodgeSettlementRetirementLoggedEventIds = useRef(new Set<string>());
+  const {
+    activeDismantleSettlement,
+    setActiveDismantleSettlement,
+    retiredDismantleSettlementIds,
+    activeStealSettlement,
+    setActiveStealSettlement,
+    setActiveDismantleSettlementRef,
+    setActiveStealSettlementRef,
+  } = useTargetCardSettlementState();
+  const [activeAttackHitSettlement, setActiveAttackHitSettlement] = useAttackHitSettlementState();
+  const [activeGroupSettlement, setActiveGroupSettlement] = useGroupSettlementState();
+  const setActiveGroupSettlementRef = useRef(setActiveGroupSettlement);
+  const [activeBumperHarvestSettlement, setActiveBumperHarvestSettlement] = useHarvestSettlementState();
+  const setActiveBumperHarvestSettlementRef = useRef(setActiveBumperHarvestSettlement);
+  const {
+    activeAttackDodgeSettlement,
+    setActiveAttackDodgeSettlement,
+    attackDodgeSettlementCapturedEventIds,
+    attackDodgeSettlementCapturedEventIdsSnapshot,
+    setAttackDodgeSettlementCapturedEventIdsSnapshot,
+    attackDodgeSettlementRetirementLoggedEventIds,
+  } = useAttackDodgeSettlementState();
   const retiredAttackDodgeComposition = useRef<RetiredAttackDodgeComposition>({ roomCode: room.code, eventIds: new Set(), cardIds: new Set() });
   const publishRetiredAttackDodgeComposition = useCallback((composition: RetiredAttackDodgeComposition) => {
     retiredAttackDodgeComposition.current = composition;
@@ -3484,7 +2643,7 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     retired.cardIds.forEach((cardId) => prior.cardIds.add(cardId));
     publishRetiredAttackDodgeComposition(prior);
   }, [publishRetiredAttackDodgeComposition]);
-  const [activePublicNegationRead, setActivePublicNegationRead] = useState<ActivePublicNegationRead | null>(null);
+  const [activePublicNegationRead, setActivePublicNegationReadRef] = useNegationReadState();
   // Events already present when the screen mounts have no new animation to
   // wait for. New event IDs enter this set only after their presentation ends.
   const [presentedEventIds, setPresentedEventIds] = useState<Set<string>>(() => new Set((room.timeline ?? []).map((event) => event.id)));
@@ -4102,7 +3261,8 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
   // A server-authorized response and ordinary turn action must not inherit
   // decorative presentation busy state. Network `busy` still blocks duplicate
   // submissions, and special skill/response readiness stays independently gated.
-  const activeSkillSelectionBusy = Boolean(presentationBusy && !activeSkillTargetMode && !sharedNegationWindow && !responseDecisionReady);
+  const activeSkillSelectionBusy = Boolean(presentationBusy && room.currentAction?.kind !== "turn"
+    && !activeSkillTargetMode && !sharedNegationWindow && !responseDecisionReady);
   // CurrentAction owns whether this local card may be played. The helper only
   // mirrors the already-public scope rule for a selected, legal group card.
   const groupScopePreview = buildGroupScopePreview({
@@ -4843,8 +4003,8 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     canUseLongdanInResponse,
     clearResponseProvider,
   };
-  const wushengButtonDisabled = busy || wushengMode === null && (!canUseWushengInPlay && !(responseDecisionReady && canUseWushengInResponse) || canUseWushengInPlay && presentationBusy);
-  const longdanButtonDisabled = busy || longdanMode === null && (!canUseLongdanInPlay && !(responseDecisionReady && canUseLongdanInResponse) || canUseLongdanInPlay && presentationBusy);
+  const wushengButtonDisabled = busy || wushengMode === null && !canUseWushengInPlay && !(responseDecisionReady && canUseWushengInResponse);
+  const longdanButtonDisabled = busy || longdanMode === null && !canUseLongdanInPlay && !(responseDecisionReady && canUseLongdanInResponse);
   const heroSkillButtons: HeroSkillButtonModel[] = (localHero?.skills ?? []).map((skill) => {
     if (me?.hero === "zhuge-liang" && skill.name === "Stargazing" && privateDeckReorder) return {
       name: skill.name,
@@ -4927,6 +4087,9 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
             }
           }
           setSerpentSelected([]); setSelected(""); setTargetIds([]); setTriggerSelectedKeys([]);
+        } else if (room.currentAction?.kind === "turn") {
+          void runNextOperationCommit("trigger", nextOperationCommitExpectation,
+            () => onAction("trigger", { providerId: option.effectId }));
         } else void onAction("trigger", { providerId: option.effectId });
       } : undefined,
     };
@@ -5111,6 +4274,11 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
   const visiblePrivateDrawCards = normalDrawView.cards;
   const privateDrawVisible = normalDrawView.stageVisible;
   const normalDrawStageEventIdValue = normalDrawStageEventId(normalDrawVisible, normalDrawPresentation);
+  const privateDrawDeadline = normalDrawVisible
+    ? normalDrawPresentation?.visibleSinceMs !== null && normalDrawPresentation?.visibleSinceMs !== undefined
+      ? normalDrawPresentation.visibleSinceMs + UI_TIMING.privateDraw
+      : normalDrawPresentation?.expiresAtWallMs ?? Date.now()
+    : privateDrawArrivals.length ? Math.min(...privateDrawArrivals.map((receipt) => receipt.releaseAtWallMs)) : Date.now();
   const publicResponseWindow = room.phase === "response" && responseDeadline > 0 && (room.currentAction?.kind === "response" || responseDecisionReady && Boolean(room.actionPlayerId));
   const seatCountdown = publicResponseWindow ? { kind: "response" as const, key: `response-${responseDeadline}`, durationMs: 0, deadline: responseDeadline, label: "Response Time" }
     : room.pendingHarvest?.countdownUntil ? { kind: "harvest" as const, playerId: room.pendingHarvest.actorId, key: `harvest-${room.pendingHarvest.actorId}-${room.pendingHarvest.countdownUntil}`, durationMs: 0, deadline: room.pendingHarvest.countdownUntil, label: room.pendingHarvest.complete ? "Closing" : "Choosing" }
@@ -5118,7 +4286,7 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     : null;
   // Keep the private presentation clock mounted while a real response or
   // Harvest deadline owns the one visible countdown; never restart its clock.
-  const privateDrawTimer = <PrivateDrawCountdown cards={visiblePrivateDrawCards} visible={privateDrawVisible} seat={seatCountdown} />;
+  const privateDrawTimer = <PrivateDrawCountdown cards={visiblePrivateDrawCards} visible={privateDrawVisible} deadline={privateDrawDeadline} seat={seatCountdown} />;
   const harvestEventTimer = seatCountdown?.kind === "harvest"
     ? <Countdown key={seatCountdown.key} durationMs={seatCountdown.durationMs} deadline={seatCountdown.deadline} label={seatCountdown.label} compactEvent />
     : null;
@@ -5131,14 +4299,18 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
       setPrivateDrawPresentation((current) => withNormalDrawPresentation(current, null));
     }
     const seenTransferIds = readSeenPrivateHandTransfers(room.code, room.meId);
-    const result = updatePrivateHand(knownHandCards.current ?? baselineHand(room.meId, [], []), room.meId, room.myHand, privateHandEvents, {
+    const previousHandBaseline = knownHandCards.current?.roomCode === room.code
+      ? knownHandCards.current.baseline
+      : baselineHand(room.meId, [], []);
+    const result = updatePrivateHand(previousHandBaseline, room.meId, room.myHand, privateHandEvents, {
       now: room.serverNow ?? Date.now(),
       seenTransferIds,
     });
-    knownHandCards.current = result.baseline;
+    knownHandCards.current = { roomCode: room.code, baseline: result.baseline };
     if (result.switched) {
       rememberPrivateHandTransfers(room.code, room.meId, result.ignoredTransferIds);
-      setPrivateDrawPresentation({ playerId: room.meId, cards: result.drawn, transferIds: result.presentedTransferIds, normalDraw: null });
+      admitPrivateHandArrivalReceipts(result.presentedTransfers, result.drawn, room.serverNow ?? Date.now());
+      setPrivateDrawPresentation({ playerId: room.meId, normalDraw: null });
       cardInfoReturnFocusRef.current = null;
       setInfoCard(null); setInfoCardSourceIdentity(null); setTriggerSelectedKeys([]);
       return;
@@ -5153,12 +4325,10 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
         ...(room.presentationSnapshot?.retainedPublicEventFacts ?? []),
       ],
     });
-    const rootLinkedNormalTransferIds = new Set(result.presentedTransfers.filter((transfer) =>
-      transfer.sourceZone === "deck" && !transfer.initialDeal && typeof transfer.rootEventId === "string" && transfer.rootEventId)
-      .map((transfer) => transfer.transferId));
+    const rootLinkedNormalTransferIds = new Set(normalDrawCandidateTransferIds(result.presentedTransfers, room.timeline, room.meId));
     const pairedNormalTransferIds = new Set(normalDrawBatch?.transferIds ?? []);
     const unpairedNormalTransferIds = [...rootLinkedNormalTransferIds].filter((transferId) => !pairedNormalTransferIds.has(transferId));
-    if (unpairedNormalTransferIds.length) rememberPrivateHandTransfers(room.code, room.meId, unpairedNormalTransferIds);
+    if (unpairedNormalTransferIds.length) retirePrivateHandArrivalTransfers(unpairedNormalTransferIds);
     if (normalDrawBatch) {
       if (normalDrawPresentation && normalDrawPresentation.eventId !== normalDrawBatch.eventId) {
         rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds);
@@ -5179,22 +4349,11 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
         }));
     }
     const nonNormalTransferIds = new Set([...pairedNormalTransferIds, ...rootLinkedNormalTransferIds]);
-    const genericDrawn = result.drawn.filter((card) => !result.presentedTransfers.some((transfer) =>
-      nonNormalTransferIds.has(transfer.transferId) && transfer.cardId === card.id));
-    const genericTransferIds = result.presentedTransferIds.filter((transferId) => !nonNormalTransferIds.has(transferId));
-    if (genericDrawn.length) {
-      setPrivateDrawPresentation((current) => {
-        const existing = current.playerId === room.meId ? current.cards : [];
-        const byId = new Map([...existing, ...genericDrawn].map((card) => [card.id, card]));
-        return {
-          playerId: room.meId,
-          cards: [...byId.values()],
-          transferIds: [...new Set([...(current.playerId === room.meId ? current.transferIds : []), ...genericTransferIds])],
-          normalDraw: current.normalDraw,
-        };
-      });
-    }
-  }, [room.code, room.meId, room.myHand, room.serverNow, room.timeline, room.presentationSnapshot?.publicEventFacts, room.presentationSnapshot?.retainedPublicEventFacts, privateHandEvents, normalDrawPresentation]);
+    const genericTransfers = result.presentedTransfers.filter((transfer) => !nonNormalTransferIds.has(transfer.transferId));
+    const genericCardIds = new Set(genericTransfers.map((transfer) => transfer.cardId));
+    const genericDrawn = result.drawn.filter((card) => genericCardIds.has(card.id));
+    if (genericDrawn.length) admitPrivateHandArrivalReceipts(genericTransfers, genericDrawn, room.serverNow ?? Date.now());
+  }, [room.code, room.meId, room.myHand, room.serverNow, room.timeline, room.presentationSnapshot?.publicEventFacts, room.presentationSnapshot?.retainedPublicEventFacts, privateHandEvents, normalDrawPresentation, admitPrivateHandArrivalReceipts, retirePrivateHandArrivalTransfers]);
   useEffect(() => {
     if (queuedPublicH4RoomCode.current !== room.code) {
       queuedPublicH4RoomCode.current = room.code;
@@ -5349,7 +4508,7 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     }
     if (freshGroupSettlements.length === 1) {
       pendingGroupSettlementEventIds.current.delete(freshGroupSettlements[0].eventId);
-      setActiveGroupSettlement({ eventId: freshGroupSettlements[0].eventId, exiting: false });
+      setActiveGroupSettlementRef.current({ eventId: freshGroupSettlements[0].eventId, exiting: false });
     }
     const freshBumperHarvestSettlements = fresh.flatMap((event) => {
       if (event.type !== "message") return [];
@@ -5364,7 +4523,7 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
         ? [proof]
         : [];
     });
-    if (freshBumperHarvestSettlements.length === 1) setActiveBumperHarvestSettlement({ eventId: freshBumperHarvestSettlements[0].eventId, exiting: false });
+    if (freshBumperHarvestSettlements.length === 1) setActiveBumperHarvestSettlementRef.current({ eventId: freshBumperHarvestSettlements[0].eventId, exiting: false });
     const projectedDiaoChanNotices = room.presentationSnapshot?.diaoChanSkillNotices ?? [];
     const queuedNotices = room.timeline.flatMap((event) => {
       if (event.type !== "message" || !event.id.trim()
@@ -5562,29 +4721,79 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
   }, [activeEvent, eventQueue, presentedEventIds]);
   useEffect(() => { const resolutionPending = room.phase === "response" || room.phase === "dying" || room.phase === "resolving"; if (optimisticPlay || activeEvent || eventQueue.length || hasUnseenPresentations || resolutionPending || selfTargetWindowClosing || !selfTargetWindowEvents.length) return; const timer = setTimeout(() => setSelfTargetWindowClosing(true), 0); return () => clearTimeout(timer); }, [optimisticPlay, activeEvent, eventQueue.length, hasUnseenPresentations, room.phase, selfTargetWindowClosing, selfTargetWindowEvents.length]);
   useEffect(() => { if (!selfTargetWindowClosing) return; const closingRevision = selfTargetWindowRevision.current; const timer = setTimeout(() => { if (selfTargetWindowRevision.current !== closingRevision) { setSelfTargetWindowClosing(false); return; } setSelfTargetWindowEvents([]); setSelfTargetWindowStartId(""); setSelfTargetWindowClosing(false); }, UI_TIMING.selfTargetWindowClose); return () => clearTimeout(timer); }, [selfTargetWindowClosing]);
+  useLayoutEffect(() => {
+    if (normalDrawVisible || !privateDrawVisible || privateDrawArrivals.length === 0 || activeEvent || eventQueue.length > 0) return;
+    const unobservedArrivals = privateDrawArrivals.filter((receipt) => receipt.visibleSinceWallMs === null);
+    if (unobservedArrivals.length === 0 || typeof window.requestAnimationFrame !== "function") return;
+    let frame = 0;
+    let frames = 0;
+    let cancelled = false;
+    const observeVisibleArrivalCards = () => {
+      if (cancelled) return;
+      frames += 1;
+      const stage = Array.from(document.querySelectorAll<HTMLElement>("[data-private-hand-arrival-stage]"))
+        .find((element) => element.dataset.privateHandArrivalRoomCode === room.code
+          && element.dataset.privateHandArrivalViewerId === room.meId) ?? null;
+      const stageStyle = stage ? window.getComputedStyle(stage) : null;
+      const stageVisible = Boolean(stage && stage.isConnected && stage.getClientRects().length > 0
+        && stageStyle?.display !== "none" && stageStyle?.visibility !== "hidden" && Number(stageStyle?.opacity ?? 1) > 0.01);
+      if (stageVisible && stage) {
+        const faces = [...stage.querySelectorAll<HTMLElement>(".private-draw-row > .played-card")];
+        if (faces.length !== privateDrawArrivals.length) {
+          if (frames < 120) frame = window.requestAnimationFrame(observeVisibleArrivalCards);
+          return;
+        }
+        for (const receipt of unobservedArrivals) {
+          const face = faces[privateDrawArrivals.findIndex((candidate) => candidate.transferId === receipt.transferId
+            && candidate.cardId === receipt.cardId)];
+          if (!face) continue;
+          const faceStyle = window.getComputedStyle(face);
+          const faceRect = face.getBoundingClientRect();
+          const rowRect = face.parentElement?.getBoundingClientRect();
+          const visibleLeft = Math.max(0, faceRect.left, rowRect?.left ?? faceRect.left);
+          const visibleTop = Math.max(0, faceRect.top, rowRect?.top ?? faceRect.top);
+          const visibleRight = Math.min(window.innerWidth, faceRect.right, rowRect?.right ?? faceRect.right);
+          const visibleBottom = Math.min(window.innerHeight, faceRect.bottom, rowRect?.bottom ?? faceRect.bottom);
+          const faceVisible = face.getClientRects().length > 0 && faceStyle.visibility !== "hidden"
+            && faceStyle.display !== "none" && Number(faceStyle.opacity) > 0.01
+            && visibleRight > visibleLeft && visibleBottom > visibleTop;
+          if (faceVisible) markPrivateHandArrivalVisible(receipt.transferId, receipt.cardId);
+        }
+      }
+      if (frames < 120) frame = window.requestAnimationFrame(observeVisibleArrivalCards);
+    };
+    frame = window.requestAnimationFrame(observeVisibleArrivalCards);
+    return () => {
+      cancelled = true;
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, [activeEvent, eventQueue.length, normalDrawVisible, privateDrawArrivals, privateDrawVisible, markPrivateHandArrivalVisible, room.code, room.meId]);
   useEffect(() => {
     let frame = 0;
     let normalDrawTimer: ReturnType<typeof setTimeout> | null = null;
-    let genericDrawTimer: ReturnType<typeof setTimeout> | null = null;
     let cancelled = false;
-    if (privateDrawCards.length && !activeEvent && eventQueue.length === 0) {
-      genericDrawTimer = setTimeout(() => setPrivateDrawPresentation((current) => current.playerId === room.meId
-        ? { ...current, cards: [], transferIds: [] }
-        : current), UI_TIMING.privateDraw);
-    }
+    let reconcileNormalDrawExpiry = () => {};
     const cleanup = () => {
       cancelled = true;
       if (frame && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(frame);
       if (normalDrawTimer) clearTimeout(normalDrawTimer);
-      if (genericDrawTimer) clearTimeout(genericDrawTimer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", reconcileNormalDrawExpiry);
+      if (typeof window !== "undefined") window.removeEventListener("focus", reconcileNormalDrawExpiry);
     };
     if (!normalDrawPresentation) return cleanup;
     const retire = () => {
       rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds);
       setPrivateDrawPresentation((state) => withNormalDrawPresentation(state, (currentState) => currentState === normalDrawPresentation ? null : currentState));
     };
+    const deadline = normalDrawPresentation.visibleSinceMs !== null
+      ? normalDrawPresentation.visibleSinceMs + UI_TIMING.privateDraw
+      : normalDrawPresentation.expiresAtWallMs;
+    reconcileNormalDrawExpiry = () => {
+      if (Date.now() >= deadline) retire();
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", reconcileNormalDrawExpiry);
+    if (typeof window !== "undefined") window.addEventListener("focus", reconcileNormalDrawExpiry);
     if (normalDrawPresentation.visibleSinceMs !== null) {
-      rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds);
       const remaining = UI_TIMING.privateDraw - (Date.now() - normalDrawPresentation.visibleSinceMs);
       if (remaining <= 0) {
         retire();
@@ -5616,7 +4825,7 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
         });
       if (stage && stage.isConnected && stage.getClientRects().length > 0
         && stageStyle?.display !== "none" && stageStyle?.visibility !== "hidden" && allFacesVisible) {
-        setPrivateDrawPresentation((state) => withNormalDrawPresentation(state, (currentState) => currentState?.eventId === eventId
+        setPrivateDrawPresentation((state) => withNormalDrawPresentation(state, (currentState) => currentState === normalDrawPresentation
           && currentState.visibleSinceMs === null
           ? { ...currentState, visibleSinceMs: Date.now() }
           : currentState));
@@ -5626,11 +4835,11 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     };
     frame = window.requestAnimationFrame(observeVisibleCardFace);
     return cleanup;
-  }, [privateDrawCards, room.meId, activeEvent, eventQueue.length, normalDrawPresentation, normalDrawVisible, room.serverNow]);
+  }, [activeEvent, eventQueue.length, normalDrawPresentation, normalDrawVisible]);
   useEffect(() => {
-    if (!privateDrawVisible || !privateDrawPresentation.transferIds.length) return;
-    rememberPrivateHandTransfers(room.code, room.meId, privateDrawPresentation.transferIds);
-  }, [privateDrawVisible, privateDrawPresentation.transferIds, room.code, room.meId]);
+    if (!normalDrawVisible || !normalDrawPresentation?.transferIds.length) return;
+    rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds);
+  }, [normalDrawPresentation, normalDrawVisible]);
   useEffect(() => {
     if (infoCardSourceAvailable) return;
     const timer = window.setTimeout(() => closeCardDetails(false), 0);
@@ -5698,15 +4907,17 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     if (!attackTargetsValid || !displayTarget) return;
     const optimisticEvent: CardGroupEvent = { id: `optimistic-serpent-${materials.map((item) => item.id).join("-")}`, type: "cards", player: me.name, target: displayTarget, cards: materials, action: "play" };
     const presentImmediately = !optimisticPlay && !activeEvent && eventQueue.length === 0;
-    if (presentImmediately) {
-      selfTargetWindowRevision.current += 1;
-      materials.forEach((item) => optimisticallyPresentedCards.current.add(item.id));
-      setSelfTargetWindowClosing(false); setSelfTargetWindowEvents((events) => appendUniqueEvents(events, [optimisticEvent])); setOptimisticPlay(optimisticEvent);
-    }
     const action = "serpent_spear_attack";
-    setSerpentMode(false); setSerpentSelected([]); setSelected(""); setTargetIds([]);
-    const accepted = await submitWithLocalTargetPreview(() => onAction(action, { cardIds: materials.map((item) => item.id), targetId: target }));
-    if (!accepted && presentImmediately) {
+    const result = await runNextOperationCommit(action, nextOperationCommitExpectation, async () => {
+      if (presentImmediately) {
+        selfTargetWindowRevision.current += 1;
+        materials.forEach((item) => optimisticallyPresentedCards.current.add(item.id));
+        setSelfTargetWindowClosing(false); setSelfTargetWindowEvents((events) => appendUniqueEvents(events, [optimisticEvent])); setOptimisticPlay(optimisticEvent);
+      }
+      setSerpentMode(false); setSerpentSelected([]); setSelected(""); setTargetIds([]);
+      return submitWithLocalTargetPreview(() => onAction(action, { cardIds: materials.map((item) => item.id), targetId: target }));
+    });
+    if (result.committed && !result.value && presentImmediately) {
       materials.forEach((item) => optimisticallyPresentedCards.current.delete(item.id));
       setOptimisticPlay(null); setSelfTargetWindowEvents((events) => events.filter((event) => event.id !== optimisticEvent.id));
     }
@@ -5737,21 +4948,23 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     };
     const serverCommittedEquipmentJourney = Boolean(definition.equipmentSlot && !selectedCanPlayAsAttack);
     const presentImmediately = !serverCommittedEquipmentJourney && !optimisticPlay && !activeEvent && eventQueue.length === 0;
-    if (presentImmediately) {
-      selfTargetWindowRevision.current += 1;
-      optimisticallyPresentedCards.current.add(playedCard.id);
-      setSelfTargetWindowClosing(false);
-      setSelfTargetWindowEvents(retainsAtPlayer(optimisticEvent) ? [optimisticEvent] : []);
-      setOptimisticPlay(optimisticEvent);
-    }
-    setSelected("");
-    setTargetIds([]);
-    const accepted = await submitWithLocalTargetPreview(() => onAction("play_card", {
-      cardId: playedCard.id,
-      ...(selectedCanPlayAsAttack ? { playAs: "attack" } : {}),
-      ...(needsTarget ? { targetId: target, ...(halberdAttack ? { targetIds } : {}) } : {}),
-    }));
-    if (!accepted) {
+    const result = await runNextOperationCommit("play_card", nextOperationCommitExpectation, async () => {
+      if (presentImmediately) {
+        selfTargetWindowRevision.current += 1;
+        optimisticallyPresentedCards.current.add(playedCard.id);
+        setSelfTargetWindowClosing(false);
+        setSelfTargetWindowEvents(retainsAtPlayer(optimisticEvent) ? [optimisticEvent] : []);
+        setOptimisticPlay(optimisticEvent);
+      }
+      setSelected("");
+      setTargetIds([]);
+      return submitWithLocalTargetPreview(() => onAction("play_card", {
+        cardId: playedCard.id,
+        ...(selectedCanPlayAsAttack ? { playAs: "attack" } : {}),
+        ...(needsTarget ? { targetId: target, ...(halberdAttack ? { targetIds } : {}) } : {}),
+      }));
+    });
+    if (result.committed && !result.value) {
       if (presentImmediately) {
         optimisticallyPresentedCards.current.delete(playedCard.id);
         setOptimisticPlay(null);
@@ -5759,7 +4972,23 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
       }
     }
   };
-  const decisionPresentation = buildDecisionPresentation(room, clientPresentation);
+  const decisionPresentation = buildDecisionPresentation({
+    players: room.players.map(({ id, name, seat }) => ({ id, name, seat })),
+    meId: room.meId,
+    turnSeat: room.turnSeat,
+    phase: room.phase,
+    status: room.status,
+    actionPlayerId: room.actionPlayerId,
+    actionReason: room.actionReason,
+    isMyAction: room.isMyAction,
+    currentAction: room.currentAction,
+    pendingTargetCard: room.pendingTargetCard ? {
+      sourceId: room.pendingTargetCard.sourceId,
+      actorId: room.pendingTargetCard.actorId,
+      targetId: room.pendingTargetCard.targetId,
+      cardKind: room.pendingTargetCard.cardKind,
+    } : room.pendingTargetCard,
+  }, clientPresentation);
   const publicActivityStatus = derivePublicActivityStatus({
     status: room.status,
     phase: room.phase,
@@ -5839,1082 +5068,296 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     }] : [],
     publicActionEvents: attackDodgePublicActions,
   };
-  const attackDodgeResponseEvaluations = (clientPresentation.attackDodgeResponses ?? []).map((proof) => {
-    const rootEvents = room.timeline.filter((event) => event.id === proof.rootEventId);
-    const responseEvents = room.timeline.filter((event) => event.id === proof.responseEventId);
-    const rootEvent = rootEvents.length === 1 ? rootEvents[0] : null;
-    const responseEvent = responseEvents.length === 1 ? responseEvents[0] : null;
-    const reasons: string[] = [];
-    if (rootEvents.length !== 1) reasons.push(rootEvents.length === 0 ? "root-event-missing" : "root-event-duplicate");
-    if (responseEvents.length !== 1) reasons.push(responseEvents.length === 0 ? "response-event-missing" : "response-event-duplicate");
-    const serpentRootProof = rootEvent?.type === "cards"
-      ? verifiedSerpentSpearAttackFrameForEvent(room.timeline, room.presentationSnapshot?.publicCardEffects ?? [], room.players, rootEvent.id)
+  const {
+    attackDodgeResponseEvaluations,
+    attackDodgeResponseCandidates,
+    attackDodgeHoldSupersessionReason,
+    attackDodgeHoldSuperseded,
+    visibleActiveAttackDodgeSettlement,
+    attackDodgeResponsesForCurrentRoot,
+    attackDodgeResponsesForActiveSettlement,
+    pendingAttackDodgeResponseProofKeys,
+    attackDodgeResponseCandidate,
+    attackDodgeCandidateSelectionReason,
+    attackDodgeDisplayCandidate,
+    duelExchangeDisplayCandidate,
+    lustDuelExchangeDisplayCandidate,
+  } = (() => {
+    const attackDodgeProofs = clientPresentation.attackDodgeResponses ?? [];
+    const rootSerpentProofFacts = attackDodgeProofs.map((proof) => {
+      const rootEvents = room.timeline.filter((event) => event.id === proof.rootEventId);
+      const rootEvent = rootEvents.length === 1 && rootEvents[0].type === "cards" ? rootEvents[0] : null;
+      const serpentProof = rootEvent
+        ? verifiedSerpentSpearAttackFrameForEvent(room.timeline, room.presentationSnapshot?.publicCardEffects ?? [], room.players, rootEvent.id)
+        : null;
+      return serpentProof ? {
+        eventId: serpentProof.effect.eventId,
+        ownerId: serpentProof.owner.id,
+        targetId: serpentProof.target?.id ?? null,
+      } : null;
+    });
+    const attackDodgeSelectionProjection = projectAttackDodgeResponseDisplay({
+      proofs: attackDodgeProofs,
+      rootSerpentProofFacts,
+      timeline: room.timeline,
+      publicActionEvents: attackDodgePublicActions,
+      roomCode: room.code,
+      lifecycleProgress: attackDodgeLifecycleProgress,
+      currentRoot: currentAttackRootIdentity,
+      activeSettlement: activeAttackDodgeSettlement ? {
+        eventId: activeAttackDodgeSettlement.eventId,
+        proof: activeAttackDodgeSettlement.proof,
+        lifecycle: activeAttackDodgeSettlement.lifecycle,
+        phase: activeAttackDodgeSettlement.phase,
+      } : null,
+      pendingTransitions: presentationTransitionSnapshot.pendingAttackDodgeTransitions,
+      capturedEventIds: attackDodgeSettlementCapturedEventIdsSnapshot,
+      persistedRetiredEventIds: persistedRetiredAttackDodgeEvents,
+    });
+    const visibleActiveSettlement = attackDodgeSelectionProjection.holdSuperseded
+      ? null : activeAttackDodgeSettlement;
+    const publicDuelPlayers: PublicPlayerIdentity[] = room.players.map(({ id, name }) => ({ id, name }));
+    const publicCardEffects = room.presentationSnapshot?.publicCardEffects ?? [];
+    const duelAndLustResponseEvents = [
+      ...(clientPresentation.duelExchange?.responses ?? []),
+      ...(clientPresentation.lustDuelExchange?.responses ?? []),
+    ].flatMap((response) => {
+      const events = room.timeline.filter((event) => event.id === response.responseEventId);
+      return events.length === 1 && events[0].type === "cards" ? [response.responseEventId] : [];
+    });
+    const duelSerpentFrames: DuelSerpentFrameEvidence[] = [...new Set(duelAndLustResponseEvents)].flatMap((eventId) => {
+      const proof = verifiedSerpentSpearAttackFrameForEvent(room.timeline, publicCardEffects, room.players, eventId);
+      if (!proof?.effect.attackContext) return [];
+      const publicFrame = publicSerpentSpearAttackFrame(proof, room.players);
+      return publicFrame ? [{ eventId, attackContext: proof.effect.attackContext, frame: publicFrame.frame }] : [];
+    });
+    const duelExchangeDisplayCandidate = projectDuelExchangeDisplayCandidate({
+      exchange: clientPresentation.duelExchange,
+      timeline: room.timeline,
+      players: publicDuelPlayers,
+      publicCardEffects,
+      serpentFrames: duelSerpentFrames,
+    });
+    const lustExchange = clientPresentation.lustDuelExchange;
+    const lustCostFrameProof = lustExchange?.semantics === "PROVEN"
+      && lustExchange.root.ownerId !== lustExchange.root.firstParticipantId
+      && lustExchange.root.ownerId !== lustExchange.root.secondParticipantId
+      && lustExchange.root.firstParticipantId !== lustExchange.root.secondParticipantId
+      ? verifiedLustCostFrameForEvent(room.timeline,
+        room.presentationSnapshot?.diaoChanSkillNotices ?? [], publicCardEffects, room.players, lustExchange.root.activationEventId)
       : null;
-    if (!rootEvent || (rootEvent.type !== "card" && rootEvent.type !== "cards") || rootEvent.action !== "play") reasons.push("root-event-not-public-card-play");
-    else {
-      if (rootEvent.presentation === false || rootEvent.privateToPlayerId) reasons.push("root-event-presentation-suppressed");
-      const isPhysicalAttack = rootEvent.type === "card"
-        && (rootEvent.playedAs === undefined ? rootEvent.card.kind === "Attack" : rootEvent.playedAs === "attack" && rootEvent.card.kind !== "Attack");
-      const isProvenSerpentSpearAttack = Boolean(serpentRootProof
-        && serpentRootProof.owner.id === proof.rootSourceId && serpentRootProof.target.id === proof.targetId);
-      if (!isPhysicalAttack && !isProvenSerpentSpearAttack) reasons.push("root-event-not-attack");
-      if (rootEvent.resolutionId !== proof.rootResolutionId) reasons.push("root-resolution-mismatch");
-    }
-    if (!responseEvent || responseEvent.type !== "card" || responseEvent.action !== "play") reasons.push("response-event-not-public-card-play");
-    else {
-      if (responseEvent.presentation === false) reasons.push("response-event-presentation-suppressed");
-      if (!attackDodgeResponseEventMatchesProof(proof, responseEvent)) reasons.push("response-event-physical-semantic-proof-mismatch");
-      if (responseEvent.resolutionId !== proof.responseResolutionId) reasons.push("response-resolution-mismatch");
-    }
-    if (proof.counterRelation !== "BLOCKS_TARGET_EFFECT") reasons.push("counter-relation-mismatch");
-    if (proof.responseActorId !== proof.targetId && !isEntourageDodgeFor(proof)) reasons.push("responder-target-mismatch");
-    let lifecycleRetirementReason: ReturnType<typeof attackDodgeSettlementSupersessionReason> = null;
-    if (reasons.length === 0) {
-      const responsePublicAction = attackDodgePublicActions.find((event) => event.eventId === proof.responseEventId);
-      if (!responsePublicAction) {
-        reasons.push("response-event-not-in-public-action-stream");
-      } else {
-        const hold: AttackDodgeSettlementHoldIdentity = {
-          roomCode: room.code,
-          phase: "response",
-          turnSeat: proof.turnSeatAtCommit ?? null,
-          rootEventId: proof.rootEventId,
-          responseEventId: proof.responseEventId,
-          interactionId: proof.interactionId,
-          rootFrameId: proof.rootFrameId,
-          sourceId: proof.rootSourceId,
-          targetId: proof.targetId,
-          publicActionEventIds: attackDodgePublicActions
-            .filter((event) => event.timelineIndex <= responsePublicAction.timelineIndex)
-            .map((event) => event.eventId),
-        };
-        lifecycleRetirementReason = attackDodgeSettlementSupersessionReason(hold, attackDodgeLifecycleProgress);
-        if (lifecycleRetirementReason) reasons.push(`completed-display-retired:${lifecycleRetirementReason}`);
-      }
-    }
-    return { proof, rootEvent, responseEvent, reasons, lifecycleRetirementReason };
-  });
-  const attackDodgeResponseCandidates = attackDodgeResponseEvaluations.flatMap(({ proof, rootEvent, responseEvent, reasons }) =>
-    reasons.length === 0 && (rootEvent?.type === "card" || rootEvent?.type === "cards") && responseEvent?.type === "card"
-      ? [{ proof, rootEvent, responseEvent }]
-      : []);
-  const attackDodgeHoldSupersessionReason = activeAttackDodgeSettlement
-    ? attackDodgeSettlementSupersessionReason(activeAttackDodgeSettlement.lifecycle, attackDodgeLifecycleProgress)
-    : null;
-  const attackDodgeHoldSuperseded = Boolean(attackDodgeHoldSupersessionReason);
-  const visibleActiveAttackDodgeSettlement = attackDodgeHoldSuperseded ? null : activeAttackDodgeSettlement;
-  const attackDodgeResponsesForCurrentRoot = currentAttackRootIdentity
-    ? attackDodgeResponseCandidates.filter(({ proof }) => attackDodgeResponseMatchesRoot(proof, currentAttackRootIdentity))
-    : [];
-  const activeAttackDodgeSettlementProofKey = visibleActiveAttackDodgeSettlement
-    ? attackDodgeResponseProofKey(visibleActiveAttackDodgeSettlement.proof)
-    : null;
-  const attackDodgeResponsesForActiveSettlement = visibleActiveAttackDodgeSettlement
-    ? attackDodgeResponseCandidates.filter(({ proof }) => attackDodgeResponseProofKey(proof) === activeAttackDodgeSettlementProofKey)
-    : [];
-  const pendingAttackDodgeResponseProofKeys = presentationTransitionSnapshot.pendingAttackDodgeTransitions.flatMap((transition) => {
-    if (transition.kind !== "DODGE_COMMITTED"
-      || attackDodgeSettlementCapturedEventIdsSnapshot.has(transition.eventId)
-      || currentAttackRootIdentity && !attackDodgeResponseMatchesRoot(transition.proof, currentAttackRootIdentity)) return [];
-    return [transition.proofKey];
-  });
-  const attackDodgeResponseSelection = selectAttackDodgeResponseCandidate(attackDodgeResponseCandidates, {
-    currentRoot: currentAttackRootIdentity,
-    heldProofKey: visibleActiveAttackDodgeSettlement?.phase === "complete" ? null : activeAttackDodgeSettlementProofKey,
-    newlyObservedProofKeys: pendingAttackDodgeResponseProofKeys,
-  });
-  const attackDodgeResponseCandidate = attackDodgeResponseSelection.candidate;
-  const attackDodgeCandidateSelectionReason = attackDodgeResponseSelection.reason;
-  const attackDodgeCandidateWasRetired = Boolean(attackDodgeResponseCandidate
-    && (persistedRetiredAttackDodgeEvents.has(attackDodgeResponseCandidate.proof.rootEventId)
-      || persistedRetiredAttackDodgeEvents.has(attackDodgeResponseCandidate.proof.responseEventId)));
-  const attackDodgeCandidateIsSupersededHold = Boolean(attackDodgeHoldSuperseded && attackDodgeResponseCandidate
-    && activeAttackDodgeSettlement?.eventId === attackDodgeResponseCandidate.proof.responseEventId);
-  const attackDodgeDisplayCandidate = attackDodgeCandidateIsSupersededHold
-    || attackDodgeCandidateWasRetired
-    || visibleActiveAttackDodgeSettlement?.phase === "complete"
-      && attackDodgeResponseCandidate?.proof.responseEventId === visibleActiveAttackDodgeSettlement.eventId
-    ? null
-    : attackDodgeResponseCandidate;
-  const duelExchangeDisplayCandidate = (() => {
-    const exchange = clientPresentation.duelExchange;
-    if (!exchange || exchange.semantics !== "PROVEN" || exchange.responseCount !== exchange.responses.length
-      || exchange.root.cardKind !== "Duel" || exchange.root.sourceId === exchange.root.targetId) return null;
-    const rootMatches = room.timeline.filter((event) => event.id === exchange.root.eventId);
-    if (rootMatches.length !== 1) return null;
-    const rootEvent = rootMatches[0];
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || rootEvent.playedAs !== undefined || rootEvent.card.kind !== "Duel"
-      || rootEvent.resolutionId !== exchange.root.resolutionId) return null;
-    const source = room.players.find((player) => player.id === exchange.root.sourceId);
-    const target = room.players.find((player) => player.id === exchange.root.targetId);
-    if (!source?.name || !target?.name) return null;
-    const negationResponses = (exchange.negationResponses ?? []).flatMap((response, index) => {
-      if (response.ordinal !== index + 1 || response.relation !== "DUEL_NEGATION"
-        || response.interactionId !== exchange.interactionId || response.rootFrameId !== exchange.rootFrameId
-        || response.rootEventId !== exchange.root.eventId || response.rootResolutionId !== exchange.root.resolutionId) return [];
-      const responseMatches = room.timeline.filter((event) => event.id === response.responseEventId);
-      if (responseMatches.length !== 1) return [];
-      const responseEvent = responseMatches[0];
-      const responseActor = room.players.find((player) => player.id === response.responseActorId);
-      if (responseEvent.type !== "card" || responseEvent.action !== "play" || responseEvent.presentation === false
-        || typeof responseEvent.privateToPlayerId === "string" || responseEvent.playedAs !== undefined
-        || responseEvent.card.kind !== "Negation" || responseEvent.card.id !== response.responseCardId
-        || responseEvent.resolutionId !== response.responseResolutionId
-        || !responseActor?.name || responseEvent.player !== responseActor.name) return [];
-      return [{ response, responseEvent, responseActor }];
+    const lustCostFrameProjection: LustCostFrameProjection | null = lustCostFrameProof ? {
+      activation: {
+        eventId: lustCostFrameProof.activation.eventId,
+        costEventId: lustCostFrameProof.activation.costEventId,
+      },
+      activationEvent: { resolutionId: lustCostFrameProof.activationEvent.resolutionId },
+      costEvent: { id: lustCostFrameProof.costEvent.id, resolutionId: lustCostFrameProof.costEvent.resolutionId },
+      costCard: lustCostFrameProof.costCard,
+      owner: { id: lustCostFrameProof.owner.id, name: lustCostFrameProof.owner.name },
+      firstParticipant: { id: lustCostFrameProof.firstParticipant.id, name: lustCostFrameProof.firstParticipant.name },
+      secondParticipant: { id: lustCostFrameProof.secondParticipant.id, name: lustCostFrameProof.secondParticipant.name },
+      firstActor: { id: lustCostFrameProof.firstActor.id, name: lustCostFrameProof.firstActor.name },
+    } : null;
+    const projectedLustDuelExchange = projectLustDuelExchangeDisplayCandidate({
+      exchange: lustExchange,
+      costFrame: lustCostFrameProjection,
+      timeline: room.timeline,
+      players: publicDuelPlayers,
+      publicCardEffects,
+      diaoChanSkillNotices: room.presentationSnapshot?.diaoChanSkillNotices ?? [],
+      serpentFrames: duelSerpentFrames,
     });
-    if (negationResponses.length !== (exchange.negationResponses?.length ?? 0)) return null;
-    const responses = exchange.responses.flatMap((response, index) => {
-      if (response.ordinal !== index + 1 || response.relation !== "DUEL_EXCHANGE"
-        || response.rootEventId !== exchange.root.eventId || response.rootResolutionId !== exchange.root.resolutionId
-        || response.rootSourceId !== exchange.root.sourceId || response.rootTargetId !== exchange.root.targetId
-        || response.responseResolutionId !== exchange.root.resolutionId
-        || response.responseCardKind !== "Attack" || response.sourceId !== response.decisionActorId
-        || response.sourceId === response.targetId
-        || ![exchange.root.sourceId, exchange.root.targetId].includes(response.sourceId)
-        || ![exchange.root.sourceId, exchange.root.targetId].includes(response.targetId)) return [];
-      const responseMatches = room.timeline.filter((event) => event.id === response.responseEventId);
-      if (responseMatches.length !== 1) return [];
-      const responseEvent = responseMatches[0];
-      const responseCards = eventCards(responseEvent);
-      // Duel response proof binds the public event; physical card identity is carried by that matched timeline event.
-      const eventProof = responseEvent.type === "card" || responseEvent.type === "cards" ? responseEvent.duelAttackResponse : undefined;
-      if ((responseEvent.type !== "card" && responseEvent.type !== "cards") || responseEvent.action !== "play" || responseEvent.presentation === false
-        || responseEvent.privateToPlayerId || responseEvent.resolutionId !== response.responseResolutionId
-        || responseEvent.actorId !== response.responseActorId || !responseCards.length
-        || !eventProof || eventProof.semantics !== "PROVEN" || eventProof.relation !== "DUEL_EXCHANGE"
-        || eventProof.interactionId !== exchange.interactionId
-        || eventProof.rootFrameId !== exchange.rootFrameId || eventProof.rootEventId !== exchange.root.eventId
-        || eventProof.rootResolutionId !== exchange.root.resolutionId
-        || eventProof.rootSourceId !== exchange.root.sourceId || eventProof.rootTargetId !== exchange.root.targetId
-        || eventProof.ordinal !== response.ordinal || eventProof.sourceId !== response.sourceId
-        || eventProof.targetId !== response.targetId || eventProof.decisionActorId !== response.decisionActorId
-        || eventProof.responseActorId !== response.responseActorId || eventProof.responseCardKind !== "Attack") return [];
-      const responseActor = room.players.find((player) => player.id === response.responseActorId);
-      const decisionActor = room.players.find((player) => player.id === response.decisionActorId);
-      const responseTarget = room.players.find((player) => player.id === response.targetId);
-      if (!responseActor?.name || !decisionActor?.name || !responseTarget?.name || responseEvent.player !== responseActor.name) return [];
-      const serpentProof = responseEvent.type === "cards"
-        ? verifiedSerpentSpearAttackFrameForEvent(room.timeline, room.presentationSnapshot?.publicCardEffects ?? [], room.players, responseEvent.id)
-        : null;
-      const serpentFrame = serpentProof?.effect.attackContext?.kind === "DUEL_RESPONSE"
-        && serpentProof.effect.attackContext.interactionId === exchange.interactionId
-        && serpentProof.effect.attackContext.rootFrameId === exchange.rootFrameId
-        && serpentProof.effect.attackContext.rootEventId === exchange.root.eventId
-        && serpentProof.effect.attackContext.rootResolutionId === exchange.root.resolutionId
-        && serpentProof.effect.attackContext.ordinal === response.ordinal
-        && serpentProof.effect.attackContext.semanticActorId === response.decisionActorId
-        && serpentProof.effect.attackContext.targetId === response.targetId
-        ? publicSerpentSpearAttackFrame(serpentProof, room.players)
-        : null;
-      const naturalAttack = responseEvent.type === "card" && responseEvent.card.kind === "Attack" && responseEvent.playedAs === undefined;
-      const otherConvertedAttack = responseEvent.playedAs?.toLowerCase() === "attack"
-        && responseEvent.type === "card"
-        && room.presentationSnapshot?.publicCardEffects.some((effect) => effect.eventId === responseEvent.id
-          && effect.effectClass === "CONVERSION" && effect.effectId !== "serpent_spear_attack"
-          && effect.resultingCardKind === "Attack" && effect.activationOwnerId === response.responseActorId
-          && effect.targetId === response.targetId && effect.materials.length === responseCards.length
-          && effect.materials.every((material, cardIndex) => material.cardId === responseCards[cardIndex]?.id
-            && material.ownerId === response.responseActorId && material.toZone === "DISCARD")) === true;
-      if (!naturalAttack && !otherConvertedAttack && !serpentFrame) return [];
-      return [{ response, responseEvent, responseActor, decisionActor, responseTarget,
-        cardFaces: responseCards, ...(serpentFrame ? { serpentFrame } : {}) }];
-    });
-    if (responses.length !== exchange.responseCount) return null;
-    const latest = responses.at(-1) ?? null;
+    const lustDuelSettlementCopy = projectedLustDuelExchange?.settlementNotice
+      ? diaoChanNoticeCopy(projectedLustDuelExchange.settlementNotice, room.players)
+      : null;
+    const lustDuelExchangeDisplayCandidate = projectedLustDuelExchange && lustCostFrameProof
+      && (!projectedLustDuelExchange.settlementNotice || lustDuelSettlementCopy)
+      ? { ...projectedLustDuelExchange, costFrame: lustCostFrameProof, settlementCopy: lustDuelSettlementCopy }
+      : null;
     return {
-      exchange, rootEvent, source, target, negationResponses, responses,
-      response: latest?.response ?? null,
-      responseEvent: latest?.responseEvent ?? null,
-      responseActor: latest?.responseActor ?? null,
-      decisionActor: latest?.decisionActor ?? null,
-      responseTarget: latest?.responseTarget ?? null,
+      attackDodgeResponseEvaluations: attackDodgeSelectionProjection.evaluations,
+      attackDodgeResponseCandidates: attackDodgeSelectionProjection.candidates,
+      attackDodgeHoldSupersessionReason: attackDodgeSelectionProjection.holdSupersessionReason,
+      attackDodgeHoldSuperseded: attackDodgeSelectionProjection.holdSuperseded,
+      visibleActiveAttackDodgeSettlement: visibleActiveSettlement,
+      attackDodgeResponsesForCurrentRoot: attackDodgeSelectionProjection.responsesForCurrentRoot,
+      attackDodgeResponsesForActiveSettlement: attackDodgeSelectionProjection.responsesForActiveSettlement,
+      pendingAttackDodgeResponseProofKeys: attackDodgeSelectionProjection.newlyObservedProofKeys,
+      attackDodgeResponseCandidate: attackDodgeSelectionProjection.candidate,
+      attackDodgeCandidateSelectionReason: attackDodgeSelectionProjection.responseSelection.reason,
+      attackDodgeDisplayCandidate: attackDodgeSelectionProjection.displayCandidate,
+      duelExchangeDisplayCandidate,
+      lustDuelExchangeDisplayCandidate,
     };
   })();
-  const lustDuelExchangeDisplayCandidate = (() => {
-    const exchange = clientPresentation.lustDuelExchange;
-    if (!exchange || exchange.semantics !== "PROVEN" || exchange.responseCount !== exchange.responses.length
-      || exchange.root.ownerId === exchange.root.firstParticipantId
-      || exchange.root.ownerId === exchange.root.secondParticipantId
-      || exchange.root.firstParticipantId === exchange.root.secondParticipantId) return null;
-    const costFrame = verifiedLustCostFrameForEvent(room.timeline,
-      room.presentationSnapshot?.diaoChanSkillNotices ?? [],
-      room.presentationSnapshot?.publicCardEffects ?? [], room.players, exchange.root.activationEventId);
-    if (!costFrame || costFrame.activation.eventId !== exchange.root.activationEventId
-      || costFrame.activation.costEventId !== exchange.root.costEventId
-      || costFrame.costEvent.id !== exchange.root.costEventId || costFrame.costCard.id !== exchange.root.costCardId
-      || costFrame.owner.id !== exchange.root.ownerId
-      || costFrame.firstParticipant.id !== exchange.root.firstParticipantId
-      || costFrame.secondParticipant.id !== exchange.root.secondParticipantId
-      || costFrame.firstActor.id !== exchange.root.firstActorId
-      || costFrame.activationEvent.resolutionId !== exchange.root.activationResolutionId
-      || costFrame.costEvent.resolutionId !== exchange.root.costResolutionId) return null;
-
-    const responses = exchange.responses.flatMap((response, index) => {
-      if (response.ordinal !== index + 1 || response.relation !== "LUST_DUEL_EXCHANGE"
-        || response.activationEventId !== exchange.root.activationEventId
-        || response.activationResolutionId !== exchange.root.activationResolutionId
-        || response.costEventId !== exchange.root.costEventId || response.costCardId !== exchange.root.costCardId
-        || response.ownerId !== exchange.root.ownerId
-        || response.firstParticipantId !== exchange.root.firstParticipantId
-        || response.secondParticipantId !== exchange.root.secondParticipantId
-        || response.firstActorId !== exchange.root.firstActorId
-        || response.responseResolutionId !== exchange.root.activationResolutionId
-        || response.responseCardKind !== "Attack" || response.sourceId !== response.decisionActorId
-        || response.sourceId === response.targetId
-        || ![exchange.root.firstParticipantId, exchange.root.secondParticipantId].includes(response.sourceId)
-        || ![exchange.root.firstParticipantId, exchange.root.secondParticipantId].includes(response.targetId)) return [];
-      const responseMatches = room.timeline.filter((event) => event.id === response.responseEventId);
-      if (responseMatches.length !== 1) return [];
-      const responseEvent = responseMatches[0];
-      const eventProof = responseEvent.lustDuelAttackResponse;
-      const cardFaces = eventCards(responseEvent);
-      const eventCardIds = cardFaces.map((card) => card.id);
-      const proofMatchesEvent = Boolean(eventProof && eventProof.semantics === "PROVEN"
-        && eventProof.relation === "LUST_DUEL_EXCHANGE"
-        && eventProof.interactionId === exchange.interactionId && eventProof.rootFrameId === exchange.rootFrameId
-        && eventProof.activationEventId === exchange.root.activationEventId
-        && eventProof.activationResolutionId === exchange.root.activationResolutionId
-        && eventProof.costEventId === exchange.root.costEventId && eventProof.costCardId === exchange.root.costCardId
-        && eventProof.ownerId === exchange.root.ownerId
-        && eventProof.firstParticipantId === exchange.root.firstParticipantId
-        && eventProof.secondParticipantId === exchange.root.secondParticipantId
-        && eventProof.firstActorId === exchange.root.firstActorId
-        && eventProof.ordinal === response.ordinal && eventProof.sourceId === response.sourceId
-        && eventProof.targetId === response.targetId && eventProof.decisionActorId === response.decisionActorId
-        && eventProof.responseActorId === response.responseActorId
-        && eventProof.responseCardKind === "Attack"
-        && eventProof.responseCardIds.length === response.responseCardIds.length
-        && eventProof.responseCardIds.every((id, cardIndex) => id === response.responseCardIds[cardIndex]));
-      const isPublicPhysicalPlay = (responseEvent.type === "card" || responseEvent.type === "cards")
-        && responseEvent.action === "play" && responseEvent.presentation !== false
-        && responseEvent.resolutionId === response.responseResolutionId
-        && eventCardIds.length === response.responseCardIds.length
-        && eventCardIds.every((id, cardIndex) => id === response.responseCardIds[cardIndex]);
-      const naturalAttack = isPublicPhysicalPlay && responseEvent.playedAs !== "attack"
-        && cardFaces.length > 0 && cardFaces.every((card) => card.kind === "Attack");
-      const serpentProof = responseEvent.type === "cards"
-        ? verifiedSerpentSpearAttackFrameForEvent(room.timeline, room.presentationSnapshot?.publicCardEffects ?? [], room.players, responseEvent.id)
-        : null;
-      const serpentFrame = serpentProof?.effect.attackContext?.kind === "LUST_DUEL_RESPONSE"
-        && serpentProof.effect.attackContext.interactionId === exchange.interactionId
-        && serpentProof.effect.attackContext.rootFrameId === exchange.rootFrameId
-        && serpentProof.effect.attackContext.activationEventId === exchange.root.activationEventId
-        && serpentProof.effect.attackContext.activationResolutionId === exchange.root.activationResolutionId
-        && serpentProof.effect.attackContext.costEventId === exchange.root.costEventId
-        && serpentProof.effect.attackContext.costCardId === exchange.root.costCardId
-        && serpentProof.effect.attackContext.ownerId === exchange.root.ownerId
-        && serpentProof.effect.attackContext.firstParticipantId === exchange.root.firstParticipantId
-        && serpentProof.effect.attackContext.secondParticipantId === exchange.root.secondParticipantId
-        && serpentProof.effect.attackContext.firstActorId === exchange.root.firstActorId
-        && serpentProof.effect.attackContext.ordinal === response.ordinal
-        && serpentProof.effect.attackContext.semanticActorId === response.decisionActorId
-        && serpentProof.effect.attackContext.targetId === response.targetId
-        ? publicSerpentSpearAttackFrame(serpentProof, room.players)
-        : null;
-      const convertedAttack = isPublicPhysicalPlay && responseEvent.playedAs === "attack"
-        && room.presentationSnapshot?.publicCardEffects.some((effect) => effect.eventId === responseEvent.id
-          && effect.effectClass === "CONVERSION" && effect.resultingCardKind === "Attack"
-          && effect.activationOwnerId === response.responseActorId && effect.targetId === response.targetId
-          && effect.materials.length === cardFaces.length
-          && effect.materials.every((material, cardIndex) => material.cardId === cardFaces[cardIndex]?.id
-            && material.ownerId === response.responseActorId && material.toZone === "DISCARD")) === true;
-      const noCardAttackNotice = responseEvent.type === "message" && responseEvent.effectNotice === true
-        && responseEvent.presentation !== false && response.responseCardIds.length === 0
-        && responseEvent.resolutionId === response.responseResolutionId;
-      const responseActor = room.players.find((player) => player.id === response.responseActorId);
-      const responseTarget = room.players.find((player) => player.id === response.targetId);
-      if (!proofMatchesEvent || !responseActor?.name || !responseTarget?.name
-        || responseEvent.type !== "message" && (responseEvent.player !== responseActor.name || responseEvent.actorId !== response.responseActorId)
-        || !naturalAttack && !convertedAttack && !noCardAttackNotice
-        || responseEvent.type === "cards" && !serpentFrame) return [];
-      return [{ response, responseEvent, responseActor, responseTarget, cardFaces,
-        ...(serpentFrame ? { serpentFrame } : {}) }];
-    });
-    if (responses.length !== exchange.responseCount) return null;
-    let settlementNotice: Extract<PresentationSnapshotDiaoChanSkillNotice, { effectId: "diao_chan_lust"; notice: "DUEL_RESULT" }> | null = null;
-    let settlementCopy: ReturnType<typeof diaoChanNoticeCopy> = null;
-    if (exchange.settlement) {
-      const candidateNotices = (room.presentationSnapshot?.diaoChanSkillNotices ?? []).filter((notice): notice is Extract<PresentationSnapshotDiaoChanSkillNotice, { effectId: "diao_chan_lust"; notice: "DUEL_RESULT" }> =>
-        notice.effectId === "diao_chan_lust" && notice.notice === "DUEL_RESULT"
-        && notice.eventId === exchange.settlement?.eventId);
-      const result = candidateNotices.length === 1 ? candidateNotices[0] : null;
-      const resultEvents = room.timeline.filter((event) => event.id === exchange.settlement?.eventId);
-      const resultEvent = resultEvents.length === 1 ? resultEvents[0] : null;
-      if (!result || !resultEvent || resultEvent.type !== "message" || resultEvent.finalResult !== true
-        || result.interactionId !== exchange.interactionId || result.rootFrameId !== exchange.rootFrameId
-        || result.rootEventId !== exchange.root.activationEventId || result.sourceId !== exchange.root.ownerId
-        || result.firstParticipantId !== exchange.root.firstParticipantId
-        || result.secondParticipantId !== exchange.root.secondParticipantId
-        || result.firstActorId !== exchange.root.firstActorId || result.responseCount !== exchange.responseCount
-        || result.settledAt !== exchange.settlement.settledAt
-        || result.failedPlayerId !== exchange.settlement.failedPlayerId
-        || result.damageSourceId !== exchange.settlement.damageSourceId
-        || result.damageAmount !== exchange.settlement.damageAmount || result.outcome !== exchange.settlement.outcome
-        || !diaoChanNoticeMatchesEvent(resultEvent.publicDiaoChanNotice, result)) return null;
-      settlementNotice = result;
-      settlementCopy = diaoChanNoticeCopy(result, room.players);
-      if (!settlementCopy) return null;
-    } else if (exchange.currentParticipantId === null || exchange.decisionActorId === null) return null;
-    return { exchange, costFrame, responses, settlementNotice, settlementCopy };
-  })();
-  const singleTargetNegationProofCandidates = (() => {
-    const negationStage = buildInteractionStageView(clientPresentation, (playerId) => room.players.find((player) => player.id === playerId)?.name ?? null);
-    const chain = buildReactionChainView(negationStage);
-    const root = chain?.root;
-    const links = chain?.publicEventLinks;
-    const rootCard = negationStage.reactionChainRootCard;
-    const targetBindingIsProven = Boolean(rootCard && root && (rootCard.cardKind === "Duel"
-      ? root.targets.length === 2 && root.targets[0]?.id === rootCard.targetId && root.targets[1]?.id === root.source.id
-      : root.targets.length === 1 && root.targets[0]?.id === rootCard.targetId));
-    if (!chain?.visible || !root || !links || !chain.interactionId || !root.cardKind || !rootCard
-      || !root.source.id || !root.targets[0]?.id || !targetBindingIsProven
-      || rootCard.sourceId !== root.source.id || !rootCard.targetId
-      || chain.negationNodes.length !== links.nodes.length) return [];
-    const expectedRootEffectState = chain.negationNodes.length % 2 === 0 ? "ACTIVE" : "BLOCKED";
-    if (chain.rootEffectState !== expectedRootEffectState) return [];
-    const rootEvents = room.timeline.filter((event) => event.id === links.root.eventId);
-    if (rootEvents.length !== 1) return [];
-    const rootEvent = rootEvents[0];
-    const ambushmentRootProof = root.cardKind === "Dismantle" && rootEvent.type === "card"
-      ? verifiedAmbushmentConversionFrameForEvent(
-        room.timeline,
-        room.presentationSnapshot?.publicCardEffects ?? [],
-        room.players,
-        rootEvent.id,
-        rootEvent.card.id,
-      )
-      : null;
-    const captivatingRootProof = root.cardKind === "Overindulgence" && rootEvent.type === "card"
-      ? verifiedCaptivatingConversionFrameForEvent(
-        room.timeline,
-        room.presentationSnapshot?.publicCardEffects ?? [],
-        room.players,
-        rootEvent.id,
-        rootEvent.card.id,
-      )
-      : null;
-    const isProvenAmbushmentRoot = Boolean(ambushmentRootProof
-      && ambushmentRootProof.owner.id === root.source.id
-      && ambushmentRootProof.target.id === root.targets[0]?.id);
-    const isProvenCaptivatingRoot = Boolean(captivatingRootProof
-      && captivatingRootProof.owner.id === root.source.id
-      && captivatingRootProof.target.id === root.targets[0]?.id);
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || ((rootEvent.playedAs !== undefined || rootEvent.card?.kind !== root.cardKind)
-        && !isProvenAmbushmentRoot && !isProvenCaptivatingRoot)
-      || rootEvent.resolutionId !== links.root.resolutionId) return [];
-    const rootSource = root.source.id ? room.players.find((player) => player.id === root.source.id) : undefined;
-    const rootTarget = root.targets[0]?.id ? room.players.find((player) => player.id === root.targets[0]?.id) : undefined;
-    // Resolve this physical card through its committed public play event. The
-    // owner's viewer projection can also contain the same ID in the earlier
-    // private draw event, so timeline-wide card-ID uniqueness would make this
-    // public root appear only in some viewers' projections.
-    if (!rootSource?.name || !rootTarget?.name || rootEvent.player !== rootSource.name || !rootEvent.card.id) return [];
-    const responseEventIds = new Set([rootEvent.id]);
-    const responseCardIds = new Set([rootEvent.card.id]);
-    const responseNodes = chain.negationNodes.flatMap((node, index) => {
-      const responseLink = links.nodes[index];
-      const expectedCounterTarget = index === 0
-        ? node.counterTarget?.kind === "ROOT"
-        : node.counterTarget?.kind === "NEGATION_NODE" && node.counterTarget.index === index - 1;
-      const responseEvents = responseLink ? room.timeline.filter((event) => event.id === responseLink.eventId) : [];
-      const responseEvent = responseEvents.length === 1 ? responseEvents[0] : null;
-      const responseActor = node.actor.id ? room.players.find((player) => player.id === node.actor.id) : undefined;
-      if (!responseLink || !expectedCounterTarget || !node.actor.known || !responseActor?.name || !responseEvent
-        || node.eventId !== responseLink.eventId || node.resolutionId !== responseLink.resolutionId
-        || responseEvent.type !== "card" || responseEvent.action !== "play" || responseEvent.presentation === false
-        || responseEvent.playedAs !== undefined || responseEvent.card?.kind !== "Negation"
-        || !responseEvent.card.id || responseEvent.player !== responseActor.name
-        || responseEvent.resolutionId !== responseLink.resolutionId) return [];
-      if (responseEventIds.has(responseEvent.id) || responseCardIds.has(responseEvent.card.id)) return [];
-      responseEventIds.add(responseEvent.id);
-      responseCardIds.add(responseEvent.card.id);
-      return [{ node, event: responseEvent, actor: responseActor }];
-    });
-    if (responseNodes.length !== chain.negationNodes.length) return [];
-    return [{ chain, root, rootEvent, responseNodes, ambushmentRootProof, captivatingRootProof }];
-  })();
+  const publicProjectionTimeline = room.timeline.filter((event) =>
+    !("privateToPlayerId" in event && typeof event.privateToPlayerId === "string")
+      && !("privateHandTransfer" in event && event.privateHandTransfer !== undefined)
+      && !("drawPlayerId" in event && event.drawPlayerId !== undefined));
+  const publicProjectionPlayers = room.players.map(({ id, name }) => ({ id, name }));
+  const publicActivityPlayers = room.players.map(({ id, name, seat, alive }) => ({ id, name, seat, alive }));
+  const negationStage = clientPresentation.stage === "NEGATION"
+    ? buildInteractionStageView(clientPresentation, (playerId) => publicProjectionPlayers.find((player) => player.id === playerId)?.name ?? null)
+    : null;
+  const negationChain = negationStage ? buildReactionChainView(negationStage) : null;
+  const negationRootLink = negationChain?.publicEventLinks?.root ?? null;
+  const negationRootEventMatches = negationRootLink
+    ? publicProjectionTimeline.filter((event) => event.id === negationRootLink.eventId)
+    : [];
+  const negationRootEventForConversion = negationRootEventMatches.length === 1 ? negationRootEventMatches[0] : null;
+  const negationRootCardKind = negationStage?.reactionChainRootCard?.cardKind;
+  const negationAmbushmentRootProof = negationRootCardKind === "Dismantle" && negationRootEventForConversion?.type === "card"
+    ? verifiedAmbushmentConversionFrameForEvent(
+      publicProjectionTimeline, room.presentationSnapshot?.publicCardEffects ?? [], room.players,
+      negationRootEventForConversion.id, negationRootEventForConversion.card.id,
+    )
+    : null;
+  const negationCaptivatingRootProof = negationRootCardKind === "Overindulgence" && negationRootEventForConversion?.type === "card"
+    ? verifiedCaptivatingConversionFrameForEvent(
+      publicProjectionTimeline, room.presentationSnapshot?.publicCardEffects ?? [], room.players,
+      negationRootEventForConversion.id, negationRootEventForConversion.card.id,
+    )
+    : null;
+  const singleTargetNegationProofCandidates = projectSingleTargetNegationProofCandidates({
+    stage: negationStage,
+    chain: negationChain,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+    ambushmentRootProof: negationAmbushmentRootProof,
+    captivatingRootProof: negationCaptivatingRootProof,
+  });
   const singleTargetNegationProofCandidate = singleTargetNegationProofCandidates.length === 1
     ? singleTargetNegationProofCandidates[0]
     : null;
-  const singleTargetNegationActionKey = singleTargetNegationProofCandidate
-    ? [singleTargetNegationProofCandidate.chain.interactionId, singleTargetNegationProofCandidate.chain.publicEventLinks?.root.eventId, singleTargetNegationProofCandidate.chain.rootEffectState, ...singleTargetNegationProofCandidate.responseNodes.flatMap(({ event, node }) => [event.id, node.actor.id ?? ""])].join(":")
-    : null;
-  const duelNegationProofCandidate = singleTargetNegationProofCandidate
-    && clientPresentation.stage === "NEGATION"
-    && clientPresentation.hasInteraction
-    && typeof clientPresentation.rootFrameId === "string"
-    && singleTargetNegationProofCandidate.root.cardKind === "Duel"
-    && singleTargetNegationProofCandidate.root.source.id === clientPresentation.sourceId
-    && singleTargetNegationProofCandidate.root.targets[0]?.id === clientPresentation.currentParticipantId
-    && clientPresentation.activeTargetIds.length === 1
-    && singleTargetNegationProofCandidate.root.targets[0]?.id === clientPresentation.activeTargetIds[0]
-    && clientPresentation.originalTargetIds.length === 2
-    && clientPresentation.originalTargetIds[0] === singleTargetNegationProofCandidate.root.targets[0]?.id
-    && clientPresentation.originalTargetIds[1] === singleTargetNegationProofCandidate.root.source.id
-    && singleTargetNegationProofCandidate.rootEvent.card?.kind === "Duel"
-    && singleTargetNegationProofCandidate.chain.interactionId === clientPresentation.interactionId
-    && singleTargetNegationProofCandidate.chain.publicEventLinks?.root.eventId === singleTargetNegationProofCandidate.rootEvent.id
-    ? singleTargetNegationProofCandidate
-    : null;
-  const singleTargetNegationNarration = singleTargetNegationProofCandidate
-    && clientPresentation.stage === "NEGATION"
-    ? derivePublicNegationNarration({
-      snapshot: room.presentationSnapshot,
-      players: room.players,
-      rootEventId: singleTargetNegationProofCandidate.rootEvent.id,
-    })
-    : null;
-  const oathSimultaneousRootCandidate = (() => {
-    const scope = clientPresentation.oathRecipientScope;
-    const chain = clientPresentation.reactionChain;
-    if (!clientPresentation.hasInteraction || clientPresentation.stage !== "NEGATION" || !scope || !chain
-      || scope.semantics !== "PROVEN" || scope.cardKind !== "Oath"
-      || scope.interactionId !== clientPresentation.interactionId
-      || scope.rootFrameId !== clientPresentation.rootFrameId || scope.activeFrameId !== clientPresentation.activeFrameId
-      || scope.checkpointId !== clientPresentation.checkpointId || scope.presentationRevision !== clientPresentation.presentationRevision
-      || scope.sourceId !== clientPresentation.sourceId || scope.effectState !== (chain.nodes.length % 2 === 0 ? "ACTIVE" : "BLOCKED")
-      || chain.semantics !== "PROVEN" || chain.rootCard !== null
-      || chain.interactionId !== scope.interactionId || chain.frameId !== scope.activeFrameId
-      || !Array.isArray(scope.recipientIds) || !scope.recipientIds.length
-      || new Set(scope.recipientIds).size !== scope.recipientIds.length
-      || !Array.isArray(chain.nodes) || !Array.isArray(chain.publicNodeEventLinks)
-      || chain.publicNodeEventLinks.length !== chain.nodes.length) return null;
-    const rootMatches = room.timeline.filter((event) => event.id === scope.rootEventId);
-    if (rootMatches.length !== 1) return null;
-    const rootEvent = rootMatches[0];
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || rootEvent.playedAs !== undefined || rootEvent.card?.kind !== "Oath"
-      || rootEvent.resolutionId !== scope.rootResolutionId || !rootEvent.card.id) return null;
-    const source = room.players.find((player) => player.id === scope.sourceId);
-    if (!source?.name || rootEvent.player !== source.name) return null;
-    const recipients = scope.recipientIds.map((playerId) => {
-      const player = room.players.find((candidate) => candidate.id === playerId);
-      return player?.name ? { playerId, playerName: player.name } : null;
-    });
-    if (recipients.some((recipient) => recipient === null)) return null;
-    const responseEventIds = new Set([rootEvent.id]);
-    const responseCardIds = new Set([rootEvent.card.id]);
-    const responses = chain.nodes.map((node, index) => {
-      const link = chain.publicNodeEventLinks?.[index];
-      const matches = link ? room.timeline.filter((event) => event.id === link.eventId) : [];
-      const event = matches.length === 1 ? matches[0] : null;
-      const actor = room.players.find((player) => player.id === node.actorId);
-      if (!link || link.nodeId !== node.nodeId || !event || !actor?.name
-        || node.causedByNodeId !== (index === 0 ? null : chain.nodes[index - 1]?.nodeId)
-        || event.type !== "card" || event.action !== "play" || event.presentation === false
-        || event.playedAs !== undefined || event.card?.kind !== "Negation"
-        || event.resolutionId !== link.resolutionId || event.id === rootEvent.id
-        || event.resolutionId === scope.rootResolutionId || event.player !== actor.name || !event.card.id
-        || responseEventIds.has(event.id) || responseCardIds.has(event.card.id)
-        || chain.publicNodeEventLinks?.slice(0, index).some((previous) => previous.eventId === event.id || previous.resolutionId === event.resolutionId)) return null;
-      responseEventIds.add(event.id);
-      responseCardIds.add(event.card.id);
-      return {
-        index,
-        ordinal: index + 1,
-        eventId: event.id,
-        actorId: actor.id,
-        actorName: actor.name,
-        cardFace: event.card,
-        cardLabel: "NEGATION",
-        ariaLabel: `${actor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} to counter ${index === 0
-          ? PUBLIC_H4_CARD_KIND_REFERENCES.Oath : `${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} ${index}`}`,
-        counterTarget: index === 0 ? { kind: "ROOT" as const } : { kind: "RESPONSE" as const, index: index - 1 },
-      };
-    });
-    if (responses.some((response) => response === null)) return null;
-    return {
-      scope,
-      chain,
-      rootEvent,
-      source,
-      recipients: recipients as { playerId: string; playerName: string }[],
-      responses: responses as NonNullable<(typeof responses)[number]>[],
-    };
-  })();
-  const bumperHarvestRootCandidate = (() => {
-    const progress = clientPresentation.bumperHarvestProgress ?? room.presentationSnapshot?.bumperHarvestProgress;
-    const snapshotInteraction = room.presentationSnapshot?.interaction;
-    const isSequentialScene = clientPresentation.stage === "SEQUENTIAL_CHOICE"
-      && clientPresentation.continuity.relation === "ROOT_FRAME"
-      && progress?.activeFrameId === progress?.rootFrameId;
-    const isNegationScene = clientPresentation.stage === "NEGATION"
-      && clientPresentation.continuity.relation === "CHILD_FRAME"
-      && progress?.activeFrameId !== progress?.rootFrameId;
-    if (!clientPresentation.hasInteraction || (!isSequentialScene && !isNegationScene)
-      || !progress || progress.semantics !== "PROVEN"
-      || progress.interactionId !== clientPresentation.interactionId
-      || progress.rootFrameId !== clientPresentation.rootFrameId
-      || progress.activeFrameId !== clientPresentation.activeFrameId
-      || progress.checkpointId !== clientPresentation.checkpointId
-      || progress.presentationRevision !== clientPresentation.presentationRevision
-      || progress.sourceId !== clientPresentation.sourceId
-      || !progress.rootEventId || !progress.rootResolutionId || !progress.rootCardId
-      || !progress.targetIds.length || progress.targetIds.length !== progress.participants.length
-      || new Set(progress.targetIds).size !== progress.targetIds.length) return null;
-
-    const expectedTargetIds = isSequentialScene ? snapshotInteraction?.targetIds : snapshotInteraction?.rootOrigin?.targetIds;
-    if (!expectedTargetIds || expectedTargetIds.length !== progress.targetIds.length
-      || progress.targetIds.some((targetId, index) => targetId !== expectedTargetIds[index])
-      || isSequentialScene && progress.currentEffectState !== undefined
-      || isNegationScene && (snapshotInteraction?.rootOrigin?.frameId !== progress.rootFrameId
-        || snapshotInteraction.rootOrigin.effect !== "BumperHarvest"
-        || snapshotInteraction.decisionActorId !== null || snapshotInteraction.activeResolverId !== null
-        || progress.currentEffectState !== "ACTIVE" && progress.currentEffectState !== "BLOCKED")) return null;
-
-    const currentParticipants = progress.participants.filter(({ status }) => status === "CURRENT");
-    const participantOrderIsValid = progress.participants.every((participant, index) =>
-      participant.playerId === progress.targetIds[index] && participant.order === index + 1);
-    const validStatuses = new Set(["PENDING", "CURRENT", "RESOLVED", "NO_LONGER_APPLICABLE"]);
-    const participantStatesAreValid = progress.participants.every((participant) => validStatuses.has(participant.status)
-      && (participant.status === "RESOLVED"
-        ? participant.outcome === "CHOSE_CARD" || participant.outcome === "NEGATED"
-        : participant.outcome === undefined));
-    if (!participantOrderIsValid || !participantStatesAreValid) return null;
-    const validatedProgress = clientPresentation.bumperHarvestProgress;
-    const currentParticipantIsProven = Boolean(validatedProgress && progress.currentParticipantId
-      && validatedProgress.currentParticipantId === progress.currentParticipantId
-      && progress.currentParticipantId === clientPresentation.currentParticipantId
-      && currentParticipants.length === 1
-      && currentParticipants[0].playerId === progress.currentParticipantId);
-
-    const rootMatches = room.timeline.filter((event) => event.id === progress.rootEventId);
-    if (rootMatches.length !== 1) return null;
-    const rootEvent = rootMatches[0];
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || rootEvent.playedAs !== undefined || rootEvent.card?.kind !== "BumperHarvest"
-      || rootEvent.card.id !== progress.rootCardId || rootEvent.resolutionId !== progress.rootResolutionId) return null;
-    const source = room.players.find((player) => player.id === progress.sourceId);
-    if (!source?.name || rootEvent.player !== source.name) return null;
-    const targets = progress.participants.map((participant) => {
-      const player = room.players.find((candidate) => candidate.id === participant.playerId);
-      return player?.name ? { ...participant, playerName: player.name } : null;
-    });
-    if (targets.some((target) => target === null)) return null;
-
-    const publicResponseHistory: { eventId: string; ordinal: number; actorId: string; actorName: string; cardFace: Card; ariaLabel: string }[] = [];
-    const historyEventIds = new Set<string>();
-    const historyCardIds = new Set<string>();
-    let responseHistoryIsValid = true;
-    for (const response of progress.publicNegationResponses ?? []) {
-      const matches = room.timeline.filter((event) => event.id === response.eventId);
-      const event = matches.length === 1 ? matches[0] : null;
-      const actor = room.players.find((player) => player.id === response.actorId);
-      if (response.semantics !== "PROVEN" || response.interactionId !== progress.interactionId
-        || response.rootFrameId !== progress.rootFrameId || response.rootEventId !== progress.rootEventId
-        || response.rootResolutionId !== progress.rootResolutionId || response.rootCardId !== progress.rootCardId
-        || response.parentFrameId !== progress.rootFrameId || !progress.targetIds.includes(response.effectParticipantId)
-        || response.order !== publicResponseHistory.length + 1 || !actor?.name || !event
-        || event.type !== "card" || event.action !== "play" || event.presentation === false
-        || event.playedAs !== undefined || event.card?.kind !== "Negation" || event.card.id !== response.cardId
-        || event.player !== actor.name || event.resolutionId !== response.resolutionId
-        || historyEventIds.has(response.eventId) || historyCardIds.has(response.cardId)) {
-        responseHistoryIsValid = false;
-        break;
-      }
-      historyEventIds.add(response.eventId);
-      historyCardIds.add(response.cardId);
-      publicResponseHistory.push({
-        eventId: event.id,
-        ordinal: response.order,
-        actorId: actor.id,
-        actorName: actor.name,
-        cardFace: event.card,
-        ariaLabel: `${actor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} during ${PUBLIC_H4_CARD_KIND_REFERENCES.BumperHarvest}.`,
-      });
-    }
-    if (!responseHistoryIsValid) publicResponseHistory.length = 0;
-
-    let responses: { index: number; ordinal: number; eventId: string; actorId: string; actorName: string; cardFace: Card; cardLabel: string; ariaLabel: string; counterTarget: { kind: "ORDERED_TARGET_EFFECT"; targetId: string } | { kind: "RESPONSE"; index: number } }[] = [];
-    let negationProofIsValid = false;
-    if (isNegationScene) {
-      const chain = clientPresentation.reactionChain;
-      const validChain = Boolean(chain && chain.semantics === "PROVEN" && chain.rootCard === null
-        && chain.interactionId === progress.interactionId && chain.frameId === progress.activeFrameId
-        && Array.isArray(chain.nodes) && Array.isArray(chain.publicNodeEventLinks)
-        && chain.publicNodeEventLinks.length === chain.nodes.length
-        && progress.currentEffectState === (chain.nodes.length % 2 === 0 ? "ACTIVE" : "BLOCKED"));
-      if (validChain && chain) {
-        negationProofIsValid = true;
-      }
-      // Keep the separately proven public root visible when chooser identity is
-      // stale. Response-to-effect attribution stays hidden until the participant
-      // proof and the matching reaction chain agree again.
-      if (validChain && chain && currentParticipantIsProven) {
-        const responseEventIds = new Set([rootEvent.id]);
-        const responseCardIds = new Set([rootEvent.card.id]);
-        const mapped = chain.nodes.map((node, index) => {
-          const link = chain.publicNodeEventLinks?.[index];
-          const matches = link ? room.timeline.filter((event) => event.id === link.eventId) : [];
-          const event = matches.length === 1 ? matches[0] : null;
-          const actor = room.players.find((player) => player.id === node.actorId);
-          const previousNodeId = index === 0 ? null : chain.nodes[index - 1]?.nodeId;
-          // Reaction-chain nodes carry semantic/cause identity. The separately
-          // typed publicNodeEventLinks projection is the authoritative binding to
-          // exact committed timeline events; eventId/resolutionId are not node fields.
-          if (!link || link.nodeId !== node.nodeId
-            || node.frameId !== progress.activeFrameId
-            || node.causedByNodeId !== previousNodeId || !event || !actor?.name
-            || event.type !== "card" || event.action !== "play" || event.presentation === false
-            || event.playedAs !== undefined || event.card?.kind !== "Negation"
-            || !link.eventId || !link.resolutionId || !event.card.id || event.player !== actor.name
-            || event.id === rootEvent.id || event.resolutionId !== link.resolutionId
-            || responseEventIds.has(event.id) || responseCardIds.has(event.card.id)
-            || chain.publicNodeEventLinks?.slice(0, index).some((previous) => previous.eventId === event.id || previous.resolutionId === event.resolutionId)) return null;
-          responseEventIds.add(event.id);
-          responseCardIds.add(event.card.id);
-          return {
-            index,
-            ordinal: index + 1,
-            eventId: event.id,
-            actorId: actor.id,
-            actorName: actor.name,
-            cardFace: event.card,
-            cardLabel: "NEGATION",
-            ariaLabel: `${actor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} to counter ${index === 0
-              ? `${PUBLIC_H4_CARD_KIND_REFERENCES.BumperHarvest}'s effect on ${room.players.find((player) => player.id === progress.currentParticipantId)?.name ?? "the current participant"}`
-              : `${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} ${index}`}`,
-            counterTarget: index === 0
-              ? { kind: "ORDERED_TARGET_EFFECT" as const, targetId: progress.currentParticipantId! }
-              : { kind: "RESPONSE" as const, index: index - 1 },
-          };
-        });
-        if (mapped.some((response) => response === null)) return null;
-        responses = mapped as typeof responses;
-      }
-    } else if (progress.currentEffectState !== undefined || clientPresentation.reactionChain !== null) {
-      return null;
-    }
-
-    return {
-      progress,
-      rootEvent,
-      source,
-      targets: targets as NonNullable<(typeof targets)[number]>[],
-      responses,
-      publicResponseHistory,
-      isNegationScene,
-      currentParticipantIsProven,
-      negationProofIsValid,
-    };
-  })();
-  const harvestEffectRecipient = clientPresentation.stage === "NEGATION"
-    ? (() => {
-      const participantId = bumperHarvestRootCandidate?.currentParticipantIsProven
-        && bumperHarvestRootCandidate.negationProofIsValid
-        ? bumperHarvestRootCandidate.progress.currentParticipantId
-        : null;
-      const currentParticipants = participantId
-        ? bumperHarvestRootCandidate?.targets.filter((target) => target.playerId === participantId && target.status === "CURRENT") ?? []
-        : [];
-      return participantId && currentParticipants.length === 1
-        ? { participantId, participantName: currentParticipants[0].playerName }
-        : null;
-    })()
-    : null;
-  const harvestPublicNarration: PublicNegationNarration | null = bumperHarvestRootCandidate
-    ? derivePublicNegationNarration({
-      snapshot: room.presentationSnapshot,
-      players: room.players,
-      rootEventId: bumperHarvestRootCandidate.rootEvent.id,
-    })
-    : null;
-  const halberdOrderedRootCandidate = (() => {
-    const group = clientPresentation.groupResolution;
-    const rootProof = group?.orderedAttackRoot;
-    const isRootResponse = clientPresentation.stage === "GROUP_RESOLUTION"
-      && clientPresentation.continuity.relation === "ROOT_FRAME";
-    const isChildDying = clientPresentation.stage === "DYING"
-      && clientPresentation.continuity.relation === "CHILD_FRAME";
-    if (!clientPresentation.hasInteraction || (!isRootResponse && !isChildDying)
-      || !group || group.cardKind !== "SkyPiercingHalberdAttack" || group.resolutionSemantics !== "ORDERED"
-      || group.interactionId !== clientPresentation.interactionId
-      || group.groupFrameId !== clientPresentation.rootFrameId
-      || group.activeFrameId !== clientPresentation.activeFrameId
-      || group.checkpointId !== clientPresentation.checkpointId
-      || group.presentationRevision !== clientPresentation.presentationRevision
-      || group.currentParticipantId !== clientPresentation.currentParticipantId
-      || !clientPresentation.sourceId || !rootProof
-      || rootProof.semantics !== "PROVEN" || rootProof.relation !== "ORDERED_ATTACK_ROOT"
-      || rootProof.cardKind !== "Attack" || rootProof.resolutionSemantics !== "ORDERED"
-      || rootProof.interactionId !== group.interactionId || rootProof.groupFrameId !== group.groupFrameId
-      || rootProof.sourceId !== clientPresentation.sourceId
-      || rootProof.targetIds.length !== group.targetIds.length
-      || rootProof.targetIds.some((targetId, index) => targetId !== group.targetIds[index])) return null;
-
-    if (clientPresentation.rootOrigin && (clientPresentation.rootOrigin.frameId !== group.groupFrameId
-      || clientPresentation.rootOrigin.stage !== "GROUP_RESOLUTION"
-      || clientPresentation.rootOrigin.effect !== "SkyPiercingHalberdAttack"
-      || clientPresentation.rootOrigin.sourceId !== clientPresentation.sourceId
-      || clientPresentation.rootOrigin.targetIds.length !== group.targetIds.length
-      || clientPresentation.rootOrigin.targetIds.some((targetId, index) => targetId !== group.targetIds[index]))) return null;
-
-    const activeStatus = isChildDying ? "PAUSED" : "CURRENT";
-    const activeParticipants = group.participants.filter(({ status }) => status === "CURRENT" || status === "PAUSED");
-    if (!group.targetIds.length || group.targetIds.length !== group.participants.length
-      || new Set(group.targetIds).size !== group.targetIds.length
-      || activeParticipants.length !== 1 || activeParticipants[0]?.status !== activeStatus
-      || activeParticipants[0]?.playerId !== group.currentParticipantId
-      || group.participants.some((participant, index) => participant.playerId !== group.targetIds[index]
-        || participant.order !== index + 1)) return null;
-
-    const rootEvents = room.timeline.filter((event) => event.id === rootProof.rootEventId);
-    if (rootEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || rootEvent.id !== rootProof.rootEventId || rootEvent.resolutionId !== rootProof.rootEventResolutionId
-      || rootEvent.card?.id !== rootProof.rootCardId || rootEvent.card.kind !== rootProof.physicalCardKind
-      || rootEvent.playedAs !== rootProof.playedAs) return null;
-    const source = room.players.find((player) => player.id === rootProof.sourceId);
-    if (!source?.name || rootEvent.player !== source.name) return null;
-    const targets = group.participants.map((participant) => {
-      const player = room.players.find(({ id }) => id === participant.playerId);
-      return player?.name ? { ...participant, playerName: player.name } : null;
-    });
-    if (targets.some((target) => target === null)) return null;
-    return {
-      group,
-      rootProof,
-      rootEvent,
-      source,
-      targets: targets as NonNullable<(typeof targets)[number]>[],
-    };
-  })();
-  const groupTargetBranchCandidate = (() => {
-    const group = clientPresentation.groupResolution;
-    const rootOrigin = clientPresentation.rootOrigin;
-    const isRootGroupScene = clientPresentation.stage === "GROUP_RESOLUTION"
-      && clientPresentation.continuity.relation === "ROOT_FRAME";
-    const negationStage = clientPresentation.stage === "NEGATION"
-      ? buildInteractionStageView(clientPresentation, (playerId) => room.players.find((player) => player.id === playerId)?.name ?? null)
-      : null;
-    const negationChain = negationStage ? buildReactionChainView(negationStage) : null;
-    const groupTargetEffectScope = negationChain?.groupTargetEffectScope ?? null;
-    const isGroupNegationScene = clientPresentation.stage === "NEGATION"
-      && clientPresentation.continuity.relation === "SAME_FRAME"
-      && groupTargetEffectScope !== null;
-    // PresentationClientView keeps immutable root identities as IDs; display names are added by the Stage adapter.
-    const isGroupChildScene = Boolean(clientPresentation.continuity.relation === "CHILD_FRAME"
-      && group && rootOrigin
-      && rootOrigin.frameId === group.groupFrameId
-      && rootOrigin.stage === "GROUP_RESOLUTION"
-      && rootOrigin.effect === group.cardKind
-      && rootOrigin.sourceId);
-    const groupSourceId = isGroupChildScene ? rootOrigin!.sourceId! : clientPresentation.sourceId;
-    if (!clientPresentation.hasInteraction || (!isRootGroupScene && !isGroupNegationScene && !isGroupChildScene)
-      || !group || group.resolutionSemantics !== "GROUP"
-      || (group.cardKind !== "RainingArrows" && group.cardKind !== "BarbarianInvasion")
-      || group.interactionId !== clientPresentation.interactionId
-      || group.groupFrameId !== clientPresentation.rootFrameId
-      || group.activeFrameId !== clientPresentation.activeFrameId
-      || group.checkpointId !== clientPresentation.checkpointId
-      || group.presentationRevision !== clientPresentation.presentationRevision
-      || (isRootGroupScene && group.currentParticipantId !== clientPresentation.currentParticipantId)
-      || !groupSourceId) return null;
-
-    if (rootOrigin && (rootOrigin.frameId !== group.groupFrameId || rootOrigin.stage !== "GROUP_RESOLUTION"
-      || rootOrigin.effect !== group.cardKind || rootOrigin.sourceId !== groupSourceId
-      || !rootOrigin.sourceId || rootOrigin.targetIds.length !== group.targetIds.length
-      || rootOrigin.targetIds.some((targetId, index) => targetId !== group.targetIds[index]))) return null;
-
-    if (isGroupNegationScene && (!negationChain?.visible
-      || negationChain.interactionId !== group.interactionId
-      || !negationChain.root || negationChain.root.cardKind !== null
-      || negationChain.root?.source.id !== groupSourceId
-      || !negationChain.root.source.known
-      || negationChain.root.targets.length !== group.targetIds.length
-      || negationChain.root.targets.some((target, index) => target.id !== group.targetIds[index])
-      || negationChain.rootEffectState !== null
-      || groupTargetEffectScope?.interactionId !== group.interactionId
-      || groupTargetEffectScope.groupFrameId !== group.groupFrameId
-      || groupTargetEffectScope.activeFrameId !== group.activeFrameId
-      || groupTargetEffectScope.checkpointId !== group.checkpointId
-      || groupTargetEffectScope.presentationRevision !== group.presentationRevision
-      || groupTargetEffectScope.sourceId !== groupSourceId
-      || groupTargetEffectScope.cardKind !== group.cardKind
-      || groupTargetEffectScope.targetId !== group.currentParticipantId
-      || !group.targetIds.includes(groupTargetEffectScope.targetId))) return null;
-
-    const participants = group.participants;
-    const activeParticipants = participants.filter(({ status }) => status === "CURRENT" || status === "PAUSED");
-    if (!group.targetIds.length || group.targetIds.length !== participants.length
-      || clientPresentation.groupParticipantProgress.length !== participants.length
-      || activeParticipants.length !== 1
-      || activeParticipants[0]?.playerId !== group.currentParticipantId
-      || activeParticipants[0]?.status !== (isGroupChildScene ? "PAUSED" : "CURRENT")
-      || participants.some((participant, index) => participant.playerId !== group.targetIds[index]
-        || participant.order !== index + 1
-        || participant.playerId !== clientPresentation.groupParticipantProgress[index]?.playerId
-        || participant.status !== clientPresentation.groupParticipantProgress[index]?.status
-        || participant.outcome !== clientPresentation.groupParticipantProgress[index]?.outcome)) return null;
-
-    // The Group root proof joins the event to the exact server-held physical
-    // card and root frame. Legacy Group continuations without that identity
-    // remain fail-closed instead of guessing from a timeline position.
-    const rootProof = group.rootCardProof;
-    if (!rootProof || rootProof.semantics !== "PROVEN" || rootProof.interactionId !== group.interactionId
-      || rootProof.groupFrameId !== group.groupFrameId || rootProof.sourceId !== groupSourceId
-      || rootProof.cardKind !== group.cardKind || rootProof.targetIds.length !== group.targetIds.length
-      || rootProof.targetIds.some((targetId, index) => targetId !== group.targetIds[index])) return null;
-    const rootEventId = rootProof.rootEventId;
-    const rootEvents = room.timeline.filter((event) => event.id === rootEventId);
-    if (rootEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || rootEvent.playedAs !== undefined || rootEvent.card.kind !== group.cardKind
-      || rootEvent.card.id !== rootProof.rootCardId || rootEvent.resolutionId !== rootProof.rootEventResolutionId) return null;
-    const historyFacts = [...(room.presentationSnapshot?.publicEventFacts ?? [])]
-      .filter((fact) => fact.semantics === "PROVEN" && fact.visibility === "PUBLIC"
-        && fact.identity.interactionId === group.interactionId
-        && fact.identity.rootFrameId === group.groupFrameId
-        && fact.identity.presentationRevision <= group.presentationRevision
-        && fact.frameId === group.groupFrameId
-        && (!fact.rootEventId || fact.rootEventId === rootEvent.id)
-        && fact.category === "CARD_PLAYED"
-        && fact.effect?.kind === "card_play" && fact.effect.label === "Negation")
-      .sort((left, right) => left.order - right.order);
-    const responseHistory: { eventId: string; ordinal: number; actorId: string; actorName: string; cardFace: Card; cardLabel: string; ariaLabel: string }[] = [];
-    const historyEventIds = new Set<string>([rootEvent.id]);
-    const historyCardIds = new Set<string>([rootEvent.card.id]);
-    let responseHistoryIsValid = true;
-    for (const fact of historyFacts) {
-      const matches = room.timeline.filter((event) => event.id === fact.eventId);
-      const event = matches.length === 1 ? matches[0] : null;
-      const actor = fact.actorId ? room.players.find((player) => player.id === fact.actorId) : null;
-      if (!event || event.type !== "card" || event.action !== "play" || event.presentation === false
-        || typeof event.privateToPlayerId === "string" || event.playedAs !== undefined
-        || event.card?.kind !== "Negation" || !event.card.id || event.publicSequence !== fact.order
-        || !fact.actorId || !actor?.name || event.actorId !== fact.actorId || event.player !== actor.name
-        || event.resolutionId !== fact.resolutionId || !fact.frameId
-        || historyEventIds.has(event.id) || historyCardIds.has(event.card.id)) {
-        responseHistoryIsValid = false;
-        break;
-      }
-      historyEventIds.add(event.id);
-      historyCardIds.add(event.card.id);
-      responseHistory.push({
-        eventId: event.id,
-        ordinal: responseHistory.length + 1,
-        actorId: actor.id,
-        actorName: actor.name,
-        cardFace: event.card,
-        cardLabel: "NEGATION",
-        ariaLabel: `${actor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} during ${PUBLIC_H4_CARD_KIND_REFERENCES[group.cardKind]}.`,
-      });
-    }
-    if (!responseHistoryIsValid) responseHistory.length = 0;
-    const responseEventIds = new Set([rootEvent.id]);
-    const responseCardIds = new Set([rootEvent.card.id]);
-    const responses = isGroupNegationScene ? negationChain!.negationNodes.map((node, index) => {
-      const responseEvent = node.eventId
-        ? room.timeline.filter((event) => event.id === node.eventId)
-        : [];
-      const event = responseEvent.length === 1 ? responseEvent[0] : null;
-      const expectedCounterTarget = index === 0
-        ? node.counterTarget?.kind === "GROUP_TARGET_EFFECT"
-          && node.counterTarget.targetId === groupTargetEffectScope!.targetId
-        : node.counterTarget?.kind === "NEGATION_NODE" && node.counterTarget.index === index - 1;
-      const actor = node.actor.id ? room.players.find((player) => player.id === node.actor.id) : null;
-      if (!node.eventId || !node.resolutionId || !node.actor.known || !actor?.name || !expectedCounterTarget || !event
-        || event.type !== "card" || event.action !== "play" || event.presentation === false
-        || event.playedAs !== undefined || event.card?.kind !== "Negation"
-        || !event.card.id || event.id !== node.eventId || event.resolutionId !== node.resolutionId
-        || event.player !== actor.name || responseEventIds.has(event.id) || responseCardIds.has(event.card.id)) return null;
-      responseEventIds.add(event.id);
-      responseCardIds.add(event.card.id);
-      return {
-        index,
-        ordinal: index + 1,
-        eventId: node.eventId,
-        actorId: actor.id,
-        actorName: actor.name,
-        cardFace: event.card,
-        cardLabel: "NEGATION",
-        ariaLabel: `${actor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} to counter ${index === 0
-          ? `${PUBLIC_H4_CARD_KIND_REFERENCES[group.cardKind]} effect on ${room.players.find((player) => player.id === groupTargetEffectScope!.targetId)?.name ?? "the proven target"}`
-          : `${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} ${index}`}`,
-        counterTarget: index === 0
-          ? { kind: "GROUP_TARGET_EFFECT" as const, targetId: groupTargetEffectScope!.targetId }
-          : { kind: "RESPONSE" as const, index: index - 1 },
-      };
-    }) : [];
-    if (isGroupNegationScene && (responses.length !== negationChain!.negationNodes.length || responses.some((response) => response === null))) return null;
-    const source = room.players.find((player) => player.id === groupSourceId);
-    if (!source?.name || rootEvent.player !== source.name) return null;
-    const targets = participants.map((participant) => {
-      const player = room.players.find(({ id }) => id === participant.playerId);
-      return player?.name ? { ...participant, playerName: player.name } : null;
-    });
-    if (targets.some((target) => target === null)) return null;
-    return {
-      group,
-      rootEvent,
-      source,
-      targets: targets as NonNullable<(typeof targets)[number]>[],
-      groupTargetEffectScope: isGroupNegationScene ? groupTargetEffectScope : null,
-      responses: responses as NonNullable<(typeof responses)[number]>[],
-      responseHistory,
-    };
-  })();
-  const deriveGroupTargetNegationNarration = (candidate: NonNullable<typeof groupTargetBranchCandidate>): PublicNegationNarration | null => {
-    const scope = candidate.groupTargetEffectScope;
-    const depth = candidate.responses.length;
-    const latest = candidate.responses.at(-1);
-    if (!scope || !candidate.group.rootCardProof
-      || scope.semantics !== "PROVEN" || scope.interactionId !== candidate.group.interactionId
-      || scope.groupFrameId !== candidate.group.groupFrameId || scope.activeFrameId !== candidate.group.activeFrameId
-      || scope.checkpointId !== candidate.group.checkpointId || scope.presentationRevision !== candidate.group.presentationRevision
-      || scope.sourceId !== candidate.source.id || !candidate.group.targetIds.includes(scope.targetId)) return null;
-    const targetMatches = candidate.targets.filter((target) => target.playerId === scope.targetId);
-    const targetName = targetMatches.length === 1 ? targetMatches[0]?.playerName.trim() : "";
-    const sourceName = candidate.source.name.trim();
-    const rootLabel = cardDefinition(candidate.group.cardKind).name;
-    const targetIndex = candidate.group.targetIds.indexOf(scope.targetId);
-    const expectedEffectState = depth % 2 === 0 ? "ACTIVE" : "BLOCKED";
-    if (!targetName || !sourceName || scope.effectState !== expectedEffectState) return null;
-
-    if (depth === 0) {
-      const hasCompletedPriorTarget = targetIndex > 0
-        && candidate.group.participants.slice(0, targetIndex).every((participant) =>
-          participant.status === "RESOLVED" || participant.status === "NO_LONGER_APPLICABLE");
-      // Preserve the accepted root copy at the first target. Once a prior
-      // target is complete, replace any retained response copy with the new
-      // server-proven target and checkpoint while its Negation window is open.
-      if (!hasCompletedPriorTarget || scope.effectState !== "ACTIVE") return null;
-      const compactTarget = targetName.length <= 16 ? targetName : `Target ${targetIndex + 1}`;
-      const headline = `${rootLabel} · ${compactTarget} · Negation open`;
-      return {
-        rootLabel,
-        eventId: candidate.rootEvent.id,
-        checkpointId: scope.checkpointId,
-        phase: "WINDOW_OPEN",
-        rootEffectState: scope.effectState,
-        headline,
-        compactHeadline: headline,
-        supportingMessage: "",
-        compactSupportingMessage: "",
-        accessibleLabel: `CURRENT. Negation window open. ${rootLabel} effect is active for ${targetName}.`,
-      };
-    }
-
-    if (!latest) return null;
-
-    let headline: string;
-    let compactHeadline: string;
-    let supportingMessage: string;
-    let compactSupportingMessage: string;
-    if (depth === 1) {
-      if (latest.counterTarget?.kind !== "GROUP_TARGET_EFFECT" || latest.counterTarget.targetId !== scope.targetId) return null;
-      headline = `${latest.actorName}'s Negation counters ${rootLabel}.`;
-      compactHeadline = `Negation → ${rootLabel} · T${targetIndex + 1} · ${scope.effectState}`;
-      supportingMessage = `On ${targetName} · ${scope.effectState} · response open.`;
-      compactSupportingMessage = "";
-    } else {
-      const previous = candidate.responses[depth - 2];
-      if (!previous || latest.counterTarget?.kind !== "RESPONSE" || latest.counterTarget.index !== depth - 2) return null;
-      headline = `${latest.actorName} counters ${previous.actorName}'s Negation.`;
-      // Keep the immediate public counter target visible in the compact H4
-      // line too. The chronological card minis already carry the ordinal.
-      compactHeadline = `${latest.actorName} counters ${previous.actorName}'s Negation.`;
-      supportingMessage = `${rootLabel} on ${targetName} · ${scope.effectState} · response open.`;
-      compactSupportingMessage = `${rootLabel} · T${targetIndex + 1} ${scope.effectState} · open`;
-    }
-    return {
-      rootLabel,
-      eventId: latest.eventId,
-      latestCommittedEventId: latest.eventId,
-      checkpointId: scope.checkpointId,
-      phase: "WINDOW_OPEN",
-      rootEffectState: scope.effectState,
-      headline,
-      compactHeadline,
-      supportingMessage,
-      compactSupportingMessage,
-      accessibleLabel: `CURRENT, response still open. ${headline} ${supportingMessage}`,
-    };
-  };
-  const groupTargetNegationNarration = groupTargetBranchCandidate
-    ? deriveGroupTargetNegationNarration(groupTargetBranchCandidate)
-    : null;
-  const groupSettlementCandidate = (() => {
-    const settlement = clientPresentation.groupSettlements.find((candidate) => candidate.eventId === activeGroupSettlement?.eventId);
-    if (!settlement || settlement.semantics !== "PROVEN") return null;
-    const rootEvents = room.timeline.filter((event) => event.id === settlement.rootEventId);
-    const settlementEvents = room.timeline.filter((event) => event.id === settlement.eventId);
-    if (rootEvents.length !== 1 || settlementEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    const settlementEvent = settlementEvents[0];
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || rootEvent.playedAs !== undefined || rootEvent.card.kind !== settlement.cardKind
-      || rootEvent.resolutionId !== settlement.rootResolutionId
-      || settlementEvent.type !== "message" || settlementEvent.presentation === false
-      || settlementEvent.importance !== "essential" || settlementEvent.finalResult !== true
-      || settlementEvent.resolutionId !== settlement.rootResolutionId
-      || settlementEvent.publicGroupSettlement?.semantics !== settlement.semantics
-      || settlementEvent.publicGroupSettlement.rootEventId !== settlement.rootEventId
-      || settlementEvent.publicGroupSettlement.rootResolutionId !== settlement.rootResolutionId
-      || settlementEvent.publicGroupSettlement.interactionId !== settlement.interactionId
-      || settlementEvent.publicGroupSettlement.groupFrameId !== settlement.groupFrameId
-      || settlementEvent.publicGroupSettlement.sourceId !== settlement.sourceId
-      || settlementEvent.publicGroupSettlement.cardKind !== settlement.cardKind
-      || JSON.stringify(settlementEvent.publicGroupSettlement.participants) !== JSON.stringify(settlement.participants)) return null;
-    const source = room.players.find((player) => player.id === settlement.sourceId);
-    if (!source?.name || rootEvent.player !== source.name) return null;
-    const targets = settlement.participants.map((participant) => {
-      const player = room.players.find(({ id }) => id === participant.playerId);
-      return player?.name ? { ...participant, playerName: player.name } : null;
-    });
-    if (targets.some((target) => target === null)) return null;
-    return {
-      settlement,
-      rootEvent,
-      settlementEvent,
-      source,
-      targets: targets as NonNullable<(typeof targets)[number]>[],
-      exiting: activeGroupSettlement?.exiting === true,
-    };
-  })();
-  const bumperHarvestSettlementCandidate = (() => {
-    const settlement = clientPresentation.bumperHarvestSettlements.find((candidate) => candidate.eventId === activeBumperHarvestSettlement?.eventId);
-    if (!settlement || settlement.semantics !== "PROVEN") return null;
-    const rootEvents = room.timeline.filter((event) => event.id === settlement.rootEventId);
-    const settlementEvents = room.timeline.filter((event) => event.id === settlement.eventId);
-    if (rootEvents.length !== 1 || settlementEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    const settlementEvent = settlementEvents[0];
-    const rootProof = rootEvent.type === "card" ? rootEvent.bumperHarvestRoot : null;
-    const eventProof = settlementEvent.type === "message" ? settlementEvent.publicBumperHarvestSettlement : null;
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || rootEvent.playedAs !== undefined || rootEvent.card.kind !== "BumperHarvest"
-      || rootEvent.resolutionId !== settlement.rootResolutionId
-      || rootProof?.semantics !== "PROVEN" || rootProof.sourceId !== settlement.sourceId || rootProof.cardId !== rootEvent.card.id
-      || rootProof.interactionId !== settlement.interactionId || rootProof.rootFrameId !== settlement.rootFrameId
-      || settlementEvent.type !== "message" || settlementEvent.presentation === false
-      || settlementEvent.importance !== "essential" || settlementEvent.finalResult !== true
-      || settlementEvent.resolutionId !== settlement.rootResolutionId
-      || eventProof?.semantics !== settlement.semantics || eventProof.rootEventId !== settlement.rootEventId
-      || eventProof.rootResolutionId !== settlement.rootResolutionId || eventProof.interactionId !== settlement.interactionId
-      || eventProof.rootFrameId !== settlement.rootFrameId || eventProof.sourceId !== settlement.sourceId
-      || JSON.stringify(eventProof.participants) !== JSON.stringify(settlement.participants)) return null;
-    const source = room.players.find((player) => player.id === settlement.sourceId);
-    if (!source?.name || rootEvent.player !== source.name) return null;
-    const targets = settlement.participants.map((participant) => {
-      const player = room.players.find(({ id }) => id === participant.playerId);
-      return player?.name ? { ...participant, playerName: player.name } : null;
-    });
-    if (targets.some((target) => target === null)) return null;
-    return {
-      settlement,
-      rootEvent,
-      settlementEvent,
-      source,
-      targets: targets as NonNullable<(typeof targets)[number]>[],
-      exiting: activeBumperHarvestSettlement?.exiting === true,
-    };
-  })();
+  const singleTargetNegationActionKey = projectSingleTargetNegationActionKey(singleTargetNegationProofCandidate);
+  const duelNegationProofCandidate = projectDuelNegationProofCandidate({
+    candidate: singleTargetNegationProofCandidate,
+    stage: clientPresentation.stage,
+    hasInteraction: clientPresentation.hasInteraction,
+    rootFrameId: clientPresentation.rootFrameId,
+    interactionId: clientPresentation.interactionId,
+    sourceId: clientPresentation.sourceId,
+    currentParticipantId: clientPresentation.currentParticipantId,
+    activeTargetIds: clientPresentation.activeTargetIds,
+    originalTargetIds: clientPresentation.originalTargetIds,
+  });
+  const singleTargetNegationNarration = deriveSingleTargetNegationNarration({
+    candidate: singleTargetNegationProofCandidate,
+    stage: clientPresentation.stage,
+    snapshot: room.presentationSnapshot,
+    players: publicActivityPlayers,
+    timeline: publicProjectionTimeline,
+  });
+  const oathSimultaneousRootCandidate = projectOathSimultaneousRootCandidate({
+    scope: clientPresentation.oathRecipientScope,
+    chain: clientPresentation.reactionChain,
+    hasInteraction: clientPresentation.hasInteraction,
+    stage: clientPresentation.stage,
+    interactionId: clientPresentation.interactionId,
+    rootFrameId: clientPresentation.rootFrameId,
+    activeFrameId: clientPresentation.activeFrameId,
+    checkpointId: clientPresentation.checkpointId,
+    presentationRevision: clientPresentation.presentationRevision,
+    sourceId: clientPresentation.sourceId,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+  });
+  const snapshotInteraction = room.presentationSnapshot?.interaction ?? null;
+  const bumperHarvestRootCandidate = projectBumperHarvestRootCandidate({
+    progress: clientPresentation.bumperHarvestProgress ?? room.presentationSnapshot?.bumperHarvestProgress ?? null,
+    validatedProgress: clientPresentation.bumperHarvestProgress,
+    stage: clientPresentation.stage,
+    continuityRelation: clientPresentation.continuity.relation,
+    hasInteraction: clientPresentation.hasInteraction,
+    interactionId: clientPresentation.interactionId,
+    rootFrameId: clientPresentation.rootFrameId,
+    activeFrameId: clientPresentation.activeFrameId,
+    checkpointId: clientPresentation.checkpointId,
+    presentationRevision: clientPresentation.presentationRevision,
+    sourceId: clientPresentation.sourceId,
+    currentParticipantId: clientPresentation.currentParticipantId,
+    snapshotInteraction: snapshotInteraction ? {
+      targetIds: snapshotInteraction.targetIds,
+      rootOrigin: snapshotInteraction.rootOrigin ? {
+        frameId: snapshotInteraction.rootOrigin.frameId,
+        effect: snapshotInteraction.rootOrigin.effect,
+        targetIds: snapshotInteraction.rootOrigin.targetIds,
+      } : null,
+      decisionActorId: snapshotInteraction.decisionActorId,
+      activeResolverId: snapshotInteraction.activeResolverId,
+    } : null,
+    reactionChain: clientPresentation.reactionChain,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+  });
+  const harvestEffectRecipient = projectHarvestEffectRecipient(bumperHarvestRootCandidate, clientPresentation.stage);
+  const harvestPublicNarration = deriveHarvestPublicNarration({
+    candidate: bumperHarvestRootCandidate,
+    snapshot: room.presentationSnapshot,
+    players: publicActivityPlayers,
+    timeline: publicProjectionTimeline,
+  });
+  const halberdOrderedRootCandidate = projectHalberdOrderedRootCandidate({
+    group: clientPresentation.groupResolution,
+    rootOrigin: clientPresentation.rootOrigin ? {
+      frameId: clientPresentation.rootOrigin.frameId,
+      stage: clientPresentation.rootOrigin.stage,
+      effect: clientPresentation.rootOrigin.effect,
+      sourceId: clientPresentation.rootOrigin.sourceId,
+      targetIds: clientPresentation.rootOrigin.targetIds,
+    } : null,
+    stage: clientPresentation.stage,
+    continuityRelation: clientPresentation.continuity.relation,
+    hasInteraction: clientPresentation.hasInteraction,
+    interactionId: clientPresentation.interactionId,
+    rootFrameId: clientPresentation.rootFrameId,
+    activeFrameId: clientPresentation.activeFrameId,
+    checkpointId: clientPresentation.checkpointId,
+    presentationRevision: clientPresentation.presentationRevision,
+    sourceId: clientPresentation.sourceId,
+    currentParticipantId: clientPresentation.currentParticipantId,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+  });
+  const groupTargetBranchCandidate = projectGroupTargetBranchCandidate({
+    group: clientPresentation.groupResolution,
+    rootOrigin: clientPresentation.rootOrigin ? {
+      frameId: clientPresentation.rootOrigin.frameId,
+      stage: clientPresentation.rootOrigin.stage,
+      effect: clientPresentation.rootOrigin.effect,
+      sourceId: clientPresentation.rootOrigin.sourceId,
+      targetIds: clientPresentation.rootOrigin.targetIds,
+    } : null,
+    stage: clientPresentation.stage,
+    continuityRelation: clientPresentation.continuity.relation,
+    hasInteraction: clientPresentation.hasInteraction,
+    interactionId: clientPresentation.interactionId,
+    rootFrameId: clientPresentation.rootFrameId,
+    activeFrameId: clientPresentation.activeFrameId,
+    checkpointId: clientPresentation.checkpointId,
+    presentationRevision: clientPresentation.presentationRevision,
+    sourceId: clientPresentation.sourceId,
+    currentParticipantId: clientPresentation.currentParticipantId,
+    groupParticipantProgress: clientPresentation.groupParticipantProgress,
+    negationChain,
+    publicEventFacts: room.presentationSnapshot?.publicEventFacts ?? [],
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+  });
+  const groupTargetNegationNarration = deriveGroupTargetNegationNarration(groupTargetBranchCandidate);
+  const groupSettlementCandidate = projectGroupSettlementCandidate({
+    settlement: clientPresentation.groupSettlements.find((candidate) => candidate.eventId === activeGroupSettlement?.eventId) ?? null,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+    exiting: activeGroupSettlement?.exiting === true,
+  });
+  const bumperHarvestSettlementCandidate = projectBumperHarvestSettlementCandidate({
+    settlement: clientPresentation.bumperHarvestSettlements.find((candidate) => candidate.eventId === activeBumperHarvestSettlement?.eventId) ?? null,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+    exiting: activeBumperHarvestSettlement?.exiting === true,
+  });
   const rootAction = clientPresentation.rootAction;
   const rootActionName = rootAction?.action === "ATTACK" ? "Attack"
     : rootAction?.cardKind === "Dismantle" ? "Burning Bridge"
@@ -6928,30 +5371,11 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     && rootAction.rootFrameId === attackDodgeResponseCandidate.proof.rootFrameId
     && rootAction.sourceId === attackDodgeResponseCandidate.proof.rootSourceId
     && rootAction.targetId === attackDodgeResponseCandidate.proof.targetId);
-  const skillEffectActionCandidate = (() => {
-    const action = clientPresentation.skillEffectAction;
-    if (!action || action.semantics !== "PROVEN" || action.effectId !== "zhou_yu_fanjian"
-      || action.sourceId === action.targetId) return null;
-    const rootEvents = room.timeline.filter((event) => event.id === action.rootEventId);
-    if (rootEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    if (rootEvent.type !== "message" || rootEvent.presentation === false
-      || rootEvent.publicSkillEffect?.effectId !== action.effectId
-      || rootEvent.publicSkillEffect.sourceId !== action.sourceId
-      || rootEvent.publicSkillEffect.targetId !== action.targetId) return null;
-    const rootFact = rootEvent.publicFact;
-    const rootIdentity = rootFact?.committedIdentity;
-    if (action.interactionId && (rootFact?.semantics !== "PROVEN" || rootFact.visibility !== "PUBLIC"
-      || rootFact.category !== "SKILL_USED" || rootFact.rootEventId !== rootEvent.id
-      || rootFact.actorId !== action.sourceId || rootFact.affectedPlayerIds?.length !== 1
-      || rootFact.affectedPlayerIds[0] !== action.targetId || rootFact.effect?.kind !== "targeted_skill"
-      || rootFact.interactionId !== action.interactionId || rootFact.frameId !== action.rootFrameId
-      || rootIdentity?.interactionId !== action.interactionId || rootIdentity.rootFrameId !== action.rootFrameId)) return null;
-    const source = room.players.find((player) => player.id === action.sourceId);
-    const target = room.players.find((player) => player.id === action.targetId);
-    if (!source?.name || !target?.name) return null;
-    return { action, rootEvent, source, target };
-  })();
+  const skillEffectActionCandidate = projectSkillEffectActionCandidate({
+    action: clientPresentation.skillEffectAction,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+  });
   const publicAnnouncementTimelineEventIds = room.timeline
     .filter((event) => event.presentation !== false && !event.privateToPlayerId)
     .map((event) => event.id);
@@ -6959,83 +5383,17 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     event.type === "card" && (event.action === "play" || event.action === "equip") && event.presentation !== false && !event.privateToPlayerId
       ? [event.id]
       : []);
-  const skillEffectSettlementCandidate = (() => {
-    const settlement = skillEffectSettlements.find((candidate) => candidate.eventId === activeSkillEffectSettlement?.eventId);
-    if (!settlement || settlement.semantics !== "PROVEN" || settlement.effectId !== "zhou_yu_fanjian") return null;
-    const rootEvents = room.timeline.filter((event) => event.id === settlement.rootEventId);
-    const settlementEvents = room.timeline.filter((event) => event.id === settlement.eventId);
-    if (rootEvents.length !== 1 || settlementEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    const settlementEvent = settlementEvents[0];
-    const revealEvents = room.timeline.filter((event) => event.id === settlement.revealEventId);
-    const revealEvent = revealEvents.length === 1 ? revealEvents[0] : null;
-    const transition = revealEvent?.type === "card" ? revealEvent.publicZoneTransition : null;
-    const rootFact = rootEvent.type === "message" ? rootEvent.publicFact : undefined;
-    const rootIdentity = rootFact?.committedIdentity;
-    const resultProof = settlementEvent.type === "message" ? settlementEvent.publicSkillEffectSettlement : undefined;
-    if (rootEvent.type !== "message" || rootEvent.presentation === false
-      || rootEvent.publicSkillEffect?.effectId !== settlement.effectId
-      || rootEvent.publicSkillEffect.sourceId !== settlement.sourceId
-      || rootEvent.publicSkillEffect.targetId !== settlement.targetId
-      || rootFact?.semantics !== "PROVEN" || rootFact.visibility !== "PUBLIC" || rootFact.category !== "SKILL_USED"
-      || rootFact.rootEventId !== settlement.rootEventId || rootFact.actorId !== settlement.sourceId
-      || rootFact.affectedPlayerIds?.length !== 1 || rootFact.affectedPlayerIds[0] !== settlement.targetId
-      || rootFact.effect?.kind !== "targeted_skill" || rootFact.interactionId !== settlement.interactionId
-      || rootIdentity?.interactionId !== settlement.interactionId || rootIdentity.rootFrameId !== settlement.rootFrameId
-      || settlementEvent.type !== "message" || settlementEvent.presentation === false
-      || settlementEvent.importance !== "essential" || settlementEvent.finalResult !== true
-      || resultProof?.semantics !== settlement.semantics || resultProof.effectId !== settlement.effectId
-      || resultProof.rootEventId !== settlement.rootEventId || resultProof.sourceId !== settlement.sourceId
-      || resultProof.targetId !== settlement.targetId || resultProof.outcome !== settlement.outcome
-      || resultProof.interactionId !== settlement.interactionId || resultProof.rootFrameId !== settlement.rootFrameId
-      || resultProof.guess !== settlement.guess || resultProof.revealEventId !== settlement.revealEventId
-      || resultProof.physicalCardId !== settlement.physicalCardId
-      || resultProof.damage?.outcome !== settlement.damage.outcome || resultProof.damage?.amount !== settlement.damage.amount
-      || resultProof.damage?.eventId !== settlement.damage.eventId
-      || revealEvents.length !== 1 || revealEvent?.type !== "card" || revealEvent.presentation === false
-      || revealEvent.privateToPlayerId || revealEvent.action !== "reveal"
-      || revealEvent.card.id !== settlement.physicalCardId
-      || settlement.outcome === "SUITS_MATCHED" && revealEvent.card.suit !== settlement.guess
-      || settlement.outcome === "SUITS_DIFFERED" && revealEvent.card.suit === settlement.guess
-      || transition?.semantics !== "PROVEN" || transition.visibility !== "PUBLIC"
-      || transition.eventId !== settlement.revealEventId || transition.physicalCardId !== settlement.physicalCardId
-      || transition.rootEventId !== settlement.rootEventId
-      || transition.from.zone !== "HAND" || transition.from.ownerId !== settlement.sourceId
-      || transition.to.zone !== "HAND" || transition.to.ownerId !== settlement.targetId
-      || room.timeline.indexOf(revealEvent) >= room.timeline.indexOf(settlementEvent)) return null;
-    if (settlement.damage.outcome === "NO_DAMAGE") {
-      if (settlement.outcome !== "SUITS_MATCHED" || settlement.guess !== revealEvent.card.suit
-        || settlement.damage.amount !== 0 || settlement.damage.eventId) return null;
-    } else {
-      const damageEvent = room.timeline.find((event) => event.id === settlement.damage.eventId);
-      const damageFact = damageEvent?.publicFact;
-      const damageIdentity = damageFact?.committedIdentity;
-      const category = settlement.damage.outcome;
-      if (settlement.outcome !== "SUITS_DIFFERED" || settlement.guess === revealEvent.card.suit
-        || !damageEvent || damageEvent.type !== "message" || damageEvent.presentation === false || damageEvent.privateToPlayerId
-        || damageFact?.semantics !== "PROVEN" || damageFact.visibility !== "PUBLIC"
-        || damageFact.category !== category || damageFact.interactionId !== settlement.interactionId
-        || damageFact.frameId !== settlement.rootFrameId || damageIdentity?.interactionId !== settlement.interactionId
-        || damageIdentity.rootFrameId !== settlement.rootFrameId || damageFact.actorId !== settlement.sourceId
-        || damageFact.affectedPlayerIds?.length !== 1 || damageFact.affectedPlayerIds[0] !== settlement.targetId
-        || damageFact.amount !== settlement.damage.amount
-        || room.timeline.indexOf(damageEvent) <= room.timeline.indexOf(settlementEvent)) return null;
-    }
-    const source = room.players.find((player) => player.id === settlement.sourceId);
-    const target = room.players.find((player) => player.id === settlement.targetId);
-    if (!source?.name || !target?.name) return null;
-    const currentSettlementEventId = selectPublicAnnouncementCandidate([
-      {
-        value: settlement.eventId,
-        rootEventId: settlement.rootEventId,
-        checkpointEventId: settlement.damage.eventId ?? settlement.eventId,
-        priority: 0,
-        supersedeOnNewerPublicPlay: true,
-      },
-    ], publicAnnouncementTimelineEventIds, laterPublicCardPlayEventIds);
-    if (currentSettlementEventId !== settlement.eventId) return null;
-    return { action: settlement, rootEvent, settlementEvent, revealEvent, source, target, exiting: activeSkillEffectSettlement?.exiting === true };
-  })();
+  const skillEffectSettlementCandidate = projectSkillEffectSettlementCandidate({
+    settlements: skillEffectSettlements,
+    active: activeSkillEffectSettlement ? {
+      eventId: activeSkillEffectSettlement.eventId,
+      exiting: activeSkillEffectSettlement.exiting,
+    } : null,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+    publicAnnouncementTimelineEventIds,
+    laterPublicCardPlayEventIds,
+  });
   const activeDismantleSettlementRetirementReason = activeDismantleSettlement
     ? publicDismantleSettlementRetirementReason(activeDismantleSettlement, {
       roomCode: room.code,
@@ -7046,137 +5404,66 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
       latestPublicSequence: latestDismantleSettlementPublicSequence,
     }, retiredDismantleSettlementIds.current)
     : null;
-  const dismantleSettlementCandidate = (() => {
-    const settlement = dismantleSettlements.find((candidate) => candidate.eventId === activeDismantleSettlement?.eventId);
-    if (!settlement || settlement.semantics !== "PROVEN" || settlement.outcome !== "DISMANTLE_RESOLVED") return null;
-    if (activeDismantleSettlementRetirementReason
-      || activeDismantleSettlement?.roomCode !== room.code
-      || activeDismantleSettlement.rootEventId !== settlement.rootEventId
-      || activeDismantleSettlement.publicSequence !== publicSequenceForEvent(room.timeline, settlement.eventId)) return null;
-    const liveRootEventId = clientPresentation.rootAction?.rootEventId;
-    if (liveRootEventId && liveRootEventId !== settlement.rootEventId) return null;
-    const rootEvents = room.timeline.filter((event) => event.id === settlement.rootEventId);
-    const settlementEvents = room.timeline.filter((event) => event.id === settlement.eventId);
-    if (rootEvents.length !== 1 || settlementEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    const settlementEvent = settlementEvents[0];
-    if (rootEvent.type !== "card" || rootEvent.presentation === false || rootEvent.action !== "play"
-      || rootEvent.resolutionId !== settlement.rootResolutionId
-      || settlementEvent.type !== "card" || settlementEvent.presentation === false || settlementEvent.action !== "discard"
-      || settlementEvent.importance !== "essential" || settlementEvent.finalResult !== true
-      || settlementEvent.resolutionId !== settlement.rootResolutionId
-      || settlementEvent.publicDismantleSettlement?.semantics !== settlement.semantics
-      || settlementEvent.publicDismantleSettlement.rootEventId !== settlement.rootEventId
-      || settlementEvent.publicDismantleSettlement.rootResolutionId !== settlement.rootResolutionId
-      || settlementEvent.publicDismantleSettlement.sourceId !== settlement.sourceId
-      || settlementEvent.publicDismantleSettlement.targetId !== settlement.targetId
-      || settlementEvent.publicDismantleSettlement.outcome !== settlement.outcome
-      || settlementEvent.publicDismantleSettlement.sourceZone !== settlement.sourceZone
-      || settlementEvent.publicDismantleSettlement.affectedCardOwnerId !== settlement.affectedCardOwnerId
-      || settlementEvent.publicDismantleSettlement.destinationZone !== settlement.destinationZone
-      || settlementEvent.publicDismantleSettlement.destinationOwnerId !== settlement.destinationOwnerId
-      || settlementEvent.publicDismantleSettlement.rootInteractionId !== settlement.rootInteractionId
-      || settlementEvent.publicDismantleSettlement.rootFrameId !== settlement.rootFrameId
-      || settlementEvent.publicDismantleSettlement.rootPhysicalCard?.id !== settlement.rootPhysicalCard?.id
-      || settlementEvent.publicDismantleSettlement.rootPhysicalCard?.kind !== settlement.rootPhysicalCard?.kind
-      || settlementEvent.publicDismantleSettlement.rootPhysicalCard?.suit !== settlement.rootPhysicalCard?.suit
-      || settlementEvent.publicDismantleSettlement.rootPhysicalCard?.rank !== settlement.rootPhysicalCard?.rank
-      || settlementEvent.publicDismantleSettlement.resultingCardKind !== settlement.resultingCardKind
-      || settlementEvent.publicDismantleSettlement.affectedCardFace?.id !== settlement.affectedCardFace?.id
-      || settlementEvent.publicDismantleSettlement.affectedCardFace?.kind !== settlement.affectedCardFace?.kind
-      || settlementEvent.publicDismantleSettlement.affectedCardFace?.suit !== settlement.affectedCardFace?.suit
-      || settlementEvent.publicDismantleSettlement.affectedCardFace?.rank !== settlement.affectedCardFace?.rank
-      || settlementEvent.card.id !== settlement.affectedCardFace?.id
-      || settlementEvent.card.kind !== settlement.affectedCardFace?.kind
-      || settlementEvent.card.suit !== settlement.affectedCardFace?.suit
-      || settlementEvent.card.rank !== settlement.affectedCardFace?.rank) return null;
-    const rootPhysicalCard = settlement.rootPhysicalCard ?? rootEvent.card;
-    if (!rootPhysicalCard || !publicCardPlayProvesEffectiveKind(rootEvent, rootPhysicalCard, "Dismantle", settlement.sourceId, settlement.targetId)) return null;
-    const source = room.players.find((player) => player.id === settlement.sourceId);
-    const target = room.players.find((player) => player.id === settlement.targetId);
-    if (!source?.name || !target?.name || source.id === target.id) return null;
-    return {
-      action: settlement, rootEvent, settlementEvent, source, target,
-      exiting: activeDismantleSettlement?.exiting === true,
-      journeySettled: activeDismantleSettlement?.journeySettled === true,
-      h4VisibleSinceMs: activeDismantleSettlement?.h4VisibleSinceMs ?? null,
-    };
-  })();
-  const stealSettlementCandidate = cardAcquisitionSettlementCandidate(
-    room, cardAcquisitionSettlements, activeStealSettlement, clientPresentation.rootAction?.rootEventId ?? null,
-  );
+  const dismantleSettlementCandidate = projectDismantleSettlementCandidate({
+    settlements: dismantleSettlements,
+    active: activeDismantleSettlement ? {
+      eventId: activeDismantleSettlement.eventId,
+      roomCode: activeDismantleSettlement.roomCode,
+      rootEventId: activeDismantleSettlement.rootEventId,
+      publicSequence: activeDismantleSettlement.publicSequence,
+      exiting: activeDismantleSettlement.exiting,
+      journeySettled: activeDismantleSettlement.journeySettled,
+      h4VisibleSinceMs: activeDismantleSettlement.h4VisibleSinceMs,
+    } : null,
+    retirementReason: activeDismantleSettlementRetirementReason,
+    roomCode: room.code,
+    liveRootEventId: clientPresentation.rootAction?.rootEventId ?? null,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+  });
+  const stealSettlementCandidate = cardAcquisitionSettlementCandidate({
+    code: room.code,
+    actionRevision: room.actionRevision ?? null,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+    settlements: cardAcquisitionSettlements,
+    active: activeStealSettlement ? {
+      eventId: activeStealSettlement.eventId,
+      roomCode: activeStealSettlement.roomCode,
+      rootEventId: activeStealSettlement.rootEventId,
+      actionRevision: activeStealSettlement.actionRevision,
+      exiting: activeStealSettlement.exiting,
+      journeySettled: activeStealSettlement.journeySettled,
+      h4VisibleSinceMs: activeStealSettlement.h4VisibleSinceMs,
+    } : null,
+    liveRootEventId: clientPresentation.rootAction?.rootEventId ?? null,
+  });
+  const privateAcquisitionPreExpiry = privateAcquisitionParticipantBeforeExpiry({
+    result: activePrivateStealParticipantResult,
+    candidate: stealSettlementCandidate,
+    viewerSwitchPending: privateStealViewerSwitchPending,
+    roomCode: room.code,
+    viewerId: room.meId,
+  });
   const privateStealSettlementParticipant = currentPrivateAcquisitionParticipantResult(
-    activePrivateStealParticipantResult, stealSettlementCandidate, privateStealViewerSwitchPending, room,
+    privateAcquisitionPreExpiry,
+    privateAcquisitionPreExpiry ? room.serverNow ?? Date.now() : null,
   );
   const currentPrivateStealSettlementScope = privateStealSettlementParticipant
     ? privateStealParticipantScope(privateStealSettlementParticipant)
     : null;
-  useEffect(() => {
-    const result = activePrivateStealParticipantResult;
-    if (privateStealViewerSwitchPending || !result || result.viewerId !== room.meId || result.roomCode !== room.code
-      || (room.serverNow ?? Date.now()) > result.eligibleUntil
-      || result.role === "TAKER" && (room.meId !== result.sourceId || !result.transferId)
-      || result.role === "FORMER_OWNER" && room.meId !== result.targetId
-      || privateStealResultWasSeen(privateStealParticipantScope(result))) return;
-    const settlements = room.presentationV2?.cardAcquisitionSettlements.filter((candidate) => candidate.eventId === result.settlementEventId) ?? [];
-    const settlement = settlements.length === 1 ? settlements[0] : null;
-    const rootEvents = room.timeline.filter((event) => event.id === result.rootEventId);
-    const settlementEvents = room.timeline.filter((event) => event.id === result.settlementEventId);
-    const rootEvent = rootEvents.length === 1 ? rootEvents[0] : null;
-    const settlementEvent = settlementEvents.length === 1 ? settlementEvents[0] : null;
-    if (!settlement || settlement.semantics !== "PROVEN"
-      || settlement.outcome !== (settlement.acquisitionKind === "RETALIATION" ? "RETALIATION_RESOLVED" : "STEAL_RESOLVED")
-      || (result.acquisitionKind ?? "STEAL") !== settlement.acquisitionKind
-      || settlement.sourceZone !== "hand" || settlement.rootEventId !== result.rootEventId
-      || settlement.rootResolutionId !== result.rootResolutionId || settlement.sourceId !== result.sourceId
-      || settlement.targetId !== result.targetId || settlement.affectedCardFace
-      || !rootEvent || rootEvent.presentation === false || typeof rootEvent.privateToPlayerId === "string"
-      || rootEvent.resolutionId !== result.rootResolutionId
-      || settlementEvent?.type !== "message" || settlementEvent.finalResult !== true
-      || settlementEvent.presentation === false || typeof settlementEvent.privateToPlayerId === "string") return;
-    if (settlement.acquisitionKind === "STEAL") {
-      if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.card.kind !== "Steal"
-        || settlementEvent.publicStealSettlement?.semantics !== "PROVEN"
-        || settlementEvent.publicStealSettlement.rootEventId !== result.rootEventId
-        || settlementEvent.publicStealSettlement.rootResolutionId !== result.rootResolutionId
-        || settlementEvent.publicStealSettlement.sourceId !== result.sourceId
-        || settlementEvent.publicStealSettlement.targetId !== result.targetId
-        || settlementEvent.publicStealSettlement.sourceZone !== "hand") return;
-    } else {
-      const proof = settlementEvent.publicCardAcquisitionSettlement;
-      if (proof?.semantics !== "PROVEN" || proof.acquisitionKind !== "RETALIATION"
-        || proof.rootEventId !== result.rootEventId || proof.rootResolutionId !== result.rootResolutionId
-        || proof.sourceId !== result.sourceId || proof.targetId !== result.targetId || proof.sourceZone !== "hand"
-        || proof.affectedCardFace !== undefined) return;
-    }
-    setActiveStealSettlement((current) => {
-      const privateResultScope = privateStealParticipantScope(result);
-      if (current?.eventId === result.settlementEventId && !current.exiting) {
-        if (current.roomCode !== room.code || current.rootEventId !== result.rootEventId
-          || current.actionRevision !== (room.actionRevision ?? null)) return current;
-        const journeySettled = settlement.acquisitionKind === "STEAL" || current.journeySettled;
-        if (current.privateResultScope === privateResultScope && current.journeySettled === journeySettled) return current;
-        return {
-          ...current,
-          privateResultScope,
-          journeySettled,
-          h4VisibleSinceMs: current.privateResultScope === privateResultScope ? current.h4VisibleSinceMs : null,
-        };
-      }
-      return {
-        eventId: result.settlementEventId,
-        roomCode: result.roomCode,
-        rootEventId: result.rootEventId,
-        actionRevision: room.actionRevision ?? null,
-        privateResultScope,
-        exiting: false,
-        journeySettled: settlement.acquisitionKind === "STEAL",
-        h4VisibleSinceMs: null,
-      };
-    });
-  }, [activePrivateStealParticipantResult, privateStealViewerSwitchPending, room.actionRevision, room.code, room.meId,
-    room.presentationV2?.cardAcquisitionSettlements, room.serverNow, room.timeline,
-    stealSettlementCandidate?.action.eventId, stealSettlementCandidate?.journeySettled]);
+  usePrivateStealSettlementReactivation({
+    activePrivateStealParticipantResult,
+    privateStealViewerSwitchPending,
+    roomCode: room.code,
+    viewerId: room.meId,
+    actionRevision: room.actionRevision,
+    serverNow: room.serverNow,
+    cardAcquisitionSettlements: room.presentationV2?.cardAcquisitionSettlements,
+    timeline: room.timeline,
+    stealSettlementCandidate,
+    setActiveStealSettlementRef,
+  });
   const attackHitSettlementRetirementReason = activeAttackHitSettlement
     ? attackHitSettlementSupersessionReason(activeAttackHitSettlement.lifecycle, {
       roomCode: room.code,
@@ -7189,178 +5476,46 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     })
     : null;
   const attackHitSettlementSuperseded = Boolean(attackHitSettlementRetirementReason);
-  const attackHitSettlementCandidate = (() => {
-    if (attackHitSettlementSuperseded) return null;
-    const settlement = attackHitSettlements.find((candidate) => candidate.eventId === activeAttackHitSettlement?.eventId);
-    if (!settlement || settlement.semantics !== "PROVEN" || settlement.outcome !== "ATTACK_DAMAGE_APPLIED") return null;
-    const rootEvents = room.timeline.filter((event) => event.id === settlement.rootEventId);
-    const settlementEvents = room.timeline.filter((event) => event.id === settlement.eventId);
-    if (rootEvents.length !== 1 || settlementEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    const settlementEvent = settlementEvents[0];
-    const serpentSpearProof = rootEvent.type === "cards"
-      ? verifiedSerpentSpearAttackFrameForEvent(room.timeline, room.presentationSnapshot?.publicCardEffects ?? [], room.players, rootEvent.id)
-      : null;
-    const physicalAttackRoot = rootEvent.type === "card" && rootEvent.card.kind === "Attack" && rootEvent.playedAs === undefined;
-    const serpentAttackRoot = Boolean(serpentSpearProof?.target
-      && serpentSpearProof.owner.id === settlement.sourceId && serpentSpearProof.target.id === settlement.targetId);
-    if ((rootEvent.type !== "card" && rootEvent.type !== "cards") || rootEvent.presentation === false || rootEvent.privateToPlayerId
-      || rootEvent.action !== "play" || !(physicalAttackRoot || serpentAttackRoot)
-      || rootEvent.resolutionId !== settlement.rootResolutionId
-      || settlementEvent.type !== "message" || settlementEvent.presentation === false
-      || settlementEvent.importance !== "essential" || settlementEvent.finalResult !== true
-      || settlementEvent.resolutionId !== settlement.rootResolutionId
-      || settlementEvent.publicAttackHitSettlement?.semantics !== settlement.semantics
-      || settlementEvent.publicAttackHitSettlement.rootEventId !== settlement.rootEventId
-      || settlementEvent.publicAttackHitSettlement.rootResolutionId !== settlement.rootResolutionId
-      || settlementEvent.publicAttackHitSettlement.sourceId !== settlement.sourceId
-      || settlementEvent.publicAttackHitSettlement.targetId !== settlement.targetId
-      || settlementEvent.publicAttackHitSettlement.outcome !== settlement.outcome) return null;
-    const source = room.players.find((player) => player.id === settlement.sourceId);
-    const target = room.players.find((player) => player.id === settlement.targetId);
-    if (!source?.name || !target?.name || source.id === target.id) return null;
-    return {
-      action: settlement, rootEvent, settlementEvent, source, target,
-      serpentSpearProof: serpentAttackRoot ? serpentSpearProof : null,
-      exiting: activeAttackHitSettlement?.exiting === true,
-    };
-  })();
+  const attackHitSettlementCandidate = projectAttackHitSettlementCandidate({
+    settlements: attackHitSettlements,
+    active: activeAttackHitSettlement ? {
+      eventId: activeAttackHitSettlement.eventId,
+      exiting: activeAttackHitSettlement.exiting,
+    } : null,
+    supersessionReason: attackHitSettlementRetirementReason,
+    timeline: publicProjectionTimeline,
+    players: room.players,
+    publicCardEffects: room.presentationSnapshot?.publicCardEffects ?? [],
+  });
   const rootActionEvents = rootAction ? room.timeline.filter((event) => event.id === rootAction.rootEventId) : [];
   const rootActionEvent = rootAction ? rootActionEvents.length === 1 ? rootActionEvents[0] : null
     : oathSimultaneousRootCandidate?.rootEvent ?? bumperHarvestRootCandidate?.rootEvent ?? halberdOrderedRootCandidate?.rootEvent ?? groupTargetBranchCandidate?.rootEvent ?? skillEffectActionCandidate?.rootEvent ?? skillEffectSettlementCandidate?.rootEvent ?? dismantleSettlementCandidate?.rootEvent ?? stealSettlementCandidate?.rootEvent ?? attackHitSettlementCandidate?.rootEvent ?? duelExchangeDisplayCandidate?.rootEvent ?? attackDodgeDisplayCandidate?.rootEvent ?? singleTargetNegationProofCandidate?.rootEvent ?? groupSettlementCandidate?.rootEvent ?? null;
-  const rootActionSerpentSpearProof = rootAction?.action === "ATTACK"
-    && "conversionId" in rootAction && rootAction.conversionId === "serpent_spear_attack"
-    ? verifiedSerpentSpearAttackFrameForEvent(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      room.players,
-      rootAction.rootEventId,
-    )
-    : null;
-  const rootActionMatchesSerpentSpearProof = Boolean(rootActionSerpentSpearProof && rootAction?.action === "ATTACK"
-    && "conversionId" in rootAction && rootAction.conversionId === "serpent_spear_attack"
-    && (rootAction.physicalActorId ?? rootAction.sourceId) === rootActionSerpentSpearProof.owner.id
-    && rootAction.targetId === rootActionSerpentSpearProof.target?.id
-    && rootAction.materialCardIds.length === 2
-    && rootAction.materialCardIds.every((cardId, index) => cardId === rootActionSerpentSpearProof?.sourceCards[index]?.id));
-  const rootActionAmbushmentProof = rootAction?.action === "STRATAGEM" && rootAction.cardKind === "Dismantle"
-    && rootActionEvent?.type === "card"
-    ? verifiedAmbushmentConversionFrameForEvent(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      room.players,
-      rootAction.rootEventId,
-      rootActionEvent.card.id,
-    )
-    : null;
-  const rootActionCaptivatingProof = rootAction?.action === "STRATAGEM" && rootAction.cardKind === "Overindulgence"
-    && rootActionEvent?.type === "card"
-    ? verifiedCaptivatingConversionFrameForEvent(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      room.players,
-      rootAction.rootEventId,
-      rootActionEvent.card.id,
-    )
-    : null;
-  const rootActionMatchesAmbushmentProof = Boolean(rootActionAmbushmentProof
-    && rootActionAmbushmentProof.owner.id === rootAction?.sourceId
-    && rootActionAmbushmentProof.target.id === rootAction?.targetId);
-  const rootActionMatchesCaptivatingProof = Boolean(rootActionCaptivatingProof
-    && rootActionCaptivatingProof.owner.id === rootAction?.sourceId
-    && rootActionCaptivatingProof.target.id === rootAction?.targetId);
-  const rootActionSerpentSpearFrame = rootActionMatchesSerpentSpearProof && rootActionSerpentSpearProof
-    ? publicSerpentSpearAttackFrame(rootActionSerpentSpearProof, room.players)
-    : null;
-  const attackDodgeSerpentSpearProof = attackDodgeDisplayCandidate?.rootEvent.type === "cards"
-    ? verifiedSerpentSpearAttackFrameForEvent(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      room.players,
-      attackDodgeDisplayCandidate.rootEvent.id,
-    )
-    : null;
-  const attackDodgeMatchesSerpentSpearProof = Boolean(attackDodgeSerpentSpearProof && attackDodgeDisplayCandidate
-    && attackDodgeSerpentSpearProof.owner.id === attackDodgeDisplayCandidate.proof.rootSourceId
-    && attackDodgeSerpentSpearProof.target?.id === attackDodgeDisplayCandidate.proof.targetId);
-  const attackDodgeSerpentSpearFrame = attackDodgeMatchesSerpentSpearProof && attackDodgeSerpentSpearProof
-    ? publicSerpentSpearAttackFrame(attackDodgeSerpentSpearProof, room.players)
-    : null;
-  const attackHitSerpentSpearFrame = attackHitSettlementCandidate?.serpentSpearProof
-    ? publicSerpentSpearAttackFrame(attackHitSettlementCandidate.serpentSpearProof, room.players)
-    : null;
-  const serpentSpearGroupResponseDisplayAction: PublicCardDisplayAction | null = (() => {
-    const group = room.presentationV2?.groupResolution;
-    if (!group || group.semantics !== "PROVEN" || group.cardKind !== "BarbarianInvasion"
-      || !group.interactionId || !group.groupFrameId || !group.rootCardProof
-      || group.rootCardProof.semantics !== "PROVEN" || group.rootCardProof.cardKind !== "BarbarianInvasion"
-      || group.rootCardProof.interactionId !== group.interactionId || group.rootCardProof.groupFrameId !== group.groupFrameId) return null;
-    const candidates = room.presentationSnapshot?.publicCardEffects.filter((effect) => effect.effectId === "serpent_spear_attack"
-      && effect.attackContext?.kind === "GROUP_RESPONSE"
-      && effect.attackContext.groupCardKind === "BarbarianInvasion"
-      && effect.rootEventId === group.rootCardProof?.rootEventId
-      && effect.rootResolutionId === group.rootCardProof?.rootEventResolutionId
-      && effect.interactionId === group.interactionId && effect.rootFrameId === group.groupFrameId
-      && effect.attackContext.rootEventId === group.rootCardProof?.rootEventId
-      && effect.attackContext.rootResolutionId === group.rootCardProof?.rootEventResolutionId
-      && effect.attackContext.interactionId === group.interactionId
-      && effect.attackContext.rootFrameId === group.groupFrameId
-      && effect.attackContext.participantIds.length === group.targetIds.length
-      && effect.attackContext.participantIds.every((id, index) => id === group.targetIds[index])) ?? [];
-    const latestResponseEventId = latestSerpentSpearGroupResponseEventId(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      {
-        interactionId: group.interactionId,
-        groupFrameId: group.groupFrameId,
-        rootEventId: group.rootCardProof.rootEventId,
-        rootResolutionId: group.rootCardProof.rootEventResolutionId,
-        participantIds: group.targetIds,
-      },
-    );
-    const candidate = candidates.find((effect) => effect.eventId === latestResponseEventId) ?? null;
-    const proof = candidate
-      ? verifiedSerpentSpearAttackFrameForEvent(room.timeline, room.presentationSnapshot?.publicCardEffects ?? [], room.players, candidate.eventId)
-      : null;
-    if (!proof || proof.effect.attackContext?.kind !== "GROUP_RESPONSE"
-      || proof.semanticActor.id !== proof.effect.targetId
-      || !group.targetIds.includes(proof.semanticActor.id)
-      || !group.participantProgress?.some((participant) => participant.playerId === proof.semanticActor.id)
-      || proof.effect.attackContext.rootEventId !== group.rootCardProof.rootEventId
-      || proof.effect.attackContext.rootResolutionId !== group.rootCardProof.rootEventResolutionId
-      || proof.effect.attackContext.interactionId !== group.interactionId
-      || proof.effect.attackContext.rootFrameId !== group.groupFrameId
-      || proof.effect.attackContext.participantOrdinal !== group.targetIds.indexOf(proof.semanticActor.id) + 1) return null;
-    const event = proof.conversionEvent;
-    if (room.timeline.some((later) => later.presentation !== false && !later.privateToPlayerId
-      && (later.type === "card" || later.type === "cards")
-      && ["play", "equip", "activate"].includes(later.action)
-      && (later.publicSequence ?? -1) > (event.publicSequence ?? -1))) return null;
-    const frame = publicSerpentSpearAttackFrame(proof, room.players);
-    if (!frame) return null;
-    return {
-      key: ["serpent-spear-group-response", group.interactionId, group.groupFrameId, event.id].join(":"),
-      interactionId: group.interactionId,
-      rootFrameId: group.groupFrameId,
-      rootEventId: event.id,
-      sourceId: proof.owner.id,
-      targetId: null,
-      cardFace: proof.sourceCards[0],
-      cardKind: "Attack",
-      cardLabel: "SERPENT SPEAR · AS ATTACK",
-      ariaLabel: frame.accessibleLabel,
-      publicNotice: frame.publicNotice,
-      publicNoticeSegments: frame.publicNoticeSegments,
-      publicNoticeCompact: frame.publicNoticeCompact,
-      publicNoticeEventId: event.id,
-      publicCardEffectFrame: frame.frame,
-      motion: {
-        type: "single-target",
-        scopeKey: [room.code, "serpent-spear-group-response", group.interactionId, group.groupFrameId, event.id].join(":"),
-        freshEventIds: publicCardJourneySeenEventIds.has(event.id) ? [] : [event.id],
-      },
-    };
-  })();
+  const serpentSpearFrameProjection = projectRootSerpentSpearFrames({
+    rootAction: rootAction ?? null,
+    rootActionEvent: rootActionEvent ?? null,
+    attackDodgeCandidate: attackDodgeDisplayCandidate,
+    attackHitSerpentSpearProof: attackHitSettlementCandidate?.serpentSpearProof ?? null,
+    timeline: room.timeline,
+    effects: room.presentationSnapshot?.publicCardEffects ?? [],
+    players: room.players,
+  });
+  const {
+    rootActionSerpentSpearProof,
+    rootActionMatchesAmbushmentProof,
+    rootActionMatchesCaptivatingProof,
+    rootActionSerpentSpearFrame,
+    attackDodgeSerpentSpearProof,
+    attackDodgeSerpentSpearFrame,
+    attackHitSerpentSpearFrame,
+  } = serpentSpearFrameProjection;
+  const serpentSpearGroupResponseDisplayAction = projectSerpentSpearGroupResponseDisplayAction({
+    group: room.presentationV2?.groupResolution ?? null,
+    timeline: room.timeline,
+    effects: room.presentationSnapshot?.publicCardEffects ?? [],
+    players: room.players,
+    roomCode: room.code,
+    seenEventIds: publicCardJourneySeenEventIds,
+  });
   const rootActionCardFace = rootActionSerpentSpearFrame && rootActionSerpentSpearProof
     ? rootActionSerpentSpearProof.sourceCards[0]
     : rootAction && rootActionEvent?.type === "card"
@@ -7413,41 +5568,11 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     && publicNegationSettlementProof.targetId === activePublicNegationRead.action.targetId
     && room.timeline.some((event) => event.id === activePublicNegationRead.action.rootEventId
       && event.type === "card" && event.resolutionId === publicNegationSettlementProof.resolutionId));
-  const provenDuelNegationSettlement = (() => {
-    // The final Negation disposition is still a public fact after an even
-    // chain advances into the Duel exchange frame. The client interaction
-    // view intentionally drops settlements that no longer belong to its
-    // active frame, so validate the proof from the public snapshot directly.
-    const proof = room.presentationSnapshot?.settlement ?? clientPresentation.negationSettlement;
-    if (proof?.semantics === "PROVEN" && proof.rootCardKind === "Duel") {
-      const roots = room.timeline.filter((event) => event.type === "card" && event.action === "play"
-      && event.presentation !== false && event.playedAs === undefined && event.card?.kind === "Duel"
-      && event.resolutionId === proof.resolutionId);
-      const settlements = room.timeline.filter((event) => event.id === proof.eventId);
-      if (roots.length === 1 && settlements.length === 1) {
-        const rootEvent = roots[0];
-        const settlementEvent = settlements[0];
-        const source = room.players.find((player) => player.id === proof.sourceId);
-        const target = room.players.find((player) => player.id === proof.targetId);
-        const eventProof = settlementEvent.type === "message"
-          ? settlementEvent.negationSettlement as { semantics?: unknown; outcome?: unknown; interactionId?: unknown; rootFrameId?: unknown; checkpointId?: unknown; presentationRevision?: unknown; resolutionId?: unknown; rootCardKind?: unknown; sourceId?: unknown; targetId?: unknown } | undefined
-          : undefined;
-        if (source?.name && target?.name && rootEvent.player === source.name && rootEvent.card?.id
-          && room.timeline.filter((event) => event.type === "card" && event.card?.id === rootEvent.card?.id).length === 1
-          && settlementEvent.type === "message" && settlementEvent.presentation !== false
-          && settlementEvent.importance === "essential" && settlementEvent.finalResult === true
-          && settlementEvent.resolutionId === proof.resolutionId
-          && eventProof?.semantics === proof.semantics && eventProof.outcome === proof.outcome
-          && eventProof.interactionId === proof.interactionId && eventProof.rootFrameId === proof.rootFrameId
-          && eventProof.checkpointId === proof.checkpointId && eventProof.presentationRevision === proof.presentationRevision
-          && eventProof.resolutionId === proof.resolutionId && eventProof.rootCardKind === proof.rootCardKind
-          && eventProof.sourceId === proof.sourceId && eventProof.targetId === proof.targetId) {
-          return { proof, rootEvent, settlementEvent, source, target };
-        }
-      }
-    }
-    return null;
-  })();
+  const provenDuelNegationSettlement = projectProvenDuelNegationSettlement({
+    proof: room.presentationSnapshot?.settlement ?? clientPresentation.negationSettlement,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+  });
   const duelPublicStageOwner = selectDuelPublicStageOwner({
     knownPlayerIds: room.players.map((player) => player.id),
     identity: room.presentationSnapshot?.identity ?? null,
@@ -7514,6 +5639,19 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
       players: room.players.map(({ id, name }) => ({ id, name })),
     })
     : null;
+  const duelExchangeAttackFaceCopy = (() => {
+    if (!duelExchangeAttackCopy) return null;
+    const matchingFacts = room.presentationSnapshot?.publicEventFacts.filter((fact) =>
+      fact.eventId === duelExchangeAttackCopy.eventId) ?? [];
+    if (matchingFacts.length !== 1) return null;
+    const fact = matchingFacts[0]!;
+    if (fact.category !== "CARD_PLAYED" || fact.label !== "Attack"
+      || fact.actorId !== duelExchangeAttackCopy.actorId) return null;
+    const face = publicPlayCardFaceReferenceForFact(fact, room.timeline);
+    const actor = room.players.find((player) => player.id === duelExchangeAttackCopy.actorId);
+    if (!face || !actor?.name.trim()) return null;
+    return verifiedPlayerCopy([{ id: actor.id, name: actor.name.trim() }, " played ", face, " in the Duel."]);
+  })();
   const activeDuelReadIdentityMatches = Boolean(activePublicNegationRead
     && (duelPublicStageOwner.announcement === "NEGATION_OPEN"
       ? activePublicNegationRead.action.interactionId === room.presentationSnapshot?.identity?.interactionId
@@ -7589,195 +5727,58 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
       },
     }
     : null;
-  const singleTargetNegationSettlement = (() => {
-    const candidate = singleTargetNegationProofCandidate;
-    const proof = clientPresentation.negationSettlement;
-    if (!candidate || !proof || proof.semantics !== "PROVEN"
-      || proof.interactionId !== candidate.chain.interactionId
-      || proof.rootFrameId !== clientPresentation.rootFrameId
-      || proof.rootCardKind !== candidate.root.cardKind
-      || proof.sourceId !== candidate.root.source.id
-      || proof.targetId !== candidate.root.targets[0]?.id
-      || proof.outcome !== "ROOT_CANCELLED" && proof.outcome !== "ROOT_RESTORED") return null;
-    const rootEvents = room.timeline.filter((event) => event.id === candidate.rootEvent.id);
-    const settlementEvents = room.timeline.filter((event) => event.id === proof.eventId);
-    if (rootEvents.length !== 1 || settlementEvents.length !== 1) return null;
-    const rootEvent = rootEvents[0];
-    const event = settlementEvents[0];
-    const eventProof = event.type === "message" ? event.negationSettlement : undefined;
-    const rootIsProvenCaptivating = Boolean(candidate.captivatingRootProof
-      && candidate.captivatingRootProof.conversionEvent.id === rootEvent.id
-      && candidate.captivatingRootProof.owner.id === proof.sourceId
-      && candidate.captivatingRootProof.target.id === proof.targetId);
-    if (rootEvent.type !== "card" || rootEvent.action !== "play" || rootEvent.presentation === false
-      || (rootEvent.playedAs !== undefined && !rootIsProvenCaptivating)
-      || (rootEvent.card?.kind !== proof.rootCardKind && !rootIsProvenCaptivating)
-      || rootEvent.resolutionId !== proof.resolutionId
-      || event.type !== "message" || event.presentation === false || event.importance !== "essential"
-      || event.finalResult !== true || event.resolutionId !== proof.resolutionId
-      || eventProof?.semantics !== proof.semantics || eventProof.outcome !== proof.outcome
-      || eventProof.interactionId !== proof.interactionId || eventProof.rootFrameId !== proof.rootFrameId
-      || eventProof.checkpointId !== proof.checkpointId || eventProof.presentationRevision !== proof.presentationRevision
-      || eventProof.resolutionId !== proof.resolutionId || eventProof.rootCardKind !== proof.rootCardKind
-      || eventProof.sourceId !== proof.sourceId || eventProof.targetId !== proof.targetId) return null;
-    return { eventId: proof.eventId, outcome: proof.outcome };
-  })();
-  const singleTargetNegationResponses = singleTargetNegationProofCandidate?.responseNodes.map(({ event, node, actor }, index) => {
-    const counterTarget = node.counterTarget;
-    const counterLabel = counterTarget?.kind === "ROOT"
-      ? PUBLIC_H4_CARD_KIND_REFERENCES[singleTargetNegationProofCandidate.root.cardKind!]
-      : `${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} ${index}`;
-    return {
-      eventId: event.id,
-      ordinal: index + 1,
-      actorId: node.actor.id!,
-      actorName: actor.name,
-      cardFace: event.card,
-      ariaLabel: `${actor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} to counter ${counterLabel}`,
-    };
-  }) ?? [];
+  const singleTargetNegationSettlement = projectSingleTargetNegationSettlement({
+    candidate: singleTargetNegationProofCandidate,
+    proof: clientPresentation.negationSettlement,
+    rootFrameId: clientPresentation.rootFrameId,
+    timeline: publicProjectionTimeline,
+  });
+  const singleTargetNegationResponses = projectSingleTargetNegationResponses({
+    candidate: singleTargetNegationProofCandidate,
+  });
   const singleTargetNegationUsesJourney = Boolean(singleTargetNegationProofCandidate
     && singleTargetNegationProofCandidate.root.cardKind !== "Duel"
     && !new Set<string>(["BarbarianInvasion", "RainingArrows", "Oath", "BumperHarvest"]).has(singleTargetNegationProofCandidate.root.cardKind!));
-  const singleTargetNegationPublicAction: PublicCardDisplayAction | null = singleTargetNegationProofCandidate
-    ? {
-      key: singleTargetNegationActionKey ?? "public-negation-read",
-      interactionId: singleTargetNegationProofCandidate.chain.interactionId,
-      rootFrameId: clientPresentation.rootFrameId ?? undefined,
-      rootEventId: singleTargetNegationProofCandidate.rootEvent.id,
-      sourceId: singleTargetNegationProofCandidate.root.source.id!,
-      targetId: singleTargetNegationProofCandidate.root.targets[0]!.id!,
-      cardKind: singleTargetNegationProofCandidate.root.cardKind!,
-      ...(singleTargetNegationUsesJourney ? { showNegationChainOrdinals: true } : {}),
-      cardFace: singleTargetNegationProofCandidate.rootEvent.card,
-      cardLabel: cardDefinition(singleTargetNegationProofCandidate.root.cardKind!).name.toUpperCase(),
-      ariaLabel: `${singleTargetNegationProofCandidate.root.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES[singleTargetNegationProofCandidate.root.cardKind!]} targeting ${singleTargetNegationProofCandidate.root.targets[0]!.name}`,
-      ...(singleTargetNegationUsesJourney && singleTargetNegationNarration ? {
-        publicNegationNarration: singleTargetNegationSettlement
-          ? finalizePublicNegationNarration(singleTargetNegationNarration, singleTargetNegationSettlement.outcome,
-            singleTargetNegationSettlement.eventId, publicSequenceForEvent(room.timeline, singleTargetNegationSettlement.eventId))
-          : singleTargetNegationNarration,
-      } : {}),
-      phaseNotice: singleTargetNegationUsesJourney && clientPresentation.stage === "NEGATION"
-        ? singleTargetNegationSettlement ? undefined : singleTargetNegationResponses.length ? "NEGATION RESPONSE" : "NEGATION MAY BE PLAYED"
-        : undefined,
-      ...(singleTargetNegationUsesJourney ? {
-        motion: {
-          type: singleTargetNegationProofCandidate.root.cardKind === "Dismantle"
-            || singleTargetNegationProofCandidate.root.cardKind === "Steal"
-            || singleTargetNegationProofCandidate.root.cardKind === "BorrowedSword" ? "single-target" as const : "negation" as const,
-          scopeKey: singleTargetNegationProofCandidate.root.cardKind === "Dismantle"
-            || singleTargetNegationProofCandidate.root.cardKind === "Steal"
-            ? [room.code, singleTargetNegationProofCandidate.rootEvent.id].join(":")
-            : [room.code, singleTargetNegationProofCandidate.chain.interactionId, singleTargetNegationProofCandidate.rootEvent.id].join(":"),
-          freshEventIds: [singleTargetNegationProofCandidate.rootEvent.id, ...singleTargetNegationResponses.map((response) => response.eventId)]
-            .filter((eventId) => !publicCardJourneySeenEventIds.has(eventId)),
-        },
-      } : {}),
-      ...(singleTargetNegationUsesJourney && singleTargetNegationSettlement ? {
-        settlement: {
-          ...singleTargetNegationSettlement,
-          exiting: activePublicNegationRead?.key === singleTargetNegationActionKey
-            && activePublicNegationRead.phase === "exiting" && activeNegationReadSettled,
-        },
-      } : {}),
-      ...(singleTargetNegationResponses.length ? {
-        publicCounterRead: {
-          eventId: singleTargetNegationResponses.at(-1)!.eventId,
-          exiting: activePublicNegationRead?.key === singleTargetNegationActionKey
-            && activePublicNegationRead.phase === "exiting" && activeNegationReadSettled,
-        },
-        responses: singleTargetNegationResponses,
-      } : {}),
-    }
-    : null;
-  const duelNegationPublicAction: PublicCardDisplayAction | null = duelPublicStageOwner.announcement === "NEGATION_OPEN" && duelNegationProofCandidate
-    ? {
-      key: ["duel", duelNegationProofCandidate.chain.interactionId, clientPresentation.rootFrameId!,
-        duelNegationProofCandidate.rootEvent.id, duelNegationProofCandidate.root.source.id!, duelNegationProofCandidate.root.targets[0]!.id!].join(":"),
-      interactionId: duelNegationProofCandidate.chain.interactionId!,
-      rootFrameId: clientPresentation.rootFrameId!,
-      checkpointId: clientPresentation.checkpointId ?? undefined,
-      presentationRevision: clientPresentation.presentationRevision ?? undefined,
-      rootEventId: duelNegationProofCandidate.rootEvent.id,
-      sourceId: duelNegationProofCandidate.root.source.id!,
-      targetId: duelNegationProofCandidate.root.targets[0]!.id!,
-      cardKind: "Duel",
-      cardFace: duelNegationProofCandidate.rootEvent.card,
-      cardLabel: "DUEL",
-      ariaLabel: `${duelNegationProofCandidate.root.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Duel} targeting ${duelNegationProofCandidate.root.targets[0]!.name}`,
-      ...(singleTargetNegationNarration ? { publicNegationNarration: singleTargetNegationNarration } : {}),
-      phaseNotice: duelNegationProofCandidate.responseNodes.length
-        ? "NEGATION RESPONSE"
-        : duelNegationProofCandidate.chain.rootEffectState === "BLOCKED" ? "DUEL NEGATED" : "NEGATION MAY BE PLAYED",
-      motion: {
-        type: "duel",
-        scopeKey: [room.code, duelNegationProofCandidate.chain.interactionId, clientPresentation.rootFrameId!, duelNegationProofCandidate.rootEvent.id].join(":"),
-        freshEventIds: [duelNegationProofCandidate.rootEvent.id, ...singleTargetNegationResponses.map((response) => response.eventId)]
-          .filter((eventId) => !publicCardJourneySeenEventIds.has(eventId)),
-      },
-      ...(duelNegationProofCandidate.responseNodes.length ? {
-        publicCounterRead: {
-          eventId: duelNegationProofCandidate.responseNodes.at(-1)!.event.id,
-          exiting: activePublicNegationRead?.action.rootEventId === duelNegationProofCandidate.rootEvent.id
-            && activePublicNegationRead.phase === "exiting" && activeNegationReadSettled,
-        },
-      } : {}),
-      ...(singleTargetNegationResponses.length ? { responses: singleTargetNegationResponses } : {}),
-    }
-    : null;
-  const lustCostFrameCandidate = (() => {
-    const notices = room.presentationSnapshot?.diaoChanSkillNotices ?? [];
-    const settledRoots = new Set(notices.filter((notice) => notice.effectId === "diao_chan_lust" && notice.notice === "DUEL_RESULT")
-      .map((notice) => notice.rootEventId));
-    const unsettledActivations = notices.filter((notice) => notice.effectId === "diao_chan_lust"
-      && notice.notice === "ACTIVATION" && !settledRoots.has(notice.eventId));
-    const proved = unsettledActivations.flatMap((notice) => {
-      const frame = verifiedLustCostFrameForEvent(room.timeline, notices,
-        room.presentationSnapshot?.publicCardEffects ?? [], room.players, notice.eventId);
-      return frame ? [frame] : [];
-    });
-    if (proved.length !== 1) return null;
-    const frame = proved[0];
-    const activeLust = room.pendingDuel?.lust;
-    if (room.pendingDuel && (!activeLust || activeLust.rootEventId !== frame.activation.eventId)) return null;
-    return frame;
-  })();
-  const publicDiscardOwnerNames = Object.fromEntries(room.players.map((player) => [player.id, player.name]));
-  const lustCostFrameSeed = lustCostFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["lust-cost", lustCostFrameCandidate.activation.eventId, lustCostFrameCandidate.costEvent.id].join(":"),
-      effect: lustCostFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: lustCostFrameCandidate.activation.sourceId, targetId: null,
-      cardLabel: "LUST COST", title: "LUST",
-      motionScopeKey: [room.code, lustCostFrameCandidate.activation.eventId, lustCostFrameCandidate.costEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(lustCostFrameCandidate.costEvent.id)
-        ? [] : [lustCostFrameCandidate.costEvent.id],
-      motion: {
-        type: "lust-cost",
-        scopeKey: [room.code, lustCostFrameCandidate.activation.eventId, lustCostFrameCandidate.costEvent.id].join(":"),
-        freshEventIds: publicCardJourneySeenEventIds.has(lustCostFrameCandidate.costEvent.id)
-          ? [] : [lustCostFrameCandidate.costEvent.id],
-      },
-      lustCostFrame: {
-        activationEventId: lustCostFrameCandidate.activation.eventId,
-        title: "LUST",
-        message: lustDuelOrderMessage(lustCostFrameCandidate.firstParticipant, lustCostFrameCandidate.secondParticipant, lustCostFrameCandidate.firstActor),
-        accessibleMessage: lustDuelOrderAccessibleMessage(lustCostFrameCandidate.firstParticipant, lustCostFrameCandidate.secondParticipant, lustCostFrameCandidate.firstActor),
-        compactMessage: compactLustDuelOrderMessage(lustCostFrameCandidate.firstParticipant, lustCostFrameCandidate.secondParticipant, lustCostFrameCandidate.firstActor) ?? undefined,
-      },
-    })
-    : null;
-  const prodigalHealerCostFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "hua_tuo_prodigal_healer"
-      && effect.effectClass === "COST")
-      .flatMap((effect) => {
-        const frame = verifiedProdigalHealerCostFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.costEvent) - room.timeline.indexOf(left.costEvent))[0] ?? null;
-  })();
+  const singleTargetNegationPublicAction = buildSingleTargetNegationPublicAction({
+    candidate: singleTargetNegationProofCandidate,
+    actionKey: singleTargetNegationActionKey,
+    rootFrameId: clientPresentation.rootFrameId,
+    stage: clientPresentation.stage,
+    roomCode: room.code,
+    useJourney: singleTargetNegationUsesJourney,
+    narration: singleTargetNegationNarration,
+    settlement: singleTargetNegationSettlement,
+    settlementPublicSequence: singleTargetNegationSettlement
+      ? publicSequenceForEvent(publicProjectionTimeline, singleTargetNegationSettlement.eventId) ?? undefined
+      : undefined,
+    responses: singleTargetNegationResponses,
+    seenEventIds: publicCardJourneySeenEventIds,
+    counterReadExiting: activePublicNegationRead?.key === singleTargetNegationActionKey
+      && activePublicNegationRead.phase === "exiting" && activeNegationReadSettled,
+  });
+  const duelNegationPublicAction = buildDuelNegationPublicAction({
+    candidate: duelNegationProofCandidate,
+    stageOpen: duelPublicStageOwner.announcement === "NEGATION_OPEN",
+    rootFrameId: clientPresentation.rootFrameId,
+    checkpointId: clientPresentation.checkpointId,
+    presentationRevision: clientPresentation.presentationRevision,
+    roomCode: room.code,
+    narration: singleTargetNegationNarration,
+    responses: singleTargetNegationResponses,
+    seenEventIds: publicCardJourneySeenEventIds,
+    counterReadExiting: Boolean(activePublicNegationRead && duelNegationProofCandidate
+      && activePublicNegationRead.action.rootEventId === duelNegationProofCandidate.rootEvent.id
+      && activePublicNegationRead.phase === "exiting" && activeNegationReadSettled),
+  });
+  const publicEffectFrameCandidates = projectPublicEffectFrameCandidates({
+    timeline: room.timeline,
+    effects: room.presentationSnapshot?.publicCardEffects ?? [],
+    players: room.players,
+    diaoChanSkillNotices: room.presentationSnapshot?.diaoChanSkillNotices ?? [],
+    hasPendingDuel: Boolean(room.pendingDuel),
+    pendingLustRootEventId: room.pendingDuel?.lust?.rootEventId ?? null,
+  });
+  const prodigalHealerCostFrameCandidate = publicEffectFrameCandidates.prodigalHealerCostFrameCandidate;
   const prodigalHealerAnnouncementLifecycle = prodigalHealerCostFrameCandidate
     ? publicHeroCostAnnouncementLifecycle({
       roomCode: room.code,
@@ -7795,785 +5796,155 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     if (!supersededProdigalHealerEventId) return;
     markProdigalHealerFrameRead(supersededProdigalHealerEventId);
   }, [markProdigalHealerFrameRead, supersededProdigalHealerEventId]);
-  const prodigalHealerCostFrameSeed = prodigalHealerCostFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["prodigal-healer-cost", prodigalHealerCostFrameCandidate.costEvent.id].join(":"),
-      effect: prodigalHealerCostFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: prodigalHealerCostFrameCandidate.owner.id, targetId: prodigalHealerCostFrameCandidate.target.id,
-      cardLabel: "PRODIGAL HEALER COST", title: "PRODIGAL HEALER",
-      motionScopeKey: [room.code, "hua_tuo_prodigal_healer", prodigalHealerCostFrameCandidate.costEvent.id].join(":"),
-      freshEventIds: retiredProdigalHealerFrameEventIds.has(prodigalHealerCostFrameCandidate.costEvent.id)
-        ? [] : [prodigalHealerCostFrameCandidate.costEvent.id],
-      suppressAnnouncement: prodigalHealerAnnouncementLifecycle.status !== "active",
-    })
-    : null;
-  const divineWisdomCostFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "lady_gan_divine_wisdom"
-      && effect.effectClass === "COST")
-      .flatMap((effect) => {
-        const frame = verifiedDivineWisdomCostFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.costEvent) - room.timeline.indexOf(left.costEvent))[0] ?? null;
-  })();
-  const divineWisdomCostFrameSeed = divineWisdomCostFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["divine-wisdom-cost", divineWisdomCostFrameCandidate.costEvent.id].join(":"),
-      effect: divineWisdomCostFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: divineWisdomCostFrameCandidate.owner.id, targetId: null,
-      cardLabel: "DIVINE WISDOM COST", title: "DIVINE WISDOM",
-      motionScopeKey: [room.code, "lady_gan_divine_wisdom", divineWisdomCostFrameCandidate.costEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(divineWisdomCostFrameCandidate.costEvent.id)
-        ? [] : [divineWisdomCostFrameCandidate.costEvent.id],
-    })
-    : null;
-  const dauntlessCostFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "yue_jin_dauntless"
-      && effect.effectClass === "COST")
-      .flatMap((effect) => {
-        const frame = verifiedDauntlessCostFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.costEvent) - room.timeline.indexOf(left.costEvent))[0] ?? null;
-  })();
-  const dauntlessCostFrameSeed = dauntlessCostFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["dauntless-cost", dauntlessCostFrameCandidate.costEvent.id].join(":"),
-      effect: dauntlessCostFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: dauntlessCostFrameCandidate.owner.id, targetId: dauntlessCostFrameCandidate.target.id,
-      cardLabel: "DAUNTLESS COST", title: "DAUNTLESS",
-      motionScopeKey: [room.code, "yue_jin_dauntless", dauntlessCostFrameCandidate.costEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(dauntlessCostFrameCandidate.costEvent.id)
-        ? [] : [dauntlessCostFrameCandidate.costEvent.id],
-    })
-    : null;
-  const dauntlessEquipmentEffectFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "yue_jin_dauntless"
-      && effect.effectClass === "EFFECT")
-      .flatMap((effect) => {
-        const frame = verifiedDauntlessEquipmentEffectFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.effectEvent) - room.timeline.indexOf(left.effectEvent))[0] ?? null;
-  })();
-  const dauntlessEquipmentEffectFrameSeed = dauntlessEquipmentEffectFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["dauntless-equipment-effect", dauntlessEquipmentEffectFrameCandidate.effectEvent.id].join(":"),
-      effect: dauntlessEquipmentEffectFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: dauntlessEquipmentEffectFrameCandidate.materialOwner.id, targetId: null,
-      cardLabel: "DAUNTLESS · EQUIPMENT EFFECT", title: "DAUNTLESS · EQUIPMENT EFFECT",
-      motionScopeKey: [room.code, "yue_jin_dauntless-equipment-effect", dauntlessEquipmentEffectFrameCandidate.effectEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(dauntlessEquipmentEffectFrameCandidate.effectEvent.id)
-        ? [] : [dauntlessEquipmentEffectFrameCandidate.effectEvent.id],
-    })
-    : null;
-  const betrothmentCostFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "sun_shangxiang_betrothment"
-      && effect.effectClass === "COST")
-      .flatMap((effect) => {
-        const frame = verifiedBetrothmentCostFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.costEvent) - room.timeline.indexOf(left.costEvent))[0] ?? null;
-  })();
-  const betrothmentCostFrameSeed = betrothmentCostFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["betrothment-cost", betrothmentCostFrameCandidate.costEvent.id].join(":"),
-      effect: betrothmentCostFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: betrothmentCostFrameCandidate.owner.id, targetId: betrothmentCostFrameCandidate.target.id,
-      cardLabel: "BETROTHMENT COST", title: "BETROTHMENT",
-      motionScopeKey: [room.code, "sun_shangxiang_betrothment", betrothmentCostFrameCandidate.costEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(betrothmentCostFrameCandidate.costEvent.id)
-        ? [] : [betrothmentCostFrameCandidate.costEvent.id],
-    })
-    : null;
-  const equilibriumCostFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "sun_quan_zhiheng"
-      && effect.effectClass === "COST")
-      .flatMap((effect) => {
-        const frame = verifiedEquilibriumCostFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.costEvent) - room.timeline.indexOf(left.costEvent))[0] ?? null;
-  })();
-  const equilibriumCostFrameSeed = equilibriumCostFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["equilibrium-cost", equilibriumCostFrameCandidate.costEvent.id].join(":"),
-      effect: equilibriumCostFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: equilibriumCostFrameCandidate.owner.id, targetId: null,
-      cardLabel: "EQUILIBRIUM COST", title: "EQUILIBRIUM",
-      motionScopeKey: [room.code, "sun_quan_zhiheng", equilibriumCostFrameCandidate.costEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(equilibriumCostFrameCandidate.costEvent.id)
-        ? [] : [equilibriumCostFrameCandidate.costEvent.id],
-    })
-    : null;
-  const firstAidConversionFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "hua_tuo_first_aid")
-      .flatMap((effect) => {
-        const frame = verifiedFirstAidConversionFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.conversionEvent) - room.timeline.indexOf(left.conversionEvent))[0] ?? null;
-  })();
-  const firstAidConversionFrameAction: PublicCardDisplayAction | null = firstAidConversionFrameCandidate ? {
-    key: ["first-aid-conversion", firstAidConversionFrameCandidate.conversionEvent.id].join(":"),
-    rootEventId: firstAidConversionFrameCandidate.conversionEvent.id,
-    sourceId: firstAidConversionFrameCandidate.owner.id,
-    targetId: firstAidConversionFrameCandidate.target.id,
-    cardKind: "Peach",
-    cardFace: firstAidConversionFrameCandidate.sourceCard,
-    cardLabel: "FIRST AID · AS PEACH",
-    ariaLabel: `${firstAidConversionFrameCandidate.owner.name} used First Aid to play ${publicH4CardFaceReference(firstAidConversionFrameCandidate.sourceCard, "a card")} as ${PUBLIC_H4_CARD_KIND_REFERENCES.Peach} for ${firstAidConversionFrameCandidate.target.name}'s Dying response.`,
-    publicNotice: `${firstAidConversionFrameCandidate.owner.name} used First Aid to play ${publicH4CardFaceReference(firstAidConversionFrameCandidate.sourceCard, "a card")} AS ${PUBLIC_H4_CARD_KIND_REFERENCES.Peach} for ${firstAidConversionFrameCandidate.target.name}.`,
-    publicNoticeCompact: `First Aid: ${firstAidConversionFrameCandidate.owner.name} used ${publicH4CardFaceReference(firstAidConversionFrameCandidate.sourceCard, "a card")} AS ${PUBLIC_H4_CARD_KIND_REFERENCES.Peach} for ${firstAidConversionFrameCandidate.target.name}.`,
-    motion: {
-      type: "single-target",
-      scopeKey: [room.code, "hua_tuo_first_aid", firstAidConversionFrameCandidate.conversionEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(firstAidConversionFrameCandidate.conversionEvent.id)
-        ? [] : [firstAidConversionFrameCandidate.conversionEvent.id],
+  const publicEffectFrameActions = projectPublicEffectFrameActions({
+    candidates: publicEffectFrameCandidates,
+    roomCode: room.code,
+    players: room.players,
+    seenEventIds: publicCardJourneySeenEventIds,
+    retiredProdigalHealerEventIds: retiredProdigalHealerFrameEventIds,
+    prodigalAnnouncementSuppressed: prodigalHealerAnnouncementLifecycle.status !== "active",
+    prodigalAnnouncementSuperseded: prodigalHealerAnnouncementLifecycle.status === "superseded",
+    snapshot: room.presentationSnapshot,
+    attackHit: attackHitSettlementCandidate,
+    necromancyAction: necromancyJudgementFrame.action,
+  });
+  const canonicalDiscardEffectFrameSeeds = publicEffectFrameActions.canonicalDiscardEffectFrameSeeds;
+  const heroPublicCardEffectFrameActionCandidates = publicEffectFrameActions.heroPublicCardEffectFrameActionCandidates;
+  const lustDuelPublicActionCandidate = lustDuelExchangeDisplayCandidate ? {
+    exchange: lustDuelExchangeDisplayCandidate.exchange,
+    costFrame: {
+      costCard: lustDuelExchangeDisplayCandidate.costFrame.costCard,
+      firstParticipant: {
+        id: lustDuelExchangeDisplayCandidate.costFrame.firstParticipant.id,
+        name: lustDuelExchangeDisplayCandidate.costFrame.firstParticipant.name,
+      },
+      secondParticipant: {
+        id: lustDuelExchangeDisplayCandidate.costFrame.secondParticipant.id,
+        name: lustDuelExchangeDisplayCandidate.costFrame.secondParticipant.name,
+      },
+      firstActor: {
+        id: lustDuelExchangeDisplayCandidate.costFrame.firstActor.id,
+        name: lustDuelExchangeDisplayCandidate.costFrame.firstActor.name,
+      },
     },
-    publicCardEffectFrame: createPublicCardEffectFrameView(firstAidConversionFrameCandidate.effect, {
-      title: "FIRST AID · AS PEACH",
-      titleParts: { skillName: "FIRST AID", effectLabel: "AS PEACH" },
-      accessibleLabel: `${firstAidConversionFrameCandidate.owner.name} used First Aid. ${publicH4CardFaceReference(firstAidConversionFrameCandidate.sourceCard, "a card")} was played as ${PUBLIC_H4_CARD_KIND_REFERENCES.Peach} for ${firstAidConversionFrameCandidate.target.name}'s Dying response.`,
-      activationOwnerName: firstAidConversionFrameCandidate.owner.name,
-      ownerNamesById: Object.fromEntries(room.players.map((player) => [player.id, player.name])),
-    }) ?? undefined,
+    responses: lustDuelExchangeDisplayCandidate.responses,
+    settlementCopy: lustDuelExchangeDisplayCandidate.settlementCopy
+      ? { message: lustDuelExchangeDisplayCandidate.settlementCopy.message }
+      : null,
   } : null;
-  const stauchnessCostFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "xiahou_dun_ganglie"
-      && effect.effectClass === "COST")
-      .flatMap((effect) => {
-        const frame = verifiedStauchnessCostFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.costEvent) - room.timeline.indexOf(left.costEvent))[0] ?? null;
-  })();
-  const stauchnessCostFrameSeed = stauchnessCostFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["stauchness-cost", stauchnessCostFrameCandidate.costEvent.id].join(":"),
-      effect: stauchnessCostFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: stauchnessCostFrameCandidate.activationOwner.id, targetId: stauchnessCostFrameCandidate.materialOwner.id,
-      cardLabel: "STAUCHNESS · TWO HAND CARDS", title: "STAUCHNESS",
-      motionScopeKey: [room.code, "xiahou_dun_ganglie", stauchnessCostFrameCandidate.costEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(stauchnessCostFrameCandidate.costEvent.id)
-        ? [] : [stauchnessCostFrameCandidate.costEvent.id],
-    })
+  const singleTargetNegationOwnsRoot = projectSingleTargetNegationOwnsRoot({
+    useJourney: singleTargetNegationUsesJourney,
+    candidate: singleTargetNegationProofCandidate,
+    rootAction,
+  });
+  const preAcquisitionPublicActionPlan = selectPreAcquisitionPublicAction({
+    heldNegationAction: heldPublicNegationReadAction,
+    serpentGroupResponseAction: serpentSpearGroupResponseDisplayAction,
+    lustDuel: lustDuelPublicActionCandidate,
+    groupSettlement: groupSettlementCandidate,
+    bumperHarvestSettlement: bumperHarvestSettlementCandidate,
+    oathRoot: oathSimultaneousRootCandidate,
+    bumperHarvestRoot: bumperHarvestRootCandidate,
+    halberdRoot: halberdOrderedRootCandidate,
+    groupTargetBranch: groupTargetBranchCandidate,
+    skillEffectAction: skillEffectActionCandidate,
+    skillEffectSettlement: skillEffectSettlementCandidate,
+    dismantleSettlement: dismantleSettlementCandidate,
+    harvestPublicNarration,
+    harvestEffectRecipient,
+    groupTargetNegationNarration,
+  });
+  const lustPublicCardEffectFrame = preAcquisitionPublicActionPlan?.kind === "lust-duel"
+    && lustDuelExchangeDisplayCandidate
+    ? buildLustPublicCardEffectFrame(
+      lustDuelExchangeDisplayCandidate.costFrame,
+      room.players,
+      lustDuelEffectAccessibleMessage(preAcquisitionPublicActionPlan.candidate),
+    )
     : null;
-  const rockCleavingAxeCostFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "rock_cleaving_axe_attack_dodged"
-      && effect.effectClass === "COST")
-      .flatMap((effect) => {
-        const frame = verifiedRockCleavingAxeCostFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.costEvent) - room.timeline.indexOf(left.costEvent))[0] ?? null;
-  })();
-  const rockCleavingAxeCostFrameSeed = rockCleavingAxeCostFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["rock-cleaving-axe-cost", rockCleavingAxeCostFrameCandidate.costEvent.id].join(":"),
-      effect: rockCleavingAxeCostFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: rockCleavingAxeCostFrameCandidate.activationOwner.id, targetId: rockCleavingAxeCostFrameCandidate.target.id,
-      cardLabel: "ROCK CLEAVING AXE · TWO CARD COST", title: "ROCK CLEAVING AXE · FORCE HIT",
-      motionScopeKey: [room.code, "rock_cleaving_axe_attack_dodged", rockCleavingAxeCostFrameCandidate.costEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(rockCleavingAxeCostFrameCandidate.costEvent.id)
-        ? [] : [rockCleavingAxeCostFrameCandidate.costEvent.id],
-    })
-    : null;
-  const kirinBowEffectFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "kirin_bow_damage_about_to_apply"
-      && effect.effectClass === "EFFECT")
-      .flatMap((effect) => {
-        const frame = verifiedKirinBowEffectFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.effectEvent) - room.timeline.indexOf(left.effectEvent))[0] ?? null;
-  })();
-  const { effectSeed: kirinBowEffectFrameSeed, damageSeed: kirinBowDamageFrameSeed } = kirinBowEffectFrameActions(
-    kirinBowEffectFrameCandidate,
-    room.presentationSnapshot,
-    room.players,
-    room.code,
-    publicCardJourneySeenEventIds,
-    attackHitSettlementCandidate,
+  const nonHeroLivePublicCardActionBeforeAcquisition = buildPreAcquisitionPublicAction(
+    preAcquisitionPublicActionPlan,
+    {
+      roomCode: room.code,
+      seenEventIds: publicCardJourneySeenEventIds,
+      players: preAcquisitionPublicActionPlan?.kind === "lust-duel"
+        ? room.players.map(({ id, name }) => ({ id, name }))
+        : [],
+      lustPublicCardEffectFrame,
+    },
   );
-  const frostSwordEffectFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "frost_sword_damage_about_to_apply"
-      && effect.effectClass === "EFFECT")
-      .flatMap((effect) => {
-        const frame = verifiedFrostSwordEffectFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.effectEvent) - room.timeline.indexOf(left.effectEvent))[0] ?? null;
-  })();
-  const frostSwordEffectFrameSeed = frostSwordEffectFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["frost-sword-effect", frostSwordEffectFrameCandidate.effectEvent.id].join(":"),
-      effect: frostSwordEffectFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: frostSwordEffectFrameCandidate.materialOwner.id, targetId: null,
-      cardLabel: "FROST SWORD · DISCARD", title: "FROST SWORD · DISCARD",
-      titlePresentation: "compact-single-line", showMaterialCount: false, preferredLaneTopOffset: 8,
-      motionScopeKey: [room.code, "frost_sword_damage_about_to_apply", frostSwordEffectFrameCandidate.effectEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(frostSwordEffectFrameCandidate.effectEvent.id)
-        ? [] : [frostSwordEffectFrameCandidate.effectEvent.id],
-    })
-    : null;
-  const yinYangSwordsEffectFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "yin_yang_swords_attack_targeted"
-      && effect.effectClass === "EFFECT")
-      .flatMap((effect) => {
-        const frame = verifiedYinYangSwordsEffectFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.effectEvent) - room.timeline.indexOf(left.effectEvent))[0] ?? null;
-  })();
-  const yinYangSwordsEffectFrameSeed = yinYangSwordsEffectFrameCandidate
-    ? canonicalPublicDiscardEffectFrameSeed({
-      key: ["yin-yang-swords-effect", yinYangSwordsEffectFrameCandidate.effectEvent.id].join(":"),
-      effect: yinYangSwordsEffectFrameCandidate.effect, ownerNamesById: publicDiscardOwnerNames,
-      sourceId: yinYangSwordsEffectFrameCandidate.materialOwner.id, targetId: null,
-      cardLabel: "YIN-YANG SWORDS · HAND DISCARD", title: "YIN-YANG SWORDS · TARGET DISCARD",
-      motionScopeKey: [room.code, "yin_yang_swords_attack_targeted", yinYangSwordsEffectFrameCandidate.effectEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(yinYangSwordsEffectFrameCandidate.effectEvent.id)
-        ? [] : [yinYangSwordsEffectFrameCandidate.effectEvent.id],
-    })
-    : null;
-  const greenDragonBladeEffectFrameCandidate = (() => {
-    const effects = room.presentationSnapshot?.publicCardEffects ?? [];
-    const proved = effects.filter((effect) => effect.effectId === "green_dragon_blade_attack_dodged"
-      && effect.effectClass === "EFFECT")
-      .flatMap((effect) => {
-        const frame = verifiedGreenDragonBladeEffectFrameForEvent(room.timeline, effects, room.players, effect.eventId);
-        return frame && frame.effect.eventId === effect.eventId ? [frame] : [];
-      });
-    return proved.sort((left, right) => room.timeline.indexOf(right.effectEvent) - room.timeline.indexOf(left.effectEvent))[0] ?? null;
-  })();
-  const greenDragonBladeEffectFrameAction: PublicCardDisplayAction | null = greenDragonBladeEffectFrameCandidate ? {
-    key: ["green-dragon-blade-follow-up", greenDragonBladeEffectFrameCandidate.effectEvent.id].join(":"),
-    rootEventId: greenDragonBladeEffectFrameCandidate.effectEvent.id,
-    sourceId: greenDragonBladeEffectFrameCandidate.activationOwner.id,
-    targetId: greenDragonBladeEffectFrameCandidate.target.id,
-    cardFace: greenDragonBladeEffectFrameCandidate.followUpAttack,
-    cardLabel: "GREEN DRAGON BLADE · FOLLOW-UP ATTACK",
-    ariaLabel: `${greenDragonBladeEffectFrameCandidate.activationOwner.name} used ${PUBLIC_H4_CARD_KIND_REFERENCES.GreenDragonBlade} after ${greenDragonBladeEffectFrameCandidate.target.name} dodged the original ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack}. The real ${publicH4CardFaceReference(greenDragonBladeEffectFrameCandidate.followUpAttack, "Attack")} is a new follow-up, not a cost, and keeps its ordinary ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} response.`,
-    publicNotice: `${greenDragonBladeEffectFrameCandidate.activationOwner.name} used ${PUBLIC_H4_CARD_KIND_REFERENCES.GreenDragonBlade} to play a new ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} on ${greenDragonBladeEffectFrameCandidate.target.name} after the original ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} was dodged.`,
-    publicNoticeCompact: `${PUBLIC_H4_CARD_KIND_REFERENCES.GreenDragonBlade}: ${greenDragonBladeEffectFrameCandidate.activationOwner.name} played a new ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} on ${greenDragonBladeEffectFrameCandidate.target.name}.`,
-    motion: {
-      type: "single-target",
-      scopeKey: [room.code, "green_dragon_blade_attack_dodged", greenDragonBladeEffectFrameCandidate.effectEvent.id].join(":"),
-      freshEventIds: publicCardJourneySeenEventIds.has(greenDragonBladeEffectFrameCandidate.effectEvent.id)
-        ? [] : [greenDragonBladeEffectFrameCandidate.effectEvent.id],
-    },
-    publicCardEffectFrame: createPublicCardEffectFrameView(greenDragonBladeEffectFrameCandidate.effect, {
-      title: "GREEN DRAGON BLADE · FOLLOW-UP ATTACK",
-      accessibleLabel: `${greenDragonBladeEffectFrameCandidate.activationOwner.name} used ${PUBLIC_H4_CARD_KIND_REFERENCES.GreenDragonBlade} after ${greenDragonBladeEffectFrameCandidate.target.name} dodged the original ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack}. This is a new physical ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} card, not a weapon cost; it keeps its ordinary ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} response.`,
-      activationOwnerName: greenDragonBladeEffectFrameCandidate.activationOwner.name,
-      ownerNamesById: Object.fromEntries(room.players.map((player) => [player.id, player.name])),
-    }) ?? undefined,
-  } : null;
-  const canonicalDiscardEffectFrameSeeds = [
-    lustCostFrameSeed, prodigalHealerCostFrameSeed, divineWisdomCostFrameSeed, dauntlessCostFrameSeed,
-    dauntlessEquipmentEffectFrameSeed, betrothmentCostFrameSeed, equilibriumCostFrameSeed,
-    stauchnessCostFrameSeed, rockCleavingAxeCostFrameSeed, kirinBowDamageFrameSeed ?? kirinBowEffectFrameSeed,
-    frostSwordEffectFrameSeed, yinYangSwordsEffectFrameSeed,
-  ].filter((seed): seed is CanonicalPublicDiscardEffectFrameSeed => seed !== null
-    && !(seed.effect.eventId === prodigalHealerCostFrameCandidate?.costEvent.id
-      && prodigalHealerAnnouncementLifecycle.status === "superseded"));
-  const heroPublicCardEffectFrameActionCandidates = [
-    firstAidConversionFrameAction, necromancyJudgementFrame.action, greenDragonBladeEffectFrameAction,
-  ].filter((action): action is PublicCardDisplayAction => action !== null);
-  const lustDuelPublicAction: PublicCardDisplayAction | null = lustDuelExchangeDisplayCandidate ? {
-    key: ["lust-duel", lustDuelExchangeDisplayCandidate.exchange.interactionId,
-      lustDuelExchangeDisplayCandidate.exchange.rootFrameId,
-      lustDuelExchangeDisplayCandidate.exchange.root.activationEventId,
-      lustDuelExchangeDisplayCandidate.exchange.root.costEventId].join(":"),
-    interactionId: lustDuelExchangeDisplayCandidate.exchange.interactionId,
-    rootFrameId: lustDuelExchangeDisplayCandidate.exchange.rootFrameId,
-    rootEventId: lustDuelExchangeDisplayCandidate.exchange.root.costEventId,
-    sourceId: lustDuelExchangeDisplayCandidate.exchange.root.ownerId,
-    targetId: null,
-    cardFace: lustDuelExchangeDisplayCandidate.costFrame.costCard,
-    cardLabel: "LUST",
-    ariaLabel: lustDuelExchangeDisplayCandidate.settlementCopy?.message
-      ?? `Diao Chan used Lust: ${lustDuelOrderAccessibleMessage(lustDuelExchangeDisplayCandidate.costFrame.firstParticipant, lustDuelExchangeDisplayCandidate.costFrame.secondParticipant, lustDuelExchangeDisplayCandidate.costFrame.firstActor)}`,
-    publicNotice: lustDuelExchangeDisplayCandidate.settlementCopy?.message
-      ?? (lustDuelExchangeDisplayCandidate.responses.at(-1)?.responseEvent.type === "message"
-      ? lustDuelExchangeDisplayCandidate.responses.at(-1)?.responseActor.name + " provided an Attack in the Lust Duel."
-      : undefined),
-    motion: {
-      type: "lust-duel",
-      scopeKey: [room.code, lustDuelExchangeDisplayCandidate.exchange.interactionId,
-        lustDuelExchangeDisplayCandidate.exchange.rootFrameId,
-        lustDuelExchangeDisplayCandidate.exchange.root.activationEventId].join(":"),
-      freshEventIds: [lustDuelExchangeDisplayCandidate.exchange.root.costEventId,
-        ...lustDuelExchangeDisplayCandidate.responses.map(({ response }) => response.responseEventId)]
-        .filter((eventId) => !publicCardJourneySeenEventIds.has(eventId)),
-    },
-    lustCostFrame: {
-      activationEventId: lustDuelExchangeDisplayCandidate.exchange.root.activationEventId,
-      title: "LUST",
-      message: lustDuelOrderMessage(lustDuelExchangeDisplayCandidate.costFrame.firstParticipant, lustDuelExchangeDisplayCandidate.costFrame.secondParticipant, lustDuelExchangeDisplayCandidate.costFrame.firstActor),
-      accessibleMessage: lustDuelOrderAccessibleMessage(lustDuelExchangeDisplayCandidate.costFrame.firstParticipant, lustDuelExchangeDisplayCandidate.costFrame.secondParticipant, lustDuelExchangeDisplayCandidate.costFrame.firstActor),
-      compactMessage: compactLustDuelOrderMessage(lustDuelExchangeDisplayCandidate.costFrame.firstParticipant, lustDuelExchangeDisplayCandidate.costFrame.secondParticipant, lustDuelExchangeDisplayCandidate.costFrame.firstActor) ?? undefined,
-    },
-    publicCardEffectFrame: lustPublicCardEffectFrame(lustDuelExchangeDisplayCandidate.costFrame, room.players,
-      lustDuelOrderAccessibleMessage(lustDuelExchangeDisplayCandidate.costFrame.firstParticipant, lustDuelExchangeDisplayCandidate.costFrame.secondParticipant, lustDuelExchangeDisplayCandidate.costFrame.firstActor)),
-    ...(lustDuelExchangeDisplayCandidate.exchange.settlement ? {
-      publicNoticeCompact: compactLustDuelResultMessage(
-        room.players.find((player) => player.id === lustDuelExchangeDisplayCandidate.exchange.settlement?.failedPlayerId)?.name,
-        room.players.find((player) => player.id === lustDuelExchangeDisplayCandidate.exchange.settlement?.damageSourceId)?.name,
-        lustDuelExchangeDisplayCandidate.exchange.settlement.damageAmount,
-      ),
-    } : {}),
-    ...(lustDuelExchangeDisplayCandidate.exchange.settlement ? {
-      settlement: {
-        eventId: lustDuelExchangeDisplayCandidate.exchange.settlement.eventId,
-        outcome: lustDuelExchangeDisplayCandidate.exchange.settlement.outcome === "DAMAGE_APPLIED"
-          ? "LUST_DUEL_DAMAGE_APPLIED" as const : "LUST_DUEL_DAMAGE_PREVENTED" as const,
-        exiting: false,
-        readRemainingMs: lustDuelExchangeDisplayCandidate.exchange.settlement.readRemainingMs,
-      },
-    } : {}),
-      ...(lustDuelExchangeDisplayCandidate.responses.length ? {
-      responses: lustDuelExchangeDisplayCandidate.responses.map(({ response, responseActor, responseTarget, cardFaces, responseEvent, serpentFrame }) => ({
-        eventId: response.responseEventId,
-        ordinal: response.ordinal,
-        actorId: response.responseActorId,
-        actorName: responseActor.name,
-        targetName: responseTarget.name,
-        ...(cardFaces.length ? { cardFace: cardFaces[0], cardFaces } : {}),
-        ...(serpentFrame ? {
-          publicNotice: serpentFrame.publicNotice,
-          publicNoticeSegments: serpentFrame.publicNoticeSegments,
-          publicNoticeCompact: serpentFrame.publicNoticeCompact,
-          publicCardEffectFrame: serpentFrame.frame,
-        } : {}),
-        ...(responseEvent.playedAs?.toLowerCase() === "attack" && cardFaces.some((card) => card.kind !== "Attack")
-          ? { semanticLabel: "AS ATTACK" }
-          : {}),
-        ariaLabel: serpentFrame?.accessibleLabel ?? `${responseActor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} targeting ${responseTarget.name}`,
-      })),
-    } : {}),
-  } : null;
-  const singleTargetNegationOwnsRoot = Boolean(singleTargetNegationUsesJourney && singleTargetNegationProofCandidate
-    && (!rootAction || rootAction.rootEventId === singleTargetNegationProofCandidate.rootEvent.id));
-  function selectNonHeroLivePublicCardAction(): PublicCardDisplayAction | null {
-  const nonHeroLivePublicCardActionBeforeAcquisition: PublicCardDisplayAction | null = heldPublicNegationReadAction
-    ? heldPublicNegationReadAction
-    : serpentSpearGroupResponseDisplayAction
-    ? serpentSpearGroupResponseDisplayAction
-    : lustDuelPublicAction
-    ? lustDuelPublicAction
-    : groupSettlementCandidate
-    ? {
-      key: ["group", groupSettlementCandidate.settlement.interactionId, groupSettlementCandidate.settlement.groupFrameId, groupSettlementCandidate.rootEvent.id].join(":"),
-      rootEventId: groupSettlementCandidate.rootEvent.id,
-      interactionId: groupSettlementCandidate.settlement.interactionId,
-      rootFrameId: groupSettlementCandidate.settlement.groupFrameId,
-      sourceId: groupSettlementCandidate.settlement.sourceId,
-      targetId: null,
-      cardFace: groupSettlementCandidate.rootEvent.card,
-      cardKind: groupSettlementCandidate.settlement.cardKind,
-      cardLabel: cardDefinition(groupSettlementCandidate.settlement.cardKind).name.toUpperCase(),
-      publicResolvedCount: { count: groupSettlementCandidate.targets.length, noun: "targets" },
-      ariaLabel: `${groupSettlementCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES[groupSettlementCandidate.settlement.cardKind]}. ${groupSettlementCandidate.targets.length} targets resolved.`,
-      motion: {
-        type: "group-root",
-        scopeKey: [room.code, groupSettlementCandidate.settlement.interactionId,
-          groupSettlementCandidate.settlement.groupFrameId, groupSettlementCandidate.rootEvent.id].join(":"),
-        // A settlement may be the first state seen by a late joiner. Reconstruct
-        // it parked; settlement is never a new root-card commitment.
-        freshEventIds: [],
-      },
-      settlement: { eventId: groupSettlementCandidate.settlement.eventId, outcome: "GROUP_RESOLVED", exiting: groupSettlementCandidate.exiting },
-    }
-    : bumperHarvestSettlementCandidate
-    ? {
-      key: ["bumper-harvest", bumperHarvestSettlementCandidate.settlement.interactionId, bumperHarvestSettlementCandidate.settlement.rootFrameId, bumperHarvestSettlementCandidate.rootEvent.id].join(":"),
-      rootEventId: bumperHarvestSettlementCandidate.rootEvent.id,
-      sourceId: bumperHarvestSettlementCandidate.settlement.sourceId,
-      targetId: null,
-      cardFace: bumperHarvestSettlementCandidate.rootEvent.card,
-      cardKind: "BumperHarvest",
-      cardLabel: cardDefinition("BumperHarvest").name.toUpperCase(),
-      publicResolvedCount: { count: bumperHarvestSettlementCandidate.targets.length, noun: "choices" },
-      ariaLabel: `${bumperHarvestSettlementCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.BumperHarvest}. ${bumperHarvestSettlementCandidate.targets.length} choices resolved.`,
-      settlement: { eventId: bumperHarvestSettlementCandidate.settlement.eventId, outcome: "BUMPER_HARVEST_RESOLVED", exiting: bumperHarvestSettlementCandidate.exiting },
-    }
-    : oathSimultaneousRootCandidate
-    ? {
-      key: ["oath", oathSimultaneousRootCandidate.scope.interactionId, oathSimultaneousRootCandidate.scope.rootFrameId, oathSimultaneousRootCandidate.rootEvent.id].join(":"),
-      rootEventId: oathSimultaneousRootCandidate.rootEvent.id,
-      sourceId: oathSimultaneousRootCandidate.scope.sourceId,
-      targetId: null,
-      cardFace: oathSimultaneousRootCandidate.rootEvent.card,
-      cardKind: "Oath",
-      cardLabel: cardDefinition("Oath").name.toUpperCase(),
-      ariaLabel: `${oathSimultaneousRootCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Oath}.`,
-      phaseNotice: oathSimultaneousRootCandidate.responses.length ? "NEGATION RESPONSE" : "NEGATION MAY BE PLAYED",
-      motion: {
-        type: "negation",
-        scopeKey: [room.code, oathSimultaneousRootCandidate.scope.interactionId, oathSimultaneousRootCandidate.rootEvent.id].join(":"),
-        freshEventIds: [oathSimultaneousRootCandidate.rootEvent.id, ...oathSimultaneousRootCandidate.responses.map((response) => response.eventId)]
-          .filter((eventId) => !publicCardJourneySeenEventIds.has(eventId)),
-      },
-      ...(oathSimultaneousRootCandidate.responses.length ? { responses: oathSimultaneousRootCandidate.responses } : {}),
-    }
-    : bumperHarvestRootCandidate
-    ? {
-      key: ["bumper-harvest", bumperHarvestRootCandidate.progress.interactionId, bumperHarvestRootCandidate.progress.rootFrameId, bumperHarvestRootCandidate.rootEvent.id].join(":"),
-      rootEventId: bumperHarvestRootCandidate.rootEvent.id,
-      interactionId: bumperHarvestRootCandidate.progress.interactionId,
-      rootFrameId: bumperHarvestRootCandidate.progress.rootFrameId,
-      checkpointId: bumperHarvestRootCandidate.progress.checkpointId,
-      sourceId: bumperHarvestRootCandidate.progress.sourceId,
-      targetId: null,
-      cardFace: bumperHarvestRootCandidate.rootEvent.card,
-      ...(harvestPublicNarration ? { publicNegationNarration: harvestPublicNarration } : {}),
-      ...(bumperHarvestRootCandidate.publicResponseHistory.length ? {
-        responseHistory: bumperHarvestRootCandidate.publicResponseHistory,
-      } : {}),
-      ...(bumperHarvestRootCandidate.isNegationScene ? {
-        ...(bumperHarvestRootCandidate.currentParticipantIsProven && bumperHarvestRootCandidate.negationProofIsValid ? {
-          phaseNotice: bumperHarvestRootCandidate.responses.length ? "NEGATION RESPONSE" : "NEGATION MAY BE PLAYED",
-        } : {}),
-        ...(harvestEffectRecipient ? { harvestEffectRecipient } : {}),
-        ...(bumperHarvestRootCandidate.responses.length ? { responses: bumperHarvestRootCandidate.responses } : {}),
-      } : {}),
-      // Keep the authentic root in one journey after Negation closes and the
-      // Harvest chooser becomes active. The previous static fallback pinned
-      // that same physical card to the lower-left corner, detached from its
-      // publicly proven author. Reuse the root scope and never replay a reveal
-      // when entering the chooser phase.
-      motion: {
-        type: bumperHarvestRootCandidate.isNegationScene ? "negation" as const : "group-root" as const,
-        scopeKey: [room.code, bumperHarvestRootCandidate.progress.interactionId, bumperHarvestRootCandidate.rootEvent.id].join(":"),
-        freshEventIds: bumperHarvestRootCandidate.isNegationScene
-          ? [bumperHarvestRootCandidate.rootEvent.id, ...bumperHarvestRootCandidate.responses.map((response) => response.eventId)]
-            .filter((eventId) => !publicCardJourneySeenEventIds.has(eventId))
-          : [],
-      },
-      cardKind: "BumperHarvest",
-      cardLabel: cardDefinition("BumperHarvest").name.toUpperCase(),
-      ariaLabel: `${bumperHarvestRootCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.BumperHarvest}.`,
-    }
-    : halberdOrderedRootCandidate
-    ? {
-      key: ["halberd-ordered-attack", halberdOrderedRootCandidate.rootProof.interactionId, halberdOrderedRootCandidate.rootProof.groupFrameId, halberdOrderedRootCandidate.rootProof.rootEventId].join(":"),
-      rootEventId: halberdOrderedRootCandidate.rootProof.rootEventId,
-      interactionId: halberdOrderedRootCandidate.rootProof.interactionId,
-      rootFrameId: halberdOrderedRootCandidate.rootProof.groupFrameId,
-      sourceId: halberdOrderedRootCandidate.rootProof.sourceId,
-      targetId: null,
-      cardFace: halberdOrderedRootCandidate.rootEvent.card,
-      cardKind: "Attack",
-      ariaLabel: `${halberdOrderedRootCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack}.`,
-    }
-    : groupTargetBranchCandidate
-    ? {
-      key: ["group", groupTargetBranchCandidate.group.interactionId, groupTargetBranchCandidate.group.groupFrameId, groupTargetBranchCandidate.rootEvent.id].join(":"),
-      rootEventId: groupTargetBranchCandidate.rootEvent.id,
-      interactionId: groupTargetBranchCandidate.group.interactionId,
-      rootFrameId: groupTargetBranchCandidate.group.groupFrameId,
-      checkpointId: groupTargetBranchCandidate.group.checkpointId,
-      presentationRevision: groupTargetBranchCandidate.group.presentationRevision,
-      sourceId: groupTargetBranchCandidate.source.id,
-      targetId: null,
-      cardFace: groupTargetBranchCandidate.rootEvent.card,
-      motion: {
-        type: "group-root",
-        scopeKey: [room.code, groupTargetBranchCandidate.group.interactionId,
-          groupTargetBranchCandidate.group.groupFrameId, groupTargetBranchCandidate.rootEvent.id].join(":"),
-        freshEventIds: [groupTargetBranchCandidate.rootEvent.id,
-          ...groupTargetBranchCandidate.responseHistory.map((response) => response.eventId),
-          ...groupTargetBranchCandidate.responses.map((response) => response.eventId)]
-          .filter((eventId) => !publicCardJourneySeenEventIds.has(eventId)),
-      },
-      ...(groupTargetNegationNarration ? { publicNegationNarration: groupTargetNegationNarration } : {}),
-      ...(groupTargetBranchCandidate.responseHistory.length
-        ? { responseHistory: groupTargetBranchCandidate.responseHistory } : {}),
-      ...(groupTargetBranchCandidate.groupTargetEffectScope ? {
-        phaseNotice: groupTargetBranchCandidate.responses.length ? "NEGATION RESPONSE" : "NEGATION MAY BE PLAYED",
-        ...(groupTargetBranchCandidate.responses.length ? { responses: groupTargetBranchCandidate.responses } : {}),
-      } : {}),
-      cardKind: groupTargetBranchCandidate.group.cardKind,
-      cardLabel: cardDefinition(groupTargetBranchCandidate.group.cardKind).name.toUpperCase(),
-      ariaLabel: `${groupTargetBranchCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES[groupTargetBranchCandidate.group.cardKind]}.`,
-    }
-    : skillEffectActionCandidate
-    ? {
-      key: ["effect", skillEffectActionCandidate.action.effectId, skillEffectActionCandidate.action.rootEventId, skillEffectActionCandidate.action.sourceId, skillEffectActionCandidate.action.targetId].join(":"),
-      rootEventId: skillEffectActionCandidate.action.rootEventId,
-      sourceId: skillEffectActionCandidate.action.sourceId,
-      targetId: skillEffectActionCandidate.action.targetId,
-      cardLabel: "SOWING DISTRUST",
-      ariaLabel: `${skillEffectActionCandidate.source.name} used Sowing Distrust targeting ${skillEffectActionCandidate.target.name}`,
-    }
-    : skillEffectSettlementCandidate
-    ? {
-      key: ["effect", skillEffectSettlementCandidate.action.effectId, skillEffectSettlementCandidate.action.rootEventId, skillEffectSettlementCandidate.action.sourceId, skillEffectSettlementCandidate.action.targetId, "settled", skillEffectSettlementCandidate.action.eventId].join(":"),
-      rootEventId: skillEffectSettlementCandidate.action.rootEventId,
-      sourceId: skillEffectSettlementCandidate.action.sourceId,
-      targetId: skillEffectSettlementCandidate.action.targetId,
-      cardLabel: "SOWING DISTRUST",
-      ariaLabel: `${skillEffectSettlementCandidate.source.name} used Sowing Distrust targeting ${skillEffectSettlementCandidate.target.name}. Resolved: ${skillEffectSettlementCandidate.action.outcome === "SUITS_MATCHED" ? "suits matched" : "suits differed"}`,
-      settlement: { eventId: skillEffectSettlementCandidate.action.eventId, outcome: skillEffectSettlementCandidate.action.outcome, exiting: skillEffectSettlementCandidate.exiting },
-    }
-    : dismantleSettlementCandidate
-    ? {
-      key: ["dismantle-settlement", dismantleSettlementCandidate.action.rootEventId, dismantleSettlementCandidate.action.eventId].join(":"),
-      rootEventId: dismantleSettlementCandidate.action.rootEventId,
-      ...(dismantleSettlementCandidate.action.rootInteractionId ? { interactionId: dismantleSettlementCandidate.action.rootInteractionId } : {}),
-      ...(dismantleSettlementCandidate.action.rootFrameId ? { rootFrameId: dismantleSettlementCandidate.action.rootFrameId } : {}),
-      sourceId: dismantleSettlementCandidate.action.sourceId,
-      targetId: dismantleSettlementCandidate.action.targetId,
-      cardKind: "Dismantle",
-      cardFace: dismantleSettlementCandidate.rootEvent.card,
-      cardLabel: "BURNING BRIDGE",
-      ariaLabel: `${dismantleSettlementCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Dismantle} targeting ${dismantleSettlementCandidate.target.name}`,
-      motion: {
-        type: "single-target",
-        scopeKey: [room.code, dismantleSettlementCandidate.action.rootEventId].join(":"),
-        freshEventIds: publicCardJourneySeenEventIds.has(dismantleSettlementCandidate.action.rootEventId)
-          ? []
-          : [dismantleSettlementCandidate.action.rootEventId],
-      },
-      settlement: {
-        eventId: dismantleSettlementCandidate.action.eventId,
-        rootEventId: dismantleSettlementCandidate.action.rootEventId,
-        rootResolutionId: dismantleSettlementCandidate.action.rootResolutionId,
-        sourceId: dismantleSettlementCandidate.action.sourceId,
-        targetId: dismantleSettlementCandidate.action.targetId,
-        outcome: dismantleSettlementCandidate.action.outcome,
-        exiting: dismantleSettlementCandidate.exiting,
-        targetCardMovement: {
-          sourceZone: dismantleSettlementCandidate.action.sourceZone,
-          affectedCardOwnerId: dismantleSettlementCandidate.action.affectedCardOwnerId,
-          destinationZone: dismantleSettlementCandidate.action.destinationZone,
-          destinationOwnerId: dismantleSettlementCandidate.action.destinationOwnerId,
-          ...(dismantleSettlementCandidate.action.affectedCardFace ? { affectedCardFace: dismantleSettlementCandidate.action.affectedCardFace } : {}),
-        },
-      },
-    }
-    : null;
-  const nonHeroLivePublicCardActionAfterAcquisition: PublicCardDisplayAction | null = attackHitSettlementCandidate
-    ? {
-      key: ["attack-hit-settlement", attackHitSettlementCandidate.action.rootEventId, attackHitSettlementCandidate.action.eventId].join(":"),
-      rootEventId: attackHitSettlementCandidate.action.rootEventId,
-      sourceId: attackHitSettlementCandidate.action.sourceId,
-      targetId: attackHitSettlementCandidate.action.targetId,
-      cardKind: "Attack",
-      cardFace: attackHitSerpentSpearFrame && attackHitSettlementCandidate.serpentSpearProof
-        ? attackHitSettlementCandidate.serpentSpearProof.sourceCards[0]
-        : attackHitSettlementCandidate.rootEvent.type === "card" ? attackHitSettlementCandidate.rootEvent.card : undefined,
-      cardLabel: attackHitSerpentSpearFrame ? "SERPENT SPEAR · AS ATTACK" : "ATTACK",
-      ariaLabel: attackHitSerpentSpearFrame?.accessibleLabel
-        ?? `${attackHitSettlementCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} targeting ${attackHitSettlementCandidate.target.name}`,
-      ...(attackHitSerpentSpearFrame ? {
-        publicNotice: attackHitSerpentSpearFrame.publicNotice,
-        publicNoticeSegments: attackHitSerpentSpearFrame.publicNoticeSegments,
-        publicNoticeCompact: attackHitSerpentSpearFrame.publicNoticeCompact,
-        publicCardEffectFrame: attackHitSerpentSpearFrame.frame,
-      } : {}),
-      motion: {
-        type: "attack-dodge",
-        scopeKey: [room.code, attackHitSettlementCandidate.action.rootEventId].join(":"),
-        rootFresh: pendingAttackDodgeEventIds.has(attackHitSettlementCandidate.action.rootEventId),
-        responseFresh: false,
-        deflectionFresh: false,
-      },
-      settlement: { eventId: attackHitSettlementCandidate.action.eventId, outcome: attackHitSettlementCandidate.action.outcome, exiting: attackHitSettlementCandidate.exiting },
-    }
-    : duelNegationPublicAction && !duelExchangeDisplayCandidate
-    ? duelNegationPublicAction
-    : duelExchangeDisplayCandidate && duelPublicStageOwner.stageOwner === "DUEL_EXCHANGE"
-    ? {
-      key: ["duel", duelExchangeDisplayCandidate.exchange.interactionId, duelExchangeDisplayCandidate.exchange.rootFrameId, duelExchangeDisplayCandidate.exchange.root.eventId, duelExchangeDisplayCandidate.exchange.root.sourceId, duelExchangeDisplayCandidate.exchange.root.targetId].join(":"),
-      interactionId: duelExchangeDisplayCandidate.exchange.interactionId,
-      rootFrameId: duelExchangeDisplayCandidate.exchange.rootFrameId,
-      checkpointId: duelExchangeDisplayCandidate.exchange.checkpointId,
-      presentationRevision: duelExchangeDisplayCandidate.exchange.presentationRevision,
-      rootEventId: duelExchangeDisplayCandidate.exchange.root.eventId,
-      sourceId: duelExchangeDisplayCandidate.exchange.root.sourceId,
-      targetId: duelExchangeDisplayCandidate.exchange.root.targetId,
-      cardKind: "Duel",
-      cardFace: duelExchangeDisplayCandidate.rootEvent.card,
-      cardLabel: "DUEL",
-      ariaLabel: `${duelExchangeDisplayCandidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Duel} targeting ${duelExchangeDisplayCandidate.target.name}`,
-      suppressAnnouncement: !duelExchangeAttackCopy,
-      ...(duelExchangeAttackCopy ? {
-        publicNotice: duelExchangeAttackCopy.message,
-        publicNoticeCompact: duelExchangeAttackCopy.compactMessage,
-        publicNoticeEventId: duelExchangeAttackCopy.eventId,
-      } : {}),
-      motion: {
-        type: "duel",
-        scopeKey: [room.code, duelExchangeDisplayCandidate.exchange.interactionId, duelExchangeDisplayCandidate.exchange.rootFrameId, duelExchangeDisplayCandidate.exchange.root.eventId].join(":"),
-        freshEventIds: [
-          duelExchangeDisplayCandidate.exchange.root.eventId,
-          ...duelExchangeDisplayCandidate.negationResponses.map(({ response }) => response.responseEventId),
-          ...duelExchangeDisplayCandidate.responses.map(({ response }) => response.responseEventId),
-        ].filter((eventId) => !publicCardJourneySeenEventIds.has(eventId)),
-      },
-      ...(duelExchangeDisplayCandidate.negationResponses.length || duelExchangeDisplayCandidate.responses.length ? {
-        responses: [
-          ...duelExchangeDisplayCandidate.negationResponses.map(({ response, responseEvent, responseActor }) => ({
-            eventId: response.responseEventId,
-            ordinal: response.ordinal,
-            actorId: response.responseActorId,
-            actorName: responseActor.name,
-            cardFace: responseEvent.card,
-          ariaLabel: `${responseActor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} during ${duelExchangeDisplayCandidate.source.name}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Duel}.`,
-          })),
-          ...duelExchangeDisplayCandidate.responses.map(({ response, responseEvent, responseActor, responseTarget, cardFaces, serpentFrame }) => ({
-            eventId: response.responseEventId,
-            ordinal: duelExchangeDisplayCandidate.negationResponses.length + response.ordinal,
-            actorId: response.responseActorId,
-            actorName: responseActor.name,
-            cardFace: cardFaces[0],
-            cardFaces,
-            ...(serpentFrame ? {
-              publicNotice: serpentFrame.publicNotice,
-              publicNoticeSegments: serpentFrame.publicNoticeSegments,
-              publicNoticeCompact: serpentFrame.publicNoticeCompact,
-              publicCardEffectFrame: serpentFrame.frame,
-            } : {}),
-            ...(cardFaces.some((card) => card.kind !== "Attack") && responseEvent.playedAs?.toLowerCase() === "attack"
-              ? { semanticLabel: "AS ATTACK" }
-              : {}),
-            ariaLabel: serpentFrame?.accessibleLabel ?? `${responseActor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} targeting ${responseTarget.name}`,
-          })),
-        ],
-      } : {}),
-    }
-    : singleTargetNegationOwnsRoot
-    ? singleTargetNegationPublicAction
-    : rootAction && !attackDodgeResponseOwnsCurrentRoot
-    ? !rootActionCardFace ? null : {
-      key: publicCardActionKey(rootAction),
-      interactionId: rootAction.interactionId,
-      rootFrameId: rootAction.rootFrameId,
-      rootEventId: rootAction.rootEventId,
-      sourceId: rootAction.sourceId,
-      physicalActorId: rootAction.physicalActorId,
-      physicalActorName: room.players.find((player) => player.id === rootAction.physicalActorId)?.name,
-      ...(room.presentationSnapshot?.sharedResponseContributions?.find((proof) => proof.eventId === rootAction.rootEventId)
-        ? { publicNotice: room.presentationSnapshot.sharedResponseContributions.find((proof) => proof.eventId === rootAction.rootEventId)!.message } : {}),
-      targetId: rootAction.targetId,
-      cardKind: rootAction.cardKind,
-      cardFace: rootActionCardFace,
-      cardLabel: rootActionSerpentSpearFrame ? "SERPENT SPEAR · AS ATTACK" : rootActionName?.toUpperCase() ?? "ACTION",
-      ariaLabel: rootActionSerpentSpearFrame?.accessibleLabel
-        ?? `${room.players.find((player) => player.id === rootAction.sourceId)?.name ?? "Unknown player"} played ${rootActionName ?? "an action"}${rootAction.targetId ? ` targeting ${room.players.find((player) => player.id === rootAction.targetId)?.name ?? "the target"}` : ""}`,
-      ...(rootAction.action === "ATTACK" ? {
-        motion: {
-          type: "attack-dodge" as const,
-          scopeKey: [room.code, rootAction.rootEventId].join(":"),
-          rootFresh: pendingAttackDodgeEventIds.has(rootAction.rootEventId),
-          responseFresh: false,
-          deflectionFresh: false,
-        },
-        ...(rootActionSerpentSpearFrame ? {
-          publicNotice: rootActionSerpentSpearFrame.publicNotice,
-          publicNoticeSegments: rootActionSerpentSpearFrame.publicNoticeSegments,
-          publicNoticeCompact: rootActionSerpentSpearFrame.publicNoticeCompact,
-          publicCardEffectFrame: rootActionSerpentSpearFrame.frame,
-        } : {}),
-        ...(!rootActionSerpentSpearFrame && rootAction.targetId === room.meId
-          && room.currentAction?.kind === "response"
-          && room.currentAction.requirement === "dodge"
-          && room.currentAction.actorId === room.meId
-          && canUseAction(room.currentAction, "respond")
-          ? { publicNotice: `${room.players.find((player) => player.id === rootAction.sourceId)?.name ?? "A player"} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} on you. ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} or Skip.` }
-          : {}),
-      } : rootAction.cardKind === "Dismantle" || rootAction.cardKind === "Steal" ? {
-        motion: {
-          type: "single-target" as const,
-          scopeKey: [room.code, rootAction.rootEventId].join(":"),
-          freshEventIds: publicCardJourneySeenEventIds.has(rootAction.rootEventId) ? [] : [rootAction.rootEventId],
-        },
-      } : {}),
-    }
-    : attackDodgeDisplayCandidate
-      ? {
-        key: [attackDodgeDisplayCandidate.proof.interactionId, attackDodgeDisplayCandidate.proof.rootFrameId, attackDodgeDisplayCandidate.proof.rootEventId, attackDodgeDisplayCandidate.proof.responseEventId].join(":"),
-        interactionId: attackDodgeDisplayCandidate.proof.interactionId,
-        rootFrameId: attackDodgeDisplayCandidate.proof.rootFrameId,
-        rootEventId: attackDodgeDisplayCandidate.proof.rootEventId,
-        sourceId: attackDodgeDisplayCandidate.proof.rootSourceId,
-        targetId: attackDodgeDisplayCandidate.proof.targetId,
-        cardKind: "Attack",
-        cardFace: attackDodgeSerpentSpearFrame && attackDodgeSerpentSpearProof
-          ? attackDodgeSerpentSpearProof.sourceCards[0]
-          : attackDodgeDisplayCandidate.rootEvent.type === "card" ? attackDodgeDisplayCandidate.rootEvent.card : undefined,
-        cardLabel: attackDodgeSerpentSpearFrame ? "SERPENT SPEAR · AS ATTACK" : "ATTACK",
-        ariaLabel: attackDodgeSerpentSpearFrame?.accessibleLabel
-          ?? `${room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.rootSourceId)?.name ?? "Unknown player"} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} targeting ${room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.targetId)?.name ?? "unknown player"}`,
-        ...(attackDodgeSerpentSpearFrame ? {
-          publicNotice: attackDodgeSerpentSpearFrame.publicNotice,
-          publicNoticeSegments: attackDodgeSerpentSpearFrame.publicNoticeSegments,
-          publicNoticeCompact: attackDodgeSerpentSpearFrame.publicNoticeCompact,
-          publicCardEffectFrame: attackDodgeSerpentSpearFrame.frame,
-        } : {}),
-        motion: {
-          type: "attack-dodge",
-          scopeKey: [room.code, attackDodgeDisplayCandidate.proof.rootEventId].join(":"),
-          rootFresh: pendingAttackDodgeEventIds.has(attackDodgeDisplayCandidate.proof.rootEventId),
-          responseFresh: pendingAttackDodgeEventIds.has(attackDodgeDisplayCandidate.proof.responseEventId),
-          deflectionFresh: false,
-        },
-        settlement: {
-          eventId: attackDodgeDisplayCandidate.proof.responseEventId,
-          outcome: "ATTACK_BLOCKED_BY_DODGE",
-          publicOutcomeMessage: entourageAttackBlockMessage(attackDodgeDisplayCandidate.proof, room.players),
-          exiting: visibleActiveAttackDodgeSettlement?.eventId === attackDodgeDisplayCandidate.proof.responseEventId
-            && visibleActiveAttackDodgeSettlement.phase === "exiting",
-        },
-        response: {
-          eventId: attackDodgeDisplayCandidate.proof.responseEventId,
-          actorId: attackDodgeDisplayCandidate.proof.responseActorId,
-          actorName: room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.responseActorId)?.name ?? "Unknown player",
-          cardFace: attackDodgeDisplayCandidate.responseEvent.card,
-          semanticAction: "DODGE",
-          ...((attackDodgeDisplayCandidate.proof.responsePhysicalCardKind === "Attack" && attackDodgeDisplayCandidate.proof.responsePlayedAs === "dodge")
-            || attackDodgeDisplayCandidate.proof.responseConversionEffectId === "zhen_ji_black_card_dodge"
-            ? { semanticLabel: "AS DODGE" }
-            : {}),
-          ariaLabel: attackDodgeDisplayCandidate.proof.responsePhysicalCardKind === "Attack"
-            ? `${room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.responseActorId)?.name ?? "Unknown player"} used ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} as ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} against ${room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.rootSourceId)?.name ?? "Unknown player"}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} on ${room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.targetId)?.name ?? "the target"}`
-            : `${room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.responseActorId)?.name ?? "Unknown player"} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} against ${room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.rootSourceId)?.name ?? "Unknown player"}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} on ${room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.targetId)?.name ?? "the target"}`,
-        },
-      }
-    : singleTargetNegationProofCandidate
-      ? singleTargetNegationPublicAction
-    : selfTargetCandidate
-      ? {
-        key: ["self", selfTargetCandidate.action.rootEventId, selfTargetCandidate.action.resolutionId, selfTargetCandidate.action.sourceId].join(":"),
-        rootEventId: selfTargetCandidate.action.rootEventId,
-        sourceId: selfTargetCandidate.action.sourceId,
-        targetId: selfTargetCandidate.action.targetId,
-        cardFace: selfTargetCandidate.event.card,
-        cardKind: "Peach",
-        cardLabel: "PEACH",
-        ariaLabel: `${selfTargetCandidate.source.name} used ${PUBLIC_H4_CARD_KIND_REFERENCES.Peach} on self`,
-      }
-      : null;
-  return nonHeroLivePublicCardActionBeforeAcquisition
-    ?? cardAcquisitionDisplayAction(stealSettlementCandidate, room.code, publicCardJourneySeenEventIds)
-    ?? nonHeroLivePublicCardActionAfterAcquisition;
-  }
-  const nonHeroPublicCardActionCandidate = selectNonHeroLivePublicCardAction();
+  const preAcquisitionOrCardAcquisitionAction = nonHeroLivePublicCardActionBeforeAcquisition
+    ?? cardAcquisitionDisplayAction(stealSettlementCandidate, room.code, publicCardJourneySeenEventIds);
+  const rootActionSharedResponseContribution = rootAction
+    ? room.presentationSnapshot?.sharedResponseContributions?.find((proof) => proof.eventId === rootAction.rootEventId)
+    : undefined;
+  const rootActionAttackResponseNotice = rootAction?.action === "ATTACK"
+    && !rootActionSerpentSpearFrame
+    && rootAction.targetId === room.meId
+    && room.currentAction?.kind === "response"
+    && room.currentAction.requirement === "dodge"
+    && room.currentAction.actorId === room.meId
+    && canUseAction(room.currentAction, "respond")
+    ? (room.players.find((player) => player.id === rootAction.sourceId)?.name ?? "A player")
+      + " played " + PUBLIC_H4_CARD_KIND_REFERENCES.Attack + " on you. "
+      + PUBLIC_H4_CARD_KIND_REFERENCES.Dodge + " or Skip."
+    : undefined;
+  const nonHeroPublicCardActionCandidate = preAcquisitionOrCardAcquisitionAction
+    ?? selectPostAcquisitionPublicAction({
+      attackHit: attackHitSettlementCandidate,
+      duelNegationAction: duelNegationPublicAction,
+      duelExchange: duelExchangeDisplayCandidate,
+      duelStageOwner: duelPublicStageOwner.stageOwner,
+      singleTargetOwnsRoot: singleTargetNegationOwnsRoot,
+      singleTargetAction: singleTargetNegationPublicAction,
+      rootAction,
+      rootCardFace: rootActionCardFace,
+      attackDodgeOwnsCurrentRoot: attackDodgeResponseOwnsCurrentRoot,
+      attackDodge: attackDodgeDisplayCandidate,
+      fallbackNegationCandidate: Boolean(singleTargetNegationProofCandidate),
+      selfTarget: selfTargetCandidate,
+      roomCode: room.code,
+      seenEventIds: publicCardJourneySeenEventIds,
+      pendingAttackDodgeEventIds,
+      attackHitSerpentFrame: attackHitSerpentSpearFrame,
+      duelExchangeAttackCopy,
+      duelExchangeAttackFaceCopy,
+      rootActionKey: rootAction ? publicCardActionKey(rootAction) : "",
+      rootActionName,
+      rootActionPhysicalActorName: rootAction
+        ? room.players.find((player) => player.id === rootAction.physicalActorId)?.name
+        : undefined,
+      rootActionSourceName: rootAction
+        ? room.players.find((player) => player.id === rootAction.sourceId)?.name
+        : undefined,
+      rootActionTargetName: rootAction?.targetId
+        ? room.players.find((player) => player.id === rootAction.targetId)?.name
+        : undefined,
+      rootActionHasSharedNotice: Boolean(rootActionSharedResponseContribution),
+      rootActionSharedNotice: rootActionSharedResponseContribution?.message,
+      rootActionSerpentFrame: rootActionSerpentSpearFrame,
+      rootActionAttackResponseNotice,
+      attackDodgeSerpentFrame: attackDodgeSerpentSpearFrame,
+      attackDodgeSerpentProofPresent: Boolean(attackDodgeSerpentSpearFrame && attackDodgeSerpentSpearProof),
+      attackDodgeRootSerpentPhysicalCard: attackDodgeSerpentSpearFrame && attackDodgeSerpentSpearProof
+        ? attackDodgeSerpentSpearProof.sourceCards[0]
+        : undefined,
+      attackDodgeBlockMessage: attackDodgeDisplayCandidate
+        ? entourageAttackBlockMessage(attackDodgeDisplayCandidate.proof, room.players)
+        : undefined,
+      attackDodgeSettlementExiting: Boolean(attackDodgeDisplayCandidate
+        && visibleActiveAttackDodgeSettlement?.eventId === attackDodgeDisplayCandidate.proof.responseEventId
+        && visibleActiveAttackDodgeSettlement.phase === "exiting"),
+      attackDodgeRootSourceName: attackDodgeDisplayCandidate
+        ? room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.rootSourceId)?.name
+        : undefined,
+      attackDodgeTargetName: attackDodgeDisplayCandidate
+        ? room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.targetId)?.name
+        : undefined,
+      attackDodgeResponseActorName: attackDodgeDisplayCandidate
+        ? room.players.find((player) => player.id === attackDodgeDisplayCandidate.proof.responseActorId)?.name
+        : undefined,
+    });
   const publicCardActionCheckpointEventId = (action: PublicCardDisplayAction) =>
     action.publicNegationNarration?.latestCommittedEventId
     ?? action.settlement?.eventId
@@ -8658,100 +6029,109 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
       completedReveals: completedPublicCardReveals,
     });
   }, [activeEvent, room.timeline, room.code, room.meId, selectedPublicCardAction, completedPublicCardReveals]);
-  const selectedCardHasDedicatedZoneOwner = Boolean(selectedPublicCardAction?.cardFace && (
-    activeEquipmentZoneTransition?.physicalCardId === selectedPublicCardAction.cardFace.id
-    || activeJudgementZoneTransition?.physicalCardId === selectedPublicCardAction.cardFace.id
-    || publicJudgementCardIds.has(selectedPublicCardAction.cardFace.id)
-    || activePublicDiscardTransition?.transitions.some((transition) => transition.physicalCardId === selectedPublicCardAction.cardFace?.id)
-    || activePublicHandRevealTransition?.physicalCardId === selectedPublicCardAction.cardFace.id
-  ));
-  const selectedActionIsNegationPresentation = Boolean(selectedPublicCardAction
-    && (selectedPublicCardAction.motion?.type === "negation"
-      || room.presentationSnapshot?.interaction?.stage === "NEGATION"));
-  const genericPublicFactNarration = selectedPublicCardAction && selectedActionIsNegationPresentation
-    ? derivePublicNegationNarration({
-      snapshot: room.presentationSnapshot,
-      players: room.players,
-      rootEventId: selectedPublicCardAction.rootEventId,
-    })
+  const publicStagePresentationSnapshot: PublicStagePresentationSnapshot | null = room.presentationSnapshot
+    ? ((snapshot) => {
+      const { localControl, viewerNegationChoice, ...publicSnapshot } = snapshot;
+      void localControl;
+      void viewerNegationChoice;
+      return publicSnapshot;
+    })(room.presentationSnapshot)
     : null;
-  const narratableInteractionFacts = uniquePublicH4Facts([
-    ...(room.presentationSnapshot?.publicEventFacts ?? []),
-    ...(room.presentationSnapshot?.retainedPublicEventFacts ?? []),
+  const publicStagePlayers = room.players.map(({ id, name, seat, alive }) => ({ id, name, seat, alive }));
+  const publicStageFactInputs = [
+    ...(publicStagePresentationSnapshot?.publicEventFacts ?? []),
+    ...(publicStagePresentationSnapshot?.retainedPublicEventFacts ?? []),
     ...queuedPublicH4Facts.values(),
-  ].filter((fact) => fact.rootEventId && (
-        isPublicInteractionOutcomeFact(fact)
-      )));
+  ];
+  const selectedCardHasDedicatedZoneOwner = hasDedicatedPublicCardZoneOwner({
+    cardId: selectedPublicCardAction?.cardFace?.id,
+    equipmentCardId: activeEquipmentZoneTransition?.physicalCardId,
+    judgementCardId: activeJudgementZoneTransition?.physicalCardId,
+    publicJudgementCardIds,
+    discardCardIds: activePublicDiscardTransition?.transitions.map((transition) => transition.physicalCardId) ?? [],
+    handRevealCardId: activePublicHandRevealTransition?.physicalCardId,
+  });
+  const selectedActionIsNegationPresentation = isPublicStageNegationPresentation({
+    action: selectedPublicCardAction,
+    interactionStage: publicStagePresentationSnapshot?.interaction?.stage,
+  });
+  const narratableInteractionFacts = narratablePublicStageFacts({
+    publicFacts: publicStagePresentationSnapshot?.publicEventFacts ?? [],
+    retainedFacts: publicStagePresentationSnapshot?.retainedPublicEventFacts ?? [],
+    queuedFacts: [...queuedPublicH4Facts.values()],
+  });
   const currentPublicJudgementNarration = publicJudgementNarrationForPresentation(currentPublicJudgementPresentation);
-  const { fact: currentFactAtPresentationCursor, isExactCursorFact: cursorPublicH4Fact } = publicH4FactAtPresentationCursor(
-    narratableInteractionFacts,
-    publicH4PresentationCursor ? { id: publicH4PresentationCursor.id, publicSequence: publicH4PresentationCursor.publicSequence } : null,
+  const { factAtCursor: currentFactAtPresentationCursor, isExactCursorFact: cursorPublicH4Fact, currentInteractionFact } = selectPublicStageCurrentFact({
+    facts: narratableInteractionFacts,
+    cursor: publicH4PresentationCursor ? { id: publicH4PresentationCursor.id, publicSequence: publicH4PresentationCursor.publicSequence } : null,
+    interactionStage: publicStagePresentationSnapshot?.interaction?.stage,
+    retainedPublicEvent: publicStagePresentationSnapshot?.retainedPublicEvent ?? null,
+    timelineEventIds: publicAnnouncementTimelineEventIds,
+    laterPublicPlayEventIds: laterPublicCardPlayEventIds,
+  });
+  const publicStageFaceReferenceRootIds = new Set([
+    selectedPublicCardAction?.rootEventId,
+    currentInteractionFact?.rootEventId,
+  ].filter((eventId): eventId is string => Boolean(eventId)));
+  const publicStageCardFaceReferencesByEventId: PublicCardFaceReferencesByEventId = Object.fromEntries(
+    uniquePublicH4Facts(publicStageFactInputs)
+      .filter((fact) => publicStageFaceReferenceRootIds.has(fact.rootEventId ?? fact.eventId)
+        || publicStageFaceReferenceRootIds.has(fact.eventId))
+      .flatMap((fact) => {
+        const reference = publicPlayCardFaceReferenceForFact(fact, room.timeline);
+        return reference ? [[fact.eventId, reference] as const] : [];
+      }),
   );
-  const currentInteractionFactCandidate = room.presentationSnapshot?.interaction?.stage !== "NEGATION"
-    ? publicH4PresentationCursor
-      ? currentFactAtPresentationCursor
-      : currentFactAtPresentationCursor ?? room.presentationSnapshot?.retainedPublicEvent
-    : null;
-  const currentInteractionFact = currentInteractionFactCandidate
-    ? selectPublicAnnouncementCandidate([
-      {
-        value: currentInteractionFactCandidate,
-        rootEventId: currentInteractionFactCandidate.rootEventId ?? currentInteractionFactCandidate.eventId,
-        checkpointEventId: currentInteractionFactCandidate.eventId,
-        priority: 1,
-        supersedeOnNewerPublicPlay: !cursorPublicH4Fact,
-      },
-    ], publicAnnouncementTimelineEventIds, laterPublicCardPlayEventIds)
-    : null;
-  const activeEventSupersedesDiscard = Boolean(activeEvent && activeEvent.id !== latestPublicDiscardAnnouncement?.eventId
-    && Number.isSafeInteger((activeEvent as GameEvent & { publicSequence?: number }).publicSequence)
-    && ((activeEvent as GameEvent & { publicSequence?: number }).publicSequence ?? -1) > (latestPublicDiscardAnnouncement?.order ?? -1));
-  const publicDiscardCandidate = publicDiscardAnnouncementCandidate({
+  const genericPublicFactNarration = derivePublicStageNegationNarration({
+    snapshot: publicStagePresentationSnapshot,
+    players: publicStagePlayers,
+    action: selectedPublicCardAction,
+    isNegationPresentation: selectedActionIsNegationPresentation,
+    faceReferencesByEventId: publicStageCardFaceReferencesByEventId,
+  });
+  const activeEventSupersedesDiscard = publicStageDiscardIsSuperseded({
+    cursorEventId: activeEvent?.id,
+    cursorPublicSequence: activeEvent ? (activeEvent as GameEvent & { publicSequence?: number }).publicSequence : undefined,
+    discardEventId: latestPublicDiscardAnnouncement?.eventId,
+    discardOrder: latestPublicDiscardAnnouncement?.order,
+  });
+  const publicDiscardCandidate = publicStageDiscardCandidate({
     announcement: latestPublicDiscardAnnouncement,
     presentedEventIds,
     superseded: activeEventSupersedesDiscard,
   });
-  const fanjianSettlementNarration: PublicInteractionNarration | null = skillEffectSettlementCandidate ? (() => {
-    const settlement = skillEffectSettlementCandidate.action;
-    const card = skillEffectSettlementCandidate.revealEvent.card;
-    const firstLine = `${skillEffectSettlementCandidate.target.name} guessed ${settlement.guess}; revealed ${publicH4CardFaceReference(card, "a card")}.`;
-    const effectLine = settlement.outcome === "SUITS_MATCHED"
-      ? "Suits match; no damage."
-      : settlement.damage.outcome === "DAMAGE_PREVENTED"
-        ? `Suits differ; ${skillEffectSettlementCandidate.target.name}'s damage was prevented.`
-        : `Suits differ; ${skillEffectSettlementCandidate.target.name} takes ${settlement.damage.amount} damage.`;
-    return {
-      eventId: settlement.eventId,
-      publicSequence: publicSequenceForEvent(room.timeline, settlement.eventId),
-      rootEventId: settlement.rootEventId,
-      interactionId: settlement.interactionId,
-      rootFrameId: settlement.rootFrameId,
-      actorId: settlement.targetId,
-      headline: firstLine,
-      compactHeadline: firstLine,
-      accessibleLabel: `${firstLine} ${effectLine}`,
-      supportingMessage: effectLine,
-      compactSupportingMessage: effectLine,
-      latestCommittedEventId: settlement.damage.eventId ?? settlement.eventId,
-      phase: "FINAL",
-    };
-  })() : null;
-  const retaliationSettlementNarration = cardAcquisitionNarration(
-    stealSettlementCandidate, privateStealSettlementParticipant, currentInteractionFact?.eventId, room.timeline,
-  );
-  const stagePublicInteractionNarration = publicInteractionNarrationForStage(
-    retaliationSettlementNarration,
-    fanjianSettlementNarration,
-    currentInteractionFact,
-    room.presentationSnapshot,
-    room.players,
-    freshKirinBowEffectEventId(selectedPublicCardAction),
-    publicRetaliationSettlementOwnsEvent(currentInteractionFact?.eventId, cardAcquisitionSettlements),
-    [...queuedPublicH4Facts.values()],
-    currentInteractionFact
+  const fanjianSettlementNarration = projectFanjianSettlementNarration(skillEffectSettlementCandidate, publicProjectionTimeline);
+  const scopedRetaliationSettlementNarration = cardAcquisitionNarration({
+    candidate: stealSettlementCandidate,
+    privateParticipant: privateStealSettlementParticipant,
+    scope: { roomCode: room.code, viewerId: room.meId, sessionEpoch },
+    viewerSwitchPending: privateStealViewerSwitchPending,
+    currentInteractionEventId: currentInteractionFact?.eventId,
+    timeline: publicProjectionTimeline,
+  });
+  const retaliationSettlementNarration = scopedRetaliationSettlementNarration?.scope.roomCode === room.code
+    && scopedRetaliationSettlementNarration.scope.viewerId === room.meId
+    && scopedRetaliationSettlementNarration.scope.sessionEpoch === sessionEpoch
+    ? scopedRetaliationSettlementNarration.narration
+    : null;
+  const derivedPublicStageNarration = retaliationSettlementNarration || fanjianSettlementNarration
+    ? null
+    : derivePublicStageInteractionNarration({
+    snapshot: publicStagePresentationSnapshot,
+    players: publicStagePlayers,
+    currentFact: currentInteractionFact,
+    liveKirinBowEffectEventId: freshKirinBowEffectEventId(selectedPublicCardAction),
+    retaliationSettlementOwnsCurrentFact: publicRetaliationSettlementOwnsEvent(currentInteractionFact?.eventId, cardAcquisitionSettlements),
+    committedPublicFacts: [...queuedPublicH4Facts.values()],
+    canonicalDiscardCopy: currentInteractionFact
       ? canonicalPublicDiscardPresentationByEvent.get(currentInteractionFact.eventId)?.copy
       : undefined,
-  );
+    faceReferencesByEventId: publicStageCardFaceReferencesByEventId,
+  });
+  // These viewer-scoped overlays intentionally retain their original GameRoom precedence.
+  const stagePublicInteractionNarration = retaliationSettlementNarration
+    ?? fanjianSettlementNarration
+    ?? derivedPublicStageNarration;
   const publicInteractionNarration = publicInteractionNarrationWithJudgement(
     stagePublicInteractionNarration,
     currentPublicJudgementNarration,
@@ -8820,141 +6200,19 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
   const selectedLustOrderOwnsActivityBand = Boolean(selectedPublicCardAction
     && (selectedPublicCardAction.motion?.type === "lust-cost" || selectedPublicCardAction.motion?.type === "lust-duel")
     && (publicActivityStatus.kind === "response"));
-  const attackConversionFrameCandidate = (() => {
-    if (!selectedPublicCardAction || selectedPublicCardAction.motion?.type !== "attack-dodge"
-      || selectedPublicCardAction.cardKind !== "Attack" || !selectedPublicCardAction.cardFace) return null;
-    const specs: readonly AttackConversionFrameSpec[] = [
-      { effectId: "guan_yu_red_card_attack", hero: "guan-yu", skillName: "God of War", title: "GOD OF WAR · AS ATTACK", titleParts: { skillName: "GOD OF WAR", effectLabel: "AS ATTACK" }, sourceKind: "RED_NON_ATTACK" },
-      { effectId: "zhao_yun_dodge_as_attack", hero: "zhao-yun", skillName: "Braveheart", title: "BRAVEHEART · DODGE AS ATTACK", titleParts: { skillName: "BRAVEHEART", effectLabel: "DODGE AS ATTACK" }, sourceKind: "DODGE" },
-    ];
-    const candidates = specs.flatMap((spec) => {
-      const proof = verifiedAttackConversionFrameForEvent(
-        room.timeline,
-        room.presentationSnapshot?.publicCardEffects ?? [],
-        room.players,
-        selectedPublicCardAction.rootEventId,
-        spec,
-      );
-      return proof && (selectedPublicCardAction.physicalActorId ?? selectedPublicCardAction.sourceId) === proof.owner.id
-        && selectedPublicCardAction.targetId === proof.target.id
-        && selectedPublicCardAction.cardFace.id === proof.sourceCard.id
-        ? [{ proof, spec }] : [];
-    });
-    if (candidates.length !== 1) return null;
-    const { proof, spec } = candidates[0];
-    const sourceCard = publicH4CardFaceReference(proof.sourceCard, "a card");
-    const publicNotice = `${proof.owner.name} used ${spec.skillName}: ${sourceCard} AS ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack}, targeting ${proof.conversionEvent.target}.`;
-    const accessibleLabel = `${proof.owner.name} used ${spec.skillName}. ${sourceCard} was played as ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} targeting ${proof.conversionEvent.target}.`;
-    const publicCardEffectFrame = createPublicCardEffectFrameView(proof.effect, {
-      title: spec.title,
-      titleParts: spec.titleParts,
-      accessibleLabel,
-      activationOwnerName: proof.owner.name,
-      ownerNamesById: Object.fromEntries(room.players.map((player) => [player.id, player.name])),
-    });
-    return publicCardEffectFrame ? { proof, spec, publicNotice, accessibleLabel, publicCardEffectFrame } : null;
-  })();
-  const ambushmentConversionFrameCandidate = (() => {
-    if (!selectedPublicCardAction || selectedPublicCardAction.cardKind !== "Dismantle" || !selectedPublicCardAction.cardFace) return null;
-    const proof = verifiedAmbushmentConversionFrameForEvent(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      room.players,
-      selectedPublicCardAction.rootEventId,
-      selectedPublicCardAction.cardFace.id,
-    );
-    if (!proof || selectedPublicCardAction.sourceId !== proof.owner.id
-      || selectedPublicCardAction.targetId !== proof.target.id) return null;
-    const sourceCard = publicH4CardFaceReference(proof.sourceCard, "a card");
-    const publicNotice = `${proof.owner.name} used Ambushment AS ${PUBLIC_H4_CARD_KIND_REFERENCES.Dismantle} on ${proof.target.name}.`;
-    const accessibleLabel = `${proof.owner.name} used Ambushment. ${sourceCard} was played as ${PUBLIC_H4_CARD_KIND_REFERENCES.Dismantle} targeting ${proof.target.name}.`;
-    const publicCardEffectFrame = createPublicCardEffectFrameView(proof.effect, {
-      title: "AMBUSHMENT · AS BURNING BRIDGES",
-      titleParts: { skillName: "AMBUSHMENT", effectLabel: "AS BURNING BRIDGES" },
-      accessibleLabel,
-      activationOwnerName: proof.owner.name,
-      ownerNamesById: Object.fromEntries(room.players.map((player) => [player.id, player.name])),
-    });
-    return publicCardEffectFrame ? { proof, publicNotice, accessibleLabel, publicCardEffectFrame } : null;
-  })();
-  const captivatingConversionFrameCandidate = (() => {
-    if (!selectedPublicCardAction || selectedPublicCardAction.cardKind !== "Overindulgence"
-      || !selectedPublicCardAction.cardFace) return null;
-    const proof = verifiedCaptivatingConversionFrameForEvent(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      room.players,
-      selectedPublicCardAction.rootEventId,
-      selectedPublicCardAction.cardFace.id,
-    );
-    if (!proof || selectedPublicCardAction.sourceId !== proof.owner.id
-      || selectedPublicCardAction.targetId !== proof.target.id) return null;
-    const sourceCard = publicH4CardFaceReference(proof.sourceCard, "a card");
-    const publicNotice = `${proof.owner.name} used Captivating: ${sourceCard} AS ${PUBLIC_H4_CARD_KIND_REFERENCES.Overindulgence} on ${proof.target.name}.`;
-    const accessibleLabel = `${proof.owner.name} used Captivating. ${sourceCard} was played as ${PUBLIC_H4_CARD_KIND_REFERENCES.Overindulgence} targeting ${proof.target.name}.`;
-    const publicCardEffectFrame = createPublicCardEffectFrameView(proof.effect, {
-      title: "CAPTIVATING · AS OVERINDULGENCE",
-      titleParts: { skillName: "CAPTIVATING", effectLabel: "AS OVERINDULGENCE" },
-      accessibleLabel,
-      activationOwnerName: proof.owner.name,
-      ownerNamesById: Object.fromEntries(room.players.map((player) => [player.id, player.name])),
-    });
-    return publicCardEffectFrame ? { proof, publicNotice, accessibleLabel, publicCardEffectFrame } : null;
-  })();
-  const braveheartDodgeResponseFrameCandidate = (() => {
-    const response = selectedPublicCardAction?.response;
-    if (!selectedPublicCardAction || selectedPublicCardAction.motion?.type !== "attack-dodge"
-      || !response?.cardFace) return null;
-    const proof = verifiedBraveheartDodgeResponseFrameForEvent(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      clientPresentation.attackDodgeResponses ?? [],
-      room.players,
-      selectedPublicCardAction.rootEventId,
-      response.eventId,
-      response.cardFace.id,
-    );
-    if (!proof || selectedPublicCardAction.sourceId !== proof.attackSource.id
-      || selectedPublicCardAction.targetId !== proof.target.id || response.actorId !== proof.owner.id) return null;
-    const sourceCard = publicH4CardFaceReference(proof.sourceCard, "a card");
-    const publicNotice = `${proof.owner.name} used Braveheart: ${sourceCard} AS ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} against ${proof.attackSource.name}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack}.`;
-    const accessibleLabel = `${proof.owner.name} used Braveheart. ${sourceCard} was played as ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} against ${proof.attackSource.name}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} on ${proof.target.name}.`;
-    const publicCardEffectFrame = createPublicCardEffectFrameView(proof.effect, {
-      title: "BRAVEHEART · ATTACK AS DODGE",
-      titleParts: { skillName: "BRAVEHEART", effectLabel: "ATTACK AS DODGE" },
-      accessibleLabel,
-      activationOwnerName: proof.owner.name,
-      ownerNamesById: Object.fromEntries(room.players.map((player) => [player.id, player.name])),
-    });
-    return publicCardEffectFrame ? { proof, publicNotice, accessibleLabel, publicCardEffectFrame } : null;
-  })();
-  const empressDowagerDodgeResponseFrameCandidate = (() => {
-    const response = selectedPublicCardAction?.response;
-    if (!selectedPublicCardAction || selectedPublicCardAction.motion?.type !== "attack-dodge"
-      || !response?.cardFace) return null;
-    const proof = verifiedEmpressDowagerDodgeResponseFrameForEvent(
-      room.timeline,
-      room.presentationSnapshot?.publicCardEffects ?? [],
-      clientPresentation.attackDodgeResponses ?? [],
-      room.players,
-      selectedPublicCardAction.rootEventId,
-      response.eventId,
-      response.cardFace.id,
-    );
-    if (!proof || selectedPublicCardAction.sourceId !== proof.attackSource.id
-      || selectedPublicCardAction.targetId !== proof.target.id || response.actorId !== proof.owner.id) return null;
-    const sourceCard = publicH4CardFaceReference(proof.sourceCard, "a card");
-    const publicNotice = `${proof.owner.name} used Empress Dowager: ${sourceCard} AS ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} against ${proof.attackSource.name}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack}.`;
-    const accessibleLabel = `${proof.owner.name} used Empress Dowager. ${sourceCard} was played as ${PUBLIC_H4_CARD_KIND_REFERENCES.Dodge} against ${proof.attackSource.name}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} on ${proof.target.name}.`;
-    const publicCardEffectFrame = createPublicCardEffectFrameView(proof.effect, {
-      title: "EMPRESS DOWAGER · AS DODGE",
-      titleParts: { skillName: "EMPRESS DOWAGER", effectLabel: "AS DODGE" },
-      accessibleLabel,
-      activationOwnerName: proof.owner.name,
-      ownerNamesById: Object.fromEntries(room.players.map((player) => [player.id, player.name])),
-    });
-    return publicCardEffectFrame ? { proof, publicNotice, accessibleLabel, publicCardEffectFrame } : null;
-  })();
+  const {
+    attackConversionFrameCandidate,
+    ambushmentConversionFrameCandidate,
+    captivatingConversionFrameCandidate,
+    braveheartDodgeResponseFrameCandidate,
+    empressDowagerDodgeResponseFrameCandidate,
+  } = projectSelectedActionEffectFrames({
+    selectedAction: selectedPublicCardAction,
+    timeline: room.timeline,
+    effects: room.presentationSnapshot?.publicCardEffects ?? [],
+    attackDodgeResponses: clientPresentation.attackDodgeResponses ?? [],
+    players: room.players,
+  });
   const publicAnnouncementIdentity = selectedPublicCardAction ? (() => {
     const identity = room.presentationSnapshot?.identity;
     const interaction = room.presentationSnapshot?.interaction;
@@ -9093,51 +6351,154 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
   const publicCardDisplayOwnershipIdentity = publicCardDisplayAction
     ? publicCardJourneyOwnershipIdentity(publicCardDisplayAction, room.code)
     : "";
+  const publicCardJourneyActivationIdentity = JSON.stringify([room.code, room.meId, sessionEpoch, publicCardDisplayOwnershipIdentity]);
+  publicCardJourneyActivationRef.current = nextOperationJourneyActivationForIdentity(
+    publicCardJourneyActivationRef.current, publicCardJourneyActivationIdentity,
+  );
+  const publicCardJourneyActivationGeneration = String(publicCardJourneyActivationRef.current.generation);
+  const publicJourneyParkScopeKey = JSON.stringify([room.code, room.meId, sessionEpoch]);
+  completedPublicJourneyParkClaimsRef.current = nextOperationJourneyParkLedgerForScope(
+    completedPublicJourneyParkClaimsRef.current, publicJourneyParkScopeKey,
+  );
   const publicCardDisplayOwnershipScopeGeneration = publicCardDisplayAction
     ? [publicCardDisplayOwnershipIdentity, publicCardDisplayAction.motion?.scopeKey ?? publicCardDisplayAction.rootEventId, room.meId].join("\u001f")
     : "";
   expectedPublicCardOwnershipRef.current = publicCardDisplayOwnershipIdentity
     ? { roomCode: room.code, viewerId: room.meId, actionKey: publicCardDisplayOwnershipIdentity, scopeGeneration: publicCardDisplayOwnershipScopeGeneration }
     : { roomCode: room.code, viewerId: room.meId, actionKey: "", scopeGeneration: "" };
-  const markPublicCardDisplayEventParked = useCallback((eventId: string, equipmentClaim?: NonNullable<PublicCardDisplayAction["zoneTransition"]>) => {
-    markPublicCardJourneyEventParked(eventId);
-    const transition = activeEquipmentZoneTransition;
-    if (transition?.destination === "EQUIPMENT" && transition.eventId === eventId && equipmentClaim
-      && transition.scope.roomCode === room.code && transition.scope.viewerId === room.meId
-      && activeEvent?.type === "card" && activeEvent.id === eventId
-      && activeEvent.card.id === transition.physicalCardId && activeEvent.actorId === transition.ownerId
-      && publicCardDisplayAction?.zoneTransition?.claimId === transition.claimId) {
-      const refreshed = room.presentationSnapshot ? routePublicEquipmentTransition({
-        event: activeEvent, players: room.players, snapshot: room.presentationSnapshot, clientView: clientPresentation,
-        roomCode: room.code, viewerId: room.meId, committedPublicFact: queuedPublicH4Facts.get(eventId),
+  const markPublicCardDisplayEventParked = useCallback((
+    eventId: string,
+    equipmentClaim: NonNullable<PublicCardDisplayAction["zoneTransition"]> | undefined,
+    report: NextOperationJourneyClaim,
+  ): boolean => {
+    const scopeKey = JSON.stringify([room.code, room.meId, sessionEpoch]);
+    const currentClaimMatches = currentNextOperationJourneyClaimsRef.current
+      .some((claim) => nextOperationJourneyClaimMatches(claim, report));
+    const equipmentOwnerExpected = Boolean(equipmentClaim
+      || activeEquipmentZoneTransition?.eventId === eventId
+      || publicCardDisplayAction?.zoneTransition?.eventId === eventId);
+    const ownerKind = equipmentOwnerExpected ? "equipment" : publicCardDisplayAction?.motion?.type ?? "public-journey";
+    const claimKey = JSON.stringify([
+      report.roomCode, report.viewerId, report.sessionEpoch, report.rootEventId,
+      report.eventId, report.generation, report.claimId,
+    ]);
+    const reject = (reason: string, routeStatus: string, exactEquipmentClaimMatches = false) => {
+      setPublicJourneyParkDiagnostic({
+        scopeKey, result: "rejected", reason, ownerKind,
+        exactRetirementScheduled: false, journeyReportAccepted: false,
+      });
+      recordAttackDodgeUxTrace("pace-journey-park-callback", {
+        result: "rejected", reason, ownerKind, routeStatus,
+        currentScopeMatches: report.roomCode === room.code && report.viewerId === room.meId && report.sessionEpoch === sessionEpoch,
+        currentJourneyClaimMatches: currentClaimMatches,
+        exactEquipmentClaimMatches,
+        duplicate: reason === "duplicate-callback",
+      });
+      return false;
+    };
+
+    if (report.eventId !== eventId || !currentClaimMatches
+      || report.roomCode !== room.code || report.viewerId !== room.meId || report.sessionEpoch !== sessionEpoch) {
+      return reject("stale-current-journey-claim", "not-evaluated");
+    }
+
+    let exactEquipmentClaimMatches = false;
+    let refreshedRoute: PublicPresentationRoute | null = null;
+    if (equipmentOwnerExpected) {
+      const transition = activeEquipmentZoneTransition;
+      const currentActionClaim = publicCardDisplayAction?.zoneTransition;
+      const latestRoom = roomSessionStore.getSnapshot();
+      const latestEvent = latestRoom?.timeline.find((event) => event.id === eventId);
+      exactEquipmentClaimMatches = Boolean(equipmentClaim && transition?.destination === "EQUIPMENT"
+        && transition.eventId === eventId && currentActionClaim
+        && transition.scope.roomCode === room.code && transition.scope.viewerId === room.meId
+        && activeEvent?.type === "card" && activeEvent.action === "equip" && activeEvent.id === eventId
+        && activeEvent.card.id === transition.physicalCardId && activeEvent.actorId === transition.ownerId
+        && currentActionClaim.claimId === transition.claimId && currentActionClaim.eventId === transition.eventId
+        && currentActionClaim.physicalCardId === transition.physicalCardId && currentActionClaim.ownerId === transition.ownerId
+        && currentActionClaim.slot === transition.slot && currentActionClaim.h4EventId === eventId
+        && equipmentClaim.claimId === currentActionClaim.claimId && equipmentClaim.eventId === currentActionClaim.eventId
+        && equipmentClaim.physicalCardId === currentActionClaim.physicalCardId && equipmentClaim.ownerId === currentActionClaim.ownerId
+        && equipmentClaim.slot === currentActionClaim.slot && equipmentClaim.h4EventId === currentActionClaim.h4EventId
+        && latestRoom?.code === room.code && latestRoom.meId === room.meId
+        && latestEvent?.type === "card" && latestEvent.action === "equip"
+        && latestEvent.actorId === currentActionClaim.ownerId && latestEvent.card.id === currentActionClaim.physicalCardId);
+      if (!exactEquipmentClaimMatches || !latestRoom?.presentationSnapshot || !activeEvent || activeEvent.type !== "card") {
+        return reject("equipment-owner-identity-mismatch", "not-evaluated", exactEquipmentClaimMatches);
+      }
+      refreshedRoute = routePublicEquipmentTransition({
+        event: activeEvent,
+        players: latestRoom.players,
+        snapshot: latestRoom.presentationSnapshot,
+        clientView: clientPresentation,
+        roomCode: latestRoom.code,
+        viewerId: latestRoom.meId,
+        committedPublicFact: queuedPublicH4Facts.get(eventId),
         retiredTransitionIds: [...presentedEventIds],
-      }) : null;
-      if (publicEquipmentArrivalCompletionMatches({
-        route: refreshed,
-        claim: equipmentClaim,
-        roomCode: room.code,
-        viewerId: room.meId,
+      });
+      if (!publicEquipmentArrivalCompletionMatches({
+        route: refreshedRoute,
+        claim: equipmentClaim!,
+        roomCode: latestRoom.code,
+        viewerId: latestRoom.meId,
         presentedEventIds,
       })) {
-        setPresentedEventIds((ids) => ids.has(eventId) ? ids : new Set([...ids, eventId]));
-        setActiveEvent((currentEvent) => currentEvent?.id === eventId ? null : currentEvent);
+        const routeStatus = refreshedRoute?.kind === "blocked-invalid-proof" ? refreshedRoute.reason
+          : refreshedRoute?.kind ?? "missing-route";
+        return reject("equipment-route-rejected", routeStatus, exactEquipmentClaimMatches);
       }
     }
+
+    if (completedPublicJourneyParkClaimsRef.current.claimKeys.has(claimKey)) {
+      return reject("duplicate-callback", refreshedRoute?.kind ?? "journey-owner-accepted", exactEquipmentClaimMatches);
+    }
+    completedPublicJourneyParkClaimsRef.current.claimKeys.add(claimKey);
+
+    if (equipmentOwnerExpected) {
+      setPresentedEventIds((ids) => ids.has(eventId) ? ids : new Set([...ids, eventId]));
+      setActiveEvent((currentEvent) => currentEvent?.id === eventId ? null : currentEvent);
+    }
+    // Only accepted current-owner parks are allowed to mark the public event seen.
+    markPublicCardJourneyEventParked(eventId);
     if (publicCardDisplayAction?.publicCardEffectFrame?.effectId === "hua_tuo_prodigal_healer"
       && publicCardDisplayAction.rootEventId === eventId) {
       markProdigalHealerFrameRead(eventId);
     }
+    setPublicJourneyParkDiagnostic({
+      scopeKey, result: "accepted", reason: "current-owner-park-accepted", ownerKind,
+      exactRetirementScheduled: equipmentOwnerExpected, journeyReportAccepted: false,
+    });
+    recordAttackDodgeUxTrace("pace-journey-park-callback", {
+      result: "accepted", reason: "current-owner-park-accepted", ownerKind,
+      routeStatus: refreshedRoute?.kind ?? "journey-owner-accepted",
+      currentScopeMatches: true, currentJourneyClaimMatches: true,
+      exactEquipmentClaimMatches, exactRetirementScheduled: equipmentOwnerExpected,
+    });
+    return true;
   }, [markProdigalHealerFrameRead, markPublicCardJourneyEventParked,
     activeEquipmentZoneTransition, activeEvent, clientPresentation, presentedEventIds, publicCardDisplayAction,
-    queuedPublicH4Facts, room.code, room.meId, room.players, room.presentationSnapshot]);
+    queuedPublicH4Facts, room.code, room.meId, roomSessionStore, sessionEpoch]);
   const rootActionSource = publicCardDisplayAction ? room.players.find((player) => player.id === publicCardDisplayAction.sourceId) : null;
   const rootActionTarget = publicCardDisplayAction ? room.players.find((player) => player.id === publicCardDisplayAction.targetId) : null;
   const compactPublicPlayerNamesById = Object.fromEntries(room.players.flatMap((player) => player.hero
     ? [[player.id, heroName(player.hero)] as const]
     : []));
-  const rootActionTemporarilyBlocked = Boolean(targetPreviewPresentation || opponentInspectionPresentation
-    || targetCardPickerInModal && !skillEffectActionCandidate
-    || expandedOpponentId || groupScopePreview.active);
+  const publicForegroundArbitration = derivePublicForegroundArbitration({
+    scope: { roomCode: room.code, viewerId: room.meId, sessionEpoch },
+    action: publicCardDisplayAction,
+    reports: nextOperationJourneyReports,
+    activationGeneration: publicCardJourneyActivationGeneration,
+    currentAction: room.currentAction,
+    targetPreviewActive: Boolean(targetPreviewPresentation),
+    turnActionAuthorized: ordinaryTurnActionSurfaceAuthorized,
+    triggerActionAuthorized: ordinaryTurnActionAuthorized("trigger"),
+    opponentInspectionRequested: Boolean(opponentInspectionPresentation),
+    targetCardPickerInModal,
+    skillEffectActionCandidate: Boolean(skillEffectActionCandidate),
+    expandedOpponent: Boolean(expandedOpponentId),
+    groupScopePreviewActive: groupScopePreview.active,
+  });
+  const rootActionTemporarilyBlocked = publicForegroundArbitration.rootActionTemporarilyBlocked;
   const retainPublicCardHistoryDuringInspection = Boolean((opponentInspectionPresentation || expandedOpponentId)
     && !targetPreviewPresentation
     && !(targetCardPickerInModal && !skillEffectActionCandidate)
@@ -9147,13 +6508,17 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
   const retainDuelHistoryDuringInspection = Boolean(
     (publicCardDisplayAction?.motion?.type === "duel" || publicCardDisplayAction?.motion?.type === "lust-duel")
     && retainPublicCardHistoryDuringInspection);
-  const publicCardDisplayEnabled = Boolean(publicCardDisplayAction?.motion && rootActionSource?.name
-    && (publicCardDisplayAction.targetId === null || rootActionTarget?.name)
-    && !rootActionTemporarilyBlocked);
+  const publicCardDisplayReadinessState = publicCardDisplayReadiness({
+    action: publicCardDisplayAction,
+    sourceName: rootActionSource?.name,
+    targetName: rootActionTarget?.name,
+    rootActionBlocked: rootActionTemporarilyBlocked,
+  });
+  const publicCardDisplayEnabled = publicCardDisplayReadinessState.enabled;
   // The initial LUST order copy names the proven first actor, so it owns the
   // centre band only until the first public Duel response is committed.
   const lustOrderOwnsActivityBand = Boolean(publicCardDisplayEnabled && selectedLustOrderOwnsActivityBand);
-  const publicCardDisplayReady = publicCardDisplayEnabled;
+  const publicCardDisplayReady = publicCardDisplayReadinessState.ready;
   const targetCardChoiceAnnouncement = publicCardDisplayAction && room.pendingTargetCard
     && rootActionSource?.name && rootActionTarget?.name
     && room.pendingTargetCard.actorId === room.meId
@@ -9234,50 +6599,45 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     requireSafePlacement: true,
     protectActiveReveal: true,
   });
-  const activePublicEffectFrameAction = publicCardDisplayReady && publicCardDisplayAction?.publicCardEffectFrame
-    ? publicCardDisplayAction : null;
-  const activePublicEffectFrameEventIds = new Set([
-    activePublicEffectFrameAction?.publicCardEffectFrame?.eventId,
-    activePublicEffectFrameAction?.publicCardEffectFrame?.activationEventId,
-    activePublicEffectFrameAction?.settlement?.eventId,
-  ].filter((eventId): eventId is string => Boolean(eventId)));
-  const effectNoticeOwnedByPublicCardResult = Boolean(effectNotice
-    && (activePublicEffectFrameEventIds.has(effectNotice.eventId)
-      || publicInteractionNarration?.eventId === effectNotice.eventId
-      || publicRetaliationSettlementOwnsEvent(effectNotice.eventId, cardAcquisitionSettlements)));
-  const publicCardDisplayOwnsPresentation = Boolean(publicCardDisplayReady
-    || publicCardDisplayAction?.motion?.type === "attack-dodge"
-      && rootActionSource?.name
-      && (publicCardDisplayAction.targetId === null || rootActionTarget?.name)
-    || publicCardDisplayAction?.motion?.type === "duel" && rootActionSource?.name && rootActionTarget?.name
-    || publicCardDisplayAction?.motion?.type === "lust-duel" && rootActionSource?.name
-    || (publicCardDisplayAction?.motion?.type === "single-target" || publicCardDisplayAction?.motion?.type === "negation" || publicCardDisplayAction?.motion?.type === "group-root")
-      && rootActionSource?.name
-      && (publicCardDisplayAction.targetId === null || rootActionTarget?.name));
-  const beautyNotice: PublicSkillEventAnnouncement | null = effectNotice?.beautyRootEventId
-    && effectNotice.beautySourceId && effectNotice.beautyProofEventId && effectNotice.beautyPhase
+  const effectNoticeOwnedByPublicCardResult = publicEffectFrameOwnership({
+    displayReady: publicCardDisplayReady,
+    action: publicCardDisplayAction,
+    interactionNarration: publicInteractionNarration,
+    effectNoticeEventId: effectNotice?.eventId,
+    acquisitionSettlements: cardAcquisitionSettlements,
+  });
+  const publicCardDisplayOwnsPresentation = publicCardDisplayOwnsStage({
+    ready: publicCardDisplayReady,
+    action: publicCardDisplayAction,
+    sourceName: rootActionSource?.name,
+    targetName: rootActionTarget?.name,
+  });
+  const scopedPublicBeautyNoticeInput: PublicBeautyNoticeInput | null = effectNotice
+    && effectNotice.roomCode === room.code && effectNotice.viewerId === room.meId
     ? {
-      semantics: "PROVEN",
-      kind: "SKILL_OUTCOME",
       eventId: effectNotice.eventId,
-      publicSequence: publicSequenceForEvent(room.timeline, effectNotice.eventId),
-      rootEventId: effectNotice.beautyRootEventId,
-      sourceId: effectNotice.beautySourceId,
-      proofEventId: effectNotice.beautyProofEventId,
-      phase: effectNotice.beautyPhase,
       heading: effectNotice.heading,
       message: effectNotice.message,
       segments: effectNotice.segments,
       exiting: effectNotice.exiting,
+      beautyRootEventId: effectNotice.beautyRootEventId,
+      beautySourceId: effectNotice.beautySourceId,
+      beautyProofEventId: effectNotice.beautyProofEventId,
+      beautyPhase: effectNotice.beautyPhase,
     }
     : null;
-  const beautyNoticeEligible = beautyNotice
-    && effectNotice?.roomCode === room.code
-    && effectNotice.viewerId === room.meId
-    && Boolean(beautyNotice.sourceId && beautyNotice.proofEventId)
-    && !publicCardDisplayOwnsPresentation
-    && !publicInteractionNarration;
-  const publicH4Owner = selectPublicH4AnnouncementOwner({
+  const beautyNotice = publicBeautyNotice(scopedPublicBeautyNoticeInput,
+    scopedPublicBeautyNoticeInput ? publicSequenceForEvent(room.timeline, scopedPublicBeautyNoticeInput.eventId) : undefined);
+  const beautyNoticeEligible = publicBeautyNoticeEligible({
+    notice: beautyNotice,
+    scopeMatches: Boolean(scopedPublicBeautyNoticeInput),
+    cardDisplayOwnsPresentation: publicCardDisplayOwnsPresentation,
+    interactionNarration: publicInteractionNarration,
+  });
+  const {
+    owner: publicH4Owner,
+    suppressDuplicatePublicCardAnnouncement,
+  } = selectPublicStageH4Owner({
     fact: publicInteractionNarration ? currentInteractionFact : null,
     factIsActive: Boolean(publicH4PresentationCursor && cursorPublicH4Fact),
     judgement: publicJudgementH4OwnerInput({
@@ -9295,15 +6655,13 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
       ...(publicCardDisplayAction.publicCardEffectFrame?.rootEventId
         ? { causalRootEventId: publicCardDisplayAction.publicCardEffectFrame.rootEventId }
         : {}),
-      ...publicCardDisplayDiscardH4Context(publicCardDisplayAction.publicDiscardSettlement),
+      ...publicStageDiscardH4Context(publicCardDisplayAction.publicDiscardSettlement),
     } : null,
     discard: publicDiscardCandidate,
     skillEvent: beautyNoticeEligible && beautyNotice ? { eventId: beautyNotice.eventId } : null,
+    interactionEventId: publicInteractionNarration?.eventId,
   });
   const publicDiscardOwnsAnnouncement = publicH4Owner?.owner === "PublicDiscardAnnouncementLayer";
-  const suppressDuplicatePublicCardAnnouncement = shouldSuppressDuplicatePublicCardAnnouncement(
-    publicH4Owner, publicInteractionNarration?.eventId,
-  );
   const visibleBeautyAnnouncement = publicH4Owner?.owner === "PublicSkillEventAnnouncementLayer" ? beautyNotice : null;
   const activeStealSettlementSequence = activeStealSettlement
     ? publicSequenceForEvent(room.timeline, activeStealSettlement.eventId)
@@ -9335,32 +6693,14 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
   const retaliationSettlementH4Active = retaliationSettlementH4IsActive(
     stealSettlementCandidate, activeStealSettlement, activeStealSettlementMustHide, publicInteractionNarration, publicH4Owner,
   );
-  useEffect(() => {
-    const settlement = stealSettlementCandidate?.action;
-    const active = activeStealSettlement;
-    if (settlement?.acquisitionKind !== "RETALIATION" || !active || active.eventId !== settlement.eventId
-      || active.journeySettled || activeStealSettlementMustHide || !retaliationSettlementH4Active) return;
-    const trySettle = () => {
-      const copy = [...document.querySelectorAll<HTMLElement>("[data-public-h4-event-id]")]
-        .find((element) => element.dataset.publicH4EventId === settlement.eventId
-          && element.dataset.publicCardAnnouncementDelivery === "VISIBLE"
-          && element.dataset.publicH4Owner === publicH4Owner?.owner);
-      if (copy) {
-        setActiveStealSettlement((current) => current?.eventId === settlement.eventId && !current.journeySettled
-          ? { ...current, journeySettled: true }
-          : current);
-      }
-    };
-    const observer = new MutationObserver(trySettle);
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true,
-      attributeFilter: ["data-public-card-announcement-delivery", "data-public-h4-owner", "style", "class"] });
-    trySettle();
-    return () => {
-      observer.disconnect();
-    };
-  }, [activeStealSettlement?.eventId, activeStealSettlement?.journeySettled, activeStealSettlementMustHide,
-    publicH4Owner?.owner, retaliationSettlementH4Active, stealSettlementCandidate?.action.eventId,
-    stealSettlementCandidate?.action.acquisitionKind]);
+  useRetaliationSettlementJourneyReadiness({
+    activeStealSettlement,
+    activeStealSettlementMustHide,
+    retaliationSettlementH4Active,
+    publicH4Owner,
+    stealSettlementCandidate,
+    setActiveStealSettlementRef,
+  });
   const publicCardJourneyEventIds = publicCardDisplayAction?.motion?.type === "zone-transition"
     ? [publicCardDisplayAction.rootEventId]
     : publicCardDisplayAction?.motion?.type === "attack-dodge"
@@ -9373,6 +6713,296 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
       ? [publicCardDisplayAction.rootEventId, ...(publicCardDisplayAction.responses ?? []).map((response) => response.eventId)]
       : [];
   const publicCardJourneyEventIdKey = publicCardJourneyEventIds.join("|");
+  const nextOperationJourneyClaims = useMemo(() => createNextOperationJourneyClaimsForAction({
+    scope: { roomCode: room.code, viewerId: room.meId, sessionEpoch },
+    action: publicCardDisplayAction,
+    activationGeneration: publicCardJourneyActivationGeneration,
+  }), [publicCardDisplayAction, publicCardJourneyActivationGeneration, room.code, room.meId, sessionEpoch]);
+  const nextOperationJourneyClaimsKey = JSON.stringify(nextOperationJourneyClaims);
+  const retainedJourneyEventIds = new Set(publicCardJourneyEventIds);
+  currentNextOperationJourneyClaimsRef.current = nextOperationJourneyClaims;
+  const retainedJourneyEventIdsRef = useRef<ReadonlySet<string>>(retainedJourneyEventIds);
+  retainedJourneyEventIdsRef.current = retainedJourneyEventIds;
+  const reportNextOperationJourneyArrival = useCallback((
+    eventId: string,
+    equipmentClaim?: NonNullable<PublicCardDisplayAction["zoneTransition"]>,
+  ) => {
+    const report = nextOperationJourneyClaims.find((claim) => claim.eventId === eventId);
+    if (!report) return;
+    const ownerAccepted = markPublicCardDisplayEventParked(eventId, equipmentClaim, report);
+    if (!ownerAccepted) return;
+    setNextOperationJourneyReports((existing) => completeNextOperationJourneyReport({
+      existing,
+      currentClaims: currentNextOperationJourneyClaimsRef.current,
+      report,
+      ownerAccepted,
+    }));
+    setPublicJourneyParkDiagnostic((current) => current.scopeKey === publicJourneyParkScopeKey && current.result === "accepted"
+      ? { ...current, journeyReportAccepted: true }
+      : current);
+  }, [markPublicCardDisplayEventParked, nextOperationJourneyClaims, publicJourneyParkScopeKey]);
+  useLayoutEffect(() => {
+    setNextOperationJourneyReports((existing) => reconcileNextOperationJourneyReports({
+      existing,
+      liveClaims: currentNextOperationJourneyClaimsRef.current,
+      retainedEventIds: retainedJourneyEventIdsRef.current,
+      freshClaims: currentNextOperationJourneyClaimsRef.current,
+    }));
+  }, [nextOperationJourneyClaimsKey, publicCardJourneyEventIdKey]);
+  const pendingNextOperationJourneyClaimsNow = pendingNextOperationJourneyClaims({
+    currentClaims: nextOperationJourneyClaims,
+    freshClaims: nextOperationJourneyClaims,
+    reports: nextOperationJourneyReports,
+  });
+  const committedPublicH4Facts = uniquePublicH4Facts([
+    ...(room.presentationSnapshot?.publicEventFacts ?? []),
+    ...(room.presentationSnapshot?.retainedPublicEventFacts ?? []),
+  ].filter((fact) => fact.rootEventId && isPublicInteractionOutcomeFact(fact)));
+  const committedH4EventIds = new Set([
+    ...queuedPublicH4Facts.keys(),
+    ...committedPublicH4Facts.map((fact) => fact.eventId),
+  ]);
+  const foregroundEventReadObligations = nextOperationForegroundEventObligations({
+    scope: nextOperationCommitExpectation.scope,
+    events: pendingPresentationEvents,
+    committedH4EventIds,
+    judgementTransitionEventIds: new Set(pendingPresentationEvents.filter(isM3JudgementTransitionEvent).map((event) => event.id)),
+    presentedEventIds,
+  });
+  const nextOperationJourneyObligations: NextOperationPresentationObligation[] = pendingNextOperationJourneyClaimsNow.map((claim) => ({
+    ...claim,
+    kind: "journey-arrival",
+  }));
+  const nextOperationHoldObligations: NextOperationPresentationObligation[] = [];
+  const addNextOperationHold = (
+    kind: NextOperationPresentationObligation["kind"],
+    eventId: string | null | undefined,
+    rootEventId: string | null | undefined = eventId,
+    claimId = `${kind}:${eventId ?? ""}`,
+  ) => {
+    if (!eventId || !rootEventId) return;
+    const generation = JSON.stringify([sessionEpoch, room.code, room.meId, rootEventId, eventId, claimId]);
+    nextOperationHoldObligations.push({
+      ...nextOperationCommitExpectation.scope,
+      rootEventId,
+      eventId,
+      generation,
+      claimId,
+      kind,
+    });
+  };
+  if (activeSkillEffectSettlement && !activeSkillEffectSettlement.exiting) {
+    addNextOperationHold("settlement-read", activeSkillEffectSettlement.eventId);
+  }
+  if (activeDismantleSettlement && !activeDismantleSettlement.exiting) {
+    addNextOperationHold("settlement-read", activeDismantleSettlement.eventId, activeDismantleSettlement.rootEventId);
+  }
+  if (activeStealSettlement && !activeStealSettlement.exiting) {
+    addNextOperationHold("settlement-read", activeStealSettlement.eventId, activeStealSettlement.rootEventId);
+  }
+  if (activeAttackHitSettlement && !activeAttackHitSettlement.exiting) {
+    addNextOperationHold("settlement-read", activeAttackHitSettlement.eventId);
+  }
+  if (activeGroupSettlement && !activeGroupSettlement.exiting) {
+    addNextOperationHold("settlement-read", activeGroupSettlement.eventId);
+  }
+  if (activeBumperHarvestSettlement && !activeBumperHarvestSettlement.exiting) {
+    addNextOperationHold("settlement-read", activeBumperHarvestSettlement.eventId);
+  }
+  if (activeAttackDodgeSettlement?.phase === "reading") {
+    addNextOperationHold("settlement-read", activeAttackDodgeSettlement.eventId, activeAttackDodgeSettlement.lifecycle.rootEventId);
+  }
+  if (activePublicNegationRead && activePublicNegationRead.phase !== "exiting") {
+    addNextOperationHold("settlement-read",
+      activePublicNegationRead.action.publicCounterRead?.eventId ?? activePublicNegationRead.action.settlement?.eventId ?? activePublicNegationRead.action.rootEventId,
+      activePublicNegationRead.action.rootEventId,
+      `negation-read:${activePublicNegationRead.key}`);
+  }
+  if (publicCardDisplayAction?.settlement && !publicCardDisplayAction.settlement.exiting) {
+    addNextOperationHold("settlement-read", publicCardDisplayAction.settlement.eventId,
+      publicCardDisplayAction.settlement.rootEventId ?? publicCardDisplayAction.rootEventId);
+  }
+  if (publicCardDisplayAction?.publicCounterRead && !publicCardDisplayAction.publicCounterRead.exiting) {
+    addNextOperationHold("settlement-read", publicCardDisplayAction.publicCounterRead.eventId, publicCardDisplayAction.rootEventId);
+  }
+  const currentNormalDraw = normalDrawPresentation?.roomCode === room.code && normalDrawPresentation.viewerId === room.meId
+    ? normalDrawPresentation : null;
+  if (normalDrawView.visible && currentNormalDraw) {
+    const eventId = normalDrawStageEventIdValue ?? currentNormalDraw.eventId;
+    for (const transferId of currentNormalDraw.transferIds) {
+      addNextOperationHold("private-draw-arrival", transferId, eventId, `private-draw:${transferId}`);
+    }
+  } else if (normalDrawView.stageVisible) {
+    for (const receipt of privateDrawArrivals) {
+      if (receipt.releaseAtWallMs > Date.now()) {
+        addNextOperationHold("private-draw-arrival", receipt.transferId, receipt.transferId, `private-arrival:${receipt.transferId}`);
+      }
+    }
+  }
+  const nextOperationPresentationObligations = [
+    ...foregroundEventReadObligations,
+    ...nextOperationJourneyObligations,
+    ...nextOperationHoldObligations,
+  ];
+  const paceJourneyDiagnostics = derivePaceJourneyDiagnostics({
+    scope: { roomCode: room.code, viewerId: room.meId, sessionEpoch },
+    action: publicCardDisplayAction,
+    pendingClaims: publicForegroundArbitration.pendingJourneyClaims,
+    actionClaims: nextOperationJourneyClaims,
+    currentAction: room.currentAction,
+    selectedCardPresent: Boolean(selected),
+    activeEvent,
+    queuedEventIds: eventQueue,
+    cursor: publicH4PresentationCursor,
+    obligations: nextOperationPresentationObligations,
+    seenEventIds: publicCardJourneySeenEventIds,
+    presentedEventIds,
+    route: activeEquipmentTransitionRoute,
+    targetPreviewRequested: Boolean(targetPreviewPresentation),
+    opponentInspectionRequested: Boolean(opponentInspectionPresentation),
+    expandedOpponentRequested: Boolean(expandedOpponentId),
+    inspectorDeferred: publicForegroundArbitration.deferCentralInspector,
+    groupPreviewRequested: groupScopePreview.active,
+    targetCardPickerModal: targetCardPickerInModal,
+    currentJourneyHasPriority: publicForegroundArbitration.currentJourneyHasPriority,
+    rootActionTemporarilyBlocked,
+    blockerReason: publicForegroundArbitration.blockerReason,
+    publicDisplayEnabled: publicCardDisplayEnabled,
+    parkScopeKey: publicJourneyParkScopeKey,
+    park: publicJourneyParkDiagnostic,
+  });
+  const nextOperationGateRuntime = {
+    expectation: nextOperationCommitExpectation,
+    networkBusy: busy,
+    obligations: nextOperationPresentationObligations,
+    renderedTimelineIds: new Set(room.timeline.map((event) => event.id)),
+    presentedEventIds,
+    committedH4EventIds,
+  };
+  nextOperationGateRuntimeRef.current = nextOperationGateRuntime;
+  nextOperationGateReaderRef.current = (action, expected) => {
+    const runtime = nextOperationGateRuntimeRef.current;
+    const latestRoom = roomSessionStore.getSnapshot();
+    const renderScopeMatches = Boolean(runtime
+      && nextOperationCommitExpectationMatches(expected, runtime.expectation));
+    if (!runtime || !latestRoom) {
+      return deriveNextOperationCommitGate({
+        scope: expected.scope,
+        currentActionKind: null,
+        authorized: false,
+        networkBusy: runtime?.networkBusy ?? false,
+        sessionScopeMatches: false,
+        obligations: [],
+      });
+    }
+    const latestExpectation: NextOperationCommitExpectation = {
+      scope: { ...expected.scope, roomCode: latestRoom.code, viewerId: latestRoom.meId },
+      actionRevision: latestRoom.actionRevision ?? "",
+      currentActionKey: currentActionViewKey(latestRoom.currentAction),
+    };
+    const latestH4Facts = [
+      ...(latestRoom.presentationSnapshot?.publicEventFacts ?? []),
+      ...(latestRoom.presentationSnapshot?.retainedPublicEventFacts ?? []),
+    ];
+    const latestH4EventIds = new Set<string>([
+      ...runtime.committedH4EventIds,
+      ...latestH4Facts.filter((fact) => fact.rootEventId && isPublicInteractionOutcomeFact(fact)).map((fact) => fact.eventId),
+    ]);
+    const unrenderedEvents = latestRoom.timeline.filter((event) => !runtime.renderedTimelineIds.has(event.id));
+    const latestEventObligations = nextOperationForegroundEventObligations({
+      scope: expected.scope,
+      events: unrenderedEvents,
+      committedH4EventIds: latestH4EventIds,
+      judgementTransitionEventIds: new Set(unrenderedEvents.filter(isM3JudgementTransitionEvent).map((event) => event.id)),
+      presentedEventIds: runtime.presentedEventIds,
+    });
+    const latestServerNow = latestRoom.serverNow ?? Date.now();
+    const latestPrivateHandEvents = privateHandTimelineEvents(latestRoom.timeline);
+    const latestPendingPrivateCardIds = pendingPrivateHandCardIds(latestRoom.meId, latestRoom.myHand, latestPrivateHandEvents, {
+      now: latestServerNow,
+      seenTransferIds: readSeenPrivateHandTransfers(latestRoom.code, latestRoom.meId),
+    });
+    const latestPrivateTransfers = latestPrivateHandEvents.flatMap((event) => {
+      const transfer = event.privateHandTransfer;
+      if (event.initialDeal === true || !latestPendingPrivateCardIds.has(event.card.id)
+        || !transfer || transfer.revealUntil <= latestServerNow) return [];
+      return [{
+        transferId: transfer.transferId,
+        cardId: transfer.cardId,
+        ...(transfer.rootEventId ? { rootEventId: transfer.rootEventId } : {}),
+        sourceZone: transfer.sourceZone,
+        recipientId: transfer.recipientId,
+        initialDeal: false,
+        revealUntil: transfer.revealUntil,
+      }];
+    });
+    const latestNormalDrawBatch = normalDrawPresentationBatch({
+      viewerId: latestRoom.meId,
+      transfers: latestPrivateTransfers,
+      cards: latestRoom.myHand.filter((card) => latestPendingPrivateCardIds.has(card.id)),
+      events: latestRoom.timeline,
+      publicFacts: [
+        ...(latestRoom.presentationSnapshot?.publicEventFacts ?? []),
+        ...(latestRoom.presentationSnapshot?.retainedPublicEventFacts ?? []),
+      ],
+    });
+    const latestNormalDrawTransferIds = new Set(latestNormalDrawBatch?.transferIds ?? []);
+    const latestPrivateArrivalObligations: NextOperationPresentationObligation[] = latestPrivateTransfers.map((transfer) => {
+      const normalDrawTransfer = latestNormalDrawTransferIds.has(transfer.transferId);
+      const rootEventId = normalDrawTransfer ? latestNormalDrawBatch!.eventId : transfer.transferId;
+      const claimId = normalDrawTransfer ? `private-draw:${transfer.transferId}` : `private-arrival:${transfer.transferId}`;
+      return {
+        ...expected.scope,
+        rootEventId,
+        eventId: transfer.transferId,
+        generation: JSON.stringify([sessionEpoch, expected.scope.roomCode, expected.scope.viewerId,
+          rootEventId, transfer.transferId, claimId]),
+        claimId,
+        kind: "private-draw-arrival",
+      };
+    });
+    const latestAuthorized = isOrdinaryTurnActionAuthorized({
+      status: latestRoom.status,
+      phase: latestRoom.phase,
+      isMyTurn: latestRoom.isMyTurn,
+      isMyAction: latestRoom.isMyAction,
+      viewerId: latestRoom.meId,
+      currentAction: latestRoom.currentAction,
+    }, action);
+    return deriveNextOperationCommitGate({
+      scope: expected.scope,
+      currentActionKind: latestRoom.currentAction?.kind ?? null,
+      authorized: latestAuthorized,
+      networkBusy: runtime.networkBusy,
+      sessionScopeMatches: renderScopeMatches && nextOperationCommitExpectationMatches(expected, latestExpectation),
+      obligations: [...runtime.obligations, ...latestEventObligations, ...latestPrivateArrivalObligations],
+    });
+  };
+  const nextOperationGateFor = (action: NextOperationCommitAction) => deriveNextOperationCommitGate({
+    scope: nextOperationCommitExpectation.scope,
+    currentActionKind: room.currentAction?.kind ?? null,
+    authorized: ordinaryTurnActionAuthorized(action),
+    networkBusy: busy,
+    sessionScopeMatches: true,
+    obligations: nextOperationPresentationObligations,
+  });
+  const playCardCommitGate = nextOperationGateFor("play_card");
+  const serpentAttackCommitGate = nextOperationGateFor("serpent_spear_attack");
+  const activeSkillCommitGate = nextOperationGateFor("trigger");
+  const endTurnCommitGate = nextOperationGateFor("end_turn");
+  const currentTurnPacingGate = deriveNextOperationCommitGate({
+    scope: nextOperationCommitExpectation.scope,
+    currentActionKind: room.currentAction?.kind ?? null,
+    authorized: (ordinaryTurnActionSurfaceAuthorized || ordinaryTurnActionAuthorized("trigger"))
+      && room.currentAction?.kind === "turn",
+    networkBusy: false,
+    sessionScopeMatches: true,
+    obligations: nextOperationPresentationObligations,
+  });
+  const currentOperationPresentationPending = currentTurnPacingGate.reason === "current-operation-presentation-pending";
+  const nextOperationCommitBlockReason = currentOperationPresentationPending
+    ? currentTurnPacingGate.reason
+    : null;
   useEffect(() => {
     if (!publicCardDisplayReady || !publicCardJourneyEventIdKey) return;
     if (publicCardDisplayAction?.motion) return;
@@ -9388,123 +7018,33 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     }, 0);
     return () => window.clearTimeout(timer);
   }, [room.code, room.timeline, publicCardDisplayAction?.motion?.type, publicCardDisplayReady, publicCardJourneyEventIdKey]);
-  const duelJourneyOwnsRootAndAttacks = publicCardDisplayAction?.motion?.type === "duel"
-    || publicCardDisplayAction?.motion?.type === "lust-duel";
   const publicCardJourneyOwnershipReady = Boolean(publicCardDisplayAction
     && publicCardJourneyOwnership.ready
     && publicCardJourneyOwnership.roomCode === room.code
-    && publicCardJourneyOwnership.actionKey === publicCardDisplayOwnershipIdentity);
-  const publicDisplayOwnedResponseHistory = publicCardJourneyOwnershipReady && publicCardDisplayAction
-    ? (publicCardDisplayAction.responseHistory ?? []).filter((response) => {
-      const responseCards = response.cardFaces ?? (response.cardFace ? [response.cardFace] : []);
-      return publicCardJourneyOwnership.eventIds.has(response.eventId)
-        && responseCards.length > 0
-        && responseCards.every((card) => publicCardJourneyOwnership.cardIds.has(card.id))
-        && (!duelJourneyOwnsRootAndAttacks || Number.isInteger(response.ordinal));
-    })
-    : [];
-  const visibleNegationReadAction = singleTargetNegationActionKey
-    && (publicCardDisplayAction?.key === singleTargetNegationActionKey
-      || publicCardDisplayAction?.cardKind === "Duel" && publicCardDisplayAction.rootEventId === duelNegationProofCandidate?.rootEvent.id)
-    && publicCardDisplayAction.publicCounterRead?.eventId
-    ? publicCardDisplayAction
-    : null;
-  const visibleNegationReadActionRef = useRef<PublicCardDisplayAction | null>(null);
-  useEffect(() => {
-    visibleNegationReadActionRef.current = visibleNegationReadAction;
-  }, [visibleNegationReadAction]);
-  const visibleNegationReadActionKey = visibleNegationReadAction?.key ?? null;
-  useEffect(() => {
-    if (!visibleNegationReadAction || activePublicNegationRead?.key !== visibleNegationReadAction.key
-      || activePublicNegationRead.action.publicCounterRead?.eventId === visibleNegationReadAction.publicCounterRead?.eventId) return;
-    const timer = window.setTimeout(() => {
-      setActivePublicNegationRead((current) => current?.key === visibleNegationReadAction.key
-        ? { ...current, action: visibleNegationReadAction }
-        : current);
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [activePublicNegationRead, visibleNegationReadAction]);
-  const visibleNegationReadEventId = visibleNegationReadAction?.publicCounterRead?.eventId ?? null;
-  useEffect(() => {
-    if (!visibleNegationReadActionKey || !visibleNegationReadEventId || !publicCardDisplayReady
-      || activePublicNegationRead?.key === visibleNegationReadActionKey) return;
-    const timer = window.setTimeout(() => {
-      const action = visibleNegationReadActionRef.current;
-      if (!action || action.key !== visibleNegationReadActionKey
-        || action.publicCounterRead?.eventId !== visibleNegationReadEventId) return;
-      onPublicCounterReadVisible(`negation:${visibleNegationReadActionKey}:${visibleNegationReadEventId}`);
-      const next: ActivePublicNegationRead = {
-        key: visibleNegationReadActionKey,
-        action,
-        expiresAt: Date.now() + (action.motion?.type === "single-target" || action.motion?.type === "negation" || action.motion?.type === "group-root"
-          ? Math.max(UI_TIMING.publicCounterRead,
-            ((action.responses?.length ?? 0) + 1) * UI_TIMING.publicCardJourneyRead
-              + UI_TIMING.publicCounterSettlementConfirm + UI_TIMING.publicCounterFade)
-          : UI_TIMING.publicCounterRead),
-        phase: "reading",
-      };
-      setActivePublicNegationRead((current) => current?.key === next.key ? current : next);
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [activePublicNegationRead?.key, onPublicCounterReadVisible, publicCardDisplayReady, visibleNegationReadActionKey, visibleNegationReadEventId]);
-  useEffect(() => {
-    if (!activePublicNegationRead) return;
-    const activeKey = activePublicNegationRead.key;
-    const activePhase = activePublicNegationRead.phase;
-    if (!activeNegationReadIdentityMatches) {
-      const timer = window.setTimeout(() => {
-        setActivePublicNegationRead((current) => current?.key === activeKey ? null : current);
-      }, 0);
-      return () => window.clearTimeout(timer);
-    }
-    if (activePhase === "elapsed" || activePhase === "live"
-      || activePhase === "settlement-pending" || activePhase === "exiting") {
-      if (!activeNegationReadSettled) {
-        if (activePhase !== "live") {
-          const timer = window.setTimeout(() => {
-            setActivePublicNegationRead((current) => current?.key === activeKey && current.phase === activePhase
-              ? { ...current, phase: "live" }
-              : current);
-          }, 0);
-          return () => window.clearTimeout(timer);
-        }
-        return;
-      }
-      if (activePhase === "exiting" || activePhase === "settlement-pending") return;
-      const timer = window.setTimeout(() => {
-        setActivePublicNegationRead((current) => current?.key === activeKey && current.phase === activePhase
-          ? { ...current, phase: "settlement-pending" }
-          : current);
-      }, 0);
-      return () => window.clearTimeout(timer);
-    }
-    if (activePhase !== "reading") return;
-    const timer = window.setTimeout(() => {
-      setActivePublicNegationRead((current) => current?.key === activeKey
-        ? { ...current, phase: "elapsed" }
-        : current);
-    }, Math.max(0, activePublicNegationRead.expiresAt - Date.now()));
-    return () => window.clearTimeout(timer);
-  }, [activeNegationReadIdentityMatches, activeNegationReadSettled, activePublicNegationRead]);
-  useEffect(() => {
-    if (!activePublicNegationRead || activePublicNegationRead.phase !== "settlement-pending"
-      || !activeNegationReadIdentityMatches || !activeNegationReadSettled) return;
-    const timer = window.setTimeout(() => {
-      const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      setActivePublicNegationRead((current) => current?.key === activePublicNegationRead.key
-        && current.phase === "settlement-pending"
-        ? reducedMotion ? null : { ...current, phase: "exiting" }
-        : current);
-    // Keep the proof-backed final H4 state available long enough to read before
-    // the existing short fade removes the retained public-card interaction.
-    }, Math.max(UI_TIMING.publicCounterRead, UI_TIMING.publicCounterSettlementConfirm));
-    return () => window.clearTimeout(timer);
-  }, [activeNegationReadIdentityMatches, activeNegationReadSettled, activePublicNegationRead]);
-  useEffect(() => {
-    if (activePublicNegationRead?.phase !== "exiting" || !activeNegationReadSettled) return;
-    const timer = window.setTimeout(() => setActivePublicNegationRead((current) => current?.key === activePublicNegationRead.key ? null : current), UI_TIMING.publicCounterFade);
-    return () => window.clearTimeout(timer);
-  }, [activeNegationReadSettled, activePublicNegationRead]);
+    && publicCardJourneyOwnership.viewerId === room.meId
+    && publicCardJourneyOwnership.actionKey === publicCardDisplayOwnershipIdentity
+    && publicCardJourneyOwnership.scopeGeneration === publicCardDisplayOwnershipScopeGeneration);
+  const publicDisplayOwnedResponseHistory = selectPublicDisplayOwnedResponseHistory({
+    action: publicCardDisplayAction,
+    ownership: publicCardJourneyOwnership,
+    expected: {
+      roomCode: room.code,
+      viewerId: room.meId,
+      actionKey: publicCardDisplayOwnershipIdentity,
+      scopeGeneration: publicCardDisplayOwnershipScopeGeneration,
+    },
+  });
+  useNegationReadLifecycle({
+    activePublicNegationRead,
+    setActivePublicNegationReadRef,
+    publicCardDisplayAction,
+    singleTargetNegationActionKey,
+    duelNegationRootEventId: duelNegationProofCandidate?.rootEvent.id ?? null,
+    publicCardDisplayReady,
+    onPublicCounterReadVisible,
+    activeNegationReadIdentityMatches,
+    activeNegationReadSettled,
+  });
   useEffect(() => {
     const settlementEventId = activeSkillEffectSettlement?.eventId;
     if (!settlementEventId || activeSkillEffectSettlement.exiting) return;
@@ -9535,314 +7075,89 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
   const activeTargetCardSettlementExiting = Boolean(activeTargetCardSettlement?.eventId === activeTargetCardSettlementEventId
     && activeTargetCardSettlement.exiting);
   const activeDismantleSettlementEventKey = activeDismantleSettlement?.eventId ?? null;
-  useEffect(() => {
-    const liveRootEventId = clientPresentation.rootAction?.rootEventId;
-    if (activeDismantleSettlement && activeDismantleSettlementRetirementReason) {
-      retiredDismantleSettlementIds.current.add(publicDismantleSettlementRetirementKey(activeDismantleSettlement));
-      setActiveDismantleSettlement((current) => current?.eventId === activeDismantleSettlement.eventId
-        && current.roomCode === activeDismantleSettlement.roomCode ? null : current);
-    }
-
-    if (!activeStealSettlement) return;
-    const currentScope = currentPrivateStealSettlementScope;
-    const canReplaceViewerOwner = Boolean(activeStealSettlement.privateResultScope && currentScope
-      && currentScope !== activeStealSettlement.privateResultScope && !privateStealViewerSwitchPending
-      && !privateStealResultWasSeen(currentScope));
-    const privateOwnerWasRevoked = Boolean(activeStealSettlement.privateResultScope
-      && currentScope !== activeStealSettlement.privateResultScope
-      && !privateStealViewerSwitchPending && !canReplaceViewerOwner);
-    const rootWasSuperseded = Boolean(liveRootEventId && liveRootEventId !== activeStealSettlement.rootEventId);
-    const shouldRetire = activeStealSettlement.roomCode !== room.code
-      || activeStealSettlement.actionRevision !== (room.actionRevision ?? null)
-      || activeStealSettlementHasNewerH4Owner || activeStealSettlementHasNewerDiscardTransition
-      || rootWasSuperseded || privateOwnerWasRevoked;
-    if (shouldRetire) {
-      setActiveStealSettlement((current) => current?.eventId === activeStealSettlement.eventId ? null : current);
-    }
-  }, [activeDismantleSettlement, activeDismantleSettlementEventKey, activeDismantleSettlementRetirementReason, activeStealSettlement,
-    activeStealSettlementHasNewerH4Owner, activeStealSettlementHasNewerDiscardTransition,
-    clientPresentation.rootAction?.rootEventId, currentPrivateStealSettlementScope,
-    privateStealViewerSwitchPending, room.actionRevision, room.code]);
-  useEffect(() => {
-    if (!activeTargetCardSettlementEventId || !activeTargetCardSettlementJourneySettled
-      || activeTargetCardSettlementOutcome !== "RETALIATION_RESOLVED" && !publicCardDisplayReady
-      || activeTargetCardSettlementOutcome === "RETALIATION_RESOLVED" && !retaliationSettlementH4Active
-      || activeTargetCardSettlementExiting
-      || activeTargetCardSettlement?.roomCode !== room.code
-      || activeTargetCardSettlementOutcome === "STEAL_RESOLVED" && activeStealSettlementMustHide) return;
-    const eventId = activeTargetCardSettlementEventId;
-    const outcome = activeTargetCardSettlementOutcome;
-    let visibleSinceMs = activeTargetCardSettlement.h4VisibleSinceMs;
-    let visibleFrames = visibleSinceMs === null ? 0 : 2;
-    let unreadableSinceMs: number | null = null;
-    let frameId = 0;
-    const updateVisibleSince = (next: number | null) => {
-      if (outcome === "DISMANTLE_RESOLVED") {
-        setActiveDismantleSettlement((current) => current?.eventId === eventId && current.h4VisibleSinceMs !== next
-          ? { ...current, h4VisibleSinceMs: next }
-          : current);
-      } else {
-        setActiveStealSettlement((current) => current?.eventId === eventId && current.h4VisibleSinceMs !== next
-          ? { ...current, h4VisibleSinceMs: next }
-          : current);
-      }
-    };
-    const resetVisibleReadWhenHidden = () => {
-      if (document.visibilityState === "visible") return;
-      visibleSinceMs = null;
-      visibleFrames = 0;
-      unreadableSinceMs = null;
-      updateVisibleSince(null);
-    };
-    const isVisibleInViewport = (element: HTMLElement | null | undefined) => {
-      if (!element || !element.isConnected || document.visibilityState !== "visible") return false;
-      const rect = element.getBoundingClientRect();
-      const style = window.getComputedStyle(element);
-      if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) <= 0.01
-        || rect.width <= 0 || rect.height <= 0 || rect.left < 0 || rect.top < 0
-        || rect.right > window.innerWidth || rect.bottom > window.innerHeight) return false;
-      for (let parent = element.parentElement; parent; parent = parent.parentElement) {
-        const parentStyle = window.getComputedStyle(parent);
-        if (parentStyle.display === "none" || parentStyle.visibility === "hidden" || Number(parentStyle.opacity) <= 0.01) return false;
-        if (parent.matches('[data-public-card-display="true"]')) break;
-      }
-      return true;
-    };
-    const hasReadableH4 = () => {
-      const display = outcome === "RETALIATION_RESOLVED" ? null : [...document.querySelectorAll<HTMLElement>('[data-public-card-display="true"]')]
-        .find((element) => element.dataset.publicCardSettlementEventId === eventId
-          && element.dataset.publicCardSettlementOutcome === outcome
-          && element.dataset.publicCardReady === "true");
-      const copy = outcome === "RETALIATION_RESOLVED"
-        ? [...document.querySelectorAll<HTMLElement>("[data-public-h4-event-id]")]
-          .find((element) => element.dataset.publicH4EventId === eventId
-            && element.dataset.publicH4Owner === publicH4Owner?.owner)
-        : display?.querySelector<HTMLElement>('[data-public-card-announcement="true"]');
-      if (outcome === "RETALIATION_RESOLVED") {
-        if (!retaliationSettlementH4Active || !copy || copy.dataset.publicCardAnnouncementDelivery !== "VISIBLE"
-          || copy.getAttribute("aria-label") !== publicInteractionNarration?.accessibleLabel
-          || !isVisibleInViewport(copy)) return false;
-      } else if (!display || !copy || copy.dataset.publicCardResult !== outcome
-        || copy.dataset.publicCardAnnouncementDelivery !== "VISIBLE" || !isVisibleInViewport(copy)) return false;
-      const concealedHandSteal = (outcome === "STEAL_RESOLVED" || outcome === "RETALIATION_RESOLVED")
-        && stealSettlementCandidate?.action.eventId === eventId
-        && stealSettlementCandidate.action.sourceZone === "hand";
-      if (concealedHandSteal || outcome === "RETALIATION_RESOLVED") {
-        const resultCard = [...document.querySelectorAll<HTMLElement>("[data-public-result-event-id]")]
-          .find((element) => element.dataset.publicResultEventId === eventId);
-        if (!resultCard || resultCard.dataset.publicResultLayout !== "placed" || !isVisibleInViewport(resultCard)) return false;
-      }
-      const copyRect = copy.getBoundingClientRect();
-      const blockingOverlay = [...document.querySelectorAll<HTMLElement>(
-        ".public-activity-chip, .visible-countdown, .opponent-inspection-floating-shell, .card-details-panel, .hero-details-panel, .card-pool-target-stage",
-      )].some((overlay) => {
-        const rect = overlay.getBoundingClientRect();
-        const style = window.getComputedStyle(overlay);
-        if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) <= 0.01 || rect.width <= 0 || rect.height <= 0) return false;
-        return copyRect.left < rect.right && copyRect.right > rect.left
-          && copyRect.top < rect.bottom && copyRect.bottom > rect.top;
-      });
-      return !blockingOverlay;
-    };
-    const sampleVisibleRead = (now: number) => {
-      if (!hasReadableH4()) {
-        if (visibleSinceMs !== null && unreadableSinceMs === null) unreadableSinceMs = now;
-        frameId = window.requestAnimationFrame(sampleVisibleRead);
-        return;
-      }
-      if (visibleSinceMs !== null && unreadableSinceMs !== null) {
-        visibleSinceMs += now - unreadableSinceMs;
-        unreadableSinceMs = null;
-        updateVisibleSince(visibleSinceMs);
-      }
-      visibleFrames += 1;
-      if (visibleSinceMs === null && visibleFrames >= 2) {
-        visibleSinceMs = now;
-        updateVisibleSince(now);
-      }
-      const turnReady = room.status === "playing" && publicActivityStatus.kind === "turn";
-      const concealedHandSteal = (outcome === "STEAL_RESOLVED" || outcome === "RETALIATION_RESOLVED")
-        && stealSettlementCandidate?.action.eventId === eventId
-        && stealSettlementCandidate.action.sourceZone === "hand";
-      const requiredReadMs = outcome === "DISMANTLE_RESOLVED" || concealedHandSteal || outcome === "RETALIATION_RESOLVED"
-        ? UI_TIMING.publicTargetCardSettlementRead
-        : turnReady ? 2_000 : UI_TIMING.publicTargetCardSettlementRead;
-      if (visibleSinceMs !== null && now - visibleSinceMs >= requiredReadMs) {
-        if (outcome === "DISMANTLE_RESOLVED") {
-          setActiveDismantleSettlement((current) => current?.eventId === eventId ? { ...current, exiting: true } : current);
-        } else {
-          setActiveStealSettlement((current) => current?.eventId === eventId ? { ...current, exiting: true } : current);
-        }
-        return;
-      }
-      frameId = window.requestAnimationFrame(sampleVisibleRead);
-    };
-    document.addEventListener("visibilitychange", resetVisibleReadWhenHidden);
-    frameId = window.requestAnimationFrame(sampleVisibleRead);
-    return () => {
-      document.removeEventListener("visibilitychange", resetVisibleReadWhenHidden);
-      window.cancelAnimationFrame(frameId);
-    };
-  }, [activeTargetCardSettlement?.eventId, activeTargetCardSettlement?.exiting, activeTargetCardSettlement?.journeySettled,
-    activeTargetCardSettlement?.h4VisibleSinceMs, activeTargetCardSettlement?.roomCode,
-    activeTargetCardSettlementEventId, activeTargetCardSettlementExiting, activeTargetCardSettlementJourneySettled,
-    activeTargetCardSettlementOutcome, activeStealSettlementMustHide, publicActivityStatus.kind, publicCardDisplayReady,
-    publicH4Owner?.owner, retaliationSettlementH4Active, room.code, room.status,
-    stealSettlementCandidate?.action.eventId, stealSettlementCandidate?.action.sourceZone]);
-  useEffect(() => {
-    if (!activeDismantleSettlement?.exiting) return;
-    const eventId = activeDismantleSettlement.eventId;
-    const identity = activeDismantleSettlement;
-    const timer = window.setTimeout(() => {
-      retiredDismantleSettlementIds.current.add(publicDismantleSettlementRetirementKey(identity));
-      setActiveDismantleSettlement((current) => current?.eventId === eventId && current.roomCode === identity.roomCode ? null : current);
-    }, UI_TIMING.interactionSettlementFade);
-    return () => window.clearTimeout(timer);
-  }, [activeDismantleSettlement?.eventId, activeDismantleSettlement?.exiting]);
-  useEffect(() => {
-    if (!activeStealSettlement?.exiting) return;
-    const eventId = activeStealSettlement.eventId;
-    const timer = window.setTimeout(() => setActiveStealSettlement((current) => current?.eventId === eventId ? null : current), UI_TIMING.interactionSettlementFade);
-    return () => window.clearTimeout(timer);
-  }, [activeStealSettlement?.eventId, activeStealSettlement?.exiting]);
+  useTargetCardSettlementRetirement({
+    activeDismantleSettlement,
+    activeDismantleSettlementEventKey,
+    activeDismantleSettlementRetirementReason,
+    retiredDismantleSettlementIds,
+    activeStealSettlement,
+    currentPrivateStealSettlementScope,
+    privateStealViewerSwitchPending,
+    activeStealSettlementHasNewerH4Owner,
+    activeStealSettlementHasNewerDiscardTransition,
+    clientRootEventId: clientPresentation.rootAction?.rootEventId,
+    actionRevision: room.actionRevision,
+    roomCode: room.code,
+    setActiveDismantleSettlementRef,
+    setActiveStealSettlementRef,
+  });
+  useTargetCardSettlementVisibleRead({
+    activeTargetCardSettlement,
+    activeTargetCardSettlementEventId,
+    activeTargetCardSettlementJourneySettled,
+    activeTargetCardSettlementExiting,
+    activeTargetCardSettlementOutcome,
+    activeStealSettlementMustHide,
+    publicActivityKind: publicActivityStatus.kind,
+    publicCardDisplayReady,
+    publicH4Owner,
+    retaliationSettlementH4Active,
+    roomCode: room.code,
+    roomStatus: room.status,
+    stealSettlementCandidate,
+    publicInteractionAccessibleLabel: publicInteractionNarration?.accessibleLabel,
+    setActiveDismantleSettlementRef,
+    setActiveStealSettlementRef,
+  });
+  useDismantleSettlementFade({
+    activeDismantleSettlement,
+    retiredDismantleSettlementIds,
+    setActiveDismantleSettlementRef,
+  });
+  useAcquisitionSettlementFade({
+    activeStealSettlement,
+    setActiveStealSettlementRef,
+  });
   const activeAttackHitSettlementEventId = publicCardDisplayAction?.settlement?.outcome === "ATTACK_DAMAGE_APPLIED"
     ? publicCardDisplayAction.settlement.eventId
     : null;
   const activeAttackHitSettlementExiting = publicCardDisplayAction?.settlement?.outcome === "ATTACK_DAMAGE_APPLIED"
     && publicCardDisplayAction.settlement.exiting;
-  useEffect(() => {
-    if (!activeAttackHitSettlementEventId || activeAttackHitSettlement?.eventId !== activeAttackHitSettlementEventId
-      || activeAttackHitSettlement.exiting || attackHitSettlementSuperseded) return;
-    const resetVisibleHold = () => {
-      if (activeAttackHitSettlement.firstRenderedAt === null) return;
-      setActiveAttackHitSettlement((current) => current?.eventId === activeAttackHitSettlementEventId && !current.exiting
-        ? { ...current, firstRenderedAt: null }
-        : current);
-    };
-    if (!publicCardDisplayReady) {
-      resetVisibleHold();
-      return;
-    }
-
-    const hasVisibleSettlementComposition = () => {
-      const display = [...document.querySelectorAll<HTMLElement>('[data-public-card-display="true"]')]
-        .find((element) => element.dataset.publicCardSettlementEventId === activeAttackHitSettlementEventId);
-      const primaryCard = display?.querySelector<HTMLElement>("[data-public-card-primary-card='true']");
-      const cardFace = primaryCard?.querySelector<HTMLElement>(".played-card");
-      const result = display?.querySelector<HTMLElement>('[data-public-card-result="ATTACK_DAMAGE_APPLIED"]');
-      const visible = (element: Element | null | undefined) => {
-        if (!element) return false;
-        const style = window.getComputedStyle(element);
-        const bounds = element.getBoundingClientRect();
-        return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) > 0
-          && bounds.width > 0 && bounds.height > 0;
-      };
-      return display?.dataset.publicCardReady === "true"
-        && display.dataset.publicCardRootEventId === activeAttackHitSettlement.lifecycle.rootEventId
-        && display.dataset.publicCardTargetId === activeAttackHitSettlement.lifecycle.targetId
-        && display.dataset.publicCardId === activeAttackHitSettlement.lifecycle.rootCardId
-        && primaryCard?.dataset.publicCardJourneyPhase === "parked"
-        && visible(cardFace) && visible(result);
-    };
-
-    let frameId = 0;
-    let visibleSince = activeAttackHitSettlement.firstRenderedAt;
-    let visibleFrames = visibleSince === null ? 0 : 2;
-    const checkVisibleHold = (now: number) => {
-      const visibleComposition = hasVisibleSettlementComposition();
-      if (!visibleComposition) {
-        visibleSince = null;
-        visibleFrames = 0;
-        resetVisibleHold();
-        frameId = window.requestAnimationFrame(checkVisibleHold);
-        return;
-      }
-      visibleFrames += 1;
-      if (visibleSince === null && visibleFrames >= 2) {
-        visibleSince = now;
-        onPublicCounterReadVisible(`attack-hit:${activeAttackHitSettlementEventId}`, UI_TIMING.attackHitSettlementRead, true);
-        setActiveAttackHitSettlement((current) => current?.eventId === activeAttackHitSettlementEventId
-          && current.firstRenderedAt === null
-          ? { ...current, firstRenderedAt: now }
-          : current);
-      }
-      if (visibleSince !== null && now - visibleSince >= UI_TIMING.attackHitSettlementRead) {
-        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-          recordAttackHitSettlementRetirement(activeAttackHitSettlement.lifecycle);
-          setActiveAttackHitSettlement((current) => current?.eventId === activeAttackHitSettlementEventId ? null : current);
-        } else {
-          setActiveAttackHitSettlement((current) => current?.eventId === activeAttackHitSettlementEventId
-            ? { ...current, exiting: true }
-            : current);
-        }
-        return;
-      }
-      frameId = window.requestAnimationFrame(checkVisibleHold);
-    };
-    frameId = window.requestAnimationFrame(checkVisibleHold);
-    return () => {
-      window.cancelAnimationFrame(frameId);
-    };
-  }, [activeAttackHitSettlement, activeAttackHitSettlementEventId, attackHitSettlementSuperseded, onPublicCounterReadVisible, recordAttackHitSettlementRetirement, publicCardDisplayReady]);
-  useEffect(() => {
-    if (!activeAttackHitSettlementExiting || !activeAttackHitSettlementEventId
-      || activeAttackHitSettlement?.eventId !== activeAttackHitSettlementEventId) return;
-    const timer = window.setTimeout(() => {
-      recordAttackHitSettlementRetirement(activeAttackHitSettlement.lifecycle);
-      setActiveAttackHitSettlement((current) => current?.eventId === activeAttackHitSettlementEventId ? null : current);
-    }, UI_TIMING.attackHitSettlementFade);
-    return () => window.clearTimeout(timer);
-  }, [activeAttackHitSettlement, activeAttackHitSettlementExiting, activeAttackHitSettlementEventId, recordAttackHitSettlementRetirement]);
-  useEffect(() => {
-    if (!activeAttackHitSettlement || !attackHitSettlementRetirementReason) return;
-    // The candidate is already hidden by the render-time retirement reason;
-    // persist that identity without causing a cascading state update here.
-    recordAttackHitSettlementRetirement(activeAttackHitSettlement.lifecycle);
-  }, [activeAttackHitSettlement, attackHitSettlementRetirementReason, recordAttackHitSettlementRetirement]);
+  useAttackHitSettlementEffects({
+    activeAttackHitSettlement,
+    setActiveAttackHitSettlement,
+    activeAttackHitSettlementEventId,
+    activeAttackHitSettlementExiting,
+    attackHitSettlementSuperseded,
+    publicCardDisplayReady,
+    onPublicCounterReadVisible,
+    recordAttackHitSettlementRetirement,
+    attackHitSettlementRetirementReason,
+  });
   const activeGroupSettlementEventId = publicCardDisplayAction?.settlement?.outcome === "GROUP_RESOLVED"
     ? publicCardDisplayAction.settlement.eventId
     : null;
   const activeGroupSettlementExiting = publicCardDisplayAction?.settlement?.outcome === "GROUP_RESOLVED"
     && publicCardDisplayAction.settlement.exiting;
-  useEffect(() => {
-    if (!activeGroupSettlementEventId || !publicCardDisplayReady
-      || activeGroupSettlement?.eventId !== activeGroupSettlementEventId || activeGroupSettlement.exiting) return;
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const timer = window.setTimeout(() => {
-      setActiveGroupSettlement((current) => current?.eventId === activeGroupSettlementEventId
-        ? reducedMotion ? null : { ...current, exiting: true }
-        : current);
-    }, UI_TIMING.groupSettlementRead - (reducedMotion ? 0 : UI_TIMING.interactionSettlementFade));
-    return () => window.clearTimeout(timer);
-  }, [activeGroupSettlement?.eventId, activeGroupSettlement?.exiting, activeGroupSettlementEventId, publicCardDisplayReady]);
-  useEffect(() => {
-    if (!activeGroupSettlementExiting || !activeGroupSettlementEventId
-      || activeGroupSettlement?.eventId !== activeGroupSettlementEventId) return;
-    const timer = window.setTimeout(() => setActiveGroupSettlement((current) => current?.eventId === activeGroupSettlementEventId ? null : current), UI_TIMING.interactionSettlementFade);
-    return () => window.clearTimeout(timer);
-  }, [activeGroupSettlement?.eventId, activeGroupSettlementExiting, activeGroupSettlementEventId]);
+  useGroupSettlementEffects({
+    activeGroupSettlement,
+    activeGroupSettlementEventId,
+    activeGroupSettlementExiting,
+    publicCardDisplayReady,
+    setActiveGroupSettlementRef,
+  });
   const activeBumperHarvestSettlementEventId = publicCardDisplayAction?.settlement?.outcome === "BUMPER_HARVEST_RESOLVED"
     ? publicCardDisplayAction.settlement.eventId
     : null;
   const activeBumperHarvestSettlementExiting = publicCardDisplayAction?.settlement?.outcome === "BUMPER_HARVEST_RESOLVED"
     && publicCardDisplayAction.settlement.exiting;
-  useEffect(() => {
-    if (!activeBumperHarvestSettlementEventId || !publicCardDisplayReady
-      || activeBumperHarvestSettlement?.eventId !== activeBumperHarvestSettlementEventId || activeBumperHarvestSettlement.exiting) return;
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const timer = window.setTimeout(() => {
-      setActiveBumperHarvestSettlement((current) => current?.eventId === activeBumperHarvestSettlementEventId
-        ? reducedMotion ? null : { ...current, exiting: true }
-        : current);
-    }, reducedMotion ? UI_TIMING.interactionSettlementReduced : UI_TIMING.interactionSettlement - UI_TIMING.interactionSettlementFade);
-    return () => window.clearTimeout(timer);
-  }, [activeBumperHarvestSettlement?.eventId, activeBumperHarvestSettlement?.exiting, activeBumperHarvestSettlementEventId, publicCardDisplayReady]);
-  useEffect(() => {
-    if (!activeBumperHarvestSettlementExiting || !activeBumperHarvestSettlementEventId
-      || activeBumperHarvestSettlement?.eventId !== activeBumperHarvestSettlementEventId) return;
-    const timer = window.setTimeout(() => setActiveBumperHarvestSettlement((current) => current?.eventId === activeBumperHarvestSettlementEventId ? null : current), UI_TIMING.interactionSettlementFade);
-    return () => window.clearTimeout(timer);
-  }, [activeBumperHarvestSettlement?.eventId, activeBumperHarvestSettlementExiting, activeBumperHarvestSettlementEventId]);
+  useHarvestSettlementEffects({
+    activeBumperHarvestSettlement,
+    activeBumperHarvestSettlementEventId,
+    activeBumperHarvestSettlementExiting,
+    publicCardDisplayReady,
+    setActiveBumperHarvestSettlementRef,
+  });
   const activeAttackDodgeSettlementEventId = publicCardDisplayAction?.settlement?.outcome === "ATTACK_BLOCKED_BY_DODGE"
     ? publicCardDisplayAction.settlement.eventId
     : null;
@@ -9870,162 +7185,33 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     && publicCardDisplayAction?.response?.eventId === visibleActiveAttackDodgeSettlement.eventId
     ? visibleActiveAttackDodgeSettlement.remainingMs
     : null;
-  useEffect(() => {
-    const held = activeAttackDodgeSettlement;
-    const reason = attackDodgeHoldSupersessionReason;
-    if (!held || !reason || attackDodgeSettlementRetirementLoggedEventIds.current.has(held.eventId)) return;
-    attackDodgeSettlementRetirementLoggedEventIds.current.add(held.eventId);
-    const superseded = persistAttackDodgeSettlementRetirement(held);
-    const priorComposition = retiredAttackDodgeComposition.current.roomCode === held.lifecycle.roomCode
-      ? retiredAttackDodgeComposition.current
-      : { roomCode: held.lifecycle.roomCode, eventIds: new Set<string>(), cardIds: new Set<string>() };
-    superseded.eventIds.forEach((eventId) => priorComposition.eventIds.add(eventId));
-    superseded.cardIds.forEach((cardId) => priorComposition.cardIds.add(cardId));
-    publishRetiredAttackDodgeComposition(priorComposition);
-    recordAttackDodgeUxTrace("attack-dodge-settlement-retired", {
-      reason,
-      rootEventId: held.lifecycle.rootEventId,
-      responseEventId: held.lifecycle.responseEventId,
-      roomPhase: room.phase,
-      turnSeat: room.turnSeat,
-      currentActionKind: room.currentAction?.kind ?? null,
-      currentActionTriggerEvent: room.currentAction?.triggerEvent ?? null,
-    });
-  }, [activeAttackDodgeSettlement, attackDodgeHoldSupersessionReason, room.currentAction?.kind, room.currentAction?.triggerEvent, room.phase, room.turnSeat, publishRetiredAttackDodgeComposition]);
-  useEffect(() => {
-    const action = publicCardDisplayAction;
-    const proof = attackDodgeDisplayCandidate?.proof;
-    if (!activeAttackDodgeSettlementEventId || !publicCardDisplayReady
-      || !action?.response || action.response.eventId !== activeAttackDodgeSettlementEventId
-      || !proof || proof.responseEventId !== activeAttackDodgeSettlementEventId
-      || persistedRetiredAttackDodgeEvents.has(proof.rootEventId)
-      || persistedRetiredAttackDodgeEvents.has(proof.responseEventId)
-      || attackDodgeSettlementAlreadyActive
-      || attackDodgeSettlementCapturedEventIds.current.has(activeAttackDodgeSettlementEventId)) return;
-    attackDodgeSettlementCapturedEventIds.current.add(activeAttackDodgeSettlementEventId);
-    setAttackDodgeSettlementCapturedEventIdsSnapshot((current) => {
-      if (current.has(activeAttackDodgeSettlementEventId)) return current;
-      return new Set([...current, activeAttackDodgeSettlementEventId]);
-    });
-    const retired = retiredAttackDodgeComposition.current.roomCode === room.code
-      ? retiredAttackDodgeComposition.current
-      : { roomCode: room.code, eventIds: new Set<string>(), cardIds: new Set<string>() };
-    retired.eventIds.add(proof.rootEventId);
-    retired.eventIds.add(proof.responseEventId);
-    if (action.cardFace?.id) retired.cardIds.add(action.cardFace.id);
-    if (action.response.cardFace?.id) retired.cardIds.add(action.response.cardFace.id);
-    publishRetiredAttackDodgeComposition(retired);
-    setActiveAttackDodgeSettlement({
-      eventId: activeAttackDodgeSettlementEventId,
-      proof,
-      action,
-      lifecycle: {
-        roomCode: room.code,
-        phase: room.phase,
-        turnSeat: room.turnSeat,
-        rootEventId: proof.rootEventId,
-        responseEventId: proof.responseEventId,
-        interactionId: proof.interactionId,
-        rootFrameId: proof.rootFrameId,
-        sourceId: proof.rootSourceId,
-        targetId: proof.targetId,
-        publicActionEventIds: attackDodgePublicActions.map((event) => event.eventId),
-      },
-      phase: "reading",
-      remainingMs: UI_TIMING.attackDodgeResultRead,
-    });
-  }, [attackDodgeDisplayCandidate, attackDodgeSettlementAlreadyActive, activeAttackDodgeSettlementEventId, attackDodgePublicActions, persistedRetiredAttackDodgeEvents, room.code, room.phase, room.turnSeat, publicCardDisplayAction, publicCardDisplayReady, publishRetiredAttackDodgeComposition]);
-  useEffect(() => {
-    if (!activeAttackDodgeSettlementReadingEventId || activeAttackDodgeSettlementRemainingMs === null || !publicCardDisplayReady) return;
-    const held = visibleActiveAttackDodgeSettlement;
-    const eventId = activeAttackDodgeSettlementReadingEventId;
-    const remainingMs = activeAttackDodgeSettlementRemainingMs;
-    let frameId = 0;
-    let stableVisibleFrames = 0;
-    let visibleSince: number | null = null;
-    let timer: number | null = null;
-    let elapsed = false;
-    const visible = (element: Element | null | undefined) => {
-      if (!element) return false;
-      const style = window.getComputedStyle(element);
-      const bounds = element.getBoundingClientRect();
-      return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) > 0
-        && bounds.width > 0 && bounds.height > 0;
-    };
-    const hasVisibleResultCard = () => {
-      const display = [...document.querySelectorAll<HTMLElement>('[data-public-card-display="true"]')]
-        .find((element) => element.dataset.publicCardEventId === eventId);
-      const primaryCard = display?.querySelector<HTMLElement>("[data-public-card-primary-card='true']");
-      const cardFace = primaryCard?.querySelector<HTMLElement>(".played-card");
-      const result = display?.querySelector<HTMLElement>('[data-public-card-result="ATTACK_BLOCKED_BY_DODGE"]');
-      return display?.dataset.publicCardReady === "true"
-        && display.dataset.publicCardSettlementEventId === eventId
-        && display.dataset.publicCardSettlementOutcome === "ATTACK_BLOCKED_BY_DODGE"
-        && display.dataset.publicCardRootEventId === held?.lifecycle.rootEventId
-        && display.dataset.publicCardActorId === held?.proof.responseActorId
-        && display.dataset.publicCardId === held?.action.response?.cardFace?.id
-        && primaryCard?.dataset.publicCardJourneyPhase === "parked"
-        && visible(cardFace) && visible(result);
-    };
-    const retire = () => {
-      elapsed = true;
-      if (held?.eventId === eventId && held.phase === "reading") {
-        const retired = persistAttackDodgeSettlementRetirement(held);
-        const composition = retiredAttackDodgeComposition.current.roomCode === held.lifecycle.roomCode
-          ? retiredAttackDodgeComposition.current
-          : { roomCode: held.lifecycle.roomCode, eventIds: new Set<string>(), cardIds: new Set<string>() };
-        retired.eventIds.forEach((retiredEventId) => composition.eventIds.add(retiredEventId));
-        retired.cardIds.forEach((retiredCardId) => composition.cardIds.add(retiredCardId));
-        publishRetiredAttackDodgeComposition(composition);
-      }
-      const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      setActiveAttackDodgeSettlement((current) => current?.eventId === eventId && current.phase === "reading"
-        ? { ...current, phase: reducedMotion ? "complete" : "exiting", remainingMs: 0 }
-        : current);
-    };
-    const checkVisibleComposition = (now: number) => {
-      if (!hasVisibleResultCard()) {
-        if (visibleSince !== null) {
-          const visibleMs = now - visibleSince;
-          visibleSince = null;
-          stableVisibleFrames = 0;
-          setActiveAttackDodgeSettlement((current) => current?.eventId === eventId && current.phase === "reading"
-            ? { ...current, remainingMs: Math.max(0, current.remainingMs - visibleMs) }
-            : current);
-        }
-        frameId = window.requestAnimationFrame(checkVisibleComposition);
-        return;
-      }
-      stableVisibleFrames += 1;
-      if (visibleSince === null && stableVisibleFrames >= 2) {
-        visibleSince = now;
-        onPublicCounterReadVisible(`attack-dodge:${eventId}`, remainingMs, true);
-        timer = window.setTimeout(retire, Math.max(0, remainingMs));
-      }
-      frameId = window.requestAnimationFrame(checkVisibleComposition);
-    };
-    frameId = window.requestAnimationFrame(checkVisibleComposition);
-    return () => {
-      window.cancelAnimationFrame(frameId);
-      if (timer !== null) window.clearTimeout(timer);
-      if (visibleSince !== null && !elapsed) {
-        const visibleMs = performance.now() - visibleSince;
-        setActiveAttackDodgeSettlement((current) => current?.eventId === eventId && current.phase === "reading"
-          ? { ...current, remainingMs: Math.max(0, current.remainingMs - visibleMs) }
-          : current);
-      }
-    };
-  }, [visibleActiveAttackDodgeSettlement, activeAttackDodgeSettlementReadingEventId, activeAttackDodgeSettlementRemainingMs, onPublicCounterReadVisible, publicCardDisplayReady, publishRetiredAttackDodgeComposition]);
-  useEffect(() => {
-    if (!activeAttackDodgeSettlementExitingEventId) return;
-    const eventId = activeAttackDodgeSettlementExitingEventId;
-    const timer = window.setTimeout(() => {
-      setActiveAttackDodgeSettlement((current) => current?.eventId === eventId && current.phase === "exiting"
-        ? { ...current, phase: "complete" }
-        : current);
-    }, UI_TIMING.publicCounterFade);
-    return () => window.clearTimeout(timer);
-  }, [activeAttackDodgeSettlementExitingEventId]);
+  useAttackDodgeSettlementEffects({
+    activeAttackDodgeSettlement,
+    setActiveAttackDodgeSettlement,
+    attackDodgeSettlementCapturedEventIds,
+    setAttackDodgeSettlementCapturedEventIdsSnapshot,
+    attackDodgeSettlementRetirementLoggedEventIds,
+    attackDodgeHoldSupersessionReason,
+    roomPhase: room.phase,
+    roomTurnSeat: room.turnSeat,
+    currentActionKind: room.currentAction?.kind,
+    currentActionTriggerEvent: room.currentAction?.triggerEvent,
+    publishRetiredAttackDodgeComposition,
+    activeAttackDodgeSettlementEventId,
+    publicCardDisplayReady,
+    publicCardDisplayAction,
+    attackDodgeDisplayCandidate,
+    persistedRetiredAttackDodgeEvents,
+    attackDodgeSettlementAlreadyActive,
+    attackDodgePublicActions,
+    roomCode: room.code,
+    visibleActiveAttackDodgeSettlement,
+    activeAttackDodgeSettlementReadingEventId,
+    activeAttackDodgeSettlementRemainingMs,
+    activeAttackDodgeSettlementExitingEventId,
+    onPublicCounterReadVisible,
+    retiredAttackDodgeComposition,
+  });
   const attackDodgeTraceSeat = (playerId: string | null | undefined) => playerId
     ? room.players.find((player) => player.id === playerId)?.seat ?? null
     : null;
@@ -10246,6 +7432,7 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
         expandedOpponent: expandedOpponentId !== null,
         groupScopePreview: groupScopePreview.active,
       },
+      foregroundArbitration: paceJourneyDiagnostics.trace,
     },
     hold: {
       eventId: activeAttackDodgeSettlement?.eventId ?? null,
@@ -10654,7 +7841,7 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     return () => window.clearInterval(interval);
   }, [attackDodgeTraceSnapshotJson, room.code]);
   const localEquipmentSelection = activeSkillSelection
-    ? { eligibleIds: activeSkillSelection.eligibleCardIds, selectedIds: activeSkillSelectedCardIds, max: activeSkillSelection.max, disabled: busy || presentationBusy && !responseCardSelectionReady, onToggle: toggleActiveSkillCardSelection }
+    ? { eligibleIds: activeSkillSelection.eligibleCardIds, selectedIds: activeSkillSelectedCardIds, max: activeSkillSelection.max, disabled: busy || activeSkillSelectionBusy, onToggle: toggleActiveSkillCardSelection }
     : targetCardPickerInLocalDock && targetCardPickerSelection && targetCardPickerTarget
       ? {
         eligibleIds: targetCardPickerSelection.eligibleKeys,
@@ -10671,25 +7858,35 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
       : triggerResponse && triggerSelectionUsesCards
         ? { eligibleIds: triggerCardOption?.selection?.type === "cards" ? triggerCardOption.selection.eligibleCardIds : [], selectedIds: triggerSelectedCardIds, max: triggerSelectionMax, disabled: busy || !responseDecisionReady, onToggle: (cardId: string) => setSerpentSelected((ids) => ids.includes(cardId) ? ids.filter((id) => id !== cardId) : ids.length < triggerSelectionMax ? [...ids, cardId] : ids) }
         : null;
-  const consoleKind: ConsoleDecisionKind = canChooseTargetCard || targetCardPickerOption ? "target-card"
-    : borrowedSwordTargetSelectionActive || borrowedSwordForcedChoiceActive ? "borrowed-sword"
-    : activeSkillSelection || activeSkillTargetSelection ? "active-skill"
-    : triggerResponse ? "trigger"
-    : canRespond ? (room.currentAction?.requirement === "dodge" ? "response" : room.currentAction?.requirement === "attack" ? "duel" : room.currentAction?.requirement === "negate" ? "judgement" : "response")
-    : rescueDecisionReady ? "rescue"
-    : canChooseHarvest || privateDistribution || privateDeckReorder ? "special"
-    : room.isMyTurn && room.phase === "discard" ? "discard"
-    : room.currentAction?.kind === "turn" && currentActionOwnedByViewer ? "turn"
-    : room.currentAction?.kind === "none" || !room.currentAction ? "rest"
-    : "waiting";
-  const endTurnConfirmationAuthorizationReason = !room.isMyTurn ? "not-viewer-turn"
-    : !room.isMyAction ? "current-action-not-owned-by-viewer"
-      : !isPlayPhaseForDisplay ? "play-phase-not-actionable"
-        : consoleKind !== "turn" ? "console-not-in-turn-mode"
-          : room.currentAction?.kind !== "turn" ? "current-action-not-turn"
-            : room.currentAction.actorId !== room.meId ? "current-action-actor-mismatch"
-              : !ordinaryTurnActionAuthorized("end_turn") ? "end-turn-not-in-authorized-turn"
-                : null;
+  const consoleKind = selectConsoleKind({
+    canChooseTargetCard,
+    hasTargetCardPicker: Boolean(targetCardPickerOption),
+    borrowedSwordTargetSelectionActive,
+    borrowedSwordForcedChoiceActive,
+    activeSkillSelection: Boolean(activeSkillSelection),
+    activeSkillTargetSelection,
+    triggerResponse,
+    canRespond,
+    responseRequirement: room.currentAction?.requirement,
+    rescueDecisionReady,
+    canChooseHarvest,
+    hasPrivateDistribution: Boolean(privateDistribution),
+    hasPrivateDeckReorder: Boolean(privateDeckReorder),
+    isMyTurn: room.isMyTurn,
+    phase: room.phase,
+    currentActionKind: room.currentAction?.kind ?? null,
+    currentActionOwnedByViewer,
+  });
+  const endTurnConfirmationAuthorizationReason = selectEndTurnConfirmationAuthorizationReason({
+    isMyTurn: room.isMyTurn,
+    isMyAction: room.isMyAction,
+    isPlayPhaseForDisplay,
+    consoleKind,
+    currentActionKind: room.currentAction?.kind ?? null,
+    currentActionActorId: room.currentAction?.actorId,
+    viewerId: room.meId,
+    ordinaryEndTurnAuthorized: ordinaryTurnActionAuthorized("end_turn"),
+  });
   const endTurnConfirmationAuthorized = endTurnConfirmationAuthorizationReason === null;
   const endTurnConfirmationIsCurrent = Boolean(
     endTurnConfirmationIdentity === endTurnConfirmationScope
@@ -10735,41 +7932,54 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     return () => window.removeEventListener("keydown", dismissOnEscape, true);
   }, [closeEndTurnConfirmation, endTurnConfirmation.isSubmissionInFlight, endTurnConfirmationIsCurrent]);
   const confirmEndTurn = async () => {
-    const submission = endTurnConfirmation.beginSubmission({
-      scope: endTurnConfirmationScope,
-      isCurrent: endTurnConfirmationIsCurrent,
-      authorizationReason: endTurnConfirmationAuthorizationReason,
-      busy,
-      actionStillAuthorized: ordinaryTurnActionAuthorized("end_turn"),
+    await runNextOperationCommit("end_turn", nextOperationCommitExpectation, async () => {
+      const submission = endTurnConfirmation.beginSubmission({
+        scope: endTurnConfirmationScope,
+        isCurrent: endTurnConfirmationIsCurrent,
+        authorizationReason: endTurnConfirmationAuthorizationReason,
+        busy,
+        actionStillAuthorized: ordinaryTurnActionAuthorized("end_turn"),
+      });
+      if (!submission.started) {
+        if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-confirm", { result: "blocked", reason: submission.reason });
+        return false;
+      }
+      if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-confirm", { result: "submitted", action: "end_turn" });
+      const submitted = await onAction("end_turn");
+      if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-response", { submitted, action: "end_turn" });
+      endTurnConfirmation.finishSubmission(submission.submissionId, submitted);
+      return submitted;
     });
-    if (!submission.started) {
-      if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-confirm", { result: "blocked", reason: submission.reason });
-      return;
-    }
-    if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-confirm", { result: "submitted", action: "end_turn" });
-    const submitted = await onAction("end_turn");
-    if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-response", { submitted, action: "end_turn" });
-    endTurnConfirmation.finishSubmission(submission.submissionId, submitted);
   };
-  const consoleSelection: ConsoleSelectionFact | undefined = daqiaoDeflectionSelectionActive
-    ? { active: true, hasInput: daqiaoDeflectionCardCount > 0 || daqiaoDeflectionTargetCount > 0, count: daqiaoDeflectionCardCount + daqiaoDeflectionTargetCount, min: 2, max: 2, summary: "" }
-    : lustLocalSelectionActive && activeSkillSelection
+  const consoleSelection = selectConsoleSelection({
+    daqiaoDeflection: daqiaoDeflectionSelectionActive
+      ? { active: true, hasInput: daqiaoDeflectionCardCount > 0 || daqiaoDeflectionTargetCount > 0, count: daqiaoDeflectionCardCount + daqiaoDeflectionTargetCount, min: 2, max: 2, summary: "" }
+      : undefined,
+    lust: lustLocalSelectionActive && activeSkillSelection
       ? { active: true, hasInput: activeSkillSelectedCardIds.length > 0 || activeSkillSelectedTargetIds.length > 0, count: activeSkillSelectedCardIds.length + activeSkillSelectedTargetIds.length, min: activeSkillSelection.min + activeSkillTargetMin, max: activeSkillSelection.max + activeSkillTargetMax, summary: "" }
-    : borrowedSwordTargetSelectionActive
-      ? { active: true, hasInput: localTargetSelection.selectedTargetIds.length > 0, count: localTargetSelection.selectedTargetIds.length, min: 1, max: 1, summary: `${localTargetSelection.selectedTargetIds.length}/1 selected` }
-    : localTargetSelection.selectionActive
+      : undefined,
+    borrowedSwordTarget: borrowedSwordTargetSelectionActive
+      ? { active: true, hasInput: localTargetSelection.selectedTargetIds.length > 0, count: localTargetSelection.selectedTargetIds.length, min: 1, max: 1, summary: localTargetSelection.selectedTargetIds.length + "/1 selected" }
+      : undefined,
+    localTarget: localTargetSelection.selectionActive
       ? { active: true, hasInput: localTargetSelection.canCancel, count: localTargetSelection.selectedTargetIds.length, min: localTargetSelection.minTargetCount, max: localTargetSelection.maxTargetCount, summary: localTargetSelection.instruction }
-    : activeSkillSelection && activeSkillStateIsCurrent
-      ? { active: true, hasInput: activeSkillSelectedCardIds.length > 0 || activeSkillSelectedTargetIds.length > 0, count: activeSkillSelectedCardIds.length + activeSkillSelectedTargetIds.length, min: activeSkillSelection.min, max: activeSkillSelection.max, summary: `${activeSkillSelectedCardIds.length} card${activeSkillSelectedCardIds.length === 1 ? "" : "s"} selected` }
-      : triggerSelection
-        ? { active: true, hasInput: triggerSelectedCardIds.length > 0 || triggerSelectionKeys.length > 0 || Boolean(triggerChoice), count: triggerSelectedCardIds.length || triggerSelectionKeys.length, min: triggerSelectionUsesCards ? triggerSelection.min : triggerChoice ? triggerSelection.cardCountByChoice?.[triggerChoice] ?? 0 : 0, max: triggerSelectionUsesCards ? triggerSelection.max : triggerChoice ? triggerSelection.cardCountByChoice?.[triggerChoice] ?? 0 : 0, summary: `${triggerSelectedCardIds.length || triggerSelectionKeys.length} selected` }
-    : !targetCardPickerUsesSharedTriggerPool && targetCardPickerOption && targetCardPickerSelection
-        ? { active: true, hasInput: targetCardPickerSelectedKeys.length > 0, count: targetCardPickerSelectedKeys.length, min: targetCardPickerSelection.min, max: targetCardPickerSelection.max, summary: `${targetCardPickerSelectedKeys.length} card key${targetCardPickerSelectedKeys.length === 1 ? "" : "s"} selected` }
-      : selectedResponseProvider?.selection?.type === "cards"
-          ? { active: true, hasInput: responseSelectedCardIds.length > 0, count: responseSelectedCardIds.length, min: selectedResponseProvider.selection.min, max: selectedResponseProvider.selection.max, summary: `${responseSelectedCardIds.length} card${responseSelectedCardIds.length === 1 ? "" : "s"} selected` }
-          : room.phase === "discard"
-            ? { active: true, hasInput: discardSelected.length > 0, count: discardSelected.length, min: excessCards, max: excessCards, summary: `${discardSelected.length} of ${excessCards} selected` }
-            : undefined;
+      : undefined,
+    activeSkill: activeSkillSelection && activeSkillStateIsCurrent
+      ? { active: true, hasInput: activeSkillSelectedCardIds.length > 0 || activeSkillSelectedTargetIds.length > 0, count: activeSkillSelectedCardIds.length + activeSkillSelectedTargetIds.length, min: activeSkillSelection.min, max: activeSkillSelection.max, summary: activeSkillSelectedCardIds.length + " card" + (activeSkillSelectedCardIds.length === 1 ? "" : "s") + " selected" }
+      : undefined,
+    trigger: triggerSelection
+      ? { active: true, hasInput: triggerSelectedCardIds.length > 0 || triggerSelectionKeys.length > 0 || Boolean(triggerChoice), count: triggerSelectedCardIds.length || triggerSelectionKeys.length, min: triggerSelectionUsesCards ? triggerSelection.min : triggerChoice ? triggerSelection.cardCountByChoice?.[triggerChoice] ?? 0 : 0, max: triggerSelectionUsesCards ? triggerSelection.max : triggerChoice ? triggerSelection.cardCountByChoice?.[triggerChoice] ?? 0 : 0, summary: (triggerSelectedCardIds.length || triggerSelectionKeys.length) + " selected" }
+      : undefined,
+    targetCardPicker: !targetCardPickerUsesSharedTriggerPool && targetCardPickerOption && targetCardPickerSelection
+      ? { active: true, hasInput: targetCardPickerSelectedKeys.length > 0, count: targetCardPickerSelectedKeys.length, min: targetCardPickerSelection.min, max: targetCardPickerSelection.max, summary: targetCardPickerSelectedKeys.length + " card key" + (targetCardPickerSelectedKeys.length === 1 ? "" : "s") + " selected" }
+      : undefined,
+    responseProvider: selectedResponseProvider?.selection?.type === "cards"
+      ? { active: true, hasInput: responseSelectedCardIds.length > 0, count: responseSelectedCardIds.length, min: selectedResponseProvider.selection.min, max: selectedResponseProvider.selection.max, summary: responseSelectedCardIds.length + " card" + (responseSelectedCardIds.length === 1 ? "" : "s") + " selected" }
+      : undefined,
+    discard: room.phase === "discard"
+      ? { active: true, hasInput: discardSelected.length > 0, count: discardSelected.length, min: excessCards, max: excessCards, summary: discardSelected.length + " of " + excessCards + " selected" }
+      : undefined,
+  });
   const turnConversionPrecommitControls = serpentMode
     ? serpentPrecommitControls
     : wushengMode === "play"
@@ -10782,82 +7992,48 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     : longdanMode === "response"
       ? longdanPrecommitControls
       : null;
-  const consolePrimaryCandidates = [
-    ...(borrowedSwordTargetSelectionActive && canUseAction(room.currentAction, "choose_borrowed_sword_target") ? [{ id: "borrowed-sword", label: "Confirm", enabled: localTargetSelection.canConfirm, priority: 80 }] : []),
-    ...(activeSkillSelection || activeSkillTargetSelection ? [{ id: "active-skill", label: activeSkillPrecommitControls.primaryLabel ?? "Confirm", enabled: activeSkillPrecommitControls.primaryEnabled, priority: 70 }] : []),
-    ...(targetCardPickerInLocalDock ? [{ id: "target-card-picker", label: "Confirm", enabled: targetCardPickerSelectionComplete && !responseControlsDisabled, priority: 70 }] : []),
-    ...(triggerResponse && canUseAction(room.currentAction, "trigger") && selectedTriggerOption?.selection?.type === "cards" ? [{ id: "trigger-cards", label: genericPrecommitControls.primaryLabel ?? "Confirm", enabled: genericTriggerPrecommitOption?.effectId === selectedTriggerOption.effectId ? genericPrecommitControls.primaryEnabled : triggerSubmissionComplete, priority: 70 }] : []),
-    ...(triggerResponse && canUseAction(room.currentAction, "trigger") && selectedTriggerOption?.selection?.type === "target" ? [{ id: "trigger-target", label: genericPrecommitControls.primaryLabel ?? "Confirm", enabled: genericTriggerPrecommitOption?.effectId === selectedTriggerOption.effectId ? genericPrecommitControls.primaryEnabled : localTargetSelection.canConfirm, priority: 70 }] : []),
-    ...(canRespond && selectedResponseProvider ? [{ id: "response", label: responseConversionPrecommitControls?.primaryLabel ?? genericPrecommitControls.primaryLabel ?? "Confirm", enabled: responseConversionPrecommitControls?.primaryEnabled ?? (genericResponsePrecommitOption?.providerId === selectedResponseProvider.providerId ? genericPrecommitControls.primaryEnabled : canUseAction(room.currentAction, "respond") && responseSelectionComplete), priority: 60 }] : []),
-    ...(dyingFirstAidSelectionActive ? [{ id: "first-aid", label: "Confirm", enabled: canUseAction(room.currentAction, "respond") && responseSelectionComplete, priority: 65 }] : []),
-    ...(sharedDyingPeachAvailable ? [{ id: "shared-dying-peach", label: "Confirm", enabled: sharedDyingPeachSelectionComplete, priority: 66 }] : []),
-    ...(rescueDecisionReady && !canRespond && !sharedDyingPeachWindowActive ? [{ id: "rescue", label: "Peach", enabled: canUseAction(room.currentAction, "give_peach") && card?.kind === "Peach", priority: 60 }] : []),
-    ...(room.isMyTurn && room.phase === "discard" && currentActionOwnedByViewer ? [{ id: "discard", label: `Discard ${excessCards} selected`, enabled: canUseAction(room.currentAction, "discard_cards") && discardSelected.length === excessCards, priority: 60 }] : []),
-    ...(consoleKind === "turn" && ordinaryTurnActionSurfaceAuthorized ? [{ id: "turn", label: turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play"), enabled: ordinaryTurnCardActionAuthorized && (turnConversionPrecommitControls?.primaryEnabled ?? (serpentMode ? canDeclareAttack && serpentSelected.length === 2 && attackTargetsValid : Boolean(card) && (!selectedCanPlayAsAttack || canDeclareAttack) && (!selectedCardNeedsTarget || selectedPlayTargetsValid) && (!(["Dodge", "Negation"].includes(card?.kind ?? "")) || selectedCanPlayAsAttack))), priority: 40 }] : []),
-  ];
+  const turnActionCommitGate = serpentMode ? serpentAttackCommitGate : playCardCommitGate;
+  const consolePrimaryCandidates = selectConsolePrimaryCandidates({
+    borrowedSword: { visible: borrowedSwordTargetSelectionActive && canUseAction(room.currentAction, "choose_borrowed_sword_target"), label: "Confirm", enabled: localTargetSelection.canConfirm },
+    activeSkill: { visible: Boolean(activeSkillSelection || activeSkillTargetSelection), label: activeSkillPrecommitControls.primaryLabel ?? "Confirm", enabled: activeSkillPrecommitControls.primaryEnabled && activeSkillCommitGate.allowed },
+    targetCardPicker: { visible: targetCardPickerInLocalDock, label: "Confirm", enabled: targetCardPickerSelectionComplete && !responseControlsDisabled },
+    triggerCards: { visible: Boolean(triggerResponse && canUseAction(room.currentAction, "trigger") && selectedTriggerOption?.selection?.type === "cards"), label: genericPrecommitControls.primaryLabel ?? "Confirm", enabled: genericTriggerPrecommitOption?.effectId === selectedTriggerOption?.effectId ? genericPrecommitControls.primaryEnabled : triggerSubmissionComplete },
+    triggerTarget: { visible: Boolean(triggerResponse && canUseAction(room.currentAction, "trigger") && selectedTriggerOption?.selection?.type === "target"), label: genericPrecommitControls.primaryLabel ?? "Confirm", enabled: genericTriggerPrecommitOption?.effectId === selectedTriggerOption?.effectId ? genericPrecommitControls.primaryEnabled : localTargetSelection.canConfirm },
+    response: { visible: Boolean(canRespond && selectedResponseProvider), label: responseConversionPrecommitControls?.primaryLabel ?? genericPrecommitControls.primaryLabel ?? "Confirm", enabled: Boolean(selectedResponseProvider && (responseConversionPrecommitControls?.primaryEnabled ?? (genericResponsePrecommitOption?.providerId === selectedResponseProvider.providerId ? genericPrecommitControls.primaryEnabled : canUseAction(room.currentAction, "respond") && responseSelectionComplete))) },
+    firstAid: { visible: dyingFirstAidSelectionActive, label: "Confirm", enabled: canUseAction(room.currentAction, "respond") && responseSelectionComplete },
+    sharedDyingPeach: { visible: sharedDyingPeachAvailable, label: "Confirm", enabled: sharedDyingPeachSelectionComplete },
+    rescue: { visible: Boolean(rescueDecisionReady && !canRespond && !sharedDyingPeachWindowActive), label: "Peach", enabled: canUseAction(room.currentAction, "give_peach") && card?.kind === "Peach" },
+    discard: { visible: Boolean(room.isMyTurn && room.phase === "discard" && currentActionOwnedByViewer), label: "Discard " + excessCards + " selected", enabled: canUseAction(room.currentAction, "discard_cards") && discardSelected.length === excessCards },
+    turn: { visible: consoleKind === "turn" && ordinaryTurnActionSurfaceAuthorized, label: turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play"), enabled: ordinaryTurnCardActionAuthorized && turnActionCommitGate.allowed && (turnConversionPrecommitControls?.primaryEnabled ?? (serpentMode ? canDeclareAttack && serpentSelected.length === 2 && attackTargetsValid : Boolean(card) && (!selectedCanPlayAsAttack || canDeclareAttack) && (!selectedCardNeedsTarget || selectedPlayTargetsValid) && (!(["Dodge", "Negation"].includes(card?.kind ?? "")) || selectedCanPlayAsAttack))) },
+  });
   const consoleIsDecisionActor = currentActionOwnedByViewer;
-  const currentPublicGroupResponse = (() => {
-    const group = clientPresentation.groupResolution;
-    if (!currentActionOwnedByViewer
-      || !clientPresentation.hasInteraction
-      || clientPresentation.stage !== "GROUP_RESOLUTION"
-      || !clientPresentation.interactionId
-      || !group
-      || group.interactionId !== clientPresentation.interactionId
-      || clientPresentation.currentParticipantId !== room.meId
-      || group.currentParticipantId !== room.meId
-      || !group.participants.some((participant) => participant.playerId === room.meId
-        && (participant.status === "CURRENT" || participant.status === "PAUSED"))) return null;
-    return group;
-  })();
-  const groupDamageResponseDecline = Boolean(
-    currentPublicGroupResponse
-    && room.currentAction?.kind === "response"
-    && (room.currentAction.requirement === "attack" || room.currentAction.requirement === "dodge")
-    && canUseAction(room.currentAction, "decline_response"),
-  );
+  const {
+    rainingArrowsDamageDecline,
+    responseDeclineLabel,
+  } = selectConsoleResponseDecline({
+    currentAction: room.currentAction,
+    viewerId: room.meId,
+    viewerIsDecisionActor: currentActionOwnedByViewer,
+    canDeclineResponse: canUseAction(room.currentAction, "decline_response"),
+    clientPresentation: {
+      hasInteraction: clientPresentation.hasInteraction,
+      interactionId: clientPresentation.interactionId,
+      stage: clientPresentation.stage,
+      currentParticipantId: clientPresentation.currentParticipantId,
+      activeTargetIds: clientPresentation.activeTargetIds,
+      rootAction: clientPresentation.rootAction,
+      duelExchange: clientPresentation.duelExchange,
+      groupResolution: clientPresentation.groupResolution,
+    },
+    borrowedSwordForcedChoiceActive,
+    sharedNegationWindow,
+  });
   const privateResponseGuidance = privateResponseGuidanceForRoom(room, {
     currentAction: room.currentAction,
     viewerId: room.meId,
     viewerIsDecisionActor: currentActionOwnedByViewer,
     publicScene: clientPresentation,
   });
-  const negationWindowSubmitted = sharedNegationWindow && room.pendingNegation?.submitted === true;
-  const responseRequirementForDecline = room.currentAction?.requirement;
-  // Require a proven damage-causing interaction; the available response cards do not define the decline's consequence.
-  const attackDamageResponseDecline = Boolean(
-    currentActionOwnedByViewer
-    && room.currentAction?.kind === "response"
-    && responseRequirementForDecline === "dodge"
-    && canUseAction(room.currentAction, "decline_response")
-    && clientPresentation.hasInteraction
-    && clientPresentation.stage === "ATTACK_RESPONSE"
-    && clientPresentation.currentParticipantId === room.meId
-    && clientPresentation.activeTargetIds.includes(room.meId)
-    && clientPresentation.rootAction?.semantics === "PROVEN"
-    && clientPresentation.rootAction.action === "ATTACK"
-    && clientPresentation.rootAction.targetId === room.meId,
-  );
-  const duelDamageResponseDecline = Boolean(
-    currentActionOwnedByViewer
-    && room.currentAction?.kind === "response"
-    && responseRequirementForDecline === "attack"
-    && canUseAction(room.currentAction, "decline_response")
-    && clientPresentation.hasInteraction
-    && clientPresentation.stage === "DUEL_EXCHANGE"
-    && clientPresentation.duelExchange?.semantics === "PROVEN"
-    && clientPresentation.duelExchange.currentParticipantId === room.meId,
-  );
-  const declineAcceptsDamage = Boolean(
-    currentActionOwnedByViewer
-    && room.currentAction?.kind === "response"
-    && canUseAction(room.currentAction, "decline_response")
-    && (attackDamageResponseDecline || duelDamageResponseDecline || groupDamageResponseDecline),
-  );
-  const responseDeclineLabel = borrowedSwordForcedChoiceActive ? "Give up Weapon" : declineAcceptsDamage ? "TAKE DAMAGE" : sharedNegationWindow ? "Pass" : "Skip";
-  const rainingArrowsDamageDecline = Boolean(currentPublicGroupResponse?.cardKind === "RainingArrows"
-    && room.currentAction?.requirement === "dodge"
-    && canUseAction(room.currentAction, "decline_response"));
   const rainingArrowsDodgeProviderCardIds = new Set(
     rainingArrowsDamageDecline
       && responseSelection?.type === "cards"
@@ -10875,25 +8051,28 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     && !longdanMode
     && room.myHand.some((item) => rainingArrowsDodgeProviderCardIds.has(item.id)),
   );
-  const responseRequirement = room.currentAction?.requirement;
-  const localSemanticResponseGuidance = Boolean(
-    consoleIsDecisionActor
-    && room.currentAction?.kind === "response"
-    && canRespond
-    && genericResponse
-    && responseRequirement
-    && semanticResponseOptions.some((option) => option.satisfies === responseRequirement),
-  );
+  const localSemanticResponseGuidance = selectLocalSemanticResponseGuidance({
+    viewerIsDecisionActor: consoleIsDecisionActor,
+    currentAction: room.currentAction,
+    canRespond,
+    genericResponse: Boolean(genericResponse),
+    semanticResponseOptions,
+  });
   const negationResponseGuidance = Boolean(
     localSemanticResponseGuidance
-    && responseRequirement === "negate"
-    && responseDamageAction === "decline_response"
+    && room.currentAction?.requirement === "negate"
+    && responseDamageAction === "decline_response",
   );
   const localWaitAlreadyPublic = decisionPresentation.isWaiting
     && publicActivityStatus.kind !== "none"
     && publicActivityStatus.kind !== "turn"
     && publicActivityStatus.kind !== "finished";
-  const consoleAuthoritativeDecision = Boolean(room.currentAction && room.currentAction.kind !== "none" && (consoleIsDecisionActor || room.isMyTurn && room.currentAction.kind === "turn" && currentActionOwnedByViewer));
+  const consoleAuthoritativeDecision = selectConsoleAuthoritativeDecision({
+    currentAction: room.currentAction,
+    viewerIsDecisionActor: consoleIsDecisionActor,
+    isMyTurn: room.isMyTurn,
+    currentActionOwnedByViewer,
+  });
   const privateNegationAcknowledgement = viewerNegationAcknowledgement(room.presentationSnapshot, room.currentAction?.negationWindowId, room.phase);
   const privateHarvestChoiceGuidance = canChooseHarvest
     ? activeHarvestSubmission
@@ -10902,58 +8081,67 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
         ? "1 card selected in Bumper Harvest. Tap Confirm."
         : "Choose 1 card from Bumper Harvest, then tap Confirm."
     : null;
-  const privateTurnGuidance = (() => {
-    const action = room.currentAction;
-    if (!action || action.kind !== "turn" || !currentActionOwnedByViewer) return null;
-    if (room.phase?.startsWith("draw") && canUseAction(action, "draw")) return "Draw your cards.";
-    if (!isPlayPhaseForDisplay) return null;
-    const canPlayCard = canUseAction(action, "play_card");
-    const canUseHeroSkill = canUseAction(action, "trigger") && Boolean(action.triggerOptions?.length);
-    const canEndPlay = canUseAction(action, "end_turn");
-    const available = [canPlayCard ? "Play an eligible card" : "", canUseHeroSkill ? "use an available Hero skill" : ""]
-      .filter(Boolean);
-    if (available.length) return `${available.join(" or ")}${canEndPlay ? ", or end the Play Phase" : ""}.`;
-    if (canEndPlay) return "Finish the Play Phase.";
-    return null;
-  })();
+  const privateTurnAction = room.currentAction?.kind === "turn" && currentActionOwnedByViewer ? room.currentAction : null;
+  const privateTurnGuidance = selectPrivateTurnGuidance(privateTurnAction ? {
+    isCurrentViewerTurn: true,
+    isDrawPhase: Boolean(room.phase?.startsWith("draw")),
+    canDraw: Boolean(room.phase?.startsWith("draw") && canUseAction(privateTurnAction, "draw")),
+    isPlayPhase: isPlayPhaseForDisplay,
+    canPlayCard: Boolean(isPlayPhaseForDisplay && canUseAction(privateTurnAction, "play_card")),
+    canUseHeroSkill: Boolean(isPlayPhaseForDisplay && canUseAction(privateTurnAction, "trigger") && Boolean(privateTurnAction.triggerOptions?.length)),
+    canEndPlay: Boolean(isPlayPhaseForDisplay && canUseAction(privateTurnAction, "end_turn")),
+  } : null);
   const privateSharedAcknowledgement = !sharedWindowExpired && room.currentAction?.sharedWindow?.locked
     ? room.currentAction.sharedWindow.choice === "pass" ? "Skipped. Waiting for the window to resolve." : "Response submitted. Waiting for the window to resolve." : null;
   const privateSharedGuidance = !sharedWindowExpired && room.currentAction?.sharedWindow ? room.currentAction.reason : null;
-  const consoleInstruction = (sharedWindowExpired ? "Waiting for window resolution." : null) ?? privateSharedAcknowledgement ?? privateSharedGuidance ?? privateNegationAcknowledgement ?? privateHarvestChoiceGuidance ?? (borrowedSwordTargetSelectionActive
-    ? `Choose who ${room.players.find((player) => player.id === room.pendingBorrowedSword?.holderId)?.name ?? "the Weapon holder"} must Attack.`
-    : borrowedSwordForcedChoiceActive
-    ? `Play Attack on ${room.players.find((player) => player.id === room.pendingBorrowedSword?.targetId)?.name ?? "the selected target"}, or give up your Weapon.`
-    : room.publicDiscardHandoff
-    ? "No action needed."
-    : localWaitAlreadyPublic || publicActivityStatus.kind === "none" && !consoleIsDecisionActor
-    ? "No action needed."
-    : room.currentAction?.kind === "turn" && !currentActionOwnedByViewer
-    ? "No action needed."
-    : lustLocalSelectionActive && activeSkillSelection
-    ? `Select ${activeSkillSelection.min} card${activeSkillSelection.min === 1 ? "" : "s"} and ${activeSkillTargetMin} Duel participant${activeSkillTargetMin === 1 ? "" : "s"}.`
-    : sharedNegationWindow
-    ? room.currentAction?.reason || "Negation response window"
-    : negationResponseGuidance
-      ? "Play Negation or Skip."
-    : privateResponseGuidance
-      ? privateResponseGuidance
-    : consoleIsDecisionActor
-    ? room.currentAction?.kind === "trigger" ? decisionInstruction(room.currentAction, room.currentAction.reason) : privateTurnGuidance ?? decisionPresentation.primaryStatus
-    : decisionPresentation.isWaiting
-      ? decisionPresentation.supportingInstruction
-      : privateTurnGuidance || room.currentAction?.reason || decisionPresentation.supportingInstruction);
+  const pacingWaitGuidance = (ordinaryTurnActionSurfaceAuthorized || ordinaryTurnActionAuthorized("trigger"))
+    && currentOperationPresentationPending
+    ? "Waiting for the current action to finish."
+    : null;
+  const lustSelectionInstruction = lustLocalSelectionActive && activeSkillSelection
+    ? "Select " + activeSkillSelection.min + " card" + (activeSkillSelection.min === 1 ? "" : "s") + " and " + activeSkillTargetMin + " Duel participant" + (activeSkillTargetMin === 1 ? "" : "s") + "."
+    : null;
+  const consolePlayerNames = room.players.map(({ id, name }) => ({ id, name }));
+  const consolePendingBorrowedSword = room.pendingBorrowedSword
+    ? { holderId: room.pendingBorrowedSword.holderId, targetId: room.pendingBorrowedSword.targetId, stage: room.pendingBorrowedSword.stage }
+    : null;
+  const consoleInstruction = selectConsoleInstruction({
+    pacingWaitGuidance,
+    sharedWindowExpired,
+    privateSharedAcknowledgement,
+    privateSharedGuidance,
+    privateNegationAcknowledgement,
+    privateHarvestChoiceGuidance,
+    borrowedSwordTargetSelectionActive,
+    borrowedSwordForcedChoiceActive,
+    pendingBorrowedSword: consolePendingBorrowedSword,
+    players: consolePlayerNames,
+    publicDiscardHandoff: Boolean(room.publicDiscardHandoff),
+    localWaitAlreadyPublic,
+    publicActivityKind: publicActivityStatus.kind,
+    consoleIsDecisionActor,
+    currentAction: room.currentAction,
+    lustSelectionActive: Boolean(lustSelectionInstruction),
+    lustSelectionInstruction,
+    sharedNegationWindow,
+    negationResponseGuidance,
+    privateResponseGuidance,
+    privateTurnGuidance,
+    decisionPresentation,
+  });
   const consoleDecline = responseDamageAction || triggerDeclineAction ? { label: responseDamageAction === "decline_response" ? responseDeclineLabel : "Skip", enabled: true } : null;
   const canClearTargetCardPickerSelection = Boolean(
     targetCardPickerOption
     && (!activeSkillOption || activeSkillOption.effectId !== targetCardPickerOption.effectId)
     && targetCardPickerSelectedKeys.length > 0,
   );
-  const consoleSecondaryControls = [
-    ...(genericTriggerOptions.map((option) => option.selection ? stablePrecommitOwnerLabel(option.label) : option.label)),
-    ...(genericResponseOptions.map((option) => option.label)),
-    ...(canFormSerpentAttack ? [SERPENT_SPEAR_LABEL] : []),
-    ...(ordinaryTurnEndAuthorized ? ["End"] : []),
-  ].filter((label, index, all) => Boolean(label) && all.indexOf(label) === index);
+  const consoleSecondaryControls = selectConsoleSecondaryControls({
+    triggerControls: genericTriggerOptions.map((option) => option.selection ? stablePrecommitOwnerLabel(option.label) : option.label),
+    responseControls: genericResponseOptions.map((option) => option.label),
+    canFormSerpentAttack: Boolean(canFormSerpentAttack),
+    serpentSpearLabel: SERPENT_SPEAR_LABEL,
+    ordinaryTurnEndAuthorized,
+  });
   const ordinaryPlayTargetSelection = Boolean(
     ordinaryTurnPlayAuthorized
     && consoleKind === "turn"
@@ -10961,21 +8149,24 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     && !serpentMode
     && !normalHasProviderCancelSurface,
   );
-  const consoleLocalCancelVisible = !fiveSeatPhoneAttackMode && !lustLocalSelectionActive && (
-    localTargetCancelVisible && !triggerHasProviderCancelSurface && !normalHasProviderCancelSurface && !genericPrecommitControls.ownerCanRetapToExit && !ordinaryPlayTargetSelection
-    || Boolean(canChooseTargetCard && !pendingTargetCardUsesUnifiedModal)
-    || canClearTargetCardPickerSelection
-  ) && !fanjianTargetSelectionActive;
-  const consoleLocalCancelEnabled = consoleLocalCancelVisible && !lustLocalSelectionActive && (
-    localTargetCancelEnabled
-    || Boolean(canChooseTargetCard && !pendingTargetCardUsesUnifiedModal)
-    || canClearTargetCardPickerSelection
-  ) && !fanjianTargetSelectionActive;
+  const { visible: consoleLocalCancelVisible, enabled: consoleLocalCancelEnabled } = selectConsoleLocalCancel({
+    fiveSeatPhoneAttackMode,
+    lustLocalSelectionActive,
+    localTargetCancelVisible,
+    triggerHasProviderCancelSurface,
+    normalHasProviderCancelSurface,
+    genericPrecommitOwnerCanRetap: genericPrecommitControls.ownerCanRetapToExit,
+    ordinaryPlayTargetSelection,
+    targetCardSelectionCancelAvailable: Boolean(canChooseTargetCard && !pendingTargetCardUsesUnifiedModal),
+    pickerSelectionClearable: canClearTargetCardPickerSelection,
+    localTargetCancelEnabled,
+    fanjianTargetSelectionActive,
+  });
   const ordinaryTurnDecisionSurface = consoleKind === "turn"
     && ordinaryTurnPlayAuthorized
     && !activeSkillSelection
     && !activeSkillTargetSelection;
-  const consoleDecisionBusy = busy || activeSkillSelectionBusy && !ordinaryTurnDecisionSurface;
+  const consoleDecisionBusy = selectConsoleDecisionBusy({ busy, activeSkillSelectionBusy, ordinaryTurnDecisionSurface });
   const consoleDecision = buildConsoleDecisionDisplay({
     kind: consoleKind,
     instruction: consoleInstruction,
@@ -10989,14 +8180,32 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     secondaryControls: consoleSecondaryControls,
   });
   const consoleCopyPresentation = buildConsoleVerifiedCopies({
-    room,
+    room: {
+      players: consolePlayerNames,
+      meId: room.meId,
+      phase: room.phase,
+      isMyAction: room.isMyAction,
+      actionPlayerId: room.actionPlayerId,
+      currentAction: room.currentAction,
+      pendingBorrowedSword: consolePendingBorrowedSword,
+      pendingTargetCard: room.pendingTargetCard ? {
+        sourceId: room.pendingTargetCard.sourceId,
+        actorId: room.pendingTargetCard.actorId,
+        targetId: room.pendingTargetCard.targetId,
+        cardKind: room.pendingTargetCard.cardKind,
+      } : null,
+    },
     decisionPresentation,
-    clientPresentation,
+    clientPresentation: {
+      decisionActorId: clientPresentation.decisionActorId,
+      stage: clientPresentation.stage,
+      currentParticipantId: clientPresentation.currentParticipantId,
+    },
     consoleInstruction,
     consoleDisplayInstruction: consoleDecision.instruction,
     controlsVisible: consoleDecision.controlsVisible,
     localWaitAlreadyPublic,
-    negationWindowSubmitted,
+    negationWindowSubmitted: sharedNegationWindow && room.pendingNegation?.submitted === true,
     localSemanticResponseGuidance: Boolean(localSemanticResponseGuidance),
     activeLocalPlayTargetMessage: activeLocalPlayTargetNotice?.message,
     activeLocalPlayTargetSegments: activeLocalPlayTargetNotice?.segments,
@@ -11053,6 +8262,199 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
       }
       : { ...shared, mode: "public-readonly" as const };
   })() : null;
+  const consoleInlineChoiceControls: ConsoleActionExtrasProps["inlineChoices"] = triggerResponse && responseDecisionReady && inlineChoiceTriggerOption?.selection?.type === "choice"
+    ? inlineChoiceTriggerOption.selection.choices.map((choice) => ({
+      key: `${inlineChoiceTriggerOption.effectId}:${choice.id}`,
+      providerId: inlineChoiceTriggerOption.effectId,
+      actionId: choice.id,
+      providerLabel: inlineChoiceTriggerOption.label,
+      label: choice.label,
+      disabled: responseControlsDisabled || !canUseAction(room.currentAction, "trigger"),
+      onClick: () => { void onAction("trigger", { providerId: inlineChoiceTriggerOption.effectId, choice: choice.id }); },
+    }))
+    : [];
+  const consoleTriggerExtraControls: ConsoleActionExtrasProps["triggerOptions"] = triggerResponse
+    ? genericTriggerOptions.flatMap((option) => {
+      if (option.selection?.type === "target_cards" || option.selection?.type === "choice" && option.allowDecline === false) return [];
+      if (!option.selection) return [{
+        kind: "action" as const,
+        key: option.effectId,
+        label: option.label,
+        disabled: triggerControlsDisabled,
+        onClick: () => onAction("trigger", { providerId: option.effectId }),
+      }];
+      const active = responseProviderId === option.effectId;
+      return [{
+        kind: "selection" as const,
+        key: option.effectId,
+        label: stablePrecommitOwnerLabel(option.label),
+        active,
+        description: option.description,
+        disabled: triggerControlsDisabled,
+        providerId: option.effectId,
+        onClick: () => responseDraft.toggleGenericProviderDraft(option.effectId, genericTriggerOptions.map((candidate) => candidate.effectId), clearResponseCrossControllerDrafts),
+      }];
+    })
+    : [];
+  const consoleResponseExtraControls: ConsoleActionExtrasProps["responseOptions"] = canRespond && genericResponse && semanticResponseOptions.length > 0
+    ? genericResponseOptions.map((option) => {
+      if (option.selection) {
+        const active = responseProviderId === option.providerId;
+        return {
+          kind: "selection" as const,
+          key: option.providerId,
+          label: option.label,
+          active,
+          description: option.description,
+          disabled: physicalResponseControlsDisabled,
+          providerId: option.providerId,
+          onClick: () => responseDraft.toggleGenericProviderDraft(option.providerId, genericResponseOptions.map((candidate) => candidate.providerId), clearResponseCrossControllerDrafts),
+        };
+      }
+      return {
+        kind: "action" as const,
+        key: option.providerId,
+        label: option.label,
+        disabled: physicalResponseControlsDisabled,
+        busy,
+        onClick: () => { void responseDraft.submitResponseProvider(option); },
+      };
+    })
+    : [];
+  const consoleSerpentSpearControl: ConsoleActionExtrasProps["serpentSpear"] = consoleKind === "turn" && canFormSerpentAttack ? {
+    label: SERPENT_SPEAR_LABEL,
+    active: serpentMode,
+    title: serpentMode ? "Tap again to cancel this selection." : `Use ${SERPENT_SPEAR_LABEL}`,
+    disabled: busy || !ordinaryTurnSerpentAuthorized,
+    onClick: () => { if (!ordinaryTurnSerpentAuthorized) return; clearLocalPrecommitDrafts(); if (!serpentMode) setSerpentMode(true); },
+  } : null;
+  const consoleActionSlotControls: ConsoleActionSlotsProps = {
+    borrowedSwordCancel: borrowedSwordTargetSelectionActive && consoleDecision.localCancel.visible ? {
+      label: "Cancel",
+      disabled: busy || presentationBusy || !consoleDecision.localCancel.enabled,
+      onClick: cancelLocalTargetSelection,
+    } : null,
+    targetCardPickerClear: targetCardPickerInLocalDock && canClearTargetCardPickerSelection ? {
+      label: "Clear selection",
+      disabled: responseControlsDisabled || !consoleDecision.localCancel.enabled,
+      onClick: cancelTargetCardPicker,
+    } : null,
+    triggerTargetCancel: triggerResponse && triggerTargetMode && consoleDecision.localCancel.visible && localTargetSelection.canCancel && !triggerHasProviderCancelSurface ? {
+      label: "Cancel",
+      disabled: responseControlsDisabled || !consoleDecision.localCancel.enabled,
+      onClick: cancelLocalTargetSelection,
+    } : null,
+    activeSkillCancel: (activeSkillSelection || activeSkillTargetSelection) && activeSkillTargetMode && consoleDecision.localCancel.visible && localTargetSelection.canCancel ? {
+      label: "Cancel",
+      disabled: busy || !consoleDecision.localCancel.enabled,
+      onClick: cancelLocalTargetSelection,
+    } : null,
+    ordinaryTargetCancel: consoleKind === "turn" && normalTargetSelectionActive && !ordinaryPlayTargetSelection && consoleDecision.localCancel.visible && localTargetSelection.canCancel && !normalHasProviderCancelSurface ? {
+      label: "Cancel",
+      disabled: busy || presentationBusy && !normalTurnTargetActionAuthorized || !consoleDecision.localCancel.enabled,
+      onClick: cancelLocalTargetSelection,
+    } : null,
+    sharedDyingPeach: sharedDyingPeachAvailable && consolePrimaryId === "shared-dying-peach" ? {
+      sharedDyingPeach: true,
+      label: busy ? "Confirming…" : "Confirm",
+      disabled: !ordinaryPlayDraft.isCurrentScope() || busy || presentationBusy || !sharedDyingPeachSelectionComplete || !canUseAction(room.currentAction, "respond") || !consoleDecision.primary?.enabled,
+      onClick: () => { if (sharedDyingPeachOption) void responseDraft.submitResponseProvider(sharedDyingPeachOption); },
+    } : null,
+    rescuePeach: rescueDecisionReady && !canRespond && !sharedDyingPeachWindowActive && consolePrimaryId === "rescue" ? {
+      label: busy ? "Playing…" : "Peach",
+      disabled: !ordinaryPlayDraft.isCurrentScope() || busy || card?.kind !== "Peach" || !consoleDecision.primary?.enabled,
+      onClick: () => { if (ordinaryPlayDraft.isCurrentScope() && card?.kind === "Peach") void onAction("give_peach", { cardId: card.id }); setSelected(""); },
+    } : null,
+    firstAid: dyingFirstAidSelectionActive && consolePrimaryId === "first-aid" ? {
+      label: busy ? "Confirming…" : "Confirm",
+      disabled: !ordinaryPlayDraft.isCurrentScope() || busy || presentationBusy || !responseSelectionComplete || !canUseAction(room.currentAction, "respond") || !consoleDecision.primary?.enabled,
+      onClick: () => { void responseDraft.submitResponseProvider(); },
+    } : null,
+    borrowedSwordTarget: borrowedSwordTargetSelectionActive && consolePrimaryId === "borrowed-sword" ? {
+      label: busy ? "Confirming…" : "Confirm",
+      disabled: !ordinaryPlayDraft.isCurrentScope() || busy || presentationBusy || !localTargetSelection.canConfirm || !consoleDecision.primary?.enabled,
+      onClick: () => { void confirmBorrowedSwordTarget(); },
+    } : null,
+    targetCardPicker: targetCardPickerInLocalDock && consolePrimaryId === "target-card-picker" ? {
+      label: busy ? "Confirming…" : "Confirm",
+      disabled: responseControlsDisabled || !targetCardPickerSelectionComplete || !consoleDecision.primary?.enabled,
+      onClick: () => { void submitTargetCardPicker(targetCardPickerSelectedKeys); },
+    } : null,
+    triggerCards: triggerResponse && selectedTriggerOption?.selection?.type === "cards" && consolePrimaryId === "trigger-cards" ? {
+      label: "Confirm",
+      disabled: !ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !triggerSubmissionComplete || !consoleDecision.primary?.enabled,
+      onClick: () => ordinaryPlayDraft.isCurrentScope() && submitWithLocalTargetPreview(() => onAction("trigger", { providerId: selectedTriggerOption.effectId, ...(triggerSelectedCardIds.length === 1 ? { cardId: triggerSelectedCardIds[0] } : { cardIds: triggerSelectedCardIds }), ...(triggerTargetSelection ? { targetId: targetIds[0] } : {}) })),
+    } : null,
+    triggerTarget: triggerResponse && selectedTriggerOption?.selection?.type === "target" && triggerTargetSelection && consolePrimaryId === "trigger-target" ? {
+      label: "Confirm",
+      disabled: !ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !localTargetSelection.canConfirm || !consoleDecision.primary?.enabled,
+      onClick: () => ordinaryPlayDraft.isCurrentScope() && submitWithLocalTargetPreview(() => onAction("trigger", { providerId: selectedTriggerOption.effectId, targetIds })),
+    } : null,
+    activeSkill: (activeSkillSelection || activeSkillTargetSelection) && consolePrimaryId === "active-skill" ? {
+      label: "Confirm",
+      nextOperationCommitBlockReason: activeSkillCommitGate.allowed ? undefined : activeSkillCommitGate.reason,
+      disabled: busy || !ordinaryTurnActionAuthorized("trigger") || !activeSkillCommitGate.allowed || !activeSkillConfirmEnabled || !consoleDecision.primary?.enabled,
+      onClick: () => { void runNextOperationCommit("trigger", nextOperationCommitExpectation, () => activeSkillDraftController.confirm({ authorized: !busy && ordinaryTurnActionAuthorized("trigger") && activeSkillCommitGate.allowed && consoleDecision.primary?.enabled === true, ready: activeSkillConfirmEnabled, submit: (submission) => submitWithLocalTargetPreview(() => onAction("trigger", submission)) })); },
+    } : null,
+    response: canRespond && genericResponse && semanticResponseOptions.length > 0 && selectedResponseProvider && consolePrimaryId === "response" ? {
+      label: busy ? "Confirming…" : "Confirm",
+      disabled: !ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !responseSelectionComplete || !consoleDecision.primary?.enabled,
+      onClick: () => { void responseDraft.submitResponseProvider(); },
+    } : null,
+    discard: room.isMyTurn && room.phase === "discard" && consolePrimaryId === "discard" ? {
+      label: busy ? "Discarding…" : `Discard ${excessCards} selected`,
+      disabled: busy || discardSelected.length !== excessCards || !consoleDecision.primary?.enabled,
+      onClick: () => onAction("discard_cards", { cardIds: discardSelected }),
+    } : null,
+    ordinaryTurn: ordinaryTurnCardActionAuthorized && consoleKind === "turn" && consolePrimaryId === "turn" ? {
+      label: busy ? "Playing…" : turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play"),
+      nextOperationCommitBlockReason: turnActionCommitGate.allowed ? undefined : turnActionCommitGate.reason,
+      disabled: !ordinaryPlayDraft.isCurrentScope() || busy || !turnActionCommitGate.allowed || !canDeclareAttack && (serpentMode || selectedCanPlayAsAttack) || serpentMode && (serpentSelected.length !== 2 || !attackTargetsValid) || !serpentMode && (!card || selectedCardNeedsTarget && !selectedPlayTargetsValid || (["Dismantle", "Steal", "Duel", "Overindulgence", "RationsDepleted", "BorrowedSword"].includes(card.kind) && !target) || card?.kind === "BorrowedSword" && !borrowedSwordPlayTargetIds.includes(target) || !selectedCanPlayAsAttack && (card.kind === "Dodge" || card.kind === "Negation")) || !consoleDecision.primary?.enabled,
+      onClick: serpentMode ? playSerpentAttack : play,
+    } : null,
+    rescueDecline: rescueDecisionReady && !canRespond && consoleDecision.authoritativeDecline ? {
+      className: gameplayDeclineButtonClassName(busy ? "Skipping…" : "Skip"),
+      label: busy ? "Skipping…" : "Skip",
+      disabled: busy || !consoleDecision.authoritativeDecline.enabled,
+      onClick: () => { void onAction("skip_rescue"); setSelected(""); },
+    } : null,
+    triggerDecline: triggerResponse && triggerDeclineAction && (!targetCardPickerInModal || targetCardPickerInLocalDock) && consoleDecision.authoritativeDecline ? {
+      className: gameplayDeclineButtonClassName("Skip"),
+      label: "Skip",
+      disabled: responseControlsDisabled || !consoleDecision.authoritativeDecline.enabled,
+      onClick: () => onAction("decline_trigger"),
+    } : null,
+    responseDecline: canRespond && consoleDecision.authoritativeDecline ? {
+      className: gameplayDeclineButtonClassName(responseDeclineLabel),
+      label: responseDeclineLabel,
+      disabled: responseControlsDisabled || !responseDamageAction || !consoleDecision.authoritativeDecline.enabled,
+      onClick: () => responseDamageAction && onAction(responseDamageAction),
+    } : null,
+    endTurn: ordinaryTurnEndAuthorized && consoleKind === "turn" ? {
+      nextOperationCommitBlockReason: endTurnCommitGate.allowed ? undefined : endTurnCommitGate.reason,
+      endTurnBlockReason: busy ? "gameplay-request-busy"
+        : !canUseAction(room.currentAction, "end_turn") ? "end-turn-not-in-current-action-legal-actions"
+          : endTurnConfirmationAuthorizationReason ?? "ready",
+      disabled: busy || !ordinaryTurnActionAuthorized("end_turn") || !endTurnCommitGate.allowed || endTurnConfirmationSubmitting,
+      label: busy ? "Finishing…" : "End",
+      onClick: () => {
+        const latestGate = nextOperationGateReaderRef.current("end_turn", nextOperationCommitExpectation);
+        const reason = !latestGate.allowed ? latestGate.reason : endTurnConfirmationAuthorizationReason
+          ?? (!ordinaryTurnActionAuthorized("end_turn") ? "end-turn-not-in-authorized-turn" : null)
+          ?? (endTurnConfirmation.isSubmissionInFlight ? "submission-already-in-flight" : null);
+        if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-button-click", {
+          result: reason ? "blocked" : "confirmation-open-requested",
+          reason: reason ?? "authorized",
+          busy,
+          actionKind: room.currentAction?.kind ?? null,
+          actorMatchesViewer: room.currentAction?.actorId === room.meId,
+          actionRevisionPresent: Boolean(room.actionRevision),
+        });
+        if (!reason) endTurnConfirmation.open();
+      },
+    } : null,
+  };
+
   return <main className="game-shell" data-room-phase={room.phase} data-room-action-revision={room.actionRevision} data-current-action-actor-id={room.currentAction?.actorId ?? ""} data-presentation-kind={clientPresentation.stableKind} data-presentation-has-interaction={clientPresentation.hasInteraction ? "true" : "false"} data-presentation-local-control={clientPresentation.hasLocalControl ? "true" : "false"} data-presentation-transition={presentationTransition.kind}><header className="topbar"><Brand /><div className="room"><span className="live-dot" /> ROOM <b>{room.code}</b></div></header>
     <AutomaticNormalDrawController
       room={room}
@@ -11066,8 +8468,51 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
       }}
     />
     <section className="action-strip" aria-label="Turn and decision ownership"><div className="action-step"><small>TURN OWNER</small><b>{decisionPresentation.turnOwner}</b></div><span className="action-arrow">→</span><div className="action-step"><small>PHASE</small><b>{decisionPresentation.phaseLabel}</b></div><span className="action-arrow">→</span><div className="action-step acting"><small>{decisionPresentation.isDecision ? "DECISION OWNER" : "CURRENT TURN"}</small><b>{decisionPresentation.actionOwner}{decisionPresentation.isViewerRequiredActor ? " · YOU" : ""}</b></div></section>
-    <section className="play-table" data-seat-topology={room.players.length >= 5 ? "side-column" : "top-row"} data-public-stage-layout-scope={publicCardDisplayAction?.rootEventId ?? undefined} data-public-card-journey-ownership-ready={publicCardJourneyOwnershipReady ? "true" : "false"} data-public-card-owned-history-count={publicDisplayOwnedResponseHistory.length} style={mobileSeatRingLayoutStyle}>
-      <div className="interaction-safe-zone"><InteractionStage view={clientPresentation} transitionKind={presentationTransition.kind} resolvePlayerName={(playerId) => room.players.find((player) => player.id === playerId)?.name ?? null} inspectPlayer={opponentInspectionPresentation} inspectPlayerCount={room.players.length} judgementInFlight={judgementInFlight} equipmentArrivalPendingIds={pendingEquipmentArrivalCardIds} nestedCardDetailDismissRef={nestedInspectorCardDetailDismissRef} /><StageSystemCluster
+    <section
+      className="play-table"
+      data-seat-topology={room.players.length >= 5 ? "side-column" : "top-row"}
+      data-public-stage-layout-scope={publicCardDisplayAction?.rootEventId ?? undefined}
+      data-public-card-journey-ownership-ready={publicCardJourneyOwnershipReady ? "true" : "false"}
+      data-public-card-owned-history-count={publicDisplayOwnedResponseHistory.length}
+      data-pace-current-action-kind={paceJourneyDiagnostics.dom.currentActionKind}
+      data-pace-owner-motion={paceJourneyDiagnostics.dom.ownerMotion}
+      data-pace-owner-claim-present={paceJourneyDiagnostics.dom.ownerClaimPresent}
+      data-pace-pending-journey-count={paceJourneyDiagnostics.dom.pendingJourneyCount}
+      data-pace-pending-obligation-count={paceJourneyDiagnostics.dom.pendingObligationCount}
+      data-pace-owner-obligation-kinds={paceJourneyDiagnostics.dom.ownerObligationKinds}
+      data-pace-owner-current-scope={paceJourneyDiagnostics.dom.ownerCurrentScope}
+      data-pace-owner-root-match={paceJourneyDiagnostics.dom.ownerRootMatch}
+      data-pace-owner-event-match={paceJourneyDiagnostics.dom.ownerEventMatch}
+      data-pace-owner-claim-match={paceJourneyDiagnostics.dom.ownerClaimMatch}
+      data-pace-owner-generation-match={paceJourneyDiagnostics.dom.ownerGenerationMatch}
+      data-pace-owner-active-event-match={paceJourneyDiagnostics.dom.ownerActiveEventMatch}
+      data-pace-owner-queue-event-match={paceJourneyDiagnostics.dom.ownerQueueEventMatch}
+      data-pace-owner-cursor-event-match={paceJourneyDiagnostics.dom.ownerCursorEventMatch}
+      data-pace-owner-fresh={paceJourneyDiagnostics.dom.ownerFresh}
+      data-pace-owner-seen={paceJourneyDiagnostics.dom.ownerSeen}
+      data-pace-owner-retired={paceJourneyDiagnostics.dom.ownerRetired}
+      data-pace-owner-route-result={paceJourneyDiagnostics.dom.ownerRouteResult}
+      data-pace-target-preview-requested={paceJourneyDiagnostics.dom.targetPreviewRequested}
+      data-pace-inspector-requested={paceJourneyDiagnostics.dom.inspectorRequested}
+      data-pace-inspector-deferred={paceJourneyDiagnostics.dom.inspectorDeferred}
+      data-pace-inspector-mounted={paceJourneyDiagnostics.dom.inspectorMounted}
+      data-pace-expanded-opponent-requested={paceJourneyDiagnostics.dom.expandedOpponentRequested}
+      data-pace-group-preview-requested={paceJourneyDiagnostics.dom.groupPreviewRequested}
+      data-pace-target-card-picker-modal={paceJourneyDiagnostics.dom.targetCardPickerModal}
+      data-pace-foreground-priority={paceJourneyDiagnostics.dom.foregroundPriority}
+      data-pace-root-blocked={paceJourneyDiagnostics.dom.rootBlocked}
+      data-pace-root-block-reason={paceJourneyDiagnostics.dom.rootBlockReason}
+      data-pace-public-display-enabled={paceJourneyDiagnostics.dom.publicDisplayEnabled}
+      data-pace-event-read-pending={paceJourneyDiagnostics.dom.eventReadPending}
+      data-pace-journey-arrival-pending={paceJourneyDiagnostics.dom.journeyArrivalPending}
+      data-pace-last-park-result={paceJourneyDiagnostics.dom.lastParkResult}
+      data-pace-last-park-reason={paceJourneyDiagnostics.dom.lastParkReason}
+      data-pace-last-park-owner={paceJourneyDiagnostics.dom.lastParkOwner}
+      data-pace-last-park-retired={paceJourneyDiagnostics.dom.lastParkRetired}
+      data-pace-last-journey-report-accepted={paceJourneyDiagnostics.dom.lastJourneyReportAccepted}
+      style={mobileSeatRingLayoutStyle}
+    >
+      <div className="interaction-safe-zone"><InteractionStage view={clientPresentation} transitionKind={presentationTransition.kind} resolvePlayerName={(playerId) => room.players.find((player) => player.id === playerId)?.name ?? null} inspectPlayer={opponentInspectionPresentation} deferCentralInspector={publicForegroundArbitration.deferCentralInspector} inspectPlayerCount={room.players.length} judgementInFlight={judgementInFlight} equipmentArrivalPendingIds={pendingEquipmentArrivalCardIds} nestedCardDetailDismissRef={nestedInspectorCardDetailDismissRef} /><StageSystemCluster
         publicResponseTimerPending={seatCountdown?.kind === "response"}
         responseTimer={seatCountdown?.kind === "response"
           ? <Countdown key={seatCountdown.key} visibleAt={room.phase === "response" ? room.responseCountdownVisibleAt : 0} durationMs={seatCountdown.durationMs} deadline={seatCountdown.deadline} label={seatCountdown.label} responseTimer />
@@ -11080,7 +8525,17 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
           && <div key={effectNotice.eventId} className={`effect-notice${effectNotice.exiting ? " is-exiting" : ""}`} role="status" aria-live="polite" aria-atomic="true" data-effect-notice-event-id={effectNotice.eventId} data-diao-chan-beauty-root-event-id={effectNotice.beautyRootEventId} data-diao-chan-beauty-source-id={effectNotice.beautySourceId} data-diao-chan-beauty-proof-event-id={effectNotice.beautyProofEventId} data-diao-chan-beauty-phase={effectNotice.beautyPhase}><span>{effectNotice.heading}</span><b>{effectNotice.message}</b></div>}
       </div>
       {turnNotice && !borrowedSwordContinuationConsole && <div className="turn-notice" role="status"><span>TURN BEGINS</span><b>{turnNotice}</b></div>}
-      {privateDrawVisible && <div className="played-card-stage private-draw-stage" role="status" data-normal-draw-event-id={normalDrawStageEventIdValue}><div className="private-draw-content"><div className="private-draw-row" role="region" aria-label="Private drawn cards; scroll horizontally to view all" tabIndex={visiblePrivateDrawCards.length > 3 ? 0 : undefined}>{visiblePrivateDrawCards.map((drawn) => <CardFace card={drawn} key={drawn.id} />)}</div></div></div>}
+      {privateDrawVisible && <div className="played-card-stage private-draw-stage" role="status" data-normal-draw-event-id={normalDrawStageEventIdValue}
+        data-private-hand-arrival-stage={!normalDrawVisible && privateDrawArrivals.length > 0 ? "true" : undefined}
+        data-private-hand-arrival-room-code={!normalDrawVisible && privateDrawArrivals.length > 0 ? room.code : undefined}
+        data-private-hand-arrival-viewer-id={!normalDrawVisible && privateDrawArrivals.length > 0 ? room.meId : undefined}
+        data-private-hand-arrival-card-count={!normalDrawVisible && privateDrawArrivals.length > 0 ? privateDrawArrivals.length : undefined}>
+        <div className="private-draw-content"><div className="private-draw-row" role="region" aria-label="Private drawn cards; scroll horizontally to view all" tabIndex={visiblePrivateDrawCards.length > 3 ? 0 : undefined}>
+          {normalDrawVisible
+            ? visiblePrivateDrawCards.map((drawn) => <CardFace card={drawn} key={drawn.id} />)
+            : privateDrawArrivals.map((arrival) => <CardFace card={arrival.card} key={arrival.transferId} />)}
+        </div></div>
+      </div>}
       {privateDistribution && !presentationBusy && <PrivateCardDistributionDialog key={room.actionRevision} cards={privateDistribution.cards} players={room.players.filter((player) => privateDistribution.eligibleRecipientIds.includes(player.id) && player.alive)} disabled={busy} error={error} onSubmit={(assignments) => onAction("trigger", { providerId: "private_card_distribution", assignments })} />}
       {privateDeckReorder && <PrivateDeckReorderDialog key={room.actionRevision} cards={privateDeckReorder.cards} minTop={privateDeckReorder.minTop} maxTop={privateDeckReorder.maxTop} disabled={busy} error={error} onCardDetails={(card, trigger) => openCardDetails(card, "private-deck-reorder", trigger)} onSubmit={(topCardIds, bottomCardIds) => onAction("trigger", { providerId: "private_deck_reorder", topCardIds, bottomCardIds })} />}
       {activeJudgementRevealRoute && activeEvent?.type === "card" && <PublicJudgementOriginalReveal event={activeEvent} route={activeJudgementRevealRoute} />}
@@ -11232,7 +8687,7 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
         mode="actor-select"
         accessibilityLabel="End turn confirmation"
         data-end-turn-confirmation="true"
-        data-end-turn-confirmation-ready="true"
+        data-end-turn-confirmation-ready={endTurnCommitGate.allowed ? "true" : "false"}
         data-end-turn-confirmation-placement="fixed-foreground"
         data-end-turn-placement-reason="fixed-foreground"
       >
@@ -11245,7 +8700,7 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
               if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-cancel", { result: "cancelled", requestSent: false });
               closeEndTurnConfirmation(true);
             }}>Cancel</button>
-            <button type="button" className="primary end-turn-confirmation__confirm" disabled={busy || !ordinaryTurnActionAuthorized("end_turn") || endTurnConfirmationSubmitting} onPointerDown={() => {
+            <button type="button" className="primary end-turn-confirmation__confirm" data-next-operation-commit-block-reason={endTurnCommitGate.allowed ? undefined : endTurnCommitGate.reason} disabled={busy || !ordinaryTurnActionAuthorized("end_turn") || !endTurnCommitGate.allowed || endTurnConfirmationSubmitting} onPointerDown={() => {
               if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-confirmation-hit", {
                 control: "confirm-end", position: "fixed-foreground", busy,
               });
@@ -11324,7 +8779,7 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
             onInspect={(trigger) => toggleOpponentInspection(player.id, trigger)}
             onSwitchTestViewer={(playerId) => {
               setPrivateStealViewerSwitchPending(true);
-              setPrivateDrawPresentation({ playerId, cards: [], transferIds: [], normalDraw: null });
+              setPrivateDrawPresentation({ playerId, normalDraw: null });
               setHarvestDraft(null);
               setInspectOnlyHandCardId("");
               setSelected(""); setTargetIds([]); targetCardDraft.clearSelection();
@@ -11364,7 +8819,7 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
           resultReadRemainingMs: publicCardDisplayResultReadRemainingMs,
           responseHistoryOwnership: publicDisplayOwnedResponseHistory.map((response) => ({ eventId: response.eventId, cardIds: (response.cardFaces ?? [response.cardFace]).map((card) => card.id) })),
           onInspectCard: (card, trigger) => openCardDetails(card, "public-zone", trigger),
-          onJourneyEventParked: markPublicCardDisplayEventParked,
+          onJourneyEventParked: reportNextOperationJourneyArrival,
           onJourneyRevealCompleted: markPublicCardJourneyRevealCompleted,
           onJourneyOwnershipChange: reportPublicCardJourneyOwnership,
           onJourneySettled: (settlementEventId) => {
@@ -11416,75 +8871,61 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
     <LocalPlayerDock player={me} hero={localHero} selfTargetable={localDockSelfTargetable} selfTargetSelected={localDockSelfTargetSelected} onSelfTarget={() => { closeOpponentInspection(false); setTarget(room.meId); targetCardDraft.clearIndex(); }} isGroupPreview={groupScopePreview.affectedPlayerIds.includes(room.meId)} interactionRoles={projectInteractionSeatRoles(clientPresentation, room.meId)} onHeroInfo={openHeroDetails} onInfoCard={(card, trigger) => openCardDetails(card, "public-zone", trigger)} equipmentSelection={localEquipmentSelection} hiddenCardIds={judgementInFlight} equipmentArrivalPendingIds={pendingEquipmentArrivalCardIds} attackResponsePrompt={Boolean(rootAction?.action === "ATTACK" && rootActionCardFace && rootAction.targetId === room.meId && room.currentAction?.kind === "response" && room.currentAction.requirement === "dodge" && room.currentAction.actorId === room.meId && canUseAction(room.currentAction, "respond"))} preserveGuidanceHeight={Boolean(activeAttackHitSettlement || attackHitSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeGroupSettlement || clientPresentation.groupSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeBumperHarvestSettlement || clientPresentation.bumperHarvestSettlements.some((proof) => !processedEventIds.has(proof.eventId)))}
       heroSkillControl={
         <section className="hero-skills local-hero-skills" data-hero-id={localHero?.id ?? undefined} aria-label="Available hero skills">
-          {heroSkillButtons.map((skill) => skill.passive
-            ? <div key={skill.name} className="hero-skill-button hero-skill-passive" role="group" aria-label={`${skill.name}, passive skill`}>{skill.name}</div>
-            : <button type="button" key={skill.name} className={`hero-skill-button ${skill.active ? "active" : ""}`} aria-label={skill.name} aria-pressed={skill.active} data-precommit-owner={skill.retapToExit ? skill.name : undefined} title={skill.active && skill.retapToExit ? `${skill.description} Tap again to cancel this selection.` : skill.description} disabled={!skill.enabled || (busy && !(skill.name === "Deflection" && canActivateDaqiaoDeflectionDuringTimerStart)) || (presentationBusy && !responseDecisionReady && !skill.active && !(skill.name === "Deflection" && canActivateDaqiaoDeflection))} onClick={() => skill.onClick?.()}>
+          {heroSkillButtons.map((skill) => {
+            if (skill.passive) return <div key={skill.name} className="hero-skill-button hero-skill-passive" role="group" aria-label={`${skill.name}, passive skill`}>{skill.name}</div>;
+            const turnSkillPreparation = Boolean(skill.retapToExit && room.currentAction?.kind === "turn"
+              && ordinaryTurnActionAuthorized("trigger"));
+            const immediateSkillCommitBlocked = Boolean(!skill.retapToExit && room.currentAction?.kind === "turn"
+              && currentOperationPresentationPending);
+            return <button type="button" key={skill.name} className={`hero-skill-button ${skill.active ? "active" : ""}`} aria-label={skill.name} aria-pressed={skill.active} data-precommit-owner={skill.retapToExit ? skill.name : undefined} data-next-operation-commit-block-reason={immediateSkillCommitBlocked ? activeSkillCommitGate.reason : undefined} title={skill.active && skill.retapToExit ? `${skill.description} Tap again to cancel this selection.` : skill.description} disabled={!skill.enabled || (busy && !(skill.name === "Deflection" && canActivateDaqiaoDeflectionDuringTimerStart)) || (presentationBusy && !responseDecisionReady && !skill.active && !turnSkillPreparation && !(skill.name === "Deflection" && canActivateDaqiaoDeflection)) || immediateSkillCommitBlocked} onClick={() => skill.onClick?.()}>
               {me?.hero === "diao-chan" && skill.name === "Beauty Outshining the Moon"
-                  ? <>
-                    <span className="diao-chan-beauty-label diao-chan-beauty-label-wide">Beauty Outshining{"\n"}the Moon</span>
-                    <span className="diao-chan-beauty-label diao-chan-beauty-label-compact">Beauty{"\n"}Outshining the Moon</span>
-                  </>
-                  : skill.name}
-            </button>)}
+                ? <>
+                  <span className="diao-chan-beauty-label diao-chan-beauty-label-wide">Beauty Outshining{"\n"}the Moon</span>
+                  <span className="diao-chan-beauty-label diao-chan-beauty-label-compact">Beauty{"\n"}Outshining the Moon</span>
+                </>
+                : skill.name}
+            </button>;
+          })}
         </section>
       } guidance={
-        <div className="console-guidance" data-console-guidance="true">
-          <div className="console-guidance-row">
-            <div
-              className={`decision-status ${consoleDecision.controlsVisible ? "decision-status-active" : ""}`}
-              data-console-decision-kind={consoleDecision.kind}
-              data-console-coherent={consoleDecision.coherent ? "true" : "false"}
-              data-console-primary={consoleDecision.primary?.label ?? "none"}
-              data-console-primary-enabled={consoleDecision.primary?.enabled ? "true" : "false"}
-              data-console-selection-count={consoleDecision.selectionCount ?? undefined}
-              data-console-local-cancel={consoleDecision.localCancel.visible ? "true" : "false"}
-              data-console-authoritative-decline={consoleDecision.authoritativeDecline ? "true" : "false"}
-              data-console-negation-window={sharedNegationWindow ? "true" : "false"}
-              data-console-response-presentation-ready={responsePresentationReady ? "true" : "false"}
-              data-console-response-decision-ready={responseDecisionReady ? "true" : "false"}
-              data-console-presentation-busy={presentationBusy ? "true" : "false"}
-              data-console-presentation-busy-causes={JSON.stringify(presentationBusyCauses)}
-              data-console-ordinary-turn-play-authorized={ordinaryTurnPlayAuthorized ? "true" : "false"}
-              data-console-active-event-id={activeEventTimerEventId || undefined}
-              data-console-active-event-kind={activeEventTimerKind || undefined}
-              data-console-active-event-timer-mode={activeEventTimerEventId ? activeEquipmentJourneyClaimId ? "equipment-arrival" : "timed-reveal" : "idle"}
-              data-console-active-skill-selection-busy={activeSkillSelectionBusy ? "true" : "false"}
-              data-console-network-busy={busy ? "true" : "false"}
-              data-lust-local-selection={lustLocalSelectionActive ? "true" : undefined}
-              data-local-target-notice={activeLocalPlayTargetNotice ? activeLocalPlayTargetNotice.stale ? "stale" : "rejected" : undefined}
-              role="status"
-              aria-live="polite"
-              aria-atomic="true"
-            >
-              {!combinedChoiceTriggerOption && !borrowedSwordContinuationConsole && !lustLocalSelectionActive && !privateNegationAcknowledgement && !localWaitAlreadyPublic && !(publicActivityStatus.kind === "none" && !consoleIsDecisionActor) && !(consoleIsDecisionActor && room.currentAction?.kind === "trigger") && <small>
-                <VerifiedPlayerCopy message={consoleCopyPresentation.statusText} segments={consoleCopyPresentation.statusSegments} />
-              </small>}
-              {!combinedChoiceTriggerOption && <strong>
-                <VerifiedPlayerCopy
-                  message={consoleCopyPresentation.displayInstruction}
-                  segments={consoleCopyPresentation.instructionSegments}
-                />
-              </strong>}
-              {lustTargetOrder && <em className="lust-order-guidance" data-testid="lust-order-guidance">
-                <VerifiedPlayerCopy
-                  message={consoleCopyPresentation.lustCopy?.message ?? ""}
-                  segments={consoleCopyPresentation.lustCopy?.segments}
-                  playerClassNameForOrdinal={(ordinal) => ordinal === 1 ? "lust-second-actor" : undefined}
-                />
-              </em>}
-              {daqiaoDeflectionSelectionActive
-                ? <div className="deflection-selection-guidance" data-testid="deflection-selection-guidance" role="group" aria-label="Deflection selections">
-                  <span data-daqiao-selection="card">Discard card: {daqiaoDeflectionCardCount}/1 {daqiaoDeflectionCardCount === 1 ? "✓" : "— Select an eligible hand or equipment card"}</span>
-                  <span data-daqiao-selection="target">Transfer target: {daqiaoDeflectionTargetCount}/1 {daqiaoDeflectionTargetCount === 1 ? "✓" : "— Tap an eligible hero portrait"}</span>
-                  {daqiaoDeflectionCardCount === 1 && daqiaoDeflectionTargetCount === 1 && <strong>Ready to redirect Attack</strong>}
-                </div>
-                : !negationResponseGuidance && consoleDecision.selectionSummary && <em>{consoleDecision.selectionSummary}</em>}
-
-            </div>
-            <GameSystemMenu onLeave={onLeave} messages={gameMessages} messagesCollapsed={messagesCollapsed} onToggleMessages={() => setMessagesCollapsed((collapsed) => !collapsed)} />
-          </div>
-          {invalidResponseState && <p className="error" role="status">Waiting for the latest response state…</p>}
-        </div>
+        <ConsoleGuidance
+          decisionKind={consoleDecision.kind}
+          controlsVisible={consoleDecision.controlsVisible}
+          decisionCoherent={consoleDecision.coherent}
+          primaryLabel={consoleDecision.primary?.label ?? null}
+          primaryEnabled={Boolean(consoleDecision.primary?.enabled)}
+          selectionCount={consoleDecision.selectionCount}
+          localCancelVisible={consoleDecision.localCancel.visible}
+          authoritativeDeclineAvailable={Boolean(consoleDecision.authoritativeDecline)}
+          sharedNegationWindow={sharedNegationWindow}
+          responsePresentationReady={responsePresentationReady}
+          responseDecisionReady={responseDecisionReady}
+          presentationBusy={presentationBusy}
+          presentationBusyCauses={presentationBusyCauses}
+          ordinaryTurnPlayAuthorized={ordinaryTurnPlayAuthorized}
+          activeEventTimerEventId={activeEventTimerEventId}
+          activeEventTimerKind={activeEventTimerKind}
+          activeEquipmentJourneyClaimId={activeEquipmentJourneyClaimId}
+          activeSkillSelectionBusy={activeSkillSelectionBusy}
+          networkBusy={busy}
+          nextOperationCommitBlockReason={nextOperationCommitBlockReason ?? null}
+          pendingObligationCount={currentOperationPresentationPending ? currentTurnPacingGate.pendingObligationCount : undefined}
+          lustLocalSelectionActive={lustLocalSelectionActive}
+          localTargetNotice={activeLocalPlayTargetNotice ? activeLocalPlayTargetNotice.stale ? "stale" : "rejected" : undefined}
+          statusVisible={!combinedChoiceTriggerOption && !borrowedSwordContinuationConsole && !lustLocalSelectionActive && !privateNegationAcknowledgement && !localWaitAlreadyPublic && !(publicActivityStatus.kind === "none" && !consoleIsDecisionActor) && !(consoleIsDecisionActor && room.currentAction?.kind === "trigger")}
+          statusCopy={{ message: consoleCopyPresentation.statusText, segments: consoleCopyPresentation.statusSegments }}
+          instructionVisible={!combinedChoiceTriggerOption}
+          instructionCopy={{ message: consoleCopyPresentation.displayInstruction, segments: consoleCopyPresentation.instructionSegments }}
+          showLustOrder={Boolean(lustTargetOrder)}
+          lustCopy={consoleCopyPresentation.lustCopy ?? null}
+          daqiaoDeflectionSelectionActive={daqiaoDeflectionSelectionActive}
+          daqiaoDeflectionCardCount={daqiaoDeflectionCardCount}
+          daqiaoDeflectionTargetCount={daqiaoDeflectionTargetCount}
+          showSelectionSummary={Boolean(!negationResponseGuidance && consoleDecision.selectionSummary)}
+          selectionSummary={consoleDecision.selectionSummary ?? null}
+          systemMenu={<GameSystemMenu onLeave={onLeave} messages={gameMessages} messagesCollapsed={messagesCollapsed} onToggleMessages={() => setMessagesCollapsed((collapsed) => !collapsed)} />}
+          invalidResponse={invalidResponseState}
+        />
       }>
         <div className="local-hand-section" data-five-seat-phone-attack-mode={fiveSeatPhoneAttackMode ? "true" : undefined} data-raining-arrows-dodge-providers={rainingArrowsHasHandDodgeProvider ? "available" : undefined}>
           <div className="local-hand" data-card-origin-anchor={room.meId} aria-label="Your hand">{(() => {
@@ -11560,751 +9001,51 @@ export function GameRoom({ room, roomSessionStore: providedRoomSessionStore, pre
             const pendingPrivateCards = pendingPrivateHandCardIds(room.meId, room.myHand, privateHandEvents, {
               now: room.serverNow ?? Date.now(),
               seenTransferIds: readSeenPrivateHandTransfers(room.code, room.meId),
-              initialDealOnly: knownHandCards.current?.playerId !== room.meId,
+              initialDealOnly: knownHandCards.current?.baseline.playerId !== room.meId,
             });
-            const activePrivateCardIds = new Set([
-              ...pendingPrivateCards,
-              ...privateDrawCards.map((drawn) => drawn.id),
-              ...normalDrawPrivateCardIds(normalDrawPresentation, room.code, room.meId),
-            ]);
-            const handCardsInDock = room.myHand.filter((item) => !activePrivateCardIds.has(item.id));
+            const handCardsInDock = selectPrivateHandDockCards({
+              hand: room.myHand,
+              pendingCardIds: pendingPrivateCards,
+              genericReceipts: privateDrawArrivals,
+              normalDrawCardIds: normalDrawPrivateCardIds(normalDrawPresentation, room.code, room.meId, Date.now(), UI_TIMING.privateDraw),
+            });
             // The native scroll region needs keyboard focus; it has no custom selection role.
             // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
             return <div ref={handRailRef} onScroll={(event) => { handViewportSnapshotRef.current = captureHandViewportSnapshot(event.currentTarget, room.meId); }} className="local-hand-rail" data-hand-layout={handCardLayout.measured ? "measured" : "pending"} style={{ justifyContent: handCardsInDock.length === 1 ? "center" : "flex-start" }} data-hand-overflow={handOverflows ? "true" : "false"} tabIndex={handOverflows ? 0 : undefined} role="region" aria-label={handOverflows ? "Hand cards — scroll horizontally to browse" : "Hand cards"}>{handCardsInDock.map((item, index) => renderHandCard(item, index))}</div>;
           })()}</div>
         </div>
       <div className="turn-controls" data-console-surface="local-operation" data-ordinary-play-target-selection={ordinaryPlayTargetSelection ? "true" : undefined} data-skip-visible={consoleDecline?.label === "Skip" ? "true" : undefined} aria-label="Local operation console">
-        <div data-action-extras="true">
-          {triggerResponse && responseDecisionReady && inlineChoiceTriggerOption?.selection?.type === "choice" && inlineChoiceTriggerOption.selection.choices.map((choice) => <button type="button" key={`${inlineChoiceTriggerOption.effectId}:${choice.id}`} className="serpent-control" data-trigger-choice-provider={inlineChoiceTriggerOption.effectId} data-trigger-choice-action={choice.id} aria-label={`${inlineChoiceTriggerOption.label}: ${choice.label}`} disabled={responseControlsDisabled || !canUseAction(room.currentAction, "trigger")} onClick={() => void onAction("trigger", { providerId: inlineChoiceTriggerOption.effectId, choice: choice.id })}>{choice.label}</button>)}
-          {triggerResponse && genericTriggerOptions.map((option) => {
-            if (option.selection?.type === "target_cards" || option.selection?.type === "choice" && option.allowDecline === false) return null;
-            if (!option.selection) return <button key={option.effectId} className="serpent-control" disabled={triggerControlsDisabled} onClick={() => onAction("trigger", { providerId: option.effectId })}>{`Use ${option.label}`}</button>;
-            const active = responseProviderId === option.effectId;
-            const label = stablePrecommitOwnerLabel(option.label);
-            return <button key={option.effectId} className={`serpent-control ${active ? "active" : ""}`} aria-label={label} aria-pressed={active} title={active ? "Tap again to cancel this selection." : option.description} data-precommit-provider={option.effectId} disabled={triggerControlsDisabled} onClick={() => responseDraft.toggleGenericProviderDraft(option.effectId, genericTriggerOptions.map((candidate) => candidate.effectId), clearResponseCrossControllerDrafts)}>{label}</button>;
-          })}
-          {canRespond && genericResponse && semanticResponseOptions.length > 0 && genericResponseOptions.map((option) => {
-            if (option.selection) {
-              const active = responseProviderId === option.providerId;
-              return <button key={option.providerId} className={`serpent-control ${active ? "active" : ""}`} aria-label={option.label} aria-pressed={active} title={active ? "Tap again to cancel this selection." : option.description} data-precommit-provider={option.providerId} disabled={physicalResponseControlsDisabled} onClick={() => responseDraft.toggleGenericProviderDraft(option.providerId, genericResponseOptions.map((candidate) => candidate.providerId), clearResponseCrossControllerDrafts)}>{option.label}</button>;
-            }
-            return <button key={option.providerId} className="serpent-control" disabled={physicalResponseControlsDisabled} onClick={() => void responseDraft.submitResponseProvider(option)}>{busy ? "Resolving…" : option.label}</button>;
-          })}
-          {consoleKind === "turn" && canFormSerpentAttack && <button className={`serpent-control ${serpentMode ? "active" : ""}`} data-serpent-spear-control="true" data-precommit-owner="serpent_spear_attack" aria-label={SERPENT_SPEAR_LABEL} title={serpentMode ? "Tap again to cancel this selection." : `Use ${SERPENT_SPEAR_LABEL}`} aria-pressed={serpentMode} disabled={busy || !ordinaryTurnSerpentAuthorized} onClick={() => { if (!ordinaryTurnSerpentAuthorized) return; clearLocalPrecommitDrafts(); if (!serpentMode) setSerpentMode(true); }}>{SERPENT_SPEAR_LABEL}</button>}
-        </div>
-        <div data-action-slots="true">
-          <div data-action-slot="cancel">
-            {borrowedSwordTargetSelectionActive && consoleDecision.localCancel.visible && <button className="end local-target-cancel" disabled={busy || presentationBusy || !consoleDecision.localCancel.enabled} onClick={cancelLocalTargetSelection}>Cancel</button>}
-            {targetCardPickerInLocalDock && canClearTargetCardPickerSelection && <button className="end local-target-cancel" disabled={responseControlsDisabled || !consoleDecision.localCancel.enabled} onClick={cancelTargetCardPicker}>Clear selection</button>}
-            {triggerResponse && triggerTargetMode && consoleDecision.localCancel.visible && localTargetSelection.canCancel && !triggerHasProviderCancelSurface && <button className="end local-target-cancel" disabled={responseControlsDisabled || !consoleDecision.localCancel.enabled} onClick={cancelLocalTargetSelection}>Cancel</button>}
-            {(activeSkillSelection || activeSkillTargetSelection) && activeSkillTargetMode && consoleDecision.localCancel.visible && localTargetSelection.canCancel && <button className="end local-target-cancel" disabled={busy || !consoleDecision.localCancel.enabled} onClick={cancelLocalTargetSelection}>Cancel</button>}
-            {consoleKind === "turn" && normalTargetSelectionActive && !ordinaryPlayTargetSelection && consoleDecision.localCancel.visible && localTargetSelection.canCancel && !normalHasProviderCancelSurface && <button className="end local-target-cancel" disabled={busy || presentationBusy && !normalTurnTargetActionAuthorized || !consoleDecision.localCancel.enabled} onClick={cancelLocalTargetSelection}>Cancel</button>}
-          </div>
-          <div data-action-slot="primary">
-            {sharedDyingPeachAvailable && consolePrimaryId === "shared-dying-peach" && <button className="primary" data-shared-dying-peach-confirm="true" disabled={!ordinaryPlayDraft.isCurrentScope() || busy || presentationBusy || !sharedDyingPeachSelectionComplete || !canUseAction(room.currentAction, "respond") || !consoleDecision.primary?.enabled} onClick={() => { if (sharedDyingPeachOption) void responseDraft.submitResponseProvider(sharedDyingPeachOption); }}>{busy ? "Confirming…" : "Confirm"}</button>}
-            {rescueDecisionReady && !canRespond && !sharedDyingPeachWindowActive && consolePrimaryId === "rescue" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || busy || card?.kind !== "Peach" || !consoleDecision.primary?.enabled} onClick={() => { if (ordinaryPlayDraft.isCurrentScope() && card?.kind === "Peach") void onAction("give_peach", { cardId: card.id }); setSelected(""); }}>{busy ? "Playing…" : "Peach"}</button>}
-            {dyingFirstAidSelectionActive && consolePrimaryId === "first-aid" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || busy || presentationBusy || !responseSelectionComplete || !canUseAction(room.currentAction, "respond") || !consoleDecision.primary?.enabled} onClick={() => void responseDraft.submitResponseProvider()}>{busy ? "Confirming…" : "Confirm"}</button>}
-            {borrowedSwordTargetSelectionActive && consolePrimaryId === "borrowed-sword" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || busy || presentationBusy || !localTargetSelection.canConfirm || !consoleDecision.primary?.enabled} onClick={() => void confirmBorrowedSwordTarget()}>{busy ? "Confirming…" : "Confirm"}</button>}
-            {targetCardPickerInLocalDock && consolePrimaryId === "target-card-picker" && <button className="primary" disabled={responseControlsDisabled || !targetCardPickerSelectionComplete || !consoleDecision.primary?.enabled} onClick={() => void submitTargetCardPicker(targetCardPickerSelectedKeys)}>{busy ? "Confirming…" : "Confirm"}</button>}
-            {triggerResponse && selectedTriggerOption?.selection?.type === "cards" && consolePrimaryId === "trigger-cards" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !triggerSubmissionComplete || !consoleDecision.primary?.enabled} onClick={() => ordinaryPlayDraft.isCurrentScope() && submitWithLocalTargetPreview(() => onAction("trigger", { providerId: selectedTriggerOption.effectId, ...(triggerSelectedCardIds.length === 1 ? { cardId: triggerSelectedCardIds[0] } : { cardIds: triggerSelectedCardIds }), ...(triggerTargetSelection ? { targetId: targetIds[0] } : {}) }))}>Confirm</button>}
-            {triggerResponse && selectedTriggerOption?.selection?.type === "target" && triggerTargetSelection && consolePrimaryId === "trigger-target" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !localTargetSelection.canConfirm || !consoleDecision.primary?.enabled} onClick={() => ordinaryPlayDraft.isCurrentScope() && submitWithLocalTargetPreview(() => onAction("trigger", { providerId: selectedTriggerOption.effectId, targetIds }))}>Confirm</button>}
-            {(activeSkillSelection || activeSkillTargetSelection) && consolePrimaryId === "active-skill" && <button className="primary" disabled={busy || !ordinaryTurnActionAuthorized("trigger") || !activeSkillConfirmEnabled || !consoleDecision.primary?.enabled} onClick={() => void activeSkillDraftController.confirm({ authorized: !busy && ordinaryTurnActionAuthorized("trigger") && consoleDecision.primary?.enabled === true, ready: activeSkillConfirmEnabled, submit: (submission) => submitWithLocalTargetPreview(() => onAction("trigger", submission)) })}>Confirm</button>}
-            {canRespond && genericResponse && semanticResponseOptions.length > 0 && selectedResponseProvider && consolePrimaryId === "response" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || responseControlsDisabled || !responseSelectionComplete || !consoleDecision.primary?.enabled} onClick={() => void responseDraft.submitResponseProvider()}>{busy ? "Confirming…" : "Confirm"}</button>}
-            {room.isMyTurn && room.phase === "discard" && consolePrimaryId === "discard" && <button className="primary" disabled={busy || discardSelected.length !== excessCards || !consoleDecision.primary?.enabled} onClick={() => onAction("discard_cards", { cardIds: discardSelected })}>{busy ? "Discarding…" : `Discard ${excessCards} selected`}</button>}
-            {ordinaryTurnCardActionAuthorized && consoleKind === "turn" && consolePrimaryId === "turn" && <button className="primary" disabled={!ordinaryPlayDraft.isCurrentScope() || busy || !canDeclareAttack && (serpentMode || selectedCanPlayAsAttack) || serpentMode && (serpentSelected.length !== 2 || !attackTargetsValid) || !serpentMode && (!card || selectedCardNeedsTarget && !selectedPlayTargetsValid || (["Dismantle", "Steal", "Duel", "Overindulgence", "RationsDepleted", "BorrowedSword"].includes(card.kind) && !target) || card?.kind === "BorrowedSword" && !borrowedSwordPlayTargetIds.includes(target) || !selectedCanPlayAsAttack && (card.kind === "Dodge" || card.kind === "Negation")) || !consoleDecision.primary?.enabled} onClick={serpentMode ? playSerpentAttack : play}>{busy ? "Playing…" : turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play")}</button>}
-          </div>
-          <div data-action-slot="decline">
-            {rescueDecisionReady && !canRespond && consoleDecision.authoritativeDecline && <button className={gameplayDeclineButtonClassName(busy ? "Skipping…" : "Skip")} disabled={busy || !consoleDecision.authoritativeDecline.enabled} onClick={() => { void onAction("skip_rescue"); setSelected(""); }}>{busy ? "Skipping…" : "Skip"}</button>}
-            {triggerResponse && triggerDeclineAction && (!targetCardPickerInModal || targetCardPickerInLocalDock) && consoleDecision.authoritativeDecline && <button className={gameplayDeclineButtonClassName("Skip")} disabled={responseControlsDisabled || !consoleDecision.authoritativeDecline.enabled} onClick={() => onAction("decline_trigger")}>Skip</button>}
-            {canRespond && consoleDecision.authoritativeDecline && <button className={gameplayDeclineButtonClassName(responseDeclineLabel)} disabled={responseControlsDisabled || !responseDamageAction || !consoleDecision.authoritativeDecline.enabled} onClick={() => responseDamageAction && onAction(responseDamageAction)}>{responseDeclineLabel}</button>}
-            {ordinaryTurnEndAuthorized && consoleKind === "turn" && <button ref={endTurnConfirmationButtonRef} className="end"
-              data-end-turn-block-reason={busy ? "gameplay-request-busy"
-                : !canUseAction(room.currentAction, "end_turn") ? "end-turn-not-in-current-action-legal-actions"
-                  : endTurnConfirmationAuthorizationReason ?? "ready"}
-              disabled={busy || !ordinaryTurnActionAuthorized("end_turn") || endTurnConfirmationSubmitting}
-              onClick={() => {
-                const reason = endTurnConfirmationAuthorizationReason
-                  ?? (!ordinaryTurnActionAuthorized("end_turn") ? "end-turn-not-in-authorized-turn" : null)
-                  ?? (endTurnConfirmation.isSubmissionInFlight ? "submission-already-in-flight" : null);
-                if (isAttackDodgeUxTraceActive()) recordAttackDodgeUxTrace("end-turn-button-click", {
-                  result: reason ? "blocked" : "confirmation-open-requested",
-                  reason: reason ?? "authorized",
-                  busy,
-                  actionKind: room.currentAction?.kind ?? null,
-                  actorMatchesViewer: room.currentAction?.actorId === room.meId,
-                  actionRevisionPresent: Boolean(room.actionRevision),
-                });
-                if (!reason) endTurnConfirmation.open();
-              }}>{busy ? "Finishing…" : "End"}</button>}
-          </div>
-        </div>
+        <ConsoleActionExtras
+          inlineChoices={consoleInlineChoiceControls}
+          triggerOptions={consoleTriggerExtraControls}
+          responseOptions={consoleResponseExtraControls}
+          serpentSpear={consoleSerpentSpearControl}
+        />
+        <ConsoleActionSlots
+          borrowedSwordCancel={consoleActionSlotControls.borrowedSwordCancel}
+          targetCardPickerClear={consoleActionSlotControls.targetCardPickerClear}
+          triggerTargetCancel={consoleActionSlotControls.triggerTargetCancel}
+          activeSkillCancel={consoleActionSlotControls.activeSkillCancel}
+          ordinaryTargetCancel={consoleActionSlotControls.ordinaryTargetCancel}
+          sharedDyingPeach={consoleActionSlotControls.sharedDyingPeach}
+          rescuePeach={consoleActionSlotControls.rescuePeach}
+          firstAid={consoleActionSlotControls.firstAid}
+          borrowedSwordTarget={consoleActionSlotControls.borrowedSwordTarget}
+          targetCardPicker={consoleActionSlotControls.targetCardPicker}
+          triggerCards={consoleActionSlotControls.triggerCards}
+          triggerTarget={consoleActionSlotControls.triggerTarget}
+          activeSkill={consoleActionSlotControls.activeSkill}
+          response={consoleActionSlotControls.response}
+          discard={consoleActionSlotControls.discard}
+          ordinaryTurn={consoleActionSlotControls.ordinaryTurn}
+          rescueDecline={consoleActionSlotControls.rescueDecline}
+          triggerDecline={consoleActionSlotControls.triggerDecline}
+          responseDecline={consoleActionSlotControls.responseDecline}
+          endTurnRef={endTurnConfirmationButtonRef}
+          endTurn={consoleActionSlotControls.endTurn}
+        />
       </div>
       </LocalPlayerDock>
     </footer>
   </main>;
-}
-
-
-
-
-type TablePoint = { x: number; y: number };
-
-function centerRelativeToTable(table: HTMLElement, element: HTMLElement): TablePoint {
-  const tableRect = table.getBoundingClientRect();
-  const rect = element.getBoundingClientRect();
-  return { x: rect.left + rect.width / 2 - tableRect.left, y: rect.top + rect.height / 2 - tableRect.top };
-}
-
-function measurePublicJudgementSafeCentre(table: HTMLElement, reveal: HTMLElement): boolean {
-  const face = reveal.querySelector<HTMLElement>(".played-card");
-  if (!face || face.offsetWidth <= 0 || face.offsetHeight <= 0) {
-    reveal.dataset.publicRevealGeometrySafe = "false";
-    return false;
-  }
-  const safe = stationaryBattlefieldCardRect({ width: face.offsetWidth, height: face.offsetHeight });
-  if (!safe) {
-    reveal.dataset.publicRevealGeometrySafe = "false";
-    return false;
-  }
-  const tableRect = table.getBoundingClientRect();
-  const x = safe.left + safe.width / 2 - tableRect.left;
-  const y = safe.top + safe.height / 2 - tableRect.top;
-  reveal.style.setProperty("--judgement-center-x", `${x}px`);
-  reveal.style.setProperty("--judgement-center-y", `${y}px`);
-  reveal.style.setProperty("--public-reveal-x", `${x}px`);
-  reveal.style.setProperty("--public-reveal-y", `${y}px`);
-  reveal.dataset.publicRevealPositioned = "true";
-  reveal.dataset.publicRevealGeometrySafe = "true";
-  return true;
-}
-
-function observePublicJudgementSafeCentre(table: HTMLElement, reveal: HTMLElement): () => void {
-  let scheduledFrame = 0;
-  const observedGeometry = new Set<HTMLElement>();
-  const geometrySelector = [
-    "[data-public-card-announcement='true']", ".opponent-player-card[data-player-anchor]", ".player-square",
-    ".player-board-status", ".visible-countdown", ".stage-system-cluster", ".public-activity-chip",
-    ".opponent-inspection-floating-shell", ".card-details-panel", ".hero-details-panel",
-    ".interaction-stage-dying", ".dying-handoff-compact", ".card-pool-target-stage", ".battlefield-choice-stage",
-    ".local-player-dock", ".local-hand-rail", ".local-hand", ".console-guidance",
-  ].join(", ");
-  const measure = () => {
-    scheduledFrame = 0;
-    measurePublicJudgementSafeCentre(table, reveal);
-  };
-  function scheduleMeasure() {
-    if (!scheduledFrame) scheduledFrame = window.requestAnimationFrame(measure);
-  }
-  const resizeObserver = new ResizeObserver(() => {
-    measurePublicJudgementSafeCentre(table, reveal);
-    scheduleMeasure();
-  });
-  const syncObservedGeometry = () => {
-    const current = new Set(Array.from(table.querySelectorAll<HTMLElement>(geometrySelector)));
-    for (const element of observedGeometry) {
-      if (!current.has(element)) resizeObserver.unobserve(element);
-    }
-    for (const element of current) {
-      if (!observedGeometry.has(element)) resizeObserver.observe(element);
-    }
-    observedGeometry.clear();
-    for (const element of current) observedGeometry.add(element);
-  };
-  const mutationObserver = new MutationObserver((mutations) => {
-    if (mutations.every((mutation) => mutation.target === reveal || reveal.contains(mutation.target))) return;
-    syncObservedGeometry();
-    measurePublicJudgementSafeCentre(table, reveal);
-    scheduleMeasure();
-  });
-  mutationObserver.observe(table, {
-    childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: ["data-public-card-announcement-positioned", "data-public-card-announcement-fixed-upper", "class", "style", "data-side-column", "data-side-row", "data-player-anchor"],
-  });
-  resizeObserver.observe(table);
-  resizeObserver.observe(reveal);
-  const face = reveal.querySelector<HTMLElement>(".played-card");
-  if (face) resizeObserver.observe(face);
-  syncObservedGeometry();
-  scheduleMeasure();
-  window.addEventListener("resize", scheduleMeasure);
-  window.visualViewport?.addEventListener("resize", scheduleMeasure);
-  window.visualViewport?.addEventListener("scroll", scheduleMeasure);
-  return () => {
-    mutationObserver.disconnect();
-    resizeObserver.disconnect();
-    window.removeEventListener("resize", scheduleMeasure);
-    window.visualViewport?.removeEventListener("resize", scheduleMeasure);
-    window.visualViewport?.removeEventListener("scroll", scheduleMeasure);
-    if (scheduledFrame) window.cancelAnimationFrame(scheduledFrame);
-  };
-}
-
-function findAnchor(root: ParentNode, attribute: string, value: string): HTMLElement | null {
-  const dataKey = attribute.slice(5).replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
-  return Array.from(root.querySelectorAll<HTMLElement>(`[${attribute}]`)).find((element) => element.dataset[dataKey] === value) ?? null;
-}
-
-function findEquipmentSlotAnchor(root: ParentNode, ownerId: string, slot: string): HTMLElement | null {
-  return Array.from(root.querySelectorAll<HTMLElement>("[data-player-equipment-slot-owner][data-slot]"))
-    .find((element) => element.dataset.playerEquipmentSlotOwner === ownerId && element.dataset.slot === slot) ?? null;
-}
-
-function JudgementCardFace({ card }: { card: Card }) {
-  return <CardFace card={card} settlementCardId={card.id} />;
-}
-
-function PublicJudgementOriginalReveal({ event, route }: {
-  event: Extract<GameEvent, { type: "card" }>;
-  route: PublicJudgementRevealRoute;
-}) {
-  const revealRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const reveal = revealRef.current;
-    const table = reveal?.closest<HTMLElement>(".play-table");
-    if (!reveal || !table) return;
-    return observePublicJudgementSafeCentre(table, reveal);
-  }, [event.card.id, event.id, route.claimId]);
-  if (event.id !== route.eventId || event.card.id !== route.physicalCardId) return null;
-  return <div className="table-resolution-layer public-judgement-reveal-layer" role="status" aria-label="Public Judgement card revealed">
-    <div ref={revealRef} className="active-table-reveal public-judgement-original-reveal" key={route.claimId}
-      data-public-card-owner={route.claimedBy}
-      data-public-judgement-reveal-event-id={route.eventId}
-      data-public-judgement-reveal-card-id={route.physicalCardId}
-      data-public-judgement-reveal-sequence={route.publicSequence}>
-      <div><JudgementCardFace card={event.card} /></div>
-    </div>
-  </div>;
-}
-
-function PublicJudgementCardTransition({ event, card, route, players, myTableIndex, skipCentralRevealAfterPriorRead, onPresented }: {
-  event: GameEvent;
-  card: Card;
-  route: Extract<PublicPresentationRoute, { kind: "zone-transition" }>;
-  players: Player[];
-  myTableIndex: number;
-  skipCentralRevealAfterPriorRead: boolean;
-  onPresented: (route: Extract<PublicPresentationRoute, { kind: "zone-transition" }>) => void;
-}) {
-  const revealRef = useRef<HTMLDivElement>(null);
-  const silentlyRetiredClaimId = useRef<string | null>(null);
-  const arrivingInJudgement = route.destination === "JUDGEMENT";
-  const alreadyShownFromDeck = publicJudgementTransitionUsesExistingRevealOwner(route);
-  const alreadyShownFromPriorOwner = skipCentralRevealAfterPriorRead;
-  const sourceOwnerId = route.from?.ownerId ?? "";
-  useEffect(() => {
-    if (!alreadyShownFromPriorOwner || event.id !== route.eventId || silentlyRetiredClaimId.current === route.claimId) return;
-    let retired = false;
-    const shell = document.querySelector<HTMLElement>(".game-shell");
-    const table = shell?.querySelector<HTMLElement>(".play-table");
-    const destination = () => shell ? findAnchor(shell, "data-judgement-id", card.id) : null;
-    const retireWhenAttached = () => {
-      if (retired) return;
-      const anchor = destination();
-      const rect = anchor?.getBoundingClientRect();
-      const owner = anchor?.closest<HTMLElement>("[data-player-anchor]");
-      const style = anchor ? window.getComputedStyle(anchor) : null;
-      if (!anchor || !rect || rect.width <= 0 || rect.height <= 0 || style?.display === "none"
-        || style?.visibility === "hidden" || owner?.dataset.playerAnchor !== route.ownerId) return;
-      retired = true;
-      silentlyRetiredClaimId.current = route.claimId;
-      onPresented(route);
-    };
-    retireWhenAttached();
-    if (retired) return;
-    const mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(retireWhenAttached);
-    const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(retireWhenAttached);
-    mutationObserver?.observe(shell ?? document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden"] });
-    if (table) resizeObserver?.observe(table);
-    const currentDestination = destination();
-    if (currentDestination) resizeObserver?.observe(currentDestination);
-    window.addEventListener("resize", retireWhenAttached);
-    return () => {
-      mutationObserver?.disconnect();
-      resizeObserver?.disconnect();
-      window.removeEventListener("resize", retireWhenAttached);
-    };
-  }, [alreadyShownFromPriorOwner, card.id, event.id, onPresented, route]);
-  useLayoutEffect(() => {
-    const reveal = revealRef.current;
-    const table = reveal?.closest<HTMLElement>(".play-table");
-    const shell = table?.closest<HTMLElement>(".game-shell");
-    if (!reveal || !table || !shell) return;
-    const localPlayerId = players[myTableIndex]?.id;
-    const source = route.from?.zone === "DECK"
-      ? findAnchor(shell, "data-draw-anchor", "true")
-      : route.from?.zone === "JUDGEMENT"
-        ? findAnchor(shell, "data-judgement-id", card.id) ?? (sourceOwnerId ? findAnchor(shell, "data-player-anchor", sourceOwnerId) : null)
-        : sourceOwnerId === localPlayerId
-          ? findAnchor(shell, "data-card-origin-anchor", sourceOwnerId) ?? findAnchor(shell, "data-player-anchor", sourceOwnerId)
-          : sourceOwnerId ? findAnchor(shell, "data-player-anchor", sourceOwnerId) : null;
-    const destination = arrivingInJudgement
-      ? findAnchor(shell, "data-judgement-id", card.id)
-      : findAnchor(shell, "data-discard-anchor", "true");
-    const face = reveal.querySelector<HTMLElement>(".played-card");
-    if (!face) return;
-    const measure = () => {
-      const origin = source ? centerRelativeToTable(table, source) : { x: table.clientWidth / 2, y: table.clientHeight / 2 };
-      reveal.style.setProperty("--origin-x", origin.x + "px");
-      reveal.style.setProperty("--origin-y", origin.y + "px");
-      const point = destination ? centerRelativeToTable(table, destination) : { x: table.clientWidth / 2, y: table.clientHeight / 2 };
-      if (arrivingInJudgement) {
-        reveal.style.setProperty("--judgement-x", point.x + "px");
-        reveal.style.setProperty("--judgement-y", point.y + "px");
-        if (destination) {
-          const rect = destination.getBoundingClientRect();
-          reveal.style.setProperty("--judgement-scale-x", String(rect.width / face.offsetWidth));
-          reveal.style.setProperty("--judgement-scale-y", String(rect.height / face.offsetHeight));
-        }
-      } else {
-        reveal.style.setProperty("--discard-x", point.x + "px");
-        reveal.style.setProperty("--discard-y", point.y + "px");
-      }
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(table);
-    if (source) observer.observe(source);
-    if (destination) observer.observe(destination);
-    const stopSafeCentreObservation = arrivingInJudgement
-      ? observePublicJudgementSafeCentre(table, reveal)
-      : () => {};
-    return () => {
-      observer.disconnect();
-      stopSafeCentreObservation();
-    };
-  }, [arrivingInJudgement, card.id, myTableIndex, players, route.destination, route.from, sourceOwnerId]);
-
-  useEffect(() => {
-    if (!(alreadyShownFromDeck || alreadyShownFromPriorOwner) || event.id !== route.eventId || silentlyRetiredClaimId.current === route.claimId) return;
-    if (alreadyShownFromPriorOwner) return;
-    silentlyRetiredClaimId.current = route.claimId;
-    onPresented(route);
-  }, [alreadyShownFromDeck, alreadyShownFromPriorOwner, event.id, onPresented, route]);
-
-  if (alreadyShownFromDeck || alreadyShownFromPriorOwner) return null;
-
-  const expectedAnimation = arrivingInJudgement ? "judgementCardToZone" : "revealedCardsToDiscard";
-  const isPublicJudgementDiscard = route.from?.zone === "JUDGEMENT" && route.destination === "DISCARD";
-  return <div className="table-resolution-layer public-zone-transition-layer" role="status">
-    <div ref={revealRef} className={`active-table-reveal ${arrivingInJudgement ? "judgement-flight" : "direct-discard"}${isPublicJudgementDiscard ? " public-discard-neutral" : ""}`}
-      data-settlement-event-id={event.id} data-public-zone-transition-event-id={route.eventId}
-      data-public-zone-transition-card-id={route.physicalCardId} data-public-zone-transition-destination={route.destination}
-      data-public-reveal-positioned="false" data-public-reveal-geometry-safe="false"
-      key={route.claimId} onAnimationEnd={(animation) => {
-        if (animation.target !== animation.currentTarget || animation.animationName !== expectedAnimation) return;
-        onPresented(route);
-      }}><div><JudgementCardFace card={card} /></div></div>
-  </div>;
-}
-
-function publicResultNominalCenter(table: HTMLElement) {
-  const coordinates = publicStageCoordinateSpaceForTable(table);
-  const lane = coordinates ? fixedPublicStationaryLane(table, coordinates) : null;
-  return lane ? { centerX: lane.centerX, centerY: lane.centerY } : null;
-}
-
-function PublicDiscardCardTransition({ event, route, players, myTableIndex, onPresented }: {
-  event: GameEvent;
-  route: PublicDiscardTransitionRoute;
-  players: Player[];
-  myTableIndex: number;
-  onPresented: (route: PublicDiscardTransitionRoute) => void;
-}) {
-  const items = useMemo(() => {
-    const cardsById = new Map(eventCards(event).map((card) => [card.id, card]));
-    return route.transitions.flatMap((transition) => {
-      const card = cardsById.get(transition.physicalCardId);
-      return card ? [{ transition, card }] : [];
-    });
-  }, [event, route.transitions]);
-  const revealRefs = useRef(new Map<string, HTMLDivElement>());
-  const groupRef = useRef<HTMLDivElement>(null);
-  const completedRef = useRef<{ claimId: string; cardIds: Set<string> }>({ claimId: route.claimId, cardIds: new Set() });
-  const latestPresentationRef = useRef({ route, onPresented });
-
-  useEffect(() => {
-    latestPresentationRef.current = { route, onPresented };
-  }, [onPresented, route]);
-
-  useEffect(() => {
-    let retired = false;
-    const retire = () => {
-      if (retired) return;
-      retired = true;
-      const current = latestPresentationRef.current;
-      current.onPresented(current.route);
-    };
-    const fallback = window.setTimeout(retire, PUBLIC_DISCARD_HANDOFF_MS);
-    const visibilityChanged = () => {
-      if (document.visibilityState !== "visible") retire();
-    };
-    document.addEventListener("visibilitychange", visibilityChanged);
-    return () => {
-      window.clearTimeout(fallback);
-      document.removeEventListener("visibilitychange", visibilityChanged);
-    };
-  }, [route.claimId]);
-
-  useLayoutEffect(() => {
-    completedRef.current = { claimId: route.claimId, cardIds: new Set() };
-  }, [route.claimId]);
-
-  useLayoutEffect(() => {
-    const table = Array.from(revealRefs.current.values())[0]?.closest<HTMLElement>(".play-table");
-    const shell = table?.closest<HTMLElement>(".game-shell");
-    if (!table || !shell) return;
-    const localPlayerId = players[myTableIndex]?.id;
-    const discard = findAnchor(shell, "data-discard-anchor", "true");
-    const sources = items.map(({ transition, card }) => {
-      if (transition.from.zone === "EQUIPMENT") {
-        return transition.from.slot ? findEquipmentSlotAnchor(shell, transition.from.ownerId, transition.from.slot) : null;
-      }
-      if (transition.from.zone === "JUDGEMENT") {
-        return findAnchor(shell, "data-judgement-id", card.id)
-          ?? findAnchor(shell, "data-player-anchor", transition.from.ownerId);
-      }
-      return transition.from.ownerId === localPlayerId
-        ? findAnchor(shell, "data-hand-card-id", card.id)
-          ?? findAnchor(shell, "data-card-origin-anchor", transition.from.ownerId)
-          ?? findAnchor(shell, "data-player-anchor", transition.from.ownerId)
-        : findAnchor(shell, "data-player-anchor", transition.from.ownerId);
-    });
-    const measure = () => {
-      const preferredCenter = publicResultNominalCenter(table);
-      const layout = preferredCenter
-        ? layoutPublicResultCards(items.length, { width: table.clientWidth, height: table.clientHeight }, preferredCenter) : null;
-      if (groupRef.current) groupRef.current.dataset.publicDiscardLayout = layout ? `${layout.rows}-rows` : "blocked";
-      items.forEach(({ card }, itemIndex) => {
-        const reveal = revealRefs.current.get(card.id);
-        const placement = layout?.placements[itemIndex];
-        if (!reveal) return;
-        if (!layout || !placement) {
-          reveal.style.visibility = "hidden";
-          return;
-        }
-        reveal.style.visibility = "visible";
-        const source = sources[itemIndex];
-        const origin = source ? centerRelativeToTable(table, source) : { x: table.clientWidth / 2, y: table.clientHeight / 2 };
-        const destination = discard ? centerRelativeToTable(table, discard) : { x: table.clientWidth / 2, y: table.clientHeight / 2 };
-        reveal.style.setProperty("--origin-x", `${origin.x}px`);
-        reveal.style.setProperty("--origin-y", `${origin.y}px`);
-        reveal.style.setProperty("--discard-reveal-x", `${placement.centerX}px`);
-        reveal.style.setProperty("--discard-reveal-y", `${placement.centerY}px`);
-        reveal.style.setProperty("--discard-card-width", `${layout.cardWidth}px`);
-        reveal.style.setProperty("--discard-card-height", `${layout.cardHeight}px`);
-        reveal.style.setProperty("--discard-x", `${destination.x}px`);
-        reveal.style.setProperty("--discard-y", `${destination.y}px`);
-      });
-    };
-    measure();
-    const blockedFallback = window.requestAnimationFrame(() => {
-      if (groupRef.current?.dataset.publicDiscardLayout === "blocked") {
-        latestPresentationRef.current.onPresented(latestPresentationRef.current.route);
-      }
-    });
-    const resizeObserver = new ResizeObserver(measure);
-    resizeObserver.observe(table);
-    if (discard) resizeObserver.observe(discard);
-    sources.forEach((source) => { if (source) resizeObserver.observe(source); });
-    window.addEventListener("resize", measure);
-    return () => {
-      resizeObserver.disconnect();
-      window.removeEventListener("resize", measure);
-      window.cancelAnimationFrame(blockedFallback);
-    };
-  }, [items, myTableIndex, players]);
-
-  if (items.length !== route.transitions.length) return null;
-  return <div ref={groupRef} className="table-resolution-layer public-zone-transition-layer public-discard-transition-group" role="status" aria-label="Public discarded cards">
-    {items.map(({ card }) => <div
-      ref={(node) => { if (node) revealRefs.current.set(card.id, node); else revealRefs.current.delete(card.id); }}
-      className="active-table-reveal direct-discard public-discard-neutral"
-      data-settlement-event-id={event.id}
-      data-public-zone-transition-event-id={route.eventId}
-      data-public-zone-transition-card-id={card.id}
-      data-public-zone-transition-destination="DISCARD"
-      key={`${route.claimId}:${card.id}`}
-      onAnimationEnd={(animation) => {
-        if (animation.target !== animation.currentTarget || animation.animationName !== "revealedCardsToDiscard") return;
-        if (completedRef.current.claimId !== route.claimId) completedRef.current = { claimId: route.claimId, cardIds: new Set() };
-        if (completedRef.current.cardIds.has(card.id)) return;
-        completedRef.current.cardIds.add(card.id);
-        if (completedRef.current.cardIds.size === items.length) onPresented(route);
-      }}><div><CardFace card={card} settlementCardId={card.id} /></div>
-    </div>)}
-  </div>;
-}
-
-type PublicSettlementCardResult = {
-  eventId: string;
-  rootEventId: string;
-  outcome: "discarded" | "obtained";
-  card?: Card;
-  anonymousHandBack?: boolean;
-  privateResultScope?: string;
-  accessibleLabel: string;
-};
-
-function CardAcquisitionSettlementResultLayer({ roomCode, hidden, candidate, participant }: {
-  roomCode: string;
-  hidden: boolean;
-  candidate: CardAcquisitionSettlementCandidate | null;
-  participant: PrivateStealParticipantResult | null;
-}) {
-  const action = candidate?.action;
-  const publicCardFace = action?.sourceZone === "hand" ? undefined : action?.affectedCardFace;
-  if (hidden || !candidate?.journeySettled || !action || (!publicCardFace && action.sourceZone !== "hand")) return null;
-  const kindLabel = action.acquisitionKind === "RETALIATION" ? "Retaliation" : "Steal";
-  const privateScope = !publicCardFace && participant ? privateStealParticipantScope(participant) : undefined;
-  const result: PublicSettlementCardResult = {
-    eventId: action.eventId,
-    rootEventId: action.rootEventId,
-    outcome: "obtained",
-    ...(publicCardFace ? { card: publicCardFace }
-      : participant ? { card: participant.card, privateResultScope: privateScope }
-        : { anonymousHandBack: true }),
-    accessibleLabel: publicCardFace
-      ? `${kindLabel} obtained ${cardDefinition(publicCardFace.kind).name} from ${candidate.target.name}`
-      : participant?.role === "TAKER"
-        ? `Private ${kindLabel} result: ${cardDefinition(participant.card.kind).name}, ${participant.card.rank} ${participant.card.suit}. The card was added to your Hand.`
-        : participant?.role === "FORMER_OWNER"
-          ? `Private ${kindLabel} result: ${cardDefinition(participant.card.kind).name}, ${participant.card.rank} ${participant.card.suit}. The card was taken from your Hand.`
-          : `A concealed Hand card was obtained from ${candidate.target.name}`,
-  };
-  const key = `${roomCode}:${action.rootEventId}:${action.eventId}:${privateScope ?? "anonymous"}`;
-  return <PublicSettlementCardResult key={key} result={result} />;
-}
-
-function PublicSettlementCardResult({ result }: { result: PublicSettlementCardResult }) {
-  const cardRef = useRef<HTMLDivElement>(null);
-  const [initialPrivateFaceScope] = useState(() => result.privateResultScope
-    && !privateStealResultWasSeen(result.privateResultScope) ? result.privateResultScope : null);
-  const privateFaceVisible = Boolean(result.privateResultScope && initialPrivateFaceScope === result.privateResultScope);
-  const renderedCard = result.privateResultScope ? privateFaceVisible ? result.card : undefined : result.card;
-  const showAnonymousBack = result.anonymousHandBack || Boolean(result.privateResultScope && !privateFaceVisible);
-
-  useEffect(() => {
-    const scope = result.privateResultScope;
-    if (!scope || !privateFaceVisible) return;
-    let markedSeen = false;
-    let frame = 0;
-    const markWhenFirstVisible = () => {
-      const card = cardRef.current;
-      const bounds = card?.getBoundingClientRect();
-      const style = card ? window.getComputedStyle(card) : null;
-      const visible = Boolean(card && card.isConnected && card.dataset.publicResultLayout === "placed"
-        && document.visibilityState === "visible" && style?.display !== "none" && style?.visibility !== "hidden"
-        && Number(style?.opacity ?? 0) > 0.01 && bounds && bounds.width > 0 && bounds.height > 0
-        && bounds.left >= 0 && bounds.top >= 0 && bounds.right <= window.innerWidth && bounds.bottom <= window.innerHeight);
-      if (visible && !markedSeen) {
-        markPrivateStealResultSeen(scope);
-        markedSeen = true;
-        return;
-      }
-      frame = window.requestAnimationFrame(markWhenFirstVisible);
-    };
-    frame = window.requestAnimationFrame(markWhenFirstVisible);
-    return () => window.cancelAnimationFrame(frame);
-  }, [privateFaceVisible, result.privateResultScope]);
-
-  useLayoutEffect(() => {
-    const cardElement = cardRef.current;
-    const table = cardElement?.closest<HTMLElement>(".play-table");
-    if (!cardElement || !table) return;
-    const measure = () => {
-      const preferredCenter = publicResultNominalCenter(table);
-      const layout = preferredCenter
-        ? layoutPublicResultCards(1, { width: table.clientWidth, height: table.clientHeight }, preferredCenter, {
-          maxCardWidth: 90,
-          minCardWidth: 42,
-        })
-        : null;
-      const placement = layout?.placements[0];
-      cardElement.dataset.publicResultLayout = layout ? "placed" : "blocked";
-      cardElement.style.visibility = layout && placement ? "visible" : "hidden";
-      if (!layout || !placement) return;
-      cardElement.style.left = `${placement.centerX}px`;
-      cardElement.style.top = `${placement.centerY}px`;
-      cardElement.style.width = `${layout.cardWidth}px`;
-      cardElement.style.height = `${layout.cardHeight}px`;
-    };
-    measure();
-    const resizeObserver = new ResizeObserver(measure);
-    resizeObserver.observe(table);
-    window.addEventListener("resize", measure);
-    return () => {
-      resizeObserver.disconnect();
-      window.removeEventListener("resize", measure);
-    };
-  }, [result.eventId, result.rootEventId]);
-
-  const accessibleLabel = result.privateResultScope && !privateFaceVisible
-    ? "Concealed Hand card result; identity hidden"
-    : result.accessibleLabel;
-  return <div className="table-resolution-layer public-result-card-layer" role="img" aria-label={accessibleLabel}>
-    <div ref={cardRef}
-      className="public-result-card public-discard-neutral"
-      data-public-result-event-id={result.eventId}
-      data-public-result-root-event-id={result.rootEventId}
-      data-public-result-outcome={result.outcome}
-      data-public-result-face={result.privateResultScope ? privateFaceVisible ? "private" : "anonymous-back" : renderedCard ? "public" : "anonymous-back"}
-      {...(renderedCard ? { "data-public-result-card-id": renderedCard.id } : {})}
-    >
-      {renderedCard
-        ? <CardFace card={renderedCard} settlementCardId={renderedCard.id} />
-        : showAnonymousBack
-          ? <div className="public-card-result-back" aria-label="Card back; identity hidden" />
-          : null}
-    </div>
-  </div>;
-}
-
-function PublicHandRevealCardTransition({ event, route, players, myTableIndex, claimStart, onPresented }: {
-  event: CardEvent & { type: "card" };
-  route: PublicHandRevealTransitionRoute;
-  players: Player[];
-  myTableIndex: number;
-  claimStart: (route: PublicHandRevealTransitionRoute) => boolean;
-  onPresented: (route: PublicHandRevealTransitionRoute) => void;
-}) {
-  const revealRef = useRef<HTMLDivElement>(null);
-  const currentInputsRef = useRef({ players, myTableIndex, route, claimStart, onPresented });
-  useLayoutEffect(() => {
-    currentInputsRef.current = { players, myTableIndex, route, claimStart, onPresented };
-  }, [players, myTableIndex, route, claimStart, onPresented]);
-  const completedRef = useRef(false);
-  const initialViewerRef = useRef(route.scope.viewerId);
-  const complete = useCallback(() => {
-    if (completedRef.current) return;
-    completedRef.current = true;
-    const current = currentInputsRef.current;
-    recordAttackDodgeUxTrace("public-hand-reveal-lifecycle", { status: "completion-requested", roomCode: current.route.scope.roomCode, viewerId: current.route.scope.viewerId, eventId: current.route.eventId, physicalCardId: current.route.physicalCardId, claimId: current.route.claimId });
-    current.onPresented(current.route);
-  }, []);
-  useLayoutEffect(() => {
-    if (initialViewerRef.current === route.scope.viewerId) return;
-    recordAttackDodgeUxTrace("public-hand-reveal-lifecycle", { status: "viewer-layout-interrupted", roomCode: route.scope.roomCode, viewerId: route.scope.viewerId, eventId: route.eventId, physicalCardId: route.physicalCardId, claimId: route.claimId });
-    complete();
-  }, [complete, route.claimId, route.eventId, route.physicalCardId, route.scope.roomCode, route.scope.viewerId]);
-  useLayoutEffect(() => {
-    const reveal = revealRef.current;
-    const table = reveal?.closest<HTMLElement>(".play-table");
-    const shell = table?.closest<HTMLElement>(".game-shell");
-    if (!reveal || !table || !shell) return;
-    const trace = (status: string, animation?: AnimationEvent) => {
-      if (!isAttackDodgeUxTraceActive()) return;
-      const current = currentInputsRef.current.route;
-      const rect = (element: Element | null) => {
-        if (!element) return null;
-        const bounds = element.getBoundingClientRect();
-        const style = getComputedStyle(element);
-        return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height, visibility: style.visibility, display: style.display };
-      };
-      recordAttackDodgeUxTrace("public-hand-reveal-lifecycle", {
-        status, roomCode: current.scope.roomCode, viewerId: current.scope.viewerId, eventId: current.eventId, physicalCardId: current.physicalCardId, claimId: current.claimId,
-        animationName: animation?.animationName, elapsed: animation?.elapsedTime, className: reveal.className,
-        animations: typeof reveal.getAnimations === "function" ? reveal.getAnimations().map((item) => ({ name: "animationName" in item ? String(item.animationName) : "", state: item.playState, time: typeof item.currentTime === "number" ? item.currentTime : null })) : [],
-        card: rect(reveal.querySelector(".played-card")), h4: rect(table.querySelector("[data-public-card-announcement-fixed-upper='true']")), pac: rect(table.querySelector("[data-public-activity-chip='true']")),
-      });
-    };
-    trace("layout-setup");
-    const { players: initialPlayers, myTableIndex: initialIndex } = currentInputsRef.current;
-    const localPlayerId = initialPlayers[initialIndex]?.id;
-    const playerAnchor = (playerId: string) => playerId === localPlayerId
-      ? findAnchor(shell, "data-card-origin-anchor", playerId) ?? findAnchor(shell, "data-player-anchor", playerId)
-      : findAnchor(shell, "data-player-anchor", playerId);
-    const source = playerAnchor(route.sourcePlayerId);
-    const destination = playerAnchor(route.destinationPlayerId);
-    const measure = () => {
-      const origin = source ? centerRelativeToTable(table, source) : { x: table.clientWidth / 2, y: table.clientHeight / 2 };
-      const target = destination ? centerRelativeToTable(table, destination) : { x: table.clientWidth / 2, y: table.clientHeight / 2 };
-      const revealCard = reveal.querySelector<HTMLElement>(".played-card");
-      const revealCardStyle = revealCard ? window.getComputedStyle(revealCard) : null;
-      const cardWidth = Number.parseFloat(revealCardStyle?.width ?? "") || 108;
-      const cardHeight = Number.parseFloat(revealCardStyle?.height ?? "") || 156;
-      const coordinates = publicStageCoordinateSpaceForTable(table);
-      const placement = coordinates
-        ? publicStationaryCardPlacement(table, { width: cardWidth, height: cardHeight }, coordinates)
-        : null;
-      if (!placement) {
-        reveal.dataset.publicRevealStationaryPlacement = "unavailable";
-        return false;
-      }
-      delete reveal.dataset.publicRevealStationaryPlacement;
-      const revealCenter = {
-        x: (placement.tableLocalRect.left + placement.tableLocalRect.right) / 2,
-        y: (placement.tableLocalRect.top + placement.tableLocalRect.bottom) / 2,
-      };
-
-      reveal.style.setProperty("--origin-x", `${origin.x}px`);
-      reveal.style.setProperty("--origin-y", `${origin.y}px`);
-      reveal.style.setProperty("--hand-x", `${target.x}px`);
-      reveal.style.setProperty("--hand-y", `${target.y}px`);
-      reveal.style.setProperty("--public-reveal-x", `${revealCenter.x}px`);
-      reveal.style.setProperty("--public-reveal-y", `${revealCenter.y}px`);
-      return true;
-    };
-    // Let the committed H4 reach its first layout, then select one immutable
-    // route before enabling the CSS animation. Polls must not retarget it.
-    let secondFrame = 0;
-    const firstFrame = requestAnimationFrame(() => {
-      secondFrame = requestAnimationFrame(() => {
-        if (!reveal.isConnected || completedRef.current) return;
-        if (!measure()) {
-          trace("no-safe-corridor");
-          complete();
-          return;
-        }
-        if (!currentInputsRef.current.claimStart(currentInputsRef.current.route)) {
-          trace("duplicate-start-suppressed");
-          complete();
-          return;
-        }
-        trace("route-locked");
-        reveal.classList.remove("public-hand-transfer-preflight");
-      });
-    });
-    const initialViewport = [window.innerWidth, window.innerHeight, window.visualViewport?.width, window.visualViewport?.height];
-    const settleInterrupted = () => {
-      const next = [window.innerWidth, window.innerHeight, window.visualViewport?.width, window.visualViewport?.height];
-      if (next.some((value, index) => value !== initialViewport[index])) complete();
-    };
-    const settleCancelled = (event: AnimationEvent) => {
-      if (event.target === reveal && event.animationName === "revealedCardToHand") { trace("animationcancel", event); complete(); }
-    };
-    const traceAnimation = (event: AnimationEvent) => { if (event.target === reveal) trace(event.type, event); };
-    reveal.addEventListener("animationstart", traceAnimation);
-    reveal.addEventListener("animationend", traceAnimation);
-    const settleHidden = () => { if (document.hidden) complete(); };
-    reveal.addEventListener("animationcancel", settleCancelled);
-    window.addEventListener("resize", settleInterrupted);
-    window.visualViewport?.addEventListener("resize", settleInterrupted);
-    document.addEventListener("visibilitychange", settleHidden);
-    if (document.hidden) complete();
-    return () => {
-      cancelAnimationFrame(firstFrame);
-      cancelAnimationFrame(secondFrame);
-      trace("layout-cleanup");
-      reveal.removeEventListener("animationstart", traceAnimation);
-      reveal.removeEventListener("animationend", traceAnimation);
-      reveal.removeEventListener("animationcancel", settleCancelled);
-      window.removeEventListener("resize", settleInterrupted);
-      window.visualViewport?.removeEventListener("resize", settleInterrupted);
-      document.removeEventListener("visibilitychange", settleHidden);
-      queueMicrotask(() => { if (!reveal.isConnected) complete(); });
-    };
-  }, [complete, route.eventId, route.physicalCardId, route.destinationPlayerId, route.sourcePlayerId]);
-
-  return <div className="table-resolution-layer public-zone-transition-layer" role="status" aria-label="Publicly revealed card transferred to hand">
-    <div ref={revealRef} className="active-table-reveal public-hand-transfer public-hand-transfer-preflight"
-      data-settlement-event-id={event.id} data-public-zone-transition-event-id={route.eventId}
-      data-public-zone-transition-card-id={route.physicalCardId} data-public-zone-transition-destination="HAND"
-      onAnimationEnd={(animation) => {
-        if (animation.target !== animation.currentTarget
-          || animation.animationName !== "revealedCardToHand") return;
-        complete();
-      }}><div data-public-card-copy-anchor-event-id={event.id}><CardFace card={event.card} settlementCardId={route.physicalCardId} /></div></div>
-  </div>;
 }

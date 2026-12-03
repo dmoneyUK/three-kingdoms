@@ -14,10 +14,15 @@ import { BUILD_SHA } from "../app/build-info.ts";
 
 const card = (id, kind = "Attack") => ({ id, kind, suit: "♠", rank: "A" });
 const gameRoomSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const consoleViewSource = readFileSync(new URL("../app/components/game/console-view.tsx", import.meta.url), "utf8");
+const consoleControllerSource = readFileSync(new URL("../app/interaction/console-controller.ts", import.meta.url), "utf8");
 const activeSkillDraftSource = readFileSync(new URL("../app/interaction/active-skill-draft.ts", import.meta.url), "utf8");
 const privateDeckReorderSource = readFileSync(new URL("../app/components/game/choices/private-deck-reorder-dialog.tsx", import.meta.url), "utf8");
 const privateCardDistributionSource = readFileSync(new URL("../app/components/game/choices/private-card-distribution-dialog.tsx", import.meta.url), "utf8");
 const publicCardDisplaySource = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
+const judgementZoneViewSource = readFileSync(new URL("../app/components/game/zones/judgement-transition-view.tsx", import.meta.url), "utf8");
+const discardZoneViewSource = readFileSync(new URL("../app/components/game/zones/discard-transition-view.tsx", import.meta.url), "utf8");
+const handRevealZoneViewSource = readFileSync(new URL("../app/components/game/zones/hand-reveal-transition-view.tsx", import.meta.url), "utf8");
 const opponentPlayerCardSource = readFileSync(new URL("../app/components/game/opponent-player-card.tsx", import.meta.url), "utf8");
 const localPlayerDockSource = readFileSync(new URL("../app/components/game/local-player-dock.tsx", import.meta.url), "utf8");
 const heroPortraitSource = readFileSync(new URL("../app/components/game/hero-portrait.tsx", import.meta.url), "utf8");
@@ -28,7 +33,7 @@ function renderGameRoom(props) {
   const roomSessionStore = new RoomSessionStore();
   roomSessionStore.setSession({ roomCode: props.room.code, viewerId: props.room.meId, epoch: 1, active: true });
   roomSessionStore.publish(props.room);
-  return React.createElement(GameRoom, { ...props, roomSessionStore });
+  return React.createElement(GameRoom, { ...props, roomSessionStore, sessionEpoch: 1 });
 }
 
 function localDecisionStatusMarkup(html) {
@@ -73,7 +78,7 @@ test("shared card-pool footer uses same-sized semantic Skip and Confirm actions"
 });
 
 test("shared pool actions do not relabel specialized non-pool controls", () => {
-  assert.match(gameRoomSource, /const responseDeclineLabel = borrowedSwordForcedChoiceActive \? "Give up Weapon" : declineAcceptsDamage \? "TAKE DAMAGE" : sharedNegationWindow \? "Pass" : "Skip";/);
+  assert.match(consoleControllerSource, /const responseDeclineLabel = facts\.borrowedSwordForcedChoiceActive \? "Give up Weapon"[\s\S]*?facts\.sharedNegationWindow \? "Pass" : "Skip";/);
   assert.match(gameRoomSource, /end-turn-confirmation__confirm/);
   assert.match(gameRoomSource, />Confirm End<\/button>/);
   const stargazingSource = privateDeckReorderSource;
@@ -84,7 +89,7 @@ test("shared pool actions do not relabel specialized non-pool controls", () => {
   assert.doesNotMatch(stargazingSource, /unassigned|REVEALED CARDS|COMPLETE STARGAZING|deck-reorder-menu-toggle|deck-reorder-progress/);
   assert.match(gameRoomSource, /turnConversionPrecommitControls\?\.primaryLabel/);
   assert.match(gameRoomSource, /turnConversionPrecommitControls\?\.primaryEnabled/);
-  assert.match(gameRoomSource, /data-serpent-spear-control="true"[^\n]*aria-label=\{SERPENT_SPEAR_LABEL\}[^\n]*aria-pressed=\{serpentMode\}/);
+  assert.match(consoleViewSource, /data-serpent-spear-control="true"[^\n]*aria-label=\{serpentSpear\.label\}[^\n]*aria-pressed=\{serpentSpear\.active\}/);
   assert.doesNotMatch(gameRoomSource, /serpentMode \? "Form Attack"|serpentMode \? "Normal"/);
   const endTurnStart = gameRoomSource.indexOf('data-end-turn-confirmation="true"');
   const endTurnEnd = gameRoomSource.indexOf("</BattlefieldChoiceStage>}", endTurnStart);
@@ -337,7 +342,7 @@ test("shared decision presentation keeps turn ownership, action ownership, priva
   assert.equal((html.match(/class="decision-status/g) ?? []).length, 1, "one primary status area is rendered");
   assert.equal((html.match(/class="interaction-stage"/g) ?? []).length, 0, "ordinary combat does not render the retired Interaction Stage");
 
-  const botHtml = renderToStaticMarkup(React.createElement(GameRoom, {
+  const botHtml = renderToStaticMarkup(React.createElement(renderGameRoom, {
     room: { ...uxRoom, players: uxRoom.players.map((player) => player.id === "p2" ? { ...player, isBot: true, botStatus: "unsupported" } : player) },
     busy: false, error: "", onAction: async () => true, onLeave: () => {},
   }));
@@ -605,7 +610,7 @@ test("waiting room preserves every existing player in an over-capacity legacy lo
       id: `legacy-${seat}`, name: `Legacy Player ${seat + 1}`, seat, isHost: seat === 0, isTestPlayer: false,
     })),
   });
-  const html = renderToStaticMarkup(React.createElement(WaitingRoom, { room, busy: false, error: "", onStart: () => {}, onAddTestPlayers: () => {}, onEnableTestRoom: () => {}, onConfigureTestHands: () => {}, onLeave: () => {} }));
+  const html = renderToStaticMarkup(React.createElement(WaitingRoom, { room, busy: false, error: "", onStart: () => {}, onAddTestPlayers: () => {}, onAddBot: () => {}, onRemoveBot: () => {}, onEnableTestRoom: () => {}, onConfigureTestHands: () => {}, onLeave: () => {} }));
   assert.match(html, /4–6 players have joined/);
   assert.match(html, /This legacy lobby has more than six players/);
   assert.match(html, /7 \/ 6 players/);
@@ -938,9 +943,15 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.doesNotMatch(html, /private-opponent-card/);
   assert.doesNotMatch(gameRoomSource, /function TableResolutionSequence|player-played-cards|table-played-card/, "the retired centre/settled-card renderer has no production owner");
   assert.doesNotMatch(gameRoomSource, /function PublicEquipmentCardTransition/, "equipment has no duplicate physical-transition renderer");
-  assert.match(gameRoomSource, /function PublicJudgementCardTransition/);
-  assert.match(gameRoomSource, /function PublicDiscardCardTransition/);
-  assert.match(gameRoomSource, /function PublicHandRevealCardTransition/);
+  assert.match(gameRoomSource, /from "\.\/components\/game\/zones\/judgement-transition-view"/);
+  assert.doesNotMatch(gameRoomSource, /function PublicJudgementCardTransition/);
+  assert.match(judgementZoneViewSource, /export function PublicJudgementCardTransition/);
+  assert.match(gameRoomSource, /from "\.\/components\/game\/zones\/discard-transition-view"/);
+  assert.match(gameRoomSource, /from "\.\/components\/game\/zones\/hand-reveal-transition-view"/);
+  assert.doesNotMatch(gameRoomSource, /function (?:PublicDiscardCardTransition|PublicHandRevealCardTransition)/);
+  assert.match(discardZoneViewSource, /export function PublicDiscardCardTransition/);
+  assert.match(handRevealZoneViewSource, /export function PublicHandRevealCardTransition/);
+  assert.match(handRevealZoneViewSource, /claimStart\(currentInputsRef\.current\.route\)/);
   assert.doesNotMatch(gameRoomSource, /tablePresentationVisible|displayedSequenceEvents/);
   assert.doesNotMatch(publicCardDisplaySource, /static-fallback|public-card-display-static-card/, "public CardFace display fails closed without a typed Journey owner");
   assert.doesNotMatch(globalStyleSource, /player-played-cards|table-played-card|public-card-display-static-card|activeCardJourney|sequenceCardsToDiscard/);

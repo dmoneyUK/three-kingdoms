@@ -162,15 +162,21 @@ test("a Deck-to-Discard judgement movement reuses the original reveal owner; del
 
 test("static Judgement and its zone-flight hold share the canonical stationary lane centre", () => {
   const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const judgementViewSource = readFileSync(new URL("../app/components/game/zones/judgement-transition-view.tsx", import.meta.url), "utf8");
+  const geometrySource = readFileSync(new URL("../app/components/game/zones/zone-view-geometry.ts", import.meta.url), "utf8");
   const sequenceStyleSource = readFileSync(new URL("../app/sequence-overrides.css", import.meta.url), "utf8");
-  const transitionSource = pageSource.slice(
-    pageSource.indexOf("function PublicJudgementCardTransition"),
-    pageSource.indexOf("function PublicDiscardCardTransition"),
-  );
+  const transitionStart = judgementViewSource.indexOf("export function PublicJudgementCardTransition");
+  const transitionSource = judgementViewSource.slice(transitionStart);
 
-  assert.match(pageSource, /function measurePublicJudgementSafeCentre\(table: HTMLElement, reveal: HTMLElement\)[\s\S]*?stationaryBattlefieldCardRect\(\{ width: face\.offsetWidth, height: face\.offsetHeight \}\)/);
-  assert.match(pageSource, /function PublicJudgementOriginalReveal[\s\S]*?observePublicJudgementSafeCentre\(table, reveal\)/);
+  assert.ok(transitionStart >= 0, "the production transition implementation is imported from its owning module");
+  assert.match(pageSource, /from "\.\/components\/game\/zones\/judgement-transition-view"/);
+  assert.doesNotMatch(pageSource, /function (?:PublicJudgementCardTransition|PublicJudgementOriginalReveal|measurePublicJudgementSafeCentre|observePublicJudgementSafeCentre)\b/);
+  assert.match(judgementViewSource, /function measurePublicJudgementSafeCentre\(table: HTMLElement, reveal: HTMLElement\)[\s\S]*?stationaryBattlefieldCardRect\(\{ width: face\.offsetWidth, height: face\.offsetHeight \}\)/);
+  assert.match(judgementViewSource, /function PublicJudgementOriginalReveal[\s\S]*?observePublicJudgementSafeCentre\(table, reveal\)/);
   assert.match(transitionSource, /arrivingInJudgement\s*\?\s*observePublicJudgementSafeCentre\(table, reveal\)/);
+  assert.match(geometrySource, /export function centerRelativeToTable/);
+  assert.match(geometrySource, /export function findAnchor/);
+  assert.match(geometrySource, /export function findEquipmentSlotAnchor/);
   assert.match(sequenceStyleSource, /\.active-table-reveal\.public-judgement-original-reveal\s*\{\s*left: var\(--judgement-center-x, 50%\);\s*top: var\(--judgement-center-y, 50%\);/);
   assert.match(sequenceStyleSource, /@keyframes judgementCardToZone\s*\{[\s\S]*?0% \{ left: var\(--origin-x, 50%\);[\s\S]*?10%, 85% \{ left: var\(--public-reveal-x, 50%\); top: var\(--public-reveal-y, 50%\);[\s\S]*?100% \{ left: var\(--judgement-x, 50%\);/);
 });

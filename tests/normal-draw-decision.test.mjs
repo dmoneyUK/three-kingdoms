@@ -8,6 +8,7 @@ import {
   normalDrawQueuedH4DisplayDuration,
   normalDrawPresentationView,
   normalDrawPresentationBatch,
+  normalDrawCandidateTransferIds,
   normalDrawPrivateCardIds,
   normalDrawStageEventId,
   prepareAutomaticDrawAttempt,
@@ -146,10 +147,14 @@ test("normal Draw stage is scoped to its viewer and committed H4 cursor, then re
     ...base,
     state: { ...state, visibleSinceMs: 900 },
     queuedEventId: "later-event",
-    now: 5_001,
+    now: 3_899,
   }), { visible: true, cards: state.cards, stageVisible: true });
-  assert.deepEqual(normalDrawPrivateCardIds(state, "ABCDE", "player-1"), ["private-card"]);
-  assert.deepEqual(normalDrawPrivateCardIds(state, "ABCDE", "player-2"), []);
+  assert.equal(normalDrawPresentationView({ ...base, state: { ...state, visibleSinceMs: 900 }, now: 3_900 }).visible, false,
+    "an observed Normal Draw releases at first-visible plus the bounded hold even if proof expiry is later");
+  assert.deepEqual(normalDrawPrivateCardIds(state, "ABCDE", "player-1", 4_999), ["private-card"]);
+  assert.deepEqual(normalDrawPrivateCardIds(state, "ABCDE", "player-1", 5_000), []);
+  assert.deepEqual(normalDrawPrivateCardIds(state, "ABCDE", "player-2", 1_000), []);
+  assert.deepEqual(normalDrawPrivateCardIds({ ...state, visibleSinceMs: 900 }, "ABCDE", "player-1", 3_900), []);
   assert.equal(isNormalDrawH4Message({ type: "message", id: "draw-event" }, state), true);
   assert.equal(isNormalDrawH4Message({ type: "card", id: "draw-event" }, state), false);
   assert.equal(normalDrawQueuedH4DisplayDuration({ type: "message", id: "draw-event" }, true, state, 3_000, 2_400), 3_000);
@@ -157,4 +162,17 @@ test("normal Draw stage is scoped to its viewer and committed H4 cursor, then re
   assert.equal(normalDrawQueuedH4DisplayDuration({ type: "message", id: "draw-event" }, false, state, 3_000, 2_400), 0);
   assert.equal(normalDrawStageEventId(true, state), "draw-event");
   assert.equal(normalDrawStageEventId(false, state), undefined);
+});
+
+test("only a unique viewer-owned Draw Phase message can reserve a deck receipt; DrawTwo card receipts stay generic", () => {
+  const normalTransfer = { transferId: "normal-transfer", cardId: "normal-card", rootEventId: "draw-phase", sourceZone: "deck", recipientId: "player-1", revealUntil: 12_000 };
+  const drawTwoTransfer = { transferId: "drawtwo-transfer", cardId: "drawtwo-card", rootEventId: "drawtwo-root", sourceZone: "deck", recipientId: "player-1", revealUntil: 12_000 };
+  const events = [
+    { id: "draw-phase", type: "message", drawPlayerId: "player-1" },
+    { id: "drawtwo-root", type: "card", action: "play" },
+  ];
+  assert.deepEqual(normalDrawCandidateTransferIds([normalTransfer, drawTwoTransfer], events, "player-1"), ["normal-transfer"]);
+  assert.deepEqual(normalDrawCandidateTransferIds([normalTransfer], [{ ...events[0], drawPlayerId: "player-2" }], "player-1"), []);
+  assert.deepEqual(normalDrawCandidateTransferIds([normalTransfer], [events[0], events[0]], "player-1"), [],
+    "ambiguous root identity fails closed");
 });
