@@ -15,7 +15,7 @@ Independent worktree `/Users/jingedai/.codex/worktrees/ux3-w3-20261202`, branch 
 | FE-18F1 | `a68acedc9704bbb03dd9f3a806883cd713fbeca1` | Run `47011076044` passed all five jobs; Fast 884/884, API 397/397, Browser 17/17; Worker `557651ab-cf66-46e2-bf8d-c991edb9cd54`. |
 | FE-18F2 | `eb2799e4562771ed66d64a574bd66ba478658cc2` | Run `47014859138` passed all five jobs; Fast 889/889, API 397/397, Browser 17/17; Worker `1d2e3a1f-cba4-4180-badb-87a7f6157bb9`. |
 | FE-18F3 | `07397cdafb98d411dceb39631eb467f7771586bc` | Run `47019749509` passed all five jobs; Fast 896/896, API 397/397, Browser 17/17; Worker `f7b2e76a-3a11-4275-865f-c438608bdecf`. |
-| FE-18F4 | current | Start from F3 source SHA above plus this documentation-only checkpoint. |
+| FE-18F4 | current | In progress from F3 source SHA above plus this documentation-only checkpoint; focused verification 115/115 and scoped lint complete, exact-SHA CI/D17 pending. |
 
 ## FE-18E2 — Console view and action slots
 
@@ -78,6 +78,11 @@ Independent worktree `/Users/jingedai/.codex/worktrees/ux3-w3-20261202`, branch 
 - API — job `143958174014` PASS; 397/397 across two shards (215 + 182).
 - Browser Smoke — job `143958173677` PASS; 17/17.
 - D17 deployment — job `143960144544` PASS. Exact-source build passed the shared target guard, deployed to `https://three-kingdoms.dai-jinge.workers.dev`, and root plus `/api/health` smoke requests succeeded. Worker Version ID `f7b2e76a-3a11-4275-865f-c438608bdecf`. No D1 migration was run. The live root had no build-SHA marker, so the smoke response cannot independently attribute page content to this SHA.
+
+## FE-18F4 — Negation read lifecycle (in progress)
+
+**First-divergence ledger:** (1) The first mounted run had three failures: two fixtures kept a visible candidate after settlement even though production constructs `negationStage`/its proof candidate only at `stage === "NEGATION"`, while settled requires leaving NEGATION; the third marked initial A as mismatched while A was still selected, producing a harness clear/restart loop. TEST_DEFECT. Updated the mounted inputs to follow the actual stage/key transition; no production behavior was changed for these observations. Corrected run passed 115/115 across 11 files (new lifecycle 6/6); those first-run failed assertions are now resolved. (2) Initial scoped ESLint found two unused imports left by extraction; removed them. (3) The React dependency analyzer cannot infer that a passed `useState` setter ref is stable. The hook retains all six original effect dependency arrays exactly and annotates the five intentional stable-ref omissions; the new hook/test/registry targeted lint passes cleanly. Scoped `page.tsx` lint with the known large-file rules-of-hooks analyzer disabled reports 0 errors / 5 existing warnings. Exact CI full React Compiler lint remains the gate. `react-test-renderer` deprecation notices are test-runner output, not failures.
+
 
 ## Owner-only acceptance
 
