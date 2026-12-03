@@ -10,14 +10,15 @@ import {
   publicH4RankSuitReference,
 } from "../game/public-h4-copy";
 import { verifiedPlayerCopy } from "../game/verified-player-copy";
-import { runSharedResponseExpiryAttempt } from "../game/shared-response-expiry";
 import { gameplayDeclineButtonClassName } from "./semantic-action-style";
 import { projectPublicEquipmentTargetPool } from "./public-equipment-target-pool";
 import { normalizeHandChoiceKeys, projectEligibleHandChoices, toggleHandChoiceKey } from "./hand-choice-selection";
 import { EMPTY_MOBILE_SEAT_RING_METRICS, isMobileSeatRingEnabled, mobileSeatRingTopology, sameMobileSeatRingMetrics, subscribeMobileSeatRingMeasurements, type MobileSeatRingMetrics } from "./layout/mobile-seat-ring";
 import { OpponentPublicInspector, type InspectorCardDetailDismissRef, type LocalOpponentInspectionPresentation } from "./components/game/opponent-public-inspector";
 import { LocalPlayerDock } from "./components/game/local-player-dock";
-import { Brand, Role } from "./components/room-entry/entry-brand";
+import { Brand } from "./components/room-entry/entry-brand";
+import { LandingView } from "./components/room-entry/landing-view";
+import { useRoomEntrySession } from "./room-session/use-room-entry-session";
 import { WaitingRoom as WaitingRoomView } from "./components/room-entry/waiting-room";
 import { HeroSelection as HeroSelectionView } from "./components/room-entry/hero-selection";
 import { HeroDetailsPreview as HeroDetailsPreviewView } from "./components/room-entry/hero-details";
@@ -108,7 +109,7 @@ import {
 export { verifiedStauchnessCostFrameForEvent };
 export { verifiedRockCleavingAxeCostFrameForEvent };
 
-import { Component, CSSProperties, FormEvent, KeyboardEventHandler, ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
+import { Component, CSSProperties, KeyboardEventHandler, ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import { cardDefinition, isAttackCard } from "../game/cards";
 import { createPublicStageVisibleHoldPolicy } from "../game/public-stage-layout";
 import type { Card, CardKind } from "../game/model";
@@ -239,7 +240,7 @@ import {
   singleTargetNegationOwnsRoot as projectSingleTargetNegationOwnsRoot,
 } from "./presentation/projection/public-action";
 import { PublicStageLayoutProvider } from "./public-stage-layout-context";
-import { beginAttackDodgeUxTraceSession, exportAttackDodgeUxTrace, getAttackDodgeUxTraceId, getAttackDodgeUxTraceServerSnapshot, hasAttackDodgeUxTrace, isAttackDodgeUxTraceActive, recordAttackDodgeUxTrace, recordPublicGameRoomSnapshot, resumeAttackDodgeUxTraceSession, sanitizeAttackDodgeUxTraceData, stopAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "./attack-dodge-ux-trace";
+import { exportAttackDodgeUxTrace, getAttackDodgeUxTraceServerSnapshot, isAttackDodgeUxTraceActive, recordAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "./attack-dodge-ux-trace";
 import { BUILD_LABEL, BUILD_SHA } from "./build-info";
 import { publicHeroCostAnnouncementLifecycle } from "../game/public-hero-cost-lifecycle";
 import { canClearPublicJourneyOwnership, selectPublicCardActionForCursor } from "../game/public-announcement";
@@ -249,7 +250,6 @@ import { isM3JudgementTransitionEvent, publicCardRevealCompletionFromCommittedEv
 import { publicDiscardAnnouncement, routePublicDiscardTransition, type PublicDiscardTimelineEvent, type PublicDiscardTransitionRoute } from "./public-discard-transition";
 import { resolveCanonicalPublicDiscardPresentation } from "./public-discard-presentation-owner";
 import { normalizePublicDiscardSettlements, publicDiscardSettlementCopyForFacts, publicDiscardSettlementForMaterials, type CanonicalPublicDiscardSettlement } from "./public-discard-settlement";
-import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-session/room-command-gateway";
 import { RoomSessionStore, useRoomSessionSelector } from "./room-session/room-session-store";
 import { endTurnConfirmationScopeFor, useEndTurnConfirmation } from "./interaction/end-turn-confirmation";
 import { useActiveSkillDraftController } from "./interaction/active-skill-draft";
@@ -285,7 +285,6 @@ import { useOrdinaryPlayDraft, type OrdinaryPlayDraftTargetLifecycleInput } from
 import { useResponseDraft } from "./interaction/use-response-draft";
 import { routePublicHandRevealTransition, type PublicHandRevealTimelineEvent, type PublicHandRevealTransitionRoute } from "./public-hand-reveal-transition";
 import { coalesceLinkedJudgementActivationQueue, coalescePresentationQueue, presentationEventBlocksActions, publicRetaliationSettlementOwnsEvent, uniquePublicH4Facts, type PublicPresentationRoute } from "./public-presentation-routing";
-import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer } from "../game/public-presentation-turn";
 import { publicActionAnnouncementOverride, publicEffectFrameOwnsInteractionRoot, publicInteractionNarrationBelongsToAction, publicInteractionNarrationWithJudgement, publicJudgementH4OwnerInput, publicJudgementNarrationBelongsToAction, publicJudgementNarrationForPresentation, publicJudgementPresentationAtCursor, publicJudgementReplacementFrameMatches, publicJudgementReplacementFrameOwnsCursor, selectJudgementAwarePublicCardAction, type PublicJudgementPresentation } from "../game/public-judgement-presentation";
 
 export { HERO_ART_BY_ID, HeroPortrait } from "./components/game/hero-portrait";
@@ -1017,12 +1016,6 @@ function applyLinkedPublicPresentationQueue(input: {
 }
 
 const UI_TIMING = {
-  roomPoll: 8000,
-  activeGamePoll: 2000,
-  activePoll: 1000,
-  hiddenPoll: 60000,
-  presenceHeartbeat: 60000,
-  inactivityCheck: 60000,
   turnDrawStart: 100,
   playedCard: PUBLIC_DISCARD_CARD_DISPLAY_MS,
   // Judgement cards need about two extra seconds for every seat to read the result.
@@ -1054,390 +1047,11 @@ const NO_STEAL_SETTLEMENTS = [] as const;
 const NO_ATTACK_HIT_SETTLEMENTS = [] as const;
 
 export default function Home() {
-  const [name, setName] = useState("");
-  const [code, setCode] = useState("");
-  const [roomSessionStore] = useState(() => new RoomSessionStore<Room>());
-  const room = useSyncExternalStore(roomSessionStore.subscribe, roomSessionStore.getSnapshot, roomSessionStore.getServerSnapshot);
-  const [sessionView, setSessionView] = useState<RoomSessionView>({ roomCode: "", viewerId: null, epoch: 0, active: false });
-  const [busy, setBusy] = useState(false);
-  const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const [connectionInterrupted, setConnectionInterrupted] = useState(false);
-  const traceAvailable = useSyncExternalStore(
-    subscribeToAttackDodgeUxTraceActive,
-    hasAttackDodgeUxTrace,
-    getAttackDodgeUxTraceServerSnapshot,
-  );
-  const [pageVisible, setPageVisible] = useState(true);
-  const [publicCounterReadUntil, setPublicCounterReadUntil] = useState(0);
-  const latestTurnPresentationScope = useRef<PublicPresentationTurnViewer | null>(null);
-  const roomRef = useRef<Room | null>(null);
-  const lastPublicCounterReadIdentity = useRef<string | null>(null);
-  const pendingTestViewerFocusIdRef = useRef<string | null>(null);
-  const automaticHeroViewerReturnRef = useRef<TestControllerHeroViewerReturn | null>(null);
-  const harvestCompletionWatcherRef = useRef<{ key: string; attempt: number; timer: number | null } | null>(null);
-  const harvestCompletionRequestInFlightRef = useRef(false);
-  const sharedResponseExpiryWatcherRef = useRef<{ key: string; attempt: number; inFlight: boolean; timer: ReturnType<typeof setTimeout> | null } | null>(null);
-  const sharedResponseExpiryAdvanceRef = useRef<() => Promise<boolean>>(async () => false);
-  useLayoutEffect(() => { roomRef.current = room; }, [room]);
-
-  const acceptPublicPresentationTurn = useCallback((nextRoom: Room) => {
-    const incoming: PublicPresentationTurnViewer = {
-      roomCode: nextRoom.code,
-      viewerId: nextRoom.meId,
-      scope: nextRoom.publicPresentationTurn ?? { epoch: 0, startPublicSequence: null },
-    };
-    if (!shouldAcceptPublicPresentationTurn(latestTurnPresentationScope.current, incoming)) return false;
-    latestTurnPresentationScope.current = incoming;
-    return true;
-  }, []);
-
-  const [gateway] = useState(() => new RoomCommandGateway<Room>());
-  useLayoutEffect(() => {
-    gateway.setCallbacks({
-      onSessionChange: (view) => {
-        latestTurnPresentationScope.current = null;
-        roomRef.current = null;
-        roomSessionStore.setSession(view);
-        setSessionView(view);
-        setCode(view.roomCode);
-        setConnectionInterrupted(view.active && pendingTestViewerFocusIdRef.current === view.viewerId);
-        setError("");
-        setPublicCounterReadUntil(0);
-        lastPublicCounterReadIdentity.current = null;
-      },
-      onRoom: (nextRoom, source) => {
-        if (!acceptPublicPresentationTurn(nextRoom)) return false;
-        if (!roomSessionStore.publish(nextRoom)) return false;
-        recordPublicGameRoomSnapshot(nextRoom, source);
-        if (nextRoom.status === "finished") stopAttackDodgeUxTrace("game-finished");
-        roomRef.current = nextRoom;
-        setCode(nextRoom.code);
-        return true;
-      },
-      onConnection: setConnectionInterrupted,
-      onBusy: (nextBusy, action) => { setBusy(nextBusy); setBusyAction(action); },
-      onError: setError,
-      onRetired: (category) => {
-        if (category === "missing-room") setError("This game has expired or is no longer available. Start or join another game below.");
-        else if (category === "invalid-session") setError("This player session is no longer valid. Start or join another game below.");
-        if (category !== "left") {
-          stopAttackDodgeUxTrace("room-session-unavailable");
-        }
-      },
-      onSavedName: (savedName) => { if (savedName) setName(savedName); },
-      trace: (event, data) => recordAttackDodgeUxTrace(event, data),
-      traceId: () => getAttackDodgeUxTraceId(),
-      onServerDiagnostic: (diagnostic, diagnosticRoom, sessionToken, source) => {
-        if (!diagnosticRoom) return;
-        const traceEvent = source === "poll"
-          ? "server-projection-evaluation"
-          : diagnostic.stage === "server-projection-after-play" ? "server-projection-after-play" : "server-proof-evaluation";
-        recordAttackDodgeUxTrace(traceEvent, sanitizeAttackDodgeUxTraceData(
-          diagnostic,
-          diagnosticRoom.players.map((player) => player.name),
-          diagnosticRoom.code,
-          [sessionToken, ...diagnosticRoom.myHand.map((card) => card.id)],
-        ) as Record<string, unknown>);
-      },
-    });
-  }, [gateway, acceptPublicPresentationTurn, roomSessionStore]);
-
-  const fetchRoom = useCallback((options: { viewerId?: string | null; forceFresh?: boolean; reason?: string } = {}) => gateway.refresh(options), [gateway]);
-
-  useEffect(() => {
-    if (!sessionView.active) {
-      automaticHeroViewerReturnRef.current = null;
-      return;
-    }
-    if (!room) return;
-    const resolution = resolveTestControllerHeroViewer(room, sessionView.viewerId, automaticHeroViewerReturnRef.current);
-    automaticHeroViewerReturnRef.current = resolution.pendingReturn;
-    if (!resolution.targetViewerId) return;
-    void fetchRoom({
-      viewerId: resolution.targetViewerId,
-      forceFresh: true,
-      reason: room.status === "heroes" ? "test-controller-hero-view" : "test-controller-host-restore",
-    });
-  }, [room, sessionView.active, sessionView.viewerId, fetchRoom]);
-
-  const notePublicCounterReadVisible = useCallback((identity: string, durationMs = UI_TIMING.publicCounterRead, renew = false) => {
-    if (!identity || (!renew && lastPublicCounterReadIdentity.current === identity)) return;
-    lastPublicCounterReadIdentity.current = identity;
-    setPublicCounterReadUntil((current) => Math.max(current, Date.now() + durationMs));
-  }, []);
-
-  useEffect(() => {
-    resumeAttackDodgeUxTraceSession();
-    void gateway.restoreSavedSession();
-    return () => gateway.dispose();
-  }, [gateway]);
-
-  useEffect(() => {
-    const updateVisibility = () => setPageVisible(document.visibilityState !== "hidden");
-    updateVisibility();
-    document.addEventListener("visibilitychange", updateVisibility);
-    return () => document.removeEventListener("visibilitychange", updateVisibility);
-  }, []);
-
-  const roomCode = sessionView.active ? sessionView.roomCode : undefined;
-  useEffect(() => {
-    if (!roomCode || !sessionView.active || busy) return;
-    const publicReadActive = publicCounterReadUntil > Date.now();
-    const interval = !pageVisible ? UI_TIMING.hiddenPoll
-      : room?.phase === "response" || room?.phase === "dying" || publicReadActive
-        ? UI_TIMING.activePoll
-        : room?.status === "playing" ? UI_TIMING.activeGamePoll : UI_TIMING.roomPoll;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const schedule = () => {
-      if (cancelled) return;
-      const delay = gateway.stale ? gateway.retryDelay(!pageVisible) : interval;
-      timer = setTimeout(async () => { await fetchRoom({ reason: "poll" }); schedule(); }, delay);
-    };
-    schedule();
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [roomCode, sessionView.active, busy, pageVisible, fetchRoom, gateway, room?.phase, room?.status, publicCounterReadUntil]);
-  const previousPageVisibleRef = useRef(pageVisible);
-  useEffect(() => {
-    const wasVisible = previousPageVisibleRef.current;
-    previousPageVisibleRef.current = pageVisible;
-    if (pageVisible && !wasVisible && sessionView.active) void fetchRoom({ forceFresh: true, reason: "visibility-resume" });
-  }, [pageVisible, sessionView.active, fetchRoom]);
-  useEffect(() => {
-    if (!publicCounterReadUntil) return;
-    const timer = setTimeout(() => setPublicCounterReadUntil((current) => current === publicCounterReadUntil ? 0 : current),
-      Math.max(0, publicCounterReadUntil - Date.now()));
-    return () => clearTimeout(timer);
-  }, [publicCounterReadUntil]);
-
-  async function send(action: "create" | "join" | "start" | "add_test_players" | "enable_test_room" | "configure_test_hands" | "choose_hero" | "heartbeat" | "expire_inactive_room" | GameplayAction, extra: Record<string, unknown> = {}) {
-    if (action === "create" || action === "join") beginAttackDodgeUxTraceSession();
-    const currentRoom = roomRef.current;
-    const context = currentRoom && !["create", "join", "start", "add_test_players", "enable_test_room", "configure_test_hands", "choose_hero", "heartbeat", "advance_timers"].includes(action)
-      ? {
-        actionRevision: currentRoom.actionRevision ?? "",
-        meId: currentRoom.meId,
-        phase: currentRoom.phase,
-        pendingKind: pendingKind(currentRoom),
-        actorId: currentRoom.actionPlayerId,
-        ...((currentRoom.currentAction?.sharedWindow?.windowId ?? currentRoom.currentAction?.negationWindowId)
-          ? { windowId: currentRoom.currentAction?.sharedWindow?.windowId ?? currentRoom.currentAction?.negationWindowId }
-          : {}),
-      }
-      : undefined;
-    return gateway.command({ action, name, code, extra, context, room: currentRoom });
-  }
-
-  useLayoutEffect(() => {
-    sharedResponseExpiryAdvanceRef.current = () => send("advance_timers");
-  }, [send]);
-
-  async function switchTestViewer(playerId: string) {
-    const targetPlayer = room?.players.find((player) => player.id === playerId);
-    if (!room?.isTestController || !targetPlayer || (!targetPlayer.isTestPlayer && !targetPlayer.isHost) || targetPlayer.id === sessionView.viewerId) return;
-    setConnectionInterrupted(true);
-    pendingTestViewerFocusIdRef.current = playerId;
-    recordAttackDodgeUxTrace("test-viewer-changed", { fromSeat: room.players.find((player) => player.id === sessionView.viewerId)?.seat ?? null, toSeat: targetPlayer.seat });
-    if (!await fetchRoom({ viewerId: playerId, forceFresh: true, reason: "test-viewer-switch" })) pendingTestViewerFocusIdRef.current = null;
-  }
-
-  useEffect(() => {
-    if (!room?.meId || pendingTestViewerFocusIdRef.current !== room.meId) return;
-    pendingTestViewerFocusIdRef.current = null;
-    const frame = window.requestAnimationFrame(() => document.querySelector<HTMLElement>(".local-player-dock")?.focus({ preventScroll: true }));
-    return () => window.cancelAnimationFrame(frame);
-  }, [room?.meId]);
-
-  useEffect(() => {
-    if (!roomCode || !sessionView.active || !pageVisible || room?.isTestController) return;
-    const timer = setInterval(() => { void send("heartbeat"); }, UI_TIMING.presenceHeartbeat);
-    return () => clearInterval(timer);
-  // Presence is independent of room mutations; it intentionally tracks only
-  // this browser session and never makes normal GET polling write to D1.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomCode, sessionView.active, pageVisible, room?.isTestController]);
-
-  useEffect(() => {
-    if (!roomCode || !sessionView.active) return;
-    const checkForInactivity = () => { void gateway.expireInactiveRoom(); };
-    checkForInactivity();
-    const timer = setInterval(checkForInactivity, UI_TIMING.inactivityCheck);
-    return () => clearInterval(timer);
-  }, [roomCode, sessionView.active, gateway]);
-
-  const harvestDeadline = room?.pendingHarvest?.complete ? room.pendingHarvest.countdownUntil : 0;
-  const harvestComplete = room?.phase === "response" && room.pendingHarvest?.complete === true;
-  const harvestRevealEventId = room?.pendingHarvest?.revealEventId ?? "";
-  useEffect(() => {
-    if (!roomCode || !sessionView.active || !harvestComplete || !harvestDeadline) {
-      const existing = harvestCompletionWatcherRef.current;
-      if (existing?.timer !== null && existing?.timer !== undefined) clearTimeout(existing.timer);
-      harvestCompletionWatcherRef.current = null;
-      return;
-    }
-    const viewerId = sessionView.viewerId ?? room?.meId ?? "";
-    const key = `${roomCode}|${harvestRevealEventId}|${harvestDeadline}|${viewerId}`;
-    let watcher = harvestCompletionWatcherRef.current;
-    if (!watcher || watcher.key !== key) {
-      if (watcher?.timer !== null && watcher?.timer !== undefined) clearTimeout(watcher.timer);
-      watcher = { key, attempt: 0, timer: null };
-      harvestCompletionWatcherRef.current = watcher;
-    }
-    let cancelled = false;
-    const retryDelays = [1_000, 2_000, 4_000, 8_000, 15_000];
-    const sameExpiredHarvest = (fresh: Room | false): fresh is Room => Boolean(fresh
-      && fresh.code === roomCode
-      && fresh.meId === viewerId
-      && fresh.phase === "response"
-      && fresh.pendingHarvest?.complete === true
-      && fresh.pendingHarvest.revealEventId === harvestRevealEventId
-      && fresh.pendingHarvest.countdownUntil === harvestDeadline);
-    const schedule = (delay: number) => {
-      if (watcher!.timer !== null) clearTimeout(watcher!.timer);
-      watcher!.timer = window.setTimeout(() => { void checkAndAdvance(); }, Math.max(0, delay));
-    };
-    const scheduleRetry = () => {
-      watcher!.attempt += 1;
-      const delay = retryDelays[Math.min(watcher!.attempt - 1, retryDelays.length - 1)];
-      console.warn(`Harvest completion state could not be confirmed; the next room check is in ${delay} ms.`);
-      schedule(delay);
-    };
-    const refresh = () => fetchRoom({ viewerId, forceFresh: true, reason: "harvest-deadline" });
-    const checkAndAdvance = async () => {
-      watcher!.timer = null;
-      if (cancelled || !pageVisible || harvestCompletionWatcherRef.current !== watcher) return;
-      if (harvestCompletionRequestInFlightRef.current) {
-        schedule(1_000);
-        return;
-      }
-      harvestCompletionRequestInFlightRef.current = true;
-      try {
-        const fresh = await refresh();
-        if (cancelled || harvestCompletionWatcherRef.current !== watcher) return;
-        if (fresh === false) {
-          scheduleRetry();
-          return;
-        }
-        if (!sameExpiredHarvest(fresh)) return;
-        if (fresh.pendingHarvest.countdownUntil > Date.now()) {
-          schedule(fresh.pendingHarvest.countdownUntil - Date.now());
-          return;
-        }
-        await send("advance_timers");
-        const after = await refresh();
-        if (cancelled || harvestCompletionWatcherRef.current !== watcher) return;
-        if (after === false) {
-          scheduleRetry();
-          return;
-        }
-        if (!sameExpiredHarvest(after)) return;
-        if (after.pendingHarvest.countdownUntil > Date.now()) {
-          schedule(after.pendingHarvest.countdownUntil - Date.now());
-          return;
-        }
-        scheduleRetry();
-      } finally {
-        harvestCompletionRequestInFlightRef.current = false;
-      }
-    };
-    if (pageVisible) schedule(Math.max(0, harvestDeadline - Date.now()));
-    return () => {
-      cancelled = true;
-      if (watcher!.timer !== null) clearTimeout(watcher!.timer);
-      watcher!.timer = null;
-    };
-  // Only the final result-hold deadline advances Harvest state. Each attempt
-  // first refreshes authoritative room state and retries only the same expired
-  // completion. Chooser countdown expiry never selects a card automatically.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomCode, sessionView.active, sessionView.viewerId, pageVisible, harvestComplete, harvestDeadline, harvestRevealEventId, room?.meId, fetchRoom]);
-  const sharedWindow = room?.presentationV2?.sharedResponseWindow ?? room?.presentationSnapshot?.sharedResponseWindow;
-  useEffect(() => {
-    const validWindow = roomCode && sessionView.active && sharedWindow?.semantics === "PROVEN"
-      && sharedWindow.windowId && Number.isSafeInteger(sharedWindow.deadline)
-      ? sharedWindow : null;
-    let watcher = sharedResponseExpiryWatcherRef.current;
-    if (!validWindow) {
-      if (watcher?.timer) clearTimeout(watcher.timer);
-      sharedResponseExpiryWatcherRef.current = null;
-      return;
-    }
-    const { windowId, deadline } = validWindow;
-    const key = `${roomCode}|${windowId}|${deadline}`;
-    if (!watcher || watcher.key !== key) {
-      if (watcher?.timer) clearTimeout(watcher.timer);
-      watcher = { key, attempt: 0, inFlight: false, timer: null };
-      sharedResponseExpiryWatcherRef.current = watcher;
-    }
-    let cancelled = false;
-    const retryDelays = [1_000, 2_000, 4_000, 8_000, 15_000];
-    const isCurrent = () => !cancelled && sharedResponseExpiryWatcherRef.current === watcher;
-    const schedule = (delay: number) => {
-      if (!isCurrent() || !pageVisible) return;
-      if (watcher!.timer) clearTimeout(watcher!.timer);
-      watcher!.timer = setTimeout(() => { void advance(); }, Math.max(0, delay));
-    };
-    const retry = () => {
-      watcher!.attempt += 1;
-      schedule(retryDelays[Math.min(watcher!.attempt - 1, retryDelays.length - 1)]);
-    };
-    const advance = async () => {
-      watcher!.timer = null;
-      if (!isCurrent() || !pageVisible) return;
-      if (Date.now() < deadline) { schedule(deadline - Date.now()); return; }
-      if (watcher!.inFlight) { schedule(1_000); return; }
-      watcher!.inFlight = true;
-      try {
-        const selectedViewerId = sessionView.viewerId ?? undefined;
-        await runSharedResponseExpiryAttempt({
-          expected: { windowId, deadline },
-          readCurrentWindow: async () => {
-            const current = await fetchRoom({ viewerId: selectedViewerId, forceFresh: true, reason: "shared-response-expiry" });
-            return current === false ? false : current.presentationV2?.sharedResponseWindow ?? current.presentationSnapshot?.sharedResponseWindow ?? null;
-          },
-          advanceTimers: () => sharedResponseExpiryAdvanceRef.current(),
-          isCurrent,
-          now: Date.now,
-          scheduleDeadline: schedule,
-          retry,
-        });
-      } catch {
-        if (isCurrent()) retry();
-      } finally {
-        watcher!.inFlight = false;
-      }
-    };
-    if (pageVisible) schedule(Math.max(0, deadline - Date.now()));
-    return () => {
-      cancelled = true;
-      if (watcher!.timer) clearTimeout(watcher!.timer);
-      watcher!.timer = null;
-    };
-  // The public window identity, not the selected viewer or action revision, owns this timer.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomCode, sessionView.active, sessionView.viewerId, pageVisible, sharedWindow?.windowId, sharedWindow?.deadline, sharedWindow?.stage, fetchRoom]);
-
-  const negationDeadline = room?.pendingNegation?.deadline ?? 0;
-  useEffect(() => {
-    if (!roomCode || !sessionView.active || !pageVisible || !negationDeadline) return;
-    const timer = setTimeout(() => { void send("advance_timers"); }, Math.max(0, negationDeadline - Date.now()));
-    return () => clearTimeout(timer);
-  // Any connected viewer may advance an expired Negation decision. The
-  // server rechecks the capability and deadline before moving the chain.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomCode, sessionView.active, pageVisible, negationDeadline]);
-
-  async function retryGameScreen() {
-    return Boolean(await fetchRoom({ viewerId: sessionView.viewerId ?? room?.meId, forceFresh: true, reason: "game-screen-recovery" }));
-  }
-
-  function leave() {
-    recordAttackDodgeUxTrace("game-user-left", { status: room?.status ?? null, phase: room?.phase ?? null });
-    stopAttackDodgeUxTrace("player-left-game");
-    gateway.retire("left");
-  }
-
+  const {
+    name, setName, code, setCode, roomSessionStore, room, sessionView, busy, busyAction,
+    error, connectionInterrupted, traceAvailable, send, fetchRoom, notePublicCounterReadVisible,
+    switchTestViewer, retryGameScreen, leave,
+  } = useRoomEntrySession();
   const presentationView = room ? buildPresentationClientView(room.presentationSnapshot, room.meId) : null;
   const connectionStatus = <div role="status" className="room-connection-status" hidden={!connectionInterrupted}>Connection interrupted. Reconnecting…</div>;
 
@@ -1466,36 +1080,10 @@ export default function Home() {
     players: room.players.map((player) => ({ id: player.id, name: player.name, seat: player.seat, isHost: player.isHost, isTestPlayer: player.isTestPlayer, generalReady: player.generalReady })),
   }} busy={busy || connectionInterrupted} error={error} onStart={() => send("start")} onAddTestPlayers={(count) => send("add_test_players", { count })} onEnableTestRoom={() => send("enable_test_room")} onConfigureTestHands={(presetId, handsBySeat, expectedRevision) => send("configure_test_hands", { presetId, handsBySeat, expectedRevision })} onLeave={leave} /></>;
 
-  return (
-    <main className="landing-shell">
-      {connectionInterrupted && <p role="status">Connection interrupted. Reconnecting…</p>}
-      <div className="mist mist-one" /><div className="mist mist-two" />
-      <header className="landing-nav"><Brand /><span>CLASSIC HIDDEN-ROLE MODE</span></header>
-      <section className="landing-grid">
-        <div className="intro">
-          <span className="eyebrow">A PRIVATE TABLE FOR FRIENDS</span>
-          <h1>Strategy has<br /><em>four faces.</em></h1>
-          <p>Rule the realm. Defend your lord. Overthrow the throne. Or outlive them all.</p>
-          <div className="role-row"><Role title="Lord" glyph="主" /><Role title="Loyalist" glyph="忠" /><Role title="Rebel" glyph="反" /><Role title="Spy" glyph="内" /></div>
-        </div>
-        <div className="entry-card">
-          <div className="entry-title"><span>ENTER THE REALM</span><small>4–6 players</small></div>
-          <label className="test-player-name"><span>PLAYER NAME</span><input value={name} onChange={(event) => setName(event.target.value.slice(0, 20))} maxLength={20} placeholder="Enter your name" autoComplete="nickname" /></label>
-          <button className="gold-button" disabled={busy || name.trim().length < 2} onClick={() => send("create")}>{busy ? "Preparing…" : "Host Game"}</button>
-          <div className="divider"><span>OR JOIN A GAME</span></div>
-          <form onSubmit={(event: FormEvent) => { event.preventDefault(); send("join"); }}>
-            <label><span>ROOM CODE</span><input className="code-input" value={code} onChange={(event) => setCode(event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5))} maxLength={5} placeholder="ABCDE" autoCapitalize="characters" /></label>
-            <button className="outline-button" disabled={busy || name.trim().length < 2 || code.length !== 5}>Join Game</button>
-          </form>
-          {error && <p className="error" role="alert">{error}</p>}
-          {traceAvailable && <div className="trace-download-entry"><small>A game UX trace is available in this tab.</small><TraceDownloadControl buttonClassName="outline-button trace-download-landing" fallbackClassName="outline-button trace-download-landing trace-download-fallback" /></div>}
-          <small className="privacy-note">Your secret role and player key stay private on this device.</small>
-        </div>
-      </section>
-      <footer className="landing-foot"><span>THREE KINGDOMS</span><span>Original English adaptation · Classic social strategy</span></footer>
-    </main>
-  );
+  const traceControl = traceAvailable ? <div className="trace-download-entry"><small>A game UX trace is available in this tab.</small><TraceDownloadControl buttonClassName="outline-button trace-download-landing" fallbackClassName="outline-button trace-download-landing trace-download-fallback" /></div> : null;
+  return <LandingView name={name} onNameChange={setName} code={code} onCodeChange={setCode} busy={busy} connectionInterrupted={connectionInterrupted} error={error} traceControl={traceControl} onCreate={() => send("create")} onJoin={() => send("join")} />;
 }
+
 
 const SERPENT_SPEAR_LABEL = cardDefinition("SerpentSpear").name;
 function conciseActionLabel(label: string) {
@@ -1629,8 +1217,6 @@ export function InteractionStage({
     </p>
   </section>;
 }
-
-function pendingKind(room: Room) { return room.pending?.kind ?? null; }
 
 export class GameRoomErrorBoundary extends Component<{ room: Room; onRecover: () => unknown | Promise<unknown>; onLeave?: () => void; children: ReactNode }, { failed: boolean; retrying: boolean }> {
   state = { failed: false, retrying: false };
