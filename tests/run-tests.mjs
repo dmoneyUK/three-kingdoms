@@ -57,6 +57,9 @@ const wranglerArgs = [wranglerCli, "dev", "-c", wranglerConfigPath, "--assets", 
 if (process.env.GAME_TEST_BOT_FAST_PACING === "true") wranglerArgs.push("--var", "BOT_TEST_FAST_PACING:true");
 if (process.env.GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT === "true") wranglerArgs.push("--var", "BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT:true");
 if (process.env.GAME_TEST_BOT_SCHEDULER_AUTOMATIC === "true") wranglerArgs.push("--var", "BOT_POSTWRITE_SCHEDULER_ENABLED:true");
+if (/^[A-Za-z0-9_-]{1,64}$/.test(process.env.GAME_TEST_BOT_DECK_SEED ?? "")) {
+  wranglerArgs.push("--var", `BOT_TEST_DECK_SEED:${process.env.GAME_TEST_BOT_DECK_SEED}`);
+}
 wranglerArgs.push("--var", "BOT_DIAGNOSTICS_ENABLED:true", "--show-interactive-dev-session=false");
 server = spawn(process.execPath, wranglerArgs, { cwd: new URL("../", import.meta.url), env: { ...localEnv, GAME_TEST_STATE_PATH: testStatePath }, stdio: ["ignore", "pipe", "pipe"] });
 server.stdout.on("data", (chunk) => { output += chunk; });

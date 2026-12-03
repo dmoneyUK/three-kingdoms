@@ -134,7 +134,17 @@ function validStage(value: unknown): value is BotProgressStage {
 function validErrorCode(value: unknown): value is BotProgressErrorCode {
   return ["mutation_prepare_failed", "mutation_expired", "room_missing", "room_identity_mismatch", "d1_unavailable", "work_missing",
     "same_key_still_eligible", "dispatch_failed", "canonical_rejected", "queue_send_failed", "transport_exhausted",
-    "lease_fence_rejected", "invalid_completion"].includes(String(value));
+    "lease_fence_rejected", "invalid_completion", "unknown_resolving_checkpoint", "unowned_active_state",
+    "canonical_checkpoint_no_progress", "canonical_timer_no_progress"].includes(String(value));
+}
+
+function hasCanonicalImmediateCheckpoint(room: RoomProbe) {
+  if (room.status !== "playing" || room.phase !== "resolving" || !room.pending_json) return false;
+  try {
+    const pending = JSON.parse(room.pending_json) as Record<string, unknown>;
+    return ["defeat_handoff", "recovery_checkpoint", "turn_end_checkpoint"].includes(String(pending.kind))
+      && pending.version === 1 && typeof pending.id === "string" && pending.id.length > 0;
+  } catch { return false; }
 }
 
 function initialState(identity: BotRoomIdentity): StoredBotProgress {
@@ -173,12 +183,16 @@ function parseCanonicalTimer(room: RoomProbe): number | null {
     case "dying":
     case "trigger":
     case "response":
+      candidates.push(pending.deadline);
+      break;
     case "negation_window":
     case "shared_response_window":
-      candidates.push(pending.deadline, settlement?.leaseUntil);
+      candidates.push(settlement?.leaseUntil ?? pending.deadline);
       break;
     case "harvest":
-      candidates.push(pending.completeAt, pending.choiceDeadlineAt);
+      // Bot runtime advances only the persisted settlement checkpoint. A
+      // choice deadline remains owned by its canonical seated actor.
+      candidates.push(pending.completeAt);
       break;
     default:
       return null;
@@ -582,7 +596,7 @@ export class BotProgressAlarm {
         } else if (result.kind === "idle") {
           const legitimateIdle = result.reason === "missing" ? !probe.room
             : result.reason === "terminal" ? probe.room.status === "finished"
-              : probe.room.status === "playing" && (probe.pendingWorkCount ?? 0) === 0;
+              : ["playing", "heroes"].includes(probe.room.status) && (probe.pendingWorkCount ?? 0) === 0;
           if (!legitimateIdle || unresolvedIntents) {
             current.state = "failed";
             current.dueAt = null;
@@ -636,7 +650,9 @@ export class BotProgressAlarm {
       probe.nextWork = await this.env.DB.prepare("SELECT decision_id, bot_id, action_revision, status, available_at, lease_until, attempts FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?")
         .bind(identity.roomId, result.next.actionKey.actorId, result.next.actionKey.revision).first<WorkProbe>();
     }
-    if (result.kind === "committed_or_stale" && result.next.kind === "idle" && result.next.reason === "human" && room) {
+    const waitingForHuman = result.kind === "idle" && result.reason === "human"
+      || result.kind === "committed_or_stale" && result.next.kind === "idle" && result.next.reason === "human";
+    if (waitingForHuman && room) {
       const pending = await this.env.DB.prepare("SELECT COUNT(*) AS count FROM bot_work WHERE room_id = ? AND status IN ('pending', 'claimed')")
         .bind(identity.roomId).first<{ count: number }>();
       probe.pendingWorkCount = pending?.count ?? 0;
@@ -647,7 +663,8 @@ export class BotProgressAlarm {
   private applyNext(current: StoredBotProgress, next: BotProgressNext, probe: { room: RoomProbe | null; nextWork?: WorkProbe | null }) {
     if (next.kind === "idle") {
       if (next.reason === "terminal" && probe.room?.status !== "finished"
-        || next.reason === "human" && (probe.room?.status !== "playing" || (probe.pendingWorkCount ?? 0) > 0)) {
+        || next.reason === "human" && (!probe.room || !["playing", "heroes"].includes(probe.room.status)
+          || (probe.pendingWorkCount ?? 0) > 0)) {
         current.state = "failed";
         current.dueAt = null;
         current.lastError = { stage: "reconcile", code: "invalid_completion" };
@@ -662,6 +679,13 @@ export class BotProgressAlarm {
     }
     if (next.kind === "timer") {
       const canonicalDue = probe.room ? parseCanonicalTimer(probe.room) : null;
+      if (probe.room && hasCanonicalImmediateCheckpoint(probe.room) && next.dueAt <= this.now() + 1_000) {
+        current.state = "scheduled";
+        current.dueAt = this.now();
+        current.lastError = null;
+        current.actionKey = null;
+        return;
+      }
       if (canonicalDue === null || canonicalDue !== next.dueAt) {
         current.state = "failed";
         current.dueAt = null;

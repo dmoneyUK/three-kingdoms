@@ -42,6 +42,9 @@ const testEnv = {
   GAME_TEST_INSPECTOR_PORT: String(inspectorPort),
 };
 testEnv.GAME_TEST_BOT_FAST_PACING = "true";
+// Keep the ten-second local smoke deterministic while still using the normal
+// canonical deck, real Bot decisions, and automatic Worker/D1/DO/Queue path.
+testEnv.GAME_TEST_BOT_DECK_SEED = "aip-d76-c07-v1";
 // This dedicated local shard creates multiple four-Bot rooms in one D1; the
 // regular API suite separately verifies the default hourly cap.
 testEnv.GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT = "true";

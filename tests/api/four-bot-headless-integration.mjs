@@ -52,11 +52,15 @@ function observe(code, token) {
 
 function assertObserverPrivacy(view) {
   assert.deepEqual(Object.keys(view).sort(), [
-    "canonicalDueAt", "currentActionKind", "eligibleBot", "heroComplete", "phase", "publicEpoch",
-    "revisionCorrelation", "roomId", "runtime", "seatCount", "selectedHeroCount", "status", "work",
+    "allBotMode", "canonicalDueAt", "canonicalObligationKind", "currentActionKind", "eligibleBot",
+    "heroComplete", "humanEligible", "phase", "publicEpoch", "revisionCorrelation", "roomId", "runtime",
+    "seatCount", "selectedHeroCount", "status", "work",
   ].sort(), "headless observer must return its whitelisted public runtime projection only");
+  assert.equal(view.allBotMode, true, "the four-Bot smoke explicitly identifies its all-Bot mode");
+  assert.equal(view.humanEligible, false, "the non-seated controller is never treated as a human action owner");
   const serialized = JSON.stringify(view);
-  assert.doesNotMatch(serialized, /hand|role|token|pending_json|private/i);
+  assert.doesNotMatch(serialized, /"(?:hand|role|token|pending_json|private)"\s*:/i,
+    "the public projection must omit private fields while allowing canonical public timer names such as discard_turn_handoff");
 }
 
 export async function runFourBotHeadless({ fullMatch = false, deadlineMs = fullMatch ? FULL_MATCH_DEADLINE_MS : BOT_SMOKE_DEADLINE_MS, onRoomCreated } = {}) {
@@ -92,8 +96,8 @@ export async function runFourBotHeadless({ fullMatch = false, deadlineMs = fullM
   assert.ok(started.data.room.players.every((player) => player.isBot === true && player.isTestPlayer !== true));
 
   let tracker = createBotProgressTracker(startedAt);
+  let latestResult = null;
   let last = null;
-  let previousRevision = null;
   const overallDeadline = startedAt + deadlineMs;
   while (Date.now() < overallDeadline) {
     const response = await observe(code, token);
@@ -106,14 +110,33 @@ export async function runFourBotHeadless({ fullMatch = false, deadlineMs = fullM
     const view = response.data;
     assertObserverPrivacy(view);
     last = view;
-    const result = advanceBotProgressTracker(tracker, view, now);
+    const result = advanceBotProgressTracker(tracker, { ...view, allBotMode: true }, now);
     tracker = result.tracker;
+    latestResult = result;
     if (result.failure) throw new Error(`Bot runtime stalled: ${JSON.stringify(result.failure)}`);
     if (!fullMatch && result.success) break;
     if (fullMatch && view.status === "finished") break;
-    previousRevision = view.revisionCorrelation;
-    void previousRevision;
     await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+
+  // Take one final read at the fixed deadline so a failure carries the latest
+  // sanitized runtime state before the independent 210-second watchdog.
+  if (!fullMatch && !latestResult?.success && Date.now() >= overallDeadline) {
+    const response = await observe(code, token);
+    const now = Date.now();
+    if (response.status === 200 && response.data && typeof response.data === "object") {
+      assertObserverPrivacy(response.data);
+      last = response.data;
+      latestResult = advanceBotProgressTracker(tracker,
+        { ...last, allBotMode: true, overallTimeout: true }, now);
+    } else {
+      latestResult = advanceBotProgressTracker(tracker, {
+        ...(last ?? {}), allBotMode: true, overallTimeout: true,
+        finalObservationAvailable: false, finalObservationStatus: response.status,
+      }, now);
+    }
+    tracker = latestResult.tracker;
+    if (latestResult.failure) throw new Error(`Bot runtime stalled: ${JSON.stringify(latestResult.failure)}`);
   }
 
   assert.ok(last, "the smoke must receive an authenticated observer result");

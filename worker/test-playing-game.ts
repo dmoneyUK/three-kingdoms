@@ -27,6 +27,7 @@ export type SeedPlayingGameInput = {
   runtimeTest?: {
     schedulerLeaseOffsetMs?: number;
     timerHandoffMs?: number;
+    checkpoint?: "defeat_handoff" | "peach_recovery" | "turn_end" | "unknown_resolving" | "negation_window";
     queueSendFailures?: number;
     /** Local integration-only Queue delivery fence; does not change scheduler limits. */
     testDeliveryBudget?: number;
@@ -158,6 +159,13 @@ export async function seedPlayingGame(db: D1Database, input: SeedPlayingGameInpu
     || !Array.isArray(input.discard) || input.discard.length < 1)) {
     fixtureError("A timer handoff fixture needs a 250–8000ms deadline and at least one preexisting discard card.");
   }
+  const checkpointKind = runtimeTest?.checkpoint;
+  if (checkpointKind !== undefined && !["defeat_handoff", "peach_recovery", "turn_end", "unknown_resolving", "negation_window"].includes(checkpointKind)) {
+    fixtureError("runtimeTest.checkpoint is not a supported canonical checkpoint fixture.");
+  }
+  if (checkpointKind && (timerHandoffMs !== undefined || input.phase !== undefined && input.phase !== "resolving")) {
+    fixtureError("A canonical checkpoint fixture must be the room's only resolving continuation.");
+  }
   if (runtimeTest?.queueSendFailures !== undefined && runtimeTest.queueSendFailures !== 1) {
     fixtureError("runtimeTest.queueSendFailures may inject one failure only.");
   }
@@ -165,7 +173,8 @@ export async function seedPlayingGame(db: D1Database, input: SeedPlayingGameInpu
     && (!Number.isSafeInteger(runtimeTest.testDeliveryBudget) || runtimeTest.testDeliveryBudget < 1 || runtimeTest.testDeliveryBudget > 64)) {
     fixtureError("runtimeTest.testDeliveryBudget must be between 1 and 64 local Queue deliveries.");
   }
-  const phase = timerHandoffMs === undefined ? input.phase ?? "play" : "resolving";
+  const phase = checkpointKind === "negation_window" ? "response"
+    : timerHandoffMs === undefined && !checkpointKind ? input.phase ?? "play" : "resolving";
   const deck = input.deck === undefined ? makeDeck() : validCards(input.deck, "deck");
   const discard = validCards(input.discard, "discard");
   if (timerHandoffMs !== undefined && discard.length === 0) fixtureError("A timer handoff needs a preexisting discard card.");
@@ -184,13 +193,42 @@ export async function seedPlayingGame(db: D1Database, input: SeedPlayingGameInpu
     : null;
   if (controller) controller.tokenHash = await tokenHash(controller.token);
   const hostPlayerId = controller?.id ?? host.id;
-  const pendingJson = timerHandoffMs === undefined ? null : JSON.stringify({
+  const pendingJson = timerHandoffMs !== undefined ? JSON.stringify({
     kind: "discard_turn_handoff", version: 1, state: "waiting", eventId: crypto.randomUUID(),
     // The canonical handoff stores turn_seat as the already-selected next
     // seat; actorId identifies the player whose discard was just committed.
     actorId: credentials[(turnSeat + players.length - 1) % players.length].id, cardCount: 1, nextTurnSeat: turnSeat,
     deadline: createdAt + timerHandoffMs,
-  });
+  }) : checkpointKind === "defeat_handoff" ? (() => {
+    const target = credentials[turnSeat];
+    if (target.alive || target.hp !== 0) fixtureError("A defeat handoff checkpoint requires a dead current turn owner.");
+    const nextAlive = Array.from({ length: credentials.length - 1 }, (_, offset) => (turnSeat + offset + 1) % credentials.length)
+      .find((seat) => credentials[seat]?.alive);
+    if (nextAlive === undefined) fixtureError("A defeat handoff checkpoint requires another living player.");
+    return JSON.stringify({
+      kind: "defeat_handoff", version: 1, id: crypto.randomUUID(), targetId: target.id,
+      resumePlayerId: target.id, expectedTurnSeat: turnSeat, expectedTurnEpoch: 0,
+      expectedPhase: "resolving", expectedPendingJson: JSON.stringify({ kind: "dying", targetId: target.id,
+        resumePlayerId: target.id, resumePhase: "draw" }), nextTurnSeat: nextAlive,
+    });
+  })() : checkpointKind === "peach_recovery" ? JSON.stringify({
+    kind: "recovery_checkpoint", version: 1, id: crypto.randomUUID(), effect: "peach",
+    records: [{ playerId: credentials[turnSeat].id, amountRecovered: 1,
+      sourceId: credentials[turnSeat].id, reason: "peach" }],
+    resume: { kind: "phase", phase: "play", playerId: credentials[turnSeat].id },
+  }) : checkpointKind === "turn_end" ? JSON.stringify({
+    kind: "turn_end_checkpoint", version: 1, id: crypto.randomUUID(),
+    continuation: { kind: "turn_end_event", endingPlayerId: credentials[turnSeat].id,
+      endingSeat: turnSeat, stage: "activation", resolvedEffectIds: [] },
+  }) : checkpointKind === "unknown_resolving" ? JSON.stringify({
+    kind: "unknown_resolving_checkpoint", version: 1, id: crypto.randomUUID(),
+  }) : checkpointKind === "negation_window" ? JSON.stringify({
+    kind: "negation_window", windowId: crypto.randomUUID(), openedAt: createdAt, deadline: createdAt + 8_000,
+    startSeat: turnSeat, seatOrderPlayerIds: credentials.map(({ id }) => id),
+    continuation: { kind: "negation", sourceId: credentials[turnSeat].id, remainingIds: [], negated: false,
+      cardName: "Dismantle", effectTargetId: credentials[(turnSeat + 1) % credentials.length].id,
+      resumePhase: "play", effect: { kind: "dismantle", targetId: credentials[(turnSeat + 1) % credentials.length].id } },
+  }) : null;
   for (let attempt = 0; attempt < MAX_ROOM_CODE_ATTEMPTS; attempt += 1) {
     const code = roomCode();
     const statements = [

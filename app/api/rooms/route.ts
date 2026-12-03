@@ -49,7 +49,6 @@ import { parseCausalEnvelope, type CausalEnvelope } from "../../../game/presenta
 import { childCausalFrame, contextFor, createCausalRoot, resumeCausalFrame, type CausalContext } from "../../../game/causal-context";
 import { advanceCausalSemanticCheckpoint } from "../causal-envelope";
 import { getBotExecutionContext, isBotActionPrincipal, recordBotCommit, recordBotOutcome, type BotActionPrincipal, type BotExecutionContext } from "../../../worker/bot-principal";
-import { orderedEligibleBotResponseActorIds } from "../../../game/bot-response-actors";
 import type { BotPacingKind } from "../../../worker/bot-continuation-transport";
 import { incrementBotRuntimeCounter } from "../../../worker/bot-runtime-counters";
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
@@ -222,6 +221,17 @@ const botDemoEnabled = () => (env as typeof env & { BOT_DEMO_ENABLED?: string })
 const testModeEnabled = () => (env as typeof env & { BOT_TEST_MODE_ENABLED?: string }).BOT_TEST_MODE_ENABLED === "true"
   || (env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES === "1";
 const botDemoHourlyAddLimitDisabled = () => (env as typeof env & { BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT?: string }).BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT === "true";
+function localTestDeckRandom() {
+  const testEnv = env as typeof env & { WTK_TEST_CAPABILITIES?: string; BOT_TEST_DECK_SEED?: string };
+  const seedText = testEnv.WTK_TEST_CAPABILITIES === "1" ? testEnv.BOT_TEST_DECK_SEED : undefined;
+  if (!seedText || !/^[A-Za-z0-9_-]{1,64}$/.test(seedText)) return Math.random;
+  let state = 2_166_136_261;
+  for (const character of seedText) state = Math.imul(state ^ character.charCodeAt(0), 16_777_619) >>> 0;
+  return () => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return state / 4_294_967_296;
+  };
+}
 // Human decisions do not begin their clock until the client has finished the
 // public presentation and explicitly arms it.
 const nextResponseDeadline = (_actor?: PlayerRow | null, startHumanClock = false) => startHumanClock ? Date.now() + HUMAN_RESPONSE_TIMEOUT_MS : 0;
@@ -4742,7 +4752,7 @@ async function beginMatch(roomId: string, players: PlayerRow[]) {
       }
     }
   }
-  const deck = makeDeck();
+  const deck = makeDeck(localTestDeckRandom());
   const openingHands = participants.map((player) => ({ player, cards: [] as Card[] }));
   for (const entry of openingHands) {
     for (const kind of configured.preset.handsBySeat[entry.player.seat] ?? []) {
@@ -9638,26 +9648,51 @@ function botResponseWindow(pending: Pending | null): BotResponseWindow | null {
   return pending?.kind === "shared_response_window" || pending?.kind === "negation_window" ? pending : null;
 }
 
-async function unlockedBotWindowResponses(room: RoomRow, pending: BotResponseWindow, players: PlayerRow[]) {
+async function unlockedWindowResponses(room: RoomRow, pending: BotResponseWindow, players: PlayerRow[]) {
   if (pending.settlement || Date.now() >= pending.deadline
     || (pending.kind === "negation_window" ? room.phase !== "response" : !["response", "dying"].includes(room.phase ?? ""))) return [];
   const rows = await responseWindowRows(db(), pending.kind === "negation_window" ? "negation_window_submissions" : "shared_response_window_submissions",
     room.id, pending.windowId);
   const locked = new Set(rows.map(({ player_id }) => player_id));
-  return orderedEligibleBotResponseActorIds(pending, players, locked).flatMap((playerId) => {
+  const order = pending.kind === "negation_window" ? pending.seatOrderPlayerIds : pending.priorityPlayerIds;
+  const eligible = new Set(pending.eligiblePlayerIds ?? order);
+  const seen = new Set<string>();
+  return order.filter((playerId) => {
+    if (seen.has(playerId) || !eligible.has(playerId) || locked.has(playerId)) return false;
+    seen.add(playerId);
+    return true;
+  }).flatMap((playerId) => {
     const player = players.find((candidate) => candidate.id === playerId);
-    if (!player) return [];
+    if (!player || !player.alive || player.is_test_player) return [];
     const response = pending.kind === "negation_window"
       ? pending.seatOrderPlayerIds.includes(player.id) ? responseForNegationWindow(pending, player) : null
       : sharedResponseForPlayer(pending, player);
-    return response ? [response] : [];
+    return response ? [{ actorId: player.id, controllerType: player.controller_type, response }] : [];
   });
+}
+
+function sameCanonicalRoomState(left: Pick<RoomRow, "status" | "phase" | "pending_json" | "turn_seat" | "turn_epoch">,
+  right: Pick<RoomRow, "status" | "phase" | "pending_json" | "turn_seat" | "turn_epoch">) {
+  return left.status === right.status && left.phase === right.phase && left.pending_json === right.pending_json
+    && left.turn_seat === right.turn_seat && left.turn_epoch === right.turn_epoch;
 }
 
 /** Internal Worker import. Public room projections continue to omit an actor for shared windows. */
 export async function botControllerSnapshot(code: string, advanceExpiredWindows = false, roleBotId?: string): Promise<{
   roomId: string; status: RoomRow["status"]; botIds: string[]; eligibleBotIds: string[]; actionRevision: string;
   pacingKind: BotPacingKind;
+  allBotMode: boolean;
+  humanEligible: boolean;
+  canonicalObligationKind: string;
+  canonicalDueAt?: number;
+  obligation:
+    | { kind: "bot_action"; actorId: string }
+    | { kind: "human_action"; actorId: string }
+    | { kind: "timer"; timerKind: string; dueAt: number }
+    | { kind: "immediate_checkpoint"; checkpointKind: string; identity: string }
+    | { kind: "terminal" }
+    | { kind: "invalid"; code: string };
+  invariantError?: string;
   /** Next canonical timer checkpoint that can advance without a Bot actor. */
   wakeAt?: number;
   rolePolicyContext?: RolePolicyContext;
@@ -9667,50 +9702,128 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   const players = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [];
   if (room.test_room && !allBotTestRoom(room, players)) return null;
   const botIds = players.filter((player) => player.controller_type === "bot" && !player.is_test_player).map(({ id }) => id);
-  if (advanceExpiredWindows && room.phase === "resolving" && room.pending_json
-    && (await advanceDefeatHandoffCheckpoint(room.id, room.pending_json) || await advanceRecoveryCheckpoint(room.id, room.pending_json))) return botControllerSnapshot(code, false, roleBotId);
-  if (advanceExpiredWindows && room.phase === "resolving" && room.pending_json
-    && await advanceTurnEndCheckpoint(room.id, room.pending_json)) return botControllerSnapshot(code, false, roleBotId);
-  const handoff = parseDiscardTurnHandoff(room.pending_json);
-  if (advanceExpiredWindows && handoff && handoff.deadline <= Date.now()) {
-    await advanceDiscardTurnHandoff(room.id);
-    return botControllerSnapshot(code, false, roleBotId);
+  let invariantError: string | undefined;
+  if (advanceExpiredWindows && room.status === "playing") {
+    const before = room;
+    let checkpointKind: string | null = null;
+    let checkpointAdvanced = false;
+    if (room.phase === "resolving" && room.pending_json) {
+      if (parseDefeatHandoffCheckpoint(room.pending_json)) {
+        checkpointKind = "defeat_handoff";
+        checkpointAdvanced = await advanceDefeatHandoffCheckpoint(room.id, room.pending_json);
+      } else if (parseRecoveryCheckpoint(room.pending_json)) {
+        checkpointKind = "recovery_checkpoint";
+        checkpointAdvanced = await advanceRecoveryCheckpoint(room.id, room.pending_json);
+      } else if (parseTurnEndCheckpoint(room.pending_json)) {
+        checkpointKind = "turn_end_checkpoint";
+        checkpointAdvanced = await advanceTurnEndCheckpoint(room.id, room.pending_json);
+      }
+      if (checkpointAdvanced) {
+        const after = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
+        if (after && !sameCanonicalRoomState(before, after)) return botControllerSnapshot(code, false, roleBotId);
+        invariantError = "canonical_checkpoint_no_progress";
+      }
+    }
+    if (!invariantError && !checkpointKind) {
+      const handoff = parseDiscardTurnHandoff(room.pending_json);
+      const pending = parsePersistedPending(room.pending_json);
+      const window = botResponseWindow(pending);
+      const now = Date.now();
+      if (handoff && handoff.deadline <= now) await advanceDiscardTurnHandoff(room.id);
+      else if (room.phase === "dying" && pending?.kind === "dying" && pending.deadline > 0 && pending.deadline <= now) {
+        await expireDyingRescue(room.id);
+      } else if (pending?.kind === "harvest" && pending.completeAt && now >= pending.completeAt) {
+        await advanceHarvest(room.id);
+      } else if (window && (window.settlement
+        ? window.settlement.leaseUntil <= now : now >= window.deadline)) {
+        if (window.kind === "negation_window") await advanceNegation(room.id);
+        else await advanceSharedResponseWindow(room.id, code, "");
+      } else {
+        const raw = parse<Record<string, unknown> | null>(room.pending_json, null);
+        if (room.phase === "resolving" && raw
+          && ["defeat_handoff", "recovery_checkpoint", "turn_end_checkpoint", "bot_action_checkpoint"].includes(String(raw.kind))) {
+          invariantError = "unknown_resolving_checkpoint";
+        }
+      }
+      if (!invariantError) {
+        const after = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
+        if (after && !sameCanonicalRoomState(before, after)) return botControllerSnapshot(code, false, roleBotId);
+        const due = [
+          handoff && handoff.deadline <= now ? handoff.deadline : undefined,
+          room.phase === "dying" && pending?.kind === "dying" && pending.deadline > 0 && pending.deadline <= now ? pending.deadline : undefined,
+          pending?.kind === "harvest" && pending.completeAt && now >= pending.completeAt ? pending.completeAt : undefined,
+          window && (window.settlement ? window.settlement.leaseUntil <= now : now >= window.deadline)
+            ? window.settlement?.leaseUntil ?? window.deadline : undefined,
+        ].filter((value): value is number => Number.isSafeInteger(value));
+        if (due.length) invariantError = checkpointKind ? "canonical_checkpoint_no_progress" : "canonical_timer_no_progress";
+      }
+    }
   }
+
   const pending = parsePersistedPending(room.pending_json);
-  if (advanceExpiredWindows && room.status === "playing" && room.phase === "dying"
-    && pending?.kind === "dying" && pending.deadline > 0 && pending.deadline <= Date.now()) {
-    await expireDyingRescue(room.id);
-    return botControllerSnapshot(code, false, roleBotId);
-  }
+  const handoff = parseDiscardTurnHandoff(room.pending_json);
   const window = botResponseWindow(pending);
-  const wakeCandidates = [
-    handoff?.deadline,
-    pending?.kind === "harvest" ? pending.completeAt : undefined,
-    pending?.kind === "dying" ? pending.deadline : undefined,
-    window?.deadline,
-  ].filter((value): value is number => Number.isSafeInteger(value));
-  const wakeAt = wakeCandidates.length ? Math.min(...wakeCandidates) : undefined;
-  if (advanceExpiredWindows && room.status === "playing" && pending?.kind === "harvest" && pending.completeAt
-    && Date.now() >= pending.completeAt) {
-    await advanceHarvest(room.id);
-    return botControllerSnapshot(code, false, roleBotId);
-  }
-  if (advanceExpiredWindows && room.status === "playing" && window && (Date.now() >= window.deadline || window.settlement)) {
-    if (window.kind === "negation_window") await advanceNegation(room.id);
-    else await advanceSharedResponseWindow(room.id, code, "");
-    return botControllerSnapshot(code, false, roleBotId);
-  }
+  const timer = window
+    ? { kind: window.kind, dueAt: window.settlement?.leaseUntil ?? window.deadline }
+    : handoff ? { kind: "discard_turn_handoff", dueAt: handoff.deadline }
+      : pending?.kind === "harvest" && Number.isSafeInteger(pending.completeAt)
+        ? { kind: "harvest_settlement", dueAt: pending.completeAt! }
+        : pending?.kind === "dying" && Number.isSafeInteger(pending.deadline)
+          ? { kind: "dying_deadline", dueAt: pending.deadline } : null;
   const botActionCheckpoint = resumableBotActionCheckpoint(room, parseBotActionCheckpoint(room.pending_json), players);
+  const windowResponses = window ? await unlockedWindowResponses(room, window, players) : [];
+  const windowBotActorId = windowResponses.find(({ controllerType }) => controllerType === "bot")?.actorId ?? null;
+  const windowHumanActorId = windowResponses.find(({ controllerType }) => controllerType === "human")?.actorId ?? null;
   const actorId = room.status === "heroes" ? nextGeneralSelector(players)?.id ?? null
-    : botActionCheckpoint?.actorId ?? actionPlayerIdForPending(room, pending, players);
+    : window ? windowBotActorId ?? windowHumanActorId
+      : botActionCheckpoint?.actorId ?? actionPlayerIdForPending(room, pending, players);
   const activePhase = room.phase?.startsWith("play") || room.phase?.startsWith("draw")
     || room.phase === "discard" || room.phase === "response" || room.phase === "dying";
   const completingHarvest = pending?.kind === "harvest" && Boolean(pending.completeAt);
   const eligibleBotIds = botActionCheckpoint
     ? [botActionCheckpoint.actorId]
     : window
-    ? (await unlockedBotWindowResponses(room, window, players)).map(({ actorId }) => actorId)
+    ? windowResponses.filter(({ controllerType }) => controllerType === "bot").map(({ actorId }) => actorId)
     : (room.status === "heroes" || activePhase && !completingHarvest) && actorId && botIds.includes(actorId) ? [actorId] : [];
+  const actor = actorId ? players.find((player) => player.id === actorId && player.alive && !player.is_test_player) : null;
+  const humanEligible = window
+    ? windowResponses.some(({ controllerType }) => controllerType === "human")
+    : Boolean(actor && actor.controller_type === "human"
+      && (room.status === "heroes" || activePhase || room.phase === "resolving"));
+  const rawPending = parse<Record<string, unknown> | null>(room.pending_json, null);
+  const rawCheckpointKind = room.phase === "resolving" && typeof rawPending?.kind === "string" ? rawPending.kind : null;
+  const parsedImmediateCheckpoint = room.phase === "resolving" && room.pending_json
+    ? parseDefeatHandoffCheckpoint(room.pending_json) ?? parseRecoveryCheckpoint(room.pending_json) ?? parseTurnEndCheckpoint(room.pending_json)
+    : null;
+  const checkpointName = parsedImmediateCheckpoint?.kind ?? null;
+  const allBotMode = room.test_room === 1 && allBotTestRoom(room, players);
+  let obligation:
+    | { kind: "bot_action"; actorId: string }
+    | { kind: "human_action"; actorId: string }
+    | { kind: "timer"; timerKind: string; dueAt: number }
+    | { kind: "immediate_checkpoint"; checkpointKind: string; identity: string }
+    | { kind: "terminal" }
+    | { kind: "invalid"; code: string };
+  if (invariantError) obligation = { kind: "invalid", code: invariantError };
+  else if (room.status === "finished") obligation = { kind: "terminal" };
+  else if (checkpointName && parsedImmediateCheckpoint) obligation = {
+    kind: "immediate_checkpoint", checkpointKind: checkpointName, identity: parsedImmediateCheckpoint.id,
+  };
+  else if (botActionCheckpoint) obligation = {
+    kind: "bot_action", actorId: botActionCheckpoint.actorId,
+  };
+  else if (eligibleBotIds.length && actorId) obligation = { kind: "bot_action", actorId };
+  else if (timer) obligation = { kind: "timer", timerKind: timer.kind, dueAt: timer.dueAt };
+  else if (humanEligible && actorId) obligation = { kind: "human_action", actorId };
+  else {
+    const knownResolvingKinds = new Set(["bot_action_checkpoint", "discard_turn_handoff", "shared_response_window", "negation_window",
+      "trigger", "response", "harvest", "dying"]);
+    const invalidCode = room.phase === "resolving"
+      ? rawCheckpointKind && !knownResolvingKinds.has(rawCheckpointKind) || rawCheckpointKind === "bot_action_checkpoint" && !botActionCheckpoint
+        ? "unknown_resolving_checkpoint" : "unowned_active_state"
+      : room.status === "playing" || room.status === "heroes" ? "unowned_active_state" : "invalid_room_state";
+    obligation = { kind: "invalid", code: invalidCode };
+  }
   const pacingKind: BotPacingKind = room.status === "heroes" ? "hero_selection"
     : window || room.phase === "response" || room.phase === "dying" ? "response"
       : room.phase === "discard" ? "discard"
@@ -9724,8 +9837,14 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     livingPlayerIds: players.filter((player) => player.alive).map(({ id }) => id),
   } : undefined;
   return { roomId: room.id, status: room.status, botIds, eligibleBotIds, pacingKind,
+    allBotMode, humanEligible, obligation,
+    canonicalObligationKind: obligation.kind === "timer" ? obligation.timerKind
+      : obligation.kind === "immediate_checkpoint" ? obligation.checkpointKind
+        : obligation.kind,
+    ...(obligation.kind === "timer" ? { canonicalDueAt: obligation.dueAt } : {}),
+    ...(obligation.kind === "invalid" ? { invariantError: obligation.code } : {}),
     actionRevision: botActionCheckpoint?.actionRevision ?? await actionRevisionFor(room, players, actorId),
-    ...(wakeAt ? { wakeAt } : {}),
+    ...(timer ? { wakeAt: timer.dueAt } : {}),
     ...(rolePolicyContext ? { rolePolicyContext } : {}) };
 }
 
@@ -9842,8 +9961,13 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     rawControllerPending = parsePersistedPending(room.pending_json);
   }
   let pendingForController = rawControllerPending;
+  const controllerWindow = internalBot ? botResponseWindow(pendingForController) : null;
+  const controllerWindowActorId = controllerWindow
+    ? (await unlockedWindowResponses(room, controllerWindow, allRoomPlayers))
+      .find(({ controllerType }) => controllerType === "bot")?.actorId ?? null
+    : null;
   let actionPlayerIdForController = room.status === "heroes" ? nextGeneralSelector(allRoomPlayers)?.id
-    : botActionCheckpoint?.actorId ?? actionPlayerIdForPending(room, pendingForController, allRoomPlayers);
+    : botActionCheckpoint?.actorId ?? controllerWindowActorId ?? actionPlayerIdForPending(room, pendingForController, allRoomPlayers);
   const controllerOnly = Boolean(room.test_room && isTestControllerPlayer(allRoomPlayers.find((player) => player.id === room.host_player_id)));
   let isTestController = sessionPlayers.some((player) => player.id === room.host_player_id)
     && (sessionPlayers.length > 1 || controllerOnly);
@@ -9869,15 +9993,15 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     if ((enabled[0]?.meta.changes ?? 0) <= 0 || (enabled[1]?.meta.changes ?? 0) <= 0) return json({ error: "The room changed before Test Mode could be enabled. Refresh and try again." }, 409);
     return json({ room: await roomState(code, token) });
   }
-  const controllerWindow = internalBot ? botResponseWindow(pendingForController) : null;
-  const botWindowResponse = controllerWindow
-    ? (await unlockedBotWindowResponses(room, controllerWindow, allRoomPlayers)).find(({ actorId }) => actorId === internalBot?.botId)
+  const botWindowResponseEntry = controllerWindow
+    ? (await unlockedWindowResponses(room, controllerWindow, allRoomPlayers)).find(({ actorId }) => actorId === internalBot?.botId)
     : undefined;
+  const botWindowResponse = botWindowResponseEntry?.response;
   if (internalBot) {
     const bot = sessionPlayers[0];
     const expectedRevision = botActionCheckpoint?.actionRevision
       ?? await actionRevisionFor(room, allRoomPlayers, actionPlayerIdForController);
-    if (!bot || bot.id !== internalBot.botId || (controllerWindow ? !botWindowResponse : actionPlayerIdForController !== bot.id)) {
+    if (!bot || bot.id !== internalBot.botId || (controllerWindow ? !botWindowResponseEntry : actionPlayerIdForController !== bot.id)) {
       return json({ error: "The bot is not the current server-authorized actor." , stale: true }, 409);
     }
     if (expectedRevision !== internalBot.actionRevision) {
@@ -10911,8 +11035,13 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     botActionCheckpoint = resumableBotActionCheckpoint(room, parseBotActionCheckpoint(room.pending_json), allRoomPlayers);
     const rawCurrentPending = parsePersistedPending(room.pending_json);
     pendingForController = rawCurrentPending;
+    const gameplayControllerWindow = internalBot ? botResponseWindow(pendingForController) : null;
+    const gameplayWindowActorId = gameplayControllerWindow
+      ? (await unlockedWindowResponses(room, gameplayControllerWindow, allRoomPlayers))
+        .find(({ controllerType }) => controllerType === "bot")?.actorId ?? null
+      : null;
     actionPlayerIdForController = room.status === "heroes" ? nextGeneralSelector(allRoomPlayers)?.id
-      : botActionCheckpoint?.actorId ?? actionPlayerIdForPending(room, pendingForController, allRoomPlayers);
+      : botActionCheckpoint?.actorId ?? gameplayWindowActorId ?? actionPlayerIdForPending(room, pendingForController, allRoomPlayers);
     isTestController = sessionPlayers.some((player) => player.id === room.host_player_id)
       && (sessionPlayers.length > 1 || controllerOnly);
     me = isTestController
@@ -14168,16 +14297,21 @@ async function botRuntimeObserverView(code: string, token: string) {
       SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending_count,
       SUM(CASE WHEN status = 'claimed' THEN 1 ELSE 0 END) AS claimed_count,
       SUM(CASE WHEN bot_id = ? AND action_revision = ? THEN 1 ELSE 0 END) AS current_action_count,
+      MAX(CASE WHEN bot_id = ? AND action_revision = ? THEN status END) AS current_action_status,
       MIN(CASE WHEN status = 'pending' AND bot_id = ? AND action_revision = ? THEN available_at END) AS next_due_at,
       MAX(CASE WHEN status = 'claimed' AND bot_id = ? AND action_revision = ? THEN lease_until END) AS lease_until,
       MAX(CASE WHEN bot_id = ? AND action_revision = ? THEN attempts END) AS attempts
     FROM bot_work WHERE room_id = ? AND status IN ('pending', 'claimed')`)
-    .bind(currentBotId, currentRevision, currentBotId, currentRevision, currentBotId, currentRevision, currentBotId, currentRevision, room.id)
-    .first<{ pending_count: number | null; claimed_count: number | null; current_action_count: number | null; next_due_at: number | null; lease_until: number | null; attempts: number | null }>();
+    .bind(currentBotId, currentRevision, currentBotId, currentRevision, currentBotId, currentRevision,
+      currentBotId, currentRevision, currentBotId, currentRevision, room.id)
+    .first<{ pending_count: number | null; claimed_count: number | null; current_action_count: number | null;
+      current_action_status: string | null; next_due_at: number | null; lease_until: number | null; attempts: number | null }>();
   return json({
     roomId: room.id,
     status: projection.status,
     phase: projection.phase,
+    allBotMode: true,
+    humanEligible: false,
     currentActionKind: projection.currentAction?.kind ?? null,
     revisionCorrelation: await hash(snapshot.actionRevision),
     publicEpoch: Number.isSafeInteger(projection.publicPresentationTurn?.epoch) ? projection.publicPresentationTurn.epoch : null,
@@ -14185,7 +14319,8 @@ async function botRuntimeObserverView(code: string, token: string) {
     selectedHeroCount: botSeats.filter((player) => Boolean(player.hero)).length,
     heroComplete: botSeats.length === 4 && botSeats.every((player) => Boolean(player.hero)),
     eligibleBot: snapshot.eligibleBotIds.length > 0,
-    canonicalDueAt: snapshot.wakeAt ?? null,
+    canonicalObligationKind: snapshot.invariantError ?? snapshot.canonicalObligationKind,
+    canonicalDueAt: snapshot.canonicalDueAt ?? null,
     runtime: {
       state: progress.state,
       generation: progress.generation,
@@ -14198,6 +14333,7 @@ async function botRuntimeObserverView(code: string, token: string) {
       durable: progress.durable,
     },
     work: {
+      status: work?.current_action_status ?? null,
       pendingCount: work?.pending_count ?? 0,
       claimedCount: work?.claimed_count ?? 0,
       matchesCurrentAction: (work?.current_action_count ?? 0) > 0,

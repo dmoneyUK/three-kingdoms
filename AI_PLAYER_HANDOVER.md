@@ -2,8 +2,8 @@
 
 Branch: `feature/smart-bot-player`
 
-Design: **AIP-D75**
-Task: **AIP-BOT-OBSERVER-01 — BLOCKED on required Staging smoke**
+Design: **AIP-D76**
+Task: **AIP-BOT-OBSERVER-01 — IN_PROGRESS**
 
 ## AIP-BOT-RUNTIME-01
 
@@ -18,9 +18,10 @@ Task: **AIP-BOT-OBSERVER-01 — BLOCKED on required Staging smoke**
 
 ## Current unit: AIP-BOT-OBSERVER-01
 
-- D75 scope only: preserve `startedAt` across tracker updates; fail fast for timer-only canonical checkpoints without a durable wake while respecting future holds, actual timer progress, legitimate human waits and terminal rooms.
-- Source `03321aece94ab43446a6da6859c3c0e29ecb6352` is pushed; this is the initial D75 submission with 0/4 repairs used. Deterministic tests were added first and reproduced elapsed `NaN`, missed timer fail-fast and stale terminal-error failures; the observer suite now passes 17/17.
-- Local evidence: R01–R30 model 30/30; actual local Worker R21/R27 timer/observer regression 1/1 in 3.15s after local build; targeted ESLint and `git diff --check` pass.
-- Exact-SHA Actions [47037272037](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47037272037): Lint/Fast, API and Browser passed. Staging safety, isolated D1 migration check, deploy and health passed. Worker version `235131ed-71e0-4079-b397-4f5b16883d0e` (version 90, 100%). The required bounded smoke failed at 180s: `expected four public turn epochs; observed 2`. Production `deploy` was `SKIPPED`.
-- The smoke result does not identify an observer defect; this unit changes only the test observer and its tests, and D75 excludes scheduler/gameplay changes, longer smoke and full matches. No in-scope code cause is evidenced, so the required hosted gate remains unresolved. Resume only with a separately scoped runtime-progress task/review direction; do not expand this unit or retry solely for resource metrics.
-- No scheduler redesign, card-suite expansion, resource instrumentation, longer smoke or full match was run. Baseline: `65761fddca6947bc3cf16482e4e609d642c05c3c`.
+- D76 continues D75's same unit. Latest design-doc base: `c9d8ebeddf839797afaf159aabb2f10fc2aeef95`; source baseline: `03321aece94ab43446a6da6859c3c0e29ecb6352`.
+- Budget: D75 initial submission at `03321aec` used. This complete D76 corrective source submission is repair **1/4** once pushed; **3 repair submissions remain**. Do not reset. D74 remains initial + 4/4 repairs used.
+- Historical Staging failure is not causally established: Actions [47037272037](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47037272037) logged only `expected four public turn epochs; observed 2`; no final room/revision/work trace. Existing deployment artifact contains only deployment/version/health evidence and no unique room UUID. No D1 query or new Cloudflare run was made.
+- Confirmed local defects: a Bot Negation-window candidate wrapper was passed as canonical `Pending` (`Invalid Bot response window`); the nested mutation then recomputed the shared-window actor as null and failed its CAS as stale. The real Queue C09 regression reproduced both and passes after correction. The real API suite also exposed a false DO `invalid_completion` when the four Bot hero-selection flow correctly reached a mixed-room human decision; C05 now verifies that canonical human wait remains idle. These are reproduced runtime defects, not established causes of the historical Staging incident.
+- Historical Staging cause remains unknown: the only observed failure was two public epochs at 180s, with no room UUID or final work/revision trace. A local random-deck C07 run once reached 10 epochs/14 revisions at 10s while a persisted discard handoff deadline remained scheduled and automatic progress continued; this was a legal pending timer, not evidence of the historical failure. C07 is now repeatable with a seed enabled only by local `WTK_TEST_CAPABILITIES=1`; no Staging seed or product timing change.
+- Local D76 regressions: C01–C07 pass in the real local Worker/D1/DO/Queue harness; C08/C09 additionally cover response-window actor projection/commit; existing runtime total **22/22, 13.17s** (C07 5.16s, 10 epochs/15 committed revisions). Existing Observer/model/diagnostics/progress suite **64/64**; card suite **33/33, 8.03s**; full Fast **943/943, 47.81s** after build-first, matching CI order. Build passed. Focused ESLint and `git diff --check` passed. Full local ESLint under Node 26.3 hit the known `react-hooks/rules-of-hooks` stack overflow in unchanged `app/page.tsx:3143`; CI pins Node 22.13 and remains the authoritative full lint result. The first local Fast attempt used the Staging config artifact left by the API harness; rebuilding the default config before Fast resolved it without source changes.
+- No current Staging run or Production action has occurred. D76 A–D implementation and local gates are complete; this repair 1/4 source push, exact-SHA GitHub Actions and required isolated Staging smoke are pending. **3/4 repair submissions remain**; D74 remains **4/4 used**. No full match, architecture redesign, or resource polling.

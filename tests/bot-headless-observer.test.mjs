@@ -73,8 +73,8 @@ test("future canonical holds are not reported as stalls before their deadline", 
     runtime: { state: "scheduled", generation: 5, dueAt: 120_000, watchdogAt: 180_000, durable: true } });
   assert.equal(advanceBotProgressTracker(previous, held, 90_000).failure, null,
     "a proven durable wake for a future canonical timer is a legitimate long hold");
-  assert.equal(advanceBotProgressTracker(previous, { ...held, status: "finished" }, 180_000).failure, null,
-    "terminal rooms never fail as timer stalls");
+  assert.equal(advanceBotProgressTracker(previous, { ...held, status: "finished" }, 180_000).failure.code,
+    "smoke_ended_before_checkpoints", "an early terminal room ends the bounded smoke with a typed failure");
 });
 
 test("tracker preserves the original start across three observations and emits finite elapsedMs", () => {
@@ -151,16 +151,16 @@ test("timer revision progress resets the checkpoint and follows the next canonic
   assert.equal(result.failure, null);
 });
 
-test("legitimate human waits and terminal rooms are not timer failures", () => {
+test("legitimate eligible-human waits remain idle while terminal rooms fail before checkpoints", () => {
   const previous = createBotProgressTracker(0);
-  const human = observation({ eligibleBot: false, canonicalDueAt: null,
+  const human = observation({ eligibleBot: false, humanEligible: true, canonicalDueAt: null,
     runtime: { state: "idle", generation: 0, dueAt: null, watchdogAt: null, durable: true },
   });
   assert.equal(advanceBotProgressTracker(previous, human, 180_000).failure, null);
   const terminal = observation({ status: "finished", eligibleBot: false, canonicalDueAt: 1_000,
     runtime: { state: "failed", generation: 1, dueAt: 1_000, durable: true },
   });
-  assert.equal(advanceBotProgressTracker(previous, terminal, 180_000).failure, null);
+  assert.equal(advanceBotProgressTracker(previous, terminal, 180_000).failure.code, "smoke_ended_before_checkpoints");
 });
 
 test("active lease beyond the 60 second checkpoint deadline is a smoke-budget failure", () => {
@@ -188,6 +188,99 @@ test("successful smoke checkpoints exit early without waiting for the outer dead
 test("observer request timeout fails immediately", () => {
   const result = advanceBotProgressTracker(createBotProgressTracker(0), observation({ requestTimedOut: true }), 50);
   assert.equal(result.failure.code, "observer_request_timeout");
+});
+
+test("four-Bot mode fails after one unchanged ten-second no-action/no-wake grace", () => {
+  const stalled = observation({ allBotMode: true, eligibleBot: false, humanEligible: false,
+    canonicalDueAt: null, canonicalObligationKind: null,
+    runtime: { state: "idle", generation: 4, dueAt: null, watchdogAt: null, durable: true },
+    work: { pendingCount: 0, claimedCount: 0, matchesCurrentAction: false },
+  });
+  const first = advanceBotProgressTracker(createBotProgressTracker(0), stalled, 0);
+  assert.equal(first.failure, null);
+  const before = advanceBotProgressTracker(first.tracker, stalled, 9_999);
+  assert.equal(before.failure, null);
+  const due = advanceBotProgressTracker(before.tracker, stalled, 10_000);
+  assert.equal(due.failure.code, "all_bot_no_action_or_wake");
+  assert.equal(due.failure.trace.lastProgressAgeMs, 10_000);
+});
+
+test("generation churn does not restart the all-Bot no-owner grace, while mixed human waits need real eligibility", () => {
+  const stalled = observation({ allBotMode: true, eligibleBot: false, humanEligible: false,
+    runtime: { state: "scheduled", generation: 4, dueAt: null, watchdogAt: null, durable: true },
+    canonicalDueAt: null, canonicalObligationKind: null,
+  });
+  const first = advanceBotProgressTracker(createBotProgressTracker(0), stalled, 0);
+  const churned = advanceBotProgressTracker(first.tracker, { ...stalled,
+    runtime: { ...stalled.runtime, generation: 5 } }, 9_999);
+  assert.equal(churned.failure, null);
+  const expired = advanceBotProgressTracker(churned.tracker, { ...stalled,
+    runtime: { ...stalled.runtime, generation: 6 } }, 10_000);
+  assert.equal(expired.failure.code, "all_bot_no_action_or_wake");
+
+  const actualHuman = observation({ allBotMode: false, eligibleBot: false, humanEligible: true,
+    runtime: { state: "idle", generation: 0, dueAt: null, watchdogAt: null, durable: true },
+    canonicalDueAt: null, canonicalObligationKind: null,
+  });
+  assert.equal(advanceBotProgressTracker(createBotProgressTracker(0), actualHuman, 180_000).failure, null);
+  const ownerlessMixed = advanceBotProgressTracker(createBotProgressTracker(0),
+    { ...actualHuman, humanEligible: false }, 1);
+  assert.equal(ownerlessMixed.failure.code, "no_authoritative_owner");
+});
+
+test("terminal room ends smoke immediately unless all genuine checkpoints already passed", () => {
+  const early = advanceBotProgressTracker(createBotProgressTracker(0), observation({
+    status: "finished", allBotMode: true, eligibleBot: false, humanEligible: false,
+  }), 1);
+  assert.equal(early.failure.code, "smoke_ended_before_checkpoints");
+
+  let complete = createBotProgressTracker(0);
+  for (let index = 1; index <= 15; index += 1) {
+    complete = advanceBotProgressTracker(complete, observation({ publicEpoch: Math.max(4, index),
+      revisionCorrelation: `finished-revision-${index}` }), index).tracker;
+  }
+  const terminalAfterSuccess = advanceBotProgressTracker(complete, observation({ status: "finished",
+    publicEpoch: 4, revisionCorrelation: "finished-revision-15" }), 20);
+  assert.equal(terminalAfterSuccess.failure, null);
+  assert.equal(terminalAfterSuccess.success, true);
+});
+
+test("overall smoke deadline is typed and carries bounded sanitized final progress evidence", () => {
+  const first = advanceBotProgressTracker(createBotProgressTracker(0), observation(), 0);
+  const latest = observation({ revisionCorrelation: "revision-slow", publicEpoch: 3,
+    eligibleBot: false, allBotMode: true, canonicalObligationKind: "turn_end_checkpoint", canonicalDueAt: 200_000,
+    humanEligible: false,
+    runtime: { state: "scheduled", generation: 11, dueAt: 200_000, watchdogAt: 260_000,
+      ticketId: "opaque-ticket", attempt: 2, lastError: { stage: "dispatch", code: "retryable" } },
+    work: { status: "pending", pendingCount: 1, claimedCount: 0, matchesCurrentAction: false,
+      nextDueAt: 200_000, leaseUntil: null, attempts: 2 },
+  });
+  const progressing = advanceBotProgressTracker(first.tracker, latest, 130_000);
+  assert.equal(progressing.failure, null, "continuous committed progress must not be mislabeled as no-owner stall");
+  const timeout = advanceBotProgressTracker(progressing.tracker, { ...latest, overallTimeout: true }, 180_000);
+  assert.equal(timeout.failure.code, "smoke_deadline");
+  assert.equal(timeout.failure.trace.lastProgressAt, 130_000);
+  assert.equal(timeout.failure.trace.lastProgressAgeMs, 50_000);
+  assert.equal(timeout.failure.trace.firstPlayingEpoch, 2);
+  assert.equal(timeout.failure.trace.lastPlayingEpoch, 3);
+  assert.equal(timeout.failure.trace.observedRevisionCount, 2);
+  assert.equal(timeout.failure.trace.canonicalObligationKind, "turn_end_checkpoint");
+  assert.equal(timeout.failure.trace.runtime.generation, 11);
+  assert.equal(timeout.failure.trace.work.status, "pending");
+  assert.ok(timeout.failure.trace.transitions.length <= 12);
+});
+
+test("overall deadline trace remains bounded and excludes private or raw persisted data", () => {
+  const result = advanceBotProgressTracker(createBotProgressTracker(0), observation({
+    overallTimeout: true, allBotMode: true, privateHand: ["private-card"], role: "Rebel",
+    token: "controller-secret", pending_json: "raw-checkpoint",
+    runtime: { state: "failed", lastError: { stage: "dispatch", code: "dispatch_failed", detail: "private-card" } },
+  }), 180_000);
+  assert.equal(result.failure.code, "smoke_deadline");
+  const serialized = JSON.stringify(result.failure.trace);
+  assert.doesNotMatch(serialized, /private-card|Rebel|controller-secret|pending_json|raw-checkpoint/i);
+  assert.ok(result.failure.trace.transitions.length <= 12);
+  assert.ok(result.failure.trace.observedEpochs.length <= 16);
 });
 
 test("failure trace is bounded and excludes private hands, roles and tokens", () => {

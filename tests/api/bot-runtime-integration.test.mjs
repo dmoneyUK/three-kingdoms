@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { runFourBotHeadless } from "./four-bot-headless-integration.mjs";
+import { advanceBotProgressTracker, createBotProgressTracker } from "../bot-headless-observer.mjs";
 import { baseUrl, card, query, request, quote } from "./harness.mjs";
 
 const ACTIVE_RUNTIME_STATES = new Set(["scheduled", "issued", "running", "retry_scheduled"]);
@@ -46,10 +47,11 @@ async function createAllBotTestRoom(label) {
   return fixture;
 }
 
-async function createSeededRuntimeRoom(label, { runtimeTest = {}, players, deck, discard } = {}) {
+async function createSeededRuntimeRoom(label, { runtimeTest = {}, players, deck, discard, turnSeat } = {}) {
   const response = await fetch(`${baseUrl}/__test/seed-playing-game`, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ botRuntime: true, runtimeTest, ...(players ? { players } : {}), ...(deck ? { deck } : {}), ...(discard ? { discard } : {}) }),
+    body: JSON.stringify({ botRuntime: true, runtimeTest, ...(turnSeat !== undefined ? { turnSeat } : {}),
+      ...(players ? { players } : {}), ...(deck ? { deck } : {}), ...(discard ? { discard } : {}) }),
     signal: AbortSignal.timeout(10_000),
   });
   const fixture = await response.json();
@@ -85,6 +87,26 @@ async function waitForRuntime(room, predicate, label, timeoutMs = 9_000) {
   assert.fail(`${label} did not complete within ${timeoutMs}ms: ${JSON.stringify(latest)}`);
 }
 
+function seededRoomProgress(room) {
+  return JSON.parse(query(`SELECT json_object('status',status,'phase',phase,'turnSeat',turn_seat,'turnEpoch',turn_epoch,
+    'pendingKind',json_extract(pending_json,'$.kind')) FROM rooms WHERE id=${quote(room.roomId)}`));
+}
+
+async function waitForSeededRoom(room, predicate, label, timeoutMs = 8_000) {
+  const deadline = Date.now() + timeoutMs;
+  let latest;
+  while (Date.now() < deadline) {
+    latest = seededRoomProgress(room);
+    if (predicate(latest)) return latest;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.fail(`${label} did not complete within ${timeoutMs}ms: ${JSON.stringify(latest)}`);
+}
+
+function consumedBotActions(room) {
+  return Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status='consumed'`));
+}
+
 async function capturedTicket(room, afterGeneration = 0) {
   const deadline = Date.now() + 2_000;
   let latest;
@@ -107,16 +129,20 @@ async function sha256Hex(value) {
 
 function assertSanitizedObserver(view) {
   assert.deepEqual(Object.keys(view).sort(), [
-    "canonicalDueAt", "currentActionKind", "eligibleBot", "heroComplete", "phase", "publicEpoch",
-    "revisionCorrelation", "roomId", "runtime", "seatCount", "selectedHeroCount", "status", "work",
+    "allBotMode", "canonicalDueAt", "canonicalObligationKind", "currentActionKind", "eligibleBot",
+    "heroComplete", "humanEligible", "phase", "publicEpoch", "revisionCorrelation", "roomId", "runtime",
+    "seatCount", "selectedHeroCount", "status", "work",
   ].sort());
+  assert.equal(view.allBotMode, true);
+  assert.equal(view.humanEligible, false);
   assert.deepEqual(Object.keys(view.runtime).sort(), [
     "attempt", "dueAt", "durable", "generation", "lastError", "state", "ticketId", "transportAttempts", "watchdogAt",
   ].sort());
-  assert.deepEqual(Object.keys(view.work).sort(), ["attempts", "claimedCount", "leaseUntil", "matchesCurrentAction", "nextDueAt", "pendingCount"].sort());
+  assert.deepEqual(Object.keys(view.work).sort(), ["attempts", "claimedCount", "leaseUntil", "matchesCurrentAction", "nextDueAt", "pendingCount", "status"].sort());
   assert.equal(typeof view.work.matchesCurrentAction, "boolean");
   const serialized = JSON.stringify(view);
-  assert.doesNotMatch(serialized, /hand|role|token|pending_json|private/i);
+  assert.doesNotMatch(serialized, /"(?:hand|role|token|pending_json|private)"\s*:/i,
+    "the observer must not expose private projection fields; public timer names such as discard_turn_handoff remain valid");
 }
 
 function physicalCardCount(roomId, cardId) {
@@ -175,21 +201,249 @@ test("R01 actual local Worker start automatically delivers Queue tickets and dur
     pendingWork: latest.data.work.pendingCount, claimedWork: latest.data.work.claimedCount }));
 });
 
-test("D64 local headless smoke reaches four turn epochs and fifteen revisions on the real Queue runtime", { timeout: 20_000 }, async () => {
+test("C07/D64 local headless smoke reaches four epochs and fifteen revisions on the automatic real Queue runtime", { timeout: 20_000 }, async () => {
   const startedAt = Date.now();
-  const result = await runFourBotHeadless({
-    deadlineMs: 10_000,
-    onRoomCreated: ({ code, token }) => {
-      const roomId = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
-      roomsCreatedInTest.push({ code, token, roomId });
-    },
-  });
+  let result;
+  try {
+    result = await runFourBotHeadless({
+      deadlineMs: 10_000,
+      onRoomCreated: ({ code, token }) => {
+        const roomId = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
+        roomsCreatedInTest.push({ code, token, roomId });
+      },
+    });
+  } catch (error) {
+    const room = roomsCreatedInTest.at(-1);
+    const workRows = room ? query(`SELECT group_concat(status || ':' || coalesce(error_code,'') || ':' || attempts, ',') FROM bot_work WHERE room_id=${quote(room.roomId)}`) : "unavailable";
+    const runtime = room ? (await localRuntimeStatus(room.roomId, room.code)).data : null;
+    throw new Error(`${error instanceof Error ? error.message : "smoke failed"}\nlocalWork=${workRows}; localRuntime=${JSON.stringify(runtime)}`);
+  }
   assert.equal(result.heroComplete, true);
   assert.equal(result.status, "playing");
   assert.ok(result.turnEpochs >= 4);
   assert.ok(result.committedRevisions >= 15);
   console.log(JSON.stringify({ case: "D64-local-headless-smoke", elapsedMs: Date.now() - startedAt,
     turnEpochs: result.turnEpochs, committedRevisions: result.committedRevisions }));
+});
+
+test("C01 a persisted defeat handoff advances one epoch and performs the successor Bot action automatically", { timeout: 12_000 }, async () => {
+  const room = await createSeededRuntimeRoom("C01 defeat handoff", {
+    runtimeTest: { checkpoint: "defeat_handoff", testDeliveryBudget: 2 },
+    turnSeat: 1,
+    players: [
+      { name: "Lord", role: "Lord", hero: "guan-yu" },
+      { name: "Defeated Loyalist", role: "Loyalist", hero: "simayi", alive: false, hp: 0, maxHp: 4 },
+      { name: "Next Rebel", role: "Rebel", hero: "zhao-yun" },
+      { name: "Renegade", role: "Renegade", hero: "xiahou-dun" },
+    ],
+  });
+  const before = seededRoomProgress(room);
+  assert.deepEqual(before, { status: "playing", phase: "resolving", turnSeat: 1, turnEpoch: 0, pendingKind: "defeat_handoff" });
+  const after = await waitForSeededRoom(room,
+    (state) => state.turnEpoch === 1 && consumedBotActions(room) >= 1,
+    "C01 canonical defeat recovery and the next genuine Bot action");
+  assert.equal(after.turnSeat, 2);
+  assert.equal(after.turnEpoch, before.turnEpoch + 1, "the checkpoint creates exactly one genuine turn epoch");
+  assert.equal(consumedBotActions(room), 1, "one successor action is committed by the real Bot runtime");
+  assert.equal(after.pendingKind, null, "the internal defeat checkpoint has been consumed");
+  assert.equal(query(`SELECT alive FROM players WHERE room_id=${quote(room.roomId)} AND seat=1`), "0",
+    "the already committed defeat remains settled exactly once");
+});
+
+test("C02 Peach recovery resumes its canonical phase once without replaying HP or card effects", { timeout: 10_000 }, async () => {
+  const peach = card("Peach", "c02-already-committed-peach");
+  const room = await createSeededRuntimeRoom("C02 Peach recovery", {
+    runtimeTest: { checkpoint: "peach_recovery", testDeliveryBudget: 1 },
+    players: [
+      { name: "Recovering Lord", role: "Lord", hero: "cao-cao", hp: 3, maxHp: 5 },
+      { name: "Loyalist", role: "Loyalist", hero: "simayi" },
+      { name: "Rebel", role: "Rebel", hero: "zhao-yun" },
+      { name: "Renegade", role: "Renegade", hero: "xiahou-dun" },
+    ],
+    discard: [peach],
+  });
+  const completed = await waitForSeededRoom(room,
+    (state) => state.phase === "play" && state.pendingKind === null,
+    "C02 Peach checkpoint resume");
+  assert.equal(completed.turnEpoch, 0, "a phase resume does not create an extra turn start");
+  assert.equal(query(`SELECT hp FROM players WHERE room_id=${quote(room.roomId)} AND seat=0`), "3",
+    "the already-committed recovery is not applied to HP a second time");
+  assert.equal(physicalCardCount(room.roomId, peach.id), 1, "the committed Peach remains in exactly one physical zone");
+  assert.equal(query(`SELECT COUNT(*) FROM rooms, json_each(rooms.discard_json) WHERE rooms.id=${quote(room.roomId)} AND json_extract(json_each.value,'$.id')=${quote(peach.id)}`), "1");
+});
+
+test("C03 a persisted turn-end checkpoint advances one canonical boundary and schedules its successor", { timeout: 12_000 }, async () => {
+  const room = await createSeededRuntimeRoom("C03 turn end", {
+    runtimeTest: { checkpoint: "turn_end", testDeliveryBudget: 2 },
+  });
+  const before = seededRoomProgress(room);
+  const after = await waitForSeededRoom(room,
+    (state) => state.turnEpoch === before.turnEpoch + 1 && consumedBotActions(room) >= 1,
+    "C03 canonical turn-end resume and successor action");
+  assert.equal(after.turnSeat, 1);
+  assert.equal(after.turnEpoch, 1, "the turn-end checkpoint settles one turn boundary only");
+  assert.equal(consumedBotActions(room), 1);
+});
+
+test("C04 unknown resolving ownership produces a typed runtime failure visible to the observer within ten seconds", { timeout: 12_000 }, async () => {
+  const startedAt = Date.now();
+  const room = await createSeededRuntimeRoom("C04 unknown resolving", {
+    runtimeTest: { checkpoint: "unknown_resolving", testDeliveryBudget: 1 },
+  });
+  const failed = await waitForRuntime(room, (state) => state.state === "failed", "C04 invariant failure", 8_000);
+  assert.equal(failed.lastError?.code, "unknown_resolving_checkpoint", JSON.stringify(failed));
+  const observed = await observer(room.code, room.token);
+  assert.equal(observed.status, 200, JSON.stringify(observed.data));
+  assert.equal(observed.data.canonicalObligationKind, "unknown_resolving_checkpoint",
+    "the actual observer reports the canonical invariant that caused runtime failure");
+  const result = advanceBotProgressTracker(createBotProgressTracker(startedAt),
+    { ...observed.data, allBotMode: true }, Date.now());
+  assert.equal(result.failure.code, "runtime_failed");
+  assert.ok(Date.now() - startedAt < 10_000, "the actual observer surfaces the typed runtime invariant inside D76's grace");
+});
+
+test("C05 canonical discard hold remains scheduled at its persisted deadline", { timeout: 8_000 }, async () => {
+  const room = await createSeededRuntimeRoom("C05 timer hold", {
+    runtimeTest: { timerHandoffMs: 5_000, testDeliveryBudget: 1 },
+    discard: [card("Dodge", "c05-prior-discard")],
+  });
+  const deadline = Number(query(`SELECT json_extract(pending_json,'$.deadline') FROM rooms WHERE id=${quote(room.roomId)}`));
+  const scheduled = await waitForRuntime(room, (state) => state.state === "scheduled", "C05 canonical timer hold", 2_000);
+  assert.equal(scheduled.dueAt, deadline, "a future public handoff is scheduled at its stored canonical due time");
+  const before = seededRoomProgress(room);
+  const view = await observer(room.code, room.token);
+  assert.equal(view.status, 200, JSON.stringify(view.data));
+  assertSanitizedObserver(view.data);
+  assert.deepEqual(seededRoomProgress(room), before, "read-only observation does not settle or rewrite the held timer");
+});
+
+test("C05 mixed normal room remains idle while its canonical Hero decision belongs to the human", { timeout: 15_000 }, async () => {
+  const created = await request("create", { name: "C05 mixed human host" });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const code = created.data.room.code;
+  const hostId = created.data.room.meId;
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
+  for (let index = 0; index < 3; index += 1) {
+    const added = await request("add_bot", { code, token: created.data.token, requestId: crypto.randomUUID() });
+    assert.equal(added.status, 201, JSON.stringify(added.data));
+  }
+  const started = await request("start", { code, token: created.data.token });
+  assert.equal(started.status, 200, JSON.stringify(started.data));
+  const deadline = Date.now() + 10_000;
+  let state = started.data.room;
+  while (Date.now() < deadline && state.status === "heroes" && state.currentAction?.actorId !== hostId) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const response = await fetch(`${baseUrl}/api/rooms?${new URLSearchParams({ code, token: created.data.token })}`);
+    assert.equal(response.status, 200);
+    state = await response.json();
+  }
+  assert.equal(state.status, "heroes");
+  assert.equal(state.currentAction?.actorId, hostId, "the current legal Hero chooser is the seated human");
+  let runtime;
+  try {
+    runtime = await waitForRuntime({ roomId, code }, (value) => value.state === "idle", "C05 mixed human wait idle", 8_000);
+  } catch (error) {
+    const latest = (await localRuntimeStatus(roomId, code)).data;
+    const work = query(`SELECT group_concat(status || ':' || coalesce(error_code,'') || ':' || attempts, ',') FROM bot_work WHERE room_id=${quote(roomId)}`);
+    const progress = seededRoomProgress({ roomId });
+    const current = await fetch(`${baseUrl}/api/rooms?${new URLSearchParams({ code, token: created.data.token })}`);
+    const currentData = await current.json();
+    const view = { status: currentData.status, phase: currentData.phase ?? null,
+      currentActionKind: currentData.currentAction?.kind ?? null,
+      currentActionIsHost: currentData.currentAction?.actorId === hostId };
+    throw new Error(`${error instanceof Error ? error.message : "C05 runtime did not idle"}\nlocalWork=${work}; localProgress=${JSON.stringify(progress)}; localRuntime=${JSON.stringify(latest)}; observer=${JSON.stringify(view)}`);
+  }
+  assert.equal(runtime.state, "idle", JSON.stringify(runtime));
+  assert.ok(!runtime.lastError, JSON.stringify(runtime));
+});
+
+test("C08 legal Bot responders own a Negation window instead of leaving it to the deadline timer", { timeout: 10_000 }, async () => {
+  await runtimeControl("pause-queue");
+  try {
+    const room = await createSeededRuntimeRoom("C08 negation responder owner", {
+      runtimeTest: { checkpoint: "negation_window", testDeliveryBudget: 1 },
+      players: [
+        { name: "Lord", role: "Lord", hero: "guan-yu" },
+        { name: "Loyalist", role: "Loyalist", hero: "simayi" },
+        { name: "Rebel", role: "Rebel", hero: "zhao-yun" },
+        { name: "Renegade", role: "Renegade", hero: "xiahou-dun" },
+      ],
+    });
+    const view = await observer(room.code, room.token);
+    assert.equal(view.status, 200, JSON.stringify(view.data));
+    assertSanitizedObserver(view.data);
+    assert.equal(view.data.phase, "response");
+    assert.equal(view.data.canonicalObligationKind, "bot_action",
+      "the next legal Bot response/pass owns the window while the durable deadline remains a fallback");
+    assert.equal(view.data.canonicalDueAt, null,
+      "a response deadline must not replace the immediate eligible Bot action");
+    assert.equal(view.data.eligibleBot, true);
+  } finally {
+    await runtimeControl("resume-queue");
+  }
+});
+
+test("C09 the real Queue executes a Bot response from its canonical window projection", { timeout: 10_000 }, async () => {
+  const room = await createSeededRuntimeRoom("C09 automatic negation response", {
+    runtimeTest: { checkpoint: "negation_window" },
+    players: [
+      { name: "Lord", role: "Lord", hero: "guan-yu" },
+      { name: "Loyalist", role: "Loyalist", hero: "simayi" },
+      { name: "Rebel", role: "Rebel", hero: "zhao-yun" },
+      { name: "Renegade", role: "Renegade", hero: "xiahou-dun" },
+    ],
+  });
+  const deadline = Date.now() + 8_500;
+  let runtime = null;
+  while (Date.now() < deadline) {
+    runtime = (await localRuntimeStatus(room.roomId, room.code)).data;
+    if (consumedBotActions(room) > 0 || runtime.state === "failed") break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  const consumed = consumedBotActions(room);
+  assert.ok(consumed > 0, `the automatic Queue did not commit the legal Bot response: ${JSON.stringify({ runtime, work: query(`SELECT group_concat(status || ':' || coalesce(error_code,'') || ':' || attempts, ',') FROM bot_work WHERE room_id=${quote(room.roomId)}`) })}`);
+  assert.notEqual(runtime?.state, "failed", JSON.stringify(runtime));
+});
+
+test("C06 observer GET and duplicate Queue delivery settle a Peach recovery exactly once", { timeout: 12_000 }, async () => {
+  await runtimeControl("pause-queue");
+  try {
+    const peach = card("Peach", "c06-duplicate-recovery-peach");
+    const room = await createSeededRuntimeRoom("C06 duplicate delivery", {
+      runtimeTest: { checkpoint: "peach_recovery", testDeliveryBudget: 1 },
+      players: [
+        { name: "Recovering Lord", role: "Lord", hero: "cao-cao", hp: 3, maxHp: 5 },
+        { name: "Loyalist", role: "Loyalist", hero: "simayi" },
+        { name: "Rebel", role: "Rebel", hero: "zhao-yun" },
+        { name: "Renegade", role: "Renegade", hero: "xiahou-dun" },
+      ],
+      discard: [peach],
+    });
+    const checkpoint = query(`SELECT pending_json FROM rooms WHERE id=${quote(room.roomId)}`);
+    const beforeEpoch = seededRoomProgress(room).turnEpoch;
+    const ticket = await capturedTicket(room);
+    for (let index = 0; index < 3; index += 1) {
+      const view = await observer(room.code, room.token);
+      assert.equal(view.status, 200, JSON.stringify(view.data));
+      assertSanitizedObserver(view.data);
+      assert.equal(query(`SELECT pending_json FROM rooms WHERE id=${quote(room.roomId)}`), checkpoint,
+        "observer reads alone never advance a private recovery checkpoint");
+    }
+    const first = await runtimeControl("run-ticket", room, { ticket });
+    assert.equal(first.claim.disposition, "granted");
+    assert.equal(seededRoomProgress(room).pendingKind, null);
+    const afterFirst = (await observer(room.code, room.token)).data;
+    const duplicate = await runtimeControl("run-ticket", room, { ticket });
+    assert.ok(["covered", "stale"].includes(duplicate.claim.disposition), JSON.stringify(duplicate));
+    const afterDuplicate = (await observer(room.code, room.token)).data;
+    assert.equal(afterDuplicate.revisionCorrelation, afterFirst.revisionCorrelation,
+      "duplicate delivery cannot create a second canonical public revision");
+    assert.equal(seededRoomProgress(room).turnEpoch, beforeEpoch);
+    assert.equal(query(`SELECT hp FROM players WHERE room_id=${quote(room.roomId)} AND seat=0`), "3");
+    assert.equal(physicalCardCount(room.roomId, peach.id), 1);
+  } finally {
+    await runtimeControl("resume-queue");
+  }
 });
 
 test("authenticated observer counts only genuine Bot seats and completes all four Hero selections", { timeout: 40_000 }, async () => {
