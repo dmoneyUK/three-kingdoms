@@ -1,24 +1,25 @@
 # Smart Bot Player — Coding Agent Handover
 
 Branch: `feature/smart-bot-player`
+
 Design: **AIP-D80**
-Task: **AIP-TEST-LIFECYCLE-01 — IN_PROGRESS**
-Base SHA: `a019ee5303f9377d6cc40391b0163fdfbb6733e8`
 
-## Scope
+Task: **AIP-TEST-LIFECYCLE-01 — PENDING_REVIEW**
 
-Authenticated Test Mode room shutdown, durable DO stop/deadline recovery, quiescent canonical D1 close, resource-release verification, and L01–L15. Preserve Queue/DO architecture and normal human+3 behavior. No migration, Cron, UX3 sync, wider Hero pool, full match, Production, or remote SQL cleanup.
+Source SHA: `22e421333a7213775f627d0ec808d199b772a683`
 
-## Progress and evidence
+## Delivered and verified
 
-- Implemented the authenticated `stop_all_bot_test` API, immutable 210-second DO fallback, persistent stop latch/drain, CAS D1 close and readback, no-successor fences, and headless `try/finally` cleanup. No new resource, binding, or schema migration.
-- Lifecycle model/Harness tests **17/17** (L01–L15 plus explicit setup-failure and bounded-cleanup-failure contracts); real local Worker/D1/DO/Queue lifecycle subset **10/10**. Full local runtime suite **32/32**; C07 was rerun after the final Harness changes and reached 9 epochs/15 revisions in **4.10s**. Card matrix **33/33**; transport/progress unit tests **8/8**. Final targeted ESLint and `git diff --check` pass.
-- One initial L06 fixture attempt failed because a cross-request in-memory Promise was cancelled by workerd. Replaced that test-only gate with a persisted DO running grant and admitted mutation intent; L06 and the complete runtime suite then passed. R05 now completes its intentionally held grant before fixture cleanup.
-- Initial source commit `36409f1ed07952ed3b73730010e1a24f7973141a` and repair commit `513c7ea19020fa761585598aaa12ee1689f45198` are pushed. Exact-SHA run `47190419088` exposed two unbound names in dead local test-control branches; the focused semantic scan failed, so those branches were removed. Run `47191440331` then passed Lint/Build/Fast, API and Browser Smoke, and safely deployed Staging with the expected target/migrations and public health. Its Hosted smoke stopped before making any request: plain Node rejected the `.ts` lifecycle helper import (`ERR_UNKNOWN_FILE_EXTENSION`). No room was created, so there was nothing to close. Production was skipped.
-- Prepared the second repair: invoke the headless runner with `node --import tsx`, declare the already-locked `tsx` version as a direct dev dependency, and update the workflow regression assertion. Targeted workflow/Harness tests pass **4/4**; standalone loader import, `npm ls tsx --depth=0`, and `git diff --check` pass. This repair is not yet committed.
+- Implemented authenticated all-Bot Test Mode shutdown, persistent DO stop latch and fixed 210-second fallback, lease-aware drain, CAS D1 close/readback, no-successor fencing, and bounded `try/finally` runner cleanup. No new Worker/Queue/DO resource, binding, or migration file; no Cron, UX3 sync, hero-pool expansion, or full-match test.
+- Local evidence: L01–L15 model/Harness **17/17**; Worker/D1/DO/Queue lifecycle **10/10**; full Bot runtime **32/32**; card matrix **33/33**; transport/progress **8/8**; C07 **9 epochs / 15 revisions in 4.10s**. Final corrections passed targeted workflow/Harness **4/4**, direct TS-loader import, targeted ESLint, and `git diff --check`.
+- Two evidence-driven CI repairs used: removed dead test controls with unresolved bindings; then fixed the Hosted runner to load its TypeScript lifecycle helper through the declared `tsx` dev dependency.
+- Exact-SHA GitHub Actions [Run #1780](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47193911793), attempt 1, head `22e421333a7213775f627d0ec808d199b772a683`: Lint/Build/Fast **success**, API **success**, Browser Smoke **success**, isolated AI Staging **success**, Production `deploy` **skipped**. Overall run **success**.
+- Staging version `04e4efff-61a5-466d-a8b0-087de2eae1c3`, deployed from this SHA under tag `aip-staging-47193911793-1-22e421333a7213775f627d0ec808d199b772a683`. Target safety, existing migration check (no pending migrations), and public health passed. No Production target was used.
+- Hosted four-Bot Smoke completed in **160,551 ms** (<180 s): four Bot heroes selected, canonical game reached `playing`, epoch handoff **1 → 2**, **15** distinct revisions, **3** successor revisions, and private isolation passed. Same-run cleanup returned `closure: closed`; the runner accepts this only with `runtimeIdle=true`, pending/claimed work `0`, and no active lease. DO closed-state readback verifies terminal/idle state and no Alarm. Sanitized evidence artifact: [Staging smoke evidence](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47193911793/artifacts/15768908615).
+- First run's deterministic issues were corrected and revalidated on the final SHA. That failed attempt created no Hosted room because Node failed while loading the test module, before any HTTP request.
 
-## Resume point
+## Boundaries and review
 
-Commit and push the loader correction, then verify all exact-SHA CI jobs, Staging deployment/health and the bounded Hosted Integration Smoke. Confirm the same-run Test Mode room is automatically closed with zero pending/claimed work, no active lease, idle DO and no alarm. Production must be skipped. Record exact evidence and any unresolved limitation here, then set `PENDING_REVIEW` for Manager review. Cloudflare CPU/account metrics remain **UNVERIFIED**.
-
-AUTO-9 budget: **initial submission used; 1/4 repair commits used; second evidence-driven fix is staged.**
+- Production remains untouched. No temporary local Worker, test room, monitoring process, or diagnostic process remains. Cloudflare CPU/account utilization is **UNVERIFIED**; it is outside this lifecycle task's measured evidence.
+- AUTO-9 budget: initial submission used; **2/4** autonomous repair commits used.
+- **Next and only task:** Manager review of AIP-TEST-LIFECYCLE-01. Do not start another task until review.
