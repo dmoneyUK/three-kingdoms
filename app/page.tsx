@@ -136,7 +136,9 @@ import { createPublicStageVisibleHoldPolicy } from "../game/public-stage-layout"
 import type { Card, CardKind } from "../game/model";
 import { PUBLIC_DISCARD_CARD_DISPLAY_MS } from "../game/public-discard-handoff";
 import { baselineHand, pendingPrivateHandCardIds, PRIVATE_HAND_REVEAL_DURATION_MS, updatePrivateHand } from "../game/private-hand.js";
-import { beginAutomaticDrawAttempt, createAutomaticDrawAttempt, normalDrawCandidateTransferIds, normalDrawDecisionIdentity, normalDrawPresentationBatch, normalDrawPresentationView, normalDrawPrivateCardIds, normalDrawQueuedH4DisplayDuration, normalDrawStageEventId, prepareAutomaticDrawAttempt, reconcileAutomaticDrawAttempt } from "../game/normal-draw-decision.js";
+import { normalDrawCandidateTransferIds, normalDrawPresentationBatch, normalDrawPresentationView, normalDrawPrivateCardIds, normalDrawQueuedH4DisplayDuration, normalDrawStageEventId } from "../game/normal-draw-decision.js";
+import { AUTOMATIC_DRAW_INITIAL_DELAY_MS, AutomaticNormalDrawController } from "./interaction/automatic-normal-draw-controller";
+import { useAutomaticResponseTimeoutRefs, useAutomaticResponseTimeouts } from "./interaction/use-automatic-response-timeouts";
 import { selectPrivateHandDockCards } from "./presentation/lifecycle/private-hand-arrival-model";
 import { usePrivateHandArrivals } from "./presentation/lifecycle/use-private-hand-arrivals";
 import { GROUP_SETTLEMENT_READ_MS, INTERACTION_SETTLEMENT_FADE_MS, useGroupSettlementEffects, useGroupSettlementState } from "./presentation/lifecycle/use-group-settlement";
@@ -361,13 +363,6 @@ function withNormalDrawPresentation(state: PrivateDrawPresentationState, update:
   return state.normalDraw === normalDraw ? state : { ...state, normalDraw };
 }
 
-type AutomaticDrawAttempt = {
-  identity: string;
-  phase: "idle" | "scheduled" | "sending" | "awaiting" | "retry-ready" | "done" | "exhausted";
-  requests: number;
-  lastAttemptServerNow: number;
-  revalidatedServerNow: number;
-};
 type EffectNoticeState = EffectNoticeQueueEntry;
 
 function privateHandTransferScope(roomCode: string, playerId: string) {
@@ -537,157 +532,6 @@ function sameRoomSessionDecision(previous: RoomSessionDecision | null, next: Roo
     && previous.isMyTurn === next.isMyTurn
     && previous.isMyAction === next.isMyAction
     && JSON.stringify(previous.currentAction) === JSON.stringify(next.currentAction));
-}
-
-function normalDrawDecisionForRoom(room: Room) {
-  return normalDrawDecisionIdentity({
-    roomCode: room.code,
-    viewerId: room.meId,
-    actionRevision: room.actionRevision ?? "",
-    turnSeat: room.turnSeat,
-    phase: room.phase,
-    status: room.status,
-    isMyTurn: room.isMyTurn,
-    isMyAction: room.isMyAction,
-    actorId: room.currentAction?.actorId,
-    canDraw: canUseAction(room.currentAction, "draw"),
-  });
-}
-
-function useAutomaticNormalDraw({
-  room,
-  busy,
-  onAction,
-  onRefreshRoom,
-  presentationDiagnostics,
-}: {
-  room: Room;
-  busy: boolean;
-  onAction: (action: GameplayAction, extra?: Record<string, unknown>) => Promise<boolean>;
-  onRefreshRoom: () => Promise<Room | false>;
-  presentationDiagnostics: { activeType: string | null; queuedCount: number; unseenCount: number };
-}) {
-  const attemptRef = useRef<AutomaticDrawAttempt | null>(null);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const mountedRef = useRef(true);
-  const [attemptVersion, setAttemptVersion] = useState(0);
-  const latestRoomRef = useRef(room);
-  const latestBusyRef = useRef(busy);
-  const onActionRef = useRef(onAction);
-  const onRefreshRoomRef = useRef(onRefreshRoom);
-  const diagnosticsRef = useRef(presentationDiagnostics);
-  const decisionObservedRef = useRef<{ identity: string; at: number } | null>(null);
-  const identity = normalDrawDecisionForRoom(room);
-
-  useEffect(() => {
-    latestRoomRef.current = room;
-    latestBusyRef.current = busy;
-    onActionRef.current = onAction;
-    onRefreshRoomRef.current = onRefreshRoom;
-    diagnosticsRef.current = presentationDiagnostics;
-    if (!identity) decisionObservedRef.current = null;
-    else if (decisionObservedRef.current?.identity !== identity) {
-      decisionObservedRef.current = { identity, at: performance.now() };
-    }
-  }, [room, busy, onAction, onRefreshRoom, presentationDiagnostics, identity]);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = null;
-      attemptRef.current = null;
-    };
-  }, []);
-  useEffect(() => {
-    if (!identity) {
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = null;
-      attemptRef.current = null;
-      return;
-    }
-    if (attemptRef.current?.identity !== identity) {
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = null;
-      attemptRef.current = createAutomaticDrawAttempt(identity) as AutomaticDrawAttempt;
-    }
-    const attempt = attemptRef.current;
-    const plan = prepareAutomaticDrawAttempt(attempt, {
-      identity,
-      busy,
-      serverNow: room.serverNow ?? 0,
-      initialDelayMs: UI_TIMING.turnDrawStart,
-      retryDelayMs: 250,
-    });
-    if (!plan) return;
-    let fired = false;
-    const timer = setTimeout(() => {
-      fired = true;
-      if (timerRef.current === timer) timerRef.current = null;
-      if (attemptRef.current !== attempt || !mountedRef.current) return;
-      const latestRoom = latestRoomRef.current;
-      const latestServerNow = latestRoom.serverNow ?? Date.now();
-      if (!beginAutomaticDrawAttempt(attempt, {
-        identity: normalDrawDecisionForRoom(latestRoom),
-        busy: latestBusyRef.current,
-        serverNow: latestServerNow,
-      })) {
-        setAttemptVersion((version) => version + 1);
-        return;
-      }
-      const startedAt = performance.now();
-      const diagnostics = diagnosticsRef.current;
-      const decisionObservedAt = decisionObservedRef.current?.identity === attempt.identity
-        ? decisionObservedRef.current.at : startedAt;
-      recordAttackDodgeUxTrace("normal-draw-attempt", {
-        status: "started",
-        turnSeat: latestRoom.turnSeat,
-        phase: latestRoom.phase,
-        actionRevisionPresent: Boolean(latestRoom.actionRevision),
-        authorizationToRequestMs: Math.max(0, startedAt - decisionObservedAt),
-        activePresentationType: diagnostics.activeType,
-        queuedPresentationCount: diagnostics.queuedCount,
-        unseenPresentationCount: diagnostics.unseenCount,
-        requestNumber: attempt.requests,
-      });
-      void (async () => {
-        const accepted = await onActionRef.current("draw");
-        const requestCompletedAt = performance.now();
-        const refreshed = await onRefreshRoomRef.current();
-        const refreshedIdentity = refreshed ? normalDrawDecisionForRoom(refreshed) : null;
-        reconcileAutomaticDrawAttempt(attempt, {
-          identity: refreshedIdentity,
-          freshSnapshot: Boolean(refreshed),
-          serverNow: refreshed?.serverNow ?? Date.now(),
-        });
-        if (refreshed) latestRoomRef.current = refreshed;
-        recordAttackDodgeUxTrace("normal-draw-attempt", {
-          status: accepted ? "request-returned-accepted" : "request-returned-false",
-          requestNumber: attempt.requests,
-          postRoundTripMs: Math.max(0, requestCompletedAt - startedAt),
-          revalidationMs: Math.max(0, performance.now() - requestCompletedAt),
-          freshSnapshotReceived: Boolean(refreshed),
-          sameDrawAuthorization: refreshedIdentity === attempt.identity,
-          resultingAttemptState: attempt.phase,
-        });
-        if (mountedRef.current && attemptRef.current === attempt) setAttemptVersion((version) => version + 1);
-      })();
-    }, plan.delayMs);
-    timerRef.current = timer;
-    return () => {
-      if (timerRef.current === timer) timerRef.current = null;
-      clearTimeout(timer);
-      if (!fired && attemptRef.current === attempt && attempt.phase === "scheduled") {
-        attempt.phase = attempt.requests === 0 ? "idle"
-          : attempt.revalidatedServerNow >= attempt.lastAttemptServerNow ? "retry-ready" : "awaiting";
-      }
-    };
-  }, [identity, busy, room.serverNow, attemptVersion]);
-}
-
-function AutomaticNormalDrawController(props: Parameters<typeof useAutomaticNormalDraw>[0]) {
-  useAutomaticNormalDraw(props);
-  return null;
 }
 
 function publicNecromancyJudgementFrameForGameRoom(input: {
@@ -908,10 +752,9 @@ function sharedContributionDisplayAction(room: Room, domainPublicCardDisplayActi
 }
 
 export function hpDisplay(hp: number | null) { return hp !== null && hp <= 0 ? `${hp} HP` : "♥".repeat(Math.max(0, hp ?? 0)); }
-function delayUntil(deadline: number) { return Math.max(0, deadline - Date.now()); }
 
 const UI_TIMING = {
-  turnDrawStart: 100,
+  turnDrawStart: AUTOMATIC_DRAW_INITIAL_DELAY_MS,
   playedCard: PUBLIC_DISCARD_CARD_DISPLAY_MS,
   // Judgement cards need about two extra seconds for every seat to read the result.
   judgementCard: 4000,
@@ -1511,8 +1354,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   }, [closeOpponentInspection, expandedOpponentId, openOpponentInspection]);
   const nestedInspectorCardDetailDismissRef = useRef<(() => boolean) | null>(null);
   const [submittedTargetPreview, setSubmittedTargetPreview] = useState<LocalTargetPreviewSubmission | null>(null);
-  const automaticResponseTimeout = useRef("");
-  const automaticRescueSkip = useRef("");
+  const { automaticResponseTimeout, automaticRescueSkip } = useAutomaticResponseTimeoutRefs();
   const [turnNotice, setTurnNotice] = useState(""); const onActionRef = useRef(onAction);
   const [privateDrawPresentation, setPrivateDrawPresentation] = useState<PrivateDrawPresentationState>({ playerId: room.meId, normalDraw: null });
   const normalDrawPresentation = privateDrawPresentation.normalDraw;
@@ -3735,8 +3577,27 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     }, 0);
     return () => clearTimeout(timer);
   }, [targetCardPickerDraftScope, targetCardPickerEligibleKeys, targetCardPickerSelectionKey]);
-  useEffect(() => { if (activeSharedResponseWindow) { automaticResponseTimeout.current = ""; return; } if (!responseTimerActive || !responseDamageAction && !triggerResponse) { automaticResponseTimeout.current = ""; return; } if (busy || !responseDecisionReady) return; const key = room.actionRevision ?? `${room.actionPlayerId}-${room.currentAction?.kind ?? "response"}`; const startKey = `start-${key}`; const timerPrefix = `timer-${key}-`; if (automaticResponseTimeout.current !== startKey && !automaticResponseTimeout.current.startsWith(timerPrefix)) { automaticResponseTimeout.current = startKey; onActionRef.current("start_response_timer"); return; } if (responseDeadline <= 0) return; automaticResponseTimeout.current = `timer-${key}-${responseDeadline}`; const timer = setTimeout(() => { automaticResponseTimeout.current = `expired-${key}-${responseDeadline}`; if (!triggerResponse) { if (responseDamageAction) void onActionRef.current(responseDamageAction); return; } if (triggerDeclineAction) { void onActionRef.current("decline_trigger"); return; } if (mandatoryChoiceTriggerOption?.timeoutChoiceId) void onActionRef.current("trigger", { providerId: mandatoryChoiceTriggerOption.effectId, choice: mandatoryChoiceTriggerOption.timeoutChoiceId }); }, delayUntil(responseDeadline)); return () => clearTimeout(timer); }, [activeSharedResponseWindow, responseTimerActive, triggerResponse, triggerDeclineAction, mandatoryChoiceTriggerOption?.effectId, mandatoryChoiceTriggerOption?.timeoutChoiceId, busy, responseDecisionReady, responseDeadline, responseDamageAction, room.actionPlayerId, room.actionRevision, room.currentAction?.kind]);
-  useEffect(() => { if (activeSharedResponseWindow || !canRescue) { automaticRescueSkip.current = ""; return; } if (busy || presentationBusy) return; const key = `${room.pendingDying?.targetId}-${room.actionPlayerId}`; const deadline = room.pendingDying?.deadline ?? 0; if (deadline <= 0) { const startKey = `start-${key}`; if (automaticRescueSkip.current !== startKey) { automaticRescueSkip.current = startKey; onActionRef.current("start_rescue_timer"); } return; } const timerKey = `timer-${key}-${deadline}`; if (automaticRescueSkip.current === timerKey) return; automaticRescueSkip.current = timerKey; const timer = setTimeout(() => { automaticRescueSkip.current = `skip-${key}`; onActionRef.current("skip_rescue"); }, Math.max(0, deadline - Date.now())); return () => clearTimeout(timer); }, [activeSharedResponseWindow, canRescue, busy, presentationBusy, room.pendingDying?.targetId, room.pendingDying?.deadline, room.actionPlayerId]);
+  useAutomaticResponseTimeouts({
+    automaticResponseTimeout,
+    automaticRescueSkip,
+    onActionRef,
+    activeSharedResponseWindow,
+    responseTimerActive,
+    triggerResponse,
+    triggerDeclineAction,
+    mandatoryChoiceTriggerOption,
+    busy,
+    responseDecisionReady,
+    responseDeadline,
+    responseDamageAction,
+    roomActionPlayerId: room.actionPlayerId,
+    roomActionRevision: room.actionRevision,
+    roomCurrentActionKind: room.currentAction?.kind,
+    canRescue,
+    presentationBusy,
+    pendingDyingTargetId: room.pendingDying?.targetId,
+    pendingDyingDeadline: room.pendingDying?.deadline,
+  });
   const playSerpentAttack = async () => {
     if (!me || !ordinaryTurnActionAuthorized("serpent_spear_attack") || !ordinaryPlayDraft.isCurrentScope() || !canDeclareAttack || serpentSelected.length !== 2) return;
     const materials = serpentSelected.map((id) => room.myHand.find((item) => item.id === id)).filter((item): item is Card => Boolean(item));
