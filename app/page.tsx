@@ -55,7 +55,7 @@ import { MandatoryChoiceDialog } from "./components/game/choices/mandatory-choic
 import { TargetCardPicker, supportsAuthoritativeTargetCardSelection, type PublicTargetCardSelection } from "./components/game/choices/target-card-picker";
 import { isStauchnessConsequenceOption } from "./components/game/choices/choice-semantics";
 import { usePlayerBoardMeasurementEffect, usePlayerBoardMeasurementState } from "./presentation/layout/use-player-board-measurement";
-import { calculateHandCardStep, captureHandViewportSnapshot, useHandRailLayout, useHandRailMeasurementState, useHandRailMetricsEffect, useHandSelectedCardRevealEffect, useHandViewportAnchorEffect } from "./presentation/layout/use-hand-rail-measurement";
+import { captureHandViewportSnapshot, useHandRailLayout, useHandRailMeasurementState, useHandRailMetricsEffect, useHandSelectedCardRevealEffect, useHandViewportAnchorEffect } from "./presentation/layout/use-hand-rail-measurement";
 export { calculateHandCardStep } from "./presentation/layout/use-hand-rail-measurement";
 export { MandatoryChoiceDialog } from "./components/game/choices/mandatory-choice-dialog";
 
