@@ -35,6 +35,7 @@ import { GameRoomErrorBoundary } from "./components/game/game-room-error-boundar
 export { Countdown } from "./components/game/game-system-controls";
 export { GameRoomErrorBoundary } from "./components/game/game-room-error-boundary";
 import { derivePaceJourneyDiagnostics } from "./presentation/diagnostics/pace-journey-diagnostics";
+import { assemblePublicPresentationTraceSnapshot, buildAttackDodgePresentationTraceSection, buildCurrentActionTraceSection, buildPendingAttackTraceSection, buildProofEvaluationTraceSection, buildPublicCardDisplayTraceSection, buildPublicPresentationTraceHoldSection, buildRoomTraceSection } from "./presentation/diagnostics/public-presentation-trace-model";
 import { usePublicPresentationTrace, usePublicPresentationTraceSampleRef } from "./presentation/diagnostics/use-public-presentation-trace";
 import { admitDiaoChanEffectNotice, diaoChanNoticeCopy, useEffectNoticeQueue } from "./presentation/lifecycle/use-effect-notice-queue";
 import { useSkillEffectSettlementRead } from "./presentation/lifecycle/use-skill-effect-settlement";
@@ -5365,22 +5366,6 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     onPublicCounterReadVisible,
     retiredAttackDodgeComposition,
   });
-  const attackDodgeTraceSeat = (playerId: string | null | undefined) => playerId
-    ? room.players.find((player) => player.id === playerId)?.seat ?? null
-    : null;
-  const summarizeAttackRoot = (action: PresentationClientView["rootAction"]) => action?.action === "ATTACK" ? {
-    semantics: action.semantics,
-    rootEventId: action.rootEventId,
-    interactionId: action.interactionId,
-    rootFrameId: action.rootFrameId,
-    checkpointId: action.checkpointId,
-    presentationRevision: action.presentationRevision,
-    sourceSeat: attackDodgeTraceSeat(action.sourceId),
-    targetSeat: attackDodgeTraceSeat(action.targetId),
-    cardKind: action.cardKind,
-    physicalCardKind: action.physicalCardKind,
-    playedAs: action.playedAs ?? null,
-  } : null;
   const recentAttackDodgeTimeline = attackDodgeUxTraceActive ? room.timeline.slice(-8).flatMap((event) => event.type === "card"
     && event.action === "play" && (event.card.kind === "Attack" || event.card.kind === "Dodge")
       ? [{ eventId: event.id, action: event.action, cardKind: event.card.kind, playedAs: event.playedAs ?? null,
@@ -5405,210 +5390,230 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     || activeAttackDodgeSettlement || recentAttackDodgeTimeline.length
     || groupTargetBranchCandidate || groupSettlementCandidate);
   const tracePublicResponse = publicCardDisplayAction?.response ?? publicCardDisplayAction?.responses?.at(-1) ?? null;
-  const attackDodgeTraceSnapshot = attackDodgeTraceRelevant ? {
-    room: { status: room.status, phase: room.phase, turnSeat: room.turnSeat, viewerSeat: attackDodgeTraceSeat(room.meId) },
-    currentAction: {
-      kind: room.currentAction?.kind ?? null,
-      requirement: room.currentAction?.requirement ?? null,
-      actorSeat: attackDodgeTraceSeat(room.currentAction?.actorId),
-      actorIsViewer: room.currentAction?.actorId === room.meId,
-      deadlineAt: room.currentAction?.deadline ?? null,
-    },
-    pendingAttack: room.pendingAttack ? {
-      sourceSeat: attackDodgeTraceSeat(room.pendingAttack.sourceId),
-      targetSeat: attackDodgeTraceSeat(room.pendingAttack.targetId),
-      deadlineAt: room.pendingAttack.deadline ?? null,
-    } : null,
-    presentation: {
-      interaction: room.presentationSnapshot?.interaction ? {
-        semantics: room.presentationSnapshot.interaction.semantics,
-        stage: room.presentationSnapshot.interaction.stage,
-        interactionId: room.presentationSnapshot.interaction.interactionId,
-        rootFrameId: room.presentationSnapshot.interaction.rootFrameId,
-        activeFrameId: room.presentationSnapshot.interaction.activeFrameId,
-        checkpointId: room.presentationSnapshot.interaction.checkpointId,
-        presentationRevision: room.presentationSnapshot.interaction.presentationRevision,
-        sourceSeat: attackDodgeTraceSeat(room.presentationSnapshot.interaction.sourceId),
-        currentParticipantSeat: attackDodgeTraceSeat(room.presentationSnapshot.interaction.currentParticipantId),
-        decisionActorSeat: attackDodgeTraceSeat(room.presentationSnapshot.interaction.decisionActorId),
-        targetSeats: room.presentationSnapshot.interaction.targetIds.map(attackDodgeTraceSeat),
-      } : null,
-      groupRootCardProof: {
-        server: room.presentationSnapshot?.groupParticipantProgress?.rootCardProof ? {
-          semantics: room.presentationSnapshot.groupParticipantProgress.rootCardProof.semantics,
-          interactionId: room.presentationSnapshot.groupParticipantProgress.rootCardProof.interactionId,
-          groupFrameId: room.presentationSnapshot.groupParticipantProgress.rootCardProof.groupFrameId,
-          rootFrameId: room.presentationSnapshot.groupParticipantProgress.rootCardProof.groupFrameId,
-          rootEventId: room.presentationSnapshot.groupParticipantProgress.rootCardProof.rootEventId,
-          rootCardId: room.presentationSnapshot.groupParticipantProgress.rootCardProof.rootCardId,
-          sourceId: room.presentationSnapshot.groupParticipantProgress.rootCardProof.sourceId,
-          cardKind: room.presentationSnapshot.groupParticipantProgress.rootCardProof.cardKind,
-        } : null,
-        client: clientPresentation.groupResolution?.rootCardProof ? {
-          semantics: clientPresentation.groupResolution.rootCardProof.semantics,
-          interactionId: clientPresentation.groupResolution.rootCardProof.interactionId,
-          groupFrameId: clientPresentation.groupResolution.rootCardProof.groupFrameId,
-          rootFrameId: clientPresentation.groupResolution.rootCardProof.groupFrameId,
-          rootEventId: clientPresentation.groupResolution.rootCardProof.rootEventId,
-          rootCardId: clientPresentation.groupResolution.rootCardProof.rootCardId,
-          sourceId: clientPresentation.groupResolution.rootCardProof.sourceId,
-          cardKind: clientPresentation.groupResolution.rootCardProof.cardKind,
-        } : null,
-        settlement: groupSettlementCandidate ? {
-          semantics: groupSettlementCandidate.settlement.semantics,
-          interactionId: groupSettlementCandidate.settlement.interactionId,
-          groupFrameId: groupSettlementCandidate.settlement.groupFrameId,
-          rootFrameId: groupSettlementCandidate.settlement.groupFrameId,
-          rootEventId: groupSettlementCandidate.settlement.rootEventId,
-          rootCardId: groupSettlementCandidate.rootEvent.card.id,
-          sourceId: groupSettlementCandidate.settlement.sourceId,
-          cardKind: groupSettlementCandidate.settlement.cardKind,
-        } : null,
-      },
-      serverRootAction: summarizeAttackRoot(room.presentationSnapshot?.rootAction ?? null),
-      clientRootAction: summarizeAttackRoot(clientPresentation.rootAction),
-      serverDodgeProofCount: room.presentationSnapshot?.attackDodgeResponses?.length ?? 0,
-      clientDodgeProofs: traceRelevantAttackDodgeProofs.map(({ proof }) => ({
-        semantics: proof.semantics,
-        rootEventId: proof.rootEventId,
-        responseEventId: proof.responseEventId,
-        rootResolutionId: proof.rootResolutionId,
-        responseResolutionId: proof.responseResolutionId,
-        interactionId: proof.interactionId,
-        rootFrameId: proof.rootFrameId,
-        sourceSeat: attackDodgeTraceSeat(proof.rootSourceId),
-        targetSeat: attackDodgeTraceSeat(proof.targetId),
-        responseActorSeat: attackDodgeTraceSeat(proof.responseActorId),
-        relation: proof.counterRelation,
-      })),
-      validatedTimelineEvents: recentAttackDodgeTimeline,
-    },
-    proofEvaluation: {
-      count: attackDodgeResponseEvaluations.length,
-      validCount: attackDodgeResponseCandidates.length,
-      evaluations: traceRelevantAttackDodgeProofs.map(({ proof, reasons }) => ({
-        semantics: proof.semantics,
-        rootEventId: proof.rootEventId,
-        responseEventId: proof.responseEventId,
-        rootResolutionId: proof.rootResolutionId,
-        responseResolutionId: proof.responseResolutionId,
-        interactionId: proof.interactionId,
-        rootFrameId: proof.rootFrameId,
-        reasons,
-      })),
-      liveRootMatchCount: attackDodgeResponsesForCurrentRoot.length,
-      heldSettlementMatchCount: attackDodgeResponsesForActiveSettlement.length,
-      selectedCandidateReason: attackDodgeCandidateSelectionReason,
-      newlyObservedResponseEventIds: pendingAttackDodgeResponseProofKeys.flatMap((proofKey) => {
-        const candidate = attackDodgeResponseCandidates.find(({ proof }) => attackDodgeResponseProofKey(proof) === proofKey);
-        return candidate ? [candidate.proof.responseEventId] : [];
-      }),
-      capturedSettlementProof: activeAttackDodgeSettlement ? {
-        responseEventId: activeAttackDodgeSettlement.proof.responseEventId,
-        rootEventId: activeAttackDodgeSettlement.proof.rootEventId,
-        rootResolutionId: activeAttackDodgeSettlement.proof.rootResolutionId,
-        responseResolutionId: activeAttackDodgeSettlement.proof.responseResolutionId,
-        interactionId: activeAttackDodgeSettlement.proof.interactionId,
-        rootFrameId: activeAttackDodgeSettlement.proof.rootFrameId,
-      } : null,
-      selectedCandidateIdentity: attackDodgeResponseCandidate ? {
-        responseEventId: attackDodgeResponseCandidate.proof.responseEventId,
-        rootEventId: attackDodgeResponseCandidate.proof.rootEventId,
-        rootResolutionId: attackDodgeResponseCandidate.proof.rootResolutionId,
-        responseResolutionId: attackDodgeResponseCandidate.proof.responseResolutionId,
-        interactionId: attackDodgeResponseCandidate.proof.interactionId,
-        rootFrameId: attackDodgeResponseCandidate.proof.rootFrameId,
-      } : null,
-      proofCandidateSelected: Boolean(attackDodgeDisplayCandidate),
-    },
-    publicCardDisplay: {
-      eventId: tracePublicResponse?.eventId ?? publicCardDisplayAction?.rootEventId ?? null,
-      publicCardId: tracePublicResponse?.cardFace?.id ?? publicCardDisplayAction?.cardFace?.id ?? null,
-      publicActorId: tracePublicResponse?.actorId ?? publicCardDisplayAction?.sourceId ?? null,
-      rootEventId: publicCardDisplayAction?.rootEventId ?? null,
-      rootCardId: publicCardDisplayAction?.cardFace?.id ?? null,
-      actualAuthorId: publicCardDisplayAction?.sourceId ?? null,
-      interactionId: publicCardDisplayAction?.interactionId ?? null,
-      rootFrameId: publicCardDisplayAction?.rootFrameId ?? null,
-      checkpointId: publicCardDisplayAction?.checkpointId ?? null,
-      presentationRevision: publicCardDisplayAction?.presentationRevision ?? null,
-      candidateRendererKind: publicCardDisplayAction?.motion?.type === "zone-transition" ? "public-card-display-zone-transition"
-        : publicCardDisplayAction?.motion?.type === "attack-dodge" ? "attack-dodge-journey"
-        : publicCardDisplayAction?.motion?.type === "single-target" || publicCardDisplayAction?.motion?.type === "negation" || publicCardDisplayAction?.motion?.type === "group-root" || publicCardDisplayAction?.motion?.type === "lust-cost" ? "single-target-journey"
-          : publicCardDisplayAction?.motion?.type === "duel" || publicCardDisplayAction?.motion?.type === "lust-duel" ? "duel-journey"
-            : "no-public-card-renderer",
-      candidateMotionType: publicCardDisplayAction?.motion?.type ?? null,
-      revealDurationMs: publicCardDisplayAction?.motion ? 4_000 : null,
-      moveDurationMs: publicCardDisplayAction?.motion ? 380 : null,
-      publicViewerId: room.meId,
-      currentParticipantId: room.presentationSnapshot?.interaction?.currentParticipantId ?? null,
-      semanticStage: room.presentationSnapshot?.interaction?.stage ?? null,
-      phaseNotice: publicCardDisplayAction?.phaseNotice ?? null,
-      sourceSeat: attackDodgeTraceSeat(publicCardDisplayAction?.sourceId),
-      targetSeat: attackDodgeTraceSeat(publicCardDisplayAction?.targetId),
-      rootCardKind: publicCardDisplayAction?.cardKind ?? null,
-      cardKindForDisplayedEvent: tracePublicResponse?.cardFace?.kind ?? publicCardDisplayAction?.cardFace?.kind ?? null,
-      responseEvents: publicCardDisplayAction?.responses?.map((response) => ({
-        eventId: response.eventId,
-        publicActorId: response.actorId,
-        publicCardId: response.cardFace?.id ?? null,
-        cardKind: response.cardFace?.kind ?? null,
-      })) ?? [],
-      responseEventId: publicCardDisplayAction?.response?.eventId ?? null,
-      responseActorSeat: attackDodgeTraceSeat(publicCardDisplayAction?.response?.actorId),
-      responseCardFaceKind: publicCardDisplayAction?.response?.cardFace?.kind ?? null,
-      settlementOutcome: publicCardDisplayAction?.settlement?.outcome ?? null,
-      groupSettlementHandoff: {
-        activeEventId: activeGroupSettlement?.eventId ?? null,
-        pendingEventIds: [...pendingGroupSettlementEventIds.current],
-        projectedEventIds: clientPresentation.groupSettlements.map((proof) => proof.eventId),
-        candidateEventId: groupSettlementCandidate?.settlement.eventId ?? null,
-        timelineFinalEventIds: room.timeline.flatMap((event) => event.type === "message" && event.finalResult === true
-          && event.publicGroupSettlement?.semantics === "PROVEN" ? [event.id] : []),
-      },
-      enabled: publicCardDisplayEnabled,
-      ready: publicCardDisplayReady,
-      ownsPresentation: publicCardDisplayOwnsPresentation,
-      journeyOwnership: {
-        ready: publicCardJourneyOwnershipReady,
-        actionKey: publicCardJourneyOwnership.actionKey || null,
-        viewerMatches: publicCardJourneyOwnership.viewerId === room.meId,
-        eventIds: [...publicCardJourneyOwnership.eventIds],
-        cardIds: [...publicCardJourneyOwnership.cardIds],
-      },
-      responseHistoryEventIds: publicCardDisplayAction?.responseHistory?.map((response) => response.eventId) ?? [],
-      ownedEventCount: publicCardJourneyOwnership.eventIds.size,
-      temporarilyBlockedBy: {
-        targetPreview: Boolean(targetPreviewPresentation),
-        opponentInspection: Boolean(opponentInspectionPresentation),
-        targetCardPickerModal: targetCardPickerInModal,
-        expandedOpponent: expandedOpponentId !== null,
-        groupScopePreview: groupScopePreview.active,
-      },
-      foregroundArbitration: paceJourneyDiagnostics.trace,
-    },
-    hold: {
-      eventId: activeAttackDodgeSettlement?.eventId ?? null,
-      phase: activeAttackDodgeSettlement?.phase ?? null,
-      remainingMs: activeAttackDodgeSettlement?.remainingMs ?? null,
-      superseded: attackDodgeHoldSuperseded,
-      retirementReason: attackDodgeHoldSupersessionReason,
-      capturedEventCount: attackDodgeSettlementCapturedEventIdsSnapshot.size,
-      settlementCaptureGate: {
-        candidateEventId: activeAttackDodgeSettlementEventId,
-        publicResponseEventId: publicCardDisplayAction?.response?.eventId ?? null,
-        publicCardDisplayReady,
-        alreadyActive: attackDodgeSettlementAlreadyActive,
-        alreadyCaptured: Boolean(activeAttackDodgeSettlementEventId && attackDodgeSettlementCapturedEventIdsSnapshot.has(activeAttackDodgeSettlementEventId)),
-        eligible: attackDodgeSettlementCaptureRejectionReasons.length === 0,
-        rejectionReasons: attackDodgeSettlementCaptureRejectionReasons,
-      },
-      resultReadRemainingMs: publicCardDisplayResultReadRemainingMs,
-      activeRootLifecycle: publicCardDisplayAction?.cardKind === "Attack" && !publicCardDisplayAction.response
-        ? "server-public-attack-root"
+  const attackDodgeTraceSnapshot = attackDodgeTraceRelevant ? (() => {
+    const publicPlayerSeats = new Map<string, number>();
+    for (const player of room.players) {
+      if (!publicPlayerSeats.has(player.id)) publicPlayerSeats.set(player.id, player.seat);
+    }
+    const publicDisplayResponse = (response: { eventId: string; actorId: string; cardFace?: { id: string; kind: string } | null } | null | undefined) => response ? {
+      eventId: response.eventId,
+      actorId: response.actorId,
+      cardFace: response.cardFace ? { id: response.cardFace.id, kind: response.cardFace.kind } : null,
+    } : null;
+    const publicCardDisplayActionTrace = publicCardDisplayAction ? {
+      rootEventId: publicCardDisplayAction.rootEventId,
+      cardFace: publicCardDisplayAction.cardFace
+        ? { id: publicCardDisplayAction.cardFace.id, kind: publicCardDisplayAction.cardFace.kind }
         : null,
-    },
-  } : null;
+      sourceId: publicCardDisplayAction.sourceId,
+      targetId: publicCardDisplayAction.targetId,
+      interactionId: publicCardDisplayAction.interactionId ?? null,
+      rootFrameId: publicCardDisplayAction.rootFrameId ?? null,
+      checkpointId: publicCardDisplayAction.checkpointId ?? null,
+      presentationRevision: publicCardDisplayAction.presentationRevision ?? null,
+      cardKind: publicCardDisplayAction.cardKind ?? null,
+      hasMotion: Boolean(publicCardDisplayAction.motion),
+      motionType: publicCardDisplayAction.motion?.type ?? null,
+      phaseNotice: publicCardDisplayAction.phaseNotice ?? null,
+      response: publicDisplayResponse(publicCardDisplayAction.response ?? null),
+      responses: publicCardDisplayAction.responses?.map((response) => ({
+        eventId: response.eventId,
+        actorId: response.actorId,
+        cardFace: response.cardFace ? { id: response.cardFace.id, kind: response.cardFace.kind } : null,
+      })) ?? [],
+      settlement: publicCardDisplayAction.settlement ? {
+        eventId: publicCardDisplayAction.settlement.eventId,
+        outcome: publicCardDisplayAction.settlement.outcome,
+      } : null,
+      responseHistoryEventIds: publicCardDisplayAction.responseHistory?.map((response) => response.eventId) ?? [],
+    } : null;
+    const serverGroupRootCardProof = room.presentationSnapshot?.groupParticipantProgress?.rootCardProof;
+    const clientGroupRootCardProof = clientPresentation.groupResolution?.rootCardProof;
+    const groupRootCardProofTrace = {
+      server: serverGroupRootCardProof ? {
+        semantics: serverGroupRootCardProof.semantics,
+        interactionId: serverGroupRootCardProof.interactionId,
+        groupFrameId: serverGroupRootCardProof.groupFrameId,
+        rootEventId: serverGroupRootCardProof.rootEventId,
+        rootCardId: serverGroupRootCardProof.rootCardId,
+        sourceId: serverGroupRootCardProof.sourceId,
+        cardKind: serverGroupRootCardProof.cardKind,
+      } : null,
+      client: clientGroupRootCardProof ? {
+        semantics: clientGroupRootCardProof.semantics,
+        interactionId: clientGroupRootCardProof.interactionId,
+        groupFrameId: clientGroupRootCardProof.groupFrameId,
+        rootEventId: clientGroupRootCardProof.rootEventId,
+        rootCardId: clientGroupRootCardProof.rootCardId,
+        sourceId: clientGroupRootCardProof.sourceId,
+        cardKind: clientGroupRootCardProof.cardKind,
+      } : null,
+      settlement: groupSettlementCandidate ? {
+        semantics: groupSettlementCandidate.settlement.semantics,
+        interactionId: groupSettlementCandidate.settlement.interactionId,
+        groupFrameId: groupSettlementCandidate.settlement.groupFrameId,
+        rootEventId: groupSettlementCandidate.settlement.rootEventId,
+        rootCardId: groupSettlementCandidate.rootEvent.card.id,
+        sourceId: groupSettlementCandidate.settlement.sourceId,
+        cardKind: groupSettlementCandidate.settlement.cardKind,
+      } : null,
+    };
+    const clientDodgeProofs = traceRelevantAttackDodgeProofs.map(({ proof }) => ({
+      semantics: proof.semantics,
+      rootEventId: proof.rootEventId,
+      responseEventId: proof.responseEventId,
+      rootResolutionId: proof.rootResolutionId,
+      responseResolutionId: proof.responseResolutionId,
+      interactionId: proof.interactionId,
+      rootFrameId: proof.rootFrameId,
+      rootSourceId: proof.rootSourceId,
+      targetId: proof.targetId,
+      responseActorId: proof.responseActorId,
+      counterRelation: proof.counterRelation,
+    }));
+    const proofEvaluationProjection = traceRelevantAttackDodgeProofs.map(({ proof, reasons }) => ({
+      proof: {
+        semantics: proof.semantics,
+        rootEventId: proof.rootEventId,
+        responseEventId: proof.responseEventId,
+        rootResolutionId: proof.rootResolutionId,
+        responseResolutionId: proof.responseResolutionId,
+        interactionId: proof.interactionId,
+        rootFrameId: proof.rootFrameId,
+      },
+      reasons,
+    }));
+    const newlyObservedResponseEventIds = pendingAttackDodgeResponseProofKeys.flatMap((proofKey) => {
+      const candidate = attackDodgeResponseCandidates.find(({ proof }) => attackDodgeResponseProofKey(proof) === proofKey);
+      return candidate ? [candidate.proof.responseEventId] : [];
+    });
+    const capturedSettlementProof = activeAttackDodgeSettlement ? {
+      responseEventId: activeAttackDodgeSettlement.proof.responseEventId,
+      rootEventId: activeAttackDodgeSettlement.proof.rootEventId,
+      rootResolutionId: activeAttackDodgeSettlement.proof.rootResolutionId,
+      responseResolutionId: activeAttackDodgeSettlement.proof.responseResolutionId,
+      interactionId: activeAttackDodgeSettlement.proof.interactionId,
+      rootFrameId: activeAttackDodgeSettlement.proof.rootFrameId,
+    } : null;
+    const selectedCandidateIdentity = attackDodgeResponseCandidate ? {
+      responseEventId: attackDodgeResponseCandidate.proof.responseEventId,
+      rootEventId: attackDodgeResponseCandidate.proof.rootEventId,
+      rootResolutionId: attackDodgeResponseCandidate.proof.rootResolutionId,
+      responseResolutionId: attackDodgeResponseCandidate.proof.responseResolutionId,
+      interactionId: attackDodgeResponseCandidate.proof.interactionId,
+      rootFrameId: attackDodgeResponseCandidate.proof.rootFrameId,
+    } : null;
+    const timelineFinalGroupSettlementEventIds = room.timeline.flatMap((event) => event.type === "message" && event.finalResult === true
+      && event.publicGroupSettlement?.semantics === "PROVEN" ? [event.id] : []);
+    return assemblePublicPresentationTraceSnapshot({
+      room: buildRoomTraceSection({
+        status: room.status,
+        phase: room.phase,
+        turnSeat: room.turnSeat,
+        viewerId: room.meId,
+      }, publicPlayerSeats),
+      currentAction: buildCurrentActionTraceSection(room.currentAction ? {
+        kind: room.currentAction.kind,
+        requirement: room.currentAction.requirement,
+        actorId: room.currentAction.actorId,
+        deadline: room.currentAction.deadline,
+      } : null, room.meId, publicPlayerSeats),
+      pendingAttack: buildPendingAttackTraceSection(room.pendingAttack ? {
+        sourceId: room.pendingAttack.sourceId,
+        targetId: room.pendingAttack.targetId,
+        deadline: room.pendingAttack.deadline,
+      } : null, publicPlayerSeats),
+      presentation: buildAttackDodgePresentationTraceSection({
+        interaction: room.presentationSnapshot?.interaction ? {
+          semantics: room.presentationSnapshot.interaction.semantics,
+          stage: room.presentationSnapshot.interaction.stage,
+          interactionId: room.presentationSnapshot.interaction.interactionId,
+          rootFrameId: room.presentationSnapshot.interaction.rootFrameId,
+          activeFrameId: room.presentationSnapshot.interaction.activeFrameId,
+          checkpointId: room.presentationSnapshot.interaction.checkpointId,
+          presentationRevision: room.presentationSnapshot.interaction.presentationRevision,
+          sourceId: room.presentationSnapshot.interaction.sourceId,
+          currentParticipantId: room.presentationSnapshot.interaction.currentParticipantId,
+          decisionActorId: room.presentationSnapshot.interaction.decisionActorId,
+          targetIds: room.presentationSnapshot.interaction.targetIds,
+        } : null,
+        groupRootCardProof: groupRootCardProofTrace,
+        serverRootAction: room.presentationSnapshot?.rootAction ?? null,
+        clientRootAction: clientPresentation.rootAction,
+        serverDodgeProofCount: room.presentationSnapshot?.attackDodgeResponses?.length ?? 0,
+        clientDodgeProofs,
+        validatedTimelineEvents: recentAttackDodgeTimeline,
+      }, publicPlayerSeats),
+      proofEvaluation: buildProofEvaluationTraceSection({
+        count: attackDodgeResponseEvaluations.length,
+        validCount: attackDodgeResponseCandidates.length,
+        evaluations: proofEvaluationProjection,
+        liveRootMatchCount: attackDodgeResponsesForCurrentRoot.length,
+        heldSettlementMatchCount: attackDodgeResponsesForActiveSettlement.length,
+        selectedCandidateReason: attackDodgeCandidateSelectionReason,
+        newlyObservedResponseEventIds,
+        capturedSettlementProof,
+        selectedCandidateIdentity,
+        proofCandidateSelected: Boolean(attackDodgeDisplayCandidate),
+      }),
+      publicCardDisplay: buildPublicCardDisplayTraceSection({
+        action: publicCardDisplayActionTrace,
+        responseForTrace: publicDisplayResponse(tracePublicResponse),
+        publicViewerId: room.meId,
+        publicPlayerSeats,
+        currentParticipantId: room.presentationSnapshot?.interaction?.currentParticipantId ?? null,
+        semanticStage: room.presentationSnapshot?.interaction?.stage ?? null,
+        groupSettlement: {
+          activeEventId: activeGroupSettlement?.eventId ?? null,
+          pendingEventIds: [...pendingGroupSettlementEventIds.current],
+          projectedEventIds: clientPresentation.groupSettlements.map((proof) => proof.eventId),
+          candidateEventId: groupSettlementCandidate?.settlement.eventId ?? null,
+          timelineFinalEventIds: timelineFinalGroupSettlementEventIds,
+        },
+        enabled: publicCardDisplayEnabled,
+        ready: publicCardDisplayReady,
+        ownsPresentation: publicCardDisplayOwnsPresentation,
+        journeyOwnership: {
+          ready: publicCardJourneyOwnershipReady,
+          actionKey: publicCardJourneyOwnership.actionKey,
+          viewerId: publicCardJourneyOwnership.viewerId,
+          eventIds: [...publicCardJourneyOwnership.eventIds],
+          cardIds: [...publicCardJourneyOwnership.cardIds],
+        },
+        ownedEventCount: publicCardJourneyOwnership.eventIds.size,
+        temporarilyBlockedBy: {
+          targetPreview: Boolean(targetPreviewPresentation),
+          opponentInspection: Boolean(opponentInspectionPresentation),
+          targetCardPickerModal: targetCardPickerInModal,
+          expandedOpponent: expandedOpponentId !== null,
+          groupScopePreview: groupScopePreview.active,
+        },
+        foregroundArbitration: paceJourneyDiagnostics.trace,
+      }),
+      hold: buildPublicPresentationTraceHoldSection({
+        eventId: activeAttackDodgeSettlement?.eventId ?? null,
+        phase: activeAttackDodgeSettlement?.phase ?? null,
+        remainingMs: activeAttackDodgeSettlement?.remainingMs ?? null,
+        superseded: attackDodgeHoldSuperseded,
+        retirementReason: attackDodgeHoldSupersessionReason,
+        capturedEventCount: attackDodgeSettlementCapturedEventIdsSnapshot.size,
+        settlementCaptureGate: {
+          candidateEventId: activeAttackDodgeSettlementEventId,
+          publicResponseEventId: publicCardDisplayAction?.response?.eventId ?? null,
+          publicCardDisplayReady,
+          alreadyActive: attackDodgeSettlementAlreadyActive,
+          alreadyCaptured: Boolean(activeAttackDodgeSettlementEventId && attackDodgeSettlementCapturedEventIdsSnapshot.has(activeAttackDodgeSettlementEventId)),
+          eligible: attackDodgeSettlementCaptureRejectionReasons.length === 0,
+          rejectionReasons: attackDodgeSettlementCaptureRejectionReasons,
+        },
+        resultReadRemainingMs: publicCardDisplayResultReadRemainingMs,
+        publicAction: publicCardDisplayAction ? {
+          cardKind: publicCardDisplayAction.cardKind ?? null,
+          hasResponse: Boolean(publicCardDisplayAction.response),
+        } : null,
+      }),
+    });
+  })() : null;
   const attackDodgeTraceSnapshotJson = attackDodgeTraceSnapshot ? JSON.stringify(attackDodgeTraceSnapshot) : null;
   usePublicPresentationTrace(attackDodgeTraceSnapshotJson, room.code, publicRootTraceLastSampleRef);
   const localEquipmentSelection = activeSkillSelection

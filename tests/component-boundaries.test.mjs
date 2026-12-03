@@ -41,6 +41,7 @@ const judgementRuntime = read("../app/presentation/projection/judgement-runtime.
 const settlementComposition = read("../app/presentation/projection/settlement-composition.ts");
 const completeJudgementReplacement = read("../app/presentation/lifecycle/complete-judgement-replacement.ts");
 const gameRoomActionCopy = read("../app/interaction/game-room-action-copy.ts");
+const publicPresentationTraceModel = read("../app/presentation/diagnostics/public-presentation-trace-model.ts");
 
 test("FE06 leaf components have one extracted definition and no page dependency", () => {
   assert.match(opponent, /export function OpponentPlayerCard\b/);
@@ -357,6 +358,41 @@ test("FE-18G3A system diagnostics have narrow component, PACE and DOM-trace owne
   assert.match(publicPresentationTrace, /kind: "hand-rail-bounds-only"/,
     "Hand diagnostics remain bounds-only");
   assert.match(publicPresentationTrace, /JSON\.parse\(snapshotJson\)/);
+});
+
+test("FE-18G3E5 diagnostic trace model is public-only and remains behind the GameRoom gate", () => {
+  assert.match(publicPresentationTraceModel, /export function buildRoomTraceSection\b/);
+  assert.match(publicPresentationTraceModel, /export function buildAttackDodgePresentationTraceSection\b/);
+  assert.match(publicPresentationTraceModel, /export function buildProofEvaluationTraceSection\b/);
+  assert.match(publicPresentationTraceModel, /export function buildPublicCardDisplayTraceSection\b/);
+  assert.match(publicPresentationTraceModel, /export function buildPublicPresentationTraceHoldSection\b/);
+  assert.match(publicPresentationTraceModel, /export function assemblePublicPresentationTraceSnapshot\b/);
+  assert.doesNotMatch(publicPresentationTraceModel, /^\s*import\b/m,
+    "the snapshot builders remain pure and do not acquire runtime or broad domain dependencies");
+  assert.doesNotMatch(publicPresentationTraceModel,
+    /\bRoom\b|\bPlayer\s*\[\]|\b(?:document|window|Date|fetch|setTimeout|setInterval|localStorage|sessionStorage)\b|use(?:State|Effect|LayoutEffect|Memo|Ref)\s*\(|\b(?:privateHand|hiddenRole)\b/,
+    "the builders accept narrow public values without runtime or private context");
+  assert.match(publicPresentationTraceModel, /export type PublicPresentationTraceSnapshotSections = Readonly<\{\s*room:[\s\S]*?currentAction:[\s\S]*?pendingAttack:[\s\S]*?presentation:[\s\S]*?proofEvaluation:[\s\S]*?publicCardDisplay:[\s\S]*?hold:/,
+    "the snapshot assembler accepts the named trace sections rather than a general context object");
+  assert.match(publicPresentationTraceModel, /export type PublicCardDisplayTraceInput = Readonly<\{[\s\S]*?foregroundArbitration: PublicPresentationPaceTrace/,
+    "the public-card section receives the existing PACE trace as a named subsection");
+  assert.doesNotMatch(publicPresentationTraceModel, /from ["'][^"']*page(?:\.tsx)?["']/);
+  assert.match(page, /import \{[^}]*\bassemblePublicPresentationTraceSnapshot\b[^}]*\} from "\.\/presentation\/diagnostics\/public-presentation-trace-model"/,
+    "GameRoom composes the extracted model directly");
+  assert.match(page, /const recentAttackDodgeTimeline = attackDodgeUxTraceActive \?[\s\S]*?slice\(-8\)/,
+    "the original last-eight trace window remains active-gated");
+  assert.match(page, /attackDodgeResponseEvaluations\.filter\([\s\S]*?slice\(-12\)/,
+    "the original last-twelve proof window remains in GameRoom");
+  assert.match(page, /const attackDodgeTraceSnapshot = attackDodgeTraceRelevant \? \(\(\) => \{/,
+    "all snapshot projection is lazily gated by the existing relevance check");
+  assert.match(page, /const publicPlayerSeats = new Map<string, number>\(\);\s*for \(const player of room\.players\)\s*\{\s*if \(!publicPlayerSeats\.has\(player\.id\)\) publicPlayerSeats\.set\(player\.id, player\.seat\);/,
+    "public ID-to-seat projection preserves the original first matching player semantics");
+  assert.match(page, /const attackDodgeTraceSnapshotJson = attackDodgeTraceSnapshot \? JSON\.stringify\(attackDodgeTraceSnapshot\) : null/,
+    "JSON serialization stays in GameRoom");
+  assert.match(page, /usePublicPresentationTrace\(attackDodgeTraceSnapshotJson, room\.code, publicRootTraceLastSampleRef\)/,
+    "the sample ref, room code and existing trace hook call remain unchanged");
+  assert.doesNotMatch(publicPresentationTraceModel, /JSON\.stringify|usePublicPresentationTrace|data-pace-/,
+    "the model adds no serializer, sampler or DOM trace records");
 });
 
 test("FE-18G3E3 local details and InteractionStage stay in page-independent leaf modules", () => {
