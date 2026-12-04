@@ -664,6 +664,78 @@ test("R16 a late writer carrying an expired run fence is rejected by the canonic
   }
 });
 
+test("T16 closed-room late writer cannot recreate Bot Work after an authorized lifecycle close", { timeout: 12_000 }, async () => {
+  await runtimeControl("pause-queue");
+  try {
+    const room = await createSeededRuntimeRoom("T16 late writer after close");
+    const ticket = await capturedTicket(room);
+    const before = JSON.parse(query(`SELECT json_object('phase',phase,'turnSeat',turn_seat,'turnEpoch',turn_epoch,
+      'log',log_json,'pending',pending_json) FROM rooms WHERE id=${quote(room.roomId)}`));
+    const auditBefore = Number(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)}`));
+    const result = await runtimeControl("run-ticket", room, {
+      ticket, closeRoomBeforeWorkInsert: true, controllerToken: room.token,
+    });
+
+    assert.equal(result.claim.disposition, "granted");
+    assert.deepEqual(result.result, { kind: "idle", reason: "terminal" },
+      "the resumed execution rereads the closed room and returns terminal idle");
+    assert.equal(result.completion.durable, true);
+    assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "finished");
+    assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status IN ('pending','claimed')`), "0");
+    assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)}`), "0",
+      "the old execution cannot recreate any work row after the stop transaction");
+    const after = JSON.parse(query(`SELECT json_object('phase',phase,'turnSeat',turn_seat,'turnEpoch',turn_epoch,
+      'log',log_json,'pending',pending_json) FROM rooms WHERE id=${quote(room.roomId)}`));
+    assert.equal(after.turnEpoch, before.turnEpoch, "no game revision/epoch is added after closure");
+    assert.equal(after.log, before.log);
+    assert.equal(after.pending, before.pending);
+    assert.equal(Number(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)}
+      AND event_key='all-bot-test-lifecycle-stop-v1'`)), 1, "closure writes exactly one lifecycle audit marker");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)}
+      AND event_key!='all-bot-test-lifecycle-stop-v1'`)), auditBefore, "the old writer adds no game audit event");
+    assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`)), 0,
+      "closed-room late work does not reserve an action budget");
+    const lifecycle = await localLifecycleStatus(room);
+    assert.equal(lifecycle.lifecycle.closure, "closed");
+    assert.equal(lifecycle.alarmAt, null, "the closed room has no Durable Object Alarm");
+    assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}
+      AND lease_token IS NOT NULL AND lease_until > ${Date.now()}`), "0", "no active room lease remains");
+  } finally {
+    await runtimeControl("resume-queue");
+  }
+});
+
+test("T17 expired owner cannot insert, reserve, or claim after takeover; the successor acts once", { timeout: 12_000 }, async () => {
+  await runtimeControl("pause-queue");
+  try {
+    const room = await createSeededRuntimeRoom("T17 lease takeover");
+    const ticket = await capturedTicket(room);
+    const reservedBefore = Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`));
+    const oldOwner = await runtimeControl("run-ticket", room, { ticket, takeoverBeforeWorkInsert: true });
+    assert.equal(oldOwner.claim.disposition, "granted");
+    assert.deepEqual(oldOwner.result.kind, "deferred");
+    assert.equal(oldOwner.result.reason, "room_lease");
+    assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)}`), "0",
+      "the expired owner cannot insert work after the new room lease is installed");
+    assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`)), reservedBefore,
+      "the expired owner cannot reserve the Bot action budget");
+    assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND attempts > 0`), "0",
+      "the expired owner cannot claim an action");
+    assert.ok(Number(query(`SELECT lease_until FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`)) > Date.now(),
+      "the simulated successor owns the short D1 lease until its expiry");
+
+    const successorTicket = await capturedTicket(room, ticket.generation);
+    const successor = await runtimeControl("run-ticket", room, { ticket: successorTicket });
+    assert.equal(successor.claim.disposition, "granted");
+    assert.ok(["committed_or_stale", "deferred"].includes(successor.result.kind), JSON.stringify(successor));
+    assert.equal(consumedBotActions(room), 1, "the valid successor owner commits exactly one canonical Bot action");
+    assert.equal(query(`SELECT MAX(attempts) FROM bot_work WHERE room_id=${quote(room.roomId)}`), "1");
+    assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`)), reservedBefore + 1);
+  } finally {
+    await runtimeControl("resume-queue");
+  }
+});
+
 test("R21 timer-only handoff advances from its actual DO alarm and R27 observer reads do not mutate it", { timeout: 10_000 }, async () => {
   const room = await createSeededRuntimeRoom("R21-R27", {
     runtimeTest: { timerHandoffMs: 3_000 }, discard: [card("Dodge", "r21-prior-discard", "♠")],
