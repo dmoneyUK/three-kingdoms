@@ -38,8 +38,8 @@ async function jsonFetch(url, init = {}, deadlineAt = null) {
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch { /* Report a bounded status only. */ }
     return { status: response.status, data, timedOut: false };
-  } catch {
-    return { status: 0, data: null, timedOut: true };
+  } catch (error) {
+    return { status: 0, data: null, timedOut: error?.name === "AbortError" };
   } finally {
     clearTimeout(timer);
   }
@@ -53,13 +53,15 @@ function post(action, values = {}, deadlineAt = null) {
   }, deadlineAt);
 }
 
-function lifecycleEvidence(result, expectedRoomId) {
+function lifecycleEvidence(result, expectedRoomId, httpStatus = null, transportTimedOut = null) {
   const identityMatches = result?.roomId === expectedRoomId;
   const closure = identityMatches && ["pending", "closed", "already_terminal", "failed"].includes(result?.closure)
     ? result.closure : "unverified";
   return {
     roomId: expectedRoomId ?? null,
     closure,
+    httpStatus: Number.isSafeInteger(httpStatus) && httpStatus >= 0 && httpStatus <= 599 ? httpStatus : null,
+    transportTimedOut: typeof transportTimedOut === "boolean" ? transportTimedOut : null,
     runtimeIdle: identityMatches && typeof result.runtimeIdle === "boolean" ? result.runtimeIdle : null,
     pendingWorkCount: identityMatches && Number.isSafeInteger(result.pendingWorkCount) ? result.pendingWorkCount : null,
     claimedWorkCount: identityMatches && Number.isSafeInteger(result.claimedWorkCount) ? result.claimedWorkCount : null,
@@ -68,8 +70,8 @@ function lifecycleEvidence(result, expectedRoomId) {
   };
 }
 
-function lifecycleCleanupError(message, roomId, result) {
-  const evidence = lifecycleEvidence(result, roomId);
+function lifecycleCleanupError(message, roomId, result, httpStatus = null, transportTimedOut = null) {
+  const evidence = lifecycleEvidence(result, roomId, httpStatus, transportTimedOut);
   const error = new Error(`${message}: ${JSON.stringify(evidence)}`);
   error.lifecycleEvidence = evidence;
   return error;
@@ -80,19 +82,27 @@ async function closeAuthorizedTestRoom({ code, token, roomId, smokeStartedAt, fa
     ? botTestLifecycleCleanupDeadline(smokeStartedAt, Date.now())
     : Date.now() + 20_000;
   let latest = null;
+  let latestStatus = null;
+  let latestTimedOut = null;
   while (Date.now() < deadlineAt) {
     const response = await postRequest("stop_all_bot_test", { code, token, roomId }, deadlineAt);
     latest = response.data;
+    latestStatus = response.status;
+    latestTimedOut = response.timedOut === true;
     if (response.status === 200 && latest && ["closed", "already_terminal"].includes(latest.closure)
       && latest.roomId === roomId && latest.runtimeIdle === true && latest.pendingWorkCount === 0
-          && latest.claimedWorkCount === 0 && latest.leaseActive === false && latest.alarmCleared === true) return latest;
+          && latest.claimedWorkCount === 0 && latest.leaseActive === false && latest.alarmCleared === true) {
+      return { ...latest, httpStatus: response.status, transportTimedOut: response.timedOut === true };
+    }
     if (response.status !== 202 || latest?.closure !== "pending") {
-      throw lifecycleCleanupError(`Test Mode room closure failed: status=${response.status}`, roomId, latest);
+      throw lifecycleCleanupError(`Test Mode room closure failed: status=${response.status}`, roomId, latest,
+        response.status, response.timedOut === true);
     }
     const remainingMs = deadlineAt - Date.now();
     if (remainingMs > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(250, remainingMs)));
   }
-  throw lifecycleCleanupError("Test Mode room closure exceeded its bounded cleanup deadline", roomId, latest);
+  throw lifecycleCleanupError("Test Mode room closure exceeded its bounded cleanup deadline", roomId, latest,
+    latestStatus, latestTimedOut);
 }
 
 function observe(code, token, deadlineAt = null) {
@@ -108,7 +118,9 @@ function throwProgressFailure(result, label = "Bot runtime failure") {
       ? "Hosted integration budget exceeded with recent progress"
       : "Hosted integration stalled at its fixed budget"
     : label;
-  throw new Error(`${failureLabel}: ${JSON.stringify(failure)}`);
+  const error = new Error(`${failureLabel}: ${JSON.stringify(failure)}`);
+  error.botSmokeFailure = { code: failure.code, trace: failure.trace };
+  throw error;
 }
 
 function assertObserverPrivacy(view) {
@@ -306,6 +318,11 @@ export async function runFourBotHeadless({ fullMatch = false,
     }
   } catch (error) {
     originalFailure = error;
+    if (profile === BOT_PROGRESS_PROFILES.HOSTED_INTEGRATION) {
+      const failure = error?.botSmokeFailure ?? { code: "hosted_assertion_failed", trace: null };
+      console.error(JSON.stringify({ event: "bot_smoke_failure", mode: profile, roomId,
+        failure: { code: failure.code, trace: failure.trace } }));
+    }
   } finally {
     if (typeof roomId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(roomId)) {
       cleanupFailure = new Error("Test Mode was enabled but its immutable room UUID is unavailable; cleanup identity cannot be proven.");
@@ -319,17 +336,18 @@ export async function runFourBotHeadless({ fullMatch = false,
   }
   if (originalFailure && cleanupFailure) {
     console.error(JSON.stringify({ event: "bot_smoke_cleanup", closureEvidence: cleanupFailure.lifecycleEvidence
-      ?? lifecycleEvidence(closure, roomId) }));
+      ?? lifecycleEvidence(closure, roomId, closure?.httpStatus, closure?.transportTimedOut) }));
     throw new AggregateError([originalFailure, cleanupFailure],
       `${originalFailure instanceof Error ? originalFailure.message : "Headless smoke failed"}; lifecycle cleanup also failed: ${cleanupFailure instanceof Error ? cleanupFailure.message : "unknown cleanup failure"}`);
   }
   if (originalFailure) {
-    console.error(JSON.stringify({ event: "bot_smoke_cleanup", closureEvidence: lifecycleEvidence(closure, roomId) }));
+    console.error(JSON.stringify({ event: "bot_smoke_cleanup", closureEvidence: lifecycleEvidence(closure, roomId,
+      closure?.httpStatus, closure?.transportTimedOut) }));
     throw originalFailure;
   }
   if (cleanupFailure) {
     console.error(JSON.stringify({ event: "bot_smoke_cleanup", closureEvidence: cleanupFailure.lifecycleEvidence
-      ?? lifecycleEvidence(closure, roomId) }));
+      ?? lifecycleEvidence(closure, roomId, closure?.httpStatus, closure?.transportTimedOut) }));
     throw cleanupFailure;
   }
   Object.assign(result, {
@@ -337,6 +355,8 @@ export async function runFourBotHeadless({ fullMatch = false,
     closureEvidence: closure ? {
       roomId: closure.roomId,
       closure: closure.closure,
+      httpStatus: closure.httpStatus ?? null,
+      transportTimedOut: closure.transportTimedOut ?? false,
       runtimeIdle: closure.runtimeIdle,
       pendingWorkCount: closure.pendingWorkCount,
       claimedWorkCount: closure.claimedWorkCount,

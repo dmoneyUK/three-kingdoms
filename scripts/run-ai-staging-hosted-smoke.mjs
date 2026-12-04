@@ -2,6 +2,11 @@ import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { parseCloudflareBotRuntimeTimingLine, summarizeBotRuntimeTimings } from "../tests/bot-runtime-timing.mjs";
+import {
+  captureHostedSmokeRecord,
+  createHostedSmokeEvidenceCapture,
+  createStagingHostedSmokeEvidence,
+} from "./ai-staging-hosted-evidence.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const evidenceDir = process.env.STAGING_EVIDENCE_DIR ?? ".wrangler/ai-staging";
@@ -38,12 +43,15 @@ async function main() {
     "--format", "json", "--search", "bot_runtime_timing", "--version-id", deployment.versionId],
   { cwd: root, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
   const events = [];
+  const smokeCapture = createHostedSmokeEvidenceCapture();
   let tailLine = "";
   let tailError = "";
   let smokeResult = null;
   let smoke = null;
   let smokeTimeout = null;
   let timedOut = false;
+  let primaryFailure = null;
+  let evidenceWriteFailed = false;
   const readTail = (chunk) => {
     tailLine += chunk.toString();
     let newline;
@@ -66,23 +74,30 @@ async function main() {
       env: { ...process.env, GAME_TEST_URL: stagingUrl },
       stdio: ["ignore", "pipe", "pipe"],
     });
-    let smokeLine = "";
-    const readSmoke = (chunk) => {
-      const text = chunk.toString();
-      process.stdout.write(text);
-      smokeLine += text;
-      let newline;
-      while ((newline = smokeLine.indexOf("\n")) >= 0) {
-        const line = smokeLine.slice(0, newline);
-        smokeLine = smokeLine.slice(newline + 1);
-        try {
-          const record = JSON.parse(line);
-          if (record?.mode === "hosted-integration" && record?.closureEvidence) smokeResult = record;
-        } catch { /* Ignore smoke progress lines. */ }
-      }
+    const readSmoke = (stream) => {
+      let lineBuffer = "";
+      stream.on("data", (chunk) => {
+        const text = chunk.toString();
+        process.stdout.write(text);
+        lineBuffer += text;
+        let newline;
+        while ((newline = lineBuffer.indexOf("\n")) >= 0) {
+          const line = lineBuffer.slice(0, newline);
+          lineBuffer = lineBuffer.slice(newline + 1);
+          captureHostedSmokeRecord(smokeCapture, line);
+          if (smokeCapture.smoke) smokeResult = smokeCapture.smoke;
+        }
+        if (lineBuffer.length > 64_000) lineBuffer = "";
+      });
+      stream.on("end", () => {
+        if (lineBuffer.trim()) {
+          captureHostedSmokeRecord(smokeCapture, lineBuffer);
+          if (smokeCapture.smoke) smokeResult = smokeCapture.smoke;
+        }
+      });
     };
-    smoke.stdout.on("data", readSmoke);
-    smoke.stderr.on("data", readSmoke);
+    readSmoke(smoke.stdout);
+    readSmoke(smoke.stderr);
     smokeTimeout = setTimeout(() => { timedOut = true; smoke?.kill("SIGTERM"); }, smokeMaximumMs);
     const result = await childResult(smoke);
     clearTimeout(smokeTimeout);
@@ -95,34 +110,36 @@ async function main() {
       || smokeResult.closureEvidence.alarmCleared !== true) {
       throw new Error("Staging Hosted Smoke did not return verified room-specific closure evidence.");
     }
+    const timings = summarizeBotRuntimeTimings(events);
+    if (timings.heroSelections.length !== 4) {
+      throw new Error(`Expected four measured real Hero selections in the exact Staging version; observed ${timings.heroSelections.length}.`);
+    }
+    if (timings.intervals.intentionalDelay.samples !== 4
+      || timings.heroSelections.some((selection) => selection.intentionalDelayMs !== 1_000)) {
+      throw new Error("The Staging trace does not prove four durable one-second Hero delays.");
+    }
+  } catch (error) {
+    primaryFailure = error;
+    throw error;
   } finally {
     if (smokeTimeout) clearTimeout(smokeTimeout);
     await stopChild(smoke);
     await stopChild(tail);
     if (tailLine.trim()) events.push(...parseCloudflareBotRuntimeTimingLine(tailLine));
+    const timings = summarizeBotRuntimeTimings(events);
+    const evidence = createStagingHostedSmokeEvidence({ sourceSha, deployment, capture: smokeCapture, timings });
+    await mkdir(evidenceDir, { recursive: true });
+    try {
+      await writeFile(timingPath, `${JSON.stringify(evidence, null, 2)}\n`);
+      console.log(`Sanitized Staging timing and smoke evidence (pass/failure): ${timingPath}`);
+      console.log(`Hero selection wall timing: ${JSON.stringify(timings.heroChoiceCreateToCanonicalWrite)}; Worker version=${deployment.versionId}`);
+    } catch {
+      evidenceWriteFailed = true;
+      console.error("Could not persist the sanitized Staging smoke evidence artifact.");
+    }
+    if (tailError.includes("Error:")) console.warn("Cloudflare tail emitted a bounded diagnostic warning; raw tail output was discarded.");
   }
-
-  const timings = summarizeBotRuntimeTimings(events);
-  if (timings.heroSelections.length !== 4) {
-    throw new Error(`Expected four measured real Hero selections in the exact Staging version; observed ${timings.heroSelections.length}.`);
-  }
-  if (timings.intervals.intentionalDelay.samples !== 4
-    || timings.heroSelections.some((selection) => selection.intentionalDelayMs !== 1_000)) {
-    throw new Error("The Staging trace does not prove four durable one-second Hero delays.");
-  }
-  const evidence = {
-    sourceSha,
-    workerName: deployment.workerName,
-    versionId: deployment.versionId,
-    smoke: smokeResult,
-    timings,
-    measurement: "Sanitized Worker/D1/Queue wall time; not CPU.",
-  };
-  await mkdir(evidenceDir, { recursive: true });
-  await writeFile(timingPath, `${JSON.stringify(evidence, null, 2)}\n`);
-  console.log(`Sanitized Staging timing evidence: ${timingPath}`);
-  console.log(`Hero selection wall timing: ${JSON.stringify(timings.heroChoiceCreateToCanonicalWrite)}; Worker version=${deployment.versionId}`);
-  if (tailError.includes("Error:")) console.warn("Cloudflare tail emitted a bounded diagnostic warning; raw tail output was discarded.");
+  if (evidenceWriteFailed && !primaryFailure) throw new Error("Could not persist required sanitized Staging smoke evidence.");
 }
 
 main().catch((error) => {

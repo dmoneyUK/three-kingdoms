@@ -56,7 +56,7 @@ test("J05/P01 the fixed normal-paced four-Bot scene passes twice and closes each
 
     assert.equal(result.closure, "closed");
     assert.deepEqual(result.closureEvidence, {
-      roomId: result.roomId, closure: "closed", runtimeIdle: true,
+      roomId: result.roomId, closure: "closed", httpStatus: 200, transportTimedOut: false, runtimeIdle: true,
       pendingWorkCount: 0, claimedWorkCount: 0, leaseActive: false, alarmCleared: true,
     });
     assert.ok(fixture, "the real local Worker reached play and exposed the fixed deal to the local D1 assertion");
