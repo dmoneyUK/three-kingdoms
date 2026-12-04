@@ -4892,10 +4892,11 @@ async function beginMatch(roomId: string, players: PlayerRow[], principal?: BotA
     const context = getBotExecutionContext(principal);
     const actor = participants.find((player) => player.id === principal.botId);
     const fence = principal.runtimeFence;
-    if (!isBotActionPrincipal(principal) || principal.roomId !== room.id || !context
-      || context.roomId !== room.id || context.roomCode !== room.code
+    const contextMismatch = context && (context.roomId !== room.id || context.roomCode !== room.code
       || context.correlation.decisionId !== principal.decisionId || context.correlation.actorId !== principal.botId
-      || context.correlation.actionRevision !== principal.actionRevision || !actor
+      || context.correlation.actionRevision !== principal.actionRevision);
+    if (!isBotActionPrincipal(principal) || principal.roomId !== room.id || (fence && !context)
+      || contextMismatch || !actor
       || actor.controller_type !== "bot" || actor.is_test_player !== 0 || actor.seat < 0
       || fence && (!/^[0-9a-f-]{36}$/i.test(fence.runToken) || !/^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken)
         || !/^[0-9a-f-]{36}$/i.test(fence.workLeaseToken))) return "stale";
