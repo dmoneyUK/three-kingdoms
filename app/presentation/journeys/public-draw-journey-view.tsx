@@ -18,6 +18,13 @@ type DrawJourneyGeometry = {
   targetLocalCenter: { x: number; y: number };
   targetScale: number;
 };
+type DrawJourneyLayoutStatus = "coordinate-space-unavailable" | "motion-or-document-hidden" | "missing-root"
+  | "missing-table" | "h4-count" | "active-physical-journey" | "recipient-anchor"
+  | "recipient-portrait" | "target-coordinate-space" | "stationary-placement" | "stationary-coordinate-space"
+  | "stationary-footprint" | "h4-overlap" | "activity-chip-overlap" | "protected-stage-overlap"
+  | "local-dock-overlap" | "target-scale" | "geometry-changed-before-paint" | "geometry-changed-before-move"
+  | "coordinate-space-changed";
+type DrawJourneyMeasurement = { ok: true; geometry: DrawJourneyGeometry } | { ok: false; reason: DrawJourneyLayoutStatus };
 export type TestStationaryRect = (input: { candidate: PublicDrawJourney; table: HTMLElement; coordinates: PublicStageTableCoordinateSpace }) => PublicStageRect | null;
 
 const CARD_WIDTH = 26;
@@ -80,54 +87,54 @@ function drawJourneyGeometry(
   root: HTMLElement,
   coordinates: PublicStageTableCoordinateSpace,
   stationaryRectForTest?: TestStationaryRect,
-): DrawJourneyGeometry | null {
+): DrawJourneyMeasurement {
   const table = root.closest<HTMLElement>(".play-table");
-  if (!table?.isConnected || table.clientWidth <= 0 || table.clientHeight <= 0) return null;
+  if (!table?.isConnected || table.clientWidth <= 0 || table.clientHeight <= 0) return { ok: false, reason: "missing-table" };
 
   const h4Matches = [...table.querySelectorAll<HTMLElement>("[data-public-h4-event-id]")]
     .filter((element) => element.dataset.publicH4EventId === candidate.eventId && visibleElement(element));
-  if (h4Matches.length !== 1) return null;
+  if (h4Matches.length !== 1) return { ok: false, reason: "h4-count" };
   const h4 = h4Matches[0];
 
   const activePhysicalJourney = [...table.querySelectorAll<HTMLElement>(ACTIVE_PHYSICAL_JOURNEY_SELECTOR)]
     .some(visibleElement);
-  if (activePhysicalJourney) return null;
+  if (activePhysicalJourney) return { ok: false, reason: "active-physical-journey" };
 
   const anchors = [...table.querySelectorAll<HTMLElement>("[data-player-anchor]")]
     .filter((element) => element.dataset.playerAnchor === candidate.recipientId);
-  if (anchors.length !== 1 || !anchors[0].classList.contains("opponent-player-card")) return null;
+  if (anchors.length !== 1 || !anchors[0].classList.contains("opponent-player-card")) return { ok: false, reason: "recipient-anchor" };
   const portraits = [...anchors[0].querySelectorAll<HTMLElement>(".opponent-hero-portrait")];
-  if (portraits.length !== 1 || !visibleElement(portraits[0])) return null;
+  if (portraits.length !== 1 || !visibleElement(portraits[0])) return { ok: false, reason: "recipient-portrait" };
   const targetClientRect = rectOf(portraits[0]);
   const targetLocalRect = publicStageRectToTableLocal(targetClientRect, coordinates);
-  if (!validRect(targetLocalRect)) return null;
+  if (!validRect(targetLocalRect)) return { ok: false, reason: "target-coordinate-space" };
 
   const width = candidate.amount * CARD_WIDTH + (candidate.amount - 1) * CARD_GAP;
   const stationaryClientRect = stationaryRectForTest
     ? stationaryRectForTest({ candidate, table, coordinates })
     : publicStationaryCardPlacement(table, { width, height: CARD_HEIGHT }, coordinates)?.clientRect ?? null;
-  if (!validRect(stationaryClientRect)) return null;
+  if (!validRect(stationaryClientRect)) return { ok: false, reason: "stationary-placement" };
   const stationaryLocalRect = publicStageRectToTableLocal(stationaryClientRect, coordinates);
-  if (!validRect(stationaryLocalRect)
-    || stationaryLocalRect.right - stationaryLocalRect.left < width - 1
-    || stationaryLocalRect.bottom - stationaryLocalRect.top < CARD_HEIGHT - 1) return null;
+  if (!validRect(stationaryLocalRect)) return { ok: false, reason: "stationary-coordinate-space" };
+  if (stationaryLocalRect.right - stationaryLocalRect.left < width - 1
+    || stationaryLocalRect.bottom - stationaryLocalRect.top < CARD_HEIGHT - 1) return { ok: false, reason: "stationary-footprint" };
 
   const h4Rect = rectOf(h4);
-  if (overlaps(stationaryClientRect, h4Rect)) return null;
+  if (overlaps(stationaryClientRect, h4Rect)) return { ok: false, reason: "h4-overlap" };
   const activityChips = [...table.querySelectorAll<HTMLElement>("[data-public-activity-chip='true']")]
     .filter(visibleElement);
-  if (activityChips.length > 1 || activityChips.some((element) => overlaps(stationaryClientRect, rectOf(element)))) return null;
+  if (activityChips.length > 1 || activityChips.some((element) => overlaps(stationaryClientRect, rectOf(element)))) return { ok: false, reason: "activity-chip-overlap" };
   const protectedElements = [...table.querySelectorAll<HTMLElement>(PROTECTED_STAGE_SELECTOR)]
     .filter((element) => element !== h4 && !activityChips.includes(element) && visibleElement(element));
-  if (protectedElements.some((element) => overlaps(stationaryClientRect, rectOf(element)))) return null;
+  if (protectedElements.some((element) => overlaps(stationaryClientRect, rectOf(element)))) return { ok: false, reason: "protected-stage-overlap" };
   const dock = document.querySelector<HTMLElement>(".local-player-dock");
-  if (dock && visibleElement(dock) && overlaps(stationaryClientRect, rectOf(dock))) return null;
+  if (dock && visibleElement(dock) && overlaps(stationaryClientRect, rectOf(dock))) return { ok: false, reason: "local-dock-overlap" };
 
   const targetWidth = targetLocalRect.right - targetLocalRect.left;
   const targetHeight = targetLocalRect.bottom - targetLocalRect.top;
   const targetScale = Math.min(1, targetWidth / width, targetHeight / CARD_HEIGHT);
-  if (!Number.isFinite(targetScale) || targetScale <= 0) return null;
-  return {
+  if (!Number.isFinite(targetScale) || targetScale <= 0) return { ok: false, reason: "target-scale" };
+  return { ok: true, geometry: {
     table,
     stationaryClientRect,
     stationaryLocalRect,
@@ -138,7 +145,7 @@ function drawJourneyGeometry(
       y: (targetLocalRect.top + targetLocalRect.bottom) / 2,
     },
     targetScale,
-  };
+  } };
 }
 
 function sameGeometry(left: DrawJourneyGeometry, right: DrawJourneyGeometry): boolean {
@@ -163,6 +170,11 @@ export function PublicDrawJourneyView({
   const coordinates = coordinateSpaceOverride === undefined ? contextCoordinates : coordinateSpaceOverride;
   const [visual, setVisual] = useState<{ rect: LocalRect; transform: string; phase: "reveal" | "move" } | null>(null);
   const [cancelled, setCancelled] = useState(false);
+  const [recordedLayoutStatus, setRecordedLayoutStatus] = useState<DrawJourneyLayoutStatus | null>(null);
+  const layoutStatus = !coordinates ? "coordinate-space-unavailable" : recordedLayoutStatus;
+  const recordLayoutStatus = useCallback((status: DrawJourneyLayoutStatus) => {
+    queueMicrotask(() => setRecordedLayoutStatus(status));
+  }, []);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const cancelledRef = useRef(false);
   const startedRef = useRef(false);
@@ -198,23 +210,34 @@ export function PublicDrawJourneyView({
   }, []);
 
   useLayoutEffect(() => {
-    if (!coordinates || typeof window === "undefined") return;
+    if (!coordinates) {
+      return;
+    }
+    if (typeof window === "undefined") return;
     if (startedRef.current) {
-      if (coordinateSignatureRef.current !== coordinateSignature) cancel();
+      if (coordinateSignatureRef.current !== coordinateSignature) {
+        recordLayoutStatus("coordinate-space-changed");
+        cancel();
+      }
       return;
     }
     if (cancelledRef.current) return;
     if (initialGeometryRef.current && coordinateSignatureRef.current !== coordinateSignature) {
+      recordLayoutStatus("coordinate-space-changed");
       cancel();
       return;
     }
     if (reducedMotionRequested() || document.visibilityState === "hidden") {
+      recordLayoutStatus("motion-or-document-hidden");
       cancel();
       return;
     }
 
     const root = rootRef.current;
-    if (!root) return;
+    if (!root) {
+      recordLayoutStatus("missing-root");
+      return;
+    }
     let attempts = 0;
     let disposed = false;
     const schedule = (callback: FrameRequestCallback) => {
@@ -242,13 +265,15 @@ export function PublicDrawJourneyView({
     const measure = () => drawJourneyGeometry(candidate, root, coordinates, stationaryRectForTest);
     const attemptReveal = () => {
       if (disposed || cancelledRef.current) return;
-      const geometry = measure();
-      if (!geometry) {
+      const measured = measure();
+      if (!measured.ok) {
+        recordLayoutStatus(measured.reason);
         attempts += 1;
         if (attempts < MAX_MEASURE_FRAMES) schedule(attemptReveal);
         else { removeListeners(); cancel(); }
         return;
       }
+      const geometry = measured.geometry;
       initialGeometryRef.current = geometry;
       coordinateSignatureRef.current = coordinateSignature;
       setVisual({
@@ -262,8 +287,9 @@ export function PublicDrawJourneyView({
           cancel();
           return;
         }
-        const firstPaintGeometry = measure();
-        if (!firstPaintGeometry || !sameGeometry(geometry, firstPaintGeometry)) {
+        const firstPaintMeasurement = measure();
+        if (!firstPaintMeasurement.ok || !sameGeometry(geometry, firstPaintMeasurement.geometry)) {
+          recordLayoutStatus(firstPaintMeasurement.ok ? "geometry-changed-before-paint" : firstPaintMeasurement.reason);
           removeListeners();
           cancel();
           return;
@@ -275,12 +301,14 @@ export function PublicDrawJourneyView({
             cancel();
             return;
           }
-          const beforeMove = measure();
-          if (!beforeMove || !sameGeometry(geometry, beforeMove)) {
+          const beforeMoveMeasurement = measure();
+          if (!beforeMoveMeasurement.ok || !sameGeometry(geometry, beforeMoveMeasurement.geometry)) {
+            recordLayoutStatus(beforeMoveMeasurement.ok ? "geometry-changed-before-move" : beforeMoveMeasurement.reason);
             removeListeners();
             cancel();
             return;
           }
+          const beforeMove = beforeMoveMeasurement.geometry;
           const dx = beforeMove.targetLocalCenter.x - (beforeMove.stationaryLocalRect.left + beforeMove.stationaryLocalRect.right) / 2;
           const dy = beforeMove.targetLocalCenter.y - (beforeMove.stationaryLocalRect.top + beforeMove.stationaryLocalRect.bottom) / 2;
           setVisual({
@@ -302,7 +330,7 @@ export function PublicDrawJourneyView({
       disposed = true;
       removeListeners();
     };
-  }, [cancel, candidate, coordinateSignature, coordinates, scopeKey, stationaryRectForTest]);
+  }, [cancel, candidate, coordinateSignature, coordinates, recordLayoutStatus, scopeKey, stationaryRectForTest]);
 
   useLayoutEffect(() => () => {
     rafIdsRef.current.forEach((id) => window.cancelAnimationFrame(id));
@@ -315,6 +343,7 @@ export function PublicDrawJourneyView({
     className="public-draw-journey"
     hidden
     aria-hidden="true"
+    data-public-draw-journey-layout-status={layoutStatus ?? undefined}
     {...(!cancelled ? {
       "data-public-draw-journey-event-id": candidate.eventId,
       "data-public-draw-journey-recipient-id": candidate.recipientId,
