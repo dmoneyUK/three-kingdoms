@@ -151,6 +151,8 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
         eventId: pending.getAttribute("data-public-draw-journey-event-id"),
         recipientId: pending.getAttribute("data-public-draw-journey-recipient-id"),
         phase: "pending", mountCycle: mountCycle + 1,
+        visibilityState: document.visibilityState,
+        reducedMotion: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true,
       });
       const journey = table?.querySelector(".public-draw-journey[data-public-draw-journey-event-id]:not([hidden])") ?? null;
       if (!journey) {
@@ -254,6 +256,8 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
       const dockGuidance = document.querySelector(".local-player-dock .console-guidance");
       return {
         capturePresent: Boolean(window.__ux3PublicDrawJourneyCapture),
+        visibilityState: document.visibilityState,
+        reducedMotion: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true,
         matchingSamples: window.__ux3PublicDrawJourneyCapture?.samples?.filter((sample) => sample.eventId === expectedEventId).slice(-30) ?? [],
         journeyMarkers: matching(".public-draw-journey[data-public-draw-journey-event-id]", "data-public-draw-journey-event-id"),
         h4Markers: matching("[data-public-h4-event-id]", "data-public-h4-event-id"),

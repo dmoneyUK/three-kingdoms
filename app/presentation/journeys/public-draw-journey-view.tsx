@@ -162,6 +162,7 @@ export function PublicDrawJourneyView({
   const contextCoordinates = usePublicStageCoordinates();
   const coordinates = coordinateSpaceOverride === undefined ? contextCoordinates : coordinateSpaceOverride;
   const [visual, setVisual] = useState<{ rect: LocalRect; transform: string; phase: "reveal" | "move" } | null>(null);
+  const [cancelled, setCancelled] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const cancelledRef = useRef(false);
   const startedRef = useRef(false);
@@ -180,6 +181,7 @@ export function PublicDrawJourneyView({
   const cancel = useCallback(() => {
     if (cancelledRef.current) return;
     cancelledRef.current = true;
+    setCancelled(true);
     if (mountedRef.current) setVisual(null);
     const active = candidateRef.current;
     if (active) cancelCallbackRef.current(active);
@@ -313,7 +315,7 @@ export function PublicDrawJourneyView({
     className="public-draw-journey"
     hidden
     aria-hidden="true"
-    {...(!cancelledRef.current ? {
+    {...(!cancelled ? {
       "data-public-draw-journey-event-id": candidate.eventId,
       "data-public-draw-journey-recipient-id": candidate.recipientId,
     } : {})}
