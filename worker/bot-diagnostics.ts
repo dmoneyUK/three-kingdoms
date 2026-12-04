@@ -264,6 +264,15 @@ function writeLine(context: BotSchedulerDiagnosticContext, line: string, level: 
   }
 }
 
+function writeRuntimeTimingLine(context: BotSchedulerDiagnosticContext, line: string) {
+  try {
+    if (context.sink) context.sink(line, "info");
+    else console.log(line);
+  } catch {
+    // Timing diagnostics must never affect a committed game action or response.
+  }
+}
+
 export function emitBotDiagnostic(context: BotSchedulerDiagnosticContext | undefined, event: BotDiagnosticEvent) {
   if (!context?.enabled || !["postwrite", "cron", "queue"].includes(context.wakeSource)) return;
 
@@ -356,7 +365,7 @@ export function emitBotDiagnostic(context: BotSchedulerDiagnosticContext | undef
           ? {} : { readCount: event.readCount }),
         ...(typeof event.cacheHit === "boolean" ? { cacheHit: event.cacheHit } : {}),
       };
-      writeLine(context, JSON.stringify(record), "info");
+      writeRuntimeTimingLine(context, JSON.stringify(record));
       return;
     }
 

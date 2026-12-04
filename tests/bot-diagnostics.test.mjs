@@ -207,6 +207,25 @@ test("P04 runtime timing diagnostics are bounded, deduplicated, and privacy allo
   assert.equal(lines.length, 24, "timing output is capped at 24 events per queue diagnostic context");
 });
 
+test("runtime timing diagnostics use Wrangler's searchable console.log channel", () => {
+  const originalLog = console.log;
+  const originalInfo = console.info;
+  const lines = [];
+  console.log = (line) => lines.push(line);
+  console.info = () => assert.fail("runtime timing must use the console.log search channel");
+  try {
+    emitBotDiagnostic({ enabled: true, wakeSource: "queue" }, {
+      event: "bot_runtime_timing", roomCode: "ABCDE", decisionId,
+      stage: "hero_decision", elapsedMs: 12, atMs: 1_800_000_000_000,
+    });
+  } finally {
+    console.log = originalLog;
+    console.info = originalInfo;
+  }
+  assert.equal(lines.length, 1);
+  assert.equal(JSON.parse(lines[0]).stage, "hero_decision");
+});
+
 test("oversized or malformed private hand capture emits an explicit incomplete marker", () => {
   const lines = [];
   const hand = Array.from({ length: 109 }, (_, index) => ({ cardId: `private-card-${index}`, canonicalKind: "Dodge", canonicalName: "Dodge", suit: "♠", rank: "A" }));
