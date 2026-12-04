@@ -139,7 +139,7 @@ Read-only authenticated observer only; cannot drive gameplay. Track progress onl
 
 ## 5. Durable decisions and delivery ledger
 
-### 7.1 Accepted architecture and decisions — compact permanent reference
+### 5.1 Accepted architecture and decisions — compact permanent reference
 
 | Accepted ID | Stable decision / delivered capability |
 | --- | --- |
