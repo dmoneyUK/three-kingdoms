@@ -1,12 +1,22 @@
 # UX3 Coding Agent Handover
 
-**Current status:** FE-18G3E6-CI-R2U completed under UX3_DESIGN.md D22.34; exact-SHA CI and existing D17 deployment passed. STOP for Manager independent review. Do not start G3E7 or FE-19. Owner iPhone acceptance remains separate.
+**Current status:** FE-18G3E7 completed under UX3_DESIGN.md D22.38, preserved by D22.39. Exact-SHA CI and the existing D17 shared Worker deployment passed on `b90e9a89fb890f4a004fd1731bd8332798b28058`. STOP for Manager's FE-19 independent review. Do not start FE-19, W5, the Lord badge, or the public draw journey. Owner iPhone acceptance remains separate.
 
-**Isolated worktree:** `/Users/jingedai/.codex/worktrees/ux3-w4-20261203`, branch `codex/ux3-w4-20261203`, push target `origin/ux3`. Current design tip is `a29bc82d4c7697103ca868f8b72cb907d534d2c8`; E6 app/game/test source remains `1ce89a1217482ed5ed0809b7aa455c86a0c0bb17`, and the accepted R1 workflow is `273225eb17940136523162834a67045c7799dd9c`. R2U changes are limited to `package.json`, `package-lock.json`, and this Agent Handover. The prior R1 exact-SHA CI failed at Browser Smoke and skipped D17, so R1 made no E6 deployment.
+**Isolated worktree:** `/Users/jingedai/.codex/worktrees/ux3-w4-20261203`, branch `codex/ux3-w4-20261203`, push target `origin/ux3`. Latest reviewed design commit is `dca60141a542168c465695a8245cb3d2f3a559b1`; accepted E6 app/game/test source remains `1ce89a1217482ed5ed0809b7aa455c86a0c0bb17`, E6 dependency pin `f60bb1b9eb9727c529dde348d87764e80b630d73`, and accepted lint-partition workflow `273225eb17940136523162834a67045c7799dd9c`.
 
-## Delivery gate and completed predecessor
+## Completed unit — FE-18G3E7 (STOP FOR MANAGER FE-19 REVIEW)
 
-Each unit requires four exact-source validation jobs (staging guard; Lint/Build/Fast; API; Browser Smoke), then the released D17 fifth shared Worker deploy job. Current regression floors: Fast 946, Guard 52, API 397, Browser Smoke 17. No Owner device acceptance, remote D1 migration, extra resource, manual deploy, or cross-branch merge. Advance only after all four validation jobs and D17 deployment pass and this handover is updated.
+**Source and scope:** Initial feature commit `f7ec8cf2b6d5e6803fa917eabd2b3900d9c25f76` (`[FE-18G3E7] refactor: move GameRoom composition root`) mechanically moved the existing `GameRoom` composition root and its exclusive definitions/imports from `app/page.tsx` to `app/components/game/game-room.tsx`. `Home` remains in the route; `GameRoom` and the listed compatibility aliases remain direct canonical exports with identity coverage. The full-rule ESLint partition was retargeted to the new module and retains the complementary full-file inventory. Function/declaration bodies, Home route, mounted behavior, gameplay and UI behavior were preserved. The source commit stayed within the D22.38 allowlist.
+
+**First-divergence and repair:** Initial exact-SHA run [47375398449](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47375398449) passed staging guard, API (397) and Browser Smoke (17); Fast failed 2 of 990, so D17 was skipped. The failures were stale source-reader ownership: `tests/private-choice-dialog-boundaries.test.mjs` still looked for GameRoom-owned choice imports in `page.tsx`, and `tests/room-session-store.test.mjs` still looked for the GameRoom session selector there. Runtime imports and selector remain in the moved `game-room.tsx`; the route still directly exports `MandatoryChoiceDialog` and keeps the Home/session-entry path. This was a test-source-reader defect, not a product/runtime defect. Repair commit `b90e9a89fb890f4a004fd1731bd8332798b28058` (`[FE-18G3E7] test: retarget GameRoom source readers`) updated only those two allowlisted readers, preserving assertions and correcting the Home-only source slice. Both focused files passed 8/8; `git diff --check` passed.
+
+**Exact-SHA CI and D17:** Run [47376856256](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47376856256) completed SUCCESS at repair SHA `b90e9a89fb890f4a004fd1731bd8332798b28058`. All five jobs passed: staging guard `145194130222` (52/52); Lint/Build/Fast `145194130219` (both full-rule lint partitions and build passed; Fast 990/990); API `145194130007` (397/397 across two shards, 215 + 182); Browser Smoke `145194129749` (17/17); D17 deploy `145199031727` (PASS). The offline generated-target check preserved Worker `three-kingdoms` and D1 `three-kingdoms-db`; no remote D1 migration occurred. D17 returned Worker Version ID `8b3e94ca-1387-4e8d-a043-a47866975576`. The deploy job's `curl --fail` smokes to `/` and `/api/health` completed successfully. The landing page had no build-SHA marker, so its live content is not independently attributable to this SHA. No manual deployment or additional resource was used. One CI repair commit was used; three of four repair slots remained unused.
+
+Manager handoff: independently review the FE-18G3E7 source and exact-SHA evidence, then determine FE-19. Owner iPhone acceptance remains a separate human check. Do not begin FE-19, W5, or the deferred crown/draw batch from this Coding Agent task.
+
+## Delivery gate and completed predecessors
+
+Each unit requires four exact-source validation jobs (staging guard; Lint/Build/Fast; API; Browser Smoke), then the released D17 fifth shared Worker deploy job. Current regression floors for this unit: Fast 988, Guard 52, API 397, Browser Smoke 17. No Owner device acceptance, remote D1 migration, extra resource, manual deploy, or cross-branch merge. Advance only after all four validation jobs and D17 deployment pass and this handover is updated.
 
 | Unit | Source SHA | Exact-SHA CI | D17 Worker version | Repairs |
 | --- | --- | --- | --- | --- |
@@ -22,6 +32,7 @@ Each unit requires four exact-source validation jobs (staging guard; Lint/Build/
 | G3E4 | `6e452a0a26e9557f6e7287130f4c90a5d41c13df`; [47191336952 attempt 2](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47191336952/attempts/2), all five jobs passed: Guard 52, Fast 977, API 397, Browser 17 | `77e88d8a-58e1-47a8-9255-6004edabb995` | 1/4 |
 | G3E5 | `97b0501f01818dee0901ca889f14f3b838f9bc4b`; [47200997877 attempt 2](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47200997877/attempts/2), all five jobs passed: Guard 52, Fast 982, API 397, Browser 17 | `669db7e1-db46-4593-8279-abcbe607beb0` | 0/4 |
 | G3E6 | App/test source `1ce89a1217482ed5ed0809b7aa455c86a0c0bb17`; dependency pin `f60bb1b9eb9727c529dde348d87764e80b630d73` | [run 47316013135](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47316013135), all five jobs passed: Guard 52, Fast 988, API 397, Browser Smoke 17 | `e321a102-3f6b-4d24-839d-834e527ca140` | 0 |
+| G3E7 | `b90e9a89fb890f4a004fd1731bd8332798b28058` | [run 47376856256](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47376856256), all five jobs passed: Guard 52, Fast 990, API 397, Browser Smoke 17 | `8b3e94ca-1387-4e8d-a043-a47866975576` | 1/4 |
 
 ## Completed unit — FE-18G3E1
 
