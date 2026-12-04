@@ -153,7 +153,6 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
         phase: "pending", mountCycle: mountCycle + 1,
         visibilityState: document.visibilityState,
         reducedMotion: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true,
-        layoutStatus: pending.getAttribute("data-public-draw-journey-layout-status"),
       });
       const journey = table?.querySelector(".public-draw-journey[data-public-draw-journey-event-id]:not([hidden])") ?? null;
       if (!journey) {
@@ -179,7 +178,6 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
         eventId: lastEventId,
         recipientId: lastRecipientId,
         phase: journey.getAttribute("data-public-draw-journey-phase"),
-        layoutStatus: journey.getAttribute("data-public-draw-journey-layout-status"),
         mountCycle: activeCycle,
         backCount: journey.querySelectorAll('[data-public-draw-back="true"]').length,
         nodeCount: table?.querySelectorAll(`[data-public-draw-journey-event-id="${CSS.escape(lastEventId ?? "")}"]`).length ?? 0,
@@ -213,7 +211,7 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
       if (!document.documentElement) return;
       observer.observe(document.documentElement, {
         subtree: true, childList: true, attributes: true,
-        attributeFilter: ["style", "class", "data-public-draw-journey-phase", "data-public-draw-journey-event-id", "data-public-draw-journey-recipient-id", "data-public-draw-journey-layout-status"],
+        attributeFilter: ["style", "class", "data-public-draw-journey-phase", "data-public-draw-journey-event-id", "data-public-draw-journey-recipient-id"],
       });
       read();
     };

@@ -271,6 +271,7 @@ test("GameRoom composition has one fresh ingress and never imports private Hand 
   assert.doesNotMatch(projectionSource, /card\.id|cardId|suit|rank|CardFace/i);
   assert.doesNotMatch(view, /\bmyHand\b|\bcardId\b|\bCardFace\b|\bonAction\b|\bPACE\b|\bsuit\b|\brank\b/i);
   assert.match(view, /data-public-draw-back/);
+  assert.match(view, /publicStageCoordinateSpaceForTable/);
   assert.match(view, /publicStageRectToTableLocal/);
   assert.match(view, /publicStationaryCardPlacement/);
   assert.match(stage, /drawJourney\?: ComponentProps/);
@@ -293,7 +294,9 @@ function mountedDrawDom(candidate, options = {}) {
   const h4 = element("public-interaction-event-announcement", { publicH4EventId: candidate.eventId }, [20, 80, 300, 120]);
   const activePhysical = [];
   const table = {
-    isConnected: true, clientWidth: 400, clientHeight: 700, clientLeft: 0, clientTop: 0,
+    isConnected: true, clientWidth: 400, clientHeight: 700, clientLeft: 2, clientTop: 3,
+    offsetWidth: 400, offsetHeight: 700,
+    getBoundingClientRect: () => rect(10, 20, 810, 1420),
     querySelectorAll(selector) {
       if (selector === "[data-public-h4-event-id]") return [h4];
       if (selector.startsWith(".public-card-journey-card")) return activePhysical;
@@ -426,6 +429,32 @@ test("mounted view renders anonymous backs, converts scaled geometry and removes
       assert.equal(samePublicDrawJourneyIdentity(scopedClears[0], scaledCandidate), true);
     });
   }
+});
+
+test("mounted view measures the live table when the provider has no scoped coordinate", async () => {
+  const candidate = projection(drawFixture({ amount: 2 }));
+  const cleared = [];
+  await withMountedView(candidate, {}, async ({ PublicDrawJourneyView, dom, frame }) => {
+    let rootNode;
+    await act(async () => {
+      rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, {
+        candidate,
+        onCancel: (value) => cleared.push(value),
+        stationaryRectForTest: ({ coordinates }) => {
+          assert.deepEqual(coordinates, dom.coordinates);
+          return dom.stationaryRect;
+        },
+      }), { createNodeMock: () => dom.rootElement });
+    });
+    await frame();
+    assert.equal(rootNode.root.findAll((node) => node.props["data-public-draw-back"] === "true").length, 2);
+    await frame();
+    const journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
+    assert.equal(journey.props["data-public-draw-journey-phase"], "reveal");
+    await act(async () => { rootNode.unmount(); });
+    assert.equal(cleared.length, 1);
+    assert.equal(samePublicDrawJourneyIdentity(cleared[0], candidate), true);
+  });
 });
 
 test("mounted view cancels for missing anchor, reduced motion, and an arriving foreground card", async () => {
