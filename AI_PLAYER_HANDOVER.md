@@ -7,7 +7,7 @@ Task: **AIP-TEST-LIFECYCLE-01 + Hero latency correction — IN_PROGRESS**
 ## Delivery state
 
 - Initial complete source submission: `01852e86d44076e1b4809c28a90681ed019511c4`. Exact-SHA Actions [47343781631](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47343781631): Lint/Fast, API and Browser passed; isolated Staging build/deploy/health passed; Hosted Smoke failed; Production `deploy` skipped.
-- Repair 1/4 pushed: `08afe6a8393c1d2728b0c57edcd53da45ed806aa`. Exact-SHA CI/CD is pending; **three repairs remain** in this AUTO-9 round.
+- Repair 1/4: `08afe6a8393c1d2728b0c57edcd53da45ed806aa`, Actions [47349694017](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47349694017). Lint/Build passed; Fast failed only L13 because its exact cleanup assertion omitted the newly recorded `httpStatus:503` and `transportTimedOut:false` fields (1139/1140 Fast tests passed). API and Browser were still in progress at last check; Staging did not start. **Three repairs remain**.
 - Staging deployed version: `40decfb5-bdfc-4659-a3bb-f45e749a7073`, tagged to the exact source SHA above. Smoke room UUID: `a3f5cd4f-9542-4a6a-8de1-bfe370c2a24b`.
 
 ## Verified work and evidence
@@ -26,5 +26,5 @@ Task: **AIP-TEST-LIFECYCLE-01 + Hero latency correction — IN_PROGRESS**
 ## Current repair and next action
 
 - Repair 1 preserves the allowlisted timing summary on pass/failure, emits a bounded typed observer failure trace, records exact cleanup HTTP/timeout status, and stores only sanitized room/phase/timing/closure data. Fixed 180/210-second bounds and cleanup behavior are unchanged.
-- Focused evidence before push: hosted-evidence + timing tests **7/7**; actual local Worker/D1/DO/Queue runtime **36/36**; two-run normal-paced D83 smoke **1/1 test (both rooms passed)**; targeted ESLint, `node --check` and `git diff --check` passed.
-- Next: inspect every required job for exact SHA `08afe6a8393c1d2728b0c57edcd53da45ed806aa` and use the newly persisted Staging trace to resolve the Bot progression failure. Require green Hosted Smoke and verified automatic DO/D1/lease/alarm closure before PENDING_REVIEW. Production must remain **SKIPPED**; no later task starts.
+- Focused evidence before repair 1 push: hosted-evidence + timing tests **7/7**; runtime **36/36**; two-run normal-paced smoke **1/1 test (both rooms passed)**; targeted ESLint, `node --check` and diff check passed. Repair 2 updates L13's exact evidence expectation; its lifecycle harness tests pass **2/2**, targeted ESLint and diff check pass.
+- Next: push repair 2, inspect every required exact-SHA job, and use the newly persisted Staging trace to resolve the Bot progression failure. Require green Hosted Smoke and verified automatic DO/D1/lease/alarm closure before PENDING_REVIEW. Production must remain **SKIPPED**; no later task starts.

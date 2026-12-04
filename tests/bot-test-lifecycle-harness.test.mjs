@@ -71,7 +71,7 @@ test("L13 bounded cleanup retry failures remain explicit and retain the primary 
   assert.equal(harness.calls.at(-1).body.roomId, roomId);
   const cleanupLog = logged.map((line) => JSON.parse(line)).find((entry) => entry.event === "bot_smoke_cleanup");
   assert.deepEqual(cleanupLog?.closureEvidence, {
-    roomId, closure: "failed", runtimeIdle: false, pendingWorkCount: 0,
+    roomId, closure: "failed", httpStatus: 503, transportTimedOut: false, runtimeIdle: false, pendingWorkCount: 0,
     claimedWorkCount: 0, leaseActive: true, alarmCleared: null,
   }, "the failure log reports only actual closure fields and preserves unavailable Alarm proof as null");
   assert.equal(JSON.stringify(cleanupLog).includes("secret-test-token"), false);
