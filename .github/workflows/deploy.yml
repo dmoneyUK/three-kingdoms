@@ -167,21 +167,10 @@ jobs:
           curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --max-time 30 "$STAGING_URL/api/health" | tee "$STAGING_EVIDENCE_DIR/health.json"
           curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --max-time 30 "$STAGING_URL/" > "$STAGING_EVIDENCE_DIR/index.html"
           test -s "$STAGING_EVIDENCE_DIR/index.html"
-      - name: Run bounded public Staging headless four-Bot smoke 1 of 2
+      - name: Run bounded public Staging headless four-Bot smoke
         run: node scripts/run-ai-staging-hosted-smoke.mjs
         env:
           GAME_TEST_URL: ${{ env.STAGING_URL }}
-          STAGING_EVIDENCE_RUN: 1
-          STAGING_EVIDENCE_DIR: ${{ env.STAGING_EVIDENCE_DIR }}
-          GITHUB_SHA: ${{ github.sha }}
-          STAGING_URL: ${{ env.STAGING_URL }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      - name: Run bounded public Staging headless four-Bot smoke 2 of 2
-        run: node scripts/run-ai-staging-hosted-smoke.mjs
-        env:
-          GAME_TEST_URL: ${{ env.STAGING_URL }}
-          STAGING_EVIDENCE_RUN: 2
           STAGING_EVIDENCE_DIR: ${{ env.STAGING_EVIDENCE_DIR }}
           GITHUB_SHA: ${{ github.sha }}
           STAGING_URL: ${{ env.STAGING_URL }}

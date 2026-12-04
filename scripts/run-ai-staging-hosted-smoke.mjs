@@ -10,9 +10,7 @@ import {
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const evidenceDir = process.env.STAGING_EVIDENCE_DIR ?? ".wrangler/ai-staging";
-const evidenceRun = process.env.STAGING_EVIDENCE_RUN ?? "1";
-if (!/^[12]$/.test(evidenceRun)) throw new Error("STAGING_EVIDENCE_RUN must identify one of the two required fixed Hosted runs.");
-const timingPath = `${evidenceDir}/bot-runtime-timing-summary-${evidenceRun}.json`;
+const timingPath = `${evidenceDir}/bot-runtime-timing-summary.json`;
 const deployEvidencePath = `${evidenceDir}/deployment-evidence.json`;
 const sourceSha = process.env.GITHUB_SHA?.toLowerCase();
 const stagingUrl = process.env.STAGING_URL;
@@ -142,7 +140,6 @@ async function main() {
       : summarizeBotRuntimeTimings([]);
     const tailCapture = timingTail.snapshot();
     const evidence = createStagingHostedSmokeEvidence({ sourceSha, deployment, capture: smokeCapture, timings, tailCapture });
-    evidence.smokeRun = Number(evidenceRun);
     await mkdir(evidenceDir, { recursive: true });
     try {
       await writeFile(timingPath, `${JSON.stringify(evidence, null, 2)}\n`);

@@ -2,12 +2,12 @@
 
 Branch: `feature/smart-bot-player`
 
-Design authority: **AIP-D85** (`4e991facf28f2d2eb167dedf4ca47c425bf405a1`)
-Current unit: **AIP-HERO-FASTPATH-01 — D85 round 2 PENDING_REVIEW**. Do not self-accept.
+Design authority: **AIP-D86** (`4f46ad9dec655b802a3eef8edb88171a563b17a3`)
+Current unit: **AIP-HERO-FASTPATH-01 — D86 round 3 IN_PROGRESS**. Do not self-accept.
 
 ## Resume point
 
-D85 round 2 is complete and **PENDING_REVIEW**. Dispatch reference: `3d33c5d32340907d6ff2486e1c75270e912f7623`; fetched branch baseline: `4e991facf28f2d2eb167dedf4ca47c425bf405a1`; complete D85 submission: `3e8d36cda03d650d067ab81abefb93150d8dca78`; CI correction: `dbaa6c84b93836efad065a455c0d6c561fa48b73`. Preserve D84's canonical Hero fast path, shared helper, batched reads, one-second pacing and 1s visible Gateway refresh. No GET-02 or new Hero work is released before review.
+D85 safety/function implementation remains intact at source `dbaa6c84b93836efad065a455c0d6c561fa48b73`; its final Agent handover is `cf580d304df635c10debd7da180bc9dc3725f472`. D86 Manager correction was fetched from remote `4f46ad9dec655b802a3eef8edb88171a563b17a3`. This round changes delivery policy only: exactly one Hosted smoke per material delivery, stable room-scoped evidence path, and matching workflow regression. Preserve D84's canonical Hero fast path, D85 fencing, one-second pacing, same-origin timing metric and all prior runtime evidence. Do not rerun the two local game fixtures or make runtime/gameplay changes.
 
 ## Prior delivery retained
 
@@ -19,8 +19,13 @@ D84 exact source `3d33c5d32340907d6ff2486e1c75270e912f7623` passed [Actions #473
 - `app/api/rooms/route.ts`: fence the actual initial-deal CAS by the fresh complete roster and, for runtime Bot actions, the exact current Work and room leases. Preserve the canonical human/no-runtime path. Bot selection starts the match only for the final Hero; intermediate successful Hero choices now return canonical commit proof instead of being incorrectly marked stale.
 - CI exposed that the legacy non-compact Bot API path has a trusted principal without a `BotExecutionContext` or runtime lease fence. D85 had accidentally required context even for that no-runtime compatibility path, returning 409 at final Hero selection. `dbaa6c84` now validates context correlation when context exists and requires it whenever a runtime fence is present; the initial-deal SQL fence remains mandatory for leased runtime actions. The existing one-human/three-Bot API setup test failed before and passed after this correction.
 - P02/P03 initially exposed that `not_ready` after an intermediate Bot Hero CAS was classified as stale. The fix retains the selection and marks its Work consumed; no Hero policy, card rule, pacing or D84 optimization changed.
-- `worker/index.ts` adds fault boundaries only behind local `WTK_TEST_CAPABILITIES`; timing evidence now carries the same-origin `postSetupStartToPlayingMs`. Staging Hosted workflow runs twice sequentially and stores separate room-filtered artifacts.
+- `worker/index.ts` adds fault boundaries only behind local `WTK_TEST_CAPABILITIES`; timing evidence carries the same-origin `postSetupStartToPlayingMs`. At D85 delivery, Staging Hosted ran twice sequentially with separate room-filtered artifacts; D86 corrects this to one run per material delivery.
 - Before the atomic change, local fault injection reproduced the split-write window: after increment but before marker, `actions_reserved=1`, pending `budget_reserved=0`, `attempts=0`. This proves the source window only; it does not attribute a past Staging incident to it.
+
+## D86 implementation
+
+- This submission collapses the two sequential Staging Hosted invocations to one, removes the run-number environment selector and restores `bot-runtime-timing-summary.json`. It preserves exact-SHA deployment binding, all deploy prerequisites, the 180/210-second smoke and closure bounds, exact room filtering, sanitized failure evidence, `postSetupStartToPlayingMs`, and the Production skip.
+- Round 3 initial submission is based on fetched D86 design commit `4f46ad9`; no runtime code or gameplay behavior changed. Focused workflow/evidence/timing/deployment tests passed (18/18), targeted ESLint passed, the smoke script syntax check passed, and `git diff --check` passed.
 
 ## D85 local evidence
 
@@ -31,7 +36,7 @@ D84 exact source `3d33c5d32340907d6ff2486e1c75270e912f7623` passed [Actions #473
 
 ## Delivery gate and budget
 
-- Exact source SHA `dbaa6c84b93836efad065a455c0d6c561fa48b73` passed GitHub Actions [#47413852984](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47413852984), run 1790: Lint/Fast, API, Browser startup smoke, and isolated AI Staging deployment/verification. Production `deploy` was **SKIPPED**. Staging version `0a1e7f32-4489-47e1-9afa-2bb232866712` matches source SHA and deployment tag `aip-staging-47413852984-1-dbaa6c84b93836efad065a455c0d6c561fa48b73`.
+- D85 exact source SHA `dbaa6c84b93836efad065a455c0d6c561fa48b73` passed GitHub Actions [#47413852984](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47413852984), run 1790: Lint/Fast, API, Browser startup smoke, and isolated AI Staging deployment/verification. Production `deploy` was **SKIPPED**. Staging version `0a1e7f32-4489-47e1-9afa-2bb232866712` matches source SHA and deployment tag `aip-staging-47413852984-1-dbaa6c84b93836efad065a455c0d6c561fa48b73`.
 - Both normal-paced Hosted four-Bot runs passed on that Worker. Room `dcd02593-4e49-44d3-a02f-8dc1ceeb5d02`: 15 revisions, first-playing epoch 1, handoff and successor epoch 2, private isolation true, `postSetupStartToPlayingMs=22376`, total 101,842ms. Room `58a0ddf0-3e1d-41df-bf15-821c6c4ddaf0`: 15 revisions, first-playing epoch 1, handoff and successor epoch 2, private isolation true, `postSetupStartToPlayingMs=18639`, total 95,606ms. Each auto-closed with HTTP 200, runtime idle, zero pending/claimed Work, no active lease and cleared alarm. Sanitized evidence artifact: `staging-headless-bot-smoke-evidence` (ID `15882708825`). Hero selection wall-time P50/P95 was 2,849/3,548ms and 2,794/3,443ms respectively; these are not CPU measurements.
-- Round 2 budget for this complete corrective submission: initial `1/1`, autonomous repairs `1/4` used (`3/4` remain). Cumulative task history: round 1 initial `1/1`, repairs `1/4`; round 2 initial `1/1`, repairs `1/4`.
+- D86 round 3 initial submission is this scoped source commit; exact-SHA CI and one-room Staging run are pending. Round 3 initial `1/1` used, repairs `0/4` used; preserve cumulative history: rounds 1 and 2 each used initial `1/1` plus repair `1/4`.
 - No schema/resource change, Production action, full-match test, extra performance investigation or unrelated task has been performed. Resource/CPU certification remains UNVERIFIED.

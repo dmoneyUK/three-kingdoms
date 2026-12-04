@@ -8,10 +8,9 @@ test("feature Staging uses the public fixed target without run-bound access gran
   assert.doesNotMatch(workflow, /STAGING_AUTHORIZED_|STAGING_AUTHORIZATION_EXPIRES|STAGING_HISTORICAL_CREDENTIAL_DISPOSITION|STAGING_CONTROLLED_ACCESS|STAGING_ACCESS_|ai-staging-lifecycle|prepare-ai-staging-access/);
   assert.match(workflow, /STAGING_DEPLOY_TAG: aip-staging-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}-\$\{\{ github\.sha \}\}/);
   assert.match(workflow, /verify-ai-staging-deployment\.mjs/);
-  assert.equal((workflow.match(/node scripts\/run-ai-staging-hosted-smoke\.mjs/g) ?? []).length, 2,
-    "D85 requires two sequential bounded normal-paced Staging Hosted runs");
-  assert.match(workflow, /STAGING_EVIDENCE_RUN: 1/);
-  assert.match(workflow, /STAGING_EVIDENCE_RUN: 2/);
+  assert.equal((workflow.match(/node scripts\/run-ai-staging-hosted-smoke\.mjs/g) ?? []).length, 1,
+    "D86 requires one bounded normal-paced Staging Hosted run per material delivery");
+  assert.doesNotMatch(workflow, /STAGING_EVIDENCE_RUN|four-Bot smoke [12] of 2/);
   assert.doesNotMatch(workflow, /four-bot-headless-integration\.mjs --run/);
   assert.doesNotMatch(workflow, /four-bot-headless-integration\.mjs --full-match/);
   assert.doesNotMatch(workflow, /staging-room-reconnect\.spec\.mjs|playwright test --config tests\/browser\/staging-playwright/);
@@ -38,6 +37,8 @@ test("Hosted timing evidence is filtered to the one immutable smoke-room UUID", 
     "an absent smoke room never serializes unrelated Staging room timings");
   assert.match(script, /postSetupStartToPlayingMs/,
     "the sanitized Staging report exposes the same-origin start-response-to-Playing interval");
-  assert.match(script, /bot-runtime-timing-summary-\$\{evidenceRun\}\.json/,
-    "each required Hosted run retains a separate exact-room evidence artifact");
+  assert.match(script, /const timingPath = `\$\{evidenceDir\}\/bot-runtime-timing-summary\.json`;/,
+    "the single Hosted run writes its room-scoped summary to the stable sanitized evidence path");
+  assert.doesNotMatch(script, /STAGING_EVIDENCE_RUN|smokeRun\s*=/,
+    "the single-run evidence format has no run-number selector or numbered artifact field");
 });
