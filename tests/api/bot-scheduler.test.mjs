@@ -46,7 +46,7 @@ async function createBotGame() {
   const bots = room.players.filter((player) => player.isBot);
   const safeDemoGeneralIds = new Set([
     "cao-cao", "liu-bei", "sun-quan", "xiahou-dun", "guo-jia", "guan-yu", "zhang-fei", "zhao-yun", "ma-chao",
-    "gan-ning", "huang-gai", "sun-shangxiang", "hua-tuo", "lü-bu", "huaxiong", "gongsun-zan", "pan-feng",
+    "gan-ning", "huang-gai", "sun-shangxiang", "hua-tuo", "lü-bu", "huaxiong", "gongsun-zan", "pan-feng", "huang-yueying",
   ]);
   assert.ok(bots.every((bot) => safeDemoGeneralIds.has(bot.hero)), "Staging demo bots choose only their server-assigned safe Hero subset");
   for (const assignment of JSON.parse(query(`SELECT json_group_array(json_object('role', role, 'hero', hero, 'options', json(hero_options_json))) FROM players WHERE room_id=(SELECT id FROM rooms WHERE code=${quote(code)}) AND controller_type='bot'`))) {

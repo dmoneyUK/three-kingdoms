@@ -20,6 +20,13 @@ D87 identifies Huang Yueying as a concrete PLAY-06B gap: Cultivation and Wizardr
 
 Reuse existing runtime fixtures and canonical handlers. Do not add Hero-specific rules/routes, other Heroes, schema, frontend, UX3, full-match testing, extra performance/monitoring, or Production activity. Run focused local regressions and targeted lint/diff checks, then exact-SHA CI and one bounded isolated Staging smoke with verified room closure; Production must be SKIPPED.
 
+## Execution checkpoint
+
+- Implemented the one-Hero safe-pool addition and HY01/HY02 actual Queue-ticket regressions. Local `GAME_TEST_NAME_PATTERN='HY0[123]' npm run test:bot:cards`: **4/4 passed**; existing Wizardry distance/Attack boundary regression: **1/1 passed**. Targeted ESLint (four changed source/test files) and `git diff --check` passed; the focused API runner built the local Worker before execution.
+- HY03 asserts the prior 14 safe choices plus Huang Yueying, the source-level disjoint offer slicing/reservation and human exclusion, and the unchanged D83 fixed smoke roster. The random mixed-room fixture is not forced to select Huang; existing genuine-Bot assignment coverage checks candidates stay in the safe pool. This is the D87-allowed source/membership proof; deterministic Huang selection remains a stated limitation.
+- Initial feature submission, exact-SHA Actions, Staging smoke and closure are **not yet run**. No Cloudflare resource was activated by local validation; Production remains prohibited.
+- A prior targeted local run of the broader existing “persistent scheduler waits for a human Hero choice” scenario hit the known post-write Queue/role-mutation race (`bot_work` appeared before the test's post-start state adjustment). It predates these HY cases and was not altered; exact-SHA API CI will decide whether it reproduces there.
+
 ## Open independent gates and budget
 
 - AIP-PERF-01 remains unresolved; CPU/account resource evidence is **UNVERIFIED**.
