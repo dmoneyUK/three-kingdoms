@@ -1,44 +1,28 @@
 # Smart Bot Player — Current Handover
 
 Branch: `feature/smart-bot-player`
+Design reviewed: **AIP-D87** (`0a2df29134c8fd8dce77592a440a2397dc7bbaac`)
+Current unit: **AIP-PLAY-06B — Huang Yueying, HY01–HY03** — Owner-authorized functional progression; **IN_PROGRESS**.
 
-Design authority: **AIP-D86** (`4f46ad9dec655b802a3eef8edb88171a563b17a3`)
-Current unit: **AIP-HERO-FASTPATH-01 — D86 round 3 PENDING_REVIEW**. Do not self-accept.
+## Owner direction and boundaries
 
-## Resume point
+On 2026-12-04, Owner authorized functional AI Player development to proceed independently from PERF-01 and historical LOG/OBS/RSP monitoring acceptance, using actual source, functional/security tests and exact-SHA CI evidence. Keep those issues open for their independent tracks; this does not accept prior tasks or waive canonical legality, privacy, replay/fencing, Staging isolation/closure, Production prohibition, Owner final acceptance, Track G or physical-device acceptance.
 
-D85 safety/function implementation remains intact at source `dbaa6c84b93836efad065a455c0d6c561fa48b73`; its final Agent handover is `cf580d304df635c10debd7da180bc9dc3725f472`. D86 Manager correction was fetched from remote `4f46ad9dec655b802a3eef8edb88171a563b17a3`. This round changes delivery policy only: exactly one Hosted smoke per material delivery, stable room-scoped evidence path, and matching workflow regression. Preserve D84's canonical Hero fast path, D85 fencing, one-second pacing, same-origin timing metric and all prior runtime evidence. Do not rerun the two local game fixtures or make runtime/gameplay changes.
+D86 source `4aa7774b754239a01778b945c992278d1567e524` passed Manager engineering review and exact Actions #47428900580; Staging single-smoke/closure evidence is recorded in D87. Owner acceptance remains unrecorded. No CPU/resource certification is inferred.
 
-## Prior delivery retained
+## Current scoped work
 
-D84 exact source `3d33c5d32340907d6ff2486e1c75270e912f7623` passed [Actions #47384143643](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47384143643): Lint/Fast, API, Browser, isolated Staging deployment/Smoke green; Production skipped. Worker version `7c4a8839-5fba-4a23-b73c-7e4b11794b41`; room-specific auto-close was verified HTTP 200, idle, zero pending/claimed work, no active lease, alarm cleared. D84 Staging Hero create-to-canonical-write n=4 P50/P95 3322/3952ms; D83 historical 5186/5486ms. This is wall time, not CPU; D84 whole start/Smoke was slower in its sample (37292/108520ms vs D83 39860/88758ms). D84 local/API, smoke and D1 count evidence is preserved in the D84 design review and prior Handover commit, not repeated here.
+D87 identifies Huang Yueying as a concrete PLAY-06B gap: Cultivation and Wizardry already exist in canonical rules/trigger modules, but the Hero is excluded from genuine Bot offers and lacks current Queue/DO/Worker regression proof. Confirm source behavior and applicable PLAY predecessor evidence; then implement only:
 
-## D85 implementation
+- HY01: genuine Bot uses a legal Stratagem through real Queue progression; verify one physical move, two normal draws plus one Cultivation draw, one consumed Work, no duplicate draw/cards on replay, and private-view isolation.
+- HY02: Wizardry permits a distance-two Steal through opaque `target_card` and legal Negation/continuation; ordinary Hero negative control remains out-of-range, with no Attack or Lu Xun restriction bypass.
+- HY03: admit Huang Yueying to the ordinary mixed Bot safe offer pool only after HY01/HY02 pass; preserve unique offers and the fixed D83 Hosted roster.
 
-- `worker/bot-driver.ts`: atomically claim unreserved Work and increment the room action budget in one D1 batch, with exact actor/work/revision/attempt/due/lease/room/cap predicates. A previously reserved retry uses the fenced claim path without another increment. Rejections are reread and classified; partial batch changes fail closed.
-- `app/api/rooms/route.ts`: fence the actual initial-deal CAS by the fresh complete roster and, for runtime Bot actions, the exact current Work and room leases. Preserve the canonical human/no-runtime path. Bot selection starts the match only for the final Hero; intermediate successful Hero choices now return canonical commit proof instead of being incorrectly marked stale.
-- CI exposed that the legacy non-compact Bot API path has a trusted principal without a `BotExecutionContext` or runtime lease fence. D85 had accidentally required context even for that no-runtime compatibility path, returning 409 at final Hero selection. `dbaa6c84` now validates context correlation when context exists and requires it whenever a runtime fence is present; the initial-deal SQL fence remains mandatory for leased runtime actions. The existing one-human/three-Bot API setup test failed before and passed after this correction.
-- P02/P03 initially exposed that `not_ready` after an intermediate Bot Hero CAS was classified as stale. The fix retains the selection and marks its Work consumed; no Hero policy, card rule, pacing or D84 optimization changed.
-- `worker/index.ts` adds fault boundaries only behind local `WTK_TEST_CAPABILITIES`; timing evidence carries the same-origin `postSetupStartToPlayingMs`. At D85 delivery, Staging Hosted ran twice sequentially with separate room-filtered artifacts; D86 corrects this to one run per material delivery.
-- Before the atomic change, local fault injection reproduced the split-write window: after increment but before marker, `actions_reserved=1`, pending `budget_reserved=0`, `attempts=0`. This proves the source window only; it does not attribute a past Staging incident to it.
+Reuse existing runtime fixtures and canonical handlers. Do not add Hero-specific rules/routes, other Heroes, schema, frontend, UX3, full-match testing, extra performance/monitoring, or Production activity. Run focused local regressions and targeted lint/diff checks, then exact-SHA CI and one bounded isolated Staging smoke with verified room closure; Production must be SKIPPED.
 
-## D86 delivery — PENDING_REVIEW
+## Open independent gates and budget
 
-- Source `4aa7774b754239a01778b945c992278d1567e524` (based on D86 design `4f46ad9`) removes the second Hosted Staging invocation and run-number selector, restores the stable room-scoped `bot-runtime-timing-summary.json`, and adds the workflow regression. Runtime/gameplay code, D85 fences, smoke/closure bounds, exact-room filter, sanitized evidence, timing metric and Production predicate are unchanged.
-- Exact-SHA [Actions #47428900580](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47428900580), run 1791: Lint/Fast, API, Browser and isolated AI Staging deploy/verification all **GREEN**. Production `deploy` **SKIPPED**. Staging safety/config checks, D1 migration check, dry-run, deployment, health and build evidence passed. One and only one Hosted headless four-Bot invocation ran.
-- Staging Worker version `3b98b10c-fdb0-4541-9273-140ca219fabe`, deploy tag `aip-staging-47428900580-1-4aa7774b754239a01778b945c992278d1567e524`, exact source SHA confirmed. Smoke artifact `staging-headless-bot-smoke-evidence` (ID `15893102149`, SHA-256 `da180b4c64adbfba00bc63e017cfeaaeeac9f60f2e0d6ccf51b29d056b350acf`). Room `094e0a46-5a62-4766-a706-5d38d96a7e4c`: four Bot heroes complete, 15 observed revisions, playing epoch 1 → handoff epoch 2 → six successor revisions, private isolation true, Smoke 92,856ms. `postSetupStartToPlayingMs=20,332ms`; all times are wall time, not CPU.
-- Same room auto-closed and read back HTTP 200: `closed`, runtime idle, zero pending/claimed Work, inactive Lease, cleared Alarm. Focused local suite passed 18/18; targeted ESLint, script syntax, and `git diff --check` passed.
-
-## D85 local evidence
-
-- Q01–Q07 passed against the actual local Worker/D1/DO/Queue: atomic batch rollback and exactly-once successor reservation; takeover fence; reserved-vs-unreserved cap behavior; close-before-claim immutability; late final-Hero owner blocked with one safe recovery deal and 108 unique physical cards; close-before-deal; one concurrent deal plus four-human compatibility.
-- Focused runtime regressions: 16/16 passed (Q01–Q07, F01/F04, P02/P03, R12, T16/T17, L06/L12). Strict C07 local sustained profile: 1/1 passed with 10 epochs and 15 revisions. Bot card/runtime scenarios: 33/33 passed, including R28. D85 timing/observer/lifecycle/evidence/workflow tests: 65/65 passed, including F06 and L07. Targeted ESLint passed; `git diff --check` passed.
-- The fixed normal-paced four-Bot Worker/D1/DO/Queue profile ran twice locally. Rooms `811141fc-345d-4859-8396-36212552611f` and `3c750bcf-28e4-4c9b-a887-d7ceab890c0f` each completed four Hero choices, reached 15 revisions, and closed with idle runtime, zero pending/claimed Work and no active lease. Setup→first Playing was 4,487/4,419ms; post-setup start-response→Playing was 4,366/4,360ms. These are local wall times, not Cloudflare CPU or Hosted evidence.
-- First exact-SHA CI for `3e8d36c` was Actions [#47410552617](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47410552617), attempt 1: Lint/Fast and Browser passed; API failed because the trusted no-runtime principal above was rejected. Staging and Production were skipped. After the correction, local `bot-scheduler.test.mjs` passed 37 tests with 1 configured opt-out test skipped; the `FREE-BUDGET-01R` Worker/D1 request regression passed 1/1, the existing server-owned Bot Hero selection regression passed 1/1, `npm run build`, targeted ESLint and `git diff --check` passed.
-
-## Delivery gate and budget
-
-- D85 exact source SHA `dbaa6c84b93836efad065a455c0d6c561fa48b73` passed GitHub Actions [#47413852984](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47413852984), run 1790: Lint/Fast, API, Browser startup smoke, and isolated AI Staging deployment/verification. Production `deploy` was **SKIPPED**. Staging version `0a1e7f32-4489-47e1-9afa-2bb232866712` matches source SHA and deployment tag `aip-staging-47413852984-1-dbaa6c84b93836efad065a455c0d6c561fa48b73`.
-- Both normal-paced Hosted four-Bot runs passed on that Worker. Room `dcd02593-4e49-44d3-a02f-8dc1ceeb5d02`: 15 revisions, first-playing epoch 1, handoff and successor epoch 2, private isolation true, `postSetupStartToPlayingMs=22376`, total 101,842ms. Room `58a0ddf0-3e1d-41df-bf15-821c6c4ddaf0`: 15 revisions, first-playing epoch 1, handoff and successor epoch 2, private isolation true, `postSetupStartToPlayingMs=18639`, total 95,606ms. Each auto-closed with HTTP 200, runtime idle, zero pending/claimed Work, no active lease and cleared alarm. Sanitized evidence artifact: `staging-headless-bot-smoke-evidence` (ID `15882708825`). Hero selection wall-time P50/P95 was 2,849/3,548ms and 2,794/3,443ms respectively; these are not CPU measurements.
-- D86 round 3 initial `1/1` used, repairs `0/4` used (`4/4` available); preserve cumulative history: rounds 1 and 2 each used initial `1/1` plus repair `1/4`. Source delivery is PENDING_REVIEW; this document-only handover update does not trigger CI.
-- No schema/resource change, Production action, full-match test, extra performance investigation or unrelated task has been performed. Resource/CPU certification remains UNVERIFIED.
+- AIP-PERF-01 remains unresolved; CPU/account resource evidence is **UNVERIFIED**.
+- AIP-LOG-02 / OBS-02 / RSP-01 retain their prior review statuses and missing historical persisted-log / correlated Hosted response evidence. No reimplementation or evidence claim is implied.
+- New PLAY-06B submission round: initial `0/1` used; repairs `0/4` used. D86 round-3 history remains initial `1/1`, repairs `0/4`; do not reset or rewrite it.
+- At green gates, report **PENDING_REVIEW** and stop for independent review; do not self-accept.
