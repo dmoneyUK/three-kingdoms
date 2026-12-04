@@ -20,6 +20,21 @@ const waitingSource = read("../app/components/room-entry/waiting-room.tsx");
 const selectionSource = read("../app/components/room-entry/hero-selection.tsx");
 const detailsSource = read("../app/components/room-entry/hero-details.tsx");
 const helperSource = read("../app/components/hero-view-helpers.ts");
+const PAGE_IMPORT_PATTERNS = [
+  /from ["'][^"']*app\/page(?:\.tsx)?["']/,
+  /from ["'](?:\.\.\/)*page(?:\.tsx)?["']/,
+];
+const GAME_ROOM_IMPORT_PATTERN = /from ["'](?:[^"']*\/)?game-room(?:\.tsx?)?["']/;
+const RAW_HOME_ENTRY_ROOM_PROP_PATTERN = /<HeroSelectionView room=\{room\}|<WaitingRoomView room=\{room\}/;
+
+function assertNoCompositionRootImports(source) {
+  for (const pattern of PAGE_IMPORT_PATTERNS) assert.doesNotMatch(source, pattern);
+  assert.doesNotMatch(source, GAME_ROOM_IMPORT_PATTERN);
+}
+
+function assertNoRawHomeEntryRoomProps(source) {
+  assert.doesNotMatch(source, RAW_HOME_ENTRY_ROOM_PROP_PATTERN);
+}
 
 function findHero(id) {
   const hero = STANDARD_HEROES.find((candidate) => candidate.id === id);
@@ -97,8 +112,7 @@ test("G1 leaf views use narrow inputs and preserve direct page compatibility exp
   assert.match(pageSource, /export \{ HeroSelection \} from "\.\/components\/room-entry\/hero-selection"/);
   assert.match(pageSource, /export \{ HeroInfoDialog, HeroDetailsPreview \} from "\.\/components\/room-entry\/hero-details"/);
   for (const source of [brandSource, waitingSource, selectionSource, detailsSource, helperSource]) {
-    assert.doesNotMatch(source, /from ["'][^"']*app\/page(?:\.tsx)?["']/);
-    assert.doesNotMatch(source, /from ["'](?:\.\.\/)*page(?:\.tsx)?["']/);
+    assertNoCompositionRootImports(source);
   }
   const entrySources = [brandSource, waitingSource, selectionSource, detailsSource].join("\n");
   assert.doesNotMatch(entrySources, /RoomSessionStore|RoomCommandGateway|roomSessionStore|roomSessionGateway|fetch\s*\(/, "entry leaves do not become network or session owners");
@@ -107,9 +121,34 @@ test("G1 leaf views use narrow inputs and preserve direct page compatibility exp
   assert.match(selectionSource, /type HeroSelectionData = Readonly<Omit<Pick<Room,[\s\S]*?myHeroOptions: readonly Hero\[\]/);
   assert.match(pageSource, /<HeroSelectionView room=\{\{[\s\S]*?myHeroOptions: room\.myHeroOptions,[\s\S]*?\}\}/);
   assert.match(pageSource, /<WaitingRoomView room=\{\{[\s\S]*?testHandPreset: room\.testHandPreset,[\s\S]*?\}\}/);
-  assert.doesNotMatch(gameRoomSource, /<HeroSelectionView room=\{room\}|<WaitingRoomView room=\{room\}/);
+  assertNoRawHomeEntryRoomProps(`${pageSource}\n${gameRoomSource}`);
   assert.match(gameRoomSource, /<HeroDetailsPreviewView hero=\{infoHero\}/, "GameRoom keeps the existing details-preview composition site");
   assert.match(waitingSource, /const key = `\$\{room\.code\}:\$\{room\.isTestRoom \? "test" : "normal"\}:\$\{room\.testHandPreset\?\.revision \?\? 0\}`/);
+});
+
+test("G1 Home entry ownership guards reject raw Room props and composition-root imports", () => {
+  for (const source of [
+    "<HeroSelectionView room={room} />",
+    "<WaitingRoomView room={room} />",
+  ]) assert.throws(() => assertNoRawHomeEntryRoomProps(source));
+  assert.doesNotThrow(() => assertNoRawHomeEntryRoomProps(
+    "<HeroSelectionView room={{ code: room.code, myHeroOptions: room.myHeroOptions }} />",
+  ));
+  assert.doesNotThrow(() => assertNoRawHomeEntryRoomProps(
+    "<WaitingRoomView room={{ code: room.code, testHandPreset: room.testHandPreset }} />",
+  ));
+
+  for (const source of [
+    'import { Room } from "../app/page.tsx";',
+    'import { GameRoom } from "game-room.ts";',
+    'import { GameRoom } from "./game-room";',
+    'import { GameRoom } from "../../components/game/game-room.tsx";',
+    'import { GameRoom } from "app/components/game/game-room.ts";',
+    'import { GameRoom } from "app/components/game/game-room";',
+  ]) assert.throws(() => assertNoCompositionRootImports(source));
+  assert.doesNotThrow(() => assertNoCompositionRootImports(
+    'import { heroDefinition } from "../hero-view-helpers.ts";',
+  ));
 });
 
 test("G1 shared Hero helpers preserve existing names, fallback and definition projection", () => {

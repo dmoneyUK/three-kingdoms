@@ -683,7 +683,9 @@ test("same action revision does not suppress new deadlines or preview facts", as
 test("Home delegates transport and sole publication to the Gateway while retaining cadence", () => {
   const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
   const session = readFileSync(new URL("../app/room-session/use-room-entry-session.ts", import.meta.url), "utf8");
-  const home = page.slice(page.indexOf("export default function Home()"), page.indexOf("\n\nconst SERPENT_SPEAR_LABEL"));
+  const homeStart = page.indexOf("export default function Home()");
+  assert.ok(homeStart >= 0, "the Home declaration remains present in page.tsx");
+  const home = page.slice(homeStart);
   assert.match(home, /useRoomEntrySession\(\)/);
   assert.match(session, /gateway\.command\(\{ action, name, code, extra, context, room: currentRoom \}\)/);
   assert.match(session, /gateway\.refresh\(options\)/);

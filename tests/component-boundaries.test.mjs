@@ -45,16 +45,58 @@ const completeJudgementReplacement = read("../app/presentation/lifecycle/complet
 const gameRoomActionCopy = read("../app/interaction/game-room-action-copy.ts");
 const publicPresentationTraceModel = read("../app/presentation/diagnostics/public-presentation-trace-model.ts");
 const gameRoomChoiceViews = read("../app/components/game/choices/game-room-choice-views.tsx");
+const PAGE_IMPORT_PATTERN = /from ["'][^"']*page(?:\.tsx)?["']/;
+const GAME_ROOM_IMPORT_PATTERN = /from ["'](?:[^"']*\/)?game-room(?:\.tsx?)?["']/;
+const RETIRED_COMPONENT_DEFINITION_PATTERN = /(?:function|const)\s+(?:OpponentPlayerCard|OpponentEquipmentGlyph|useLocalPlayerDockLayout|LocalPlayerDockView|HeroPortrait)\b|type\s+(?:OpponentPlayerCardProps|LocalPlayerDockProps)\b|export const HERO_ART_BY_ID\b/;
 
-test("FE06 leaf components have one extracted definition and no page dependency", () => {
+function assertNoCompositionRootImports(source, message = "leaf modules cannot import page or GameRoom") {
+  assert.doesNotMatch(source, PAGE_IMPORT_PATTERN, message);
+  assert.doesNotMatch(source, GAME_ROOM_IMPORT_PATTERN, message);
+}
+
+function assertNoRetiredComponentDefinitions(pageSource, gameRoomSource) {
+  assert.doesNotMatch(`${pageSource}\n${gameRoomSource}`, RETIRED_COMPONENT_DEFINITION_PATTERN);
+}
+
+test("FE06 leaf components have one extracted definition and no composition-root dependency", () => {
   assert.match(opponent, /export function OpponentPlayerCard\b/);
   assert.match(dock, /export function LocalPlayerDock\b/);
   assert.match(dock, /function LocalPlayerDockView\b/);
   assert.match(dock, /function useLocalPlayerDockLayout\b/);
   assert.match(h4, /export function PublicH4Text\b/);
-  assert.doesNotMatch(page, /(?:function|const)\s+(?:OpponentPlayerCard|OpponentEquipmentGlyph|useLocalPlayerDockLayout|LocalPlayerDockView|HeroPortrait)\b|type\s+(?:OpponentPlayerCardProps|LocalPlayerDockProps)\b|export const HERO_ART_BY_ID\b/);
+  assertNoRetiredComponentDefinitions(page, gameRoom);
   assert.doesNotMatch(display, /function PublicH4Text\b/);
-  assert.doesNotMatch(extracted, /from ["'][^"']*page(?:\.tsx)?["']/);
+  assertNoCompositionRootImports(extracted);
+});
+
+test("composition-boundary guards reject retired definitions and reverse imports", () => {
+  for (const definition of [
+    "function OpponentPlayerCard() {}",
+    "const OpponentEquipmentGlyph = () => null",
+    "function useLocalPlayerDockLayout() {}",
+    "function LocalPlayerDockView() {}",
+    "function HeroPortrait() {}",
+    "type OpponentPlayerCardProps = {}",
+    "type LocalPlayerDockProps = {}",
+    "export const HERO_ART_BY_ID = {};",
+  ]) {
+    assert.throws(() => assertNoRetiredComponentDefinitions(definition, ""));
+    assert.throws(() => assertNoRetiredComponentDefinitions("", definition));
+  }
+
+  for (const source of [
+    'import { Page } from "../app/page.tsx";',
+    'import { Page } from "../../page";',
+    'import { GameRoom } from "game-room";',
+    'import { GameRoom } from "./game-room";',
+    'import { GameRoom } from "./game-room.ts";',
+    'import { GameRoom } from "../../components/game/game-room.tsx";',
+    'import { GameRoom } from "app/components/game/game-room.ts";',
+    'import { GameRoom } from "app/components/game/game-room";',
+  ]) assert.throws(() => assertNoCompositionRootImports(source));
+  assert.doesNotThrow(() => assertNoCompositionRootImports(
+    'import { heroDefinition } from "../hero-view-helpers.ts";',
+  ));
 });
 
 test("FE06 shared component contracts and preserved exports stay single-sourced", () => {
@@ -138,7 +180,7 @@ test("FE11 public stage view composes existing layers without owning layout or s
 
 test("FE-18D1 projections are pure leaves composed by GameRoom and retain canonical selector/proof owners", () => {
   for (const projection of [attackDodgeProjection, duelProjection]) {
-    assert.doesNotMatch(projection, /from ["'][^"']*page(?:\.tsx)?["']/);
+    assertNoCompositionRootImports(projection);
     assert.doesNotMatch(projection, /\b(?:document\.|globalThis\.window|localStorage|sessionStorage|Date\.now|setTimeout|setInterval)\b/);
     assert.doesNotMatch(projection, /import\s+type\s*\{[^}]*\bRoom\b/s,
       "projection boundaries do not accept the whole Room bag");
@@ -159,7 +201,7 @@ test("FE-18D1 projections are pure leaves composed by GameRoom and retain canoni
 
 test("FE-18D2 projections keep proof, public privacy and live lifecycle owners at the GameRoom seam", () => {
   for (const projection of [negationProjection, groupHarvestProjection]) {
-    assert.doesNotMatch(projection, /from ["'][^"']*page(?:\.tsx)?["']/);
+    assertNoCompositionRootImports(projection);
     assert.doesNotMatch(projection, /\b(?:document\.|globalThis\.window|localStorage|sessionStorage|Date\.now|setTimeout|setInterval)\b/);
     assert.doesNotMatch(projection, /import\s+type\s*\{[^}]*\bRoom\b/s,
       "D2 projection functions receive exact snapshots, not the Room bag");
@@ -201,7 +243,7 @@ test("FE-18D2 projections keep proof, public privacy and live lifecycle owners a
 });
 
 test("FE-18G3C queue lifecycle is a narrow leaf and leaves mixed ingress ownership in GameRoom", () => {
-  assert.doesNotMatch(publicEventQueueLifecycle, /from ["'][^"']*page(?:\.tsx)?["']/);
+  assertNoCompositionRootImports(publicEventQueueLifecycle);
   assert.match(publicEventQueueLifecycle, /Pick<Room,[\s\S]*?"pendingTargetCard"[\s\S]*?"players"[\s\S]*?"timeline"/,
     "the self-target helper accepts only its exact pending fields, players and timeline");
   assert.match(publicEventQueueLifecycle, /coalescePresentationQueue\(/);
@@ -218,7 +260,7 @@ test("FE-18G3C queue lifecycle is a narrow leaf and leaves mixed ingress ownersh
 });
 
 test("FE-18D4 effect-frame projection consumes canonical proofs and leaves lifecycle and action ownership in GameRoom", () => {
-  assert.doesNotMatch(effectFramesProjection, /from ["'][^"']*page(?:\.tsx)?["']/);
+  assertNoCompositionRootImports(effectFramesProjection);
   assert.doesNotMatch(effectFramesProjection, /\b(?:document\.|globalThis\.window|localStorage|sessionStorage|Date\.now|setTimeout|setInterval)\b/);
   assert.doesNotMatch(effectFramesProjection, /\buse(?:State|Effect|LayoutEffect|Memo|Ref)\s*\(/);
   assert.match(effectFramesProjection, /from ["'][^"']*proofs\/hero-skill-proofs["']/);
@@ -268,6 +310,7 @@ test("FE-18G3E6 choice views are typed leaves that preserve GameRoom state and l
     assert.match(gameRoomChoiceViews, new RegExp("export function " + viewName + "\\b"));
     assert.doesNotMatch(gameRoomChoiceViews, new RegExp("function " + viewName + "\\b[^]*?from [\"'][^\"']*page(?:\\.tsx)?[\"']"));
   }
+  assertNoCompositionRootImports(gameRoomChoiceViews);
   assert.match(gameRoomChoiceViews, /export type HarvestChoiceViewProps/);
   assert.match(gameRoomChoiceViews, /export type CombinedChoiceViewProps/);
   assert.match(gameRoomChoiceViews, /export type TargetCardChoiceViewProps/);
@@ -285,7 +328,7 @@ test("FE-18G3E6 choice views are typed leaves that preserve GameRoom state and l
 test("FE-18D3 settlement/acquisition projections stay pure leaves with viewer-private data at the composition seam", () => {
   const projections = [acquisitionProjection, privateAcquisitionProjection, settlementCandidatesProjection];
   for (const projection of projections) {
-    assert.doesNotMatch(projection, /from ["'][^"']*page(?:\.tsx)?["']/);
+    assertNoCompositionRootImports(projection);
     assert.doesNotMatch(projection, /\b(?:document\.|globalThis\.window|localStorage|sessionStorage|Date\.now|setTimeout|setInterval)\b/);
     assert.doesNotMatch(projection, /import\s+type\s*\{[^}]*\bRoom\b/s,
       "D3 projection functions receive exact snapshots, not the Room bag");
@@ -314,7 +357,7 @@ test("FE-18D3 settlement/acquisition projections stay pure leaves with viewer-pr
 });
 
 test("FE-18E1 Console decisions and copy have one narrow pure controller owner", () => {
-  assert.doesNotMatch(consoleController, /from ["'][^"']*page(?:\.tsx)?["']/);
+  assertNoCompositionRootImports(consoleController);
   assert.doesNotMatch(consoleController, /\b(?:useState|useEffect|useRef|useCallback|onAction|fetch)\b/);
   assert.doesNotMatch(consoleController, /\bRoom\b/, "the controller receives narrow player, CurrentAction, and presentation facts");
   for (const name of [
@@ -336,7 +379,7 @@ test("FE-18E2 Console view owns only explicit presentation and action slots", ()
   for (const name of ["ConsoleGuidance", "ConsoleActionExtras", "ConsoleActionSlots"]) {
     assert.match(consoleView, new RegExp(`export function ${name}\\b`), `${name} has one view owner`);
   }
-  assert.doesNotMatch(consoleView, /from ["'][^"']*page(?:\.tsx)?["']/);
+  assertNoCompositionRootImports(consoleView);
   assert.doesNotMatch(consoleView, /\b(?:useState|useEffect|useLayoutEffect|useRef|useCallback|useMemo|onAction|fetch)\b/,
     "the extracted view has no hook, network or command owner");
   assert.match(consoleView, /ref=\{endTurnRef\}/, "End retains its externally owned focus ref");
@@ -363,8 +406,7 @@ test("FE-18G3A system diagnostics have narrow component, PACE and DOM-trace owne
   assert.match(gameErrorBoundary, /export class GameRoomErrorBoundary/);
   assert.match(gameErrorBoundary, /TraceDownloadControl/);
   for (const source of [systemControls, gameErrorBoundary, paceDiagnostics, publicPresentationTrace]) {
-    assert.doesNotMatch(source, /from ["'][^"']*page(?:\.tsx)?["']/,
-      "the diagnostic leaf modules do not depend on the page composition");
+    assertNoCompositionRootImports(source, "the diagnostic leaf modules do not depend on either composition root");
   }
   assert.match(paceDiagnostics, /export function derivePaceJourneyDiagnostics/);
   assert.doesNotMatch(paceDiagnostics, /deriveNextOperationCommitGate|commitNextOperationIfReady|fetch\s*\(/,
@@ -399,7 +441,7 @@ test("FE-18G3E5 diagnostic trace model is public-only and remains behind the Gam
     "the snapshot assembler accepts the named trace sections rather than a general context object");
   assert.match(publicPresentationTraceModel, /export type PublicCardDisplayTraceInput = Readonly<\{[\s\S]*?foregroundArbitration: PublicPresentationPaceTrace/,
     "the public-card section receives the existing PACE trace as a named subsection");
-  assert.doesNotMatch(publicPresentationTraceModel, /from ["'][^"']*page(?:\.tsx)?["']/);
+  assertNoCompositionRootImports(publicPresentationTraceModel);
   assert.match(gameRoom, /import \{[^}]*\bassemblePublicPresentationTraceSnapshot\b[^}]*\} from "\.\.\/\.\.\/presentation\/diagnostics\/public-presentation-trace-model"/,
     "GameRoom composes the extracted model directly");
   assert.match(gameRoom, /const recentAttackDodgeTimeline = attackDodgeUxTraceActive \?[\s\S]*?slice\(-8\)/,
@@ -432,8 +474,7 @@ test("FE-18G3E3 local details and InteractionStage stay in page-independent leaf
   assert.match(interactionStage, /buildDyingHandoffView\(stage\)/,
     "the proven dying handoff stays in the moved view");
   for (const source of [localDetailsController, interactionStage]) {
-    assert.doesNotMatch(source, /from ["'][^"']*page(?:\.tsx)?["']/,
-      "new leaf modules cannot depend on the page composition");
+    assertNoCompositionRootImports(source, "new leaf modules cannot depend on either composition root");
   }
   assert.doesNotMatch(localDetailsController, /\bRoom\b|\bCurrentAction\b/,
     "local details receives no broad Room or CurrentAction owner");
@@ -454,8 +495,7 @@ test("FE18B1 hero skill proofs have one pure module owner", () => {
     "verifiedNecromancyJudgementFrameForEvent", "verifiedStauchnessCostFrameForEvent",
     "verifiedLustCostFrameForEvent", "lustPublicCardEffectFrame",
   ];
-  assert.doesNotMatch(heroSkillProofs, /from ["'][^"']*page(?:\.tsx)?["']/,
-    "the proof module cannot depend on the React page");
+  assertNoCompositionRootImports(heroSkillProofs, "the proof module cannot depend on either composition root");
   assert.match(page, /from "\.\/presentation\/proofs\/hero-skill-proofs"/);
   assert.match(page, /export \{ verifiedStauchnessCostFrameForEvent \}/,
     "the established page export is a direct binding re-export");
@@ -504,8 +544,7 @@ test("FE18B2 equipment proofs have one pure module owner and preserve page compa
     "verifiedFrostSwordEffectFrameForEvent", "verifiedYinYangSwordsEffectFrameForEvent",
     "verifiedGreenDragonBladeEffectFrameForEvent",
   ];
-  assert.doesNotMatch(equipmentProofs, /from ["'][^"']*page(?:\.tsx)?["']/,
-    "equipment proof leaves cannot import the React page");
+  assertNoCompositionRootImports(equipmentProofs, "equipment proof leaves cannot import either composition root");
   assert.match(page, /from "\.\/presentation\/proofs\/equipment-proofs"/);
   assert.match(page, /export \{ verifiedRockCleavingAxeCostFrameForEvent \};/,
     "the existing Axe proof export remains a direct compatibility re-export");
