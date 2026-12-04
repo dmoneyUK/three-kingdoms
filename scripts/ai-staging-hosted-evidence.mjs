@@ -23,7 +23,7 @@ function safeObject(source, fields) {
 
 function safePhaseTiming(source) {
   if (!source || typeof source !== "object" || Array.isArray(source)) return null;
-  const timing = safeObject(source, ["setupAndStartMs", "startRequestWallMs", "firstPlayingMs", "firstHandoffMs",
+  const timing = safeObject(source, ["setupAndStartMs", "postSetupStartToPlayingMs", "startRequestWallMs", "firstPlayingMs", "firstHandoffMs",
     "successorProofMs", "observerRequestCount"]);
   const requestWall = source.observerRequestWallMs;
   if (requestWall && typeof requestWall === "object" && !Array.isArray(requestWall)) {

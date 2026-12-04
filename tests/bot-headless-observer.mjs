@@ -57,10 +57,14 @@ export function botProgressTimingSummary(tracker) {
     : (durations[durations.length / 2 - 1] + durations[durations.length / 2]) / 2;
   const percentile = (fraction) => durations.length
     ? durations[Math.max(0, Math.ceil(fraction * durations.length) - 1)] : null;
+  const firstPlayingMs = elapsedFrom(tracker.startedAt, tracker.firstPlayingAt);
+  const postSetupStartToPlayingMs = firstPlayingMs !== null && Number.isSafeInteger(tracker.setupAndStartMs)
+    ? Math.max(0, firstPlayingMs - tracker.setupAndStartMs) : null;
   return {
     setupAndStartMs: tracker.setupAndStartMs,
+    postSetupStartToPlayingMs,
     startRequestWallMs: tracker.startRequestWallMs ?? null,
-    firstPlayingMs: elapsedFrom(tracker.startedAt, tracker.firstPlayingAt),
+    firstPlayingMs,
     firstHandoffMs: elapsedFrom(tracker.startedAt, tracker.firstHandoffAt),
     successorProofMs: elapsedFrom(tracker.startedAt, tracker.successorProofAt),
     observerRequestCount: tracker.observerRequestCount ?? 0,

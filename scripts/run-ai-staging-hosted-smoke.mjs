@@ -10,7 +10,9 @@ import {
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const evidenceDir = process.env.STAGING_EVIDENCE_DIR ?? ".wrangler/ai-staging";
-const timingPath = `${evidenceDir}/bot-runtime-timing-summary.json`;
+const evidenceRun = process.env.STAGING_EVIDENCE_RUN ?? "1";
+if (!/^[12]$/.test(evidenceRun)) throw new Error("STAGING_EVIDENCE_RUN must identify one of the two required fixed Hosted runs.");
+const timingPath = `${evidenceDir}/bot-runtime-timing-summary-${evidenceRun}.json`;
 const deployEvidencePath = `${evidenceDir}/deployment-evidence.json`;
 const sourceSha = process.env.GITHUB_SHA?.toLowerCase();
 const stagingUrl = process.env.STAGING_URL;
@@ -103,6 +105,11 @@ async function main() {
       || smokeResult.closureEvidence.alarmCleared !== true) {
       throw new Error("Staging Hosted Smoke did not return verified room-specific closure evidence.");
     }
+    const postSetupStartToPlayingMs = smokeResult.phaseTiming?.postSetupStartToPlayingMs;
+    if (!Number.isSafeInteger(postSetupStartToPlayingMs) || postSetupStartToPlayingMs < 0) {
+      throw new Error("Staging Hosted Smoke did not return the same-origin post-setup start-response-to-Playing interval.");
+    }
+    console.log(`Post-setup start response to first Playing wall time: ${postSetupStartToPlayingMs}ms`);
     const smokeRoomId = smokeCapture.roomId;
     if (!smokeRoomId || smokeResult.roomId !== smokeRoomId) {
       throw new Error("Hosted Smoke did not report one consistent immutable room UUID for timing isolation.");
@@ -135,6 +142,7 @@ async function main() {
       : summarizeBotRuntimeTimings([]);
     const tailCapture = timingTail.snapshot();
     const evidence = createStagingHostedSmokeEvidence({ sourceSha, deployment, capture: smokeCapture, timings, tailCapture });
+    evidence.smokeRun = Number(evidenceRun);
     await mkdir(evidenceDir, { recursive: true });
     try {
       await writeFile(timingPath, `${JSON.stringify(evidence, null, 2)}\n`);

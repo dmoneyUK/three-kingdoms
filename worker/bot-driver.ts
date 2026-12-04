@@ -900,7 +900,9 @@ async function reconcileRuntimeNext(
 type ExecuteBotProgressOptions = { clock?: () => number; random?: () => number; dispatch?: typeof runBotStepOutcome; fastTestPacing?: boolean;
   diagnostics?: BotSchedulerDiagnosticContext;
   /** Local boundary injection, supplied only by the WTK_TEST_CAPABILITIES harness. */
-  beforeInitialWorkInsert?: (fence: { roomLeaseToken: string }) => Promise<void> };
+  beforeInitialWorkInsert?: (fence: { roomLeaseToken: string }) => Promise<void>;
+  /** Local-only boundary for claim, takeover and lifecycle regressions. */
+  beforeWorkClaim?: (fence: { roomLeaseToken: string; decisionId: string }) => Promise<void> };
 
 /** Execute one D74 Queue ticket. This path never publishes or arms its successor. */
 export async function executeBotProgressOne(
@@ -1091,60 +1093,82 @@ async function executeBotProgressOneImpl(
     void stalePending;
 
     stage = "claim";
-    if (!work.budget_reserved) {
-      const reserveAt = clock();
-      const reserved = await db.prepare(`UPDATE bot_room_scheduler SET actions_reserved = actions_reserved + 1, updated_at = ?
-        WHERE room_id = ? AND lease_token = ? AND lease_until > ? AND actions_reserved < ?
-          AND EXISTS (SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status IN ('heroes','playing'))
-          AND EXISTS (SELECT 1 FROM players p WHERE p.room_id = ? AND p.id = ? AND p.seat = ?
-            AND p.controller_type = 'bot' AND p.is_test_player = 0)`)
-        .bind(reserveAt, identity.roomId, roomLeaseToken, reserveAt, MAX_ROOM_ACTIONS,
-          identity.roomId, identity.roomCode, identity.roomId, actorId, actorSeat).run();
-      if ((reserved.meta.changes ?? 0) <= 0) {
-        const currentBudget = await db.prepare("SELECT actions_reserved, lease_token, lease_until FROM bot_room_scheduler WHERE room_id = ?")
-          .bind(identity.roomId).first<{ actions_reserved: number; lease_token: string | null; lease_until: number | null }>();
-        const checkedAt = clock();
-        if (currentBudget?.lease_token === roomLeaseToken && (currentBudget.lease_until ?? 0) > checkedAt
-          && currentBudget.actions_reserved >= MAX_ROOM_ACTIONS) {
-          return { kind: "failed", stage: "claim", code: "dispatch_failed" };
-        }
-        return await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
-      }
-      const markAt = clock();
-      const marked = await db.prepare(`UPDATE bot_work SET budget_reserved = 1, updated_at = ?
-        WHERE decision_id = ? AND room_id = ? AND bot_id = ? AND action_revision = ? AND status = 'pending'
-        AND budget_reserved = 0
-        AND EXISTS (SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status IN ('heroes','playing'))
-        AND EXISTS (SELECT 1 FROM players p WHERE p.room_id = ? AND p.id = ? AND p.seat = ?
-          AND p.controller_type = 'bot' AND p.is_test_player = 0)
-        AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = ? AND s.lease_token = ? AND s.lease_until > ?)`)
-        .bind(markAt, work.decision_id, identity.roomId, actorId, snapshot.actionRevision, identity.roomId, identity.roomCode,
-          identity.roomId, actorId, actorSeat, identity.roomId, roomLeaseToken, markAt).run();
-      if ((marked.meta.changes ?? 0) <= 0) return await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
-    }
-
+    await options.beforeWorkClaim?.({ roomLeaseToken, decisionId: work.decision_id });
     const ownedWorkLeaseToken = crypto.randomUUID();
     workLeaseToken = ownedWorkLeaseToken;
     const claimAt = clock();
-    const claimed = await db.prepare(`UPDATE bot_work SET status = 'claimed', attempts = attempts + 1,
-      lease_token = ?, lease_until = ?, error_code = NULL, updated_at = ?
-      WHERE decision_id = ? AND room_id = ? AND bot_id = ? AND action_revision = ? AND attempts < ? AND available_at <= ?
-        AND (status = 'pending' OR (status = 'claimed' AND COALESCE(lease_until, 0) <= ?))
-        AND EXISTS (SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status IN ('heroes','playing'))
-        AND EXISTS (SELECT 1 FROM players p WHERE p.room_id = ? AND p.id = ? AND p.seat = ?
-          AND p.controller_type = 'bot' AND p.is_test_player = 0)
-        AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = ? AND s.lease_token = ? AND s.lease_until > ?)`)
-      .bind(ownedWorkLeaseToken, claimAt + RUN_LEASE_MS, claimAt, work.decision_id, identity.roomId, actorId, snapshot.actionRevision,
-        MAX_ATTEMPTS, claimAt, claimAt,
-        identity.roomId, identity.roomCode, identity.roomId, actorId, actorSeat,
-        identity.roomId, roomLeaseToken, claimAt).run();
-    if ((claimed.meta.changes ?? 0) <= 0) {
-      const current = await db.prepare("SELECT * FROM bot_work WHERE decision_id = ?").bind(work.decision_id).first<RuntimeWork>();
+    const workLeaseUntil = claimAt + RUN_LEASE_MS;
+    let claimChanges = 0;
+    let reservationChanges = 0;
+    if (work.budget_reserved) {
+      const claimed = await db.prepare(`UPDATE bot_work SET status = 'claimed', attempts = attempts + 1,
+        lease_token = ?, lease_until = ?, error_code = NULL, updated_at = ?
+        WHERE decision_id = ? AND room_id = ? AND bot_id = ? AND action_revision = ? AND budget_reserved = 1
+          AND attempts = ? AND attempts < ? AND available_at = ? AND available_at <= ?
+          AND (status = 'pending' OR (status = 'claimed' AND COALESCE(lease_until, 0) <= ?))
+          AND EXISTS (SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status IN ('heroes','playing'))
+          AND EXISTS (SELECT 1 FROM players p WHERE p.room_id = ? AND p.id = ? AND p.seat = ?
+            AND p.controller_type = 'bot' AND p.is_test_player = 0)
+          AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = ? AND s.lease_token = ? AND s.lease_until > ?)`)
+        .bind(ownedWorkLeaseToken, workLeaseUntil, claimAt, work.decision_id, identity.roomId, actorId, snapshot.actionRevision,
+          work.attempts, MAX_ATTEMPTS, work.available_at, claimAt, claimAt, identity.roomId, identity.roomCode,
+          identity.roomId, actorId, actorSeat, identity.roomId, roomLeaseToken, claimAt).run();
+      claimChanges = claimed.meta.changes ?? 0;
+    } else {
+      const [claimed, reserved] = await db.batch([
+        db.prepare(`UPDATE bot_work SET status = 'claimed', budget_reserved = 1, attempts = attempts + 1,
+          lease_token = ?, lease_until = ?, error_code = NULL, updated_at = ?
+          WHERE decision_id = ? AND room_id = ? AND bot_id = ? AND action_revision = ? AND budget_reserved = 0
+            AND attempts = ? AND attempts < ? AND available_at = ? AND available_at <= ?
+            AND (status = 'pending' OR (status = 'claimed' AND COALESCE(lease_until, 0) <= ?))
+            AND EXISTS (SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status IN ('heroes','playing'))
+            AND EXISTS (SELECT 1 FROM players p WHERE p.room_id = ? AND p.id = ? AND p.seat = ?
+              AND p.controller_type = 'bot' AND p.is_test_player = 0)
+            AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = ? AND s.lease_token = ?
+              AND s.lease_until > ? AND s.actions_reserved < ?)`)
+          .bind(ownedWorkLeaseToken, workLeaseUntil, claimAt, work.decision_id, identity.roomId, actorId, snapshot.actionRevision,
+            work.attempts, MAX_ATTEMPTS, work.available_at, claimAt, claimAt, identity.roomId, identity.roomCode,
+            identity.roomId, actorId, actorSeat, identity.roomId, roomLeaseToken, claimAt, MAX_ROOM_ACTIONS),
+        db.prepare(`UPDATE bot_room_scheduler SET actions_reserved = actions_reserved + 1, updated_at = ?
+          WHERE room_id = ? AND lease_token = ? AND lease_until > ? AND actions_reserved < ?
+            AND EXISTS (SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status IN ('heroes','playing'))
+            AND EXISTS (SELECT 1 FROM players p WHERE p.room_id = ? AND p.id = ? AND p.seat = ?
+              AND p.controller_type = 'bot' AND p.is_test_player = 0)
+            AND EXISTS (SELECT 1 FROM bot_work w WHERE w.decision_id = ? AND w.room_id = ? AND w.bot_id = ?
+              AND w.action_revision = ? AND w.status = 'claimed' AND w.budget_reserved = 1
+              AND w.lease_token = ? AND w.lease_until = ? AND w.attempts = ?
+              AND w.available_at = ? AND w.available_at <= ?)`)
+          .bind(claimAt, identity.roomId, roomLeaseToken, claimAt, MAX_ROOM_ACTIONS,
+            identity.roomId, identity.roomCode, identity.roomId, actorId, actorSeat,
+            work.decision_id, identity.roomId, actorId, snapshot.actionRevision,
+            ownedWorkLeaseToken, workLeaseUntil, work.attempts + 1, work.available_at, claimAt),
+      ]);
+      claimChanges = claimed?.meta.changes ?? 0;
+      reservationChanges = reserved?.meta.changes ?? 0;
+      if (claimChanges !== reservationChanges || claimChanges > 1 || reservationChanges > 1) {
+        emitBotDiagnostic(options.diagnostics, { event: "bot_progress_failure", roomCode: identity.roomCode,
+          stage: "claim", code: "invalid_completion" });
+        return { kind: "failed", stage: "claim", code: "invalid_completion", decisionId: work.decision_id };
+      }
+    }
+    if (claimChanges <= 0) {
+      const [current, currentBudget] = await db.batch([
+        db.prepare("SELECT * FROM bot_work WHERE decision_id = ? AND room_id = ?").bind(work.decision_id, identity.roomId),
+        db.prepare("SELECT actions_reserved, lease_token, lease_until FROM bot_room_scheduler WHERE room_id = ?").bind(identity.roomId),
+      ]);
+      const liveWork = (current?.results?.[0] ?? null) as RuntimeWork | null;
+      const budget = (currentBudget?.results?.[0] ?? null) as { actions_reserved: number; lease_token: string | null; lease_until: number | null } | null;
       const checkedAt = clock();
-      if (current?.status === "claimed" && (current.lease_until ?? 0) > checkedAt) return { kind: "deferred", reason: "work_lease", until: current.lease_until! };
+      if (liveWork?.status === "claimed" && (liveWork.lease_until ?? 0) > checkedAt) {
+        return { kind: "deferred", reason: "work_lease", until: liveWork.lease_until! };
+      }
+      if (!work.budget_reserved && budget?.lease_token === roomLeaseToken && (budget.lease_until ?? 0) > checkedAt
+        && budget.actions_reserved >= MAX_ROOM_ACTIONS && liveWork?.budget_reserved === 0
+        && liveWork.status === "pending") return { kind: "failed", stage: "claim", code: "dispatch_failed", decisionId: work.decision_id };
       return await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
     }
-    work = { ...work, attempts: work.attempts + 1, status: "claimed", lease_token: ownedWorkLeaseToken, lease_until: claimAt + RUN_LEASE_MS };
+    work = { ...work, attempts: work.attempts + 1, status: "claimed", budget_reserved: 1,
+      lease_token: ownedWorkLeaseToken, lease_until: workLeaseUntil };
 
     const updateWork = async (status: BotWorkStatus, errorCode: BotErrorCode | null, availableAt?: number, attempts?: number) => {
       const updateAt = clock();
@@ -1219,12 +1243,16 @@ async function executeBotProgressOneImpl(
       return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
     }
     if (actionOutcome.kind === "stale") {
-      await updateWork("stale", "revision_changed", undefined, Math.max(0, work.attempts - 1));
+      if (!await updateWork("stale", "revision_changed", undefined, Math.max(0, work.attempts - 1))) {
+        return await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
+      }
       const next = await reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics);
       return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
     }
     if (actionOutcome.kind === "waiting_for_human") {
-      await updateWork("waiting_for_human", null, undefined, Math.max(0, work.attempts - 1));
+      if (!await updateWork("waiting_for_human", null, undefined, Math.max(0, work.attempts - 1))) {
+        return await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
+      }
       const next = await reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics);
       return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
     }

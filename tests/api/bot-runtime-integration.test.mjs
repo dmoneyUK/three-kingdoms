@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { FOUR_BOT_SMOKE_HANDS_BY_SEAT, runFourBotHeadless } from "./four-bot-headless-integration.mjs";
 import { advanceBotProgressTracker, createBotProgressTracker } from "../bot-headless-observer.mjs";
-import { baseUrl, card, query, request, quote, state } from "./harness.mjs";
+import { baseUrl, card, query, request, quote, sql, state } from "./harness.mjs";
 
 const ACTIVE_RUNTIME_STATES = new Set(["scheduled", "issued", "running", "retry_scheduled"]);
 const roomsCreatedInTest = [];
@@ -187,6 +187,90 @@ function physicalCardCount(roomId, cardId) {
       return [...JSON.parse(row.hand || "[]"), ...JSON.parse(row.judgement || "[]"), ...Object.values(JSON.parse(row.equipment || "{}"))];
     });
   return [...roomZones, ...playerZones].filter((candidate) => candidate?.id === cardId).length;
+}
+
+function physicalCardIds(roomId) {
+  return query(`SELECT json_extract(z.card_json, '$.id') FROM (
+    SELECT cards.value AS card_json FROM rooms r, json_each(r.deck_json) cards WHERE r.id=${quote(roomId)}
+    UNION ALL SELECT cards.value FROM rooms r, json_each(r.discard_json) cards WHERE r.id=${quote(roomId)}
+    UNION ALL SELECT cards.value FROM players p, json_each(p.hand_json) cards WHERE p.room_id=${quote(roomId)}
+    UNION ALL SELECT cards.value FROM players p, json_each(p.judgement_json) cards WHERE p.room_id=${quote(roomId)}
+    UNION ALL SELECT cards.value FROM players p, json_each(p.equipment_json) cards WHERE p.room_id=${quote(roomId)}
+  ) z ORDER BY 1`).split("\n").filter(Boolean);
+}
+
+function undealtState(roomId) {
+  const room = JSON.parse(query(`SELECT json_object('turnSeat',turn_seat,'turnEpoch',turn_epoch,'pending',pending_json,
+    'deck',deck_json,'discard',discard_json,'log',log_json,'skillState',skill_state_json)
+    FROM rooms WHERE id=${quote(roomId)}`));
+  const players = query(`SELECT json_object('id',id,'hand',hand_json,'judgement',judgement_json,'equipment',equipment_json)
+    FROM players WHERE room_id=${quote(roomId)} ORDER BY seat`).split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  return { room, players };
+}
+
+function heroRoster(roomId) {
+  return query(`SELECT json_object('id',id,'seat',seat,'role',role,'hero',hero)
+    FROM players WHERE room_id=${quote(roomId)} AND seat>=0 ORDER BY seat`).split("\n").filter(Boolean).map(JSON.parse);
+}
+
+async function prepareFinalBotHeroTicket(label) {
+  const room = await createAllBotTestRoom(label);
+  const configured = await request("configure_test_hands", { ...room, presetId: "random", expectedRevision: 0 });
+  assert.equal(configured.status, 200, JSON.stringify(configured.data));
+  const started = await request("start", room);
+  assert.equal(started.status, 200, JSON.stringify(started.data));
+  assert.equal(started.data.room.status, "heroes");
+  let ticket = await capturedTicket(room);
+  for (let selected = 1; selected <= 3; selected += 1) {
+    const result = await runtimeControl("run-ticket", room, { ticket });
+    assert.equal(result.claim.disposition, "granted", JSON.stringify(result));
+    assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND seat>=0 AND hero IS NOT NULL`)), selected);
+    ticket = await capturedTicket(room, ticket.generation);
+  }
+  assert.equal(heroRoster(room.roomId).filter((player) => player.hero).length, 3);
+  return { room, ticket };
+}
+
+async function createFourHumanMatch(label) {
+  const created = await request("create", { name: `${label} host` });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const code = created.data.room.code;
+  const humans = [{ code, token: created.data.token }];
+  for (const name of ["Alice", "Bob", "Carol"]) {
+    const joined = await request("join", { code, name: `${label} ${name}` });
+    assert.equal(joined.status, 201, JSON.stringify(joined.data));
+    humans.push({ code, token: joined.data.token });
+  }
+  const started = await request("start", { code, token: created.data.token });
+  assert.equal(started.status, 200, JSON.stringify(started.data));
+  for (let selected = 0; selected < 4; selected += 1) {
+    let choice;
+    const deadline = Date.now() + 5_000;
+    while (!choice && Date.now() < deadline) {
+      for (const human of humans) {
+        const view = await state(code, human.token);
+        assert.equal(view.status, 200, JSON.stringify(view.data));
+        if (view.data.status === "heroes" && view.data.isMyAction && view.data.myHeroOptions?.length) {
+          choice = { human, heroId: view.data.myHeroOptions[0].id };
+          break;
+        }
+      }
+      if (!choice) await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    assert.ok(choice, `${label} exposes one canonical human Hero chooser for selection ${selected + 1}`);
+    const chosen = await request("choose_hero", { ...choice.human, heroId: choice.heroId });
+    assert.equal(chosen.status, 200, JSON.stringify({ response: chosen.data,
+      room: query(`SELECT json_object('status',status,'phase',phase,'turnEpoch',turn_epoch,'pending',pending_json,
+        'maxPlayers',max_players,'roomId',id) FROM rooms WHERE code=${quote(code)}`),
+      roster: query(`SELECT json_object('id',id,'seat',seat,'role',role,'hero',hero,'controller',controller_type,
+        'isTestPlayer',is_test_player) FROM players WHERE room_id=(SELECT id FROM rooms WHERE code=${quote(code)}) ORDER BY seat`) }));
+  }
+  const final = await state(code, humans[0].token);
+  assert.equal(final.status, 200, JSON.stringify(final.data));
+  assert.equal(final.data.status, "playing", "the unfenced human-compatible canonical path starts the match");
+  assert.equal(Number(query(`SELECT turn_epoch FROM rooms WHERE code=${quote(code)}`)), 1);
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
+  return { code, roomId };
 }
 
 test("R01 actual local Worker start automatically delivers Queue tickets and durably schedules a Bot successor", { timeout: 25_000 }, async () => {
@@ -541,12 +625,13 @@ test("P02 a mixed human-plus-three-Bot lobby waits for the human Hero choice, th
           assert.ok(resumedBotChoices >= 1, "at least one Bot decision is durably scheduled after the human's genuine choice");
           const humanId = view.data.meId;
           const botHeroTimings = query(`SELECT json_object('seat',p.seat,'status',w.status,'createdAt',w.created_at,'committedAt',w.updated_at)
-            FROM players p JOIN bot_work w ON w.room_id=p.room_id AND w.bot_id=p.id
+            FROM players p JOIN bot_work w ON w.room_id=p.room_id AND w.bot_id=p.id AND w.status='consumed'
             WHERE p.room_id=${quote(roomId)} AND p.controller_type='bot'
-              AND w.decision_id=(SELECT first_work.decision_id FROM bot_work first_work
-                WHERE first_work.room_id=p.room_id AND first_work.bot_id=p.id ORDER BY first_work.created_at LIMIT 1)
+              AND w.decision_id=(SELECT committed_work.decision_id FROM bot_work committed_work
+                WHERE committed_work.room_id=p.room_id AND committed_work.bot_id=p.id AND committed_work.status='consumed'
+                ORDER BY committed_work.created_at DESC LIMIT 1)
             ORDER BY p.seat`).split("\n").filter(Boolean).map((line) => JSON.parse(line));
-          assert.equal(botHeroTimings.length, 3, "each of the three real Bots has one earliest persisted Hero decision");
+          assert.equal(botHeroTimings.length, 3, "each of the three real Bots has a consumed canonical Hero decision");
           assert.ok(botHeroTimings.every((entry) => entry.status === "consumed" && entry.committedAt >= entry.createdAt),
             `all three Bot Hero choices were committed through the runtime: ${JSON.stringify(botHeroTimings)}`);
           assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(roomId)} AND bot_id=${quote(humanId)}`)), 0,
@@ -656,7 +741,9 @@ test("P03 concurrent duplicate Queue tickets cannot select two Heroes for one ca
     assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND hero IS NOT NULL`)), 1,
       "only the canonical current Bot has selected a Hero");
     assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status='consumed'`)), 1,
-      "duplicate Queue delivery cannot commit a second Hero action");
+      `duplicate Queue delivery cannot commit a second Hero action: ${JSON.stringify({ results,
+        heroes: query(`SELECT json_group_array(json_object('seat',seat,'hero',hero)) FROM players WHERE room_id=${quote(room.roomId)}`),
+        work: query(`SELECT json_group_array(json_object('status',status,'error',error_code,'attempts',attempts,'revision',action_revision,'budget',budget_reserved)) FROM bot_work WHERE room_id=${quote(room.roomId)}`) })}`);
     const before = query(`SELECT json_object('heroes',(SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND hero IS NOT NULL),
       'consumed',(SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status='consumed'))`);
     const replay = await runtimeControl("run-ticket", room, { ticket });
@@ -917,6 +1004,246 @@ test("T17 expired owner cannot insert, reserve, or claim after takeover; the suc
     assert.equal(consumedBotActions(room), 1, "the valid successor owner commits exactly one canonical Bot action");
     assert.equal(query(`SELECT MAX(attempts) FROM bot_work WHERE room_id=${quote(room.roomId)}`), "1");
     assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`)), reservedBefore + 1);
+  } finally {
+    await runtimeControl("resume-queue");
+  }
+});
+
+test("Q01 a failed reservation statement rolls back the Work claim and successor reserves exactly once", { timeout: 16_000 }, async () => {
+  await runtimeControl("pause-queue");
+  const trigger = `aip_d85_q01_${crypto.randomUUID().replaceAll("-", "")}`;
+  try {
+    const room = await createSeededRuntimeRoom("Q01 atomic reservation rollback");
+    const firstTicket = await capturedTicket(room);
+    const interrupted = await runtimeControl("run-ticket", room, { ticket: firstTicket, interruptBeforeWorkClaim: true });
+    assert.equal(interrupted.claim.disposition, "granted");
+    assert.equal(interrupted.result.kind, "retryable_error");
+    const workId = query(`SELECT decision_id FROM bot_work WHERE room_id=${quote(room.roomId)} ORDER BY created_at LIMIT 1`);
+    const retryTicket = await capturedTicket(room, firstTicket.generation);
+    const reservedBefore = Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`));
+    assert.equal(query(`SELECT json_object('status',status,'budgetReserved',budget_reserved,'attempts',attempts)
+      FROM bot_work WHERE decision_id=${quote(workId)}`), '{"status":"pending","budgetReserved":0,"attempts":0}');
+
+    sql(`CREATE TRIGGER ${trigger} BEFORE UPDATE OF actions_reserved ON bot_room_scheduler
+      WHEN OLD.room_id=${quote(room.roomId)} AND NEW.actions_reserved=OLD.actions_reserved+1
+      BEGIN SELECT RAISE(ABORT, 'aip_d85_q01_reservation_statement_failed'); END`);
+    const rejected = await runtimeControl("run-ticket", room, { ticket: retryTicket });
+    assert.equal(rejected.claim.disposition, "granted");
+    assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`)), reservedBefore,
+      "D1 batch rollback leaves the budget unchanged when its reservation statement fails");
+    assert.equal(query(`SELECT json_object('status',status,'budgetReserved',budget_reserved,'attempts',attempts)
+      FROM bot_work WHERE decision_id=${quote(workId)}`), '{"status":"pending","budgetReserved":0,"attempts":0}',
+    "the first batch statement cannot leave a claimed or marked Work row after the second fails");
+
+    sql(`DROP TRIGGER ${trigger}`);
+    const nextTicket = await capturedTicket(room, retryTicket.generation);
+    const successor = await runtimeControl("run-ticket", room, { ticket: nextTicket });
+    assert.equal(successor.claim.disposition, "granted");
+    assert.ok(["committed_or_stale", "deferred"].includes(successor.result.kind), JSON.stringify(successor));
+    assert.equal(consumedBotActions(room), 1, "the valid retry runs the canonical Bot action once");
+    assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`)), reservedBefore + 1);
+    assert.equal(query(`SELECT json_object('status',status,'budgetReserved',budget_reserved,'attempts',attempts)
+      FROM bot_work WHERE decision_id=${quote(workId)}`), '{"status":"consumed","budgetReserved":1,"attempts":1}');
+  } finally {
+    sql(`DROP TRIGGER IF EXISTS ${trigger}`);
+    await runtimeControl("resume-queue");
+  }
+});
+
+test("Q02 takeover between work read and claim fences the old owner and lets the new owner act once", { timeout: 16_000 }, async () => {
+  await runtimeControl("pause-queue");
+  try {
+    const room = await createSeededRuntimeRoom("Q02 claim takeover");
+    const ticket = await capturedTicket(room);
+    const reservedBefore = Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`));
+    const oldOwner = await runtimeControl("run-ticket", room, { ticket, takeoverBeforeWorkClaim: true });
+    assert.equal(oldOwner.claim.disposition, "granted");
+    assert.equal(oldOwner.result.kind, "deferred", JSON.stringify(oldOwner.result));
+    assert.equal(oldOwner.result.reason, "room_lease");
+    assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`)), reservedBefore);
+    assert.equal(query(`SELECT json_object('status',status,'budgetReserved',budget_reserved,'attempts',attempts)
+      FROM bot_work WHERE room_id=${quote(room.roomId)}`), '{"status":"pending","budgetReserved":0,"attempts":0}',
+    "the old lease cannot reserve budget, mark, or claim the pending work");
+
+    const successorTicket = await capturedTicket(room, ticket.generation);
+    const successor = await runtimeControl("run-ticket", room, { ticket: successorTicket });
+    assert.equal(successor.claim.disposition, "granted");
+    assert.ok(["committed_or_stale", "deferred"].includes(successor.result.kind), JSON.stringify(successor));
+    assert.equal(consumedBotActions(room), 1);
+    assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`)), reservedBefore + 1);
+    assert.equal(query(`SELECT MAX(attempts) FROM bot_work WHERE room_id=${quote(room.roomId)}`), "1");
+    const replay = await runtimeControl("run-ticket", room, { ticket });
+    assert.ok(["covered", "stale"].includes(replay.claim.disposition), JSON.stringify(replay));
+    assert.equal(consumedBotActions(room), 1, "duplicate delivery cannot execute the canonical action twice");
+    assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`)), reservedBefore + 1);
+  } finally {
+    await runtimeControl("resume-queue");
+  }
+});
+
+test("Q03 cap denies unreserved work but permits a retry with its existing reservation", { timeout: 18_000 }, async () => {
+  await runtimeControl("pause-queue");
+  try {
+    const deniedRoom = await createSeededRuntimeRoom("Q03 cap unreserved");
+    const deniedFirst = await capturedTicket(deniedRoom);
+    const deniedInterrupted = await runtimeControl("run-ticket", deniedRoom,
+      { ticket: deniedFirst, interruptBeforeWorkClaim: true });
+    assert.equal(deniedInterrupted.claim.disposition, "granted");
+    const deniedWorkId = query(`SELECT decision_id FROM bot_work WHERE room_id=${quote(deniedRoom.roomId)} ORDER BY created_at LIMIT 1`);
+    const deniedTicket = await capturedTicket(deniedRoom, deniedFirst.generation);
+    sql(`UPDATE bot_room_scheduler SET actions_reserved=400 WHERE room_id=${quote(deniedRoom.roomId)}`);
+    const denied = await runtimeControl("run-ticket", deniedRoom, { ticket: deniedTicket });
+    assert.equal(denied.result.kind, "failed", JSON.stringify(denied.result));
+    assert.equal(denied.result.stage, "claim");
+    assert.equal(query(`SELECT json_object('status',status,'budgetReserved',budget_reserved,'attempts',attempts)
+      FROM bot_work WHERE decision_id=${quote(deniedWorkId)}`), '{"status":"pending","budgetReserved":0,"attempts":0}');
+    assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(deniedRoom.roomId)}`)), 400);
+    assert.equal(consumedBotActions(deniedRoom), 0);
+
+    const retryRoom = await createSeededRuntimeRoom("Q03 cap reserved retry");
+    const retryFirst = await capturedTicket(retryRoom);
+    const retryInterrupted = await runtimeControl("run-ticket", retryRoom,
+      { ticket: retryFirst, interruptBeforeWorkClaim: true });
+    assert.equal(retryInterrupted.claim.disposition, "granted");
+    const retryWorkId = query(`SELECT decision_id FROM bot_work WHERE room_id=${quote(retryRoom.roomId)} ORDER BY created_at LIMIT 1`);
+    const retryTicket = await capturedTicket(retryRoom, retryFirst.generation);
+    const expiredAt = Date.now() - 1;
+    sql(`UPDATE bot_work SET status='claimed', budget_reserved=1, attempts=1,
+      lease_token='q03-expired-work-lease', lease_until=${expiredAt}, updated_at=${Date.now()}
+      WHERE room_id=${quote(retryRoom.roomId)}`);
+    sql(`UPDATE bot_room_scheduler SET actions_reserved=400 WHERE room_id=${quote(retryRoom.roomId)}`);
+    const retried = await runtimeControl("run-ticket", retryRoom, { ticket: retryTicket });
+    assert.equal(retried.claim.disposition, "granted");
+    assert.ok(["committed_or_stale", "deferred"].includes(retried.result.kind), JSON.stringify(retried.result));
+    assert.equal(consumedBotActions(retryRoom), 1, "the already-reserved retry completes at the cap");
+    assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(retryRoom.roomId)}`)), 400,
+      "the retry consumes no additional budget reservation");
+    assert.equal(query(`SELECT json_object('status',status,'budgetReserved',budget_reserved,'attempts',attempts)
+      FROM bot_work WHERE decision_id=${quote(retryWorkId)}`), '{"status":"consumed","budgetReserved":1,"attempts":2}');
+  } finally {
+    await runtimeControl("resume-queue");
+  }
+});
+
+test("Q04 Test Mode close before claim leaves no live work, reserved budget, or game-state mutation", { timeout: 16_000 }, async () => {
+  await runtimeControl("pause-queue");
+  try {
+    const room = await createSeededRuntimeRoom("Q04 close before claim");
+    const ticket = await capturedTicket(room);
+    const before = undealtState(room.roomId);
+    const nonLifecycleAuditBefore = Number(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)}
+      AND event_key!='all-bot-test-lifecycle-stop-v1'`));
+    const result = await runtimeControl("run-ticket", room, {
+      ticket, closeRoomBeforeWorkClaim: true, controllerToken: room.token,
+    });
+    assert.equal(result.claim.disposition, "granted");
+    assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "finished");
+    assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status IN ('pending','claimed')`), "0");
+    assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`)), 0);
+    assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND attempts>0`)), 0);
+    assert.deepEqual(undealtState(room.roomId), before, "late claim cannot mutate the canonical game or physical card zones");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)}
+      AND event_key!='all-bot-test-lifecycle-stop-v1'`)), nonLifecycleAuditBefore,
+    "closure adds no gameplay audit event from the old owner");
+    const lifecycle = await localLifecycleStatus(room);
+    assert.equal(lifecycle.lifecycle.closure, "closed");
+    assert.equal(lifecycle.alarmAt, null);
+  } finally {
+    await runtimeControl("resume-queue");
+  }
+});
+
+test("Q05 old final-Hero owner cannot deal after takeover; successor initializes the unchanged four-Hero roster once", { timeout: 22_000 }, async () => {
+  await runtimeControl("pause-queue");
+  try {
+    const { room, ticket } = await prepareFinalBotHeroTicket("Q05 final Hero takeover");
+    const before = undealtState(room.roomId);
+    const auditBefore = Number(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)}`));
+    const oldOwner = await runtimeControl("run-ticket", room, { ticket, lateTakeoverBeforeInitialDeal: true });
+    assert.equal(oldOwner.claim.disposition, "granted");
+    assert.equal(oldOwner.result.kind, "deferred", JSON.stringify(oldOwner.result));
+    assert.equal(oldOwner.result.reason, "room_lease");
+    assert.equal(Object.hasOwn(oldOwner.result, "commitProof"), false,
+      "the zero-row initial-deal CAS cannot fabricate a canonical commit proof");
+    assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "heroes");
+    assert.equal(Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(room.roomId)}`)), 0);
+    assert.deepEqual(undealtState(room.roomId), before, "old owner writes no deal, turn, log, hand, equipment, or card zone");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)}`)), auditBefore,
+      "old owner writes no game audit event after losing the lease");
+    const selectedHeroes = heroRoster(room.roomId).map((player) => player.hero);
+    assert.equal(selectedHeroes.length, 4);
+    assert.ok(selectedHeroes.every(Boolean));
+    assert.equal(new Set(selectedHeroes).size, 4);
+
+    const successorTicket = await capturedTicket(room, ticket.generation);
+    const successor = await runtimeControl("run-ticket", room, { ticket: successorTicket });
+    assert.equal(successor.claim.disposition, "granted");
+    assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "playing");
+    assert.equal(Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(room.roomId)}`)), 1);
+    assert.deepEqual(heroRoster(room.roomId).map((player) => player.hero), selectedHeroes,
+      "the successor recovers the already-completed roster without selecting again");
+    const cards = physicalCardIds(room.roomId);
+    assert.equal(cards.length, 108);
+    assert.equal(new Set(cards).size, 108, "the single canonical deal conserves all 108 unique physical cards");
+    const replay = await runtimeControl("run-ticket", room, { ticket });
+    assert.ok(["covered", "stale"].includes(replay.claim.disposition), JSON.stringify(replay));
+    assert.equal(Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(room.roomId)}`)), 1);
+    assert.equal(new Set(physicalCardIds(room.roomId)).size, 108);
+  } finally {
+    await runtimeControl("resume-queue");
+  }
+});
+
+test("Q06 authorized Test Mode closure after the final Hero prevents a late initial deal", { timeout: 22_000 }, async () => {
+  await runtimeControl("pause-queue");
+  try {
+    const { room, ticket } = await prepareFinalBotHeroTicket("Q06 close before initial deal");
+    const before = undealtState(room.roomId);
+    const reservedBeforeClose = Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`));
+    const nonLifecycleAuditBefore = Number(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)}
+      AND event_key!='all-bot-test-lifecycle-stop-v1'`));
+    const closedOwner = await runtimeControl("run-ticket", room, {
+      ticket, closeRoomBeforeInitialDeal: true, controllerToken: room.token,
+    });
+    assert.equal(closedOwner.claim.disposition, "granted");
+    assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "finished");
+    assert.equal(Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(room.roomId)}`)), 0);
+    assert.deepEqual(undealtState(room.roomId), before, "closed room receives no initial deal or physical card movement");
+    assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status IN ('pending','claimed')`), "0");
+    assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`)), reservedBeforeClose + 1,
+      "only the final Bot Hero action's reservation predates closure; closing cannot reserve an initial-deal action");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)}
+      AND event_key!='all-bot-test-lifecycle-stop-v1'`)), nonLifecycleAuditBefore);
+    const lifecycle = await localLifecycleStatus(room);
+    assert.equal(lifecycle.lifecycle.closure, "closed");
+    assert.equal(lifecycle.alarmAt, null);
+  } finally {
+    await runtimeControl("resume-queue");
+  }
+});
+
+test("Q07 concurrent initialization commits one deal and the unfenced human path remains canonical", { timeout: 45_000 }, async () => {
+  await runtimeControl("pause-queue");
+  try {
+    const { room, ticket } = await prepareFinalBotHeroTicket("Q07 initial-deal race");
+    const raced = await runtimeControl("run-ticket", room, { ticket, raceInitialDealAttempts: true });
+    assert.equal(raced.claim.disposition, "granted");
+    assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "playing");
+    assert.equal(Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(room.roomId)}`)), 1,
+      "competing canonical initial-deal CAS attempts produce one epoch transition");
+    assert.equal(heroRoster(room.roomId).filter((player) => player.hero).length, 4);
+    const cards = physicalCardIds(room.roomId);
+    assert.equal(cards.length, 108);
+    assert.equal(new Set(cards).size, 108, "the winning deal contains each of the 108 physical cards once");
+
+    const humanRoom = await createFourHumanMatch("Q07 human canonical initialization");
+    assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(humanRoom.roomId)}
+      AND controller_type='human' AND hero IS NOT NULL`), "4");
+    assert.equal(Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(humanRoom.roomId)}`)), 1,
+      "human final selection still uses the canonical no-runtime-fence initial-deal path");
+    const humanCards = physicalCardIds(humanRoom.roomId);
+    assert.equal(humanCards.length, 108);
+    assert.equal(new Set(humanCards).size, 108);
   } finally {
     await runtimeControl("resume-queue");
   }

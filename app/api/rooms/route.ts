@@ -161,6 +161,11 @@ const json = (data: unknown, status = 200, extraHeaders: Record<string, string> 
 // path.
 const compactProjectionGuards = new Map<string, Map<string, { count: number; context: BotExecutionContext }>>();
 const localHeroFinalizationInterrupts = new Set<string>();
+type LocalHeroFinalizationBoundary = {
+  mode: "takeover" | "close" | "race";
+  run?: (principal: BotActionPrincipal) => Promise<void>;
+};
+const localHeroFinalizationBoundaries = new Map<string, LocalHeroFinalizationBoundary>();
 
 /** Local-only fault injection for the exact last-Hero / initial-deal boundary. */
 export function armLocalHeroFinalizationInterrupt(roomId: string) {
@@ -175,6 +180,36 @@ function consumeLocalHeroFinalizationInterrupt(roomId: string) {
   if (!localHeroFinalizationInterrupts.has(normalized)) return false;
   localHeroFinalizationInterrupts.delete(normalized);
   return true;
+}
+
+/** Local-only exact D85 boundary for lease takeover, authorized close and initialization races. */
+export function armLocalHeroFinalizationBoundary(
+  roomId: string,
+  mode: "takeover" | "close" | "race",
+  run?: (principal: BotActionPrincipal) => Promise<void>,
+) {
+  if ((env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES !== "1"
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(roomId)
+    || mode === "close" && !run) return false;
+  localHeroFinalizationBoundaries.set(roomId.toLowerCase(), { mode, ...(run ? { run } : {}) });
+  return true;
+}
+
+async function consumeLocalHeroFinalizationBoundary(roomId: string, players: PlayerRow[], principal?: BotActionPrincipal) {
+  if ((env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES !== "1") return;
+  const key = roomId.toLowerCase();
+  const boundary = localHeroFinalizationBoundaries.get(key);
+  if (!boundary) return;
+  localHeroFinalizationBoundaries.delete(key);
+  if (!principal || !principal.runtimeFence) throw new Error("local_initial_deal_boundary_requires_bot_runtime_fence");
+  if (boundary.mode === "race") {
+    await Promise.all([
+      beginMatch(roomId, players, principal),
+      beginMatch(roomId, players, principal),
+    ]);
+    return;
+  }
+  await boundary.run?.(principal);
 }
 
 export function beginBotCompactProjection(code: string, projectionToken: string, context: BotExecutionContext) {
@@ -4793,21 +4828,46 @@ async function continueTurnEndEvent(room: RoomRow, continuation: TurnEndTriggerC
   await beginTurnStart(room.id, next, undefined, "resolving", db(), next, botContext);
 }
 
-async function beginMatch(roomId: string, players: PlayerRow[]) {
+type BeginMatchResult = "started" | "already_started" | "pending" | "stale";
+
+async function botFinalizationFenceCurrent(roomId: string, principal: BotActionPrincipal, now = Date.now()) {
+  const fence = principal.runtimeFence;
+  if (!fence) return false;
+  const current = await db().prepare(`SELECT 1 AS owned
+    WHERE EXISTS (SELECT 1 FROM bot_work w WHERE w.room_id = ? AND w.decision_id = ? AND w.bot_id = ?
+      AND w.action_revision = ? AND w.status = 'claimed' AND w.budget_reserved = 1
+      AND w.lease_token = ? AND w.lease_until > ?)
+      AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = ? AND s.lease_token = ? AND s.lease_until > ?)`)
+    .bind(roomId, principal.decisionId, principal.botId, principal.actionRevision,
+      fence.workLeaseToken, now, roomId, fence.roomLeaseToken, now).first<{ owned: number }>();
+  return current?.owned === 1;
+}
+
+async function beginMatch(roomId: string, players: PlayerRow[], principal?: BotActionPrincipal): Promise<BeginMatchResult> {
   const room = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
-  if (!room || room.status !== "heroes") return false;
+  if (!room) return "stale";
+  if (room.status !== "heroes") return room.status === "playing" && room.turn_epoch > 0 ? "already_started" : "stale";
   const smokeMarker = storedHostedSmokeMarker(room);
   if (smokeMarker !== null && smokeMarker !== HOSTED_BOT_SMOKE_MARKER) {
-    throw new Error("The stored server smoke fixture marker is unsupported.");
+    return "stale";
   }
   const hostedSmoke = smokeMarker === HOSTED_BOT_SMOKE_MARKER;
   const participants = seatedPlayers(players);
+  const participantIds = new Set(participants.map((player) => player.id));
+  const participantSeats = new Set(participants.map((player) => player.seat));
+  const participantHeroes = new Set(participants.map((player) => player.hero));
+  const standardHeroIds = new Set(STANDARD_HEROES.map((hero) => hero.id));
+  if (participants.length < MIN_CLASSIC_PLAYERS || participants.length > roomAvailabilityLimit(room.max_players)
+    || participantIds.size !== participants.length || participantSeats.size !== participants.length
+    || participants.some((player, seat) => player.seat !== seat || !player.role || !player.hero || !standardHeroIds.has(player.hero))
+    || participantHeroes.size !== participants.length) return "stale";
+  const expectedHeroRoster = JSON.stringify(participants.map(({ id, seat, role, hero }) => ({ id, seat, role, hero })));
   const seatSet = new Set(participants.map((player) => player.seat));
   const configured = testPresetFromRoom(room, seatSet);
   if (configured.error || !configured.preset) throw new Error(configured.error ?? "The saved test-hand preset is invalid.");
   if (room.test_room) {
     const compatibilityError = testHandPresetCompatibilityError(configured.preset.id, seatSet);
-    if (compatibilityError) throw new Error(compatibilityError);
+      if (compatibilityError) return "stale";
   }
   if (room.test_room) {
     if (allBotTestRoom(room, players)) {
@@ -4825,8 +4885,20 @@ async function beginMatch(roomId: string, players: PlayerRow[]) {
       || bySeat.some((player, seat) => player.seat !== seat || player.role !== HOSTED_BOT_SMOKE_ROLES[seat]
         || player.hero !== HOSTED_BOT_SMOKE_FIRST_HEROES[seat])
       || configured.preset.id !== "custom" || !isHostedBotSmokeHands(configured.preset.handsBySeat)) {
-      throw new Error("The stored server smoke fixture no longer matches its authenticated four-Bot roster.");
+      return "stale";
     }
+  }
+  if (principal) {
+    const context = getBotExecutionContext(principal);
+    const actor = participants.find((player) => player.id === principal.botId);
+    const fence = principal.runtimeFence;
+    if (!isBotActionPrincipal(principal) || principal.roomId !== room.id || !context
+      || context.roomId !== room.id || context.roomCode !== room.code
+      || context.correlation.decisionId !== principal.decisionId || context.correlation.actorId !== principal.botId
+      || context.correlation.actionRevision !== principal.actionRevision || !actor
+      || actor.controller_type !== "bot" || actor.is_test_player !== 0 || actor.seat < 0
+      || fence && (!/^[0-9a-f-]{36}$/i.test(fence.runToken) || !/^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken)
+        || !/^[0-9a-f-]{36}$/i.test(fence.workLeaseToken))) return "stale";
   }
   let deck = makeDeck(hostedSmoke ? (() => 0) : localTestDeckRandom());
   if (hostedSmoke) deck = orderHostedBotSmokeDeck(deck);
@@ -4863,14 +4935,45 @@ async function beginMatch(roomId: string, players: PlayerRow[]) {
     const hp = maxHp + (player.role === "Lord" ? 1 : 0);
     return db().prepare("UPDATE players SET hp = ?, max_hp = ?, hand_json = ?, judgement_json = '[]', equipment_json = '{}', alive = 1 WHERE id = ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'playing' AND phase = ?)").bind(hp, hp, JSON.stringify(cards), player.id, roomId, claim);
   });
+  await consumeLocalHeroFinalizationBoundary(roomId, players, principal);
+  const fenceNow = Date.now();
+  const runtimeFence = principal?.runtimeFence;
+  const runtimeFenceSql = runtimeFence ? `
+      AND EXISTS (SELECT 1 FROM players actor WHERE actor.room_id = rooms.id AND actor.id = ?
+        AND actor.controller_type = 'bot' AND actor.is_test_player = 0 AND actor.seat >= 0)
+      AND EXISTS (SELECT 1 FROM bot_work w WHERE w.room_id = rooms.id AND w.decision_id = ? AND w.bot_id = ?
+        AND w.action_revision = ? AND w.status = 'claimed' AND w.budget_reserved = 1
+        AND w.lease_token = ? AND w.lease_until > ?)
+      AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = rooms.id AND s.lease_token = ? AND s.lease_until > ?)` : "";
+  const initialDealClaim = db().prepare(`UPDATE rooms SET status = 'playing', phase = ?
+    WHERE id = ? AND code = ? AND status = 'heroes' AND phase IS ? AND turn_epoch = ? AND pending_json IS ?
+      AND (SELECT COUNT(*) FROM players roster WHERE roster.room_id = rooms.id AND roster.seat >= 0) = ?
+      AND (SELECT COUNT(DISTINCT roster.hero) FROM players roster WHERE roster.room_id = rooms.id AND roster.seat >= 0) = ?
+      AND NOT EXISTS (SELECT 1 FROM players roster WHERE roster.room_id = rooms.id AND roster.seat >= 0
+        AND (roster.hero IS NULL OR roster.hero = ''))
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) expected
+        LEFT JOIN players actual ON actual.room_id = rooms.id AND actual.id = json_extract(expected.value, '$.id')
+        WHERE actual.id IS NULL
+          OR actual.seat != CAST(json_extract(expected.value, '$.seat') AS INTEGER)
+          OR actual.role IS NOT json_extract(expected.value, '$.role')
+          OR actual.hero IS NOT json_extract(expected.value, '$.hero'))
+      ${runtimeFenceSql}`);
+  const claimValues: Array<string | number | null> = [claim, roomId, room.code, room.phase, room.turn_epoch,
+    room.pending_json, participants.length, participants.length, expectedHeroRoster];
+  if (runtimeFence) claimValues.push(principal!.botId, principal!.decisionId, principal!.botId,
+    principal!.actionRevision, runtimeFence.workLeaseToken, fenceNow, runtimeFence.roomLeaseToken, fenceNow);
   const committed = await db().batch([
-    db().prepare("UPDATE rooms SET status = 'playing', phase = ? WHERE id = ? AND status = 'heroes'").bind(claim, roomId),
+    initialDealClaim.bind(...claimValues),
     ...updates,
     db().prepare("UPDATE rooms SET turn_seat = ?, phase = ?, pending_json = ?, deck_json = ?, discard_json = '[]', log_json = ?, skill_state_json = ?, turn_epoch = turn_epoch + 1, turn_start_public_sequence = ?, test_hand_preset_json = NULL WHERE id = ? AND status = 'playing' AND phase = ?")
       .bind(lord.seat, firstTurn.phase, firstTurn.pending ? serializePending(firstTurn.pending) : null, JSON.stringify(deck), JSON.stringify(firstTurn.log), firstTurn.skillState, firstTurn.startPublicSequence, roomId, claim),
   ]);
-  if ((committed[0]?.meta.changes ?? 0) <= 0 || (committed.at(-1)?.meta.changes ?? 0) <= 0) return false;
-  return true;
+  if ((committed[0]?.meta.changes ?? 0) === 1 && (committed.at(-1)?.meta.changes ?? 0) === 1) return "started";
+  const current = await db().prepare("SELECT status, turn_epoch FROM rooms WHERE id = ? AND code = ?")
+    .bind(roomId, room.code).first<{ status: string; turn_epoch: number }>();
+  if (current?.status === "playing" && current.turn_epoch > 0) return "already_started";
+  if (current?.status === "heroes" && principal && runtimeFence && await botFinalizationFenceCurrent(roomId, principal)) return "pending";
+  return "stale";
 }
 function db() { return botMutationGuardedDatabase(sharedResponseDatabase(env.DB)); }
 
@@ -4973,19 +5076,16 @@ async function commitCanonicalHeroSelection(input: {
 }
 
 async function beginMatchForSelectedHeroes(room: RoomRow, players: PlayerRow[], diagnostics?: BotSchedulerDiagnosticContext,
-  decisionId = "", actorSeat?: number): Promise<"not_ready" | "started" | "pending"> {
+  decisionId = "", actorSeat?: number, principal?: BotActionPrincipal): Promise<"not_ready" | BeginMatchResult> {
   if (!seatedPlayers(players).length || seatedPlayers(players).some((player) => !player.hero)) return "not_ready";
   const readyPlayers = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat")
     .bind(room.id).all<PlayerRow>()).results ?? [];
   if (!seatedPlayers(readyPlayers).length || seatedPlayers(readyPlayers).some((player) => !player.hero)) return "pending";
   const startedAt = Date.now();
-  const started = await beginMatch(room.id, readyPlayers);
+  const started = await beginMatch(room.id, readyPlayers, principal);
   emitBotDiagnostic(diagnostics, { event: "bot_runtime_timing", roomCode: room.code, decisionId,
     stage: "begin_match", elapsedMs: Date.now() - startedAt, actorSeat });
-  if (started) return "started";
-  const current = await db().prepare("SELECT status FROM rooms WHERE id = ? AND code = ?")
-    .bind(room.id, room.code).first<{ status: string }>();
-  return current?.status === "playing" ? "started" : "pending";
+  return started;
 }
 
 /**
@@ -5036,8 +5136,9 @@ export async function runCanonicalBotHeroSelection(value: unknown): Promise<BotA
       // Recover only the narrowly defined interruption after all canonical
       // Hero writes but before the existing atomic initial-deal transition.
       if (seatedPlayers(players).every((player) => Boolean(player.hero))) {
-        const recovered = await beginMatchForSelectedHeroes(room, players, principal.diagnostics, principal.decisionId, actor.seat);
-        if (recovered === "started") return { ...correlation, kind: "stale", reason: "revision_changed" };
+        const recovered = await beginMatchForSelectedHeroes(room, players, principal.diagnostics,
+          principal.decisionId, actor.seat, principal);
+        if (recovered === "started" || recovered === "already_started") return { ...correlation, kind: "stale", reason: "revision_changed" };
         if (recovered === "pending") return { ...correlation, kind: "failed", errorCode: "dispatch_error", retryable: true };
       }
       return { ...correlation, kind: "stale", reason: "revision_changed" };
@@ -5062,9 +5163,12 @@ export async function runCanonicalBotHeroSelection(value: unknown): Promise<BotA
       // selection or a fabricated commit proof.
       return { ...correlation, kind: "failed", errorCode: "dispatch_error", retryable: true };
     }
-    const finalization = await beginMatchForSelectedHeroes(room, selection.players, principal.diagnostics,
-      principal.decisionId, selector.seat);
-    if (finalization === "pending") return { ...correlation, kind: "failed", errorCode: "dispatch_error", retryable: true };
+    if (seatedPlayers(selection.players).every((player) => Boolean(player.hero))) {
+      const finalization = await beginMatchForSelectedHeroes(room, selection.players, principal.diagnostics,
+        principal.decisionId, selector.seat, principal);
+      if (finalization === "pending") return { ...correlation, kind: "failed", errorCode: "dispatch_error", retryable: true };
+      if (finalization === "stale" || finalization === "not_ready") return { ...correlation, kind: "stale", reason: "revision_changed" };
+    }
     recordCanonicalBotCommit(context, room.id, "transition", { kind: "row", id: selector.id });
     return context.commit ? { ...correlation, kind: "committed", commitProof: context.commit }
       : { ...correlation, kind: "failed", errorCode: "malformed_result", retryable: true };
@@ -13765,9 +13869,13 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     if (selection.kind === "not_current") return json({ error: "Wait for the current seat to choose its general.", stale: true, room: await roomState(code, token) }, 409);
     if (selection.kind === "invalid_hero") return json({ error: "That hero is not one of your choices." }, 400);
     if (selection.kind !== "selected") return json({ error: "That general choice is stale. Refresh the table and try again.", stale: true, room: await roomState(code, token) }, 409);
-    const finalization = await beginMatchForSelectedHeroes(liveRoom, selection.players, internalBot?.diagnostics,
-      internalBot?.decisionId ?? "", selection.selector.seat);
+    const completeRoster = seatedPlayers(selection.players).every((player) => Boolean(player.hero));
+    const finalization = completeRoster
+      ? await beginMatchForSelectedHeroes(liveRoom, selection.players, internalBot?.diagnostics,
+        internalBot?.decisionId ?? "", selection.selector.seat, internalBot)
+      : "not_ready";
     if (finalization === "pending") return json({ error: "Hero selection was saved, but match initialization needs a retry.", stale: true }, 503);
+    if (finalization === "stale") return json({ error: "The selected Heroes are saved, but the room changed before the initial deal.", stale: true }, 409);
     recordCanonicalBotCommit(botContext, liveRoom.id, "transition", { kind: "row", id: selection.selector.id });
     return json({ room: await roomState(code, token) });
   }

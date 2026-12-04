@@ -175,6 +175,9 @@ const worker = {
         dropComplete?: unknown; raceMutation?: unknown; steps?: unknown;
         operation?: unknown; runToken?: unknown; closeRoomBeforeWorkInsert?: unknown;
         takeoverBeforeWorkInsert?: unknown; controllerToken?: unknown;
+        interruptBeforeWorkClaim?: unknown; takeoverBeforeWorkClaim?: unknown; closeRoomBeforeWorkClaim?: unknown;
+        lateTakeoverBeforeInitialDeal?: unknown; closeRoomBeforeInitialDeal?: unknown;
+        raceInitialDealAttempts?: unknown;
       }>().catch(() => ({}));
       const op = body.op;
       if (op === "pause-queue") {
@@ -284,15 +287,127 @@ const worker = {
         if (!isBotProgressTicket(body.ticket) || body.ticket.roomId !== identity.roomId || body.ticket.roomCode !== identity.roomCode) {
           return Response.json({ error: "The local ticket does not match its room." }, { status: 400 });
         }
-        if (body.closeRoomBeforeWorkInsert === true && (typeof body.controllerToken !== "string" || body.takeoverBeforeWorkInsert === true)
-          || body.takeoverBeforeWorkInsert === true && body.closeRoomBeforeWorkInsert === true) {
+        const closeAtBoundary = body.closeRoomBeforeWorkInsert === true || body.closeRoomBeforeWorkClaim === true
+          || body.closeRoomBeforeInitialDeal === true;
+        const incompatibleBoundaries = [body.closeRoomBeforeWorkInsert, body.takeoverBeforeWorkInsert,
+          body.interruptBeforeWorkClaim, body.takeoverBeforeWorkClaim, body.closeRoomBeforeWorkClaim,
+          body.lateTakeoverBeforeInitialDeal, body.closeRoomBeforeInitialDeal, body.raceInitialDealAttempts]
+          .filter((enabled) => enabled === true).length > 1;
+        if ((closeAtBoundary && typeof body.controllerToken !== "string") || incompatibleBoundaries) {
           return Response.json({ error: "The local late-writer boundary options are invalid." }, { status: 400 });
         }
         const claim = await recovery.claim(body.ticket);
         if (claim.disposition !== "granted") return Response.json({ claim });
+        if (body.lateTakeoverBeforeInitialDeal === true || body.closeRoomBeforeInitialDeal === true || body.raceInitialDealAttempts === true) {
+          const { armLocalHeroFinalizationBoundary } = await import("../app/api/rooms/route");
+          const mode = body.lateTakeoverBeforeInitialDeal === true ? "takeover"
+            : body.closeRoomBeforeInitialDeal === true ? "close" : "race";
+          const armed = armLocalHeroFinalizationBoundary(identity.roomId, mode,
+            mode === "race" ? undefined : async (principal) => {
+              const fence = principal.runtimeFence;
+              if (!fence) throw new Error("initial_deal_fixture_requires_runtime_fence");
+              const now = Date.now();
+              if (mode === "takeover") {
+                const [roomLease, workLease] = await env.DB.batch([
+                  env.DB.prepare(`UPDATE bot_room_scheduler SET lease_token = ?, lease_until = ?, updated_at = ?
+                    WHERE room_id = ? AND lease_token = ? AND lease_until > ?`)
+                    .bind(crypto.randomUUID(), now - 1, now, identity.roomId, fence.roomLeaseToken, now),
+                  env.DB.prepare(`UPDATE bot_work SET lease_until = ?, updated_at = ?
+                    WHERE room_id = ? AND decision_id = ? AND bot_id = ? AND action_revision = ?
+                      AND status = 'claimed' AND lease_token = ? AND lease_until > ?`)
+                    .bind(now - 1, now, identity.roomId, principal.decisionId, principal.botId,
+                      principal.actionRevision, fence.workLeaseToken, now),
+                ]);
+                if ((roomLease?.meta.changes ?? 0) !== 1 || (workLease?.meta.changes ?? 0) !== 1) {
+                  throw new Error("initial_deal_fixture_lease_takeover_failed");
+                }
+                return;
+              }
+              const stopRequest = () => handler.fetch(new Request(`${url.origin}/api/rooms`, {
+                method: "POST", headers: { "content-type": "application/json" },
+                body: JSON.stringify({ action: "stop_all_bot_test", code: identity.roomCode,
+                  token: body.controllerToken, roomId: identity.roomId }),
+              }), env, ctx);
+              const firstResponse = await stopRequest();
+              const firstResult = await firstResponse.json() as { closure?: string };
+              if (firstResponse.status === 202 && firstResult.closure === "pending") {
+                const stoppedAt = Date.now();
+                const [roomLease, workLease] = await env.DB.batch([
+                  env.DB.prepare(`UPDATE bot_room_scheduler SET lease_until = ?, updated_at = ?
+                    WHERE room_id = ? AND lease_token = ? AND lease_until > ?`)
+                    .bind(stoppedAt - 1, stoppedAt, identity.roomId, fence.roomLeaseToken, stoppedAt),
+                  env.DB.prepare(`UPDATE bot_work SET lease_until = ?, updated_at = ?
+                    WHERE room_id = ? AND decision_id = ? AND bot_id = ? AND action_revision = ?
+                      AND status = 'claimed' AND lease_token = ? AND lease_until > ?`)
+                    .bind(stoppedAt - 1, stoppedAt, identity.roomId, principal.decisionId, principal.botId,
+                      principal.actionRevision, fence.workLeaseToken, stoppedAt),
+                ]);
+                if ((roomLease?.meta.changes ?? 0) !== 1 || (workLease?.meta.changes ?? 0) !== 1) {
+                  throw new Error("initial_deal_fixture_lease_expiry_failed");
+                }
+                const stub = env.BOT_PROGRESS_DO!.get(env.BOT_PROGRESS_DO!.idFromName(identity.roomId));
+                const expiredWatchdog = await stub.fetch("https://bot-progress.invalid/__test/expire-watchdog", {
+                  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(identity),
+                });
+                if (!expiredWatchdog.ok) throw new Error("initial_deal_fixture_watchdog_expiry_failed");
+              } else if (firstResponse.status !== 200 || !["closed", "already_terminal"].includes(firstResult.closure ?? "")) {
+                throw new Error("initial_deal_fixture_stop_latch_failed");
+              }
+              const finalResponse = firstResponse.status === 200 ? firstResponse : await stopRequest();
+              const finalResult = await finalResponse.json() as { closure?: string; runtimeIdle?: boolean;
+                pendingWorkCount?: number; claimedWorkCount?: number; leaseActive?: boolean; alarmCleared?: boolean };
+              if (finalResponse.status !== 200 || finalResult.closure !== "closed" || finalResult.runtimeIdle !== true
+                || finalResult.pendingWorkCount !== 0 || finalResult.claimedWorkCount !== 0
+                || finalResult.leaseActive !== false || finalResult.alarmCleared !== true) {
+                throw new Error("initial_deal_fixture_close_not_verified");
+              }
+            });
+          if (!armed) return Response.json({ error: "The local initial-deal boundary injection was refused." }, { status: 403 });
+        }
         const result = await executeBotProgressOne(env.DB, identity, claim.runToken, recovery, {
           fastTestPacing: env.BOT_TEST_FAST_PACING === "true" || env.WTK_TEST_CAPABILITIES === "1",
           diagnostics: botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line)),
+          ...(body.interruptBeforeWorkClaim === true || body.takeoverBeforeWorkClaim === true || body.closeRoomBeforeWorkClaim === true ? {
+            beforeWorkClaim: async ({ roomLeaseToken, decisionId }) => {
+              if (body.interruptBeforeWorkClaim === true) throw new Error("injected_process_interruption_before_work_claim");
+              const now = Date.now();
+              if (body.takeoverBeforeWorkClaim === true) {
+                const newLeaseToken = crypto.randomUUID();
+                const takenOver = await env.DB.prepare(`UPDATE bot_room_scheduler SET lease_token = ?, lease_until = ?, updated_at = ?
+                  WHERE room_id = ? AND lease_token = ? AND lease_until > ?`)
+                  .bind(newLeaseToken, now - 1, now, identity.roomId, roomLeaseToken, now).run();
+                if ((takenOver.meta.changes ?? 0) !== 1) throw new Error("claim_fixture_lease_takeover_failed");
+                return;
+              }
+              const expired = await env.DB.prepare(`UPDATE bot_room_scheduler SET lease_until = ?, updated_at = ?
+                WHERE room_id = ? AND lease_token = ? AND lease_until > ?`)
+                .bind(now - 1, now, identity.roomId, roomLeaseToken, now).run();
+              if ((expired.meta.changes ?? 0) !== 1) throw new Error("claim_fixture_lease_expiry_failed");
+              const stopRequest = () => handler.fetch(new Request(`${url.origin}/api/rooms`, {
+                method: "POST", headers: { "content-type": "application/json" },
+                body: JSON.stringify({ action: "stop_all_bot_test", code: identity.roomCode,
+                  token: body.controllerToken, roomId: identity.roomId }),
+              }), env, ctx);
+              const firstResponse = await stopRequest();
+              const firstResult = await firstResponse.json() as { closure?: string };
+              if (firstResponse.status === 202 && firstResult.closure === "pending") {
+                const stub = env.BOT_PROGRESS_DO!.get(env.BOT_PROGRESS_DO!.idFromName(identity.roomId));
+                const expiredWatchdog = await stub.fetch("https://bot-progress.invalid/__test/expire-watchdog", {
+                  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(identity),
+                });
+                if (!expiredWatchdog.ok) throw new Error("claim_fixture_watchdog_expiry_failed");
+              } else if (firstResponse.status !== 200 || !["closed", "already_terminal"].includes(firstResult.closure ?? "")) {
+                throw new Error("claim_fixture_stop_latch_failed");
+              }
+              const finalResponse = firstResponse.status === 200 ? firstResponse : await stopRequest();
+              const finalResult = await finalResponse.json() as { closure?: string; runtimeIdle?: boolean;
+                pendingWorkCount?: number; claimedWorkCount?: number; leaseActive?: boolean; alarmCleared?: boolean };
+              if (finalResponse.status !== 200 || finalResult.closure !== "closed" || finalResult.runtimeIdle !== true
+                || finalResult.pendingWorkCount !== 0 || finalResult.claimedWorkCount !== 0 || finalResult.leaseActive !== false
+                || finalResult.alarmCleared !== true) throw new Error("claim_fixture_close_not_verified");
+              void decisionId;
+            },
+          } : {}),
           ...(body.closeRoomBeforeWorkInsert === true || body.takeoverBeforeWorkInsert === true ? {
             beforeInitialWorkInsert: async ({ roomLeaseToken }) => {
               const now = Date.now();

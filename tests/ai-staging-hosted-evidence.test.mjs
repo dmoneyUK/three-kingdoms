@@ -50,7 +50,8 @@ test("J07 keeps actual hosted success and verified room closure evidence", () =>
   captureHostedSmokeRecord(capture, JSON.stringify({ mode: "hosted-integration", roomId, elapsedMs: 22_000,
     status: "playing", phase: "play", heroComplete: true, privateIsolation: true,
     observedRevisions: 15, successorRevisions: 2,
-    phaseTiming: { firstPlayingMs: 4_400, firstHandoffMs: 12_500, successorProofMs: 13_600,
+    phaseTiming: { setupAndStartMs: 1_200, postSetupStartToPlayingMs: 3_200,
+      firstPlayingMs: 4_400, firstHandoffMs: 12_500, successorProofMs: 13_600,
       observerRequestWallMs: { samples: 80, p50Ms: 25, p95Ms: 29, p99Ms: 46, max: 46 } },
     closureEvidence: { roomId, closure: "closed", httpStatus: 200, transportTimedOut: false, runtimeIdle: true,
       pendingWorkCount: 0, claimedWorkCount: 0, leaseActive: false, alarmCleared: true },
@@ -58,6 +59,7 @@ test("J07 keeps actual hosted success and verified room closure evidence", () =>
   }));
   const evidence = createStagingHostedSmokeEvidence({ sourceSha, deployment, capture, timings: {} });
   assert.equal(evidence.smoke.elapsedMs, 22_000);
+  assert.equal(evidence.smoke.phaseTiming.postSetupStartToPlayingMs, 3_200);
   assert.equal(evidence.smoke.phaseTiming.observerRequestWallMs.p95Ms, 29);
   assert.deepEqual(evidence.closureEvidence, {
     roomId, closure: "closed", httpStatus: 200, transportTimedOut: false, runtimeIdle: true, pendingWorkCount: 0,
