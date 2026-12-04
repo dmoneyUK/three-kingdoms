@@ -4917,10 +4917,11 @@ async function commitCanonicalHeroSelection(input: {
   if (principal) {
     const context = getBotExecutionContext(principal);
     if (!isBotActionPrincipal(principal) || principal.roomId !== room.id || principal.botId !== selector.id
-      || selector.controller_type !== "bot" || selector.is_test_player !== 0 || !context
-      || context.roomId !== room.id || context.roomCode !== room.code
-      || context.correlation.actorId !== selector.id || context.correlation.actionRevision !== principal.actionRevision
-      || context.correlation.decisionId !== principal.decisionId || !principal.runtimeFence) return { kind: "stale" };
+      || selector.controller_type !== "bot" || selector.is_test_player !== 0
+      || principal.runtimeFence && !context
+      || context && (context.roomId !== room.id || context.roomCode !== room.code
+        || context.correlation.actorId !== selector.id || context.correlation.actionRevision !== principal.actionRevision
+        || context.correlation.decisionId !== principal.decisionId)) return { kind: "stale" };
   } else if (!input.tokenHash || selector.token_hash !== input.tokenHash) return { kind: "not_current" };
   if (selector.hero) return { kind: "stale" };
   const revision = await actionRevisionFor(room, players, selector.id);
@@ -4930,13 +4931,13 @@ async function commitCanonicalHeroSelection(input: {
   if (!hero) return { kind: "invalid_hero" };
 
   const now = Date.now();
-  const botFenceSql = principal ? `
+  const fence = principal?.runtimeFence;
+  const botFenceSql = fence ? `
       AND controller_type = 'bot' AND is_test_player = 0
       AND EXISTS (SELECT 1 FROM bot_work w WHERE w.room_id = ? AND w.decision_id = ? AND w.bot_id = ?
         AND w.action_revision = ? AND w.status = 'claimed' AND w.lease_token = ? AND w.lease_until > ? AND w.budget_reserved = 1)
       AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = ? AND s.lease_token = ? AND s.lease_until > ?)` : "";
-  const fence = principal?.runtimeFence;
-  if (principal && (!fence || !/^[0-9a-f-]{36}$/i.test(fence.runToken)
+  if (principal?.runtimeFence && (!fence || !/^[0-9a-f-]{36}$/i.test(fence.runToken)
     || !/^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken) || !/^[0-9a-f-]{36}$/i.test(fence.workLeaseToken))) return { kind: "stale" };
   const values: Array<string | number | null> = [hero.id, selector.id, room.id, selector.seat, selector.role,
     selector.controller_type, selector.is_test_player, selector.token_hash, selector.hero_options_json, room.id, room.code,
