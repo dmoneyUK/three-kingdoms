@@ -9,6 +9,7 @@ import { PrivateDeckReorderDialog, insertDeckCard, zoneInsertionIndex } from "..
 
 const card = (id, kind = "Attack") => ({ id, kind, suit: "♠", rank: "A" });
 const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const gameRoomSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
 const deckSource = readFileSync(new URL("../app/components/game/choices/private-deck-reorder-dialog.tsx", import.meta.url), "utf8");
 const distributionSource = readFileSync(new URL("../app/components/game/choices/private-card-distribution-dialog.tsx", import.meta.url), "utf8");
 const mandatorySource = readFileSync(new URL("../app/components/game/choices/mandatory-choice-dialog.tsx", import.meta.url), "utf8");
@@ -48,8 +49,8 @@ function installChoiceRenderEnvironment() {
 
 test("choice dialogs are imported boundaries; page retains the canonical mandatory-choice export", () => {
   assert.doesNotMatch(pageSource, /function PrivateDeckReorderDialog|function PrivateCardDistributionDialog|function MandatoryChoiceDialog/);
-  assert.match(pageSource, /from "\.\/components\/game\/choices\/private-deck-reorder-dialog"/);
-  assert.match(pageSource, /from "\.\/components\/game\/choices\/private-card-distribution-dialog"/);
+  assert.match(gameRoomSource, /from "\.\/choices\/private-deck-reorder-dialog"/);
+  assert.match(gameRoomSource, /from "\.\/choices\/private-card-distribution-dialog"/);
   assert.match(pageSource, /export \{ MandatoryChoiceDialog \} from "\.\/components\/game\/choices\/mandatory-choice-dialog"/);
   assert.match(deckSource, /export function PrivateDeckReorderDialog/);
   assert.match(distributionSource, /export function PrivateCardDistributionDialog/);

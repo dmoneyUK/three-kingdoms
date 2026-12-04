@@ -65,10 +65,11 @@ test("session retirement wipes private projection once and rejects stale viewer 
   assert.equal(notifications, 3, "repeating the same retirement is a no-op");
 });
 
-test("Home's extracted session owner publishes Room through one Gateway store", () => {
+test("Home route and GameRoom consume one Gateway session store", () => {
   const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const gameRoom = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
   const session = readFileSync(new URL("../app/room-session/use-room-entry-session.ts", import.meta.url), "utf8");
-  const home = page.slice(page.indexOf("export default function Home()"), page.indexOf("\n\nconst SERPENT_SPEAR_LABEL"));
+  const home = page.slice(page.indexOf("export default function Home()"));
   assert.match(home, /useRoomEntrySession\(\)/);
   assert.match(session, /new RoomSessionStore<Room>\(\)/);
   assert.match(session, /useSyncExternalStore\(roomSessionStore\.subscribe, roomSessionStore\.getSnapshot, roomSessionStore\.getServerSnapshot\)/);
@@ -77,6 +78,6 @@ test("Home's extracted session owner publishes Room through one Gateway store", 
   assert.equal((session.match(/roomSessionStore\.publish\(/g) ?? []).length, 1);
   assert.doesNotMatch(session, /useState<Room \| null>/);
   assert.doesNotMatch(session, /setRoom\(/);
-  assert.match(page, /useRoomSessionSelector\(roomSessionStore, selectRoomSessionDecision, sameRoomSessionDecision\)/);
-  assert.match(page, /currentAction: currentDecision\?\.currentAction \?\? null/);
+  assert.match(gameRoom, /useRoomSessionSelector\(roomSessionStore, selectRoomSessionDecision, sameRoomSessionDecision\)/);
+  assert.match(gameRoom, /currentAction: currentDecision\?\.currentAction \?\? null/);
 });
