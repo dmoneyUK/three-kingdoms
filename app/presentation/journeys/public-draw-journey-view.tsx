@@ -308,7 +308,16 @@ export function PublicDrawJourneyView({
     if (startedRef.current) cancel();
   }, [cancel]);
 
-  if (!visual) return <div ref={rootRef} hidden aria-hidden="true" />;
+  if (!visual) return <div
+    ref={rootRef}
+    className="public-draw-journey"
+    hidden
+    aria-hidden="true"
+    {...(!cancelledRef.current ? {
+      "data-public-draw-journey-event-id": candidate.eventId,
+      "data-public-draw-journey-recipient-id": candidate.recipientId,
+    } : {})}
+  />;
   const width = candidate.amount * CARD_WIDTH + (candidate.amount - 1) * CARD_GAP;
   const style: CSSProperties = {
     position: "absolute",

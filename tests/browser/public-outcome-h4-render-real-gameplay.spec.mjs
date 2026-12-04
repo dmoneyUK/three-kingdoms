@@ -146,7 +146,13 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
     };
     const read = () => {
       const table = document.querySelector(".play-table");
-      const journey = table?.querySelector("[data-public-draw-journey-event-id]") ?? null;
+      const pending = table?.querySelector(".public-draw-journey[hidden][data-public-draw-journey-event-id]") ?? null;
+      if (pending) capture.samples.push({
+        eventId: pending.getAttribute("data-public-draw-journey-event-id"),
+        recipientId: pending.getAttribute("data-public-draw-journey-recipient-id"),
+        phase: "pending", mountCycle: mountCycle + 1,
+      });
+      const journey = table?.querySelector(".public-draw-journey[data-public-draw-journey-event-id]:not([hidden])") ?? null;
       if (!journey) {
         if (wasMounted) {
           capture.samples.push({ eventId: lastEventId, recipientId: lastRecipientId, phase: "absent", nodeCount: 0, mountCycle: activeCycle });
@@ -217,12 +223,54 @@ async function publicDrawJourneySamples(page) {
 }
 
 async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventId, recipientId, amount, privateCardIds = [] }) {
-  await expect.poll(async () => {
-    const samples = await publicDrawJourneySamples(observerPage);
-    const matching = samples.filter((sample) => sample.eventId === eventId);
-    return [matching.some((sample) => sample.phase === "reveal"), matching.some((sample) => sample.phase === "move"),
-      matching.some((sample) => sample.phase === "absent")];
-  }, { timeout: 15_000, intervals: [100, 200, 400] }).toEqual([true, true, true]);
+  try {
+    await expect.poll(async () => {
+      const samples = await publicDrawJourneySamples(observerPage);
+      const matching = samples.filter((sample) => sample.eventId === eventId);
+      return [matching.some((sample) => sample.phase === "reveal"), matching.some((sample) => sample.phase === "move"),
+        matching.some((sample) => sample.phase === "absent")];
+    }, { timeout: 15_000, intervals: [100, 200, 400] }).toEqual([true, true, true]);
+  } catch (error) {
+    const diagnostic = await observerPage.evaluate((expectedEventId) => {
+      const rect = (node) => {
+        if (!(node instanceof HTMLElement)) return null;
+        const bounds = node.getBoundingClientRect();
+        return [bounds.left, bounds.top, bounds.right, bounds.bottom].map((value) => Math.round(value * 10) / 10);
+      };
+      const table = document.querySelector(".play-table");
+      const matching = (selector, idAttribute) => [...(table?.querySelectorAll(selector) ?? [])]
+        .filter((node) => node.getAttribute(idAttribute) === expectedEventId)
+        .map((node) => ({
+          eventId: node.getAttribute(idAttribute),
+          phase: node.getAttribute("data-public-draw-journey-phase"),
+          owner: node.getAttribute("data-public-h4-owner"),
+          sequence: node.getAttribute("data-public-h4-public-sequence"),
+          hidden: node.hasAttribute("hidden"),
+          visible: node.isConnected && node.getClientRects().length > 0
+            && getComputedStyle(node).display !== "none" && getComputedStyle(node).visibility !== "hidden",
+          rect: rect(node),
+        }));
+      const tableRect = rect(table);
+      const dockGuidance = document.querySelector(".local-player-dock .console-guidance");
+      return {
+        capturePresent: Boolean(window.__ux3PublicDrawJourneyCapture),
+        matchingSamples: window.__ux3PublicDrawJourneyCapture?.samples?.filter((sample) => sample.eventId === expectedEventId).slice(-30) ?? [],
+        journeyMarkers: matching(".public-draw-journey[data-public-draw-journey-event-id]", "data-public-draw-journey-event-id"),
+        h4Markers: matching("[data-public-h4-event-id]", "data-public-h4-event-id"),
+        announcementMarkers: matching("[data-public-card-announcement-event-id]", "data-public-card-announcement-event-id"),
+        table: table ? { rect: tableRect, clientWidth: table.clientWidth, clientHeight: table.clientHeight } : null,
+        dockGuidance: dockGuidance ? { rect: rect(dockGuidance), visible: dockGuidance.getClientRects().length > 0 } : null,
+        anchors: [...(table?.querySelectorAll("[data-player-anchor]") ?? [])].map((node) => ({
+          recipientId: node.getAttribute("data-player-anchor"),
+          portraitCount: node.querySelectorAll(".opponent-hero-portrait").length,
+          rect: rect(node),
+        })),
+        activePhysicalJourneys: [...(table?.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']") ?? [])]
+          .map((node) => ({ eventId: node.getAttribute("data-public-card-journey-event-id"), phase: node.getAttribute("data-public-card-journey-phase") })),
+      };
+    }, eventId);
+    throw new Error(`Public draw first-divergence probe: ${JSON.stringify(diagnostic)}; ${error.message}`);
+  }
   const samples = (await publicDrawJourneySamples(observerPage)).filter((sample) => sample.eventId === eventId);
   const revealed = samples.find((sample) => sample.phase === "reveal");
   const moveSamples = samples.filter((sample) => sample.phase === "move");
