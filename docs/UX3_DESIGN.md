@@ -1,5 +1,74 @@
 # WTK UX3 — Architecture Renewal & Zero-Regression Migration Plan
 
+## D22.42 — FE-18G3E7 regression closure (2026-12-04 18:33 UTC; RELEASED)
+
+**Owner release:** Following D22.40's request for approval of the narrow E7 test closure and its exact-SHA CI/D17, Owner instructs Manager to prepare the detailed execution contract, write Design and issue the Agent start command (18:33 UTC). Manager treats this as release of that specific continuation only, including the existing D17 automatic shared deployment required by the proposed delivery gate. D22.41 three-stage sequence and performance HOLD remain binding. This is not a new feature, fresh unit/budget or FE-19 assignment. The only executable work is FE-18G3E7-R2 below.
+
+**Baseline:** material green SHA `b90e9a89fb890f4a004fd1731bd8332798b28058`, run 47376856256; release parent `ca19e0871a4326887e70f275fb10983365e2b70d`, whose delta from material SHA is exclusively Design/Handover. Use the same isolated Agent worktree and push only to origin/ux3. Read this current Design, workflow, Debugging Skill, AGENTS and relevant UX2 privacy/retirement invariants; reconcile remote docs-only commits without losing local work. Verify clean/preserved workspace, exact source/test/config tree against material SHA before editing. Stop on actual material conflict; no reset/force push/other branch.
+
+**Exact allowlist (all other files forbidden):**
+- `tests/ux3-room-entry-views.test.mjs`
+- `tests/component-boundaries.test.mjs`
+- `tests/private-choice-dialog-boundaries.test.mjs`
+- `tests/ux3-home-session-assembly.test.mjs`
+- `tests/room-session-gateway.test.mjs`
+- Agent-owned `UX3_HANDOVER.md` for concise factual evidence only.
+
+No app/game/server/CSS, Workflow, package/lock, ESLint config, Fast registry, new test file, browser/API test, Design or other branch changes. Preserve all existing test cases, assertion semantics and runtime imports. Do not alter already green production source or weaken any original rule. No local browser/device, benchmark, optimization, remote D1 migration, manual deployment, new resource or spend.
+
+### Five execution steps
+
+1. **Restore actual ownership guards.** In room-entry views L110, apply the existing raw Room prop negative regex to pageSource (or combined page+GameRoom); retain positive narrow Home projections, exports and actual GameRoom HeroDetailsPreview assertion. In component-boundaries L55 apply the identical retired definition regex to existing compositionSources. In private-choice-dialog-boundaries L51 apply the identical retired definition regex to pageSource + newline + gameRoomSource. Preserve exact existing positive canonical import/export checks. In these three files extend every existing leaf-to-page reverse import rejection to cover GameRoom as well, including bare relative, nested relative and app-root import paths and optional .tsx/.ts extension; keep existing page patterns/other negative restrictions. Do not ban the legitimate page→GameRoom import or test runtime imports. Check all original negative cases still fail on the same invalid snippets. Add focused permanent synthetic negative cases inside those three files using the same guard predicates/regex as the actual source assertions (not a separate weaker copy): direct full Room on each Home entry view, duplicate retired component and private dialog in either composition module, forbidden leaf imports from page and game-room; correct narrow props and canonical leaf imports pass. These are strings only, not product edits or UI tests.
+
+2. **Repair Home boundary readers.** In ux3-home-session-assembly L143 and room-session-gateway L686 replace missing SERPENT_SPEAR_LABEL end-anchor slice with checked start index for "export default function Home()" (assert start >= 0) and slice to EOF, where Home is the last declaration. Preserve existing first-hook, route, boundary, transport and cadence assertions. No further test refactor. The repaired room-session-store test is reference only, not editable.
+
+3. **Focused regression + exact scope.** From repository root run `node --import tsx --test --test-concurrency=1 tests/ux3-room-entry-views.test.mjs tests/component-boundaries.test.mjs tests/private-choice-dialog-boundaries.test.mjs tests/ux3-home-session-assembly.test.mjs tests/room-session-gateway.test.mjs` (same loader/runner flags as Fast). Run full-rule targeted ESLint for those five tests with existing dist/.next ignores, `git diff --check`, and verify changed paths and no removed/disabled/skipped assertions. Record test names/counts, synthetic positive/negative results and diff. No whole local suite. No cosmetic changes.
+
+4. **Prove ESLint file enumeration, not performance.** Reuse genuine existing enumeration evidence if sufficient; otherwise use the locked Node 22.13.0/npm 10.9.2, ESLint 9.39.4 and exact existing config/ignore patterns, same checkout/CWD. Avoid re-running full lint just for enumeration: the actual locked ESLint's internal file discovery can be called read-only from a temporary stdin Node script using its own processOptions/createLinter/createDefaultConfigs/createConfigLoader/findFiles. These are the same discovery steps used by ESLint.lintFiles in v9.39.4 ([upstream source](https://github.com/eslint/eslint/blob/v9.39.4/lib/eslint/eslint.js#L1000-L1026)); inspect installed module and confirm version. Example from repo root, no repository script added:
+
+```js
+const path = require("node:path");
+const assert = require("node:assert/strict");
+const root = path.dirname(require.resolve("eslint/package.json"));
+assert.equal(require(path.join(root, "package.json")).version, "9.39.4");
+const { processOptions, createLinter, createDefaultConfigs, createConfigLoader, findFiles } =
+  require(path.join(root, "lib/eslint/eslint-helpers.js"));
+const { WarningService } = require(path.join(root, "lib/services/warning-service.js"));
+const cwd = process.cwd();
+const target = "app/components/game/game-room.tsx";
+async function inventory(patterns, ignorePatterns) {
+  const options = processOptions({ cwd, ignorePatterns });
+  const warnings = new WarningService();
+  const linter = createLinter(options, warnings);
+  const configLoader = createConfigLoader(options, createDefaultConfigs(undefined), linter, warnings);
+  const files = await findFiles({ patterns, cwd: options.cwd,
+    globInputPaths: options.globInputPaths, errorOnUnmatchedPattern: options.errorOnUnmatchedPattern,
+    configLoader });
+  return [...new Set(files.map(f => path.relative(cwd, f).split(path.sep).join("/")))].sort();
+}
+(async () => {
+  const ignores = ["dist", ".next"];
+  const ordinary = await inventory(["."], ignores);
+  const isolated = await inventory([target], ignores);
+  const remainder = await inventory(["."], [...ignores, target]);
+  const a = new Set(ordinary), b = new Set(isolated), c = new Set(remainder);
+  const overlap = isolated.filter(f => c.has(f));
+  const missing = ordinary.filter(f => !b.has(f) && !c.has(f));
+  const extra = [...new Set([...isolated, ...remainder])].filter(f => !a.has(f));
+  console.log(JSON.stringify({ ordinary: ordinary.length, isolated, remainder: remainder.length,
+    overlap, missing, extra, pageInRemainder: c.has("app/page.tsx") }, null, 2));
+  assert.deepEqual(isolated, [target]);
+  assert.deepEqual(overlap, []); assert.deepEqual(missing, []); assert.deepEqual(extra, []);
+  assert.ok(c.has("app/page.tsx"));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+```
+
+Use stdin CommonJS (`node --input-type=commonjs`), not a tracked file. This is file-discovery evidence only, not a substitute for full-rule CI. Keep all config/rules unchanged; do not turn off rules, guess inventory from git ls-files alone, or treat ignored paths as linted. If installed internals differ, diagnose and use the exact same locked discovery/config logic or genuine full-rule results already available; record actual command, versions, counts, normalized overlap/missing/extra, isolated path and page in remainder. Any real mismatch or inability to establish inventory within scope is an evidence blocker, not reason to edit workflow or dependencies. Prior independent warning text match is retained, no separate profiling. Manager verified the upstream discovery API but has not executed this script in Agent's environment.
+
+5. **Deliver one coherent correction and stop.** Commit all complete test fixes as `[FE-18G3E7-R2] test: restore moved composition regression guards`; before push verify allowlist and remote docs-only ancestry. Exact-SHA ux3 CI: Guard 52, both full-rule lint partitions + Build + Fast >=990, API397, Browser17, then existing fifth D17 shared deploy with offline target guard and root/health smokes. No skipped/reduced coverage, no manual workflow or remote migration. Record exact SHA/run/job conclusions, warning comparison (existing 32 messages; explain any new warning), actual Worker version/smoke and missing live marker if applicable; do not claim current live/phone acceptance. Handover must include inventory evidence, focused/mutation checks, diff, repair count and unresolved issues; keep completed predecessor evidence compact. After successful gate and Handover, STOP for Manager FE-19. Do not begin stage 2, W5, Lord Badge, Draw Journey, AI sync/merge or performance work.
+
+**Budget:** original E7 one initial + four material repairs, initial and R1 already used. R2 consumes second repair slot; at most TWO further evidence-driven material repairs remain after R2 (R3/R4), three remaining total at start. Existing single separately justified transient same-SHA retry remains unused based on verified history; no repeat deterministic failure. Use UX3-DEBUG-01 and autonomous in-scope correction without per-attempt approval; no new task budget. Genuine scope/privacy/security/architecture/resource conflict, exhausted budget, or no safe meaningful in-scope evidence step → factual BLOCKED and STOP. FE-19 remains Manager-only.
+
 ## D22.41 — GPP three-stage priority and performance hold (2026-12-04; planning only)
 
 Game Product Planner direction adopted: UX Manager owns technical design, bounded Agent contracts, independent review and stage reporting. Existing Owner approval, Agent workflow, budgets, CI/deployment and real-device gates unchanged. **No new execution authority, acceptance, budget reset, merge or Agent dispatch.** D22.40 remains the immediate review gate.
@@ -26,7 +95,7 @@ Owner requests review of the completed Agent unit. Remote pre-review HEAD `2bade
 
 **Independent exact CI/deploy:** initial `f7ec8cf2b6d5e6803fa917eabd2b3900d9c25f76` run [47375398449](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47375398449) Fast 988/990 (two source-location tests #351/#660), API/Browser/guard pass, deploy skipped. Repair only private-choice-dialog-boundaries and room-session-store tests; classification TEST_DEFECT. Final [47376856256](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47376856256) exact checkout b90e9a89 all five jobs green; guard145194130222 52/52, lint-fast145194130219 Fast990/990, API145194130007 215+182, Browser145194129749 17/17, deploy145199031727. Both full-rule lint steps 0 errors, 7+25 warnings; normalized all 32 warning messages equal E6 job144983132151, no new warning. Deployment verified offline target Worker three-kingdoms/D1 three-kingdoms-db, actual Wrangler version `8b3e94ca-1387-4e8d-a043-a47866975576` Dec4 16:39:19 UTC, root/health curl succeeded, no remote migration in job, landing marker absent. Historical deployment only; no present live attribution or phone PASS. One initial + one repair used, no transient retry evidenced. No independent local test rerun or ESLint file-enumeration proof.
 
-### E7 narrow remaining regression closure — PREPARED / NOT RELEASED
+### E7 narrow remaining regression closure — historical findings; D22.42 release governs
 
 Actual diff and final source review show preserved behavior but concrete source-test coverage gaps, violating D22.38's no-weaken requirement:
 - tests/ux3-room-entry-views.test.mjs L110 moved the negative raw Room prop guard from page to game-room even though both HeroSelectionView and WaitingRoomView remain in Home. Restore guard on page (or combined sources); keep narrow positive projections and GameRoom HeroDetailsPreview assertion. Current actual page is safe; this is a guard regression, not observed privacy leak.
@@ -103,8 +172,8 @@ Historical editorial decision during E7 execution; D22.40 supersedes the in-flig
 | FE-18 W1, W2, W3 | Technically accepted, budgets retired. |
 | W4 G1–G3D | Technically accepted (D22.30). |
 | W4 G3E1–G3E6 | D22.38 scoped consolidated technical review; full final architecture verdict remains FE-19. R1/R2U recovery accepted. |
-| FE-18G3E7 | Source/CI/D17 PASS; test-closure CHANGES REQUESTED, Agent STOP; proposed continuation not released (D22.40). |
-| FE-19 | Manager-only final architecture review pending narrow E7 regression closure. |
+| FE-18G3E7 | Source/CI/D17 PASS; FE-18G3E7-R2 test-only closure RELEASED in D22.42. STOP for FE-19 after delivery. |
+| FE-19 | Manager-only final architecture review pending D22.42 delivery. |
 | Stage 2 functional gap review | Manager-only after FE-19 (D22.41); no implementation released. | 
 | UX3-LORD-BADGE-01 / UX3-DRAW-JOURNEY-01 | PREPARED / NOT RELEASED; rank against actual ordinary-game gaps after FE-19, separate Owner approval. |
 | PERF-01A / PERF-01AR / PERF-01B | CLOSED_UNMEASURED / cancelled / deferred-cancelled for prior batch (D22.6); dormant benchmark, not routine CI. PERF-02 separately gated. |
