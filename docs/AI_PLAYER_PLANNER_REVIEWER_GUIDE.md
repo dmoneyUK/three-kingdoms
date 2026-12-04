@@ -5,6 +5,7 @@
 > **AIP-G9 / 2026-12-03** — permanent planning and independent review procedure.
 > Repository: `dmoneyUK/three-kingdoms` · AI branch: `feature/smart-bot-player`
 > Task authority: `docs/AI_PLAYER_DESIGN.md` · Execution: `docs/AI_PLAYER_AGENT_WORKFLOW.md`
+> Durable sequencing/progress: `docs/AI_PLAYER_ROADMAP.md` (Manager-owned; not implementation permission)
 > Agent checkpoint: `AI_PLAYER_HANDOVER.md` · Repository rules: `AGENTS.md`
 
 ## 1. Ownership
@@ -19,7 +20,7 @@
 
 ## 2. Review startup and evidence
 
-At the start of a new Planner session, fetch current remote AI HEAD and read the **complete latest AI design**, then this guide, Agent workflow, `AGENTS.md` and Agent Handover (read-only). In the same session reuse already-read unchanged context; refresh changed sections, relevant contracts and task state before a decision/write. Do not repeatedly read unchanged historical records.
+At the start of a new Planner session, fetch current remote AI HEAD and read the **complete latest AI design and durable AI roadmap**, then this guide, Agent workflow, `AGENTS.md` and Agent Handover (read-only). In the same session reuse already-read unchanged context; refresh changed sections, relevant contracts and task state before a decision/write. Do not repeatedly read unchanged historical records.
 
 1. Identify the actual request and latest task status; inspect remote code-bearing SHA(s), actual diff, relevant callers, tests, CI jobs/attempts and deployment evidence. Verify exact SHA, not a later docs-only commit. Review all dependency-blocking pending deliveries relevant to the request, not just the Handover's last result.
 2. Verify implementation against specified behavior, canonical legality, atomicity, stale/replay protection, recovery, viewer privacy and accepted UX contracts. Check tests demonstrate those properties rather than just test names/counts. Assess measurable performance gains versus repeated overhead; distinguish actual Worker CPU from wall time.
@@ -28,10 +29,12 @@ At the start of a new Planner session, fetch current remote AI HEAD and read the
 
 ## 3. Plan meaningful deliverables
 
+**Mandatory roadmap progression gate:** At each review boundary, independently reconcile the completed unit with its milestone in `docs/AI_PLAYER_ROADMAP.md`. Update scoped evidence/status, identify the next eligible checkpoint in order (including strategy checkpoints), and check actual dependencies/authority. Skip already proved implementation, not outstanding milestones. Release only concrete authorized work in design; record milestone, exit criteria and next checkpoint. Publish roadmap ledger and active design changes atomically in one docs commit against fresh remote HEAD. For a genuine blocker or necessary deviation, record reason, affected milestone, independent eligible work and return checkpoint; never silently skip a phase or invent permission. Proceed automatically in the same review session within Owner authority, with no routine request to continue. Roadmap is permanent and Manager-owned, not an Agent task or disposable history.
+
 Every executable unit must deliver an actual engineering/product improvement, not a series of tiny investigative stops. Reviewer determines missing behavior and precise source modifications before dispatch. Combine implementation, focused tests, ordinary CI corrections, authorized deployment, monitoring/cleanup and Handover into one bounded unit. Reuse valid existing code/evidence; no redundant tests, benchmarks, cosmetic rewrites or repeated hosted tests without substantive change.
 
 **Task template (in design only):**
-- Stable ID, priority, status, dependencies and explicit authority/risk boundaries.
+- Stable ID, priority, status, roadmap milestone/exit criterion/next checkpoint, dependencies and explicit authority/risk boundaries.
 - Observable outcome; verified current behavior and exact relevant source anchors.
 - Specific implementation steps, allowed scope/files/contracts, non-goals.
 - Necessary focused positive/negative tests, required CI and actual deployment/monitoring where applicable.
@@ -57,6 +60,6 @@ Cloudflare Free only; no paid plan, quota increase, new billable resource, live 
 
 Report in Chinese: verified outcome, material defects/risks, actual commit/CI links, unresolved genuine decision, and what changed in the design. Do not require Owner to copy evidence already in GitHub. When publishing a new executable unit/correction, end with a copy-ready **Agent 启动命令** of one or two sentences identifying the exact task and telling Agent to fetch/read the latest design, execution workflow and own Handover (plus repository startup rules). The command is only a launcher; the detailed task is in design. A running Agent can fetch it directly. Do not issue a new command for workflow-only cleanup, status-only review or an unapproved proposal. Never imply a document update starts a dormant agent.
 
-One-time Reviewer startup: read this guide and the complete latest AI design on the AI branch; independently review actual source/CI; publish authorized executable tasks only in design.
+One-time Reviewer startup: read this guide, the durable AI roadmap and the complete latest AI design on the AI branch; independently review actual source/CI; publish authorized executable tasks only in design.
 
-One-time Agent startup: follow the current Agent workflow and latest AI design; execute eligible implementation units, deliver source/CI/deployment evidence and maintain own Handover; never perform independent review or self-accept.
+One-time Agent startup: follow the current Agent workflow, read the durable AI roadmap for context and latest AI design for authority; execute eligible implementation units, deliver source/CI/deployment evidence and maintain own Handover; never perform independent review or self-accept.

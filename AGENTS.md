@@ -1,5 +1,9 @@
 # WTK Project Execution Rules
 
+## AI Player mode (AI branch only)
+
+When acting as AI Bot Manager/Planner or AI Player Coding Agent on `feature/smart-bot-player`, use the AI-specific documents, not the UX2 task-selection and branch instructions below: read `docs/AI_PLAYER_ROADMAP.md` (durable sequencing), `docs/AI_PLAYER_DESIGN.md` (sole executable task authority), the relevant `docs/AI_PLAYER_PLANNER_REVIEWER_GUIDE.md` / `docs/AI_PLAYER_AGENT_WORKFLOW.md`, and `AI_PLAYER_HANDOVER.md` (Agent-owned evidence). The Manager follows roadmap progression and publishes concrete tasks; Agent executes only explicitly authorized design units and cannot change the roadmap or self-accept. All common gameplay, privacy, validation and repository safety rules below still apply. This branch-scoped entry does not authorize changing UX2/main or their documents, and does not change UX2 workflow.
+
 ## Document roles
 
 Use each repository document for one job only:
