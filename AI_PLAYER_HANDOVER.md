@@ -1,28 +1,30 @@
 # Smart Bot Player — Coding Agent Handover
 
 Branch: `feature/smart-bot-player`
-Design: **AIP-D83** (`20d0f039e4fba8353a2686d450765eceaa87eca4`)
-Task: **AIP-TEST-LIFECYCLE-01 + D83/D82 Hero latency correction — IN_PROGRESS**
+Design: **AIP-D83 / D82** (`20d0f039e4fba8353a2686d450765eceaa87eca4`)
+Task: **AIP-TEST-LIFECYCLE-01 + Hero latency correction — IN_PROGRESS**
 
-## Scope
+## Delivery state
 
-Ship fixed 1,000 ms Hero selection pacing, bounded privacy-safe Worker/D1/Queue wall-time diagnostics, narrowly scoped authenticated same-room nested identity reuse, and a deterministic authenticated four-Bot Hosted Smoke fixture. Preserve the D81 database lease/room/actor/revision fences. Validate J01–J07 and P01–P06, then run exact-SHA CI, isolated AI Staging Hosted Smoke and room-closure proof. Preserve 180/210-second bounds and D80 stop behavior. No Production, migration/resource change, gameplay-rule change, full match or UX3 sync.
+- Initial complete source submission: `01852e86d44076e1b4809c28a90681ed019511c4`. Exact-SHA Actions [47343781631](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47343781631): Lint/Fast, API and Browser passed; isolated Staging build/deploy/health passed; Hosted Smoke failed; Production `deploy` skipped.
+- Repair 1/4 pushed: `08afe6a8393c1d2728b0c57edcd53da45ed806aa`. Exact-SHA CI/CD is pending; **three repairs remain** in this AUTO-9 round.
+- Staging deployed version: `40decfb5-bdfc-4659-a3bb-f45e749a7073`, tagged to the exact source SHA above. Smoke room UUID: `a3f5cd4f-9542-4a6a-8de1-bfe370c2a24b`.
 
-## Implementation and local evidence
+## Verified work and evidence
 
-- Local changes are complete but not yet committed. Latest remote feature branch was fetched and matched base `20d0f039e4fba8353a2686d450765eceaa87eca4`.
-- D81 T16/T17 SQL fences remain intact; no lease/actor/status predicate was weakened. The P02 mixed-room regression was reproduced in the real local Worker/D1/DO/Queue: a valid human `choose_hero` write did not reach the existing mutation guard, leaving the remaining Bots waiting. The authenticated `choose_hero` mutation now enters the existing guard and resumes through the regular Durable Object. P02 passes.
-- The nested Hero route reuses only the opaque in-process Bot principal's same-room context. The canonical route still reads current room/player state and checks the offered Hero, actor, uniqueness and revision. Diagnostics are allowlisted, bounded and explicitly labelled wall time, not CPU.
-- Hosted fixture is enabled only by authenticated `smokeLifecycle:true` for four genuine Bot seats in Test Mode. Roles, offered Hero order, hands and remaining Standard deck/draw prefix are server-owned and deterministic. Normal mode and ordinary randomized Test Mode retain their prior behavior. D81 is not relaxed.
-- Focused pure suite: **78/78**. Actual local Worker/D1/DO/Queue runtime: **36/36**, including C07, P02/P03, R21, T16/T17, L01/L11 and lifecycle closure. Card scenarios unchanged: **33/33**, including R28. Test Mode authorization/roster API suite: **3/3**. Targeted ESLint and `git diff --check` pass; isolated AI Staging build succeeds.
-- J05/P01 normal-paced fixed Hosted-profile smoke ran twice consecutively against the actual local Worker/D1/DO/Queue. Both runs reached play, each observed 15 revisions and a real epoch handoff plus successor action, and both closed with runtime idle, 0 pending/claimed work, inactive lease and cleared alarm. Elapsed: **22.00s / 26.50s**; setup/start-to-first-play: **4.404s / 4.374s**; handoff: **12.589s / 12.456s**; successor proof: **13.685s / 13.552s**.
+- D81 T16/T17 late-writer fences remain unchanged. No game rules, normal pacing, Worker scheduler, Queue, Durable Object, migration, binding or production path changed in D83.
+- Deterministic server-owned four-Bot Hosted fixture, fixed 1,000 ms Hero delay, privacy-safe wall-time stage events and narrow same-room nested identity reuse are in the initial source commit.
+- Local J01–J07/P01–P06 evidence from the initial source: focused **78/78**, actual Worker/D1/DO/Queue runtime **36/36**, unchanged Card Scenarios **33/33**, Test Mode API **3/3**, targeted lint/build/diff passed. The current correction reran the real local Worker/D1/DO/Queue D83 smoke twice: **25.505s / 25.434s**, both 15 revisions with real handoff/successor proof and verified HTTP-200 automatic closure, runtime idle, zero work/lease. Start-to-play **4.390s / 4.373s**, handoff **10.602s / 12.466s**, successor proof **11.695s / 13.551s**.
+- Local Hero selection measurements from the latest two runs (Worker/D1/Queue wall ms, not CPU): exactly **1,000 ms** intentional delay; create-to-canonical write P50/P95/P99/Max **1,040/1,057/1,057/1,057**. Route reads **2/2/2/2**, canonical write **1/2/2/2**, dispatch **24/28/31/31**, beginMatch **3/6/6/6**, next schedule **1/2/10/10**, D1 claim **2/4/4/4**, Queue send **3/5/6/6**, send-to-receive wait **2/3/3/3**, alarm lateness **3/4/4/4**. Cached nested identity **0/0/0/0 ms**, zero extra identity reads. These are local wall times, not Staging/CPU evidence.
 
-### Local timing evidence (Worker/D1/Queue wall ms; not CPU)
+## Staging failure and room containment
 
-Eight canonical Hero selections across the two rooms; each persisted delay was exactly **1,000 ms**. Create-to-canonical Hero write P50/P95/P99/Max: **1,039/1,054/1,054/1,054 ms**. Per-stage P50/P95/P99/Max: dispatch **24/30/31/31** (27 samples); required Hero route reads **2/3/3/3** (8); canonical Hero write **1/2/2/2** (8); beginMatch **4/6/6/6** (2); next schedule **1/2/2/2** (27); D1 claim **2/4/4/4** (30); Queue send **3/5/6/6** (30); Queue transport wait **2/2/2/2** (6); alarm lateness **3/3/3/3** (6); cached nested identity **0/0/0/0** with zero additional identity reads (8). Start request wall times: **17/13 ms**. Observer request wall P50/P95/P99/Max: run 1 **25/29/46/46 ms** (80 samples); run 2 **24/28/55/55 ms** (97). Decision work itself was 0 ms at reported millisecond resolution. These local figures are not Cloudflare CPU or Staging evidence.
+- Hosted Smoke failed at **94.3s** after a genuine first turn handoff. At failure: room still `playing` in `draw`, public epoch 2, 11 revisions, successor play not observed; an eligible Bot had matching `pending` work due about 11.1s earlier, runtime `running`/durable with no `lastError`. This establishes a real missed progression checkpoint, but not its cause.
+- Hosted observer request wall time: **1,150/1,277/1,456/1,456 ms** P50/P95/P99/Max (58 samples); start request **2,740 ms**; setup/start **12,719 ms**; first play **47,311 ms**; first handoff **81,828 ms**. The deployed failure artifact lacked the Worker/D1/Queue per-stage timing summary, so that Staging breakdown is **unavailable**, not inferred as CPU or database latency.
+- Smoke cleanup initially returned `unverified`. A bounded, read-only query against the generated AI Staging binding (`three-kingdoms-ai-staging-db`, ID `62616495-59ea-4a9c-b669-2d3267a83cab`) later confirmed this exact room `finished`, one lifecycle-stop audit marker, 8 `consumed` + 1 `stale` work rows, no pending/claimed work, scheduler lease `0`. Query reported 0 rows written. This does **not** independently expose the DO alarm bit; no claim is made that the original HTTP cleanup response verified `runtimeIdle/alarmCleared`.
 
-## Delivery status and next action
+## Current repair and next action
 
-- Local J01–J07/P01–P06 checks are complete. No remote source repair submission has been used; current D83 repair allowance remains **0/4**.
-- Next: review final diff and security/workflow boundaries, create the complete source commit, push `feature/smart-bot-player`, and verify every GitHub Actions job against the exact source SHA. Complete only the authorized isolated AI Staging deployment, four-Bot smoke, version-bound timing capture and automatic room-closure proof. Production must be **SKIPPED**.
-- After exact-SHA CI/CD evidence, update this handover with source SHA, run/version evidence and Staging timings. Final status: **PENDING_REVIEW**, never ACCEPTED. Do not start a later design task.
+- Repair 1 preserves the allowlisted timing summary on pass/failure, emits a bounded typed observer failure trace, records exact cleanup HTTP/timeout status, and stores only sanitized room/phase/timing/closure data. Fixed 180/210-second bounds and cleanup behavior are unchanged.
+- Focused evidence before push: hosted-evidence + timing tests **7/7**; actual local Worker/D1/DO/Queue runtime **36/36**; two-run normal-paced D83 smoke **1/1 test (both rooms passed)**; targeted ESLint, `node --check` and `git diff --check` passed.
+- Next: inspect every required job for exact SHA `08afe6a8393c1d2728b0c57edcd53da45ed806aa` and use the newly persisted Staging trace to resolve the Bot progression failure. Require green Hosted Smoke and verified automatic DO/D1/lease/alarm closure before PENDING_REVIEW. Production must remain **SKIPPED**; no later task starts.
