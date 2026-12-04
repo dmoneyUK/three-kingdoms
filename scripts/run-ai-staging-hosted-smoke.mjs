@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { parseCloudflareBotRuntimeTimingLine, summarizeBotRuntimeTimings } from "../tests/bot-runtime-timing.mjs";
+import { createCloudflareBotRuntimeTimingCollector, summarizeBotRuntimeTimings } from "../tests/bot-runtime-timing.mjs";
 import {
   captureHostedSmokeRecord,
   createHostedSmokeEvidenceCapture,
@@ -43,8 +43,8 @@ async function main() {
     "--format", "json", "--search", "bot_runtime_timing", "--version-id", deployment.versionId],
   { cwd: root, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
   const events = [];
+  const timingTail = createCloudflareBotRuntimeTimingCollector();
   const smokeCapture = createHostedSmokeEvidenceCapture();
-  let tailLine = "";
   let tailError = "";
   let smokeResult = null;
   let smoke = null;
@@ -53,15 +53,8 @@ async function main() {
   let primaryFailure = null;
   let evidenceWriteFailed = false;
   const readTail = (chunk) => {
-    tailLine += chunk.toString();
-    let newline;
-    while ((newline = tailLine.indexOf("\n")) >= 0) {
-      const line = tailLine.slice(0, newline);
-      tailLine = tailLine.slice(newline + 1);
-      events.push(...parseCloudflareBotRuntimeTimingLine(line));
-      if (events.length > 2_000) events.splice(0, events.length - 2_000);
-    }
-    if (tailLine.length > 1_000_000) tailLine = "";
+    events.push(...timingTail.push(chunk));
+    if (events.length > 2_000) events.splice(0, events.length - 2_000);
   };
   tail.stdout.on("data", readTail);
   tail.stderr.on("data", (chunk) => { tailError = `${tailError}${chunk}`.slice(-4_000); });
@@ -125,14 +118,15 @@ async function main() {
     if (smokeTimeout) clearTimeout(smokeTimeout);
     await stopChild(smoke);
     await stopChild(tail);
-    if (tailLine.trim()) events.push(...parseCloudflareBotRuntimeTimingLine(tailLine));
     const timings = summarizeBotRuntimeTimings(events);
-    const evidence = createStagingHostedSmokeEvidence({ sourceSha, deployment, capture: smokeCapture, timings });
+    const tailCapture = timingTail.snapshot();
+    const evidence = createStagingHostedSmokeEvidence({ sourceSha, deployment, capture: smokeCapture, timings, tailCapture });
     await mkdir(evidenceDir, { recursive: true });
     try {
       await writeFile(timingPath, `${JSON.stringify(evidence, null, 2)}\n`);
       console.log(`Sanitized Staging timing and smoke evidence (pass/failure): ${timingPath}`);
       console.log(`Hero selection wall timing: ${JSON.stringify(timings.heroChoiceCreateToCanonicalWrite)}; Worker version=${deployment.versionId}`);
+      console.log(`Sanitized Wrangler tail record counts: ${JSON.stringify(tailCapture)}`);
     } catch {
       evidenceWriteFailed = true;
       console.error("Could not persist the sanitized Staging smoke evidence artifact.");

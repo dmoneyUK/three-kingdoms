@@ -113,7 +113,8 @@ export function captureHostedSmokeRecord(capture, line) {
   return capture;
 }
 
-export function createStagingHostedSmokeEvidence({ sourceSha, deployment, capture, timings }) {
+export function createStagingHostedSmokeEvidence({ sourceSha, deployment, capture, timings, tailCapture }) {
+  const safeTailCapture = safeObject(tailCapture, ["completeRecordCount", "incompleteRecord", "oversizedRecordCount"]);
   return {
     sourceSha,
     workerName: deployment.workerName,
@@ -123,6 +124,7 @@ export function createStagingHostedSmokeEvidence({ sourceSha, deployment, captur
     failure: capture.failure,
     closureEvidence: capture.closureEvidence,
     timings,
+    tailCapture: safeTailCapture,
     measurement: "Sanitized Worker/D1/Queue wall milliseconds; not CPU.",
   };
 }

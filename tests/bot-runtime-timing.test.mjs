@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseBotRuntimeTimingLines, parseCloudflareBotRuntimeTimingLine, summarizeBotRuntimeTimings } from "./bot-runtime-timing.mjs";
+import { createCloudflareBotRuntimeTimingCollector, parseBotRuntimeTimingLines, parseCloudflareBotRuntimeTimingLine,
+  summarizeBotRuntimeTimings } from "./bot-runtime-timing.mjs";
 
 const firstDecision = "d713f8a3-55c2-4b45-8f89-8095bd1557c2";
 const secondDecision = "ebf24bf4-652e-4ded-8fb7-8f7f7c5547e1";
@@ -57,4 +58,31 @@ test("J07 Cloudflare tail extraction keeps only bounded timing fields", () => {
   assert.equal("role" in event, false);
   assert.equal("token" in event, false);
   assert.equal("rawSql" in event, false);
+});
+
+test("J07 captures pretty-printed Wrangler tail records split across stdout chunks", () => {
+  const event = { component: "bot_scheduler", event: "bot_runtime_timing", roomCode: "ABCDE",
+    decisionId: firstDecision, ticketId, stage: "queue_receive", elapsedMs: 0, atMs: 1_800_000_000_000,
+    token: "secret", hand: ["private card"] };
+  const tailRecord = JSON.stringify({ outcome: "ok", exceptions: [], logs: [{ level: "log", message: [JSON.stringify(event)] }] }, null, 4);
+  const collector = createCloudflareBotRuntimeTimingCollector();
+  const chunks = [tailRecord.slice(0, 13), tailRecord.slice(13, 97), tailRecord.slice(97)];
+  const events = chunks.flatMap((chunk) => collector.push(chunk));
+  assert.equal(events.length, 1);
+  assert.equal(events[0].stage, "queue_receive");
+  assert.equal(events[0].decisionId, firstDecision);
+  assert.equal("token" in events[0], false);
+  assert.equal("hand" in events[0], false);
+  assert.deepEqual(collector.snapshot(), { completeRecordCount: 1, incompleteRecord: false, oversizedRecordCount: 0 });
+});
+
+test("J07 bounds buffered Wrangler tail records and resumes at the next JSON object", () => {
+  const collector = createCloudflareBotRuntimeTimingCollector();
+  const oversized = JSON.stringify({ padding: "x".repeat(1_000_001), nested: { value: 1 } });
+  const valid = JSON.stringify({ outcome: "ok", logs: [{ message: [JSON.stringify({ component: "bot_scheduler",
+    event: "bot_runtime_timing", roomCode: "ABCDE", decisionId: firstDecision, stage: "claim", elapsedMs: 1 })] }] });
+  const events = collector.push(`${oversized}${valid}`);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].stage, "claim");
+  assert.deepEqual(collector.snapshot(), { completeRecordCount: 1, incompleteRecord: false, oversizedRecordCount: 1 });
 });

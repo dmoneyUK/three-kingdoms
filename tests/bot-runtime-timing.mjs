@@ -1,4 +1,5 @@
 const TIMING_EVENT_NAME = "bot_runtime_timing";
+const MAX_TAIL_JSON_RECORD_CHARACTERS = 1_000_000;
 const ALLOWED_STAGES = new Set([
   "work_schedule", "alarm_entry", "alarm_retry_entry", "queue_send_start", "queue_send_end", "queue_send_failed",
   "queue_receive", "claim", "dispatch_start", "dispatch_end", "hero_auth", "hero_auth_nested", "hero_auth_cache",
@@ -61,6 +62,63 @@ export function parseCloudflareBotRuntimeTimingLine(line) {
   } catch {
     return [];
   }
+}
+
+/** Collect Wrangler's pretty-printed JSON records across arbitrary stdout chunks. */
+export function createCloudflareBotRuntimeTimingCollector() {
+  let record = "";
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let discardingOversizedRecord = false;
+  let completeRecordCount = 0;
+  let oversizedRecordCount = 0;
+
+  return {
+    push(chunk) {
+      const events = [];
+      for (const character of String(chunk)) {
+        if (depth === 0) {
+          if (character !== "{") continue;
+          record = character;
+          depth = 1;
+          inString = false;
+          escaped = false;
+          continue;
+        }
+
+        if (!discardingOversizedRecord) record += character;
+        if (inString) {
+          if (escaped) escaped = false;
+          else if (character === "\\") escaped = true;
+          else if (character === "\"") inString = false;
+        } else if (character === "\"") inString = true;
+        else if (character === "{") depth += 1;
+        else if (character === "}") depth -= 1;
+
+        if (!discardingOversizedRecord && record.length > MAX_TAIL_JSON_RECORD_CHARACTERS) {
+          oversizedRecordCount += 1;
+          discardingOversizedRecord = true;
+          record = "";
+        }
+        if (depth === 0) {
+          if (discardingOversizedRecord) {
+            discardingOversizedRecord = false;
+          } else {
+            completeRecordCount += 1;
+            events.push(...parseCloudflareBotRuntimeTimingLine(record));
+          }
+          record = "";
+          inString = false;
+          escaped = false;
+        }
+      }
+      return events;
+    },
+    snapshot() {
+      return { completeRecordCount, incompleteRecord: depth > 0, oversizedRecordCount };
+    },
+  };
 }
 
 /** Summarize only the server allowlist; these are wall durations, never CPU. */

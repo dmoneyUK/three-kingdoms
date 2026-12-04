@@ -27,7 +27,8 @@ test("J07 preserves a bounded typed runtime failure and exact cleanup response",
     claimedWorkCount: null, leaseActive: null, alarmCleared: null, token: "secret",
   } }));
 
-  const evidence = createStagingHostedSmokeEvidence({ sourceSha, deployment, capture, timings: { eventCount: 5 } });
+  const evidence = createStagingHostedSmokeEvidence({ sourceSha, deployment, capture, timings: { eventCount: 5 },
+    tailCapture: { completeRecordCount: 4, incompleteRecord: false, oversizedRecordCount: 0, token: "secret" } });
   assert.equal(evidence.roomId, roomId);
   assert.equal(evidence.failure.code, "eligible_bot_past_due");
   assert.equal(evidence.failure.trace.elapsedMs, 94_308);
@@ -36,6 +37,7 @@ test("J07 preserves a bounded typed runtime failure and exact cleanup response",
   assert.equal(evidence.closureEvidence.httpStatus, 0);
   assert.equal(evidence.closureEvidence.transportTimedOut, true);
   assert.equal(evidence.closureEvidence.closure, "unverified");
+  assert.deepEqual(evidence.tailCapture, { completeRecordCount: 4, incompleteRecord: false, oversizedRecordCount: 0 });
   const serialized = JSON.stringify(evidence);
   assert.equal(serialized.includes("secret"), false);
   assert.equal(serialized.includes("hidden card"), false);
