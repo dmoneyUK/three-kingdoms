@@ -1,36 +1,39 @@
-# Smart Bot Player — Coding Agent Handover
+# Smart Bot Player — Current Handover
 
 Branch: `feature/smart-bot-player`
 Design: **AIP-D83 / D82** (`20d0f039e4fba8353a2686d450765eceaa87eca4`)
-Task: **AIP-TEST-LIFECYCLE-01 + Hero latency correction — IN_PROGRESS**
+Task: **AIP-TEST-LIFECYCLE-01 + Hero latency correction — PENDING_REVIEW**
 
-## Delivery state
+## Delivery
 
-- Initial complete source submission: `01852e86d44076e1b4809c28a90681ed019511c4`. Exact-SHA Actions [47343781631](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47343781631): Lint/Fast, API and Browser passed; isolated Staging build/deploy/health passed; Hosted Smoke failed; Production `deploy` skipped.
-- Repair 1/4: `08afe6a8393c1d2728b0c57edcd53da45ed806aa`, Actions [47349694017](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47349694017). Lint/Build passed; Fast failed only L13 because its exact cleanup assertion omitted the new `httpStatus:503` and `transportTimedOut:false` fields (1139/1140 Fast tests passed). API and Browser passed. Staging and Production were `skipped`. **Three repairs remained after this SHA**.
-- Repair 2/4: `b8888a2e80a40d478ac2e7946b7ae4473b076031`, Actions [47350445507](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47350445507): Lint/Fast, API and Browser passed; Staging smoke/progression and automatic closure passed, but the timing tail captured 0 events; Production `deploy` was `skipped`. Focused L13 harness tests passed 2/2. **Two repairs remained at this failure**.
-- Staging version: `f6fc2b81-5cdb-453d-b3ea-8ca3fc66de75`, exact source `b8888a2e80a40d478ac2e7946b7ae4473b076031`; smoke room `67980afb-e687-4417-8b3a-f3fdca8d6527`. The real smoke completed four Hero choices, epoch 1→2 handoff, successor proof and 15 observed revisions; it closed at 120.031s. Closure HTTP 200, `runtimeIdle=true`, pending/claimed work 0, lease inactive, alarm cleared. This was a successful progression/closure run but the required stage-timing gate failed.
-- Actual Staging wall timing: setup/start **13,456 ms**, start request **2,959 ms**, first play **41,880 ms**, first handoff **75,367 ms**, successor proof **84,044 ms**. Observer request n=74: P50/P95/P99/Max **1,182/1,282/1,439/1,439 ms**. No Staging per-Hero or Worker/D1/Queue stage distribution was captured (`eventCount=0`), so those remain unavailable; none of these wall measurements are CPU.
-- Repair 3/4: `da7bb8ed5c239fe5a3d9ded9394f09d0091c1ec5`, exact-SHA Actions [47354528590](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47354528590): Lint/Fast, API and Browser passed; Staging failed; Production was `skipped`. It switched bounded timing records to `console.log`. Focused diagnostics tests passed **11/11**; targeted ESLint and diff check passed. **One repair remains**.
-- Repair 3 Staging failure: exact Worker version `0e818405-1876-48cd-abc6-a969be9a73c6`, room `8176c125-7fad-4b13-93a1-875851e48556`. Hosted Smoke failed at **28.065s** in `heroes`: durable runtime was `issued` with a due ticket, but no matching `bot_work` existed, age since last progress **10.022s**; fail-fast and automatic closure both succeeded (HTTP 200, runtime idle, zero pending/claimed, lease inactive, alarm cleared). The observed stall is before D1 work creation; its Queue/transport cause remains unproven. Setup/start **16,579 ms**, start request **3,798 ms**; observer n=7 P50/P95/P99/Max **1,417/1,463/1,463/1,463 ms**; no first play/handoff occurred.
-- The same run again captured zero timing events. Inspection of the installed Wrangler CLI shows `--format json` writes each tail record as indented multi-line JSON; the prior collector parsed each newline as a whole record. Repair 4 bounds and parses complete JSON objects across chunks, and records sanitized tail record/incomplete/oversize counts to distinguish absent events from parse loss.
-- Repair 4/4: `c5380d0edcd29f28bff350ce0d62e13da8180458`, exact-SHA Actions [47358379674](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47358379674): Lint/Fast, API and Browser passed; isolated Staging build/deploy/health/Smoke is in progress; Production `deploy` is `skipped`. It parses Wrangler's bounded, pretty-printed JSON records across stdout chunks and persists only sanitized tail record counters. Focused timing/evidence tests passed **9/9**; targeted ESLint, Node syntax checks and diff check passed. **Four repairs used; zero remain in this round**.
+- Final source SHA: `c5380d0edcd29f28bff350ce0d62e13da8180458`.
+- Exact-SHA [GitHub Actions run 47358379674](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47358379674): Lint/Fast, API, Browser, isolated Staging build/deploy/health and Hosted Smoke all passed. Production deploy was **SKIPPED**.
+- Staging Worker version `996fb56d-94f7-43b1-9a6a-db54a45dcc83`; isolated smoke room `a02c324f-947a-4a8c-8eb5-5302bfe3bde1`. Four real Bots, private isolation passed, 16 revisions, two playing epochs, handoff and five successor revisions. This is the bounded smoke, not a full game.
+- Automatic room closure verified: HTTP 200, no transport timeout, runtime idle, zero pending/claimed work, inactive lease, alarm cleared.
+- Repairs: **4/4 used**. No repair budget remains. D81 late-writer SQL/database fences were retained.
 
-## Verified work and evidence
+## Validation and measured latency
 
-- D81 T16/T17 late-writer fences remain unchanged. No game rules, normal pacing, Worker scheduler, Queue, Durable Object, migration, binding or production path changed in D83.
-- Deterministic server-owned four-Bot Hosted fixture, fixed 1,000 ms Hero delay, privacy-safe wall-time stage events and narrow same-room nested identity reuse are in the initial source commit.
-- Local J01–J07/P01–P06 evidence from the initial source: focused **78/78**, actual Worker/D1/DO/Queue runtime **36/36**, unchanged Card Scenarios **33/33**, Test Mode API **3/3**, targeted lint/build/diff passed. The current correction reran the real local Worker/D1/DO/Queue D83 smoke twice: **25.505s / 25.434s**, both 15 revisions with real handoff/successor proof and verified HTTP-200 automatic closure, runtime idle, zero work/lease. Start-to-play **4.390s / 4.373s**, handoff **10.602s / 12.466s**, successor proof **11.695s / 13.551s**.
-- Local Hero selection measurements from the latest two runs (Worker/D1/Queue wall ms, not CPU): exactly **1,000 ms** intentional delay; create-to-canonical write P50/P95/P99/Max **1,040/1,057/1,057/1,057**. Route reads **2/2/2/2**, canonical write **1/2/2/2**, dispatch **24/28/31/31**, beginMatch **3/6/6/6**, next schedule **1/2/10/10**, D1 claim **2/4/4/4**, Queue send **3/5/6/6**, send-to-receive wait **2/3/3/3**, alarm lateness **3/4/4/4**. Cached nested identity **0/0/0/0 ms**, zero extra identity reads. These are local wall times, not Staging/CPU evidence.
+- J01–J07 and P01–P06 focused tests: **78/78**; actual Worker/D1/DO/Queue runtime tests **36/36**; Card Scenarios **33/33**; Test Mode API **3/3**. After the final bounded tail-parser correction, timing/evidence tests **9/9**, targeted ESLint, script syntax checks and `git diff --check` passed.
+- Two local real Worker/D1/DO/Queue fixed-fixture runs passed: **25.505s** and **25.434s**, each with 15 revisions, genuine handoff/successor proof and verified automatic closure. Intentional Hero delay was exactly **1,000 ms** in both runs.
+- Staging Hero choice create-to-canonical-write, n=4: P50/P95/P99/Max **5,186/5,486/5,486/5,486 ms**. The separately measured start-to-first-play interval was **28,099 ms**, versus prior D82 runs of **35,171 / 43,360 / 41,424 ms**.
+- Per-Hero stages, Staging wall time in ms (n=4 unless specified):
 
-## Staging failure and room containment
+  | Stage | P50 | P95 | P99 | Max | Notes |
+  |---|---:|---:|---:|---:|---|
+  | Bot dispatch | 2,160 | 2,671 | 2,671 | 2,671 | |
+  | Hero route reads | 281 | 308 | 308 | 308 | 2 reads per selection |
+  | Canonical write | 136 | 140 | 140 | 140 | |
+  | Nested auth cache | 0 | 0 | 0 | 0 | No extra identity reads |
+  | Queue send | 201 | 210 | 210 | 210 | n=3 correlated samples |
+  | Queue transport wait | 593 | 885 | 885 | 885 | n=3; one initial schedule lacked Hero correlation |
+  | Observer requests | 835 | 885 | 1,031 | 1,031 | n=71 |
 
-- Hosted Smoke failed at **94.3s** after a genuine first turn handoff. At failure: room still `playing` in `draw`, public epoch 2, 11 revisions, successor play not observed; an eligible Bot had matching `pending` work due about 11.1s earlier, runtime `running`/durable with no `lastError`. This establishes a real missed progression checkpoint, but not its cause.
-- Hosted observer request wall time: **1,150/1,277/1,456/1,456 ms** P50/P95/P99/Max (58 samples); start request **2,740 ms**; setup/start **12,719 ms**; first play **47,311 ms**; first handoff **81,828 ms**. The deployed failure artifact lacked the Worker/D1/Queue per-stage timing summary, so that Staging breakdown is **unavailable**, not inferred as CPU or database latency.
-- Smoke cleanup initially returned `unverified`. A bounded, read-only query against the generated AI Staging binding (`three-kingdoms-ai-staging-db`, ID `62616495-59ea-4a9c-b669-2d3267a83cab`) later confirmed this exact room `finished`, one lifecycle-stop audit marker, 8 `consumed` + 1 `stale` work rows, no pending/claimed work, scheduler lease `0`. Query reported 0 rows written. This does **not** independently expose the DO alarm bit; no claim is made that the original HTTP cleanup response verified `runtimeIdle/alarmCleared`.
+- Additional Staging stage distributions (wall ms): claim n=11 **78/175/175/175**; dispatch-end n=10 **3,391/3,901/3,901/3,901**; next-schedule n=10 **400/416/416/416**; queue-send-end n=11 **196/411/411/411**. Tail contained 103 timing events; 25 complete records, no incomplete or oversized records.
+- These are elapsed wall-time measurements across Worker, D1 and Queue waits, **not Worker CPU**. CPU limit attribution and Cloudflare account resource certification remain **UNVERIFIED**.
 
-## Current repair and next action
+## Residual risk and reviewer handoff
 
-- Repair 1 preserves the allowlisted timing summary on pass/failure, emits a bounded typed observer failure trace, records exact cleanup HTTP/timeout status, and stores only sanitized room/phase/timing/closure data. Fixed 180/210-second bounds and cleanup behavior are unchanged.
-- Focused evidence before repair 1 push: hosted-evidence + timing tests **7/7**; runtime **36/36**; two-run normal-paced smoke **1/1 test (both rooms passed)**; targeted ESLint, `node --check` and diff check passed. Repair 2's lifecycle harness tests pass **2/2**, targeted ESLint and diff check pass.
-- Next: inspect every required job for exact SHA `c5380d0edcd29f28bff350ce0d62e13da8180458`. If Staging fails, use its now-captured Queue/DO/D1 stages to classify the `issued`-without-work stall. All four current-round repairs are used; if a required gate remains failed after this exact-SHA run, follow AUTO-9 Manager escalation without weakening thresholds. D83 PENDING_REVIEW remains blocked until four measured 1,000 ms Hero selections and verified automatic closure pass. Production must remain **SKIPPED**; no later task starts.
+- Repair 3 previously observed a due `issued` runtime ticket without matching `bot_work`; its cause remains unproven. The final exact-SHA Staging run passed progression and closure, but does not explain that earlier intermittent stall. Review the captured evidence and decide whether additional targeted follow-up is needed.
+- No production deployment, migration, normal game rule, scheduler, Queue/DO architecture or smoke timeout change was made in this task.
+- **Next action:** independent Manager/Reviewer review of D83/D82 implementation and evidence. Do not mark ACCEPTED or start another task before review.
