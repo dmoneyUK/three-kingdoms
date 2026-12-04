@@ -1,7 +1,7 @@
 # INT-FND-01 Integration Handover
 
 日期：2026-12-04
-状态：**Owner 已批准 Push，Game Product Planner 已释放 PR-push gate；准备推送并创建 PR，尚未验收或部署。**
+状态：**PR #3 已创建；PR head `04a2b272878de1b5ff07a16e6d43aecdb23f8b44` 的 GitHub Actions attempt 2 全部通过。等待 Game Product Planner 独立源码审核；未合并、未部署。**
 
 ## 任务与源码基线
 
@@ -10,6 +10,7 @@
 - 固定源码基线：Main `16f336f7d8080589ea3ebabc302607792df3580e`。已核对相对 `67d6942d10b882f6a9b1debfd42ee8e689dfe838` 仅增加根目录 `INTEGRATION_PLAN.md`，符合 §5 pin 条件。
 - 实现提交：`02dddc7b273248f14f554c063cf7a5f7d86fff49`（`feat: prepare WTK release foundation`）。本提交只含下列五个 §5 允许路径。
 - 前序 handover 提交：`bfc8ab8eb1ef02ea94506b91e224bbafe34b26c5`（`docs: record INT-FND-01 handover`）。
+- PR 提交：`04a2b272878de1b5ff07a16e6d43aecdb23f8b44`（`docs: record INT-FND-01 push authorization`）；该 SHA 是已验证的 PR head，job checkout 使用 PR merge SHA `c92d7751255c3417c0b5ed2c9cb4cd4c3d209381`。
 - 远程分支快照（2026-12-04，本次只读 `git ls-remote`）：Main `16f336f7d8080589ea3ebabc302607792df3580e`；AI `feature/smart-bot-player` `6b5d552d75c6ff108ee617148f122fa9e1517225`；UX3 `ux3` `7adf1507411f05f4994ead0318a7e379e17b29b2`；UX2 `ux-v2` `f8dbda6f90f33d9ca1b4421a1884447aa2e06c3f`。
 - AI 当前文档为 AIP-D87，`AI_PLAYER_HANDOVER.md` 记录 Owner 已授权 `AIP-PLAY-06B — Huang Yueying, HY01–HY03` 并标为 `IN_PROGRESS`。Integration Agent 未修改 AI 分支、设计、工作流或 handover。
 - UX3 当前远程 SHA 含 `UX3-DRAW-JOURNEY-01` 功能和 Browser 调试提交；但该分支 `UX3_HANDOVER.md` 仍记录上一项 Lord Badge 工作、要求停止等待 Manager Review，并称 Draw Journey 尚未启动。该 handover 与当前分支内容不一致，需 UX3 Manager 核实；Integration Agent 未修改 UX3 分支、设计、工作流或 handover。
@@ -21,7 +22,15 @@
 - 推送前只读确认：远程 `main` 仍为 pin SHA `16f336f7d8080589ea3ebabc302607792df3580e`；远程 `integration/foundation` 尚不存在；同 head/base 的 PR 不存在。
 - `.github/workflows/deploy.yml` 的 push/PR 分支匹配器是精确列表 `[main, integration]`；直接 push `integration/foundation` 不会触发它。PR 以 `main` 为 base 会触发该验证 workflow，但当前文件只有 Lint/Fast、API、Browser smoke、Release Contract tests 和 provenance jobs，没有部署或远程迁移 job。
 - `.github/workflows/wtk-release.yml` 和 `.github/workflows/ux-browser-diagnostics.yml` 都只响应 `workflow_dispatch`。本次不会 dispatch。三个当前分支 workflow 均未发现 Cloudflare credentials、Cloudflare deploy action 或远程 D1 migration 命令；触发检查已覆盖整个 `.github/workflows/` 目录。
-- 推送前 HEAD 为 `bfc8ab8eb1ef02ea94506b91e224bbafe34b26c5`，变更路径符合 INT-FND-01 allowlist；随后仅需新增本 handover 授权记录提交，再推送该本地分支。
+- 推送已完成：远程 `integration/foundation` 指向 `04a2b272878de1b5ff07a16e6d43aecdb23f8b44`。PR [#3](https://github.com/dmoneyUK/three-kingdoms/pull/3) 面向 `main`，base SHA `16f336f7d8080589ea3ebabc302607792df3580e`。PR 保持 OPEN、未合并，尚无 review decision。
+- GitHub Actions [Run 47441694859](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47441694859)，PR head SHA `04a2b272878de1b5ff07a16e6d43aecdb23f8b44`：attempt 1 的 API job 失败，见下方排查；attempt 2 全部完成且 workflow conclusion 为 `success`。CI 页显示 workflow 名 `Deploy to Cloudflare`，但该 PR 实际 job 列表为以下五项，无 deploy/migration job。
+  - `Lint and fast tests`（job `145423397525`）：`npm run lint`、Build、Fast **282/282 通过**。
+  - `API tests`（job `145423394489`）：Build 通过，两个 shard 共 **297/297 通过**（169 + 128）。
+  - `Browser startup and room smoke (1 test)`（job `145423396750`）：Build 和 1 项 smoke 通过。
+  - `Release contract tests`（job `145423443918`）：**39/39 通过**。
+  - `Release provenance`（job `145424476864`）：成功生成并上传准确源码 metadata artifact。
+- API attempt 1：shard 2 为 128/128；shard 1 为 45/169，随后 124 个用例在 `tests/api/harness.mjs:191` 的 `seedPlayingGame` 遇到 `TypeError: fetch failed`，Wrangler 同时输出一条没有详情的 `[ERROR]`。这些是本地测试 Worker 请求失败，没有失败的任务范围断言。按授权对失败 workflow jobs 做了一次 rerun；attempt 2 两个 API shard 均通过。无源码或测试修复，repair budget 使用 1 次（剩余 3 次）。
+- attempt 2 的 `npm ci` 报告 36 项既有 dependency audit vulnerabilities（1 low、16 moderate、17 high、2 critical）；Build 有 >500 kB chunk 警告，Lint 有既有 React Hook warnings；均未使 job 失败，package lock 与这些游戏文件均未改动。本任务不扩展到依赖或游戏代码修复。
 
 ## 修改文件
 
@@ -39,7 +48,7 @@
 - PyYAML 离线解析 `.github/workflows/deploy.yml` 和 `.github/workflows/wtk-release.yml`，并校验触发分支、job 集合和 `workflow_dispatch`：通过。环境中未安装 `actionlint`，因此没有声称通过 actionlint / GitHub Actions schema 验证。
 - `git diff --check`：通过（提交前 staged diff）。
 - 静态合同测试确认两个新增/变更 workflow 不含 Cloudflare token/account secret、Cloudflare Action、Wrangler deploy 或 remote migration 命令。
-- 初始离线验证阶段未运行整套 npm build / Fast / API / Browser，未运行 GitHub Actions，也未访问 Cloudflare、读取凭证或操作数据库。当前授权后将通过 PR 执行 GitHub Actions；完整 CI 结果待记录。
+- 初始离线验证阶段未运行整套 npm build / Fast / API / Browser；随后 PR Actions 已完成上列完整 CI。没有 dispatch、merge、deploy、访问 Cloudflare、读取凭证或操作数据库。
 
 ## 排查结果与剩余问题
 
@@ -52,5 +61,5 @@
 
 ## 等待事项与授权边界
 
-- 当前执行点：将按已释放 gate 推送 `integration/foundation`、创建面向 `main` 的 PR 并检查完整 PR CI。CI 及准确 PR/Actions 信息完成后更新本文件，再停止等待 Game Product Planner 独立源码审核；不得自行验收或合并。
+- 当前停止点：等待 Game Product Planner 从 GitHub 独立审核 PR #3 的源码与通过证据。Agent 不自行验收，不合并、不部署，也不进入 FND-02。
 - GitHub Environment / branch protection 配置、Cloudflare 读回及任何 Cloudflare 操作仍未授权；本 handover 不构成这些授权。
