@@ -3,7 +3,7 @@
 Branch: `feature/smart-bot-player`
 
 Design authority: **AIP-D86** (`4f46ad9dec655b802a3eef8edb88171a563b17a3`)
-Current unit: **AIP-HERO-FASTPATH-01 — D86 round 3 IN_PROGRESS**. Do not self-accept.
+Current unit: **AIP-HERO-FASTPATH-01 — D86 round 3 PENDING_REVIEW**. Do not self-accept.
 
 ## Resume point
 
@@ -22,10 +22,12 @@ D84 exact source `3d33c5d32340907d6ff2486e1c75270e912f7623` passed [Actions #473
 - `worker/index.ts` adds fault boundaries only behind local `WTK_TEST_CAPABILITIES`; timing evidence carries the same-origin `postSetupStartToPlayingMs`. At D85 delivery, Staging Hosted ran twice sequentially with separate room-filtered artifacts; D86 corrects this to one run per material delivery.
 - Before the atomic change, local fault injection reproduced the split-write window: after increment but before marker, `actions_reserved=1`, pending `budget_reserved=0`, `attempts=0`. This proves the source window only; it does not attribute a past Staging incident to it.
 
-## D86 implementation
+## D86 delivery — PENDING_REVIEW
 
-- This submission collapses the two sequential Staging Hosted invocations to one, removes the run-number environment selector and restores `bot-runtime-timing-summary.json`. It preserves exact-SHA deployment binding, all deploy prerequisites, the 180/210-second smoke and closure bounds, exact room filtering, sanitized failure evidence, `postSetupStartToPlayingMs`, and the Production skip.
-- Round 3 initial submission is based on fetched D86 design commit `4f46ad9`; no runtime code or gameplay behavior changed. Focused workflow/evidence/timing/deployment tests passed (18/18), targeted ESLint passed, the smoke script syntax check passed, and `git diff --check` passed.
+- Source `4aa7774b754239a01778b945c992278d1567e524` (based on D86 design `4f46ad9`) removes the second Hosted Staging invocation and run-number selector, restores the stable room-scoped `bot-runtime-timing-summary.json`, and adds the workflow regression. Runtime/gameplay code, D85 fences, smoke/closure bounds, exact-room filter, sanitized evidence, timing metric and Production predicate are unchanged.
+- Exact-SHA [Actions #47428900580](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47428900580), run 1791: Lint/Fast, API, Browser and isolated AI Staging deploy/verification all **GREEN**. Production `deploy` **SKIPPED**. Staging safety/config checks, D1 migration check, dry-run, deployment, health and build evidence passed. One and only one Hosted headless four-Bot invocation ran.
+- Staging Worker version `3b98b10c-fdb0-4541-9273-140ca219fabe`, deploy tag `aip-staging-47428900580-1-4aa7774b754239a01778b945c992278d1567e524`, exact source SHA confirmed. Smoke artifact `staging-headless-bot-smoke-evidence` (ID `15893102149`, SHA-256 `da180b4c64adbfba00bc63e017cfeaaeeac9f60f2e0d6ccf51b29d056b350acf`). Room `094e0a46-5a62-4766-a706-5d38d96a7e4c`: four Bot heroes complete, 15 observed revisions, playing epoch 1 → handoff epoch 2 → six successor revisions, private isolation true, Smoke 92,856ms. `postSetupStartToPlayingMs=20,332ms`; all times are wall time, not CPU.
+- Same room auto-closed and read back HTTP 200: `closed`, runtime idle, zero pending/claimed Work, inactive Lease, cleared Alarm. Focused local suite passed 18/18; targeted ESLint, script syntax, and `git diff --check` passed.
 
 ## D85 local evidence
 
@@ -38,5 +40,5 @@ D84 exact source `3d33c5d32340907d6ff2486e1c75270e912f7623` passed [Actions #473
 
 - D85 exact source SHA `dbaa6c84b93836efad065a455c0d6c561fa48b73` passed GitHub Actions [#47413852984](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47413852984), run 1790: Lint/Fast, API, Browser startup smoke, and isolated AI Staging deployment/verification. Production `deploy` was **SKIPPED**. Staging version `0a1e7f32-4489-47e1-9afa-2bb232866712` matches source SHA and deployment tag `aip-staging-47413852984-1-dbaa6c84b93836efad065a455c0d6c561fa48b73`.
 - Both normal-paced Hosted four-Bot runs passed on that Worker. Room `dcd02593-4e49-44d3-a02f-8dc1ceeb5d02`: 15 revisions, first-playing epoch 1, handoff and successor epoch 2, private isolation true, `postSetupStartToPlayingMs=22376`, total 101,842ms. Room `58a0ddf0-3e1d-41df-bf15-821c6c4ddaf0`: 15 revisions, first-playing epoch 1, handoff and successor epoch 2, private isolation true, `postSetupStartToPlayingMs=18639`, total 95,606ms. Each auto-closed with HTTP 200, runtime idle, zero pending/claimed Work, no active lease and cleared alarm. Sanitized evidence artifact: `staging-headless-bot-smoke-evidence` (ID `15882708825`). Hero selection wall-time P50/P95 was 2,849/3,548ms and 2,794/3,443ms respectively; these are not CPU measurements.
-- D86 round 3 initial submission is this scoped source commit; exact-SHA CI and one-room Staging run are pending. Round 3 initial `1/1` used, repairs `0/4` used; preserve cumulative history: rounds 1 and 2 each used initial `1/1` plus repair `1/4`.
+- D86 round 3 initial `1/1` used, repairs `0/4` used (`4/4` available); preserve cumulative history: rounds 1 and 2 each used initial `1/1` plus repair `1/4`. Source delivery is PENDING_REVIEW; this document-only handover update does not trigger CI.
 - No schema/resource change, Production action, full-match test, extra performance investigation or unrelated task has been performed. Resource/CPU certification remains UNVERIFIED.
