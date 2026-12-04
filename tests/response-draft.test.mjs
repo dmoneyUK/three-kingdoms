@@ -15,7 +15,7 @@ import { useResponseDraft } from "../app/interaction/use-response-draft.ts";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const pageSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
 
 function scope(overrides = {}) {
   return {

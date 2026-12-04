@@ -1159,7 +1159,7 @@ test("Dismantle H4 uses event-matched public discard facts; hidden Steal Hand id
 test("public announcement typography is readable and never truncates its verified sentence", () => {
   const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
   const overrides = readFileSync(new URL("../app/sequence-overrides.css", import.meta.url), "utf8");
-  const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
   const choiceStage = readFileSync(new URL("../app/battlefield-choice-stage.tsx", import.meta.url), "utf8");
   const announcement = css.match(/\.public-card-display-journey-copy\{([^}]+)\}/)?.[1] ?? "";
   const text = css.match(/^\.public-card-display-journey-copy>b\{([^}]+)\}/m)?.[1] ?? "";

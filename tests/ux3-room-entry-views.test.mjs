@@ -14,6 +14,7 @@ import { testHandPresetFor } from "../game/test-hand-presets.ts";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const pageSource = read("../app/page.tsx");
+const gameRoomSource = read("../app/components/game/game-room.tsx");
 const brandSource = read("../app/components/room-entry/entry-brand.tsx");
 const waitingSource = read("../app/components/room-entry/waiting-room.tsx");
 const selectionSource = read("../app/components/room-entry/hero-selection.tsx");
@@ -106,8 +107,8 @@ test("G1 leaf views use narrow inputs and preserve direct page compatibility exp
   assert.match(selectionSource, /type HeroSelectionData = Readonly<Omit<Pick<Room,[\s\S]*?myHeroOptions: readonly Hero\[\]/);
   assert.match(pageSource, /<HeroSelectionView room=\{\{[\s\S]*?myHeroOptions: room\.myHeroOptions,[\s\S]*?\}\}/);
   assert.match(pageSource, /<WaitingRoomView room=\{\{[\s\S]*?testHandPreset: room\.testHandPreset,[\s\S]*?\}\}/);
-  assert.doesNotMatch(pageSource, /<HeroSelectionView room=\{room\}|<WaitingRoomView room=\{room\}/);
-  assert.match(pageSource, /<HeroDetailsPreviewView hero=\{infoHero\}/, "GameRoom keeps the existing details-preview composition site");
+  assert.doesNotMatch(gameRoomSource, /<HeroSelectionView room=\{room\}|<WaitingRoomView room=\{room\}/);
+  assert.match(gameRoomSource, /<HeroDetailsPreviewView hero=\{infoHero\}/, "GameRoom keeps the existing details-preview composition site");
   assert.match(waitingSource, /const key = `\$\{room\.code\}:\$\{room\.isTestRoom \? "test" : "normal"\}:\$\{room\.testHandPreset\?\.revision \?\? 0\}`/);
 });
 

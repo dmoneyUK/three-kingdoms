@@ -881,7 +881,7 @@ test("the complete stationary footprint stays on one nominal centre across face 
 test("production stationary callers seed from nominal table-local geometry and retire duplicate centre paths", () => {
   const display = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
   const context = readFileSync(new URL("../app/public-stage-layout-context.tsx", import.meta.url), "utf8");
-  const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
   const geometry = readFileSync(new URL("../app/components/game/zones/zone-view-geometry.ts", import.meta.url), "utf8");
   const discardView = readFileSync(new URL("../app/components/game/zones/discard-transition-view.tsx", import.meta.url), "utf8");
   const handRevealView = readFileSync(new URL("../app/components/game/zones/hand-reveal-transition-view.tsx", import.meta.url), "utf8");

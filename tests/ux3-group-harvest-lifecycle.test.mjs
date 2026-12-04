@@ -395,7 +395,7 @@ test("mounted GameRoom keeps Harvest admission tied to the fresh event and its u
 });
 
 test("lifecycle extraction keeps shared Group pending-proof admission in the existing GameRoom ingress", () => {
-  const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const pageSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
   const groupHookSource = readFileSync(new URL("../app/presentation/lifecycle/use-group-settlement.ts", import.meta.url), "utf8");
   const harvestHookSource = readFileSync(new URL("../app/presentation/lifecycle/use-harvest-settlement.ts", import.meta.url), "utf8");
   assert.match(pageSource, /const pendingGroupSettlementEventIds = useRef\(new Set<string>\(\)\)/);

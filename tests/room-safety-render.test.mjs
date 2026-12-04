@@ -13,7 +13,7 @@ import { normalizeRoomData } from "../game/room-safety.js";
 import { BUILD_SHA } from "../app/build-info.ts";
 
 const card = (id, kind = "Attack") => ({ id, kind, suit: "♠", rank: "A" });
-const gameRoomSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const gameRoomSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
 const gameRoomChoiceViewsSource = readFileSync(new URL("../app/components/game/choices/game-room-choice-views.tsx", import.meta.url), "utf8");
 const gameSystemControlsSource = readFileSync(new URL("../app/components/game/game-system-controls.tsx", import.meta.url), "utf8");
 const heroSelectionSource = readFileSync(new URL("../app/components/room-entry/hero-selection.tsx", import.meta.url), "utf8");
@@ -919,11 +919,11 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.doesNotMatch(html, /private-opponent-card/);
   assert.doesNotMatch(gameRoomSource, /function TableResolutionSequence|player-played-cards|table-played-card/, "the retired centre/settled-card renderer has no production owner");
   assert.doesNotMatch(gameRoomSource, /function PublicEquipmentCardTransition/, "equipment has no duplicate physical-transition renderer");
-  assert.match(gameRoomSource, /from "\.\/components\/game\/zones\/judgement-transition-view"/);
+  assert.match(gameRoomSource, /from "\.\/zones\/judgement-transition-view"/);
   assert.doesNotMatch(gameRoomSource, /function PublicJudgementCardTransition/);
   assert.match(judgementZoneViewSource, /export function PublicJudgementCardTransition/);
-  assert.match(gameRoomSource, /from "\.\/components\/game\/zones\/discard-transition-view"/);
-  assert.match(gameRoomSource, /from "\.\/components\/game\/zones\/hand-reveal-transition-view"/);
+  assert.match(gameRoomSource, /from "\.\/zones\/discard-transition-view"/);
+  assert.match(gameRoomSource, /from "\.\/zones\/hand-reveal-transition-view"/);
   assert.doesNotMatch(gameRoomSource, /function (?:PublicDiscardCardTransition|PublicHandRevealCardTransition)/);
   assert.match(discardZoneViewSource, /export function PublicDiscardCardTransition/);
   assert.match(handRevealZoneViewSource, /export function PublicHandRevealCardTransition/);

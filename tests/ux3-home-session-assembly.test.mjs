@@ -9,6 +9,7 @@ import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const pageSource = read("../app/page.tsx");
+const gameRoomSource = read("../app/components/game/game-room.tsx");
 const hookSource = read("../app/room-session/use-room-entry-session.ts");
 const landingSource = read("../app/components/room-entry/landing-view.tsx");
 
@@ -150,7 +151,7 @@ test("G2 Home composes one session owner and preserves the existing route bounda
   assert.match(home, /<GameRoom room=\{room\} roomSessionStore=\{roomSessionStore\} sessionEpoch=\{sessionView\.epoch\}/);
   assert.match(home, /onAction=\{send\}/);
   assert.match(home, /onRefreshRoom=\{\(\) => fetchRoom\(\{/);
-  assert.match(pageSource, /AutomaticNormalDrawController/);
+  assert.match(gameRoomSource, /AutomaticNormalDrawController/);
   assert.doesNotMatch(hookSource, /AutomaticNormalDrawController/);
   assert.equal((hookSource.match(/new RoomCommandGateway<Room>\(\)/g) ?? []).length, 1);
   assert.equal((hookSource.match(/new RoomSessionStore<Room>\(\)/g) ?? []).length, 1);
@@ -167,7 +168,9 @@ test("G2 Home composes one session owner and preserves the existing route bounda
   assert.match(hookSource, /presenceHeartbeat:\s*60000/);
   assert.match(hookSource, /inactivityCheck:\s*60000/);
   assert.match(hookSource, /durationMs = PUBLIC_NEGATION_COUNTER_READ_MS/);
-  assert.doesNotMatch(pageSource.slice(pageSource.indexOf("const UI_TIMING ="), pageSource.indexOf("const NO_SKILL_EFFECT_SETTLEMENTS")),
+  assert.doesNotMatch(pageSource, /const UI_TIMING\s*=/,
+    "the route no longer owns GameRoom timing constants");
+  assert.doesNotMatch(gameRoomSource.slice(gameRoomSource.indexOf("const UI_TIMING ="), gameRoomSource.indexOf("const NO_SKILL_EFFECT_SETTLEMENTS")),
     /\b(?:roomPoll|activeGamePoll|activePoll|hiddenPoll|presenceHeartbeat|inactivityCheck)\s*:/,
     "only Home network cadence leaves the shared GameRoom timing object");
   assert.match(landingSource, /name\.trim\(\)\.length < 2/);

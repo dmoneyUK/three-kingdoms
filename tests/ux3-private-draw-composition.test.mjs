@@ -388,7 +388,7 @@ test("an observed private arrival remains a PACE obligation until its hold retir
 });
 
 test("GameRoom retains cross-domain private Hand, PACE and Steal ownership around the extracted view", () => {
-  const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
   assert.match(page, /const privateHandEvents = useMemo\(\(\) => privateHandTimelineEvents\(room\.timeline\)\.filter\(\(event\) => !privateStealTransferId \|\| event\.id !== privateStealTransferId\)/,
     "Steal taker exclusion remains in GameRoom before the private arrival adapter");
   assert.match(page, /const result = updatePrivateHand\(previousHandBaseline, room\.meId, room\.myHand, privateHandEvents/);

@@ -59,7 +59,7 @@ jobs:
       - name: Install dependencies
         id: install
         run: npm ci
-      - name: Lint app/page.tsx with full rules
+      - name: Lint app/components/game/game-room.tsx with full rules
         id: lint-page
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
@@ -75,7 +75,7 @@ jobs:
               cat "$cgroup_file"
             fi
           done
-          /usr/bin/time -v ./node_modules/.bin/eslint app/page.tsx --ignore-pattern dist --ignore-pattern .next
+          /usr/bin/time -v ./node_modules/.bin/eslint app/components/game/game-room.tsx --ignore-pattern dist --ignore-pattern .next
         env:
           NODE_OPTIONS: --max-old-space-size=8192
       - name: Lint all other files with full rules
@@ -94,7 +94,7 @@ jobs:
               cat "$cgroup_file"
             fi
           done
-          /usr/bin/time -v npm run lint -- --ignore-pattern 'app/page.tsx'
+          /usr/bin/time -v npm run lint -- --ignore-pattern 'app/components/game/game-room.tsx'
         env:
           NODE_OPTIONS: --max-old-space-size=8192
       - name: Build

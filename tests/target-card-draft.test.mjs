@@ -17,8 +17,7 @@ import { useTargetCardDraft } from "../app/interaction/use-target-card-draft.ts"
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
-const gameRoomSource = pageSource.slice(pageSource.indexOf("export function GameRoom("));
+const gameRoomSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
 const targetCardPickerSource = readFileSync(new URL("../app/components/game/choices/target-card-picker.tsx", import.meta.url), "utf8");
 const gameRoomChoiceViewsSource = readFileSync(new URL("../app/components/game/choices/game-room-choice-views.tsx", import.meta.url), "utf8");
 const hookSource = readFileSync(new URL("../app/interaction/use-target-card-draft.ts", import.meta.url), "utf8");

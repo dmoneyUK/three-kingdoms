@@ -531,7 +531,7 @@ test("mounted Serpent Spear reconciliation consumes both exact physical cards fr
 
 test("queue module stays a leaf and the only GameRoom ingress keeps the original fresh filter and dependencies", () => {
   const moduleSource = readFileSync(new URL("../app/presentation/lifecycle/use-public-event-queue.ts", import.meta.url), "utf8");
-  const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const pageSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(moduleSource, /from ["'][^"']*page(?:\.tsx)?["']/);
   assert.match(moduleSource, /Pick<Room,[\s\S]*?"pendingTargetCard"[\s\S]*?"players"[\s\S]*?"timeline"/,
     "the only Room-shaped helper input is narrowed to the named pending fields, players and timeline");

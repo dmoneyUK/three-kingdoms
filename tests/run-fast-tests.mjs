@@ -56,6 +56,7 @@ const fastTests = [
   "tests/target-card-draft.test.mjs",
   "tests/target-card-picker.test.mjs",
   "tests/ux3-game-room-choice-views.test.mjs",
+  "tests/ux3-game-room-composition.test.mjs",
   "tests/opponent-public-inspector.test.mjs",
   "tests/ux3-local-details-controller.test.mjs",
   "tests/shared-response-window.test.mjs",

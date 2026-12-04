@@ -25,8 +25,7 @@ import { useResponseDraft } from "../app/interaction/use-response-draft.ts";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
-const gameRoomSource = pageSource.slice(pageSource.indexOf("export function GameRoom("));
+const gameRoomSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
 const hookSource = readFileSync(new URL("../app/interaction/use-ordinary-play-draft.ts", import.meta.url), "utf8");
 const responseDraftSource = readFileSync(new URL("../app/interaction/use-response-draft.ts", import.meta.url), "utf8");
 

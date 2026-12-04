@@ -6,7 +6,7 @@ import TestRenderer, { act } from "react-test-renderer";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TargetCardPicker } from "../app/components/game/choices/target-card-picker.tsx";
 
-const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const gameRoomSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
 const pickerSource = readFileSync(new URL("../app/components/game/choices/target-card-picker.tsx", import.meta.url), "utf8");
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -39,9 +39,9 @@ function pickerProps(overrides = {}) {
 }
 
 test("GameRoom wires the extracted picker and retires its old presentation definitions", () => {
-  assert.match(pageSource, /from "\.\/components\/game\/choices\/target-card-picker"/);
-  assert.match(pageSource, /<TargetCardPicker\b/);
-  assert.doesNotMatch(pageSource, /function (?:TargetCardPicker|TriggerTargetCardPool|RetaliationCardPool|publicTargetCardPoolZones)\s*\(/);
+  assert.match(gameRoomSource, /from "\.\/choices\/target-card-picker"/);
+  assert.match(gameRoomSource, /<TargetCardPicker\b/);
+  assert.doesNotMatch(gameRoomSource, /function (?:TargetCardPicker|TriggerTargetCardPool|RetaliationCardPool|publicTargetCardPoolZones)\s*\(/);
   assert.match(pickerSource, /export function TargetCardPicker\s*\(/);
   assert.match(pickerSource, /function TriggerTargetCardPool\s*\(/);
   assert.match(pickerSource, /function RetaliationCardPool\s*\(/);

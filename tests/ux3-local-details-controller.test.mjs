@@ -20,7 +20,7 @@ import {
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const pageSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
 const controllerSource = readFileSync(new URL("../app/interaction/use-local-details-controller.ts", import.meta.url), "utf8");
 const interactionStageSource = readFileSync(new URL("../app/components/game/interaction-stage.tsx", import.meta.url), "utf8");
 

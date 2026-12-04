@@ -13,7 +13,7 @@ import {
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const gameRoomSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
 const viewSource = readFileSync(new URL("../app/components/game/choices/game-room-choice-views.tsx", import.meta.url), "utf8");
 const concealedFaceId = "must-never-render-private-hand-face";
 const publicEquipment = { id: "public-frost-sword", kind: "FrostSword", suit: "♣", rank: "5" };
@@ -334,7 +334,7 @@ test("End Turn view separates Cancel from Confirm and leaves Escape and authoriz
     act(() => renderer.unmount());
   }
 
-  const gameRoom = pageSource.slice(pageSource.indexOf("export function GameRoom("));
+  const gameRoom = gameRoomSource;
   assert.ok(gameRoom.includes('if (event.key !== "Escape" || endTurnConfirmation.isSubmissionInFlight) return;'));
   assert.ok(gameRoom.includes("closeEndTurnConfirmation(true);"));
   assert.ok(gameRoom.includes("ordinaryTurnActionAuthorized(\"end_turn\")"));
@@ -342,7 +342,7 @@ test("End Turn view separates Cancel from Confirm and leaves Escape and authoriz
 });
 
 test("GameRoom keeps the four original guards, sibling order, placement owners, and PACE composition", () => {
-  const gameRoom = pageSource.slice(pageSource.indexOf("export function GameRoom("));
+  const gameRoom = gameRoomSource;
   const start = gameRoom.indexOf("{harvestDisplay && <HarvestChoiceView");
   const end = gameRoom.indexOf("{targetCardPickerInModal &&", start);
   assert.ok(start >= 0 && end > start);

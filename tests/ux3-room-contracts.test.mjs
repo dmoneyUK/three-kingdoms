@@ -16,8 +16,8 @@ import {
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 
-test("FE-18A production page imports the extracted contracts and event helpers", () => {
-  const page = read("../app/page.tsx");
+test("FE-18A GameRoom imports the extracted contracts and event helpers", () => {
+  const gameRoom = read("../app/components/game/game-room.tsx");
   const contracts = read("../app/room-session/room-contracts.ts");
   const helpers = read("../app/presentation/projection/event-helpers.ts");
 
@@ -32,8 +32,8 @@ test("FE-18A production page imports the extracted contracts and event helpers",
     "PrivateStealResult",
     "Room",
   ]) assert.match(contracts, new RegExp(`export type ${name}\\b`));
-  assert.match(page, /import type \{[^}]*\bGameEvent\b[^}]*\bRoom\b[^}]*\} from "\.\/room-session\/room-contracts"/);
-  assert.match(page, /import \{[\s\S]*?\bdescribeEvent\b[\s\S]*?\} from "\.\/presentation\/projection\/event-helpers"/);
+  assert.match(gameRoom, /import type \{[^}]*\bGameEvent\b[^}]*\bRoom\b[^}]*\} from "\.\.\/\.\.\/room-session\/room-contracts"/);
+  assert.match(gameRoom, /import \{[\s\S]*?\bdescribeEvent\b[\s\S]*?\} from "\.\.\/\.\.\/presentation\/projection\/event-helpers"/);
   for (const name of [
     "publicSequenceForEvent", "eventCards", "movesDirectlyToDiscard", "settlesInJudgement",
     "retainsAtPlayer", "isJudgementReveal", "appendUniqueEvents", "eventImportance", "describeEvent",

@@ -1258,6 +1258,7 @@ test("TypeScript semantic bindings resolve across every touched Journey module a
   const addedRuntimeScanPaths = [
     "app/public-activity-chip.tsx",
     "app/page.tsx",
+    "app/components/game/game-room.tsx",
     "app/presentation/lifecycle/private-hand-arrival-model.ts",
     "app/presentation/lifecycle/use-private-hand-arrivals.ts",
     "app/presentation/projection/attack-dodge.ts",
@@ -1294,6 +1295,20 @@ test("TypeScript semantic bindings resolve across every touched Journey module a
     });
   });
   assert.deepEqual(addedRuntimeBindings, [], "the PAC, page and private arrival consumers have no unresolved runtime/value references");
+
+  const checker = program.getTypeChecker();
+  const pageSource = program.getSourceFile(path.resolve(cwd, "app/page.tsx"));
+  assert.ok(pageSource, "the page is in the semantic program");
+  const pageModuleSymbol = checker.getSymbolAtLocation(pageSource);
+  assert.ok(pageModuleSymbol, "the page has a module symbol");
+  const decisionPresentationType = checker.getExportsOfModule(pageModuleSymbol)
+    .find((symbol) => symbol.name === "DecisionPresentation");
+  assert.ok(decisionPresentationType, "the page compatibility export keeps DecisionPresentation available");
+  assert.ok(decisionPresentationType.flags & ts.SymbolFlags.Alias,
+    "DecisionPresentation remains a direct compatibility alias");
+  const decisionPresentationTarget = checker.getAliasedSymbol(decisionPresentationType);
+  assert.ok(decisionPresentationTarget.flags & ts.SymbolFlags.TypeAlias,
+    "DecisionPresentation resolves to the canonical type alias");
 
   const singleTarget = program.getSourceFile(path.resolve(cwd, "app/presentation/journeys/single-target-card-journey.tsx"));
   const propNodeStarts = [];

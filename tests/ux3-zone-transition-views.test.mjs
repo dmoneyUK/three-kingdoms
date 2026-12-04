@@ -23,7 +23,7 @@ import {
   publicResultNominalCenter,
 } from "../app/components/game/zones/zone-view-geometry.ts";
 
-const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const pageSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
 const judgementViewSource = readFileSync(new URL("../app/components/game/zones/judgement-transition-view.tsx", import.meta.url), "utf8");
 const discardViewSource = readFileSync(new URL("../app/components/game/zones/discard-transition-view.tsx", import.meta.url), "utf8");
 const handRevealViewSource = readFileSync(new URL("../app/components/game/zones/hand-reveal-transition-view.tsx", import.meta.url), "utf8");
@@ -336,16 +336,16 @@ function withPrivateAcquisitionMountedEnvironment(run) {
 }
 
 test("GameRoom imports the actual extracted views and their owned helpers have one definition", () => {
-  assert.match(pageSource, /from "\.\/components\/game\/zones\/judgement-transition-view"/);
+  assert.match(pageSource, /from "\.\/zones\/judgement-transition-view"/);
   assert.match(pageSource, /<PublicJudgementOriginalReveal\b/);
   assert.match(pageSource, /<PublicJudgementCardTransition\b/);
-  assert.match(pageSource, /from "\.\/components\/game\/zones\/discard-transition-view"/);
-  assert.match(pageSource, /from "\.\/components\/game\/zones\/hand-reveal-transition-view"/);
+  assert.match(pageSource, /from "\.\/zones\/discard-transition-view"/);
+  assert.match(pageSource, /from "\.\/zones\/hand-reveal-transition-view"/);
   assert.match(pageSource, /<PublicDiscardCardTransition\b/);
   assert.match(pageSource, /<PublicHandRevealCardTransition\b/);
-  assert.match(pageSource, /from "\.\/components\/game\/zones\/card-acquisition-result-view"/);
-  assert.match(pageSource, /from "\.\/presentation\/lifecycle\/private-acquisition-seen"/);
-  assert.match(pageSource, /from "\.\/presentation\/projection\/acquisition-types"/);
+  assert.match(pageSource, /from "\.\/zones\/card-acquisition-result-view"/);
+  assert.match(pageSource, /from "\.\.\/\.\.\/presentation\/lifecycle\/private-acquisition-seen"/);
+  assert.match(pageSource, /from "\.\.\/\.\.\/presentation\/projection\/acquisition-types"/);
   assert.match(pageSource, /<CardAcquisitionSettlementResultLayer\b/);
   assert.match(pageSource, /<PublicSettlementCardResult\b/);
   assert.doesNotMatch(pageSource, /function (?:PublicDiscardCardTransition|PublicHandRevealCardTransition|publicResultNominalCenter|CardAcquisitionSettlementResultLayer|PublicSettlementCardResult|privateStealParticipantScope|privateStealResultWasSeen|markPrivateStealResultSeen)\b/);

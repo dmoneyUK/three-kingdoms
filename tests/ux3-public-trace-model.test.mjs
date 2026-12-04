@@ -12,7 +12,7 @@ import {
   buildRoomTraceSection,
 } from "../app/presentation/diagnostics/public-presentation-trace-model.ts";
 
-const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const pageSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
 const seats = new Map([["viewer-id", 0], ["source-id", 1], ["target-id", 2], ["responder-id", 3]]);
 
 const rootAction = {

@@ -105,7 +105,7 @@ test("pre-Play trigger remains authorized only by CurrentAction and the confirma
   assert.equal(isOrdinaryTurnActionAuthorized(prePlayTrigger, "trigger"), true);
   assert.equal(isOrdinaryTurnActionAuthorized(prePlayTrigger, "end_turn"), false);
 
-  const source = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
   assert.match(source, /actionStillAuthorized: ordinaryTurnActionAuthorized\("end_turn"\)/);
   assert.match(source, /if \(!reason\) endTurnConfirmation\.open\(\)/);
   assert.match(source, /endTurnConfirmation\.finishSubmission\(submission\.submissionId, submitted\)/);
