@@ -1,7 +1,7 @@
 # INT-FND-01 Integration Handover
 
 日期：2026-12-04
-状态：**本地实现已提交，等待 Game Product Planner 独立审核；未验收、未推送、未部署。**
+状态：**Owner 已批准 Push，Game Product Planner 已释放 PR-push gate；准备推送并创建 PR，尚未验收或部署。**
 
 ## 任务与源码基线
 
@@ -9,10 +9,19 @@
 - 独立工作区：`/Users/jingedai/.codex/worktrees/integration-foundation-20261204/WTK`，本地分支 `integration/foundation`。未使用 AI Bot 或 UX3 Agent 的 worktree。
 - 固定源码基线：Main `16f336f7d8080589ea3ebabc302607792df3580e`。已核对相对 `67d6942d10b882f6a9b1debfd42ee8e689dfe838` 仅增加根目录 `INTEGRATION_PLAN.md`，符合 §5 pin 条件。
 - 实现提交：`02dddc7b273248f14f554c063cf7a5f7d86fff49`（`feat: prepare WTK release foundation`）。本提交只含下列五个 §5 允许路径。
+- 前序 handover 提交：`bfc8ab8eb1ef02ea94506b91e224bbafe34b26c5`（`docs: record INT-FND-01 handover`）。
 - 远程分支快照（2026-12-04，本次只读 `git ls-remote`）：Main `16f336f7d8080589ea3ebabc302607792df3580e`；AI `feature/smart-bot-player` `6b5d552d75c6ff108ee617148f122fa9e1517225`；UX3 `ux3` `7adf1507411f05f4994ead0318a7e379e17b29b2`；UX2 `ux-v2` `f8dbda6f90f33d9ca1b4421a1884447aa2e06c3f`。
 - AI 当前文档为 AIP-D87，`AI_PLAYER_HANDOVER.md` 记录 Owner 已授权 `AIP-PLAY-06B — Huang Yueying, HY01–HY03` 并标为 `IN_PROGRESS`。Integration Agent 未修改 AI 分支、设计、工作流或 handover。
 - UX3 当前远程 SHA 含 `UX3-DRAW-JOURNEY-01` 功能和 Browser 调试提交；但该分支 `UX3_HANDOVER.md` 仍记录上一项 Lord Badge 工作、要求停止等待 Manager Review，并称 Draw Journey 尚未启动。该 handover 与当前分支内容不一致，需 UX3 Manager 核实；Integration Agent 未修改 UX3 分支、设计、工作流或 handover。
 - Cloudflare 环境没有进行 live readback。仓库基线记录 Production Worker `three-kingdoms` / D1 `3151997a-f69e-4a45-ab51-9e4fd062aeb3`；Shared Staging 的 `three-kingdoms-ai-staging` / D1 `62616495-59ea-4a9c-b669-2d3267a83cab` 是计划中的复用目标，不代表资源绑定、版本、migration ledger 或权限已在线验证。
+
+## Push 授权与触发安全核对
+
+- 2026-12-04，Owner 确认目前没有正式游戏用户并批准 Push；Game Product Planner 正式释放 PR-push gate。授权范围仅为推送 `integration/foundation`、创建面向 `main` 的 PR、检查 CI 和执行任务范围内必要修复；不包括合并、Cloudflare 部署或远程 Migration。
+- 推送前只读确认：远程 `main` 仍为 pin SHA `16f336f7d8080589ea3ebabc302607792df3580e`；远程 `integration/foundation` 尚不存在；同 head/base 的 PR 不存在。
+- `.github/workflows/deploy.yml` 的 push/PR 分支匹配器是精确列表 `[main, integration]`；直接 push `integration/foundation` 不会触发它。PR 以 `main` 为 base 会触发该验证 workflow，但当前文件只有 Lint/Fast、API、Browser smoke、Release Contract tests 和 provenance jobs，没有部署或远程迁移 job。
+- `.github/workflows/wtk-release.yml` 和 `.github/workflows/ux-browser-diagnostics.yml` 都只响应 `workflow_dispatch`。本次不会 dispatch。三个当前分支 workflow 均未发现 Cloudflare credentials、Cloudflare deploy action 或远程 D1 migration 命令；触发检查已覆盖整个 `.github/workflows/` 目录。
+- 推送前 HEAD 为 `bfc8ab8eb1ef02ea94506b91e224bbafe34b26c5`，变更路径符合 INT-FND-01 allowlist；随后仅需新增本 handover 授权记录提交，再推送该本地分支。
 
 ## 修改文件
 
@@ -30,7 +39,7 @@
 - PyYAML 离线解析 `.github/workflows/deploy.yml` 和 `.github/workflows/wtk-release.yml`，并校验触发分支、job 集合和 `workflow_dispatch`：通过。环境中未安装 `actionlint`，因此没有声称通过 actionlint / GitHub Actions schema 验证。
 - `git diff --check`：通过（提交前 staged diff）。
 - 静态合同测试确认两个新增/变更 workflow 不含 Cloudflare token/account secret、Cloudflare Action、Wrangler deploy 或 remote migration 命令。
-- 未运行整套 npm build / Fast / API / Browser；未运行 GitHub Actions，未 push、dispatch、merge、deploy、访问 Cloudflare、读取凭证或操作数据库。远程 CI 和生产状态均未验证。
+- 初始离线验证阶段未运行整套 npm build / Fast / API / Browser，未运行 GitHub Actions，也未访问 Cloudflare、读取凭证或操作数据库。当前授权后将通过 PR 执行 GitHub Actions；完整 CI 结果待记录。
 
 ## 排查结果与剩余问题
 
@@ -43,6 +52,5 @@
 
 ## 等待事项与授权边界
 
-- **当前停止点：等待 Game Product Planner 独立审核本地源码提交 `02dddc7b273248f14f554c063cf7a5f7d86fff49`。** Agent 不自行验收，不启动 FND-02 或其他阶段。
-- 远程 PR push 仍需 F0 操作人员完成并读回旧部署权限 / lockout 状态，再由 Game Product Planner 明确释放 PR-push gate。此前不得 push 或运行远程 workflow。
-- GitHub Environment / branch protection 配置和任何 Cloudflare 操作需独立授权及人工 readback；本 handover 不构成这些授权。
+- 当前执行点：将按已释放 gate 推送 `integration/foundation`、创建面向 `main` 的 PR 并检查完整 PR CI。CI 及准确 PR/Actions 信息完成后更新本文件，再停止等待 Game Product Planner 独立源码审核；不得自行验收或合并。
+- GitHub Environment / branch protection 配置、Cloudflare 读回及任何 Cloudflare 操作仍未授权；本 handover 不构成这些授权。
