@@ -4,12 +4,15 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const requested = new Set(process.argv.slice(2));
-const mode = requested.has("--runtime") ? "runtime" : requested.has("--cards") ? "cards" : "all";
-const files = mode === "runtime"
-  ? ["tests/api/bot-runtime-integration.test.mjs"]
-  : mode === "cards"
-    ? ["tests/api/bot-card-scenarios.test.mjs"]
-    : ["tests/api/bot-runtime-integration.test.mjs", "tests/api/bot-card-scenarios.test.mjs"];
+const mode = requested.has("--d83-normal-paced") ? "d83-normal-paced"
+  : requested.has("--runtime") ? "runtime" : requested.has("--cards") ? "cards" : "all";
+const files = mode === "d83-normal-paced"
+  ? ["tests/d83-normal-paced-smoke.test.mjs"]
+  : mode === "runtime"
+    ? ["tests/api/bot-runtime-integration.test.mjs"]
+    : mode === "cards"
+      ? ["tests/api/bot-card-scenarios.test.mjs"]
+      : ["tests/api/bot-runtime-integration.test.mjs", "tests/api/bot-card-scenarios.test.mjs"];
 const localEnv = { ...process.env, CLOUDFLARE_ENV: "ai-staging", WRANGLER_LOG_PATH: process.env.WRANGLER_LOG_PATH ?? ".wrangler/bot-runtime-build.log" };
 for (const key of ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CF_API_TOKEN", "CF_ACCOUNT_ID"]) delete localEnv[key];
 
@@ -41,7 +44,8 @@ const testEnv = {
   GAME_TEST_URL: `http://127.0.0.1:${port}`,
   GAME_TEST_INSPECTOR_PORT: String(inspectorPort),
 };
-testEnv.GAME_TEST_BOT_FAST_PACING = "true";
+if (mode !== "d83-normal-paced") testEnv.GAME_TEST_BOT_FAST_PACING = "true";
+else delete testEnv.GAME_TEST_BOT_FAST_PACING;
 // Keep the ten-second local smoke deterministic while still using the normal
 // canonical deck, real Bot decisions, and automatic Worker/D1/DO/Queue path.
 testEnv.GAME_TEST_BOT_DECK_SEED = "aip-d76-c07-v1";
@@ -50,6 +54,10 @@ testEnv.GAME_TEST_BOT_DECK_SEED = "aip-d76-c07-v1";
 testEnv.GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT = "true";
 delete testEnv.CLOUDFLARE_ENV;
 if (process.env.GAME_TEST_NAME_PATTERN) testEnv.GAME_TEST_NAME_PATTERN = process.env.GAME_TEST_NAME_PATTERN;
+if (mode === "d83-normal-paced") {
+  testEnv.GAME_TEST_BOT_TIMING_SUMMARY = "true";
+  testEnv.GAME_TEST_BOT_TIMING_EXPECT_HEROES = "8";
+}
 const runner = spawn(process.execPath, ["tests/run-tests.mjs"], { cwd: root, env: testEnv, stdio: "inherit" });
 const code = await new Promise((resolve, reject) => {
   runner.once("error", reject);

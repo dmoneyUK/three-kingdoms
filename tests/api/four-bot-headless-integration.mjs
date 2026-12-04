@@ -53,6 +53,28 @@ function post(action, values = {}, deadlineAt = null) {
   }, deadlineAt);
 }
 
+function lifecycleEvidence(result, expectedRoomId) {
+  const identityMatches = result?.roomId === expectedRoomId;
+  const closure = identityMatches && ["pending", "closed", "already_terminal", "failed"].includes(result?.closure)
+    ? result.closure : "unverified";
+  return {
+    roomId: expectedRoomId ?? null,
+    closure,
+    runtimeIdle: identityMatches && typeof result.runtimeIdle === "boolean" ? result.runtimeIdle : null,
+    pendingWorkCount: identityMatches && Number.isSafeInteger(result.pendingWorkCount) ? result.pendingWorkCount : null,
+    claimedWorkCount: identityMatches && Number.isSafeInteger(result.claimedWorkCount) ? result.claimedWorkCount : null,
+    leaseActive: identityMatches && typeof result.leaseActive === "boolean" ? result.leaseActive : null,
+    alarmCleared: identityMatches && typeof result.alarmCleared === "boolean" ? result.alarmCleared : null,
+  };
+}
+
+function lifecycleCleanupError(message, roomId, result) {
+  const evidence = lifecycleEvidence(result, roomId);
+  const error = new Error(`${message}: ${JSON.stringify(evidence)}`);
+  error.lifecycleEvidence = evidence;
+  return error;
+}
+
 async function closeAuthorizedTestRoom({ code, token, roomId, smokeStartedAt, fallbackArmed, postRequest = post }) {
   const deadlineAt = fallbackArmed
     ? botTestLifecycleCleanupDeadline(smokeStartedAt, Date.now())
@@ -63,14 +85,14 @@ async function closeAuthorizedTestRoom({ code, token, roomId, smokeStartedAt, fa
     latest = response.data;
     if (response.status === 200 && latest && ["closed", "already_terminal"].includes(latest.closure)
       && latest.roomId === roomId && latest.runtimeIdle === true && latest.pendingWorkCount === 0
-      && latest.claimedWorkCount === 0 && latest.leaseActive === false) return latest;
+          && latest.claimedWorkCount === 0 && latest.leaseActive === false && latest.alarmCleared === true) return latest;
     if (response.status !== 202 || latest?.closure !== "pending") {
-      throw new Error(`Test Mode room closure failed: status=${response.status}; result=${JSON.stringify(latest)}`);
+      throw lifecycleCleanupError(`Test Mode room closure failed: status=${response.status}`, roomId, latest);
     }
     const remainingMs = deadlineAt - Date.now();
     if (remainingMs > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(250, remainingMs)));
   }
-  throw new Error(`Test Mode room closure exceeded its bounded cleanup deadline: ${JSON.stringify(latest)}`);
+  throw lifecycleCleanupError("Test Mode room closure exceeded its bounded cleanup deadline", roomId, latest);
 }
 
 function observe(code, token, deadlineAt = null) {
@@ -106,7 +128,7 @@ function assertObserverPrivacy(view) {
 export async function runFourBotHeadless({ fullMatch = false,
   profile = fullMatch ? BOT_PROGRESS_PROFILES.FULL_MATCH : BOT_PROGRESS_PROFILES.LOCAL_SUSTAINED,
   deadlineMs = fullMatch ? FULL_MATCH_DEADLINE_MS : BOT_SMOKE_DEADLINE_MS,
-  onRoomCreated, postRequest = post } = {}) {
+  onRoomCreated, onObservation, postRequest = post } = {}) {
   if (![BOT_PROGRESS_PROFILES.LOCAL_SUSTAINED, BOT_PROGRESS_PROFILES.HOSTED_INTEGRATION, BOT_PROGRESS_PROFILES.FULL_MATCH].includes(profile)) {
     throw new TypeError(`Unsupported four-Bot progression profile: ${String(profile)}`);
   }
@@ -154,18 +176,24 @@ export async function runFourBotHeadless({ fullMatch = false,
     const hostedLifecycle = profile === BOT_PROGRESS_PROFILES.HOSTED_INTEGRATION;
     smokeStartedAt = Date.now();
     fallbackArmed = hostedLifecycle;
+    const startRequestStartedAt = Date.now();
     const started = await postRequest("start", { code, token, ...(hostedLifecycle ? { smokeLifecycle: true } : {}) }, overallDeadline);
+    const startRequestWallMs = Date.now() - startRequestStartedAt;
     assert.equal(started.status, 200, `canonical all-Bot start failed: ${safeError(started.status, started.data)}`);
     assert.equal(started.data?.room?.players?.length, 4, "canonical start must contain four seated Bots");
     assert.equal(started.data?.room?.isTestController, true);
     assert.equal(started.data?.room?.myHand?.length, 0, "controller has no private hand projection");
     assert.ok(started.data.room.players.every((player) => player.isBot === true && player.isTestPlayer !== true));
+    assert.ok(started.data.room.players.every((player) => player.handCards?.length === 0),
+      "the deterministic fixture does not expose any Bot's private opening hand");
+    assert.equal(JSON.stringify(started.data.room).includes("hosted-v1"), false,
+      "the internal fixture marker is not part of the controller or public room projection");
 
     const setupAndStartAt = Date.now();
     if (setupAndStartAt >= overallDeadline) {
       throw new Error(`Four-Bot smoke deadline reached during setup; elapsedMs=${setupAndStartAt - startedAt}`);
     }
-    let tracker = createBotProgressTracker(startedAt, profile, { setupAndStartAt });
+    let tracker = createBotProgressTracker(startedAt, profile, { setupAndStartAt, startRequestWallMs });
     let latestResult = null;
     let last = null;
     let deadlineObservationAvailable = false;
@@ -189,6 +217,8 @@ export async function runFourBotHeadless({ fullMatch = false,
       const view = response.data;
       assertObserverPrivacy(view);
       last = view;
+      if (typeof onObservation === "function") await onObservation({ roomId: view.roomId,
+        status: view.status, phase: view.phase, publicEpoch: view.publicEpoch });
       if (atDeadline) deadlineObservationAvailable = true;
       const result = advanceBotProgressTracker(tracker, { ...view, allBotMode: true,
         observerRequestDurationMs, ...(atDeadline ? { overallTimeout: true } : {}) }, now);
@@ -288,12 +318,32 @@ export async function runFourBotHeadless({ fullMatch = false,
     }
   }
   if (originalFailure && cleanupFailure) {
+    console.error(JSON.stringify({ event: "bot_smoke_cleanup", closureEvidence: cleanupFailure.lifecycleEvidence
+      ?? lifecycleEvidence(closure, roomId) }));
     throw new AggregateError([originalFailure, cleanupFailure],
       `${originalFailure instanceof Error ? originalFailure.message : "Headless smoke failed"}; lifecycle cleanup also failed: ${cleanupFailure instanceof Error ? cleanupFailure.message : "unknown cleanup failure"}`);
   }
-  if (originalFailure) throw originalFailure;
-  if (cleanupFailure) throw cleanupFailure;
-  Object.assign(result, { closure: closure?.closure ?? "unverified" });
+  if (originalFailure) {
+    console.error(JSON.stringify({ event: "bot_smoke_cleanup", closureEvidence: lifecycleEvidence(closure, roomId) }));
+    throw originalFailure;
+  }
+  if (cleanupFailure) {
+    console.error(JSON.stringify({ event: "bot_smoke_cleanup", closureEvidence: cleanupFailure.lifecycleEvidence
+      ?? lifecycleEvidence(closure, roomId) }));
+    throw cleanupFailure;
+  }
+  Object.assign(result, {
+    closure: closure?.closure ?? "unverified",
+    closureEvidence: closure ? {
+      roomId: closure.roomId,
+      closure: closure.closure,
+      runtimeIdle: closure.runtimeIdle,
+      pendingWorkCount: closure.pendingWorkCount,
+      claimedWorkCount: closure.claimedWorkCount,
+      leaseActive: closure.leaseActive,
+      alarmCleared: closure.alarmCleared === true,
+    } : null,
+  });
   return result;
 }
 

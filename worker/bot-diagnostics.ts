@@ -18,8 +18,36 @@ export type BotSchedulerDiagnosticContext = {
   wakeSource: BotWakeSource;
   maxSuccessfulTransitions?: number;
   successfulTransitionsLogged?: number;
+  runtimeTimingEventsLogged?: number;
+  runtimeTimingKeys?: Set<string>;
+  ticketId?: string;
+  generation?: number;
   /** Test-only callers may collect the already-sanitized line instead of writing it. */
   sink?: (line: string, level: "info" | "warn" | "error") => void;
+};
+
+export type BotRuntimeTimingStage = "work_schedule" | "alarm_entry" | "alarm_retry_entry"
+  | "queue_send_start" | "queue_send_end" | "queue_send_failed" | "queue_receive" | "claim"
+  | "dispatch_start" | "dispatch_end" | "hero_auth" | "hero_auth_nested" | "hero_auth_cache"
+  | "hero_route_reads" | "hero_decision"
+  | "hero_canonical_write" | "begin_match" | "next_schedule";
+
+type BotRuntimeTimingEvent = {
+  event: "bot_runtime_timing";
+  roomCode: string;
+  decisionId: string;
+  stage: BotRuntimeTimingStage;
+  elapsedMs: number;
+  atMs?: number;
+  createdAtMs?: number;
+  availableAtMs?: number;
+  dueAtMs?: number;
+  ticketId?: string;
+  generation?: number;
+  attempt?: number;
+  actorSeat?: number;
+  readCount?: number;
+  cacheHit?: boolean;
 };
 
 type BotWorkTransitionEvent = {
@@ -64,7 +92,7 @@ type BotProgressFailureEvent = {
   code: BotProgressErrorCode;
 };
 
-export type BotDiagnosticEvent = BotWorkTransitionEvent | BotSchedulerErrorEvent | BotHandoffFailureEvent | BotSchedulerSummaryEvent | BotProgressFailureEvent;
+export type BotDiagnosticEvent = BotWorkTransitionEvent | BotSchedulerErrorEvent | BotHandoffFailureEvent | BotSchedulerSummaryEvent | BotProgressFailureEvent | BotRuntimeTimingEvent;
 
 export type BotDecisionDiagnosticContext = {
   enabled: boolean;
@@ -195,6 +223,12 @@ const STATUSES = new Set<BotWorkStatus>([
 const ERROR_CODES = new Set<BotErrorCode>([
   "unsupported_bot_decision", "revision_changed", "retry_limit", "action_budget_exhausted", "dispatch_error", "dispatch_rejected", "handoff_publish_error",
 ]);
+const RUNTIME_TIMING_STAGES = new Set<BotRuntimeTimingStage>([
+  "work_schedule", "alarm_entry", "alarm_retry_entry", "queue_send_start", "queue_send_end", "queue_send_failed", "queue_receive", "claim",
+  "dispatch_start", "dispatch_end", "hero_auth", "hero_auth_nested", "hero_auth_cache", "hero_route_reads",
+  "hero_canonical_write", "begin_match", "next_schedule",
+  "hero_decision",
+]);
 
 export function isBotWorkStatus(value: string): value is BotWorkStatus {
   return STATUSES.has(value as BotWorkStatus);
@@ -202,6 +236,14 @@ export function isBotWorkStatus(value: string): value is BotWorkStatus {
 
 function boundedCount(value: number, maximum: number) {
   return Number.isFinite(value) ? Math.max(0, Math.min(maximum, Math.floor(value))) : 0;
+}
+
+function boundedTimestamp(value: number | undefined) {
+  return value === undefined || !Number.isSafeInteger(value) || value < 0 ? undefined : value;
+}
+
+function safeTicketId(value: string | undefined) {
+  return value && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value) ? value.toLowerCase() : null;
 }
 
 function safeRoomCode(value: string) {
@@ -276,6 +318,45 @@ export function emitBotDiagnostic(context: BotSchedulerDiagnosticContext | undef
       if (!stages.has(event.stage) || !codes.has(event.code)) return;
       const record = { ...common, level: "error", roomCode, stage: event.stage, errorCode: event.code };
       writeLine(context, JSON.stringify(record), "error");
+      return;
+    }
+
+    if (event.event === "bot_runtime_timing") {
+      const roomCode = safeRoomCode(event.roomCode);
+      const decisionId = safeDecisionId(event.decisionId);
+      const contextTicketId = event.stage === "work_schedule" || event.stage === "next_schedule" ? undefined : context.ticketId;
+      const ticketId = safeTicketId(event.ticketId ?? contextTicketId);
+      if (!roomCode || !decisionId || !RUNTIME_TIMING_STAGES.has(event.stage)) return;
+      const logged = context.runtimeTimingEventsLogged ?? 0;
+      if (logged >= 24) return;
+      context.runtimeTimingKeys ??= new Set<string>();
+      const attempt = boundedCount(event.attempt ?? 1, 3);
+      const deduplicationKey = `${ticketId ?? decisionId}:${event.stage}:${attempt}`;
+      if (context.runtimeTimingKeys.has(deduplicationKey)) return;
+      context.runtimeTimingKeys.add(deduplicationKey);
+      context.runtimeTimingEventsLogged = logged + 1;
+      const record = {
+        ...common,
+        level: "info",
+        roomCode,
+        decisionId,
+        stage: event.stage,
+        elapsedMs: boundedCount(event.elapsedMs, 180_000),
+        atMs: boundedTimestamp(event.atMs) ?? Date.now(),
+        ...(boundedTimestamp(event.createdAtMs) === undefined ? {} : { createdAtMs: boundedTimestamp(event.createdAtMs) }),
+        ...(boundedTimestamp(event.availableAtMs) === undefined ? {} : { availableAtMs: boundedTimestamp(event.availableAtMs) }),
+        ...(boundedTimestamp(event.dueAtMs) === undefined ? {} : { dueAtMs: boundedTimestamp(event.dueAtMs) }),
+        ...(ticketId ? { ticketId } : {}),
+        ...(Number.isSafeInteger(event.generation ?? context.generation) && (event.generation ?? context.generation)! > 0
+          ? { generation: boundedCount((event.generation ?? context.generation)!, 1_000_000) } : {}),
+        attempt,
+        ...(event.actorSeat === undefined || !Number.isInteger(event.actorSeat) || event.actorSeat < 0 || event.actorSeat > 3
+          ? {} : { actorSeat: event.actorSeat }),
+        ...(event.readCount === undefined || !Number.isInteger(event.readCount) || event.readCount < 0 || event.readCount > 16
+          ? {} : { readCount: event.readCount }),
+        ...(typeof event.cacheHit === "boolean" ? { cacheHit: event.cacheHit } : {}),
+      };
+      writeLine(context, JSON.stringify(record), "info");
       return;
     }
 

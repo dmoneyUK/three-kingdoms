@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   InMemoryBotContinuationTransport,
+  BOT_PACING_RANGES_MS,
   botContinuationKey,
   createBotContinuationEvent,
   persistAndPublishBotContinuation,
@@ -57,8 +58,14 @@ function fakeDb(initial = null) {
 
 test("D62 pacing is sampled once and Queue delay is whole seconds", () => {
   assert.equal(sampleBotDelayMs("draw", () => 0), 1_000, "sub-second draw pacing rounds up instead of becoming an immediate wake");
-  assert.equal(sampleBotDelayMs("hero_selection", () => 0), 2_000);
-  assert.equal(sampleBotDelayMs("hero_selection", () => 0.999999), 4_000);
+  assert.deepEqual(BOT_PACING_RANGES_MS.hero_selection, [1_000, 1_000]);
+  assert.equal(sampleBotDelayMs("hero_selection", () => 0), 1_000);
+  assert.equal(sampleBotDelayMs("hero_selection", () => 0.5), 1_000);
+  assert.equal(sampleBotDelayMs("hero_selection", () => 0.999999), 1_000);
+  assert.deepEqual(Object.fromEntries(Object.entries(BOT_PACING_RANGES_MS).filter(([kind]) => kind !== "hero_selection")), {
+    draw: [300, 800], response: [800, 2_000], card: [1_500, 3_500], skill: [1_500, 4_000],
+    peach_rescue: [1_000, 3_000], discard: [1_000, 2_500], end_turn: [800, 1_800],
+  }, "all non-hero pacing remains unchanged");
   assert.equal(queueDelaySeconds(10_001, 10_000), 1);
   assert.equal(queueDelaySeconds(10_000, 10_000), 0);
 });

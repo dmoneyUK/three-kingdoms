@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseTestTimings } from "./test-timing.mjs";
+import { parseBotRuntimeTimingLines, summarizeBotRuntimeTimings } from "./bot-runtime-timing.mjs";
 
 const port = Number(process.env.GAME_TEST_PORT ?? 3137);
 const inspectorPort = Number(process.env.GAME_TEST_INSPECTOR_PORT ?? (port + 6000));
@@ -100,6 +101,19 @@ try {
   console.log(`\nTiming: API tests=${testCount}, duration=${(durationMs / 1000).toFixed(2)}s, files=${apiTestFiles.length}`);
   console.log("Top 10 slowest API tests:");
   for (const entry of timings.slice(0, 10)) console.log(`  ${(entry.duration / 1000).toFixed(2)}s  ${entry.name}`);
+  if (botRuntimeMode && process.env.GAME_TEST_BOT_TIMING_SUMMARY === "true") {
+    const summary = summarizeBotRuntimeTimings(parseBotRuntimeTimingLines(output));
+    console.log(`Bot runtime wall timing summary: ${JSON.stringify(summary)}`);
+    const expectedHeroes = Number(process.env.GAME_TEST_BOT_TIMING_EXPECT_HEROES ?? 0);
+    if (Number.isSafeInteger(expectedHeroes) && expectedHeroes > 0
+      && (summary.heroSelections.length !== expectedHeroes
+        || summary.intervals.intentionalDelay.samples !== expectedHeroes
+        || summary.heroSelections.some((selection) => selection.intentionalDelayMs !== 1_000)
+        || new Set(summary.heroSelections.map((selection) => selection.roomCode)).size !== 2)) {
+      process.stderr.write(`D83 expected ${expectedHeroes} one-second Hero timings across two distinct local rooms; observed ${summary.heroSelections.length}.\n`);
+      process.exitCode = 1;
+    }
+  }
   if (process.exitCode !== 0) process.stderr.write(`\nTest server output:\n${output}\n`);
 } finally {
   if (server) { try { await fetch(`${url}/__test/cleanup-capabilities`); } catch { /* The server may already have exited. */ } }

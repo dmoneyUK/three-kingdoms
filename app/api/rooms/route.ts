@@ -10,6 +10,7 @@ import { cardDefinition, effectivePhysicalSuit, isAttackCard, makeDeck, shuffle 
 import { CARD_KINDS, type Card, type CardSuit, type EquipmentZone } from "../../../game/model";
 import { MAX_AVAILABLE_CLASSIC_PLAYERS, MIN_CLASSIC_PLAYERS, roomAvailabilityLimit } from "../../../game/room-availability";
 import { testHandPresetCompatibilityError, testHandPresetFor, validateStoredTestHandPreset, validateTestHandPreset } from "../../../game/test-hand-presets";
+import { canArmHostedBotSmoke, HOSTED_BOT_SMOKE_FIRST_HEROES, HOSTED_BOT_SMOKE_HANDS, HOSTED_BOT_SMOKE_MARKER, HOSTED_BOT_SMOKE_ROLES, isHostedBotSmokeHands, orderHostedBotSmokeDeck, orderHostedBotSmokeDrawPile } from "../../../game/bot-smoke-fixture";
 import { canDeclareAttack as canDeclareAttackFor, effectiveDistanceBetween, nextAliveSeat, playPhaseAfterAttack, playersInTurnOrder } from "../../../game/rules";
 import { canRespondWithNegation, getAttackCardProvider, getPlayPhaseActions, type ResponseExecution } from "../../../game/responses";
 import { responseDecisionFor, resolveResponseDecision } from "../../../game/response-decision";
@@ -48,11 +49,11 @@ import { oathRecipientIds } from "../../../game/oath";
 import { parseCausalEnvelope, type CausalEnvelope } from "../../../game/presentation-causality";
 import { childCausalFrame, contextFor, createCausalRoot, resumeCausalFrame, type CausalContext } from "../../../game/causal-context";
 import { advanceCausalSemanticCheckpoint } from "../causal-envelope";
-import { getBotExecutionContext, isBotActionPrincipal, recordBotCommit, recordBotOutcome, type BotActionPrincipal, type BotExecutionContext } from "../../../worker/bot-principal";
+import { getBotExecutionContext, isBotActionPrincipal, isTrustedNestedBotCanonicalAction, recordBotCommit, recordBotOutcome, withNestedCanonicalBotAction, type BotActionPrincipal, type BotExecutionContext } from "../../../worker/bot-principal";
 import type { BotPacingKind } from "../../../worker/bot-continuation-transport";
 import { incrementBotRuntimeCounter } from "../../../worker/bot-runtime-counters";
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
-import { emitBotDecisionDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext, type BotDecisionOption } from "../../../worker/bot-diagnostics";
+import { emitBotDiagnostic, emitBotDecisionDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext, type BotDecisionOption } from "../../../worker/bot-diagnostics";
 import type { BotActionOutcome, BotCommitKind } from "../../../worker/bot-outcome";
 import { appendSequencedLogRecord, decodePublicLog, publicEventSequencesFromLog, publicSequenceWatermarkFromLog, type DecodedPublicLog } from "../../../game/public-log-sequence";
 import { legacyLogMessages, roomLogTimeline } from "../../../game/room-log-decode";
@@ -424,8 +425,18 @@ function testPresetFromRoom(room: RoomRow, seats: ReadonlySet<number>) {
   return validateStoredTestHandPreset(stored, seats);
 }
 
-async function beginStandardHeroSelection(roomId: string, players: PlayerRow[], testRoom = false): Promise<boolean | "active_room_limit"> {
-  const roles = shuffle([...(ROLE_SETS[players.length] ?? [])]);
+function storedHostedSmokeMarker(room: RoomRow) {
+  const value = parse<unknown>(room.test_hand_preset_json, null);
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>).serverSmokeFixture ?? null : null;
+}
+
+async function beginStandardHeroSelection(roomId: string, players: PlayerRow[], testRoom = false, hostedSmoke = false): Promise<boolean | "active_room_limit"> {
+  if (hostedSmoke && (!testRoom || players.length !== 4
+    || players.some((player) => player.controller_type !== "bot" || player.is_test_player !== 0 || player.seat < 0))) {
+    throw new Error("The hosted smoke Hero fixture requires four genuine Bot seats in Test Mode.");
+  }
+  const roles = hostedSmoke ? [...HOSTED_BOT_SMOKE_ROLES] : shuffle([...(ROLE_SETS[players.length] ?? [])]);
   const rulers = IMPLEMENTED_STANDARD_HEROES.filter((hero) => LORD_GENERAL_IDS.has(hero.id));
   const shuffledGenerals = shuffle(IMPLEMENTED_STANDARD_HEROES.filter((hero) => !LORD_GENERAL_IDS.has(hero.id)));
   const rolesByPlayerId = new Map(players.map((player, index) => [player.id, roles[index]]));
@@ -462,7 +473,11 @@ async function beginStandardHeroSelection(roomId: string, players: PlayerRow[], 
   const optionsByPlayerId = new Map<string, HeroDefinition[]>();
   for (const player of selectionOrder) {
     if (testRoom) {
-      optionsByPlayerId.set(player.id, [...IMPLEMENTED_STANDARD_HEROES]);
+      if (hostedSmoke) {
+        const firstHero = IMPLEMENTED_STANDARD_HEROES.find((hero) => hero.id === HOSTED_BOT_SMOKE_FIRST_HEROES[player.seat]);
+        if (!firstHero) throw new Error("The hosted smoke first-choice Hero is not implemented in Standard.");
+        optionsByPlayerId.set(player.id, [firstHero, ...IMPLEMENTED_STANDARD_HEROES.filter((hero) => hero.id !== firstHero.id)]);
+      } else optionsByPlayerId.set(player.id, [...IMPLEMENTED_STANDARD_HEROES]);
       continue;
     }
     const role = rolesByPlayerId.get(player.id);
@@ -509,9 +524,12 @@ async function beginStandardHeroSelection(roomId: string, players: PlayerRow[], 
             AND active_bot.controller_type = 'bot' AND active_bot.is_test_player = 0)
       ) < ?`
     : "";
-  const startBindings: Array<string | number> = [claim, roomId, players.length, MAX_AVAILABLE_CLASSIC_PLAYERS];
+  const startBindings: Array<string | number> = hostedSmoke
+    ? [claim, JSON.stringify({ id: "custom", handsBySeat: HOSTED_BOT_SMOKE_HANDS, serverSmokeFixture: HOSTED_BOT_SMOKE_MARKER }), roomId, players.length, MAX_AVAILABLE_CLASSIC_PLAYERS]
+    : [claim, roomId, players.length, MAX_AVAILABLE_CLASSIC_PLAYERS];
   if (botDemoRoom) startBindings.push(activeRoomCutoff, MAX_BOT_DEMO_ACTIVE_ROOMS);
   const startRoom = db().prepare(`UPDATE rooms SET status = 'heroes', turn_seat = NULL, phase = ?, pending_json = NULL
+      ${hostedSmoke ? ", test_hand_preset_json = ?" : ""}
       WHERE id = ? AND status = 'lobby'
         AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id AND seat >= 0) = ?
         AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id) <= MIN(rooms.max_players, ?)
@@ -4735,6 +4753,11 @@ async function continueTurnEndEvent(room: RoomRow, continuation: TurnEndTriggerC
 async function beginMatch(roomId: string, players: PlayerRow[]) {
   const room = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
   if (!room || room.status !== "heroes") return false;
+  const smokeMarker = storedHostedSmokeMarker(room);
+  if (smokeMarker !== null && smokeMarker !== HOSTED_BOT_SMOKE_MARKER) {
+    throw new Error("The stored server smoke fixture marker is unsupported.");
+  }
+  const hostedSmoke = smokeMarker === HOSTED_BOT_SMOKE_MARKER;
   const participants = seatedPlayers(players);
   const seatSet = new Set(participants.map((player) => player.seat));
   const configured = testPresetFromRoom(room, seatSet);
@@ -4753,7 +4776,17 @@ async function beginMatch(roomId: string, players: PlayerRow[]) {
       }
     }
   }
-  const deck = makeDeck(localTestDeckRandom());
+  if (hostedSmoke) {
+    const bySeat = [...participants].sort((left, right) => left.seat - right.seat);
+    if (!room.test_room || !allBotTestRoom(room, players) || bySeat.length !== 4
+      || bySeat.some((player, seat) => player.seat !== seat || player.role !== HOSTED_BOT_SMOKE_ROLES[seat]
+        || player.hero !== HOSTED_BOT_SMOKE_FIRST_HEROES[seat])
+      || configured.preset.id !== "custom" || !isHostedBotSmokeHands(configured.preset.handsBySeat)) {
+      throw new Error("The stored server smoke fixture no longer matches its authenticated four-Bot roster.");
+    }
+  }
+  let deck = makeDeck(hostedSmoke ? (() => 0) : localTestDeckRandom());
+  if (hostedSmoke) deck = orderHostedBotSmokeDeck(deck);
   const openingHands = participants.map((player) => ({ player, cards: [] as Card[] }));
   for (const entry of openingHands) {
     for (const kind of configured.preset.handsBySeat[entry.player.seat] ?? []) {
@@ -4761,8 +4794,9 @@ async function beginMatch(roomId: string, players: PlayerRow[]) {
       if (physicalIndex < 0) throw new Error(`The Standard deck has no remaining physical ${kind} card for seat ${entry.player.seat + 1}.`);
       entry.cards.push(...deck.splice(physicalIndex, 1));
     }
-    entry.cards = shuffle([...entry.cards, ...deck.splice(0, Math.max(0, 4 - entry.cards.length))]);
+    entry.cards = shuffle([...entry.cards, ...deck.splice(0, Math.max(0, 4 - entry.cards.length))], hostedSmoke ? (() => 0) : Math.random);
   }
+  if (hostedSmoke) deck = orderHostedBotSmokeDrawPile(deck);
   let openingLog = [`${(participants.find((player) => player.role === "Lord") ?? participants[0]).name} begins the match.`];
   for (const { player, cards } of openingHands) for (const drawn of cards) openingLog = addPrivateDrawEvent(openingLog, player, drawn, true);
   const claim = `initial-deal:${crypto.randomUUID()}`;
@@ -10020,6 +10054,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         pendingWorkCount: result.pendingWorkCount,
         claimedWorkCount: result.claimedWorkCount,
         leaseActive: result.leaseActive,
+        ...(typeof result.alarmCleared === "boolean" ? { alarmCleared: result.alarmCleared } : {}),
       };
       return json(sanitized, result.closure === "failed" ? 503 : result.closure === "pending" ? 202 : 200);
     } catch {
@@ -10245,10 +10280,14 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       return finishDecision(result, "draw", "durable_checkpoint_recovery");
     }
     if (room.status === "heroes") {
+      const heroDecisionStartedAt = Date.now();
       const selector = nextGeneralSelector(allRoomPlayers);
       const hero = selector?.id === actor.id
         ? currentHeroOptions(selector.hero_options_json).find((option) => !allRoomPlayers.some((player) => player.id !== selector.id && player.hero === option.id)) ?? null
         : null;
+      emitBotDiagnostic(internalBot.diagnostics, { event: "bot_runtime_timing", roomCode: code,
+        decisionId: internalBot.decisionId, stage: "hero_decision", elapsedMs: Date.now() - heroDecisionStartedAt,
+        actorSeat: actor.seat });
       if (!hero) {
         emitEvaluation(null, "no_supported_action");
         return finishDecision(json({ state: "unsupported", code: "UNSUPPORTED_BOT_DECISION", actionRevision: internalBot.actionRevision }), null, "no_supported_action");
@@ -10258,7 +10297,9 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       let result: Response;
       try {
         if (botContext) incrementBotRuntimeCounter(botContext.runtimeCounters, "requestJsonEncodes");
-        result = await POST(new Request(request.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(nextBody) }), internalBot satisfies BotActionPrincipal);
+        result = await withNestedCanonicalBotAction(botContext, () => POST(new Request(request.url, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(nextBody),
+        }), internalBot satisfies BotActionPrincipal));
       } catch {
         return finishDecision(json({ error: "The canonical Bot action dispatch failed." }, 500), "choose_hero", "dispatch_threw");
       }
@@ -13416,6 +13457,12 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
   if (action === "start") {
     if (room.status !== "lobby") return json({ error: "The lobby is no longer open." }, 409);
     if (!me || me.id !== room.host_player_id) return json({ error: "Only the host can start the match." }, 403);
+    if (Object.hasOwn(body, "serverSmokeFixture")) return json({ error: "The hosted smoke fixture marker is server-owned." }, 400);
+    const hostedSmokeRequested = body.smokeLifecycle === true;
+    const existingSmokeMarker = storedHostedSmokeMarker(room);
+    if (existingSmokeMarker !== null && (!hostedSmokeRequested || existingSmokeMarker !== HOSTED_BOT_SMOKE_MARKER)) {
+      return json({ error: "An unexpected server smoke fixture marker is stored in this lobby." }, 409);
+    }
     const result = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
     const allPlayers = result.results ?? [];
     const players = seatedPlayers(allPlayers);
@@ -13431,14 +13478,20 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       if (preset.error || !preset.preset) return json({ error: preset.error ?? "The saved test-hand preset is invalid." }, 409);
       const compatibilityError = testHandPresetCompatibilityError(preset.preset.id, seatSet);
       if (compatibilityError) return json({ error: compatibilityError }, 409);
+      if (hostedSmokeRequested && (preset.preset.id !== "custom" || !isHostedBotSmokeHands(preset.preset.handsBySeat))) {
+        return json({ error: "Hosted Integration Smoke requires the exact server-owned four-seat starting-hand fixture." }, 409);
+      }
+    } else if (hostedSmokeRequested) {
+      return json({ error: "Hosted Integration Smoke requires explicitly enabled Test Mode." }, 403);
     }
-    if (body.smokeLifecycle === true) {
+    if (hostedSmokeRequested) {
       const startNamespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
       const controller = allPlayers.find((player) => player.id === room.host_player_id
         && player.token_hash === tokenHash && player.seat < 0
         && player.controller_type === "test" && player.is_test_player === 1);
-      if (!botDemoEnabled() || !testModeEnabled() || !startNamespace || !room.test_room
-        || !controller || !allBotTestRoom(room, allPlayers) || players.length !== 4) {
+      if (!canArmHostedBotSmoke({ botDemoEnabled: botDemoEnabled(), testModeEnabled: testModeEnabled(),
+        hasProgressNamespace: Boolean(startNamespace), testRoom: Boolean(room.test_room),
+        authenticatedController: Boolean(controller), allBotRoster: allBotTestRoom(room, allPlayers), seatedCount: players.length })) {
         return json({ error: "Smoke lifecycle requires an enabled four-Bot Test Mode controller." }, 403);
       }
       try {
@@ -13449,7 +13502,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     } else if (Object.hasOwn(body, "smokeLifecycle") && body.smokeLifecycle !== false) {
       return json({ error: "Invalid smoke lifecycle option." }, 400);
     }
-    const started = await beginStandardHeroSelection(room.id, players, Boolean(room.test_room));
+    const started = await beginStandardHeroSelection(room.id, players, Boolean(room.test_room), hostedSmokeRequested);
     if (started === "active_room_limit") return json({ error: "The Staging bot demo already has eight active rooms. Try again after a room finishes." }, 429, { "Retry-After": "60" });
     if (!started) return json({ error: "The lobby has already started." }, 409);
     await resetAudit(room.id);
@@ -13459,8 +13512,12 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
 
   if (action === "choose_hero") {
     if (room.status !== "heroes") return json({ error: "Hero selection is not active." }, 409);
+    const heroRouteReadStartedAt = Date.now();
     const liveRoom = await db.prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
     const livePlayers = (await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [];
+    emitBotDiagnostic(internalBot?.diagnostics, { event: "bot_runtime_timing", roomCode: code,
+      decisionId: internalBot?.decisionId ?? "", stage: "hero_route_reads", elapsedMs: Date.now() - heroRouteReadStartedAt,
+      readCount: 2, actorSeat: livePlayers.find((player) => player.id === internalBot?.botId)?.seat });
     const selector = nextGeneralSelector(livePlayers);
     const internalBotSelector = Boolean(internalBot && selector?.id === internalBot.botId && selector.controller_type === "bot" && selector.is_test_player === 0);
     if (!selector || selector.token_hash !== tokenHash && !internalBotSelector) return json({ error: "Wait for the current seat to choose its general.", stale: true, room: await roomState(code, token) }, 409);
@@ -13473,7 +13530,11 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     const options = currentHeroOptions(selector.hero_options_json);
     const hero = options.find((item) => item.id === heroId);
     if (!hero) return json({ error: "That hero is not one of your choices." }, 400);
+    const heroWriteStartedAt = Date.now();
     const locked = await db.prepare("UPDATE players SET hero = ?, hp = NULL, max_hp = NULL WHERE id = ? AND hero IS NULL AND NOT EXISTS (SELECT 1 FROM players AS taken WHERE taken.room_id = ? AND taken.hero = ?)").bind(hero.id, selector.id, room.id, hero.id).run();
+    emitBotDiagnostic(internalBot?.diagnostics, { event: "bot_runtime_timing", roomCode: code,
+      decisionId: internalBot?.decisionId ?? "", stage: "hero_canonical_write", elapsedMs: Date.now() - heroWriteStartedAt,
+      actorSeat: selector.seat, readCount: 0 });
     if ((locked.meta.changes ?? 0) <= 0) {
       const taken = await db.prepare("SELECT 1 FROM players WHERE room_id = ? AND hero = ? AND id <> ?").bind(room.id, hero.id, selector.id).first();
       return json({ error: taken ? "That hero was just selected. Choose another." : "That general choice is stale. Refresh the table and try again.", stale: true, room: await roomState(code, token) }, 409);
@@ -13483,7 +13544,11 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     if ((remaining?.count ?? 0) === 0) {
       const ready = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
       const readyPlayers = ready.results ?? [];
+      const beginMatchStartedAt = Date.now();
       await beginMatch(room.id, readyPlayers);
+      emitBotDiagnostic(internalBot?.diagnostics, { event: "bot_runtime_timing", roomCode: code,
+        decisionId: internalBot?.decisionId ?? "", stage: "begin_match", elapsedMs: Date.now() - beginMatchStartedAt,
+        actorSeat: selector.seat });
       }
     return json({ room: await roomState(code, token) });
   }
@@ -14410,28 +14475,54 @@ async function authenticatedBotRoomIdentity(request: Request, routeContext?: unk
     : String(body.code ?? "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5);
   if (!/^[A-Z0-9]{1,5}$/.test(code)) return null;
   const action = String(body.action ?? "");
-  if (request.method === "POST" && !GAMEPLAY_ACTION_SET.has(action) && action !== "start") return null;
+  if (request.method === "POST" && !GAMEPLAY_ACTION_SET.has(action) && action !== "start" && action !== "choose_hero") return null;
+  const authStartedAt = Date.now();
+  if (isBotActionPrincipal(routeContext) && isTrustedNestedBotCanonicalAction(routeContext, { roomCode: code, action })) {
+    const context = getBotExecutionContext(routeContext)!;
+    incrementBotRuntimeCounter(context.runtimeCounters, "botIdentityCacheHits");
+    emitBotDiagnostic(routeContext.diagnostics, { event: "bot_runtime_timing", roomCode: code,
+      decisionId: context.correlation.decisionId, stage: "hero_auth_cache", elapsedMs: 0, readCount: 0,
+      cacheHit: true, actorSeat: undefined });
+    return { roomId: context.roomId, roomCode: context.roomCode };
+  }
+  let identityReads = 0;
   try {
     const room = await env.DB.prepare("SELECT id, code, status FROM rooms WHERE code = ?").bind(code).first<{ id: string; code: string; status: string }>();
+    identityReads += 1;
     if (!room || room.status !== "heroes" && room.status !== "playing" && !(request.method === "POST" && action === "start" && room.status === "lobby")) return null;
     let authenticated = false;
     if (isBotActionPrincipal(routeContext)) {
       if (routeContext.roomId !== room.id) return null;
       authenticated = Boolean(await env.DB.prepare("SELECT id FROM players WHERE room_id = ? AND id = ? AND controller_type = 'bot' AND is_test_player = 0")
         .bind(room.id, routeContext.botId).first<{ id: string }>());
+      identityReads += 1;
     } else {
       const token = request.method === "GET" ? url.searchParams.get("token") ?? "" : String(body.token ?? "");
       if (!token) return null;
       authenticated = Boolean(await env.DB.prepare("SELECT id FROM players WHERE room_id = ? AND token_hash = ? LIMIT 1")
         .bind(room.id, await hash(token)).first<{ id: string }>());
+      identityReads += 1;
     }
     if (!authenticated) return null;
     const bots = await env.DB.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ? AND controller_type = 'bot' AND is_test_player = 0")
       .bind(room.id).first<{ count: number }>();
+    identityReads += 1;
     if ((bots?.count ?? 0) < 1) return null;
     if (!namespace) {
       if (!localLegacyHarness) throw new BotMutationPrepareError();
       return null;
+    }
+    if (isBotActionPrincipal(routeContext)) {
+      const context = getBotExecutionContext(routeContext);
+      if (context) {
+        incrementBotRuntimeCounter(context.runtimeCounters, "botIdentityReads", identityReads);
+        if (room.status === "heroes" && action === "bot_step" || room.status === "heroes" && action === "choose_hero") {
+          emitBotDiagnostic(routeContext.diagnostics, { event: "bot_runtime_timing", roomCode: code,
+            decisionId: context.correlation.decisionId, stage: action === "choose_hero" ? "hero_auth_nested" : "hero_auth",
+            elapsedMs: Date.now() - authStartedAt,
+            readCount: identityReads, cacheHit: false });
+        }
+      }
     }
     return { roomId: room.id, roomCode: room.code };
   } catch (error) {

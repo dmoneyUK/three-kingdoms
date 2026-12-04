@@ -26,6 +26,7 @@ import {
   type BotTestLifecycleProbe,
   type BotTestLifecycleStopResult,
 } from "./bot-test-lifecycle";
+import { emitBotDiagnostic, type BotRuntimeTimingStage, type BotSchedulerDiagnosticContext } from "./bot-diagnostics";
 
 type StorageLike = {
   get<T = unknown>(key: string): Promise<T | undefined>;
@@ -44,6 +45,8 @@ export type BotProgressDurableObjectEnv = {
   DB: D1Like;
   BOT_CONTINUATIONS: { send(message: BotProgressTicket): Promise<void> };
   WTK_TEST_CAPABILITIES?: string;
+  BOT_DIAGNOSTICS_ENABLED?: string;
+  CF_VERSION_METADATA?: { id: string };
 };
 
 export type BotProgressDurableObjectDependencies = {
@@ -240,6 +243,22 @@ export class BotProgressAlarm {
 
   private now() { return this.dependencies.now?.() ?? Date.now(); }
   private uuid() { return this.dependencies.uuid?.() ?? crypto.randomUUID(); }
+
+  private timingContext(): BotSchedulerDiagnosticContext {
+    return { enabled: this.env.BOT_DIAGNOSTICS_ENABLED === "true", privateStagingEnabled: false,
+      scriptVersion: this.env.CF_VERSION_METADATA?.id ?? (this.env.WTK_TEST_CAPABILITIES === "1" ? "local-test" : "unavailable"),
+      wakeSource: "queue" };
+  }
+
+  private emitRuntimeTiming(context: BotSchedulerDiagnosticContext, state: StoredBotProgress,
+    stage: BotRuntimeTimingStage, elapsedMs: number, attempt?: number, atMs = this.now()) {
+    const decisionId = state.actionKey?.decisionId ?? state.ticketId;
+    if (!decisionId) return;
+    emitBotDiagnostic(context, { event: "bot_runtime_timing", roomCode: state.roomCode, decisionId, stage,
+      elapsedMs, atMs, ...(state.actionKey ? { dueAtMs: state.actionKey.dueAt } : {}),
+      ...(state.ticketId ? { ticketId: state.ticketId } : {}), generation: state.generation,
+      attempt: attempt ?? Math.max(1, state.transportAttempts) });
+  }
 
   private async serialized<T>(work: () => Promise<T>): Promise<T> {
     const previous = this.mutationTail;
@@ -438,6 +457,7 @@ export class BotProgressAlarm {
     return { roomId, closure, runtimeIdle, pendingWorkCount: probe.pendingWorkCount,
       claimedWorkCount: probe.claimedWorkCount,
       leaseActive: probe.roomLeaseUntil > this.now() || (probe.maxWorkLeaseUntil ?? 0) > this.now() || probe.claimedWithoutLease,
+      ...(runtimeIdle && (closure === "closed" || closure === "already_terminal") ? { alarmCleared: true } : {}),
       ...(nextAttemptAt ? { nextAttemptAt } : {}) };
   }
 
@@ -1043,6 +1063,7 @@ export class BotProgressAlarm {
   }
 
   async alarm(): Promise<void> {
+    const diagnostics = this.timingContext();
     const lifecycleAction = await this.serialized(async () => {
       const stored = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
       if (!stored) return "none" as const;
@@ -1082,6 +1103,7 @@ export class BotProgressAlarm {
         return null;
       }
       const now = this.now();
+      const alarmEntryAt = now;
       const lifecycle = normalizeBotTestLifecycle(state.lifecycle);
       if (!mayScheduleBotTestWork(lifecycle)) {
         await this.persist({ ...state, lifecycle });
@@ -1141,6 +1163,9 @@ export class BotProgressAlarm {
       }
       state.transportAttempts += 1;
       await this.persist(state);
+      this.emitRuntimeTiming(diagnostics, state,
+        state.transportAttempts === 1 ? "alarm_entry" : "alarm_retry_entry",
+        Math.max(0, alarmEntryAt - (state.dueAt ?? alarmEntryAt)), state.transportAttempts, alarmEntryAt);
       return { kind: "send" as const, state: structuredClone(state), ticket: this.ticket(state) };
     });
 
@@ -1161,8 +1186,17 @@ export class BotProgressAlarm {
         await this.state.storage.put(TEST_QUEUE_SEND_FAILURES_KEY, injectedFailures - 1);
         throw new Error("test-only Queue send failure");
       }
+      const sendStartedAt = this.now();
+      this.emitRuntimeTiming(diagnostics, snapshot.state, "queue_send_start", 0,
+        snapshot.state.transportAttempts, sendStartedAt);
       await this.env.BOT_CONTINUATIONS.send(snapshot.ticket);
+      const sendEndedAt = this.now();
+      this.emitRuntimeTiming(diagnostics, snapshot.state, "queue_send_end", sendEndedAt - sendStartedAt,
+        snapshot.state.transportAttempts, sendEndedAt);
     } catch {
+      const sendFailedAt = this.now();
+      this.emitRuntimeTiming(diagnostics, snapshot.state, "queue_send_failed", 0,
+        snapshot.state.transportAttempts, sendFailedAt);
       await this.serialized(async () => {
         const current = await this.load(snapshot.state);
         if (current.generation !== snapshot.state.generation || current.ticketId !== snapshot.state.ticketId || current.state !== "issued") return;

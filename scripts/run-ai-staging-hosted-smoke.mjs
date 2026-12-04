@@ -1,0 +1,131 @@
+import { spawn } from "node:child_process";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { parseCloudflareBotRuntimeTimingLine, summarizeBotRuntimeTimings } from "../tests/bot-runtime-timing.mjs";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const evidenceDir = process.env.STAGING_EVIDENCE_DIR ?? ".wrangler/ai-staging";
+const timingPath = `${evidenceDir}/bot-runtime-timing-summary.json`;
+const deployEvidencePath = `${evidenceDir}/deployment-evidence.json`;
+const sourceSha = process.env.GITHUB_SHA?.toLowerCase();
+const stagingUrl = process.env.STAGING_URL;
+const smokeMaximumMs = 210_000;
+
+function childResult(child) {
+  return new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code, signal) => resolve({ code: code ?? 1, signal }));
+  });
+}
+
+async function stopChild(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  child.kill("SIGTERM");
+  await Promise.race([childResult(child).catch(() => {}), new Promise((resolve) => setTimeout(resolve, 5_000))]);
+  if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+}
+
+async function main() {
+  if (!/^[0-9a-f]{40}$/.test(sourceSha ?? "") || !stagingUrl) throw new Error("Exact source SHA and Staging URL are required.");
+  const deployment = JSON.parse(await readFile(deployEvidencePath, "utf8"));
+  if (deployment.sourceSha !== sourceSha || deployment.workerName !== "three-kingdoms-ai-staging"
+    || typeof deployment.versionId !== "string" || !/^[0-9a-f-]{36}$/i.test(deployment.versionId)) {
+    throw new Error("The active Staging version is not bound to the current source SHA.");
+  }
+
+  const wrangler = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));
+  const tail = spawn(process.execPath, [wrangler, "tail", "three-kingdoms-ai-staging", "--config", "dist/server/wrangler.json",
+    "--format", "json", "--search", "bot_runtime_timing", "--version-id", deployment.versionId],
+  { cwd: root, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+  const events = [];
+  let tailLine = "";
+  let tailError = "";
+  let smokeResult = null;
+  let smoke = null;
+  let smokeTimeout = null;
+  let timedOut = false;
+  const readTail = (chunk) => {
+    tailLine += chunk.toString();
+    let newline;
+    while ((newline = tailLine.indexOf("\n")) >= 0) {
+      const line = tailLine.slice(0, newline);
+      tailLine = tailLine.slice(newline + 1);
+      events.push(...parseCloudflareBotRuntimeTimingLine(line));
+      if (events.length > 2_000) events.splice(0, events.length - 2_000);
+    }
+    if (tailLine.length > 1_000_000) tailLine = "";
+  };
+  tail.stdout.on("data", readTail);
+  tail.stderr.on("data", (chunk) => { tailError = `${tailError}${chunk}`.slice(-4_000); });
+
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    if (tail.exitCode !== null) throw new Error("Cloudflare timing tail did not start for the verified Staging version.");
+    smoke = spawn(process.execPath, ["--import", "tsx", "tests/api/four-bot-headless-integration.mjs", "--run"], {
+      cwd: root,
+      env: { ...process.env, GAME_TEST_URL: stagingUrl },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let smokeLine = "";
+    const readSmoke = (chunk) => {
+      const text = chunk.toString();
+      process.stdout.write(text);
+      smokeLine += text;
+      let newline;
+      while ((newline = smokeLine.indexOf("\n")) >= 0) {
+        const line = smokeLine.slice(0, newline);
+        smokeLine = smokeLine.slice(newline + 1);
+        try {
+          const record = JSON.parse(line);
+          if (record?.mode === "hosted-integration" && record?.closureEvidence) smokeResult = record;
+        } catch { /* Ignore smoke progress lines. */ }
+      }
+    };
+    smoke.stdout.on("data", readSmoke);
+    smoke.stderr.on("data", readSmoke);
+    smokeTimeout = setTimeout(() => { timedOut = true; smoke?.kill("SIGTERM"); }, smokeMaximumMs);
+    const result = await childResult(smoke);
+    clearTimeout(smokeTimeout);
+    smokeTimeout = null;
+    if (timedOut) throw new Error("Staging Hosted Smoke exceeded its fixed 180/210-second lifecycle bounds.");
+    if (result.code !== 0) throw new Error("Staging Hosted Smoke or its automatic room closure failed.");
+    if (!smokeResult || smokeResult.closureEvidence?.closure !== "closed"
+      || smokeResult.closureEvidence.runtimeIdle !== true || smokeResult.closureEvidence.pendingWorkCount !== 0
+      || smokeResult.closureEvidence.claimedWorkCount !== 0 || smokeResult.closureEvidence.leaseActive !== false
+      || smokeResult.closureEvidence.alarmCleared !== true) {
+      throw new Error("Staging Hosted Smoke did not return verified room-specific closure evidence.");
+    }
+  } finally {
+    if (smokeTimeout) clearTimeout(smokeTimeout);
+    await stopChild(smoke);
+    await stopChild(tail);
+    if (tailLine.trim()) events.push(...parseCloudflareBotRuntimeTimingLine(tailLine));
+  }
+
+  const timings = summarizeBotRuntimeTimings(events);
+  if (timings.heroSelections.length !== 4) {
+    throw new Error(`Expected four measured real Hero selections in the exact Staging version; observed ${timings.heroSelections.length}.`);
+  }
+  if (timings.intervals.intentionalDelay.samples !== 4
+    || timings.heroSelections.some((selection) => selection.intentionalDelayMs !== 1_000)) {
+    throw new Error("The Staging trace does not prove four durable one-second Hero delays.");
+  }
+  const evidence = {
+    sourceSha,
+    workerName: deployment.workerName,
+    versionId: deployment.versionId,
+    smoke: smokeResult,
+    timings,
+    measurement: "Sanitized Worker/D1/Queue wall time; not CPU.",
+  };
+  await mkdir(evidenceDir, { recursive: true });
+  await writeFile(timingPath, `${JSON.stringify(evidence, null, 2)}\n`);
+  console.log(`Sanitized Staging timing evidence: ${timingPath}`);
+  console.log(`Hero selection wall timing: ${JSON.stringify(timings.heroChoiceCreateToCanonicalWrite)}; Worker version=${deployment.versionId}`);
+  if (tailError.includes("Error:")) console.warn("Cloudflare tail emitted a bounded diagnostic warning; raw tail output was discarded.");
+}
+
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : "AI Staging Hosted Smoke failed.");
+  process.exitCode = 1;
+});

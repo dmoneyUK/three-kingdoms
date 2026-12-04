@@ -180,6 +180,33 @@ test("Queue runtime failures emit a typed privacy-safe lifecycle diagnostic", ()
   assert.equal(event.role, undefined);
 });
 
+test("P04 runtime timing diagnostics are bounded, deduplicated, and privacy allowlisted", () => {
+  const lines = [];
+  const context = { enabled: true, wakeSource: "queue", ticketId: "76c12153-d347-41f5-b9b6-67c841d1d35a",
+    generation: 7, sink: (line) => lines.push(line) };
+  const base = { event: "bot_runtime_timing", roomCode: "ABCDE", decisionId,
+    stage: "hero_auth_cache", elapsedMs: 0, atMs: 1_800_000_000_000, readCount: 0, cacheHit: true,
+    token: "must-not-log", hand: ["private"], role: "Lord", rawSql: "select secret" };
+  emitBotDiagnostic(context, base);
+  emitBotDiagnostic(context, base);
+  assert.equal(lines.length, 1, "one ticket cannot emit the same stage twice");
+  const parsed = JSON.parse(lines[0]);
+  assert.deepEqual(Object.keys(parsed).sort(), [
+    "atMs", "attempt", "cacheHit", "component", "decisionId", "elapsedMs", "event", "generation",
+    "level", "readCount", "roomCode", "stage", "ticketId", "version", "wakeSource",
+  ].sort());
+  assert.equal(parsed.cacheHit, true);
+  assert.equal(parsed.readCount, 0);
+  assert.equal(parsed.generation, 7);
+  assert.equal(JSON.stringify(parsed).includes("must-not-log"), false);
+  assert.equal(JSON.stringify(parsed).includes("select secret"), false);
+
+  for (let index = 0; index < 30; index += 1) {
+    emitBotDiagnostic(context, { ...base, stage: "dispatch_start", ticketId: crypto.randomUUID(), elapsedMs: index });
+  }
+  assert.equal(lines.length, 24, "timing output is capped at 24 events per queue diagnostic context");
+});
+
 test("oversized or malformed private hand capture emits an explicit incomplete marker", () => {
   const lines = [];
   const hand = Array.from({ length: 109 }, (_, index) => ({ cardId: `private-card-${index}`, canonicalKind: "Dodge", canonicalName: "Dodge", suit: "♠", rank: "A" }));

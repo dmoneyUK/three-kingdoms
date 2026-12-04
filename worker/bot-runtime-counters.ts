@@ -11,6 +11,8 @@ export type BotRuntimeCounters = {
   requestJsonParses: number;
   responseJsonParses: number;
   diagnosticD1Reads: number;
+  botIdentityReads: number;
+  botIdentityCacheHits: number;
 };
 
 export function createBotRuntimeCounters(): BotRuntimeCounters {
@@ -22,6 +24,8 @@ export function createBotRuntimeCounters(): BotRuntimeCounters {
     requestJsonParses: 0,
     responseJsonParses: 0,
     diagnosticD1Reads: 0,
+    botIdentityReads: 0,
+    botIdentityCacheHits: 0,
   };
 }
 

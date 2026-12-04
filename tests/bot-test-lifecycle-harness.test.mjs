@@ -27,7 +27,7 @@ function createdRoomReplies({ failFirstBot = false, failStart = false, cleanupRe
       const response = cleanupResponses[cleanupAttempts - 1] ?? {
         status: 200,
         data: { roomId, closure: "closed", runtimeIdle: true, pendingWorkCount: 0,
-          claimedWorkCount: 0, leaseActive: false },
+          claimedWorkCount: 0, leaseActive: false, alarmCleared: true },
       };
       return response;
     }
@@ -53,13 +53,26 @@ test("L13 bounded cleanup retry failures remain explicit and retain the primary 
     { status: 503, data: { roomId, closure: "failed", runtimeIdle: false, pendingWorkCount: 0,
       claimedWorkCount: 0, leaseActive: true } },
   ] });
-  await assert.rejects(runFourBotHeadless({ profile: BOT_PROGRESS_PROFILES.HOSTED_INTEGRATION,
-    deadlineMs: 1_000, postRequest: harness.postRequest }), (error) => {
-    assert.ok(error instanceof AggregateError);
-    assert.match(error.message, /canonical all-Bot start failed/);
-    assert.match(error.message, /Test Mode room closure failed/);
-    return true;
-  });
+  const logged = [];
+  const originalError = console.error;
+  console.error = (...values) => logged.push(values.join(" "));
+  try {
+    await assert.rejects(runFourBotHeadless({ profile: BOT_PROGRESS_PROFILES.HOSTED_INTEGRATION,
+      deadlineMs: 1_000, postRequest: harness.postRequest }), (error) => {
+      assert.ok(error instanceof AggregateError);
+      assert.match(error.message, /canonical all-Bot start failed/);
+      assert.match(error.message, /Test Mode room closure failed/);
+      return true;
+    });
+  } finally {
+    console.error = originalError;
+  }
   assert.equal(harness.cleanupAttempts, 2, "pending close is retried once, then explicit failure is surfaced");
   assert.equal(harness.calls.at(-1).body.roomId, roomId);
+  const cleanupLog = logged.map((line) => JSON.parse(line)).find((entry) => entry.event === "bot_smoke_cleanup");
+  assert.deepEqual(cleanupLog?.closureEvidence, {
+    roomId, closure: "failed", runtimeIdle: false, pendingWorkCount: 0,
+    claimedWorkCount: 0, leaseActive: true, alarmCleared: null,
+  }, "the failure log reports only actual closure fields and preserves unavailable Alarm proof as null");
+  assert.equal(JSON.stringify(cleanupLog).includes("secret-test-token"), false);
 });

@@ -55,6 +55,7 @@ export type BotTestLifecycleStopResult = {
   pendingWorkCount: number;
   claimedWorkCount: number;
   leaseActive: boolean;
+  alarmCleared?: boolean;
   nextAttemptAt?: number;
   errorCode?: string;
 };

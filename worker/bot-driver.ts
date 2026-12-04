@@ -48,6 +48,7 @@ type BotWorkRow = {
   status: string;
   attempts: number;
   available_at: number;
+  created_at: number;
   lease_token: string | null;
   lease_until: number | null;
   budget_reserved: number;
@@ -140,7 +141,8 @@ async function runBotStepInternal(_db: Pick<D1Database, "prepare">, input: BotSt
   }
 
   const context = compactResult
-    ? createBotExecutionContext(correlation, input.diagnostics?.enabled === true && input.diagnostics?.privateStagingEnabled === true, input.runtimeCounters)
+    ? createBotExecutionContext(correlation, { roomId: room.roomId, roomCode: code },
+      input.diagnostics?.enabled === true && input.diagnostics?.privateStagingEnabled === true, input.runtimeCounters)
     : null;
   const principalBase = createBotActionPrincipal({
     roomId: room.roomId,
@@ -830,6 +832,7 @@ async function reconcileRuntimeNext(
   room: RuntimeRoom,
   random: () => number,
   fastTestPacing = false,
+  diagnostics?: BotSchedulerDiagnosticContext,
 ): Promise<BotProgressCompletion> {
   if (room.status === "finished") return { kind: "committed_or_stale", next: { kind: "idle", reason: "terminal" } };
   if (room.status !== "playing" && room.status !== "heroes") return { kind: "idle", reason: "missing" };
@@ -856,6 +859,7 @@ async function reconcileRuntimeNext(
   }
   if (!snapshot.actionRevision) return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
 
+  const scheduleStartedAt = Date.now();
   const now = Date.now();
   let work = await db.prepare(`SELECT * FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
     .bind(identity.roomId, actorId, snapshot.actionRevision).first<RuntimeWork>();
@@ -882,6 +886,9 @@ async function reconcileRuntimeNext(
     return { kind: "committed_or_stale", next: { kind: "bot", actionKey: { roomId: identity.roomId, actorId, revision: snapshot.actionRevision }, decisionId: work.decision_id, dueAt } };
   }
   if (work.status !== "pending") return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
+  emitBotDiagnostic(diagnostics, { event: "bot_runtime_timing", roomCode: identity.roomCode,
+    decisionId: work.decision_id, stage: "next_schedule", elapsedMs: Date.now() - scheduleStartedAt,
+    atMs: Date.now(), createdAtMs: work.created_at, availableAtMs: work.available_at, dueAtMs: work.available_at });
   return { kind: "committed_or_stale", next: { kind: "bot", actionKey: { roomId: identity.roomId, actorId, revision: snapshot.actionRevision }, decisionId: work.decision_id, dueAt: work.available_at } };
 }
 
@@ -971,7 +978,7 @@ export async function executeBotProgressOne(
     }
     const latestRoom = await db.prepare("SELECT id, code, status, phase, pending_json FROM rooms WHERE id = ?")
       .bind(identity.roomId).first<RuntimeRoom>();
-    return latestRoom ? reconcileRuntimeNext(db, identity, latestRoom, random, fastTestPacing) : { kind: "idle", reason: "missing" };
+    return latestRoom ? reconcileRuntimeNext(db, identity, latestRoom, random, fastTestPacing, options.diagnostics) : { kind: "idle", reason: "missing" };
   }
 
   if (snapshot.obligation.kind === "timer") {
@@ -1013,6 +1020,7 @@ export async function executeBotProgressOne(
       await options.beforeInitialWorkInsert?.({ roomLeaseToken });
       const insertNow = clock();
       const availableAt = insertNow + (fastTestPacing ? 0 : sampleBotDelayMs(snapshot.pacingKind, random));
+      const scheduleStartedAt = clock();
       const inserted = await db.prepare(`INSERT OR IGNORE INTO bot_work
         (decision_id, room_id, bot_id, action_revision, status, attempts, available_at, budget_reserved, created_at, updated_at)
         SELECT ?, ?, ?, ?, 'pending', 0, ?, 0, ?, ?
@@ -1025,6 +1033,11 @@ export async function executeBotProgressOne(
           identity.roomId, roomLeaseToken, insertNow).run();
       work = await db.prepare(`SELECT * FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
         .bind(identity.roomId, actorId, snapshot.actionRevision).first<RuntimeWork>();
+      if ((inserted.meta.changes ?? 0) > 0) emitBotDiagnostic(options.diagnostics, {
+        event: "bot_runtime_timing", roomCode: identity.roomCode, decisionId: proposedDecisionId,
+        stage: "work_schedule", elapsedMs: Math.max(0, clock() - scheduleStartedAt), atMs: clock(),
+        createdAtMs: insertNow, availableAtMs: availableAt,
+      });
       if (!work && (inserted.meta.changes ?? 0) <= 0) return await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
     }
     if (!work) return await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
@@ -1139,6 +1152,10 @@ export async function executeBotProgressOne(
     updateClaimedWork = updateWork;
 
     stage = "dispatch";
+    const dispatchStartedAt = clock();
+    emitBotDiagnostic(options.diagnostics, { event: "bot_runtime_timing", roomCode: identity.roomCode,
+      decisionId: work.decision_id, stage: "dispatch_start", elapsedMs: 0, atMs: dispatchStartedAt,
+      ticketId: options.diagnostics?.ticketId, generation: options.diagnostics?.generation });
     const actionOutcome = await (options.dispatch ?? runBotStepOutcome)(db, {
       code: identity.roomCode,
       botId: actorId,
@@ -1147,6 +1164,10 @@ export async function executeBotProgressOne(
       runtimeFence: { runToken, roomLeaseToken, workLeaseToken: ownedWorkLeaseToken },
       diagnostics: options.diagnostics,
     });
+    const dispatchEndedAt = clock();
+    emitBotDiagnostic(options.diagnostics, { event: "bot_runtime_timing", roomCode: identity.roomCode,
+      decisionId: work.decision_id, stage: "dispatch_end", elapsedMs: dispatchEndedAt - dispatchStartedAt,
+      atMs: dispatchEndedAt, ticketId: options.diagnostics?.ticketId, generation: options.diagnostics?.generation });
     stage = "canonical_commit";
     const correlated = isBotActionOutcome(actionOutcome)
       && actionOutcome.decisionId === work.decision_id && actionOutcome.actorId === actorId
@@ -1173,21 +1194,21 @@ export async function executeBotProgressOne(
         .bind(identity.roomId).first<RuntimeRoom>();
       if (!latestRoom || latestRoom.code !== identity.roomCode) return { kind: "idle", reason: "missing" };
       if (latestRoom.status === "finished") return { kind: "committed_or_stale", completedDecisionId: work.decision_id, next: { kind: "idle", reason: "terminal" } };
-      const next = await reconcileRuntimeNext(db, identity, latestRoom, random, fastTestPacing);
+      const next = await reconcileRuntimeNext(db, identity, latestRoom, random, fastTestPacing, options.diagnostics);
       return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
     }
     if (actionOutcome.kind === "stale") {
       await updateWork("stale", "revision_changed", undefined, Math.max(0, work.attempts - 1));
       const latestRoom = await db.prepare("SELECT id, code, status, phase, pending_json FROM rooms WHERE id = ?")
         .bind(identity.roomId).first<RuntimeRoom>();
-      const next = latestRoom ? await reconcileRuntimeNext(db, identity, latestRoom, random, fastTestPacing) : { kind: "idle" as const, reason: "missing" as const };
+      const next = latestRoom ? await reconcileRuntimeNext(db, identity, latestRoom, random, fastTestPacing, options.diagnostics) : { kind: "idle" as const, reason: "missing" as const };
       return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
     }
     if (actionOutcome.kind === "waiting_for_human") {
       await updateWork("waiting_for_human", null, undefined, Math.max(0, work.attempts - 1));
       const latestRoom = await db.prepare("SELECT id, code, status, phase, pending_json FROM rooms WHERE id = ?")
         .bind(identity.roomId).first<RuntimeRoom>();
-      const next = latestRoom ? await reconcileRuntimeNext(db, identity, latestRoom, random, fastTestPacing) : { kind: "idle" as const, reason: "missing" as const };
+      const next = latestRoom ? await reconcileRuntimeNext(db, identity, latestRoom, random, fastTestPacing, options.diagnostics) : { kind: "idle" as const, reason: "missing" as const };
       return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
     }
     if (actionOutcome.kind === "unsupported") {
@@ -1223,7 +1244,7 @@ export async function executeBotProgressOne(
             if (await updateClaimedWork("stale", "revision_changed", clock(), Math.max(0, work.attempts - 1))) {
               const latestRoom = await db.prepare("SELECT id, code, status, phase, pending_json FROM rooms WHERE id = ?")
                 .bind(identity.roomId).first<RuntimeRoom>();
-              const next = latestRoom ? await reconcileRuntimeNext(db, identity, latestRoom, random, fastTestPacing) : { kind: "idle" as const, reason: "missing" as const };
+              const next = latestRoom ? await reconcileRuntimeNext(db, identity, latestRoom, random, fastTestPacing, options.diagnostics) : { kind: "idle" as const, reason: "missing" as const };
               return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
             }
           } else if (work.attempts >= MAX_ATTEMPTS) {

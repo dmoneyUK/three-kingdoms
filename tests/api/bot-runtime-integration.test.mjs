@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { runFourBotHeadless } from "./four-bot-headless-integration.mjs";
+import { FOUR_BOT_SMOKE_HANDS_BY_SEAT, runFourBotHeadless } from "./four-bot-headless-integration.mjs";
 import { advanceBotProgressTracker, createBotProgressTracker } from "../bot-headless-observer.mjs";
-import { baseUrl, card, query, request, quote } from "./harness.mjs";
+import { baseUrl, card, query, request, quote, state } from "./harness.mjs";
 
 const ACTIVE_RUNTIME_STATES = new Set(["scheduled", "issued", "running", "retry_scheduled"]);
 const roomsCreatedInTest = [];
@@ -16,7 +16,8 @@ afterEach(async () => {
         stopped = await request("stop_all_bot_test", { code: room.code, token: room.token, roomId: room.roomId });
         if (stopped.status === 200 && ["closed", "already_terminal"].includes(stopped.data?.closure)
           && stopped.data?.runtimeIdle === true && stopped.data?.pendingWorkCount === 0
-          && stopped.data?.claimedWorkCount === 0 && stopped.data?.leaseActive === false) break;
+          && stopped.data?.claimedWorkCount === 0 && stopped.data?.leaseActive === false
+          && stopped.data?.alarmCleared === true) break;
         if (stopped.status !== 202 || stopped.data?.closure !== "pending") {
           assert.fail(`Test Mode lifecycle cleanup failed: ${JSON.stringify(stopped.data)}`);
         }
@@ -483,6 +484,105 @@ test("C06 observer GET and duplicate Queue delivery settle a Peach recovery exac
   }
 });
 
+test("P02 a mixed human-plus-three-Bot lobby waits for the human Hero choice, then resumes automatically", { timeout: 20_000 }, async () => {
+  const created = await request("create", { name: "P02 mixed hero controller" });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const room = { code: created.data.room.code, token: created.data.token };
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(room.code)}`);
+  for (let index = 0; index < 3; index += 1) {
+    const added = await request("add_bot", { ...room, requestId: crypto.randomUUID() });
+    assert.equal(added.status, 201, JSON.stringify(added.data));
+  }
+  const started = await request("start", room);
+  assert.equal(started.status, 200, JSON.stringify(started.data));
+
+  const deadline = Date.now() + 10_000;
+  let humanHero = null;
+  while (Date.now() < deadline && !humanHero) {
+    const view = await state(room.code, room.token);
+    assert.equal(view.status, 200, JSON.stringify(view.data));
+    if (view.data.status === "heroes" && view.data.isMyAction && view.data.myHeroOptions?.length) {
+      const waiting = await waitForRuntime({ roomId, code: room.code }, (runtime) => runtime.state === "idle",
+        "P02 runtime yields the canonical hero choice to the human", 3_000);
+      assert.equal(waiting.state, "idle");
+      const beforeRevision = view.data.actionRevision;
+      const beforeHuman = view.data.players.find((player) => player.id === view.data.meId);
+      assert.equal(beforeHuman.generalReady, false, "the server has not auto-selected for the human");
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const stillWaiting = await state(room.code, room.token);
+      assert.equal(stillWaiting.data.status, "heroes");
+      assert.equal(stillWaiting.data.isMyAction, true);
+      assert.equal(stillWaiting.data.actionRevision, beforeRevision, "observer reads and Bot wakeups do not consume a human choice");
+      humanHero = view.data.myHeroOptions[0].id;
+      const choiceAt = Date.now();
+      const chosen = await request("choose_hero", { ...room, heroId: humanHero });
+      assert.equal(chosen.status, 200, JSON.stringify(chosen.data));
+
+      let completed = false;
+      while (Date.now() < deadline) {
+        const current = await state(room.code, room.token);
+        assert.equal(current.status, 200, JSON.stringify(current.data));
+        if (current.data.status === "playing" && current.data.players.every((player) => player.generalReady)) {
+          const me = current.data.players.find((player) => player.id === current.data.meId);
+          assert.equal(me.hero, humanHero, "the actual human selection remains the committed canonical Hero");
+          const resumedBotChoices = Number(query(`SELECT COUNT(*) FROM bot_work w JOIN players p ON p.id=w.bot_id
+            WHERE w.room_id=${quote(roomId)} AND p.controller_type='bot' AND w.created_at >= ${choiceAt}`));
+          assert.ok(resumedBotChoices >= 1, "at least one Bot decision is durably scheduled after the human's genuine choice");
+          completed = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      const failureEvidence = completed ? null : {
+        room: (await state(room.code, room.token)).data,
+        runtime: (await localRuntimeStatus(roomId, room.code)).data,
+        selections: query(`SELECT json_group_array(json_object('seat',seat,'controller',controller_type,'hero',hero)) FROM players WHERE room_id=${quote(roomId)}`),
+        work: query(`SELECT json_group_array(json_object('seat',p.seat,'status',w.status,'error',w.error_code,'createdAt',w.created_at,'availableAt',w.available_at))
+          FROM bot_work w JOIN players p ON p.id=w.bot_id WHERE w.room_id=${quote(roomId)}`),
+      };
+      assert.equal(completed, true, `the ordinary Bot Scheduler resumes after the human choice: ${JSON.stringify(failureEvidence)}`);
+    } else {
+      assert.equal(view.data.status === "heroes" || view.data.status === "playing", true,
+        `the mixed room entered an unexpected state: ${view.data.status}`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+  assert.ok(humanHero, "the canonical selection order must reach the seated human before any Bot can finish the roster");
+});
+
+test("P03 concurrent duplicate Queue tickets cannot select two Heroes for one canonical revision", { timeout: 12_000 }, async () => {
+  await runtimeControl("pause-queue");
+  try {
+    const room = await createAllBotTestRoom("P03 concurrent hero selection");
+    const configured = await request("configure_test_hands", { ...room, presetId: "random", expectedRevision: 0 });
+    assert.equal(configured.status, 200, JSON.stringify(configured.data));
+    const started = await request("start", room);
+    assert.equal(started.status, 200, JSON.stringify(started.data));
+    const ticket = await capturedTicket(room);
+    const [first, duplicate] = await Promise.all([
+      runtimeControl("run-ticket", room, { ticket }),
+      runtimeControl("run-ticket", room, { ticket }),
+    ]);
+    const results = [first, duplicate];
+    assert.equal(results.filter((entry) => entry.claim.disposition === "granted").length, 1,
+      "the Durable Object grants only one concurrent owner of the hero decision ticket");
+    assert.ok(results.some((entry) => ["covered", "stale"].includes(entry.claim.disposition)), JSON.stringify(results));
+    assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND hero IS NOT NULL`)), 1,
+      "only the canonical current Bot has selected a Hero");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status='consumed'`)), 1,
+      "duplicate Queue delivery cannot commit a second Hero action");
+    const before = query(`SELECT json_object('heroes',(SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND hero IS NOT NULL),
+      'consumed',(SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status='consumed'))`);
+    const replay = await runtimeControl("run-ticket", room, { ticket });
+    assert.ok(["covered", "stale"].includes(replay.claim.disposition), JSON.stringify(replay));
+    assert.equal(query(`SELECT json_object('heroes',(SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND hero IS NOT NULL),
+      'consumed',(SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status='consumed'))`), before,
+    "a later stale replay has no canonical side effect");
+  } finally {
+    await runtimeControl("resume-queue");
+  }
+});
+
 test("authenticated observer counts only genuine Bot seats and completes all four Hero selections", { timeout: 40_000 }, async () => {
   const room = await createAllBotTestRoom("observer-hero-count");
   const configured = await request("configure_test_hands", { ...room, presetId: "random", expectedRevision: 0 });
@@ -820,7 +920,7 @@ test("R03 a normal no-Bot room remains independent of Bot runtime state", { time
 
 test("L01 an authenticated lifecycle smoke closes its own four-Bot room after healthy progress", { timeout: 15_000 }, async () => {
   const room = await createAllBotTestRoom("L01 lifecycle smoke");
-  const configured = await request("configure_test_hands", { ...room, presetId: "random", expectedRevision: 0 });
+  const configured = await request("configure_test_hands", { ...room, presetId: "custom", handsBySeat: FOUR_BOT_SMOKE_HANDS_BY_SEAT, expectedRevision: 0 });
   assert.equal(configured.status, 200, JSON.stringify(configured.data));
   const started = await request("start", { ...room, smokeLifecycle: true });
   assert.equal(started.status, 200, JSON.stringify(started.data));
@@ -833,7 +933,7 @@ test("L01 an authenticated lifecycle smoke closes its own four-Bot room after he
   assert.equal(stopped.status, 200, JSON.stringify(stopped.data));
   assert.deepEqual(stopped.data, {
     roomId: room.roomId, closure: "closed", runtimeIdle: true,
-    pendingWorkCount: 0, claimedWorkCount: 0, leaseActive: false,
+    pendingWorkCount: 0, claimedWorkCount: 0, leaseActive: false, alarmCleared: true,
   });
   assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "finished");
   assert.equal(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)} AND event_key='all-bot-test-lifecycle-stop-v1'`), "1");
@@ -992,7 +1092,7 @@ test("L11 the fixed fallback Alarm closes a hosted Test Mode room after the runn
   await runtimeControl("pause-queue");
   try {
     const room = await createAllBotTestRoom("L11 runner-death fallback");
-    const configured = await request("configure_test_hands", { ...room, presetId: "random", expectedRevision: 0 });
+    const configured = await request("configure_test_hands", { ...room, presetId: "custom", handsBySeat: FOUR_BOT_SMOKE_HANDS_BY_SEAT, expectedRevision: 0 });
     assert.equal(configured.status, 200);
     const started = await request("start", { ...room, smokeLifecycle: true });
     assert.equal(started.status, 200, JSON.stringify(started.data));

@@ -5,7 +5,10 @@ import { performance } from "node:perf_hooks";
 const fastTests = [
   "tests/free-budget-benchmark.test.mjs",
   "tests/bot-outcome.test.mjs",
+  "tests/bot-mutation-guard.test.mjs",
   "tests/bot-continuation-transport.test.mjs",
+  "tests/bot-smoke-fixture.test.mjs",
+  "tests/bot-runtime-timing.test.mjs",
   "tests/bot-progress.test.mjs",
   "tests/bot-orchestrator-state.test.mjs",
   "tests/bot-test-lifecycle-model.test.mjs",

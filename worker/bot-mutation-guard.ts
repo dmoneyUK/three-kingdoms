@@ -41,6 +41,12 @@ export async function withBotMutationGuard<T>(
   work: () => Promise<T>,
 ): Promise<T> {
   if (!identity || !recovery) return work();
+  const active = currentGuard.getStore();
+  if (active?.identity.roomId === identity.roomId && active.identity.roomCode === identity.roomCode) {
+    // A nested canonical route shares the outer authenticated mutation intent.
+    // The parent remains responsible for finishing it after every nested write.
+    return work();
+  }
   const guard: Guard = {
     identity,
     recovery,

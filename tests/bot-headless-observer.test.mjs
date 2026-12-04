@@ -413,8 +413,23 @@ test("H04 a real later epoch with draw-to-play revision changes and 15 observed 
   assert.equal(result.phaseTiming.firstHandoffMs, samples.at(-2).at);
   assert.equal(result.phaseTiming.successorProofMs, samples.at(-1).at);
   assert.equal(result.phaseTiming.observerRequestCount, samples.length);
+  assert.equal(result.phaseTiming.observerRequestWallMs.samples, samples.length);
   assert.equal(result.phaseTiming.observerRequestWallMs.min, 10);
   assert.equal(result.phaseTiming.observerRequestWallMs.max, samples.length + 9);
+  assert.equal(result.phaseTiming.observerRequestWallMs.p95Ms, samples.length + 9);
+});
+
+test("D83 start request and observer timing are reported separately as wall time", () => {
+  const tracker = createBotProgressTracker(1_000, PROFILE.hosted, { setupAndStartAt: 1_050, startRequestWallMs: 23 });
+  assert.deepEqual({ setupAndStartMs: tracker.setupAndStartMs, startRequestWallMs: tracker.startRequestWallMs },
+    { setupAndStartMs: 50, startRequestWallMs: 23 });
+  const result = advanceBotProgressTracker(tracker, hostedObservation({ observerRequestDurationMs: 7 }), 1_100);
+  assert.equal(result.phaseTiming.startRequestWallMs, 23);
+  assert.equal(result.phaseTiming.observerRequestCount, 1);
+  assert.deepEqual(result.phaseTiming.observerRequestWallMs, {
+    samples: 1, min: 7, median: 7, p50Ms: 7, p95Ms: 7, p99Ms: 7, max: 7,
+  });
+  assert.equal(result.phaseTiming.firstPlayingMs, 100);
 });
 
 test("H05 runtime failure, ownerless stall and overdue obligation beat nominal hosted success", () => {

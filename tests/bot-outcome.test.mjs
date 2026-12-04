@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { attachBotExecutionContext, createBotActionPrincipal, createBotExecutionContext, getBotExecutionContext, isBotActionPrincipal, recordBotCommit } from "../worker/bot-principal.ts";
+import { attachBotExecutionContext, createBotActionPrincipal, createBotExecutionContext, getBotExecutionContext, isBotActionPrincipal, isTrustedNestedBotCanonicalAction, recordBotCommit, withNestedCanonicalBotAction } from "../worker/bot-principal.ts";
 import { isBotActionOutcome } from "../worker/bot-outcome.ts";
 
 const correlation = {
@@ -41,7 +41,7 @@ test("the compact selector cannot be forged from public request-shaped data", ()
 
 test("compact projection uses an opaque in-process capability, never a public marker", () => {
   const principal = createBotActionPrincipal({ roomId: "room-1", botId: "actor-1", actionRevision: "revision-1", decisionId: "decision-1" });
-  const context = createBotExecutionContext(correlation);
+  const context = createBotExecutionContext(correlation, { roomId: "room-1", roomCode: "ABCDE" });
   assert.match(context.projectionToken, /^[0-9a-f-]{36}$/i);
   assert.equal(getBotExecutionContext(principal), null);
   attachBotExecutionContext(principal, context);
@@ -61,7 +61,7 @@ test("compact outcomes reject placeholders, private extras, and malformed proof 
 });
 
 test("terminal Bot proof cannot be downgraded or replaced by another dispatch", () => {
-  const context = createBotExecutionContext(correlation);
+  const context = createBotExecutionContext(correlation, { roomId: "room-1", roomCode: "ABCDE" });
   const terminal = {
     source: "canonical_executor",
     roomId: "room-1",
@@ -74,4 +74,17 @@ test("terminal Bot proof cannot be downgraded or replaced by another dispatch", 
   assert.deepEqual(context.commit, terminal);
   recordBotCommit(context, { ...terminal, decisionId: "other-dispatch" });
   assert.deepEqual(context.commit, terminal, "an unrelated correlation cannot claim the terminal proof");
+});
+
+test("nested canonical auth reuse is limited to the same server principal, room, action, and active call scope", async () => {
+  const principal = createBotActionPrincipal({ roomId: "room-1", botId: "actor-1", actionRevision: "revision-1", decisionId: "decision-1" });
+  const context = createBotExecutionContext(correlation, { roomId: "room-1", roomCode: "ABCDE" });
+  attachBotExecutionContext(principal, context);
+  assert.equal(isTrustedNestedBotCanonicalAction(principal, { roomCode: "ABCDE", action: "choose_hero" }), false);
+  await withNestedCanonicalBotAction(context, async () => {
+    assert.equal(isTrustedNestedBotCanonicalAction(principal, { roomCode: "ABCDE", action: "choose_hero" }), true);
+    assert.equal(isTrustedNestedBotCanonicalAction(principal, { roomCode: "OTHER", action: "choose_hero" }), false);
+    assert.equal(isTrustedNestedBotCanonicalAction(principal, { roomCode: "ABCDE", action: "play_card" }), false);
+  });
+  assert.equal(isTrustedNestedBotCanonicalAction(principal, { roomCode: "ABCDE", action: "choose_hero" }), false);
 });

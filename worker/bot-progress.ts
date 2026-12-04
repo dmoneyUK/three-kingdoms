@@ -64,6 +64,7 @@ export type BotTestLifecycleResult = {
   pendingWorkCount: number;
   claimedWorkCount: number;
   leaseActive: boolean;
+  alarmCleared?: boolean;
   nextAttemptAt?: number;
   errorCode?: string;
 };
@@ -197,7 +198,8 @@ export function createBotProgressRecovery(namespace: BotProgressNamespace): BotP
       const result = value as Record<string, unknown>;
       if (result.roomId !== identity.roomId || !["pending", "closed", "already_terminal", "failed"].includes(String(result.closure))
         || typeof result.runtimeIdle !== "boolean" || !Number.isSafeInteger(result.pendingWorkCount)
-        || !Number.isSafeInteger(result.claimedWorkCount) || typeof result.leaseActive !== "boolean") {
+        || !Number.isSafeInteger(result.claimedWorkCount) || typeof result.leaseActive !== "boolean"
+        || result.alarmCleared !== undefined && typeof result.alarmCleared !== "boolean") {
         throw new Error("bot_progress_invalid_lifecycle_result");
       }
       return result as BotTestLifecycleResult;

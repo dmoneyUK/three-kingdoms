@@ -55,15 +55,22 @@ export function botProgressTimingSummary(tracker) {
   const median = durations.length === 0 ? null : durations.length % 2 === 1
     ? durations[Math.floor(durations.length / 2)]
     : (durations[durations.length / 2 - 1] + durations[durations.length / 2]) / 2;
+  const percentile = (fraction) => durations.length
+    ? durations[Math.max(0, Math.ceil(fraction * durations.length) - 1)] : null;
   return {
     setupAndStartMs: tracker.setupAndStartMs,
+    startRequestWallMs: tracker.startRequestWallMs ?? null,
     firstPlayingMs: elapsedFrom(tracker.startedAt, tracker.firstPlayingAt),
     firstHandoffMs: elapsedFrom(tracker.startedAt, tracker.firstHandoffAt),
     successorProofMs: elapsedFrom(tracker.startedAt, tracker.successorProofAt),
     observerRequestCount: tracker.observerRequestCount ?? 0,
     observerRequestWallMs: {
+      samples: durations.length,
       min: durations[0] ?? null,
       median,
+      p50Ms: percentile(0.50),
+      p95Ms: percentile(0.95),
+      p99Ms: percentile(0.99),
       max: durations.at(-1) ?? null,
     },
   };
@@ -263,6 +270,7 @@ export function advanceBotProgressTracker(previous, observation, now) {
     startedAt: previous.startedAt,
     profile: previous.profile,
     setupAndStartMs: previous.setupAndStartMs,
+    startRequestWallMs: previous.startRequestWallMs ?? null,
     progressKey: progressed ? key : previous.progressKey,
     lastProgressAt: progressed ? now : previous.lastProgressAt,
     timerCheckpointKey: timerKey,
@@ -391,10 +399,12 @@ export function advanceBotProgressTracker(previous, observation, now) {
   return result;
 }
 
-export function createBotProgressTracker(startedAt, profile = BOT_PROGRESS_PROFILES.LOCAL_SUSTAINED, { setupAndStartAt = null } = {}) {
+export function createBotProgressTracker(startedAt, profile = BOT_PROGRESS_PROFILES.LOCAL_SUSTAINED,
+  { setupAndStartAt = null, startRequestWallMs = null } = {}) {
   const resolvedProfile = resolveProfile(profile);
   return { startedAt, profile: resolvedProfile,
     setupAndStartMs: elapsedFrom(startedAt, setupAndStartAt),
+    startRequestWallMs: Number.isFinite(startRequestWallMs) && startRequestWallMs >= 0 ? Math.round(startRequestWallMs) : null,
     progressKey: null, lastProgressAt: startedAt, timerCheckpointKey: null,
     timerObservedAt: null, noActionKey: null, noActionSince: null, epochs: new Set(), revisions: new Set(),
     heroComplete: false, playingSeen: false, firstPlayingEpoch: null, lastPlayingEpoch: null,

@@ -101,19 +101,31 @@ const worker = {
         ack();
         continue;
       }
+      const diagnostics = botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line));
+      diagnostics.ticketId = ticket.ticketId;
+      diagnostics.generation = ticket.generation;
+      const queueReceivedAt = Date.now();
+      emitBotDiagnostic(diagnostics, { event: "bot_runtime_timing", roomCode: ticket.roomCode,
+        decisionId: ticket.ticketId, stage: "queue_receive", elapsedMs: 0, atMs: queueReceivedAt,
+        ticketId: ticket.ticketId, generation: ticket.generation });
+      const claimStartedAt = Date.now();
       let claim;
       try { claim = await recovery.claim(ticket); }
       catch {
         retry(2);
         continue;
       }
+      if (claim.disposition === "granted") emitBotDiagnostic(diagnostics, {
+        event: "bot_runtime_timing", roomCode: ticket.roomCode, decisionId: ticket.ticketId,
+        stage: "claim", elapsedMs: Date.now() - claimStartedAt, atMs: Date.now(),
+        ticketId: ticket.ticketId, generation: ticket.generation,
+      });
       if (claim.disposition !== "granted") {
         if (claim.durable) ack(); else retry(claim.delaySeconds);
         continue;
       }
       if (testDeliveryBudget !== undefined) localBotQueueDeliveryBudgets.set(ticket.roomId, Math.max(0, testDeliveryBudget - 1));
       let result;
-      const diagnostics = botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line));
       try {
         result = await executeBotProgressOne(env.DB, { roomId: ticket.roomId, roomCode: ticket.roomCode }, claim.runToken, recovery, {
           fastTestPacing: env.WTK_TEST_CAPABILITIES === "1" && env.BOT_TEST_FAST_PACING === "true",

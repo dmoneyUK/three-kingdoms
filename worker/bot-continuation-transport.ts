@@ -23,7 +23,7 @@ type PacingRange = readonly [minimumMs: number, maximumMs: number];
 export const BOT_PACING_RANGES_MS: Readonly<Record<BotPacingKind, PacingRange>> = Object.freeze({
   draw: [300, 800],
   response: [800, 2_000],
-  hero_selection: [1_500, 4_000],
+  hero_selection: [1_000, 1_000],
   card: [1_500, 3_500],
   skill: [1_500, 4_000],
   peach_rescue: [1_000, 3_000],
