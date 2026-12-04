@@ -7,7 +7,7 @@ import { HeroPortrait } from "./hero-portrait";
 import { LOCAL_EQUIPMENT_SLOTS, type LocalEquipmentSlot } from "./equipment-slots";
 import type { Hero, Player } from "./player-types";
 
-export type OpponentPlayerPresentation = Pick<Player, "id" | "name" | "hp" | "maxHp" | "alive" | "equipmentCards" | "judgementCards" | "isHost" | "isTestPlayer">;
+export type OpponentPlayerPresentation = Pick<Player, "id" | "name" | "hp" | "maxHp" | "alive" | "equipmentCards" | "judgementCards" | "isHost" | "isTestPlayer"> & { isPublicLord: boolean };
 
 export type OpponentPlayerCardProps = {
   totalPlayers: number;
@@ -124,6 +124,7 @@ export function OpponentPlayerCard({ totalPlayers, player, playerHero, relativeI
       : `${player.name}, not an eligible Deflection target`
     : `${targetSelectionActive ? "Select" : "Inspect"} ${player.name}`;
   const interactionRoleNames = Object.entries(interactionRoles).filter(([, active]) => active).map(([role]) => role.replace(/^is/, "").replace(/([A-Z])/g, "-$1").toLowerCase()).join(" ");
+  const showTestViewerSwitch = Boolean(playerHero && (player.isTestPlayer || player.isHost) && testViewerController);
   return <article className={`player-square opponent-player-card player-square-${relativeIndex} ${isTurn ? "turn-square" : ""} ${isSelectedTarget ? "selected-target" : ""} ${targetSelectionActive && targetablePlayer && player.alive ? "targetable-target" : ""} ${isGroupPreview ? "local-group-preview" : ""} ${interactionRoles.isInteractionSource ? "interaction-seat-source" : ""} ${interactionRoles.isOriginalTarget ? "interaction-seat-original-target" : ""} ${interactionRoles.isActiveTarget ? "interaction-seat-active-target" : ""} ${interactionRoles.isCurrentParticipant ? "interaction-seat-current-participant" : ""} ${interactionRoles.isDecisionActor ? "interaction-seat-decision-actor" : ""} ${interactionRoles.isActiveResolver ? "interaction-seat-active-resolver" : ""} ${interactionRoles.isViewerDecisionActor ? "interaction-seat-viewer-decision" : ""} ${!player.alive ? "defeated-square" : ""}`} data-side-column={sideColumnSeat?.side} data-side-row={sideColumnSeat?.row} data-top-seat-index={sideColumnSeat?.topIndex} data-top-seat-count={sideColumnSeat?.topCount} style={seatPlacementStyle} data-player-anchor={player.id} data-target-selectable={targetSelectionActive && targetablePlayer && player.alive ? "true" : undefined} data-deflection-targetable={deflectionTargetSelectable ? "true" : undefined} data-local-group-preview={isGroupPreview ? "true" : undefined} data-interaction-roles={interactionRoleNames || undefined} data-interaction-source={interactionRoles.isInteractionSource ? "true" : undefined} data-interaction-original-target={interactionRoles.isOriginalTarget ? "true" : undefined} data-interaction-active-target={interactionRoles.isActiveTarget ? "true" : undefined} data-interaction-current-participant={interactionRoles.isCurrentParticipant ? "true" : undefined} data-interaction-decision-actor={interactionRoles.isDecisionActor ? "true" : undefined} data-interaction-active-resolver={interactionRoles.isActiveResolver ? "true" : undefined} data-interaction-viewer-decision={interactionRoles.isViewerDecisionActor ? "true" : undefined}>
       <div className="opponent-public-zones">
       <div className={`player-hero-card opponent-hero-card${seatInspectorActive ? " is-targeting-with-seat-inspector" : ""}`}>
@@ -134,8 +135,13 @@ export function OpponentPlayerCard({ totalPlayers, player, playerHero, relativeI
         }} />
         <div className="opponent-hero-overlay">
           {!seatInspectorActive && <span className="opponent-player-name" aria-label={player.name} title={player.name}>{player.name}</span>}
+          {playerHero && player.isPublicLord && <svg className={`opponent-lord-badge${showTestViewerSwitch ? " has-test-view-switch" : ""}`} data-public-lord-badge="true" role="img" aria-label="Lord" viewBox="0 0 18 18">
+            <circle cx="9" cy="9" r="8" fill="#11150f" stroke="#9b7839" strokeWidth="1" />
+            <path d="M4 12.2 2.8 5.4l3.4 2.8L9 3.6l2.8 4.6 3.4-2.8-1.2 6.8H4Z" fill="#f2c65d" stroke="#76551f" strokeWidth=".65" strokeLinejoin="round" />
+            <path d="M4.4 14.1h9.2" stroke="#f2c65d" strokeWidth="1.1" strokeLinecap="round" />
+          </svg>}
         </div>
-        {playerHero && (player.isTestPlayer || player.isHost) && testViewerController && <button type="button" className="test-view-switch-button" data-testid={`test-view-switch-${player.id}`} data-test-viewer-id={player.id} aria-label={`Switch to ${player.name}`} title={`Switch to ${player.name}`} onClick={(event) => { event.stopPropagation(); onSwitchTestViewer(player.id); }}>SWITCH</button>}
+        {showTestViewerSwitch && <button type="button" className="test-view-switch-button" data-testid={`test-view-switch-${player.id}`} data-test-viewer-id={player.id} aria-label={`Switch to ${player.name}`} title={`Switch to ${player.name}`} onClick={(event) => { event.stopPropagation(); onSwitchTestViewer(player.id); }}>SWITCH</button>}
       </div>
       <div className={`opponent-status-equipment-strip${seatInspectorActive ? " has-seat-inspector" : ""}`}>
         <span className="opponent-hp-chip" aria-label={`HP ${player.hp ?? 0} of ${player.maxHp ?? 0}`}>HP {player.hp ?? 0}/{player.maxHp ?? 0}</span>

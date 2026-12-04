@@ -1,5 +1,6 @@
 /* eslint-disable react/prop-types */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import React from "react";
 import TestRenderer, { act } from "react-test-renderer";
@@ -21,6 +22,7 @@ const roles = {
   isActiveResolver: false,
   isViewerDecisionActor: false,
 };
+const sequenceStyleSource = readFileSync(new URL("../app/sequence-overrides.css", import.meta.url), "utf8");
 
 function installBrowserMeasurementMocks({ currentOrder = () => [], selectedHandCardId = () => "" } = {}) {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -115,7 +117,7 @@ function installBrowserMeasurementMocks({ currentOrder = () => [], selectedHandC
 function boardSeat(id, relativeIndex, overrides = {}) {
   return {
     totalPlayers: 4,
-    player: { id, name: id, hp: 4, maxHp: 4, alive: true, equipmentCards: [], judgementCards: [], isHost: false, isTestPlayer: false },
+    player: { id, name: id, hp: 4, maxHp: 4, alive: true, equipmentCards: [], judgementCards: [], isHost: false, isTestPlayer: false, isPublicLord: false },
     viewerId: "viewer",
     playerHero: null,
     relativeIndex,
@@ -195,6 +197,72 @@ test("PlayerBoardView preserves direct seat order and named target callbacks", (
   const trigger = { seat: "p3" };
   act(() => target.props.onClick({ currentTarget: trigger }));
   assert.deepEqual(selectedTargets, [["p3", trigger]]);
+  act(() => renderer.unmount());
+});
+
+test("Lord badge stays passive in the portrait overlay with TEST, target, and Inspector controls", () => {
+  const calls = [];
+  const hero = { id: "cao-cao", name: "Cao Cao", faction: "Wei", hp: 4, ability: "", skills: [] };
+  const seats = [
+    boardSeat("p2", 1, {
+      player: { ...boardSeat("p2", 1).player, isHost: true, isPublicLord: true },
+      playerHero: hero,
+      testViewerController: true,
+      isTurn: true,
+      isSelectedTarget: true,
+      isInspected: true,
+      onTarget: (trigger) => calls.push(["target", trigger]),
+      onInspect: (trigger) => calls.push(["inspect", trigger]),
+      onSwitchTestViewer: (playerId) => calls.push(["switch", playerId]),
+    }),
+    boardSeat("p3", 2, { player: { ...boardSeat("p3", 2).player, isPublicLord: true } }),
+    boardSeat("p4", 3, { playerHero: hero, testViewerController: true }),
+  ];
+  let renderer;
+  act(() => {
+    renderer = TestRenderer.create(React.createElement(PlayerBoardView, {
+      boardRef: null,
+      totalPlayers: 4,
+      mobileSeatRingEnabled: false,
+      mobileSeatRingMetrics: EMPTY_MOBILE_SEAT_RING_METRICS,
+      mobileSideSeatCount: 0,
+      style: {},
+      seats,
+    }));
+  });
+
+  const board = renderer.root.findByProps({ className: "player-board" });
+  assert.equal(board.props["data-player-count"], 4);
+  assert.equal(board.props["data-seat-topology"], "top-row");
+  assert.deepEqual(renderer.root.findAllByType("article").map((seat) => seat.props["data-player-anchor"]), ["p2", "p3", "p4"]);
+  const badge = renderer.root.findByProps({ "data-public-lord-badge": "true" });
+  assert.equal(renderer.root.findAllByProps({ "data-public-lord-badge": "true" }).length, 1, "a true public Lord with a portrait gets one badge");
+  assert.equal(badge.props.role, "img");
+  assert.equal(badge.props["aria-label"], "Lord");
+  assert.equal(badge.props.viewBox, "0 0 18 18");
+  assert.equal(badge.props.tabIndex, undefined, "the badge adds no tab stop");
+  assert.equal(badge.props.onClick, undefined, "the badge has no action");
+  assert.equal(badge.props.title, undefined, "the badge does not create a tooltip");
+  assert.equal(renderer.root.findByProps({ "data-player-anchor": "p3" }).findAllByProps({ "data-public-lord-badge": "true" }).length, 0, "a public Lord without a portrait has no badge");
+  assert.equal(renderer.root.findAllByProps({ "data-testid": "test-view-switch-p2" }).length, 1, "the existing host switch remains visible");
+  assert.equal(renderer.root.findAllByProps({ "data-testid": "test-view-switch-p4" }).length, 0, "a nonhost without TEST status gets no switch");
+  assert.match(renderer.root.findByProps({ "data-player-anchor": "p2" }).props.className, /turn-square/);
+  assert.match(renderer.root.findByProps({ "data-player-anchor": "p2" }).props.className, /selected-target/);
+
+  const targetButton = renderer.root.findAllByType("button").find((button) => button.props.className?.includes("opponent-hero-target"));
+  const inspectControl = renderer.root.findAllByType("button").find((button) => button.props.className?.includes("opponent-seat-inspect-button"));
+  assert.equal(targetButton.props["aria-pressed"], true, "target selection state remains attached to the real target control");
+  assert.equal(inspectControl.props["aria-pressed"], true, "the inspected state remains attached to the real Inspector control");
+  const trigger = { seat: "p2" };
+  act(() => targetButton.props.onClick({ currentTarget: trigger }));
+  act(() => inspectControl.props.onClick({ stopPropagation() {}, currentTarget: trigger }));
+  act(() => renderer.root.findByProps({ "data-testid": "test-view-switch-p2" }).props.onClick({ stopPropagation() {} }));
+  assert.deepEqual(calls, [["target", trigger], ["inspect", trigger], ["switch", "p2"]], "the badge leaves target, Inspect, and TEST switch callbacks intact");
+
+  const badgeRule = sequenceStyleSource.match(/\.game-shell \.player-board \.opponent-hero-overlay \.opponent-lord-badge\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(badgeRule, /position:\s*absolute/);
+  assert.match(badgeRule, /pointer-events:\s*none/);
+  assert.match(sequenceStyleSource, /@media \(max-width: 650px\)[\s\S]*\.opponent-lord-badge\.has-test-view-switch\s*\{[^}]*top:\s*35px;[^}]*right:\s*3px;[^}]*width:\s*14px;[^}]*height:\s*14px;/, "narrow seats place a test-visible Lord badge below the unchanged switch");
   act(() => renderer.unmount());
 });
 

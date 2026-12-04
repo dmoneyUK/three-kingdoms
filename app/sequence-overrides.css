@@ -8659,3 +8659,28 @@
   min-height: 48px;
   padding: 0;
 }
+
+.game-shell .player-board .opponent-hero-overlay .opponent-lord-badge {
+  position: absolute;
+  z-index: 4;
+  top: 3px;
+  right: 3px;
+  display: block;
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  padding: 1px;
+  border-radius: 50%;
+  background: #11150f;
+  color: #f2c65d;
+  pointer-events: none;
+}
+
+@media (max-width: 650px) {
+  .game-shell .player-board .opponent-hero-overlay .opponent-lord-badge.has-test-view-switch {
+    top: 35px;
+    right: 3px;
+    width: 14px;
+    height: 14px;
+  }
+}

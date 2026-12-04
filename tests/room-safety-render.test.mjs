@@ -764,6 +764,113 @@ test("UI-11 keeps one local dock and stable opponent anchors across supported pl
   assert.match(sequenceStyleSource, /\.game-shell \.player-board\[data-seat-topology="side-column"\] > \.opponent-player-card\s*\{[^}]*width: var\(--side-safe-thumb-width\);[^}]*height: min\(128px, 100%\);[^}]*min-height: 0;/, "side seats use the width included in safe-zone geometry");
 });
 
+test("UX3-LORD-BADGE-01 projects only the public Lord fact onto the matching opponent portrait", () => {
+  const makeRoom = ({ playerCount = 4, viewerId = "p1", status = "playing", roles = {}, alive = {}, hosts = {}, heroes = {}, myRole = roles[viewerId] ?? null } = {}) => {
+    const base = responsiveTopologyRoom({ playerCount });
+    assert.ok(base, `${playerCount}-player source fixture normalizes`);
+    const room = normalizeRoomData({
+      ...base,
+      code: `LORD-${playerCount}-${viewerId}-${status}`,
+      status,
+      meId: viewerId,
+      myRole,
+      isMyTurn: true,
+      isMyAction: true,
+      actionPlayerId: viewerId,
+      currentAction: { ...base.currentAction, actorId: viewerId },
+      players: base.players.map((player) => ({
+        ...player,
+        role: Object.hasOwn(roles, player.id) ? roles[player.id] : null,
+        alive: Object.hasOwn(alive, player.id) ? alive[player.id] : player.alive,
+        isHost: Object.hasOwn(hosts, player.id) ? hosts[player.id] : player.isHost,
+        hero: Object.hasOwn(heroes, player.id) ? heroes[player.id] : player.hero,
+      })),
+    });
+    assert.ok(room, `${playerCount}-player public-role fixture normalizes`);
+    return room;
+  };
+  const render = (room) => renderToStaticMarkup(React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const seat = (html, playerId) => {
+    const anchor = html.indexOf(`data-player-anchor="${playerId}"`);
+    assert.ok(anchor >= 0, `${playerId} has a rendered anchor`);
+    const start = html.lastIndexOf("<article", anchor);
+    const end = html.indexOf("</article>", anchor);
+    assert.ok(start >= 0 && end > anchor, `${playerId} anchor belongs to one opponent article`);
+    return html.slice(start, end + "</article>".length);
+  };
+  const badges = (markup) => (markup.match(/data-public-lord-badge="true"/g) ?? []).length;
+  const assertBadge = (markup, playerId) => {
+    const lordSeat = seat(markup, playerId);
+    assert.equal(badges(lordSeat), 1, `${playerId} has exactly one badge on the correct opponent anchor`);
+    const badgeMarkup = lordSeat.match(/<svg[^>]*class="opponent-lord-badge[^"]*"[^>]*data-public-lord-badge="true"[^>]*role="img"[^>]*aria-label="Lord"[^>]*viewBox="0 0 18 18"[^>]*>[\s\S]*?<\/svg>/)?.[0] ?? "";
+    assert.ok(badgeMarkup, "badge has the fixed SVG and accessible contract");
+    assert.doesNotMatch(badgeMarkup, /<title|title=/, "the static accessible badge does not add a tooltip");
+  };
+
+  for (const playerCount of [4, 5, 6, 7, 8, 9, 10]) {
+    const room = makeRoom({ playerCount, roles: { p1: "Lord", p2: "Lord" } });
+    const html = render(room);
+    const boardStart = html.indexOf('<div class="player-board"');
+    const dockStart = html.indexOf('<section class="local-player-dock');
+    const boardHtml = html.slice(boardStart, dockStart);
+    assert.equal(badges(boardHtml), 1, `${playerCount}-player standard or legacy started room renders only the remote Lord`);
+    assertBadge(html, "p2");
+    assert.doesNotMatch(boardHtml, /data-player-anchor="p1"/, "the viewer's own Lord role is not duplicated onto an opponent seat");
+  }
+
+  const hostPrivacy = render(makeRoom({
+    roles: { p1: "Rebel", p3: "Lord" },
+    hosts: { p1: false, p2: true, p3: false },
+    heroes: { p2: "liu-bei", p3: "liu-bei" },
+    viewerId: "p1",
+  }));
+  assert.equal(badges(seat(hostPrivacy, "p2")), 0, "a non-Lord host with no public Lord fact gets no inferred badge");
+  assertBadge(hostPrivacy, "p3");
+  assert.match(seat(hostPrivacy, "p2"), /data-hero-id="liu-bei"/);
+  assert.match(seat(hostPrivacy, "p3"), /data-hero-id="liu-bei"/);
+  assert.doesNotMatch(seat(hostPrivacy, "p2"), /Lord|Loyalist|Rebel|Spy|data-role=/, "a non-Lord public seat exposes no role string or private sentinel");
+
+  const defeatedRoom = render(makeRoom({
+    roles: { p1: "Rebel", p2: "Spy", p3: "Lord", p4: null },
+    alive: { p1: true, p2: false, p3: false, p4: true },
+    viewerId: "p1",
+  }));
+  assert.equal(badges(seat(defeatedRoom, "p2")), 0, "a defeated non-Lord public role stays unmarked");
+  assert.doesNotMatch(seat(defeatedRoom, "p2"), /Spy|data-role=/, "the role string is not forwarded into the seat DOM");
+  assertBadge(defeatedRoom, "p3");
+  assert.equal(badges(seat(defeatedRoom, "p4")), 0, "a null role remains unmarked");
+
+  const finishedRoom = render(makeRoom({
+    status: "finished",
+    roles: { p1: "Loyalist", p2: "Rebel", p3: "Lord" },
+    alive: { p1: true, p2: false, p3: false },
+  }));
+  assert.equal(badges(seat(finishedRoom, "p2")), 0, "a finished non-Lord role stays unmarked");
+  assertBadge(finishedRoom, "p3");
+
+  const viewerOne = makeRoom({ roles: { p1: "Rebel", p2: "Lord" }, viewerId: "p1", myRole: "Rebel" });
+  const viewerOneHtml = render(viewerOne);
+  assertBadge(viewerOneHtml, "p2");
+  const switchedRoom = makeRoom({ roles: { p1: null, p2: "Lord" }, viewerId: "p2", myRole: "Lord" });
+  const switchedHtml = render(switchedRoom);
+  assert.equal(switchedRoom.meId, "p2");
+  assert.equal(switchedRoom.myRole, "Lord");
+  assert.equal(switchedRoom.currentAction.actorId, "p2");
+  assert.equal(switchedRoom.actionPlayerId, "p2");
+  const switchedBoardStart = switchedHtml.indexOf('<div class="player-board"');
+  const switchedDockStart = switchedHtml.indexOf('<section class="local-player-dock');
+  const switchedBoard = switchedHtml.slice(switchedBoardStart, switchedDockStart);
+  assert.equal(badges(switchedBoard), 0, "switching to the Lord removes the former opponent badge instead of leaving stale seat identity");
+  assert.doesNotMatch(switchedBoard, /data-player-anchor="p2"/);
+  assert.match(switchedHtml, /class="local-hero-role" aria-label="Role: Lord">Lord<\/span>/, "the switched viewer retains their own private role in the Local Dock");
+
+  const seatProjection = gameRoomSource.match(/totalPlayers: room\.players\.length,\s*player: \{([\s\S]*?)\},\s*viewerId:/)?.[1] ?? "";
+  assert.match(seatProjection, /isPublicLord:\s*player\.role === "Lord"/, "GameRoom reduces only the public Lord fact to a boolean");
+  assert.doesNotMatch(seatProjection, /role\s*:/, "the opponent projection never forwards a raw role field");
+  assert.match(opponentPlayerCardSource, /export type OpponentPlayerPresentation = Pick<Player,[^\n]+& \{ isPublicLord: boolean \}/, "the leaf contract contains a boolean, not Player.role");
+  assert.doesNotMatch(opponentPlayerCardSource, /player\.role/, "the seat leaf cannot inspect raw role values");
+});
+
 test("UI-11 preserves hand rail and one footer console for one, five, and ten cards", () => {
   for (const handSize of [1, 5, 10]) {
     const room = responsiveTopologyRoom({ playerCount: 4, handSize });
@@ -984,7 +1091,7 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.match(gameRoomSource, /usePlayerBoardMeasurementEffect\(playerBoardMeasurement, isPhoneViewport, room\.code, room\.meId, room\.players\.length\)/, "GameRoom owns one independent Board measurement subscription");
   assert.match(boardMeasurementSource, /return subscribeMobileSeatRingMeasurements\(/, "the Board measurement hook retains observer cleanup ownership");
   assert.match(playerBoardViewSource, /seats\.map\(\(seat\) => <OpponentPlayerCard key=\{`square-\$\{seat\.player\.id\}`\} \{\.\.\.seat\} \/>\)/, "the extracted Board renders the same direct keyed seat children");
-  assert.match(gameRoomSource, /player: \{\s*id: player\.id,[\s\S]*equipmentCards: player\.equipmentCards,[\s\S]*isTestPlayer: player\.isTestPlayer,\s*\}/, "GameRoom passes the Board only explicit public seat facts");
+  assert.match(gameRoomSource, /player: \{\s*id: player\.id,[\s\S]*equipmentCards: player\.equipmentCards,[\s\S]*isTestPlayer: player\.isTestPlayer,[\s\S]*isPublicLord: player\.role === "Lord",\s*\}/, "GameRoom passes the Board only explicit public seat facts and the public Lord boolean");
   assert.doesNotMatch(sequenceStyleSource, /margin-left: -38px|margin-left: -34px/);
   assert.match(html, /class="hand-card-visual"[\s\S]*class="game-card/);
   assert.doesNotMatch(html, /class="card-info-button"/);
