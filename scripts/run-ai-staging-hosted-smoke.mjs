@@ -103,9 +103,21 @@ async function main() {
       || smokeResult.closureEvidence.alarmCleared !== true) {
       throw new Error("Staging Hosted Smoke did not return verified room-specific closure evidence.");
     }
-    const timings = summarizeBotRuntimeTimings(events);
+    const smokeRoomId = smokeCapture.roomId;
+    if (!smokeRoomId || smokeResult.roomId !== smokeRoomId) {
+      throw new Error("Hosted Smoke did not report one consistent immutable room UUID for timing isolation.");
+    }
+    const timings = summarizeBotRuntimeTimings(events, { roomId: smokeRoomId });
+    if (timings.roomFilter !== smokeRoomId.toLowerCase()) {
+      throw new Error("Hosted timing evidence did not retain its exact room UUID filter.");
+    }
     if (timings.heroSelections.length !== 4) {
-      throw new Error(`Expected four measured real Hero selections in the exact Staging version; observed ${timings.heroSelections.length}.`);
+      throw new Error(`Expected four measured real Hero selections in smoke room ${smokeRoomId}; observed ${timings.heroSelections.length}.`);
+    }
+    if (timings.incomplete.length !== 0 || timings.heroSelections.some((selection) =>
+      selection.priorHeroCommitToEligibilityMs === null || selection.workConsumedMs === null
+      || selection.successorScheduleMs === null || selection.doCompletionMs === null)) {
+      throw new Error(`The room-scoped Hero trace is incomplete across eligibility, consumption, successor scheduling, or Durable Object completion: ${JSON.stringify({ incomplete: timings.incomplete, selections: timings.heroSelections.map(({ seat, priorHeroCommitToEligibilityMs, workConsumedMs, successorScheduleMs, doCompletionMs }) => ({ seat, priorHeroCommitToEligibilityMs, workConsumedMs, successorScheduleMs, doCompletionMs })) })}`);
     }
     if (timings.intervals.intentionalDelay.samples !== 4
       || timings.heroSelections.some((selection) => selection.intentionalDelayMs !== 1_000)) {
@@ -118,7 +130,9 @@ async function main() {
     if (smokeTimeout) clearTimeout(smokeTimeout);
     await stopChild(smoke);
     await stopChild(tail);
-    const timings = summarizeBotRuntimeTimings(events);
+    const timings = smokeCapture.roomId
+      ? summarizeBotRuntimeTimings(events, { roomId: smokeCapture.roomId })
+      : summarizeBotRuntimeTimings([]);
     const tailCapture = timingTail.snapshot();
     const evidence = createStagingHostedSmokeEvidence({ sourceSha, deployment, capture: smokeCapture, timings, tailCapture });
     await mkdir(evidenceDir, { recursive: true });

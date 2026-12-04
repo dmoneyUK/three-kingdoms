@@ -20,6 +20,14 @@ export type BotSchedulerDiagnosticContext = {
   successfulTransitionsLogged?: number;
   runtimeTimingEventsLogged?: number;
   runtimeTimingKeys?: Set<string>;
+  /** Immutable room UUID used to isolate overlapping Staging smoke rooms. */
+  roomId?: string;
+  /** Bounded D1 access counters for the current Queue ticket. */
+  d1Access?: {
+    roundTrips: number; readRoundTrips: number; writeRoundTrips: number; batchRoundTrips: number;
+    statements: number; readStatements: number; writeStatements: number; unknownStatements: number;
+  };
+  heroSelection?: boolean;
   ticketId?: string;
   generation?: number;
   /** Test-only callers may collect the already-sanitized line instead of writing it. */
@@ -29,8 +37,8 @@ export type BotSchedulerDiagnosticContext = {
 export type BotRuntimeTimingStage = "work_schedule" | "alarm_entry" | "alarm_retry_entry"
   | "queue_send_start" | "queue_send_end" | "queue_send_failed" | "queue_receive" | "claim"
   | "dispatch_start" | "dispatch_end" | "hero_auth" | "hero_auth_nested" | "hero_auth_cache"
-  | "hero_route_reads" | "hero_decision"
-  | "hero_canonical_write" | "begin_match" | "next_schedule";
+  | "hero_selection_started" | "hero_human_commit" | "hero_route_reads" | "hero_lease_renewal" | "hero_decision"
+  | "hero_canonical_write" | "begin_match" | "work_consumed" | "successor_schedule" | "do_completion" | "next_schedule";
 
 type BotRuntimeTimingEvent = {
   event: "bot_runtime_timing";
@@ -48,6 +56,7 @@ type BotRuntimeTimingEvent = {
   actorSeat?: number;
   readCount?: number;
   cacheHit?: boolean;
+  heroSelection?: boolean;
 };
 
 type BotWorkTransitionEvent = {
@@ -226,8 +235,8 @@ const ERROR_CODES = new Set<BotErrorCode>([
 const RUNTIME_TIMING_STAGES = new Set<BotRuntimeTimingStage>([
   "work_schedule", "alarm_entry", "alarm_retry_entry", "queue_send_start", "queue_send_end", "queue_send_failed", "queue_receive", "claim",
   "dispatch_start", "dispatch_end", "hero_auth", "hero_auth_nested", "hero_auth_cache", "hero_route_reads",
-  "hero_canonical_write", "begin_match", "next_schedule",
-  "hero_decision",
+  "hero_selection_started", "hero_human_commit", "hero_lease_renewal", "hero_decision",
+  "hero_canonical_write", "begin_match", "work_consumed", "successor_schedule", "do_completion", "next_schedule",
 ]);
 
 export function isBotWorkStatus(value: string): value is BotWorkStatus {
@@ -364,6 +373,19 @@ export function emitBotDiagnostic(context: BotSchedulerDiagnosticContext | undef
         ...(event.readCount === undefined || !Number.isInteger(event.readCount) || event.readCount < 0 || event.readCount > 16
           ? {} : { readCount: event.readCount }),
         ...(typeof event.cacheHit === "boolean" ? { cacheHit: event.cacheHit } : {}),
+        ...(typeof event.heroSelection === "boolean" ? { heroSelection: event.heroSelection } : {}),
+        ...(context.roomId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(context.roomId)
+          ? { roomId: context.roomId.toLowerCase() } : {}),
+        ...(context.d1Access ? {
+          d1RoundTrips: boundedCount(context.d1Access.roundTrips, 2048),
+          d1ReadRoundTrips: boundedCount(context.d1Access.readRoundTrips, 2048),
+          d1WriteRoundTrips: boundedCount(context.d1Access.writeRoundTrips, 2048),
+          d1BatchRoundTrips: boundedCount(context.d1Access.batchRoundTrips, 2048),
+          d1Statements: boundedCount(context.d1Access.statements, 4096),
+          d1ReadStatements: boundedCount(context.d1Access.readStatements, 4096),
+          d1WriteStatements: boundedCount(context.d1Access.writeStatements, 4096),
+          d1UnknownStatements: boundedCount(context.d1Access.unknownStatements, 4096),
+        } : {}),
       };
       writeRuntimeTimingLine(context, JSON.stringify(record));
       return;

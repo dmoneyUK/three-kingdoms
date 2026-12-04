@@ -1015,6 +1015,7 @@ function applyLinkedPublicPresentationQueue(input: {
 const UI_TIMING = {
   roomPoll: 8000,
   activeGamePoll: 2000,
+  heroSelectionPoll: 1000,
   activePoll: 1000,
   hiddenPoll: 60000,
   presenceHeartbeat: 60000,
@@ -1192,7 +1193,8 @@ export default function Home() {
     const interval = !pageVisible ? UI_TIMING.hiddenPoll
       : room?.phase === "response" || room?.phase === "dying" || publicReadActive
         ? UI_TIMING.activePoll
-        : room?.status === "playing" || (room?.status === "heroes" && room.botDemoEnabled) ? UI_TIMING.activeGamePoll : UI_TIMING.roomPoll;
+        : room?.status === "heroes" && room.botDemoEnabled ? UI_TIMING.heroSelectionPoll
+          : room?.status === "playing" ? UI_TIMING.activeGamePoll : UI_TIMING.roomPoll;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     const schedule = () => {

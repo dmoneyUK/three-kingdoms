@@ -104,6 +104,7 @@ const worker = {
       const diagnostics = botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line));
       diagnostics.ticketId = ticket.ticketId;
       diagnostics.generation = ticket.generation;
+      diagnostics.roomId = ticket.roomId;
       const queueReceivedAt = Date.now();
       emitBotDiagnostic(diagnostics, { event: "bot_runtime_timing", roomCode: ticket.roomCode,
         decisionId: ticket.ticketId, stage: "queue_receive", elapsedMs: 0, atMs: queueReceivedAt,
@@ -137,7 +138,15 @@ const worker = {
         result = { kind: "retryable_error" as const, stage: "dispatch" as const, code: "dispatch_failed" as const, retryAt: Date.now() + 1_000 };
       }
       try {
+        const completionStartedAt = Date.now();
         const completed = await recovery.complete(ticket, claim.runToken, result);
+        const completionDecisionId = result.kind === "committed_or_stale"
+          ? result.completedDecisionId ?? ticket.ticketId
+          : "decisionId" in result && result.decisionId ? result.decisionId : ticket.ticketId;
+        emitBotDiagnostic(diagnostics, { event: "bot_runtime_timing", roomCode: ticket.roomCode,
+          decisionId: completionDecisionId, stage: "do_completion", elapsedMs: Date.now() - completionStartedAt,
+          atMs: Date.now(), ticketId: ticket.ticketId, generation: ticket.generation,
+          heroSelection: diagnostics.heroSelection });
         if (completed.durable) ack(); else retry(2);
       } catch {
         // The DO running watchdog remains the independent obligation. Queue
@@ -201,6 +210,21 @@ const worker = {
       if (op === "captured-ticket") {
         const ticket = localBotQueueTickets.get(identity.roomId);
         return ticket ? Response.json({ ticket }) : Response.json({ error: "No local Queue ticket has been captured." }, { status: 404 });
+      }
+      if (op === "forged-hero-principal") {
+        const { runCanonicalBotHeroSelection } = await import("../app/api/rooms/route");
+        const result = await runCanonicalBotHeroSelection(body.principal ?? {
+          roomId: identity.roomId, botId: body.botId ?? "00000000-0000-4000-8000-000000000000",
+          decisionId: crypto.randomUUID(), actionRevision: "forged-revision", runtimeFence: {
+            runToken: crypto.randomUUID(), roomLeaseToken: crypto.randomUUID(), workLeaseToken: crypto.randomUUID(),
+          },
+        });
+        return Response.json({ result });
+      }
+      if (op === "interrupt-final-hero-before-begin-match") {
+        const { armLocalHeroFinalizationInterrupt } = await import("../app/api/rooms/route");
+        const armed = armLocalHeroFinalizationInterrupt(identity.roomId);
+        return Response.json({ armed }, { status: armed ? 200 : 403 });
       }
       const namespace = env.BOT_PROGRESS_DO;
       if (!namespace) return Response.json({ error: "The local Durable Object binding is unavailable." }, { status: 503 });

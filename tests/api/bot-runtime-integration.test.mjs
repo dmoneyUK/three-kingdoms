@@ -498,10 +498,12 @@ test("P02 a mixed human-plus-three-Bot lobby waits for the human Hero choice, th
 
   const deadline = Date.now() + 10_000;
   let humanHero = null;
+  let humanEligibleAt = null;
   while (Date.now() < deadline && !humanHero) {
     const view = await state(room.code, room.token);
     assert.equal(view.status, 200, JSON.stringify(view.data));
     if (view.data.status === "heroes" && view.data.isMyAction && view.data.myHeroOptions?.length) {
+      humanEligibleAt = Date.now();
       const waiting = await waitForRuntime({ roomId, code: room.code }, (runtime) => runtime.state === "idle",
         "P02 runtime yields the canonical hero choice to the human", 3_000);
       assert.equal(waiting.state, "idle");
@@ -513,10 +515,19 @@ test("P02 a mixed human-plus-three-Bot lobby waits for the human Hero choice, th
       assert.equal(stillWaiting.data.status, "heroes");
       assert.equal(stillWaiting.data.isMyAction, true);
       assert.equal(stillWaiting.data.actionRevision, beforeRevision, "observer reads and Bot wakeups do not consume a human choice");
-      humanHero = view.data.myHeroOptions[0].id;
+      const candidates = view.data.myHeroOptions.slice(0, 2).map((hero) => hero.id);
+      const invalidHero = await request("choose_hero", { ...room, heroId: "not-an-offered-hero" });
+      assert.equal(invalidHero.status, 400, "the shared canonical Hero helper rejects a candidate outside the actor's offered set");
+      assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)} AND id=${quote(view.data.meId)} AND hero IS NOT NULL`)), 0,
+        "an invalid human choice changes no player row");
       const choiceAt = Date.now();
-      const chosen = await request("choose_hero", { ...room, heroId: humanHero });
-      assert.equal(chosen.status, 200, JSON.stringify(chosen.data));
+      const concurrentChoices = await Promise.all(candidates.map((heroId) => request("choose_hero", { ...room, heroId })));
+      const acceptedChoices = concurrentChoices.flatMap((result, index) => result.status === 200 ? [candidates[index]] : []);
+      assert.equal(acceptedChoices.length, 1, `the canonical Human CAS accepts exactly one concurrent offered choice: ${JSON.stringify(concurrentChoices.map(({ status }) => status))}`);
+      assert.equal(concurrentChoices.filter(({ status }) => status === 409).length, 1,
+        "the losing concurrent human choice is stale and cannot commit a second Hero");
+      humanHero = acceptedChoices[0];
+      assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)} AND id=${quote(view.data.meId)} AND hero IS NOT NULL`)), 1);
 
       let completed = false;
       while (Date.now() < deadline) {
@@ -528,6 +539,21 @@ test("P02 a mixed human-plus-three-Bot lobby waits for the human Hero choice, th
           const resumedBotChoices = Number(query(`SELECT COUNT(*) FROM bot_work w JOIN players p ON p.id=w.bot_id
             WHERE w.room_id=${quote(roomId)} AND p.controller_type='bot' AND w.created_at >= ${choiceAt}`));
           assert.ok(resumedBotChoices >= 1, "at least one Bot decision is durably scheduled after the human's genuine choice");
+          const humanId = view.data.meId;
+          const botHeroTimings = query(`SELECT json_object('seat',p.seat,'status',w.status,'createdAt',w.created_at,'committedAt',w.updated_at)
+            FROM players p JOIN bot_work w ON w.room_id=p.room_id AND w.bot_id=p.id
+            WHERE p.room_id=${quote(roomId)} AND p.controller_type='bot'
+              AND w.decision_id=(SELECT first_work.decision_id FROM bot_work first_work
+                WHERE first_work.room_id=p.room_id AND first_work.bot_id=p.id ORDER BY first_work.created_at LIMIT 1)
+            ORDER BY p.seat`).split("\n").filter(Boolean).map((line) => JSON.parse(line));
+          assert.equal(botHeroTimings.length, 3, "each of the three real Bots has one earliest persisted Hero decision");
+          assert.ok(botHeroTimings.every((entry) => entry.status === "consumed" && entry.committedAt >= entry.createdAt),
+            `all three Bot Hero choices were committed through the runtime: ${JSON.stringify(botHeroTimings)}`);
+          assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(roomId)} AND bot_id=${quote(humanId)}`)), 0,
+            "a human Hero choice never creates or consumes Bot work");
+          console.log(JSON.stringify({ case: "F02-mixed-normal-pace", roomId, humanWaitMs: choiceAt - humanEligibleAt,
+            botHeroEligibilityToCommitMs: botHeroTimings.map((entry) => ({ seat: entry.seat,
+              elapsedMs: entry.committedAt - entry.createdAt })), humanChoice: "real-api-immediate", bots: botHeroTimings.length }));
           completed = true;
           break;
         }
@@ -548,6 +574,66 @@ test("P02 a mixed human-plus-three-Bot lobby waits for the human Hero choice, th
     }
   }
   assert.ok(humanHero, "the canonical selection order must reach the seated human before any Bot can finish the roster");
+});
+
+test("F01 a JSON-shaped forged Bot Hero principal cannot enter the canonical fast path", { timeout: 10_000 }, async () => {
+  const room = await createAllBotTestRoom("F01 forged principal");
+  const result = await runtimeControl("forged-hero-principal", room, { botId: query(`SELECT id FROM players WHERE room_id=${quote(room.roomId)} AND controller_type='bot' ORDER BY seat LIMIT 1`) });
+  assert.equal(result.result.kind, "failed");
+  assert.equal(result.result.errorCode, "dispatch_rejected");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND hero IS NOT NULL`)), 0,
+    "a serialized object has no in-process principal capability and cannot write a Hero");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)}`)), 0,
+    "forged input cannot reserve runtime work or Bot budget");
+});
+
+test("F04 interruption after the final Hero CAS recovers match initialization without another Hero commit", { timeout: 25_000 }, async () => {
+  await runtimeControl("pause-queue");
+  try {
+    const room = await createAllBotTestRoom("F04 last-hero recovery");
+    const configured = await request("configure_test_hands", { ...room, presetId: "random", expectedRevision: 0 });
+    assert.equal(configured.status, 200, JSON.stringify(configured.data));
+    const started = await request("start", room);
+    assert.equal(started.status, 200, JSON.stringify(started.data));
+
+    let ticket = await capturedTicket(room);
+    for (let selection = 1; selection <= 3; selection += 1) {
+      const result = await runtimeControl("run-ticket", room, { ticket });
+      assert.equal(result.claim.disposition, "granted", JSON.stringify(result));
+      assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND seat>=0 AND hero IS NOT NULL`)), selection);
+      ticket = await capturedTicket(room, ticket.generation);
+    }
+
+    const armed = await runtimeControl("interrupt-final-hero-before-begin-match", room);
+    assert.equal(armed.armed, true);
+    const interruptedTicket = ticket;
+    const interrupted = await runtimeControl("run-ticket", room, { ticket: interruptedTicket });
+    assert.equal(interrupted.claim.disposition, "granted", JSON.stringify(interrupted));
+    assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "heroes",
+      "the injected boundary leaves the last Hero durably selected while initial deal is still uncommitted");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND seat>=0 AND hero IS NOT NULL`)), 4);
+    assert.equal(Number(query(`SELECT COUNT(DISTINCT hero) FROM players WHERE room_id=${quote(room.roomId)} AND seat>=0 AND hero IS NOT NULL`)), 4,
+      "the failed attempt does not select a second copy of a Hero");
+    assert.equal(Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(room.roomId)}`)), 0,
+      "the initial deal and turn do not partially commit before the recovery ticket");
+
+    const recoveryTicket = await capturedTicket(room, interruptedTicket.generation);
+    const recovered = await runtimeControl("run-ticket", room, { ticket: recoveryTicket });
+    assert.equal(recovered.claim.disposition, "granted", JSON.stringify(recovered));
+    const recoveredRoomStatus = query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`);
+    assert.equal(recoveredRoomStatus, "playing", JSON.stringify({ recovered, runtime: (await localRuntimeStatus(room.roomId, room.code)).data,
+      room: query(`SELECT json_object('status',status,'turnEpoch',turn_epoch,'phase',phase) FROM rooms WHERE id=${quote(room.roomId)}`),
+      work: query(`SELECT json_group_array(json_object('status',status,'error',error_code,'attempts',attempts,'availableAt',available_at)) FROM bot_work WHERE room_id=${quote(room.roomId)}`) }));
+    assert.equal(Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(room.roomId)}`)), 1,
+      "the initial deal transition commits exactly once");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND seat>=0 AND hero IS NOT NULL`)), 4);
+    const replay = await runtimeControl("run-ticket", room, { ticket: interruptedTicket });
+    assert.ok(["covered", "stale"].includes(replay.claim.disposition), JSON.stringify(replay));
+    assert.equal(Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(room.roomId)}`)), 1,
+      "replaying the interrupted ticket cannot deal or advance the initial turn twice");
+  } finally {
+    await runtimeControl("resume-queue");
+  }
 });
 
 test("P03 concurrent duplicate Queue tickets cannot select two Heroes for one canonical revision", { timeout: 12_000 }, async () => {

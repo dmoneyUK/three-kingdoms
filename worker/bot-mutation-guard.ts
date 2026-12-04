@@ -13,6 +13,82 @@ type Guard = {
 const currentGuard = new AsyncLocalStorage<Guard>();
 const preparedQueries = new WeakMap<object, string>();
 
+export type BotD1AccessStats = {
+  roundTrips: number;
+  readRoundTrips: number;
+  writeRoundTrips: number;
+  batchRoundTrips: number;
+  statements: number;
+  readStatements: number;
+  writeStatements: number;
+  unknownStatements: number;
+};
+
+const currentD1AccessStats = new AsyncLocalStorage<BotD1AccessStats>();
+
+export function withBotD1AccessStats<T>(stats: BotD1AccessStats, work: () => Promise<T>): Promise<T> {
+  return currentD1AccessStats.run(stats, work);
+}
+
+export function createBotD1AccessStats(): BotD1AccessStats {
+  return { roundTrips: 0, readRoundTrips: 0, writeRoundTrips: 0, batchRoundTrips: 0,
+    statements: 0, readStatements: 0, writeStatements: 0, unknownStatements: 0 };
+}
+
+function readOrWrite(sql: string): "read" | "write" | "unknown" {
+  if (!sql.trim()) return "unknown";
+  return isWriteQuery(sql) ? "write" : "read";
+}
+
+function recordD1Access(sql: string, batch = false) {
+  const stats = currentD1AccessStats.getStore();
+  if (!stats) return;
+  const classification = readOrWrite(sql);
+  stats.roundTrips += 1;
+  stats.statements += 1;
+  if (classification === "read") { stats.readRoundTrips += 1; stats.readStatements += 1; }
+  else if (classification === "write") { stats.writeRoundTrips += 1; stats.writeStatements += 1; }
+  else stats.unknownStatements += 1;
+  if (batch) stats.batchRoundTrips += 1;
+}
+
+function recordD1BatchAccess(statements: D1Statement[]) {
+  const stats = currentD1AccessStats.getStore();
+  if (!stats) return;
+  stats.roundTrips += 1;
+  stats.batchRoundTrips += 1;
+  stats.statements += statements.length;
+  for (const statement of statements) {
+    const classification = readOrWrite(preparedQueries.get(statement) ?? "");
+    if (classification === "read") stats.readStatements += 1;
+    else if (classification === "write") stats.writeStatements += 1;
+    else stats.unknownStatements += 1;
+  }
+  // A D1 batch is one API roundtrip even when it contains both reads and writes.
+  if (statements.every((statement) => readOrWrite(preparedQueries.get(statement) ?? "") === "read")) stats.readRoundTrips += 1;
+  else stats.writeRoundTrips += 1;
+}
+
+/** Count a raw Worker D1 access that intentionally bypasses the route wrapper. */
+export function recordBotD1Access(sql: string) {
+  recordD1Access(sql);
+}
+
+export function recordBotD1BatchAccess(sql: readonly string[]) {
+  const stats = currentD1AccessStats.getStore();
+  if (!stats) return;
+  stats.roundTrips += 1;
+  stats.readRoundTrips += 1;
+  stats.batchRoundTrips += 1;
+  stats.statements += sql.length;
+  for (const statement of sql) {
+    const classification = readOrWrite(statement);
+    if (classification === "read") stats.readStatements += 1;
+    else if (classification === "write") stats.writeStatements += 1;
+    else stats.unknownStatements += 1;
+  }
+}
+
 export class BotMutationPrepareError extends Error {
   constructor() {
     super("bot_mutation_prepare_failed");
@@ -83,6 +159,7 @@ function wrapStatement(statement: D1Statement, sql: string): D1Statement {
       }
       if (["run", "all", "first", "raw"].includes(String(property)) && typeof value === "function") {
         return async (...arguments_: unknown[]) => {
+          recordD1Access(sql);
           if (isWriteQuery(sql)) await prepareMutation();
           return await Reflect.apply(value, target, arguments_);
         };
@@ -102,12 +179,14 @@ export function botMutationGuardedDatabase(database: D1Database): D1Database {
       }
       if (property === "batch" && typeof value === "function") {
         return async (statements: D1Statement[]) => {
+          recordD1BatchAccess(statements);
           if (statements.some((statement) => isWriteQuery(preparedQueries.get(statement) ?? ""))) await prepareMutation();
           return await Reflect.apply(value, target, [statements]);
         };
       }
       if (property === "exec" && typeof value === "function") {
         return async (sql: string) => {
+          recordD1Access(sql);
           if (isWriteQuery(sql)) await prepareMutation();
           return await Reflect.apply(value, target, [sql]);
         };

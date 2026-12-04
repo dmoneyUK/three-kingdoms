@@ -207,6 +207,23 @@ test("P04 runtime timing diagnostics are bounded, deduplicated, and privacy allo
   assert.equal(lines.length, 24, "timing output is capped at 24 events per queue diagnostic context");
 });
 
+test("D84 Hero lifecycle, consumption, successor, and DO timing stages remain sanitized", () => {
+  const lines = [];
+  const context = { enabled: true, wakeSource: "postwrite", roomId: "0a0a0a0a-1111-4111-8111-111111111111",
+    sink: (line) => lines.push(line) };
+  for (const [index, stage] of ["hero_selection_started", "hero_human_commit", "work_consumed", "successor_schedule", "do_completion"].entries()) {
+    emitBotDiagnostic(context, { event: "bot_runtime_timing", roomCode: "ABCDE", decisionId: crypto.randomUUID(),
+      stage, elapsedMs: index + 1, atMs: 1_800_000_000_000 + index, heroSelection: true,
+      privateValue: "must-not-log", token: "must-not-log" });
+  }
+  assert.equal(lines.length, 5);
+  const events = lines.map((line) => JSON.parse(line));
+  assert.deepEqual(events.map((event) => event.stage),
+    ["hero_selection_started", "hero_human_commit", "work_consumed", "successor_schedule", "do_completion"]);
+  assert.ok(events.every((event) => event.roomId === context.roomId && event.heroSelection === true));
+  assert.equal(JSON.stringify(events).includes("must-not-log"), false);
+});
+
 test("runtime timing diagnostics use Wrangler's searchable console.log channel", () => {
   const originalLog = console.log;
   const originalInfo = console.info;

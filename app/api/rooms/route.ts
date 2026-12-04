@@ -53,13 +53,14 @@ import { getBotExecutionContext, isBotActionPrincipal, isTrustedNestedBotCanonic
 import type { BotPacingKind } from "../../../worker/bot-continuation-transport";
 import { incrementBotRuntimeCounter } from "../../../worker/bot-runtime-counters";
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
-import { emitBotDiagnostic, emitBotDecisionDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext, type BotDecisionOption } from "../../../worker/bot-diagnostics";
+import { emitBotDiagnostic, emitBotDecisionDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext,
+  type BotDecisionOption, type BotSchedulerDiagnosticContext } from "../../../worker/bot-diagnostics";
 import type { BotActionOutcome, BotCommitKind } from "../../../worker/bot-outcome";
 import { appendSequencedLogRecord, decodePublicLog, publicEventSequencesFromLog, publicSequenceWatermarkFromLog, type DecodedPublicLog } from "../../../game/public-log-sequence";
 import { legacyLogMessages, roomLogTimeline } from "../../../game/room-log-decode";
 import { publicPresentationTimelineForTurn } from "../../../game/public-presentation-turn";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../../game/private-hand.js";
-import { BotMutationPrepareError, botMutationGuardedDatabase, withBotMutationGuard } from "../../../worker/bot-mutation-guard";
+import { BotMutationPrepareError, botMutationGuardedDatabase, recordBotD1BatchAccess, withBotMutationGuard } from "../../../worker/bot-mutation-guard";
 import { authoritativeBotActor, createBotProgressRecovery, type BotProgressNamespace, type BotRoomIdentity } from "../../../worker/bot-progress";
 import { isAuthorizedAllBotTestRoster } from "../../../worker/bot-test-lifecycle";
 
@@ -159,6 +160,23 @@ const json = (data: unknown, status = 200, extraHeaders: Record<string, string> 
 // an entry because these functions are never called from the HTTP body/header
 // path.
 const compactProjectionGuards = new Map<string, Map<string, { count: number; context: BotExecutionContext }>>();
+const localHeroFinalizationInterrupts = new Set<string>();
+
+/** Local-only fault injection for the exact last-Hero / initial-deal boundary. */
+export function armLocalHeroFinalizationInterrupt(roomId: string) {
+  if ((env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES !== "1"
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(roomId)) return false;
+  localHeroFinalizationInterrupts.add(roomId.toLowerCase());
+  return true;
+}
+
+function consumeLocalHeroFinalizationInterrupt(roomId: string) {
+  const normalized = roomId.toLowerCase();
+  if (!localHeroFinalizationInterrupts.has(normalized)) return false;
+  localHeroFinalizationInterrupts.delete(normalized);
+  return true;
+}
+
 export function beginBotCompactProjection(code: string, projectionToken: string, context: BotExecutionContext) {
   const tokens = compactProjectionGuards.get(code) ?? new Map<string, { count: number; context: BotExecutionContext }>();
   const current = tokens.get(projectionToken);
@@ -220,6 +238,20 @@ const MAX_TEST_BOT_SEATS_PER_ROOM = 4;
 const MAX_BOT_DEMO_ACTIVE_ROOMS = 8;
 const MAX_BOT_ADDS_PER_HOUR = 12;
 const botDemoEnabled = () => (env as typeof env & { BOT_DEMO_ENABLED?: string }).BOT_DEMO_ENABLED === "true";
+function heroProgressDiagnostics(roomId: string): BotSchedulerDiagnosticContext | undefined {
+  const runtimeEnv = env as typeof env & { BOT_DIAGNOSTICS_ENABLED?: string; CF_VERSION_METADATA?: { id?: string } };
+  if (!botDemoEnabled() || runtimeEnv.BOT_DIAGNOSTICS_ENABLED !== "true") return undefined;
+  return {
+    enabled: true,
+    privateStagingEnabled: false,
+    scriptVersion: runtimeEnv.CF_VERSION_METADATA?.id ?? "unavailable",
+    wakeSource: "postwrite",
+    roomId,
+    runtimeTimingEventsLogged: 0,
+    runtimeTimingKeys: new Set<string>(),
+    sink: (line, level) => console[level](line),
+  };
+}
 const testModeEnabled = () => (env as typeof env & { BOT_TEST_MODE_ENABLED?: string }).BOT_TEST_MODE_ENABLED === "true"
   || (env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES === "1";
 const botDemoHourlyAddLimitDisabled = () => (env as typeof env & { BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT?: string }).BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT === "true";
@@ -431,7 +463,7 @@ function storedHostedSmokeMarker(room: RoomRow) {
     ? (value as Record<string, unknown>).serverSmokeFixture ?? null : null;
 }
 
-async function beginStandardHeroSelection(roomId: string, players: PlayerRow[], testRoom = false, hostedSmoke = false): Promise<boolean | "active_room_limit"> {
+async function beginStandardHeroSelection(roomId: string, roomCode: string, players: PlayerRow[], testRoom = false, hostedSmoke = false): Promise<boolean | "active_room_limit"> {
   if (hostedSmoke && (!testRoom || players.length !== 4
     || players.some((player) => player.controller_type !== "bot" || player.is_test_player !== 0 || player.seat < 0))) {
     throw new Error("The hosted smoke Hero fixture requires four genuine Bot seats in Test Mode.");
@@ -535,12 +567,19 @@ async function beginStandardHeroSelection(roomId: string, players: PlayerRow[], 
         AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id) <= MIN(rooms.max_players, ?)
         ${activeBotRoomGuard}`)
     .bind(...startBindings);
+  const selectionStartAt = Date.now();
   const result = await db().batch([
     startRoom,
     ...assigned.map(({ player, role, options }) => db().prepare("UPDATE players SET role = ?, hero = NULL, hp = NULL, max_hp = NULL, hero_options_json = ? WHERE id = ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'heroes' AND phase = ?)").bind(role, JSON.stringify(options), player.id, roomId, claim)),
     db().prepare("UPDATE rooms SET phase = NULL WHERE id = ? AND status = 'heroes' AND phase = ?").bind(roomId, claim),
   ]);
-  if ((result[0]?.meta.changes ?? 0) > 0) return true;
+  if ((result[0]?.meta.changes ?? 0) > 0) {
+    if (botDemoRoom) emitBotDiagnostic(heroProgressDiagnostics(roomId), {
+      event: "bot_runtime_timing", roomCode, decisionId: crypto.randomUUID(), stage: "hero_selection_started",
+      elapsedMs: Date.now() - selectionStartAt, atMs: Date.now(), heroSelection: true,
+    });
+    return true;
+  }
   if (botDemoRoom) {
     const liveRoom = await db().prepare("SELECT status FROM rooms WHERE id = ?").bind(roomId).first<{ status: string }>();
     const activeRooms = await db().prepare(`SELECT COUNT(*) AS count FROM rooms AS active_room
@@ -911,12 +950,16 @@ async function actionRevisionFor(room: RoomRow, players: PlayerRow[], projectedA
       ? JSON.stringify({ kind: discardTurnHandoff.kind, version: discardTurnHandoff.version, eventId: discardTurnHandoff.eventId,
         actorId: discardTurnHandoff.actorId, cardCount: discardTurnHandoff.cardCount, nextTurnSeat: discardTurnHandoff.nextTurnSeat })
     : room.pending_json ?? "";
-  const [pendingRevision, skillStateRevision, handRevision] = await Promise.all([
+  const [pendingRevision, skillStateRevision, handRevision, heroRosterRevision] = await Promise.all([
     hash(pendingRevisionInput),
     hash(room.skill_state_json ?? ""),
     hash(players.map((player) => `${player.id}:${player.hand_json ?? "[]"}`).join("|")),
+    room.status === "heroes"
+      ? hash(seatedPlayers(players).map((player) => `${player.id}:${player.hero ?? ""}`).join("|"))
+      : Promise.resolve(null),
   ]);
-  return [room.status, room.phase ?? "", room.turn_epoch ?? 0, projectedActionPlayerId ?? "", pendingRevision, skillStateRevision, handRevision].join("|");
+  return [room.status, room.phase ?? "", room.turn_epoch ?? 0, projectedActionPlayerId ?? "", pendingRevision,
+    skillStateRevision, handRevision, ...(heroRosterRevision ? [heroRosterRevision] : [])].join("|");
 }
 function attackRangeFor(player?: PlayerRow | null) { const weapon = weaponCard(player); return weapon ? cardDefinition(weapon.kind).attackRange ?? 1 : 1; }
 function attackDistance(players: PlayerRow[], sourceId: string, targetId: string) {
@@ -4851,6 +4894,180 @@ async function renewBotRuntimeLease(roomId: string, principal: BotActionPrincipa
       .bind(renewedUntil, now, roomId, fence.roomLeaseToken, now, roomId, principal.decisionId, fence.workLeaseToken, now),
   ]);
   return (work?.meta.changes ?? 0) > 0 && (room?.meta.changes ?? 0) > 0;
+}
+
+type CanonicalHeroSelection =
+  | { kind: "selected"; selector: PlayerRow; hero: HeroDefinition; players: PlayerRow[] }
+  | { kind: "not_current" | "stale" | "invalid_hero" };
+
+/** The one canonical Hero write shared by authenticated humans and the leased Bot runtime. */
+async function commitCanonicalHeroSelection(input: {
+  room: RoomRow;
+  players: PlayerRow[];
+  actorId: string;
+  heroId: string;
+  tokenHash?: string;
+  principal?: BotActionPrincipal;
+  expectedRevision?: string;
+}): Promise<CanonicalHeroSelection> {
+  const { room, players, actorId, heroId, principal } = input;
+  if (room.status !== "heroes") return { kind: "stale" };
+  const selector = nextGeneralSelector(players);
+  if (!selector || selector.id !== actorId) return { kind: "not_current" };
+  if (principal) {
+    const context = getBotExecutionContext(principal);
+    if (!isBotActionPrincipal(principal) || principal.roomId !== room.id || principal.botId !== selector.id
+      || selector.controller_type !== "bot" || selector.is_test_player !== 0 || !context
+      || context.roomId !== room.id || context.roomCode !== room.code
+      || context.correlation.actorId !== selector.id || context.correlation.actionRevision !== principal.actionRevision
+      || context.correlation.decisionId !== principal.decisionId || !principal.runtimeFence) return { kind: "stale" };
+  } else if (!input.tokenHash || selector.token_hash !== input.tokenHash) return { kind: "not_current" };
+  if (selector.hero) return { kind: "stale" };
+  const revision = await actionRevisionFor(room, players, selector.id);
+  if (input.expectedRevision && input.expectedRevision !== revision) return { kind: "stale" };
+  if (principal && principal.actionRevision !== revision) return { kind: "stale" };
+  const hero = currentHeroOptions(selector.hero_options_json).find((candidate) => candidate.id === heroId);
+  if (!hero) return { kind: "invalid_hero" };
+
+  const now = Date.now();
+  const botFenceSql = principal ? `
+      AND controller_type = 'bot' AND is_test_player = 0
+      AND EXISTS (SELECT 1 FROM bot_work w WHERE w.room_id = ? AND w.decision_id = ? AND w.bot_id = ?
+        AND w.action_revision = ? AND w.status = 'claimed' AND w.lease_token = ? AND w.lease_until > ? AND w.budget_reserved = 1)
+      AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = ? AND s.lease_token = ? AND s.lease_until > ?)` : "";
+  const fence = principal?.runtimeFence;
+  if (principal && (!fence || !/^[0-9a-f-]{36}$/i.test(fence.runToken)
+    || !/^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken) || !/^[0-9a-f-]{36}$/i.test(fence.workLeaseToken))) return { kind: "stale" };
+  const values: Array<string | number | null> = [hero.id, selector.id, room.id, selector.seat, selector.role,
+    selector.controller_type, selector.is_test_player, selector.token_hash, selector.hero_options_json, room.id, room.code,
+    room.phase, room.turn_epoch, room.pending_json, room.id, hero.id, selector.id];
+  if (principal && fence) values.push(room.id, principal.decisionId, principal.botId, principal.actionRevision,
+    fence.workLeaseToken, now, room.id, fence.roomLeaseToken, now);
+  const writeStartedAt = Date.now();
+  const committed = await db().prepare(`UPDATE players SET hero = ?, hp = NULL, max_hp = NULL
+    WHERE id = ? AND room_id = ? AND seat = ? AND role IS ? AND controller_type = ? AND is_test_player = ?
+      AND token_hash IS ? AND hero IS NULL AND hero_options_json IS ?
+      AND EXISTS (SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status = 'heroes'
+        AND r.phase IS ? AND r.turn_epoch = ? AND r.pending_json IS ?)
+      AND NOT EXISTS (SELECT 1 FROM players earlier WHERE earlier.room_id = players.room_id
+        AND earlier.seat >= 0 AND earlier.hero IS NULL AND (
+          (CASE WHEN earlier.role = 'Lord' THEN 0 ELSE 1 END) < (CASE WHEN players.role = 'Lord' THEN 0 ELSE 1 END)
+          OR ((CASE WHEN earlier.role = 'Lord' THEN 0 ELSE 1 END) = (CASE WHEN players.role = 'Lord' THEN 0 ELSE 1 END)
+            AND earlier.seat < players.seat)))
+      AND NOT EXISTS (SELECT 1 FROM players taken WHERE taken.room_id = ? AND taken.hero = ? AND taken.id <> ?)
+      ${botFenceSql}`)
+    .bind(...values).run();
+  if ((committed.meta.changes ?? 0) !== 1) return { kind: "stale" };
+  const committedAt = Date.now();
+  if (principal) emitBotDiagnostic(principal.diagnostics, { event: "bot_runtime_timing", roomCode: room.code,
+    decisionId: principal.decisionId, stage: "hero_canonical_write", elapsedMs: committedAt - writeStartedAt,
+    atMs: committedAt, actorSeat: selector.seat, readCount: 0 });
+  else if (players.some((player) => player.controller_type === "bot" && player.is_test_player === 0)) {
+    emitBotDiagnostic(heroProgressDiagnostics(room.id), { event: "bot_runtime_timing", roomCode: room.code,
+      decisionId: crypto.randomUUID(), stage: "hero_human_commit", elapsedMs: committedAt - writeStartedAt,
+      atMs: committedAt, actorSeat: selector.seat, heroSelection: true });
+  }
+  return { kind: "selected", selector, hero, players: players.map((player) => player.id === selector.id
+    ? { ...player, hero: hero.id, hp: null, max_hp: null } : player) };
+}
+
+async function beginMatchForSelectedHeroes(room: RoomRow, players: PlayerRow[], diagnostics?: BotSchedulerDiagnosticContext,
+  decisionId = "", actorSeat?: number): Promise<"not_ready" | "started" | "pending"> {
+  if (!seatedPlayers(players).length || seatedPlayers(players).some((player) => !player.hero)) return "not_ready";
+  const readyPlayers = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat")
+    .bind(room.id).all<PlayerRow>()).results ?? [];
+  if (!seatedPlayers(readyPlayers).length || seatedPlayers(readyPlayers).some((player) => !player.hero)) return "pending";
+  const startedAt = Date.now();
+  const started = await beginMatch(room.id, readyPlayers);
+  emitBotDiagnostic(diagnostics, { event: "bot_runtime_timing", roomCode: room.code, decisionId,
+    stage: "begin_match", elapsedMs: Date.now() - startedAt, actorSeat });
+  if (started) return "started";
+  const current = await db().prepare("SELECT status FROM rooms WHERE id = ? AND code = ?")
+    .bind(room.id, room.code).first<{ status: string }>();
+  return current?.status === "playing" ? "started" : "pending";
+}
+
+/**
+ * Runtime-only Hero fast path. The capability is created after a Queue ticket
+ * claim and room/work lease acquisition; the canonical SQL still rechecks both.
+ */
+export async function runCanonicalBotHeroSelection(value: unknown): Promise<BotActionOutcome> {
+  const invalid = { decisionId: "invalid", actorId: "invalid", actionRevision: "invalid", kind: "failed" as const,
+    errorCode: "dispatch_rejected" as const, retryable: false };
+  if (!isBotActionPrincipal(value)) return invalid;
+  const principal = value;
+  const correlation = { decisionId: principal.decisionId, actorId: principal.botId, actionRevision: principal.actionRevision };
+  const context = getBotExecutionContext(principal);
+  const fence = principal.runtimeFence;
+  const namespace = (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+  if (!context || !fence || !namespace || context.roomId !== principal.roomId
+    || context.correlation.decisionId !== principal.decisionId || context.correlation.actorId !== principal.botId
+    || context.correlation.actionRevision !== principal.actionRevision) {
+    return { ...correlation, kind: "failed", errorCode: "dispatch_rejected", retryable: false };
+  }
+  const identity = { roomId: principal.roomId, roomCode: context.roomCode };
+  return withBotMutationGuard(identity, createBotProgressRecovery(namespace), async () => {
+    const leaseStartedAt = Date.now();
+    const renewed = await renewBotRuntimeLease(identity.roomId, principal);
+    emitBotDiagnostic(principal.diagnostics, { event: "bot_runtime_timing", roomCode: identity.roomCode,
+      decisionId: principal.decisionId, stage: "hero_lease_renewal", elapsedMs: Date.now() - leaseStartedAt,
+      actorSeat: undefined, readCount: 0 });
+    if (!renewed) return { ...correlation, kind: "stale", reason: "revision_changed" };
+
+    const readsStartedAt = Date.now();
+    const [roomRead, playersRead] = await db().batch([
+      db().prepare("SELECT * FROM rooms WHERE id = ? AND code = ?").bind(identity.roomId, identity.roomCode),
+      db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(identity.roomId),
+    ]);
+    const room = (roomRead?.results?.[0] ?? null) as RoomRow | null;
+    const players = (playersRead?.results ?? []) as PlayerRow[];
+    const actor = players.find((player) => player.id === principal.botId);
+    emitBotDiagnostic(principal.diagnostics, { event: "bot_runtime_timing", roomCode: identity.roomCode,
+      decisionId: principal.decisionId, stage: "hero_route_reads", elapsedMs: Date.now() - readsStartedAt,
+      readCount: 2, actorSeat: actor?.seat });
+    if (!room || room.status !== "heroes" || !actor || actor.controller_type !== "bot" || actor.is_test_player !== 0
+      || actor.seat < 0) return { ...correlation, kind: "stale", reason: "revision_changed" };
+    const revision = await actionRevisionFor(room, players, principal.botId);
+    if (revision !== principal.actionRevision) return { ...correlation, kind: "stale", reason: "revision_changed" };
+
+    const selector = nextGeneralSelector(players);
+    if (!selector) {
+      // Recover only the narrowly defined interruption after all canonical
+      // Hero writes but before the existing atomic initial-deal transition.
+      if (seatedPlayers(players).every((player) => Boolean(player.hero))) {
+        const recovered = await beginMatchForSelectedHeroes(room, players, principal.diagnostics, principal.decisionId, actor.seat);
+        if (recovered === "started") return { ...correlation, kind: "stale", reason: "revision_changed" };
+        if (recovered === "pending") return { ...correlation, kind: "failed", errorCode: "dispatch_error", retryable: true };
+      }
+      return { ...correlation, kind: "stale", reason: "revision_changed" };
+    }
+    if (selector.id !== principal.botId) return { ...correlation, kind: "waiting_for_human" };
+    const decisionStartedAt = Date.now();
+    const chosen = currentHeroOptions(selector.hero_options_json)
+      .find((candidate) => !players.some((player) => player.id !== selector.id && player.hero === candidate.id));
+    emitBotDiagnostic(principal.diagnostics, { event: "bot_runtime_timing", roomCode: identity.roomCode,
+      decisionId: principal.decisionId, stage: "hero_decision", elapsedMs: Date.now() - decisionStartedAt,
+      actorSeat: selector.seat });
+    if (!chosen) return { ...correlation, kind: "unsupported", reason: "unsupported_bot_decision" };
+    const selection = await commitCanonicalHeroSelection({ room, players, actorId: principal.botId,
+      heroId: chosen.id, principal, expectedRevision: principal.actionRevision });
+    if (selection.kind !== "selected") {
+      return { ...correlation, kind: "stale", reason: "revision_changed" };
+    }
+    if (seatedPlayers(selection.players).every((player) => Boolean(player.hero))
+      && consumeLocalHeroFinalizationInterrupt(room.id)) {
+      // Simulate a one-time Worker interruption after the final canonical Hero
+      // CAS. The durable retry must recover initialization without another
+      // selection or a fabricated commit proof.
+      return { ...correlation, kind: "failed", errorCode: "dispatch_error", retryable: true };
+    }
+    const finalization = await beginMatchForSelectedHeroes(room, selection.players, principal.diagnostics,
+      principal.decisionId, selector.seat);
+    if (finalization === "pending") return { ...correlation, kind: "failed", errorCode: "dispatch_error", retryable: true };
+    recordCanonicalBotCommit(context, room.id, "transition", { kind: "row", id: selector.id });
+    return context.commit ? { ...correlation, kind: "committed", commitProof: context.commit }
+      : { ...correlation, kind: "failed", errorCode: "malformed_result", retryable: true };
+  });
 }
 
 function handLossTriggerTransition(player: PlayerRow, beforeHand: Card[], afterHand: Card[],
@@ -9713,8 +9930,10 @@ function sameCanonicalRoomState(left: Pick<RoomRow, "status" | "phase" | "pendin
 }
 
 /** Internal Worker import. Public room projections continue to omit an actor for shared windows. */
-export async function botControllerSnapshot(code: string, advanceExpiredWindows = false, roleBotId?: string): Promise<{
+export async function botControllerSnapshot(code: string, advanceExpiredWindows = false, roleBotId?: string, expectedRoomId?: string): Promise<{
   roomId: string; status: RoomRow["status"]; botIds: string[]; eligibleBotIds: string[]; actionRevision: string;
+  actorSeat: number | null;
+  heroFinalizationRequired: boolean;
   pacingKind: BotPacingKind;
   allBotMode: boolean;
   humanEligible: boolean;
@@ -9732,9 +9951,17 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   wakeAt?: number;
   rolePolicyContext?: RolePolicyContext;
 } | null> {
-  const room = await db().prepare("SELECT * FROM rooms WHERE code = ?").bind(code).first<RoomRow>();
+  const roomQuery = expectedRoomId ? "SELECT * FROM rooms WHERE code = ? AND id = ?" : "SELECT * FROM rooms WHERE code = ?";
+  const playerQuery = expectedRoomId
+    ? "SELECT * FROM players WHERE room_id = (SELECT id FROM rooms WHERE code = ? AND id = ?) ORDER BY seat"
+    : "SELECT * FROM players WHERE room_id = (SELECT id FROM rooms WHERE code = ?) ORDER BY seat";
+  const [roomRead, playersRead] = await db().batch([
+    db().prepare(roomQuery).bind(...(expectedRoomId ? [code, expectedRoomId] : [code])),
+    db().prepare(playerQuery).bind(...(expectedRoomId ? [code, expectedRoomId] : [code])),
+  ]);
+  const room = (roomRead?.results?.[0] ?? null) as RoomRow | null;
   if (!room || !botDemoEnabled()) return null;
-  const players = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [];
+  const players = (playersRead?.results ?? []) as PlayerRow[];
   if (room.test_room && !allBotTestRoom(room, players)) return null;
   const botIds = players.filter((player) => player.controller_type === "bot" && !player.is_test_player).map(({ id }) => id);
   let invariantError: string | undefined;
@@ -9755,7 +9982,7 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
       }
       if (checkpointAdvanced) {
         const after = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
-        if (after && !sameCanonicalRoomState(before, after)) return botControllerSnapshot(code, false, roleBotId);
+        if (after && !sameCanonicalRoomState(before, after)) return botControllerSnapshot(code, false, roleBotId, expectedRoomId);
         invariantError = "canonical_checkpoint_no_progress";
       }
     }
@@ -9782,7 +10009,7 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
       }
       if (!invariantError) {
         const after = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
-        if (after && !sameCanonicalRoomState(before, after)) return botControllerSnapshot(code, false, roleBotId);
+        if (after && !sameCanonicalRoomState(before, after)) return botControllerSnapshot(code, false, roleBotId, expectedRoomId);
         const due = [
           handoff && handoff.deadline <= now ? handoff.deadline : undefined,
           room.phase === "dying" && pending?.kind === "dying" && pending.deadline > 0 && pending.deadline <= now ? pending.deadline : undefined,
@@ -9809,7 +10036,12 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   const windowResponses = window ? await unlockedWindowResponses(room, window, players) : [];
   const windowBotActorId = windowResponses.find(({ controllerType }) => controllerType === "bot")?.actorId ?? null;
   const windowHumanActorId = windowResponses.find(({ controllerType }) => controllerType === "human")?.actorId ?? null;
-  const actorId = room.status === "heroes" ? nextGeneralSelector(players)?.id ?? null
+  const completedHeroRoster = room.status === "heroes" && seatedPlayers(players).length > 0
+    && seatedPlayers(players).every((player) => Boolean(player.hero));
+  const heroFinalizationBot = completedHeroRoster
+    ? players.find((player) => player.seat >= 0 && player.controller_type === "bot" && player.is_test_player === 0) ?? null
+    : null;
+  const actorId = room.status === "heroes" ? nextGeneralSelector(players)?.id ?? heroFinalizationBot?.id ?? null
     : window ? windowBotActorId ?? windowHumanActorId
       : botActionCheckpoint?.actorId ?? actionPlayerIdForPending(room, pending, players);
   const activePhase = room.phase?.startsWith("play") || room.phase?.startsWith("draw")
@@ -9821,6 +10053,7 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     ? windowResponses.filter(({ controllerType }) => controllerType === "bot").map(({ actorId }) => actorId)
     : (room.status === "heroes" || activePhase && !completingHarvest) && actorId && botIds.includes(actorId) ? [actorId] : [];
   const actor = actorId ? players.find((player) => player.id === actorId && player.alive && !player.is_test_player) : null;
+  const actorSeat = actor?.seat ?? null;
   const humanEligible = window
     ? windowResponses.some(({ controllerType }) => controllerType === "human")
     : Boolean(actor && actor.controller_type === "human"
@@ -9871,7 +10104,8 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     publicLordId: players.find((player) => player.role === "Lord" && player.alive)?.id ?? null,
     livingPlayerIds: players.filter((player) => player.alive).map(({ id }) => id),
   } : undefined;
-  return { roomId: room.id, status: room.status, botIds, eligibleBotIds, pacingKind,
+  return { roomId: room.id, status: room.status, botIds, eligibleBotIds, actorSeat,
+    heroFinalizationRequired: completedHeroRoster, pacingKind,
     allBotMode, humanEligible, obligation,
     canonicalObligationKind: obligation.kind === "timer" ? obligation.timerKind
       : obligation.kind === "immediate_checkpoint" ? obligation.checkpointKind
@@ -13502,7 +13736,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     } else if (Object.hasOwn(body, "smokeLifecycle") && body.smokeLifecycle !== false) {
       return json({ error: "Invalid smoke lifecycle option." }, 400);
     }
-    const started = await beginStandardHeroSelection(room.id, players, Boolean(room.test_room), hostedSmokeRequested);
+    const started = await beginStandardHeroSelection(room.id, room.code, players, Boolean(room.test_room), hostedSmokeRequested);
     if (started === "active_room_limit") return json({ error: "The Staging bot demo already has eight active rooms. Try again after a room finishes." }, 429, { "Retry-After": "60" });
     if (!started) return json({ error: "The lobby has already started." }, 409);
     await resetAudit(room.id);
@@ -13513,43 +13747,27 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
   if (action === "choose_hero") {
     if (room.status !== "heroes") return json({ error: "Hero selection is not active." }, 409);
     const heroRouteReadStartedAt = Date.now();
-    const liveRoom = await db.prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
-    const livePlayers = (await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [];
+    const [liveRoomRead, livePlayersRead] = await db.batch([
+      db.prepare("SELECT * FROM rooms WHERE id = ? AND code = ?").bind(room.id, code),
+      db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id),
+    ]);
+    const liveRoom = (liveRoomRead?.results?.[0] ?? null) as RoomRow | null;
+    const livePlayers = (livePlayersRead?.results ?? []) as PlayerRow[];
     emitBotDiagnostic(internalBot?.diagnostics, { event: "bot_runtime_timing", roomCode: code,
       decisionId: internalBot?.decisionId ?? "", stage: "hero_route_reads", elapsedMs: Date.now() - heroRouteReadStartedAt,
       readCount: 2, actorSeat: livePlayers.find((player) => player.id === internalBot?.botId)?.seat });
     const selector = nextGeneralSelector(livePlayers);
-    const internalBotSelector = Boolean(internalBot && selector?.id === internalBot.botId && selector.controller_type === "bot" && selector.is_test_player === 0);
-    if (!selector || selector.token_hash !== tokenHash && !internalBotSelector) return json({ error: "Wait for the current seat to choose its general.", stale: true, room: await roomState(code, token) }, 409);
-    if (internalBot && (!internalBotSelector || !liveRoom || liveRoom.status !== "heroes"
-      || await actionRevisionFor(liveRoom, livePlayers, selector.id) !== internalBot.actionRevision)) {
-      return json({ error: "The bot hero-selection decision is stale." , stale: true, room: await roomState(code, token) }, 409);
-    }
-    if (selector.hero) return json({ error: "Your hero is already locked in.", stale: true, room: await roomState(code, token) }, 409);
-    const heroId = String(body.heroId ?? "");
-    const options = currentHeroOptions(selector.hero_options_json);
-    const hero = options.find((item) => item.id === heroId);
-    if (!hero) return json({ error: "That hero is not one of your choices." }, 400);
-    const heroWriteStartedAt = Date.now();
-    const locked = await db.prepare("UPDATE players SET hero = ?, hp = NULL, max_hp = NULL WHERE id = ? AND hero IS NULL AND NOT EXISTS (SELECT 1 FROM players AS taken WHERE taken.room_id = ? AND taken.hero = ?)").bind(hero.id, selector.id, room.id, hero.id).run();
-    emitBotDiagnostic(internalBot?.diagnostics, { event: "bot_runtime_timing", roomCode: code,
-      decisionId: internalBot?.decisionId ?? "", stage: "hero_canonical_write", elapsedMs: Date.now() - heroWriteStartedAt,
-      actorSeat: selector.seat, readCount: 0 });
-    if ((locked.meta.changes ?? 0) <= 0) {
-      const taken = await db.prepare("SELECT 1 FROM players WHERE room_id = ? AND hero = ? AND id <> ?").bind(room.id, hero.id, selector.id).first();
-      return json({ error: taken ? "That hero was just selected. Choose another." : "That general choice is stale. Refresh the table and try again.", stale: true, room: await roomState(code, token) }, 409);
-    }
-    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: selector.id });
-    const remaining = await db.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ? AND seat >= 0 AND hero IS NULL").bind(room.id).first<{ count: number }>();
-    if ((remaining?.count ?? 0) === 0) {
-      const ready = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-      const readyPlayers = ready.results ?? [];
-      const beginMatchStartedAt = Date.now();
-      await beginMatch(room.id, readyPlayers);
-      emitBotDiagnostic(internalBot?.diagnostics, { event: "bot_runtime_timing", roomCode: code,
-        decisionId: internalBot?.decisionId ?? "", stage: "begin_match", elapsedMs: Date.now() - beginMatchStartedAt,
-        actorSeat: selector.seat });
-      }
+    if (!liveRoom || liveRoom.status !== "heroes") return json({ error: "Hero selection is no longer active.", stale: true, room: await roomState(code, token) }, 409);
+    const actorId = internalBot?.botId ?? selector?.id ?? "";
+    const selection = await commitCanonicalHeroSelection({ room: liveRoom, players: livePlayers, actorId,
+      heroId: String(body.heroId ?? ""), tokenHash, ...(internalBot ? { principal: internalBot, expectedRevision: internalBot.actionRevision } : {}) });
+    if (selection.kind === "not_current") return json({ error: "Wait for the current seat to choose its general.", stale: true, room: await roomState(code, token) }, 409);
+    if (selection.kind === "invalid_hero") return json({ error: "That hero is not one of your choices." }, 400);
+    if (selection.kind !== "selected") return json({ error: "That general choice is stale. Refresh the table and try again.", stale: true, room: await roomState(code, token) }, 409);
+    const finalization = await beginMatchForSelectedHeroes(liveRoom, selection.players, internalBot?.diagnostics,
+      internalBot?.decisionId ?? "", selection.selector.seat);
+    if (finalization === "pending") return json({ error: "Hero selection was saved, but match initialization needs a retry.", stale: true }, 503);
+    recordCanonicalBotCommit(botContext, liveRoom.id, "transition", { kind: "row", id: selection.selector.id });
     return json({ room: await roomState(code, token) });
   }
 
@@ -14487,26 +14705,31 @@ async function authenticatedBotRoomIdentity(request: Request, routeContext?: unk
   }
   let identityReads = 0;
   try {
-    const room = await env.DB.prepare("SELECT id, code, status FROM rooms WHERE code = ?").bind(code).first<{ id: string; code: string; status: string }>();
-    identityReads += 1;
-    if (!room || room.status !== "heroes" && room.status !== "playing" && !(request.method === "POST" && action === "start" && room.status === "lobby")) return null;
-    let authenticated = false;
-    if (isBotActionPrincipal(routeContext)) {
-      if (routeContext.roomId !== room.id) return null;
-      authenticated = Boolean(await env.DB.prepare("SELECT id FROM players WHERE room_id = ? AND id = ? AND controller_type = 'bot' AND is_test_player = 0")
-        .bind(room.id, routeContext.botId).first<{ id: string }>());
-      identityReads += 1;
-    } else {
+    const roomSql = "SELECT id, code, status FROM rooms WHERE code = ?";
+    const authSql = isBotActionPrincipal(routeContext)
+      ? "SELECT id FROM players WHERE room_id = (SELECT id FROM rooms WHERE code = ?) AND id = ? AND controller_type = 'bot' AND is_test_player = 0"
+      : "SELECT id FROM players WHERE room_id = (SELECT id FROM rooms WHERE code = ?) AND token_hash = ? LIMIT 1";
+    const botCountSql = "SELECT COUNT(*) AS count FROM players WHERE room_id = (SELECT id FROM rooms WHERE code = ?) AND controller_type = 'bot' AND is_test_player = 0";
+    let tokenOrBotId: string;
+    if (isBotActionPrincipal(routeContext)) tokenOrBotId = routeContext.botId;
+    else {
       const token = request.method === "GET" ? url.searchParams.get("token") ?? "" : String(body.token ?? "");
       if (!token) return null;
-      authenticated = Boolean(await env.DB.prepare("SELECT id FROM players WHERE room_id = ? AND token_hash = ? LIMIT 1")
-        .bind(room.id, await hash(token)).first<{ id: string }>());
-      identityReads += 1;
+      tokenOrBotId = await hash(token);
     }
+    recordBotD1BatchAccess([roomSql, authSql, botCountSql]);
+    const [roomRead, authRead, botRead] = await env.DB.batch([
+      env.DB.prepare(roomSql).bind(code),
+      env.DB.prepare(authSql).bind(code, tokenOrBotId),
+      env.DB.prepare(botCountSql).bind(code),
+    ]);
+    const room = (roomRead?.results?.[0] ?? null) as { id: string; code: string; status: string } | null;
+    identityReads = 3;
+    if (!room || room.status !== "heroes" && room.status !== "playing" && !(request.method === "POST" && action === "start" && room.status === "lobby")) return null;
+    if (isBotActionPrincipal(routeContext) && routeContext.roomId !== room.id) return null;
+    const authenticated = Boolean(authRead?.results?.[0]);
     if (!authenticated) return null;
-    const bots = await env.DB.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ? AND controller_type = 'bot' AND is_test_player = 0")
-      .bind(room.id).first<{ count: number }>();
-    identityReads += 1;
+    const bots = botRead?.results?.[0] as { count: number } | undefined;
     if ((bots?.count ?? 0) < 1) return null;
     if (!namespace) {
       if (!localLegacyHarness) throw new BotMutationPrepareError();

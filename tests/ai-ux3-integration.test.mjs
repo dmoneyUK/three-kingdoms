@@ -39,6 +39,14 @@ test("AI Home restores mount-only readiness while retaining the UX3 Gateway owne
   assert.match(homeSource, /const room = useSyncExternalStore\(roomSessionStore\.subscribe, roomSessionStore\.getSnapshot, roomSessionStore\.getServerSnapshot\)/);
   assert.match(homeSource, /room\?\.status === "heroes" && room\.botDemoEnabled/,
     "the active poll policy includes Hero selection only for the Bot demo");
+  assert.match(homeSource, /heroSelectionPoll: 1000/,
+    "the existing foreground Gateway refresh shortens the visible Bot Hero update interval to one second");
+  assert.equal((homeSource.match(/setTimeout\(async \(\) => \{ await fetchRoom\(\{ reason: "poll" \}\); schedule\(\); \}/g) ?? []).length, 1,
+    "Hero selection keeps one sequential Gateway poll owner and does not add a second timer");
+  assert.match(homeSource, /!pageVisible \? UI_TIMING\.hiddenPoll/,
+    "the Hero selection refresh retains the existing hidden-tab interval");
+  assert.match(homeSource, /gateway\.stale \? gateway\.retryDelay\(!pageVisible\) : interval/,
+    "the Hero selection refresh retains existing stale-response backoff");
 });
 
 test("Bot/Test lobby restrictions and status normalization fail closed across the UX3 render boundary", () => {

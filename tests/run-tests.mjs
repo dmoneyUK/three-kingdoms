@@ -102,16 +102,31 @@ try {
   console.log("Top 10 slowest API tests:");
   for (const entry of timings.slice(0, 10)) console.log(`  ${(entry.duration / 1000).toFixed(2)}s  ${entry.name}`);
   if (botRuntimeMode && process.env.GAME_TEST_BOT_TIMING_SUMMARY === "true") {
-    const summary = summarizeBotRuntimeTimings(parseBotRuntimeTimingLines(output));
-    console.log(`Bot runtime wall timing summary: ${JSON.stringify(summary)}`);
+    const events = parseBotRuntimeTimingLines(output);
+    const timingRoomIds = [...new Set(testOutput.split(/\r?\n/).flatMap((line) => {
+      try {
+        const value = JSON.parse(line.trim());
+        return value?.event === "d83_normal_smoke_run" || value?.case === "F02-mixed-normal-pace"
+          ? [value.roomId].filter((roomId) => typeof roomId === "string") : [];
+      } catch { return []; }
+    }))];
+    const summaries = timingRoomIds.length
+      ? timingRoomIds.map((roomId) => summarizeBotRuntimeTimings(events, { roomId }))
+      : [summarizeBotRuntimeTimings(events)];
+    for (const summary of summaries) console.log(`Bot runtime wall timing summary: ${JSON.stringify(summary)}`);
     const expectedHeroes = Number(process.env.GAME_TEST_BOT_TIMING_EXPECT_HEROES ?? 0);
-    if (Number.isSafeInteger(expectedHeroes) && expectedHeroes > 0
-      && (summary.heroSelections.length !== expectedHeroes
-        || summary.intervals.intentionalDelay.samples !== expectedHeroes
-        || summary.heroSelections.some((selection) => selection.intentionalDelayMs !== 1_000)
-        || new Set(summary.heroSelections.map((selection) => selection.roomCode)).size !== 2)) {
-      process.stderr.write(`D83 expected ${expectedHeroes} one-second Hero timings across two distinct local rooms; observed ${summary.heroSelections.length}.\n`);
-      process.exitCode = 1;
+    if (Number.isSafeInteger(expectedHeroes) && expectedHeroes > 0) {
+      const expectedHeroesPerRoom = expectedHeroes / 2;
+      const validProfile = timingRoomIds.length === 2 && summaries.length === 2 && summaries.every((summary) =>
+        Number.isInteger(expectedHeroesPerRoom)
+        && summary.heroSelections.length === expectedHeroesPerRoom
+        && summary.intervals.intentionalDelay.samples === expectedHeroesPerRoom
+        && summary.heroSelections.every((selection) => selection.intentionalDelayMs === 1_000)
+        && summary.incomplete.length === 0);
+      if (!validProfile) {
+        process.stderr.write(`D83 expected two exact-room summaries with ${expectedHeroesPerRoom} complete one-second Hero timings each; observed roomIds=${timingRoomIds.length}, samples=${summaries.map(({ heroSelections }) => heroSelections.length).join(",")}.\n`);
+        process.exitCode = 1;
+      }
     }
   }
   if (process.exitCode !== 0) process.stderr.write(`\nTest server output:\n${output}\n`);

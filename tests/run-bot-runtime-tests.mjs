@@ -4,11 +4,12 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const requested = new Set(process.argv.slice(2));
-const mode = requested.has("--d83-normal-paced") ? "d83-normal-paced"
+const mode = requested.has("--hero-normal-paced") ? "hero-normal-paced"
+  : requested.has("--d83-normal-paced") ? "d83-normal-paced"
   : requested.has("--runtime") ? "runtime" : requested.has("--cards") ? "cards" : "all";
 const files = mode === "d83-normal-paced"
   ? ["tests/d83-normal-paced-smoke.test.mjs"]
-  : mode === "runtime"
+  : mode === "runtime" || mode === "hero-normal-paced"
     ? ["tests/api/bot-runtime-integration.test.mjs"]
     : mode === "cards"
       ? ["tests/api/bot-card-scenarios.test.mjs"]
@@ -44,7 +45,7 @@ const testEnv = {
   GAME_TEST_URL: `http://127.0.0.1:${port}`,
   GAME_TEST_INSPECTOR_PORT: String(inspectorPort),
 };
-if (mode !== "d83-normal-paced") testEnv.GAME_TEST_BOT_FAST_PACING = "true";
+if (mode !== "d83-normal-paced" && mode !== "hero-normal-paced") testEnv.GAME_TEST_BOT_FAST_PACING = "true";
 else delete testEnv.GAME_TEST_BOT_FAST_PACING;
 // Keep the ten-second local smoke deterministic while still using the normal
 // canonical deck, real Bot decisions, and automatic Worker/D1/DO/Queue path.
@@ -58,6 +59,7 @@ if (mode === "d83-normal-paced") {
   testEnv.GAME_TEST_BOT_TIMING_SUMMARY = "true";
   testEnv.GAME_TEST_BOT_TIMING_EXPECT_HEROES = "8";
 }
+if (mode === "hero-normal-paced") testEnv.GAME_TEST_BOT_TIMING_SUMMARY = "true";
 const runner = spawn(process.execPath, ["tests/run-tests.mjs"], { cwd: root, env: testEnv, stdio: "inherit" });
 const code = await new Promise((resolve, reject) => {
   runner.once("error", reject);

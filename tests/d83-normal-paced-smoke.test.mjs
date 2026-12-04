@@ -75,7 +75,7 @@ test("J05/P01 the fixed normal-paced four-Bot scene passes twice and closes each
 
     if (previousFixture) assert.deepEqual(fixture, previousFixture, "the two real local runs use the same role, candidate, hand, and deck fixture");
     previousFixture = fixture;
-    console.log(JSON.stringify({ event: "d83_normal_smoke_run", run, elapsedMs: result.elapsedMs,
+    console.log(JSON.stringify({ event: "d83_normal_smoke_run", run, roomId: result.roomId, elapsedMs: result.elapsedMs,
       setupAndStartMs: result.phaseTiming.setupAndStartMs,
       startRequestWallMs: result.phaseTiming.startRequestWallMs,
       firstPlayingMs: result.phaseTiming.firstPlayingMs,

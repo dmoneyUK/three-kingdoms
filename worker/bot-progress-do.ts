@@ -254,6 +254,7 @@ export class BotProgressAlarm {
     stage: BotRuntimeTimingStage, elapsedMs: number, attempt?: number, atMs = this.now()) {
     const decisionId = state.actionKey?.decisionId ?? state.ticketId;
     if (!decisionId) return;
+    context.roomId = state.roomId;
     emitBotDiagnostic(context, { event: "bot_runtime_timing", roomCode: state.roomCode, decisionId, stage,
       elapsedMs, atMs, ...(state.actionKey ? { dueAtMs: state.actionKey.dueAt } : {}),
       ...(state.ticketId ? { ticketId: state.ticketId } : {}), generation: state.generation,

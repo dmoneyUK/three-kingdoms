@@ -44,6 +44,100 @@ test("P04 an incomplete or empty stage trace stays explicit rather than inventin
   assert.deepEqual(result.stages, {});
 });
 
+test("F06 timing evidence isolates interleaved rooms and retains per-ticket D1 access counts", () => {
+  const roomA = "0a0a0a0a-1111-4111-8111-111111111111";
+  const roomB = "0b0b0b0b-2222-4222-8222-222222222222";
+  const records = [roomA, roomB].flatMap((roomId, index) => {
+    const decisionId = index === 0 ? firstDecision : secondDecision;
+    return [
+      { component: "bot_scheduler", event: "bot_runtime_timing", roomCode: "ABCDE", roomId,
+        decisionId: index === 0 ? "00000000-0000-4000-8000-000000000010" : "00000000-0000-4000-8000-000000000011",
+        stage: "hero_human_commit", elapsedMs: 2, atMs: 900 + index, heroSelection: true },
+      { component: "bot_scheduler", event: "bot_runtime_timing", roomCode: "ABCDE", roomId, decisionId,
+        ticketId: index === 0 ? ticketId : "00000000-0000-4000-8000-000000000004", generation: 10 + index, attempt: 1,
+        stage: "work_schedule", elapsedMs: 3, atMs: 1_000 + index, createdAtMs: 1_000 + index,
+        availableAtMs: 2_000 + index, heroSelection: true },
+      { component: "bot_scheduler", event: "bot_runtime_timing", roomCode: "ABCDE", roomId, decisionId,
+        ticketId: index === 0 ? ticketId : "00000000-0000-4000-8000-000000000004", generation: 10 + index, attempt: 1,
+        stage: "dispatch_start", elapsedMs: 0, atMs: 2_999 + index, d1RoundTrips: 5 + index,
+        d1ReadRoundTrips: 3 + index, d1WriteRoundTrips: 2, d1Statements: 8 + index },
+      { component: "bot_scheduler", event: "bot_runtime_timing", roomCode: "ABCDE", roomId, decisionId,
+        ticketId: index === 0 ? ticketId : "00000000-0000-4000-8000-000000000004", generation: 10 + index, attempt: 1,
+        stage: "dispatch_end", elapsedMs: 12, atMs: 3_000 + index, d1RoundTrips: 9 + index,
+        d1ReadRoundTrips: 5 + index, d1WriteRoundTrips: 4, d1Statements: 15 + index },
+      { component: "bot_scheduler", event: "bot_runtime_timing", roomCode: "ABCDE", roomId, decisionId,
+        ticketId: index === 0 ? ticketId : "00000000-0000-4000-8000-000000000004", generation: 10 + index, attempt: 1,
+        stage: "hero_canonical_write", elapsedMs: 2, atMs: 3_001 + index },
+      { component: "bot_scheduler", event: "bot_runtime_timing", roomCode: "ABCDE", roomId, decisionId,
+        ticketId: index === 0 ? ticketId : "00000000-0000-4000-8000-000000000004", generation: 10 + index, attempt: 1,
+        stage: "work_consumed", elapsedMs: 5, atMs: 3_005 + index, heroSelection: true },
+      { component: "bot_scheduler", event: "bot_runtime_timing", roomCode: "ABCDE", roomId, decisionId,
+        ticketId: index === 0 ? ticketId : "00000000-0000-4000-8000-000000000004", generation: 10 + index, attempt: 1,
+        stage: "successor_schedule", elapsedMs: 8, atMs: 3_010 + index, createdAtMs: 3_008 + index,
+        availableAtMs: 4_008 + index, heroSelection: true },
+      { component: "bot_scheduler", event: "bot_runtime_timing", roomCode: "ABCDE", roomId, decisionId,
+        ticketId: index === 0 ? ticketId : "00000000-0000-4000-8000-000000000004", generation: 10 + index, attempt: 1,
+        stage: "do_completion", elapsedMs: 10, atMs: 3_020 + index, heroSelection: true },
+    ];
+  });
+  const events = parseBotRuntimeTimingLines(records.map((record) => JSON.stringify(record)).join("\n"));
+  const retriedStage = { ...events[1], atMs: events[1].atMs + 5, elapsedMs: 900 };
+  const filtered = summarizeBotRuntimeTimings([...events, retriedStage, events[0]], { roomId: roomA });
+  assert.equal(filtered.eventCount, 8, "an exact duplicate tail event is deduplicated and the overlapping room is excluded");
+  assert.equal(filtered.heroSelections.length, 1);
+  assert.equal(filtered.heroSelections[0].priorHeroCommitToEligibilityMs, 100);
+  assert.equal(filtered.heroSelections[0].priorHeroCommitStage, "hero_human_commit");
+  assert.equal(filtered.heroSelections[0].workConsumedMs, 5);
+  assert.equal(filtered.heroSelections[0].successorScheduleMs, 8);
+  assert.equal(filtered.heroSelections[0].doCompletionMs, 10);
+  assert.deepEqual(filtered.heroSelections[0].d1AtDispatchStart,
+    { roundTrips: 5, reads: 3, writes: 2, statements: 8 });
+  assert.deepEqual(filtered.heroSelections[0].d1AtDispatchEnd,
+    { roundTrips: 9, reads: 5, writes: 4, statements: 15 });
+  assert.deepEqual(filtered.incomplete, []);
+  assert.equal(JSON.stringify(filtered).includes("hand"), false);
+});
+
+test("F06 an incomplete D1 or hero trace stays explicit and is never treated as zero", () => {
+  const roomId = "0a0a0a0a-1111-4111-8111-111111111111";
+  const event = { component: "bot_scheduler", event: "bot_runtime_timing", roomCode: "ABCDE", roomId,
+    decisionId: firstDecision, stage: "work_schedule", elapsedMs: 3, atMs: 1_000,
+    createdAtMs: 1_000, availableAtMs: 2_000, heroSelection: true };
+  const result = summarizeBotRuntimeTimings(parseBotRuntimeTimingLines(JSON.stringify(event)), { roomId });
+  assert.deepEqual(result.incomplete, [{ decisionId: firstDecision, roomId, missing: "hero_canonical_write" }]);
+  assert.equal(result.heroSelections.length, 0);
+  assert.equal(result.heroChoiceCreateToCanonicalWrite.samples, 0);
+});
+
+test("F06 distinguishes a bootstrap Queue ticket from an issued Hero ticket that has matching scheduled work", () => {
+  const roomId = "0a0a0a0a-1111-4111-8111-111111111111";
+  const bootstrap = { component: "bot_scheduler", event: "bot_runtime_timing", roomCode: "ABCDE", roomId,
+    decisionId: firstDecision, ticketId, generation: 1, attempt: 1, stage: "queue_receive", elapsedMs: 0, atMs: 100 };
+  const issuedWithWork = { component: "bot_scheduler", event: "bot_runtime_timing", roomCode: "ABCDE", roomId,
+    decisionId: secondDecision, ticketId: "00000000-0000-4000-8000-000000000004", generation: 2, attempt: 1,
+    stage: "work_schedule", elapsedMs: 1, atMs: 200, createdAtMs: 200, availableAtMs: 1_200, heroSelection: true };
+  const result = summarizeBotRuntimeTimings(parseBotRuntimeTimingLines([
+    JSON.stringify(bootstrap), JSON.stringify(issuedWithWork),
+  ].join("\n")), { roomId });
+  assert.deepEqual(result.incomplete, [{ decisionId: secondDecision, roomId, missing: "hero_canonical_write" }],
+    "a bootstrap ticket with no Bot-work schedule is legitimate; a Hero ticket backed by scheduled work but without a canonical write stays visibly incomplete");
+  assert.equal(result.heroSelections.length, 0);
+});
+
+test("F06 a final-Hero initialization recovery is not reported as an incomplete Hero choice", () => {
+  const roomId = "0a0a0a0a-1111-4111-8111-111111111111";
+  const recovery = { component: "bot_scheduler", event: "bot_runtime_timing", roomCode: "ABCDE", roomId,
+    decisionId: firstDecision, ticketId, generation: 3, attempt: 1, stage: "work_schedule", elapsedMs: 1, atMs: 200,
+    createdAtMs: 200, availableAtMs: 1_200, heroSelection: false };
+  const dispatch = { ...recovery, stage: "dispatch_start", elapsedMs: 0, atMs: 1_200 };
+  const result = summarizeBotRuntimeTimings(parseBotRuntimeTimingLines([
+    JSON.stringify(recovery), JSON.stringify(dispatch),
+  ].join("\n")), { roomId });
+  assert.deepEqual(result.incomplete, [],
+    "an all-Heroes-selected recovery ticket is lifecycle work, not a missing Hero canonical write");
+  assert.equal(result.heroSelections.length, 0);
+});
+
 test("J07 Cloudflare tail extraction keeps only bounded timing fields", () => {
   const record = JSON.stringify({ logs: [{ message: [JSON.stringify({
     component: "bot_scheduler", event: "bot_runtime_timing", roomCode: "ABCDE", decisionId: firstDecision,

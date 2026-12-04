@@ -22,3 +22,15 @@ test("keeps the Production deployment predicate and migration path unchanged", (
   assert.match(workflow, /github\.ref == 'refs\/heads\/main' \|\| github\.ref == 'refs\/heads\/ux-v2'/);
   assert.match(workflow, /d1 migrations apply three-kingdoms-db --remote/);
 });
+
+test("Hosted timing evidence is filtered to the one immutable smoke-room UUID", async () => {
+  const script = await readFile(new URL("../scripts/run-ai-staging-hosted-smoke.mjs", import.meta.url), "utf8");
+  assert.match(script, /smokeResult\.roomId !== smokeRoomId/);
+  assert.match(script, /summarizeBotRuntimeTimings\(events, \{ roomId: smokeRoomId \}\)/);
+  assert.match(script, /selection\.successorScheduleMs === null \|\| selection\.doCompletionMs === null/,
+    "Hosted evidence requires each measured Hero choice to reach a successor obligation and Durable Object completion");
+  assert.match(script, /summarizeBotRuntimeTimings\(events, \{ roomId: smokeCapture\.roomId \}\)/,
+    "failure artifacts also retain the exact room scope");
+  assert.match(script, /summarizeBotRuntimeTimings\(\[\]\)/,
+    "an absent smoke room never serializes unrelated Staging room timings");
+});
