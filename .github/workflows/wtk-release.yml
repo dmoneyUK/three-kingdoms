@@ -1,0 +1,137 @@
+name: WTK Release Contract
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Protected release environment to validate
+        required: true
+        type: choice
+        options:
+          - wtk-staging
+          - wtk-production
+      source_sha:
+        description: Full immutable source commit SHA; it must equal the selected branch tip
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  dispatch-guard:
+    name: Validate manual release request
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      environment: ${{ steps.guard.outputs.environment }}
+      branch: ${{ steps.guard.outputs.branch }}
+      source_sha: ${{ steps.guard.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.13.0"
+      - name: Reject wrong event, branch, environment or stale SHA
+        id: guard
+        env:
+          WTK_RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+          WTK_SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          mkdir -p .wtk-release
+          node scripts/verify-wtk-release-contract.mjs --validate-dispatch .wtk-release/dispatch.json
+
+  release-contract:
+    name: Exact source and protected metadata gate (no deployment)
+    needs: [dispatch-guard]
+    if: needs.dispatch-guard.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: ${{ needs.dispatch-guard.outputs.environment }}
+    concurrency:
+      group: wtk-release-${{ needs.dispatch-guard.outputs.environment }}
+      queue: max
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.13.0"
+      - name: Reconfirm dispatch metadata in the protected job
+        env:
+          WTK_RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+          WTK_SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          mkdir -p .wtk-release
+          node scripts/verify-wtk-release-contract.mjs --validate-dispatch .wtk-release/dispatch.json
+      - name: Recheck current approved branch tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WTK_APPROVED_BRANCH: ${{ needs.dispatch-guard.outputs.branch }}
+        run: |
+          set -eu
+          mkdir -p .wtk-release
+          gh api "repos/${GITHUB_REPOSITORY}/branches/${WTK_APPROVED_BRANCH}" --jq '.commit.sha' > .wtk-release/branch-tip.txt
+      - name: Find a successful push validation for this exact SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WTK_APPROVED_BRANCH: ${{ needs.dispatch-guard.outputs.branch }}
+          WTK_SOURCE_SHA: ${{ needs.dispatch-guard.outputs.source_sha }}
+          WTK_VALIDATION_WORKFLOW: .github/workflows/deploy.yml
+        run: |
+          set -eu
+          gh run list \
+            --repo "$GITHUB_REPOSITORY" \
+            --workflow "$WTK_VALIDATION_WORKFLOW" \
+            --branch "$WTK_APPROVED_BRANCH" \
+            --commit "$WTK_SOURCE_SHA" \
+            --event push \
+            --status success \
+            --limit 100 \
+            --json attempt,conclusion,createdAt,databaseId,event,headBranch,headSha,status,workflowName \
+            > .wtk-release/validation-runs.json
+      - name: Select the exact successful validation attempt
+        id: validation
+        run: node scripts/verify-wtk-release-contract.mjs --select-validation-run .wtk-release/validation-runs.json .wtk-release/validation-selection.json
+      - name: Read exact validation jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VALIDATION_RUN_ID: ${{ steps.validation.outputs.run_id }}
+          VALIDATION_RUN_ATTEMPT: ${{ steps.validation.outputs.run_attempt }}
+        run: |
+          set -eu
+          gh run view "$VALIDATION_RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --attempt "$VALIDATION_RUN_ATTEMPT" \
+            --json attempt,conclusion,databaseId,event,headBranch,headSha,jobs,status,workflowName \
+            > .wtk-release/validation-run.json
+      - name: Download provenance from that validation attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VALIDATION_RUN_ID: ${{ steps.validation.outputs.run_id }}
+          VALIDATION_ARTIFACT_NAME: ${{ steps.validation.outputs.artifact_name }}
+        run: |
+          set -eu
+          gh run download "$VALIDATION_RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --name "$VALIDATION_ARTIFACT_NAME" \
+            --dir .wtk-release/provenance
+      - name: Verify source, config, migration and environment metadata
+        env:
+          WTK_RELEASE_ENVIRONMENT: ${{ needs.dispatch-guard.outputs.environment }}
+          WTK_SOURCE_SHA: ${{ needs.dispatch-guard.outputs.source_sha }}
+          WTK_APPROVED_MIGRATION_MANIFEST_SHA: ${{ vars.WTK_APPROVED_MIGRATION_MANIFEST_SHA }}
+        run: node scripts/verify-wtk-release-contract.mjs --verify-release .wtk-release
+      - name: Record preparation-only result
+        run: echo "Metadata gate only. Mutation paths remain disabled in INT-FND-01; no migration or Cloudflare deployment ran."

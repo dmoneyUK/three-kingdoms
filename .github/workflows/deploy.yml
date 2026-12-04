@@ -1,24 +1,23 @@
-name: Deploy to Cloudflare
+name: WTK Validation
 
 on:
   push:
-    branches: [main, ux-v2]
-    paths-ignore:
-      - "**/*.md"
+    branches: [main, integration]
   pull_request:
-    branches: [main, ux-v2]
-    paths-ignore:
-      - "**/*.md"
+    branches: [main, integration]
+
+permissions:
+  contents: read
 
 concurrency:
-  group: cloudflare-deploy-${{ github.ref }}
-  queue: max
+  group: wtk-validation-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   NEXT_PUBLIC_BUILD_SHA: ${{ github.sha }}
 
-# Keep required push browser validation to the server-backed room/startup smoke.
-# Broad UX diagnostics remain manual until the user accepts the rendered behavior.
+# Main and integration receive validation only. Release mutations are handled by
+# the separately protected, manually dispatched WTK release workflow.
 jobs:
   lint-fast:
     name: Lint and fast tests
@@ -26,6 +25,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22.13.0"
@@ -45,6 +47,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22.13.0"
@@ -59,6 +64,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22.13.0"
@@ -88,35 +96,44 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
-  deploy:
-    needs: [lint-fast, api, browser-smoke]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ux-v2')
+  release-contract:
+    name: Release contract tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22.13.0"
           cache: "npm"
-      - run: npm ci
-      - run: npm run db:generate
-      - name: Apply D1 migrations
-        run: npx wrangler d1 migrations apply three-kingdoms-db --remote
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      - name: Build
-        run: npm run build
-      - name: Deploy Worker
-        uses: cloudflare/wrangler-action@v4
+      - name: Run offline release contract tests
+        run: node --test tests/wtk-release-contract.test.mjs
+
+  release-provenance:
+    name: Release provenance
+    needs: [lint-fast, api, browser-smoke, release-contract]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy
-      - name: Smoke test production
-        env:
-          PRODUCTION_URL: https://three-kingdoms.dai-jinge.workers.dev
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.13.0"
+          cache: "npm"
+      - name: Create sanitized source, config and migration provenance
         run: |
-          set -eu
-          curl --fail --silent --show-error --location --max-time 20 "$PRODUCTION_URL/" >/dev/null
-          curl --fail --silent --show-error --location --max-time 20 "$PRODUCTION_URL/api/health" >/dev/null
+          mkdir -p .wtk-release
+          node scripts/verify-wtk-release-contract.mjs --write-validation-provenance .wtk-release/wtk-release-provenance.json
+      - name: Upload exact-source validation provenance
+        uses: actions/upload-artifact@v4
+        with:
+          name: wtk-release-provenance-${{ github.run_attempt }}
+          path: .wtk-release/wtk-release-provenance.json
+          if-no-files-found: error
+          retention-days: 14
