@@ -59,8 +59,42 @@ jobs:
       - name: Install dependencies
         id: install
         run: npm ci
-      - name: Run ESLint with full React Compiler rule coverage
-        run: npm run lint
+      - name: Lint app/page.tsx with full rules
+        id: lint-page
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          set -eu
+          node --version
+          npm --version
+          node -e 'console.log(`V8 heap limit: ${require("node:v8").getHeapStatistics().heap_size_limit} bytes`)'
+          free -m
+          nproc
+          for cgroup_file in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.current; do
+            if [ -r "$cgroup_file" ]; then
+              printf '%s: ' "$cgroup_file"
+              cat "$cgroup_file"
+            fi
+          done
+          /usr/bin/time -v ./node_modules/.bin/eslint app/page.tsx --ignore-pattern dist --ignore-pattern .next
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+      - name: Lint all other files with full rules
+        id: lint-rest
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          set -eu
+          node --version
+          npm --version
+          node -e 'console.log(`V8 heap limit: ${require("node:v8").getHeapStatistics().heap_size_limit} bytes`)'
+          free -m
+          nproc
+          for cgroup_file in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.current; do
+            if [ -r "$cgroup_file" ]; then
+              printf '%s: ' "$cgroup_file"
+              cat "$cgroup_file"
+            fi
+          done
+          /usr/bin/time -v npm run lint -- --ignore-pattern 'app/page.tsx'
         env:
           NODE_OPTIONS: --max-old-space-size=8192
       - name: Build
