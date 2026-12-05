@@ -2,7 +2,7 @@
 
 ## 当前任务：INT-MERGE-01 — 本地源码集成完成，等待 GPP 独立审核
 
-更新时间：2026-12-05 11:42 UTC。此记录描述本地 `main` 候选，不代表 GPP 验收、GitHub 发布或 Cloudflare 部署。
+更新时间：2026-12-05 11:48 UTC。此记录描述本地 `main` 候选，不代表 GPP 验收、GitHub 发布或 Cloudflare 部署。
 
 ### 基线与源码
 
@@ -40,6 +40,8 @@
 | UX3 旧 `verify-ux3-staging-config` guard | 不兼容，需 Manager 处理 | 对集成后的 Bot-enabled Staging 配置会拒绝 Bot vars、DO、Queue、版本 metadata；它不应作为下一次 Shared Staging 发布 guard |
 
 GitHub Actions 尚未对本地候选 SHA 运行，因为未 Push；以上为本地结果，不能代替远端 exact-SHA CI。
+
+Fast Suite 曾在 API suite 的 Staging build 留下 `dist/server/wrangler.json` 后直接重跑，触发 1 项默认 Main target 配置断言失败；按 Main CI 顺序重新执行默认 `npm run build` 后，Fast Suite 通过 1266/1266。没有为此改动代码或 Main CI。
 
 ### 已读回的远端证据与未核实项
 
