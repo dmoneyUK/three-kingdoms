@@ -4,7 +4,7 @@
 
 ## Baseline and gate
 
-- UX3 documentation tip: `fe9ccf22ab47d6e7709ec46a2fc84ddbeef13d04`; latest source ancestor remains the failed R5 source `0b32dfef74edf66ff9bb46e0ea117ce5181ff9a8`.
+- UX3 documentation/Handover tip: `fdb78d3186559d67db32b2bf4d46324dcd815629` (Handover-only; no workflow run); latest source ancestor remains the failed R5 source `0b32dfef74edf66ff9bb46e0ea117ce5181ff9a8`.
 - R5 exact-SHA CI: [run 47452307971](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47452307971), Browser 16/17; deploy skipped. Its real DrawTwo failure was first rejected by the separate root-actor requirement.
 - The live D22.50 gate is not satisfied: `origin/main` is `46a3f520d41305775d73f020b41b4bfd0429054e`, `INTEGRATION_PLAN.md` releases INT-MERGE-01, and no `INTEGRATION_HANDOVER.md` exists on main. No GPP-reviewed integrated main SHA, green main CI/migration/deploy/health, or drained old deployment evidence was present at inspection.
 - The existing ux3 workflow still deploys to Production after CI. D22.50 forbids a material push under that workflow and retires D17 for UX3. No CI or deployment claim is made for these local, uncommitted changes.
