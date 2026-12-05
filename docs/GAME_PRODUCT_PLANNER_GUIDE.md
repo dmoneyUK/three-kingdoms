@@ -39,6 +39,10 @@ Shared Staging：复用 three-kingdoms-ai-staging / three-kingdoms-ai-staging-db
 - Normal Game 默认允许 host 添加正常 Bot（不是强制加入），真人-only 也可玩；普通 Bot 由服务端控制。Test Game 保留 UX3 的 Test Player、受控切换、预设手牌；Test Player 与正常 Bot 不混用、不接管真正玩家。Production 测试能力须 server-enforced tester 权限，缺少则 fail closed；不把普通 host 当 tester，不开放 fixture/私有诊断。保持真实模型关闭。
 - D1 只以实际 Production 已执行的 migration 为基准，保留已执行历史、合并需要的新 schema、去除未执行重复 SQL、补实际缺失变更；正式序列用于空库初始化。不要设计跨分支/跨环境历史兼容或专项 fixture；Staging 对齐由 Manager 在 Production 发布后处理。禁止擅自删除数据或修改已执行账本。
 
+### 公共测试体系（Owner 2026-12-05 18:58）
+
+Main 是唯一公共测试基准。三分支必须继承相同 npm test 入口、测试代码/注册、Runner、本地测试配置 helper、依赖及正式 migration。不同测试用途（legacy API、真实 Bot Runtime、Browser）可使用显式固定 profile，但同一 profile 不得随 branch 或部署目标变化。所有本地测试用 Production 默认构建派生独立 local-only config，不用真实 Staging 构建/资源，不覆盖部署 artifact，不依赖远程凭证；真实 DO/Queue 及安全回归保持。部署 target wiring、实际资源 guard 和 hosted smoke 单独属于 CD，不得用它们隐藏游戏功能测试。性能 benchmark 和完整对局保持 manual-only。Main 原 CI 不变；合并最新两分支后修复公共层、正常 CI 部署，再由两个 Manager 同步 main、统一测试及 Shared Staging。具体执行步骤见 [INTEGRATION_HANDOVER.md](../INTEGRATION_HANDOVER.md) INT-MERGE-02 Step 3A / Step 6；不再为 Main 单独维护一套测试配置。新领域测试随新功能进入公共测试，合并后各分支继承。独立审核比对实际测试文件、profile、正式 migration、case/skip 及 CI 证据，不以绿色 job 名字替代一致性。
+
 ## 2. 角色与文件权威
 
 Owner 最新明确决定 > 最新已授权任务 > 本常设规范 > 历史资料。不可把历史设计中的 PREPARED/DRAFT、性能门槛、旧 push 禁止或过时分支路线作为当前新增 gate。
