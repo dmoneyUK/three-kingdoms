@@ -16,7 +16,7 @@ WTK Standard：先让真人与确定性 Bot 在同一服务端规则下稳定完
 
 | 分支 | 负责人 | 正常交付目标 |
 | --- | --- | --- |
-| main | Main Integration Agent，GPP 管理 | 在 main 合并已批准的 AI + UX 源码，直接 push；原有 CI 自动验证、迁移、部署 Production、验证 |
+| main | Main Integration Agent，GPP 管理 | 在 main 合并 Owner 已批准的 AI + UX 源码（18:51 本轮为两分支最新 HEAD），直接 push；原有 CI 自动验证、迁移、部署 Production、验证 |
 | feature/smart-bot-player | AI Manager + AI Coding Agent | AI 开发、独立 CI、Shared Staging 部署和 bounded smoke；同步 main |
 | ux3 | UX3 Manager + UX3 Coding Agent | UX 开发、独立 CI、Shared Staging 部署和 smoke；同步 main |
 | ux-v2 | 历史参考 | 不再开发或部署；保留原有验收及遗漏功能证据 |
@@ -88,4 +88,4 @@ GPP 不替两个 Manager 写领域任务、不改其当前 Agent handover；不�
 
 Owner 只需发：“担任 WTK Game Product Planner，读取 main/docs/GAME_PRODUCT_PLANNER_GUIDE.md 和 GAME_PRODUCT_PLANNER_STATUS.md，刷新远程三个工作分支与最新 handover。继承当前 Owner 决策，不重开旧 Foundation、不改正在执行的 Agent 指令，按我下一条要求审核或设计。”
 
-16:50 修订明确 Production first，Main 执行合同见 INTEGRATION_HANDOVER.md；不改变既有 source pins/Owner 额度，不修改两分支任务、源码、CI 或真实环境。
+16:50 修订明确 Production first，Main 执行合同见 INTEGRATION_HANDOVER.md；18:51 Owner 授权本轮合并两个最新远程 HEAD，取代旧 source pins；不改变 Owner 额度，不修改两分支任务、源码、CI 或真实环境。
