@@ -428,6 +428,19 @@ test("an inactive active room is closed after five minutes without a game event"
   assert.ok(closed.data.room.log.some((message) => /five minutes with no game events/.test(message)));
 });
 
+test("an inactive lobby is closed after five minutes even when last activity is unset", async () => {
+  const created = await requestAndSettle("create", { name: "Idle Lobby Host" });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const { code } = created.data.room;
+  const { token } = created.data;
+  sql(`UPDATE rooms SET created_at=${Date.now() - 5 * 60_000 - 1}, last_activity_at=NULL WHERE code=${quote(code)}`);
+  const closed = await requestAndSettle("expire_inactive_room", { code, token });
+  assert.equal(closed.status, 200);
+  assert.equal(closed.data.room.status, "finished");
+  assert.equal(closed.data.room.phase, "finished");
+  assert.ok(closed.data.room.log.some((message) => /room closes after five minutes with no activity/.test(message)));
+});
+
 test("inactive-room expiry cannot overwrite a room transition already claimed for resolution", async () => {
   const created = await createTestGame();
   const { code } = created.data.room;

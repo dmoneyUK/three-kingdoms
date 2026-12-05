@@ -2,11 +2,11 @@ name: Deploy to Cloudflare
 
 on:
   push:
-    branches: [main, ux-v2]
+    branches: [main, ux-v2, feature/smart-bot-player]
     paths-ignore:
       - "**/*.md"
   pull_request:
-    branches: [main, ux-v2]
+    branches: [main, ux-v2, feature/smart-bot-player]
     paths-ignore:
       - "**/*.md"
 
@@ -17,7 +17,7 @@ concurrency:
 env:
   NEXT_PUBLIC_BUILD_SHA: ${{ github.sha }}
 
-# Keep required push browser validation to the server-backed room/startup smoke.
+# Keep required push browser validation bounded to room startup and the committed-result H4 DOM contract.
 # Broad UX diagnostics remain manual until the user accepts the rendered behavior.
 jobs:
   lint-fast:
@@ -51,10 +51,21 @@ jobs:
           cache: "npm"
       - run: npm ci
       - run: npm run build
-      - run: npm run test:api
+      - name: Run API tests
+        run: npm run test:api
+        env:
+          WRANGLER_LOG_PATH: .wrangler/api-logs
+      - name: Upload Wrangler API runtime logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-wrangler-runtime-logs
+          path: .wrangler/api-logs/
+          if-no-files-found: ignore
+          retention-days: 3
 
   browser-smoke:
-    name: Browser startup and room smoke (1 test)
+    name: Browser startup and visible committed H4 smoke (2 tests)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -88,8 +99,120 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+  deploy-staging:
+    name: Deploy isolated AI Staging Worker
+    needs: [lint-fast, api, browser-smoke]
+    # The active AI branch is the only branch allowed to mutate isolated Staging.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/smart-bot-player'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      STAGING_URL: https://three-kingdoms-ai-staging.dai-jinge.workers.dev
+      STAGING_DEPLOY_TAG: aip-staging-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+      STAGING_EVIDENCE_DIR: .wrangler/ai-staging
+      STAGING_ARTIFACT_CANARY: aip-synthetic-token-${{ github.run_id }}-${{ github.run_attempt }}
+      STAGING_PRIVATE_ROOM_CONTEXT: ${{ runner.temp }}/ai-staging-room-context.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.13.0"
+          cache: "npm"
+      - run: npm ci
+      - name: Verify Staging safety checks
+        run: node --test tests/ai-staging-config.test.mjs tests/ai-staging-deployment.test.mjs tests/ai-staging-workflow.test.mjs tests/browser/staging-room-reconnect-diagnostics.test.mjs tests/browser/staging-room-reconnect-logic.test.mjs
+      - name: Build for the Staging environment
+        run: npm run build
+        env:
+          CLOUDFLARE_ENV: ai-staging
+      - name: Verify generated Worker and D1 target
+        run: node scripts/verify-ai-staging-config.mjs
+      - name: Dry-run the Staging Worker deployment
+        run: npx wrangler deploy --dry-run --config dist/server/wrangler.json --name three-kingdoms-ai-staging --tag "$STAGING_DEPLOY_TAG"
+      - name: Rebuild isolated Staging D1 only when its legacy ledger is present
+        run: node scripts/rebuild-ai-staging-d1.mjs --reset-if-legacy dist/server/wrangler.json
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Apply the canonical Production D1 migration chain to isolated Staging
+        shell: bash
+        run: |
+          set -euo pipefail
+          migration_output="$(npx wrangler d1 migrations apply three-kingdoms-ai-staging-db --remote --config dist/server/wrangler.json)"
+          printf '%s\n' "$migration_output"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Verify AI Staging has no pending migrations
+        run: npx wrangler d1 migrations list three-kingdoms-ai-staging-db --remote --config dist/server/wrangler.json
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Verify the exact canonical Staging migration ledger
+        run: node scripts/rebuild-ai-staging-d1.mjs --verify-canonical dist/server/wrangler.json
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Deploy Staging Worker
+        run: timeout 300s npx wrangler deploy --config dist/server/wrangler.json --name three-kingdoms-ai-staging --tag "$STAGING_DEPLOY_TAG" --message "AIP-CD-SIMPLE-01 $STAGING_DEPLOY_TAG"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Capture exact Staging deployment version
+        run: |
+          set -euo pipefail
+          mkdir -p "$STAGING_EVIDENCE_DIR"
+          npx wrangler deployments list --name three-kingdoms-ai-staging --config dist/server/wrangler.json --json > "$STAGING_EVIDENCE_DIR/deployments.json"
+          npx wrangler versions list --name three-kingdoms-ai-staging --config dist/server/wrangler.json --json > "$STAGING_EVIDENCE_DIR/versions.json"
+          node scripts/verify-ai-staging-deployment.mjs "$STAGING_EVIDENCE_DIR/deployments.json" "$STAGING_EVIDENCE_DIR/versions.json" | tee "$STAGING_EVIDENCE_DIR/deployment-evidence.json"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Verify public Staging health and build evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$STAGING_EVIDENCE_DIR"
+          curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --max-time 30 "$STAGING_URL/api/health" | tee "$STAGING_EVIDENCE_DIR/health.json"
+          curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --max-time 30 "$STAGING_URL/" > "$STAGING_EVIDENCE_DIR/index.html"
+          test -s "$STAGING_EVIDENCE_DIR/index.html"
+      - name: Run bounded public Staging ordinary human plus three-Bot game smoke
+        run: node scripts/run-ai-staging-hosted-smoke.mjs
+        env:
+          GAME_TEST_URL: ${{ env.STAGING_URL }}
+          STAGING_EVIDENCE_DIR: ${{ env.STAGING_EVIDENCE_DIR }}
+          STAGING_PRIVATE_ROOM_CONTEXT: ${{ env.STAGING_PRIVATE_ROOM_CONTEXT }}
+          GITHUB_SHA: ${{ github.sha }}
+          STAGING_URL: ${{ env.STAGING_URL }}
+      - name: Close the verified Staging game after normal idle expiry
+        if: always()
+        run: timeout 7m node scripts/close-ai-staging-smoke-room.mjs
+        env:
+          GAME_TEST_URL: ${{ env.STAGING_URL }}
+          STAGING_PRIVATE_ROOM_CONTEXT: ${{ env.STAGING_PRIVATE_ROOM_CONTEXT }}
+          STAGING_EVIDENCE_DIR: ${{ env.STAGING_EVIDENCE_DIR }}
+      - name: Prepare sanitized Staging artifacts
+        if: always()
+        run: node scripts/prepare-staging-artifacts.mjs
+        env:
+          STAGING_ARTIFACT_INPUT_DIR: tests/browser/test-results/staging-browser
+          STAGING_ARTIFACT_OUTPUT_DIR: .wrangler/staging-safe-artifacts
+      - name: Upload Staging deployment and mobile smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-headless-bot-smoke-evidence
+          path: |
+            .wrangler/staging-safe-artifacts/
+            .wrangler/ai-staging/
+          if-no-files-found: ignore
+          retention-days: 14
+
   deploy:
     needs: [lint-fast, api, browser-smoke]
+    # Production remains restricted to the original release branches; review refs are always skipped.
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ux-v2')
     runs-on: ubuntu-latest
     steps:

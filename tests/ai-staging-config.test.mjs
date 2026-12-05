@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { AI_STAGING_TARGET, verifyAiStagingConfig } from "../scripts/verify-ai-staging-config.mjs";
+import { classifyStagingMigrationLedger, createStagingResetSql } from "../scripts/rebuild-ai-staging-d1.mjs";
 
 function validConfig() {
   return {
@@ -10,127 +11,125 @@ function validConfig() {
     name: AI_STAGING_TARGET.workerName,
     workers_dev: true,
     preview_urls: false,
-    version_metadata: { binding: "CF_VERSION_METADATA" },
-    observability: { enabled: true, head_sampling_rate: 1, logs: { invocation_logs: false } },
-    vars: { BOT_AI_ENABLED: "false", BOT_DEMO_ENABLED: "true", BOT_TEST_MODE_ENABLED: "true", BOT_DIAGNOSTICS_ENABLED: "true", BOT_DIAGNOSTICS_PRIVATE_STAGING: "true" },
+    vars: {
+      BOT_AI_ENABLED: "false",
+      BOT_DEMO_ENABLED: "true",
+      BOT_TEST_MODE_ENABLED: "false",
+      BOT_DIAGNOSTICS_ENABLED: "false",
+      BOT_DIAGNOSTICS_PRIVATE_STAGING: "false",
+    },
     d1_databases: [{
       binding: "DB",
       database_name: AI_STAGING_TARGET.databaseName,
       database_id: AI_STAGING_TARGET.databaseId,
+      migrations_dir: "drizzle/production",
     }],
     queues: {
-      producers: [{ binding: "BOT_CONTINUATIONS", queue: "three-kingdoms-ai-staging-bot-progress" }],
-      consumers: [{ queue: "three-kingdoms-ai-staging-bot-progress", max_batch_size: 1, max_batch_timeout: 1 }],
+      producers: [{ binding: "BOT_CONTINUATIONS", queue: AI_STAGING_TARGET.queueName }],
+      consumers: [{ queue: AI_STAGING_TARGET.queueName, max_batch_size: 1, max_batch_timeout: 1,
+        max_retries: 10, dead_letter_queue: AI_STAGING_TARGET.deadLetterQueueName }],
     },
     durable_objects: { bindings: [{ name: "BOT_PROGRESS_DO", class_name: "BotProgressAlarm" }] },
     migrations: [{ tag: "aip-bot-progress-v1", new_sqlite_classes: ["BotProgressAlarm"] }],
   };
 }
 
-test("accepts the exact isolated Staging Worker and D1 target", () => {
+test("accepts the isolated Staging targets with Production runtime parity", () => {
   assert.deepEqual(verifyAiStagingConfig(validConfig()), {
     workerName: AI_STAGING_TARGET.workerName,
     databaseBinding: "DB",
-    stagingDatabaseIdMatches: true,
+    databaseId: AI_STAGING_TARGET.databaseId,
+    canonicalMigrationDirectory: "drizzle/production",
     productionDatabaseExcluded: true,
     workersDev: true,
     previewUrls: false,
-    workersLogsEnabled: true,
-    automaticInvocationLogsDisabled: true,
-    headSamplingRate: 1,
-    privateStagingBotDiagnosticsEnabled: true,
-    publicStaging: true,
-    versionMetadataBound: true,
-    botAiEnabled: false,
-    botDemoEnabled: true,
-    botTestModeEnabled: true,
-    botDemoHourlyAddLimitDisabled: false,
-    botDiagnosticsEnabled: true,
-    cleanupCronEnabled: false,
-    botProgressQueueName: "three-kingdoms-ai-staging-bot-progress",
+    productionRuntimeVarsMatch: true,
+    productionObservabilityMatch: true,
+    botProgressQueueName: AI_STAGING_TARGET.queueName,
+    botProgressQueueSettingsMatch: true,
     botProgressDurableObjectBound: true,
+    cleanupCronEnabled: false,
   });
 });
 
-test("AI Staging has no Cron trigger; cleanup is lazy and bounded", async () => {
+test("AI Staging mirrors Production migrations, runtime vars, observability, Queue and DO", async () => {
   const path = fileURLToPath(new URL("../wrangler.jsonc", import.meta.url));
   const config = JSON.parse(await readFile(path, "utf8"));
-  assert.equal(config.triggers, undefined, "root/default production config has no Cron trigger");
-  assert.equal(config.observability, undefined, "root/default production config does not enable Workers Logs");
-  assert.deepEqual(config.env?.["ai-staging"]?.observability, { enabled: true, head_sampling_rate: 1, logs: { invocation_logs: false } });
-  assert.equal(config.env?.["ai-staging"]?.preview_urls, false, "AI Staging must not publish preview URLs");
-  assert.equal(config.observability?.logs?.invocation_logs, undefined, "default Worker keeps existing invocation log behavior");
-  assert.equal(config.env?.["ai-staging"]?.triggers, undefined);
-  assert.equal(config.vars?.BOT_AI_ENABLED, "false", "Production keeps live model calls disabled");
-  assert.equal(config.vars?.BOT_DEMO_ENABLED, "true", "Production exposes deterministic Bot seats");
-  assert.notEqual(config.vars?.BOT_TEST_MODE_ENABLED, "true", "root/default Worker cannot enable all-Bot Test Mode");
-  assert.notEqual(config.vars?.BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT, "true", "root/default Worker cannot disable the hourly Bot-add guard");
-  assert.notEqual(config.vars?.BOT_DIAGNOSTICS_ENABLED, "true", "root/default Worker cannot enable Bot diagnostics");
-  assert.notEqual(config.vars?.BOT_DIAGNOSTICS_PRIVATE_STAGING, "true", "root/default Worker cannot enable private Bot diagnostics");
-  assert.equal(config.d1_databases?.[0]?.migrations_dir, "drizzle/production", "Production uses its ledger-matched migration chain");
-  assert.equal(config.env?.["ai-staging"]?.vars?.BOT_DEMO_ENABLED, "true", "AI Staging retains its explicit deterministic Bot seats setting");
-  assert.equal(config.env?.["ai-staging"]?.vars?.BOT_TEST_MODE_ENABLED, "true", "only AI Staging enables all-Bot Test Mode");
-  assert.equal(config.env?.["ai-staging"]?.vars?.BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT, undefined, "Staging preserves the hourly Bot-add guard");
-  assert.equal(config.env?.["ai-staging"]?.vars?.BOT_DIAGNOSTICS_ENABLED, "true", "only AI Staging enables bounded Bot diagnostics");
-  assert.equal(config.env?.["ai-staging"]?.vars?.BOT_DIAGNOSTICS_PRIVATE_STAGING, "true", "only AI Staging enables private Bot diagnostics");
-  assert.equal(config.env?.["ai-staging"]?.d1_databases?.[0]?.migrations_dir, "drizzle", "AI Staging keeps its existing migration history");
-  assert.equal(config.queues?.producers?.[0]?.queue, "three-kingdoms-bot-progress", "Production binds its dedicated Queue");
-  assert.equal(config.queues?.consumers?.[0]?.dead_letter_queue, "three-kingdoms-bot-progress-dlq", "Production binds its dedicated DLQ");
-  assert.equal(config.durable_objects?.bindings?.[0]?.class_name, "BotProgressAlarm", "Production binds the Bot scheduler Durable Object");
-  assert.equal(config.migrations?.[0]?.tag, "production-bot-progress-v1", "Production registers its own DO migration");
-  assert.equal(config.env?.["ai-staging"]?.queues?.producers?.[0]?.queue, "three-kingdoms-ai-staging-bot-progress");
-  assert.equal(config.env?.["ai-staging"]?.durable_objects?.bindings?.[0]?.class_name, "BotProgressAlarm");
-  assert.notEqual(config.queues?.producers?.[0]?.queue, config.env?.["ai-staging"]?.queues?.producers?.[0]?.queue, "Production and AI Staging use isolated Queues");
+  const staging = config.env?.["ai-staging"];
+
+  assert.equal(config.triggers, undefined, "Production has no Cron trigger");
+  assert.equal(staging?.triggers, undefined, "Staging has no Cron trigger");
+  assert.equal(config.observability, undefined);
+  assert.equal(staging?.observability, undefined);
+  assert.equal(config.version_metadata, undefined);
+  assert.equal(staging?.version_metadata, undefined);
+  assert.deepEqual(staging?.vars, config.vars, "all runtime feature flags match Production");
+  assert.equal(config.d1_databases?.[0]?.migrations_dir, "drizzle/production");
+  assert.equal(staging?.d1_databases?.[0]?.migrations_dir, config.d1_databases?.[0]?.migrations_dir);
+  assert.notEqual(staging?.d1_databases?.[0]?.database_id, config.d1_databases?.[0]?.database_id,
+    "Staging keeps a separate D1 database ID");
+  assert.equal(staging?.d1_databases?.[0]?.database_name, AI_STAGING_TARGET.databaseName);
+  assert.equal(config.queues?.consumers?.[0]?.max_retries, 10);
+  assert.equal(staging?.queues?.consumers?.[0]?.max_retries, config.queues?.consumers?.[0]?.max_retries);
+  assert.equal(staging?.queues?.consumers?.[0]?.max_batch_size, config.queues?.consumers?.[0]?.max_batch_size);
+  assert.equal(staging?.queues?.consumers?.[0]?.max_batch_timeout, config.queues?.consumers?.[0]?.max_batch_timeout);
+  assert.notEqual(staging?.queues?.producers?.[0]?.queue, config.queues?.producers?.[0]?.queue,
+    "Production and Staging keep separate Queues");
+  assert.equal(staging?.queues?.consumers?.[0]?.dead_letter_queue, AI_STAGING_TARGET.deadLetterQueueName);
+  assert.deepEqual(staging?.durable_objects?.bindings, config.durable_objects?.bindings);
+  assert.equal(staging?.migrations?.[0]?.new_sqlite_classes?.[0], config.migrations?.[0]?.new_sqlite_classes?.[0]);
+  assert.equal(staging?.migrations?.[0]?.tag, "aip-bot-progress-v1", "the isolated Staging DO namespace retains its own migration identity");
 });
 
-test("rejects a default build artifact", () => {
+test("rejects a default build artifact or Production D1 binding", () => {
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), targetEnvironment: "production" }), /not targeted/);
-});
-
-test("rejects Workers Logs settings present only under the ignored source environment subtree", () => {
-  const config = validConfig();
-  delete config.observability;
-  config.env = { "ai-staging": { observability: { enabled: true, head_sampling_rate: 1 } } };
-  assert.throws(() => verifyAiStagingConfig(config), /Workers Logs must be enabled in the effective Staging config/);
-});
-
-test("rejects disabled or incomplete Workers Logs settings and non-unit sampling", () => {
-  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), observability: { enabled: false, head_sampling_rate: 1 } }), /Workers Logs must be enabled/);
-  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), observability: { enabled: true } }), /head_sampling_rate must be 1/);
-  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), observability: { enabled: true, head_sampling_rate: 0.5 } }), /head_sampling_rate must be 1/);
-  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), observability: { enabled: true, head_sampling_rate: 1, logs: { enabled: false, invocation_logs: false } } }), /Workers Logs must be enabled/);
-  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), observability: { enabled: true, head_sampling_rate: 1, logs: { invocation_logs: false, head_sampling_rate: 0.5 } } }), /sampling rate must be 1/);
-});
-
-test("requires automatic invocation logs disabled only in the effective AI Staging config", () => {
-  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), observability: { enabled: true, head_sampling_rate: 1 } }), /automatic invocation logs must be disabled/);
-  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), observability: { enabled: true, head_sampling_rate: 1, logs: { invocation_logs: true } } }), /automatic invocation logs must be disabled/);
-  const config = validConfig();
-  delete config.observability.logs.invocation_logs;
-  config.env = { "ai-staging": { observability: { enabled: true, head_sampling_rate: 1, logs: { invocation_logs: false } } } };
-  assert.throws(() => verifyAiStagingConfig(config), /automatic invocation logs must be disabled/);
-});
-
-test("rejects a production or unexpected database binding", () => {
   const config = validConfig();
   config.d1_databases[0].database_id = AI_STAGING_TARGET.productionDatabaseId;
   assert.throws(() => verifyAiStagingConfig(config), /expected Staging/);
+  const embedded = { ...validConfig(), metadata: AI_STAGING_TARGET.productionDatabaseId };
+  assert.throws(() => verifyAiStagingConfig(embedded), /contains the production/);
 });
 
-test("rejects a config that contains the production database ID anywhere", () => {
-  const config = { ...validConfig(), metadata: AI_STAGING_TARGET.productionDatabaseId };
-  assert.throws(() => verifyAiStagingConfig(config), /contains the production/);
+test("rejects runtime, migration or observability drift from Production", () => {
+  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), vars: { ...validConfig().vars, BOT_TEST_MODE_ENABLED: "true" } }), /BOT_TEST_MODE_ENABLED/);
+  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), vars: { ...validConfig().vars, BOT_DIAGNOSTICS_ENABLED: "true" } }), /BOT_DIAGNOSTICS_ENABLED/);
+  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), observability: { enabled: true } }), /observability settings must match Production/);
+  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), version_metadata: { binding: "CF_VERSION_METADATA" } }), /runtime bindings must match Production/);
+  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), d1_databases: [{ ...validConfig().d1_databases[0], migrations_dir: "drizzle" }] }), /canonical Production migration/);
+  const config = validConfig();
+  config.queues.consumers[0].max_retries = 2;
+  assert.throws(() => verifyAiStagingConfig(config), /delivery settings must match Production/);
 });
 
-test("rejects unsafe Worker flags, AI enablement, or extra D1 bindings", () => {
+test("rejects unsafe target flags, retired access variables, Cron, or extra D1 bindings", () => {
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), workers_dev: false }), /workers_dev/);
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), preview_urls: true }), /preview URLs/);
-  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), version_metadata: undefined }), /version metadata/);
-  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), vars: { BOT_AI_ENABLED: "true" } }), /BOT_AI_ENABLED/);
-  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), vars: { BOT_AI_ENABLED: "false", BOT_DEMO_ENABLED: "false" } }), /BOT_DEMO_ENABLED/);
-  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), vars: { ...validConfig().vars, STAGING_ACCESS_REQUIRED: "true" } }), /retired run-bound access/);
-  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), vars: { ...validConfig().vars, BOT_DIAGNOSTICS_ENABLED: "false" } }), /BOT_DIAGNOSTICS_ENABLED/);
-  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), vars: { ...validConfig().vars, BOT_DIAGNOSTICS_PRIVATE_STAGING: "false" } }), /BOT_DIAGNOSTICS_PRIVATE_STAGING/);
+  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), vars: { ...validConfig().vars, STAGING_ACCESS_REQUIRED: "true" } }), /retired access/);
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), triggers: { crons: ["*/15 * * * *"] } }), /must not have a Cron/);
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), d1_databases: [...validConfig().d1_databases, {}] }), /exactly one/);
+});
+
+test("Staging reset runs only for the exact legacy ledger or reports the canonical chain", () => {
+  const legacy = ["0000_old.sql", "0001_old.sql"];
+  const canonical = ["0000_prod.sql", "0001_prod.sql"];
+  assert.equal(classifyStagingMigrationLedger(legacy, legacy, canonical), "reset-required");
+  assert.equal(classifyStagingMigrationLedger(canonical, legacy, canonical), "already-canonical");
+  assert.throws(() => classifyStagingMigrationLedger(["0000_old.sql"], legacy, canonical), /neither the approved legacy chain/);
+  assert.throws(() => classifyStagingMigrationLedger(["0000_prod.sql", "0001_old.sql"], legacy, canonical), /neither the approved legacy chain/);
+});
+
+test("Staging schema reset drops dependent tables before parents and clears only migration history", () => {
+  const sql = createStagingResetSql([
+    { type: "table", name: "rooms", sql: "CREATE TABLE rooms (id TEXT PRIMARY KEY)" },
+    { type: "table", name: "players", sql: "CREATE TABLE players (id TEXT PRIMARY KEY)" },
+    { type: "table", name: "shared_response_window_submissions", sql: "CREATE TABLE child (room_id TEXT REFERENCES rooms(id), player_id TEXT REFERENCES players(id))" },
+    { type: "trigger", name: "room_touch", sql: "CREATE TRIGGER room_touch" },
+    { type: "table", name: "d1_migrations", sql: "CREATE TABLE d1_migrations (name TEXT)" },
+  ]);
+  assert.ok(sql.indexOf("DROP TRIGGER IF EXISTS \"room_touch\"") < sql.indexOf("DROP TABLE IF EXISTS \"rooms\""));
+  assert.ok(sql.indexOf("DROP TABLE IF EXISTS \"shared_response_window_submissions\"") < sql.indexOf("DROP TABLE IF EXISTS \"rooms\""));
+  assert.ok(sql.indexOf("DROP TABLE IF EXISTS \"shared_response_window_submissions\"") < sql.indexOf("DROP TABLE IF EXISTS \"players\""));
+  assert.match(sql, /DELETE FROM d1_migrations;\n$/);
+  assert.doesNotMatch(sql, /DROP TABLE IF EXISTS "d1_migrations"/);
+  assert.throws(() => createStagingResetSql([{ type: "table", name: "unexpected-table;DROP", sql: "CREATE TABLE" }]), /unexpected SQLite object name/);
 });
