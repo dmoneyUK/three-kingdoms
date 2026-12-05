@@ -17,10 +17,13 @@ test("only the AI feature push deploys Staging and Production keeps its original
   assert.match(staging, /needs: \[lint-fast, api, browser-smoke\]/);
   assert.match(staging, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/feature\/smart-bot-player'/);
   assert.match(staging, /timeout-minutes: 20/);
+  assert.match(staging, /STAGING_WRANGLER_CONFIG: dist\/server\/wrangler\.ai-staging\.json/);
+  assert.match(staging, /prepare-ai-staging-config\.mjs dist\/server\/wrangler\.json/);
   assert.match(staging, /verify-ai-staging-config\.mjs/);
-  assert.match(staging, /rebuild-ai-staging-d1\.mjs --reset-if-legacy/);
-  assert.match(staging, /d1 migrations apply three-kingdoms-ai-staging-db --remote/);
-  assert.match(staging, /rebuild-ai-staging-d1\.mjs --verify-canonical/);
+  assert.match(staging, /rebuild-ai-staging-d1\.mjs --reset-if-legacy "\$STAGING_WRANGLER_CONFIG"/);
+  assert.match(staging, /d1 migrations apply three-kingdoms-ai-staging-db --remote --config "\$STAGING_WRANGLER_CONFIG"/);
+  assert.match(staging, /rebuild-ai-staging-d1\.mjs --verify-canonical "\$STAGING_WRANGLER_CONFIG"/);
+  assert.doesNotMatch(staging, /--config dist\/server\/wrangler\.json/);
   assert.match(staging, /node scripts\/run-ai-staging-hosted-smoke\.mjs/);
   assert.match(staging, /node scripts\/close-ai-staging-smoke-room\.mjs/);
   const jobEnvironment = staging.slice(0, staging.indexOf("    steps:"));

@@ -98,7 +98,7 @@ function wranglerJson(wranglerPath, configPath, command) {
 
 function assertStagingConfig(configPath) {
   const config = JSON.parse(readFileSync(configPath, "utf8"));
-  verifyAiStagingConfig(config);
+  verifyAiStagingConfig(config, { configPath, rootDir: root });
   return config;
 }
 

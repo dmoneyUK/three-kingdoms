@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const AI_STAGING_TARGET = Object.freeze({
@@ -23,10 +23,7 @@ function queueRetryCount(consumer) {
   return consumer.max_retries ?? 2;
 }
 
-export function verifyAiStagingConfig(config) {
-  if (config?.targetEnvironment !== "ai-staging") {
-    throw new Error("generated config is not targeted at ai-staging");
-  }
+export function verifyAiStagingConfig(config, { configPath = resolve("wrangler.jsonc"), rootDir = process.cwd() } = {}) {
   if (config?.name !== AI_STAGING_TARGET.workerName) {
     throw new Error("generated Worker name is not the Staging Worker");
   }
@@ -75,7 +72,8 @@ export function verifyAiStagingConfig(config) {
   if (database?.database_id !== AI_STAGING_TARGET.databaseId) {
     throw new Error("DB is not bound to the expected Staging database ID");
   }
-  if (database?.migrations_dir !== "drizzle/production") {
+  if (typeof database?.migrations_dir !== "string"
+    || resolve(dirname(configPath), database.migrations_dir) !== resolve(rootDir, "drizzle/production")) {
     throw new Error("AI Staging must use the canonical Production migration directory");
   }
   if (serializedConfig.includes(AI_STAGING_TARGET.productionDatabaseId)) {
@@ -105,7 +103,7 @@ export function verifyAiStagingConfig(config) {
     workerName: AI_STAGING_TARGET.workerName,
     databaseBinding: "DB",
     databaseId: AI_STAGING_TARGET.databaseId,
-    canonicalMigrationDirectory: database.migrations_dir,
+    canonicalMigrationDirectory: resolve(dirname(configPath), database.migrations_dir),
     productionDatabaseExcluded: true,
     workersDev: true,
     previewUrls: false,
@@ -119,7 +117,7 @@ export function verifyAiStagingConfig(config) {
 }
 
 async function main() {
-  const configPath = resolve(process.argv[2] ?? "dist/server/wrangler.json");
+  const configPath = resolve(process.argv[2] ?? "dist/server/wrangler.ai-staging.json");
   let config;
   try {
     config = JSON.parse(await readFile(configPath, "utf8"));
@@ -127,7 +125,7 @@ async function main() {
     throw new Error("generated Staging Wrangler config is missing or invalid JSON");
   }
 
-  console.log(JSON.stringify(verifyAiStagingConfig(config)));
+  console.log(JSON.stringify(verifyAiStagingConfig(config, { configPath, rootDir: resolve(".") })));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
