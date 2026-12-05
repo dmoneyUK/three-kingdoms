@@ -2,28 +2,24 @@
 
 Branch: `feature/smart-bot-player`
 
-Design reviewed: **AIP-D91**, remote baseline `751b2921611ab33a700dd2a03648091cab3b4021`.
+Latest design reviewed: **AIP-D91** (`751b2921611ab33a700dd2a03648091cab3b4021`).
 
-Active delivery: **D91 B1 / AIP-STRAT-01A — Roadmap S1, ST01–ST04**. Status: **IN_PROGRESS**.
+Status: **PENDING_REVIEW** — D91 B1 / AIP-STRAT-01A, Roadmap S1 (D90 ST01–ST04).
 
-## Scope and implementation
+| Unit | Source / focused evidence | Exact CI and Staging | AUTO-9 round | Review boundary |
+| --- | --- | --- | --- | --- |
+| B1 / S1 | `0f574054adcca39b280868873214ac5f16e0efc5`; pure policy 11/11, genuine local Worker/D1/DO/Queue ST01–ST02 3/3, existing role API regressions 6/6; targeted ESLint, `git diff --check`, default build passed. | [Actions #47478804973](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47478804973), exact SHA; Lint/Fast 1152/1152, API 579 pass / 2 skipped / 0 fail, Browser 2/2, isolated Staging success, Production `deploy` skipped. Worker version `56ea0090-acef-4614-b424-6efb14b0624b`, source SHA matched. One Hosted room `528d8d98-7783-41ec-b06b-7e7737d7f4ff`: 81.6s, 15 observed revisions, epoch 1→2, 5 successor revisions, private isolation true; closed HTTP 200, runtime idle, pending/claimed Work 0, Lease inactive, alarm cleared. No D1 migration applied/pending. | Round 1: initial 1/1; repairs 0/4. | Awaiting independent Manager review. H1/B2 was not started under the current explicit task boundary; no acceptance is claimed. |
 
-- Implemented public tactical ranking only within existing comparable hostile target groups: 1-HP vulnerability for Attack/Duel and public equipped-weapon range for Dismantle/Steal. ROLE-01 stays first; equal tactical score falls through to recent pressure and stable tie ordering. Missing or malformed public facts neutralize the whole bucket.
-- The route derives typed HP/weapon-range facts from already-loaded living player rows; no extra reads or viewer DTO fields. Effective Attack kind is used for converted Attack, Serpent Spear and Borrowed Sword victim choice. Canonical candidate generation/execution, forced responses, privacy, card conservation and runtime fences remain in force.
-- Changed only `ai/role-target-policy.ts`, `ai/target-pressure.ts`, existing intent/projection wiring in `app/api/rooms/route.ts`, and focused policy/API regressions. No rules, UI, database/schema, scheduler, model, Hero pool, UX3 or Roadmap changes.
-- Preserved reviewed Lu Xun delivery (`cbd025c3543439a2b70d2c9028561412ce08ac9b`, Actions #47453613672); no reimplementation.
+## Implemented scope
 
-## Local evidence
+- Added public tactical priority only inside existing comparable hostile-target groups: vulnerable 1-HP targets for Attack/Duel, and equipped weapon threat for Dismantle/Steal. ROLE-01 remains first; equal scores retain pressure and stable tie ordering. Missing or malformed public facts neutralize the entire bucket.
+- Facts are typed and derived from already-loaded living players; there are no extra database reads or viewer DTO fields. Effective Attack kind covers converted Attack, Serpent Spear and Borrowed Sword victim choice. Canonical legal candidates/execution, forced responses, privacy, physical-card conservation and runtime fences remain unchanged.
+- Changed only `ai/role-target-policy.ts`, `ai/target-pressure.ts`, existing wiring in `app/api/rooms/route.ts`, focused regressions, and this Handover. No Roadmap, rules, UI, schema, scheduler, model, Hero pool, UX3 or performance changes.
+- Lu Xun remains the independently reviewed D90 engineering PASS (`cbd025c3543439a2b70d2c9028561412ce08ac9b`, Actions #47453613672); not reimplemented.
 
-- `tests/ai-role-target-policy.test.mjs`: **11/11** passed, including the retained 120-seed seat/controller rotation and ST01–ST04 ranking/fallback checks.
-- Genuine local Worker/D1/DO/Queue Bot scenarios (`AIP-D90 ST01 ST0[12]`): **3/3** passed: converted Attack vulnerability, Dismantle/Steal public weapon priority and Borrowed Sword discretionary victim choice with forced response unchanged, conservation/privacy/replay assertions.
-- Existing targeted role-policy API regressions in `tests/api/bot-scheduler.test.mjs`: **6/6** passed (Loyalist, Rebel/Renegade, converted/Serpent/multi-target, pressure and converted Dodge).
-- Targeted ESLint and `git diff --check` passed. `env -u CLOUDFLARE_ENV npm run build` passed. No performance benchmark or full-game run.
-- Complete CI, Staging Hosted Smoke and room-closure evidence are **pending**; no deployment has been performed in this delivery yet.
+## Evidence details and limits
 
-## Submission and next checkpoint
-
-- Starting code baseline after D91 document sync: `751b2921611ab33a700dd2a03648091cab3b4021`.
-- D90 material round: initial submission pending (**0/1**), repairs **0/4**. No budget reset.
-- Next: commit/push this complete S1 implementation, inspect exact-SHA normal CI and one isolated Staging Smoke, verify exact room closure and Production skipped, then record final evidence and set **PENDING_REVIEW**.
-- This turn's explicit Owner instruction limits the delivery to S1 and says not to start H1. Although D91's batch manifest otherwise orders B2/H1 after a green B1, no H1 work is included in this delivery.
+- Pure tests retain 120-seed seat/controller rotation and add vulnerability, multi-target, equal-score fallback, weapon-range, unknown-fact, ROLE-01 and hidden-identity invariance cases.
+- Genuine local Queue scenarios prove converted Attack chooses the 1-HP target despite higher pressure; Dismantle and Steal prefer public weapon threat; Borrowed Sword chooses a vulnerable legal victim while forced holder response remains canonical. They check target-card progression, physical conservation, privacy, pressure-marker behavior and replay.
+- Hosted evidence is the one normal bounded smoke for this material SHA; no second smoke, performance benchmark, full match or phone acceptance was run. Smoke artifact: `15914539267`.
+- Current explicit task boundary requires stopping at S1/PENDING_REVIEW and not starting H1. D91 otherwise orders B2/H1 after B1 is green; no H1 implementation is included here.
