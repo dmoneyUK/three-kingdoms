@@ -1,6 +1,6 @@
 # WTK Game Product Planner — 当前状态及新对话交接
 
-**状态快照：2026-12-05 18:08 UTC（INT-MERGE-01 独立 CI/测试范围审核；领域验收证据沿用历史记录）。**  
+**状态快照：2026-12-05 20:42 UTC（INT-MERGE-02 独立审核及 Production Bot follow-up）。**
 **常设设计及工作流程：** [GAME_PRODUCT_PLANNER_GUIDE.md](GAME_PRODUCT_PLANNER_GUIDE.md) GPP-03。  
 **历史状态：** [2026-11-26 完整记录](https://github.com/dmoneyUK/three-kingdoms/blob/317f21a097d55c572f82f6350fecb6befd57754c/docs/GAME_PRODUCT_PLANNER_STATUS.md)；旧集成 [R2](https://github.com/dmoneyUK/three-kingdoms/blob/16f336f7d8080589ea3ebabc302607792df3580e/INTEGRATION_PLAN.md)、[R3](https://github.com/dmoneyUK/three-kingdoms/blob/8119b31d331708171dce5a3dcca5c9addfb0f13a/INTEGRATION_PLAN.md) 仅历史。此状态文件不授权新任务。
 
@@ -18,7 +18,7 @@
 
 | 分支 | 实际 HEAD | 最新材料/证据 |
 | --- | --- | --- |
-| main | f3c23ad1f54472982363039e7a14c5c2b5335b6b | Agent Handover；实际部署源码 03c59e98b23c0ecbdea7a7913a37d5fb741ffe80，CI 47548103410 |
+| main | dc7d8476d4e97296dc62636521880d011dedac6f（本次 GPP 文档更新前） | material 4a59320a，CI 47561221972 部署成功；Bot smoke blocked |
 | ux3 | eb2b327d18abc0f3df626ca2f0d57c7f8184ae3f | R6 source 34e1b340c6f9c7677782ba99124898d582cd9190；deploy attempt 210043b426d025a6433d5cd02dfdcd66fd67f8db |
 | feature/smart-bot-player | 4b8a64379818499299876034556b6ec1e5adb54e | D91 B1/S1 source 0f574054adcca39b280868873214ac5f16e0efc5，PENDING_REVIEW |
 | ux-v2 | 上次读回 f8dbda6f90f33d9ca1b4421a1884447aa2e06c3f（本次未重新 pin） | legacy，不再开发/部署 |
@@ -26,18 +26,15 @@
 
 本次 Handover、R4、guide/status 文档更新不能当作集成源码交付。
 
-## 3. Main Agent — INT-MERGE-01 独立审核（Production PASS；测试/合并范围有待纠正）
+## 3. Main Agent — INT-MERGE-02 / CI & deploy PASS, Production Bot BLOCKED
 
-Agent 完成报告 [INTEGRATION_HANDOVER.md](../INTEGRATION_HANDOVER.md) @ f3c23ad1f54472982363039e7a14c5c2b5335b6b。实际部署源码 03c59e98b23c0ecbdea7a7913a37d5fb741ffe80。独立读取 [CI 47546766500](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47546766500) 首轮失败及 [CI 47548103410](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47548103410) 最终成功的 jobs 和实际日志；最终 Fast 1267/1267、API 各 shard 264+182+3+37+90 pass、2 skipped、Browser 17/17；原 deploy.yml blob 0a51c47f3cac5c9d57a9ed804222fa4f0860f8da 未变。Deploy job 145763078547 实际记录 0015_production_bot_runtime.sql 应用成功、Production DO/Queue、Worker Version 6c2fc76c-7b2f-4ea6-a4c2-b2715a110f6f、root/health smoke success。Agent 报告真人+3 Bot gameplay smoke 及房间 cleanup，未在本次独立重演或读回实际 D1；Test Game 未实测。Production 交付事实 PASS，不等于全功能/独立 UI 验收。
+Owner 18:51 授权最新两分支；18:58 要求公共测试体系。最新 Main material 4a59320a17c657be1db9117dcfadbf005fdc8ec2（AI merge 70aa769，AI tip 4b8a6437、UX3 tip eb2b327d），Agent 报告 dc7d8476。GPP 20:42 独立读 CI 47561221972 全部 jobs/logs：Fast 1270/1270、API 578 pass/2 skipped/0 fail（真实本地 Bot runtime 93/93）、Browser17/17、两个性能 benchmark 未执行；deploy 145804712356 success、D1 No migrations to apply、Worker Version 118ba829-6b0b-4b26-b990-873214e813a9。原 Main CI 不变。公共测试 helper 和五个 Runner 文件修改，正式 drizzle/production、local-only profile/DO/Queue、安全断言保留。未新增测试用例。纯可移植 deployment/script 单测的 common Fast 注册尚待整理；两开发分支尚未同步，不能称 parity PASS。
 
-**测试审核：**
-- 失败 API job 145757016972：普通 shard 36 失败实际含 scheduler 34、FREE-BUDGET Runtime benchmark 1、server-owned Bot 功能 1；opt-out shard scheduler 34。并非所有失败均来自同一文件。真实 lease 409 已读日志。
-- AI pin cbd025c3543439a2b70d2c9028561412ce08ac9b 与最终 main 的 bot-scheduler、bot-runtime-integration、bot-card-scenarios、run-api-suite、run-bot-runtime-tests 文件 blob 一致。API 修复提交 03c59e98 仅改 tests/run-tests.mjs，在普通本地 API harness 临时配置去掉 DO/Queue/DO migrations；真实 runtime shard 仍强制隔离的 local Worker/D1/DO/Queue，前后 90/90 pass。此修复合理，不恢复旧错误 harness，不删除安全测试，不放松 lease guard；不是 Production runtime 所有路径的证明。
-- Production 配置提交 4dcac09e0e6f88c6f533ddae008a249c37dac355 修改配置校验脚本及 tests/ai-staging-config.test.mjs、tests/shared-deploy-config.test.mjs，新增一项实际执行的配置测试 requires isolated Production Bot resources and bounded Queue delivery；不能称本次完全没新增测试。安全断言本身合理。另 AI/UX3 merge 0a8ab870 改写 tests/ai-ux3-integration.test.mjs 原 mount-only readiness 用例为 Bot Hero refresh single Gateway owner，新增对 add/remove 与新 session 的断言，旧 readiness 断言不再直接覆盖；不能仅凭 CI 假定等价，需保持已认可功能覆盖。
-- 指定 AI cbd025c3、UX3 0f730eda 均是最终源码祖先；但 UX3 R6 merge 6b882aa270091f02c67a19dec459464e3aa7e47d 和 origin/ux3 merge a8fdbfa5c88baee3f6fe3fdf961c71cff989a1a6 亦是交付历史。最终 ancestry 含 UX3 eb2b327d18abc0f3df626ca2f0d57c7f8184ae3f；非仅指定 pins，Owner 若另行授权则按其指令，否则属 scope deviation。Fast 注册：main premerge 20、AI 108、指定 UX3 93、final 122；对三个指定 baseline 并集仅额外 tests/ux3-public-draw-journey.test.mjs，无缺失文件；与实际 UX3 tip 的并集完全一致。Browser H4 文件及 R6 draw journey 文件 blob 与实际 UX3 tip 相同。package.json browser smoke 从旧 main 单文件变为两指定分支继承的三个文件，实际 17 tests；workflow 文件未改。没有证据证明新增 R6 测试由 Main Agent 原创，但额外合并范围需 Owner 确认。
-- **性能 HOLD 未落实：** 真实测试 tests/free-budget-benchmark.test.mjs、tests/api/free-budget-runtime-benchmark.test.mjs 已在最终 Fast/API CI 日志输出 FREE_BUDGET_BENCHMARK_JSON / FREE_BUDGET_RUNTIME_BENCHMARK_JSON，后者首次失败。两项来自 AI pin，并非 Main Agent 新写；应暂停常规自动执行，保留历史源码及合法性、安全功能回归。勿按文件名盲目删 ai-offline-benchmark 或 perf-baseline-metrics 的普通逻辑测试。现有 full-match manualOnlyFiles 隔离继续保留。
+实际 Production 真人+3 Bot smoke 据 Agent 报告 Human 和一个 Bot 选将后停在 heroes；一条 consumed work、attempts=1、actions_reserved=1、lease_until=0，heartbeat 不恢复；原房间 UUID/DO/Queue 证据尚未提供。GPP 已核实 worker/index.ts、worker/bot-progress-do.ts、wrangler.jsonc 与上一部署 03c59e98 blob 一致；不能归因于 S1 或 CI helper，亦不能排除其他源代码/配置问题。Production 诊断关闭，缺日志不代表无异常。现有 expireInactiveRoom 仅适用 playing，heroes 无现成安全清理路径。禁止直接修改/删除生产数据、启用测试后门或盲回滚。
 
-**判定：** Production deploy PASS；API harness 修复 PASS；合并/测试授权范围 REVIEW_REQUIRED（不宣称全部完成）。18:51 Owner 已授权两 branch 最新代码，因此 R6 合并范围问题关闭；不擅自回滚已部署源码、不删合理安全断言、不触发新发布。建议下一步仅针对实际问题：保留 Owner 18:51 已批准的 R6；移除两个真实性能 Benchmark 的常规注册并保留手工入口/显式 manual-only 分类及发现完整性验证；核对现有功能断言迁移；不得再加新的测试项目或修改 workflow。后续两个 Manager 按已确认的 Production 基线同步并对齐 Staging，非 Main 新的跨环境兼容任务。本状态记录不独立派发任务；18:51 本轮执行合同另见 Main Handover。
+**当前唯一后续任务：** [INTEGRATION_HANDOVER.md](../INTEGRATION_HANDOVER.md) 已替换为聚焦排查的 Step 1–4；Main Agent 保留原房间只读证据，AI Manager 协助追踪 canonical successor→DO persist/alarm→Queue→claim→D1 work，已有正常速度测试 P02 有界复核（注意已有 deadline 局限），证据驱动最小修复，原 CI 发布并实际正常 Bot smoke；如房间仍无法通过正常路径关闭，先提供准确 UUID/状态及安全清理方案让 Owner 授权。完成后两个 Manager 按历史 [dc7d8476](https://github.com/dmoneyUK/three-kingdoms/blob/dc7d8476d4e97296dc62636521880d011dedac6f/INTEGRATION_HANDOVER.md) Step 6 对齐 Main 公共测试及 Shared Staging。性能 HOLD 不变，不重做已完成合并/CI 修复。
+
+历史 INT-MERGE-01 独立审核见 [8144fa22](https://github.com/dmoneyUK/three-kingdoms/blob/8144fa22fb379bd616585557a097d16eae3b5a41/docs/GAME_PRODUCT_PLANNER_STATUS.md)。旧 CI 47546766500 的 36 个不同失败为 scheduler34 + benchmark1 + lobby1，另 opt-out 34 重复；真实根因为 legacy harness/Production DO/Queue 错配，已修复。AI 历史两 benchmark 本就自动执行，非 Main 新写；已暂停。R6 合并范围 Owner 18:51 已授权。
 
 ## 4. UX3 — 功能验证 green，Shared Staging 部署阻塞
 
@@ -62,8 +59,8 @@ Agent 完成报告 [INTEGRATION_HANDOVER.md](../INTEGRATION_HANDOVER.md) @ f3c23
 ## 6. 继续工作规则及下一次会话
 
 1. 阅读 GPP-03 和本状态文件，再读取最新 main/INTEGRATION_HANDOVER.md、R4、三条 branch HEAD、两个 Manager 最新设计/工作流和相关 handover。必要时按具体任务读源码/CI；不要用旧状态猜测今日交付。
-2. Main 已实际部署；先处理 §3 的测试/合并授权范围问题。无新交付不重复审核，不擅自重新派发、回滚或触发部署。
+2. Main 已实际部署，当前优先 §3 Production Bot follow-up；公共测试修复不重复执行，三分支 parity 待后续同步。
 3. Main 集成实际交付后检查 exact SHA、原 CI、真实 Production deployment；再通知两个 Manager 自行同步/恢复 Shared Staging。完整游戏和性能验收不是本次集成的前置条件。
 4. 继续使用中文沟通及工作文档、英文代码与 commit message。不要自行实现游戏代码，不更改 Agent 当前任务、Cloudflare、CI 或其他分支，除非 Owner 明确要求相应操作。
 
-本次仅更新 GPP status 审核事实，未修改 Agent Handover、源码、CI、领域任务或真实环境。
+本次更新 Main Handover 和 GPP status；未修改源码、CI、领域分支或真实环境，未独立重演生产房间。
