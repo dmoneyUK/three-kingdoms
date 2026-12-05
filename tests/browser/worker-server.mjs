@@ -1,39 +1,45 @@
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { hasKnownProxyDisconnect, shouldRestartAfterKnownProxyDisconnect } from "./wrangler-worker-restart-policy.mjs";
 import { computeWorkerLogWindow, formatWranglerWorkerExitDiagnostic, MAX_WORKER_LOG_TAIL_BYTES } from "./wrangler-worker-exit-diagnostics.mjs";
+import { createLocalWorkerConfig } from "../local-worker-config.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const wranglerCli = join(root, "node_modules", "wrangler", "bin", "wrangler.js");
-const workerConfig = JSON.parse(readFileSync(join(root, "dist/server/wrangler.json"), "utf8"));
-const localDatabaseName = workerConfig.d1_databases?.[0]?.database_name;
-if (typeof localDatabaseName !== "string" || !localDatabaseName) {
-  throw new Error("Browser Worker config must declare its local D1 database name.");
+const localWorker = createLocalWorkerConfig({ profile: "browser", sourceEnv: process.env });
+const { configPath, statePath, databaseName: localDatabaseName } = localWorker;
+const localEnv = { ...localWorker.environment, GAME_TEST_STATE_PATH: statePath };
+let worker = null;
+let shuttingDown = false;
+
+function stop(signal = "SIGTERM") {
+  shuttingDown = true;
+  if (worker?.exitCode === null && worker.signalCode === null) worker.kill(signal);
+  localWorker.cleanup();
 }
-const botDemoOverride = process.env.BROWSER_BOT_DEMO_ENABLED;
-if (botDemoOverride !== undefined && botDemoOverride !== "true" && botDemoOverride !== "false") {
-  throw new Error("BROWSER_BOT_DEMO_ENABLED must be true or false when set.");
-}
-const statePath = mkdtempSync(join(tmpdir(), "wtk-browser-worker-"));
-const migration = spawnSync(process.execPath, [wranglerCli, "d1", "migrations", "apply", localDatabaseName, "--local", "--persist-to", statePath, "-c", "dist/server/wrangler.json"], { cwd: root, stdio: "inherit" });
+
+// Register cleanup before the synchronous local migration command so even an
+// interrupted Browser setup cannot leave its generated config or D1 state.
+process.on("SIGINT", () => stop("SIGINT"));
+process.on("SIGTERM", () => stop("SIGTERM"));
+process.on("exit", () => { if (worker?.exitCode === null && worker.signalCode === null) worker.kill("SIGTERM"); localWorker.cleanup(); });
+
+console.log(`[browser-worker-config] profile=browser worker=${localWorker.config.name} d1=${localDatabaseName} migration=${localWorker.migrationRelativePath} local=true`);
+const migration = spawnSync(process.execPath, [wranglerCli, "d1", "migrations", "apply", localDatabaseName,
+  ...localWorker.localFlags, "-c", configPath], { cwd: root, env: localEnv, stdio: "inherit" });
 if (migration.status !== 0) {
-  rmSync(statePath, { recursive: true, force: true });
+  localWorker.cleanup();
   process.exit(migration.status ?? 1);
 }
 
 const workerLogPath = join(root, ".wrangler", "browser-worker.log");
-let worker = null;
-let shuttingDown = false;
 
 function startWorker() {
-  const localVariables = ["--var", "WTK_TEST_CAPABILITIES:1"];
-  if (botDemoOverride !== undefined) localVariables.push("--var", `BOT_DEMO_ENABLED:${botDemoOverride}`);
-  worker = spawn(process.execPath, [wranglerCli, "dev", "-c", "dist/server/wrangler.json", "--assets", "dist/client", "--port", "3137", "--inspector-port", "9137", "--local", "--persist-to", statePath, ...localVariables, "--show-interactive-dev-session=false"], {
+  worker = spawn(process.execPath, [wranglerCli, "dev", "-c", configPath, "--assets", "dist/client", "--port", "3137", "--inspector-port", "9137", ...localWorker.localFlags, "--show-interactive-dev-session=false"], {
     cwd: root,
-    env: { ...process.env, GAME_TEST_STATE_PATH: statePath, WRANGLER_LOG_PATH: workerLogPath },
+    env: { ...localEnv, WRANGLER_LOG_PATH: workerLogPath },
     stdio: "inherit",
   });
   worker.on("error", (error) => console.error(`[browser-worker] Failed to start Wrangler: ${error.stack ?? error.message}`));
@@ -198,13 +204,4 @@ async function superviseWorker() {
   }
 }
 
-function stop(signal = "SIGTERM") {
-  shuttingDown = true;
-  if (worker?.exitCode === null && worker.signalCode === null) worker.kill(signal);
-  rmSync(statePath, { recursive: true, force: true });
-}
-
-process.on("SIGINT", () => stop("SIGINT"));
-process.on("SIGTERM", () => stop("SIGTERM"));
-process.on("exit", () => { if (worker?.exitCode === null && worker.signalCode === null) worker.kill("SIGTERM"); rmSync(statePath, { recursive: true, force: true }); });
 await superviseWorker();

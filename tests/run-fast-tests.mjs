@@ -3,7 +3,6 @@ import { existsSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 
 const fastTests = [
-  "tests/free-budget-benchmark.test.mjs",
   "tests/bot-outcome.test.mjs",
   "tests/bot-mutation-guard.test.mjs",
   "tests/bot-continuation-transport.test.mjs",
@@ -125,6 +124,8 @@ const fastTests = [
   "tests/ux3-staging-config.test.mjs",
   "tests/shared-deploy-config.test.mjs",
 ];
+// Keep this performance HOLD manually runnable without making it a common CI gate.
+const manualOnlyTests = ["tests/free-budget-benchmark.test.mjs"];
 
 // rendered-html exercises the built SSR bundle, so test:fast includes it when
 // a build already exists (test:all builds first) while remaining build-free on
@@ -132,6 +133,9 @@ const fastTests = [
 if (existsSync("dist/server/index.js")) fastTests.push("tests/rendered-html.test.mjs");
 
 const startedAt = performance.now();
+console.log(`[fast-tests] profile=shared-local files=${fastTests.length}`);
+for (const path of fastTests) console.log(`[fast-test-file] ${path}`);
+console.log(`[fast-tests] manual-only=${manualOnlyTests.join(",")}`);
 const child = spawn(process.execPath, ["--import", "tsx", "--test", "--test-concurrency=1", ...fastTests], {
   stdio: ["ignore", "pipe", "pipe"],
 });
@@ -140,6 +144,7 @@ for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => 
 
 const exitCode = await new Promise((resolve) => child.on("exit", (code) => resolve(code ?? 1)));
 const durationMs = performance.now() - startedAt;
-const testCount = Number(output.match(/^\s*(?:#|ℹ)\s+tests\s+(\d+)\s*$/m)?.[1] ?? 0);
-console.log(`\nTiming: fast tests=${testCount}, duration=${(durationMs / 1000).toFixed(2)}s, files=${fastTests.length}`);
+const summaryValue = (label) => Number(output.match(new RegExp(`^\\s*(?:#|ℹ)\\s+${label}\\s+(\\d+)\\s*$`, "m"))?.[1] ?? 0);
+console.log(`[fast-test-summary] tests=${summaryValue("tests")} pass=${summaryValue("pass")} fail=${summaryValue("fail")} skipped=${summaryValue("skipped")} todo=${summaryValue("todo")}`);
+console.log(`\nTiming: fast tests=${summaryValue("tests")}, duration=${(durationMs / 1000).toFixed(2)}s, files=${fastTests.length}`);
 process.exit(exitCode);
