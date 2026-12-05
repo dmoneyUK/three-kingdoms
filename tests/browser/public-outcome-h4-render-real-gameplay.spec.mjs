@@ -1517,10 +1517,8 @@ test("real DrawTwo gain renders both exact private receipts and returns them to 
       rootEventId: committedRoot.id, actorId: actor.id,
       category: "EFFECT_APPLIED", affectedPlayerIds: [actor.id],
     });
-    expect(committedDrawResult.publicFact.committedOutcome).toMatchObject({
-      eventId: committedDrawResult.id, rootEventId: committedRoot.id,
-      order: committedDrawResult.publicSequence, actorId: actor.id,
-      category: "EFFECT_APPLIED", affectedPlayerIds: [actor.id],
+    expect(committedDrawResult.publicFact.committedOutcome.source).toMatchObject({
+      kind: "card", label: PUBLIC_H4_CARD_NAMES.DrawTwo,
     });
     expect(committedDrawResult.publicFact.committedOutcome.changes).toEqual([
       { kind: "CARD_DRAWN", playerId: actor.id, amount: 2, fromZone: "DECK", toZone: "HAND" },
