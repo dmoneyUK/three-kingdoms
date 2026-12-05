@@ -353,13 +353,14 @@ async function recordAuditAction(room: RoomRow, actor: PlayerRow | null, actorNa
 }
 
 async function expireInactiveRoom(room: RoomRow) {
+  const lastActivityAt = room.last_activity_at && room.last_activity_at > 0 ? room.last_activity_at : room.created_at;
   if (!["lobby", "playing"].includes(room.status) || room.phase === "resolving"
-    || Date.now() - (room.last_activity_at ?? room.created_at) < ROOM_IDLE_TIMEOUT_MS) return false;
+    || Date.now() - lastActivityAt < ROOM_IDLE_TIMEOUT_MS) return false;
   const message = room.status === "lobby"
     ? "This room closes after five minutes with no activity."
     : "This game closes after five minutes with no game events.";
   const log = addHistory(parse<string[]>(room.log_json, []), message);
-  const closed = await db().prepare("UPDATE rooms SET status = 'finished', phase = 'finished', pending_json = NULL, log_json = ? WHERE id = ? AND status = ? AND COALESCE(last_activity_at, created_at) <= ? AND phase IS ? AND (phase IS NULL OR phase <> 'resolving') AND pending_json IS ? AND log_json IS ?")
+  const closed = await db().prepare("UPDATE rooms SET status = 'finished', phase = 'finished', pending_json = NULL, log_json = ? WHERE id = ? AND status = ? AND COALESCE(NULLIF(last_activity_at, 0), created_at) <= ? AND phase IS ? AND (phase IS NULL OR phase <> 'resolving') AND pending_json IS ? AND log_json IS ?")
     .bind(JSON.stringify(log), room.id, room.status, Date.now() - ROOM_IDLE_TIMEOUT_MS, room.phase, room.pending_json, room.log_json).run();
   return (closed.meta.changes ?? 0) > 0;
 }

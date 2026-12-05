@@ -428,12 +428,12 @@ test("an inactive active room is closed after five minutes without a game event"
   assert.ok(closed.data.room.log.some((message) => /five minutes with no game events/.test(message)));
 });
 
-test("an inactive lobby is closed after five minutes even when last activity is unset", async () => {
+test("an inactive lobby uses its creation time when last activity has the zero sentinel", async () => {
   const created = await requestAndSettle("create", { name: "Idle Lobby Host" });
   assert.equal(created.status, 201, JSON.stringify(created.data));
   const { code } = created.data.room;
   const { token } = created.data;
-  sql(`UPDATE rooms SET created_at=${Date.now() - 5 * 60_000 - 1}, last_activity_at=NULL WHERE code=${quote(code)}`);
+  sql(`UPDATE rooms SET created_at=${Date.now() - 5 * 60_000 - 1}, last_activity_at=0 WHERE code=${quote(code)}`);
   const closed = await requestAndSettle("expire_inactive_room", { code, token });
   assert.equal(closed.status, 200);
   assert.equal(closed.data.room.status, "finished");
