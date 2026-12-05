@@ -1254,8 +1254,11 @@ test("R21 timer-only handoff advances from its actual DO alarm and R27 observer 
     runtimeTest: { timerHandoffMs: 8_000 }, discard: [card("Dodge", "r21-prior-discard", "♠")],
   });
   const before = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json,'turnEpoch',turn_epoch) FROM rooms WHERE id=${quote(room.roomId)}`));
-  const scheduled = await waitForRuntime(room, (state) => state.state === "scheduled", "R21 timer checkpoint", 1_500);
-  assert.ok(scheduled.dueAt >= Date.now());
+  const canonicalDeadline = Number(query(`SELECT json_extract(pending_json,'$.deadline') FROM rooms WHERE id=${quote(room.roomId)}`));
+  const scheduled = await waitForRuntime(room,
+    (state) => state.state === "scheduled" && state.dueAt === canonicalDeadline,
+    "R21 canonical timer checkpoint", 1_500);
+  assert.ok(canonicalDeadline >= Date.now(), "the fixture's actual persisted handoff deadline is still in the future");
   const observed = [];
   for (let index = 0; index < 3; index += 1) {
     const view = await observer(room.code, room.token);
