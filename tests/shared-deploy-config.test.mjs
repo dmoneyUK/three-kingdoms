@@ -12,7 +12,7 @@ const SCRIPT_PATH = resolve(REPOSITORY_ROOT, "scripts/verify-shared-deploy-confi
 
 function generatedDefaultFixture(root = REPOSITORY_ROOT) {
   const configPath = resolve(root, "dist/server/wrangler.json");
-  const migrationsPath = resolve(root, "drizzle");
+  const migrationsPath = resolve(root, "drizzle/production");
   const sourceConfig = resolve(root, "wrangler.jsonc");
   return {
     configPath: sourceConfig,
@@ -28,15 +28,30 @@ function generatedDefaultFixture(root = REPOSITORY_ROOT) {
     main: "index.js",
     triggers: {},
     assets: { directory: "../client" },
-    vars: {},
-    durable_objects: { bindings: [] },
+    vars: {
+      BOT_AI_ENABLED: "false",
+      BOT_DEMO_ENABLED: "true",
+      BOT_TEST_MODE_ENABLED: "false",
+      BOT_DIAGNOSTICS_ENABLED: "false",
+      BOT_DIAGNOSTICS_PRIVATE_STAGING: "false",
+    },
+    durable_objects: { bindings: [{ name: "BOT_PROGRESS_DO", class_name: "BotProgressAlarm" }] },
     workflows: [],
-    migrations: [],
+    migrations: [{ tag: "production-bot-progress-v1", new_sqlite_classes: ["BotProgressAlarm"] }],
     exports: {},
     kv_namespaces: [],
     cloudchamber: {},
     send_email: [],
-    queues: { producers: [], consumers: [] },
+    queues: {
+      producers: [{ binding: "BOT_CONTINUATIONS", queue: "three-kingdoms-bot-progress" }],
+      consumers: [{
+        queue: "three-kingdoms-bot-progress",
+        max_batch_size: 1,
+        max_batch_timeout: 1,
+        max_retries: 10,
+        dead_letter_queue: "three-kingdoms-bot-progress-dlq",
+      }],
+    },
     connect: [],
     r2_buckets: [],
     d1_databases: [{
@@ -85,13 +100,35 @@ function assertRejected(mutator) {
   );
 }
 
-function assertAiDefaultGeneratedConfig(config) {
+function assertProductionDefaultGeneratedConfig(config) {
   assert.equal(config.topLevelName, "three-kingdoms");
   assert.deepEqual(config.definedEnvironments, ["ai-staging"]);
   assert.equal(config.name, "three-kingdoms");
   assert.equal(config.main, "index.js");
   assert.deepEqual(config.triggers, {});
-  assert.deepEqual(config.vars, {});
+  assert.deepEqual(config.vars, {
+    BOT_AI_ENABLED: "false",
+    BOT_DEMO_ENABLED: "true",
+    BOT_TEST_MODE_ENABLED: "false",
+    BOT_DIAGNOSTICS_ENABLED: "false",
+    BOT_DIAGNOSTICS_PRIVATE_STAGING: "false",
+  });
+  assert.deepEqual(config.durable_objects, {
+    bindings: [{ name: "BOT_PROGRESS_DO", class_name: "BotProgressAlarm" }],
+  });
+  assert.deepEqual(config.migrations, [
+    { tag: "production-bot-progress-v1", new_sqlite_classes: ["BotProgressAlarm"] },
+  ]);
+  assert.deepEqual(config.queues, {
+    producers: [{ binding: "BOT_CONTINUATIONS", queue: "three-kingdoms-bot-progress" }],
+    consumers: [{
+      queue: "three-kingdoms-bot-progress",
+      max_batch_size: 1,
+      max_batch_timeout: 1,
+      max_retries: 10,
+      dead_letter_queue: "three-kingdoms-bot-progress-dlq",
+    }],
+  });
   assert.deepEqual(config.assets, { directory: "../client" });
   assert.equal(Array.isArray(config.d1_databases), true);
   assert.equal(config.d1_databases.length, 1);
@@ -99,7 +136,7 @@ function assertAiDefaultGeneratedConfig(config) {
     binding: "DB",
     database_name: "three-kingdoms-db",
     database_id: "3151997a-f69e-4a45-ab51-9e4fd062aeb3",
-    migrations_dir: "../../drizzle",
+    migrations_dir: "../../drizzle/production",
   });
 }
 
@@ -165,10 +202,23 @@ test("rejects workers.dev, preview, image, and other binding overrides", () => {
   assertRejected((config) => { config.kv_namespaces = [{ binding: "CACHE", id: "fixture" }]; });
 });
 
-test("rejects active test, Bot, and AI variables", () => {
+test("rejects unsafe test, Bot, and AI variables", () => {
   assertRejected((config) => { config.vars = { WTK_TEST_CAPABILITIES: "1" }; });
   assertRejected((config) => { config.vars = { BOT_CRON_ENABLED: "1" }; });
   assertRejected((config) => { config.vars = { AI_BACKEND: "enabled" }; });
+  assertRejected((config) => { config.vars.BOT_AI_ENABLED = "true"; });
+  assertRejected((config) => { config.vars.BOT_DEMO_ENABLED = "false"; });
+  assertRejected((config) => { config.vars.BOT_TEST_MODE_ENABLED = "true"; });
+  assertRejected((config) => { config.vars.BOT_DIAGNOSTICS_ENABLED = "true"; });
+  assertRejected((config) => { config.vars.BOT_DIAGNOSTICS_PRIVATE_STAGING = "true"; });
+});
+
+test("requires isolated Production Bot resources and bounded Queue delivery", () => {
+  assertRejected((config) => { config.queues.producers[0].queue = "three-kingdoms-ai-staging-bot-progress"; });
+  assertRejected((config) => { config.queues.consumers[0].dead_letter_queue = "three-kingdoms-ai-staging-bot-progress-dlq"; });
+  assertRejected((config) => { config.queues.consumers[0].max_batch_size = 100; });
+  assertRejected((config) => { config.durable_objects.bindings[0].class_name = "OtherClass"; });
+  assertRejected((config) => { config.migrations[0].tag = "aip-bot-progress-v1"; });
 });
 
 test("rejects unsafe and legacy named-binding maps", () => {
@@ -191,14 +241,11 @@ test("rejects a caller-selected generated-config path", () => {
   );
 });
 
-test("matches the actual generated default when a build artifact is present", { skip: !existsSync(DEFAULT_GENERATED_CONFIG_PATH) }, () => {
+test("matches the actual generated Production config when a build artifact is present", { skip: !existsSync(DEFAULT_GENERATED_CONFIG_PATH) }, () => {
   const actual = JSON.parse(readFileSync(DEFAULT_GENERATED_CONFIG_PATH, "utf8"));
-  // The imported UX3 verifier above intentionally keeps its isolated
-  // ux3-staging fixture contract. AI uses the existing default/root generated
-  // artifact with the named ai-staging environment and production D1 only in
-  // the root config; validate that guard independently without changing either
-  // Wrangler config or contacting Cloudflare.
-  assert.doesNotThrow(() => assertAiDefaultGeneratedConfig(actual));
+  // Verify the existing default build resolves to Production resources while
+  // keeping the named ai-staging environment explicit and separate.
+  assert.doesNotThrow(() => assertProductionDefaultGeneratedConfig(actual));
 });
 
 function makeCliSandbox() {
@@ -243,6 +290,7 @@ test("CLI rejects a migrations directory symlink that escapes its checkout", () 
   const sandbox = makeCliSandbox();
   const outside = mkdtempSync(resolve(tmpdir(), "ux3-shared-migrations-outside-"));
   try {
+    mkdirSync(resolve(outside, "production"), { recursive: true });
     symlinkSync(outside, resolve(sandbox.tempRoot, "drizzle"), "dir");
     writeFileSync(sandbox.generatedPath, JSON.stringify(generatedDefaultFixture(sandbox.tempRoot)));
     const result = invokeCliInChild(sandbox.tempRoot, sandbox.generatedPath);

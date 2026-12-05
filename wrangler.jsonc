@@ -8,9 +8,47 @@
       "binding": "DB",
       "database_name": "three-kingdoms-db",
       "database_id": "3151997a-f69e-4a45-ab51-9e4fd062aeb3",
-      "migrations_dir": "drizzle"
+      "migrations_dir": "drizzle/production"
     }
   ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "BOT_PROGRESS_DO",
+        "class_name": "BotProgressAlarm"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "production-bot-progress-v1",
+      "new_sqlite_classes": ["BotProgressAlarm"]
+    }
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "BOT_CONTINUATIONS",
+        "queue": "three-kingdoms-bot-progress"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "three-kingdoms-bot-progress",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "three-kingdoms-bot-progress-dlq"
+      }
+    ]
+  },
+  "vars": {
+    "BOT_AI_ENABLED": "false",
+    "BOT_DEMO_ENABLED": "true",
+    "BOT_TEST_MODE_ENABLED": "false",
+    "BOT_DIAGNOSTICS_ENABLED": "false",
+    "BOT_DIAGNOSTICS_PRIVATE_STAGING": "false"
+  },
   "env": {
     "ai-staging": {
       "workers_dev": true,

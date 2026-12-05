@@ -61,20 +61,26 @@ test("AI Staging has no Cron trigger; cleanup is lazy and bounded", async () => 
   assert.equal(config.env?.["ai-staging"]?.preview_urls, false, "AI Staging must not publish preview URLs");
   assert.equal(config.observability?.logs?.invocation_logs, undefined, "default Worker keeps existing invocation log behavior");
   assert.equal(config.env?.["ai-staging"]?.triggers, undefined);
-  assert.notEqual(config.vars?.BOT_DEMO_ENABLED, "true", "root/default Worker cannot enable bot demo seats");
+  assert.equal(config.vars?.BOT_AI_ENABLED, "false", "Production keeps live model calls disabled");
+  assert.equal(config.vars?.BOT_DEMO_ENABLED, "true", "Production exposes deterministic Bot seats");
   assert.notEqual(config.vars?.BOT_TEST_MODE_ENABLED, "true", "root/default Worker cannot enable all-Bot Test Mode");
   assert.notEqual(config.vars?.BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT, "true", "root/default Worker cannot disable the hourly Bot-add guard");
   assert.notEqual(config.vars?.BOT_DIAGNOSTICS_ENABLED, "true", "root/default Worker cannot enable Bot diagnostics");
   assert.notEqual(config.vars?.BOT_DIAGNOSTICS_PRIVATE_STAGING, "true", "root/default Worker cannot enable private Bot diagnostics");
-  assert.equal(config.env?.["ai-staging"]?.vars?.BOT_DEMO_ENABLED, "true", "only AI Staging enables the deterministic bot demo");
+  assert.equal(config.d1_databases?.[0]?.migrations_dir, "drizzle/production", "Production uses its ledger-matched migration chain");
+  assert.equal(config.env?.["ai-staging"]?.vars?.BOT_DEMO_ENABLED, "true", "AI Staging retains its explicit deterministic Bot seats setting");
   assert.equal(config.env?.["ai-staging"]?.vars?.BOT_TEST_MODE_ENABLED, "true", "only AI Staging enables all-Bot Test Mode");
   assert.equal(config.env?.["ai-staging"]?.vars?.BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT, undefined, "Staging preserves the hourly Bot-add guard");
   assert.equal(config.env?.["ai-staging"]?.vars?.BOT_DIAGNOSTICS_ENABLED, "true", "only AI Staging enables bounded Bot diagnostics");
   assert.equal(config.env?.["ai-staging"]?.vars?.BOT_DIAGNOSTICS_PRIVATE_STAGING, "true", "only AI Staging enables private Bot diagnostics");
-  assert.equal(config.queues, undefined, "default Worker must not bind the AI Staging Queue");
-  assert.equal(config.durable_objects, undefined, "default Worker must not bind the AI Staging Durable Object");
+  assert.equal(config.env?.["ai-staging"]?.d1_databases?.[0]?.migrations_dir, "drizzle", "AI Staging keeps its existing migration history");
+  assert.equal(config.queues?.producers?.[0]?.queue, "three-kingdoms-bot-progress", "Production binds its dedicated Queue");
+  assert.equal(config.queues?.consumers?.[0]?.dead_letter_queue, "three-kingdoms-bot-progress-dlq", "Production binds its dedicated DLQ");
+  assert.equal(config.durable_objects?.bindings?.[0]?.class_name, "BotProgressAlarm", "Production binds the Bot scheduler Durable Object");
+  assert.equal(config.migrations?.[0]?.tag, "production-bot-progress-v1", "Production registers its own DO migration");
   assert.equal(config.env?.["ai-staging"]?.queues?.producers?.[0]?.queue, "three-kingdoms-ai-staging-bot-progress");
   assert.equal(config.env?.["ai-staging"]?.durable_objects?.bindings?.[0]?.class_name, "BotProgressAlarm");
+  assert.notEqual(config.queues?.producers?.[0]?.queue, config.env?.["ai-staging"]?.queues?.producers?.[0]?.queue, "Production and AI Staging use isolated Queues");
 });
 
 test("rejects a default build artifact", () => {

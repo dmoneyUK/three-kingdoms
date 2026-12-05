@@ -11,7 +11,7 @@ export const SHARED_DEPLOY_TARGET = Object.freeze({
 
 const TRUSTED_CHECKOUT_ROOT = realpathSync(resolve(fileURLToPath(new URL("../", import.meta.url))));
 const TRUSTED_WRANGLER_CONFIG_PATH = resolve(TRUSTED_CHECKOUT_ROOT, "wrangler.jsonc");
-const TRUSTED_MIGRATION_DIRECTORY = resolve(TRUSTED_CHECKOUT_ROOT, "drizzle");
+const TRUSTED_MIGRATION_DIRECTORY = resolve(TRUSTED_CHECKOUT_ROOT, "drizzle", "production");
 export const DEFAULT_GENERATED_CONFIG_PATH = resolve(
   TRUSTED_CHECKOUT_ROOT,
   "dist",
@@ -46,15 +46,30 @@ function expectedGeneratedConfig(configPath) {
     main: "index.js",
     triggers: {},
     assets: { directory: "../client" },
-    vars: {},
-    durable_objects: { bindings: [] },
+    vars: {
+      BOT_AI_ENABLED: "false",
+      BOT_DEMO_ENABLED: "true",
+      BOT_TEST_MODE_ENABLED: "false",
+      BOT_DIAGNOSTICS_ENABLED: "false",
+      BOT_DIAGNOSTICS_PRIVATE_STAGING: "false",
+    },
+    durable_objects: { bindings: [{ name: "BOT_PROGRESS_DO", class_name: "BotProgressAlarm" }] },
     workflows: [],
-    migrations: [],
+    migrations: [{ tag: "production-bot-progress-v1", new_sqlite_classes: ["BotProgressAlarm"] }],
     exports: {},
     kv_namespaces: [],
     cloudchamber: {},
     send_email: [],
-    queues: { producers: [], consumers: [] },
+    queues: {
+      producers: [{ binding: "BOT_CONTINUATIONS", queue: "three-kingdoms-bot-progress" }],
+      consumers: [{
+        queue: "three-kingdoms-bot-progress",
+        max_batch_size: 1,
+        max_batch_timeout: 1,
+        max_retries: 10,
+        dead_letter_queue: "three-kingdoms-bot-progress-dlq",
+      }],
+    },
     connect: [],
     r2_buckets: [],
     d1_databases: [{
@@ -177,7 +192,7 @@ function verifyGeneratedConfigRealPath(configPath) {
 
 function verifyMigrationsRealPath(config, configPath) {
   const checkoutRoot = realpathSync(TRUSTED_CHECKOUT_ROOT);
-  const expectedMigrationsPath = resolve(checkoutRoot, "drizzle");
+  const expectedMigrationsPath = resolve(checkoutRoot, "drizzle", "production");
   let migrationsPath;
   try {
     migrationsPath = realpathSync(resolve(dirname(configPath), config.d1_databases[0].migrations_dir));
@@ -216,7 +231,7 @@ export function runCli(args) {
 
     const result = verifySharedDeployConfig(config, { configPath });
     verifyMigrationsRealPath(config, configPath);
-    console.log("Shared deploy target verified offline: Worker " + result.workerName
+    console.log("Production deploy target verified offline: Worker " + result.workerName
       + ", D1 " + result.databaseName + ". No remote operation was performed.");
     return 0;
   } catch (error) {

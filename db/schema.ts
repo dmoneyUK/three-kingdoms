@@ -117,7 +117,7 @@ export const botRoomScheduler = sqliteTable("bot_room_scheduler", {
   actionsReserved: integer("actions_reserved").notNull().default(0),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
-}, (table) => [check("bot_room_scheduler_budget_check", sql`${table.actionsReserved} BETWEEN 0 AND 200`)]);
+}, (table) => [check("bot_room_scheduler_budget_check_v2", sql`${table.actionsReserved} BETWEEN 0 AND 400`)]);
 
 /** Global per-hour admission limit for public Staging bot-seat creation. */
 export const botDemoRateLimits = sqliteTable("bot_demo_rate_limits", {
