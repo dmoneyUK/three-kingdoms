@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseTestTimings } from "./test-timing.mjs";
@@ -36,6 +36,19 @@ if (botRuntimeMode) {
 let server = null;
 let output = "";
 const testStatePath = mkdtempSync(join(tmpdir(), "three-kingdoms-test-state-"));
+const apiTestWranglerConfigPath = botRuntimeMode ? wranglerConfigPath
+  : join(dirname(wranglerConfigPath), `wrangler.api-test-${process.pid}.json`);
+if (!botRuntimeMode) {
+  // The ordinary API suite exercises the legacy scheduler with test-only
+  // capabilities. Keep Production's generated Worker config intact, while
+  // omitting its Bot runtime bindings from this local-only harness. The
+  // dedicated Bot runtime shard loads the isolated Staging config instead.
+  const apiTestConfig = structuredClone(wranglerConfig);
+  delete apiTestConfig.durable_objects;
+  delete apiTestConfig.queues;
+  delete apiTestConfig.migrations;
+  writeFileSync(apiTestWranglerConfigPath, `${JSON.stringify(apiTestConfig, null, 2)}\n`);
+}
 const discoveredApiTestFiles = readdirSync(new URL("./api/", import.meta.url))
   .filter((file) => file.endsWith(".test.mjs"))
   .sort()
@@ -48,13 +61,14 @@ const apiTestFiles = requestedApiTestFiles?.length ? requestedApiTestFiles : dis
 // touches a developer's persistent .wrangler database.
 const localEnv = { ...process.env };
 for (const key of ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CF_API_TOKEN", "CF_ACCOUNT_ID"]) delete localEnv[key];
-const migration = spawnSync(process.execPath, [wranglerCli, "d1", "migrations", "apply", d1DatabaseName, "--local", "--persist-to", testStatePath, "-c", wranglerConfigPath], { cwd: new URL("../", import.meta.url), env: localEnv, encoding: "utf8" });
+const migration = spawnSync(process.execPath, [wranglerCli, "d1", "migrations", "apply", d1DatabaseName, "--local", "--persist-to", testStatePath, "-c", apiTestWranglerConfigPath], { cwd: new URL("../", import.meta.url), env: localEnv, encoding: "utf8" });
 if (migration.status !== 0) {
   rmSync(testStatePath, { recursive: true, force: true });
+  if (!botRuntimeMode) rmSync(apiTestWranglerConfigPath, { force: true });
   throw new Error(`Failed to initialize local D1 for tests.\n${migration.stdout}\n${migration.stderr}`);
 }
 
-const wranglerArgs = [wranglerCli, "dev", "-c", wranglerConfigPath, "--assets", "dist/client", "--port", String(port), "--inspector-port", String(inspectorPort), "--local", "--persist-to", testStatePath, "--var", "WTK_TEST_CAPABILITIES:1", "--var", "BOT_DEMO_ENABLED:true"];
+const wranglerArgs = [wranglerCli, "dev", "-c", apiTestWranglerConfigPath, "--assets", "dist/client", "--port", String(port), "--inspector-port", String(inspectorPort), "--local", "--persist-to", testStatePath, "--var", "WTK_TEST_CAPABILITIES:1", "--var", "BOT_DEMO_ENABLED:true"];
 if (process.env.GAME_TEST_BOT_FAST_PACING === "true") wranglerArgs.push("--var", "BOT_TEST_FAST_PACING:true");
 if (process.env.GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT === "true") wranglerArgs.push("--var", "BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT:true");
 if (process.env.GAME_TEST_BOT_SCHEDULER_AUTOMATIC === "true") wranglerArgs.push("--var", "BOT_POSTWRITE_SCHEDULER_ENABLED:true");
@@ -134,6 +148,7 @@ try {
   if (server) { try { await fetch(`${url}/__test/cleanup-capabilities`); } catch { /* The server may already have exited. */ } }
   server?.kill("SIGTERM");
   rmSync(testStatePath, { recursive: true, force: true });
+  if (!botRuntimeMode) rmSync(apiTestWranglerConfigPath, { force: true });
 }
 
 // Cloudflare's development server can leave worker handles alive in CI. Exit
