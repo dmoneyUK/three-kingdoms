@@ -1707,7 +1707,6 @@ The semantic model is considered suitable for UX V2 only while it can express th
 If implementation requires React to infer any of these causal relationships from card names, timers, animation completion, or raw pending-stack shape, stop and extend the authoritative semantic projection instead.
 
 
-
 ### 0.48 Presentation Contract audit against the current protocol
 
 Before implementing new visual components, UX V2 must reuse the semantic authority already present in the current protocol and Pending/Continuation model.
@@ -2155,7 +2154,6 @@ Presentation Projector without creating a second legality/rules engine.
 ~~~
 
 
-
 ### 0.64 Scene continuity invariant
 
 Within one Interaction, preserve the current scene by default. Recompose the Interaction Stage only when the player-meaningful active relationship changes.
@@ -2463,7 +2461,6 @@ For each scenario verify:
 - viewer switching does not replay authoritative events;
 - actionable controls are never delayed for cosmetic continuity;
 - local hand and bottom controls remain protected.
-
 
 
 ### 0.76 Mobile portrait vertical-space ownership
