@@ -11,6 +11,9 @@ import type { PublicDrawJourney } from "../projection/public-draw-journey";
 type LocalRect = { left: number; top: number; right: number; bottom: number };
 type DrawJourneyGeometry = {
   table: HTMLElement;
+  h4: HTMLElement;
+  activityChips: readonly HTMLElement[];
+  recipientAnchor: HTMLElement;
   stationaryClientRect: PublicStageRect;
   stationaryLocalRect: LocalRect;
   targetClientRect: PublicStageRect;
@@ -69,6 +72,18 @@ function validRect(rect: PublicStageRect | null): rect is PublicStageRect {
 
 function overlaps(left: PublicStageRect, right: PublicStageRect): boolean {
   return left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top;
+}
+
+function overlapsOnlyWithin(left: PublicStageRect, outer: PublicStageRect, allowed: PublicStageRect): boolean {
+  const intersection = {
+    left: Math.max(left.left, outer.left),
+    top: Math.max(left.top, outer.top),
+    right: Math.min(left.right, outer.right),
+    bottom: Math.min(left.bottom, outer.bottom),
+  };
+  return intersection.right <= intersection.left || intersection.bottom <= intersection.top
+    || intersection.left >= allowed.left - 0.5 && intersection.top >= allowed.top - 0.5
+      && intersection.right <= allowed.right + 0.5 && intersection.bottom <= allowed.bottom + 0.5;
 }
 
 function reducedMotionRequested(): boolean {
@@ -139,7 +154,7 @@ function drawJourneyGeometry(
   if (activityChips.length > 1 || activityChips.some((element) => overlaps(stationaryClientRect, rectOf(element)))) return null;
   const recipientAnchor = anchors[0];
   const protectedElements = [...table.querySelectorAll<HTMLElement>(PROTECTED_STAGE_SELECTOR)]
-    .filter((element) => element !== h4 && element !== recipientAnchor && !activityChips.includes(element) && visibleElement(element));
+    .filter((element) => element !== h4 && !activityChips.includes(element) && visibleElement(element));
   if (protectedElements.some((element) => overlaps(stationaryClientRect, rectOf(element)))) return null;
   const floatingDetails = [...document.querySelectorAll<HTMLElement>(".card-details-panel, .hero-details-panel")]
     .filter(visibleElement);
@@ -153,6 +168,9 @@ function drawJourneyGeometry(
   if (!Number.isFinite(targetScale) || targetScale <= 0) return null;
   return {
     table,
+    h4,
+    activityChips,
+    recipientAnchor,
     stationaryClientRect,
     stationaryLocalRect,
     targetClientRect,
@@ -163,6 +181,34 @@ function drawJourneyGeometry(
     },
     targetScale,
   };
+}
+
+function paintedDrawRectIsSafe(
+  root: HTMLElement,
+  geometry: DrawJourneyGeometry,
+  phase: "reveal" | "move",
+): boolean {
+  const paintedRect = rectOf(root);
+  if (!validRect(paintedRect)) return false;
+
+  const protectedElements = [...geometry.table.querySelectorAll<HTMLElement>(PROTECTED_STAGE_SELECTOR)]
+    .filter((element) => element !== geometry.h4 && !geometry.activityChips.includes(element) && visibleElement(element));
+  for (const element of protectedElements) {
+    const elementRect = rectOf(element);
+    if (element === geometry.recipientAnchor) {
+      if (phase === "move" && overlapsOnlyWithin(paintedRect, elementRect, geometry.targetClientRect)) continue;
+      if (overlaps(paintedRect, elementRect)) return false;
+      continue;
+    }
+    if (overlaps(paintedRect, elementRect)) return false;
+  }
+
+  // H4 and PAC keep their existing foreground ownership above these passive backs.
+  const floatingDetails = [...document.querySelectorAll<HTMLElement>(".card-details-panel, .hero-details-panel")]
+    .filter(visibleElement);
+  if (floatingDetails.length > 0) return false;
+  const dock = document.querySelector<HTMLElement>(".local-player-dock");
+  return !dock || !visibleElement(dock) || !overlaps(paintedRect, rectOf(dock));
 }
 
 function sameGeometry(left: DrawJourneyGeometry, right: DrawJourneyGeometry): boolean {
@@ -190,6 +236,7 @@ export function PublicDrawJourneyView({
   const coordinatesRef = useRef(coordinates);
   const frameIdRef = useRef<number | null>(null);
   const disposeAttemptRef = useRef<(() => void) | null>(null);
+  const phaseRef = useRef<"reveal" | "move" | null>(null);
   const candidateRef = useRef(candidate);
   const cancelCallbackRef = useRef(onCancel);
   useLayoutEffect(() => {
@@ -201,6 +248,7 @@ export function PublicDrawJourneyView({
   const cancel = useCallback(() => {
     if (cancelledRef.current) return;
     cancelledRef.current = true;
+    phaseRef.current = null;
     disposeAttemptRef.current?.();
     disposeAttemptRef.current = null;
     if (mountedRef.current) {
@@ -269,6 +317,7 @@ export function PublicDrawJourneyView({
     const cleanup = () => {
       if (disposed) return;
       disposed = true;
+      phaseRef.current = null;
       if (frameIdRef.current !== null) {
         window.cancelAnimationFrame(frameIdRef.current);
         frameIdRef.current = null;
@@ -301,7 +350,8 @@ export function PublicDrawJourneyView({
       const measurement = measure();
       if (!measurement || !initialGeometry
         || !sameGeometry(initialGeometry, measurement.geometry)
-        || measurement.coordinateSignature !== initialCoordinateSignature) {
+        || measurement.coordinateSignature !== initialCoordinateSignature
+        || !paintedDrawRectIsSafe(root, measurement.geometry, phaseRef.current ?? "reveal")) {
         cancel();
         return;
       }
@@ -319,6 +369,7 @@ export function PublicDrawJourneyView({
       const geometry = measurement.geometry;
       initialGeometry = geometry;
       initialCoordinateSignature = measurement.coordinateSignature;
+      phaseRef.current = "reveal";
       setVisual({
         rect: geometry.stationaryLocalRect,
         transform: "translate3d(0, 0, 0) scale(1)",
@@ -331,7 +382,8 @@ export function PublicDrawJourneyView({
         }
         const firstPaintMeasurement = measure();
         if (!firstPaintMeasurement || !sameGeometry(geometry, firstPaintMeasurement.geometry)
-          || initialCoordinateSignature !== firstPaintMeasurement.coordinateSignature) {
+          || initialCoordinateSignature !== firstPaintMeasurement.coordinateSignature
+          || !paintedDrawRectIsSafe(root, firstPaintMeasurement.geometry, "reveal")) {
           cancel();
           return;
         }
@@ -343,13 +395,15 @@ export function PublicDrawJourneyView({
           }
           const beforeMoveMeasurement = measure();
           if (!beforeMoveMeasurement || !sameGeometry(geometry, beforeMoveMeasurement.geometry)
-            || initialCoordinateSignature !== beforeMoveMeasurement.coordinateSignature) {
+            || initialCoordinateSignature !== beforeMoveMeasurement.coordinateSignature
+            || !paintedDrawRectIsSafe(root, beforeMoveMeasurement.geometry, "reveal")) {
             cancel();
             return;
           }
           const beforeMove = beforeMoveMeasurement.geometry;
           const dx = beforeMove.targetLocalCenter.x - (beforeMove.stationaryLocalRect.left + beforeMove.stationaryLocalRect.right) / 2;
           const dy = beforeMove.targetLocalCenter.y - (beforeMove.stationaryLocalRect.top + beforeMove.stationaryLocalRect.bottom) / 2;
+          phaseRef.current = "move";
           setVisual({
             rect: beforeMove.stationaryLocalRect,
             transform: `translate3d(${dx}px, ${dy}px, 0) scale(${beforeMove.targetScale})`,

@@ -1469,6 +1469,28 @@ test("real DrawTwo gain renders both exact private receipts and returns them to 
     const committedDrawResult = committed.timeline.find((event) => event.type === "message"
       && event.publicFact?.committedOutcome?.changes?.some((change) => change.kind === "CARD_DRAWN"));
     expect(committedDrawResult, "the DrawTwo result is a persisted public draw count").toBeTruthy();
+    const matchingRoots = committed.timeline.filter((event) => event.type === "card" && event.id === rootEvent.id);
+    expect(matchingRoots, "the committed result links one exact public DrawTwo root").toHaveLength(1);
+    const committedRoot = matchingRoots[0];
+    expect(committedRoot.action).toBe("play");
+    expect(committedRoot.card).toMatchObject({ id: drawTwo.id, kind: "DrawTwo" });
+    expect(committedRoot.actorId, "the real route does not synthesize a root actor for this proof").toBeUndefined();
+    expect(committedRoot.publicFact, "the real route supplies no mocked root fact").toBeUndefined();
+    expect(committedRoot.publicSequence).toBeLessThan(committedDrawResult.publicSequence);
+    expect(committedDrawResult.finalResult).toBe(true);
+    expect(committedDrawResult.actorId).toBe(actor.id);
+    expect(committedDrawResult.resolutionId).toBe(committedRoot.resolutionId);
+    expect(committedDrawResult.publicFact).toMatchObject({
+      semantics: "PROVEN", visibility: "PUBLIC", eventId: committedDrawResult.id,
+      rootEventId: committedRoot.id, resolutionId: committedRoot.resolutionId,
+      order: committedDrawResult.publicSequence, actorId: actor.id,
+      category: "EFFECT_APPLIED", affectedPlayerIds: [actor.id],
+    });
+    expect(committedDrawResult.publicFact.committedOutcome).toMatchObject({
+      eventId: committedDrawResult.id, rootEventId: committedRoot.id,
+      order: committedDrawResult.publicSequence, actorId: actor.id,
+      category: "EFFECT_APPLIED", affectedPlayerIds: [actor.id],
+    });
     expect(committedDrawResult.publicFact.committedOutcome.changes).toEqual([
       { kind: "CARD_DRAWN", playerId: actor.id, amount: 2, fromZone: "DECK", toZone: "HAND" },
     ]);

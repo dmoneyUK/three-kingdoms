@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,16 +12,16 @@ import {
 } from "../scripts/verify-ux3-staging-config.mjs";
 
 const LOCAL_FIXTURE_D1_ID = "8a5a0648-1c23-4adf-9a38-f9c6449711a0";
-const HOSTED_FIXTURE_D1_ID = "82ce5385-03fc-43a5-bace-462baef9f3b3";
 const EXPECTED_PRODUCTION_D1_ID = "3151997a-f69e-4a45-ab51-9e4fd062aeb3";
-const EXPECTED_AI_D1_ID = "62616495-59ea-4a9c-b669-2d3267a83cab";
+const EXPECTED_STAGING_D1_ID = "62616495-59ea-4a9c-b669-2d3267a83cab";
+const UX3_WORKFLOW = readFileSync(new URL("../.github/workflows/ux3-ci.yml", import.meta.url), "utf8");
 
 const BASE_CONFIG = Object.freeze({
-  targetEnvironment: "ux3-staging",
-  name: "three-kingdoms-ux3-staging",
+  targetEnvironment: "ai-staging",
+  name: "three-kingdoms-ai-staging",
   topLevelName: "three-kingdoms",
-  definedEnvironments: ["ux3-staging"],
-  workers_dev: false,
+  definedEnvironments: ["ai-staging"],
+  workers_dev: true,
   preview_urls: false,
   routes: [],
   triggers: { crons: [] },
@@ -29,8 +29,8 @@ const BASE_CONFIG = Object.freeze({
   d1_databases: [
     {
       binding: "DB",
-      database_name: "three-kingdoms-ux3-staging-db",
-      database_id: UX3_STAGING_D1_SENTINEL,
+      database_name: "three-kingdoms-ai-staging-db",
+      database_id: EXPECTED_STAGING_D1_ID,
       migrations_dir: "../../drizzle",
     },
   ],
@@ -48,9 +48,9 @@ const BASE_CONFIG = Object.freeze({
 const guardScript = fileURLToPath(new URL("../scripts/verify-ux3-staging-config.mjs", import.meta.url));
 const cloneConfig = () => structuredClone(BASE_CONFIG);
 
-test("preparation accepts the dedicated generated target with only the sentinel D1 ID", () => {
+test("preparation accepts the generated config for the existing shared Staging target", () => {
   const result = verifyUx3StagingConfig(cloneConfig(), { mode: "preparation" });
-  assert.deepEqual(result, { mode: "preparation", databaseIdClass: "sentinel" });
+  assert.deepEqual(result, { mode: "preparation", databaseIdClass: "shared-staging" });
 });
 
 test("the generated ../../drizzle path resolves from the actual generated config location", () => {
@@ -58,7 +58,7 @@ test("the generated ../../drizzle path resolves from the actual generated config
     mode: "preparation",
     configPath: DEFAULT_GENERATED_CONFIG_PATH,
   });
-  assert.deepEqual(result, { mode: "preparation", databaseIdClass: "sentinel" });
+  assert.deepEqual(result, { mode: "preparation", databaseIdClass: "shared-staging" });
 });
 
 test("preparation permits only empty legacy binding and unsafe defaults", () => {
@@ -70,7 +70,7 @@ test("preparation permits only empty legacy binding and unsafe defaults", () => 
   config.unsafe = {};
   assert.deepEqual(
     verifyUx3StagingConfig(config, { mode: "preparation" }),
-    { mode: "preparation", databaseIdClass: "sentinel" },
+    { mode: "preparation", databaseIdClass: "shared-staging" },
   );
 });
 
@@ -84,13 +84,12 @@ test("preparation accepts a local fixture UUID only when separately supplied", (
   );
 });
 
-test("offline hosted validation requires a separate expected UUID and permits only its D1 remote flag", () => {
+test("offline hosted validation requires the approved shared Staging UUID and permits only its D1 remote flag", () => {
   const config = cloneConfig();
-  config.d1_databases[0].database_id = HOSTED_FIXTURE_D1_ID;
   config.d1_databases[0].remote = true;
-  assert.throws(() => verifyUx3StagingConfig(config, { mode: "hosted" }), /expected database UUID/);
+  assert.throws(() => verifyUx3StagingConfig(config, { mode: "hosted" }), /approved shared Staging database UUID/);
   assert.deepEqual(
-    verifyUx3StagingConfig(config, { mode: "hosted", expectedD1Id: HOSTED_FIXTURE_D1_ID }),
+    verifyUx3StagingConfig(config, { mode: "hosted", expectedD1Id: EXPECTED_STAGING_D1_ID }),
     { mode: "hosted", databaseIdClass: "hosted-expected" },
   );
 });
@@ -98,11 +97,11 @@ test("offline hosted validation requires a separate expected UUID and permits on
 const preparationRejections = [
   ["rejects a missing generated config", null, /missing or invalid/],
   ["rejects a wrong generated target environment", (c) => { c.targetEnvironment = "production"; }, /targetEnvironment/],
-  ["rejects missing or additional environment names", (c) => { c.definedEnvironments = ["ux3-staging", "production"]; }, /definedEnvironments/],
-  ["rejects a production Worker name", (c) => { c.name = "three-kingdoms"; }, /dedicated UX3 Staging Worker/],
-  ["rejects a production database name", (c) => { c.d1_databases[0].database_name = "three-kingdoms-db"; }, /dedicated UX3 Staging database/],
-  ["rejects the production D1 UUID", (c) => { c.d1_databases[0].database_id = EXPECTED_PRODUCTION_D1_ID; }, /protected production or AI database/],
-  ["rejects the AI Staging D1 UUID", (c) => { c.d1_databases[0].database_id = EXPECTED_AI_D1_ID; }, /protected production or AI database/],
+  ["rejects missing or additional environment names", (c) => { c.definedEnvironments = ["ai-staging", "production"]; }, /definedEnvironments/],
+  ["rejects a production Worker name", (c) => { c.name = "three-kingdoms"; }, /existing shared Staging Worker/],
+  ["rejects a production database name", (c) => { c.d1_databases[0].database_name = "three-kingdoms-db"; }, /existing shared Staging database/],
+  ["rejects the production D1 UUID", (c) => { c.d1_databases[0].database_id = EXPECTED_PRODUCTION_D1_ID; }, /protected production database or preparation sentinel/],
+  ["rejects the preparation sentinel D1 UUID", (c) => { c.d1_databases[0].database_id = UX3_STAGING_D1_SENTINEL; }, /protected production database or preparation sentinel/],
   ["rejects an unapproved real-looking D1 UUID", (c) => { c.d1_databases[0].database_id = LOCAL_FIXTURE_D1_ID; }, /explicitly allowed local fixture/],
   ["rejects an invalid D1 UUID", (c) => { c.d1_databases[0].database_id = "not-a-uuid"; }, /must be a UUID/],
   ["rejects a missing D1 binding", (c) => { c.d1_databases = []; }, /exactly one D1 binding/],
@@ -110,8 +109,8 @@ const preparationRejections = [
   ["rejects an incorrect D1 binding name", (c) => { c.d1_databases[0].binding = "OTHER"; }, /binding must be DB/],
   ["rejects an incorrect migration directory", (c) => { c.d1_databases[0].migrations_dir = "other"; }, /trusted checkout drizzle directory/],
   ["rejects an unexpected D1 option", (c) => { c.d1_databases[0].preview_database_id = LOCAL_FIXTURE_D1_ID; }, /not an allowed field/],
-  ["rejects workers.dev", (c) => { c.workers_dev = true; }, /workers_dev must be false/],
-  ["rejects a missing workers.dev guard", (c) => { delete c.workers_dev; }, /workers_dev must be false/],
+  ["rejects disabled workers.dev", (c) => { c.workers_dev = false; }, /workers_dev must be true/],
+  ["rejects a missing workers.dev guard", (c) => { delete c.workers_dev; }, /workers_dev must be true/],
   ["rejects preview URLs", (c) => { c.preview_urls = true; }, /preview_urls must be false/],
   ["rejects a missing preview URL guard", (c) => { delete c.preview_urls; }, /preview_urls must be false/],
   ["rejects a worker route", (c) => { c.routes = [{ pattern: "example.com/*" }]; }, /routes must be absent or empty/],
@@ -184,6 +183,22 @@ for (const key of ["wasm_modules", "text_blobs", "data_blobs"]) {
   });
 }
 
+test("the R6 workflow deploys only the shared Staging target after all CI jobs", () => {
+  const deployJob = UX3_WORKFLOW.split("  deploy-staging:")[1];
+  assert.ok(deployJob, "workflow has a dedicated Staging deployment job");
+  assert.match(deployJob, /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/ux3'/);
+  assert.match(deployJob, /needs: \[staging-config, lint-fast, api, browser-smoke\]/);
+  assert.match(deployJob, /group: wtk-shared-staging-deploy/);
+  assert.match(deployJob, /cancel-in-progress: false/);
+  assert.match(deployJob, /CLOUDFLARE_ENV: ai-staging/);
+  assert.match(deployJob, /--config dist\/server\/wrangler\.json/);
+  assert.match(deployJob, /wrangler deploy --config dist\/server\/wrangler\.json --name three-kingdoms-ai-staging/);
+  assert.match(deployJob, /three-kingdoms-ai-staging\.dai-jinge\.workers\.dev/);
+  assert.match(deployJob, /git merge-base --is-ancestor origin\/main/);
+  assert.doesNotMatch(deployJob, /three-kingdoms\.dai-jinge\.workers\.dev|3151997a-f69e-4a45-ab51-9e4fd062aeb3|--name three-kingdoms(?:\s|$)|wrangler d1 .*migrations apply/,
+    "the CI workflow must never publish to Production or mutate remote D1 migrations");
+});
+
 test("preparation rejects active unsafe settings", () => {
   const config = cloneConfig();
   config.unsafe = { bindings: [{ name: "ACTIVE_UNSAFE_BINDING" }] };
@@ -220,27 +235,28 @@ test("secret-like generated values are rejected without echoing their contents",
 
 test("hosted mode rejects the preparation sentinel and protected or mismatched IDs", () => {
   const sentinel = cloneConfig();
+  sentinel.d1_databases[0].database_id = UX3_STAGING_D1_SENTINEL;
   assert.throws(
-    () => verifyUx3StagingConfig(sentinel, { mode: "hosted", expectedD1Id: HOSTED_FIXTURE_D1_ID }),
-    /hosted mode rejects the preparation sentinel/,
+    () => verifyUx3StagingConfig(sentinel, { mode: "hosted", expectedD1Id: EXPECTED_STAGING_D1_ID }),
+    /protected production database or preparation sentinel/,
   );
 
-  for (const id of [EXPECTED_PRODUCTION_D1_ID, EXPECTED_AI_D1_ID, LOCAL_FIXTURE_D1_ID]) {
+  for (const id of [EXPECTED_PRODUCTION_D1_ID, LOCAL_FIXTURE_D1_ID]) {
     const config = cloneConfig();
     config.d1_databases[0].database_id = id;
     assert.throws(
-      () => verifyUx3StagingConfig(config, { mode: "hosted", expectedD1Id: HOSTED_FIXTURE_D1_ID }),
-      /protected production or AI database|does not match/,
+      () => verifyUx3StagingConfig(config, { mode: "hosted", expectedD1Id: EXPECTED_STAGING_D1_ID }),
+      /protected production database or preparation sentinel|does not match/,
     );
   }
 });
 
 test("hosted mode rejects a remote binding outside the explicitly allowed D1", () => {
   const config = cloneConfig();
-  config.d1_databases[0].database_id = HOSTED_FIXTURE_D1_ID;
+  config.d1_databases[0].database_id = EXPECTED_STAGING_D1_ID;
   config.unexpected = { remote: true };
   assert.throws(
-    () => verifyUx3StagingConfig(config, { mode: "hosted", expectedD1Id: HOSTED_FIXTURE_D1_ID }),
+    () => verifyUx3StagingConfig(config, { mode: "hosted", expectedD1Id: EXPECTED_STAGING_D1_ID }),
     /remote binding is forbidden/,
   );
 });

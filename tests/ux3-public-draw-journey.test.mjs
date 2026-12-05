@@ -58,7 +58,7 @@ function drawFixture({ kind = "normal-draw", amount = 2, eventId = "draw-result"
   Object.assign(boundFact, overrides.fact ?? {});
   const root = kind === "draw-two" ? {
     id: rootEventId, type: "card", action: "play", publicSequence: order - 3,
-    resolutionId, cardKind: "DrawTwo", presentation: true, actorId,
+    resolutionId, cardKind: "DrawTwo", presentation: true,
     ...(overrides.root ?? {}),
   } : null;
   return { event, fact: boundFact, root };
@@ -116,13 +116,21 @@ test("checks optional public DrawTwo root identity and causal linkage", () => {
   assert.equal(projection(missingFact), null);
 });
 
-test("requires DrawTwo root actor proof and rejects contradictory raw root bindings", () => {
-  const missingActor = drawFixture({ kind: "draw-two" });
-  delete missingActor.root.actorId;
-  assert.equal(projection(missingActor), null, "a root without actor metadata or a validated root fact is unproven");
+test("attributes production-shaped DrawTwo from its linked committed result and checks any root actor proof", () => {
+  const productionRoot = drawFixture({ kind: "draw-two" });
+  assert.equal("actorId" in productionRoot.root, false);
+  assert.equal("publicFact" in productionRoot.root, false);
+  assert.equal(projection(productionRoot)?.recipientId, "opponent",
+    "the exact validated result binds its actor and root event without synthesizing root actor metadata");
+  assert.equal(projection(productionRoot, { currentFacts: [], retainedFacts: [] }), null,
+    "a matching root/resolution without the authoritative linked result is insufficient");
+
+  const contradictoryActor = drawFixture({ kind: "draw-two", overrides: { root: { actorId: "other-opponent" } } });
+  assert.equal(projection(contradictoryActor), null, "present root actor metadata must agree with the linked result");
+  const malformedActor = drawFixture({ kind: "draw-two", overrides: { root: { actorId: 42 } } });
+  assert.equal(projection(malformedActor), null, "present malformed root actor metadata must fail closed");
 
   const validatedLegacyRoot = drawFixture({ kind: "draw-two" });
-  delete validatedLegacyRoot.root.actorId;
   const rootFact = {
     semantics: "PROVEN", visibility: "PUBLIC", identity: structuredClone(identity),
     eventId: validatedLegacyRoot.root.id, resolutionId: validatedLegacyRoot.root.resolutionId,
@@ -149,6 +157,13 @@ test("requires DrawTwo root actor proof and rejects contradictory raw root bindi
     mutate(fixture);
     assert.equal(projection(fixture), null);
   }
+});
+
+test("the public Draw result keeps one exact canonical identity comparison", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../app/presentation/projection/public-draw-journey.ts", import.meta.url), "utf8");
+  assert.equal((source.match(/!sameIdentity\(rawIdentity, bound\.identity\)/g) ?? []).length, 1);
+  assert.doesNotMatch(source, /validatedRootProvesActor|projectedRootProvesActor/);
 });
 
 test("rejects optional raw timeline bindings that contradict the canonical Draw result", () => {
@@ -327,6 +342,8 @@ test("GameRoom composition has one fresh ingress and never imports private Hand 
   const fastRunner = await readFile(new URL("../tests/run-fast-tests.mjs", import.meta.url), "utf8");
   assert.equal((source.match(/projectPublicDrawJourney\(/g) ?? []).length, 1);
   assert.match(source, /freshEventIds/);
+  assert.match(source, /event\.actorId !== undefined \? \{ actorId: event\.actorId \} : \{\}/,
+    "GameRoom must preserve malformed-present actor metadata for projector rejection");
   assert.match(source, /visibleInfoCard \|\| infoHero/);
   assert.doesNotMatch(projectionSource, /PrivateHandTransfer|privateHandEvents|myHand|GameplayAction|onAction|completePublic|PACE/i);
   assert.doesNotMatch(projectionSource, /card\.id|cardId|suit|rank|CardFace/i);
@@ -385,6 +402,12 @@ function mountedDrawDom(candidate, options = {}) {
     fromLocal({ left: 130, top: 30, right: 270, bottom: 100 }), [portrait]);
   const h4 = element("public-interaction-event-announcement", { publicH4EventId: candidate.eventId },
     fromLocal({ left: 18, top: 112, right: 382, bottom: 154 }));
+  h4.style.zIndex = "40";
+  const activityChip = options.activityChip
+    ? element("public-activity-chip", { publicActivityChip: "true" }, fromLocal(options.activityChip)) : null;
+  if (activityChip) activityChip.style.zIndex = "35";
+  const blockers = (options.blockers ?? []).map((bounds) => element("player-square", {}, bounds));
+  const otherSeats = (options.otherSeats ?? []).map((bounds) => element("opponent-player-card", {}, bounds));
   const playerBoard = element("player-board", { playerCount: "4" }, fromLocal({ left: 0, top: 0, right: 400, bottom: 120 }));
   const consoleGuidance = element("console-guidance", {}, fromLocal({ left: 80, top: 620, right: 320, bottom: 660 }));
   const dock = element("local-player-dock", {}, fromLocal({ left: 0, top: 555, right: 400, bottom: 700 }));
@@ -403,15 +426,20 @@ function mountedDrawDom(candidate, options = {}) {
       if (selector === "[data-public-h4-event-id]") return options.missingH4 ? [] : [h4];
       if (selector.startsWith(".public-card-journey-card")) return activePhysical;
       if (selector === "[data-player-anchor]") return options.missingAnchor ? [] : [anchor];
-      if (selector === "[data-public-activity-chip='true']") return [];
-      if (selector.includes(".opponent-player-card")) return [anchor];
+      if (selector === "[data-public-activity-chip='true']") return activityChip ? [activityChip] : [];
+      if (selector.includes(".opponent-player-card")) return [anchor, ...otherSeats, ...blockers, ...(activityChip ? [activityChip] : [])];
       return [];
     },
   };
-  const rootElement = { isConnected: true, closest: (selector) => selector === ".play-table" ? table : null };
   const stationaryRect = (drawCandidate) => {
     const width = drawCandidate.amount * 26 + (drawCandidate.amount - 1) * 4;
     return rect(328, 466, 328 + width * scaleX, 466 + 39 * scaleY);
+  };
+  let rootRect = null;
+  const rootElement = {
+    isConnected: true,
+    closest: (selector) => selector === ".play-table" ? table : null,
+    getBoundingClientRect: () => rootRect ?? stationaryRect(candidate),
   };
   const eventListeners = new Map();
   const mockWindow = {
@@ -445,7 +473,8 @@ function mountedDrawDom(candidate, options = {}) {
     addEventListener() {}, removeEventListener() {},
   };
   return { table, rootElement, activePhysical, stationaryRect, coordinates, mockWindow, mockDocument, eventListeners,
-    portrait, h4, consoleGuidance, dock, fromLocal };
+    portrait, h4, activityChip, blockers, otherSeats, consoleGuidance, dock, fromLocal,
+    setRootRect: (nextRect) => { rootRect = nextRect; } };
 }
 
 async function withMountedView(candidate, options, run) {
@@ -686,6 +715,100 @@ test("mounted view cancels for missing anchor, reduced motion, and an arriving f
     assert.equal(cleared.length, 1);
     assert.equal(frames.size, 0);
     assert.equal(dom.eventListeners.size, 0);
+  });
+});
+
+test("mounted view checks the painted move rect, permits only portrait arrival, and keeps H4/PAC foreground", async () => {
+  const candidate = projection(drawFixture({ kind: "draw-two", eventId: "moving-collision-draw" }));
+  const movingBlocker = { left: 240, top: 345, right: 300, bottom: 405, width: 60, height: 60 };
+  const interrupted = [];
+  await withMountedView(candidate, { blockers: [movingBlocker] }, async ({
+    PublicDrawJourneyView, dom, frame, timer, frames, timers,
+  }) => {
+    let rootNode;
+    await act(async () => {
+      rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, {
+        candidate, onCancel: (value) => interrupted.push(value), coordinateSpace: dom.coordinates,
+        stationaryRectForTest: ({ candidate: active }) => dom.stationaryRect(active),
+      }), { createNodeMock: () => dom.rootElement });
+    });
+    await frame(); await frame();
+    await timer(800);
+    dom.setRootRect({ left: 250, top: 350, right: 294, bottom: 389, width: 44, height: 39 });
+    await frame();
+    assert.equal(rootNode.root.findAll((node) => node.props["data-public-draw-back"] === "true").length, 0,
+      "the actual painted group intersecting a protected control cancels the move");
+    assert.equal(interrupted.length, 1);
+    assert.equal(frames.size, 0);
+    assert.equal(timers.size, 0);
+    await act(async () => { rootNode.unmount(); });
+  });
+
+  const stationaryOverlap = [];
+  await withMountedView(candidate, {}, async ({ PublicDrawJourneyView, dom, frame, frames }) => {
+    let rootNode;
+    await act(async () => {
+      rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, {
+        candidate, onCancel: (value) => stationaryOverlap.push(value), coordinateSpace: dom.coordinates,
+        stationaryRectForTest: () => dom.fromLocal({ left: 140, top: 40, right: 196, bottom: 79 }),
+      }), { createNodeMock: () => dom.rootElement });
+    });
+    await frame(); await frame(); await frame();
+    assert.equal(rootNode.root.findAll((node) => node.props["data-public-draw-back"] === "true").length, 0,
+      "the stationary reveal cannot cover the recipient's full seat");
+    assert.equal(stationaryOverlap.length, 1);
+    assert.equal(frames.size, 0);
+    await act(async () => { rootNode.unmount(); });
+  });
+
+  const arrived = [];
+  await withMountedView(candidate, {}, async ({ PublicDrawJourneyView, dom, frame, timer, timers }) => {
+    let rootNode;
+    await act(async () => {
+      rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, {
+        candidate, onCancel: (value) => arrived.push(value), coordinateSpace: dom.coordinates,
+        stationaryRectForTest: ({ candidate: active }) => dom.stationaryRect(active),
+      }), { createNodeMock: () => dom.rootElement });
+    });
+    await frame(); await frame();
+    await timer(800);
+    const target = dom.portrait.getBoundingClientRect();
+    const centerX = (target.left + target.right) / 2;
+    const centerY = (target.top + target.bottom) / 2;
+    dom.setRootRect({ left: centerX - 13, top: centerY - 9, right: centerX + 13, bottom: centerY + 9,
+      width: 26, height: 18 });
+    await frame();
+    const journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
+    assert.equal(journey.props["data-public-draw-journey-phase"], "move");
+    assert.equal(arrived.length, 0, "the intended target portrait is the sole recipient-seat exception");
+    await timer(380);
+    assert.equal(arrived.length, 1);
+    assert.equal(timers.size, 0);
+    await act(async () => { rootNode.unmount(); });
+  });
+
+  const foregroundOverlap = [];
+  await withMountedView(candidate, {
+    activityChip: { left: 130, top: 130, right: 180, bottom: 155 },
+  }, async ({ PublicDrawJourneyView, dom, frame, timer }) => {
+    let rootNode;
+    await act(async () => {
+      rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, {
+        candidate, onCancel: (value) => foregroundOverlap.push(value), coordinateSpace: dom.coordinates,
+        stationaryRectForTest: ({ candidate: active }) => dom.stationaryRect(active),
+      }), { createNodeMock: () => dom.rootElement });
+    });
+    await frame(); await frame();
+    await timer(800);
+    dom.setRootRect({ left: 300, top: 290, right: 350, bottom: 325, width: 50, height: 35 });
+    await frame();
+    const journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
+    assert.equal(journey.props.style.zIndex, 12);
+    assert.equal(dom.h4.style.zIndex, "40");
+    assert.equal(dom.activityChip.style.zIndex, "35");
+    assert.equal(foregroundOverlap.length, 0,
+      "existing H4/PAC foreground layers remain visible above the passive moving backs");
+    await act(async () => { rootNode.unmount(); });
   });
 });
 

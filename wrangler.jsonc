@@ -12,15 +12,15 @@
     }
   ],
   "env": {
-    "ux3-staging": {
-      "name": "three-kingdoms-ux3-staging",
-      "workers_dev": false,
+    "ai-staging": {
+      "name": "three-kingdoms-ai-staging",
+      "workers_dev": true,
       "preview_urls": false,
       "d1_databases": [
         {
           "binding": "DB",
-          "database_name": "three-kingdoms-ux3-staging-db",
-          "database_id": "00000000-0000-0000-0000-000000000000",
+          "database_name": "three-kingdoms-ai-staging-db",
+          "database_id": "62616495-59ea-4a9c-b669-2d3267a83cab",
           "migrations_dir": "drizzle"
         }
       ]

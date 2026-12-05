@@ -30,7 +30,7 @@ export type PublicDrawTimelineMetadata = Readonly<{
   resolutionId?: string;
   presentation?: boolean;
   privateToPlayerId?: string;
-  actorId?: string;
+  actorId?: unknown;
   action?: string;
   finalResult?: boolean;
   effectNotice?: boolean;
@@ -118,8 +118,7 @@ function exactPublicFactOnTimeline(event: PublicDrawTimelineMetadata, fact: Publ
     || raw.resolutionId !== undefined && raw.resolutionId !== fact.resolutionId
     || raw.order !== undefined && raw.order !== fact.order
     || raw.identity !== undefined && !sameIdentity(raw.identity, fact.identity)
-    || !sameIdentity(rawIdentity, bound.identity)
-    || !sameIdentity(bound.identity, record(rawIdentity))) return false;
+    || !sameIdentity(rawIdentity, bound.identity)) return false;
   const rawEffect = record(raw.effect);
   if (rawEffect?.kind !== fact.effect?.kind || rawEffect?.label !== fact.effect?.label) return false;
   const rawSource = record(rawOutcome.source);
@@ -184,16 +183,7 @@ function samePublicRootFact(
     || projectedRootFact.actorId !== actorId || projectedRootFact.rootEventId !== root.id
     || !sameCausalFrame(projectedRootFact.identity, fact.committedOutcome?.identity)
     || root.resolutionId && projectedRootFact.resolutionId !== root.resolutionId)) return false;
-  const validatedRootProvesActor = Boolean(validated && validated.eventId === root.id
-    && validated.order === root.publicSequence && validated.category === "CARD_PLAYED"
-    && validated.actorId === actorId && validated.rootEventId === root.id
-    && sameCausalFrame(validated.identity, fact.committedOutcome?.identity));
-  const projectedRootProvesActor = Boolean(projectedRootFact && projectedRootFact.eventId === root.id
-    && projectedRootFact.order === root.publicSequence && projectedRootFact.category === "CARD_PLAYED"
-    && projectedRootFact.actorId === actorId && projectedRootFact.rootEventId === root.id
-    && sameCausalFrame(projectedRootFact.identity, fact.committedOutcome?.identity));
-  return (root.actorId === actorId || validatedRootProvesActor || projectedRootProvesActor)
-    && (!validated || validated.eventId === root.id && validated.order === root.publicSequence
+  return (!validated || validated.eventId === root.id && validated.order === root.publicSequence
     && validated.category === "CARD_PLAYED" && validated.actorId === actorId
     && sameCausalFrame(validated.identity, fact.committedOutcome?.identity)
     && validated.rootEventId === root.id);

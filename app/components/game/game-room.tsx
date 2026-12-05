@@ -2463,7 +2463,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
         ...(typeof event.resolutionId === "string" ? { resolutionId: event.resolutionId } : {}),
         ...(event.presentation !== undefined ? { presentation: event.presentation } : {}),
         ...(event.type === "message" && event.initialDeal === true ? { initialDeal: true } : {}),
-        ...(typeof event.actorId === "string" ? { actorId: event.actorId } : {}),
+        ...(event.actorId !== undefined ? { actorId: event.actorId } : {}),
       };
       if (event.type === "message") return [{
         ...common,

@@ -1,13 +1,14 @@
 # UX3 Coding Agent Handover
 
-**Status: `UX3-DRAW-JOURNEY-01-R6` locally preserved; hosted validation gated.** Current binding authority is D22.50 / AUTO-06, which supersedes D22.49's UX3 D17 Production deployment rule. No material source commit/push, exact-SHA hosted CI, Production deployment, Shared Staging deployment, or D1 migration was started. Preserve the local R6 source changes below. Do not publish them until the INT-UX-STAGING-01 U1/U2 predecessor gates are met and the workflow is CI-only.
+**Status: `UX3-DRAW-JOURNEY-01-R6` and existing-Shared-Staging workflow prepared locally; exact CI/deploy pending.** Owner's latest direction is to sync current Main only; do not integrate or modify the AI Bot branch. Main deploys directly to Production. UX3 Staging uses the existing `three-kingdoms-ai-staging` Worker and D1, with no new resource and no remote migration. The staging job waits for all four validation jobs and checks that the current Main tip is an ancestor of the pushed source. Main-sync merge `0befb9ffe29da21f7cc61921405866be9531f651` is local and unpushed. No exact-SHA hosted CI, Production deployment, Shared Staging deployment, or remote D1 migration has run.
 
 ## Baseline and gate
 
-- UX3 documentation/Handover tip: `fdb78d3186559d67db32b2bf4d46324dcd815629` (Handover-only; no workflow run); latest source ancestor remains the failed R5 source `0b32dfef74edf66ff9bb46e0ea117ce5181ff9a8`.
+- Current remote tips checked 2026-12-05: `origin/ux3` `f7d34e1ce0b2d15d8a5da88d3b6ccc47e08f2370`; `origin/main` `46a3f520d41305775d73f020b41b4bfd0429054e`. Local merge commit `0befb9ffe29da21f7cc61921405866be9531f651` has parents UX3 `f7d34e1c` and Main `46a3f520`. Since their common base `93f51e60`, Main contributes five integration/planning docs and no game-source changes. No AI branch content was merged or edited. The R6 source ancestor remains failed R5 source `0b32dfef74edf66ff9bb46e0ea117ce5181ff9a8`.
 - R5 exact-SHA CI: [run 47452307971](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47452307971), Browser 16/17; deploy skipped. Its real DrawTwo failure was first rejected by the separate root-actor requirement.
-- The live D22.50 gate is not satisfied: `origin/main` is `46a3f520d41305775d73f020b41b4bfd0429054e`, `INTEGRATION_PLAN.md` releases INT-MERGE-01, and no `INTEGRATION_HANDOVER.md` exists on main. No GPP-reviewed integrated main SHA, green main CI/migration/deploy/health, or drained old deployment evidence was present at inspection.
-- The existing ux3 workflow still deploys to Production after CI. D22.50 forbids a material push under that workflow and retires D17 for UX3. No CI or deployment claim is made for these local, uncommitted changes.
+- Before the new push, stale queued run [46885083081](https://github.com/dmoneyUK/three-kingdoms/actions/runs/46885083081), source `38a426d814f01759e80943793ff167ead2513f0b`, was confirmed to contain the old Production deploy job and no started jobs; it was cancelled. No Cloudflare write occurred in that run.
+- Local `.github/workflows/ux3-ci.yml` removes UX3's former Production job and has an enabled `deploy-staging` job requiring staging-config, full-rule lint/Fast, API, and Browser Smoke. It targets only the generated `ai-staging` config, fixed Worker URL/name and D1 UUID; it runs a read-only remote migration listing and contains no remote `migrations apply` command.
+- The UX3 deploy job uses `wtk-shared-staging-deploy`. The Owner instructed that the AI Bot branch is not a prerequisite; its workflow was not changed. Therefore this lock only serializes UX3 jobs and does not serialize an AI job against this deployment.
 
 ## R6 local changes preserved
 
@@ -30,12 +31,13 @@ Only the four R6 draw paths plus the Owner-approved narrow GameRoom metadata pas
 ## Local validation
 
 - Focused Fast file: `node --import tsx --test tests/ux3-public-draw-journey.test.mjs` — **25/25 passed**.
+- Focused Staging-config file: `node --test tests/ux3-staging-config.test.mjs` — **53/53 passed**, including exact-target, all-CI dependency, Main-ancestry, Staging-only URL/name, and no remote migration-apply assertions.
+- `CLOUDFLARE_ENV=ai-staging npm run build` — passed; generated config verified offline as Worker `three-kingdoms-ai-staging`, D1 `three-kingdoms-ai-staging-db` / `62616495-59ea-4a9c-b669-2d3267a83cab`, `workers_dev:true`, `preview_urls:false`, with only `ai-staging` defined.
 - Targeted full-rule ESLint on changed TS/TSX and test files — **0 errors**, 7 existing unrelated GameRoom hook warnings.
-- Browser spec `node --check` — passed.
-- `git diff --check` — passed.
+- Browser spec `node --check` and `git diff --check` — passed.
 - No local Browser/device run, per standing restriction.
-- Exact-SHA CI, deployment, root + `/api/health` smoke, and Owner iPhone verification — not run. D22.50 blocks the former Production-capable push; exact integrated CI belongs to INT-UX-STAGING-01 U2, with the remote mutation gate only in U3.
+- Exact-SHA CI, deployment, root + `/api/health` smoke, remote D1 history listing, and Owner iPhone verification — not run. No Cloudflare write or remote migration was attempted.
 
 ## Current stop / resume point
 
-Preserve these local source edits without reset, discard, or source push. Wait for the GPP-owned INT-MERGE-01 main integration handover and exact gates recorded in D22.50. Then follow INT-UX-STAGING-01: U1 synchronized local checkpoint and CI-only fence; U2 combined first exact-SHA CI including R6; U3 Shared Staging only after actual AI lock, ledger/resource, and acceptance-window gates. No UX3 Production deploy, no W1/W5 work, no Owner device PASS claim. Manager independent review remains pending.
+Preserve all source, Main-sync, workflow, guard, and test changes. Next: commit the complete R6 + Shared-Staging delivery under the task ID, push to `origin/ux3`, verify exact-SHA CI and its Staging job, then record the actual Worker version and smoke result here. Never deploy UX3 to Production or apply a remote D1 migration. No local Browser/device run or Owner iPhone PASS claim. After successful deployment, stop for Manager review.
