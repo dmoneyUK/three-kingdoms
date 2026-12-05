@@ -17,7 +17,7 @@ env:
   NEXT_PUBLIC_BUILD_SHA: ${{ github.sha }}
   WRANGLER_SEND_METRICS: "false"
 
-# UX3 validation followed by the Owner-authorized existing Shared Staging target.
+# CI-only transition fence. Shared Staging stays disabled until the integrated-main gate.
 jobs:
   staging-config:
     if: github.event_name == 'push' && github.ref == 'refs/heads/ux3'
@@ -140,7 +140,7 @@ jobs:
       - run: npm run test:browser:smoke
 
   deploy-staging:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/ux3'
+    if: ${{ false }}
     name: Deploy UX3 to Shared Staging
     needs: [staging-config, lint-fast, api, browser-smoke]
     runs-on: ubuntu-latest

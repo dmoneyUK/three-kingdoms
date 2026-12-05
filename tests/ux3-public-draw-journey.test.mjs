@@ -397,7 +397,7 @@ function mountedDrawDom(candidate, options = {}) {
     };
     return node;
   };
-  const portrait = element("opponent-hero-portrait", {}, fromLocal({ left: 187, top: 48, right: 213, bottom: 78 }));
+  const portrait = element("opponent-hero-portrait", {}, fromLocal({ left: 187, top: 36, right: 213, bottom: 66 }));
   const anchor = element("opponent-player-card", { playerAnchor: candidate.recipientId },
     fromLocal({ left: 130, top: 30, right: 270, bottom: 100 }), [portrait]);
   const h4 = element("public-interaction-event-announcement", { publicH4EventId: candidate.eventId },
@@ -407,7 +407,9 @@ function mountedDrawDom(candidate, options = {}) {
     ? element("public-activity-chip", { publicActivityChip: "true" }, fromLocal(options.activityChip)) : null;
   if (activityChip) activityChip.style.zIndex = "35";
   const blockers = (options.blockers ?? []).map((bounds) => element("player-square", {}, bounds));
-  const otherSeats = (options.otherSeats ?? []).map((bounds) => element("opponent-player-card", {}, bounds));
+  const otherSeats = (options.otherSeats ?? []).map((bounds, index) => element(
+    "opponent-player-card", { playerAnchor: `other-seat-${index}` }, bounds,
+  ));
   const playerBoard = element("player-board", { playerCount: "4" }, fromLocal({ left: 0, top: 0, right: 400, bottom: 120 }));
   const consoleGuidance = element("console-guidance", {}, fromLocal({ left: 80, top: 620, right: 320, bottom: 660 }));
   const dock = element("local-player-dock", {}, fromLocal({ left: 0, top: 555, right: 400, bottom: 700 }));
@@ -473,7 +475,7 @@ function mountedDrawDom(candidate, options = {}) {
     addEventListener() {}, removeEventListener() {},
   };
   return { table, rootElement, activePhysical, stationaryRect, coordinates, mockWindow, mockDocument, eventListeners,
-    portrait, h4, activityChip, blockers, otherSeats, consoleGuidance, dock, fromLocal,
+    portrait, seat, h4, activityChip, blockers, otherSeats, consoleGuidance, dock, fromLocal,
     setRootRect: (nextRect) => { rootRect = nextRect; } };
 }
 
@@ -551,8 +553,8 @@ test("mounted view renders anonymous backs, converts scaled geometry and removes
     await timer(800);
     journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
     assert.equal(journey.props["data-public-draw-journey-phase"], "move");
-    assert.match(journey.props.style.transform, /scale\(0\.4642857142857143\)/);
-    assert.match(journey.props.style.transform, /translate3d\(15px, -176\.5px, 0\)/);
+    assert.match(journey.props.style.transform, /scale\(1\)/);
+    assert.match(journey.props.style.transform, /translate3d\(15px, -174\.5px, 0\)/);
     await timer(380);
     assert.equal(rootNode.root.findAllByProps({ "data-public-draw-journey-event-id": candidate.eventId }).length, 0);
     assert.equal(cleared.length, 1);
@@ -583,7 +585,7 @@ test("mounted view renders anonymous backs, converts scaled geometry and removes
   }
 });
 
-test("mounted production lane keeps exact local footprints and portrait endpoints across table scales", async () => {
+test("mounted production lane keeps exact local footprints and recipient-seat endpoints across table scales", async () => {
   for (const [scaleX, scaleY] of [[1, 1], [0.5, 0.5], [2, 2], [0.65, 1.35]]) {
     for (const amount of [1, 2, 3]) {
       const candidate = projection(drawFixture({ amount, eventId: `draw-${scaleX}-${scaleY}-${amount}` }));
@@ -623,13 +625,21 @@ test("mounted production lane keeps exact local footprints and portrait endpoint
         await timer(800);
         journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
         const target = publicStageRectToTableLocal({
+          left: dom.seat.getBoundingClientRect().left,
+          top: dom.seat.getBoundingClientRect().top,
+          right: dom.seat.getBoundingClientRect().right,
+          bottom: dom.seat.getBoundingClientRect().bottom,
+        }, dom.coordinates);
+        const portraitTarget = publicStageRectToTableLocal({
           left: dom.portrait.getBoundingClientRect().left,
           top: dom.portrait.getBoundingClientRect().top,
           right: dom.portrait.getBoundingClientRect().right,
           bottom: dom.portrait.getBoundingClientRect().bottom,
         }, dom.coordinates);
         const [, dxText, dyText] = journey.props.style.transform.match(/translate3d\(([-\d.]+)px, ([-\d.]+)px, 0\)/) ?? [];
-        assert.ok(target);
+        assert.ok(target && portraitTarget);
+        assert.ok(Math.abs((target.top + target.bottom - portraitTarget.top - portraitTarget.bottom) / 2) > 12,
+          "the mounted fixture distinguishes the recipient seat center from its portrait center");
         const localCenter = {
           x: (placement.tableLocalRect.left + placement.tableLocalRect.right) / 2,
           y: (placement.tableLocalRect.top + placement.tableLocalRect.bottom) / 2,
@@ -718,7 +728,7 @@ test("mounted view cancels for missing anchor, reduced motion, and an arriving f
   });
 });
 
-test("mounted view checks the painted move rect, permits only portrait arrival, and keeps H4/PAC foreground", async () => {
+test("mounted view checks the painted move rect, permits recipient-seat arrival, and keeps H4/PAC foreground", async () => {
   const candidate = projection(drawFixture({ kind: "draw-two", eventId: "moving-collision-draw" }));
   const movingBlocker = { left: 240, top: 345, right: 300, bottom: 405, width: 60, height: 60 };
   const interrupted = [];
@@ -739,6 +749,29 @@ test("mounted view checks the painted move rect, permits only portrait arrival, 
     assert.equal(rootNode.root.findAll((node) => node.props["data-public-draw-back"] === "true").length, 0,
       "the actual painted group intersecting a protected control cancels the move");
     assert.equal(interrupted.length, 1);
+    assert.equal(frames.size, 0);
+    assert.equal(timers.size, 0);
+    await act(async () => { rootNode.unmount(); });
+  });
+
+  const otherSeatOverlap = [];
+  await withMountedView(candidate, {
+    otherSeats: [{ left: 240, top: 345, right: 300, bottom: 405, width: 60, height: 60 }],
+  }, async ({ PublicDrawJourneyView, dom, frame, timer, frames, timers }) => {
+    let rootNode;
+    await act(async () => {
+      rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, {
+        candidate, onCancel: (value) => otherSeatOverlap.push(value), coordinateSpace: dom.coordinates,
+        stationaryRectForTest: ({ candidate: active }) => dom.stationaryRect(active),
+      }), { createNodeMock: () => dom.rootElement });
+    });
+    await frame(); await frame();
+    await timer(800);
+    dom.setRootRect({ left: 250, top: 350, right: 294, bottom: 389, width: 44, height: 39 });
+    await frame();
+    assert.equal(rootNode.root.findAll((node) => node.props["data-public-draw-back"] === "true").length, 0,
+      "moving backs remain blocked by a non-recipient opponent seat");
+    assert.equal(otherSeatOverlap.length, 1);
     assert.equal(frames.size, 0);
     assert.equal(timers.size, 0);
     await act(async () => { rootNode.unmount(); });
@@ -772,7 +805,7 @@ test("mounted view checks the painted move rect, permits only portrait arrival, 
     });
     await frame(); await frame();
     await timer(800);
-    const target = dom.portrait.getBoundingClientRect();
+    const target = dom.seat.getBoundingClientRect();
     const centerX = (target.left + target.right) / 2;
     const centerY = (target.top + target.bottom) / 2;
     dom.setRootRect({ left: centerX - 13, top: centerY - 9, right: centerX + 13, bottom: centerY + 9,
@@ -780,7 +813,7 @@ test("mounted view checks the painted move rect, permits only portrait arrival, 
     await frame();
     const journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
     assert.equal(journey.props["data-public-draw-journey-phase"], "move");
-    assert.equal(arrived.length, 0, "the intended target portrait is the sole recipient-seat exception");
+    assert.equal(arrived.length, 0, "the actual move may safely enter the recipient seat");
     await timer(380);
     assert.equal(arrived.length, 1);
     assert.equal(timers.size, 0);
@@ -878,9 +911,9 @@ test("equivalent coordinate updates do not restart or cancel an in-flight reveal
   });
 });
 
-test("DOM-only H4, portrait, foreground, and Details interruptions cancel during reveal and move", async () => {
+test("DOM-only H4, recipient-seat, foreground, and Details interruptions cancel during reveal and move", async () => {
   const candidate = projection(drawFixture({ eventId: "dom-interruption-draw" }));
-  for (const interruptedNode of ["h4", "portrait", "foreground", "details"]) {
+  for (const interruptedNode of ["h4", "seat", "foreground", "details"]) {
     for (const phase of ["reveal", "move"]) {
       const options = { scaleX: 1, scaleY: 1 };
       const cleared = [];
@@ -899,7 +932,7 @@ test("DOM-only H4, portrait, foreground, and Details interruptions cancel during
             .props["data-public-draw-journey-phase"], "move");
         }
         if (interruptedNode === "h4") dom.h4.isConnected = false;
-        if (interruptedNode === "portrait") dom.portrait.isConnected = false;
+        if (interruptedNode === "seat") dom.seat.isConnected = false;
         if (interruptedNode === "foreground") dom.activePhysical.push({ isConnected: true,
           getBoundingClientRect: () => ({ left: 400, top: 400, right: 500, bottom: 500, width: 100, height: 100 }) });
         if (interruptedNode === "details") options.details = true;

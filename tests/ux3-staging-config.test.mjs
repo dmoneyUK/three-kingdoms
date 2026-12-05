@@ -183,10 +183,11 @@ for (const key of ["wasm_modules", "text_blobs", "data_blobs"]) {
   });
 }
 
-test("the R6 workflow deploys only the shared Staging target after all CI jobs", () => {
+test("the pre-integration CI-only fence keeps Shared Staging disabled after validation", () => {
   const deployJob = UX3_WORKFLOW.split("  deploy-staging:")[1];
   assert.ok(deployJob, "workflow has a dedicated Staging deployment job");
-  assert.match(deployJob, /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/ux3'/);
+  assert.match(deployJob, /^\s+if: \$\{\{ false \}\}$/m,
+    "the pre-integration exact-SHA run must not activate a shared Worker deployment");
   assert.match(deployJob, /needs: \[staging-config, lint-fast, api, browser-smoke\]/);
   assert.match(deployJob, /group: wtk-shared-staging-deploy/);
   assert.match(deployJob, /cancel-in-progress: false/);

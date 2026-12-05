@@ -120,9 +120,9 @@ function drawJourneyGeometry(
   const anchors = [...table.querySelectorAll<HTMLElement>("[data-player-anchor]")]
     .filter((element) => element.dataset.playerAnchor === candidate.recipientId);
   if (anchors.length !== 1 || !anchors[0].classList.contains("opponent-player-card")) return null;
-  const portraits = [...anchors[0].querySelectorAll<HTMLElement>(".opponent-hero-portrait")];
-  if (portraits.length !== 1 || !visibleElement(portraits[0])) return null;
-  const targetClientRect = rectOf(portraits[0]);
+  const recipientAnchor = anchors[0];
+  if (!visibleElement(recipientAnchor)) return null;
+  const targetClientRect = rectOf(recipientAnchor);
   const targetLocalRect = publicStageRectToTableLocal(targetClientRect, coordinates);
   if (!validRect(targetLocalRect)) return null;
 
@@ -152,7 +152,6 @@ function drawJourneyGeometry(
   const activityChips = [...table.querySelectorAll<HTMLElement>("[data-public-activity-chip='true']")]
     .filter(visibleElement);
   if (activityChips.length > 1 || activityChips.some((element) => overlaps(stationaryClientRect, rectOf(element)))) return null;
-  const recipientAnchor = anchors[0];
   const protectedElements = [...table.querySelectorAll<HTMLElement>(PROTECTED_STAGE_SELECTOR)]
     .filter((element) => element !== h4 && !activityChips.includes(element) && visibleElement(element));
   if (protectedElements.some((element) => overlaps(stationaryClientRect, rectOf(element)))) return null;

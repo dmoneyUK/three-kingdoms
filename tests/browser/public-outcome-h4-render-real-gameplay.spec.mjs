@@ -216,7 +216,8 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
           "[data-public-card-journey-card-id], [data-hand-card-id], [data-equipment-id], [data-physical-card-id]",
         )),
         rect: roundedRect(journey),
-        targetRect: portraits.length === 1 ? roundedRect(portraits[0]) : null,
+        targetRect: anchors.length === 1 ? roundedRect(anchors[0]) : null,
+        portraitRect: portraits.length === 1 ? roundedRect(portraits[0]) : null,
         h4Rect: roundedRect(table?.querySelector(`[data-public-h4-event-id="${CSS.escape(lastEventId ?? "")}"]`)),
         protectedRects,
         anchorCount: anchors.length,
@@ -339,7 +340,7 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
   const movementEvidence = moveSamples.slice(-24).map((sample) => ({
     rect: sample.rect, targetRect: sample.targetRect, protectedRects: sample.protectedRects, tableScale: sample.tableScale,
   }));
-  expect(delta, `the anonymous group lands on the measured recipient portrait; first-divergence geometry=${JSON.stringify({ delta, movementEvidence })}`)
+  expect(delta, `the anonymous group lands on the measured recipient seat; first-divergence geometry=${JSON.stringify({ delta, movementEvidence })}`)
     .toBeLessThan(12);
   expect(right - left).toBeLessThanOrEqual(targetRight - targetLeft + 1);
   expect(bottom - top).toBeLessThanOrEqual(targetBottom - targetTop + 1);
