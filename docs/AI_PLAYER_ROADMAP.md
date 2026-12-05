@@ -1,6 +1,6 @@
 # WTK AI Player — Durable product roadmap and progression ledger
 
-Branch: feature/smart-bot-player. Roadmap revision R1, 2026-12-04. Manager-owned; Owner controls product direction and material scope.
+Branch: feature/smart-bot-player. Roadmap revision R2, 2026-12-05. Manager-owned; Owner controls product direction and material scope.
 
 **Authority:** this is the durable sequencing and progress authority for AI Player, not an executable task queue, task design, or permission grant. Owner direction and safety/architecture gates prevail. Only docs/AI_PLAYER_DESIGN.md releases concrete executable units. AI_PLAYER_HANDOVER.md is Agent-owned factual evidence. Mandatory startup and review procedures are in docs/AI_PLAYER_PLANNER_REVIEWER_GUIDE.md and docs/AI_PLAYER_AGENT_WORKFLOW.md. The roadmap survives sessions, task completion and design compaction; never delete it as stale task content. Original D89 plan is preserved at [immutable 75fe7679](https://github.com/dmoneyUK/three-kingdoms/blob/75fe7679a522f868aabf0fae4d368a3af0b0f17b/docs/AI_PLAYER_DESIGN.md).
 
@@ -16,12 +16,12 @@ Branch: feature/smart-bot-player. Roadmap revision R1, 2026-12-04. Manager-owned
 
 ## 2. Hero coverage and staged releases
 
-Baseline 0ea3bc58c5021ea734e1be441e93841e485d395a, actual CI 47445242223 and Manager D88 review: 30 Standard Heroes/46 printed skills; 15 current safe offer IDs, Huang Yueying scoped engineering PASS; Lu Xun active, not yet admitted. D87 full roster crosswalk remains the inventory. The 14 older pool members also need explicit remaining skill proof, not merely pool membership. Planned cumulative pool sizes below assume all prior missing Heroes pass, not guaranteed dates or acceptance. Each release tests existing Human/Bot canonical legality, live local Worker/D1/DO/Queue, actor-private choices/continuations, optional and mandatory rules, physical conservation, stale/replay and human wait, then adds only proved missing Heroes and updates current membership regression. Existing safe IDs stay unless a concrete safety defect warrants explicit Manager containment. One normal isolated Staging smoke per material submission, exact-SHA CI, close safely; D83 fixed roster unchanged. Seeded local functional fixtures are not full-match or performance runs.
+Baseline cbd025c3543439a2b70d2c9028561412ce08ac9b, actual CI 47453613672 and Manager D90 review: 30 Standard Heroes/46 printed skills; 16 current safe offer IDs, Huang Yueying and Lu Xun scoped engineering PASS. D87 full roster crosswalk remains the inventory. The 14 older pool members also need explicit remaining skill proof, not merely pool membership. Planned cumulative pool sizes below assume all prior missing Heroes pass, not guaranteed dates or acceptance. Each release tests existing Human/Bot canonical legality, live local Worker/D1/DO/Queue, actor-private choices/continuations, optional and mandatory rules, physical conservation, stale/replay and human wait, then adds only proved missing Heroes and updates current membership regression. Existing safe IDs stay unless a concrete safety defect warrants explicit Manager containment. One normal isolated Staging smoke per material submission, exact-SHA CI, close safely; D83 fixed roster unchanged. Seeded local functional fixtures are not full-match or performance runs.
 
 | Order / existing PLAY-06B sub-scope | Heroes (skill mechanisms) | Key proof / projected offer pool |
 | --- | --- | --- |
-| H0 done / current | Huang Yueying: Cultivation/Wizardry; Lu Xun: Modesty/Second Wind | HY PASS; LX01–04 active. On LX PASS 16/30. |
-| S1 strategy checkpoint | AIP-STRAT-01A independent review/remainder | Immediately after LX, before H1; see strategy plan. |
+| H0 — ENGINEERING_PASS | Huang Yueying: Cultivation/Wizardry; Lu Xun: Modesty/Second Wind | HY and LX01–04 PASS, 16/30. |
+| S1 strategy checkpoint — ACTIVE | AIP-STRAT-01A D90 public tactical priority | Existing fairness verified; tactical score missing, authorized ST01–ST04, before H1. |
 | H1 simple turn triggers | Xu Zhu (Bared Bodied), Lv Meng (Composure), Zhou Yu (Heroic, Sowing Distrust) | Draw/skip discard modifiers, normal/decline controls, Zhou Yu ordered suit/card owner and mandatory continuation. If latter complex, split out; 19/30. |
 | H2 judgement and cards | Zhen Ji (Empress Dowager, Godess of Luo River), Sima Yi (Retaliation, Necromancy) | Converted Dodge, repeated judgement success/stop, exact own card replacement, opaque target card obtain; 21/30. |
 | H3 active cost/target | Zhang Liao (Assault), Sun Quan (Equilibrium, Deliverance), Lady Gan (Divine Wisdom, Prudence) | Draw replacement not duplicate draw, once-per-play exact cost/replacement, Lord-specific Peach bonus, hand-count/HP recovery, recipient choices and 1/2 draws; 24/30. |
@@ -55,8 +55,8 @@ Status vocabulary: PLANNED (not executable), ACTIVE (linked authorized unit), EN
 | Milestone | Current state | Evidence / remaining / next checkpoint |
 | --- | --- | --- |
 | H0 / HY | ENGINEERING_PASS | 0ea3bc58c5021ea734e1be441e93841e485d395a; [CI 47445242223](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47445242223); D88 review. 15 safe pool IDs; random Huang offer proof uses permitted membership fallback. |
-| H0 / LX | ACTIVE — D88 / PLAY-06B LX01–LX04 | Authorized contract [D88](AI_PLAYER_DESIGN.md); latest Handover still HY PENDING_REVIEW at roadmap creation. No LX delivery verified. On LX engineering PASS, S1 must be considered next. |
-| S1 | PLANNED — next checkpoint | Reconcile existing STRAT-01A and actual missing tactical choice evidence before new implementation. |
+| H0 / LX | ENGINEERING_PASS | cbd025c3543439a2b70d2c9028561412ce08ac9b; [CI 47453613672](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47453613672); D90 independent review, LX9/9, runtime90/90, single Hosted and closure verified. 16 safe pool IDs, membership fallback, Owner acceptance distinct. |
+| S1 | ACTIVE — D90 / AIP-STRAT-01A ST01–ST04 | [Executable contract D90](AI_PLAYER_DESIGN.md): existing pressure/tie/role safety verified, missing public tactical rank ahead of pressure within comparable choices. On independent PASS next H1. Original PM/Owner match acceptance remains separately gated. |
 | H1, H2, H3 | PLANNED | Sequence after S1, respective Hero skill groups in §2. |
 | S2 | PLANNED | After H1–H3; offline reconciliation plus bounded action-value design/authority as §3. |
 | H4, H5, H6 | PLANNED | Sequence to remaining safe pool admissions. |
@@ -65,11 +65,13 @@ Status vocabulary: PLANNED (not executable), ACTIVE (linked authorized unit), EN
 | H9 | PLANNED | Consolidated Standard functionality and PLAY-07/Track G/device gate. |
 | S4 | PLANNED / GATED | Only after required final gameplay acceptance; mock-only original contract; live model separate. |
 
-Current executable pointer: D88 / AIP-PLAY-06B Lu Xun. Next planned checkpoint: S1, after independent LX review. No current change to Agent execution scope.
+Current executable pointer: D90 / AIP-STRAT-01A S1 ST01–ST04. Next planned checkpoint: H1 after independent S1 review; H1 not yet released. No deviation.
 
 ## 5. Decision and deviation log
 
 - 2026-12-04 — Owner asks all Standard Heroes be planned and strategy timing clarified; D89 introduces interleaved groups, S1 immediately after Lu Xun. D88 remains current authority.
 - 2026-12-04 — Owner asks durable adherence across future Manager and Agent sessions; move D89 sequence to this standalone roadmap, make startup/review/dispatch linkage mandatory. No new material task or approval. No deviation from D89 sequence.
+
+- 2026-12-05 — LX engineering PASS and actual CI/closure verified at cbd025c; S1 missing tactical rank identified from source and released in D90, H1 next after S1 review. No change to ordered sequence or broader authority.
 
 Maintain concise ledger entries, not transcripts. Keep accepted evidence by immutable commit/CI links; archive old milestone details if necessary without removing unresolved work or future checkpoints.
