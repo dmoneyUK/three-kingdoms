@@ -2,39 +2,24 @@
 
 Branch: `feature/smart-bot-player`
 
-Design reviewed: **AIP-D89** (`7e0ad3fd60c26133bf98fc0cea72601af55edbff`); D89 is planning-only and leaves D88 as the sole executable unit.
+Latest design reviewed: **AIP-D91** (`751b2921611ab33a700dd2a03648091cab3b4021`).
 
-Current unit: **AIP-PLAY-06B — Lu Xun, LX01–LX04** — **IN_PROGRESS**.
+Status: **PENDING_REVIEW** — D91 B1 / AIP-STRAT-01A, Roadmap S1 (D90 ST01–ST04).
 
-## Authority and prior delivery
+| Unit | Source / focused evidence | Exact CI and Staging | AUTO-9 round | Review boundary |
+| --- | --- | --- | --- | --- |
+| B1 / S1 | `0f574054adcca39b280868873214ac5f16e0efc5`; pure policy 11/11, genuine local Worker/D1/DO/Queue ST01–ST02 3/3, existing role API regressions 6/6; targeted ESLint, `git diff --check`, default build passed. | [Actions #47478804973](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47478804973), exact SHA; Lint/Fast 1152/1152, API 579 pass / 2 skipped / 0 fail, Browser 2/2, isolated Staging success, Production `deploy` skipped. Worker version `56ea0090-acef-4614-b424-6efb14b0624b`, source SHA matched. One Hosted room `528d8d98-7783-41ec-b06b-7e7737d7f4ff`: 81.6s, 15 observed revisions, epoch 1→2, 5 successor revisions, private isolation true; closed HTTP 200, runtime idle, pending/claimed Work 0, Lease inactive, alarm cleared. No D1 migration applied/pending. | Round 1: initial 1/1; repairs 0/4. | Awaiting independent Manager review. H1/B2 was not started under the current explicit task boundary; no acceptance is claimed. |
 
-D88 authorizes functional AIP-PLAY progression independently of PERF-01 and historical LOG/OBS/RSP monitoring acceptance. Those issues remain open for separate tracks. Canonical legality, privacy, replay/fencing, isolated Staging, Production prohibition, full-match/device gates and Owner final acceptance remain binding. D89 adds no broader execution permission or task change.
+## Implemented scope
 
-Huang Yueying HY01–HY03 is complete and independently reviewed **engineering PASS**. Source `0ea3bc58c5021ea734e1be441e93841e485d395a`, Actions #47445242223, isolated Staging deployment and room closure are recorded in the prior Handover commit `d176bb844d9688dfd6efb660b2ab4b5b42c95e62` and D88. Preserve this evidence; do not rerun or reimplement HY.
+- Added public tactical priority only inside existing comparable hostile-target groups: vulnerable 1-HP targets for Attack/Duel, and equipped weapon threat for Dismantle/Steal. ROLE-01 remains first; equal scores retain pressure and stable tie ordering. Missing or malformed public facts neutralize the entire bucket.
+- Facts are typed and derived from already-loaded living players; there are no extra database reads or viewer DTO fields. Effective Attack kind covers converted Attack, Serpent Spear and Borrowed Sword victim choice. Canonical legal candidates/execution, forced responses, privacy, physical-card conservation and runtime fences remain unchanged.
+- Changed only `ai/role-target-policy.ts`, `ai/target-pressure.ts`, existing wiring in `app/api/rooms/route.ts`, focused regressions, and this Handover. No Roadmap, rules, UI, schema, scheduler, model, Hero pool, UX3 or performance changes.
+- Lu Xun remains the independently reviewed D90 engineering PASS (`cbd025c3543439a2b70d2c9028561412ce08ac9b`, Actions #47453613672); not reimplemented.
 
-## LX progress
+## Evidence details and limits
 
-- Latest `origin/feature/smart-bot-player` was fetched and safely fast-forwarded from `75fe7679` to `7e0ad3fd`; new D89 content is planning-only. Unrelated main-checkout work remains untouched.
-- Implemented LX01–LX03 genuine Bot runtime scenarios in `tests/api/bot-card-scenarios.test.mjs`; targeted local run passed **8/8** (LX01 blocked Steal/Overindulgence, equivalent legal target, Huang Wizardry boundary, legal Attack/Dismantle; LX02 single-Dodge Second Wind plus two-card negative; LX03 Negation/Dismantle continuation plus empty-hand negative). The physical-card assertion helper now includes cards held by canonical Pending. The resumed turn correctly remains `play-struck` after its Attack was used.
-- Only after those cases passed, added `lu-xun` to the existing safe offer pool and updated the LX04 pool membership and dependent selection assertions in the three D88-permitted test files. LX04 source/membership regression passed **1/1**. This uses D87's permitted source/membership fallback plus existing mixed-selection assertions; random Lu Xun assignment is not forced. The fixed D83 Hosted roster is unchanged.
-- Targeted ESLint on the route and three affected test files, three `node --check` commands, and `git diff --check` all passed.
-- No runtime rule/skill/adapter changes, deployment, CI run, or Staging activation. No benchmark or full-game test run.
-
-## Current scope and order
-
-Implement only D88 LX01–LX04 using the existing canonical skills, Worker/D1/DO/Queue runtime, and test fixtures:
-
-- LX01: genuine Bot target legality for Steal and Overindulgence against Lu Xun; prove allowed other-target controls and allowed Attack/Dismantle against Lu Xun; include Wizardry not bypassing Modesty.
-- LX02: genuine Bot Attack against Lu Xun's single Dodge; verify private Second Wind, one new Work revision, exact draw/continuation/replay safety and a two-card no-trigger control.
-- LX03: genuine Bot target-card Dismantle against Lu Xun's last hand card through legitimate Negation/pass and Second Wind continuation; verify exact zones, no duplicate replay and no phantom trigger on empty hand. A Bot must wait for any human action.
-- LX04: only after LX01–LX03 pass, add `lu-xun` to the safe Bot offer pool; preserve the 15 prior entries including Huang Yueying, unique/disjoint offers, and the fixed D83 Hosted roster.
-
-Allowed code/test changes are limited to `tests/api/bot-card-scenarios.test.mjs`, the existing safe-pool assertions in `tests/api/bot-scheduler.test.mjs` and `tests/api/free-budget-runtime-benchmark.test.mjs` (membership only), and the single `BOT_DEMO_SAFE_GENERAL_IDS` addition/comment in `app/api/rooms/route.ts` after LX01–LX03 pass. A narrowly necessary Bot-only adapter change in the existing route or `ai/trigger-selection.ts` is allowed only if a concrete focused test proves missing handling of canonical authority. Do not change shared rules/skills, hand-loss semantics, schema, UI, scheduler, lease, pacing, other Heroes or D83 roster.
-
-Execution order: focused LX01–LX03 positive/negative runtime proof; minimum safe-pool product delta; relevant regression assertions; targeted lint and diff check; one material source commit/push; exact-SHA full Lint/Fast/API/Browser CI; one bounded normal-paced isolated Staging smoke and exact room closure. No extra performance/monitoring, UX3 sync, full match, live model or Production activity.
-
-## Starting checkpoint and budget
-
-- Current implementation base: `7e0ad3fd60c26133bf98fc0cea72601af55edbff`.
-- LX submission round: initial material submission `0/1`; repairs `0/4`. Do not reset. No LX commit/push, CI, or Staging activation yet.
-- AIP-PERF-01 CPU/resource evidence remains **UNVERIFIED**; historical LOG-02/OBS-02/RSP-01 evidence remains open for independent work. Finish this unit at **PENDING_REVIEW** for Manager and do not self-accept or start another Hero.
+- Pure tests retain 120-seed seat/controller rotation and add vulnerability, multi-target, equal-score fallback, weapon-range, unknown-fact, ROLE-01 and hidden-identity invariance cases.
+- Genuine local Queue scenarios prove converted Attack chooses the 1-HP target despite higher pressure; Dismantle and Steal prefer public weapon threat; Borrowed Sword chooses a vulnerable legal victim while forced holder response remains canonical. They check target-card progression, physical conservation, privacy, pressure-marker behavior and replay.
+- Hosted evidence is the one normal bounded smoke for this material SHA; no second smoke, performance benchmark, full match or phone acceptance was run. Smoke artifact: `15914539267`.
+- Current explicit task boundary requires stopping at S1/PENDING_REVIEW and not starting H1. D91 otherwise orders B2/H1 after B1 is green; no H1 implementation is included here.

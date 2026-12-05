@@ -16,7 +16,7 @@ import { canRespondWithNegation, getAttackCardProvider, getPlayPhaseActions, typ
 import { responseDecisionFor, resolveResponseDecision } from "../../../game/response-decision";
 import { buildPlayCandidates } from "../../../ai/play-candidates";
 import { assessRoleAction, filterAndRankRoleActions, type RoleActionIntent, type RolePolicyContext } from "../../../ai/role-target-policy";
-import { recentTargetPressure, type TargetPressureRecord } from "../../../ai/target-pressure";
+import { recentTargetPressure, type PublicTargetFacts, type TargetPressureRecord, type TargetRanking, type TacticalTargetClass } from "../../../ai/target-pressure";
 import { buildBotObservation, type BotChoiceKind } from "../../../ai/bot-observation";
 import { chooseExact, openBotDecision, policyForBotDispatch, selectBotChoice, type BotDecisionPlan } from "../../../ai/decision-router";
 import { botTriggerChoices } from "../../../ai/trigger-selection";
@@ -10315,7 +10315,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     sessionPlayers = authenticated.results ?? [];
   }
   let allPlayers = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-  let allRoomPlayers = allPlayers.results ?? [];
+  let allRoomPlayers: PlayerRow[] = allPlayers.results ?? [];
   if (internalBot) {
     const bot = allRoomPlayers.find((player) => player.id === internalBot.botId && player.controller_type === "bot" && player.is_test_player === 0);
     if (!bot) return json({ error: "The internal bot actor is no longer a bot in this room." }, 403);
@@ -10662,13 +10662,28 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       publicLordId: allRoomPlayers.find((player) => player.role === "Lord" && player.alive)?.id ?? null,
       livingPlayerIds: allRoomPlayers.filter((player) => player.alive).map(({ id }) => id),
     };
-    let targeting: { seed: string; recentPressure: ReadonlyMap<string, number> } | undefined;
+    let targeting: TargetRanking | undefined;
+    const tacticalClassForEffectiveKind = (effectiveKind: string): TacticalTargetClass | undefined => {
+      if (effectiveKind === "Attack" || effectiveKind === "Duel") return "damage";
+      if (effectiveKind === "Dismantle" || effectiveKind === "Steal") return "card_removal";
+      return undefined;
+    };
     const rankRoleActions = <T,>(entries: readonly { value: T; intent: RoleActionIntent }[]) => {
       if (!targeting && entries.some(({ intent }) => intent.disposition === "hostile" && (!intent.forced || intent.targetDiscretion))) {
         // The action revision contains a fingerprint of private hands. Seed
         // the tie from match, actor and public turn context instead.
+        const publicTargetFacts = new Map<string, PublicTargetFacts>();
+        for (const player of allRoomPlayers) {
+          if (!player.alive) continue;
+          const weapon = weaponCard(player);
+          const weaponRange = weapon ? cardDefinition(weapon.kind).attackRange ?? 1 : null;
+          if (Number.isSafeInteger(player.hp) && Number(player.hp) > 0
+            && (weaponRange === null || Number.isSafeInteger(weaponRange) && weaponRange > 0)) {
+            publicTargetFacts.set(player.id, { hp: Number(player.hp), weaponRange });
+          }
+        }
         targeting = { seed: JSON.stringify([room.id, actor.id, room.turn_epoch, room.phase, pendingForController?.kind]),
-          recentPressure: recentTargetPressure(room.log_json, room.turn_epoch) };
+          recentPressure: recentTargetPressure(room.log_json, room.turn_epoch), publicTargetFacts };
       }
       return filterAndRankRoleActions(rolePolicyContext, entries, targeting);
     };
@@ -10756,7 +10771,8 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         : action === "respond" && responseDecision?.requirement === "attack" ? "Attack:forced"
         : action === "choose_borrowed_sword_target" ? "Attack:borrowed_sword"
         : action;
-      if (action === "serpent_spear_attack") return { disposition: "hostile", targetIds: fieldTargets, comparisonKey };
+      if (action === "serpent_spear_attack") return { disposition: "hostile", targetIds: fieldTargets, comparisonKey,
+        tacticalTargetClass: "damage" };
       if (action === "play_card") {
         const card = ownHand.find(({ id }) => id === fields.cardId);
         if (!card) return { disposition: "unknown", targetIds: fieldTargets, comparisonKey };
@@ -10764,14 +10780,19 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         const definition = cardDefinition(effectiveKind);
         if (effectiveKind === "Lightning") return { disposition: "delayed_harm", mayAffectLord: true, comparisonKey };
         if (definition.target === "all-opponents") return { disposition: "global_harm", mayAffectLord: true, comparisonKey };
-        if (definition.target === "opponent") return { disposition: "hostile", targetIds: fieldTargets, comparisonKey };
+        if (definition.target === "opponent") {
+          const tacticalTargetClass = tacticalClassForEffectiveKind(effectiveKind);
+          return { disposition: "hostile", targetIds: fieldTargets, comparisonKey,
+            ...(tacticalTargetClass ? { tacticalTargetClass } : {}) };
+        }
         if (definition.target === "self") return { disposition: "helpful", comparisonKey };
         return { disposition: "neutral", targetIds: fieldTargets, comparisonKey };
       }
       if (action === "choose_target_card" && pendingForController?.kind === "target_card") {
         return { disposition: "hostile", targetIds: [pendingForController.targetId], forced: true, comparisonKey };
       }
-      if (action === "choose_borrowed_sword_target") return { disposition: "hostile", targetIds: fieldTargets, forced: true, targetDiscretion: true, comparisonKey };
+      if (action === "choose_borrowed_sword_target") return { disposition: "hostile", targetIds: fieldTargets, forced: true,
+        targetDiscretion: true, comparisonKey, tacticalTargetClass: "damage" };
       if (action === "respond" && responseDecision?.requirement === "attack") {
         const continuation = policyPending?.kind === "response" ? policyPending.continuation : null;
         const forcedTargetId = continuation?.kind === "duel" ? continuation.opponentId

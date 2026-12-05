@@ -1,9 +1,33 @@
 export type TargetPressureRecord = Readonly<{ turnEpoch: number; targetIds: readonly string[] }>;
 
+export type TacticalTargetClass = "damage" | "card_removal";
+export type PublicTargetFacts = Readonly<{ hp: number; weaponRange: number | null }>;
+
 export type TargetRanking = Readonly<{
   seed: string;
   recentPressure: ReadonlyMap<string, number>;
+  /** Public facts only. Missing or malformed facts disable tactical scoring for a comparable bucket. */
+  publicTargetFacts?: ReadonlyMap<string, PublicTargetFacts>;
 }>;
+
+/** Returns null when any public fact needed for this score is unavailable or invalid. */
+export function publicTacticalTargetScore(
+  targetIds: readonly string[],
+  tacticalClass: TacticalTargetClass,
+  factsByTarget: ReadonlyMap<string, PublicTargetFacts> | undefined,
+): number | null {
+  if (!factsByTarget || !targetIds.length) return null;
+  let score = 0;
+  for (const id of new Set(targetIds)) {
+    const facts = factsByTarget.get(id);
+    if (!facts || !Number.isSafeInteger(facts.hp) || facts.hp <= 0
+      || facts.weaponRange !== null && (!Number.isSafeInteger(facts.weaponRange) || facts.weaponRange <= 0)) return null;
+    if (tacticalClass === "damage") score += facts.hp === 1 ? 1 : 0;
+    else if (tacticalClass === "card_removal") score += facts.weaponRange === null ? 0 : facts.weaponRange >= 3 ? 2 : 1;
+    else return null;
+  }
+  return score;
+}
 
 /** Read only server-stamped voluntary plays from the retained log. */
 export function recentTargetPressure(logJson: string | null, turnEpoch: number): ReadonlyMap<string, number> {
