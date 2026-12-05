@@ -1,44 +1,41 @@
 # UX3 Coding Agent Handover
 
-**Status:** `UX3-DRAW-JOURNEY-01-R5` is blocked at the DrawTwo actor-proof contract. Exact-SHA CI failed only in Browser Smoke; D17 was skipped. No more source edits until Manager resolves the bounded proof-contract/scope conflict. STOP for Manager review. Do not restart another task or resume W1. Owner iPhone acceptance remains separate.
+**Status: `UX3-DRAW-JOURNEY-01-R6` locally preserved; hosted validation gated.** Current binding authority is D22.50 / AUTO-06, which supersedes D22.49's UX3 D17 Production deployment rule. No material source commit/push, exact-SHA hosted CI, Production deployment, Shared Staging deployment, or D1 migration was started. Preserve the local R6 source changes below. Do not publish them until the INT-UX-STAGING-01 U1/U2 predecessor gates are met and the workflow is CI-only.
 
-**Authority/baseline:** `docs/UX3_DESIGN.md` D22.46 R5, `docs/UX3_AGENT_WORKFLOW.md` AUTO-05, and `docs/UX3_DEBUGGING_SKILL.md` UX3-DEBUG-01. R5 source commit: `0b32dfef74edf66ff9bb46e0ea117ce5181ff9a8`; pushed to `origin/ux3`. Exact source-SHA workflow: [run 47452307971](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47452307971).
+## Baseline and gate
 
-## Delivered R5 changes
+- UX3 documentation tip: `fe9ccf22ab47d6e7709ec46a2fc84ddbeef13d04`; latest source ancestor remains the failed R5 source `0b32dfef74edf66ff9bb46e0ea117ce5181ff9a8`.
+- R5 exact-SHA CI: [run 47452307971](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47452307971), Browser 16/17; deploy skipped. Its real DrawTwo failure was first rejected by the separate root-actor requirement.
+- The live D22.50 gate is not satisfied: `origin/main` is `46a3f520d41305775d73f020b41b4bfd0429054e`, `INTEGRATION_PLAN.md` releases INT-MERGE-01, and no `INTEGRATION_HANDOVER.md` exists on main. No GPP-reviewed integrated main SHA, green main CI/migration/deploy/health, or drained old deployment evidence was present at inspection.
+- The existing ux3 workflow still deploys to Production after CI. D22.50 forbids a material push under that workflow and retires D17 for UX3. No CI or deployment claim is made for these local, uncommitted changes.
 
-The sole source commit updates only the authorized paths: draw view, draw projection, draw-only GameRoom admission, focused Fast tests, existing real-gameplay Browser cases, and this handover. It fixes the scaled stationary footprint, interrupted-attempt consumption and live geometry checks, and fail-closed DrawTwo proof comparisons. No gameplay/API/server, shared layout/provider, CSS, workflow, or dependency files changed.
+## R6 local changes preserved
 
-Local focused checks before push: draw Fast **23/23**, full-rule targeted ESLint **0 errors** (7 existing unrelated GameRoom hook warnings), Browser spec syntax and `git diff --check` passed. No local Browser/device run was performed.
+Only the four R6 draw paths plus the Owner-approved narrow GameRoom metadata pass-through were edited:
 
-## Exact-SHA CI evidence
+- `app/presentation/projection/public-draw-journey.ts`: attribute a real DrawTwo from its exact validated committed result bound to a unique preceding public DrawTwo root, order, and resolution; retain rejection of any present conflicting root evidence. Removed `validatedRootProvesActor` / `projectedRootProvesActor` and the duplicate symmetric identity equality.
+- `app/components/game/game-room.tsx`: preserve a present raw `actorId` value in the narrow Draw metadata, including malformed values, so the projection can fail closed. This one-path addition was explicitly approved by Owner after D22.49's required scope-correction request.
+- `app/presentation/journeys/public-draw-journey-view.tsx`: check the painted root rectangle on existing animation RAFs; keep the full recipient seat protected while stationary; during movement allow recipient-seat intersection only within its portrait. H4/PAC remain their existing foreground owners; 800/380ms timing and geometry lifetime are unchanged.
+- `tests/ux3-public-draw-journey.test.mjs`: production-shaped no-root-actor positive, missing-linked-proof and conflicting/malformed actor negatives, replaced-logic retirement assertion, moving blocker/portrait arrival/H4-PAC foreground cases, and stationary recipient-seat overlap negative.
+- `tests/browser/public-outcome-h4-render-real-gameplay.spec.mjs`: assert the real successful DrawTwo root is unique and precedes the result, and that the committed result carries the exact root, actor, resolution, order, and count. No mocked root actor.
 
-Run `47452307971`, head SHA `0b32dfef74edf66ff9bb46e0ea117ce5181ff9a8`, completed with failure:
+## UX3-DEBUG-02 diagnosis ledger
 
-| Job | Job ID | Result |
-| --- | ---: | --- |
-| UX3 staging config guard | `145456937946` | PASS, 52/52 |
-| Lint and fast tests | `145456937746` | PASS; both full-rule lint partitions, Build, Fast 1018/1018 |
-| API tests | `145456937823` | PASS, 397/397 |
-| Browser smoke | `145456937455` | FAIL, 16/17; real DrawTwo gain journey assertion failed on both attempts |
-| Deploy UX3 to shared Worker | `145460290732` | SKIPPED; no deployment occurred |
+| Case | First divergence and classification | Correction | Evidence / remaining |
+| --- | --- | --- | --- |
+| R5 real DrawTwo | `public-draw-journey.ts` required separate root actor proof. The actual route writes the DrawTwo root without `actorId` (`app/api/rooms/route.ts:11612`); its committed result binds authenticated actor and exact root (`:5155–5229`). Product/proof-contract mismatch. | Use the canonical linked committed outcome; no name or resolution-only inference. Preserve any present root actor/fact consistency. | Focused projection regression passes. Browser assertions are updated but have not run in hosted CI. |
+| Malformed present root actor | GameRoom previously discarded non-string `event.actorId` at the draw metadata ingress (`game-room.tsx:2466`) before projector validation. The unit projector already rejected `42`; ingress was the first divergence. | Owner-approved pass-through of any non-`undefined` value; projector fails closed against the linked actor. | Unit malformed-actor regression passes. No gameplay or API/server behavior changed. |
+| Move collision | `checkDuringJourney` rechecked stationary geometry instead of the actual painted moving root; recipient anchor was excluded in both phases. Product defect. | Test actual root rect each existing RAF; protect other controls/seats and full recipient seat, with portrait-only arrival exception. | Mounted collision, safe-arrival, stationary-seat, and H4/PAC foreground cases pass. Actual Browser capture remains NOT_REACHED. |
 
-First-divergence evidence from the failing DrawTwo case: the exact visible H4 existed, the table was visible (440×602), recipient portraits existed, no active physical journey was present, but there were no draw-journey markers or observer samples. Thus rendering geometry was not reached; this is a projection/admission failure, not evidence of a browser layout failure.
+## Local validation
 
-## UX3-DEBUG-01 root-cause analysis and decision needed
+- Focused Fast file: `node --import tsx --test tests/ux3-public-draw-journey.test.mjs` — **25/25 passed**.
+- Targeted full-rule ESLint on changed TS/TSX and test files — **0 errors**, 7 existing unrelated GameRoom hook warnings.
+- Browser spec `node --check` — passed.
+- `git diff --check` — passed.
+- No local Browser/device run, per standing restriction.
+- Exact-SHA CI, deployment, root + `/api/health` smoke, and Owner iPhone verification — not run. D22.50 blocks the former Production-capable push; exact integrated CI belongs to INT-UX-STAGING-01 U2, with the remote mutation gate only in U3.
 
-The test creates a real successful DrawTwo and verifies the server-persisted `CARD_DRAWN` outcome. In the production route, the DrawTwo root is appended at `app/api/rooms/route.ts:11612` via `addCardEvent(log, me.name, card)` with no `actorId` or root `publicFact`. `gameTimeline`/`timelineRecordFields` preserve the event fields and do not enrich an actor ID. The committed result at `app/api/rooms/route.ts:5220–5228` does carry the server-known actor and exact `rootEventId`/resolution binding.
+## Current stop / resume point
 
-At GameRoom ingress, `app/components/game/game-room.tsx:2447–2478` passes that root event and narrows only the existing public facts; it does not fabricate a root fact. `app/presentation/projection/public-draw-journey.ts:187–199` then correctly rejects this case under D22.46 because neither `root.actorId`, a raw validated root fact, nor a projected root fact exists. The H4 remains visible and truthful.
-
-**Classification:** the Browser assertion is testing an explicitly required successful DrawTwo journey. The production event contract lacks the root actor proof required by the new fail-closed projection. This is a real public-proof contract gap; no evidence supports weakening the test or inferring an actor from a display name or resolution ID.
-
-**Manager decision:** choose one bounded resolution before further R5 source work:
-
-1. Expand the R5 allowlist to the DrawTwo root event construction in `app/api/rooms/route.ts`, persist its already-known public `actorId`, and add a focused API regression; or
-2. Clarify that the exact validated committed result fact's actor plus its explicit `rootEventId` binding is sufficient proof of the root actor, and authorize the narrowly scoped projection/test change.
-
-Either option requires an explicit proof-contract decision because route/API files are excluded from current R5 scope and D22.46 rejects name/resolution inference. The three authorized evidence-driven correction commits remain unused. No further correction CI run was started.
-
-## Handoff
-
-Remote `origin/ux3` was fetched after CI and still points to source SHA `0b32dfef74edf66ff9bb46e0ea117ce5181ff9a8`. After Manager resolves the proof-contract/scope issue, continue only within the resulting explicit R5 boundary, then run full exact-SHA CI and existing D17 deployment if all jobs pass. Do not manually deploy, migrate D1, create resources, or start another task. W1 remains paused.
+Preserve these local source edits without reset, discard, or source push. Wait for the GPP-owned INT-MERGE-01 main integration handover and exact gates recorded in D22.50. Then follow INT-UX-STAGING-01: U1 synchronized local checkpoint and CI-only fence; U2 combined first exact-SHA CI including R6; U3 Shared Staging only after actual AI lock, ledger/resource, and acceptance-window gates. No UX3 Production deploy, no W1/W5 work, no Owner device PASS claim. Manager independent review remains pending.
