@@ -32,7 +32,8 @@
 | `npm run test:browser:smoke` | PASS，17/17 | 包含此前失败的 `ROOM-6P-GATE-01` Test Player 创建/开局流程 |
 | `npm run lint` | PASS，0 errors、32 warnings | 32 条 React Hook warnings；生成的 Playwright HTML 报告已移出工作目录后复核 |
 | 定向 Lobby test / ESLint | PASS，4/4；ESLint 0 errors | `tests/ai-ux3-integration.test.mjs` 与本次修改文件 |
-| `git diff --check` | PASS | 源码修复提交前检查通过 |
+| task-local `git diff --check` | PASS | 本次 Lobby 修复提交前检查通过 |
+| `git diff --check origin/main HEAD` | FAIL，仅继承的空白问题 | 新增分支内容中的 `docs/AI_PLAYER_DESIGN.md`、`docs/UX3_MANAGER_GUIDE.md` 尾随空格，以及 `scripts/verify-ai-staging-deployment.mjs`、`worker/staging-maintenance.mjs` 文件末空行；本 Agent 未改写这些分支文件 |
 | `node scripts/verify-shared-deploy-config.mjs --config dist/server/wrangler.json` | PASS | Main 默认 Production target 的离线配置检查 |
 | `node scripts/verify-ai-staging-config.mjs dist/server/wrangler.json` | PASS | API suite Staging build 生成的配置通过 AI Staging guard：Staging D1、Bot Queue/DO、Production D1 排除 |
 | `npm run db:generate` | PASS，无输出文件变化 | Drizzle 输出 `No schema changes, nothing to migrate`；但文件/journal 差异见下方未解决项 |
