@@ -23,6 +23,9 @@ test("only the AI feature push deploys Staging and Production keeps its original
   assert.match(staging, /rebuild-ai-staging-d1\.mjs --verify-canonical/);
   assert.match(staging, /node scripts\/run-ai-staging-hosted-smoke\.mjs/);
   assert.match(staging, /node scripts\/close-ai-staging-smoke-room\.mjs/);
+  const jobEnvironment = staging.slice(0, staging.indexOf("    steps:"));
+  assert.doesNotMatch(jobEnvironment, /runner\.temp/, "runner.temp is only available in step-level expressions");
+  assert.equal((staging.match(/STAGING_PRIVATE_ROOM_CONTEXT:\s+\$\{\{ runner\.temp \}\}\/ai-staging-room-context\.json/g) ?? []).length, 2);
   assert.doesNotMatch(staging, /d1 migrations apply three-kingdoms-db/);
   assert.match(workflow, /github\.ref == 'refs\/heads\/main' \|\| github\.ref == 'refs\/heads\/ux-v2'/);
   assert.match(workflow, /d1 migrations apply three-kingdoms-db --remote/);

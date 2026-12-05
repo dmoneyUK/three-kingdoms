@@ -113,7 +113,6 @@ jobs:
       STAGING_DEPLOY_TAG: aip-staging-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
       STAGING_EVIDENCE_DIR: .wrangler/ai-staging
       STAGING_ARTIFACT_CANARY: aip-synthetic-token-${{ github.run_id }}-${{ github.run_attempt }}
-      STAGING_PRIVATE_ROOM_CONTEXT: ${{ runner.temp }}/ai-staging-room-context.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -183,7 +182,7 @@ jobs:
         env:
           GAME_TEST_URL: ${{ env.STAGING_URL }}
           STAGING_EVIDENCE_DIR: ${{ env.STAGING_EVIDENCE_DIR }}
-          STAGING_PRIVATE_ROOM_CONTEXT: ${{ env.STAGING_PRIVATE_ROOM_CONTEXT }}
+          STAGING_PRIVATE_ROOM_CONTEXT: ${{ runner.temp }}/ai-staging-room-context.json
           GITHUB_SHA: ${{ github.sha }}
           STAGING_URL: ${{ env.STAGING_URL }}
       - name: Close the verified Staging game after normal idle expiry
@@ -191,7 +190,7 @@ jobs:
         run: timeout 7m node scripts/close-ai-staging-smoke-room.mjs
         env:
           GAME_TEST_URL: ${{ env.STAGING_URL }}
-          STAGING_PRIVATE_ROOM_CONTEXT: ${{ env.STAGING_PRIVATE_ROOM_CONTEXT }}
+          STAGING_PRIVATE_ROOM_CONTEXT: ${{ runner.temp }}/ai-staging-room-context.json
           STAGING_EVIDENCE_DIR: ${{ env.STAGING_EVIDENCE_DIR }}
       - name: Prepare sanitized Staging artifacts
         if: always()
