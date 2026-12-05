@@ -36,7 +36,7 @@ function expectedGeneratedConfig(configPath) {
     configPath: TRUSTED_WRANGLER_CONFIG_PATH,
     userConfigPath: TRUSTED_WRANGLER_CONFIG_PATH,
     topLevelName: SHARED_DEPLOY_TARGET.workerName,
-    definedEnvironments: ["ux3-staging"],
+    definedEnvironments: ["ai-staging"],
     compatibility_date: "2026-09-01",
     compatibility_flags: ["nodejs_compat"],
     jsx_factory: "React.createElement",

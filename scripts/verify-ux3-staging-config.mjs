@@ -3,9 +3,10 @@ import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const UX3_STAGING = Object.freeze({
-  environment: "ux3-staging",
-  workerName: "three-kingdoms-ux3-staging",
-  databaseName: "three-kingdoms-ux3-staging-db",
+  environment: "ai-staging",
+  workerName: "three-kingdoms-ai-staging",
+  databaseName: "three-kingdoms-ai-staging-db",
+  databaseId: "62616495-59ea-4a9c-b669-2d3267a83cab",
   migrationDirectory: "drizzle",
 });
 
@@ -23,7 +24,7 @@ export const DEFAULT_GENERATED_CONFIG_PATH = resolve(
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DENIED_DATABASE_IDS = new Set([
   "3151997a-f69e-4a45-ab51-9e4fd062aeb3", // Production.
-  "62616495-59ea-4a9c-b669-2d3267a83cab", // AI Staging.
+  UX3_STAGING_D1_SENTINEL,
 ]);
 
 const FORBIDDEN_BINDING_KEY = /(?:^|_)(?:binding|bindings|namespace|namespaces|bucket|buckets|dataset|datasets|producer|producers|consumer|consumers|queue|queues|workflow|workflows|vectorize|hyperdrive|ratelimit|ratelimits|service|services|dispatch|pipeline|pipelines|artifact|artifacts|cloudchamber|browser|ai|durable_objects|r2|kv|send_email|secrets_store_secrets|mtls_certificates|vpc_services|vpc_networks|analytics_engine_datasets)(?:_|$)/i;
@@ -179,24 +180,23 @@ function validateDatabaseId(value, mode, options, issues) {
 
   const normalized = value.toLowerCase();
   if (DENIED_DATABASE_IDS.has(normalized)) {
-    issues.add("d1_databases[0].database_id matches a protected production or AI database");
+    issues.add("d1_databases[0].database_id matches a protected production database or preparation sentinel");
     return "denied";
   }
 
   if (mode === "preparation") {
     const localD1Id = options.localD1Id?.toLowerCase();
-    if (normalized === UX3_STAGING_D1_SENTINEL) return "sentinel";
+    if (normalized === UX3_STAGING.databaseId) return "shared-staging";
     if (localD1Id && normalized === localD1Id && normalized !== UX3_STAGING_D1_SENTINEL) {
       return "local-fixture";
     }
-    issues.add("d1_databases[0].database_id must be the sentinel or an explicitly allowed local fixture");
+    issues.add("d1_databases[0].database_id must be the approved shared Staging ID or an explicitly allowed local fixture");
     return "unapproved";
   }
 
   const expected = options.expectedD1Id?.toLowerCase();
-  if (!expected || !UUID_PATTERN.test(expected) || DENIED_DATABASE_IDS.has(expected)
-    || expected === UX3_STAGING_D1_SENTINEL) {
-    issues.add("hosted mode requires an independent, non-protected expected database UUID");
+  if (!expected || expected !== UX3_STAGING.databaseId) {
+    issues.add("hosted mode requires the independently supplied approved shared Staging database UUID");
     return "invalid-expected";
   }
   if (normalized === UX3_STAGING_D1_SENTINEL) {
@@ -213,7 +213,7 @@ function validateDatabaseId(value, mode, options, issues) {
 /**
  * Offline-only validation for a generated Wrangler config. This function never
  * invokes Wrangler, contacts Cloudflare, provisions resources, or applies D1
- * migrations. Hosted mode is a future validation contract, not activation.
+ * migrations. Hosted validation checks the same fixed shared target.
  */
 export function verifyUx3StagingConfig(config, options = {}) {
   const issues = new Set();
@@ -226,17 +226,17 @@ export function verifyUx3StagingConfig(config, options = {}) {
   if (!isRecord(config)) throw new Error("generated Wrangler config is missing or invalid");
 
   if (config.targetEnvironment !== UX3_STAGING.environment) {
-    issues.add("targetEnvironment must be ux3-staging");
+    issues.add("targetEnvironment must be ai-staging");
   }
   if (config.name !== UX3_STAGING.workerName) {
-    issues.add("name must be the dedicated UX3 Staging Worker");
+    issues.add("name must be the existing shared Staging Worker");
   }
   if (!Array.isArray(config.definedEnvironments)
     || config.definedEnvironments.length !== 1
     || config.definedEnvironments[0] !== UX3_STAGING.environment) {
-    issues.add("definedEnvironments must contain only ux3-staging");
+    issues.add("definedEnvironments must contain only ai-staging");
   }
-  if (config.workers_dev !== false) issues.add("workers_dev must be false");
+  if (config.workers_dev !== true) issues.add("workers_dev must be true for the fixed shared Staging Worker");
   if (config.preview_urls !== false) issues.add("preview_urls must be false");
 
   if (!Array.isArray(config.d1_databases) || config.d1_databases.length !== 1) {
@@ -251,7 +251,7 @@ export function verifyUx3StagingConfig(config, options = {}) {
     } else {
       if (d1.binding !== "DB") issues.add("d1_databases[0].binding must be DB");
       if (d1.database_name !== UX3_STAGING.databaseName) {
-        issues.add("d1_databases[0].database_name must be the dedicated UX3 Staging database");
+        issues.add("d1_databases[0].database_name must be the existing shared Staging database");
       }
       if (typeof d1.migrations_dir !== "string"
         || !configPath

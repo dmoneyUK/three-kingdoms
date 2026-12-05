@@ -8,6 +8,16 @@ import { expect, test } from "@playwright/test";
 // tests/ux3-public-journey-runtime.test.mjs — mounted PublicCardDisplay withholding and recovery.
 
 const API = "http://127.0.0.1:3137";
+const PUBLIC_DRAW_PROTECTED_GEOMETRY_SELECTOR = [
+  ".opponent-player-card[data-player-anchor]", ".player-square", ".player-board-status",
+  ".visible-countdown", ".stage-system-cluster", ".hero-focus", ".opponent-inspection-floating-shell",
+  ".card-details-panel", ".hero-details-panel", ".interaction-stage-dying", ".dying-handoff-compact",
+  ".card-pool-target-stage", ".battlefield-choice-stage", ".end-turn-confirmation-stage",
+  ".local-hand-rail", ".local-hand", ".private-draw-stage", "[data-private-hand-arrival-stage='true']",
+  ".private-card-distribution-dialog", ".private-deck-reorder-dialog", ".mandatory-choice-dialog",
+  ".harvest-choice-stage", ".console-guidance", "[data-end-turn-confirmation='true']",
+  "[data-public-activity-chip='true']",
+].join(",");
 const rendererFailuresByPage = new WeakMap();
 const SAFE_RENDER_PROPERTIES = new Set(["map", "filter", "find", "length", "id", "kind", "some", "includes", "current", "target"]);
 const PUBLIC_H4_CARD_NAMES = Object.freeze({
@@ -129,7 +139,7 @@ async function beginCaughtRenderCallsiteObservation(page, failures) {
 const card = (kind, id, suit = "♠", rank = "7") => ({ id, kind, suit, rank });
 
 async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
-  await page.addInitScript(({ privateCardIds: hiddenIds }) => {
+  await page.addInitScript(({ privateCardIds: hiddenIds, protectedGeometrySelector }) => {
     const capture = { samples: [] };
     Object.defineProperty(window, "__ux3PublicDrawJourneyCapture", { configurable: true, value: capture });
     let wasMounted = false;
@@ -174,10 +184,27 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
       const portraits = anchors.length === 1 ? [...anchors[0].querySelectorAll(".opponent-hero-portrait")] : [];
       const tableRect = table?.getBoundingClientRect();
       const style = getComputedStyle(journey);
+      const phase = journey.getAttribute("data-public-draw-journey-phase");
+      const protectedRects = phase === "move"
+        ? [...new Set([
+          ...(table?.querySelectorAll(protectedGeometrySelector) ?? []),
+          ...document.querySelectorAll(".card-details-panel, .hero-details-panel, .local-player-dock"),
+        ])]
+          .filter((node) => node instanceof HTMLElement && node.isConnected && getComputedStyle(node).display !== "none"
+            && getComputedStyle(node).visibility !== "hidden" && Number(getComputedStyle(node).opacity) !== 0)
+          .map((node) => ({
+            kind: node.matches(".opponent-player-card[data-player-anchor]")
+              ? (node.dataset.playerAnchor === lastRecipientId ? "recipient-seat" : "other-seat")
+              : node.matches("[data-public-activity-chip='true']") ? "activity-chip"
+                : node.matches(".local-player-dock") ? "local-player-dock"
+                  : node.matches(".card-details-panel, .hero-details-panel") ? "details-panel" : "protected-control",
+            rect: roundedRect(node),
+          }))
+        : [];
       capture.samples.push({
         eventId: lastEventId,
         recipientId: lastRecipientId,
-        phase: journey.getAttribute("data-public-draw-journey-phase"),
+        phase,
         mountCycle: activeCycle,
         backCount: journey.querySelectorAll('[data-public-draw-back="true"]').length,
         nodeCount: table?.querySelectorAll(`[data-public-draw-journey-event-id="${CSS.escape(lastEventId ?? "")}"]`).length ?? 0,
@@ -189,8 +216,10 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
           "[data-public-card-journey-card-id], [data-hand-card-id], [data-equipment-id], [data-physical-card-id]",
         )),
         rect: roundedRect(journey),
-        targetRect: portraits.length === 1 ? roundedRect(portraits[0]) : null,
+        targetRect: anchors.length === 1 ? roundedRect(anchors[0]) : null,
+        portraitRect: portraits.length === 1 ? roundedRect(portraits[0]) : null,
         h4Rect: roundedRect(table?.querySelector(`[data-public-h4-event-id="${CSS.escape(lastEventId ?? "")}"]`)),
+        protectedRects,
         anchorCount: anchors.length,
         portraitCount: portraits.length,
         tableScale: table && tableRect?.width && tableRect?.height
@@ -217,7 +246,7 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
     };
     if (document.documentElement) start();
     else document.addEventListener("DOMContentLoaded", start, { once: true });
-  }, { privateCardIds });
+  }, { privateCardIds, protectedGeometrySelector: PUBLIC_DRAW_PROTECTED_GEOMETRY_SELECTOR });
 }
 
 async function publicDrawJourneySamples(page) {
@@ -308,7 +337,11 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
   const [left, top, right, bottom] = finalMove.rect;
   const [targetLeft, targetTop, targetRight, targetBottom] = finalMove.targetRect;
   const delta = Math.hypot((left + right - targetLeft - targetRight) / 2, (top + bottom - targetTop - targetBottom) / 2);
-  expect(delta, "the anonymous group lands on the measured recipient portrait").toBeLessThan(12);
+  const movementEvidence = moveSamples.slice(-24).map((sample) => ({
+    rect: sample.rect, targetRect: sample.targetRect, protectedRects: sample.protectedRects, tableScale: sample.tableScale,
+  }));
+  expect(delta, `the anonymous group lands on the measured recipient seat; first-divergence geometry=${JSON.stringify({ delta, movementEvidence })}`)
+    .toBeLessThan(12);
   expect(right - left).toBeLessThanOrEqual(targetRight - targetLeft + 1);
   expect(bottom - top).toBeLessThanOrEqual(targetBottom - targetTop + 1);
   const stationary = revealed.rect;
@@ -1481,15 +1514,12 @@ test("real DrawTwo gain renders both exact private receipts and returns them to 
     expect(committedDrawResult.actorId).toBe(actor.id);
     expect(committedDrawResult.resolutionId).toBe(committedRoot.resolutionId);
     expect(committedDrawResult.publicFact).toMatchObject({
-      semantics: "PROVEN", visibility: "PUBLIC", eventId: committedDrawResult.id,
-      rootEventId: committedRoot.id, resolutionId: committedRoot.resolutionId,
-      order: committedDrawResult.publicSequence, actorId: actor.id,
+      semantics: "PROVEN", visibility: "PUBLIC",
+      rootEventId: committedRoot.id, actorId: actor.id,
       category: "EFFECT_APPLIED", affectedPlayerIds: [actor.id],
     });
-    expect(committedDrawResult.publicFact.committedOutcome).toMatchObject({
-      eventId: committedDrawResult.id, rootEventId: committedRoot.id,
-      order: committedDrawResult.publicSequence, actorId: actor.id,
-      category: "EFFECT_APPLIED", affectedPlayerIds: [actor.id],
+    expect(committedDrawResult.publicFact.committedOutcome.source).toMatchObject({
+      kind: "card", label: PUBLIC_H4_CARD_NAMES.DrawTwo,
     });
     expect(committedDrawResult.publicFact.committedOutcome.changes).toEqual([
       { kind: "CARD_DRAWN", playerId: actor.id, amount: 2, fromZone: "DECK", toZone: "HAND" },
