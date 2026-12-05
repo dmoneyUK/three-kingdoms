@@ -1,4 +1,4 @@
-import { targetTieRank, type TargetRanking } from "./target-pressure";
+import { publicTacticalTargetScore, targetTieRank, type TargetRanking, type TacticalTargetClass } from "./target-pressure";
 
 export type RoleActionDisposition = "hostile" | "global_harm" | "delayed_harm" | "helpful" | "neutral" | "unknown";
 
@@ -21,6 +21,8 @@ export type RoleActionIntent = Readonly<{
   targetDiscretion?: boolean;
   /** Comparable actions (same effective kind and cost) retain their normal order. */
   comparisonKey?: string;
+  /** Narrow public-target heuristic for explicitly supported canonical action kinds. */
+  tacticalTargetClass?: TacticalTargetClass;
 }>;
 
 export type RolePolicyDenialReason =
@@ -106,7 +108,7 @@ export function filterAndRankRoleActions<T>(
 
   const rankTargets = (values: Array<typeof allowedEntries[number]>) => {
     if (!targeting || values.length < 2) return values;
-    const byCount = new Map<number, Array<{ entry: typeof allowedEntries[number]; pressure: number; key: string; tie: number }>>();
+    const byCount = new Map<number, Array<{ entry: typeof allowedEntries[number]; tactical: number; pressure: number; key: string; tie: number }>>();
     const targetCount = (intent: RoleActionIntent) => intent.disposition === "hostile" && (!intent.forced || intent.targetDiscretion)
       ? intent.targetIds?.length ?? 0 : 0;
     const scores = new Map<string, { pressure: number; tie: number }>();
@@ -121,10 +123,26 @@ export function filterAndRankRoleActions<T>(
         scores.set(key, score);
       }
       const bucket = byCount.get(count) ?? [];
-      bucket.push({ entry, key, ...score });
+      bucket.push({ entry, key, tactical: 0, ...score });
       byCount.set(count, bucket);
     }
-    for (const bucket of byCount.values()) bucket.sort((a, b) => a.pressure - b.pressure || a.tie - b.tie || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).reverse();
+    for (const bucket of byCount.values()) {
+      const firstClass = bucket[0]?.entry.intent.tacticalTargetClass;
+      const sameSupportedClass = (firstClass === "damage" || firstClass === "card_removal")
+        && bucket.every(({ entry }) => entry.intent.tacticalTargetClass === firstClass);
+      const tacticalScores: Array<number | null> = [];
+      if (sameSupportedClass && (firstClass === "damage" || firstClass === "card_removal")) {
+        tacticalScores.push(...bucket.map(({ entry }) => publicTacticalTargetScore(
+          entry.intent.targetIds ?? [], firstClass, targeting.publicTargetFacts,
+        )));
+      }
+      const factsComplete = sameSupportedClass && tacticalScores.length === bucket.length
+        && tacticalScores.every((value): value is number => value !== null);
+      bucket.forEach((item, index) => { item.tactical = factsComplete ? tacticalScores[index] ?? 0 : 0; });
+      // Arrays are consumed with pop() below, so sort worst-first and pop the best.
+      bucket.sort((a, b) => a.tactical - b.tactical || b.pressure - a.pressure
+        || b.tie - a.tie || (a.key < b.key ? 1 : a.key > b.key ? -1 : 0));
+    }
     return values.map((entry) => byCount.get(targetCount(entry.intent))?.pop()?.entry ?? entry);
   };
   const cursors = new Map<string, { values: Array<typeof allowedEntries[number]>; index: number }>();

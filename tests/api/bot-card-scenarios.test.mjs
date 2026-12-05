@@ -230,6 +230,24 @@ function countPhysicalCard(roomId, id) {
   return [...room, ...players].filter((candidate) => candidate?.id === id).length + Number(pendingCards.has(id));
 }
 
+function publicPressureEvents(room) {
+  const encoded = query(`SELECT log_json FROM rooms WHERE id=${quote(room.roomId)}`);
+  const entries = JSON.parse(encoded || "[]");
+  return entries.flatMap((entry) => {
+    if (typeof entry !== "string") return [];
+    const prefix = entry.startsWith("@card:") ? 6 : entry.startsWith("@event:") || entry.startsWith("@cards:") ? 7 : 0;
+    if (!prefix) return [];
+    try {
+      const event = JSON.parse(entry.slice(prefix));
+      return event?.botTargetPressure ? [event] : [];
+    } catch { return []; }
+  });
+}
+
+function pressureCountFor(room, targetId) {
+  return publicPressureEvents(room).filter(({ botTargetPressure }) => botTargetPressure.targetIds.includes(targetId)).length;
+}
+
 function canonicalRuntimeSnapshot(room) {
   return JSON.stringify({
     room: query(`SELECT json_object('status',status,'phase',phase,'turnSeat',turn_seat,'pending',pending_json,
@@ -248,6 +266,203 @@ function standardPlayPlayers(actorCard, overrides = {}) {
     { name: "Bot Renegade", role: "Renegade", hero: "xiahou-dun", hand: [], ...(overrides.otherB ?? {}) },
   ];
 }
+
+test("AIP-D90 ST01 genuine Queue ranks a public 1-HP target before prior pressure for converted Attack", { timeout: 30_000 }, async () => {
+  await pauseQueue();
+  const openingDismantle = card("Dismantle", "d90-st01-opening-dismantle");
+  const discardedPeach = card("Peach", "d90-st01-dismantled-card");
+  const responseDodge = card("Dodge", "d90-st01-response-dodge");
+  const vulnerableWeapon = card("GreenDragonBlade", "d90-st01-vulnerable-weapon");
+  const convertedDodge = card("Dodge", "d90-st01-converted-dodge");
+  const hiddenPeach = card("Peach", "d90-st01-private-peach");
+  const room = await createRuntimeFixture({
+    players: [
+      { name: "Zhao Yun Lord", role: "Lord", hero: "zhao-yun", hand: [openingDismantle, convertedDodge] },
+      { name: "Vulnerable Loyalist", role: "Loyalist", hero: "simayi", hp: 1, maxHp: 4, hand: [discardedPeach, responseDodge], equipment: { weapon: vulnerableWeapon } },
+      { name: "Fresh Rebel", role: "Rebel", hero: "sun-quan", hand: [hiddenPeach] },
+      { name: "Renegade", role: "Renegade", hero: "xiahou-dun", hand: [] },
+    ], runtimeTest: { testDeliveryBudget: 16 },
+  });
+  const vulnerable = room.botIds[1];
+  const openingTicket = await capturedTicket(room);
+  const openingDecision = await runCapturedTicket(room, openingTicket);
+  assert.equal(openingDecision.result.kind, "committed_or_stale", JSON.stringify(openingDecision));
+  let toTargetCard;
+  try {
+    toTargetCard = await driveCapturedUntil(room, () => pendingState(room)?.kind === "target_card",
+      "D90 opening Dismantle creates canonical target_card", 8, openingTicket.generation);
+  } catch (error) {
+    assert.fail(`${error instanceof Error ? error.message : String(error)}; pending=${JSON.stringify(pendingState(room))}; work=${JSON.stringify(workRows(room.roomId))}; room=${query(`SELECT json_object('status',status,'phase',phase,'turnSeat',turn_seat) FROM rooms WHERE id=${quote(room.roomId)}`)}`);
+  }
+  assert.equal(pendingState(room)?.targetId, vulnerable, "public weapon threat selects the vulnerable target first");
+  assert.equal(pressureCountFor(room, vulnerable), 1, "the committed Dismantle establishes confirmed public pressure");
+  const targetCardTicket = await capturedTicket(room, toTargetCard.at(-1)?.ticket.generation ?? openingTicket.generation);
+  const targetCardChoice = await runCapturedTicket(room, targetCardTicket);
+  assert.equal(targetCardChoice.result.kind, "committed_or_stale", JSON.stringify(targetCardChoice));
+  assert.equal(playerCards(room.roomId, vulnerable, "hand_json").some(({ id }) => id === responseDodge.id), true,
+    "canonical target_card removes the known first card and leaves the response Dodge");
+  assert.equal(playerCards(room.roomId, vulnerable, "equipment_json").weapon.id, vulnerableWeapon.id,
+    "the public threat remains visible after target_card and before the Attack choice");
+
+  const convertedTicket = await capturedTicket(room, targetCardTicket.generation);
+  const converted = await runCapturedTicket(room, convertedTicket);
+  assert.equal(converted.result.kind, "committed_or_stale", JSON.stringify(converted));
+  const convertedResponse = pendingState(room);
+  assert.equal(convertedResponse?.kind, "response");
+  assert.equal(convertedResponse?.actorId, vulnerable,
+    "a Dodge converted by Zhao Yun is ranked by its effective Attack kind, before pressure");
+  assert.equal(convertedResponse?.requirement?.kind, "dodge");
+  assert.equal(convertedResponse?.continuation?.sourceId, room.botIds[0]);
+  assert.ok(roomCards(room.roomId, "discard_json").some(({ id }) => id === convertedDodge.id),
+    "the real canonical Attack conversion spends a physical Dodge");
+  assert.equal(pressureCountFor(room, vulnerable), 2, "the converted Attack adds one voluntary target marker");
+
+  const convertedResponseTicket = await capturedTicket(room, convertedTicket.generation);
+  await runCapturedTicket(room, convertedResponseTicket);
+  assert.equal(playerHp(room.roomId, vulnerable), 1);
+  assert.equal(pressureCountFor(room, vulnerable), 2, "the second forced Dodge response does not add a marker");
+  for (const physical of [openingDismantle, discardedPeach, responseDodge, vulnerableWeapon, convertedDodge, hiddenPeach]) {
+    assert.equal(countPhysicalCard(room.roomId, physical.id), 1);
+  }
+  const publicView = await state(room.code, room.token);
+  assert.equal(publicView.status, 200);
+  assert.equal(JSON.stringify(publicView.data).includes("botTargetPressure"), false);
+  assert.equal(JSON.stringify(publicView.data).includes(hiddenPeach.id), false, "non-seated Test Mode controller cannot read an opponent hand identity");
+  const settled = canonicalRuntimeSnapshot(room);
+  await replayCapturedTicketWithoutMutation(room, openingTicket, "D90 ST01 original Dismantle", settled);
+  assert.equal(pressureCountFor(room, vulnerable), 2, "a replay does not duplicate a committed target marker");
+});
+
+test("AIP-D90 ST02 genuine Queue prefers public weapon threat for Dismantle and Steal", { timeout: 40_000 }, async () => {
+  await pauseQueue();
+  for (const removalKind of ["Dismantle", "Steal"]) {
+    const attack = card("Attack", `d90-st02-${removalKind}-opening-attack`);
+    const removal = card(removalKind, `d90-st02-${removalKind}-root`);
+    const vulnerableDodge = card("Dodge", `d90-st02-${removalKind}-vulnerable-dodge`);
+    const vulnerableWeapon = card("GreenDragonBlade", `d90-st02-${removalKind}-high-threat`);
+    const lowThreatCard = card("Peach", `d90-st02-${removalKind}-private-low-threat`);
+    const room = await createRuntimeFixture({ players: [
+      { name: "Lord source", role: "Lord", hero: "cao-cao", hand: [attack, removal] },
+      { name: "Vulnerable high-threat target", role: "Loyalist", hero: "simayi", hp: 1, maxHp: 4, hand: [vulnerableDodge], equipment: { weapon: vulnerableWeapon } },
+      { name: "Rebel", role: "Rebel", hero: "sun-quan", hand: [] },
+      { name: "Fresh no-weapon target", role: "Renegade", hero: "xiahou-dun", hand: [lowThreatCard] },
+    ], runtimeTest: { testDeliveryBudget: 16 } });
+    const vulnerable = room.botIds[1];
+    const openingTicket = await capturedTicket(room);
+    await runCapturedTicket(room, openingTicket);
+    assert.equal(pendingState(room)?.actorId, vulnerable, `${removalKind} scenario first commits a real Attack on the 1-HP target`);
+    assert.equal(pressureCountFor(room, vulnerable), 1);
+    const responseTicket = await capturedTicket(room, openingTicket.generation);
+    await runCapturedTicket(room, responseTicket);
+    assert.equal(playerHp(room.roomId, vulnerable), 1);
+    assert.equal(pressureCountFor(room, vulnerable), 1, "the forced Dodge is not counted as a target choice");
+
+    const playedRemoval = await driveCapturedUntil(room, () => pendingState(room)?.kind === "target_card",
+      `D90 canonical ${removalKind} opens target_card`, 8, responseTicket.generation);
+    const targetPending = pendingState(room);
+    assert.equal(targetPending?.targetId, vulnerable,
+      `${removalKind} chooses the high-range public weapon target despite its recent Attack pressure`);
+    assert.equal(countPhysicalCard(room.roomId, removal.id), 1, `${removalKind} physical cost remains canonical`);
+    assert.equal(pressureCountFor(room, vulnerable), 2, `${removalKind} adds one committed voluntary marker`);
+    const targetCardTicket = await capturedTicket(room, playedRemoval.at(-1)?.ticket.generation ?? responseTicket.generation);
+    const targetCardChoice = await runCapturedTicket(room, targetCardTicket);
+    assert.equal(targetCardChoice.result.kind, "committed_or_stale", JSON.stringify(targetCardChoice));
+
+    assert.equal(countPhysicalCard(room.roomId, vulnerableWeapon.id), 1, "the removed physical weapon stays in exactly one zone");
+    assert.equal(countPhysicalCard(room.roomId, attack.id), 1);
+    assert.equal(countPhysicalCard(room.roomId, vulnerableDodge.id), 1);
+    assert.equal(countPhysicalCard(room.roomId, removal.id), 1);
+    assert.equal(playerCards(room.roomId, room.botIds[3], "hand_json").some(({ id }) => id === lowThreatCard.id), true,
+      "the fresh target's hidden hand card remains untouched");
+    assert.equal(pressureCountFor(room, vulnerable), 2, "target_card resolution does not duplicate the source action marker");
+    const publicView = await state(room.code, room.token);
+    assert.equal(JSON.stringify(publicView.data).includes("botTargetPressure"), false);
+    assert.equal(JSON.stringify(publicView.data).includes(lowThreatCard.id), false, "opponent hand identities remain private");
+    const settled = canonicalRuntimeSnapshot(room);
+    await replayCapturedTicketWithoutMutation(room, openingTicket, `D90 ${removalKind} original Attack`, settled);
+  }
+});
+
+test("AIP-D90 ST02 genuine Queue ranks Borrowed Sword victims and preserves forced-response pressure", { timeout: 45_000 }, async () => {
+  await pauseQueue();
+  const openingAttack = card("Attack", "d90-st02-borrowed-opening");
+  const borrowedSword = card("BorrowedSword", "d90-st02-borrowed-root");
+  const openingDodge = card("Dodge", "d90-st02-borrowed-opening-dodge");
+  const forcedDodge = card("Dodge", "d90-st02-borrowed-forced-dodge");
+  const holderAttack = card("Attack", "d90-st02-borrowed-holder-attack");
+  const targetPrivateCard = card("Peach", "d90-st02-borrowed-private-card");
+  const holderWeapon = card("GreenDragonBlade", "d90-st02-borrowed-range-three");
+  const room = await createRuntimeFixture({ players: [
+    { name: "Lord source", role: "Lord", hero: "cao-cao", hand: [openingAttack, borrowedSword] },
+    { name: "Vulnerable Loyalist", role: "Loyalist", hero: "simayi", hp: 1, maxHp: 4, hand: [openingDodge, forcedDodge] },
+    { name: "Weapon holder", role: "Rebel", hero: "guan-yu", hand: [holderAttack], equipment: { weapon: holderWeapon } },
+    { name: "Fresh Renegade", role: "Renegade", hero: "xiahou-dun", hand: [targetPrivateCard] },
+  ], runtimeTest: { testDeliveryBudget: 20 } });
+  const vulnerable = room.botIds[1];
+  const holder = room.botIds[2];
+  const openingTicket = await capturedTicket(room);
+  await runCapturedTicket(room, openingTicket);
+  assert.equal(pendingState(room)?.actorId, vulnerable, "the source first records pressure on the public 1-HP target");
+  const openingResponse = await capturedTicket(room, openingTicket.generation);
+  await runCapturedTicket(room, openingResponse);
+  assert.equal(playerHp(room.roomId, vulnerable), 1);
+  assert.equal(pressureCountFor(room, vulnerable), 1, "the initial Attack response is forced and contributes no second marker");
+
+  const toBorrowedTargetChoice = await driveCapturedUntil(room, () => pendingState(room)?.kind === "borrowed_sword"
+    && pendingState(room)?.stage === "choose_target", "D90 Borrowed Sword canonical victim choice", 8, openingResponse.generation);
+  const choiceTicket = await capturedTicket(room, toBorrowedTargetChoice.at(-1)?.ticket.generation ?? openingResponse.generation);
+  await runCapturedTicket(room, choiceTicket);
+  const forcedAttack = pendingState(room);
+  assert.equal(forcedAttack?.kind, "response");
+  assert.equal(forcedAttack?.actorId, holder, "the canonical holder receives the forced Attack decision");
+  assert.equal(forcedAttack?.requirement?.kind, "attack");
+  assert.equal(forcedAttack?.continuation?.kind, "borrowed_sword_attack");
+  assert.equal(forcedAttack?.continuation?.targetId, vulnerable,
+    "the source chooses the vulnerable eligible victim despite prior pressure");
+  assert.equal(pressureCountFor(room, vulnerable), 2, "the source's voluntary Borrowed Sword victim choice adds one marker");
+
+  const holderTicket = await capturedTicket(room, choiceTicket.generation);
+  await runCapturedTicket(room, holderTicket);
+  const targetResponse = pendingState(room);
+  assert.equal(targetResponse?.kind, "response");
+  assert.equal(targetResponse?.actorId, vulnerable);
+  assert.equal(targetResponse?.requirement?.kind, "dodge");
+  assert.equal(targetResponse?.continuation?.origin, "borrowed_sword");
+  assert.equal(targetResponse?.continuation?.targetId, vulnerable, "forced holder Attack keeps the source's canonical target");
+  assert.equal(pressureCountFor(room, vulnerable), 2, "the forced holder Attack is not recorded as another voluntary target choice");
+  const forcedDodgeTicket = await capturedTicket(room, holderTicket.generation);
+  await runCapturedTicket(room, forcedDodgeTicket);
+  assert.equal(playerHp(room.roomId, vulnerable), 1);
+  assert.equal(pressureCountFor(room, vulnerable), 2, "the forced Dodge response adds no marker");
+  for (const physical of [openingAttack, borrowedSword, openingDodge, forcedDodge, holderAttack, holderWeapon]) {
+    assert.equal(countPhysicalCard(room.roomId, physical.id), 1, `${physical.kind} remains in one canonical physical zone`);
+  }
+  const publicView = await state(room.code, room.token);
+  assert.equal(JSON.stringify(publicView.data).includes("botTargetPressure"), false);
+  assert.equal(JSON.stringify(publicView.data).includes(targetPrivateCard.id), false, "a non-seated controller cannot read opponent hand identities");
+  const settled = canonicalRuntimeSnapshot(room);
+  await replayCapturedTicketWithoutMutation(room, choiceTicket, "D90 Borrowed Sword original target choice", settled);
+
+  const noTargetSword = card("BorrowedSword", "d90-st02-borrowed-no-target-root");
+  const outOfRangeHorse = card("DefensiveHorse", "d90-st02-borrowed-no-target-horse");
+  const rangeOneWeapon = card("ZhugeCrossbow", "d90-st02-borrowed-no-target-weapon");
+  const noTargetRoom = await createRuntimeFixture({ players: [
+    { name: "Lord source", role: "Lord", hero: "cao-cao", hand: [noTargetSword], equipment: { defensiveHorse: outOfRangeHorse } },
+    { name: "Eliminated", role: "Loyalist", hero: "simayi", hp: 0, alive: false, hand: [] },
+    { name: "Only weapon holder", role: "Rebel", hero: "guan-yu", hand: [], equipment: { weapon: rangeOneWeapon } },
+    { name: "Eliminated", role: "Renegade", hero: "xiahou-dun", hp: 0, alive: false, hand: [] },
+  ], runtimeTest: { testDeliveryBudget: 4 } });
+  const noTargetTicket = await capturedTicket(noTargetRoom);
+  await runCapturedTicket(noTargetRoom, noTargetTicket);
+  await driveCapturedUntil(noTargetRoom, () => pendingState(noTargetRoom) === null
+    && playerCards(noTargetRoom.roomId, noTargetRoom.botIds[0], "hand_json").some(({ id }) => id === rangeOneWeapon.id),
+  "D90 Borrowed Sword no-target fallback passes canonical Negation and transfers weapon", 4, noTargetTicket.generation);
+  assert.equal(pendingState(noTargetRoom), null, "no legal forced Attack target ends through the canonical fallback without an invented continuation");
+  assert.equal(playerCards(noTargetRoom.roomId, noTargetRoom.botIds[0], "hand_json").some(({ id }) => id === rangeOneWeapon.id), true,
+    "the source receives the holder's weapon through the real fallback");
+  assert.equal(playerCards(noTargetRoom.roomId, noTargetRoom.botIds[2], "equipment_json").weapon, undefined);
+  for (const physical of [noTargetSword, outOfRangeHorse, rangeOneWeapon]) assert.equal(countPhysicalCard(noTargetRoom.roomId, physical.id), 1);
+});
 
 async function waitForCardMatrix(room, startedAt, predicate, label) {
   await waitFor(room, startedAt, predicate, label);

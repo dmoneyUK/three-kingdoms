@@ -2,19 +2,28 @@
 
 Branch: `feature/smart-bot-player`
 
-Design reviewed: **AIP-D89** (`7e0ad3fd60c26133bf98fc0cea72601af55edbff`); D89 is planning-only. Executed **AIP-D88 AIP-PLAY-06B — Lu Xun LX01–LX04**.
+Design reviewed: **AIP-D91**, remote baseline `751b2921611ab33a700dd2a03648091cab3b4021`.
 
-## Delivery
+Active delivery: **D91 B1 / AIP-STRAT-01A — Roadmap S1, ST01–ST04**. Status: **IN_PROGRESS**.
 
-- Source commit: `cbd025c3543439a2b70d2c9028561412ce08ac9b`.
-- Local focused validation: LX01–LX03 **8/8**, LX04 **1/1**; targeted ESLint, `node --check` for all three changed test files, and `git diff --check` passed. No performance benchmark or full-game test was run.
-- Exact-SHA GitHub Actions: [run #47453613672](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47453613672), attempt 1, head SHA `cbd025c3543439a2b70d2c9028561412ce08ac9b`: lint/build/fast, API, browser smoke, and isolated AI Staging deployment all succeeded. Production deploy was **skipped**.
-- Single Staging Hosted Smoke passed on Worker version `d6b26b50-a3e5-4a30-9e1d-35139ff1d8d6`, deployed from the same source SHA. Room `3ab84a15-75e5-4e9e-8e00-909fb8bdac61` reached 15 distinct revisions, first playing epoch 1, handoff epoch 2, and successor Bot proof; private isolation passed. Smoke elapsed time was 99,449 ms. Evidence artifact: `staging-headless-bot-smoke-evidence` (ID `15902799288`).
-- The same room was safely closed: HTTP 200; `runtimeIdle=true`, pending and claimed Work counts 0, lease inactive, alarm cleared. No second Smoke was started.
-- LX01–LX03 use the existing canonical skills and runtime. The only product-code delta is adding `lu-xun` to the existing safe offer pool; D83 Hosted roster remains unchanged. Huang Yueying HY01–HY03 remains Manager-reviewed engineering PASS (source `0ea3bc58c5021ea734e1be441e93841e485d395a`, Actions #47445242223); it was not reimplemented.
+## Scope and implementation
 
-## Review state
+- Implemented public tactical ranking only within existing comparable hostile target groups: 1-HP vulnerability for Attack/Duel and public equipped-weapon range for Dismantle/Steal. ROLE-01 stays first; equal tactical score falls through to recent pressure and stable tie ordering. Missing or malformed public facts neutralize the whole bucket.
+- The route derives typed HP/weapon-range facts from already-loaded living player rows; no extra reads or viewer DTO fields. Effective Attack kind is used for converted Attack, Serpent Spear and Borrowed Sword victim choice. Canonical candidate generation/execution, forced responses, privacy, card conservation and runtime fences remain in force.
+- Changed only `ai/role-target-policy.ts`, `ai/target-pressure.ts`, existing intent/projection wiring in `app/api/rooms/route.ts`, and focused policy/API regressions. No rules, UI, database/schema, scheduler, model, Hero pool, UX3 or Roadmap changes.
+- Preserved reviewed Lu Xun delivery (`cbd025c3543439a2b70d2c9028561412ce08ac9b`, Actions #47453613672); no reimplementation.
 
-**PENDING_REVIEW** — awaiting independent Manager review. LX submission budget: initial material submission **1/1**; repair submissions **0/4**. No acceptance is claimed.
+## Local evidence
 
-AIP-PERF-01 CPU/resource evidence remains **UNVERIFIED**. Historical LOG-02/OBS-02/RSP-01 evidence remains open for its independent track. No Production activity, UX3 sync, live model, performance test, or full-game test was performed. Do not start another Hero until review.
+- `tests/ai-role-target-policy.test.mjs`: **11/11** passed, including the retained 120-seed seat/controller rotation and ST01–ST04 ranking/fallback checks.
+- Genuine local Worker/D1/DO/Queue Bot scenarios (`AIP-D90 ST01 ST0[12]`): **3/3** passed: converted Attack vulnerability, Dismantle/Steal public weapon priority and Borrowed Sword discretionary victim choice with forced response unchanged, conservation/privacy/replay assertions.
+- Existing targeted role-policy API regressions in `tests/api/bot-scheduler.test.mjs`: **6/6** passed (Loyalist, Rebel/Renegade, converted/Serpent/multi-target, pressure and converted Dodge).
+- Targeted ESLint and `git diff --check` passed. `env -u CLOUDFLARE_ENV npm run build` passed. No performance benchmark or full-game run.
+- Complete CI, Staging Hosted Smoke and room-closure evidence are **pending**; no deployment has been performed in this delivery yet.
+
+## Submission and next checkpoint
+
+- Starting code baseline after D91 document sync: `751b2921611ab33a700dd2a03648091cab3b4021`.
+- D90 material round: initial submission pending (**0/1**), repairs **0/4**. No budget reset.
+- Next: commit/push this complete S1 implementation, inspect exact-SHA normal CI and one isolated Staging Smoke, verify exact room closure and Production skipped, then record final evidence and set **PENDING_REVIEW**.
+- This turn's explicit Owner instruction limits the delivery to S1 and says not to start H1. Although D91's batch manifest otherwise orders B2/H1 after a green B1, no H1 work is included in this delivery.

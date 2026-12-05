@@ -108,7 +108,8 @@ test("equivalent target ranking ignores seat and controller order and repeats ac
   const ids = [ally, "seat-2", "seat-3"];
   const wins = new Map(ids.map((id) => [id, 0]));
   for (let match = 0; match < 120; match++) {
-    const targeting = { seed: `match-${match}|actor|first-play`, recentPressure: new Map() };
+    const targeting = { seed: `match-${match}|actor|first-play`, recentPressure: new Map(),
+      publicTargetFacts: new Map(ids.map((id) => [id, { hp: 4, weaponRange: null }])) };
     const bySeat = ids.map((id) => hostile(id));
     const expected = filterAndRankRoleActions(context("Lord"), bySeat, targeting).allowed;
     const rotated = [...bySeat.slice(1), bySeat[0]];
@@ -118,4 +119,133 @@ test("equivalent target ranking ignores seat and controller order and repeats ac
     wins.set(expected[0], wins.get(expected[0]) + 1);
   }
   for (const total of wins.values()) assert.ok(total >= 25 && total <= 55, JSON.stringify([...wins]));
+});
+
+const tacticalEntry = (id, comparisonKey, tacticalTargetClass, extra = {}) => ({
+  value: id,
+  intent: { disposition: "hostile", targetIds: [id], comparisonKey, tacticalTargetClass, ...extra },
+});
+
+test("public HP vulnerability outranks pressure only within comparable damage-target groups", () => {
+  const vulnerable = "public-vulnerable";
+  const healthy = "public-healthy";
+  const facts = new Map([
+    [vulnerable, { hp: 1, weaponRange: null }],
+    [healthy, { hp: 4, weaponRange: null }],
+    ["other-healthy", { hp: 4, weaponRange: null }],
+  ]);
+  const targeting = { seed: "fixed-public-seed", recentPressure: new Map([[vulnerable, 4]]), publicTargetFacts: facts };
+  for (const comparisonKey of ["Attack:1", "Attack:2", "Attack:borrowed_sword", "Duel:1"]) {
+    const ranked = filterAndRankRoleActions(context("Lord"), [
+      tacticalEntry(healthy, comparisonKey, "damage"),
+      tacticalEntry(vulnerable, comparisonKey, "damage"),
+    ], targeting);
+    assert.deepEqual(ranked.allowed, [vulnerable, healthy], `${comparisonKey} prioritizes a 1-HP target despite higher pressure`);
+  }
+
+  const multi = filterAndRankRoleActions(context("Lord"), [
+    { value: "healthy-pair", intent: { disposition: "hostile", targetIds: [healthy, "other-healthy"], comparisonKey: "Attack:2", tacticalTargetClass: "damage" } },
+    { value: "vulnerable-pair", intent: { disposition: "hostile", targetIds: [vulnerable, healthy], comparisonKey: "Attack:2", tacticalTargetClass: "damage" } },
+  ], targeting);
+  assert.deepEqual(multi.allowed, ["vulnerable-pair", "healthy-pair"], "same-sized groups sum public 1-HP targets");
+
+  const equalHp = { ...targeting, publicTargetFacts: new Map([
+    [vulnerable, { hp: 2, weaponRange: null }], [healthy, { hp: 2, weaponRange: null }],
+  ]) };
+  assert.deepEqual(filterAndRankRoleActions(context("Lord"), [
+    tacticalEntry(vulnerable, "Attack:1", "damage"), tacticalEntry(healthy, "Attack:1", "damage"),
+  ], equalHp).allowed, [healthy, vulnerable], "equal vulnerability falls through to existing lower-pressure order");
+
+  const forced = [
+    tacticalEntry(healthy, "Attack:forced", "damage", { forced: true }),
+    tacticalEntry(vulnerable, "Attack:forced", "damage", { forced: true }),
+  ];
+  assert.deepEqual(filterAndRankRoleActions(context("Lord"), forced, targeting).allowed, [healthy, vulnerable],
+    "a forced non-discretionary response is not tactically re-ranked");
+  assert.deepEqual(filterAndRankRoleActions(context("Lord"), [
+    tacticalEntry(vulnerable, "Attack:1", "damage"),
+  ], targeting).allowed, [vulnerable], "a single eligible target stays canonical without a fabricated alternative");
+});
+
+test("public weapon threat ranks comparable Dismantle and Steal targets without crossing action groups", () => {
+  const highThreat = "range-three-weapon";
+  const mediumThreat = "range-two-weapon";
+  const noWeapon = "no-weapon";
+  const facts = new Map([
+    [highThreat, { hp: 4, weaponRange: 3 }],
+    [mediumThreat, { hp: 4, weaponRange: 2 }],
+    [noWeapon, { hp: 4, weaponRange: null }],
+  ]);
+  const targeting = { seed: "removal-seed", recentPressure: new Map([[highThreat, 8]]), publicTargetFacts: facts };
+  for (const comparisonKey of ["Dismantle:1", "Steal:1"]) {
+    assert.deepEqual(filterAndRankRoleActions(context("Lord"), [
+      tacticalEntry(mediumThreat, comparisonKey, "card_removal"),
+      tacticalEntry(noWeapon, comparisonKey, "card_removal"),
+      tacticalEntry(highThreat, comparisonKey, "card_removal"),
+    ], targeting).allowed, [highThreat, mediumThreat, noWeapon], `${comparisonKey} ranks public weapon threat before pressure`);
+  }
+
+  const sameThreat = { ...targeting, publicTargetFacts: new Map([
+    [highThreat, { hp: 4, weaponRange: 1 }], [mediumThreat, { hp: 4, weaponRange: 2 }],
+  ]) };
+  assert.deepEqual(filterAndRankRoleActions(context("Lord"), [
+    tacticalEntry(highThreat, "Dismantle:1", "card_removal"),
+    tacticalEntry(mediumThreat, "Dismantle:1", "card_removal"),
+  ], sameThreat).allowed, [mediumThreat, highThreat], "range 1–2 shares a score and falls through to pressure");
+
+  const crossKind = filterAndRankRoleActions(context("Lord"), [
+    tacticalEntry(noWeapon, "Attack:1", "damage"),
+    tacticalEntry(highThreat, "Dismantle:1", "card_removal"),
+  ], targeting);
+  assert.deepEqual(crossKind.allowed, [noWeapon, highThreat], "tactical ranks do not move choices across canonical action groups");
+});
+
+test("missing or malformed public target facts neutralize the whole comparable bucket", () => {
+  const vulnerable = "fact-vulnerable";
+  const fresh = "fact-fresh";
+  const values = [tacticalEntry(vulnerable, "Attack:1", "damage"), tacticalEntry(fresh, "Attack:1", "damage")];
+  const pressure = new Map([[vulnerable, 9]]);
+  for (const publicTargetFacts of [
+    new Map([[vulnerable, { hp: 1, weaponRange: null }]]),
+    new Map([[vulnerable, { hp: 1, weaponRange: null }], [fresh, { hp: 0, weaponRange: null }]]),
+    new Map([[vulnerable, { hp: 1, weaponRange: null }], [fresh, { hp: 4, weaponRange: 0 }]]),
+  ]) {
+    const ranked = filterAndRankRoleActions(context("Lord"), values, { seed: "neutral-fallback", recentPressure: pressure, publicTargetFacts });
+    assert.deepEqual(ranked.allowed, [fresh, vulnerable], "unknown data on any comparable target disables tactical scoring for the bucket");
+  }
+});
+
+test("ROLE-01 remains ahead of tactical scoring and hidden identity fields are irrelevant", () => {
+  const vulnerable = "hidden-vulnerable";
+  const lordId = lord;
+  const facts = new Map([
+    [vulnerable, { hp: 1, weaponRange: 5 }],
+    [lordId, { hp: 4, weaponRange: null }],
+    [ally, { hp: 4, weaponRange: null }],
+  ]);
+  const targeting = { seed: "role-first", recentPressure: new Map([[vulnerable, 3]]), publicTargetFacts: facts };
+  const rebel = filterAndRankRoleActions(context("Rebel"), [
+    tacticalEntry(vulnerable, "Attack:1", "damage"), tacticalEntry(lordId, "Attack:1", "damage"),
+  ], targeting);
+  assert.deepEqual(rebel.allowed, [lordId, vulnerable], "Rebel's Lord preference precedes tactical vulnerability");
+  const loyalist = filterAndRankRoleActions(context("Loyalist"), [
+    tacticalEntry(lordId, "Attack:1", "damage"), tacticalEntry(vulnerable, "Attack:1", "damage"),
+  ], targeting);
+  assert.deepEqual(loyalist.allowed, [vulnerable]);
+  assert.deepEqual(loyalist.rejected.map(({ value, reason }) => [value, reason]), [[lordId, "loyalist_protect_lord"]]);
+
+  const hiddenHealthy = "public-hidden-healthy";
+  const fixedFacts = new Map([[vulnerable, { hp: 1, weaponRange: 5 }], [hiddenHealthy, { hp: 4, weaponRange: null }]]);
+  const options = [
+    { value: { targetId: vulnerable, hiddenRole: "Rebel", hiddenCardId: "private-a" }, intent: { disposition: "hostile", targetIds: [vulnerable], comparisonKey: "Attack:1", tacticalTargetClass: "damage" } },
+    { value: { targetId: hiddenHealthy, hiddenRole: "Renegade", hiddenCardId: "private-b" }, intent: { disposition: "hostile", targetIds: [hiddenHealthy], comparisonKey: "Attack:1", tacticalTargetClass: "damage" } },
+  ];
+  const swapped = options.map(({ value, intent }) => ({
+    value: { ...value, hiddenRole: value.hiddenRole === "Rebel" ? "Renegade" : "Rebel", hiddenCardId: value.hiddenCardId === "private-a" ? "private-b" : "private-a" },
+    intent,
+  }));
+  const samePublicFacts = { seed: "same-public-seed", recentPressure: new Map(), publicTargetFacts: fixedFacts };
+  const baselineOrder = filterAndRankRoleActions(context("Lord"), options, samePublicFacts).allowed.map(({ targetId }) => targetId);
+  const swappedOrder = filterAndRankRoleActions(context("Lord"), swapped, samePublicFacts).allowed.map(({ targetId }) => targetId);
+  assert.deepEqual(swappedOrder, baselineOrder, "hidden role and hand identities cannot affect a ranking with identical public facts");
 });
