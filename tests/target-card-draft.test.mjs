@@ -17,9 +17,9 @@ import { useTargetCardDraft } from "../app/interaction/use-target-card-draft.ts"
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
-const gameRoomSource = pageSource.slice(pageSource.indexOf("export function GameRoom("));
+const gameRoomSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
 const targetCardPickerSource = readFileSync(new URL("../app/components/game/choices/target-card-picker.tsx", import.meta.url), "utf8");
+const gameRoomChoiceViewsSource = readFileSync(new URL("../app/components/game/choices/game-room-choice-views.tsx", import.meta.url), "utf8");
 const hookSource = readFileSync(new URL("../app/interaction/use-target-card-draft.ts", import.meta.url), "utf8");
 
 function scope(overrides = {}) {
@@ -191,11 +191,13 @@ test("mandatory empty selection stays disabled while optional empty selection re
   assert.equal(targetCardDraftMeetsMinimum({ zone: "equipment", id: "weapon-1" }, 0, "p2", target(), ["weapon-1"]), true);
 
   const pendingPickerStart = gameRoomSource.indexOf("{pendingTargetCardUsesUnifiedModal && pendingTargetCardPoolZones.length > 0");
-  const pickerStart = gameRoomSource.indexOf("<CardPoolPanel", pendingPickerStart);
-  const pickerEnd = gameRoomSource.indexOf("\n        />", pickerStart);
+  const pickerStart = gameRoomSource.indexOf("<TargetCardChoiceView", pendingPickerStart);
+  const pickerEnd = gameRoomSource.indexOf("      />}", pickerStart);
   const pendingPicker = gameRoomSource.slice(pickerStart, pickerEnd);
-  assert.match(pendingPicker, /confirmDisabled=\{busy \|\| !pendingTargetCardSelectionComplete/);
-  assert.doesNotMatch(pendingPicker, /skipAction=/, "mandatory pending target-card choice does not acquire an optional skip control");
+  assert.match(pendingPicker, /confirmDisabled: busy \|\| !pendingTargetCardSelectionComplete/);
+  assert.doesNotMatch(pendingPicker, /skipAction:/, "mandatory pending target-card choice does not acquire an optional skip control");
+  assert.match(gameRoomChoiceViewsSource, /export function TargetCardChoiceView[\s\S]*?<CardPoolPanel \{\.\.\.panelProps\} \/>/);
+  assert.doesNotMatch(gameRoomChoiceViewsSource, /skipAction:/);
   assert.match(targetCardPickerSource, /skipAction=\{canDecline \?/ , "optional trigger target-card decisions retain their existing decline/skip path");
 });
 
@@ -323,7 +325,7 @@ test("viewer, actor, target, action kind, and legal-action changes fail closed",
 
 test("GameRoom consumes the hook and retires only pending-picker inline owners", () => {
   assert.match(gameRoomSource, /useTargetCardDraft\(/);
-  assert.match(gameRoomSource, /onToggle=\{targetCardDraft\.toggleKey\}/);
+  assert.match(gameRoomSource, /onToggle: targetCardDraft\.toggleKey/);
   assert.match(gameRoomSource, /targetCardDraft\.submitKeys\(pendingTargetCardSelectedKeys\)/);
   assert.match(gameRoomSource, /targetCardDraft\.clearIndex\(\)/);
   assert.match(gameRoomSource, /targetCardDraft\.clearSelection\(\)/);

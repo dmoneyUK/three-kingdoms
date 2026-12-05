@@ -9,10 +9,23 @@ import { PrivateDeckReorderDialog, insertDeckCard, zoneInsertionIndex } from "..
 
 const card = (id, kind = "Attack") => ({ id, kind, suit: "♠", rank: "A" });
 const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const gameRoomSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
 const deckSource = readFileSync(new URL("../app/components/game/choices/private-deck-reorder-dialog.tsx", import.meta.url), "utf8");
 const distributionSource = readFileSync(new URL("../app/components/game/choices/private-card-distribution-dialog.tsx", import.meta.url), "utf8");
 const mandatorySource = readFileSync(new URL("../app/components/game/choices/mandatory-choice-dialog.tsx", import.meta.url), "utf8");
+const PAGE_IMPORT_PATTERN = /from ["'][^"']*page\.tsx["']/;
+const GAME_ROOM_IMPORT_PATTERN = /from ["'](?:[^"']*\/)?game-room(?:\.tsx?)?["']/;
+const PRIVATE_CHOICE_DIALOG_DEFINITION_PATTERN = /function PrivateDeckReorderDialog|function PrivateCardDistributionDialog|function MandatoryChoiceDialog/;
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+function assertNoCompositionRootImports(source) {
+  assert.doesNotMatch(source, PAGE_IMPORT_PATTERN);
+  assert.doesNotMatch(source, GAME_ROOM_IMPORT_PATTERN);
+}
+
+function assertNoPrivateChoiceDialogDefinitions(page, gameRoom) {
+  assert.doesNotMatch(`${page}\n${gameRoom}`, PRIVATE_CHOICE_DIALOG_DEFINITION_PATTERN);
+}
 
 function installChoiceRenderEnvironment() {
   const previous = {
@@ -47,14 +60,39 @@ function installChoiceRenderEnvironment() {
 }
 
 test("choice dialogs are imported boundaries; page retains the canonical mandatory-choice export", () => {
-  assert.doesNotMatch(pageSource, /function PrivateDeckReorderDialog|function PrivateCardDistributionDialog|function MandatoryChoiceDialog/);
-  assert.match(pageSource, /from "\.\/components\/game\/choices\/private-deck-reorder-dialog"/);
-  assert.match(pageSource, /from "\.\/components\/game\/choices\/private-card-distribution-dialog"/);
+  assertNoPrivateChoiceDialogDefinitions(pageSource, gameRoomSource);
+  assert.match(gameRoomSource, /from "\.\/choices\/private-deck-reorder-dialog"/);
+  assert.match(gameRoomSource, /from "\.\/choices\/private-card-distribution-dialog"/);
   assert.match(pageSource, /export \{ MandatoryChoiceDialog \} from "\.\/components\/game\/choices\/mandatory-choice-dialog"/);
   assert.match(deckSource, /export function PrivateDeckReorderDialog/);
   assert.match(distributionSource, /export function PrivateCardDistributionDialog/);
   assert.match(mandatorySource, /export function MandatoryChoiceDialog/);
-  for (const source of [deckSource, distributionSource, mandatorySource]) assert.doesNotMatch(source, /from ["'][^"']*page\.tsx["']/);
+  for (const source of [deckSource, distributionSource, mandatorySource]) assertNoCompositionRootImports(source);
+});
+
+test("private-choice composition guards reject retired definitions and reverse imports", () => {
+  for (const definition of [
+    "function PrivateDeckReorderDialog() {}",
+    "function PrivateCardDistributionDialog() {}",
+    "function MandatoryChoiceDialog() {}",
+  ]) {
+    assert.throws(() => assertNoPrivateChoiceDialogDefinitions(definition, ""));
+    assert.throws(() => assertNoPrivateChoiceDialogDefinitions("", definition));
+  }
+
+  for (const source of [
+    'import { Page } from "../app/page.tsx";',
+    'import { Page } from "../../page.tsx";',
+    'import { GameRoom } from "game-room";',
+    'import { GameRoom } from "./game-room";',
+    'import { GameRoom } from "./game-room.ts";',
+    'import { GameRoom } from "../../components/game/game-room.tsx";',
+    'import { GameRoom } from "app/components/game/game-room.ts";',
+    'import { GameRoom } from "app/components/game/game-room";',
+  ]) assert.throws(() => assertNoCompositionRootImports(source));
+  assert.doesNotThrow(() => assertNoCompositionRootImports(
+    'import { PrivateDeckReorderDialog } from "./choices/private-deck-reorder-dialog";',
+  ));
 });
 
 test("Stargazing reorder helpers keep physical-card order and insertion geometry", () => {

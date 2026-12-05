@@ -246,7 +246,7 @@ test("ordinary discard and verified Dismantle use the shared owner descriptor", 
 
 
 test("discard proof and selected actions have one copy source, before cursor selection", () => {
-  const source = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
   const proofSource = readFileSync(new URL("../app/presentation/proofs/hero-skill-proofs.ts", import.meta.url), "utf8");
   const frameProjectionSource = readFileSync(new URL("../app/presentation/projection/effect-frames.ts", import.meta.url), "utf8");
   const ownerSource = readFileSync(new URL("../app/public-discard-presentation-owner.ts", import.meta.url), "utf8");

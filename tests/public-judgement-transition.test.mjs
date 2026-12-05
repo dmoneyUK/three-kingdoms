@@ -161,7 +161,7 @@ test("a Deck-to-Discard judgement movement reuses the original reveal owner; del
 });
 
 test("static Judgement and its zone-flight hold share the canonical stationary lane centre", () => {
-  const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const pageSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
   const judgementViewSource = readFileSync(new URL("../app/components/game/zones/judgement-transition-view.tsx", import.meta.url), "utf8");
   const geometrySource = readFileSync(new URL("../app/components/game/zones/zone-view-geometry.ts", import.meta.url), "utf8");
   const sequenceStyleSource = readFileSync(new URL("../app/sequence-overrides.css", import.meta.url), "utf8");
@@ -169,7 +169,7 @@ test("static Judgement and its zone-flight hold share the canonical stationary l
   const transitionSource = judgementViewSource.slice(transitionStart);
 
   assert.ok(transitionStart >= 0, "the production transition implementation is imported from its owning module");
-  assert.match(pageSource, /from "\.\/components\/game\/zones\/judgement-transition-view"/);
+  assert.match(pageSource, /from "\.\/zones\/judgement-transition-view"/);
   assert.doesNotMatch(pageSource, /function (?:PublicJudgementCardTransition|PublicJudgementOriginalReveal|measurePublicJudgementSafeCentre|observePublicJudgementSafeCentre)\b/);
   assert.match(judgementViewSource, /function measurePublicJudgementSafeCentre\(table: HTMLElement, reveal: HTMLElement\)[\s\S]*?stationaryBattlefieldCardRect\(\{ width: face\.offsetWidth, height: face\.offsetHeight \}\)/);
   assert.match(judgementViewSource, /function PublicJudgementOriginalReveal[\s\S]*?observePublicJudgementSafeCentre\(table, reveal\)/);

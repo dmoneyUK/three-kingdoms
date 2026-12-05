@@ -27,7 +27,7 @@
     "react-dom": "19.2.6"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "^1.54.3",
+    "@cloudflare/vite-plugin": "1.54.5",
     "@eslint/js": "9.39.4",
     "@next/eslint-plugin-next": "16.2.6",
     "@playwright/test": "^1.63.0",
@@ -51,7 +51,7 @@
     "tsx": "4.22.1",
     "vinext": "1.0.0-beta.2",
     "vite": "8.0.13",
-    "wrangler": "^4.128.0"
+    "wrangler": "4.129.1"
   },
   "type": "module",
   "allowScripts": {
@@ -64,6 +64,7 @@
     "esbuild@0.28.1": true,
     "sharp@0.34.5": true,
     "sharp@0.35.2": true,
-    "fsevents@2.3.3": true
+    "fsevents@2.3.3": true,
+    "workerd@1.20260907.1": true
   }
 }

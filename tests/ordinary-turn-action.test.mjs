@@ -49,7 +49,7 @@ test("server-authorized trigger selections remain available before ordinary Play
 });
 
 test("ordinary action controls and handlers use per-action CurrentAction authority", () => {
-  const source = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(source, /\bcanPlay\b/, "phase-only canPlay must not remain as client authority");
   assert.match(source, /const isPlayPhaseForDisplay =/, "phase state may remain only under an explicit display name");
   assert.match(source, /const ordinaryTurnPlayAuthorized = ordinaryTurnActionAuthorized\("play_card"\)/);
@@ -66,7 +66,7 @@ test("ordinary action controls and handlers use per-action CurrentAction authori
 });
 
 test("PACE wraps every voluntary turn submission while leaving current responses on their existing path", () => {
-  const source = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
   const consoleViewSource = readFileSync(new URL("../app/components/game/console-view.tsx", import.meta.url), "utf8");
   assert.match(source, /await runNextOperationCommit\("play_card", nextOperationCommitExpectation, async \(\) => \{/);
   assert.match(source, /await runNextOperationCommit\(action, nextOperationCommitExpectation, async \(\) => \{/);

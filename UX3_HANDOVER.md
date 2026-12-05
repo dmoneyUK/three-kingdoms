@@ -1,91 +1,42 @@
-# UX3 Handover
+# UX3 Coding Agent Handover
 
-## Authority and worktree
+**Current status:** FE-18G3E7-R2 is complete. STOP and await Manager's independent FE-19 review. Do not start FE-19, Stage 2, W5, Lord Badge, Draw Journey, performance work, AI sync/merge, or resume W1. Owner iPhone acceptance remains a separate human gate.
 
-Reviewed D22.26 and the complete UX3 Agent Workflow and Debugging Skill. The released finite batch is FE-18E1 → FE-18E2 → FE-18F1 → FE-18F2 → FE-18F3 → FE-18F4. After each exact-SHA five-job CI, D17 shared Worker deployment, and this handover checkpoint, continue to the next listed unit. Stop after F4 for Manager review; do not start W4. Owner iPhone acceptance may run in parallel and remains a separate human verdict.
+**Design reviewed:** `docs/UX3_DESIGN.md` D22.42; `docs/UX3_AGENT_WORKFLOW.md` AUTO-04; `docs/UX3_DEBUGGING_SKILL.md`. **Worktree:** `/Users/jingedai/.codex/worktrees/ux3-w4-20261203`, branch `codex/ux3-w4-20261203`, push target `origin/ux3`.
 
-Independent worktree `/Users/jingedai/.codex/worktrees/ux3-w3-20261202`, branch `codex/ux3-w3-20261202`, push ref `origin/ux3`. D22.26 release SHA `ea0e1b62838835093188d708b825524b5488882a`; W2 source pin `4346a6987279ebe57d7b283e32420445d3ba0286`. No UX2, AI, or main files or handovers were changed.
+## FE-18G3E7-R2 — delivered
 
-## W3 checkpoints
+**Baseline:** green material source `b90e9a89fb890f4a004fd1731bd8332798b28058` (G3E7 CI run [47376856256](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47376856256)); D22.42 docs-only ancestry was reconciled before work. **Source commit:** [`455387d0`](https://github.com/dmoneyUK/three-kingdoms/commit/455387d0610a7a6c54ed647ee86e2e6953f7027f), `[FE-18G3E7-R2] test: restore moved composition regression guards`. It changes only the five D22.42-allowlisted test files below. No production, game, CSS, workflow, package, Fast registry, browser/API test or design file changed.
 
-| Unit | Source SHA | Exact CI and D17 deployment |
-| --- | --- | --- |
-| FE-18E1 | `3c0ac80d905656e0a9db18ec8a3c4c5e7fa18ef3` | Run `47002360682` passed all five jobs; Fast 874/874, API 397/397, Browser 17/17; Worker `9c44d6df-0fba-460a-a8ac-23af5a6b0b93`. |
-| FE-18E2 | `57e12142d26991a0ae375a9f23027deb09cd9c91` | Run `47006643030` passed all five jobs; Fast 878/878, API 397/397, Browser 17/17; Worker `0b163452-33ca-4373-8122-ab0dc20af159`. |
-| FE-18F1 | `a68acedc9704bbb03dd9f3a806883cd713fbeca1` | Run `47011076044` passed all five jobs; Fast 884/884, API 397/397, Browser 17/17; Worker `557651ab-cf66-46e2-bf8d-c991edb9cd54`. |
-| FE-18F2 | `eb2799e4562771ed66d64a574bd66ba478658cc2` | Run `47014859138` passed all five jobs; Fast 889/889, API 397/397, Browser 17/17; Worker `1d2e3a1f-cba4-4180-badb-87a7f6157bb9`. |
-| FE-18F3 | `07397cdafb98d411dceb39631eb467f7771586bc` | Run `47019749509` passed all five jobs; Fast 896/896, API 397/397, Browser 17/17; Worker `f7b2e76a-3a11-4275-865f-c438608bdecf`. |
-| FE-18F4 | current | In progress from F3 source SHA above plus this documentation-only checkpoint; focused verification 115/115 and scoped lint complete, exact-SHA CI/D17 pending. |
+- `tests/ux3-room-entry-views.test.mjs`: applies the unchanged raw-Room prop guard to page + GameRoom; preserves narrow projection/export and HeroDetailsPreview checks; extends leaf reverse-import checks to GameRoom.
+- `tests/component-boundaries.test.mjs`: applies the unchanged retired-definition guard to both composition roots and extends every existing leaf-to-page guard to GameRoom.
+- `tests/private-choice-dialog-boundaries.test.mjs`: applies the unchanged retired-dialog guard to page + GameRoom and extends leaf reverse-import checks to GameRoom.
+- `tests/ux3-home-session-assembly.test.mjs` and `tests/room-session-gateway.test.mjs`: validate the Home start index, then slice through EOF; the former `SERPENT_SPEAR_LABEL` end anchor no longer exists after extraction.
 
-## FE-18E2 — Console view and action slots
+**UX3-DEBUG-01 first-divergence ledger:** D22.40's review identified test-oracle gaps, not product/runtime faults: the raw-Room guard watched GameRoom although Home entry views compose in `page.tsx`; retired component/dialog guards omitted one composition root; leaf import checks omitted GameRoom. Expected: both roots are protected and leaves cannot depend on either. Actual: those moved-owner regressions could escape the checks. The same existing regexes now cover both roots; synthetic assertions use those exact helpers to prove unsafe full-Room props, each retired definition, and page/GameRoom imports fail, while narrow props and canonical leaf imports pass. A second source-reader defect had `indexOf("\n\nconst SERPENT_SPEAR_LABEL") === -1`; both Home readers now assert the Home start exists and slice to EOF. Existing checks remain enabled; no assertion was removed, skipped or weakened. No production defect was established.
 
-**Result:** complete in one functional commit `57e12142` (0/4 CI repair commits). Extracted the Console guidance, extra controls, and cancel/primary/decline/End slots into `app/components/game/console-view.tsx`. GameRoom retains Console composition, action visibility/disabled facts, each existing callback body, PACE/live-scope checks, state resets, and End confirmation behavior. The existing `turn-controls` wrapper, DOM nesting, attributes, copy, order, CSS hooks, Hand, LocalPlayerDock, skill strip, target picker, Inspector, and confirmation stage remain in place. No game behavior or layout change was intended or introduced.
+**Focused validation:** Node `22.13.0`, npm `10.9.2`, ESLint `9.39.4`. The exact five-file command from repo root:
 
-**Focused verification:** 186/186 tests passed across 15 directly relevant test files, including the new `ux3-console-view` tests and mounted Console, ordinary play, response, target-picker, active-skill, PACE, and End-turn regressions. `git diff --check` passed. Scoped local ESLint with only the previously overflowing `react-hooks/rules-of-hooks` analyzer disabled reported 0 errors and 8 existing hook-dependency warnings. Full CI ESLint with React Compiler coverage passed. No local Browser/device tests were run.
+```sh
+/tmp/node-v22.13.0-darwin-arm64/bin/node --import tsx --test --test-concurrency=1 tests/ux3-room-entry-views.test.mjs tests/component-boundaries.test.mjs tests/private-choice-dialog-boundaries.test.mjs tests/ux3-home-session-assembly.test.mjs tests/room-session-gateway.test.mjs
+```
 
-**First-divergence ledger:** (1) The existing PACE source assertion still looked for the diagnostic attribute in `page.tsx` after the authorized view extraction; classified as a stale ownership assertion and retargeted to `console-view.tsx`. (2) `react-test-renderer` does not attach host-element refs, so a `.current` assertion could not prove browser ref behavior; replaced it with an exact direct-ref-forwarding source check while preserving the existing End-turn mounted test. (3) Scoped ESLint flagged the ref nested inside the End control record; moved it to a separate typed `endTurnRef` prop and passed the same GameRoom ref directly. No gameplay or authorization logic changed. These issues were corrected before the sole functional commit; CI had no failures.
+Result: **63/63 passed**. Full-rule targeted ESLint on the same five files with `--ignore-pattern dist --ignore-pattern .next`: **exit 0, no warnings**. `git diff --check` passed; changed paths exactly match the five test files. No local Browser/device run.
 
-**Exact-SHA CI:** [run `47006643030`](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47006643030), source `57e12142d26991a0ae375a9f23027deb09cd9c91`, conclusion `success`:
+**ESLint file-discovery proof:** same checkout/CWD; read-only ESLint 9.39.4 internals `processOptions → createLinter → createDefaultConfigs → createConfigLoader → findFiles`, CommonJS stdin, ordinary `findFiles(["."], ignores=["dist", ".next"])`, isolated `findFiles(["app/components/game/game-room.tsx"], same ignores)`, and remainder `findFiles(["."], ignores + target)`. Invocation: `/tmp/node-v22.13.0-darwin-arm64/bin/node --input-type=commonjs` with the D22.42 stdin script; no repository script or config change. Ordinary **495**, isolated **1** (`app/components/game/game-room.tsx`), remainder **494**; overlap **0**, missing **0**, extra **0**; `app/page.tsx` is in the remainder. Versions verified: Node 22.13.0 / npm 10.9.2 / ESLint 9.39.4.
 
-- UX3 staging config guard — job `143913434277` PASS; 52/52 guard tests and generated isolated config/unsafe-target checks passed.
-- Lint/Build/shared-deploy guards/Fast — job `143913434141` PASS; full ESLint and build passed, Fast 878/878.
-- API — job `143913434341` PASS; 397/397 across two shards.
-- Browser Smoke — job `143913433841` PASS; 17/17.
-- D17 deployment — job `143916409475` PASS. Deployment checkout and `NEXT_PUBLIC_BUILD_SHA` were the exact E2 source SHA. The generated target guard verified Worker `three-kingdoms` / D1 `three-kingdoms-db`; deployment to `https://three-kingdoms.dai-jinge.workers.dev` and root plus `/api/health` smoke requests succeeded. Worker Version ID `0b163452-33ca-4373-8122-ab0dc20af159`. No D1 migration was run. The live root had no build-SHA marker, so the post-deploy page response cannot independently attribute its content to this SHA.
+**Exact-SHA CI and D17:** run [47402653399](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47402653399), exact head SHA `455387d0610a7a6c54ed647ee86e2e6953f7027f`, **SUCCESS; all five jobs passed**:
 
-## FE-18F1 — Group and Harvest settlement lifecycle
+| Job | Job ID | Result |
+| --- | ---: | --- |
+| UX3 staging config guard | `145284872711` | 52/52 |
+| Lint and fast tests | `145284873080` | both full-rule lint partitions and Build passed; shared deploy guard 17/17; Fast 993/993 (0 skipped) |
+| API tests | `145284873191` | 397/397, 32 files, 2 shards |
+| Browser smoke | `145284873189` | 17/17 |
+| D17 shared Worker deploy | `145288374235` | passed |
 
-**Result:** complete in one functional commit `a68acedc` (0/4 CI repair commits). Extracted the distinct Group and Harvest state/effect owners into `app/presentation/lifecycle/use-group-settlement.ts` and `use-harvest-settlement.ts`. GameRoom retains shared fresh/seen timeline ingress, proof admission, pending Group proof IDs, traces and cross-family admission. Existing hook positions and dependency arrays, timer/reduced-motion behavior, identity guards, cleanup, read/fade timing, and separate Group/Harvest semantics are preserved. No gameplay or layout behavior change was intended.
+Lint partitions reported 0 errors and 7 + 25 warnings. Compared with G3E7 baseline job `145194130219`, all **32 lint warning messages** are identical (31 React Hook + one existing `send` dependency warning); added 0, removed 0. GitHub also emitted the existing Actions Node 20 deprecation annotation; it did not fail a job and workflow changes were outside scope. Generated target was verified offline as Worker `three-kingdoms` / D1 `three-kingdoms-db`; D17 deployed to `https://three-kingdoms.dai-jinge.workers.dev`, Worker Version ID `51cda269-ae92-4e08-bb84-1b9c5b206089`. Workflow root and `/api/health` `curl --fail` smokes passed. No remote D1 migration ran. Landing page had no build-SHA marker, so later shared live content is not independently attributable to this SHA. No manual deployment or resource creation.
 
-**Focused verification:** 14/14 lifecycle and D2 projection tests passed; 110/110 mounted GameRoom/lifecycle/journey/boundary regressions passed; `git diff --check` passed. Targeted ESLint had 0 errors and 8 warnings matching the prior baseline. The initial test-harness issues (fake-clock tracking, renderer element reuse, unsupported settlement metadata assertions, and conditional Hook probes) were corrected before commit; they were test defects, not production failures. No local Browser/device tests were run.
+**Budget:** R2 used the second of four material repair slots; two further evidence-driven repair commits remain. No CI repair or same-SHA retry was needed.
 
-**Exact-SHA CI:** [run `47011076044`](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47011076044), exact source `a68acedc9704bbb03dd9f3a806883cd713fbeca1`, conclusion `success`:
-
-- UX3 staging config guard — job `143928784965` PASS.
-- Lint/Build/shared-deploy guards/Fast — job `143928784500` PASS; Fast 884/884.
-- API — job `143928784902` PASS; 397/397 across two shards.
-- Browser Smoke — job `143928784719` PASS; 17/17.
-- D17 deployment — job `143931859333` PASS. The exact-source build passed the shared target guard, deployed to `https://three-kingdoms.dai-jinge.workers.dev`, and root plus `/api/health` smoke requests passed. Worker Version ID `557651ab-cf66-46e2-bf8d-c991edb9cd54`. No D1 migration was run. The live root had no build-SHA marker, so the smoke response cannot independently attribute live page content to this SHA.
-
-## FE-18F2 — Target-card settlement lifecycle
-
-**Result:** complete in one functional commit `eb2799e4` (0/4 CI repair commits). Extracted the existing Dismantle and Steal/Retaliation state and lifecycle effects into `app/presentation/lifecycle/use-target-card-settlement.ts`. GameRoom retains the single timeline ingress, W1 proof/private-seen owners, event admission, target-card/H4/PAC projections and composition, and the existing journey callback and update order. The extracted effects retain their prior hook slots, dependency members/order, event/root/revision/viewer checks, private scope/revoke behavior, exact visible H4/owner/copy checks, two-frame readiness, viewport/overlay checks, hidden-tab reset, read-time compensation and independent fade behavior. No public private-face state or second event/seen owner was added.
-
-**Focused verification:** 95/95 tests passed across the new deterministic lifecycle tests and directly affected target-card, private-hand, room-safety, component-boundary and public-journey suites; `git diff --check` passed. The new tests cover mismatched event/outcome, H4 owner/label, blocked placement/overlays, two-frame read timing, hidden reset, stale cleanup/StrictMode, exact Retaliation observer admission, private proof expiry/mismatch/viewer/room, owner replacement/revocation, and root/revision retirement. Existing Browser Smoke remained unchanged. No local Browser/device tests were run.
-
-**First-divergence ledger:** (1) A direct `node --test` invocation did not load the repository's TSX test imports; the supported `node --import tsx --test` invocation passed. (2) The first new retirement assertion treated the returned ref object as a Set; corrected it to assert `ref.current`, then all tests passed. Both were test/command defects; no production correction was needed. The first local full targeted ESLint invocation hit the known `react-hooks/rules-of-hooks` analyzer stack overflow in the large `page.tsx` (line 2224). With only that analyzer disabled, scoped lint had 0 errors and 5 existing warnings. Exact CI's full React Compiler lint passed. Effect dependency arrays were preserved; the pre-existing accessible-label capture omission is documented and intentionally unchanged per D22.26.
-
-**Exact-SHA CI:** [run `47014859138`](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47014859138), exact source `eb2799e4562771ed66d64a574bd66ba478658cc2`, conclusion `success`:
-
-- UX3 staging config guard — job `143941671251` PASS.
-- Lint/Build/shared-deploy guards/Fast — job `143941671473` PASS; Fast 889/889 and full React Compiler lint passed.
-- API — job `143941671578` PASS; 397/397 across two shards.
-- Browser Smoke — job `143941671638` PASS; 17/17.
-- D17 deployment — job `143943759828` PASS. Exact-source build passed the shared target guard; deployment to `https://three-kingdoms.dai-jinge.workers.dev` and root plus `/api/health` smoke requests succeeded. Worker Version ID `1d2e3a1f-cba4-4180-badb-87a7f6157bb9`. No D1 migration was run. No build-SHA marker was present in the live root response, so that response cannot independently attribute live page content to this SHA.
-
-## FE-18F3 — Attack Hit and Attack/Dodge settlement lifecycle
-
-**Result:** complete in one functional commit `07397cdafb98d411dceb39631eb467f7771586bc` (0/4 CI repair commits). Extracted the early Attack Hit state and separate Attack Hit / Attack-Dodge state and late lifecycle effects into `app/presentation/lifecycle/use-attack-hit-settlement.ts` and `use-attack-dodge-settlement.ts`. Shared retirement composition/ref/store/subscription/publisher and Hit proof ingress remain GameRoom-owned. Existing game lifecycle helpers, transition store, public proof/D1 selection, trace, event/card/target identities, timer and RAF behavior, readiness reset, elapsed-time math, reduced motion, fade and retirement semantics remain in force.
-
-**Focused verification:** 99/99 tests passed across nine directly affected files, including seven new mounted lifecycle cases for visible parked Hit identity/two-frame readiness, Dodge capture and duplicate suppression, hidden pause/resume and remaining hold, persisted retirement/remount, trace/report parity and A→B→A stale callback isolation. `git diff --check` passed. Scoped ESLint had 0 errors and 5 existing warnings; exact CI's full React Compiler lint passed. No local Browser/device tests were run.
-
-**First-divergence ledger:** (1) The first mounted-test run exposed a fixture that did not mark the card/result visible and omitted the Dodge composition; classified TEST_DEFECT, corrected fixture only. (2) A red A→B→A runtime test showed a cleared old-room Dodge timer callback could persist/publish its stale composition into the currently displayed room, although state setters guarded the event/phase. Classified PRODUCT_DEFECT: stale callback crossed the shared retirement scope. Added the smallest current-room guard at the shared publication seam; the regression failed before and passed after. (3) Local standalone `tsc --noEmit` reported broad pre-existing project/environment diagnostics (including missing Cloudflare ambient declarations and existing page/route errors); no diagnostics named either new F3 lifecycle module. It is not the project acceptance gate; exact CI Lint/Build both passed. No unrelated type debt was changed.
-
-**Exact-SHA CI:** [run `47019749509`](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47019749509), exact source `07397cdafb98d411dceb39631eb467f7771586bc`, conclusion `success`:
-
-- UX3 staging config guard — job `143958173939` PASS; 52/52 guard tests and offline generated-target safety checks passed.
-- Lint/Build/shared-deploy guards/Fast — job `143958174048` PASS; full ESLint and build passed, Fast 896/896.
-- API — job `143958174014` PASS; 397/397 across two shards (215 + 182).
-- Browser Smoke — job `143958173677` PASS; 17/17.
-- D17 deployment — job `143960144544` PASS. Exact-source build passed the shared target guard, deployed to `https://three-kingdoms.dai-jinge.workers.dev`, and root plus `/api/health` smoke requests succeeded. Worker Version ID `f7b2e76a-3a11-4275-865f-c438608bdecf`. No D1 migration was run. The live root had no build-SHA marker, so the smoke response cannot independently attribute page content to this SHA.
-
-## FE-18F4 — Negation read lifecycle (in progress)
-
-**First-divergence ledger:** (1) The first mounted run had three failures: two fixtures kept a visible candidate after settlement even though production constructs `negationStage`/its proof candidate only at `stage === "NEGATION"`, while settled requires leaving NEGATION; the third marked initial A as mismatched while A was still selected, producing a harness clear/restart loop. TEST_DEFECT. Updated the mounted inputs to follow the actual stage/key transition; no production behavior was changed for these observations. Corrected run passed 115/115 across 11 files (new lifecycle 6/6); those first-run failed assertions are now resolved. (2) Initial scoped ESLint found two unused imports left by extraction; removed them. (3) The React dependency analyzer cannot infer that a passed `useState` setter ref is stable. The hook retains all six original effect dependency arrays exactly and annotates the five intentional stable-ref omissions; the new hook/test/registry targeted lint passes cleanly. Scoped `page.tsx` lint with the known large-file rules-of-hooks analyzer disabled reports 0 errors / 5 existing warnings. Exact CI full React Compiler lint remains the gate. `react-test-renderer` deprecation notices are test-runner output, not failures.
-
-**Exact-CI first failure:** Run `47023014125`, Lint/Fast job `143969110591`, failed test `tests/component-boundaries.test.mjs` (“held-read identity and lifecycle state stay in GameRoom”). That assertion still required the old `useState` declaration in `page.tsx`; D22.26 authorizes moving the state/type into `use-negation-read.ts`. This is a stale ownership assertion (TEST_DEFECT), not a product/runtime failure. Update it to enforce the new authorized lifecycle owner plus the unchanged GameRoom composition and W2 projection/privacy boundaries. No production change is indicated.
-
-
-## Owner-only acceptance
-
-W1 HAND-01, H4-01R, and PACE-01R iPhone acceptance remains pending. Engineering CI, deployment, and Manager review do not imply device acceptance.
+**Prior evidence archive:** E1–E6 and initial G3E7 details remain in immutable history, including prior Handover checkpoint [`2bade8e5`](https://github.com/dmoneyUK/three-kingdoms/commit/2bade8e5) and G3E7 source/run/Worker evidence above. No acceptance is claimed for Manager review or Owner iPhone validation.

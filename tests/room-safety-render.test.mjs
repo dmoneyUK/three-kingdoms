@@ -13,7 +13,11 @@ import { normalizeRoomData } from "../game/room-safety.js";
 import { BUILD_SHA } from "../app/build-info.ts";
 
 const card = (id, kind = "Attack") => ({ id, kind, suit: "♠", rank: "A" });
-const gameRoomSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const gameRoomSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
+const gameRoomChoiceViewsSource = readFileSync(new URL("../app/components/game/choices/game-room-choice-views.tsx", import.meta.url), "utf8");
+const gameSystemControlsSource = readFileSync(new URL("../app/components/game/game-system-controls.tsx", import.meta.url), "utf8");
+const heroSelectionSource = readFileSync(new URL("../app/components/room-entry/hero-selection.tsx", import.meta.url), "utf8");
+const heroDetailsSource = readFileSync(new URL("../app/components/room-entry/hero-details.tsx", import.meta.url), "utf8");
 const consoleViewSource = readFileSync(new URL("../app/components/game/console-view.tsx", import.meta.url), "utf8");
 const consoleControllerSource = readFileSync(new URL("../app/interaction/console-controller.ts", import.meta.url), "utf8");
 const activeSkillDraftSource = readFileSync(new URL("../app/interaction/active-skill-draft.ts", import.meta.url), "utf8");
@@ -24,6 +28,10 @@ const judgementZoneViewSource = readFileSync(new URL("../app/components/game/zon
 const discardZoneViewSource = readFileSync(new URL("../app/components/game/zones/discard-transition-view.tsx", import.meta.url), "utf8");
 const handRevealZoneViewSource = readFileSync(new URL("../app/components/game/zones/hand-reveal-transition-view.tsx", import.meta.url), "utf8");
 const opponentPlayerCardSource = readFileSync(new URL("../app/components/game/opponent-player-card.tsx", import.meta.url), "utf8");
+const localHandViewSource = readFileSync(new URL("../app/components/game/local-hand-view.tsx", import.meta.url), "utf8");
+const playerBoardViewSource = readFileSync(new URL("../app/components/game/player-board-view.tsx", import.meta.url), "utf8");
+const handMeasurementSource = readFileSync(new URL("../app/presentation/layout/use-hand-rail-measurement.ts", import.meta.url), "utf8");
+const boardMeasurementSource = readFileSync(new URL("../app/presentation/layout/use-player-board-measurement.ts", import.meta.url), "utf8");
 const localPlayerDockSource = readFileSync(new URL("../app/components/game/local-player-dock.tsx", import.meta.url), "utf8");
 const heroPortraitSource = readFileSync(new URL("../app/components/game/hero-portrait.tsx", import.meta.url), "utf8");
 const globalStyleSource = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
@@ -49,7 +57,7 @@ function assertNoTransientBusyGuidance(html) {
 
 test("game messages start minimized while retaining the fold control", () => {
   assert.match(gameRoomSource, /const \[messagesCollapsed, setMessagesCollapsed\] = useState\(true\)/);
-  assert.match(gameRoomSource, /aria-label=\{messagesCollapsed \? "Expand game messages" : "Collapse game messages"\}/);
+  assert.match(gameSystemControlsSource, /aria-label=\{messagesCollapsed \? "Expand game messages" : "Collapse game messages"\}/);
 });
 
 test("shared card-pool footer uses same-sized semantic Skip and Confirm actions", () => {
@@ -79,8 +87,8 @@ test("shared card-pool footer uses same-sized semantic Skip and Confirm actions"
 
 test("shared pool actions do not relabel specialized non-pool controls", () => {
   assert.match(consoleControllerSource, /const responseDeclineLabel = facts\.borrowedSwordForcedChoiceActive \? "Give up Weapon"[\s\S]*?facts\.sharedNegationWindow \? "Pass" : "Skip";/);
-  assert.match(gameRoomSource, /end-turn-confirmation__confirm/);
-  assert.match(gameRoomSource, />Confirm End<\/button>/);
+  assert.match(gameRoomChoiceViewsSource, /end-turn-confirmation__confirm/);
+  assert.match(gameRoomChoiceViewsSource, />Confirm End<\/button>/);
   const stargazingSource = privateDeckReorderSource;
   assert.equal((stargazingSource.match(/<CardPoolDecisionFooter/g) ?? []).length, 1);
   assert.match(stargazingSource, /confirmAction=\{\{\s*accessibleLabel: "CONFIRM",\s*disabled: disabled \|\| !complete,\s*onClick: \(\) => onSubmit\(arrangement.top, arrangement.bottom\)/);
@@ -91,10 +99,10 @@ test("shared pool actions do not relabel specialized non-pool controls", () => {
   assert.match(gameRoomSource, /turnConversionPrecommitControls\?\.primaryEnabled/);
   assert.match(consoleViewSource, /data-serpent-spear-control="true"[^\n]*aria-label=\{serpentSpear\.label\}[^\n]*aria-pressed=\{serpentSpear\.active\}/);
   assert.doesNotMatch(gameRoomSource, /serpentMode \? "Form Attack"|serpentMode \? "Normal"/);
-  const endTurnStart = gameRoomSource.indexOf('data-end-turn-confirmation="true"');
-  const endTurnEnd = gameRoomSource.indexOf("</BattlefieldChoiceStage>}", endTurnStart);
+  const endTurnStart = gameRoomChoiceViewsSource.indexOf('data-end-turn-confirmation="true"');
+  const endTurnEnd = gameRoomChoiceViewsSource.indexOf("</BattlefieldChoiceStage>", endTurnStart);
   assert.ok(endTurnStart >= 0 && endTurnEnd > endTurnStart, "End Turn keeps its own confirmation stage");
-  assert.doesNotMatch(gameRoomSource.slice(endTurnStart, endTurnEnd), /CardPoolDecisionFooter/);
+  assert.doesNotMatch(gameRoomChoiceViewsSource.slice(endTurnStart, endTurnEnd), /CardPoolDecisionFooter/);
 });
 
 test("authorized End confirmation uses the fixed battlefield foreground without placement readiness", () => {
@@ -103,7 +111,7 @@ test("authorized End confirmation uses the fixed battlefield foreground without 
   assert.ok(start >= 0 && end > start, "the End confirmation authority block is present");
   const endConfirmationSource = gameRoomSource.slice(start, end);
   assert.doesNotMatch(endConfirmationSource, /endTurnConfirmationPlacement|placement-not-ready/);
-  assert.match(gameRoomSource, /data-end-turn-confirmation-placement="fixed-foreground"/);
+  assert.match(gameRoomChoiceViewsSource, /data-end-turn-confirmation-placement="fixed-foreground"/);
   assert.match(sequenceStyleSource, /\.game-shell \.play-table > \.battlefield-choice-stage \{[^}]*top:\s*50%;/s);
   assert.match(sequenceStyleSource, /\.game-shell \.play-table > \.end-turn-confirmation-stage \{\s*visibility:\s*visible;\s*z-index:\s*40;/);
   assert.doesNotMatch(sequenceStyleSource, /end-turn-confirmation-stage\[data-end-turn-confirmation-ready="false"\]\s*\{\s*visibility:\s*hidden/);
@@ -638,10 +646,10 @@ test("hero selection shows the effective viewer's private role", () => {
   for (const asset of ["hero-cao-cao.jpg", "hero-liu-bei.jpg", "hero-sun-quan.jpg", "hero-sima-yi.jpg", "hero-xiahou-dun.jpg", "hero-zhang-liao.avif", "hero-zhang-liao.jpg", "hero-zhang-fei.jpg", "hero-zhen-ji.jpg", "hero-xu-chu.jpg", "hero-guo-jia.jpg", "hero-yue-jin.jpg", "hero-ma-chao.jpg", "hero-daqiao.jpg", "hero-zhuge-liang.jpg", "hero-zhao-yun.jpg", "hero-guan-yu.jpg", "hero-gan-ning.jpg", "hero-huang-gai.jpg", "hero-lv-meng.jpg", "hero-lady-gan.jpg", "hero-huang-yueying.jpg", "hero-zhou-yu.jpg", "hero-diao-chan.jpg", "hero-lv-bu.jpg", "hero-hua-tuo.jpg", "hero-sun-shangxiang.jpg", "hero-lu-xun.jpg", "hero-pan-feng.jpg", "hero-hua-xiong.jpg"]) {
     assert.ok(existsSync(new URL(`../public/${asset}`, import.meta.url)), `${asset} is checked in`);
   }
-  assert.match(gameRoomSource, /const \[infoHero, setInfoHero\] = useState<Hero \| null>\(null\)/);
-  assert.match(gameRoomSource, /className=\{`hero-choice-wrap \$\{effectiveSelected === hero\.id \? "selected" : ""\}`\}/);
-  assert.match(gameRoomSource, /onClick=\{\(\) => setInfoHero\(hero\)\}/);
-  assert.match(gameRoomSource, /\{infoHero && me && <HeroDetailsPreview hero=\{infoHero\}/);
+  assert.match(heroSelectionSource, /const \[infoHero, setInfoHero\] = useState<Hero \| null>\(null\)/);
+  assert.match(heroSelectionSource, /className=\{`hero-choice-wrap \$\{effectiveSelected === hero\.id \? "selected" : ""\}`\}/);
+  assert.match(heroSelectionSource, /onClick=\{\(\) => setInfoHero\(hero\)\}/);
+  assert.match(gameRoomSource, /\{infoHero && me && <HeroDetailsPreviewView hero=\{infoHero\}/);
   const artHeroes = ["cao-cao", "liu-bei", "sun-quan", "simayi", "xiahou-dun"].map((id) => STANDARD_HEROES.find((hero) => hero.id === id));
   assert.ok(artHeroes.every(Boolean));
   const zhangLiao = STANDARD_HEROES.find((hero) => hero.id === "zhang-liao");
@@ -752,11 +760,11 @@ test("hand cards keep at least 75% face width between adjacent cards", () => {
   assert.ok(68 + 10 * calculateHandCardStep(440, 11) > 440, "the crowded hand scrolls rather than shrinking spacing below its minimum");
   assert.equal(calculateHandCardStep(320, 8, 56), 42, "a responsive 56px face uses a proportional 75% overlap floor");
   assert.ok(calculateHandCardStep(400, 8, 56) >= 56 * 0.75, "natural responsive spacing never drops below the proportional floor");
-  assert.match(gameRoomSource, /const handCardKey = room\.myHand\.map\(\(item\) => item\.id\)\.join\("\\|"\)/, "hand layout keys the actual card IDs and order");
-  assert.match(gameRoomSource, /\[handRailWidth, handCardFaceWidth, handCardKey\]/, "hand layout recomputes after viewport, face width, card identity, order, or count changes");
-  assert.match(gameRoomSource, /getPropertyValue\("--hand-card-face-width"\)/, "responsive face width comes from the rendered CSS contract");
-  assert.match(gameRoomSource, /calculateHandCardStep\(handRailWidth, handCardKey \? handCardKey\.split\("\\|"\) : \[\], handCardFaceWidth\)/);
-  assert.match(gameRoomSource, /handCardLayout\.step - handCardLayout\.cardWidth/, "overlap uses the measured physical face width");
+  assert.match(handMeasurementSource, /const handCardKey = hand\.map\(\(item\) => item\.id\)\.join\("\\|"\)/, "the measured Hand layout keys actual card IDs and order");
+  assert.match(handMeasurementSource, /\[handRailWidth, handCardFaceWidth, handCardKey\]/, "layout recomputes after viewport, face width, card identity, order, or count changes");
+  assert.match(handMeasurementSource, /getPropertyValue\("--hand-card-face-width"\)/, "responsive face width comes from the rendered CSS contract");
+  assert.match(handMeasurementSource, /calculateHandCardStep\(handRailWidth, handCardKey \? handCardKey\.split\("\\|"\) : \[\], handCardFaceWidth\)/);
+  assert.match(localHandViewSource, /marginLeft,/, "overlap uses the measured physical face width");
 });
 
 test("UI-11 keeps one local dock and stable opponent anchors across supported player counts", () => {
@@ -788,6 +796,113 @@ test("UI-11 keeps one local dock and stable opponent anchors across supported pl
   assert.match(sequenceStyleSource, /\.game-shell \.play-table\[data-seat-topology="side-column"\]\s*\{[^}]*--side-safe-thumb-width: var\(--target-pool-side-seat-width\);[^}]*--side-safe-edge: calc\([^\n]*var\(--side-safe-thumb-width\)/, "desktop seat sizing reserves the same shared width in the Interaction Safe Zone");
   assert.match(sequenceStyleSource, /@media \(max-width: 650px\)\s*\{\s*\.game-shell \.play-table\s*\{[^}]*--target-pool-side-seat-width: clamp\(56px, 15\.5vw, 74px\);/, "mobile seats use the bounded responsive width shared with the safe-zone geometry");
   assert.match(sequenceStyleSource, /\.game-shell \.player-board\[data-seat-topology="side-column"\] > \.opponent-player-card\s*\{[^}]*width: var\(--side-safe-thumb-width\);[^}]*height: min\(128px, 100%\);[^}]*min-height: 0;/, "side seats use the width included in safe-zone geometry");
+});
+
+test("UX3-LORD-BADGE-01 projects only the public Lord fact onto the matching opponent portrait", () => {
+  const makeRoom = ({ playerCount = 4, viewerId = "p1", status = "playing", roles = {}, alive = {}, hosts = {}, heroes = {}, myRole = roles[viewerId] ?? null } = {}) => {
+    const base = responsiveTopologyRoom({ playerCount });
+    assert.ok(base, `${playerCount}-player source fixture normalizes`);
+    const room = normalizeRoomData({
+      ...base,
+      code: `LORD-${playerCount}-${viewerId}-${status}`,
+      status,
+      meId: viewerId,
+      myRole,
+      isMyTurn: true,
+      isMyAction: true,
+      actionPlayerId: viewerId,
+      currentAction: { ...base.currentAction, actorId: viewerId },
+      players: base.players.map((player) => ({
+        ...player,
+        role: Object.hasOwn(roles, player.id) ? roles[player.id] : null,
+        alive: Object.hasOwn(alive, player.id) ? alive[player.id] : player.alive,
+        isHost: Object.hasOwn(hosts, player.id) ? hosts[player.id] : player.isHost,
+        hero: Object.hasOwn(heroes, player.id) ? heroes[player.id] : player.hero,
+      })),
+    });
+    assert.ok(room, `${playerCount}-player public-role fixture normalizes`);
+    return room;
+  };
+  const render = (room) => renderToStaticMarkup(React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }));
+  const seat = (html, playerId) => {
+    const anchor = html.indexOf(`data-player-anchor="${playerId}"`);
+    assert.ok(anchor >= 0, `${playerId} has a rendered anchor`);
+    const start = html.lastIndexOf("<article", anchor);
+    const end = html.indexOf("</article>", anchor);
+    assert.ok(start >= 0 && end > anchor, `${playerId} anchor belongs to one opponent article`);
+    return html.slice(start, end + "</article>".length);
+  };
+  const badges = (markup) => (markup.match(/data-public-lord-badge="true"/g) ?? []).length;
+  const assertBadge = (markup, playerId) => {
+    const lordSeat = seat(markup, playerId);
+    assert.equal(badges(lordSeat), 1, `${playerId} has exactly one badge on the correct opponent anchor`);
+    const badgeMarkup = lordSeat.match(/<svg[^>]*class="opponent-lord-badge[^"]*"[^>]*data-public-lord-badge="true"[^>]*role="img"[^>]*aria-label="Lord"[^>]*viewBox="0 0 18 18"[^>]*>[\s\S]*?<\/svg>/)?.[0] ?? "";
+    assert.ok(badgeMarkup, "badge has the fixed SVG and accessible contract");
+    assert.doesNotMatch(badgeMarkup, /<title|title=/, "the static accessible badge does not add a tooltip");
+  };
+
+  for (const playerCount of [4, 5, 6, 7, 8, 9, 10]) {
+    const room = makeRoom({ playerCount, roles: { p1: "Lord", p2: "Lord" } });
+    const html = render(room);
+    const boardStart = html.indexOf('<div class="player-board"');
+    const dockStart = html.indexOf('<section class="local-player-dock');
+    const boardHtml = html.slice(boardStart, dockStart);
+    assert.equal(badges(boardHtml), 1, `${playerCount}-player standard or legacy started room renders only the remote Lord`);
+    assertBadge(html, "p2");
+    assert.doesNotMatch(boardHtml, /data-player-anchor="p1"/, "the viewer's own Lord role is not duplicated onto an opponent seat");
+  }
+
+  const hostPrivacy = render(makeRoom({
+    roles: { p1: "Rebel", p3: "Lord" },
+    hosts: { p1: false, p2: true, p3: false },
+    heroes: { p2: "liu-bei", p3: "liu-bei" },
+    viewerId: "p1",
+  }));
+  assert.equal(badges(seat(hostPrivacy, "p2")), 0, "a non-Lord host with no public Lord fact gets no inferred badge");
+  assertBadge(hostPrivacy, "p3");
+  assert.match(seat(hostPrivacy, "p2"), /data-hero-id="liu-bei"/);
+  assert.match(seat(hostPrivacy, "p3"), /data-hero-id="liu-bei"/);
+  assert.doesNotMatch(seat(hostPrivacy, "p2"), /Lord|Loyalist|Rebel|Spy|data-role=/, "a non-Lord public seat exposes no role string or private sentinel");
+
+  const defeatedRoom = render(makeRoom({
+    roles: { p1: "Rebel", p2: "Spy", p3: "Lord", p4: null },
+    alive: { p1: true, p2: false, p3: false, p4: true },
+    viewerId: "p1",
+  }));
+  assert.equal(badges(seat(defeatedRoom, "p2")), 0, "a defeated non-Lord public role stays unmarked");
+  assert.doesNotMatch(seat(defeatedRoom, "p2"), /Spy|data-role=/, "the role string is not forwarded into the seat DOM");
+  assertBadge(defeatedRoom, "p3");
+  assert.equal(badges(seat(defeatedRoom, "p4")), 0, "a null role remains unmarked");
+
+  const finishedRoom = render(makeRoom({
+    status: "finished",
+    roles: { p1: "Loyalist", p2: "Rebel", p3: "Lord" },
+    alive: { p1: true, p2: false, p3: false },
+  }));
+  assert.equal(badges(seat(finishedRoom, "p2")), 0, "a finished non-Lord role stays unmarked");
+  assertBadge(finishedRoom, "p3");
+
+  const viewerOne = makeRoom({ roles: { p1: "Rebel", p2: "Lord" }, viewerId: "p1", myRole: "Rebel" });
+  const viewerOneHtml = render(viewerOne);
+  assertBadge(viewerOneHtml, "p2");
+  const switchedRoom = makeRoom({ roles: { p1: null, p2: "Lord" }, viewerId: "p2", myRole: "Lord" });
+  const switchedHtml = render(switchedRoom);
+  assert.equal(switchedRoom.meId, "p2");
+  assert.equal(switchedRoom.myRole, "Lord");
+  assert.equal(switchedRoom.currentAction.actorId, "p2");
+  assert.equal(switchedRoom.actionPlayerId, "p2");
+  const switchedBoardStart = switchedHtml.indexOf('<div class="player-board"');
+  const switchedDockStart = switchedHtml.indexOf('<section class="local-player-dock');
+  const switchedBoard = switchedHtml.slice(switchedBoardStart, switchedDockStart);
+  assert.equal(badges(switchedBoard), 0, "switching to the Lord removes the former opponent badge instead of leaving stale seat identity");
+  assert.doesNotMatch(switchedBoard, /data-player-anchor="p2"/);
+  assert.match(switchedHtml, /class="local-hero-role" aria-label="Role: Lord">Lord<\/span>/, "the switched viewer retains their own private role in the Local Dock");
+
+  const seatProjection = gameRoomSource.match(/totalPlayers: room\.players\.length,\s*player: \{([\s\S]*?)\},\s*viewerId:/)?.[1] ?? "";
+  assert.match(seatProjection, /isPublicLord:\s*player\.role === "Lord"/, "GameRoom reduces only the public Lord fact to a boolean");
+  assert.doesNotMatch(seatProjection, /role\s*:/, "the opponent projection never forwards a raw role field");
+  assert.match(opponentPlayerCardSource, /export type OpponentPlayerPresentation = Pick<Player,[^\n]+& \{ isPublicLord: boolean \}/, "the leaf contract contains a boolean, not Player.role");
+  assert.doesNotMatch(opponentPlayerCardSource, /player\.role/, "the seat leaf cannot inspect raw role values");
 });
 
 test("UI-11 preserves hand rail and one footer console for one, five, and ten cards", () => {
@@ -918,36 +1033,38 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.equal((html.match(/class="hand-card-visual"/g) ?? []).length, 4, "each physical hand card owns one shared visual wrapper");
   assert.equal((html.match(/class="card-info-button"/g) ?? []).length, 0, "physical hand cards do not carry tiny overlapping information controls");
   assert.doesNotMatch(gameRoomSource, /data-hand-card-id=\{item\.id\}[\s\S]*className="card-info-button"/);
-  assert.match(gameRoomSource, /detailsCard && <button type="button" className="hand-card-details-action" data-testid="hand-card-details-action"[\s\S]*openCardDetails\(detailsCard, "private-hand"/, "the selected or inspect-focused physical card owns its attached Details action");
-  assert.match(gameRoomSource, /inspectionAvailable && <button type="button" className="hand-card-inspection-action" data-testid="hand-card-inspection-action"[\s\S]*setInspectOnlyHandCardId\(item\.id\)/, "read-only inspection uses a separate action-free control");
-  const handVisualStart = gameRoomSource.indexOf('<div className="hand-card-visual">');
-  const handVisualEnd = gameRoomSource.indexOf("\n                </div>", handVisualStart);
-  const handVisualSource = gameRoomSource.slice(handVisualStart, handVisualEnd);
+  assert.match(localHandViewSource, /detailsCard && <button type="button" className="hand-card-details-action" data-testid="hand-card-details-action"[\s\S]*onDetails\(event\.currentTarget\)/, "the selected or inspect-focused physical card owns its attached Details action");
+  assert.match(gameRoomSource, /onDetails: \(trigger\) => \{ if \(detailsCard\) openCardDetails\(detailsCard, "private-hand", trigger\); \}/, "GameRoom keeps private-card Details authority");
+  assert.match(localHandViewSource, /inspectionAvailable && <button type="button" className="hand-card-inspection-action"[\s\S]*onClick=\{onInspectionToggle\}/, "read-only inspection uses a separate action-free control");
+  assert.match(gameRoomSource, /onInspectionToggle: \(\) => \{[\s\S]*setInspectOnlyHandCardId\(item\.id\)/, "GameRoom owns private Hand inspection state");
+  const handVisualStart = localHandViewSource.indexOf('<div className="hand-card-visual">');
+  const handVisualEnd = localHandViewSource.indexOf("\n            </div>", handVisualStart);
+  const handVisualSource = localHandViewSource.slice(handVisualStart, handVisualEnd);
   assert.ok(handVisualStart >= 0 && handVisualEnd > handVisualStart, "the Hand CardFace visual wrapper is present");
-  const actionControlStart = handVisualSource.indexOf("<button aria-pressed={isSelected}");
+  const actionControlStart = handVisualSource.indexOf("<button aria-pressed={selected}");
   const inspectionControlStart = handVisualSource.indexOf("{inspectionAvailable && <button");
   const detailsControlStart = handVisualSource.indexOf("{detailsCard && <button");
   assert.ok(actionControlStart >= 0 && actionControlStart < inspectionControlStart && inspectionControlStart < detailsControlStart, "action, inspection and Details controls remain separate siblings in the visual wrapper");
-  assert.match(gameRoomSource, /detailsSelected \? "details-selected"/, "the selected card is framed and lifted with its Details action");
+  assert.match(localHandViewSource, /detailsSelected \? "details-selected"/, "the selected card is framed and lifted with its Details action");
   assert.doesNotMatch(html, /class="play-hand"/, "the legacy private play-hand renderer is removed");
   assert.match(html, /class="local-hand"[\s\S]*class="local-hand-rail"/);
   assert.ok(html.indexOf('class="local-hand"') < html.indexOf('class="turn-controls"'), "the hand precedes contextual controls in the DOM");
   assert.match(gameRoomSource, /const multiSelectMode = room\.phase === "discard"/);
   assert.match(gameRoomSource, /const actionDetailsSelected = selectedHandDetailsCard\?\.id === item\.id;[\s\S]*const detailsCard = actionDetailsSelected \? selectedHandDetailsCard : inspectionDetailsSelected \? item : null;/, "multi-select action details remain tied to the actual selected card while inspection focus stays separate");
   assert.match(gameRoomSource, /const singleSelected = !multiSelectMode && isSelected/);
-  assert.match(gameRoomSource, /singleSelected \? "single-selected"/);
+  assert.match(localHandViewSource, /singleSelected \? "single-selected"/);
   assert.doesNotMatch(gameRoomSource, /local-selected-card-preview|selectedPreviewCard/);
-  assert.match(gameRoomSource, /key={`rail-\$\{item\.id\}`}/);
+  assert.match(localHandViewSource, /key={`rail-\$\{item\.id\}`}/);
   assert.doesNotMatch(html, /data-discard-kind=/, "permanent Discard identity is no longer rendered into the battlefield");
   assert.match(html, /title="After you take damage, you may obtain the card that caused damage on you\."/);
   assert.doesNotMatch(html, /private-opponent-card/);
   assert.doesNotMatch(gameRoomSource, /function TableResolutionSequence|player-played-cards|table-played-card/, "the retired centre/settled-card renderer has no production owner");
   assert.doesNotMatch(gameRoomSource, /function PublicEquipmentCardTransition/, "equipment has no duplicate physical-transition renderer");
-  assert.match(gameRoomSource, /from "\.\/components\/game\/zones\/judgement-transition-view"/);
+  assert.match(gameRoomSource, /from "\.\/zones\/judgement-transition-view"/);
   assert.doesNotMatch(gameRoomSource, /function PublicJudgementCardTransition/);
   assert.match(judgementZoneViewSource, /export function PublicJudgementCardTransition/);
-  assert.match(gameRoomSource, /from "\.\/components\/game\/zones\/discard-transition-view"/);
-  assert.match(gameRoomSource, /from "\.\/components\/game\/zones\/hand-reveal-transition-view"/);
+  assert.match(gameRoomSource, /from "\.\/zones\/discard-transition-view"/);
+  assert.match(gameRoomSource, /from "\.\/zones\/hand-reveal-transition-view"/);
   assert.doesNotMatch(gameRoomSource, /function (?:PublicDiscardCardTransition|PublicHandRevealCardTransition)/);
   assert.match(discardZoneViewSource, /export function PublicDiscardCardTransition/);
   assert.match(handRevealZoneViewSource, /export function PublicHandRevealCardTransition/);
@@ -1001,7 +1118,14 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.match(dockZonesRule, /pointer-events: none/, "transparent Skills/Equipment panel space passes pointer hits through");
   assert.match(sequenceStyleSource, /\.local-dock-zones \.hero-skill-button \{ position: relative; z-index: 70; pointer-events: auto; \}/, "real Skill buttons remain independently hit-testable in the uncovered area");
   assert.match(sequenceStyleSource, /\.local-dock-zones \.local-zone-card-button,\s*\.local-dock-zones \.zone-info-button \{ z-index: 70; pointer-events: auto; \}/, "real Equipment and info controls remain independently hit-testable in the uncovered area");
-  assert.match(gameRoomSource, /ResizeObserver[\s\S]*handRailWidth[\s\S]*calculateHandCardStep/);
+  assert.match(heroDetailsSource, /new ResizeObserver\(measureSafeStage\)/, "Hero details retains its seat/dock measurement observer in its extracted view");
+  assert.match(heroDetailsSource, /visualViewport\?\.addEventListener\("resize", measureSafeStage\)/);
+  assert.match(handMeasurementSource, /new ResizeObserver\(updateMetrics\)/, "the independent Hand measurement hook retains its observer");
+  assert.match(handMeasurementSource, /handRailWidth[\s\S]*calculateHandCardStep/);
+  assert.match(gameRoomSource, /usePlayerBoardMeasurementEffect\(playerBoardMeasurement, isPhoneViewport, room\.code, room\.meId, room\.players\.length\)/, "GameRoom owns one independent Board measurement subscription");
+  assert.match(boardMeasurementSource, /return subscribeMobileSeatRingMeasurements\(/, "the Board measurement hook retains observer cleanup ownership");
+  assert.match(playerBoardViewSource, /seats\.map\(\(seat\) => <OpponentPlayerCard key=\{`square-\$\{seat\.player\.id\}`\} \{\.\.\.seat\} \/>\)/, "the extracted Board renders the same direct keyed seat children");
+  assert.match(gameRoomSource, /player: \{\s*id: player\.id,[\s\S]*equipmentCards: player\.equipmentCards,[\s\S]*isTestPlayer: player\.isTestPlayer,[\s\S]*isPublicLord: player\.role === "Lord",\s*\}/, "GameRoom passes the Board only explicit public seat facts and the public Lord boolean");
   assert.doesNotMatch(sequenceStyleSource, /margin-left: -38px|margin-left: -34px/);
   assert.match(html, /class="hand-card-visual"[\s\S]*class="game-card/);
   assert.doesNotMatch(html, /class="card-info-button"/);
@@ -1052,7 +1176,7 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.match(sequenceStyleSource, /\.opponent-player-card\s*\{\s*--opponent-seat-inspect-portrait-reserve: 26px/, "side-column Inspect geometry accounts for its measured 18px status band");
   assert.match(sequenceStyleSource, /\.opponent-judgement-status[\s\S]*\.opponent-judgement-indicators[\s\S]*display: flex/, "Judgement markers use the shared status band");
   assert.match(sequenceStyleSource, /@container opponent-status \(max-width: 82px\)[\s\S]*\.opponent-judgement-overflow \{ display: grid; \}/, "narrow Seats retain a bounded count summary");
-  assert.match(gameRoomSource, /const \[expandedOpponentId, setExpandedOpponentId\] = useState<string \| null>\(null\)/, "inspection is presentation-local state");
+  assert.match(gameRoomSource, /const \[expandedOpponentId, setExpandedOpponentId\] = useOpponentInspectionState\(\)/, "GameRoom calls the local Inspector state hook at its original state slot");
   assert.match(opponentPlayerCardSource, /targetSelectionActive \? onTarget\(trigger\) : onInspect\(trigger\)/, "target selection takes priority over inspection while inspection retains its opener for focus return");
   // Inspect placement, projected public details, and concealed-hand redaction are behavior-tested in tests/browser/opponent-inspect-hero-focus.spec.mjs.
   // The seat Hero-info click behavior is also tested in tests/browser/opponent-inspect-hero-focus.spec.mjs.

@@ -287,10 +287,10 @@ test("pure transition comparison fails closed for non-semantic results and keeps
 });
 
 test("GameRoom uses the scoped store for its real InteractionStage and Attack/Dodge callsites", () => {
-  const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
   const publicAction = readFileSync(new URL("../app/presentation/projection/public-action.ts", import.meta.url), "utf8");
   const publicStageView = readFileSync(new URL("../app/components/game/public-stage-view.tsx", import.meta.url), "utf8");
-  assert.match(page, /import \{ createPresentationTransitionStore \} from "\.\/presentation\/presentation-transition-store"/);
+  assert.match(page, /import \{ createPresentationTransitionStore \} from "\.\.\/\.\.\/presentation\/presentation-transition-store"/);
   assert.doesNotMatch(page, /function createPresentationTransitionStore\s*\(/);
   assert.match(page, /createPresentationTransitionStore\(presentationTransitionScope, clientPresentation\)/);
   assert.match(page, /presentationTransitionStore\.getSnapshotFor\(presentationTransitionScope\)/);
@@ -302,7 +302,7 @@ test("GameRoom uses the scoped store for its real InteractionStage and Attack/Do
   assert.match(publicAction, /rootFresh: input\.pendingAttackDodgeEventIds\.has\(action\.rootEventId\)/);
   assert.match(publicAction, /responseFresh: input\.pendingAttackDodgeEventIds\.has\(proof\.responseEventId\)/);
   assert.match(page, /<InteractionStage view=\{clientPresentation\} transitionKind=\{presentationTransition\.kind\}/);
-  assert.match(page, /import \{ PublicStageView \} from "\.\/components\/game\/public-stage-view"/);
+  assert.match(page, /import \{ PublicStageView \} from "\.\/public-stage-view"/);
   assert.match(page, /<PublicStageLayoutProvider\b[^>]*>\s*<PublicStageView\b/);
   assert.match(page, /<PublicStageView\b[\s\S]*?cardDisplay=\{\{\s*action: publicCardDisplayAction/);
   assert.doesNotMatch(page, /<PublicCardDisplay\b/, "GameRoom no longer owns the inline public-card renderer");
