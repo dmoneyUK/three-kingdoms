@@ -17,6 +17,8 @@ Owner 2026-12-05 18:51 UTC 明确授权合并两个开发分支最新代码，�
 
 ## 2. 合并要求
 
+Owner 18:58 明确要求三分支测试代码、注册、配置和入口一致。当前 INT-MERGE-02 增加公共本地测试配置及 Runner 修复（Handover Step 3A），Main 发布后两个 Manager 同步并对齐（Step 6）。不新建 CI 或测试项目；部署目标检查与本地功能测试分离，性能测试 manual-only。旧文档与此冲突的测试执行要求由最新 Handover 覆盖。
+
 - 以 AI canonical server/runtime 为基础保留 Bot identity、DO 唯一调度、Queue、D1 lease/CAS/预算、隐私、技能及人类共用规则；以 UX3 为客户端基础保留 FE-19 GameRoom、RoomSession/Gateway/Store、CurrentAction、H4/PAC/Console、Lord Badge。把 AI Lobby add/remove Bot、Bot 状态、Hero refresh 等迁到 UX3 实际组件，不恢复旧巨型 page.tsx 或第二个状态/轮询 owner。
 - 普通 Normal Game 默认可添加 Bot（不是强制加入），真人-only 正常；保留 UX3 Test Game、Test Player 和已有受控切换/预设手牌；Test Player 和真正 Bot 不混用，不能接管正常玩家身份。保持真实模型关闭，Production 不开放固定测试 fixture/私有 diagnostics；Test Game 的授权由现有 server authority 与 GPP 已定安全边界决定，缺少认证机制时先 fail closed，不假装 host 即 tester。
 - 合并 package.json/lockfile、测试注册及本地 harness，保留两个分支原有功能/安全测试。main CI 文件不变，因此其现有 lint/fast/api/browser/build 命令必须继续运行并覆盖合并后的测试；不得借此删除 UX3 或 AI 回归。对 main CI 不覆盖的既有检查额外运行相应现有命令验证，不新建流水线。
