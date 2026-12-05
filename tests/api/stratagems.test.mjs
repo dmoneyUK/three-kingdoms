@@ -3,7 +3,9 @@ import test from "node:test";
 import { projectPresentationV2 } from "../../game/presentation-v2.ts";
 import { composePresentationSnapshot } from "../../game/presentation-snapshot.ts";
 import { buildPresentationClientView } from "../../game/presentation-client.ts";
+import { normalizePublicDiscardSettlements, publicDiscardSettlementCopy } from "../../app/public-discard-settlement.ts";
 import { baseUrl } from "./harness.mjs";
+import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
 import {
   advanceNegationWindow, assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestForViewer, requestAndSettle, roomCardCount, seedPlayingGame, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
@@ -168,6 +170,59 @@ test("a shared Negation window waits the full fixed interval when nobody submits
   assert.equal(afterDuplicateExpiry.timeline.filter((event) => event.message?.includes("plays Something Out of Nothing and draws 2 cards")).length, 1);
 });
 
+test("Oath H4 binds the committed card source and only actual positive recoveries", { timeout: 90_000 }, async () => {
+  const settleOath = async (suffix, hpValues) => {
+    const game = await createHumanGame();
+    const players = game.room.players;
+    const source = players[0];
+    const oath = card("Oath", `oath-${suffix}`);
+    players.forEach((player, index) => setHand(player.id, index === 0 ? [oath] : [], hpValues[index], 4));
+    setTurn(game.code, source.seat);
+    const opened = await request("play_card", { code: game.code, token: game.members[0].token, cardId: oath.id });
+    assert.equal(opened.status, 200, JSON.stringify(opened.data));
+    assert.ok(opened.data.room.currentAction.negationWindowId, "Oath retains its normal Negation window");
+    await passNegationWindows(game.code, game.members);
+    return { game, players, source, oath, settled: (await state(game.code, game.members[0].token)).data };
+  };
+
+  const single = await settleOath("single", [4, 2, 4, 4]);
+  const singleEvents = single.settled.timeline.filter((event) => event.publicFact?.committedOutcome?.source.kind === "card"
+    && event.publicFact.committedOutcome.source.label === "Oath of the Peach Garden");
+  assert.equal(singleEvents.length, 1, "one specific public recovery outcome replaces the generic Recovery fact");
+  const singleEvent = singleEvents[0];
+  const singleFact = singleEvent.publicFact;
+  const singleRoot = single.settled.timeline.find((event) => event.id === singleFact.rootEventId);
+  assert.equal(singleRoot?.type, "card");
+  assert.equal(singleRoot?.action, "play");
+  assert.equal(singleRoot?.card?.kind, "Oath");
+  assert.equal(singleRoot?.card?.id, single.oath.id);
+  assert.equal(singleEvent.resolutionId, singleRoot?.resolutionId);
+  assert.equal(singleFact.actorId, single.source.id);
+  assert.deepEqual(singleFact.committedOutcome.changes, [
+    { kind: "HP_RECOVERED", playerId: single.players[1].id, amount: 1 },
+  ]);
+  const singleH4 = assertPublicOutcomeHasH4Owner(single.settled, singleEvent.id);
+  assert.equal(singleH4.narration.headline,
+    `${single.source.name} played [Oath of the Peach Garden]. ${single.players[1].name} recovered 1 HP.`);
+  assert.equal(singleH4.owner.eventId, singleEvent.id);
+
+  const multiple = await settleOath("multiple", [3, 2, 4, 4]);
+  const multipleEvents = multiple.settled.timeline.filter((event) => event.publicFact?.committedOutcome?.source.label === "Oath of the Peach Garden");
+  assert.equal(multipleEvents.length, 1);
+  const multipleEvent = multipleEvents[0];
+  assert.deepEqual(multipleEvent.publicFact.committedOutcome.changes, [
+    { kind: "HP_RECOVERED", playerId: multiple.players[0].id, amount: 1 },
+    { kind: "HP_RECOVERED", playerId: multiple.players[1].id, amount: 1 },
+  ], "the source and other wounded character are both reported from actual recovery records");
+  assert.equal(assertPublicOutcomeHasH4Owner(multiple.settled, multipleEvent.id).narration.headline,
+    `${multiple.source.name} played [Oath of the Peach Garden]. ${multiple.source.name} and ${multiple.players[1].name} each recovered 1 HP.`);
+
+  const none = await settleOath("none", [4, 4, 4, 4]);
+  const fabricatedRecoveries = none.settled.timeline.flatMap((event) => event.publicFact?.committedOutcome?.changes ?? [])
+    .filter((change) => change.kind === "HP_RECOVERED");
+  assert.deepEqual(fabricatedRecoveries, [], "a fully healthy table creates no recovery outcome fact");
+});
+
 test("Something Out of Nothing preserves Play Phase and reveals the stratagem without exposing drawn cards", { timeout: 30_000 }, async () => {
   const game = await createHumanGame();
   const host = game.members[0];
@@ -181,6 +236,7 @@ test("Something Out of Nothing preserves Play Phase and reveals the stratagem wi
 
   const result = await requestAndSettle("play_card", { code: game.code, token: host.token, cardId: "drawtwo-tactic" });
   assert.equal(result.status, 200);
+  assert.ok(Number.isFinite(result.data.room.serverNow), "the private arrival window is evaluated against the server clock");
   assert.equal(result.data.room.phase, "play");
   assert.equal(result.data.drawnCards.length, 2);
   assert.equal(result.data.room.myHand.length, 2);
@@ -192,9 +248,23 @@ test("Something Out of Nothing preserves Play Phase and reveals the stratagem wi
   assert.equal(publicPlay.target, "Host");
   const drawHistory = result.data.room.timeline.find((event) => /plays Something Out of Nothing and draws 2 cards/.test(event.message ?? ""));
   assert.equal(drawHistory.presentation, false);
+  const drawOutcomeEvent = result.data.room.timeline.find((event) => event.publicFact?.committedOutcome?.changes?.some((change) =>
+    change.kind === "CARD_DRAWN" && change.playerId === hostPlayer.id));
+  assert.deepEqual(drawOutcomeEvent?.publicFact?.committedOutcome?.changes, [
+    { kind: "CARD_DRAWN", playerId: hostPlayer.id, amount: 2, fromZone: "DECK", toZone: "HAND" },
+  ]);
+  const publicDrawRoom = (await state(game.code, game.members[1].token)).data;
+  assertPublicOutcomeHasH4Owner(publicDrawRoom, drawOutcomeEvent.id);
+  const arrivals = result.data.room.timeline.filter((event) => event.type === "card" && event.privateHandTransfer);
+  assert.equal(arrivals.length, 2, "each committed draw has one private physical-card receipt");
+  assert.ok(arrivals.every((event) => event.privateHandTransfer.recipientId === hostPlayer.id
+    && event.privateHandTransfer.sourceZone === "deck"
+    && result.data.room.myHand.some((held) => held.id === event.card.id)));
   const opponentView = await state(game.code, game.members[1].token);
   assert.equal(opponentView.data.players.find((player) => player.id === hostPlayer.id).handCount, 2);
   assert.equal(opponentView.data.myHand.some((held) => result.data.drawnCards.some((drawn) => drawn.id === held.id)), false);
+  assert.equal(opponentView.data.timeline.some((event) => event.privateHandTransfer), false);
+  assert.ok(arrivals.every((event) => !JSON.stringify(opponentView.data).includes(event.card.id)));
 });
 
 test("Negating Something Out of Nothing consumes the committed cards without drawing", { timeout: 30_000 }, async () => {
@@ -476,6 +546,23 @@ test("Barbarian Invasion continues after Cao Cao obtains the staged AOE card wit
   const gained = await requestAndSettle("trigger", { code: game.code, token: caoMember.token, providerId: "cao_cao_jianxiong" });
   assert.equal(gained.status, 200, JSON.stringify(gained.data));
   assert.ok(gained.data.room.myHand.some((held) => held.id === invasion.id), "Treachery transfers the physical AOE card to Cao Cao");
+  const treacheryArrival = gained.data.room.timeline.find((event) => event.type === "card" && event.privateHandTransfer?.cardId === invasion.id);
+  assert.equal(treacheryArrival?.privateHandTransfer?.sourceZone, "damage_cards");
+  assert.equal(treacheryArrival?.privateHandTransfer?.recipientId, cao.id);
+  assert.equal(treacheryArrival?.privateHandTransfer?.rootEventId, gained.data.room.timeline.find((event) => event.type === "card" && event.action === "play" && event.card?.id === invasion.id)?.id,
+    "the private transfer remains linked to the original public AOE root");
+  const treacheryOutcome = gained.data.room.timeline.find((event) => event.type === "message" && event.effectNotice
+    && event.publicFact?.effect?.kind === "gain_damage_cards");
+  assert.ok(treacheryOutcome, "the committed public outcome records Treachery without replaying the physical AOE as a new play");
+  assert.equal(treacheryOutcome.publicFact.amount, 1);
+  assert.equal(treacheryOutcome.publicFact.outcomeLabel, "obtained one damage card");
+  assert.equal(JSON.stringify(treacheryOutcome).includes(invasion.id), false, "generic public gain narration carries no card identity");
+  const publicTreacheryView = (await state(game.code, finalMember.token)).data;
+  assert.equal(publicTreacheryView.timeline.some((event) => event.privateHandTransfer), false, "the recipient-only arrival descriptor is hidden from other seats");
+  assert.deepEqual(publicTreacheryView.timeline.find((event) => event.id === treacheryOutcome.id)?.publicFact, treacheryOutcome.publicFact,
+    "the committed generic outcome is identical in the recipient and observer timelines");
+  assert.equal(publicTreacheryView.timeline.filter((event) => event.type === "card" && event.action === "play" && event.card?.id === invasion.id).length, 1,
+    "Treachery preserves the original public play without creating a second public play");
   assert.equal(gained.data.room.myHand.some((held) => held.id === firstAttack.id), false, "Treachery does not obtain an earlier response");
   assert.equal(gained.data.room.currentAction.actorId, final.id, "the AOE advances immediately after Treachery");
   assert.equal((await state(game.code, finalMember.token)).data.currentAction.requirement, "attack");
@@ -572,7 +659,7 @@ test("Barbarian Invasion Treachery does not obtain an earlier Negation card", { 
   assert.equal(roomCardCount(game.code, invasion.id), 1);
 });
 
-test("an unavailable Treachery damage card cannot strand the response room in resolving", { timeout: 30_000 }, async () => {
+test("Treachery only opens while the exact damage card has one recoverable physical location", { timeout: 30_000 }, async () => {
   const game = await createHumanGame();
   const [sourceMember, caoMember] = game.members;
   const source = game.room.players.find((player) => player.name === "Host");
@@ -593,6 +680,20 @@ test("an unavailable Treachery damage card cannot strand the response room in re
   assert.equal(damaged.data.room.currentAction.triggerEvent, "damage_suffered");
   assert.ok(damaged.data.room.currentAction.triggerOptions.some((option) => option.effectId === "cao_cao_jianxiong"));
   const pendingBefore = query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`);
+
+  setHand(cao.id, [attack], 4, 4);
+  const ambiguousLocation = await state(game.code, caoMember.token);
+  assert.equal(ambiguousLocation.data.currentAction.triggerOptions.some((option) => option.effectId === "cao_cao_jianxiong"), false,
+    "the provider closes when the same physical ID is present in Hand and Discard");
+  assert.equal((await state(game.code, game.members[2].token)).data.currentAction.triggerOptions?.some((option) => option.effectId === "cao_cao_jianxiong"), false,
+    "observers receive the same public absence of an invalid option");
+  const ambiguousSubmit = await requestAndSettle("trigger", { code: game.code, token: caoMember.token, providerId: "cao_cao_jianxiong" });
+  assert.equal(ambiguousSubmit.status, 409);
+  assert.equal(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`), pendingBefore, "a rejected ambiguous choice leaves the pending event unchanged");
+
+  setHand(cao.id, [], 4, 4);
+  assert.ok((await state(game.code, caoMember.token)).data.currentAction.triggerOptions.some((option) => option.effectId === "cao_cao_jianxiong"),
+    "the genuine Discard copy becomes eligible again after the duplicate location is removed");
   sql(`UPDATE rooms SET discard_json='[]' WHERE code=${quote(game.code)}`);
   assert.equal(discardIds(game.code).includes(attack.id), false);
 
@@ -602,6 +703,8 @@ test("an unavailable Treachery damage card cannot strand the response room in re
   assert.equal(afterRejected.data.phase, "response");
   assert.equal(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`), pendingBefore, "a failed ownership validation leaves the exact active decision intact");
   assert.equal(afterRejected.data.currentAction.triggerEvent, "damage_suffered");
+  assert.equal(afterRejected.data.currentAction.triggerOptions.some((option) => option.effectId === "cao_cao_jianxiong"), false,
+    "a refresh removes the option after the card leaves all recoverable zones");
 
   const declined = await requestAndSettle("decline_trigger", { code: game.code, token: caoMember.token });
   assert.equal(declined.status, 200, JSON.stringify(declined.data));
@@ -738,29 +841,100 @@ test("Steal chooses from the target's current zones only after counter-Negation"
 
 test("committed Steal exposes a root-linked public settlement without revealing the acquired Hand identity", { timeout: 30_000 }, async () => {
   const game = await createHumanGame();
-  const [sourceMember, targetMember, observerMember] = game.members;
+  const [sourceMember, targetMember, observerMember, fourthMember] = game.members;
   const [source, target] = game.room.players;
+  const otherHiddenCard = card("Dodge", "steal-settlement-other-private-hand-card", "♣", "4");
   const hiddenCard = card("Peach", "steal-settlement-private-hand-card");
   const stealCard = card("Steal", "steal-settlement-root-card");
   setHand(source.id, [stealCard], 4, 4);
-  setHand(target.id, [hiddenCard], 4, 4);
+  setHand(target.id, [otherHiddenCard, hiddenCard], 4, 4);
   for (const player of game.room.players.slice(2)) setHand(player.id, [], 4, 4);
   setTurn(game.code, source.seat);
 
   const opened = await requestAndSettle("play_card", { code: game.code, token: sourceMember.token, cardId: stealCard.id, targetId: target.id });
   assert.equal(opened.status, 200, JSON.stringify(opened.data));
   const pendingView = (await state(game.code, sourceMember.token)).data;
+  const pendingTargetView = (await state(game.code, targetMember.token)).data;
   const root = pendingView.presentationSnapshot.rootAction;
   const rootEvent = pendingView.timeline.find((event) => event.id === root.rootEventId);
   assert.equal(root?.cardKind, "Steal");
   assert.equal(typeof rootEvent?.resolutionId, "string");
-  const committed = await requestAndSettle("choose_target_card", { code: game.code, token: sourceMember.token, targetCardZone: "hand", targetCardIndex: 0 });
+  assert.equal(pendingView.privateStealResult, null, "the chosen Hand face is not available before a successful choice");
+  assert.equal(pendingView.privateStealParticipantResult, null, "no participant result is projected before the committed choice");
+  assert.equal(pendingTargetView.privateStealParticipantResult, null, "the former owner receives no result before settlement");
+  const committed = await requestAndSettle("choose_target_card", { code: game.code, token: sourceMember.token, targetCardZone: "hand", targetCardIndex: 1 });
   assert.equal(committed.status, 200, JSON.stringify(committed.data));
 
   const settledView = (await state(game.code, sourceMember.token)).data;
+  const targetView = (await state(game.code, targetMember.token)).data;
   const observerView = (await state(game.code, observerMember.token)).data;
+  const fourthView = (await state(game.code, fourthMember.token)).data;
+  const settlementProof = settledView.presentationV2.stealSettlements[0];
   assert.equal(settledView.myHand.some((held) => held.id === hiddenCard.id), true, "the acquired physical card belongs to the Steal actor");
-  assert.equal(settledView.players.find((player) => player.id === target.id).handCount, 0);
+  assert.deepEqual(settledView.privateStealParticipantResult, {
+    semantics: "PRIVATE_PROVEN",
+    roomCode: game.code,
+    viewerId: source.id,
+    role: "TAKER",
+    settlementEventId: settlementProof.eventId,
+    rootEventId: root.rootEventId,
+    rootResolutionId: rootEvent.resolutionId,
+    sourceId: source.id,
+    targetId: target.id,
+    sourceZone: "hand",
+    physicalCardId: hiddenCard.id,
+    committedAt: settledView.privateStealParticipantResult.committedAt,
+    eligibleUntil: settledView.privateStealParticipantResult.committedAt + 12_000,
+    transferId: settledView.privateStealParticipantResult.transferId,
+    card: hiddenCard,
+  }, "the taker receives a normalized private result for the exact transferred card");
+  assert.equal(Number.isInteger(settledView.privateStealParticipantResult.committedAt), true);
+  assert.equal(typeof settledView.privateStealParticipantResult.transferId, "string");
+  assert.deepEqual(targetView.privateStealParticipantResult, {
+    semantics: "PRIVATE_PROVEN",
+    roomCode: game.code,
+    viewerId: target.id,
+    role: "FORMER_OWNER",
+    settlementEventId: settlementProof.eventId,
+    rootEventId: root.rootEventId,
+    rootResolutionId: rootEvent.resolutionId,
+    sourceId: source.id,
+    targetId: target.id,
+    sourceZone: "hand",
+    physicalCardId: hiddenCard.id,
+    committedAt: targetView.privateStealParticipantResult.committedAt,
+    eligibleUntil: targetView.privateStealParticipantResult.committedAt + 12_000,
+    card: hiddenCard,
+  }, "the former owner receives the same exact card as a private loss result, not a gain");
+  assert.equal(targetView.privateStealParticipantResult.committedAt, settledView.privateStealParticipantResult.committedAt);
+  assert.equal(targetView.privateStealParticipantResult.eligibleUntil, settledView.privateStealParticipantResult.eligibleUntil);
+  assert.equal(targetView.timeline.some((event) => event.action === "private_loss"), false, "private loss proof is projected only through the normalized viewer result");
+  assert.deepEqual(settledView.privateStealResult, {
+    semantics: "PRIVATE_PROVEN",
+    roomCode: game.code,
+    eventId: settledView.presentationV2.stealSettlements[0].eventId,
+    rootEventId: root.rootEventId,
+    rootResolutionId: rootEvent.resolutionId,
+    sourceId: source.id,
+    targetId: target.id,
+    sourceZone: "hand",
+    card: hiddenCard,
+  }, "the authenticated Steal actor receives the exact committed Hand card bound to the settlement");
+  const privateArrival = settledView.timeline.find((event) => event.type === "card" && event.privateHandTransfer?.cardId === hiddenCard.id);
+  assert.equal(privateArrival?.privateHandTransfer?.sourceZone, "hand");
+  assert.equal(privateArrival?.privateHandTransfer?.sourcePlayerId, target.id);
+  assert.equal(privateArrival?.privateHandTransfer?.recipientId, source.id);
+  assert.equal(targetView.timeline.some((event) => event.privateHandTransfer), false);
+  assert.equal(observerView.timeline.some((event) => event.privateHandTransfer), false);
+  assert.equal(targetView.privateStealResult, null, "the victim receives no private Steal result face");
+  assert.equal(observerView.privateStealResult, null, "other viewers receive no private Steal result face");
+  assert.equal(observerView.privateStealParticipantResult, null, "unrelated viewers receive no private Steal result face");
+  assert.equal(fourthView.privateStealParticipantResult, null, "a fourth viewer receives no private Steal result face");
+  assert.equal(JSON.stringify(targetView).includes(hiddenCard.id), true, "the former owner privately receives the exact committed loss result");
+  assert.equal(targetView.privateStealResult, null, "the former owner does not receive the taker's legacy gain result");
+  assert.equal(JSON.stringify(observerView).includes(hiddenCard.id), false, "observer response omits the stolen card identity");
+  assert.equal(JSON.stringify(fourthView).includes(hiddenCard.id), false, "the fourth viewer response omits the stolen card identity");
+  assert.equal(settledView.players.find((player) => player.id === target.id).handCount, 1, "the victim retains the other concealed Hand card");
   assert.deepEqual(settledView.presentationV2.stealSettlements, [{
     semantics: "PROVEN",
     eventId: settledView.timeline.find((event) => event.publicStealSettlement)?.id,
@@ -769,6 +943,10 @@ test("committed Steal exposes a root-linked public settlement without revealing 
     sourceId: source.id,
     targetId: target.id,
     outcome: "STEAL_RESOLVED",
+    sourceZone: "hand",
+    affectedCardOwnerId: target.id,
+    destinationZone: "hand",
+    destinationOwnerId: source.id,
   }]);
   const settlement = settledView.presentationV2.stealSettlements[0];
   const settlementEvent = settledView.timeline.find((event) => event.id === settlement.eventId);
@@ -779,6 +957,7 @@ test("committed Steal exposes a root-linked public settlement without revealing 
   assert.deepEqual(settlementEvent?.publicStealSettlement, {
     semantics: "PROVEN", rootEventId: root.rootEventId, rootResolutionId: rootEvent.resolutionId,
     sourceId: source.id, targetId: target.id, outcome: "STEAL_RESOLVED",
+    sourceZone: "hand", affectedCardOwnerId: target.id, destinationZone: "hand", destinationOwnerId: source.id,
   });
   assert.deepEqual(settledView.presentationSnapshot.stealSettlements, settledView.presentationV2.stealSettlements);
   assert.deepEqual(buildPresentationClientView(settledView.presentationSnapshot, source.id).stealSettlements, settledView.presentationV2.stealSettlements);
@@ -788,12 +967,224 @@ test("committed Steal exposes a root-linked public settlement without revealing 
   assert.equal(JSON.stringify(settlementEvent.publicStealSettlement).includes(hiddenCard.id), false);
   assert.equal(JSON.stringify(observerView.timeline).includes(hiddenCard.id), false, "the public result does not reveal the acquired card");
   assert.equal(JSON.stringify(observerView.presentationSnapshot).includes(hiddenCard.id), false);
+  assert.deepEqual(observerView.presentationV2, fourthView.presentationV2, "public presentation remains identical for all observers");
+
+  const repeatedTakerPoll = (await state(game.code, sourceMember.token)).data;
+  const repeatedOwnerPoll = (await state(game.code, targetMember.token)).data;
+  assert.deepEqual(repeatedTakerPoll.privateStealParticipantResult, settledView.privateStealParticipantResult, "rapid polling preserves one stable scoped proof");
+  assert.deepEqual(repeatedOwnerPoll.privateStealParticipantResult, targetView.privateStealParticipantResult, "rapid polling preserves the former owner's matching proof");
+
+  const storedLog = JSON.parse(query(`SELECT log_json FROM rooms WHERE code=${quote(game.code)}`));
+  const duplicateProof = storedLog.find((entry) => entry.startsWith("@card:") && JSON.parse(entry.slice(6)).privateStealParticipantResult?.role === "FORMER_OWNER");
+  assert.ok(duplicateProof, "the committed log retains one former-owner proof");
+  const duplicateEvent = { ...JSON.parse(duplicateProof.slice(6)), id: "duplicate-private-steal-loss-proof" };
+  sql(`UPDATE rooms SET log_json=${quote(JSON.stringify([...storedLog, `@card:${JSON.stringify(duplicateEvent)}`]))} WHERE code=${quote(game.code)}`);
+  assert.equal((await state(game.code, sourceMember.token)).data.privateStealParticipantResult, null, "duplicate participant proofs fail closed for the taker");
+  assert.equal((await state(game.code, targetMember.token)).data.privateStealParticipantResult, null, "duplicate participant proofs fail closed for the former owner");
+  sql(`UPDATE rooms SET log_json=${quote(JSON.stringify(storedLog))} WHERE code=${quote(game.code)}`);
+  const expiredLog = storedLog.map((entry) => {
+    if (!entry.startsWith("@card:")) return entry;
+    const event = JSON.parse(entry.slice(6));
+    if (event.privateStealParticipantResult?.settlementEventId !== settlementProof.eventId) return entry;
+    event.privateStealParticipantResult.eligibleUntil = event.privateStealParticipantResult.committedAt;
+    return `@card:${JSON.stringify(event)}`;
+  });
+  sql(`UPDATE rooms SET log_json=${quote(JSON.stringify(expiredLog))} WHERE code=${quote(game.code)}`);
+  assert.equal((await state(game.code, sourceMember.token)).data.privateStealParticipantResult, null, "an expired first-presentation window fails closed after refresh or replay");
+  assert.equal((await state(game.code, targetMember.token)).data.privateStealParticipantResult, null, "the former owner cannot replay an expired result");
 
   const settledInput = { pending: null, currentAction: settledView.currentAction, actionRevision: settledView.actionRevision, timeline: settledView.timeline, causalEnvelope: settledView.causalEnvelope };
   assert.deepEqual(projectPresentationV2({ ...settledInput, timeline: [...settledView.timeline, settlementEvent] }).stealSettlements, [], "duplicate settlement event IDs fail closed");
   assert.deepEqual(projectPresentationV2({ ...settledInput, timeline: settledView.timeline.filter((event) => event.id !== root.rootEventId) }).stealSettlements, [], "a missing exact Steal root fails closed");
   assert.deepEqual(projectPresentationV2({ ...settledInput, timeline: settledView.timeline.map((event) => event.id === settlement.eventId ? { ...event, resolutionId: "unrelated-resolution" } : event) }).stealSettlements, [], "a mismatched root resolution fails closed");
   assert.deepEqual(projectPresentationV2({ ...settledInput, timeline: settledView.timeline.map((event) => event.id === settlement.eventId ? { ...event, publicStealSettlement: { ...event.publicStealSettlement, rootEventId: "missing-root" } } : event) }).stealSettlements, [], "a mismatched root link fails closed");
+});
+
+test("Steal and Burning Bridges publish committed outcomes and one shared H4 owner for Hand, Equipment, and Judgement", { timeout: 120_000 }, async () => {
+  const cases = [
+    { effect: "Steal", kind: "Steal", zone: "hand" },
+    { effect: "Steal", kind: "Steal", zone: "equipment" },
+    { effect: "Steal", kind: "Steal", zone: "judgement" },
+    { effect: "Dismantle", kind: "Dismantle", zone: "hand" },
+    { effect: "Dismantle", kind: "Dismantle", zone: "equipment" },
+    { effect: "Dismantle", kind: "Dismantle", zone: "judgement" },
+  ];
+  for (const { effect, kind, zone } of cases) {
+    const suffix = `movement-${effect.toLowerCase()}-${zone}`;
+    const game = await createHumanGame();
+    const [sourceMember, targetMember, ...observerMembers] = game.members;
+    const [source, target] = game.room.players;
+    const rootCard = card(kind, `${suffix}-root`);
+    const handCard = card("Peach", `${suffix}-hidden-hand`, "♥");
+    const equipmentCard = card("ZhugeCrossbow", `${suffix}-weapon`, "♦");
+    const judgementCard = card("Lightning", `${suffix}-judgement`, "♣");
+    setHand(source.id, [rootCard], 4, 4);
+    setHand(target.id, [handCard], 4, 4);
+    for (const player of game.room.players.slice(2)) setHand(player.id, [], 4, 4);
+    setEquipment(target.id, { weapon: equipmentCard });
+    setJudgement(target.id, [judgementCard]);
+    setTurn(game.code, source.seat);
+
+    const opened = await requestAndSettle("play_card", { code: game.code, token: sourceMember.token, cardId: rootCard.id, targetId: target.id });
+    assert.equal(opened.status, 200, `${effect}/${zone} root: ${JSON.stringify(opened.data)}`);
+    const pendingViews = await Promise.all(game.members.map((member) => state(game.code, member.token)));
+    for (const { data: view } of pendingViews) {
+      assert.deepEqual(view.pendingTargetCard, { kind: "target_card", sourceId: source.id, actorId: source.id, targetId: target.id, cardKind: kind });
+      assert.equal(view.currentAction.targetCardSelection !== undefined, view.meId === source.id, "only the actor receives legal target-card keys");
+      const publicPayload = JSON.stringify({
+        pendingTargetCard: view.pendingTargetCard,
+        presentationV2: view.presentationV2,
+        presentationSnapshot: view.presentationSnapshot,
+        timeline: view.timeline,
+        log: view.log,
+        players: view.players,
+      });
+      assert.equal(publicPayload.includes(handCard.id), false, "the hidden Hand identity stays private before commitment");
+    }
+    const actorView = pendingViews[0].data;
+    const sourceZoneCard = zone === "hand" ? handCard : zone === "equipment" ? equipmentCard : judgementCard;
+    assert.ok(actorView.currentAction.targetCardSelection.eligibleKeys.includes(zone === "hand" ? "hand:0" : sourceZoneCard.id));
+
+    const choice = zone === "hand"
+      ? { targetCardZone: "hand", targetCardIndex: 0 }
+      : { targetCardZone: zone, targetCardId: sourceZoneCard.id };
+    const snapshot = () => query(`SELECT json_array(r.phase,r.pending_json,r.discard_json,r.log_json,
+      a.hand_json,b.hand_json,b.equipment_json,b.judgement_json) FROM rooms r
+      JOIN players a ON a.id=${quote(source.id)} JOIN players b ON b.id=${quote(target.id)} WHERE r.code=${quote(game.code)}`);
+    const before = snapshot();
+    const selection = {
+      code: game.code, token: sourceMember.token, ...choice,
+      context: { actionRevision: actorView.actionRevision, meId: source.id, actorId: source.id, phase: "response", pendingKind: "target_card" },
+    };
+    sql(`CREATE TRIGGER interrupted_target_selection BEFORE UPDATE ON players
+      WHEN OLD.id=${quote(target.id)} AND (NEW.hand_json IS NOT OLD.hand_json OR NEW.equipment_json IS NOT OLD.equipment_json OR NEW.judgement_json IS NOT OLD.judgement_json)
+      BEGIN SELECT RAISE(ABORT, 'injected target-card interruption'); END;`);
+    try {
+      const failed = await fetch(`${baseUrl}/api/rooms`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "choose_target_card", ...selection }) });
+      assert.equal(failed.status, 500);
+      await failed.body?.cancel();
+      assert.equal(snapshot(), before, `${effect}/${zone}: a failed settlement leaves the exact decision and all cards unchanged`);
+      const retryView = (await state(game.code, sourceMember.token)).data;
+      assert.equal(retryView.actionRevision, actorView.actionRevision);
+      assert.deepEqual(retryView.currentAction.legalActions, ["choose_target_card"]);
+    } finally {
+      sql("DROP TRIGGER interrupted_target_selection");
+    }
+    const results = await Promise.all([request("choose_target_card", selection), request("choose_target_card", selection)]);
+    assert.deepEqual(results.map(({ status }) => status).sort(), [200, 409], `${effect}/${zone}: only one competing retry commits`);
+    const settledViews = await Promise.all(game.members.map((member) => state(game.code, member.token)));
+    const sourceView = settledViews[0].data;
+    const settlements = effect === "Steal" ? sourceView.presentationV2.stealSettlements : sourceView.presentationV2.dismantleSettlements;
+    assert.equal(settlements.length, 1, `${effect}/${zone} has exactly one public settlement`);
+    const proof = settlements[0];
+    assert.deepEqual({ sourceZone: proof.sourceZone, affectedCardOwnerId: proof.affectedCardOwnerId, destinationZone: proof.destinationZone, destinationOwnerId: proof.destinationOwnerId }, {
+      sourceZone: zone,
+      affectedCardOwnerId: zone === "judgement" ? null : target.id,
+      destinationZone: effect === "Steal" ? "hand" : "discard",
+      destinationOwnerId: effect === "Steal" ? source.id : null,
+    });
+    const faceIsPublic = effect === "Dismantle" || zone !== "hand";
+    assert.equal(Object.hasOwn(proof, "affectedCardFace"), faceIsPublic, "only a public source or committed face-up discard carries a CardFace");
+    if (faceIsPublic) assert.deepEqual(proof.affectedCardFace, sourceZoneCard);
+    else assert.equal(JSON.stringify(proof).includes(handCard.id), false, "Hand Steal proof never identifies its acquired card");
+
+    const settlementEvent = sourceView.timeline.find((event) => event.id === proof.eventId);
+    assert.ok(settlementEvent);
+    const { eventId: settlementEventId, ...proofOnEvent } = proof;
+    assert.equal(settlementEvent.id, settlementEventId);
+    assert.deepEqual(effect === "Steal" ? settlementEvent.publicStealSettlement : settlementEvent.publicDismantleSettlement, proofOnEvent);
+    if (effect === "Dismantle") {
+      const canonicalFor = (view) => normalizePublicDiscardSettlements({
+        timeline: view.timeline,
+        publicCardEffects: view.presentationV2.publicCardEffects,
+        dismantleSettlements: view.presentationV2.dismantleSettlements,
+        publicEventFacts: [
+          ...(view.presentationSnapshot.publicEventFacts ?? []),
+          ...(view.presentationSnapshot.retainedPublicEventFacts ?? []),
+        ],
+      }).filter((entry) => entry.eventId === settlementEvent.id);
+      const canonical = canonicalFor(sourceView);
+      assert.equal(canonical.length, 1, `${zone} Burning Bridges has one canonical settlement owner`);
+      assert.equal(canonical[0].presentation, zone === "judgement" ? "excluded" : "eligible",
+        `${zone} source preserves the already-read Judgement exclusion`);
+      if (zone !== "judgement") {
+        const copy = publicDiscardSettlementCopy({ settlement: canonical[0], players: sourceView.players });
+        const face = copy?.cards?.[0];
+        assert.equal(face?.id, sourceZoneCard.id, `${zone} discard copy keeps the exact physical card`);
+        assert.equal(copy?.headline,
+          `${source.name} used [Burning Bridges] to discard ${target.name}’s [${face?.rank}${face?.suit} ${face?.name}].`,
+          `${zone} H4 copy names the real card and both players`);
+      }
+      for (const { data: viewer } of settledViews) {
+        assert.deepEqual(canonicalFor(viewer), canonical, `${zone} canonical proof is identical for every viewer`);
+      }
+    }
+    const h4 = assertPublicOutcomeHasH4Owner(sourceView, settlementEvent.id);
+    const sourceLabel = effect === "Dismantle" ? "Burning Bridges" : "Steal";
+    const fromZone = zone === "hand" ? "HAND" : zone === "equipment" ? "EQUIPMENT" : "JUDGEMENT";
+    assert.equal(h4.fact.label, sourceLabel);
+    assert.deepEqual(h4.fact.committedOutcome.changes, effect === "Steal" ? [{
+      kind: "CARD_TRANSFERRED", fromPlayerId: target.id, toPlayerId: source.id,
+      amount: 1, fromZone, toZone: "HAND",
+    }] : [{
+      kind: "CARD_DISCARDED", playerId: target.id, amount: 1, fromZone, toZone: "DISCARD",
+    }], `${effect}/${zone} H4 reports the actual public zone change without a card identity`);
+    assert.equal(h4.narration.headline, effect === "Steal"
+      ? `${source.name} [Steal]: ${source.name} received 1 card from ${target.name}.`
+      : `${target.name} [Burning Bridges]: ${target.name} discarded 1 card.`,
+    `${effect}/${zone} H4 uses shared copy for the verified settlement result`);
+    assert.equal(JSON.stringify(h4.fact.committedOutcome).includes(sourceZoneCard.id), false,
+      `${effect}/${zone} committed outcome contains no physical card identity`);
+    for (const { data: view } of settledViews) {
+      const viewerSettlements = effect === "Steal" ? view.presentationV2.stealSettlements : view.presentationV2.dismantleSettlements;
+      assert.deepEqual(viewerSettlements, settlements, `${effect}/${zone} proof is identical for every authenticated viewer`);
+      assert.deepEqual(effect === "Steal" ? view.presentationSnapshot.stealSettlements : view.presentationSnapshot.dismantleSettlements, settlements);
+      const viewerH4Fact = [
+        ...(view.presentationSnapshot.publicEventFacts ?? []),
+        ...(view.presentationSnapshot.retainedPublicEventFacts ?? []),
+      ].find((fact) => fact.eventId === settlementEvent.id);
+      assert.deepEqual(viewerH4Fact?.committedOutcome, h4.fact.committedOutcome,
+        `${effect}/${zone} public H4 result is identical for every viewer`);
+      assert.equal(view.currentAction.targetCardSelection, undefined);
+      assert.equal(view.pendingTargetCard, null);
+      const publicPayload = JSON.stringify({
+        pendingTargetCard: view.pendingTargetCard,
+        presentationV2: view.presentationV2,
+        presentationSnapshot: view.presentationSnapshot,
+        log: view.log,
+        players: view.players,
+      });
+      assert.equal(publicPayload.includes(handCard.id), effect === "Dismantle" && zone === "hand", "only committed Dismantle-to-Discard may reveal a Hand card face");
+      const privateArrivals = view.timeline.filter((event) => event.type === "card" && event.privateHandTransfer);
+      assert.equal(privateArrivals.length, effect === "Steal" && view.meId === source.id ? 1 : 0,
+        `${effect}/${zone} arrival receipt is private to the Steal recipient`);
+      if (privateArrivals.length) {
+        assert.equal(privateArrivals[0].privateHandTransfer.sourceZone, zone);
+        assert.equal(privateArrivals[0].privateHandTransfer.sourcePlayerId, target.id);
+      }
+    }
+
+    const sourceAfter = sourceView.players.find((player) => player.id === source.id);
+    const targetAfter = sourceView.players.find((player) => player.id === target.id);
+    const sourcePrivateHand = sourceView.myHand;
+    assert.equal(sourceAfter.handCount, effect === "Steal" ? 1 : 0, "the source Hand changes once only for Steal");
+    assert.equal(targetAfter.handCount, zone === "hand" ? 0 : 1, "the target Hand changes only when Hand was selected");
+    assert.equal(sourcePrivateHand.some((item) => item.id === sourceZoneCard.id), effect === "Steal");
+    assert.equal(targetAfter.equipmentCards.some((item) => item.id === equipmentCard.id), !(zone === "equipment"));
+    assert.equal(targetAfter.judgementCards.some((item) => item.id === judgementCard.id), !(zone === "judgement"));
+    assert.equal(discardIds(game.code).filter((id) => id === sourceZoneCard.id).length, effect === "Dismantle" ? 1 : 0);
+    const locatedCount = Number(query(`SELECT
+      (SELECT COUNT(*) FROM players, json_each(players.hand_json) WHERE players.room_id=(SELECT id FROM rooms WHERE code=${quote(game.code)}) AND json_extract(json_each.value,'$.id')=${quote(sourceZoneCard.id)}) +
+      (SELECT COUNT(*) FROM players, json_each(players.equipment_json) WHERE players.room_id=(SELECT id FROM rooms WHERE code=${quote(game.code)}) AND json_extract(json_each.value,'$.id')=${quote(sourceZoneCard.id)}) +
+      (SELECT COUNT(*) FROM players, json_each(players.judgement_json) WHERE players.room_id=(SELECT id FROM rooms WHERE code=${quote(game.code)}) AND json_extract(json_each.value,'$.id')=${quote(sourceZoneCard.id)}) +
+      (SELECT COUNT(*) FROM rooms, json_each(rooms.discard_json) WHERE rooms.code=${quote(game.code)} AND json_extract(json_each.value,'$.id')=${quote(sourceZoneCard.id)})`));
+    assert.equal(locatedCount, 1, `${effect}/${zone} moves one physical card exactly once`);
+    for (const member of observerMembers) {
+      const replayed = (await state(game.code, member.token)).data;
+      assert.equal(replayed.presentationSnapshot[effect === "Steal" ? "stealSettlements" : "dismantleSettlements"][0].rootEventId, proof.rootEventId);
+      assert.ok(replayed.timeline.some((event) => event.id === proof.rootEventId), "the original root event remains in the public replay timeline");
+    }
+  }
 });
 
 test("target-card CurrentAction projects anonymous eligible positions only to its actor and omits stale targets", { timeout: 60_000 }, async () => {
@@ -892,9 +1283,18 @@ test("target-card CurrentAction projects anonymous eligible positions only to it
     eventId: settledView.timeline.find((event) => event.publicDismantleSettlement)?.id,
     rootEventId: rootAction.rootEventId,
     rootResolutionId: publicDismantlePlays[0].resolutionId,
+    rootInteractionId: rootAction.interactionId,
+    rootFrameId: rootAction.rootFrameId,
+    rootPhysicalCard: publicDismantlePlays[0].card,
+    resultingCardKind: "Dismantle",
     sourceId: populated.source.id,
     targetId: populated.target.id,
     outcome: "DISMANTLE_RESOLVED",
+    sourceZone: "hand",
+    affectedCardOwnerId: populated.target.id,
+    destinationZone: "discard",
+    destinationOwnerId: null,
+    affectedCardFace: populated.hidden[1],
   }], "the committed target-card choice carries a server-owned result linked to its exact Dismantle root");
   const dismantleSettlement = settledView.presentationV2.dismantleSettlements[0];
   const settlementEvent = settledView.timeline.find((event) => event.id === dismantleSettlement.eventId);
@@ -906,16 +1306,25 @@ test("target-card CurrentAction projects anonymous eligible positions only to it
     semantics: "PROVEN",
     rootEventId: dismantleSettlement.rootEventId,
     rootResolutionId: dismantleSettlement.rootResolutionId,
+    rootInteractionId: dismantleSettlement.rootInteractionId,
+    rootFrameId: dismantleSettlement.rootFrameId,
+    rootPhysicalCard: dismantleSettlement.rootPhysicalCard,
+    resultingCardKind: dismantleSettlement.resultingCardKind,
     sourceId: dismantleSettlement.sourceId,
     targetId: dismantleSettlement.targetId,
     outcome: "DISMANTLE_RESOLVED",
+    sourceZone: "hand",
+    affectedCardOwnerId: populated.target.id,
+    destinationZone: "discard",
+    destinationOwnerId: null,
+    affectedCardFace: populated.hidden[1],
   });
-  assert.equal(JSON.stringify(dismantleSettlement).includes(populated.hidden[1].id), false, "the settlement proof carries no selected-card identity");
+  assert.equal(dismantleSettlement.affectedCardFace.id, populated.hidden[1].id, "the committed face-up discard is linked to its real card identity");
   assert.deepEqual(settledView.presentationSnapshot.dismantleSettlements, settledView.presentationV2.dismantleSettlements);
   assert.deepEqual(buildPresentationClientView(settledView.presentationSnapshot, populated.source.id).dismantleSettlements, settledView.presentationV2.dismantleSettlements);
   const settledObserver = (await state(populated.game.code, populated.targetMember.token)).data;
   assert.deepEqual(settledObserver.presentationSnapshot.dismantleSettlements, settledView.presentationSnapshot.dismantleSettlements, "settlement proof is public and viewer-equal");
-  assert.equal(JSON.stringify(settledObserver.presentationSnapshot.dismantleSettlements).includes(populated.hidden[1].id), false);
+  assert.equal(settledObserver.presentationSnapshot.dismantleSettlements[0].affectedCardFace.id, populated.hidden[1].id, "the discarded identity is public to every observer after commitment");
   assert.equal(settlementEvent?.card?.id, populated.hidden[1].id, "the selected card becomes visible only through the ordinary public discard event");
 
   const settledInput = { pending: null, currentAction: settledView.currentAction, actionRevision: settledView.actionRevision, timeline: settledView.timeline, causalEnvelope: settledView.causalEnvelope };
@@ -923,6 +1332,12 @@ test("target-card CurrentAction projects anonymous eligible positions only to it
   assert.deepEqual(projectPresentationV2({ ...settledInput, timeline: settledView.timeline.filter((event) => event.id !== rootAction.rootEventId) }).dismantleSettlements, [], "a missing exact Dismantle root event fails closed");
   assert.deepEqual(projectPresentationV2({ ...settledInput, timeline: settledView.timeline.map((event) => event.id === dismantleSettlement.eventId ? { ...event, resolutionId: "unrelated-resolution" } : event) }).dismantleSettlements, [], "a mismatched root resolution fails closed");
   assert.deepEqual(projectPresentationV2({ ...settledInput, timeline: settledView.timeline.map((event) => event.id === dismantleSettlement.eventId ? { ...event, publicDismantleSettlement: { ...event.publicDismantleSettlement, rootEventId: "missing-root" } } : event) }).dismantleSettlements, [], "a mismatched root link fails closed");
+  const legacyNaturalSettlement = projectPresentationV2({ ...settledInput, timeline: settledView.timeline.map((event) => {
+    if (event.id !== dismantleSettlement.eventId) return event;
+    const { rootInteractionId: _rootInteractionId, rootFrameId: _rootFrameId, rootPhysicalCard: _rootPhysicalCard, resultingCardKind: _resultingCardKind, ...legacyProof } = event.publicDismantleSettlement;
+    return { ...event, publicDismantleSettlement: legacyProof };
+  }) }).dismantleSettlements;
+  assert.equal(legacyNaturalSettlement.length, 1, "legacy natural Dismantle history remains projectable without the conversion root contract");
 
   const emptied = await openTargetCardPending("empty");
   setHand(emptied.target.id, [], 4, 4);
@@ -1039,7 +1454,26 @@ test("Lu Xun's Second Wind is a private once-per-loss continuation", { timeout: 
   const discarded = await requestAndSettle("discard_cards", { code: discardGame.code, token: discardGame.members[1].token, cardIds: discardCards.map((held) => held.id) });
   assert.equal(discarded.status, 200, JSON.stringify(discarded.data)); assert.equal(discarded.data.room.currentAction.triggerOptions.length, 1, "losing multiple cards together opens one Second Wind decision");
   const discardedDecline = await requestAndSettle("decline_trigger", { code: discardGame.code, token: discardGame.members[1].token });
-  assert.equal(discardedDecline.status, 200, JSON.stringify(discardedDecline.data)); assert.equal(discardedDecline.data.room.currentAction.kind, "turn");
+  assert.equal(discardedDecline.status, 200, JSON.stringify(discardedDecline.data));
+  assert.equal(discardedDecline.data.room.phase, "resolving", "declining Second Wind completes the end-turn trigger before the public handoff");
+  assert.equal(discardedDecline.data.room.publicDiscardHandoff?.cardCount, 2);
+  assert.equal(discardedDecline.data.room.currentAction.kind, "none", "the next turn stays unavailable while the committed Discard is presented");
+  assert.deepEqual(discardedDecline.data.room.currentAction.legalActions, []);
+  const nextSeatMember = discardGame.members[2];
+  const earlyNextDraw = await request("draw", { code: discardGame.code, token: nextSeatMember.token });
+  assert.equal(earlyNextDraw.status, 409, "the next seat cannot act before the Discard handoff deadline");
+  sql(`UPDATE rooms SET pending_json=json_set(pending_json,'$.deadline',${Date.now() - 1}) WHERE code=${quote(discardGame.code)} AND json_extract(pending_json,'$.kind')='discard_turn_handoff'`);
+  for (const token of ["", "invalid-discard-handoff-member"]) {
+    const observer = (await state(discardGame.code, token)).data;
+    assert.equal(observer.phase, "resolving", "a non-member read does not advance the expired handoff");
+    assert.equal(observer.currentAction.kind, "none");
+    assert.deepEqual(observer.currentAction.legalActions, []);
+  }
+  const afterHandoff = (await state(discardGame.code, nextSeatMember.token)).data;
+  assert.equal(afterHandoff.currentAction.kind, "turn", "the authenticated next-seat read resumes the turn after the deadline");
+  assert.equal(afterHandoff.currentAction.actorId, discardGame.room.players[2].id);
+  const resumedDraw = await request("draw", { code: discardGame.code, token: nextSeatMember.token });
+  assert.equal(resumedDraw.status, 200, JSON.stringify(resumedDraw.data));
 
   const removedGame = await createHumanGame(); const removedSource = removedGame.room.players[0]; const removedLu = removedGame.room.players[1];
   sql(`UPDATE players SET hero='lu-xun' WHERE id=${quote(removedLu.id)}`);
@@ -1128,6 +1562,12 @@ test("Luoshen repeats real Judgements before delayed-card Judgements and preserv
   const luoshenRoot = first.data.room.causalEnvelope;
   assert.ok(luoshenRoot, "the first Luo River Judgement creates an authoritative root");
   assert.deepEqual(first.data.room.myHand.map((held) => held.id), [sevenSpades.id]);
+  const firstArrival = first.data.room.timeline.find((event) => event.type === "card" && event.privateHandTransfer?.cardId === sevenSpades.id);
+  assert.equal(firstArrival?.privateHandTransfer?.sourceZone, "judgement");
+  assert.equal(firstArrival?.privateHandTransfer?.recipientId, sequence.zhen.id);
+  assert.equal(firstArrival?.privateHandTransfer?.rootResolutionId, luoshenRoot.resolutionId);
+  const otherViewer = (await state(sequence.code, sequence.token, false, sequence.sima.id)).data;
+  assert.equal(otherViewer.timeline.some((event) => event.privateHandTransfer?.cardId === sevenSpades.id), false, "the private arrival receipt is owner-only even though the judgement face was public");
   assert.equal(first.data.room.currentAction.triggerEvent, "turn_start");
   assert.equal(first.data.room.deckCount, 5);
 
@@ -1304,9 +1744,70 @@ test("Overindulgence uses the Judgement Zone and skips only a failed target's Pl
   assert.equal(judgementCancelled.data.causalEnvelope, null, "successful Negation settles the completed delayed Judgement root");
   assert.equal(judgementCancelled.data.log.filter((entry) => /Overindulgence's effect on Alice is cancelled by Negation\./.test(entry)).length, 2, "each negated Overindulgence records one cancellation");
   const afterJudgementNegation = await requestAndSettle("draw", { code: game.code, token: alice.token });
-  assert.equal(afterJudgementNegation.status, 200); assert.equal(afterJudgementNegation.data.room.phase, "play"); assert.equal(afterJudgementNegation.data.room.timeline.some((event) => event.card?.id === "dodge-unused-judgement"), false, "Negation cancels the delayed effect before a judgement card is drawn");
+  assert.equal(afterJudgementNegation.status, 200); assert.equal(afterJudgementNegation.data.room.phase, "play");
+  const cancelledOverindulgenceCard = afterJudgementNegation.data.room.timeline.filter((event) => event.card?.id === "dodge-unused-judgement");
+  assert.equal(cancelledOverindulgenceCard.some((event) => event.action === "reveal"), false, "Negation cancels the delayed effect before a judgement card is revealed");
+  assert.equal(cancelledOverindulgenceCard.find((event) => event.privateHandTransfer)?.privateHandTransfer?.sourceZone, "deck", "the same card may arrive through the later ordinary Draw Phase");
+  assert.ok(afterJudgementNegation.data.room.myHand.some((held) => held.id === "dodge-unused-judgement"));
 
 
+});
+
+test("committed Discard-phase cards normalize to one public physical HAND-to-Discard result for every viewer", { timeout: 30_000 }, async () => {
+  const game = await createHumanGame();
+  const owner = game.room.players[0];
+  const committedCard = card("Peach", "m4-committed-hand-discard");
+  const retainedCards = [card("Attack", "m4-retained-attack"), card("Dodge", "m4-retained-dodge")];
+  setHand(owner.id, [committedCard, ...retainedCards], 2, 4);
+  setTurn(game.code, owner.seat, "play");
+
+  const ended = await requestAndSettle("end_turn", { code: game.code, token: game.members[0].token });
+  assert.equal(ended.status, 200, JSON.stringify(ended.data));
+  assert.equal(ended.data.room.phase, "discard");
+  const discarded = await requestAndSettle("discard_cards", {
+    code: game.code, token: game.members[0].token, cardIds: [committedCard.id],
+  });
+  assert.equal(discarded.status, 200, JSON.stringify(discarded.data));
+
+  const ownerEvent = discarded.data.room.timeline.find((event) => event.type === "cards"
+    && event.action === "discard" && event.cards.some((candidate) => candidate.id === committedCard.id));
+  assert.ok(ownerEvent, "the server persisted the committed public physical discard");
+  assert.equal(ownerEvent.actorId, owner.id);
+  assert.ok(Number.isSafeInteger(ownerEvent.publicSequence));
+  assert.deepEqual(ownerEvent.publicZoneTransitions, [{
+    semantics: "PROVEN", visibility: "PUBLIC", eventId: ownerEvent.id,
+    sourceEventId: ownerEvent.id, rootEventId: ownerEvent.id, physicalCardId: committedCard.id,
+    from: { zone: "HAND", ownerId: owner.id }, to: { zone: "DISCARD", ownerId: null },
+  }]);
+
+  const observer = (await state(game.code, game.members[1].token)).data;
+  const observerEvent = observer.timeline.find((event) => event.id === ownerEvent.id);
+  assert.deepEqual(observerEvent?.publicZoneTransitions, ownerEvent.publicZoneTransitions,
+    "public transition evidence is identical for every viewer");
+  const canonicalFor = (view) => normalizePublicDiscardSettlements({
+    timeline: view.timeline,
+    publicCardEffects: view.presentationV2.publicCardEffects,
+    dismantleSettlements: view.presentationV2.dismantleSettlements,
+    publicEventFacts: view.presentationSnapshot.publicEventFacts,
+  }).filter((settlement) => settlement.eventId === ownerEvent.id);
+  const ownerSettlements = canonicalFor(discarded.data.room);
+  const observerSettlements = canonicalFor(observer);
+  assert.equal(ownerSettlements.length, 1, "one canonical settlement owns the committed physical discard");
+  assert.equal(observerSettlements.length, 1, "the observer receives the same unique public settlement");
+  assert.equal(ownerSettlements[0].presentation, "eligible");
+  assert.deepEqual(ownerSettlements[0].materials.map(({ physicalCardId, ownerId, fromZone, toZone }) => ({ physicalCardId, ownerId, fromZone, toZone })), [{
+    physicalCardId: committedCard.id, ownerId: owner.id, fromZone: "HAND", toZone: "DISCARD",
+  }]);
+  assert.deepEqual(observerSettlements[0], ownerSettlements[0],
+    "all viewers normalize identical physical identity, source, order and zone proof");
+  const ownerCopy = publicDiscardSettlementCopy({ settlement: ownerSettlements[0], players: discarded.data.room.players });
+  const observerCopy = publicDiscardSettlementCopy({ settlement: observerSettlements[0], players: observer.players });
+  assert.ok(ownerCopy);
+  assert.equal(ownerCopy.cards?.[0]?.id, committedCard.id, "canonical copy retains the exact public physical card face");
+  assert.match(ownerCopy.headline, /discarded 1 card/,
+    "ordinary Discard Phase copy reports the committed discard count");
+  assert.equal(observerCopy?.headline, ownerCopy.headline,
+    "actor and observer receive identical shared discard copy");
 });
 
 test("delayed Judgement Negation and counter-Negation reuse one activation frame", { timeout: 30_000 }, async () => {
@@ -1446,6 +1947,11 @@ test("Lightning is placed on self, transfers after a miss, and deals 3 thunder d
   const placed = await requestAndSettle("play_card", { code: game.code, token: host.token, cardId: "lightning-placed" });
   assert.equal(placed.status, 200); assert.equal(placed.data.room.phase, "play");
   assert.equal(placed.data.room.players.find((player) => player.id === hostPlayer.id).judgementCards[0].id, "lightning-placed");
+  const lightningPlays = placed.data.room.timeline.filter((event) => event.type === "card" && event.action === "play" && event.card?.id === "lightning-placed");
+  assert.equal(lightningPlays.length, 1, "the one physical Lightning play has one public source event");
+  const lightningArrival = placed.data.room.timeline.find((event) => event.publicZoneTransition?.physicalCardId === "lightning-placed"
+    && event.publicZoneTransition?.to?.zone === "JUDGEMENT");
+  assert.equal(lightningArrival?.publicZoneTransition?.sourceEventId, lightningPlays[0].id, "the real Judgement arrival retains the committed play identity");
   setHand(hostPlayer.id, [card("Lightning", "duplicate")], 5, 5); setTurn(game.code, hostPlayer.seat, "play");
   assert.equal((await requestAndSettle("play_card", { code: game.code, token: host.token, cardId: "lightning-duplicate" })).status, 409);
 
@@ -1569,8 +2075,9 @@ test("delayed Standard cards resolve newest first and stale draws cannot replay 
 
   const olderLightning = { ...card("Lightning", "older"), suit: "♥", rank: "Q" }; const newerOverindulgence = { ...card("Overindulgence", "newer"), suit: "♣", rank: "6" };
   setJudgement(alicePlayer.id, [olderLightning, newerOverindulgence]); setTurn(game.code, alicePlayer.seat, "draw");
-  setDeck(game.code, [{ ...card("Dodge", "over-judge"), suit: "♠", rank: "7" }, { ...card("Dodge", "lightning-judge"), suit: "♥", rank: "7" }]);
-  const alice = game.members.find((member) => member.name === "Alice"); const beforeFirstDraw = await state(game.code, alice.token);
+  const lightningJudge = { ...card("Dodge", "lightning-judge"), suit: "♥", rank: "7" };
+  setDeck(game.code, [{ ...card("Dodge", "over-judge"), suit: "♠", rank: "7" }, lightningJudge]);
+  const alice = game.members.find((member) => member.name === "Alice"); const bob = game.members.find((member) => member.name === "Bob"); const beforeFirstDraw = await state(game.code, alice.token);
   const newestFirst = await requestAndSettle("draw", { code: game.code, token: alice.token });
   assert.equal(newestFirst.status, 200); assert.equal(newestFirst.data.room.phase, "draw-skip-play"); assert.deepEqual(newestFirst.data.room.players.find((player) => player.id === alicePlayer.id).judgementCards.map((delayed) => delayed.id), ["lightning-older"]);
   assert.ok(newestFirst.data.room.log.some((entry) => /Overindulgence/.test(entry)));
@@ -1579,6 +2086,19 @@ test("delayed Standard cards resolve newest first and stale draws cannot replay 
   const olderResolved = await requestAndSettle("draw", { code: game.code, token: alice.token });
   assert.equal(olderResolved.status, 200); assert.deepEqual(olderResolved.data.room.players.find((player) => player.id === alicePlayer.id).judgementCards, []); assert.ok(olderResolved.data.room.log.some((entry) => /Lightning misses and transfers to Bob/.test(entry)), "the older Lightning resolves after the newer Overindulgence");
   assert.equal(olderResolved.data.room.players.find((player) => player.id === bobPlayer.id).judgementCards[0].id, "lightning-older");
+  const lightningOriginalReveal = olderResolved.data.room.timeline.find((event) => event.type === "card" && event.card?.id === lightningJudge.id);
+  assert.ok(lightningOriginalReveal, "the actual drawn Lightning Judgement card remains a public reveal event");
+  assert.equal(lightningOriginalReveal.action, "reveal");
+  assert.equal(lightningOriginalReveal.judgement, true);
+  assert.equal(lightningOriginalReveal.presentation, true);
+  assert.equal(typeof lightningOriginalReveal.publicSequence, "number");
+  assert.equal(lightningOriginalReveal.privateToPlayerId, undefined);
+  assert.notEqual(lightningOriginalReveal.card.id, "lightning-older", "the real draw is distinct from the attached Lightning that transfers");
+  const bobPerspective = (await state(game.code, bob.token)).data;
+  const bobOriginalReveal = bobPerspective.timeline.find((event) => event.type === "card" && event.card?.id === lightningJudge.id);
+  assert.deepEqual({ id: bobOriginalReveal?.id, cardId: bobOriginalReveal?.card?.id, publicSequence: bobOriginalReveal?.publicSequence },
+    { id: lightningOriginalReveal.id, cardId: lightningOriginalReveal.card.id, publicSequence: lightningOriginalReveal.publicSequence },
+    "all viewers share the same public Lightning Judgement event identity");
 
   const lightning = { ...card("Lightning", "race"), suit: "♥", rank: "Q" }; setJudgement(alicePlayer.id, [lightning]); setTurn(game.code, alicePlayer.seat, "draw"); setDeck(game.code, [{ ...card("Dodge", "race-judge"), suit: "♥", rank: "7" }, card("Attack", "race-draw-1"), card("Attack", "race-draw-2")]);
   const [first, second] = await Promise.all([request("draw", { code: game.code, token: alice.token }), request("draw", { code: game.code, token: alice.token })]);
@@ -1634,7 +2154,10 @@ test("Rations Depleted targets at distance 1 and skips only a failed target's Dr
   const cancelled = await requestAndSettle("respond", { code: game.code, token: alice.token, cardId: "negation-rations-judgement-window" });
   assert.equal(cancelled.status, 200); assert.equal(cancelled.data.room.phase, "draw");
   const afterNegation = await requestAndSettle("draw", { code: game.code, token: alice.token });
-  assert.equal(afterNegation.status, 200); assert.equal(afterNegation.data.drawnCards.length, 2); assert.equal(afterNegation.data.room.timeline.some((event) => event.card?.id === "dodge-unused-rations-judge"), false);
+  assert.equal(afterNegation.status, 200); assert.equal(afterNegation.data.drawnCards.length, 2);
+  const cancelledRationsCard = afterNegation.data.room.timeline.filter((event) => event.card?.id === "dodge-unused-rations-judge");
+  assert.equal(cancelledRationsCard.some((event) => event.action === "reveal"), false, "Negation cancels Rations Depleted before a judgement reveal");
+  assert.equal(cancelledRationsCard.find((event) => event.privateHandTransfer)?.privateHandTransfer?.sourceZone, "deck", "the card is later drawn normally");
 
 
 });

@@ -1,8 +1,98 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import test from "node:test";
+import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
+import { appendSequencedLogRecord } from "../../game/public-log-sequence.ts";
 import {
-  advanceNegationWindow, assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, roomCardCount, seedPlayingGame, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
+  advanceNegationWindow, assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, requestForViewer, roomCardCount, seedPlayingGame, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
+import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
+
+function committedSkillOutcome(view, label) {
+  return [...(view.presentationSnapshot?.publicEventFacts ?? []), ...(view.presentationSnapshot?.retainedPublicEventFacts ?? [])]
+    .filter((fact) => fact.category === "SKILL_USED" && fact.label === label && fact.committedOutcome)
+    .sort((left, right) => left.order - right.order)
+    .at(-1);
+}
+
+function committedSkillNarration(view, fact) {
+  return derivePublicInteractionNarration({
+    snapshot: view.presentationSnapshot,
+    players: view.players,
+    rootEventId: fact.rootEventId,
+    interactionId: fact.identity.interactionId,
+    rootFrameId: fact.identity.rootFrameId,
+    eventId: fact.eventId,
+  });
+}
+
+test("room public presentation is viewer-identical while private card events stay owner-only", { timeout: 30_000 }, async () => {
+  const game = await seedPlayingGame({
+    phase: "play",
+    turnSeat: 0,
+    players: ["Lord", "Loyalist", "Rebel", "Renegade"].map((role, index) => ({
+      name: `Timeline Seat ${index + 1}`,
+      role,
+      hero: "cao-cao",
+      hp: 4,
+      maxHp: 4,
+      hand: [],
+    })),
+  });
+  const [source, firstOwner, secondOwner] = game.room.players;
+  const tokenFor = (player) => game.members.find((member) => member.name === player.name)?.token;
+  const root = card("DrawTwo", "viewer-timeline-public-root");
+  setHand(source.id, [root], 4, 4);
+  for (const player of game.room.players.slice(1)) setHand(player.id, [], 4, 4);
+  setTurn(game.code, source.seat);
+  const opened = await request("play_card", { code: game.code, token: tokenFor(source), cardId: root.id });
+  assert.equal(opened.status, 200, JSON.stringify(opened.data));
+
+  const firstSecret = card("Peach", "viewer-timeline-secret-one", "♥");
+  const secondSecret = card("Dodge", "viewer-timeline-secret-two", "♣");
+  let persistedLog = JSON.parse(query(`SELECT log_json FROM rooms WHERE code=${quote(game.code)}`));
+  persistedLog = appendSequencedLogRecord(persistedLog, "@card:", {
+    id: "viewer-private-card-one", player: firstOwner.name, target: firstOwner.name, card: firstSecret,
+    action: "draw", presentation: true, privateToPlayerId: firstOwner.id,
+  });
+  persistedLog = appendSequencedLogRecord(persistedLog, "@card:", {
+    id: "viewer-private-card-two", player: secondOwner.name, target: secondOwner.name, card: secondSecret,
+    action: "draw", presentation: true, privateToPlayerId: secondOwner.id,
+  });
+  sql(`UPDATE rooms SET log_json=${quote(JSON.stringify(persistedLog))} WHERE code=${quote(game.code)}`);
+
+  const views = await Promise.all(game.room.players.map((player) => state(game.code, tokenFor(player))));
+  const publicProjection = ({ presentationSnapshot, presentationV2 }) => ({
+    snapshot: {
+      stable: presentationSnapshot.stable,
+      interaction: presentationSnapshot.interaction,
+      rootAction: presentationSnapshot.rootAction,
+      publicEventFacts: presentationSnapshot.publicEventFacts,
+      retainedPublicEvent: presentationSnapshot.retainedPublicEvent,
+      retainedPublicEventFacts: presentationSnapshot.retainedPublicEventFacts,
+      publicNextDecision: presentationSnapshot.publicNextDecision,
+      publicCardEffects: presentationSnapshot.publicCardEffects,
+    },
+    presentation: {
+      rootContext: presentationV2.rootContext,
+      activeContext: presentationV2.activeContext,
+      interactionScene: presentationV2.interactionScene,
+      rootAction: presentationV2.rootAction,
+      publicCardEffects: presentationV2.publicCardEffects,
+    },
+  });
+  const expectedPublicProjection = publicProjection(views[0].data);
+  for (const [index, response] of views.entries()) {
+    assert.ok(response.data.timeline.some((event) => event.card?.id === root.id && event.action === "play"), `viewer ${index + 1} retains the committed public root`);
+    assert.deepEqual(publicProjection(response.data), expectedPublicProjection, `viewer ${index + 1} receives the same public presentation`);
+    const serializedPublicProjection = JSON.stringify(publicProjection(response.data));
+    assert.equal(serializedPublicProjection.includes(firstSecret.id), false, "a private card never enters the public presentation");
+    assert.equal(serializedPublicProjection.includes(secondSecret.id), false, "another private card never enters the public presentation");
+  }
+  assert.ok(views[1].data.timeline.some((event) => event.card?.id === firstSecret.id), "the owning viewer retains its own private card event");
+  assert.equal(views[0].data.timeline.some((event) => event.card?.id === firstSecret.id), false, "other viewers do not receive that private card event");
+  assert.ok(views[2].data.timeline.some((event) => event.card?.id === secondSecret.id), "the second owning viewer retains its own private card event");
+  assert.equal(views[0].data.timeline.some((event) => event.card?.id === secondSecret.id), false, "other viewers do not receive the second private card event");
+});
 
 test("shared Negation windows keep submissions private and expose only each viewer's legal response", { timeout: 60_000 }, async () => {
   const nobody = await createHumanGame(); const [nobodySourceMember] = nobody.members; const [nobodySource, ...nobodyOthers] = nobody.room.players; const drawTwo = card("DrawTwo", "privacy-negation");
@@ -33,7 +123,8 @@ test("shared Negation windows keep submissions private and expose only each view
 
   const target = await openWithNegation(1); const targetView = (await state(target.game.code, target.holderMember.token)).data; const publicTargetView = (await state(target.game.code, target.sourceMember.token)).data; const targetOtherView = (await state(target.game.code, target.otherMember.token)).data;
   assert.equal(targetView.currentAction.requirement, "negate"); assert.ok(targetView.currentAction.options.some((option) => option.providerId === "negation_card")); assert.equal(targetView.isMyAction, true);
-  assert.equal(targetView.actionReason, "Play Negation or Pass");
+  const affectedPlayer = target.game.room.players.find((player) => player.id === targetView.pendingNegation.effectTargetId);
+  assert.equal(targetView.actionReason, `Play Negation to cancel ${targetView.pendingNegation.cardName}'s effect on ${affectedPlayer?.name}, or Pass.`);
   assert.equal(publicTargetView.actionPlayerId, null); assert.equal(publicTargetView.pendingNegation.actorId, null); assert.equal(publicTargetView.actionReason, "No Negation available. Pass."); assert.equal(publicTargetView.currentAction.options?.length ?? 0, 0);
   assert.equal(targetOtherView.actionPlayerId, null); assert.equal(targetOtherView.pendingNegation.actorId, null); assert.equal(targetOtherView.actionReason, "No Negation available. Pass.");
   const targetWindowId = targetView.currentAction.negationWindowId;
@@ -107,6 +198,32 @@ test("shared Negation settles early after explicit responses from all seats in 4
     assert.equal(roomCardCount(game.code, root.id), 1);
     assert.equal(query(`SELECT COUNT(*) FROM negation_window_submissions WHERE room_id=(SELECT id FROM rooms WHERE code=${quote(game.code)}) AND window_id=${quote(windowId)}`), "0", "private submissions are retired after the once-only settlement");
     assert.equal(JSON.stringify(settled).includes("submission_json"), false);
+    if (seatCount === 4) {
+      const observer = (await state(game.code, game.members[1].token)).data;
+      const publicOrder = (view) => view.timeline.filter((event) => Number.isSafeInteger(event.publicSequence))
+        .map(({ id, publicSequence }) => [id, publicSequence]);
+      assert.deepEqual(publicOrder(settled), publicOrder(observer), "identical committed checkpoints expose the same public event order to each viewer");
+      assert.equal(JSON.stringify(settled).includes("publicSequenceWatermark"), false, "the internal private-log watermark stays server-side");
+
+      const persistedLog = JSON.parse(query(`SELECT log_json FROM rooms WHERE code=${quote(game.code)}`));
+      const structured = persistedLog.flatMap((entry) => {
+        const prefix = ["@event:", "@card:", "@cards:", "@history:"].find((candidate) => entry.startsWith(candidate));
+        return prefix ? [{ prefix, value: JSON.parse(entry.slice(prefix.length)) }] : [];
+      });
+      let previousWatermark = null;
+      const publicOrdinals = [];
+      for (const { prefix, value } of structured) {
+        assert.ok(Number.isSafeInteger(value.publicSequenceWatermark), "every structured D1 record carries the sequence watermark");
+        const isPublic = prefix !== "@history:" && value.presentation !== false && typeof value.privateToPlayerId !== "string";
+        if (previousWatermark !== null) assert.equal(value.publicSequenceWatermark, previousWatermark + Number(isPublic), "private records preserve the watermark and public commits advance it once");
+        if (isPublic) {
+          assert.equal(value.publicSequence, value.publicSequenceWatermark);
+          publicOrdinals.push(value.publicSequence);
+        } else assert.equal(Object.hasOwn(value, "publicSequence"), false);
+        previousWatermark = value.publicSequenceWatermark;
+      }
+      assert.deepEqual(publicOrdinals, [...new Set(publicOrdinals)], "concurrent Worker/D1 settlement leaves no duplicate public ordinal");
+    }
   }
 });
 
@@ -301,6 +418,11 @@ test("shared Negation keeps three human submissions private and rejects conflict
     assert.equal(view.actionPlayerId, null);
     assert.equal(view.pendingNegation.actorId, null);
     assert.equal(view.pendingNegation.submitted, false);
+    assert.deepEqual(view.presentationSnapshot.viewerNegationChoice, {
+      windowId: firstWindowId,
+      locked: false,
+      choice: null,
+    }, "the current viewer starts with an unlocked private choice for this exact window");
     assert.equal("seatOrderPlayerIds" in view.pendingNegation, false);
     const options = view.currentAction.options ?? [];
     if (index === 0) assert.equal(options.some(({ providerId }) => providerId === "negation_card"), false);
@@ -333,6 +455,15 @@ test("shared Negation keeps three human submissions private and rejects conflict
     assert.equal(view.currentAction.deadline, sharedDeadline, "submissions do not shorten or restart the shared deadline");
     assert.equal(view.responseCountdownVisibleAt, sharedVisibleAt);
     assert.equal(view.pendingNegation.submitted, [false, true, true, true, false][index], "submission status is visible only to its owner");
+    const privateChoice = [null, "negation_intent", "pass", "negation_intent", null][index];
+    assert.deepEqual(view.presentationSnapshot.viewerNegationChoice, {
+      windowId: firstWindowId,
+      locked: privateChoice !== null,
+      choice: privateChoice,
+    }, "only the authenticated viewer's own locked choice category is projected");
+    assert.equal(view.presentationSnapshot.publicEventFacts.some((fact) =>
+      fact.category === "CARD_PLAYED" && [seatTwo.id, seatThree.id, seatFour.id].includes(fact.actorId)), false,
+    "uncommitted Negation intents never become public card-play facts");
     const serialized = JSON.stringify(view);
     for (const hiddenCardId of secretCardIds) {
       if (hiddenCardId !== secretCardIds[index - 1]) assert.equal(serialized.includes(hiddenCardId), false, `seat ${index + 1} cannot see another private intent or card ID`);
@@ -433,7 +564,7 @@ test("shared Negation leaves ordinary human responses on the 60-second timeout",
   assert.equal(repeated.data.room.currentAction.deadline, deadline, "repeated timer requests preserve the original 60-second deadline");
 });
 
-test("Dying rescue exposes only real Peach blockers and skips empty seats", { timeout: 30_000 }, async () => {
+test("Dying private window does not leak empty hands by skipping eligible seats", { timeout: 30_000 }, async () => {
   async function lethal(peach) {
     const game = await createHumanGame(); const [sourceMember, targetMember] = game.members; const [source, target] = game.room.players;
     const attack = card("Attack", peach ? "peach-holder-attack" : "peach-empty-attack");
@@ -443,11 +574,15 @@ test("Dying rescue exposes only real Peach blockers and skips empty seats", { ti
     return { game, sourceMember, targetMember, source, target };
   }
   const empty = await lethal(false); const emptyRescue = (await state(empty.game.code, empty.sourceMember.token)).data;
-  assert.notEqual(emptyRescue.phase, "dying", "no legal Peach blocker is scanned automatically");
-  assert.equal(emptyRescue.presentationV2.dyingBarrier, null);
+  assert.equal(emptyRescue.phase, "dying", "all living players receive the same window, even without Peach");
+  assert.ok(emptyRescue.currentAction.sharedWindow.windowId);
+  assert.deepEqual(emptyRescue.currentAction.options, []);
+  const emptyFinished = await requestAndSettle("skip_rescue", { code: empty.game.code, token: empty.sourceMember.token });
+  assert.equal(emptyFinished.status, 200);
+  assert.notEqual(emptyFinished.data.room.phase, "dying");
 
   const holder = await lethal(true); const holderRescue = (await state(holder.game.code, holder.sourceMember.token)).data;
-  assert.equal(holderRescue.phase, "dying"); assert.ok(holderRescue.currentAction.legalActions.includes("skip_rescue")); assert.ok(holderRescue.currentAction.legalActions.includes("give_peach"));
+  assert.equal(holderRescue.phase, "dying"); assert.ok(holderRescue.currentAction.legalActions.includes("skip_rescue")); assert.ok(holderRescue.currentAction.legalActions.includes("respond"));
   const holderSkipped = await requestAndSettle("skip_rescue", { code: holder.game.code, token: holder.sourceMember.token }); assert.equal(holderSkipped.status, 200);
   assert.notEqual(holderSkipped.data.room.phase, "dying");
   assert.deepEqual(JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(holder.source.id)}`)).map((item) => item.id), ["peach-peach-holder"]);
@@ -497,6 +632,17 @@ test("the three faction lords expose their active skills through the semantic pr
   assert.deepEqual(zhihengOption.selection.eligibleCardIds, [discarded.id, equipped.id]);
   const zhiheng = await requestAndSettle("trigger", { code: zhihengGame.code, token: zhihengHost.token, providerId: "sun_quan_zhiheng", cardIds: [discarded.id, equipped.id] });
   assert.equal(zhiheng.status, 200, JSON.stringify(zhiheng.data));
+  const equilibriumOutcome = committedSkillOutcome(zhiheng.data.room, "Equilibrium");
+  assert.ok(equilibriumOutcome, "Equilibrium reports its actual discard and draw counts through the shared outcome");
+  assert.deepEqual(equilibriumOutcome.committedOutcome.changes, [
+    { kind: "CARD_DISCARDED", playerId: zhihengSun.id, amount: 1, fromZone: "HAND", toZone: "DISCARD" },
+    { kind: "CARD_DISCARDED", playerId: zhihengSun.id, amount: 1, fromZone: "EQUIPMENT", toZone: "DISCARD" },
+    { kind: "CARD_DRAWN", playerId: zhihengSun.id, amount: 2, fromZone: "DECK", toZone: "HAND" },
+  ]);
+  assert.equal(committedSkillNarration(zhiheng.data.room, equilibriumOutcome)?.headline,
+    `${zhihengSun.name} Equilibrium: ${zhihengSun.name} discarded 2 cards; ${zhihengSun.name} drew 2 cards.`);
+  assert.equal(JSON.stringify(equilibriumOutcome).includes(drawn.id), false);
+  assert.equal(JSON.stringify(equilibriumOutcome).includes(drawnTwo.id), false);
   const zhihengCostEvent = zhiheng.data.room.timeline.find((event) => event.type === "cards" && event.cards.some((item) => item.id === discarded.id));
   assert.deepEqual(zhihengCostEvent.publicCardEffects?.[0]?.materials, [
     { cardId: discarded.id, ownerId: zhihengSun.id, fromZone: "HAND", toZone: "DISCARD" },
@@ -506,6 +652,10 @@ test("the three faction lords expose their active skills through the semantic pr
   assert.deepEqual(new Set(zhiheng.data.room.myHand.map((held) => held.id)), new Set([drawn.id, drawnTwo.id]), "Equilibrium draws one replacement for each discarded card");
   assert.ok(discardIds(zhihengGame.code).includes(discarded.id)); assert.ok(discardIds(zhihengGame.code).includes(equipped.id));
   const zhihengObserver = (await state(zhihengGame.code, zhihengGame.members[1].token)).data;
+  const equilibriumH4 = assertPublicOutcomeHasH4Owner(zhiheng.data.room, equilibriumOutcome.eventId);
+  const equilibriumObserverH4 = assertPublicOutcomeHasH4Owner(zhihengObserver, equilibriumOutcome.eventId);
+  assert.equal(equilibriumObserverH4.narration.headline, equilibriumH4.narration.headline,
+    "actor and observer route distinct Hand/Equipment discards and actual draw count through the one shared H4 owner");
   assert.equal(JSON.stringify(zhihengObserver.presentationSnapshot.publicCardEffects).includes(drawn.id), false);
   assert.equal(JSON.stringify(zhihengObserver.presentationSnapshot.publicCardEffects).includes(drawnTwo.id), false,
     "Equilibrium's private replacement draws never enter public proof");
@@ -572,7 +722,7 @@ test("the three faction lords expose their active skills through the semantic pr
   assert.ok(hujiaTargetView.data.currentAction?.options?.some((option) => option.providerId === "cao_cao_hujia"), JSON.stringify(hujiaTargetView.data));
   const delegated = await requestAndSettle("respond", { code: hujiaGame.code, token: hujiaAlice.token, providerId: "cao_cao_hujia" });
   assert.equal(delegated.status, 200, JSON.stringify(delegated.data));
-  assert.equal(delegated.data.room.currentAction.actorId, hujiaWei.id, "Hujia moves the Dodge decision to a Wei delegate");
+  assert.equal(delegated.data.room.currentAction.actorId, null, "shared response does not disclose individual helper availability");
   const hujiaDodged = await requestAndSettle("respond", { code: hujiaGame.code, token: hujiaBob.token, cardId: hujiaDodge.id });
   assert.equal(hujiaDodged.status, 200, JSON.stringify(hujiaDodged.data));
   assert.equal(hujiaDodged.data.room.players.find((player) => player.id === hujiaCao.id).hp, 4, "the delegated Dodge prevents damage");
@@ -606,7 +756,7 @@ test("the three faction lords expose their active skills through the semantic pr
   assert.ok(jijiangTargetView.data.currentAction.options.some((option) => option.providerId === "liu_bei_jijiang"));
   const jijiangDelegated = await requestAndSettle("respond", { code: jijiangGame.code, token: jijiangAlice.token, providerId: "liu_bei_jijiang" });
   assert.equal(jijiangDelegated.status, 200, JSON.stringify(jijiangDelegated.data));
-  assert.equal(jijiangDelegated.data.room.currentAction.actorId, shu.id);
+  assert.equal(jijiangDelegated.data.room.currentAction.actorId, null);
   const jijiangAnswered = await requestAndSettle("respond", { code: jijiangGame.code, token: jijiangBob.token, cardId: jijiangAttack.id });
   assert.equal(jijiangAnswered.status, 200, JSON.stringify(jijiangAnswered.data));
   assert.equal(jijiangAnswered.data.room.phase, "play", JSON.stringify(jijiangAnswered.data.room));
@@ -626,8 +776,36 @@ test("Benevolence counts exact physical cards cumulatively and spends its thresh
   const two = await open([card("Attack", "rende-two-a"), card("Dodge", "rende-two-b")]);
   const twoResult = await requestAndSettle("trigger", { code: two.game.code, token: two.game.members[0].token, providerId: "liu_bei_rende", cardIds: ["attack-rende-two-a", "dodge-rende-two-b"], targetId: two.target.id });
   assert.equal(twoResult.status, 200, JSON.stringify(twoResult.data)); assert.equal(twoResult.data.room.players.find((player) => player.id === two.source.id).hp, 4, "two cards recover once when Liu Bei is eligible");
+  const benevolenceOutcome = committedSkillOutcome(twoResult.data.room, "Benevolence");
+  assert.ok(benevolenceOutcome, "Benevolence publishes its committed public transfer and actual recovery");
+  assert.deepEqual(benevolenceOutcome.committedOutcome.changes, [
+    { kind: "CARD_TRANSFERRED", fromPlayerId: two.source.id, toPlayerId: two.target.id, amount: 2, fromZone: "HAND", toZone: "HAND" },
+    { kind: "HP_RECOVERED", playerId: two.source.id, amount: 1 },
+  ]);
+  assert.equal(committedSkillNarration(twoResult.data.room, benevolenceOutcome)?.headline,
+    `${two.source.name} Benevolence: ${two.target.name} received 2 cards from ${two.source.name}; ${two.source.name} recovered 1 HP.`);
   assert.deepEqual(discardIds(two.game.code), [], "Benevolence transfers cards without touching discard");
-  assert.deepEqual((await state(two.game.code, two.game.members[1].token)).data.myHand.map((held) => held.id), ["attack-rende-two-a", "dodge-rende-two-b"]);
+  const benevolenceRecipient = (await state(two.game.code, two.game.members[1].token)).data;
+  assert.deepEqual(benevolenceRecipient.myHand.map((held) => held.id), ["attack-rende-two-a", "dodge-rende-two-b"]);
+  const benevolenceArrivals = benevolenceRecipient.timeline.filter((event) => event.type === "card" && event.privateHandTransfer);
+  assert.deepEqual(benevolenceArrivals.map((event) => event.privateHandTransfer.cardId), ["attack-rende-two-a", "dodge-rende-two-b"]);
+  assert.ok(benevolenceArrivals.every((event) => event.privateHandTransfer.sourceZone === "hand"
+    && event.privateHandTransfer.sourcePlayerId === two.source.id
+    && event.privateHandTransfer.recipientId === two.target.id));
+  const benevolenceObserver = (await state(two.game.code, two.game.members[2].token)).data;
+  assert.deepEqual(committedSkillOutcome(benevolenceObserver, "Benevolence"), benevolenceOutcome,
+    "all viewers receive the same public outcome while transfer identities remain private");
+  const benevolenceH4 = assertPublicOutcomeHasH4Owner(twoResult.data.room, benevolenceOutcome.eventId);
+  const benevolenceObserverH4 = assertPublicOutcomeHasH4Owner(benevolenceObserver, benevolenceOutcome.eventId);
+  assert.equal(benevolenceObserverH4.narration.headline, benevolenceH4.narration.headline,
+    "actor and observer route the same transfer and recovered-HP fact through the one shared H4 owner");
+  assert.equal(benevolenceObserver.timeline.some((event) => event.privateHandTransfer), false, "other seats do not receive private transfer receipts");
+  const serializedObserver = JSON.stringify(benevolenceObserver);
+  assert.equal(serializedObserver.includes("attack-rende-two-a"), false, "a transferred hidden card ID is not disclosed to observers");
+  assert.equal(serializedObserver.includes("dodge-rende-two-b"), false, "the second transferred hidden card ID is not disclosed to observers");
+  assert.equal(benevolenceRecipient.timeline.some((event) => event.type === "cards" && event.action === "play"
+    && event.cards.some((held) => held.id === "attack-rende-two-a" || held.id === "dodge-rende-two-b")), false,
+  "a hand transfer is not represented as a public card play");
 
   const split = await open([card("Attack", "rende-split-a"), card("Dodge", "rende-split-b")]);
   setHand(split.game.room.players[2].id, [], 4, 4);
@@ -671,7 +849,7 @@ test("Influencing initiates a normal delegated Attack without leaking Shu hands"
   const projected = await state(game.code, game.members[0].token); const option = projected.data.currentAction.triggerOptions.find((candidate) => candidate.effectId === "liu_bei_jijiang");
   assert.ok(option, JSON.stringify(projected.data)); assert.equal(option.label, "Influencing"); assert.deepEqual(option.selection.targetIds, [firstShu.id, target.id]);
   const selected = await requestAndSettle("trigger", { code: game.code, token: game.members[0].token, providerId: "liu_bei_jijiang", targetId: target.id });
-  assert.equal(selected.status, 200, JSON.stringify(selected.data)); assert.equal(selected.data.room.currentAction.actorId, firstShu.id); assert.equal(selected.data.room.currentAction.reason.includes(delegatedAttack.id), false); assert.equal(JSON.stringify(selected.data.room.currentAction).includes(delegatedAttack.id), false);
+  assert.equal(selected.status, 200, JSON.stringify(selected.data)); assert.equal(selected.data.room.currentAction.actorId, null); assert.equal(selected.data.room.currentAction.reason.includes(delegatedAttack.id), false); assert.equal(JSON.stringify(selected.data.room.currentAction).includes(delegatedAttack.id), false);
   const accepted = await requestAndSettle("respond", { code: game.code, token: game.members[1].token, providerId: "card", cardId: delegatedAttack.id });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.data)); assert.equal(accepted.data.room.players.find((player) => player.id === target.id).hp, 3); assert.equal(accepted.data.room.phase, "play-struck"); assert.ok(discardIds(game.code).includes(delegatedAttack.id));
   assert.deepEqual((await state(game.code, game.members[0].token)).data.myHand, [normalAttack], "the delegate's private hand is not projected to Liu Bei");
@@ -680,8 +858,8 @@ test("Influencing initiates a normal delegated Attack without leaking Shu hands"
   sql(`UPDATE players SET hero='liu-bei', role='Lord' WHERE id=${quote(declinedSource.id)}`); sql(`UPDATE players SET hero='zhao-yun' WHERE id=${quote(declinedFirst.id)}`); sql(`UPDATE players SET hero='zhuge-liang' WHERE id=${quote(declinedSecond.id)}`); sql(`UPDATE players SET hero='sun-quan' WHERE id=${quote(declinedTarget.id)}`);
   setHand(declinedSource.id, [followUpAttack], 4, 4); setHand(declinedFirst.id, [], 4, 4); setHand(declinedSecond.id, [], 4, 4); setHand(declinedTarget.id, [], 4, 4); setTurn(declinedRoom.code, declinedSource.seat);
   const declinedStart = await requestAndSettle("trigger", { code: declinedRoom.code, token: declinedToken, providerId: "liu_bei_jijiang", targetId: declinedTarget.id, preserveResponse: true }); assert.equal(declinedStart.status, 200, JSON.stringify(declinedStart.data));
-  const firstDecline = await requestAndSettle("decline_response", { code: declinedRoom.code, token: declinedToken, preserveResponse: true }); assert.equal(firstDecline.status, 200, JSON.stringify(firstDecline.data)); assert.equal(firstDecline.data.room.currentAction.actorId, declinedSecond.id);
-  const allDeclined = await requestAndSettle("decline_response", { code: declinedRoom.code, token: declinedToken, preserveResponse: true }); assert.equal(allDeclined.status, 200, JSON.stringify(allDeclined.data)); assert.equal(allDeclined.data.room.phase, "play"); assert.equal(discardIds(declinedRoom.code).includes(followUpAttack.id), false);
+  const firstDecline = await requestForViewer("decline_response", { code: declinedRoom.code, token: declinedToken }, declinedFirst.id); assert.equal(firstDecline.status, 200, JSON.stringify(firstDecline.data)); assert.equal(firstDecline.data.room.currentAction.actorId, null);
+  const allDeclined = await requestForViewer("decline_response", { code: declinedRoom.code, token: declinedToken }, declinedSecond.id); assert.equal(allDeclined.status, 200, JSON.stringify(allDeclined.data)); assert.equal(allDeclined.data.room.phase, "play"); assert.equal(discardIds(declinedRoom.code).includes(followUpAttack.id), false);
   const normal = await requestAndSettle("play_card", { code: declinedRoom.code, token: declinedToken, cardId: followUpAttack.id, targetId: declinedTarget.id }); assert.equal(normal.status, 200, JSON.stringify(normal.data));
 });
 
@@ -713,6 +891,22 @@ test("Influencing reuses the normal Attack pipeline for semantic providers", { t
     const accepted = await requestAndSettle("respond", { code: game.code, token: game.members[1].token, providerId: scenario.providerId, ...scenario.selection });
     assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
     assert.equal(accepted.data.room.players.find((player) => player.id === target.id).hp, 3, `${scenario.providerId} enters the ordinary Dodge/damage pipeline`);
+    if (scenario.providerId === "serpent_spear_attack") {
+      const responseEvent = accepted.data.room.timeline.find((event) => event.type === "cards"
+        && event.cards.some((item) => item.id === materials[0].id));
+      const conversion = responseEvent?.publicCardEffects?.find((proof) => proof.effectId === "serpent_spear_attack");
+      const contribution = responseEvent?.sharedResponseContribution;
+      assert.ok(conversion && contribution, "the committed delegate response has both shared proofs");
+      assert.deepEqual(conversion.attackContext, {
+        kind: "INFLUENCING_RESPONSE", providerId: delegate.id,
+        semanticActorId: contribution.requesterId, targetId: contribution.targetId, windowId: contribution.windowId,
+      }, "the physical provider is distinct from Liu Bei's semantic Attack actor");
+      assert.equal(contribution.eventId, responseEvent.id);
+      assert.equal(conversion.targetId, target.id);
+      const snapshotEffect = accepted.data.room.presentationSnapshot.publicCardEffects.find((proof) => proof.eventId === responseEvent.id);
+      assert.equal(snapshotEffect?.attackContext?.kind, "INFLUENCING_RESPONSE",
+        "the delegated two-card conversion remains public through the shared snapshot");
+    }
     for (const material of materials) assert.ok(discardIds(game.code).includes(material.id), `${scenario.providerId} consumes ${material.id}`);
     assert.equal(JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(delegate.id)}`)).length, 0, `${scenario.providerId} removes provider costs from the delegate`);
     assert.equal((await state(game.code, game.members[0].token)).data.currentAction.triggerOptions?.some((option) => option.effectId === "liu_bei_jijiang") ?? false, false, "a successful delegated Attack consumes Liu Bei's normal Attack allowance");
@@ -774,11 +968,11 @@ test("Hujia prompts a living Wei character even when that character has no Dodge
   const activated = await requestAndSettle("respond", { code: game.code, token: game.caoMember.token, providerId: "cao_cao_hujia", preserveResponse: true });
   assert.equal(activated.status, 200, JSON.stringify(activated.data));
   assert.equal(activated.data.error, undefined);
-  assert.equal(activated.data.room.currentAction.actorId, game.delegate.id);
+  assert.equal(activated.data.room.currentAction.actorId, null);
   const delegateView = await state(game.code, game.delegateMember.token);
   assert.deepEqual(delegateView.data.currentAction.legalActions, ["decline_response"]);
   assert.deepEqual(delegateView.data.currentAction.options, []);
-  assert.match(delegateView.data.currentAction.reason, /^Cao Cao asks you to provide Dodge with Entourage\.$/);
+  assert.equal(delegateView.data.currentAction.reason, "Cao Cao asks you to provide Dodge. Choose Dodge and Confirm, or Skip.");
   const caoView = await state(game.code, game.caoMember.token);
   assert.doesNotMatch(caoView.data.currentAction.reason, /no Dodge/i);
 });
@@ -791,7 +985,7 @@ test("Hujia lets a Wei character with Dodge cancel the Attack", { timeout: 120_0
   const delegateView = await state(game.code, game.delegateMember.token);
   assert.ok(delegateView.data.currentAction.legalActions.includes("respond"));
   assert.ok(delegateView.data.currentAction.legalActions.includes("decline_response"));
-  assert.match(delegateView.data.currentAction.reason, /Play Dodge or decline/);
+  assert.equal(delegateView.data.currentAction.reason, "Cao Cao asks you to provide Dodge. Choose Dodge and Confirm, or Skip.");
   const answered = await requestAndSettle("respond", { code: game.code, token: game.delegateMember.token, cardId: dodge.id });
   assert.equal(answered.status, 200, JSON.stringify(answered.data));
   assert.equal(answered.data.room.players.find((player) => player.id === game.cao.id).hp, 4);
@@ -837,15 +1031,15 @@ test("Deliverance is Lord-only, faction- and ownership-gated, capped, and resume
   assert.equal(capped.players[1].hp, 1, "canonical recovery caps Deliverance at max HP");
 });
 
-test("Hujia asks Wei characters in action order instead of skipping empty hands", { timeout: 120_000 }, async () => {
+test("Hujia privately asks all Wei characters without skipping empty hands", { timeout: 120_000 }, async () => {
   const dodge = card("Dodge", "hujia-order-dodge");
   const game = await openHujiaScenario({ delegateHero: "simayi", thirdHero: "zhang-liao", thirdCards: [dodge] });
   const activated = await requestAndSettle("respond", { code: game.code, token: game.caoMember.token, providerId: "cao_cao_hujia", preserveResponse: true });
   assert.equal(activated.status, 200, JSON.stringify(activated.data));
-  assert.equal(activated.data.room.currentAction.actorId, game.delegate.id);
+  assert.equal(activated.data.room.currentAction.actorId, null);
   const firstDecline = await requestAndSettle("decline_response", { code: game.code, token: game.delegateMember.token, preserveResponse: true });
   assert.equal(firstDecline.status, 200, JSON.stringify(firstDecline.data));
-  assert.equal(firstDecline.data.room.currentAction.actorId, game.third.id);
+  assert.equal(firstDecline.data.room.currentAction.actorId, null);
   const answered = await requestAndSettle("respond", { code: game.code, token: game.thirdMember.token, cardId: dodge.id });
   assert.equal(answered.status, 200, JSON.stringify(answered.data));
   assert.equal(answered.data.room.players.find((player) => player.id === game.cao.id).hp, 4);
@@ -857,7 +1051,7 @@ test("Hujia returns to Cao Cao after every Wei character declines without loopin
   assert.equal(activated.status, 200, JSON.stringify(activated.data));
   const firstDecline = await requestAndSettle("decline_response", { code: game.code, token: game.delegateMember.token, preserveResponse: true });
   assert.equal(firstDecline.status, 200, JSON.stringify(firstDecline.data));
-  assert.equal(firstDecline.data.room.currentAction.actorId, game.third.id);
+  assert.equal(firstDecline.data.room.currentAction.actorId, null);
   const secondDecline = await requestAndSettle("decline_response", { code: game.code, token: game.thirdMember.token, preserveResponse: true });
   assert.equal(secondDecline.status, 200, JSON.stringify(secondDecline.data));
   assert.equal(secondDecline.data.room.currentAction.actorId, game.cao.id);
@@ -887,7 +1081,7 @@ test("Hujia fallback lets Cao Cao use his own Dodge after all Wei declines", { t
   assert.equal(answered.data.room.players.find((player) => player.id === game.cao.id).hp, 4);
 });
 
-test("Jijiang also asks an empty-handed Shu character before the next delegate", { timeout: 120_000 }, async () => {
+test("Jijiang asks empty-handed and equipped Shu characters in the same private window", { timeout: 120_000 }, async () => {
   const game = await createHumanGame();
   const [sourceMember, liuMember, firstShuMember, secondShuMember] = game.members;
   const source = game.room.players.find((player) => player.name === "Host");
@@ -908,10 +1102,10 @@ test("Jijiang also asks an empty-handed Shu character before the next delegate",
   assert.ok(liuView.data.currentAction.options.some((option) => option.providerId === "liu_bei_jijiang"));
   const activated = await requestAndSettle("respond", { code: game.code, token: liuMember.token, providerId: "liu_bei_jijiang", preserveResponse: true });
   assert.equal(activated.status, 200, JSON.stringify(activated.data));
-  assert.equal(activated.data.room.currentAction.actorId, firstShu.id);
+  assert.equal(activated.data.room.currentAction.actorId, null);
   const firstDecline = await requestAndSettle("decline_response", { code: game.code, token: firstShuMember.token, preserveResponse: true });
   assert.equal(firstDecline.status, 200, JSON.stringify(firstDecline.data));
-  assert.equal(firstDecline.data.room.currentAction.actorId, secondShu.id);
+  assert.equal(firstDecline.data.room.currentAction.actorId, null);
   const answered = await requestAndSettle("respond", { code: game.code, token: secondShuMember.token, cardId: attack.id });
   assert.equal(answered.status, 200, JSON.stringify(answered.data));
 });

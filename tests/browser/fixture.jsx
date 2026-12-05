@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { GameRoom } from "../../app/page.tsx";
+import { RoomSessionStore } from "../../app/room-session/room-session-store.ts";
 import { normalizeRoomData } from "../../game/room-safety.js";
 import "../../app/globals.css";
 import "../../app/sequence-overrides.css";
@@ -126,7 +127,7 @@ function semanticSnapshot({ state, playerIds, stage, sourceId, targetIds, origin
     stable: { kind: stableKindOverride ?? "CHOICE", interactionId, checkpointId, presentationRevision: 1, decisionActorId },
     interaction: scene,
     decision: { actorId: decisionActorId, stage },
-    localControl: { source: "CurrentAction", actionRevision: `browser-${state}-action`, kind: state === "dying" || state.startsWith("hua-tuo-first-aid") ? "dying" : state === "confirm-cancel" ? "borrowed_sword" : state === "pending-target-card" ? "target_card" : state === "picker" || state === "picker-hand-zone" || state === "retaliation-modal" || state === "frost-sword-selectable" || state.startsWith("local-equipment-target-card") || state === "confirm-cancel-skip" || state === "long-guidance" || state === "sun-shangxiang-daredevil" || state === "judgement" || state === "judgement-local" ? "trigger" : state === "duel" || state === "duel-response" || state === "dodge" || state === "dodge-mismatch" || state === "active-attack-observer" || state === "negation" || state === "confirm-skip" || state.startsWith("active-negation-") || state.startsWith("oath-negation") || state.startsWith("bumper-harvest") || state === "provider-extra" || state === "group-observer" || state === "group-unfocused" || state === "group-negation-local" || state === "raining-arrows-response" || state === "raining-arrows-no-dodge" || state === "preview-ack" || state === "conversion-no-provider" || state.startsWith("guan-yu-wusheng-response") || state.startsWith("zhao-yun-longdan-") || state.startsWith("cao-cao-entourage-") || state.startsWith("liu-bei-influencing-") || state.startsWith("zhen-ji-empress-dowager-") ? "response" : "turn", actorId: localControlActorId, entitled: viewerId === localControlActorId },
+    localControl: { source: "CurrentAction", actionRevision: `browser-${state}-action`, kind: state === "dying" || state.startsWith("hua-tuo-first-aid") ? "dying" : state === "confirm-cancel" ? "borrowed_sword" : state === "pending-target-card" ? "target_card" : state === "picker" || state === "picker-hand-zone" || state === "retaliation-modal" || state === "frost-sword-selectable" || state.startsWith("local-equipment-target-card") || state === "confirm-cancel-skip" || state === "long-guidance" || state === "sun-shangxiang-daredevil" || state === "judgement" || state === "judgement-local" || state === "fanjian-combined" ? "trigger" : state === "duel" || state === "duel-response" || state === "dodge" || state === "dodge-mismatch" || state === "active-attack-observer" || state === "negation" || state === "confirm-skip" || state.startsWith("active-negation-") || state.startsWith("oath-negation") || state.startsWith("bumper-harvest") || state === "provider-extra" || state === "group-observer" || state === "group-unfocused" || state === "group-negation-local" || state === "raining-arrows-response" || state === "raining-arrows-no-dodge" || state === "preview-ack" || state === "conversion-no-provider" || state.startsWith("guan-yu-wusheng-response") || state.startsWith("zhao-yun-longdan-") || state.startsWith("cao-cao-entourage-") || state.startsWith("liu-bei-influencing-") || state.startsWith("zhen-ji-empress-dowager-") ? "response" : "turn", actorId: localControlActorId, entitled: viewerId === localControlActorId },
     groupParticipantProgress: progressCase && orderedProgressCase !== "missing" ? {
       cardKind: orderedProgressCase ? "SkyPiercingHalberdAttack" : "RainingArrows",
       resolutionSemantics: orderedProgressCase ? "ORDERED" : "GROUP",
@@ -341,7 +342,7 @@ function currentActionFor(state, actorId, handCardId, { targetHandCount = 4, tar
       reason: "Respond to Raining Arrows",
       legalActions: hasDodgeProvider ? ["respond", "decline_response"] : ["decline_response"],
       requirement: "dodge",
-      options: hasDodgeProvider ? [{ providerId: "dodge_card", label: "Dodge", satisfies: "dodge", activation: "implicit", selection: { type: "cards", min: 1, max: 1, eligibleCardIds: [handCardId] } }] : [],
+      options: hasDodgeProvider ? [{ providerId: "card", label: "Play Dodge", satisfies: "dodge", activation: "implicit", selection: { type: "cards", min: 1, max: 1, eligibleCardIds: [handCardId] } }] : [],
     };
   }
   if (state === "group-observer" || state === "group-unfocused") {
@@ -428,6 +429,34 @@ function currentActionFor(state, actorId, handCardId, { targetHandCount = 4, tar
       legalActions: ["trigger", "decline_trigger"],
       triggerOptions: [{ effectId: "browser-target-card", label: "Retaliation", selection: { type: "target_cards", targetId: "p1", min: 1, max: 1, eligibleKeys: ["hand:0", "hand:1"] } }],
       declineAction: "decline_trigger",
+    };
+  }
+  if (state === "fanjian-combined") {
+    return {
+      version: 3,
+      kind: "trigger",
+      actorId,
+      deadline: 0,
+      reason: "Choose a suit and a hidden card",
+      legalActions: ["trigger"],
+      triggerOptions: [{
+        effectId: "zhou_yu_fanjian_choice",
+        label: "Choose a suit and a card",
+        allowDecline: false,
+        selection: {
+          type: "choice_and_target_cards",
+          choices: [
+            { id: "♥", label: "♥ Heart" },
+            { id: "♦", label: "♦ Diamond" },
+            { id: "♣", label: "♣ Club" },
+            { id: "♠", label: "♠ Spade" },
+          ],
+          targetId: "p1",
+          min: 1,
+          max: 1,
+          eligibleKeys: Array.from({ length: targetHandCount }, (_, index) => `hand:${index}`),
+        },
+      }],
     };
   }
   if (state === "fanjian-selectable") {
@@ -573,6 +602,7 @@ function browserRoom({ state, count, handSize, handKind, targetHandCount, target
   const crossHeroChoiceFixture = state.startsWith("hua-xiong-triumphant");
   const judgementStage = state === "judgement" || state === "judgement-local";
   const ordinaryTurn = state === "ordinary-turn";
+  const targetEligibilityFixture = state === "target-eligibility";
   const borrowedSwordFixture = state === "borrowed-sword-play" || state === "borrowed-sword-no-target";
   const borrowedSwordActiveFixture = state.startsWith("borrowed-sword-active");
   const borrowedSwordRootOrigin = state === "borrowed-sword-active" || state === "borrowed-sword-active-two-player"
@@ -584,7 +614,7 @@ function browserRoom({ state, count, handSize, handKind, targetHandCount, target
   const timedNegationObserver = timedObserver && state === "negation";
   const duelObserverView = duelObserver && state === "duel";
   const selfTargetTriggerFixture = state === "self-target-trigger" || state === "multi-target-trigger";
-  if (ordinaryTurn) state = "normal";
+  if (ordinaryTurn || targetEligibilityFixture) state = "normal";
   const hasLocalJudgementFixture = ["local-judgement-empty", "local-judgement-one", "local-judgement-two"].includes(state);
   const localJudgementCount = state === "local-judgement-one" ? 1 : state === "local-judgement-two" ? 2 : 0;
   if (hasLocalJudgementFixture) state = "normal";
@@ -614,10 +644,12 @@ function browserRoom({ state, count, handSize, handKind, targetHandCount, target
   const retaliationModalFixture = state === "retaliation-modal";
   const playerIds = Array.from({ length: count }, (_, index) => `p${index + 1}`);
   const bumperCurrentId = bumperHarvestComplete ? null : state === "bumper-harvest-returned" ? playerIds[2] ?? playerIds[1] : state === "bumper-harvest-dense" ? playerIds[playerIds.length - 2] : playerIds[1];
-  const meId = huaTuoFirstAidFixture ? "p1" : state === "hua-xiong-triumphant-observer" ? "p2" : bumperHarvestSourceViewer || oathNegationSourceViewer ? "p1" : bumperHarvestLocalFixture || oathNegationLocalFixture ? "p3" : groupNegationLocalFixture ? "p1" : bumperHarvestFixture ? "p4" : activeNegationObserver || timedNegationObserver ? "p4" : duelObserverView ? "p3" : judgementStage ? state === "judgement-local" ? "p1" : "p4" : borrowedSwordActiveFixture ? count === 2 ? "p1" : "p4" : targetShiftFixture ? count >= 5 ? "p5" : "p3" : frostSwordSelectionFixture || kirinBowSelectionFixture ? "p2" : state === "active-attack-observer" || state === "group-observer" || unfocusedGroup || groupNegationFixture || oathNegationFixture ? "p3" : state === "duel" || state === "duel-response" || state === "duel-no-attack" || state === "dodge" || state === "dodge-mismatch" || state === "dodge-no-provider" || state === "negation" || state === "confirm-skip" || state === "picker" || state === "picker-hand-zone" || state === "fanjian-selectable" ? "p2" : state === "dying" ? "p3" : "p1";
+  const meId = huaTuoFirstAidFixture ? "p1" : state === "hua-xiong-triumphant-observer" ? "p2" : bumperHarvestSourceViewer || oathNegationSourceViewer ? "p1" : bumperHarvestLocalFixture || oathNegationLocalFixture ? "p3" : groupNegationLocalFixture ? "p1" : bumperHarvestFixture ? "p4" : activeNegationObserver || timedNegationObserver ? "p4" : duelObserverView ? "p3" : judgementStage ? state === "judgement-local" ? "p1" : "p4" : borrowedSwordActiveFixture ? count === 2 ? "p1" : "p4" : targetShiftFixture ? count >= 5 ? "p5" : "p3" : frostSwordSelectionFixture || kirinBowSelectionFixture || state === "fanjian-combined" ? "p2" : state === "active-attack-observer" || state === "group-observer" || unfocusedGroup || groupNegationFixture || oathNegationFixture ? "p3" : state === "duel" || state === "duel-response" || state === "duel-no-attack" || state === "dodge" || state === "dodge-mismatch" || state === "dodge-no-provider" || state === "negation" || state === "confirm-skip" || state === "picker" || state === "picker-hand-zone" || state === "fanjian-selectable" ? "p2" : state === "dying" ? "p3" : "p1";
   const actorId = huaTuoFirstAidObserver ? "p2" : huaTuoFirstAidFixture ? "p1" : state === "hua-xiong-triumphant-observer" ? "p1" : state === "stargazing-active-observer" ? "p2" : bumperHarvestFixture ? bumperHarvestChild ? "p3" : bumperCurrentId : oathNegationFixture ? oathNegationLocalFixture ? "p3" : "p2" : timedNegationObserver || duelObserverView ? "p2" : judgementStage ? state === "judgement" ? "p3" : "p2" : borrowedSwordActiveFixture ? "p2" : targetShiftFixture ? "p4" : state === "active-attack-observer" ? "p2" : activeNegationObserver ? "p3" : state === "group-observer" || unfocusedGroup || groupNegationFixture ? "p1" : state === "dying" ? "p3" : meId;
   // Geometry-only large-hand fixture; IDs are synthetic, not a dealt deck.
-  const hand = huaTuoFirstAidFixture
+  const hand = state === "fanjian-combined"
+    ? []
+    : huaTuoFirstAidFixture
     ? [card("browser-first-aid-red", "Attack", "♥"), card("browser-first-aid-black", "Attack", "♠"), card("browser-first-aid-peach", "Peach", "♥")]
     : state.startsWith("liu-bei-benevolence")
     ? [card("browser-rende-eligible-one", "Attack", "♠"), card("browser-rende-eligible-two", "Peach", "♥"), card("browser-rende-ineligible", "Dodge", "♣")]
@@ -639,6 +671,8 @@ function browserRoom({ state, count, handSize, handKind, targetHandCount, target
     ? genericResponseFixture.hand.map(([id, kind, suit]) => card(id, kind, suit))
     : timedNegationObserver
     ? []
+    : targetEligibilityFixture
+      ? [card("browser-target-eligibility-attack", "Attack"), card("browser-target-eligibility-steal", "Steal"), card("browser-target-eligibility-dismantle", "Dismantle")]
     : ordinaryTurn
     ? ["Shadowrunner", "Overindulgence", "Negation", "Dodge", "Attack", "Attack"].map((kind, index) => card(`browser-ordinary-${index + 1}`, kind))
     : state === "active-attack-observer" && handSize !== null
@@ -646,7 +680,7 @@ function browserRoom({ state, count, handSize, handKind, targetHandCount, target
     : borrowedSwordFixture
       ? [card("browser-borrowed-sword", "BorrowedSword", "♣", "Q")]
     : state === "normal" && handSize !== null
-    ? Array.from({ length: handSize }, (_, index) => card(`browser-hand-${index + 1}`, handKind))
+    ? Array.from({ length: handSize }, (_, index) => card(`browser-hand-${index + 1}`, handKind === "KirinBow" && index !== 1 ? "Attack" : handKind))
     : bumperHarvestFixture
     ? bumperHarvestLocalFixture ? [card("browser-bumper-harvest-private-negation", "Negation", "♣")] : []
     : oathNegationFixture
@@ -719,12 +753,12 @@ function browserRoom({ state, count, handSize, handKind, targetHandCount, target
     ? {
       ...resolvedCurrentAction,
       reason: privateNegationSubmitted
-        ? "Response submitted — waiting"
+        ? "Waiting for the other players."
         : negationAuthority === "missing-provider"
           ? "No Negation available. Pass."
           : negationAuthority === "missing-response" || negationAuthority === "missing-decline"
             ? "Negation response window"
-            : "Play Negation or Pass",
+        : "Play Negation to cancel Dismantle's effect on Test Player 1, or Pass.",
       ...(privateNegationSubmitted ? { negationWindowId: "browser-shared-negation-window", legalActions: [], options: [] } : { negationWindowId: "browser-shared-negation-window" }),
       presentation: { resolutionId: "browser-shared-negation-resolution", readyAfterEventId: "browser-unpresented-negation-root" },
       ...(negationAuthority === "missing-response" ? { legalActions: ["decline_response"] } : {}),
@@ -824,12 +858,12 @@ function browserRoom({ state, count, handSize, handKind, targetHandCount, target
     hero: index === 0 && heroOverride ? heroOverride : index === 1 && targetHeroOverride ? targetHeroOverride : index === 0 && state.startsWith("sun-shangxiang-") ? "sun-shangxiang" : index === 0 && (state === "confirm-cancel-skip" || state === "long-guidance") ? "zhang-liao" : HERO_IDS[index],
     generalReady: true,
     ready: true,
-    ...(playerNamePrefix && index > 0 ? { isTestPlayer: true } : {}),
+    ...(playerNamePrefix && index > 0 || state === "fanjian-combined" ? { isTestPlayer: true } : {}),
     hp: oathNegationFixture ? id === "p1" ? 3 : id === "p2" ? 2 : id === "p4" ? 0 : denseOathScope && Number(id.slice(1)) >= 5 ? 3 : 4 : id === defeatedSeat ? 0 : id === lowHpSeat ? 1 : 4,
     maxHp: 4,
     alive: oathNegationFixture ? id !== "p4" : id !== defeatedSeat,
     connected: true,
-    handCount: (state === "picker-hand-zone" || frostSwordSelectionFixture || state === "fanjian-selectable") && id === "p1" || retaliationModalFixture && id === "p2" || state === "pending-target-card" && id === "p2" ? targetHandCount : id === meId ? hand.length : 2,
+    handCount: (state === "picker-hand-zone" || frostSwordSelectionFixture || state === "fanjian-selectable" || state === "fanjian-combined") && id === "p1" || retaliationModalFixture && id === "p2" || state === "pending-target-card" && id === "p2" ? targetHandCount : id === meId ? hand.length : 2,
     judgementCards: state === "picker-hand-zone" && id === "p1"
       ? [card("browser-public-judgement", "Lightning", "♥", "Q")]
       : state === "pending-target-card" && id === "p2"
@@ -864,6 +898,27 @@ function browserRoom({ state, count, handSize, handKind, targetHandCount, target
     isHost: index === 0,
     role: index === 0 ? "Lord" : "Rebel",
   }));
+  if ((ordinaryTurn || targetEligibilityFixture) && currentAction?.kind === "turn") {
+    const livePlayers = players.filter((player) => player.alive);
+    currentAction.playTargetEligibility = hand
+      .filter((item) => ["Attack", "Dismantle", "Steal", "Duel", "Overindulgence", "RationsDepleted", "BorrowedSword"].includes(item.kind))
+      .map((item) => {
+        const eligibleTargetIds = [];
+        const rejections = [];
+        for (const targetPlayer of livePlayers) {
+          if (targetPlayer.id === meId) continue;
+          const sourceSeat = players.findIndex((player) => player.id === meId);
+          const targetSeat = players.findIndex((player) => player.id === targetPlayer.id);
+          const rawDistance = Math.abs(targetSeat - sourceSeat);
+          const distance = Math.min(rawDistance, players.length - rawDistance);
+          const distanceSensitive = item.kind === "Attack" || item.kind === "Steal" || item.kind === "RationsDepleted";
+          const blockedByRange = targetEligibilityFixture && distanceSensitive && distance > 1;
+          if (blockedByRange) rejections.push({ targetId: targetPlayer.id, code: "OUT_OF_RANGE", distance, range: 1 });
+          else eligibleTargetIds.push(targetPlayer.id);
+        }
+        return { mode: "card", cardId: item.id, effectiveKind: item.kind, eligibleTargetIds, rejections };
+      });
+  }
   const bumperHarvestProgress = presentationSnapshot?.bumperHarvestProgress;
   const bumperHarvestNegationLinks = presentationSnapshot?.reactionChain?.publicNodeEventLinks ?? [];
   const bumperHarvestNegationTimeline = bumperHarvestFixture && bumperHarvestProgress ? [
@@ -946,7 +1001,8 @@ function readFixture() {
   const state = params.get("state") || "normal";
   const count = Math.min(10, Math.max(2, Number(params.get("count") || 4)));
   const handSize = params.has("handSize") ? Math.min(30, Math.max(1, Number(params.get("handSize")))) : null;
-  const handKind = params.get("handKind") === "BumperHarvest" ? "BumperHarvest" : "Attack";
+  const requestedHandKind = params.get("handKind");
+  const handKind = requestedHandKind === "BumperHarvest" || requestedHandKind === "KirinBow" ? requestedHandKind : "Attack";
   const targetHandCount = Math.min(30, Math.max(1, Number(params.get("targetHandCount") || 4)));
   const equipmentCase = params.get("equipmentCase") || null;
   const judgementCase = params.get("judgementCase") || null;
@@ -984,11 +1040,16 @@ function readFixture() {
 const { state, count, handSize, handKind, targetHandCount, targetCardCase, targetCardKind, equipmentCase, judgementCase, heroOverride, targetHeroOverride, sourceOverride, effectOverride, groupParticipantOverride, groupProgressCase, groupRootOriginCase, orderedProgressCase, negationHistoryCase, negationSettlementOutcome, rootCardMissing, targetShiftCase, timedResponse, timedObserver, duelObserver, duelParticipantMissing, dyingParticipantCase, judgementParticipantCase, privateNegationResponder, privateNegationSubmitted, negationAuthority, playerNamePrefix, lowHpSeat, defeatedSeat, turnSeatOverride } = readFixture();
 const acknowledgeLocalPreview = new URLSearchParams(window.location.search).get("ackPreview") === "1";
 const root = createRoot(document.getElementById("root"));
+const roomSessionStore = new RoomSessionStore();
 let fixtureRoom = browserRoom({ state, count, handSize, handKind, targetHandCount, targetCardCase, targetCardKind, equipmentCase, judgementCase, heroOverride, targetHeroOverride, sourceOverride, effectOverride, groupParticipantOverride, groupProgressCase, groupRootOriginCase, orderedProgressCase, negationHistoryCase, negationSettlementOutcome, rootCardMissing, targetShiftCase, timedResponse, timedObserver, duelObserver, duelParticipantMissing, dyingParticipantCase, judgementParticipantCase, privateNegationResponder, privateNegationSubmitted, negationAuthority, playerNamePrefix, lowHpSeat, defeatedSeat, turnSeatOverride });
 window.__browserActions = [];
 window.__browserLeaves = 0;
 window.__browserRoom = fixtureRoom;
-const renderFixture = () => root.render(<GameRoom room={fixtureRoom} busy={false} error="" onAction={async (action, extra) => {
+const fanjianCombinedActorAction = state === "fanjian-combined" ? fixtureRoom.currentAction : null;
+const renderFixture = () => {
+  roomSessionStore.setSession({ roomCode: fixtureRoom.code, viewerId: fixtureRoom.meId, epoch: 1, active: true });
+  roomSessionStore.publish(fixtureRoom);
+  return root.render(<GameRoom room={fixtureRoom} roomSessionStore={roomSessionStore} busy={false} error="" onAction={async (action, extra) => {
   window.__browserActions.push({ action, extra });
   const targetId = typeof extra?.targetId === "string" ? extra.targetId : null;
   if (acknowledgeLocalPreview && action === "play_card" && targetId) {
@@ -1009,7 +1070,34 @@ const renderFixture = () => root.render(<GameRoom room={fixtureRoom} busy={false
     renderFixture();
   }
   return true;
-}} onLeave={() => { window.__browserLeaves += 1; }} />);
+}} onLeave={() => { window.__browserLeaves += 1; }} onSwitchTestViewer={async (playerId) => {
+  if (!fixtureRoom.isTestController || !fixtureRoom.players.some((player) => player.id === playerId)) {
+    throw new Error("TEST SWITCH requires a known player in this fixture.");
+  }
+  const selectedViewer = fixtureRoom.players.find((player) => player.id === playerId);
+  const switchedCurrentAction = fanjianCombinedActorAction
+    ? playerId === fanjianCombinedActorAction.actorId
+      ? fanjianCombinedActorAction
+      : { ...fanjianCombinedActorAction, legalActions: [], triggerOptions: [] }
+    : fixtureRoom.currentAction;
+  fixtureRoom = {
+    ...fixtureRoom,
+    meId: playerId,
+    myRole: selectedViewer?.role ?? null,
+    myHand: [],
+    isMyTurn: selectedViewer?.seat === fixtureRoom.turnSeat,
+    isMyAction: switchedCurrentAction?.actorId === playerId,
+    currentAction: switchedCurrentAction,
+  };
+  window.__browserRoom = fixtureRoom;
+  renderFixture();
+}} />);
+};
+window.__updateBrowserRoom = (update) => {
+  fixtureRoom = typeof update === "function" ? update(fixtureRoom) : update;
+  window.__browserRoom = fixtureRoom;
+  renderFixture();
+};
 window.__switchQuickTestViewer = (viewerId) => {
   const actorId = fixtureRoom.currentAction?.actorId ?? null;
   if (!fixtureRoom.isTestController

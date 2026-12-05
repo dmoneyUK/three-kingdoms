@@ -1,5 +1,14 @@
 import test from "node:test";
+import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
+import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
 import { assert, card, createHumanGame, discardIds, quote, query, request, requestAndSettle, setDeck, setEquipment, setHand, setTurn, sql, state, takeDamageIfPending } from "./test-support.mjs";
+
+function committedSkillOutcome(view, label) {
+  return [...(view.presentationSnapshot?.publicEventFacts ?? []), ...(view.presentationSnapshot?.retainedPublicEventFacts ?? [])]
+    .filter((fact) => fact.category === "SKILL_USED" && fact.label === label && fact.committedOutcome)
+    .sort((left, right) => left.order - right.order)
+    .at(-1);
+}
 
 function configure(game, { sunHp = 2, targetHero = "guan-yu", targetHp = 2, targetMaxHp = 4, sunHand = [card("Dodge", "betrothment-a"), card("Peach", "betrothment-b")] } = {}) {
   const [sun, target, ...others] = game.room.players;
@@ -33,9 +42,28 @@ test("Betrothment uses exactly two Hand cards, recovers Sun first then the injur
     { cardId: "peach-betrothment-b", ownerId: sun.id, fromZone: "HAND", toZone: "DISCARD" },
   ]);
   assert.equal(betrothmentEvent.publicCardEffects?.[0]?.activationOwnerId, sun.id);
+  assert.equal(betrothmentEvent.publicCardEffects?.[0]?.outcome, "SOURCE_AND_TARGET_RECOVERED");
   const resolved = (await state(game.code, game.members[0].token)).data;
   assert.equal(resolved.players.find((player) => player.id === sun.id).hp, 3);
   assert.equal(resolved.players.find((player) => player.id === target.id).hp, 3);
+  const publicOutcome = committedSkillOutcome(resolved, "Betrothment");
+  assert.ok(publicOutcome, "Betrothment routes its committed cost and both recoveries through the shared outcome contract");
+  assertPublicOutcomeHasH4Owner(resolved, publicOutcome.eventId);
+  assert.deepEqual(publicOutcome.committedOutcome.changes, [
+    { kind: "CARD_DISCARDED", playerId: sun.id, amount: 2, fromZone: "HAND", toZone: "DISCARD" },
+    { kind: "HP_RECOVERED", playerId: sun.id, amount: 1 },
+    { kind: "HP_RECOVERED", playerId: target.id, amount: 1 },
+  ]);
+  const narration = derivePublicInteractionNarration({
+    snapshot: resolved.presentationSnapshot,
+    players: resolved.players,
+    rootEventId: publicOutcome.rootEventId,
+    interactionId: publicOutcome.identity.interactionId,
+    rootFrameId: publicOutcome.identity.rootFrameId,
+    eventId: publicOutcome.eventId,
+  });
+  assert.equal(narration?.headline,
+    `${sun.name} Betrothment: ${sun.name} discarded 2 cards; ${sun.name} recovered 1 HP; ${target.name} recovered 1 HP.`);
   assert.equal(resolved.myHand.length, 0);
   assert.equal(discardIds(game.code).filter((id) => id.includes("betrothment-")).length, 2);
   assert.equal(resolved.currentAction.triggerOptions?.some((entry) => entry.effectId === "sun_shangxiang_betrothment") ?? false, false);
@@ -56,6 +84,13 @@ test("Betrothment remains legal for full-HP Sun, excludes full-HP/female/dead ma
   const invalid = await request("trigger", { code: game.code, token: game.members[0].token, providerId: "sun_shangxiang_betrothment", cardIds: ["betrothment-equipment", "dodge-betrothment-a"], targetId: target.id });
   assert.equal(invalid.status, 409);
   assert.equal(JSON.parse(query(`SELECT skill_state_json FROM rooms WHERE code=${quote(game.code)}`) || "{}").betrothmentUsed, undefined);
+  setEquipment(sun.id, {});
+  const valid = await request("trigger", { code: game.code, token: game.members[0].token, providerId: "sun_shangxiang_betrothment", cardIds: ["dodge-betrothment-a", "peach-betrothment-b"], targetId: target.id });
+  assert.equal(valid.status, 200, JSON.stringify(valid.data));
+  const validEvent = valid.data.room.timeline.find((event) => event.type === "cards"
+    && event.cards.some((item) => item.id === "dodge-betrothment-a"));
+  assert.equal(validEvent.publicCardEffects?.[0]?.outcome, "TARGET_RECOVERED");
+  assert.equal(valid.data.room.presentationSnapshot.publicCardEffects.find((effect) => effect.eventId === validEvent.id)?.outcome, "TARGET_RECOVERED");
 });
 
 test("Daredevil observes Equipment replacement and offers one private draw of two cards", async () => {
@@ -84,10 +119,23 @@ test("Daredevil observes Steal taking Equipment into the attacker's Hand", async
   setHand(source.id, [steal], 4, 4); setHand(sun.id, [card("Dodge", "steal-spare")], 3, 3); setEquipment(sun.id, { weapon }); setTurn(game.code, source.seat, "play");
   const played = await requestAndSettle("play_card", { code: game.code, token: game.members[0].token, cardId: steal.id, targetId: sun.id });
   assert.equal(played.status, 200, JSON.stringify(played.data));
-  const chosen = await request("choose_target_card", { code: game.code, token: game.members[0].token, targetCardZone: "equipment", targetCardId: weapon.id });
-  assert.equal(chosen.status, 200, JSON.stringify(chosen.data));
-  assert.equal(chosen.data.room.currentAction.actorId, sun.id);
-  assert.equal(chosen.data.room.currentAction.triggerEvent, "equipment_lost");
+  // The physical transfer must commit with the next legal action present.
+  // An implementation that only opens this trigger after the batch fails here.
+  sql(`CREATE TRIGGER require_equipment_loss_handoff BEFORE UPDATE OF hand_json ON players
+    WHEN OLD.id=${quote(source.id)} AND NEW.hand_json IS NOT OLD.hand_json
+      AND NOT EXISTS (SELECT 1 FROM rooms WHERE id=OLD.room_id AND phase='response'
+        AND json_extract(pending_json,'$.event')='equipment_lost'
+        AND json_extract(pending_json,'$.actorId')=${quote(sun.id)})
+    BEGIN SELECT RAISE(ABORT, 'missing atomic equipment-loss handoff'); END;`);
+  try {
+    const chosen = await request("choose_target_card", { code: game.code, token: game.members[0].token, targetCardZone: "equipment", targetCardId: weapon.id });
+    assert.equal(chosen.status, 200, JSON.stringify(chosen.data));
+  } finally {
+    sql("DROP TRIGGER require_equipment_loss_handoff");
+  }
+  const refreshed = (await state(game.code, game.members[1].token)).data;
+  assert.equal(refreshed.currentAction.actorId, sun.id);
+  assert.equal(refreshed.currentAction.triggerEvent, "equipment_lost");
   const declined = await request("decline_trigger", { code: game.code, token: game.members[1].token });
   assert.equal(declined.status, 200, JSON.stringify(declined.data));
   assert.equal(declined.data.room.players.find((player) => player.id === source.id).handCount, 1);

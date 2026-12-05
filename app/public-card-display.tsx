@@ -1,341 +1,516 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Card, CardKind } from "../game/model";
-import type { PresentationSnapshotRootAction } from "../game/presentation-snapshot";
+import { fixedPublicActivityBand, measuredPublicH4PaintRect, parkedCardSize, publicStationaryCardPlacement } from "./public-upper-anchor";
+
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import type { Card } from "../game/model";
+import type { PublicH4Segment } from "../game/public-h4-copy";
+import type { PresentationSnapshotPublicCardEffect, PresentationSnapshotRootAction } from "../game/presentation-snapshot";
+import type { PublicInteractionNarration } from "../game/public-activity";
+import type { PublicDiscardAnnouncement } from "./public-discard-transition";
+import { publicCardEffectFrameLayout, type PublicCardEffectFrameTitleLayout } from "../game/public-card-effect-frame-layout";
+import {
+  positionLabeledCardAboveBand,
+  publicStageCoordinateToTableLocal,
+  publicStageEffectFrameRevealTargetMatches,
+  publicStagePrimaryOriginFromVisualRect,
+  publicStageRectToTableLocal,
+  publicStageSceneMatchesCard,
+  createPublicStageVisibleHoldPolicy,
+  publicStageVisibleHoldPolicyMatches,
+  type PublicStageVisibleHoldPolicy,
+  type PublicStageVisibleHoldPolicyInput,
+  type PublicStageStationarySurface,
+} from "../game/public-stage-layout";
 import { cardDefinition } from "../game/cards";
+import { publicAnnouncementEventCopyKey as buildPublicAnnouncementEventCopyKey, publicAnnouncementGeometryKey } from "../game/public-announcement";
 import { CardFace } from "./card-face";
-import { recordAttackDodgeUxTrace } from "./attack-dodge-ux-trace";
+import {
+  committedPublicStageLayout,
+  publicEffectFrameVisualFootprint,
+  sharedPublicStageMatchesElement,
+  publicStageCoordinateSpaceForTable,
+  usePublicStageCoordinates,
+  usePublicStageLayout,
+  type SharedPublicStageLayout,
+} from "./public-stage-layout-context";
+import { publicCardEffectFrameViewBrand } from "./presentation/journeys/contracts";
+import type {
+  CardRect,
+  CompactPublicPlayerNames,
+  JourneyCard,
+  PublicCardDisplayAction,
+  PublicCardEffectFrameView,
+  SeatHistoryCardParking,
+  SeatHistoryCardParkingOptions,
+} from "./presentation/journeys/contracts";
+import {
+  hasExactZoneTransitionClaim,
+  MOVE_DURATION_MS,
+  REVEAL_CARD,
+  rectsOverlap,
+} from "./presentation/journeys/journey-utils";
+import { AttackDodgeCardJourney } from "./presentation/journeys/attack-dodge-card-journey";
+import { SingleTargetCardJourney } from "./presentation/journeys/single-target-card-journey";
+import { DuelCardJourney } from "./presentation/journeys/duel-card-journey";
+import {
+  PublicCardAnnouncement,
+  PublicDismantleCardFaceH4,
+  publicCardAnnouncement,
+  publicCardAnnouncementCopy,
+  publicCardAnnouncementCopyKey,
+  publicCardAnnouncementLifecycleStage,
+  publicCardAnnouncementPlacementKey,
+  publicCardCommittedFactCopy,
+  publicNegationNarrationOwnsCopy,
+  publicSettlementCardFaceId,
+} from "./presentation/announcement/public-card-announcement";
 
-type PublicCardDisplayResponseNode = {
-  eventId: string;
-  /** One-based order from the validated Duel or Negation response proof. */
-  ordinal?: number;
-  actorId: string;
-  actorName: string;
-  targetName?: string;
-  cardFace?: Card;
-  cardFaces?: readonly Card[];
-  semanticLabel?: string;
-  ariaLabel: string;
+export type {
+  PublicCardDisplayAction,
+  PublicCardEffectFrameView,
+  PublicNegationNarration,
+  PublicCardAnnouncementIdentity,
+} from "./presentation/journeys/contracts";
+
+export { PublicH4Text } from "./components/game/public-h4-text";
+export {
+  PublicDismantleCardFaceH4,
+  publicCardAnnouncement,
+  publicCardAnnouncementCopy,
+  publicCardCommittedFactCopy,
 };
 
-type PublicCardDisplayMotion = {
-  type: "attack-dodge";
-  /** Room and interaction identity keep retained card state isolated. */
-  scopeKey: string;
-  rootFresh: boolean;
-  responseFresh: boolean;
-  deflectionFresh: boolean;
-} | {
-  type: "negation" | "single-target";
-  /** Stable across committed counters and settlement for this proven root. */
-  scopeKey: string;
-  freshEventIds: readonly string[];
-} | {
-  type: "group-root";
-  /** Stable across every checkpoint of one proven physical Group root. */
-  scopeKey: string;
-  freshEventIds: readonly string[];
-} | {
-  type: "duel";
-  /** Room and proven Duel identity keep retained card state isolated. */
-  scopeKey: string;
-  freshEventIds: readonly string[];
-} | {
-  type: "lust-duel";
-  /** Stable generated-Duel identity, separate from a printed Duel CardFace. */
-  scopeKey: string;
-  freshEventIds: readonly string[];
-} | {
-  type: "lust-cost";
-  /** The paired activation/cost IDs keep this public frame event-scoped. */
-  scopeKey: string;
-  freshEventIds: readonly string[];
-};
+/** Routes a proven physical public root through the shared Journey when a more specific Journey was not selected. */
+export function publicCardMotionForCommittedCard(
+  action: Pick<PublicCardDisplayAction, "rootEventId" | "cardFace" | "motion">,
+  roomCode: string,
+  seenEventIds: ReadonlySet<string>,
+  hasDedicatedZoneOwner = false,
+): PublicCardDisplayAction["motion"] | null {
+  if (action.motion) return action.motion;
+  if (!action.cardFace || hasDedicatedZoneOwner) return null;
+  return {
+    type: "single-target",
+    scopeKey: [roomCode, "public-physical-card", action.rootEventId].join(":"),
+    freshEventIds: seenEventIds.has(action.rootEventId) ? [] : [action.rootEventId],
+  };
+}
 
 /**
- * Read-only, proof-backed public action facts used by public-card presenters.
- * Legal actions remain owned by CurrentAction.
+ * Keeps the renderer owner stable while a proven Steal/Dismantle root moves
+ * through Negation, target choice, and settlement presentation wrappers.
  */
-export type PublicCardDisplayAction = {
-  key: string;
-  rootEventId: string;
-  cardFace?: Card;
-  interactionId?: string;
-  rootFrameId?: string;
-  checkpointId?: string;
-  presentationRevision?: number;
-  sourceId: string;
-  targetId: string | null;
-  cardKind?: CardKind;
-  cardLabel: string;
-  ariaLabel: string;
-  publicNotice?: string;
-  publicNoticeCompact?: string;
-  /** Public participant proven to be affected by the active Bumper Harvest Negation. */
-  harvestEffectRecipient?: { participantId: string; participantName: string };
-  motion?: PublicCardDisplayMotion;
-  settlement?: {
-    eventId: string;
-    outcome: "SUITS_MATCHED" | "SUITS_DIFFERED" | "ATTACK_BLOCKED_BY_DODGE" | "ATTACK_DAMAGE_APPLIED" | "DISMANTLE_RESOLVED" | "STEAL_RESOLVED" | "GROUP_RESOLVED" | "BUMPER_HARVEST_RESOLVED" | "ROOT_CANCELLED" | "ROOT_RESTORED" | "LUST_DUEL_DAMAGE_APPLIED" | "LUST_DUEL_DAMAGE_PREVENTED";
-    exiting: boolean;
-    /** Server-derived remaining portion of the short post-settlement history read. */
-    readRemainingMs?: number;
-  };
-  publicCounterRead?: { eventId: string; exiting: boolean };
-  phaseNotice?: string;
-  /** Previously committed, root-bound public Negation cards; these restore parked history only. */
-  responseHistory?: readonly PublicCardDisplayResponseNode[];
-  response?: {
-    eventId: string;
-    actorId: string;
-    actorName: string;
-    cardFace?: Card;
-    ariaLabel: string;
-    semanticAction?: "DODGE";
-    semanticLabel?: string;
-  };
-  /** A proven Da Qiao discard cost, shown as a distinct physical public card. */
-  deflection?: {
-    eventId: string;
-    actorId: string;
-    actorName: string;
-    cardFace: Card;
-    ariaLabel: string;
-    publicNotice: string;
-  };
-  lustCostFrame?: {
-    activationEventId: string;
+export function publicCardJourneyOwnershipIdentity(
+  action: PublicCardDisplayAction,
+  roomCode: string,
+): string {
+  const scope = action.motion?.scopeKey ?? action.interactionId ?? action.rootEventId;
+  return [roomCode, "public-journey-root", scope, action.rootEventId, action.cardFace?.id ?? "", action.sourceId].join("\u001f");
+}
+
+/** Converts the already-validated public snapshot proof into immutable renderer input. */
+export function createPublicCardEffectFrameView(
+  effect: PresentationSnapshotPublicCardEffect,
+  copy: {
     title: string;
-    message: string;
-    compactMessage?: string;
+    titleParts?: { skillName: string; effectLabel?: string };
+    titlePresentation?: PublicCardEffectFrameTitleLayout["titlePresentation"];
+    showMaterialCount?: boolean;
+    preferredLaneTopOffset?: number;
+    accessibleLabel: string;
+    activationOwnerName: string;
+    ownerNamesById: Readonly<Record<string, string>>;
+  },
+): PublicCardEffectFrameView | null {
+  const classIsSupported = effect.effectClass === "COST" || effect.effectClass === "CONVERSION"
+    || effect.effectClass === "EFFECT" || effect.effectClass === "JUDGEMENT";
+  const cards = Array.isArray(effect.cards) ? effect.cards : [];
+  const materials = Array.isArray(effect.materials) ? effect.materials : [];
+  const hasRootIdentity = Boolean(effect.rootEventId) === Boolean(effect.rootResolutionId);
+  const normalizedTitleParts = copy.titleParts && {
+    skillName: copy.titleParts.skillName.trim(),
+    ...(copy.titleParts.effectLabel?.trim() ? { effectLabel: copy.titleParts.effectLabel.trim() } : {}),
   };
-  responses?: readonly PublicCardDisplayResponseNode[];
-};
+  const titlePartsMatch = !normalizedTitleParts
+    || `${normalizedTitleParts.skillName}${normalizedTitleParts.effectLabel ? ` · ${normalizedTitleParts.effectLabel}` : ""}` === copy.title.trim();
+  if (effect.semantics !== "PROVEN" || !effect.eventId || !effect.activationOwnerId || !classIsSupported || !hasRootIdentity
+    || !copy.title.trim() || copy.title.length > 40 || !copy.accessibleLabel.trim() || copy.accessibleLabel.length > 240
+    || copy.titlePresentation !== undefined && copy.titlePresentation !== "compact-single-line"
+    || copy.showMaterialCount !== undefined && typeof copy.showMaterialCount !== "boolean"
+    || copy.preferredLaneTopOffset !== undefined && !Number.isFinite(copy.preferredLaneTopOffset)
+    || normalizedTitleParts && !normalizedTitleParts.skillName || !titlePartsMatch
+    || !copy.activationOwnerName.trim() || !cards.length || cards.length !== materials.length
+    || new Set(cards.map((card) => card.id)).size !== cards.length
+    || materials.some((material, index) => !material.cardId || material.cardId !== cards[index]?.id
+      || material.ownerId !== null && !copy.ownerNamesById[material.ownerId]?.trim())
+    || effect.activationEventId === effect.eventId) return null;
+  const suitNames: Record<Card["suit"], string> = { "♥": "Hearts", "♦": "Diamonds", "♣": "Clubs", "♠": "Spades" };
+  const materialsAccessibleLabel = cards.map((card, index) => {
+    const material = materials[index];
+    const ownerName = material.ownerId ? copy.ownerNamesById[material.ownerId] : null;
+    return `${ownerName ? `${ownerName}'s ` : "Public-source "}${cardDefinition(card.kind).name}, ${card.rank} of ${suitNames[card.suit]}`;
+  }).join("; ");
+  return {
+    [publicCardEffectFrameViewBrand]: true,
+    eventId: effect.eventId,
+    ...(effect.activationEventId ? { activationEventId: effect.activationEventId } : {}),
+    ...(effect.rootEventId && effect.rootResolutionId ? {
+      rootEventId: effect.rootEventId,
+      rootResolutionId: effect.rootResolutionId,
+    } : {}),
+    effectId: effect.effectId,
+    effectClass: effect.effectClass,
+    activationOwnerId: effect.activationOwnerId,
+    activationOwnerName: copy.activationOwnerName,
+    title: copy.title.trim(),
+    ...(normalizedTitleParts ? { titleParts: normalizedTitleParts } : {}),
+    ...(copy.titlePresentation ? { titlePresentation: copy.titlePresentation } : {}),
+    ...(copy.showMaterialCount !== undefined ? { showMaterialCount: copy.showMaterialCount } : {}),
+    ...(copy.preferredLaneTopOffset !== undefined ? { preferredLaneTopOffset: copy.preferredLaneTopOffset } : {}),
+    materials: cards.map((card, index) => ({
+      card,
+      ownerId: materials[index].ownerId,
+      ...(materials[index].ownerId ? { ownerName: copy.ownerNamesById[materials[index].ownerId!] } : {}),
+    })),
+    accessibleLabel: `${copy.title.trim()} ${effect.effectClass.toLowerCase()} frame. Material cards: ${materialsAccessibleLabel}. ${copy.accessibleLabel.trim()}`,
+  };
+}
+
+/** Renders the public title using the layout already validated for this Frame. */
+export function PublicCardEffectFrameTitle({ frame, lustCostFrame = false }: {
+  frame: PublicCardEffectFrameView;
+  lustCostFrame?: boolean;
+}) {
+  return <strong className={`public-card-effect-frame-title${lustCostFrame ? " public-card-lust-cost-frame-title" : ""}${frame.titlePresentation === "compact-single-line" ? " is-compact-single-line" : ""}`}>
+    {frame.titlePresentation === "compact-single-line"
+      ? <span className="public-card-effect-frame-title-line">{frame.title}</span>
+      : frame.titleParts ? <>
+      <span className="public-card-effect-frame-title-line">
+        {frame.titleParts.skillName}{frame.titleParts.effectLabel ? <span className="public-card-effect-frame-title-separator">{" · "}</span> : null}
+      </span>
+      {frame.titleParts.effectLabel
+        ? <span className="public-card-effect-frame-title-line is-effect">{frame.titleParts.effectLabel}</span>
+        : null}
+    </> : <span className="public-card-effect-frame-title-line">{frame.title}</span>}
+  </strong>;
+}
+
+export function PublicCardEffectFrameMaterialCount({ frame, materialCount }: {
+  frame: PublicCardEffectFrameView;
+  materialCount: number;
+}) {
+  return materialCount > 1 && frame.showMaterialCount !== false
+    ? <small className="public-card-effect-frame-count">{materialCount} MATERIAL CARDS</small>
+    : null;
+}
 
 /** A public, proof-backed event with no physical card face or card anchor. */
 export type PublicSkillEventAnnouncement = {
   semantics: "PROVEN";
   kind: "SKILL_OUTCOME";
   eventId: string;
+  publicSequence?: number;
   rootEventId: string;
   sourceId: string;
   proofEventId: string;
   phase: "ACTIVATION" | "DRAWN";
   heading: string;
   message: string;
+  segments?: readonly PublicH4Segment[];
   exiting: boolean;
 };
 
-type CardRect = { left: number; top: number; width: number; height: number };
-type JourneyCard = {
-  eventId: string;
-  actorId: string;
-  actorName: string;
-  cardFace: Card;
-  cardFaces?: readonly Card[];
-  ariaLabel: string;
-  semanticLabel?: string;
-  role: "root" | "response" | "deflection";
-  globalOrdinal?: number;
-  phase: "queued" | "reveal" | "move" | "parked";
-  rect: CardRect;
-  target: CardRect;
-  revealStartedAtMs?: number | null;
-  revealStartedAtIso?: string | null;
-  revealElapsedMs?: number;
-  revealRemainingMs?: number;
-  moveStartedAtMs?: number | null;
-  layoutChangeReason?: string;
-  /** Keep one unresolved actor placement from hiding unrelated public cards. */
-  layoutPending?: boolean;
-};
-type JourneyState = {
-  scopeKey: string;
-  viewerId: string;
-  cards: JourneyCard[];
-  center: CardRect | null;
-  suppressTransitions: boolean;
-  layoutPending: boolean;
-};
-type AttackDodgeJourneyLifecycle = {
-  phase: "reveal" | "move" | "parked";
-  revealStartedAtMs: number | null;
-  revealStartedAtIso: string | null;
-  revealElapsedMs: number;
-  revealRemainingMs: number;
-};
-
-const attackDodgeJourneyLifecycles = new Map<string, AttackDodgeJourneyLifecycle>();
-const MAX_RETAINED_ATTACK_DODGE_JOURNEYS = 256;
-
 function PublicJourneyCard({
   card,
+  parkingTargetKnown = true,
+  preservePendingParking = false,
+  visualPlacementUnavailable = false,
+  authorReservation,
   className = "",
   size,
   primary = false,
   parkingSide,
   showOrdinal = false,
+  ordinalContext,
   harvestHistory = false,
   passive = false,
   harvestRootParked = false,
   lustCostFrame,
+  publicCardEffectFrame,
+  sharedStageIdentity,
+  visibleHoldPolicy,
+  parkedEffectLabel,
+  zoneTransition,
   onInspectCard,
 }: {
   card: JourneyCard;
+  parkingTargetKnown?: boolean;
+  preservePendingParking?: boolean;
+  visualPlacementUnavailable?: boolean;
+  authorReservation?: CardRect | null;
   className?: string;
   size: string;
   primary?: boolean;
   parkingSide?: string;
   showOrdinal?: boolean;
+  ordinalContext?: "negation-chain" | "duel";
   harvestHistory?: boolean;
   passive?: boolean;
   harvestRootParked?: boolean;
   lustCostFrame?: PublicCardDisplayAction["lustCostFrame"];
+  publicCardEffectFrame?: PublicCardEffectFrameView;
+  sharedStageIdentity?: { roomId: string; scopeId: string; interactionId?: string | null; viewerId: string };
+  visibleHoldPolicy?: PublicStageVisibleHoldPolicy;
+  parkedEffectLabel?: string;
+  zoneTransition?: PublicCardDisplayAction["zoneTransition"];
   onInspectCard?: (card: Card, trigger: HTMLButtonElement) => void;
 }) {
-  const inspectable = !passive && card.phase === "parked" && Boolean(onInspectCard);
+  const matchedZoneTransition = zoneTransition?.eventId === card.eventId
+    && zoneTransition.physicalCardId === card.cardFace.id ? zoneTransition : undefined;
+  const sharedPublicStage = usePublicStageLayout();
+  const coordinateSpace = usePublicStageCoordinates();
+  const sharesCurrentStageIdentity = Boolean(sharedPublicStage && primary && !visualPlacementUnavailable
+    && sharedStageIdentity
+    && publicStageSceneMatchesCard(sharedPublicStage.layout.scene, {
+      ...sharedStageIdentity,
+      eventId: card.eventId,
+      cardId: card.cardFace.id,
+      phase: card.phase.toUpperCase() as "REVEAL" | "MOVE" | "PARKED",
+    }));
+  const usesSharedRevealLayout = sharesCurrentStageIdentity && card.phase === "reveal";
+  const pendingVisibleHoldLayout = Boolean(visibleHoldPolicy && primary && usesSharedRevealLayout
+    && visibleHoldPolicy.identity.roomId === sharedStageIdentity?.roomId
+    && visibleHoldPolicy.identity.rootEventId === sharedStageIdentity?.scopeId
+    && visibleHoldPolicy.identity.interactionId === sharedStageIdentity?.interactionId
+    && visibleHoldPolicy.identity.viewerId === sharedStageIdentity?.viewerId
+    && visibleHoldPolicy.identity.phase === "REVEAL"
+    && visibleHoldPolicy.identity.eventId === card.eventId
+    && visibleHoldPolicy.identity.cardId === card.cardFace.id
+    && visibleHoldPolicy.identity.h4EventId === card.eventId
+    && !sharedPublicStage?.revealReady
+    && publicStageEffectFrameRevealTargetMatches({
+      layout: sharedPublicStage?.layout,
+      roomId: visibleHoldPolicy.identity.roomId,
+      rootEventId: visibleHoldPolicy.identity.rootEventId,
+      interactionId: visibleHoldPolicy.identity.interactionId,
+      eventId: card.eventId,
+      cardId: card.cardFace.id,
+      viewerId: visibleHoldPolicy.identity.viewerId,
+      primaryEventId: sharedPublicStage?.primaryEventId ?? "",
+      primaryCardId: sharedPublicStage?.primaryCardId ?? "",
+      announcementEventId: sharedPublicStage?.announcementEventId ?? "",
+      announcementAnchorEventId: sharedPublicStage?.announcementAnchorEventId ?? null,
+    }));
+  const journeyLeft = usesSharedRevealLayout && sharedPublicStage
+    ? sharedPublicStage.layout.card.left - sharedPublicStage.primaryOffset.left
+    : card.rect.left;
+  const journeyTop = usesSharedRevealLayout && sharedPublicStage
+    ? sharedPublicStage.layout.card.top - sharedPublicStage.primaryOffset.top
+    : card.rect.top;
+  const ordinarySingleFaceReveal = primary && card.phase === "reveal" && size === "reveal"
+    && !publicCardEffectFrame && !lustCostFrame && !harvestHistory && !passive
+    && (card.cardFaces?.length ?? 1) === 1
+    && card.rect.width === REVEAL_CARD.width && card.rect.height === REVEAL_CARD.height;
+  const tableLocalCardRect = coordinateSpace ? publicStageRectToTableLocal({
+    left: journeyLeft,
+    top: journeyTop,
+    right: journeyLeft + card.rect.width,
+    bottom: journeyTop + card.rect.height,
+  }, coordinateSpace) : null;
+  const usesTableLocalPosition = card.phase === "reveal";
+  const authoredLocalCardRect = ordinarySingleFaceReveal && coordinateSpace ? (() => {
+    const left = publicStageCoordinateToTableLocal(journeyLeft, "x", coordinateSpace);
+    const top = publicStageCoordinateToTableLocal(journeyTop, "y", coordinateSpace);
+    return left === null || top === null ? null : {
+      left, top, right: left + REVEAL_CARD.width, bottom: top + REVEAL_CARD.height,
+    };
+  })() : null;
+  const localCardRect = usesTableLocalPosition
+    ? ordinarySingleFaceReveal ? authoredLocalCardRect : tableLocalCardRect
+    : null;
+  const placementUnavailable = visualPlacementUnavailable
+    || !parkingTargetKnown && card.phase === "parked" && !preservePendingParking;
+  const sharedRevealReadinessPending = Boolean(primary && card.phase === "reveal" && sharedStageIdentity
+    && (!sharesCurrentStageIdentity || !sharedPublicStage?.revealReady));
+  const positionUnavailable = placementUnavailable || (sharedRevealReadinessPending && !pendingVisibleHoldLayout)
+    || usesTableLocalPosition && !localCardRect;
+  const inspectable = !positionUnavailable && !passive && card.phase === "parked" && Boolean(onInspectCard);
+  const publicFrameAccessible = !positionUnavailable && Boolean(publicCardEffectFrame && card.phase !== "move");
+  const frameMaterials = publicCardEffectFrame?.materials ?? [];
+  const frameLayout = publicCardEffectFrame && typeof window !== "undefined"
+    ? publicCardEffectFrameLayout(frameMaterials.length, window.innerWidth, window.innerHeight, publicCardEffectFrame)
+    : null;
+  // publicCardEffectFrameLayout returns CSS dimensions, already in the same
+  // local coordinate space as the positioned CardFace. Only measured DOMRects
+  // are converted through the table scale; dividing these values again would
+  // shrink the authored Frame geometry under a transformed ancestor.
+  const renderedFrameLayout = frameLayout;
+  const physicalCards = card.cardFaces ?? [card.cardFace];
   const definition = cardDefinition(card.cardFace.kind);
-  const publicOrdinalLabel = card.globalOrdinal === undefined ? "" : `, public card chain step ${card.globalOrdinal}`;
+  const groupDescription = physicalCards.map((face) => {
+    const cardDefinitionForFace = cardDefinition(face.kind);
+    return `${cardDefinitionForFace.name} ${face.rank}${face.suit}`;
+  }).join(", ");
+  const publicOrdinalLabel = card.globalOrdinal === undefined ? ""
+    : ordinalContext === "negation-chain" ? `, Negation chain step ${card.globalOrdinal}`
+      : ordinalContext === "duel" ? `, Duel event ${card.globalOrdinal}`
+        : `, public card chain step ${card.globalOrdinal}`;
+  const accessibleName = inspectable
+    ? publicCardEffectFrame
+      ? `View public ${publicCardEffectFrame.accessibleLabel}. Parked cards: ${groupDescription}.`
+      : `View public ${card.actorName}'s ${physicalCards.length > 1 ? `${physicalCards.length}-card group` : definition.name} card details, ${groupDescription}${publicOrdinalLabel}`
+    : publicFrameAccessible ? publicCardEffectFrame?.accessibleLabel : undefined;
   return <button
     type="button"
-    className={`public-card-journey-card ${card.phase === "reveal" ? "is-revealing" : ""} ${card.phase === "move" ? "is-moving" : "is-parked"} ${card.layoutPending ? "is-layout-pending" : ""} ${harvestHistory && card.phase === "parked" ? "is-harvest-history-parked" : ""} ${passive ? "is-harvest-history-passive" : ""} ${className} ${lustCostFrame ? "is-lust-cost" : ""} ${inspectable ? "is-inspectable" : ""}`}
-    disabled={!inspectable}
+    role={publicFrameAccessible && !inspectable ? "group" : undefined}
+    className={`public-card-journey-card ${card.phase === "reveal" ? "is-revealing" : ""} ${card.phase === "move" ? "is-moving" : ""} ${card.phase === "parked" ? "is-parked" : ""} ${card.layoutPending ? "is-layout-pending" : ""} ${harvestHistory && card.phase === "parked" ? "is-harvest-history-parked" : ""} ${passive ? "is-harvest-history-passive" : ""} ${className} ${lustCostFrame ? "is-lust-cost" : ""} ${publicCardEffectFrame ? "is-public-effect-frame" : ""} ${inspectable ? "is-inspectable" : ""}`}
+    disabled={!inspectable && !publicFrameAccessible}
     tabIndex={inspectable ? 0 : -1}
-    aria-hidden={inspectable ? undefined : true}
-    aria-label={inspectable ? `View public ${card.actorName}'s ${definition.name} card details, ${card.cardFace.rank}${card.cardFace.suit}${publicOrdinalLabel}` : undefined}
-    onClick={inspectable ? (event) => onInspectCard?.(card.cardFace, event.currentTarget) : undefined}
+    aria-hidden={positionUnavailable ? true : inspectable || publicFrameAccessible ? undefined : true}
+    aria-label={accessibleName}
+    onClick={inspectable ? (event) => {
+      const requestedCardId = (event.target as HTMLElement).closest<HTMLElement>("[data-public-card-effect-frame-card-id]")?.dataset.publicCardEffectFrameCardId;
+      const inspectedCard = physicalCards.find((face) => face.id === requestedCardId) ?? card.cardFace;
+      onInspectCard?.(inspectedCard, event.currentTarget);
+    } : undefined}
     data-public-card-journey-event-id={card.eventId}
     data-public-card-journey-actor-id={card.actorId}
     data-public-card-journey-card-id={card.cardFace.id}
+    data-public-card-room-id={primary ? sharedStageIdentity?.roomId : undefined}
+    data-public-zone-transition-event-id={matchedZoneTransition?.eventId}
+    data-public-zone-transition-card-id={matchedZoneTransition?.physicalCardId}
+    data-public-zone-transition-destination={matchedZoneTransition ? "EQUIPMENT" : undefined}
+    data-public-zone-transition-owner-id={matchedZoneTransition?.ownerId}
+    data-public-zone-transition-slot={matchedZoneTransition?.slot}
     data-public-card-journey-card-ids={(card.cardFaces ?? [card.cardFace]).map((face) => face.id).join(",")}
     data-public-card-journey-role={card.role}
+    data-public-card-journey-preserve-authentic-position={preservePendingParking ? "true" : undefined}
+    data-public-card-journey-author-reservation={authorReservation ? "true" : undefined}
+    data-public-card-journey-author-reservation-left={authorReservation?.left}
+    data-public-card-journey-author-reservation-top={authorReservation?.top}
+    data-public-card-journey-author-reservation-width={authorReservation?.width}
+    data-public-card-journey-author-reservation-height={authorReservation?.height}
     data-public-card-harvest-history-parked={harvestHistory && card.phase === "parked" ? "true" : undefined}
-    data-public-card-compact-response={(harvestHistory || card.role === "response") && card.rect.width < PARKED_CARD.width ? "true" : undefined}
+    data-public-card-compact-response={(harvestHistory || card.role === "response") && card.rect.width < parkedCardSize().width ? "true" : undefined}
     data-harvest-root-parked={harvestRootParked ? "true" : undefined}
     data-public-card-journey-phase={card.phase}
     data-public-card-journey-size={size}
     data-public-card-journey-layout-pending={card.layoutPending ? "true" : "false"}
+    data-public-card-reveal-readiness={primary && card.phase === "reveal" && sharedStageIdentity
+      ? sharesCurrentStageIdentity && sharedPublicStage?.revealReady ? "ready" : "pending" : undefined}
     data-public-card-journey-layout-reason={card.layoutChangeReason}
+    data-public-card-journey-effect-parking-placement={card.parkedPublicEffect?.placement}
+    data-public-card-journey-effect-parking-owner-id={card.parkedPublicEffect?.ownerId}
     data-public-card-journey-reveal-started-at={card.revealStartedAtIso ?? undefined}
-    data-public-card-journey-target-left={card.target.left}
-    data-public-card-journey-target-top={card.target.top}
-    data-public-card-journey-target-width={card.target.width}
-    data-public-card-journey-target-height={card.target.height}
+    data-public-card-journey-target-left={parkingTargetKnown ? card.target.left : undefined}
+    data-public-card-journey-target-top={parkingTargetKnown ? card.target.top : undefined}
+    data-public-card-journey-target-width={parkingTargetKnown ? card.target.width : undefined}
+    data-public-card-journey-target-height={parkingTargetKnown ? card.target.height : undefined}
     data-public-card-primary-card={primary ? "true" : undefined}
+    data-public-stage-layout-identity={sharesCurrentStageIdentity ? sharedPublicStage?.layout.identity : undefined}
     data-public-card-journey-parking-side={parkingSide}
     data-public-card-journey-ordinal={card.globalOrdinal}
     data-public-card-inspectable={inspectable ? "true" : "false"}
     data-public-card-copy-anchor-event-id={card.eventId}
-    style={{ left: card.rect.left, top: card.rect.top, width: card.rect.width, height: card.rect.height }}
+    style={{
+      left: localCardRect?.left ?? journeyLeft,
+      top: localCardRect?.top ?? journeyTop,
+      width: localCardRect ? localCardRect.right - localCardRect.left : card.rect.width,
+      height: localCardRect ? localCardRect.bottom - localCardRect.top : card.rect.height,
+      ["--public-card-journey-move-duration"]: `${Math.max(0, Math.round(card.moveRemainingMs ?? MOVE_DURATION_MS))}ms`,
+      ...(positionUnavailable ? { visibility: "hidden", pointerEvents: "none" } : {}),
+    } as CSSProperties}
   >
-    {lustCostFrame && card.phase !== "parked" && <span
-      className={`public-card-lust-cost-frame-panel${card.phase === "move" ? " is-moving" : ""}`}
+    {publicCardEffectFrame && renderedFrameLayout && card.phase !== "parked" && <span
+      className={`public-card-effect-frame-panel public-card-lust-cost-frame-panel${card.phase === "move" ? " is-moving" : ""}`}
       aria-hidden="true"
-      data-public-card-frame-kind="DIAO_CHAN_LUST_COST"
-      data-public-card-frame-event-id={lustCostFrame.activationEventId}
+      data-public-card-frame-kind={publicCardEffectFrame.effectId === "diao_chan_lust" ? "DIAO_CHAN_LUST_COST" : publicCardEffectFrame.effectClass}
+      data-public-card-frame-class={publicCardEffectFrame.effectClass}
+      data-public-card-frame-effect-id={publicCardEffectFrame.effectId}
+      data-public-card-frame-activation-owner-id={publicCardEffectFrame.activationOwnerId}
+      data-public-card-frame-material-owner-ids={frameMaterials.map((material) => material.ownerId ?? "deck").join(",")}
+      data-public-card-frame-material-card-ids={frameMaterials.map((material) => material.card.id).join(",")}
+      data-public-card-frame-material-count={frameMaterials.length}
+      data-public-card-frame-event-id={publicCardEffectFrame.activationEventId ?? publicCardEffectFrame.eventId}
       data-public-card-frame-card-event-id={card.eventId}
+      data-public-card-frame-preferred-lane-top-offset={publicCardEffectFrame.preferredLaneTopOffset ?? 0}
+      data-public-card-frame-root-event-id={publicCardEffectFrame.rootEventId}
+      data-public-card-frame-root-resolution-id={publicCardEffectFrame.rootResolutionId}
       style={{
-        left: -LUST_COST_FRAME.cardOffsetLeft,
-        top: -LUST_COST_FRAME.cardOffsetTop,
-        width: `min(${LUST_COST_FRAME.width}px, calc(100vw - 16px))`,
-        height: LUST_COST_FRAME.height,
-        transform: `scale(${card.rect.width / REVEAL_CARD.width})`,
-        transformOrigin: `${LUST_COST_FRAME.cardOffsetLeft}px ${LUST_COST_FRAME.cardOffsetTop}px`,
+        left: -renderedFrameLayout.cardOffsetLeft,
+        top: -renderedFrameLayout.cardOffsetTop,
+        width: renderedFrameLayout.frameWidth,
+        height: renderedFrameLayout.frameHeight,
+        transform: `scale(${(localCardRect ? localCardRect.right - localCardRect.left : card.rect.width) / REVEAL_CARD.width})`,
+        transformOrigin: `${renderedFrameLayout.cardOffsetLeft}px ${renderedFrameLayout.cardOffsetTop}px`,
         opacity: card.phase === "move" ? 0 : 1,
       }}
     >
-      <strong className="public-card-lust-cost-frame-title">{lustCostFrame.title}</strong>
+      <PublicCardEffectFrameTitle frame={publicCardEffectFrame} lustCostFrame={Boolean(lustCostFrame)} />
+      <PublicCardEffectFrameMaterialCount frame={publicCardEffectFrame} materialCount={frameMaterials.length} />
+      <span
+        className="public-card-effect-frame-materials"
+        data-public-card-frame-grid-columns={renderedFrameLayout.columns}
+        style={{
+          left: renderedFrameLayout.cardOffsetLeft,
+          top: renderedFrameLayout.cardOffsetTop,
+          width: renderedFrameLayout.gridWidth,
+          height: renderedFrameLayout.gridHeight,
+          gridTemplateColumns: `repeat(${renderedFrameLayout.columns}, minmax(0, 1fr))`,
+          gridAutoRows: renderedFrameLayout.cardHeight,
+          columnGap: renderedFrameLayout.gap,
+          rowGap: renderedFrameLayout.gap,
+        }}
+      >
+        {frameMaterials.map(({ card: face, ownerId }, index) => <span
+          className="public-card-effect-frame-material"
+          key={face.id}
+          data-public-card-effect-frame-material-owner-id={ownerId ?? "deck"}
+          data-public-card-effect-frame-material-index={index}
+        ><CardFace card={face} publicEffectFrameCardId={face.id} /></span>)}
+      </span>
     </span>}
     {card.cardFaces && card.cardFaces.length > 1
       ? <span className="public-card-duel-physical-group">
         {card.cardFaces.map((face, index) => <span
           className="public-card-duel-physical-face"
           key={face.id}
+          data-public-card-effect-frame-card-id={face.id}
           style={{ left: `calc(50% + ${(index - (card.cardFaces!.length - 1) / 2) * 6}px)`, zIndex: index + 1 }}
         ><CardFace card={face} /></span>)}
       </span>
-      : <CardFace card={card.cardFace} />}
-    {lustCostFrame && card.phase === "parked" && <small className="public-card-lust-cost-parked">LUST</small>}
+      : <CardFace card={card.cardFace} publicEffectFrameCardId={publicCardEffectFrame ? card.cardFace.id : undefined} />}
+    {(publicCardEffectFrame?.title ?? parkedEffectLabel) && card.phase === "parked" && <small className="public-card-lust-cost-parked">{publicCardEffectFrame?.title ?? parkedEffectLabel}</small>}
     {card.semanticLabel && <small className="public-card-journey-semantic">{card.semanticLabel}</small>}
     {showOrdinal && card.globalOrdinal !== undefined && <small className="public-card-journey-ordinal" aria-hidden="true">#{card.globalOrdinal}</small>}
   </button>;
 }
 
-function attackDodgeJourneyLifecycleKey(roomCode: string, rootEventId: string, scopeKey: string, eventId: string) {
-  return `${roomCode}|${rootEventId}|${scopeKey}|${eventId}`;
+export function shouldDirectParkPublicJourney(
+  action: PublicCardDisplayAction,
+  role: JourneyCard["role"],
+  hasProvenParkingTarget: boolean,
+  phoneViewport: boolean,
+): boolean {
+  return phoneViewport
+    && hasProvenParkingTarget
+    && (role === "root" || role === "response")
+    && action.motion?.type !== "zone-transition"
+    && action.cardFace?.kind !== "BumperHarvest"
+    && !action.publicCardEffectFrame
+    && !action.lustCostFrame
+    && action.motion?.type !== "lust-cost";
 }
 
-function rememberAttackDodgeJourneyLifecycle(key: string, lifecycle: AttackDodgeJourneyLifecycle) {
-  attackDodgeJourneyLifecycles.delete(key);
-  attackDodgeJourneyLifecycles.set(key, lifecycle);
-  while (attackDodgeJourneyLifecycles.size > MAX_RETAINED_ATTACK_DODGE_JOURNEYS) {
-    const oldestKey = attackDodgeJourneyLifecycles.keys().next().value;
-    if (!oldestKey) break;
-    attackDodgeJourneyLifecycles.delete(oldestKey);
-  }
+function directParkPublicJourneyOnPhone(
+  action: PublicCardDisplayAction,
+  role: JourneyCard["role"],
+  hasProvenParkingTarget: boolean,
+): boolean {
+  return shouldDirectParkPublicJourney(action, role, hasProvenParkingTarget,
+    typeof window !== "undefined" && window.matchMedia("(max-width: 520px)").matches);
 }
-
-function cardRectsMatch(left: CardRect | null, right: CardRect | null) {
-  if (!left || !right) return left === right;
-  const epsilon = 0.25;
-  return Math.abs(left.left - right.left) < epsilon
-    && Math.abs(left.top - right.top) < epsilon
-    && Math.abs(left.width - right.width) < epsilon
-    && Math.abs(left.height - right.height) < epsilon;
-}
-
-function journeyGeometryMatches(left: JourneyState, right: JourneyState) {
-  return left.scopeKey === right.scopeKey
-    && cardRectsMatch(left.center, right.center)
-    && left.cards.length === right.cards.length
-    && left.cards.every((card, index) => {
-      const other = right.cards[index];
-      return card.eventId === other.eventId
-        && card.phase === other.phase
-        && cardRectsMatch(card.rect, other.rect)
-        && cardRectsMatch(card.target, other.target);
-    });
-}
-
-function withFirstQueuedAttackDodgeReveal(cards: JourneyCard[], center: CardRect): JourneyCard[] {
-  if (cards.some((card) => card.phase === "reveal" || card.phase === "move")) return cards;
-  const firstQueuedIndex = cards.findIndex((card) => card.phase === "queued");
-  if (firstQueuedIndex < 0) return cards;
-  return cards.map((card, index) => index === firstQueuedIndex
-    ? {
-      ...card,
-      phase: "reveal" as const,
-      rect: center,
-      revealStartedAtMs: null,
-      revealStartedAtIso: null,
-      revealElapsedMs: 0,
-      revealRemainingMs: STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS,
-    }
-    : card);
-}
-
-// Single-target and Attack/Dodge use standard Hand-card proportions; Duel uses
-// the larger family-specific reveal before shrinking to its parked history.
-// Match the mobile Hand CardFace dimensions so the centre reveal is plainly
-// readable before it shrinks to the 48×72 parked thumbnail.
-const REVEAL_CARD = { width: 90, height: 135 };
-const DUEL_REVEAL_CARD = { width: 90, height: 135 };
-const PARKED_CARD = { width: 48, height: 72 };
-const HARVEST_MOBILE_RESPONSE_CARD = { width: 32, height: 48 };
-const LUST_COST_FRAME = { width: 168, height: 190, cardOffsetLeft: 39, cardOffsetTop: 43 };
-const PUBLIC_CARD_ANNOUNCEMENT_MAX_WIDTH = 520;
-// Two 15px mobile lines at 1.2 line-height plus 4px vertical padding and
-// borders. Used only before the mounted announcement can be measured.
-const PUBLIC_CARD_ANNOUNCEMENT_HEIGHT = 46;
-// A single 15px line plus mobile padding and borders, used to reserve a
-// compact-copy position when the full sentence cannot fit above the card.
-const COMPACT_PUBLIC_CARD_ANNOUNCEMENT_HEIGHT = 32;
-const PUBLIC_CARD_ANNOUNCEMENT_GAP = 7;
-const STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS = 4000;
-const DUEL_REVEAL_HOLD_MS = 4000;
-const MOVE_DURATION_MS = 380;
 
 function boundCardRect(left: number, top: number, width: number, height: number): CardRect {
   const maxLeft = Math.max(8, window.innerWidth - width - 8);
@@ -348,189 +523,544 @@ function boundCardRect(left: number, top: number, width: number, height: number)
   };
 }
 
-function battlefieldCenterCard(
-  size: { width: number; height: number } = REVEAL_CARD,
-  safety: { reserveSeatHistoryDepth?: number; reservePlayerIds?: readonly string[] } = {},
-): CardRect {
-  const table = document.querySelector<HTMLElement>(".play-table");
-  if (!table) return boundCardRect((window.innerWidth - size.width) / 2, (window.innerHeight - size.height) / 2, size.width, size.height);
-  const bounds = table.getBoundingClientRect();
-  const preferredTop = bounds.top + bounds.height * 0.5 - size.height / 2;
-  const preferredLeft = bounds.left + (bounds.width - size.width) / 2;
-  const obstacles = [...document.querySelectorAll<HTMLElement>(
-    ".opponent-player-card[data-player-anchor], .player-square, .player-board-status, .visible-countdown, .stage-system-cluster",
-  )].map((element) => element.getBoundingClientRect()).filter((rect) => rect.width > 0 && rect.height > 0);
-  const playerIds = new Set(safety.reservePlayerIds ?? []);
-  if (safety.reserveSeatHistoryDepth && safety.reserveSeatHistoryDepth > 0) {
-    document.querySelectorAll<HTMLElement>("[data-player-anchor]").forEach((anchor) => {
-      if (anchor.dataset.playerAnchor) playerIds.add(anchor.dataset.playerAnchor);
-    });
-  }
-  const historyDepth = Math.max(0, Math.floor(safety.reserveSeatHistoryDepth ?? (playerIds.size ? 1 : 0)));
-  for (const playerId of playerIds) {
-    for (let cardIndex = 0; cardIndex < historyDepth; cardIndex += 1) {
-      const reserved = seatHistoryCardParking(playerId, cardIndex, [])?.rect;
-      if (reserved) obstacles.push(new DOMRect(reserved.left, reserved.top, reserved.width, reserved.height));
-    }
-  }
-  const announcementWidth = Math.min(PUBLIC_CARD_ANNOUNCEMENT_MAX_WIDTH, window.innerWidth - 16, bounds.width - 16);
-  const offsets: Array<[number, number]> = [[0, 0]];
-  for (let distance = 8; distance <= 200; distance += 8) {
-    offsets.push([0, -distance], [0, distance]);
-  }
-  for (const distance of [24, 48, 72, 96, 120, 144, 168, 192]) {
-    offsets.push([-distance, 0], [distance, 0], [-distance, -24], [distance, -24], [-distance, 24], [distance, 24]);
-  }
-  const candidates = offsets.map(([x, y]) => ({
-    left: preferredLeft + x,
-    top: preferredTop + y,
-    width: size.width,
-    height: size.height,
-  }));
-  // Eight-pixel stepping can miss the only safe fit on short screens by a
-  // fraction of a pixel: the full sentence may fit below the Hero row while
-  // the next stepped card position falls just past the battlefield's bottom.
-  // Add exact card positions derived from obstacle edges so the announcement
-  // can clear those edges without forcing the layout into its overlap fallback.
-  const boundaryCandidateTops = obstacles.flatMap((obstacle) => [
-    obstacle.bottom + PUBLIC_CARD_ANNOUNCEMENT_HEIGHT + PUBLIC_CARD_ANNOUNCEMENT_GAP + 2,
-    obstacle.bottom + COMPACT_PUBLIC_CARD_ANNOUNCEMENT_HEIGHT + PUBLIC_CARD_ANNOUNCEMENT_GAP + 2,
-    obstacle.top - size.height - 8,
-  ]);
-  for (const top of boundaryCandidateTops) {
-    if (candidates.some((candidate) => Math.abs(candidate.top - top) < 0.5 && candidate.left === preferredLeft)) continue;
-    candidates.push({ left: preferredLeft, top, width: size.width, height: size.height });
-  }
-  const cardFits = (candidate: CardRect) => candidate.left >= bounds.left + 8
-      && candidate.left + candidate.width <= bounds.right - 8
-      && candidate.top >= bounds.top + 8
-      && candidate.top + candidate.height <= bounds.bottom
-      && candidate.left >= 8
-      && candidate.left + candidate.width <= window.innerWidth - 8
-      && candidate.top >= 8
-      && candidate.top + candidate.height <= window.innerHeight - 8
-      && obstacles.every((obstacle) => candidate.left + candidate.width + 8 <= obstacle.left
-        || candidate.left - 8 >= obstacle.right
-        || candidate.top + candidate.height + 8 <= obstacle.top
-        || candidate.top - 8 >= obstacle.bottom);
-  const fitsFullWidthAnnouncement = (candidate: CardRect, height: number) => {
-    const announcement = {
-      left: candidate.left + candidate.width / 2 - announcementWidth / 2,
-      top: candidate.top - height - PUBLIC_CARD_ANNOUNCEMENT_GAP,
-      width: announcementWidth,
-      height,
-    };
-    return announcement.left >= bounds.left + 8
-      && announcement.left + announcement.width <= bounds.right - 8
-      && announcement.top >= bounds.top + 8
-      && announcement.left >= 8
-      && announcement.left + announcement.width <= window.innerWidth - 8
-      && obstacles.every((obstacle) => !rectsOverlap(announcement, obstacle, 2));
-  };
-  const safe = candidates.find((candidate) => cardFits(candidate)
-      && fitsFullWidthAnnouncement(candidate, PUBLIC_CARD_ANNOUNCEMENT_HEIGHT))
-    ?? candidates.find((candidate) => cardFits(candidate)
-      && fitsFullWidthAnnouncement(candidate, COMPACT_PUBLIC_CARD_ANNOUNCEMENT_HEIGHT))
-    ?? candidates.find(cardFits);
-  return safe ?? boundCardRect(preferredLeft, preferredTop, size.width, size.height);
+type BattlefieldCenterCardSafety = {
+  stationarySurface?: PublicStageStationarySurface;
+  preferredEffectFrameTopOffset?: number;
+};
+
+function committedEquipmentSlotTarget(action: PublicCardDisplayAction, event: JourneyCard): CardRect | null {
+  const claim = action.zoneTransition;
+  if (!claim || claim.eventId !== event.eventId || claim.physicalCardId !== event.cardFace.id
+    || event.actorId !== action.sourceId) return null;
+  const slot = [...document.querySelectorAll<HTMLElement>("[data-player-equipment-slot-owner][data-slot]")]
+    .find((candidate) => candidate.dataset.playerEquipmentSlotOwner === claim.ownerId
+      && candidate.dataset.slot === claim.slot);
+  if (!slot || ![...slot.querySelectorAll<HTMLElement>("[data-equipment-id]")]
+    .some((face) => face.dataset.equipmentId === claim.physicalCardId)) return null;
+  const rect = slot.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
 }
 
-function battlefieldLustCostCard(): CardRect {
+function battlefieldCenterCard(
+  size: { width: number; height: number } = REVEAL_CARD,
+  safety: BattlefieldCenterCardSafety = {},
+): CardRect | null {
   const table = document.querySelector<HTMLElement>(".play-table");
-  const bounds = table?.getBoundingClientRect() ?? new DOMRect(0, 0, window.innerWidth, window.innerHeight);
-  const safeLeft = Math.max(8, bounds.left + 8);
-  const safeRight = Math.min(window.innerWidth - 8, bounds.right - 8);
-  const frameWidth = Math.max(1, Math.min(LUST_COST_FRAME.width, safeRight - safeLeft));
-  const safeTop = Math.max(8, bounds.top + 8);
-  const safeBottom = Math.min(window.innerHeight - 8, bounds.bottom - 2);
-  const maxFrameLeft = Math.max(safeLeft, safeRight - frameWidth);
-  const frameLeft = Math.max(safeLeft, Math.min(maxFrameLeft, bounds.left + (bounds.width - frameWidth) / 2));
-  const announcementGap = PUBLIC_CARD_ANNOUNCEMENT_GAP;
-  const announcementHeight = 50;
-  const maxFrameTop = safeBottom - LUST_COST_FRAME.height - announcementGap - announcementHeight;
-  const preferredTop = bounds.top + (bounds.height - LUST_COST_FRAME.height) / 2;
-  const obstacleElements = [...document.querySelectorAll<HTMLElement>(
-    ".opponent-player-card[data-player-anchor], .player-square, .player-square-target, .play-seat, .player-board-status, .visible-countdown, .stage-system-cluster, .local-player-dock, .console-guidance, .public-activity-chip",
-  )];
-  const topSeatBottom = table?.dataset.seatTopology === "top-row"
-    ? [...document.querySelectorAll<HTMLElement>(".opponent-player-card[data-player-anchor]")].reduce((bottom, element) => {
-      const rect = element.getBoundingClientRect();
-      const style = window.getComputedStyle(element);
-      return style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0
-        ? bottom : Math.max(bottom, rect.bottom);
-    }, bounds.top)
-    : bounds.top;
-  const minimumFrameTop = Math.max(safeTop, topSeatBottom + 8);
-  const obstacles = obstacleElements.flatMap((element) => {
-    const rect = element.getBoundingClientRect();
-    const style = window.getComputedStyle(element);
-    return style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0
-      || rect.width <= 0 || rect.height <= 0 ? [] : [rect];
+  const coordinates = table ? publicStageCoordinateSpaceForTable(table) : null;
+  if (!table || !coordinates) return null;
+  const placement = publicStationaryCardPlacement(table, size, coordinates,
+    safety.stationarySurface === "effect-frame" ? safety.preferredEffectFrameTopOffset ?? 0 : 0);
+  if (!placement) return null;
+  const { clientRect } = placement;
+  return { left: clientRect.left, top: clientRect.top, width: size.width, height: size.height };
+}
+
+/** Full-size public reveal placement at the canonical nominal table-local centre. */
+export function stationaryBattlefieldCardRect(size: { width: number; height: number }) {
+  return battlefieldCenterCard(size);
+}
+
+function battlefieldPublicEffectFrameCard(): CardRect | null;
+function battlefieldPublicEffectFrameCard(frame: PublicCardEffectFrameView): CardRect | null;
+function battlefieldPublicEffectFrameCard(frame?: PublicCardEffectFrameView): CardRect | null {
+  const table = document.querySelector<HTMLElement>(".play-table");
+  const frameLayout = publicCardEffectFrameLayout(frame?.materials.length ?? 1, window.innerWidth, window.innerHeight, frame);
+  const expectedCardIds = frame?.materials.map(({ card }) => card.id).join(",") ?? "";
+  const expectedOwnerIds = frame?.materials.map(({ ownerId }) => ownerId ?? "deck").join(",") ?? "";
+  const renderedFrame = frame && table
+    ? [...table.querySelectorAll<HTMLElement>(".public-card-effect-frame-panel")].find((element) =>
+      element.closest<HTMLElement>(".public-card-journey-card")?.dataset.publicCardJourneyEventId === frame.eventId
+      && element.closest<HTMLElement>(".public-card-journey-card")?.dataset.publicCardJourneyCardIds === expectedCardIds
+      && element.dataset.publicCardFrameEffectId === frame.effectId
+      && element.dataset.publicCardFrameEventId === (frame.activationEventId ?? frame.eventId)
+      && element.dataset.publicCardFrameCardEventId === frame.eventId
+      && (element.dataset.publicCardFrameRootEventId ?? "") === (frame.rootEventId ?? "")
+      && (element.dataset.publicCardFrameRootResolutionId ?? "") === (frame.rootResolutionId ?? "")
+      && element.dataset.publicCardFrameMaterialCardIds === expectedCardIds
+      && element.dataset.publicCardFrameMaterialOwnerIds === expectedOwnerIds)
+    : undefined;
+  const primary = renderedFrame?.closest<HTMLElement>(".public-card-journey-card");
+  const renderedFootprint = primary && renderedFrame
+    ? publicEffectFrameVisualFootprint(primary)
+    : null;
+  // Once the committed frame exists, an incomplete DOM footprint is not a
+  // license to position from only its panel or first material. Wait for the
+  // validated complete title + all physical material faces instead.
+  if (renderedFrame && !renderedFootprint) return null;
+  const renderedFrameRect = renderedFrame?.getBoundingClientRect();
+  const renderedCard = frame && renderedFrame
+    ? [...renderedFrame.querySelectorAll<HTMLElement>("[data-public-card-effect-frame-card-id]")]
+      .find((element) => element.dataset.publicCardEffectFrameCardId === frame.materials[0]?.card.id)
+    : undefined;
+  const renderedCardRect = renderedCard?.getBoundingClientRect();
+  const measuredRects = [renderedFrameRect, renderedCardRect]
+    .filter((rect): rect is DOMRect => Boolean(rect && rect.width > 0 && rect.height > 0));
+  const measuredFrame = renderedFootprint?.rect ?? (measuredRects.length > 0 ? {
+    left: Math.min(...measuredRects.map((rect) => rect.left)),
+    top: Math.min(...measuredRects.map((rect) => rect.top)),
+    right: Math.max(...measuredRects.map((rect) => rect.right)),
+    bottom: Math.max(...measuredRects.map((rect) => rect.bottom)),
+  } : null);
+  const frameWidth = measuredFrame ? measuredFrame.right - measuredFrame.left : frameLayout.frameWidth;
+  const frameHeight = measuredFrame ? measuredFrame.bottom - measuredFrame.top : frameLayout.frameHeight;
+  const cardOffsetLeft = measuredFrame && renderedCardRect
+    ? renderedCardRect.left - measuredFrame.left : frameLayout.cardOffsetLeft;
+  const cardOffsetTop = measuredFrame && renderedCardRect
+    ? renderedCardRect.top - measuredFrame.top : frameLayout.cardOffsetTop;
+  const canonicalFrame = battlefieldCenterCard({ width: frameWidth, height: frameHeight }, {
+    stationarySurface: "effect-frame",
+    preferredEffectFrameTopOffset: frame?.preferredLaneTopOffset ?? 0,
   });
-  const candidateTops = [preferredTop, ...obstacles.flatMap((obstacle) => [
-    obstacle.bottom + 8,
-    obstacle.top - LUST_COST_FRAME.height - 8,
-  ])];
-  for (let distance = 8; distance <= 200; distance += 8) {
-    candidateTops.push(preferredTop - distance, preferredTop + distance);
-  }
-  const legalFrameTops = [...new Set(candidateTops)]
-    .filter((top) => top >= minimumFrameTop && top <= maxFrameTop)
-    .sort((left, right) => Math.abs(left - preferredTop) - Math.abs(right - preferredTop));
-  const selectedFrameTop = legalFrameTops.find((top) => {
-      const frameRect = { left: frameLeft, top, width: frameWidth, height: LUST_COST_FRAME.height };
-      return obstacles.every((obstacle) => !rectsOverlap(frameRect, obstacle, 1));
-    });
-  const frameTop = selectedFrameTop ?? Math.max(minimumFrameTop, Math.min(maxFrameTop, preferredTop));
+  if (!canonicalFrame) return null;
   return {
-    left: frameLeft + LUST_COST_FRAME.cardOffsetLeft,
-    top: frameTop + LUST_COST_FRAME.cardOffsetTop,
+    left: canonicalFrame.left + cardOffsetLeft,
+    top: canonicalFrame.top + cardOffsetTop,
     width: REVEAL_CARD.width,
     height: REVEAL_CARD.height,
   };
 }
 
-function battlefieldLustCostFrame(card: CardRect): CardRect {
-  const table = document.querySelector<HTMLElement>(".play-table");
-  const bounds = table?.getBoundingClientRect() ?? new DOMRect(0, 0, window.innerWidth, window.innerHeight);
-  const safeLeft = Math.max(8, bounds.left + 8);
-  const safeRight = Math.min(window.innerWidth - 8, bounds.right - 8);
+function effectFramePrimaryRectFromSharedLayout(
+  shared: SharedPublicStageLayout | null,
+  input: { roomId: string; rootEventId: string; interactionId?: string | null; eventId: string; cardId: string; viewerId: string },
+): CardRect | null {
+  if (!shared || !publicStageEffectFrameRevealTargetMatches({
+    layout: shared.layout,
+    roomId: input.roomId,
+    rootEventId: input.rootEventId,
+    interactionId: input.interactionId,
+    eventId: input.eventId,
+    cardId: input.cardId,
+    viewerId: input.viewerId,
+    primaryEventId: shared.primaryEventId,
+    primaryCardId: shared.primaryCardId,
+    announcementEventId: shared.announcementEventId,
+    announcementAnchorEventId: shared.announcementAnchorEventId,
+  })) return null;
+  const primaryOrigin = publicStagePrimaryOriginFromVisualRect(shared.layout.card, shared.primaryOffset);
+  if (!primaryOrigin) return null;
   return {
-    left: card.left - LUST_COST_FRAME.cardOffsetLeft,
-    top: card.top - LUST_COST_FRAME.cardOffsetTop,
-    width: Math.max(1, Math.min(LUST_COST_FRAME.width, safeRight - safeLeft)),
-    height: LUST_COST_FRAME.height,
+    left: primaryOrigin.left,
+    top: primaryOrigin.top,
+    width: REVEAL_CARD.width,
+    height: REVEAL_CARD.height,
+  };
+}
+
+function publicStageRejectedEffectFrame(frame: PublicCardEffectFrameView, input: {
+  roomId: string;
+  rootEventId: string;
+  interactionId?: string | null;
+  viewerId: string;
+}): boolean {
+  const table = document.querySelector<HTMLElement>(".play-table");
+  if (!table || table.dataset.publicStageLayoutStatus !== "unavailable"
+    || table.dataset.publicStageLayoutPhase !== "reveal") return false;
+  try {
+    const failure = JSON.parse(table.dataset.publicStageLayoutFailure ?? "null") as {
+      roomId?: string; rootEventId?: string; scopeId?: string; interactionId?: string | null;
+      eventId?: string; cardId?: string; viewerId?: string; phase?: string;
+    } | null;
+    return Boolean(failure
+      && failure.roomId === input.roomId
+      && (failure.rootEventId ?? failure.scopeId) === input.rootEventId
+      && (failure.interactionId ?? null) === (input.interactionId ?? null)
+      && failure.eventId === frame.eventId
+      && failure.cardId === frame.materials[0]?.card.id
+      && failure.viewerId === input.viewerId
+      && failure.phase === "REVEAL");
+  } catch {
+    return false;
+  }
+}
+
+function isKirinBowPublicEffectFrame(frame?: PublicCardEffectFrameView): frame is PublicCardEffectFrameView {
+  return frame?.effectId === "kirin_bow_damage_about_to_apply";
+}
+
+function battlefieldLustCostCard(): CardRect | null {
+  return battlefieldPublicEffectFrameCard();
+}
+
+function battlefieldPublicEffectFrame(card: CardRect, frame?: PublicCardEffectFrameView): CardRect {
+  const layout = publicCardEffectFrameLayout(frame?.materials.length ?? 1, window.innerWidth, window.innerHeight, frame);
+  return {
+    left: card.left - layout.cardOffsetLeft,
+    top: card.top - layout.cardOffsetTop,
+    width: layout.frameWidth,
+    height: layout.frameHeight,
   };
 }
 
 function battlefieldLustDuelAnnouncementAnchor(card: CardRect): CardRect {
-  return battlefieldLustCostFrame(card);
+  return battlefieldPublicEffectFrame(card);
 }
 
-function hasPaintedLargePublicCard(eventId: string, size: Pick<CardRect, "width" | "height">) {
-  const element = [...document.querySelectorAll<HTMLElement>("[data-public-card-journey-event-id]")]
-    .find((candidate) => candidate.dataset.publicCardJourneyEventId === eventId);
+function paintEnabledThroughAncestors(node: HTMLElement): boolean {
+  for (let current: HTMLElement | null = node; current; current = current.parentElement) {
+    const style = window.getComputedStyle(current);
+    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse"
+      || Number(style.opacity) <= 0 || style.contentVisibility === "hidden") return false;
+  }
+  return node.isConnected && node.getClientRects().length > 0;
+}
+
+function connectedPublicH4EventCandidates(root: ParentNode, eventId: string): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>("[data-public-h4-event-id], [data-public-card-announcement='true']")]
+    .filter((candidate) => candidate.isConnected
+      && (candidate.dataset.publicH4EventId === eventId || candidate.dataset.publicCardAnnouncementEventId === eventId));
+}
+
+function hasPaintedLargePublicEffectFrame(
+  eventId: string,
+  frame: PublicCardEffectFrameView,
+  identity: { roomId: string; rootEventId: string; interactionId?: string | null; viewerId: string;
+    allowPendingSameEventLayout?: boolean; requireVisibleH4?: { eventId: string; owner: string } },
+  element: HTMLElement,
+  onFailure?: (reason: string) => void,
+  allowPendingSameEventLayout = false,
+): boolean {
+  const fail = (reason: string) => {
+    onFailure?.(reason);
+    return false;
+  };
+  const table = element.closest<HTMLElement>(".play-table");
+  if (!table) return fail("missing-play-table");
+  const shared = committedPublicStageLayout(table);
+  if (!shared) return fail("missing-shared-layout");
+  if (!sharedPublicStageMatchesElement(table, shared)) return fail("effect-frame-current-generation-mismatch");
+  if (!shared.revealReady && !allowPendingSameEventLayout) return fail("shared-reveal-not-ready");
+  const expectedCardIds = frame.materials.map(({ card }) => card.id).join(",");
+  const expectedOwnerIds = frame.materials.map(({ ownerId }) => ownerId ?? "deck").join(",");
+  const panels = [...element.querySelectorAll<HTMLElement>(".public-card-effect-frame-panel")];
+  const panel = panels.length === 1 ? panels[0] : null;
+  const primaryStyle = window.getComputedStyle(element);
+  const footprint = panel ? publicEffectFrameVisualFootprint(element) : null;
+  const display = element.closest<HTMLElement>(".public-card-display");
+  const h4Candidates = display && shared ? connectedPublicH4EventCandidates(display, shared.announcementEventId) : [];
+  const announcements = display && shared ? h4Candidates.filter((candidate) => candidate.matches("[data-public-card-announcement='true']")
+    && candidate.dataset.publicCardAnnouncementEventId === shared.announcementEventId
+    && (candidate.dataset.publicCardAnnouncementCopyKey ?? "") === shared.announcementCopyKey) : [];
+  const announcement = h4Candidates.length === 1 && announcements.length === 1 ? announcements[0] : null;
+  if (!panel || !footprint
+    || !display || !announcement
+    || frame.eventId !== eventId
+    || element.dataset.publicCardJourneyEventId !== eventId
+    || element.dataset.publicCardJourneyCardIds !== expectedCardIds
+    || panel.dataset.publicCardFrameEffectId !== frame.effectId
+    || panel.dataset.publicCardFrameEventId !== (frame.activationEventId ?? frame.eventId)
+    || panel.dataset.publicCardFrameCardEventId !== frame.eventId
+    || (panel.dataset.publicCardFrameRootEventId ?? "") !== (frame.rootEventId ?? "")
+    || (panel.dataset.publicCardFrameRootResolutionId ?? "") !== (frame.rootResolutionId ?? "")
+    || panel.dataset.publicCardFrameMaterialCardIds !== expectedCardIds
+    || panel.dataset.publicCardFrameMaterialOwnerIds !== expectedOwnerIds
+    || Number(panel.dataset.publicCardFrameMaterialCount) !== frame.materials.length
+    || identity.requireVisibleH4 !== undefined
+      && (announcement?.dataset.publicCardAnnouncementEventId !== identity.requireVisibleH4.eventId
+        || announcement?.dataset.publicH4EventId !== identity.requireVisibleH4.eventId
+        || announcement?.dataset.publicH4Owner !== identity.requireVisibleH4.owner
+        || announcement?.dataset.publicCardAnnouncementDelivery !== "VISIBLE")
+    || !publicStageEffectFrameRevealTargetMatches({
+      layout: shared.layout,
+      roomId: identity.roomId,
+      rootEventId: identity.rootEventId,
+      interactionId: identity.interactionId,
+      eventId: frame.eventId,
+      cardId: frame.materials[0]?.card.id ?? "",
+      viewerId: identity.viewerId,
+      primaryEventId: shared.primaryEventId,
+      primaryCardId: shared.primaryCardId,
+      announcementEventId: shared.announcementEventId,
+      announcementAnchorEventId: shared.announcementAnchorEventId,
+    })) return fail("frame-or-h4-public-identity-mismatch");
+
+  const primaryRect = element.getBoundingClientRect();
+  const visualRect = footprint.rect;
+  const layoutCard = shared.layout.card;
+  const announcementStyle = window.getComputedStyle(announcement);
+  const announcementPaint = measuredPublicH4PaintRect(announcement);
+  const tableRect = table.getBoundingClientRect();
+  const tableCoordinates = publicStageCoordinateSpaceForTable(table);
+  const localPrimaryRect = tableCoordinates ? publicStageRectToTableLocal({
+    left: primaryRect.left, top: primaryRect.top, right: primaryRect.right, bottom: primaryRect.bottom,
+  }, tableCoordinates) : null;
+  const withinOnePixel = (left: number, right: number) => Math.abs(left - right) <= 1;
+  const consoleGuidance = document.querySelector<HTMLElement>(".local-player-dock .console-guidance");
+  if (!consoleGuidance) return fail("missing-console-boundary");
+  const consoleStyle = window.getComputedStyle(consoleGuidance);
+  const consoleRect = consoleGuidance.getBoundingClientRect();
+  if (consoleStyle.display === "none" || consoleStyle.visibility === "hidden" || Number(consoleStyle.opacity) <= 0
+    || consoleRect.width <= 0 || consoleRect.height <= 0) return fail("console-boundary-not-paint-enabled");
+  const consoleTop = consoleRect.top;
+  if (!element.isConnected || element.getClientRects().length === 0
+    || primaryStyle.display === "none" || primaryStyle.visibility === "hidden" || Number(primaryStyle.opacity) <= 0
+    || !paintEnabledThroughAncestors(element) || !paintEnabledThroughAncestors(panel)) {
+    return fail("frame-not-paint-enabled");
+  }
+  if (!announcement.isConnected || announcement.getClientRects().length === 0
+    || announcementStyle.display === "none" || announcementStyle.visibility === "hidden"
+    || Number(announcementStyle.opacity) <= 0 || !announcementPaint
+    || !paintEnabledThroughAncestors(announcement)) return fail("matching-h4-not-paint-enabled");
+  if (!localPrimaryRect
+    || !withinOnePixel(localPrimaryRect.right - localPrimaryRect.left, REVEAL_CARD.width)
+    || !withinOnePixel(localPrimaryRect.bottom - localPrimaryRect.top, REVEAL_CARD.height)) {
+    return fail("card-face-size-mismatch");
+  }
+  if (!withinOnePixel(visualRect.left, layoutCard.left) || !withinOnePixel(visualRect.top, layoutCard.top)
+    || !withinOnePixel(visualRect.right, layoutCard.right) || !withinOnePixel(visualRect.bottom, layoutCard.bottom)) {
+    return fail("frame-not-at-canonical-anchor");
+  }
+  if (visualRect.left < tableRect.left || visualRect.right > tableRect.right
+    || visualRect.top < tableRect.top || visualRect.bottom > Math.min(tableRect.bottom, consoleTop)) return fail("frame-outside-safe-scene");
+  return true;
+}
+
+type PublicCardPaintIdentity = {
+  roomId: string;
+  rootEventId: string;
+  interactionId?: string | null;
+  viewerId: string;
+  allowPendingSameEventLayout?: boolean;
+  requireVisibleH4?: { eventId: string; owner: string };
+} | {
+  viewerId: string;
+  requireVisibleH4: { eventId: string; owner: string };
+};
+
+function publicVisibleHoldPolicyFor(
+  action: PublicCardDisplayAction,
+  roomId: string,
+  viewerId: string,
+  eventId: string,
+  cardId: string,
+): PublicStageVisibleHoldPolicy | null {
+  const expected = action.visibleHoldPolicy;
+  if (!expected || action.rootEventId !== eventId || action.cardFace?.id !== cardId) return null;
+  const frame = action.publicCardEffectFrame;
+  let completion: PublicStageVisibleHoldPolicyInput["completion"] | null = null;
+  if (action.motion?.type === "zone-transition" && hasExactZoneTransitionClaim(action, eventId, cardId)) {
+    const claim = action.zoneTransition!;
+    completion = { kind: "EQUIPMENT_ARRIVAL", claimId: claim.claimId, eventId: claim.eventId,
+      physicalCardId: claim.physicalCardId, ownerId: claim.ownerId, destination: "EQUIPMENT", slot: claim.slot };
+  } else if (action.motion?.type === "single-target" && !action.zoneTransition) {
+    completion = { kind: "CENTRE_RETIRE" };
+  }
+  if (!completion) return null;
+  const actual = createPublicStageVisibleHoldPolicy({
+    semantics: "PROVEN",
+    identity: {
+      roomId,
+      rootEventId: action.rootEventId,
+      interactionId: action.interactionId ?? "",
+      eventId,
+      cardId,
+      viewerId,
+      rootFrameId: action.rootFrameId ?? "",
+      h4EventId: action.zoneTransition?.h4EventId ?? action.rootEventId,
+      phase: "REVEAL",
+      materialCardIds: frame?.materials.map(({ card }) => card.id) ?? [cardId],
+      frame: frame ? {
+        eventId: frame.eventId,
+        activationEventId: frame.activationEventId ?? null,
+        rootEventId: frame.rootEventId ?? null,
+        rootResolutionId: frame.rootResolutionId ?? null,
+        effectId: frame.effectId,
+        effectClass: frame.effectClass,
+        activationOwnerId: frame.activationOwnerId,
+        materialCardIds: frame.materials.map(({ card }) => card.id),
+        materialOwnerIds: frame.materials.map(({ ownerId }) => ownerId),
+      } : null,
+    },
+    completion,
+  });
+  return actual && publicStageVisibleHoldPolicyMatches(expected, actual) ? expected : null;
+}
+
+function publicVisibleHoldPaintIdentity(policy: PublicStageVisibleHoldPolicy): PublicCardPaintIdentity {
+  return {
+    roomId: policy.identity.roomId,
+    rootEventId: policy.identity.rootEventId,
+    interactionId: policy.identity.interactionId,
+    viewerId: policy.identity.viewerId,
+    allowPendingSameEventLayout: true,
+    requireVisibleH4: { eventId: policy.identity.h4EventId, owner: "PublicCardDisplay" },
+  };
+}
+
+function hasPaintedLargePublicCard(
+  eventId: string,
+  size: Pick<CardRect, "width" | "height">,
+  effectFrame?: PublicCardEffectFrameView,
+  identity?: PublicCardPaintIdentity,
+  onFailure?: (reason: string) => void,
+) {
+  const elements = [...document.querySelectorAll<HTMLElement>("[data-public-card-journey-event-id]")]
+    .filter((candidate) => candidate.dataset.publicCardJourneyEventId === eventId);
+  if (elements.length !== 1) {
+    onFailure?.(elements.length === 0 ? "missing-card-node" : "ambiguous-card-nodes");
+    return false;
+  }
+  const element = elements[0];
+  if (effectFrame) return Boolean(identity && "roomId" in identity
+    && hasPaintedLargePublicEffectFrame(eventId, effectFrame, identity, element, onFailure, identity.allowPendingSameEventLayout === true));
   const face = element?.querySelector<HTMLElement>(".played-card");
   const rect = element?.getBoundingClientRect();
+  const table = element?.closest<HTMLElement>(".play-table");
+  const coordinates = table ? publicStageCoordinateSpaceForTable(table) : null;
+  const localRect = rect && coordinates ? publicStageRectToTableLocal({
+    left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom,
+  }, coordinates) : null;
   const elementStyle = element ? window.getComputedStyle(element) : null;
   const faceStyle = face ? window.getComputedStyle(face) : null;
-  return Boolean(element && face && rect && elementStyle && faceStyle
+  const matchingH4Candidates = identity?.requireVisibleH4
+    ? connectedPublicH4EventCandidates(document, identity.requireVisibleH4.eventId) : [];
+  const matchingH4Candidate = matchingH4Candidates.length === 1 ? matchingH4Candidates[0] : null;
+  const matchingH4 = identity?.requireVisibleH4 ? Boolean(matchingH4Candidate
+    && matchingH4Candidate.dataset.publicH4EventId === identity.requireVisibleH4.eventId
+    && matchingH4Candidate.dataset.publicCardAnnouncementEventId === identity.requireVisibleH4.eventId
+    && matchingH4Candidate.dataset.publicH4Owner === identity.requireVisibleH4.owner
+    && matchingH4Candidate.dataset.publicCardAnnouncementDelivery === "VISIBLE"
+    && paintEnabledThroughAncestors(matchingH4Candidate)
+    && window.getComputedStyle(matchingH4Candidate).visibility !== "hidden"
+    && window.getComputedStyle(matchingH4Candidate).display !== "none"
+    && Number(window.getComputedStyle(matchingH4Candidate).opacity) > 0) : true;
+  const shared = table && identity?.requireVisibleH4 && "roomId" in identity
+    ? committedPublicStageLayout(table) : null;
+  const requiresCurrentSharedGeneration = Boolean(identity?.requireVisibleH4 && identity && "roomId" in identity);
+  const currentSharedGenerationMatches = !requiresCurrentSharedGeneration
+    || Boolean(table && shared && sharedPublicStageMatchesElement(table, shared));
+  const sharedIdentityMatches = Boolean(shared && identity && "roomId" in identity
+    && currentSharedGenerationMatches
+    && publicStageEffectFrameRevealTargetMatches({
+      layout: shared.layout,
+      roomId: identity.roomId,
+      rootEventId: identity.rootEventId,
+      interactionId: identity.interactionId,
+      eventId,
+      cardId: element.dataset.publicCardJourneyCardId ?? "",
+      viewerId: identity.viewerId,
+      primaryEventId: shared.primaryEventId,
+      primaryCardId: shared.primaryCardId,
+      announcementEventId: shared.announcementEventId,
+      announcementAnchorEventId: shared.announcementAnchorEventId,
+    }));
+  const sharedAnchorMatches = !requiresCurrentSharedGeneration || Boolean(sharedIdentityMatches && rect && shared
+    && Math.abs(rect.left - shared.layout.card.left) <= 1
+    && Math.abs(rect.top - shared.layout.card.top) <= 1
+    && Math.abs(rect.right - shared.layout.card.right) <= 1
+    && Math.abs(rect.bottom - shared.layout.card.bottom) <= 1);
+  const localSizeMatches = Boolean(localRect
+    && Math.abs((localRect.right - localRect.left) - size.width) < 1
+    && Math.abs((localRect.bottom - localRect.top) - size.height) < 1);
+  const actualPaintEnabled = Boolean(element && face && rect && elementStyle && faceStyle
     && element.isConnected && element.getClientRects().length > 0
     && elementStyle.display !== "none" && elementStyle.visibility !== "hidden" && Number(elementStyle.opacity) > 0
     && faceStyle.display !== "none" && faceStyle.visibility !== "hidden" && Number(faceStyle.opacity) > 0
-    && Math.abs(rect.width - size.width) < 1 && Math.abs(rect.height - size.height) < 1
-    && rect.right > 0 && rect.left < window.innerWidth && rect.bottom > 0 && rect.top < window.innerHeight);
+    && paintEnabledThroughAncestors(element) && paintEnabledThroughAncestors(face));
+  const painted = Boolean(actualPaintEnabled && matchingH4 && currentSharedGenerationMatches
+    && sharedAnchorMatches && localSizeMatches);
+  if (!painted) {
+    const reason = !matchingH4 ? "matching-h4-not-paint-enabled"
+      : !currentSharedGenerationMatches ? "ordinary-current-generation-mismatch"
+        : !sharedAnchorMatches ? "shared-anchor-mismatch"
+          : !localSizeMatches ? "local-size-mismatch" : "actual-paint-failure";
+    onFailure?.(reason);
+  }
+  return painted;
 }
 
-function actorParkedCard(actorId: string, cardIndex = 0): CardRect | null {
-  const anchor = [...document.querySelectorAll<HTMLElement>("[data-player-anchor]")]
-    .find((candidate) => candidate.dataset.playerAnchor === actorId);
+function observeUntilPublicCardFirstPaint(table: HTMLElement | null, check: () => boolean): () => void {
+  let stopped = false;
+  let scheduled = false;
+  let firstFrame = 0;
+  let secondFrame = 0;
+  const observedSizes = new Set<Element>();
+  const relevantSelector = ".public-card-display, .public-card-journey-card, .public-card-effect-frame-panel, .public-card-display-journey-copy, [data-public-activity-chip='true'], .console-guidance";
+  const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => schedule());
+  const observeCurrentNodes = () => {
+    if (!table || !resizeObserver) return;
+    const nodes: Element[] = [table, ...table.querySelectorAll(relevantSelector)];
+    for (const node of nodes) {
+      if (observedSizes.has(node)) continue;
+      observedSizes.add(node);
+      resizeObserver.observe(node);
+    }
+  };
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (firstFrame) window.cancelAnimationFrame(firstFrame);
+    if (secondFrame) window.cancelAnimationFrame(secondFrame);
+    mutationObserver?.disconnect();
+    resizeObserver?.disconnect();
+    window.removeEventListener("resize", schedule);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+  };
+  const runCheck = () => {
+    scheduled = false;
+    if (stopped || document.visibilityState !== "visible") return;
+    if (check()) stop();
+  };
+  function schedule() {
+    if (stopped || scheduled) return;
+    scheduled = true;
+    observeCurrentNodes();
+    firstFrame = window.requestAnimationFrame(() => {
+      secondFrame = window.requestAnimationFrame(runCheck);
+    });
+  }
+  function onVisibilityChange() {
+    if (document.visibilityState === "visible") schedule();
+  }
+  const mutationObserver = typeof MutationObserver === "undefined" || !table ? null : new MutationObserver((records) => {
+    const relevant = records.some((record) => {
+      const target = record.target instanceof Element ? record.target : record.target.parentElement;
+      if (target === table) {
+        if (record.type === "attributes") return ["data-public-stage-layout-status", "data-public-stage-layout-phase", "data-public-stage-layout-identity"].includes(record.attributeName ?? "");
+        return [...record.addedNodes, ...record.removedNodes].some((node) => node instanceof Element
+          && (node.matches(relevantSelector) || Boolean(node.querySelector(relevantSelector))));
+      }
+      return Boolean(target?.closest(relevantSelector));
+    });
+    if (!relevant) return;
+    observeCurrentNodes();
+    schedule();
+  });
+  observeCurrentNodes();
+  mutationObserver?.observe(table!, { attributes: true, childList: true, subtree: true, characterData: true });
+  window.addEventListener("resize", schedule);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  schedule();
+  return stop;
+}
+
+function renderedJourneyCardRect(eventId: string): CardRect | null {
+  const element = [...document.querySelectorAll<HTMLElement>("[data-public-card-journey-event-id]")]
+    .find((candidate) => candidate.dataset.publicCardJourneyEventId === eventId);
+  const rect = element?.getBoundingClientRect();
+  return rect && rect.width > 0 && rect.height > 0
+    ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+    : null;
+}
+
+function actorParkedCard(actorId: string, cardIndex = 0, preferLocalAuthorDock = false): CardRect | null {
+  const actorAnchors = [...document.querySelectorAll<HTMLElement>("[data-player-anchor]")]
+    .filter((candidate) => candidate.dataset.playerAnchor === actorId);
+  const visible = (candidate: HTMLElement) => {
+    const rect = candidate.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const anchor = (preferLocalAuthorDock
+    ? actorAnchors.find((candidate) => candidate.classList.contains("local-player-dock") && visible(candidate))
+    : null)
+    ?? actorAnchors.find(visible);
   if (!anchor) return null;
   const bounds = anchor.getBoundingClientRect();
   if (bounds.width <= 0 || bounds.height <= 0) return null;
 
   if (anchor.classList.contains("local-player-dock")) {
-    return boundCardRect(bounds.left + 8 + cardIndex * (PARKED_CARD.width + 6), bounds.top - PARKED_CARD.height - 6, PARKED_CARD.width, PARKED_CARD.height);
+    return boundCardRect(bounds.left + 8 + cardIndex * (parkedCardSize().width + 6), bounds.top - parkedCardSize().height - 6, parkedCardSize().width, parkedCardSize().height);
   }
 
   const table = document.querySelector<HTMLElement>(".play-table");
@@ -544,56 +1074,88 @@ function actorParkedCard(actorId: string, cardIndex = 0): CardRect | null {
   const isUpperSeat = tableBounds ? anchorCenterY < tableBounds.top + tableBounds.height * 0.38 : anchorCenterY < boardCenterY;
 
   if (isUpperSeat) {
-    return boundCardRect(anchorCenterX - PARKED_CARD.width / 2 + cardIndex * (PARKED_CARD.width + 6), bounds.bottom + 6, PARKED_CARD.width, PARKED_CARD.height);
+    const topGap = window.matchMedia("(max-width: 700px)").matches ? 0 : 6;
+    return boundCardRect(anchorCenterX - parkedCardSize().width / 2 + cardIndex * (parkedCardSize().width + 6), bounds.bottom + topGap, parkedCardSize().width, parkedCardSize().height);
   }
 
   if (Math.abs(anchorCenterX - boardCenterX) > Math.abs(anchorCenterY - boardCenterY)) {
     const facesCenterFromLeft = anchorCenterX < boardCenterX;
     const left = facesCenterFromLeft
-      ? bounds.right + 6 + cardIndex * (PARKED_CARD.width + 6)
-      : bounds.left - PARKED_CARD.width - 6 - cardIndex * (PARKED_CARD.width + 6);
-    return boundCardRect(left, anchorCenterY - PARKED_CARD.height / 2, PARKED_CARD.width, PARKED_CARD.height);
+      ? bounds.right + 6 + cardIndex * (parkedCardSize().width + 6)
+      : bounds.left - parkedCardSize().width - 6 - cardIndex * (parkedCardSize().width + 6);
+    return boundCardRect(left, anchorCenterY - parkedCardSize().height / 2, parkedCardSize().width, parkedCardSize().height);
   }
 
-  return boundCardRect(anchorCenterX - PARKED_CARD.width / 2 + cardIndex * (PARKED_CARD.width + 6), bounds.top - PARKED_CARD.height - 6, PARKED_CARD.width, PARKED_CARD.height);
+  return boundCardRect(anchorCenterX - parkedCardSize().width / 2 + cardIndex * (parkedCardSize().width + 6), bounds.top - parkedCardSize().height - 6, parkedCardSize().width, parkedCardSize().height);
 }
 
-type SeatHistoryCardParking = { rect: CardRect; side: "local" | "top" | "left" | "right" };
+const parkedEffectLabelMetricCache = new WeakMap<HTMLElement, Map<string, { left: number; top: number; right: number; bottom: number }>>();
 
-type SeatHistoryCardParkingOptions = {
-  cardSize?: Pick<CardRect, "width" | "height">;
-  sameAuthorRects?: readonly CardRect[];
-  onPlacementFailure?: (detail: Record<string, unknown>) => void;
-  anchorLocalHero?: boolean;
-  avoidAuthorSeat?: boolean;
-  protectInteractionControls?: boolean;
-  allowHarvestPoolOverlap?: boolean;
-  allowAuthorPortraitEdgeOverlap?: boolean;
-  preserveAuthorControls?: boolean;
-  keepHarvestResponseNearAuthor?: boolean;
-};
+function measureParkedEffectLabelOffset(
+  table: HTMLElement,
+  cardSize: Pick<CardRect, "width" | "height">,
+  labelText: string,
+): { left: number; top: number; right: number; bottom: number } | null {
+  if (!labelText.trim()) return null;
+  const cacheKey = [labelText, cardSize.width, cardSize.height, window.innerWidth, window.innerHeight,
+    table.closest<HTMLElement>(".game-shell")?.className ?? ""].join(":");
+  const tableCache = parkedEffectLabelMetricCache.get(table) ?? new Map();
+  parkedEffectLabelMetricCache.set(table, tableCache);
+  const cached = tableCache.get(cacheKey);
+  if (cached) return cached;
+  const card = document.createElement("button");
+  card.className = "public-card-journey-card is-parked is-public-effect-frame";
+  card.dataset.publicCardJourneyPhase = "parked";
+  card.dataset.publicCardJourneySize = "thumbnail";
+  card.dataset.publicLayoutProbe = "true";
+  card.setAttribute("aria-hidden", "true");
+  card.inert = true;
+  card.style.cssText = `position:absolute!important;left:-10000px!important;top:0!important;width:${cardSize.width}px!important;height:${cardSize.height}px!important;box-sizing:border-box!important;padding:0!important;border:0!important;margin:0!important;transform:none!important;transition:none!important;overflow:visible!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important`;
+  const label = document.createElement("small");
+  label.className = "public-card-lust-cost-parked";
+  label.textContent = labelText;
+  card.append(label);
+  table.append(card);
+  const cardRect = card.getBoundingClientRect();
+  const labelRect = label.getBoundingClientRect();
+  card.remove();
+  if (cardRect.width <= 0 || cardRect.height <= 0 || labelRect.width <= 0 || labelRect.height <= 0) return null;
+  const offset = {
+    left: labelRect.left - cardRect.left,
+    top: labelRect.top - cardRect.top,
+    right: labelRect.right - cardRect.left,
+    bottom: labelRect.bottom - cardRect.top,
+  };
+  tableCache.set(cacheKey, offset);
+  return offset;
+}
 
 function seatHistoryParkingProtectedSelectors(options: SeatHistoryCardParkingOptions) {
   if (!options.protectInteractionControls) return [];
   return [
-    ".console-guidance", ".decision-status", ".public-card-display-journey-copy",
-    ".public-activity-chip", "[data-public-activity-chip]", ".visible-countdown", ".stage-system-cluster",
+    ".console-guidance", ".decision-status", ".public-card-display-journey-copy", "[data-public-card-announcement='true']",
+    ...(options.allowStatusOverParked ? [] : [".public-activity-chip", "[data-public-activity-chip]"]),
+    ".visible-countdown", ".stage-system-cluster",
     ".local-judgement-cards",
     ".local-dock-zones", ".local-status-panel", ".local-equipment-panel", ".local-hand-section",
     ".local-hand-rail [data-hand-card-id]", ".local-hand-rail button", ".turn-controls", ".turn-controls button",
+    // The picker stage measures the real root/author reservation and moves
+    // itself around that geometry. Making the author solver also avoid the
+    // panel creates a two-way layout dependency and can invalidate both slots.
+    ...(options.protectSingleTargetControls ? [".opponent-inspection-floating-shell", ".target-card-picker-panel"] : []),
     ...(options.allowHarvestPoolOverlap ? [
       // The panel itself is a soft overlay for a parked Harvest history mini.
       // Keep the real choice faces and their Info/selection controls as hard
       // obstacles for any part of the miniature that remains visible.
-      ".harvest-card-choice", ".harvest-card-select", ".harvest-card-info", ".harvest-confirm-row button",
+      ".harvest-card-choice", ".harvest-card-select", ".harvest-card-info", ".card-pool-decision-footer button", ".harvest-confirm-row button",
     ] : [
       ".harvest-choice-panel", ".harvest-choice-heading",
-      ".harvest-card-choice", ".harvest-card-select", ".harvest-card-info", ".harvest-confirm-row button",
+      ".harvest-card-choice", ".harvest-card-select", ".harvest-card-info", ".card-pool-decision-footer button", ".harvest-confirm-row button",
     ]),
     ...(options.preserveAuthorControls ? [
       ".test-view-switch-button", ".opponent-seat-inspect-button", ".opponent-player-name",
       ".opponent-player-name-strip", ".opponent-status-equipment-strip", ".opponent-hp-chip",
-      ".opponent-equipment-summary", ".opponent-judgement-zone", ".opponent-judgement-cards",
+      ".opponent-equipment-summary",
     ] : []),
   ];
 }
@@ -628,6 +1190,9 @@ function seatHistoryCardParking(
   occupied: readonly CardRect[],
   options: SeatHistoryCardParkingOptions = {},
 ): SeatHistoryCardParking | null {
+  const reportEarlyFailure = (reason: string, detail: Record<string, unknown> = {}) => {
+    options.onPlacementFailure?.({ actorId, reason, ...detail });
+  };
   const actorAnchors = [...document.querySelectorAll<HTMLElement>("[data-player-anchor]")]
     .filter((candidate) => candidate.dataset.playerAnchor === actorId);
   // The switched viewer remains represented in the opponent-seat DOM while
@@ -637,21 +1202,41 @@ function seatHistoryCardParking(
       const rect = candidate.getBoundingClientRect();
       return rect.width > 0 && rect.height > 0;
     });
-  const anchor = options.anchorLocalHero
-    ? actorAnchors.find((candidate) => candidate.classList.contains("local-player-dock")) ?? visibleAnchor
-    : visibleAnchor;
+  const preferredLocalDock = options.anchorLocalHero || options.preferLocalAuthorDock
+    ? actorAnchors.find((candidate) => candidate.classList.contains("local-player-dock") && (() => {
+      const rect = candidate.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    })())
+    : null;
+  const anchor = preferredLocalDock
+    ?? (options.anchorLocalHero
+      ? actorAnchors.find((candidate) => candidate.classList.contains("local-player-dock"))
+      : null)
+    ?? visibleAnchor;
   const table = document.querySelector<HTMLElement>(".play-table");
-  if (!anchor || !table) return null;
+  if (!anchor || !table) {
+    reportEarlyFailure("author-anchor-or-table-missing", { actorAnchorCount: actorAnchors.length, hasTable: Boolean(table) });
+    return null;
+  }
   const seat = anchor.getBoundingClientRect();
   const tableRect = table.getBoundingClientRect();
-  if (seat.width <= 0 || seat.height <= 0 || tableRect.width <= 0 || tableRect.height <= 0) return null;
-  const cardSize = options.cardSize ?? PARKED_CARD;
+  if (seat.width <= 0 || seat.height <= 0 || tableRect.width <= 0 || tableRect.height <= 0) {
+    reportEarlyFailure("author-anchor-or-table-has-no-size", { actorRect: { left: seat.left, top: seat.top, width: seat.width, height: seat.height }, tableRect: { left: tableRect.left, top: tableRect.top, width: tableRect.width, height: tableRect.height } });
+    return null;
+  }
+  const cardSize = options.cardSize ?? parkedCardSize();
   const isLocalAnchor = anchor.classList.contains("local-player-dock");
   if (options.protectInteractionControls && options.anchorLocalHero) {
     const authorHero = anchor.querySelector<HTMLElement>(isLocalAnchor ? ".local-hero-card" : ".opponent-hero-card");
-    if (!authorHero) return null;
+    if (!authorHero) {
+      reportEarlyFailure("author-hero-missing", { isLocalAnchor, anchorClass: anchor.className });
+      return null;
+    }
     const heroRect = authorHero.getBoundingClientRect();
-    if (heroRect.width <= 0 || heroRect.height <= 0) return null;
+    if (heroRect.width <= 0 || heroRect.height <= 0) {
+      reportEarlyFailure("author-hero-has-no-size", { isLocalAnchor, heroRect: { left: heroRect.left, top: heroRect.top, width: heroRect.width, height: heroRect.height } });
+      return null;
+    }
     // Opponent Hero portraits end above their HP/equipment strip. Keep parked
     // Harvest cards clear of the complete seat, not just the portrait image.
     const authorSeatRect = options.avoidAuthorSeat && !isLocalAnchor ? seat : null;
@@ -685,6 +1270,8 @@ function seatHistoryCardParking(
     const heroCenterY = heroRect.top + heroRect.height / 2;
     const harvestResponse = options.keepHarvestResponseNearAuthor === true;
     const harvestHistory = options.anchorLocalHero === true && options.protectInteractionControls === true;
+    const compactFivePlayerPhone = window.matchMedia("(max-width: 520px)").matches
+      && Boolean(document.querySelector<HTMLElement>(".player-board[data-player-count='5']"));
     const cascade = harvestResponse ? 0 : actorIndex * (cardSize.height + gap);
     const inViewport = (candidate: CardRect) => candidate.left >= 2
       && candidate.left + candidate.width <= window.innerWidth - 2
@@ -706,15 +1293,55 @@ function seatHistoryCardParking(
     const isFree = (candidate: CardRect) => {
       const visible = visibleFront(candidate);
       if (!visible) return false;
+      const seatClearance = window.matchMedia("(max-width: 700px)").matches && candidate.top >= seat.bottom - 0.5 ? 0 : 2;
       return inViewport(candidate)
-        && !rectsOverlap(heroRect, visible.rect, 2)
-        && (!authorSeatRect || !rectsOverlap(authorSeatRect, visible.rect, 2))
+        && !rectsOverlap(heroRect, visible.rect, seatClearance)
+        && (!authorSeatRect || !rectsOverlap(authorSeatRect, visible.rect, seatClearance))
         && !occupied.some((rect) => rectsOverlap(rect, candidate, 2))
         && obstacles.every((rect) => !rectsOverlap(rect, visible.rect, 2))
         && otherAnchors.every((rect) => !rectsOverlap(rect, visible.rect, 2));
     };
+    if (options.placeKirinMaterialAbovePacReserve) {
+      const consoleGuidance = document.querySelector<HTMLElement>(".local-player-dock .console-guidance");
+      const pacBand = consoleGuidance ? fixedPublicActivityBand(table, consoleGuidance,
+        table.querySelector<HTMLElement>("[data-public-activity-chip='true']")) : null;
+      const labelOffset = pacBand && options.parkedEffectLabel?.trim()
+        ? measureParkedEffectLabelOffset(table, cardSize, options.parkedEffectLabel)
+        : null;
+      const placement = pacBand && labelOffset ? positionLabeledCardAboveBand({
+        centerX: heroCenterX,
+        bandTop: pacBand.top,
+        card: cardSize,
+        label: labelOffset,
+        gap: 8,
+      }) : null;
+      const kirinMini = placement ? {
+        left: placement.card.left,
+        top: placement.card.top,
+        width: placement.card.right - placement.card.left,
+        height: placement.card.bottom - placement.card.top,
+      } : null;
+      const labeledFootprint = placement ? {
+        left: placement.footprint.left,
+        top: placement.footprint.top,
+        width: placement.footprint.right - placement.footprint.left,
+        height: placement.footprint.bottom - placement.footprint.top,
+      } : null;
+      if (!isLocalAnchor || !pacBand || !kirinMini || !labeledFootprint
+        || labeledFootprint.left < tableRect.left + 8
+        || labeledFootprint.left + labeledFootprint.width > tableRect.right - 8
+        || labeledFootprint.top < tableRect.top + 8 || labeledFootprint.top + labeledFootprint.height > pacBand.top - 8
+        || !isFree(labeledFootprint)) {
+        reportEarlyFailure("kirin-material-no-safe-pac-reserve-slot", {
+          pacReserve: pacBand, candidate: kirinMini, labeledFootprint, labelOffset,
+          consoleGuidance: consoleGuidance ? (() => { const rect = consoleGuidance.getBoundingClientRect(); return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }; })() : null,
+        });
+        return null;
+      }
+      return { rect: kirinMini, side: "local" };
+    }
     const belowSeatCandidates = (left: number): CardRect[] => {
-      const firstTop = seat.bottom + gap + cascade;
+      const firstTop = seat.bottom + (window.matchMedia("(max-width: 700px)").matches ? 0 : gap) + cascade;
       const tops = new Set([firstTop]);
       // A response mini must stay visibly attached to its real author. Do not
       // keep walking below obstacles (especially the Harvest pool), where a
@@ -728,6 +1355,31 @@ function seatHistoryCardParking(
           });
       }
       return [...tops].sort((a, b) => a - b).map((top) => ({ left, top, ...cardSize }));
+    };
+    const compactFivePlayerInnerLaneCandidates = (left: number): CardRect[] => {
+      const centerTop = seat.top + (seat.height - cardSize.height) / 2;
+      const tops = new Set([centerTop]);
+      const announcementRects = [...document.querySelectorAll<HTMLElement>("[data-public-card-announcement='true']")]
+        .flatMap((element) => {
+          const style = window.getComputedStyle(element);
+          const rect = style.display !== "none" && style.visibility !== "hidden" ? clippedElementBounds(element) : null;
+          return rect ? [rect] : [];
+        });
+      obstacles.forEach((rect) => {
+        const laneSharesObstacleColumn = left < rect.right + 2
+          && left + cardSize.width > rect.left - 2;
+        if (!laneSharesObstacleColumn) return;
+        tops.add(rect.top - cardSize.height - gap);
+        tops.add(rect.bottom + gap);
+      });
+      announcementRects.forEach((rect) => {
+        const laneSharesAnnouncementColumn = left < rect.right + 2
+          && left + cardSize.width > rect.left - 2;
+        if (laneSharesAnnouncementColumn) tops.add(rect.top - cardSize.height - (gap - 2));
+      });
+      return [...tops]
+        .sort((first, second) => Math.abs(first - centerTop) - Math.abs(second - centerTop))
+        .map((top) => ({ left, top, ...cardSize }));
     };
     const candidates: CardRect[] = [];
     const topSeatHarvestCandidates = (firstTop: number): CardRect[] => {
@@ -803,7 +1455,9 @@ function seatHistoryCardParking(
       if (side === "left") {
         candidates.push(
           ...(options.avoidAuthorSeat ? [
-            { left: seat.right + gap + cascade, top: seat.top + (seat.height - cardSize.height) / 2, ...cardSize },
+            ...(compactFivePlayerPhone && harvestHistory
+              ? compactFivePlayerInnerLaneCandidates(seat.right + 2 + cascade)
+              : [{ left: seat.right + gap + cascade, top: seat.top + (seat.height - cardSize.height) / 2, ...cardSize }]),
             ...belowSeatCandidates(heroCenterX - cardSize.width / 2),
           ] : [
             { left: heroRect.right + gap + cascade, top: heroCenterY - cardSize.height / 2, ...cardSize },
@@ -814,7 +1468,9 @@ function seatHistoryCardParking(
       } else if (side === "right") {
         candidates.push(
           ...(options.avoidAuthorSeat ? [
-            { left: seat.left - cardSize.width - gap - cascade, top: seat.top + (seat.height - cardSize.height) / 2, ...cardSize },
+            ...(compactFivePlayerPhone && harvestHistory
+              ? compactFivePlayerInnerLaneCandidates(seat.left - cardSize.width - 2 - cascade)
+              : [{ left: seat.left - cardSize.width - gap - cascade, top: seat.top + (seat.height - cardSize.height) / 2, ...cardSize }]),
             ...belowSeatCandidates(heroCenterX - cardSize.width / 2),
           ] : [
             { left: heroRect.left - cardSize.width - gap - cascade, top: heroCenterY - cardSize.height / 2, ...cardSize },
@@ -851,6 +1507,58 @@ function seatHistoryCardParking(
       }
     }
     const parking = candidates.find(isFree);
+    let localPortraitFallbackAudit: Record<string, unknown> = {
+      attempted: false,
+      isLocalAnchor,
+      harvestHistory,
+      compactFivePlayerPhone,
+    };
+    if (!parking && isLocalAnchor && harvestHistory && compactFivePlayerPhone) {
+      // On short five-player phones, the public table, guidance strip and
+      // fixed action row can leave no full 32×48 pocket around the local Dock
+      // Hero. Keep the genuine mini attached to its real author inside the
+      // portrait's artwork area as a final floating-overlay fallback; preserve
+      // the Hero face, Info target, name, role and HP hit regions.
+      const localPortrait = anchor.querySelector<HTMLElement>(".local-hero-portrait");
+      const localPortraitRect = localPortrait?.getBoundingClientRect();
+      localPortraitFallbackAudit = {
+        attempted: true,
+        isLocalAnchor,
+        harvestHistory,
+        compactFivePlayerPhone,
+        localPortraitRect: localPortraitRect ? { left: localPortraitRect.left, top: localPortraitRect.top, right: localPortraitRect.right, bottom: localPortraitRect.bottom, width: localPortraitRect.width, height: localPortraitRect.height } : null,
+      };
+      if (localPortraitRect && localPortraitRect.width >= cardSize.width + 4
+        && localPortraitRect.height >= cardSize.height + 4) {
+        const protectedHeroContent = [...anchor.querySelectorAll<HTMLElement>(
+          ".local-hero-label, .local-hero-vitals, .local-hero-info-button",
+        )].map((element) => element.getBoundingClientRect()).filter((rect) => rect.width > 0 && rect.height > 0);
+        const artCandidates: CardRect[] = [
+          { left: localPortraitRect.left + 2, top: localPortraitRect.top + 2, ...cardSize },
+          { left: localPortraitRect.right - cardSize.width - 2, top: localPortraitRect.top + 2, ...cardSize },
+        ];
+        const artCandidateAudit: Record<string, unknown>[] = [];
+        const artParking = artCandidates.find((candidate) => {
+          const visible = visibleFront(candidate);
+          const withinPortrait = candidate.left >= localPortraitRect.left + 1
+            && candidate.top >= localPortraitRect.top + 1
+            && candidate.left + candidate.width <= localPortraitRect.right - 1
+            && candidate.top + candidate.height <= localPortraitRect.bottom - 1;
+          const heroContentClear = protectedHeroContent.every((rect) => !rectsOverlap(rect, candidate, 2));
+          const unoccupied = !occupied.some((rect) => rectsOverlap(rect, candidate, 2));
+          const obstacleClear = obstacles.every((rect) => !rectsOverlap(rect, visible?.rect ?? candidate, 2));
+          const otherSeatsClear = otherAnchors.every((rect) => !rectsOverlap(rect, visible?.rect ?? candidate, 2));
+          artCandidateAudit.push({ candidate, visible: visible?.rect ?? null, withinPortrait, inViewport: inViewport(candidate), heroContentClear, unoccupied, obstacleClear, otherSeatsClear });
+          return visible && withinPortrait && inViewport(candidate)
+            && protectedHeroContent.every((rect) => !rectsOverlap(rect, candidate, 2))
+            && !occupied.some((rect) => rectsOverlap(rect, candidate, 2))
+            && obstacles.every((rect) => !rectsOverlap(rect, visible.rect, 2))
+            && otherAnchors.every((rect) => !rectsOverlap(rect, visible.rect, 2));
+        });
+        localPortraitFallbackAudit = { ...localPortraitFallbackAudit, artCandidateAudit };
+        if (artParking) return { rect: artParking, side: "local" };
+      }
+    }
     let portraitEdgeCandidates: CardRect[] = [];
     const topSeatHarvestHistory = harvestHistory && !isLocalAnchor && !anchor.dataset.sideColumn
       && heroRect.top + heroRect.height / 2 < tableRect.top + tableRect.height * 0.38;
@@ -901,7 +1609,7 @@ function seatHistoryCardParking(
       }
     }
     if (!parking) {
-      if (harvestResponse) {
+      if (harvestResponse || harvestHistory) {
         const rectRecord = (rect: CardRect | DOMRect) => ({
           left: Math.round(rect.left * 10) / 10,
           top: Math.round(rect.top * 10) / 10,
@@ -933,6 +1641,7 @@ function seatHistoryCardParking(
           harvestPoolOverlayRects: harvestPoolOverlayRects.map(rectRecord),
           minimumVisiblePoolPeekPx: 16,
           occupiedAuthorRects: (options.sameAuthorRects ?? []).map(rectRecord),
+          localPortraitFallbackAudit,
           candidateFailures,
         });
       }
@@ -1049,7 +1758,7 @@ function seatHistoryCardParking(
     side = edgeDistances[0].side;
     if (side === "top") {
       baseLeft = seatCenterX - cardSize.width / 2;
-      baseTop = seat.bottom + gap;
+      baseTop = seat.bottom + (window.matchMedia("(max-width: 700px)").matches ? 0 : gap);
     } else if (side === "left") {
       baseLeft = seat.right + gap;
       baseTop = seatCenterY - cardSize.height / 2;
@@ -1076,6 +1785,59 @@ function seatHistoryCardParking(
     top: preferred.top + (horizontalProgression ? offset * perpendicularStride : 0),
     ...cardSize,
   }));
+  if (options.extendNegationChainCollisionSlots) {
+    const extended: CardRect[] = [];
+    const maxColumns = Math.max(0, Math.ceil(tableRect.width / (cardSize.width + gap)));
+    const maxRows = Math.max(0, Math.ceil((safeBottom - safeTop) / (cardSize.height + gap)));
+    if (side === "top") {
+      const horizontalOffsets = [0, ...Array.from({ length: maxColumns }, (_, index) => [index + 1, -(index + 1)]).flat()];
+      const rowsBelowAuthor = Math.max(0, Math.floor((safeBottom - preferred.top) / (cardSize.height + gap)));
+      for (let row = 1; row <= rowsBelowAuthor; row += 1) {
+        for (const column of horizontalOffsets) {
+          extended.push({
+            left: preferred.left + column * (cardSize.width + gap),
+            top: preferred.top + row * (cardSize.height + gap),
+            ...cardSize,
+          });
+        }
+      }
+    } else if (side === "left" || side === "right") {
+      const verticalOffsets = [0, ...Array.from({ length: maxRows }, (_, index) => [index + 1, -(index + 1)]).flat()];
+      for (let column = -maxColumns; column <= maxColumns; column += 1) {
+        for (const row of verticalOffsets) {
+          if (!column && !row) continue;
+          extended.push({
+            left: preferred.left + direction * column * (cardSize.width + gap),
+            top: preferred.top + row * (cardSize.height + gap),
+            ...cardSize,
+          });
+        }
+      }
+      // When repeated authors exhaust the regular 78px grid, align another
+      // card in the same narrow seat-front lane to an occupied card edge.
+      // This keeps the public card close to its real author while preserving
+      // the measured 6px gap; the common safety predicate below still rejects
+      // any edge that would intersect a card, seat, or viewport boundary.
+      const seatFrontLeft = side === "left"
+        ? seat.right + gap
+        : seat.left - cardSize.width - gap;
+      const edgeAlignedTops = occupied.flatMap((rect) => [
+        rect.top + rect.height + gap,
+        rect.top - cardSize.height - gap,
+      ]);
+      for (const top of edgeAlignedTops) {
+        extended.push({ left: seatFrontLeft, top, ...cardSize });
+      }
+    }
+    extended.sort((first, second) => {
+      const distance = (candidate: CardRect) => Math.hypot(
+        Math.max(seat.left - candidate.left - candidate.width, candidate.left - seat.right, 0),
+        Math.max(seat.top - candidate.top - candidate.height, candidate.top - seat.bottom, 0),
+      );
+      return distance(first) - distance(second);
+    });
+    candidates.push(...extended);
+  }
   const anchors = [...document.querySelectorAll<HTMLElement>("[data-player-anchor]")]
     .filter((candidate) => candidate !== anchor && candidate.dataset.playerAnchor !== actorId)
     .map((candidate) => candidate.getBoundingClientRect())
@@ -1131,16 +1893,29 @@ function seatHistoryCardParking(
     });
   }
   const topPhoneEdgeCorridor = options.protectInteractionControls && side === "top";
-  const safe = candidates.find((candidate) => candidate.left >= (topPhoneEdgeCorridor ? 2 : Math.max(4, localAnchor ? 0 : tableRect.left + 4))
-    && candidate.left + candidate.width <= (topPhoneEdgeCorridor
-      ? window.innerWidth - 2
-      : Math.min(window.innerWidth - 4, localAnchor ? window.innerWidth - 4 : tableRect.right - 4))
-    && candidate.top >= (localAnchor ? 4 : safeTop)
-    && candidate.top <= (localAnchor ? window.innerHeight - cardSize.height - 4 : safeBottom)
-    && (!options.protectInteractionControls || !rectsOverlap(candidate, seat, 2))
-    && !occupied.some((rect) => rectsOverlap(rect, new DOMRect(candidate.left, candidate.top, candidate.width, candidate.height), 4))
-    && anchors.every((obstacle) => !rectsOverlap(candidate, obstacle, 3))
-    && protectedObstacles.every((obstacle) => !rectsOverlap(candidate, obstacle, 2)));
+  const candidateSafety = (candidate: CardRect) => ({
+    horizontalBounds: candidate.left >= (topPhoneEdgeCorridor ? 2 : Math.max(4, localAnchor ? 0 : tableRect.left + 4))
+      && candidate.left + candidate.width <= (topPhoneEdgeCorridor
+        ? window.innerWidth - 2
+        : Math.min(window.innerWidth - 4, localAnchor ? window.innerWidth - 4 : tableRect.right - 4)),
+    verticalBounds: candidate.top >= (localAnchor ? 4 : safeTop)
+      && candidate.top <= (localAnchor ? window.innerHeight - cardSize.height - 4 : safeBottom),
+    actorSeat: (!(options.extendNegationChainCollisionSlots || options.protectInteractionControls)
+      || !rectsOverlap(candidate, seat, side === "top" && window.matchMedia("(max-width: 700px)").matches ? 0 : 2)),
+    occupiedCards: occupied.filter((rect) => rectsOverlap(rect, new DOMRect(candidate.left, candidate.top, candidate.width, candidate.height), 4)),
+    otherSeats: anchors.filter((obstacle) => rectsOverlap(candidate, obstacle, 3)),
+    protectedObstacles: protectedObstacles.filter((obstacle) => rectsOverlap(candidate, obstacle, 2)),
+  });
+  const isSafeCandidate = (candidate: CardRect) => {
+    const safety = candidateSafety(candidate);
+    return safety.horizontalBounds
+      && safety.verticalBounds
+      && safety.actorSeat
+      && safety.occupiedCards.length === 0
+      && safety.otherSeats.length === 0
+      && safety.protectedObstacles.length === 0;
+  };
+  const safe = candidates.find(isSafeCandidate);
   if (safe) return { rect: safe, side };
   if (options.protectInteractionControls) return null;
   // Preserve the seat-front anchor as the deterministic final fallback. This
@@ -1148,683 +1923,7 @@ function seatHistoryCardParking(
   return { rect: boundCardRect(preferred.left, preferred.top, cardSize.width, cardSize.height), side };
 }
 
-function rectsOverlap(a: CardRect, b: CardRect | DOMRect, gap = 0) {
-  return a.left < b.left + b.width + gap && a.left + a.width > b.left - gap
-    && a.top < b.top + b.height + gap && a.top + a.height > b.top - gap;
-}
 
-function settlementLabel(action: PublicCardDisplayAction, targetName: string | null) {
-  switch (action.settlement?.outcome) {
-    case "ATTACK_DAMAGE_APPLIED": return `TAKE DAMAGE · ${targetName ?? "target"}`;
-    case "ATTACK_BLOCKED_BY_DODGE": return "ATTACK BLOCKED BY DODGE";
-    case "SUITS_MATCHED": return "SUITS MATCHED";
-    case "SUITS_DIFFERED": return "SUITS DIFFERED";
-    case "DISMANTLE_RESOLVED": return "BURNING BRIDGE RESOLVED";
-    case "STEAL_RESOLVED": return "STEAL RESOLVED";
-    case "GROUP_RESOLVED": return "GROUP EFFECT RESOLVED";
-    case "BUMPER_HARVEST_RESOLVED": return "BUMPER HARVEST RESOLVED";
-    case "LUST_DUEL_DAMAGE_APPLIED":
-    case "LUST_DUEL_DAMAGE_PREVENTED": return action.publicNotice ?? "LUST DUEL RESOLVED";
-    case "ROOT_CANCELLED": return "EFFECT NEGATED";
-    case "ROOT_RESTORED": return "EFFECT RESTORED";
-    default: return null;
-  }
-}
-
-function compactPublicNotice(notice: string, actorName: string | null) {
-  const negation = notice.trim().match(/^.+? played Negation to counter (.+?)[.!?]?$/i);
-  if (negation) return `${actorName ?? "A player"} played Negation against ${negation[1]}.`;
-
-  const deflection = notice.trim().match(/^.+? used Deflection, discarding (.+?) and redirecting Attack to (.+?)[.!?]?$/i);
-  if (deflection) return `Deflection: ${actorName ?? "A player"} redirected Attack to ${deflection[2]}; discarded ${deflection[1]}.`;
-
-  const playedTarget = notice.trim().match(/^.+? played (.+?) targeting (.+?)[.!?]?$/i);
-  if (playedTarget) return `${actorName ?? "A player"} played ${playedTarget[1]} on ${playedTarget[2]}.`;
-
-  const usedTarget = notice.trim().match(/^.+? used (.+?) targeting (.+?)[.!?]?$/i);
-  if (usedTarget) return `${actorName ?? "A player"} used ${usedTarget[1]} on ${usedTarget[2]}.`;
-
-  return notice.trim();
-}
-
-function compactLustDuelPlayerName(name: string | null) {
-  if (!name) return null;
-  const normalized = name.trim();
-  const characters = Array.from(normalized);
-  return characters.length > 10 ? `${characters.slice(0, 9).join("").trimEnd()}…` : normalized;
-}
-
-function isHarvestNegationPresentation(action: PublicCardDisplayAction) {
-  return !action.settlement
-    && action.motion?.type === "negation"
-    && action.cardFace?.kind === "BumperHarvest"
-}
-
-type HarvestNegationTarget =
-  | { kind: "harvest-effect"; recipientName: string }
-  | { kind: "negation-response"; actorName: string };
-
-/** The next counter target, using only the current proof-backed public chain. */
-export function harvestNegationTarget(action: PublicCardDisplayAction): HarvestNegationTarget | null {
-  if (!isHarvestNegationPresentation(action)) return null;
-  const responses = action.responses ?? [];
-  if (responses.length > 0) {
-    const latestActorName = responses.at(-1)?.actorName?.trim();
-    return latestActorName ? { kind: "negation-response", actorName: latestActorName } : null;
-  }
-  const recipient = action.harvestEffectRecipient;
-  return recipient?.participantId && recipient.participantName.trim()
-    ? { kind: "harvest-effect", recipientName: recipient.participantName.trim() }
-    : null;
-}
-
-/** Local response wording for the same public counter-target model as H4. */
-export function harvestNegationDecisionCopy(action: PublicCardDisplayAction) {
-  const target = harvestNegationTarget(action);
-  if (!target) return "Negation response open · Play / Pass";
-  return target.kind === "harvest-effect"
-    ? `Cancel Harvest for ${target.recipientName} · Negation / Pass`
-    : `Counter ${target.actorName}'s Negation · Play / Pass`;
-}
-
-function bumperHarvestNegationCopy(
-  action: PublicCardDisplayAction,
-  compact = false,
-) {
-  const responses = action.responses ?? [];
-  const target = harvestNegationTarget(action);
-  if (!target) return responses.length > 0 ? "Negation response open." : "Negation available.";
-  if (target.kind === "harvest-effect") return compact
-    ? `Cancel Harvest for ${target.recipientName}?`
-    : `Negation: Cancel Harvest for ${target.recipientName}?`;
-  return `Counter ${target.actorName}'s Negation?`;
-}
-
-export function publicCardAnnouncement(
-  action: PublicCardDisplayAction,
-  notice: string,
-  actorName: string | null,
-  sourceName: string | null,
-  targetName: string | null,
-) {
-  const outcome = action.settlement?.outcome;
-  const source = sourceName ?? "A player";
-  const target = targetName ?? "the target";
-  const actor = actorName ?? targetName ?? "The target";
-  const cardName = action.cardLabel.toLowerCase().replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
-
-  if (isHarvestNegationPresentation(action)) return bumperHarvestNegationCopy(action);
-
-  switch (outcome) {
-    case "ATTACK_DAMAGE_APPLIED":
-      return targetName ? `${targetName} took damage from ${source}'s Attack.` : notice;
-    case "ATTACK_BLOCKED_BY_DODGE":
-      return action.response?.semanticLabel === "AS DODGE"
-        ? `${actor} used Attack as Dodge against ${source}'s Attack.`
-        : `${actor} played Dodge against ${source}'s Attack.`;
-    case "SUITS_MATCHED":
-    case "SUITS_DIFFERED":
-      return `${source} used ${cardName} on ${target}; suits ${outcome === "SUITS_MATCHED" ? "matched" : "differed"}.`;
-    case "GROUP_RESOLVED":
-    case "BUMPER_HARVEST_RESOLVED": {
-      const count = action.ariaLabel.match(/(\d+)\s+(targets|choices) resolved/i);
-      return count
-        ? `${source} played ${cardName}; ${count[1]} ${count[2].toLowerCase()} resolved.`
-        : compactPublicNotice(action.ariaLabel, actorName);
-    }
-    case "DISMANTLE_RESOLVED":
-      return `${source} resolved ${cardName} on ${target}.`;
-    case "STEAL_RESOLVED":
-      return `${source} resolved ${cardName} on ${target}.`;
-    case "ROOT_CANCELLED":
-      return `${actor}'s Negation cancelled ${source}'s ${cardName}${targetName ? ` on ${targetName}` : ""}.`;
-    case "ROOT_RESTORED":
-      return `${actor}'s Negation restored ${source}'s ${cardName}${targetName ? ` on ${targetName}` : ""}.`;
-    default:
-      return settlementLabel(action, targetName) ?? compactPublicNotice(notice, actorName);
-  }
-}
-
-function publicCardPhaseClause(phaseNotice: string | undefined) {
-  if (!phaseNotice) return null;
-  if (phaseNotice.includes("NEGATION MAY BE PLAYED")) return "Negation can be played";
-  if (phaseNotice.includes("NEGATION RESPONSE")) return "a Negation response is open";
-  if (phaseNotice.includes("DUEL NEGATED")) return "the Duel was negated";
-  return null;
-}
-
-type CompactPublicPlayerNames = Readonly<Record<string, string>>;
-
-function publicCardAnnouncementCopy(
-  action: PublicCardDisplayAction,
-  notice: string,
-  actorName: string | null,
-  actorId: string,
-  sourceName: string | null,
-  targetName: string | null,
-  compactPlayerNamesById: CompactPublicPlayerNames,
-) {
-  if ((action.motion?.type === "lust-cost" || action.motion?.type === "lust-duel") && action.lustCostFrame) {
-    if (action.motion.type === "lust-duel" && action.settlement) {
-      const message = action.publicNotice ?? action.ariaLabel;
-      return { message, compactMessage: action.publicNoticeCompact };
-    }
-    const response = action.motion.type === "lust-duel"
-      ? action.responses?.find((entry) => entry.ariaLabel === notice && entry.actorId === actorId)
-      : undefined;
-    if (response) {
-      const responseActorName = actorName ?? compactPlayerNamesById[actorId] ?? null;
-      if (response.targetName) {
-        const compact = `${compactLustDuelPlayerName(responseActorName) ?? "A player"} played Attack on ${compactLustDuelPlayerName(response.targetName)}.`;
-        return { message: notice, compactMessage: compact };
-      }
-      const compact = compactPublicNotice(notice, compactLustDuelPlayerName(responseActorName));
-      return { message: notice, compactMessage: compact === notice ? undefined : compact };
-    }
-    return {
-      message: action.lustCostFrame.message,
-      compactMessage: action.lustCostFrame.compactMessage,
-    };
-  }
-  if (isHarvestNegationPresentation(action)) {
-    const message = bumperHarvestNegationCopy(action);
-    const compactMessage = bumperHarvestNegationCopy(action, true);
-    return { message, compactMessage: compactMessage === message ? undefined : compactMessage };
-  }
-  const message = publicCardAnnouncement(action, notice, actorName, sourceName, targetName);
-  const compactMessage = publicCardAnnouncement(
-    action,
-    notice,
-    compactPlayerNamesById[actorId] ?? actorName,
-    compactPlayerNamesById[action.sourceId] ?? sourceName,
-    action.targetId ? compactPlayerNamesById[action.targetId] ?? targetName : targetName,
-  );
-  return { message, compactMessage: compactMessage === message ? undefined : compactMessage };
-}
-
-function withPublicCardPhaseNotice(message: string, phaseNotice: string | undefined, compact = false) {
-  const concise = message.trim()
-    .replace(/\.\s+Play Dodge or Skip\.$/i, ".")
-    .replace(/\.\s+(Resolved:)/i, "; $1")
-    .replace(/\.\s+(\d+\s+(?:targets|choices) resolved\.)/i, "; $1");
-  const clause = publicCardPhaseClause(phaseNotice);
-  if (!clause) return concise;
-  if (compact && phaseNotice?.includes("NEGATION")) {
-    const phase = phaseNotice.includes("NEGATION MAY BE PLAYED") ? "Negation available" : "Negation open";
-    const targetAction = concise.match(/^(.*?) played (.*?) (?:on|targeting) (.*?)[.!?]*$/i);
-    if (targetAction) return `${targetAction[1]}: ${targetAction[2]} on ${targetAction[3]} · ${phase}`;
-    const counterAction = concise.match(/^(.*?) played Negation against (.*?)[.!?]*$/i);
-    if (counterAction) return `${counterAction[1]}: Negation vs ${counterAction[2]} · ${phase}`;
-  }
-  return `${concise.replace(/[.!?]+$/, "")}; ${clause}.`;
-}
-
-type PublicCardAnnouncementBand = {
-  left: number;
-  top: number;
-  width: number;
-  centerX: number;
-  centerCardRect: CardRect;
-  verticalMode: "above" | "below";
-};
-
-const publicCardAnnouncementBands = new Map<string, PublicCardAnnouncementBand>();
-
-function rememberPublicCardAnnouncementBand(key: string, band: PublicCardAnnouncementBand) {
-  publicCardAnnouncementBands.delete(key);
-  publicCardAnnouncementBands.set(key, band);
-  while (publicCardAnnouncementBands.size > 128) {
-    const oldest = publicCardAnnouncementBands.keys().next().value;
-    if (oldest === undefined) break;
-    publicCardAnnouncementBands.delete(oldest);
-  }
-}
-
-function publicCardAnnouncementPlacementKey(action: PublicCardDisplayAction, roomCode?: string) {
-  const scope = action.motion?.scopeKey ?? action.interactionId ?? action.rootEventId;
-  return `${roomCode ?? "room"}:${scope}`;
-}
-
-function PublicCardAnnouncement({
-  eventId,
-  anchorEventId,
-  placementKey,
-  viewerLayoutKey,
-  phase,
-  heading,
-  message,
-  compactMessage,
-  fallbackCardRect,
-  phaseNotice,
-  outcome,
-  negationWaiting = false,
-  stableCenterAnchor = false,
-  stableHarvestAnchor = false,
-  ignoreJourneyLayoutPending = false,
-  preferredVerticalMode,
-  privateDrawAware = false,
-}: {
-  eventId: string;
-  anchorEventId?: string | null;
-  placementKey: string;
-  viewerLayoutKey: string;
-  phase: JourneyCard["phase"] | "static";
-  heading?: string;
-  message: string;
-  compactMessage?: string;
-  fallbackCardRect: CardRect | null;
-  phaseNotice?: string;
-  outcome?: NonNullable<PublicCardDisplayAction["settlement"]>["outcome"];
-  negationWaiting?: boolean;
-  stableCenterAnchor?: boolean;
-  stableHarvestAnchor?: boolean;
-  ignoreJourneyLayoutPending?: boolean;
-  preferredVerticalMode?: "above" | "below";
-  privateDrawAware?: boolean;
-}) {
-  const copyRef = useRef<HTMLDivElement>(null);
-  const measuredCenterRef = useRef<{ bandKey: string; rect: CardRect } | null>(null);
-  const [displayedMessage, setDisplayedMessage] = useState(message);
-  const fallbackLeft = fallbackCardRect?.left;
-  const fallbackTop = fallbackCardRect?.top;
-  const fallbackWidth = fallbackCardRect?.width;
-  const fallbackHeight = fallbackCardRect?.height;
-  const stableFallbackCardRect = useMemo(() => fallbackLeft === undefined || fallbackTop === undefined
-    || fallbackWidth === undefined || fallbackHeight === undefined
-    ? null
-    : { left: fallbackLeft, top: fallbackTop, width: fallbackWidth, height: fallbackHeight },
-  [fallbackHeight, fallbackLeft, fallbackTop, fallbackWidth]);
-
-  useLayoutEffect(() => {
-    const copy = copyRef.current;
-    const display = copy?.closest<HTMLElement>(".public-card-display");
-    if (!copy || !display) return;
-
-    const copyAnchorEventId = anchorEventId === null ? "" : anchorEventId ?? eventId;
-    const getAnchor = () => copyAnchorEventId
-      ? Array.from(display.querySelectorAll<HTMLElement>("[data-public-card-copy-anchor-event-id]"))
-        .find((element) => element !== copy && element.dataset.publicCardCopyAnchorEventId === copyAnchorEventId) ?? null
-      : null;
-    const toCardRect = (rect: DOMRect): CardRect => ({ left: rect.left, top: rect.top, width: rect.width, height: rect.height });
-    let resizeObserver: ResizeObserver | null = null;
-    let mutationObserver: MutationObserver | null = null;
-    let anchorObserver: MutationObserver | null = null;
-    let frame = 0;
-    const bandKey = `${viewerLayoutKey}:${placementKey}`;
-    const protectedSelectors = [".opponent-player-card", ".player-square", ".player-board-status", ".visible-countdown", ".stage-system-cluster", ".public-activity-chip", ".harvest-choice-panel", ".local-player-dock", ".local-hand-rail", ".console-guidance", ...(privateDrawAware ? [".private-draw-content"] : [])].join(", ");
-
-    const place = () => {
-      if (!ignoreJourneyLayoutPending && display.dataset.publicCardLayoutPending === "true") {
-        copy.style.visibility = "hidden";
-        return;
-      }
-      const anchor = getAnchor();
-      const actualRect = anchor?.getBoundingClientRect();
-      const tableRect = display.closest<HTMLElement>(".play-table")?.getBoundingClientRect() ?? null;
-      if (!tableRect) return;
-
-      const visualViewport = window.visualViewport;
-      const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
-      const viewportLeft = visualViewport?.offsetLeft ?? 0;
-      const viewportTop = visualViewport?.offsetTop ?? 0;
-      const viewportRight = viewportLeft + (visualViewport?.width ?? viewportWidth);
-      const viewportBottom = viewportTop + (visualViewport?.height ?? window.innerHeight);
-      const safeLeft = Math.max(viewportLeft + 8, tableRect.left + 8);
-      const safeRight = Math.min(viewportRight - 8, tableRect.right - 8);
-      const safeTop = Math.max(8, viewportTop + 4, tableRect.top + 8);
-      const safeBottom = Math.min(viewportBottom - 8, tableRect.bottom - 2);
-      const shortLustFrame = stableCenterAnchor && stableFallbackCardRect
-        && stableFallbackCardRect.width >= LUST_COST_FRAME.width - 1
-        && viewportBottom - viewportTop <= 740;
-      const availableAnnouncementWidth = shortLustFrame ? Math.min(224, viewportWidth - 16) : PUBLIC_CARD_ANNOUNCEMENT_MAX_WIDTH;
-      const maxWidth = Math.max(1, Math.min(
-        availableAnnouncementWidth,
-        negationWaiting ? 420 : PUBLIC_CARD_ANNOUNCEMENT_MAX_WIDTH,
-        viewportWidth - 16,
-        safeRight - safeLeft,
-      ));
-      const isLargeRevealAnchor = phase === "reveal" && !stableCenterAnchor
-        && actualRect && actualRect.width > 0 && actualRect.height > 0;
-      const harvestPool = stableHarvestAnchor
-        ? display.closest<HTMLElement>(".play-table")?.querySelector<HTMLElement>(".harvest-choice-panel") ?? null
-        : null;
-      const harvestPoolBounds = harvestPool?.getBoundingClientRect();
-      const stableHarvestPoolRect = harvestPoolBounds && harvestPoolBounds.width > 0 && harvestPoolBounds.height > 0
-        ? toCardRect(harvestPoolBounds)
-        : null;
-      let centerCardRect = stableHarvestAnchor
-        ? stableHarvestPoolRect
-        : isLargeRevealAnchor ? toCardRect(actualRect) : null;
-      if (centerCardRect) measuredCenterRef.current = { bandKey, rect: centerCardRect };
-      if (!centerCardRect && measuredCenterRef.current?.bandKey === bandKey) centerCardRect = measuredCenterRef.current.rect;
-      if (!centerCardRect && stableFallbackCardRect) centerCardRect = stableFallbackCardRect;
-      if (!centerCardRect) {
-        centerCardRect = {
-          left: tableRect.left + tableRect.width / 2,
-          top: tableRect.top + tableRect.height * 0.45,
-          width: 0,
-          height: 0,
-        };
-      }
-
-      const gap = PUBLIC_CARD_ANNOUNCEMENT_GAP;
-      const obstacles: Array<{ element: HTMLElement | null; rect: DOMRect }> = [...document.querySelectorAll<HTMLElement>(
-        [".opponent-player-card", ".player-square", ".player-board-status", ".visible-countdown", ".stage-system-cluster", ".public-activity-chip", ".harvest-choice-panel", ".local-player-dock", ".local-hand-rail", ".console-guidance", ...(stableHarvestAnchor ? [] : ["[data-public-card-copy-anchor-event-id]"]), ...(privateDrawAware ? [".private-draw-content"] : [])].join(", "),
-      )].flatMap((element) => {
-        if (element === anchor || element === copy
-          || element.dataset.publicCardCopyAnchorEventId === copyAnchorEventId
-          || element.contains(copy)) return [];
-        const rect = element.getBoundingClientRect();
-        const style = window.getComputedStyle(element);
-        return style.display === "none" || style.visibility === "hidden" || rect.width <= 0 || rect.height <= 0
-          ? []
-          : [{ element, rect }];
-      });
-      const anchorTarget = anchor ? {
-        left: Number(anchor.dataset.publicCardJourneyTargetLeft),
-        top: Number(anchor.dataset.publicCardJourneyTargetTop),
-        width: Number(anchor.dataset.publicCardJourneyTargetWidth),
-        height: Number(anchor.dataset.publicCardJourneyTargetHeight),
-      } : null;
-      if (!isLargeRevealAnchor && anchorTarget && Object.values(anchorTarget).every(Number.isFinite)
-        && anchorTarget.width > 0 && anchorTarget.height > 0) {
-        obstacles.push({
-          element: null,
-          rect: new DOMRect(anchorTarget.left, anchorTarget.top, anchorTarget.width, anchorTarget.height),
-        });
-      }
-      const obstacleClearance = (element: HTMLElement | null) => privateDrawAware && element?.matches(".private-draw-content")
-        ? 10
-        : element?.matches(".opponent-player-card, .player-square") ? 0 : 2;
-      const overlapsObstacle = (rect: DOMRect, element: HTMLElement | null, obstacleRect: DOMRect) =>
-        rectsOverlap(toCardRect(rect), obstacleRect, obstacleClearance(element));
-      const privateDrawObstacle = privateDrawAware
-        ? obstacles.find(({ element }) => element?.matches(".private-draw-content")) ?? null
-        : null;
-      const staysAbovePrivateDraw = (top: number, height: number) => !privateDrawObstacle
-        || top + height + 10 <= privateDrawObstacle.rect.top;
-      const revealedCenterX = centerCardRect.width > 0
-        ? centerCardRect.left + centerCardRect.width / 2
-        : tableRect.left + tableRect.width / 2;
-      const existingBand = publicCardAnnouncementBands.get(bandKey);
-      const existingBandRect = existingBand
-        ? new DOMRect(existingBand.left, existingBand.top, existingBand.width, copy.getBoundingClientRect().height)
-        : null;
-      const existingBandOverlapsReveal = phase === "reveal" && existingBandRect && centerCardRect.height > 0
-        && rectsOverlap(toCardRect(existingBandRect), centerCardRect, gap);
-      const existingBandOverlapsObstacle = existingBandRect && obstacles.some(({ element, rect }) =>
-        element !== anchor && overlapsObstacle(existingBandRect, element, rect));
-      const existingBandFitsCurrentStage = existingBand
-        && !existingBandOverlapsReveal
-        && !existingBandOverlapsObstacle
-        && Math.abs(existingBand.centerX - revealedCenterX) <= 12
-        && (!stableHarvestAnchor || Math.abs(existingBand.top + copy.getBoundingClientRect().height + gap - centerCardRect.top) <= 16)
-        && existingBand.top >= safeTop
-        && existingBand.top + copy.getBoundingClientRect().height <= safeBottom;
-      const reusableBand = existingBandFitsCurrentStage ? existingBand : null;
-      if (existingBandOverlapsReveal) publicCardAnnouncementBands.delete(bandKey);
-      const canonicalCenterX = reusableBand?.centerX ?? revealedCenterX;
-      const widths = [...new Set([reusableBand?.width, maxWidth, 500, 480, 456, 440, 420, 400, 380, 360, 340, 320, 300, 280, 260, 240, 224, 208, 200, 192, 184, 176, 168, 160]
-        .filter((width): width is number => typeof width === "number")
-        .map((width) => Math.min(width, maxWidth)))]
-        .filter((width) => width > 0)
-        .sort((left, right) => right - left);
-      if (reusableBand) {
-        const reusableWidth = widths.indexOf(Math.min(reusableBand.width, maxWidth));
-        if (reusableWidth > 0) widths.unshift(widths.splice(reusableWidth, 1)[0]);
-      }
-      const textElement = copy.querySelector<HTMLElement>("b");
-      const announcementOptions = [
-        { message, compact: false },
-        ...(compactMessage && compactMessage !== message ? [{ message: compactMessage, compact: true }] : []),
-      ];
-      if (compactMessage && compactMessage !== message && textElement) {
-        copy.style.width = `${maxWidth}px`;
-        textElement.textContent = message;
-        const fullMessageRange = document.createRange();
-        fullMessageRange.selectNodeContents(textElement);
-        if (fullMessageRange.getClientRects().length > 2) {
-          const compactIndex = announcementOptions.findIndex((option) => option.compact);
-          if (compactIndex > 0) announcementOptions.unshift(announcementOptions.splice(compactIndex, 1)[0]);
-        }
-      }
-      const textLines = () => {
-        if (!textElement) return 0;
-        const range = document.createRange();
-        range.selectNodeContents(textElement);
-        return range.getClientRects().length;
-      };
-      let selected: { left: number; top: number; width: number; height: number; lines: number; message: string; compact: boolean } | null = null;
-      let verticalMode: "above" | "below" = reusableBand?.verticalMode ?? preferredVerticalMode ?? "above";
-      const topOffsets = [0, -4, 4, -8, 8, -12, 12, -16, 16];
-      for (const option of announcementOptions) {
-        if (textElement) textElement.textContent = option.message;
-        for (const width of widths) {
-          copy.style.width = `${width}px`;
-          const height = copy.getBoundingClientRect().height;
-          const baseTop = reusableBand?.top ?? (verticalMode === "below"
-            ? centerCardRect.top + centerCardRect.height + gap
-            : centerCardRect.top - height - gap);
-          const centeredLeft = canonicalCenterX - width / 2;
-          if (centeredLeft < safeLeft || centeredLeft + width > safeRight) continue;
-          for (const offset of topOffsets) {
-            const top = baseTop + offset;
-            if (reusableBand && Math.abs(top - reusableBand.top) > 16) continue;
-            if (top < safeTop || top + height > safeBottom) continue;
-            if (!staysAbovePrivateDraw(top, height)) continue;
-            const clearsCenterCard = !isLargeRevealAnchor || (verticalMode === "below"
-              ? top >= centerCardRect.top + centerCardRect.height + gap - 0.5
-              : top + height + gap <= centerCardRect.top + 0.5);
-            if (!clearsCenterCard) continue;
-            copy.style.left = `${centeredLeft}px`;
-            copy.style.top = `${top}px`;
-            const rect = copy.getBoundingClientRect();
-            const lines = textLines();
-            if (lines > 2) continue;
-            if (obstacles.some(({ element, rect: obstacleRect }) => element !== anchor
-              && overlapsObstacle(rect, element, obstacleRect))) continue;
-            selected = { left: centeredLeft, top, width, height: rect.height, lines, message: option.message, compact: option.compact };
-            break;
-          }
-          if (selected) break;
-        }
-        if (selected) break;
-      }
-
-      if (!selected && !reusableBand && centerCardRect.height > 0) {
-        // A constrained short battlefield can place its one stable band just
-        // below the reveal card. Skip every real or projected owner-card slot.
-        const compactOption = announcementOptions.find((option) => option.compact) ?? announcementOptions[0];
-        if (compactOption) {
-          if (textElement) textElement.textContent = compactOption.message;
-          for (const width of widths) {
-            copy.style.width = `${width}px`;
-            const height = copy.getBoundingClientRect().height;
-            const left = canonicalCenterX - width / 2;
-            if (left < safeLeft || left + width > safeRight) continue;
-            const belowCandidates = [
-              centerCardRect.top + centerCardRect.height + gap,
-              ...obstacles.map(({ rect }) => rect.bottom + gap),
-            ].filter((top) => Number.isFinite(top) && top >= safeTop && staysAbovePrivateDraw(top, height))
-              .sort((first, second) => first - second);
-            for (const belowTop of belowCandidates) {
-              if (belowTop + height > safeBottom) continue;
-              const cardObstacle = new DOMRect(centerCardRect.left, centerCardRect.top, centerCardRect.width, centerCardRect.height);
-              const candidateRect = new DOMRect(left, belowTop, width, height);
-              if (rectsOverlap(candidateRect, cardObstacle, gap)) continue;
-              copy.style.left = `${left}px`;
-              copy.style.top = `${belowTop}px`;
-              const rect = copy.getBoundingClientRect();
-              const lines = textLines();
-              const hasObstacleCollision = obstacles.some(({ element, rect: obstacleRect }) => element !== anchor
-                && overlapsObstacle(rect, element, obstacleRect));
-              if (lines <= 2 && !hasObstacleCollision) {
-                selected = { left, top: belowTop, width, height: rect.height, lines, message: compactOption.message, compact: compactOption.compact };
-                verticalMode = "below";
-                break;
-              }
-            }
-            if (selected) break;
-          }
-        }
-      }
-
-      if (!selected) {
-        const preferredTop = reusableBand?.top ?? (verticalMode === "below"
-          ? centerCardRect.top + centerCardRect.height + gap
-          : centerCardRect.top - copy.getBoundingClientRect().height - gap);
-        for (const option of announcementOptions) {
-          if (textElement) textElement.textContent = option.message;
-          for (const width of widths) {
-            copy.style.width = `${width}px`;
-            const height = copy.getBoundingClientRect().height;
-            const left = canonicalCenterX - width / 2;
-            if (left < safeLeft || left + width > safeRight) continue;
-            const candidateTops = new Set<number>([
-              safeTop,
-              preferredTop,
-              safeBottom - height,
-              centerCardRect.top - height - gap,
-              centerCardRect.top + centerCardRect.height + gap,
-            ]);
-            for (let top = safeTop; top + height <= safeBottom; top += 2) candidateTops.add(top);
-            for (const { element, rect } of obstacles) {
-              const clearance = obstacleClearance(element);
-              candidateTops.add(rect.top - height - clearance);
-              candidateTops.add(rect.bottom + clearance);
-            }
-            const orderedTops = [...candidateTops]
-              .filter((top) => Number.isFinite(top) && top >= safeTop && top + height <= safeBottom && staysAbovePrivateDraw(top, height))
-              .sort((first, second) => Math.abs(first - preferredTop) - Math.abs(second - preferredTop));
-            for (const top of orderedTops) {
-              if (reusableBand && Math.abs(top - reusableBand.top) > 16) continue;
-              copy.style.left = `${left}px`;
-              copy.style.top = `${top}px`;
-              const rect = copy.getBoundingClientRect();
-              const lines = textLines();
-              const centerCardOverlap = centerCardRect.height > 0
-                && rectsOverlap(toCardRect(rect), centerCardRect, gap);
-              const hasObstacleCollision = obstacles.some(({ element, rect: obstacleRect }) =>
-                overlapsObstacle(rect, element, obstacleRect));
-              if (lines <= 2 && !centerCardOverlap && !hasObstacleCollision) {
-                selected = { left, top, width, height: rect.height, lines, message: option.message, compact: option.compact };
-                verticalMode = top + height + gap <= centerCardRect.top ? "above" : "below";
-                break;
-              }
-            }
-            if (selected) break;
-          }
-          if (selected) break;
-        }
-      }
-
-      if (!selected) {
-        copy.style.visibility = "hidden";
-        copy.dataset.publicCardAnnouncementFallback = "true";
-        return;
-      }
-      if (stableHarvestAnchor) {
-        const parkedMiniOverlaps = [...display.querySelectorAll<HTMLElement>("[data-public-card-harvest-history-parked='true']")]
-          .filter((mini) => {
-            const style = window.getComputedStyle(mini);
-            const rect = mini.getBoundingClientRect();
-            return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0
-              && rectsOverlap(selected!, rect, 0);
-          });
-        if (parkedMiniOverlaps.length) copy.dataset.publicCardAnnouncementHarvestMiniOverlapCount = `${parkedMiniOverlaps.length}`;
-        else delete copy.dataset.publicCardAnnouncementHarvestMiniOverlapCount;
-      }
-      delete copy.dataset.publicCardAnnouncementFallback;
-      rememberPublicCardAnnouncementBand(bandKey, {
-        left: selected.left,
-        top: selected.top,
-        width: selected.width,
-        centerX: selected.left + selected.width / 2,
-        centerCardRect,
-        verticalMode,
-      });
-      if (displayedMessage !== selected.message) setDisplayedMessage(selected.message);
-      if (selected.compact) copy.dataset.publicCardAnnouncementCompact = "true";
-      else delete copy.dataset.publicCardAnnouncementCompact;
-      copy.dataset.publicCardAnnouncementWidth = `${Math.round(selected.width)}`;
-      copy.dataset.publicCardAnnouncementLines = `${selected.lines}`;
-      copy.dataset.publicCardAnnouncementPositioned = "true";
-      copy.dataset.publicCardAnnouncementPlacement = verticalMode === "above" ? "center-band-above" : "center-band-below";
-      copy.style.visibility = "visible";
-    };
-    const schedule = () => {
-      window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(place);
-    };
-    const anchor = getAnchor();
-    anchorObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(schedule);
-    if (anchor) anchorObserver?.observe(anchor, { attributes: true, attributeFilter: ["style", "data-harvest-root-parked"] });
-    const harvestStage = display.closest<HTMLElement>(".play-table")?.querySelector<HTMLElement>(".harvest-choice-stage");
-    if (harvestStage) anchorObserver?.observe(harvestStage, { attributes: true, attributeFilter: ["style"], childList: stableHarvestAnchor, subtree: stableHarvestAnchor });
-    anchorObserver?.observe(display, { attributes: true, attributeFilter: ["data-public-card-layout-pending"] });
-    const onResize = schedule;
-    place();
-    window.addEventListener("resize", onResize);
-    const viewport = window.visualViewport;
-    viewport?.addEventListener("resize", onResize);
-    viewport?.addEventListener("scroll", onResize);
-    resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onResize);
-    const table = display.closest<HTMLElement>(".play-table");
-    const playerBoard = document.querySelector<HTMLElement>(".player-board");
-    if (table) resizeObserver?.observe(table);
-    if (playerBoard) resizeObserver?.observe(playerBoard);
-    for (const element of document.querySelectorAll<HTMLElement>(protectedSelectors)) resizeObserver?.observe(element);
-    if (stableHarvestAnchor) {
-      const harvestPool = table?.querySelector<HTMLElement>(".harvest-choice-panel");
-      if (harvestPool) resizeObserver?.observe(harvestPool);
-    }
-    if (privateDrawAware && typeof MutationObserver !== "undefined") {
-      mutationObserver = new MutationObserver((records) => {
-        const affectsPrivateDraw = records.some((record) => {
-          const target = record.target instanceof Element ? record.target : record.target.parentElement;
-          if (target?.closest(".public-skill-event-announcement")) return false;
-          if (target?.closest(".private-draw-content")) return true;
-          return [...record.addedNodes, ...record.removedNodes].some((node) => node instanceof Element
-            && (node.matches(".private-draw-content") || Boolean(node.querySelector(".private-draw-content"))));
-        });
-        if (!affectsPrivateDraw) return;
-        for (const element of document.querySelectorAll<HTMLElement>(".private-draw-content")) resizeObserver?.observe(element);
-        schedule();
-      });
-      // Observe only actual private-draw changes; rewriting this live region's
-      // own text must not schedule another placement pass.
-      mutationObserver.observe(display.closest<HTMLElement>(".game-shell") ?? document.body, { childList: true, subtree: true });
-    }
-
-    return () => {
-      window.removeEventListener("resize", onResize);
-      viewport?.removeEventListener("resize", onResize);
-      viewport?.removeEventListener("scroll", onResize);
-      resizeObserver?.disconnect();
-      mutationObserver?.disconnect();
-      anchorObserver?.disconnect();
-      window.cancelAnimationFrame(frame);
-    };
-  }, [anchorEventId, compactMessage, displayedMessage, eventId, heading, ignoreJourneyLayoutPending, message, negationWaiting, phase, placementKey, preferredVerticalMode, privateDrawAware, stableCenterAnchor, stableFallbackCardRect, stableHarvestAnchor, viewerLayoutKey]);
-
-  return <div
-    ref={copyRef}
-    className={`public-card-display-copy public-card-display-journey-copy${negationWaiting ? " is-negation-waiting" : ""}${heading ? " public-event-announcement-copy" : ""}`}
-    role="status"
-    aria-live="polite"
-    aria-atomic="true"
-    data-public-card-announcement="true"
-    data-public-card-announcement-key={eventId}
-    data-public-card-announcement-event-id={eventId}
-    data-public-card-copy-anchor-event-id={anchorEventId === null ? undefined : anchorEventId ?? eventId}
-    data-public-card-phase-notice={phaseNotice}
-    data-public-card-result={outcome}
-    style={{ top: 0, left: 0, visibility: "hidden" }}
-  >
-    {heading && <span className="public-event-announcement-heading">{heading}</span>}
-    <b aria-label={message}>{displayedMessage}</b>
-  </div>;
-}
 
 export function PublicSkillEventAnnouncementLayer({
   announcement,
@@ -1848,12 +1947,25 @@ export function PublicSkillEventAnnouncementLayer({
   >
     <PublicCardAnnouncement
       eventId={announcement.eventId}
+      h4Owner="PublicSkillEventAnnouncementLayer"
+      h4PublicSequence={announcement.publicSequence}
       anchorEventId={null}
+      eventCopyKey={buildPublicAnnouncementEventCopyKey({
+        roomCode,
+        rootEventId: announcement.rootEventId,
+        checkpointEventId: announcement.eventId,
+        proofEventId: announcement.proofEventId,
+        actorId: announcement.sourceId,
+        actionClass: `skill:${announcement.kind}`,
+      })}
+      geometryKey={publicAnnouncementGeometryKey(roomCode, viewerId)}
+      copyLifecycleStage={announcement.exiting ? "READING" : "ACTIVE"}
       placementKey={`${roomCode}:public-skill-event-band`}
       viewerLayoutKey={viewerId}
       phase="static"
       heading={announcement.heading}
       message={announcement.message}
+      segments={announcement.segments}
       fallbackCardRect={null}
       stableCenterAnchor
       privateDrawAware
@@ -1861,2340 +1973,101 @@ export function PublicSkillEventAnnouncementLayer({
   </section>;
 }
 
-function AttackDodgeCardJourney({
-  action,
-  enabled,
-  sourceName,
-  targetName,
-  compactPlayerNamesById,
+/** H4 for a proven outcome whose originating physical-card journey has ended. */
+export function PublicInteractionAnnouncementLayer({
+  narration,
   roomCode,
   viewerId,
-  resultReadRemainingMs,
-  onInspectCard,
-  onJourneyEventParked,
+  anchorEventId = null,
+  protectFirstParkedMiniature = false,
+  keepCenterAnchorClear = false,
+  preferredVerticalMode,
 }: {
-  action: PublicCardDisplayAction;
-  enabled: boolean;
-  sourceName: string | null;
-  targetName: string | null;
-  compactPlayerNamesById: CompactPublicPlayerNames;
+  narration: PublicInteractionNarration;
   roomCode: string;
   viewerId: string;
-  resultReadRemainingMs: number | null;
-  onInspectCard?: (card: Card, trigger: HTMLButtonElement) => void;
-  onJourneyEventParked?: (eventId: string) => void;
+  anchorEventId?: string | null;
+  protectFirstParkedMiniature?: boolean;
+  keepCenterAnchorClear?: boolean;
+  preferredVerticalMode?: "above" | "below";
 }) {
-  const scopeKey = action.motion?.scopeKey ?? action.rootEventId;
-  const [journey, setJourney] = useState<JourneyState>({ scopeKey: "", viewerId: "", cards: [], center: null, suppressTransitions: false, layoutPending: false });
-  const journeyRef = useRef(journey);
-  const actionRef = useRef(action);
-  const sourceNameRef = useRef(sourceName);
-  const mountedRef = useRef(false);
-  const enabledRef = useRef(enabled);
-  const documentVisibleRef = useRef(true);
-  const parkedNotifiedEventIdsRef = useRef(new Set<string>());
-  const traceSignaturesRef = useRef(new Map<string, string>());
-  const [documentVisible, setDocumentVisible] = useState(() => typeof document === "undefined" || document.visibilityState === "visible");
-  const hasAttackDodgeMotion = action.motion?.type === "attack-dodge";
-  const attackDodgeMotion = action.motion?.type === "attack-dodge" ? action.motion : null;
-  const eventSignature = `${action.rootEventId}|${action.response?.eventId ?? ""}|${action.deflection?.eventId ?? ""}|${attackDodgeMotion?.rootFresh ? "new-root" : "parked-root"}|${attackDodgeMotion?.responseFresh ? "new-response" : "parked-response"}|${attackDodgeMotion?.deflectionFresh ? "new-deflection" : "parked-deflection"}`;
-  const latestResponse = action.response ?? null;
-  const latestDeflection = action.deflection ?? null;
-  const activeJourneyCard = journey.cards.find((card) => card.phase === "reveal")
-    ?? [...journey.cards].reverse().find((card) => card.phase === "move")
-    ?? [...journey.cards].reverse().find((card) => card.phase !== "queued")
-    ?? null;
-  const activeCard = activeJourneyCard?.cardFace ?? latestResponse?.cardFace ?? latestDeflection?.cardFace ?? action.cardFace ?? null;
-  const activeEventId = activeJourneyCard?.eventId ?? latestResponse?.eventId ?? latestDeflection?.eventId ?? action.rootEventId;
-  const activeActorId = activeJourneyCard?.actorId ?? latestResponse?.actorId ?? latestDeflection?.actorId ?? action.sourceId;
-  const activeNotice = activeJourneyCard?.ariaLabel ?? latestResponse?.ariaLabel ?? latestDeflection?.publicNotice ?? action.publicNotice ?? action.ariaLabel;
-  const activePhase = activeJourneyCard?.phase ?? null;
-  const activeActorName = activeJourneyCard?.actorName ?? latestResponse?.actorName ?? latestDeflection?.actorName ?? sourceName;
-  const activeRevealStartedAtMs = activeJourneyCard?.revealStartedAtMs ?? null;
-  const activeRevealRemainingMs = activeJourneyCard?.revealRemainingMs ?? STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS;
-  const announcementCopy = publicCardAnnouncementCopy(action, activeNotice, activeActorName, activeActorId, sourceName, targetName, compactPlayerNamesById);
-  const announcement = withPublicCardPhaseNotice(announcementCopy.message, action.settlement ? undefined : action.phaseNotice);
-  const compactAnnouncement = announcementCopy.compactMessage || (!action.settlement && action.phaseNotice?.includes("NEGATION"))
-    ? withPublicCardPhaseNotice(announcementCopy.compactMessage ?? announcementCopy.message, action.settlement ? undefined : action.phaseNotice, true)
-    : undefined;
-
-  useLayoutEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-
-  useLayoutEffect(() => {
-    actionRef.current = action;
-    sourceNameRef.current = sourceName;
-  }, [action, sourceName]);
-
-  useLayoutEffect(() => {
-    journeyRef.current = journey;
-  }, [journey]);
-
-  useLayoutEffect(() => {
-    enabledRef.current = enabled;
-    documentVisibleRef.current = documentVisible;
-  }, [enabled, documentVisible]);
-
+  const [expiredEventId, setExpiredEventId] = useState<string | null>(null);
   useEffect(() => {
-    const updateVisibility = () => setDocumentVisible(document.visibilityState === "visible");
-    document.addEventListener("visibilitychange", updateVisibility);
-    updateVisibility();
-    return () => document.removeEventListener("visibilitychange", updateVisibility);
-  }, []);
-
-  useLayoutEffect(() => {
-    const currentAction = actionRef.current;
-    const currentSourceName = sourceNameRef.current;
-    const motion = currentAction.motion?.type === "attack-dodge" ? currentAction.motion : null;
-    if (!enabled || !motion) return;
-    const center = battlefieldCenterCard(REVEAL_CARD, { reservePlayerIds: [currentAction.sourceId, currentAction.targetId].filter((id): id is string => Boolean(id)) });
-    const previousState = journeyRef.current;
-    const sameInteraction = previousState.scopeKey === scopeKey;
-    const viewerChanged = sameInteraction && previousState.viewerId !== viewerId;
-    const previous = sameInteraction ? previousState.cards : [];
-    const root = currentAction.cardFace && currentSourceName ? [{
-      eventId: currentAction.rootEventId,
-      actorId: currentAction.sourceId,
-      actorName: currentSourceName,
-      cardFace: currentAction.cardFace,
-      ariaLabel: currentAction.ariaLabel,
-      semanticLabel: undefined,
-      role: "root" as const,
-      reveal: motion.rootFresh,
-    }] : [];
-    const response = currentAction.response?.cardFace ? [{
-      eventId: currentAction.response.eventId,
-      actorId: currentAction.response.actorId,
-      actorName: currentAction.response.actorName,
-      cardFace: currentAction.response.cardFace,
-      ariaLabel: currentAction.response.ariaLabel,
-      semanticLabel: currentAction.response.semanticLabel,
-      role: "response" as const,
-      reveal: motion.responseFresh,
-    }] : [];
-    const deflection = currentAction.deflection ? [{
-      eventId: currentAction.deflection.eventId,
-      actorId: currentAction.deflection.actorId,
-      actorName: currentAction.deflection.actorName,
-      cardFace: currentAction.deflection.cardFace,
-      ariaLabel: currentAction.deflection.ariaLabel,
-      semanticLabel: "DEFLECTION",
-      role: "deflection" as const,
-      reveal: motion.deflectionFresh,
-    }] : [];
-    const incoming = [...root, ...response, ...deflection];
-    const priorEventIds = new Set(previous.map((card) => card.eventId));
-    const newCommittedResponses = incoming.filter((candidate) => candidate.role !== "root"
-      && candidate.reveal && !priorEventIds.has(candidate.eventId));
-    const latestNewResponseEventId = newCommittedResponses.at(-1)?.eventId ?? null;
-    const newestFreshEventId = [...incoming].reverse().find((candidate) => candidate.reveal)?.eventId ?? null;
-    const nextCards = incoming.map((candidate) => {
-      const prior = previous.find((card) => card.eventId === candidate.eventId);
-      const target = actorParkedCard(candidate.actorId);
-      const parkedTarget = target ?? center;
-      if (prior) {
-        if (viewerChanged) {
-          const phase = prior.phase === "move" ? "parked" as const : prior.phase;
-          return {
-            ...prior,
-            actorId: candidate.actorId,
-            actorName: candidate.actorName,
-            cardFace: candidate.cardFace,
-            ariaLabel: candidate.ariaLabel,
-            semanticLabel: candidate.semanticLabel,
-            phase,
-            target: parkedTarget,
-            rect: phase === "parked" ? parkedTarget : phase === "reveal" ? center : prior.rect,
-            moveStartedAtMs: null,
-            layoutChangeReason: "viewer-switch",
-          };
-        }
-        if (latestNewResponseEventId && prior.eventId !== latestNewResponseEventId && prior.phase === "reveal") {
-          const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-          const elapsed = prior.revealStartedAtMs == null ? 0 : Math.max(0, performance.now() - prior.revealStartedAtMs);
-          rememberAttackDodgeJourneyLifecycle(
-            attackDodgeJourneyLifecycleKey(roomCode, currentAction.rootEventId, scopeKey, prior.eventId),
-            {
-              phase: reducedMotion ? "parked" : "move",
-              revealStartedAtMs: null,
-              revealStartedAtIso: prior.revealStartedAtIso ?? null,
-              revealElapsedMs: (prior.revealElapsedMs ?? 0) + elapsed,
-              revealRemainingMs: 0,
-            },
-          );
-          return {
-            ...prior,
-            actorId: candidate.actorId,
-            actorName: candidate.actorName,
-            cardFace: candidate.cardFace,
-            ariaLabel: candidate.ariaLabel,
-            semanticLabel: candidate.semanticLabel,
-            phase: reducedMotion ? "parked" as const : "move" as const,
-            target: parkedTarget,
-            rect: parkedTarget,
-            revealStartedAtMs: null,
-            revealElapsedMs: (prior.revealElapsedMs ?? 0) + elapsed,
-            revealRemainingMs: 0,
-            moveStartedAtMs: reducedMotion ? null : performance.now(),
-            layoutChangeReason: "interrupted-by-new-committed-response",
-          };
-        }
-        return {
-          ...prior,
-          actorId: candidate.actorId,
-          actorName: candidate.actorName,
-          cardFace: candidate.cardFace,
-          ariaLabel: candidate.ariaLabel,
-          semanticLabel: candidate.semanticLabel,
-          target: parkedTarget,
-          rect: prior.phase === "parked" ? parkedTarget : prior.phase === "reveal" ? center : prior.rect,
-        };
-      }
-      const showCenterReveal = candidate.reveal && Boolean(target);
-      const lifecycleKey = attackDodgeJourneyLifecycleKey(roomCode, currentAction.rootEventId, scopeKey, candidate.eventId);
-      const retained = showCenterReveal ? attackDodgeJourneyLifecycles.get(lifecycleKey) : undefined;
-      const retainedReveal = retained?.phase === "reveal";
-      const selectedForCenter = newestFreshEventId === candidate.eventId;
-      const phase: JourneyCard["phase"] = retainedReveal
-        ? selectedForCenter || !latestNewResponseEventId ? "reveal" : "parked"
-        : retained?.phase === "parked" || retained?.phase === "move"
-          ? "parked"
-          : showCenterReveal && selectedForCenter ? "reveal" : "parked";
-      if (retained?.phase === "move") {
-        rememberAttackDodgeJourneyLifecycle(lifecycleKey, { ...retained, phase: "parked", revealStartedAtMs: null, revealRemainingMs: 0 });
-      }
-      const next: JourneyCard = {
-        eventId: candidate.eventId,
-        actorId: candidate.actorId,
-        actorName: candidate.actorName,
-        cardFace: candidate.cardFace,
-        ariaLabel: candidate.ariaLabel,
-        semanticLabel: candidate.semanticLabel,
-        role: candidate.role,
-        phase,
-        rect: phase === "reveal" ? center : parkedTarget,
-        target: parkedTarget,
-        revealStartedAtMs: retainedReveal ? retained.revealStartedAtMs : retained?.revealStartedAtMs ?? null,
-        revealStartedAtIso: retained?.revealStartedAtIso ?? null,
-        revealElapsedMs: retained?.revealElapsedMs ?? 0,
-        revealRemainingMs: retained?.revealRemainingMs ?? STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS,
-        moveStartedAtMs: null,
-        layoutChangeReason: phase === "reveal"
-          ? "public-event-committed"
-          : latestNewResponseEventId && candidate.role !== "root"
-            ? "superseded-by-newer-committed-response"
-            : retained ? "public-event-restored" : "historical-card-restored",
-      };
-      return next;
-    });
-    const presentEventIds = new Set(nextCards.map((card) => card.eventId));
-    for (const previouslyProvenCard of previous) {
-      if (presentEventIds.has(previouslyProvenCard.eventId)) continue;
-      const target = actorParkedCard(previouslyProvenCard.actorId) ?? previouslyProvenCard.target;
-      if (latestNewResponseEventId && previouslyProvenCard.phase === "reveal") {
-        const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        const elapsed = previouslyProvenCard.revealStartedAtMs == null ? 0 : Math.max(0, performance.now() - previouslyProvenCard.revealStartedAtMs);
-        rememberAttackDodgeJourneyLifecycle(
-          attackDodgeJourneyLifecycleKey(roomCode, currentAction.rootEventId, scopeKey, previouslyProvenCard.eventId),
-          {
-            phase: reducedMotion ? "parked" : "move",
-            revealStartedAtMs: null,
-            revealStartedAtIso: previouslyProvenCard.revealStartedAtIso ?? null,
-            revealElapsedMs: (previouslyProvenCard.revealElapsedMs ?? 0) + elapsed,
-            revealRemainingMs: 0,
-          },
-        );
-        nextCards.push({
-          ...previouslyProvenCard,
-          phase: reducedMotion ? "parked" : "move",
-          target,
-          rect: target,
-          revealStartedAtMs: null,
-          revealElapsedMs: (previouslyProvenCard.revealElapsedMs ?? 0) + elapsed,
-          revealRemainingMs: 0,
-          moveStartedAtMs: reducedMotion ? null : performance.now(),
-          layoutChangeReason: "interrupted-by-new-committed-response",
-        });
-      } else {
-        nextCards.push({
-          ...previouslyProvenCard,
-          target,
-          rect: previouslyProvenCard.phase === "parked" ? target : previouslyProvenCard.rect,
-        });
-      }
-    }
-    const roleOrder: Record<JourneyCard["role"], number> = { root: 0, response: 1, deflection: 2 };
-    nextCards.sort((left, right) => roleOrder[left.role] - roleOrder[right.role]);
-    const layoutPending = nextCards.some((card) => !actorParkedCard(card.actorId));
-    const nextState: JourneyState = {
-      scopeKey,
-      viewerId,
-      cards: nextCards,
-      center,
-      suppressTransitions: viewerChanged || previousState.suppressTransitions || previousState.layoutPending || layoutPending,
-      layoutPending,
-    };
-    journeyRef.current = nextState;
-    setJourney(nextState);
-  }, [enabled, scopeKey, eventSignature, viewerId]);
-
-  useEffect(() => {
-    if (!enabled || !documentVisible || journey.scopeKey !== scopeKey
-      || !activeJourneyCard || activePhase !== "reveal" || activeRevealStartedAtMs !== null) return;
-    let firstFrame = 0;
-    let secondFrame = 0;
-    const tryMarkFirstPaint = () => {
-      if (!enabledRef.current || !documentVisibleRef.current || document.visibilityState !== "visible") return;
-      if (!hasPaintedLargePublicCard(activeJourneyCard.eventId, REVEAL_CARD)) {
-        firstFrame = window.requestAnimationFrame(tryMarkFirstPaint);
-        return;
-      }
-      const startedAtMs = performance.now();
-      const startedAtIso = new Date().toISOString();
-      rememberAttackDodgeJourneyLifecycle(
-        attackDodgeJourneyLifecycleKey(roomCode, action.rootEventId, scopeKey, activeJourneyCard.eventId),
-        {
-          phase: "reveal",
-          revealStartedAtMs: startedAtMs,
-          revealStartedAtIso: activeJourneyCard.revealStartedAtIso ?? startedAtIso,
-          revealElapsedMs: activeJourneyCard.revealElapsedMs ?? 0,
-          revealRemainingMs: activeJourneyCard.revealRemainingMs ?? STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS,
-        },
-      );
-      setJourney((current) => {
-        const card = current.cards.find((candidate) => candidate.eventId === activeJourneyCard.eventId);
-        if (current.scopeKey !== scopeKey || !card || card.phase !== "reveal" || card.revealStartedAtMs != null) return current;
-        const next = {
-          ...current,
-          cards: current.cards.map((candidate) => candidate.eventId === card.eventId
-            ? { ...candidate, revealStartedAtMs: startedAtMs, revealStartedAtIso: candidate.revealStartedAtIso ?? startedAtIso, layoutChangeReason: "centre-card-presented" }
-            : candidate),
-        };
-        journeyRef.current = next;
-        return next;
-      });
-    };
-    firstFrame = window.requestAnimationFrame(() => {
-      secondFrame = window.requestAnimationFrame(tryMarkFirstPaint);
-    });
-    return () => {
-      window.cancelAnimationFrame(firstFrame);
-      window.cancelAnimationFrame(secondFrame);
-    };
-  }, [enabled, documentVisible, journey.scopeKey, scopeKey, activeJourneyCard?.eventId, activePhase, activeRevealStartedAtMs]);
-
-  useEffect(() => {
-    if (!enabled || !documentVisible || journey.scopeKey !== scopeKey || !activeJourneyCard || !activePhase) return;
-    const eventId = activeJourneyCard.eventId;
-    if (activePhase === "reveal" && activeRevealStartedAtMs === null) return;
-    const startedAtMs = activePhase === "reveal" ? activeRevealStartedAtMs : null;
-    const delay = activePhase === "reveal"
-      ? Math.max(0, activeRevealRemainingMs - (performance.now() - (startedAtMs ?? performance.now())))
-      : MOVE_DURATION_MS;
-    const timer = window.setTimeout(() => {
-      const current = journeyRef.current;
-      const currentCard = current.cards.find((candidate) => candidate.eventId === eventId);
-      if (current.scopeKey !== scopeKey || !currentCard || currentCard.phase !== activePhase) return;
-      let cards = current.cards.map((candidate) => {
-        if (candidate.eventId !== eventId) return candidate;
-        if (activePhase === "reveal") {
-          const visibleSegmentMs = Math.max(0, performance.now() - (startedAtMs ?? performance.now()));
-          const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-          const shouldMove = !reducedMotion && !current.layoutPending;
-          const transitioned: JourneyCard = {
-            ...candidate,
-            phase: shouldMove ? "move" as const : "parked" as const,
-            rect: candidate.target,
-            revealStartedAtMs: null,
-            revealElapsedMs: Math.max(STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS, (candidate.revealElapsedMs ?? 0) + visibleSegmentMs),
-            revealRemainingMs: 0,
-            moveStartedAtMs: shouldMove ? performance.now() : null,
-            layoutChangeReason: shouldMove ? "four-second-reveal-complete" : current.layoutPending
-              ? "reveal-complete-awaiting-seat-anchor" : "four-second-reveal-complete-reduced-motion",
-          };
-          rememberAttackDodgeJourneyLifecycle(attackDodgeJourneyLifecycleKey(roomCode, actionRef.current.rootEventId, scopeKey, eventId), {
-            phase: transitioned.phase,
-            revealStartedAtMs: null,
-            revealStartedAtIso: transitioned.revealStartedAtIso ?? null,
-            revealElapsedMs: transitioned.revealElapsedMs ?? STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS,
-            revealRemainingMs: 0,
-          });
-          return transitioned;
-        }
-        const parked: JourneyCard = { ...candidate, phase: "parked", rect: candidate.target, moveStartedAtMs: null, layoutChangeReason: "380ms-seat-parking-complete" };
-        rememberAttackDodgeJourneyLifecycle(attackDodgeJourneyLifecycleKey(roomCode, actionRef.current.rootEventId, scopeKey, eventId), {
-          phase: "parked",
-          revealStartedAtMs: null,
-          revealStartedAtIso: parked.revealStartedAtIso ?? null,
-          revealElapsedMs: parked.revealElapsedMs ?? STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS,
-          revealRemainingMs: 0,
-        });
-        return parked;
-      });
-      if (activePhase === "move" || cards.every((card) => card.phase !== "reveal" && card.phase !== "move")) {
-        cards = withFirstQueuedAttackDodgeReveal(cards, current.center ?? battlefieldCenterCard());
-      }
-      const next = { ...current, cards };
-      journeyRef.current = next;
-      setJourney(next);
-    }, delay);
-    return () => {
-      window.clearTimeout(timer);
-      const shouldPause = !enabledRef.current || !documentVisibleRef.current || !mountedRef.current;
-      if (!shouldPause) return;
-      const current = journeyRef.current;
-      const currentCard = current.cards.find((candidate) => candidate.eventId === eventId);
-      if (current.scopeKey !== scopeKey || !currentCard) return;
-      if (activePhase === "move" && currentCard.phase === "move") {
-        const parked = { ...currentCard, phase: "parked" as const, rect: currentCard.target };
-        rememberAttackDodgeJourneyLifecycle(attackDodgeJourneyLifecycleKey(roomCode, actionRef.current.rootEventId, scopeKey, eventId), {
-          phase: "parked",
-          revealStartedAtMs: null,
-          revealStartedAtIso: parked.revealStartedAtIso ?? null,
-          revealElapsedMs: parked.revealElapsedMs ?? STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS,
-          revealRemainingMs: 0,
-        });
-        if (!mountedRef.current) return;
-        const next = { ...current, cards: current.cards.map((card) => card.eventId === eventId ? parked : card) };
-        journeyRef.current = next;
-        setJourney(next);
-        return;
-      }
-      if (activePhase !== "reveal" || startedAtMs === null || currentCard.phase !== "reveal"
-        || currentCard.revealStartedAtMs !== startedAtMs) return;
-      const visibleSegmentMs = Math.max(0, performance.now() - startedAtMs);
-      const nextCard = {
-        ...currentCard,
-        revealStartedAtMs: null,
-        revealRemainingMs: Math.max(0, (currentCard.revealRemainingMs ?? STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS) - visibleSegmentMs),
-        revealElapsedMs: (currentCard.revealElapsedMs ?? 0) + visibleSegmentMs,
-      };
-      rememberAttackDodgeJourneyLifecycle(attackDodgeJourneyLifecycleKey(roomCode, actionRef.current.rootEventId, scopeKey, eventId), {
-        phase: "reveal",
-        revealStartedAtMs: null,
-        revealStartedAtIso: nextCard.revealStartedAtIso ?? null,
-        revealElapsedMs: nextCard.revealElapsedMs ?? 0,
-        revealRemainingMs: nextCard.revealRemainingMs ?? 0,
-      });
-      if (!mountedRef.current) return;
-      const next = { ...current, cards: current.cards.map((card) => card.eventId === eventId ? nextCard : card) };
-      journeyRef.current = next;
-      setJourney(next);
-    };
-  }, [enabled, documentVisible, journey.scopeKey, scopeKey, activeJourneyCard?.eventId, activePhase, activeRevealStartedAtMs, activeRevealRemainingMs]);
-
-  const movingCardSignature = journey.cards
-    .filter((card) => card.phase === "move")
-    .map((card) => `${card.eventId}:${card.moveStartedAtMs ?? ""}`)
-    .join("|");
-  useEffect(() => {
-    if (!journey.scopeKey || journey.scopeKey !== scopeKey || !movingCardSignature) return;
-    const timers = journey.cards.filter((card) => card.phase === "move").map((card) => {
-      const startedAtMs = card.moveStartedAtMs ?? performance.now();
-      const delay = Math.max(0, MOVE_DURATION_MS - Math.max(0, performance.now() - startedAtMs));
-      return window.setTimeout(() => {
-        const current = journeyRef.current;
-        const currentCard = current.cards.find((candidate) => candidate.eventId === card.eventId);
-        if (current.scopeKey !== scopeKey || !currentCard || currentCard.phase !== "move") return;
-        const parked: JourneyCard = { ...currentCard, phase: "parked", rect: currentCard.target, moveStartedAtMs: null, layoutChangeReason: "380ms-seat-parking-complete" };
-        rememberAttackDodgeJourneyLifecycle(attackDodgeJourneyLifecycleKey(roomCode, actionRef.current.rootEventId, scopeKey, card.eventId), {
-          phase: "parked",
-          revealStartedAtMs: null,
-          revealStartedAtIso: parked.revealStartedAtIso ?? null,
-          revealElapsedMs: parked.revealElapsedMs ?? STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS,
-          revealRemainingMs: 0,
-        });
-        const next = { ...current, cards: current.cards.map((candidate) => candidate.eventId === card.eventId ? parked : candidate) };
-        journeyRef.current = next;
-        setJourney(next);
-      }, delay);
-    });
-    return () => {
-      timers.forEach((timer) => window.clearTimeout(timer));
-      const shouldPark = !enabledRef.current || !documentVisibleRef.current || !mountedRef.current;
-      if (!shouldPark) return;
-      const current = journeyRef.current;
-      if (current.scopeKey !== scopeKey) return;
-      const moving = current.cards.filter((card) => card.phase === "move");
-      if (moving.length === 0) return;
-      const movedIds = new Set(moving.map((card) => card.eventId));
-      for (const card of moving) {
-        rememberAttackDodgeJourneyLifecycle(attackDodgeJourneyLifecycleKey(roomCode, actionRef.current.rootEventId, scopeKey, card.eventId), {
-          phase: "parked",
-          revealStartedAtMs: null,
-          revealStartedAtIso: card.revealStartedAtIso ?? null,
-          revealElapsedMs: card.revealElapsedMs ?? STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS,
-          revealRemainingMs: 0,
-        });
-      }
-      if (!mountedRef.current) return;
-      const next = {
-        ...current,
-        cards: current.cards.map((card) => movedIds.has(card.eventId)
-          ? { ...card, phase: "parked" as const, rect: card.target, moveStartedAtMs: null }
-          : card),
-      };
-      journeyRef.current = next;
-      setJourney(next);
-    };
-  }, [enabled, documentVisible, journey.scopeKey, movingCardSignature, roomCode, scopeKey, viewerId]);
-
-  useEffect(() => {
-    if (!enabled || journey.layoutPending || journey.scopeKey !== scopeKey) return;
-    for (const card of journey.cards) {
-      if (card.phase !== "parked" || parkedNotifiedEventIdsRef.current.has(card.eventId)) continue;
-      parkedNotifiedEventIdsRef.current.add(card.eventId);
-      onJourneyEventParked?.(card.eventId);
-    }
-  }, [enabled, journey.layoutPending, journey.scopeKey, journey.cards, scopeKey, onJourneyEventParked]);
-
-  useEffect(() => {
-    if (!enabled || journey.scopeKey !== scopeKey) return;
-    const record = () => {
-      const elements = [...document.querySelectorAll<HTMLElement>("[data-public-card-journey-event-id]")];
-      for (const card of journey.cards) {
-        if (card.phase === "queued") continue;
-        const element = elements.find((candidate) => candidate.dataset.publicCardJourneyEventId === card.eventId);
-        const bounds = element?.getBoundingClientRect();
-        const actualRect = bounds ? {
-          left: Math.round(bounds.left * 10) / 10,
-          top: Math.round(bounds.top * 10) / 10,
-          width: Math.round(bounds.width * 10) / 10,
-          height: Math.round(bounds.height * 10) / 10,
-        } : card.rect;
-        const targetRect = { ...card.target, left: Math.round(card.target.left * 10) / 10, top: Math.round(card.target.top * 10) / 10 };
-        const revealElapsedMs = card.phase === "reveal" && card.revealStartedAtMs !== null && card.revealStartedAtMs !== undefined
-          ? (card.revealElapsedMs ?? 0) + Math.max(0, performance.now() - card.revealStartedAtMs)
-          : card.revealElapsedMs ?? 0;
-        const roundedElapsedMs = Math.round(revealElapsedMs);
-        const signature = JSON.stringify([card.phase, actualRect, targetRect, viewerId, card.revealStartedAtIso, roundedElapsedMs]);
-        if (traceSignaturesRef.current.get(card.eventId) === signature) continue;
-        traceSignaturesRef.current.set(card.eventId, signature);
-        recordAttackDodgeUxTrace("public-card-journey", {
-          rendererKind: "attack-dodge-journey",
-          motionType: action.motion?.type ?? null,
-          interactionId: action.interactionId ?? null,
-          rootEventId: action.rootEventId,
-          rootFrameId: action.rootFrameId ?? null,
-          checkpointId: action.checkpointId ?? null,
-          presentationRevision: action.presentationRevision ?? null,
-          revealDurationMs: STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS,
-          moveDurationMs: MOVE_DURATION_MS,
-          eventId: card.eventId,
-          publicActorId: card.actorId,
-          publicViewerId: viewerId,
-          publicCardId: card.cardFace.id,
-          interactionTargetId: action.targetId,
-          cardKind: card.cardFace.kind,
-          visualPhase: card.phase.toUpperCase(),
-          actualCardRect: actualRect,
-          targetParkingRect: targetRect,
-          revealStartedAt: card.revealStartedAtIso ?? null,
-          revealElapsedMs: roundedElapsedMs,
-          layoutChangeReason: card.phase === "reveal"
-            ? card.layoutChangeReason ?? "full-size-centre-reveal"
-            : card.layoutChangeReason ?? (card.phase === "move" ? "four-second-reveal-complete" : "seat-parking-complete"),
-        });
-      }
-    };
-    record();
-    if (!journey.cards.some((card) => card.phase === "reveal" || card.phase === "move")) return;
-    const interval = window.setInterval(record, 500);
-    return () => window.clearInterval(interval);
-  }, [action.targetId, enabled, journey.scopeKey, journey.cards, scopeKey, viewerId]);
-
-  useLayoutEffect(() => {
-    if (!enabled || !hasAttackDodgeMotion || journey.scopeKey !== scopeKey) return;
-    let observer: ResizeObserver | null = null;
-    let reflowFrame = 0;
-    let previousLayoutSignature = "";
-    let stableLayoutFrames = 0;
-    let sampledLayoutFrames = 0;
-    const observedAnchors = new WeakSet<Element>();
-    const observePlayerAnchors = () => {
-      document.querySelectorAll<HTMLElement>("[data-player-anchor]").forEach((anchor) => {
-        if (observedAnchors.has(anchor)) return;
-        observedAnchors.add(anchor);
-        observer?.observe(anchor);
-      });
-    };
-    const reposition = () => {
-      const currentAction = actionRef.current;
-      const current = journeyRef.current;
-      const center = battlefieldCenterCard(REVEAL_CARD, { reservePlayerIds: [currentAction.sourceId, currentAction.targetId].filter((id): id is string => Boolean(id)) });
-      const next = {
-        ...current,
-        center,
-        suppressTransitions: true,
-        layoutPending: false,
-        cards: current.cards.map((card) => {
-          const target = actorParkedCard(card.actorId);
-          if (target) return {
-            ...card,
-            phase: card.phase === "move" ? "parked" as const : card.phase,
-            target,
-            rect: card.phase === "reveal" ? center : target,
-            moveStartedAtMs: null,
-            layoutChangeReason: "viewport-or-seat-anchor-reflow",
-          };
-          return {
-            ...card,
-            phase: card.phase === "move" ? "parked" as const : card.phase,
-            layoutChangeReason: "viewport-or-seat-anchor-reflow",
-          };
-        }),
-      };
-      next.layoutPending = next.cards.some((card) => !actorParkedCard(card.actorId));
-      if (journeyGeometryMatches(current, next) && !current.layoutPending && !next.layoutPending) return;
-      journeyRef.current = next;
-      setJourney(next);
-    };
-    const scheduleReposition = () => {
-      window.cancelAnimationFrame(reflowFrame);
-      const current = journeyRef.current;
-      if (current.scopeKey === scopeKey && !current.layoutPending) {
-        const pending: JourneyState = {
-          ...current,
-          suppressTransitions: true,
-          layoutPending: true,
-          cards: current.cards.map((card) => card.phase === "move"
-            ? { ...card, phase: "parked", rect: card.target, moveStartedAtMs: null, layoutChangeReason: "layout-epoch-pending" }
-            : card),
-        };
-        journeyRef.current = pending;
-        setJourney(pending);
-      }
-      previousLayoutSignature = "";
-      stableLayoutFrames = 0;
-      sampledLayoutFrames = 0;
-      const repositionAfterLayoutSettles = () => {
-        const table = document.querySelector<HTMLElement>(".play-table");
-        const anchors = [...document.querySelectorAll<HTMLElement>("[data-player-anchor]")];
-        const signature = [window.innerWidth, window.innerHeight, window.visualViewport?.width ?? 0, window.visualViewport?.height ?? 0,
-          ...(table ? [table] : []), ...anchors].flatMap((elementOrValue) => {
-          if (typeof elementOrValue === "number") return [elementOrValue];
-          const rect = elementOrValue.getBoundingClientRect();
-          return [rect.left, rect.top, rect.width, rect.height];
-        }).map((value) => Math.round(value * 2) / 2).join(":");
-        stableLayoutFrames = signature === previousLayoutSignature ? stableLayoutFrames + 1 : 0;
-        previousLayoutSignature = signature;
-        sampledLayoutFrames += 1;
-        if (stableLayoutFrames < 2 && sampledLayoutFrames < 120) {
-          reflowFrame = window.requestAnimationFrame(repositionAfterLayoutSettles);
-          return;
-        }
-        reflowFrame = 0;
-        reposition();
-      };
-      reflowFrame = window.requestAnimationFrame(repositionAfterLayoutSettles);
-    };
-    window.addEventListener("resize", scheduleReposition);
-    window.addEventListener("scroll", scheduleReposition, true);
-    const viewport = window.visualViewport;
-    viewport?.addEventListener("resize", scheduleReposition);
-    observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(scheduleReposition);
-    const shell = document.querySelector<HTMLElement>(".game-shell");
-    if (shell) observer?.observe(shell);
-    observePlayerAnchors();
-    const mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver((records) => {
-      const containsPlayerAnchor = (node: Node) => node instanceof Element
-        && (node.matches("[data-player-anchor]") || Boolean(node.querySelector("[data-player-anchor]")));
-      const anchorsChanged = records.some((record) => record.type === "attributes"
-        || [...record.addedNodes, ...record.removedNodes].some(containsPlayerAnchor));
-      if (anchorsChanged) {
-        observePlayerAnchors();
-        scheduleReposition();
-      }
-    });
-    if (shell) mutationObserver?.observe(shell, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["data-player-anchor"],
-    });
-    scheduleReposition();
-    return () => {
-      window.removeEventListener("resize", scheduleReposition);
-      window.removeEventListener("scroll", scheduleReposition, true);
-      viewport?.removeEventListener("resize", scheduleReposition);
-      observer?.disconnect();
-      mutationObserver?.disconnect();
-      window.cancelAnimationFrame(reflowFrame);
-    };
-  }, [enabled, hasAttackDodgeMotion, journey.scopeKey, scopeKey]);
-
-  useEffect(() => {
-    if (!journey.suppressTransitions || journey.layoutPending || journey.scopeKey !== scopeKey) return;
-    const frame = window.requestAnimationFrame(() => setJourney((current) => {
-      if (current.scopeKey !== scopeKey || current.layoutPending || !current.suppressTransitions) return current;
-      const next = { ...current, suppressTransitions: false };
-      journeyRef.current = next;
-      return next;
-    }));
-    return () => window.cancelAnimationFrame(frame);
-  }, [journey.layoutPending, journey.scopeKey, journey.suppressTransitions, scopeKey]);
-
-  if (!enabled || !sourceName || journey.scopeKey !== scopeKey || !journey.center) return null;
-  const cards = journey.cards;
-  return <section
-    className={`public-card-display public-card-display-journey${action.settlement?.exiting || action.publicCounterRead?.exiting ? " is-exiting" : ""}${journey.suppressTransitions ? " is-reflowing" : ""}${journey.layoutPending ? " is-layout-pending" : ""}`}
-    data-public-card-display="true"
-    data-public-card-renderer-kind="attack-dodge-journey"
-    data-public-card-ready="true"
-    data-public-card-visual-phase={activePhase?.toUpperCase() ?? undefined}
-    data-public-card-motion="attack-dodge"
-    data-public-card-viewer-id={viewerId}
-    data-public-card-layout-pending={journey.layoutPending ? "true" : "false"}
-    data-public-card-interaction-id={action.interactionId ?? undefined}
-    data-public-card-root-frame-id={action.rootFrameId ?? undefined}
-    data-public-card-checkpoint-id={action.checkpointId ?? undefined}
-    data-public-card-presentation-revision={action.presentationRevision ?? undefined}
-    data-public-card-event-id={activeEventId}
-    data-public-card-root-event-id={action.rootEventId}
-    data-public-card-id={activeCard?.id}
-    data-public-card-actor-id={activeActorId}
-    data-public-card-active-event-kind={activeJourneyCard?.role ?? (latestResponse ? "response" : latestDeflection ? "deflection" : "root")}
-    data-public-card-source-id={action.sourceId}
-    data-public-card-target-id={action.targetId ?? undefined}
-    data-public-card-settlement-event-id={action.settlement?.eventId}
-    data-public-card-settlement-outcome={action.settlement?.outcome}
-    data-public-card-deflection-event-id={latestDeflection?.eventId}
-    data-public-card-result-remaining-ms={resultReadRemainingMs ?? undefined}
-  >
-    {cards.filter((card) => card.phase !== "queued").map((card) => {
-      const isCurrent = card.eventId === activeEventId;
-      const isHistorical = Boolean(latestResponse && card.role === "root" && card.phase === "parked");
-      return <PublicJourneyCard
-        key={card.eventId}
-        card={card}
-        onInspectCard={onInspectCard}
-        size={card.rect.width < REVEAL_CARD.width ? "thumbnail" : "reveal"}
-        className={`${isCurrent ? "is-current" : ""} ${isHistorical ? "is-prior" : ""} ${card.role === "deflection" ? "is-deflection" : ""}`}
-        primary={isCurrent}
-      />;
-    })}
+    if (!narration.readDurationMs) return;
+    const eventId = narration.eventId;
+    const timer = window.setTimeout(() => setExpiredEventId(eventId), narration.readDurationMs);
+    return () => window.clearTimeout(timer);
+  }, [narration.eventId, narration.readDurationMs]);
+  if (narration.readDurationMs && expiredEventId === narration.eventId) return null;
+  return <section className="public-card-display public-card-display-journey public-interaction-event-announcement"
+    data-public-interaction-event-id={narration.eventId} data-public-event-root-id={narration.rootEventId}>
     <PublicCardAnnouncement
-      eventId={activeEventId}
-      placementKey={publicCardAnnouncementPlacementKey(action, roomCode)}
+      eventId={narration.eventId}
+      h4Owner="PublicInteractionAnnouncementLayer"
+      h4PublicSequence={narration.publicSequence}
+      anchorEventId={anchorEventId}
+      eventCopyKey={buildPublicAnnouncementEventCopyKey({
+        roomCode, rootEventId: narration.rootEventId, checkpointEventId: narration.eventId,
+        proofEventId: narration.eventId, actorId: narration.actorId ?? "public", actionClass: "interaction-outcome",
+        interactionId: narration.interactionId, rootFrameId: narration.rootFrameId,
+      })}
+      geometryKey={publicAnnouncementGeometryKey(roomCode, viewerId)}
+      copyLifecycleStage="ACTIVE"
+      placementKey={`${roomCode}:public-interaction-event-band`}
       viewerLayoutKey={viewerId}
-      phase={activeJourneyCard?.phase ?? "static"}
-      message={announcement}
-      compactMessage={compactAnnouncement}
-      fallbackCardRect={journey.center}
-      phaseNotice={action.phaseNotice}
-      outcome={action.settlement?.outcome}
-      negationWaiting={Boolean(action.phaseNotice?.includes("NEGATION"))}
+      phase={anchorEventId ? "reveal" : "static"}
+      message={narration.headline}
+      segments={narration.headlineSegments}
+      compactMessage={narration.compactHeadline}
+      accessibleLabel={narration.accessibleLabel}
+      presentationNarration={narration}
+      supportingMessage={narration.supportingMessage}
+      compactSupportingMessage={narration.compactSupportingMessage}
+      fallbackCardRect={null}
+      stableCenterAnchor={!anchorEventId}
+      keepCenterAnchorClear={keepCenterAnchorClear}
+      preferredVerticalMode={preferredVerticalMode}
+      protectFirstParkedMiniature={protectFirstParkedMiniature}
+      ignoreJourneyLayoutPending
     />
   </section>;
 }
 
-function withFirstQueuedSingleTargetReveal(cards: SingleTargetJourneyCard[], center: CardRect | null) {
-  if (!center || cards.some((card) => card.phase === "reveal" || card.phase === "move")) return cards;
-  const firstQueuedIndex = cards.findIndex((card) => card.phase === "queued");
-  if (firstQueuedIndex < 0) return cards;
-  return cards.map((card, index) => index === firstQueuedIndex
-    ? { ...card, phase: "reveal" as const, rect: center }
-    : card);
-}
-
-function singleTargetJourneyEvents(action: PublicCardDisplayAction, sourceName: string | null): JourneyCard[] {
-  const events: JourneyCard[] = [];
-  if (action.cardFace && sourceName) events.push({
-    eventId: action.rootEventId,
-    actorId: action.sourceId,
-    actorName: sourceName,
-    cardFace: action.cardFace,
-    cardFaces: [action.cardFace],
-    ariaLabel: action.ariaLabel,
-    role: "root",
-    globalOrdinal: 1,
-    phase: "parked",
-    rect: { left: 0, top: 0, ...PARKED_CARD },
-    target: { left: 0, top: 0, ...PARKED_CARD },
-  });
-  const responseByEventId = new Map<string, PublicCardDisplayResponseNode>();
-  for (const response of action.responseHistory ?? []) responseByEventId.set(response.eventId, response);
-  for (const response of action.responses ?? []) {
-    const prior = responseByEventId.get(response.eventId);
-    responseByEventId.set(response.eventId, prior
-      ? { ...response, ordinal: prior.ordinal ?? response.ordinal }
-      : response);
-  }
-  for (const response of responseByEventId.values()) {
-    const cardFaces = response.cardFaces ?? (response.cardFace ? [response.cardFace] : []);
-    if (!cardFaces.length || !Number.isInteger(response.ordinal) || !response.ordinal || response.ordinal < 1) continue;
-    events.push({
-      eventId: response.eventId,
-      actorId: response.actorId,
-      actorName: response.actorName,
-      cardFace: cardFaces[0],
-      cardFaces,
-      ariaLabel: response.ariaLabel,
-      semanticLabel: response.semanticLabel,
-      role: "response",
-      globalOrdinal: response.ordinal + 1,
-      phase: "parked",
-      rect: { left: 0, top: 0, ...PARKED_CARD },
-      target: { left: 0, top: 0, ...PARKED_CARD },
-    });
-  }
-  return events.sort((left, right) => (left.globalOrdinal ?? 0) - (right.globalOrdinal ?? 0));
-}
-
-type SingleTargetJourneyMotion = Extract<PublicCardDisplayMotion, { type: "negation" | "single-target" | "group-root" | "lust-cost" }>;
-
-function singleTargetJourneyMotion(motion: PublicCardDisplayMotion | undefined): SingleTargetJourneyMotion | null {
-  return motion?.type === "negation" || motion?.type === "single-target"
-    || motion?.type === "group-root" || motion?.type === "lust-cost"
-    ? motion
-    : null;
-}
-
-function singleTargetParkingOptions(
-  action: PublicCardDisplayAction,
-  event: JourneyCard,
-  harvestPoolVisible: boolean,
-): SeatHistoryCardParkingOptions {
-  const harvest = action.cardFace?.kind === "BumperHarvest";
-  const compactHarvestMini = harvest
-    && typeof window !== "undefined" && window.matchMedia("(max-width: 520px)").matches;
-  return {
-    // All parked Harvest history (root and committed responses) uses the
-    // same footprint. The 90×135 reveal remains a separate live phase.
-    cardSize: compactHarvestMini ? HARVEST_MOBILE_RESPONSE_CARD : PARKED_CARD,
-    ...(harvest ? {
-      anchorLocalHero: true,
-      avoidAuthorSeat: event.role !== "response",
-      protectInteractionControls: true,
-      allowHarvestPoolOverlap: harvestPoolVisible,
-      allowAuthorPortraitEdgeOverlap: event.role === "response",
-      preserveAuthorControls: event.role === "response",
-      keepHarvestResponseNearAuthor: event.role === "response",
-    } : {}),
-  };
-}
-
-function preserveGroupRootJourneyEvents(
-  incoming: readonly JourneyCard[],
-  previous: readonly SingleTargetJourneyCard[],
-): JourneyCard[] {
-  const incomingIds = new Set(incoming.map((event) => event.eventId));
-  const root = incoming.filter((event) => event.role === "root");
-  const newResponses = incoming.filter((event) => event.role !== "root");
-  const retained = previous.filter((event) => !incomingIds.has(event.eventId));
-  return [...root, ...retained, ...newResponses].sort((left, right) =>
-    (left.globalOrdinal ?? 0) - (right.globalOrdinal ?? 0));
-}
-
-function SingleTargetCardJourney({
-  action,
-  enabled,
-  retainHarvestHistory = false,
-  harvestChoiceActive,
-  harvestPoolReadOnly,
-  sourceName,
-  targetName,
-  compactPlayerNamesById,
-  viewerId,
-  resultReadRemainingMs,
-  onInspectCard,
-  onJourneySettled,
-  onJourneyEventParked,
-}: {
-  action: PublicCardDisplayAction;
-  enabled: boolean;
-  retainHarvestHistory?: boolean;
-  harvestChoiceActive: boolean;
-  harvestPoolReadOnly: boolean;
-  sourceName: string | null;
-  targetName: string | null;
-  compactPlayerNamesById: CompactPublicPlayerNames;
+/** H4 for a newer, server-proven public discard that supersedes an older result. */
+export function PublicDiscardAnnouncementLayer({ announcement, roomCode, viewerId }: {
+  announcement: PublicDiscardAnnouncement;
+  roomCode: string;
   viewerId: string;
-  resultReadRemainingMs: number | null;
-  onInspectCard?: (card: Card, trigger: HTMLButtonElement) => void;
-  onJourneySettled?: (settlementEventId: string) => void;
-  onJourneyEventParked?: (eventId: string) => void;
 }) {
-  const motion = singleTargetJourneyMotion(action.motion);
-  const isBumperHarvest = action.cardFace?.kind === "BumperHarvest";
-  const harvestPoolVisible = isBumperHarvest && (harvestPoolReadOnly || harvestChoiceActive);
-  const harvestRootPoolVisible = harvestPoolReadOnly && isBumperHarvest;
-  const harvestPoolAboveRoot = harvestPoolVisible;
-  const historyOnly = Boolean(retainHarvestHistory && isBumperHarvest && !enabled);
-  const journeyEnabled = enabled || historyOnly;
-  const scopeKey = motion?.scopeKey ?? action.rootEventId;
-  const [journey, setJourney] = useState<SingleTargetJourneyState>({ scopeKey: "", viewerId: "", harvestPoolReadOnly: false, cards: [], center: null, suppressTransitions: false, layoutPending: false });
-  const journeyRef = useRef(journey);
-  const actionRef = useRef(action);
-  const sourceNameRef = useRef(sourceName);
-  const viewerIdRef = useRef(viewerId);
-  const mountedRef = useRef(false);
-  const enabledRef = useRef(enabled);
-  const documentVisibleRef = useRef(true);
-  const [documentVisible, setDocumentVisible] = useState(() => typeof document === "undefined" || document.visibilityState === "visible");
-  const notifiedSettlementEventIdRef = useRef<string | null>(null);
-  const parkedNotifiedEventIdsRef = useRef(new Set<string>());
-  const traceSignaturesRef = useRef(new Map<string, string>());
-  const parkingFailureSignaturesRef = useRef(new Map<string, string>());
-  const placementFailureReporter = useCallback((event: JourneyCard): SeatHistoryCardParkingOptions => ({
-    onPlacementFailure: isBumperHarvest && event.role === "response"
-      ? (detail: Record<string, unknown>) => {
-        const currentViewerId = viewerIdRef.current;
-        const currentAction = actionRef.current;
-        const key = `${currentViewerId}:${event.eventId}`;
-        const signature = JSON.stringify(detail);
-        if (parkingFailureSignaturesRef.current.get(key) === signature) return;
-        parkingFailureSignaturesRef.current.set(key, signature);
-        recordAttackDodgeUxTrace("harvest-response-parking-failure", {
-          interactionId: currentAction.interactionId ?? null,
-          rootEventId: currentAction.rootEventId,
-          eventId: event.eventId,
-          publicActorId: event.actorId,
-          publicViewerId: currentViewerId,
-          publicCardId: event.cardFace.id,
-          ...detail,
-        });
-      }
-      : undefined,
-  }), [isBumperHarvest]);
-  const incoming = singleTargetJourneyEvents(action, sourceName);
-  const journeyEvents = motion?.type === "group-root" && journey.scopeKey === scopeKey
-    ? preserveGroupRootJourneyEvents(incoming, journey.cards)
-    : incoming;
-  const eventSignature = journeyEvents.map((event) => `${event.eventId}:${event.actorId}:${event.cardFace.id}`).join(",");
-  const freshSignature = motion?.freshEventIds.join(",") ?? "";
-
-  useLayoutEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-  useLayoutEffect(() => {
-    actionRef.current = action;
-    sourceNameRef.current = sourceName;
-    viewerIdRef.current = viewerId;
-  }, [action, sourceName, viewerId]);
-  useLayoutEffect(() => {
-    journeyRef.current = journey;
-  }, [journey]);
-  useLayoutEffect(() => {
-    enabledRef.current = journeyEnabled;
-    documentVisibleRef.current = documentVisible;
-  }, [documentVisible, journeyEnabled]);
-  useEffect(() => {
-    const updateVisibility = () => setDocumentVisible(document.visibilityState === "visible");
-    document.addEventListener("visibilitychange", updateVisibility);
-    updateVisibility();
-    return () => document.removeEventListener("visibilitychange", updateVisibility);
-  }, []);
-
-  useLayoutEffect(() => {
-    const currentAction = actionRef.current;
-    const currentMotion = singleTargetJourneyMotion(currentAction.motion);
-    const currentSourceName = sourceNameRef.current;
-    if (!journeyEnabled || !currentMotion || !currentSourceName) return;
-    const center = currentMotion.type === "lust-cost" && currentAction.lustCostFrame
-      ? battlefieldLustCostCard()
-      : battlefieldCenterCard(REVEAL_CARD, currentMotion.type === "negation" || currentMotion.type === "group-root"
-        ? { reserveSeatHistoryDepth: 2 }
-        : { reservePlayerIds: [currentAction.sourceId, currentAction.targetId].filter((id): id is string => Boolean(id)) });
-    const previous = journeyRef.current;
-    const sameInteraction = previous.scopeKey === scopeKey;
-    const viewerChanged = sameInteraction && previous.viewerId !== viewerId;
-    const harvestLayoutChanged = sameInteraction && previous.harvestPoolReadOnly !== harvestPoolReadOnly;
-    const priorById = new Map(previous.cards.map((card) => [card.eventId, card]));
-    const fresh = new Set(currentMotion.freshEventIds);
-    const latestFreshEventId = [...journeyEvents].reverse()
-      .find((event) => fresh.has(event.eventId))?.eventId ?? null;
-    const latestFreshResponseEventId = [...journeyEvents].reverse()
-      .find((event) => event.role === "response" && fresh.has(event.eventId) && !priorById.has(event.eventId))?.eventId ?? null;
-    const occupied: CardRect[] = [];
-    const measuredRectsByActor = new Map<string, CardRect[]>();
-    const actorIndexes = new Map<string, number>();
-    const measuredTargetEventIds = new Set<string>();
-    const cards = journeyEvents.map((event) => {
-      const old = priorById.get(event.eventId);
-      const actorIndex = actorIndexes.get(event.actorId) ?? 0;
-      actorIndexes.set(event.actorId, actorIndex + 1);
-      const parkingOptions = {
-        ...singleTargetParkingOptions(currentAction, event, harvestPoolAboveRoot),
-        sameAuthorRects: measuredRectsByActor.get(event.actorId) ?? [],
-        ...placementFailureReporter(event),
-      };
-      const measuredTarget = (old && !viewerChanged && !harvestLayoutChanged && !previous.layoutPending && !parkingOptions.protectInteractionControls
-        ? old.target
-        : seatHistoryCardParking(event.actorId, actorIndex, occupied, parkingOptions)?.rect
-          ?? (!parkingOptions.protectInteractionControls ? actorParkedCard(event.actorId, actorIndex) : null));
-      const parkedSize = parkingOptions.cardSize ?? PARKED_CARD;
-      const fallbackRect = old?.target ?? center;
-      const target = measuredTarget ?? { left: fallbackRect.left, top: fallbackRect.top, ...parkedSize };
-      if (measuredTarget) {
-        parkingFailureSignaturesRef.current.delete(`${viewerIdRef.current}:${event.eventId}`);
-        measuredTargetEventIds.add(event.eventId);
-        occupied.push(measuredTarget);
-        measuredRectsByActor.set(event.actorId, [...(measuredRectsByActor.get(event.actorId) ?? []), measuredTarget]);
-      }
-      if (old && !viewerChanged) {
-        if (latestFreshResponseEventId && event.eventId !== latestFreshResponseEventId && old.phase === "reveal") {
-          const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-          return {
-            ...event,
-            ...old,
-            actorName: event.actorName,
-            cardFace: event.cardFace,
-            ariaLabel: event.ariaLabel,
-            semanticLabel: event.semanticLabel,
-            phase: reducedMotion ? "parked" : "move",
-            rect: target,
-            moveStartedAtMs: reducedMotion ? null : performance.now(),
-            revealStartedAtMs: null,
-            revealRemainingMs: 0,
-            target,
-            layoutPending: !measuredTarget,
-            layoutChangeReason: "interrupted-by-new-committed-response",
-          };
-        }
-        return {
-          ...event,
-          ...old,
-          actorName: event.actorName,
-          cardFace: event.cardFace,
-          ariaLabel: event.ariaLabel,
-          semanticLabel: event.semanticLabel,
-          rect: old.phase === "parked" ? target : old.phase === "reveal" ? center : old.rect,
-          target,
-          layoutPending: !measuredTarget,
-        };
-      }
-      if (old && viewerChanged) {
-        const phase: SingleTargetJourneyPhase = old.phase === "move" ? "parked" : old.phase;
-        return {
-          ...event,
-          ...old,
-          actorName: event.actorName,
-          cardFace: event.cardFace,
-          ariaLabel: event.ariaLabel,
-          semanticLabel: event.semanticLabel,
-          phase,
-          rect: phase === "parked" ? target : phase === "reveal" ? center : old.rect,
-          target,
-          moveStartedAtMs: null,
-          layoutPending: !measuredTarget,
-          layoutChangeReason: "viewer-switch",
-        };
-      }
-      const phase: SingleTargetJourneyPhase = !old && fresh.has(event.eventId) && event.eventId === latestFreshEventId ? "reveal" : "parked";
-      return {
-        ...event,
-        phase,
-        rect: phase === "parked" ? target : center,
-        target,
-        revealStartedAtMs: null,
-        revealStartedAtIso: null,
-        revealElapsedMs: 0,
-        revealRemainingMs: STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS,
-        moveStartedAtMs: null,
-        layoutPending: !measuredTarget,
-        layoutChangeReason: phase === "reveal"
-          ? "public-event-committed"
-          : latestFreshResponseEventId && event.eventId !== latestFreshResponseEventId
-            ? "superseded-by-newer-committed-response"
-            : "public-event-restored",
-      };
-    });
-    const layoutPending = cards.some((card) => !measuredTargetEventIds.has(card.eventId));
-    const presentedCards = historyOnly
-      ? cards.map((card) => ({
-        ...card,
-        phase: "parked" as const,
-        rect: card.target,
-        revealStartedAtMs: null,
-        revealRemainingMs: 0,
-        moveStartedAtMs: null,
-        layoutChangeReason: card.layoutPending ? "inspector-history-retained-awaiting-author-anchor" : "inspector-history-retained",
-      }))
-      : viewerChanged ? cards : withFirstQueuedSingleTargetReveal(cards, center);
-    const next: SingleTargetJourneyState = {
-      scopeKey,
-      viewerId,
-      harvestPoolReadOnly,
-      cards: presentedCards,
-      center,
-      suppressTransitions: viewerChanged || harvestLayoutChanged || previous.suppressTransitions,
-      layoutPending,
-    };
-    journeyRef.current = next;
-    setJourney(next);
-  }, [enabled, journeyEnabled, historyOnly, harvestChoiceActive, harvestPoolAboveRoot, harvestRootPoolVisible, harvestPoolReadOnly, scopeKey, eventSignature, freshSignature, viewerId, placementFailureReporter]);
-
-  useEffect(() => {
-    if (!journey.suppressTransitions || journey.scopeKey !== scopeKey) return;
-    const frame = window.requestAnimationFrame(() => setJourney((current) => {
-      if (current.scopeKey !== scopeKey || !current.suppressTransitions) return current;
-      const next = { ...current, suppressTransitions: false };
-      journeyRef.current = next;
-      return next;
-    }));
-    return () => window.cancelAnimationFrame(frame);
-  }, [journey.layoutPending, journey.scopeKey, journey.suppressTransitions, scopeKey]);
-
-  const activeCard = journey.cards.find((card) => card.phase === "reveal")
-    ?? [...journey.cards].reverse().find((card) => card.phase === "move")
-    ?? null;
-  const activeEventId = activeCard?.eventId
-    ?? [...journey.cards].reverse().find((card) => card.phase !== "queued")?.eventId
-    ?? action.rootEventId;
-  const activePhase = activeCard?.phase ?? null;
-  useEffect(() => {
-    if (!enabled || !documentVisible || journey.scopeKey !== scopeKey || !activeCard || !activePhase) return;
-    const timers = journey.cards.flatMap((card) => {
-      if (card.phase === "reveal" && card.revealStartedAtMs != null) {
-        const delay = Math.max(0, (card.revealRemainingMs ?? STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS)
-          - Math.max(0, performance.now() - card.revealStartedAtMs));
-        return [window.setTimeout(() => {
-          if (!mountedRef.current) return;
-          setJourney((current) => {
-            const currentCard = current.cards.find((candidate) => candidate.eventId === card.eventId);
-            if (current.scopeKey !== scopeKey || !currentCard || currentCard.phase !== "reveal") return current;
-            const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-            const now = performance.now();
-            const shouldMove = !reducedMotion && !currentCard.layoutPending;
-            const cards = current.cards.map((candidate) => candidate.eventId === card.eventId
-              ? {
-                ...candidate,
-                phase: shouldMove ? "move" as const : "parked" as const,
-                rect: candidate.target,
-                revealStartedAtMs: null,
-                revealElapsedMs: (candidate.revealElapsedMs ?? 0) + Math.max(0, now - (candidate.revealStartedAtMs ?? now)),
-                revealRemainingMs: 0,
-                moveStartedAtMs: shouldMove ? now : null,
-                layoutChangeReason: currentCard.layoutPending ? "reveal-complete-awaiting-seat-anchor"
-                  : reducedMotion ? "four-second-reveal-complete-reduced-motion" : "four-second-reveal-complete",
-              }
-              : candidate);
-            const next = { ...current, cards };
-            journeyRef.current = next;
-            return next;
-          });
-        }, delay)];
-      }
-      if (card.phase === "move") {
-        const startedAt = card.moveStartedAtMs ?? performance.now();
-        const delay = Math.max(0, MOVE_DURATION_MS - Math.max(0, performance.now() - startedAt));
-        return [window.setTimeout(() => {
-          if (!mountedRef.current) return;
-          setJourney((current) => {
-            const currentCard = current.cards.find((candidate) => candidate.eventId === card.eventId);
-            if (current.scopeKey !== scopeKey || !currentCard || currentCard.phase !== "move") return current;
-            const cards = current.cards.map((candidate) => candidate.eventId === card.eventId
-              ? { ...candidate, phase: "parked" as const, rect: candidate.target, moveStartedAtMs: null, layoutChangeReason: "380ms-seat-parking-complete" }
-              : candidate);
-            const next = { ...current, cards };
-            journeyRef.current = next;
-            return next;
-          });
-        }, delay)];
-      }
-      return [];
-    });
-    return () => {
-      timers.forEach((timer) => window.clearTimeout(timer));
-      const shouldPause = !enabledRef.current || !documentVisibleRef.current || document.visibilityState !== "visible";
-      if (!shouldPause) return;
-      const current = journeyRef.current;
-      if (current.scopeKey !== scopeKey) return;
-      const now = performance.now();
-      let changed = false;
-      const cards = current.cards.map((card) => {
-        if (card.phase === "reveal" && card.revealStartedAtMs != null) {
-          changed = true;
-          const elapsed = Math.max(0, now - card.revealStartedAtMs);
-          return {
-            ...card,
-            revealStartedAtMs: null,
-            revealElapsedMs: (card.revealElapsedMs ?? 0) + elapsed,
-            revealRemainingMs: Math.max(0, (card.revealRemainingMs ?? STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS) - elapsed),
-          };
-        }
-        if (card.phase === "move") {
-          changed = true;
-          return { ...card, phase: "parked" as const, rect: card.target, moveStartedAtMs: null, layoutChangeReason: "view-hidden-or-temporarily-disabled" };
-        }
-        return card;
-      });
-      if (!changed) return;
-      const next = { ...current, cards };
-      journeyRef.current = next;
-      if (mountedRef.current) setJourney(next);
-    };
-  }, [enabled, documentVisible, journey.cards, journey.scopeKey, scopeKey, activeCard?.eventId, activePhase]);
-
-  useEffect(() => {
-    if (!enabled || !documentVisible || journey.scopeKey !== scopeKey || !activeCard || activeCard.phase !== "reveal" || activeCard.revealStartedAtMs != null) return;
-    let firstFrame = 0;
-    let secondFrame = 0;
-    const markFirstPaint = () => {
-      if (!documentVisibleRef.current || document.visibilityState !== "visible" || !hasPaintedLargePublicCard(activeCard.eventId, REVEAL_CARD)) {
-        firstFrame = window.requestAnimationFrame(markFirstPaint);
-        return;
-      }
-      const startedAt = performance.now();
-      const startedAtIso = new Date().toISOString();
-      setJourney((current) => {
-        const card = current.cards.find((candidate) => candidate.eventId === activeCard.eventId);
-        if (current.scopeKey !== scopeKey || !card || card.phase !== "reveal" || card.revealStartedAtMs != null) return current;
-        const cards = current.cards.map((candidate) => candidate.eventId === card.eventId
-          ? { ...candidate, revealStartedAtMs: startedAt, revealStartedAtIso: candidate.revealStartedAtIso ?? startedAtIso, layoutChangeReason: "centre-card-presented" }
-          : candidate);
-        const next = { ...current, cards };
-        journeyRef.current = next;
-        return next;
-      });
-    };
-    firstFrame = window.requestAnimationFrame(() => {
-      secondFrame = window.requestAnimationFrame(markFirstPaint);
-    });
-    return () => { window.cancelAnimationFrame(firstFrame); window.cancelAnimationFrame(secondFrame); };
-  }, [enabled, documentVisible, journey.scopeKey, scopeKey, activeCard?.eventId, activeCard?.phase, activeCard?.revealStartedAtMs]);
-
-  useLayoutEffect(() => {
-    if (!journeyEnabled || journey.scopeKey !== scopeKey) return;
-    let resizeFrame = 0;
-    let previousLayoutSignature = "";
-    let stableFrames = 0;
-    let sampledFrames = 0;
-    let layoutObserver: ResizeObserver | null = null;
-    let mutationObserver: MutationObserver | null = null;
-    const observeLayout = () => {
-      const elements = [
-        document.querySelector<HTMLElement>(".play-table"),
-        document.querySelector<HTMLElement>(".player-board"),
-        ...document.querySelectorAll<HTMLElement>("[data-player-anchor]"),
-      ];
-      for (const element of elements) if (element) layoutObserver?.observe(element);
-    };
-    const reflow = () => {
-      window.cancelAnimationFrame(resizeFrame);
-      setJourney((current) => {
-        if (current.scopeKey !== scopeKey) return current;
-        const next: SingleTargetJourneyState = {
-          ...current,
-          suppressTransitions: true,
-          layoutPending: true,
-          cards: current.cards.map((card) => card.phase === "move"
-            ? { ...card, phase: "parked", rect: card.target, moveStartedAtMs: null, layoutChangeReason: "layout-epoch-pending" }
-            : card),
-        };
-        journeyRef.current = next;
-        return next;
-      });
-      previousLayoutSignature = "";
-      stableFrames = 0;
-      sampledFrames = 0;
-      const measureWhenSettled = () => {
-        const layoutElements = [
-          document.querySelector<HTMLElement>(".play-table"),
-          document.querySelector<HTMLElement>(".player-board"),
-          ...document.querySelectorAll<HTMLElement>("[data-player-anchor]"),
-        ].filter((element): element is HTMLElement => Boolean(element));
-        const layoutSignature = [window.innerWidth, window.innerHeight, window.visualViewport?.width ?? 0, window.visualViewport?.height ?? 0,
-          ...layoutElements.flatMap((element) => {
-            const rect = element.getBoundingClientRect();
-            return [rect.left, rect.top, rect.width, rect.height].map((value) => Math.round(value * 2) / 2);
-          })].join(":");
-        stableFrames = layoutSignature === previousLayoutSignature ? stableFrames + 1 : 0;
-        previousLayoutSignature = layoutSignature;
-        sampledFrames += 1;
-        if (stableFrames < 1 && sampledFrames < 120) {
-          resizeFrame = window.requestAnimationFrame(measureWhenSettled);
-          return;
-        }
-        resizeFrame = 0;
-        const current = journeyRef.current;
-        if (current.scopeKey !== scopeKey) return;
-        const currentAction = actionRef.current;
-        const currentMotion = singleTargetJourneyMotion(currentAction.motion);
-        const center = currentMotion?.type === "lust-cost" && currentAction.lustCostFrame
-          ? battlefieldLustCostCard()
-          : battlefieldCenterCard(REVEAL_CARD, currentMotion?.type === "negation" || currentMotion?.type === "group-root"
-            ? { reserveSeatHistoryDepth: 2 }
-            : { reservePlayerIds: [currentAction.sourceId, currentAction.targetId].filter((id): id is string => Boolean(id)) });
-        const occupied: CardRect[] = [];
-        const measuredRectsByActor = new Map<string, CardRect[]>();
-        const actorIndexes = new Map<string, number>();
-        const measuredTargets = new Map<string, CardRect>();
-        const cards = current.cards.map((card) => {
-          const actorIndex = actorIndexes.get(card.actorId) ?? 0;
-          actorIndexes.set(card.actorId, actorIndex + 1);
-          const parkingOptions = {
-            ...singleTargetParkingOptions(currentAction, card, harvestPoolAboveRoot),
-            sameAuthorRects: measuredRectsByActor.get(card.actorId) ?? [],
-            ...placementFailureReporter(card),
-          };
-          const measuredTarget = seatHistoryCardParking(
-            card.actorId,
-            actorIndex,
-            occupied,
-            parkingOptions,
-          )?.rect;
-          const parkedSize = parkingOptions.cardSize ?? PARKED_CARD;
-          const target = measuredTarget ?? { left: card.target.left, top: card.target.top, ...parkedSize };
-          if (measuredTarget) {
-            parkingFailureSignaturesRef.current.delete(`${viewerIdRef.current}:${card.eventId}`);
-            measuredTargets.set(card.eventId, measuredTarget);
-            occupied.push(measuredTarget);
-            measuredRectsByActor.set(card.actorId, [...(measuredRectsByActor.get(card.actorId) ?? []), measuredTarget]);
-          }
-          const phase = card.phase === "move" ? "parked" as const : card.phase;
-          return {
-            ...card,
-            phase,
-            target,
-            rect: phase === "reveal" ? center : phase === "parked" && measuredTarget ? target : card.rect,
-            moveStartedAtMs: card.phase === "move" ? null : card.moveStartedAtMs,
-            layoutPending: !measuredTarget,
-            layoutChangeReason: "viewport-resize",
-          };
-        });
-        const layoutPending = cards.some((card) => !measuredTargets.has(card.eventId));
-        if (layoutPending && sampledFrames < 120) {
-          resizeFrame = window.requestAnimationFrame(measureWhenSettled);
-          return;
-        }
-        const unchanged = current.center && cardRectsMatch(current.center, center)
-          && cards.length === current.cards.length
-          && current.layoutPending === layoutPending
-          && cards.every((card, index) => card.eventId === current.cards[index].eventId
-            && card.phase === current.cards[index].phase
-            && cardRectsMatch(card.rect, current.cards[index].rect)
-            && cardRectsMatch(card.target, current.cards[index].target));
-        if (unchanged) return;
-        const next = { ...current, center, cards, suppressTransitions: true, layoutPending };
-        journeyRef.current = next;
-        setJourney(next);
-      };
-      resizeFrame = window.requestAnimationFrame(measureWhenSettled);
-    };
-    layoutObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reflow);
-    observeLayout();
-    const shell = document.querySelector<HTMLElement>(".game-shell");
-    mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver((records) => {
-      const containsPlayerAnchor = (node: Node) => node instanceof Element
-        && (node.matches("[data-player-anchor]") || Boolean(node.querySelector("[data-player-anchor]")));
-      if (records.some((record) => record.type === "attributes"
-        || [...record.addedNodes, ...record.removedNodes].some(containsPlayerAnchor))) {
-        observeLayout();
-        reflow();
-      }
-    });
-    if (shell) mutationObserver?.observe(shell, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-player-anchor"] });
-    window.addEventListener("resize", reflow);
-    window.visualViewport?.addEventListener("resize", reflow);
-    return () => {
-      window.removeEventListener("resize", reflow);
-      window.visualViewport?.removeEventListener("resize", reflow);
-      layoutObserver?.disconnect();
-      mutationObserver?.disconnect();
-      window.cancelAnimationFrame(resizeFrame);
-    };
-  }, [journeyEnabled, harvestChoiceActive, harvestPoolAboveRoot, harvestRootPoolVisible, harvestPoolReadOnly, journey.scopeKey, scopeKey, placementFailureReporter]);
-
-  const currentCard = activeCard ?? journey.cards.find((card) => card.eventId === activeEventId) ?? null;
-  const allParked = !journey.layoutPending && journey.cards.length > 0 && journey.cards.every((card) => card.phase === "parked");
-  // A viewer switch changes the seat projection before the layout effect has
-  // measured the new author's anchor. Never paint a previous viewer's card
-  // coordinates against the new roster, even for one rendered frame.
-  const viewerLayoutPending = journey.scopeKey === scopeKey && journey.viewerId !== viewerId;
-  useLayoutEffect(() => {
-    const historyCards = [...document.querySelectorAll<HTMLElement>(".public-card-display-journey.is-harvest-history-passive [data-public-card-harvest-history-parked='true']")];
-    for (const card of historyCards) {
-      card.style.removeProperty("--harvest-inspector-peek-x");
-      card.style.removeProperty("--harvest-inspector-peek-y");
-      delete card.dataset.publicCardHarvestHistoryPeek;
-    }
-    if (!historyOnly) return;
-    const inspector = document.querySelector<HTMLElement>(".opponent-inspection-floating-shell");
-    const inspectorRect = inspector?.getBoundingClientRect();
-    if (!inspectorRect || inspectorRect.width <= 0 || inspectorRect.height <= 0) return;
-    const protectedRects = [...document.querySelectorAll<HTMLElement>([
-      ".opponent-player-card", ".player-square", ".visible-countdown", ".stage-system-cluster",
-      ".public-activity-chip", ".harvest-choice-panel", ".public-card-display-journey-copy",
-      ".local-player-dock", ".local-hand-rail", ".test-view-switch-button", ".opponent-seat-inspect-button",
-      ".opponent-player-name-strip", ".opponent-status-equipment-strip", ".opponent-hp-chip",
-    ].join(", "))]
-      .filter((element) => element !== inspector && !inspector.contains(element))
-      .map((element) => element.getBoundingClientRect())
-      .filter((rect) => rect.width > 0 && rect.height > 0);
-    const intersectionArea = (first: DOMRect | { left: number; top: number; width: number; height: number }, second: DOMRect) =>
-      Math.max(0, Math.min(first.left + first.width, second.right) - Math.max(first.left, second.left))
-      * Math.max(0, Math.min(first.top + first.height, second.bottom) - Math.max(first.top, second.top));
-    for (const card of historyCards) {
-      const rect = card.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0 || intersectionArea(rect, inspectorRect) <= 0) continue;
-      const leftFirst = rect.left + rect.width / 2 < inspectorRect.left + inspectorRect.width / 2;
-      const aboveFirst = rect.top + rect.height / 2 < inspectorRect.top + inspectorRect.height / 2;
-      const offsets = [
-        ...(leftFirst ? [{ x: -8, y: 0 }, { x: 8, y: 0 }] : [{ x: 8, y: 0 }, { x: -8, y: 0 }]),
-        ...(aboveFirst ? [{ x: 0, y: -8 }, { x: 0, y: 8 }] : [{ x: 0, y: 8 }, { x: 0, y: -8 }]),
-      ];
-      const baseVisibleArea = rect.width * rect.height - intersectionArea(rect, inspectorRect);
-      const best = offsets.map((offset) => ({
-        ...offset,
-        rect: { left: rect.left + offset.x, top: rect.top + offset.y, width: rect.width, height: rect.height },
-      })).filter(({ rect: candidate }) => candidate.left >= 2 && candidate.top >= 2
-        && candidate.left + candidate.width <= window.innerWidth - 2
-        && candidate.top + candidate.height <= window.innerHeight - 2
-        && protectedRects.every((obstacle) => !rectsOverlap(candidate, obstacle, 1)))
-        .map((candidate) => ({ ...candidate, visibleArea: rect.width * rect.height - intersectionArea(candidate.rect, inspectorRect) }))
-        .sort((first, second) => second.visibleArea - first.visibleArea)[0];
-      if (!best || best.visibleArea <= baseVisibleArea + 1) continue;
-      card.style.setProperty("--harvest-inspector-peek-x", `${best.x}px`);
-      card.style.setProperty("--harvest-inspector-peek-y", `${best.y}px`);
-      card.dataset.publicCardHarvestHistoryPeek = `${best.x},${best.y}`;
-    }
-    return () => {
-      for (const card of historyCards) {
-        card.style.removeProperty("--harvest-inspector-peek-x");
-        card.style.removeProperty("--harvest-inspector-peek-y");
-        delete card.dataset.publicCardHarvestHistoryPeek;
-      }
-    };
-  }, [historyOnly, journey.cards, viewerId]);
-  useEffect(() => {
-    if (!enabled || journey.scopeKey !== scopeKey) return;
-    for (const card of journey.cards) {
-      if (card.phase !== "parked" || card.layoutPending || parkedNotifiedEventIdsRef.current.has(card.eventId)) continue;
-      parkedNotifiedEventIdsRef.current.add(card.eventId);
-      onJourneyEventParked?.(card.eventId);
-    }
-  }, [enabled, journey.cards, journey.layoutPending, journey.scopeKey, onJourneyEventParked, scopeKey]);
-  useEffect(() => {
-    if (!enabled || journey.scopeKey !== scopeKey) return;
-    const record = () => {
-      const elements = [...document.querySelectorAll<HTMLElement>("[data-public-card-journey-event-id]")];
-      for (const card of journey.cards) {
-        if (card.phase === "queued") continue;
-        const element = elements.find((candidate) => candidate.dataset.publicCardJourneyEventId === card.eventId);
-        const rect = element?.getBoundingClientRect();
-        const actorAnchors = [...document.querySelectorAll<HTMLElement>("[data-player-anchor]")]
-          .filter((candidate) => candidate.dataset.playerAnchor === card.actorId);
-        const playerAnchor = actorAnchors.find((candidate) => candidate.classList.contains("local-player-dock"))
-          ?? actorAnchors.find((candidate) => {
-            const anchorRect = candidate.getBoundingClientRect();
-            return anchorRect.width > 0 && anchorRect.height > 0;
-          });
-        const anchor = playerAnchor?.querySelector<HTMLElement>(".local-hero-card, .opponent-hero-target, .opponent-hero-card") ?? playerAnchor;
-        const anchorBounds = anchor?.getBoundingClientRect();
-        const anchorRect = anchorBounds ? {
-          left: Math.round(anchorBounds.left * 10) / 10,
-          top: Math.round(anchorBounds.top * 10) / 10,
-          width: Math.round(anchorBounds.width * 10) / 10,
-          height: Math.round(anchorBounds.height * 10) / 10,
-        } : null;
-        const actualCardRect = rect ? {
-          left: Math.round(rect.left * 10) / 10,
-          top: Math.round(rect.top * 10) / 10,
-          width: Math.round(rect.width * 10) / 10,
-          height: Math.round(rect.height * 10) / 10,
-        } : card.rect;
-        const targetParkingRect = {
-          left: Math.round(card.target.left * 10) / 10,
-          top: Math.round(card.target.top * 10) / 10,
-          width: card.target.width,
-          height: card.target.height,
-        };
-        const revealElapsedMs = card.phase === "reveal" && card.revealStartedAtMs != null
-          ? (card.revealElapsedMs ?? 0) + Math.max(0, performance.now() - card.revealStartedAtMs)
-          : card.revealElapsedMs ?? 0;
-        const roundedElapsedMs = Math.round(revealElapsedMs);
-        const pendingLayout = Boolean(card.layoutPending || viewerLayoutPending);
-        const signature = JSON.stringify([card.phase, actualCardRect, targetParkingRect, viewerId, journey.viewerId, anchorRect, pendingLayout, card.revealStartedAtIso, roundedElapsedMs, card.layoutChangeReason]);
-        if (traceSignaturesRef.current.get(card.eventId) === signature) continue;
-        traceSignaturesRef.current.set(card.eventId, signature);
-        recordAttackDodgeUxTrace("public-card-journey", {
-          rendererKind: "single-target-journey",
-          motionType: motion?.type ?? null,
-          interactionId: action.interactionId ?? null,
-          rootEventId: action.rootEventId,
-          rootFrameId: action.rootFrameId ?? null,
-          checkpointId: action.checkpointId ?? null,
-          presentationRevision: action.presentationRevision ?? null,
-          revealDurationMs: STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS,
-          moveDurationMs: MOVE_DURATION_MS,
-          eventId: card.eventId,
-          publicActorId: card.actorId,
-          publicViewerId: viewerId,
-          layoutViewerId: journey.viewerId,
-          anchorId: playerAnchor?.dataset.playerAnchor ?? null,
-          anchorKind: playerAnchor?.classList.contains("local-player-dock") ? "local-hero" : playerAnchor ? "opponent-seat" : null,
-          anchorRect,
-          pendingLayout,
-          cardLayoutPending: Boolean(card.layoutPending),
-          publicCardId: card.cardFace.id,
-          interactionTargetId: action.targetId,
-          cardKind: card.cardFace.kind,
-          visualPhase: card.phase.toUpperCase(),
-          cardRect: actualCardRect,
-          actualCardRect,
-          targetParkingRect,
-          revealStartedAt: card.revealStartedAtIso ?? null,
-          revealElapsedMs: roundedElapsedMs,
-          layoutChangeReason: card.layoutChangeReason ?? (card.phase === "reveal"
-            ? "full-size-centre-reveal"
-            : card.phase === "move" ? "four-second-reveal-complete" : "seat-parking-complete"),
-        });
-      }
-    };
-    record();
-    if (!journey.cards.some((card) => card.phase === "reveal" || card.phase === "move")) return;
-    const interval = window.setInterval(record, 500);
-    return () => window.clearInterval(interval);
-  }, [action.targetId, enabled, journey.cards, journey.layoutPending, journey.scopeKey, journey.viewerId, scopeKey, viewerId, viewerLayoutPending]);
-  const currentPublicCard = currentCard?.cardFace ?? action.cardFace ?? null;
-  const groupRootStageOwnsCopy = motion?.type === "group-root" && !action.phaseNotice?.includes("NEGATION");
-  const announcementAnchorCard = groupRootStageOwnsCopy
-    ? journey.cards.find((card) => card.eventId === action.rootEventId) ?? currentCard
-    : currentCard;
-  const announcementEventId = groupRootStageOwnsCopy
-    ? action.settlement?.eventId ?? action.rootEventId
-    : activeEventId;
-  const currentNotice = groupRootStageOwnsCopy
-    ? action.ariaLabel
-    : currentCard?.ariaLabel ?? action.publicNotice ?? action.ariaLabel;
-  const announcementCopy = publicCardAnnouncementCopy(
-    action,
-    currentNotice,
-    groupRootStageOwnsCopy ? sourceName : currentCard?.actorName ?? sourceName,
-    groupRootStageOwnsCopy ? action.sourceId : currentCard?.actorId ?? action.sourceId,
-    sourceName,
-    targetName,
-    compactPlayerNamesById,
-  );
-  const harvestNegationPresentation = isHarvestNegationPresentation(action);
-  const announcementPhaseNotice = action.settlement || harvestNegationPresentation
-    ? undefined
-    : action.phaseNotice;
-  const announcement = withPublicCardPhaseNotice(announcementCopy.message, announcementPhaseNotice);
-  const compactAnnouncement = announcementCopy.compactMessage || (!action.settlement && !harvestNegationPresentation && action.phaseNotice?.includes("NEGATION"))
-    ? withPublicCardPhaseNotice(announcementCopy.compactMessage ?? announcementCopy.message, announcementPhaseNotice, true)
-    : undefined;
-  useEffect(() => {
-    const settlementEventId = action.settlement?.eventId;
-    if (!enabled || journey.scopeKey !== scopeKey || !allParked || !settlementEventId
-      || notifiedSettlementEventIdRef.current === settlementEventId) return;
-    notifiedSettlementEventIdRef.current = settlementEventId;
-    onJourneySettled?.(settlementEventId);
-  }, [action.settlement?.eventId, allParked, enabled, journey.scopeKey, onJourneySettled, scopeKey]);
-  if (!journeyEnabled || !sourceName || journey.scopeKey !== scopeKey || !journey.center) return null;
-  return <section
-    className={`public-card-display public-card-display-journey${harvestPoolAboveRoot ? " is-harvest-pool-active" : ""}${historyOnly ? " is-harvest-history-passive" : ""}${action.settlement?.exiting || action.publicCounterRead?.exiting ? " is-exiting" : ""}${journey.suppressTransitions ? " is-reflowing" : ""}${journey.layoutPending ? " is-layout-pending" : ""}${viewerLayoutPending ? " is-viewer-layout-pending" : ""}`}
-    data-public-card-display="true"
-    data-public-card-renderer-kind="single-target-journey"
-    data-public-card-ready="true"
-    data-public-card-motion={motion?.type ?? "single-target"}
-    data-public-card-viewer-id={viewerId}
-    data-public-card-layout-pending={journey.layoutPending || viewerLayoutPending ? "true" : "false"}
-    data-public-card-layout-viewer-id={journey.viewerId || undefined}
-    data-public-card-harvest-active={harvestRootPoolVisible ? "true" : undefined}
-    data-public-card-harvest-history-passive={historyOnly ? "true" : undefined}
-    data-public-card-event-id={activeEventId}
-    data-public-card-root-event-id={action.rootEventId}
-    data-public-card-id={currentPublicCard?.id}
-    data-public-card-actor-id={currentCard?.actorId ?? action.sourceId}
-    data-public-card-source-id={action.sourceId}
-    data-public-card-target-id={action.targetId ?? undefined}
-    data-public-card-negation-outcome={motion?.type === "negation" && allParked ? action.settlement?.outcome : undefined}
-    data-public-card-settlement-outcome={allParked ? action.settlement?.outcome : undefined}
-    data-public-card-settlement-event-id={action.settlement?.eventId}
-    data-public-card-result-remaining-ms={resultReadRemainingMs ?? undefined}
-  >
-    {journey.cards.filter((card) => card.phase !== "queued").map((card) => {
-      const isCurrent = card.eventId === activeEventId;
-      return <PublicJourneyCard
-        key={card.eventId}
-        card={card}
-        onInspectCard={historyOnly ? undefined : onInspectCard}
-        size={card.rect.width < REVEAL_CARD.width ? "thumbnail" : "reveal"}
-        className={isCurrent ? "is-current" : "is-prior"}
-        primary={isCurrent}
-        showOrdinal={isBumperHarvest && card.phase === "parked"}
-        harvestHistory={isBumperHarvest}
-        passive={historyOnly}
-        harvestRootParked={(harvestRootPoolVisible || harvestChoiceActive && isBumperHarvest)
-          && card.role === "root" && card.phase === "parked"}
-        lustCostFrame={action.motion?.type === "lust-cost" && card.role === "root" ? action.lustCostFrame : undefined}
-      />;
-    })}
-    <ol className="duel-public-card-history-accessible" aria-label="Chronological public card history">
-      {incoming.map((event) => <li key={event.eventId} value={event.globalOrdinal}>
-        Public card event {event.globalOrdinal}: {event.ariaLabel}
-      </li>)}
-    </ol>
-    {!historyOnly && <PublicCardAnnouncement
-      eventId={motion?.type === "lust-cost" && action.lustCostFrame ? action.lustCostFrame.activationEventId : announcementEventId}
-      placementKey={`${publicCardAnnouncementPlacementKey(action)}${harvestPoolVisible ? ":harvest-public-pool" : ""}`}
-      viewerLayoutKey={harvestPoolVisible ? "public-harvest" : viewerId}
-      anchorEventId={harvestPoolVisible || groupRootStageOwnsCopy ? null : activeEventId}
-      phase={harvestPoolVisible ? "static" : announcementAnchorCard?.phase ?? "static"}
-      message={announcement}
-      compactMessage={compactAnnouncement}
-      fallbackCardRect={harvestPoolVisible
-        ? journey.center
-        : motion?.type === "lust-cost" && journey.center ? battlefieldLustDuelAnnouncementAnchor(journey.center) : journey.center}
-      phaseNotice={action.phaseNotice}
-      outcome={allParked ? action.settlement?.outcome : undefined}
-      negationWaiting={Boolean(action.phaseNotice?.includes("NEGATION"))}
-      stableCenterAnchor={motion?.type === "lust-cost"}
-      stableHarvestAnchor={harvestPoolVisible}
-      ignoreJourneyLayoutPending={harvestPoolVisible}
-      preferredVerticalMode={harvestPoolVisible ? "above" : motion?.type === "lust-cost" ? "below" : undefined}
-    />}
-  </section>;
-}
-
-type DuelJourneyEvent = Pick<JourneyCard,
-  "eventId" | "actorId" | "actorName" | "cardFace" | "cardFaces" | "ariaLabel" | "role" | "semanticLabel" | "globalOrdinal"
->;
-type DuelJourneyPhase = "queued" | "reveal" | "move" | "parked";
-type DuelJourneyCard = DuelJourneyEvent & {
-  phase: DuelJourneyPhase;
-  rect: CardRect;
-  target: CardRect;
-  parkingSide: SeatHistoryCardParking["side"];
-  revealStartedAtMs: number | null;
-  revealStartedAtIso: string | null;
-  revealElapsedMs: number;
-  revealRemainingMs: number;
-  moveStartedAtMs: number | null;
-  layoutChangeReason: string;
-};
-type DuelJourneyState = {
-  scopeKey: string;
-  viewerId: string;
-  viewerSeat: number | null;
-  cards: DuelJourneyCard[];
-  center: CardRect | null;
-  suppressTransitions: boolean;
-  layoutPending: boolean;
-};
-type SingleTargetJourneyPhase = "queued" | "reveal" | "move" | "parked";
-type SingleTargetJourneyCard = Omit<JourneyCard, "phase"> & {
-  phase: SingleTargetJourneyPhase;
-};
-type SingleTargetJourneyState = {
-  scopeKey: string;
-  viewerId: string;
-  harvestPoolReadOnly: boolean;
-  cards: SingleTargetJourneyCard[];
-  center: CardRect | null;
-  suppressTransitions: boolean;
-  layoutPending: boolean;
-};
-
-function duelJourneyEvents(action: PublicCardDisplayAction, sourceName: string | null): DuelJourneyEvent[] {
-  const events: DuelJourneyEvent[] = [];
-  if (action.cardFace && sourceName) events.push({
-    eventId: action.rootEventId,
-    actorId: action.sourceId,
-    actorName: sourceName,
-    cardFace: action.cardFace,
-    cardFaces: [action.cardFace],
-    ariaLabel: action.ariaLabel,
-    role: "root",
-    globalOrdinal: 1,
-  });
-  for (const response of action.responses ?? []) {
-    const cardFaces = response.cardFaces ?? (response.cardFace ? [response.cardFace] : []);
-    if (!cardFaces.length || !Number.isInteger(response.ordinal) || !response.ordinal || response.ordinal < 1) continue;
-    events.push({
-      eventId: response.eventId,
-      actorId: response.actorId,
-      actorName: response.actorName,
-      cardFace: cardFaces[0],
-      cardFaces,
-      ariaLabel: response.ariaLabel,
-      role: "response",
-      globalOrdinal: response.ordinal + 1,
-      ...(response.semanticLabel ? { semanticLabel: response.semanticLabel } : {}),
-    });
-  }
-  return events.sort((a, b) => (a.globalOrdinal ?? 0) - (b.globalOrdinal ?? 0));
-}
-
-function duelParkingTargets(events: readonly DuelJourneyEvent[], existing: readonly DuelJourneyCard[] = []) {
-  const priorById = new Map(existing.map((card) => [card.eventId, card]));
-  const occupied: CardRect[] = [];
-  const actorCounts = new Map<string, number>();
-  const targets = new Map<string, SeatHistoryCardParking>();
-  for (const event of events) {
-    const previous = priorById.get(event.eventId);
-    if (previous) {
-      targets.set(event.eventId, { rect: previous.target, side: previous.parkingSide });
-      occupied.push(previous.target);
-      actorCounts.set(event.actorId, (actorCounts.get(event.actorId) ?? 0) + 1);
-      continue;
-    }
-    const actorIndex = actorCounts.get(event.actorId) ?? 0;
-    const target = seatHistoryCardParking(event.actorId, actorIndex, occupied);
-    if (target) {
-      targets.set(event.eventId, target);
-      occupied.push(target.rect);
-    }
-    actorCounts.set(event.actorId, actorIndex + 1);
-  }
-  return targets;
-}
-
-function withFirstQueuedDuelReveal(cards: DuelJourneyCard[], center: CardRect, reason: string) {
-  if (cards.some((card) => card.phase === "reveal" || card.phase === "move")) return cards;
-  const next = cards.findIndex((card) => card.phase === "queued");
-  if (next < 0) return cards;
-  return cards.map((card, index) => index === next
-    ? { ...card, phase: "reveal", rect: center, revealStartedAtMs: null, revealStartedAtIso: null, layoutChangeReason: reason }
-    : card);
-}
-
-/**
- * A Duel's validated public event history is rendered once, with each card
- * parked in a fixed seat-front slot computed from its actual author anchor.
- */
-function DuelCardJourney({
-  action,
-  enabled,
-  sourceName,
-  targetName,
-  compactPlayerNamesById,
-  viewerId,
-  viewerSeat,
-  resultReadRemainingMs,
-  onInspectCard,
-  onJourneyEventParked,
-}: {
-  action: PublicCardDisplayAction;
-  enabled: boolean;
-  sourceName: string | null;
-  targetName: string | null;
-  compactPlayerNamesById: CompactPublicPlayerNames;
-  viewerId: string;
-  viewerSeat: number | null;
-  resultReadRemainingMs: number | null;
-  onInspectCard?: (card: Card, trigger: HTMLButtonElement) => void;
-  onJourneyEventParked?: (eventId: string) => void;
-}) {
-  const scopeKey = action.motion?.type === "duel" || action.motion?.type === "lust-duel" ? action.motion.scopeKey : action.rootEventId;
-  const [journey, setJourney] = useState<DuelJourneyState>({ scopeKey: "", viewerId: "", viewerSeat: null, cards: [], center: null, suppressTransitions: false, layoutPending: false });
-  const [settledLustFrameViewerKey, setSettledLustFrameViewerKey] = useState("");
-  const [expiredLustSettlementEventId, setExpiredLustSettlementEventId] = useState<string | null>(null);
-  const journeyRef = useRef(journey);
-  const actionRef = useRef(action);
-  const sourceNameRef = useRef(sourceName);
-  const mountedRef = useRef(false);
-  const enabledRef = useRef(enabled);
-  const documentVisibleRef = useRef(true);
-  const [documentVisible, setDocumentVisible] = useState(() => typeof document === "undefined" || document.visibilityState === "visible");
-  const traceSignaturesRef = useRef(new Map<string, string>());
-  const parkedNotifiedEventIdsRef = useRef(new Set<string>());
-
-  useLayoutEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-
-  useLayoutEffect(() => {
-    actionRef.current = action;
-    sourceNameRef.current = sourceName;
-  }, [action, sourceName]);
-
-  useLayoutEffect(() => {
-    journeyRef.current = journey;
-  }, [journey]);
-  useLayoutEffect(() => {
-    enabledRef.current = enabled;
-    documentVisibleRef.current = documentVisible;
-  }, [enabled, documentVisible]);
-  useEffect(() => {
-    const updateVisibility = () => setDocumentVisible(document.visibilityState === "visible");
-    document.addEventListener("visibilitychange", updateVisibility);
-    updateVisibility();
-    return () => document.removeEventListener("visibilitychange", updateVisibility);
-  }, []);
-  useEffect(() => {
-    const settlement = action.motion?.type === "lust-duel" ? action.settlement : undefined;
-    if (!settlement || settlement.eventId === expiredLustSettlementEventId) return;
-    const remainingMs = Math.max(0, settlement.readRemainingMs ?? 0);
-    if (remainingMs === 0) return;
-    const timer = window.setTimeout(() => setExpiredLustSettlementEventId(settlement.eventId), remainingMs);
-    return () => window.clearTimeout(timer);
-  }, [action.motion?.type, action.settlement?.eventId, action.settlement?.readRemainingMs, expiredLustSettlementEventId]);
-
-  const incoming = duelJourneyEvents(action, sourceName);
-  const responseSignature = incoming.map((event) => `${event.eventId}:${event.globalOrdinal ?? 0}`).join(",");
-  const freshSignature = action.motion?.type === "duel" || action.motion?.type === "lust-duel" ? [...action.motion.freshEventIds].join(",") : "";
-  useLayoutEffect(() => {
-    const currentAction = actionRef.current;
-    const currentMotion = currentAction.motion;
-    const currentSourceName = sourceNameRef.current;
-    if (!enabled || currentMotion?.type !== "duel" && currentMotion?.type !== "lust-duel" || !currentSourceName) return;
-
-    const events = duelJourneyEvents(currentAction, currentSourceName);
-    const fresh = new Set(currentMotion.freshEventIds);
-    const latestFreshEvent = [...events].reverse().find((event) => fresh.has(event.eventId) && event.cardFace) ?? null;
-    const lustRootIsCurrent = latestFreshEvent?.role === "root"
-      || (!latestFreshEvent && events.at(-1)?.role === "root");
-    const center = currentMotion.type === "lust-duel" && currentAction.lustCostFrame && lustRootIsCurrent
-      ? battlefieldLustCostCard()
-      : battlefieldCenterCard(DUEL_REVEAL_CARD, { reservePlayerIds: [currentAction.sourceId, currentAction.targetId].filter((id): id is string => Boolean(id)) });
-    const previous = journeyRef.current;
-    const sameInteraction = previous.scopeKey === scopeKey;
-    const viewerChanged = sameInteraction && previous.viewerId !== viewerId;
-    const preserveTargets = sameInteraction && !viewerChanged;
-    const priorById = new Map(previous.cards.map((card) => [card.eventId, card]));
-    const latestFreshEventId = latestFreshEvent?.eventId ?? null;
-    const targets = duelParkingTargets(events, preserveTargets ? previous.cards : []);
-    const measuredTargetEventIds = new Set(targets.keys());
-    const cards = events.flatMap((event) => {
-      const old = priorById.get(event.eventId);
-      const target = targets.get(event.eventId) ?? {
-        rect: old?.target ?? center,
-        side: old?.parkingSide ?? "top" as const,
-      };
-      if (old && preserveTargets) {
-        const updated: DuelJourneyCard = {
-          ...old,
-          actorName: event.actorName,
-          cardFace: event.cardFace,
-          ariaLabel: event.ariaLabel,
-          semanticLabel: event.semanticLabel,
-          globalOrdinal: event.globalOrdinal,
-        };
-        if (latestFreshEventId && old.eventId !== latestFreshEventId && old.phase === "reveal") {
-          const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-          const elapsed = old.revealStartedAtMs == null ? 0 : Math.max(0, performance.now() - old.revealStartedAtMs);
-          return [{
-            ...updated,
-            phase: reducedMotion ? "parked" : "move",
-            rect: target.rect,
-            target: target.rect,
-            parkingSide: target.side,
-            revealStartedAtMs: null,
-            revealElapsedMs: (old.revealElapsedMs ?? 0) + elapsed,
-            moveStartedAtMs: reducedMotion ? null : performance.now(),
-            revealRemainingMs: 0,
-            layoutChangeReason: "interrupted-by-new-committed-response",
-          }];
-        }
-        return [updated];
-      }
-      if (old && viewerChanged) {
-        const phase: DuelJourneyPhase = old.phase === "move" ? "parked" : old.phase;
-        return [{
-          ...event,
-          phase,
-          rect: phase === "parked" ? target.rect : phase === "reveal" ? center : old.rect,
-          target: target.rect,
-          parkingSide: target.side,
-          revealStartedAtMs: old.revealStartedAtMs,
-          revealStartedAtIso: old.revealStartedAtIso,
-          revealElapsedMs: old.revealElapsedMs ?? 0,
-          revealRemainingMs: old.revealRemainingMs,
-          moveStartedAtMs: null,
-          layoutChangeReason: "viewer-switch",
-        }];
-      }
-      const phase = fresh.has(event.eventId) && event.eventId === latestFreshEventId ? "reveal" as const : "parked" as const;
-      return [{
-        ...event,
-        phase,
-        rect: phase === "reveal" ? center : target.rect,
-        target: target.rect,
-        parkingSide: target.side,
-        revealStartedAtMs: null,
-        revealStartedAtIso: null,
-        revealElapsedMs: 0,
-        revealRemainingMs: STANDARD_PUBLIC_CARD_REVEAL_HOLD_MS,
-        moveStartedAtMs: null,
-        layoutChangeReason: phase === "reveal" ? "public-event-committed" : viewerChanged ? "viewer-switch" : "public-event-restored",
-      }];
-    }).sort((a, b) => (a.globalOrdinal ?? 0) - (b.globalOrdinal ?? 0));
-    const cardsWithReveal = viewerChanged ? cards : withFirstQueuedDuelReveal(cards, center, "public-event-committed");
-    const layoutPending = cardsWithReveal.some((card) => !measuredTargetEventIds.has(card.eventId));
-    const next: DuelJourneyState = {
-      scopeKey,
-      viewerId,
-      viewerSeat,
-      cards: cardsWithReveal,
-      center,
-      suppressTransitions: viewerChanged || previous.suppressTransitions || previous.layoutPending || layoutPending,
-      layoutPending,
-    };
-    journeyRef.current = next;
-    setJourney(next);
-  }, [enabled, scopeKey, responseSignature, freshSignature, viewerId, viewerSeat]);
-
-  const activeCard = journey.cards.find((card) => card.phase === "reveal")
-    ?? [...journey.cards].reverse().find((card) => card.phase === "move")
-    ?? null;
-  const activeCardEventId = activeCard?.eventId ?? null;
-  const activeCardPhase = activeCard?.phase ?? null;
-  const activeCardRevealStartedAtMs = activeCard?.revealStartedAtMs ?? null;
-  useEffect(() => {
-    if (!enabled || !documentVisible || journey.scopeKey !== scopeKey || !activeCardEventId || activeCardPhase !== "reveal" || activeCardRevealStartedAtMs !== null) return;
-    let firstFrame = 0;
-    let secondFrame = 0;
-    const markFirstPaint = () => {
-      if (!documentVisibleRef.current || document.visibilityState !== "visible" || !hasPaintedLargePublicCard(activeCardEventId, DUEL_REVEAL_CARD)) {
-        firstFrame = window.requestAnimationFrame(markFirstPaint);
-        return;
-      }
-      const startedAtMs = performance.now();
-      const startedAtIso = new Date().toISOString();
-      setJourney((current) => {
-        const card = current.cards.find((candidate) => candidate.eventId === activeCardEventId);
-        if (current.scopeKey !== scopeKey || !card || card.phase !== "reveal" || card.revealStartedAtMs !== null) return current;
-        const next = {
-          ...current,
-          cards: current.cards.map((candidate) => candidate.eventId === card.eventId
-            ? { ...candidate, revealStartedAtMs: startedAtMs, revealStartedAtIso: startedAtIso, layoutChangeReason: "centre-card-presented" }
-            : candidate),
-        };
-        journeyRef.current = next;
-        return next;
-      });
-    };
-    firstFrame = window.requestAnimationFrame(() => {
-      secondFrame = window.requestAnimationFrame(markFirstPaint);
-    });
-    return () => {
-      window.cancelAnimationFrame(firstFrame);
-      window.cancelAnimationFrame(secondFrame);
-    };
-  }, [enabled, documentVisible, scopeKey, journey.scopeKey, activeCardEventId, activeCardPhase, activeCardRevealStartedAtMs]);
-
-  const timerEventId = activeCard?.eventId ?? null;
-  const timerPhase = activeCard?.phase ?? null;
-  const revealStartedAtMs = activeCard?.revealStartedAtMs ?? null;
-  useEffect(() => {
-    if (!enabled || !documentVisible || journey.scopeKey !== scopeKey || !timerEventId || timerPhase !== "reveal" || revealStartedAtMs === null) return;
-    const activeCardSnapshot = journey.cards.find((card) => card.eventId === timerEventId);
-    const delay = Math.max(0, (activeCardSnapshot?.revealRemainingMs ?? DUEL_REVEAL_HOLD_MS)
-      - (performance.now() - revealStartedAtMs));
-    const timer = window.setTimeout(() => {
-      if (!mountedRef.current) return;
-      setJourney((current) => {
-        const card = current.cards.find((candidate) => candidate.eventId === timerEventId);
-        if (current.scopeKey !== scopeKey || !card || card.phase !== "reveal") return current;
-        const now = performance.now();
-        const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        const cards = current.cards.map((candidate) => candidate.eventId === timerEventId
-          ? {
-            ...candidate,
-            phase: !reducedMotion && !current.layoutPending ? "move" as const : "parked" as const,
-            rect: candidate.target,
-            revealElapsedMs: (candidate.revealElapsedMs ?? 0) + Math.max(0, now - (candidate.revealStartedAtMs ?? now)),
-            revealStartedAtMs: null,
-            revealRemainingMs: 0,
-            moveStartedAtMs: !reducedMotion && !current.layoutPending ? now : null,
-            layoutChangeReason: current.layoutPending ? "reveal-complete-awaiting-seat-anchor"
-              : reducedMotion ? "four-second-reveal-complete-reduced-motion" : "four-second-reveal-complete",
-          }
-          : candidate);
-        const next = { ...current, cards };
-        journeyRef.current = next;
-        return next;
-      });
-    }, delay);
-    return () => {
-      window.clearTimeout(timer);
-      const shouldPause = !enabledRef.current || !documentVisibleRef.current || document.visibilityState !== "visible";
-      if (!shouldPause) return;
-      const current = journeyRef.current;
-      if (current.scopeKey !== scopeKey) return;
-      const card = current.cards.find((candidate) => candidate.eventId === timerEventId);
-      if (!card || card.phase !== "reveal" || card.revealStartedAtMs !== revealStartedAtMs) return;
-      const elapsed = Math.max(0, performance.now() - revealStartedAtMs);
-      const cards = current.cards.map((candidate) => candidate.eventId === timerEventId
-        ? {
-          ...candidate,
-          revealStartedAtMs: null,
-          revealElapsedMs: (candidate.revealElapsedMs ?? 0) + elapsed,
-          revealRemainingMs: Math.max(0, (candidate.revealRemainingMs ?? DUEL_REVEAL_HOLD_MS) - elapsed),
-        }
-        : candidate);
-      const next = { ...current, cards };
-      journeyRef.current = next;
-      if (mountedRef.current) setJourney(next);
-    };
-  }, [enabled, documentVisible, scopeKey, journey.scopeKey, timerEventId, timerPhase, revealStartedAtMs]);
-
-  const duelMovingSignature = journey.cards.filter((card) => card.phase === "move")
-    .map((card) => `${card.eventId}:${card.moveStartedAtMs ?? ""}`).join("|");
-  useEffect(() => {
-    if (!enabled || !documentVisible || journey.scopeKey !== scopeKey || !duelMovingSignature) return;
-    const timers = journey.cards.filter((card) => card.phase === "move").map((card) => {
-      const startedAt = card.moveStartedAtMs ?? performance.now();
-      const delay = Math.max(0, MOVE_DURATION_MS - Math.max(0, performance.now() - startedAt));
-      return window.setTimeout(() => {
-        if (!mountedRef.current) return;
-        setJourney((current) => {
-          const moving = current.cards.find((candidate) => candidate.eventId === card.eventId);
-          if (current.scopeKey !== scopeKey || !moving || moving.phase !== "move") return current;
-          const cards = current.cards.map((candidate) => candidate.eventId === card.eventId
-            ? { ...candidate, phase: "parked" as const, rect: candidate.target, moveStartedAtMs: null, layoutChangeReason: "380ms-seat-parking-complete" }
-            : candidate);
-          const next = { ...current, cards };
-          journeyRef.current = next;
-          return next;
-        });
-      }, delay);
-    });
-    return () => {
-      timers.forEach((timer) => window.clearTimeout(timer));
-      const shouldPark = !enabledRef.current || !documentVisibleRef.current || document.visibilityState !== "visible";
-      if (!shouldPark) return;
-      const current = journeyRef.current;
-      if (current.scopeKey !== scopeKey || !current.cards.some((card) => card.phase === "move")) return;
-      const cards = current.cards.map((card) => card.phase === "move"
-        ? { ...card, phase: "parked" as const, rect: card.target, moveStartedAtMs: null, layoutChangeReason: "view-hidden-or-temporarily-disabled" }
-        : card);
-      const next = { ...current, cards };
-      journeyRef.current = next;
-      if (mountedRef.current) setJourney(next);
-    };
-  }, [enabled, documentVisible, duelMovingSignature, journey.scopeKey, journey.cards, scopeKey]);
-
-  useEffect(() => {
-    if (!enabled || journey.layoutPending || journey.scopeKey !== scopeKey) return;
-    for (const card of journey.cards) {
-      if (card.phase !== "parked" || parkedNotifiedEventIdsRef.current.has(card.eventId)) continue;
-      parkedNotifiedEventIdsRef.current.add(card.eventId);
-      onJourneyEventParked?.(card.eventId);
-    }
-  }, [enabled, journey.cards, journey.layoutPending, journey.scopeKey, onJourneyEventParked, scopeKey]);
-
-  useLayoutEffect(() => {
-    if (!enabled || journey.scopeKey !== scopeKey) return;
-    let frame = 0;
-    let attempts = 0;
-    let stableFrames = 0;
-    let previousLayout = "";
-    const measureSettledLustFrame = () => {
-      attempts += 1;
-      const layoutElements = [
-        document.querySelector<HTMLElement>(".play-table"),
-        ...document.querySelectorAll<HTMLElement>("[data-player-anchor]"),
-      ].filter((element): element is HTMLElement => Boolean(element));
-      const layout = [window.innerWidth, window.innerHeight, ...layoutElements.flatMap((element) => {
-        const rect = element.getBoundingClientRect();
-        return [rect.left, rect.top, rect.width, rect.height].map((value) => Math.round(value * 2) / 2);
-      })].join(":");
-      stableFrames = layout === previousLayout ? stableFrames + 1 : 0;
-      previousLayout = layout;
-      if ((layoutElements.length < 2 || stableFrames < 2) && attempts < 30) {
-        frame = window.requestAnimationFrame(measureSettledLustFrame);
-        return;
-      }
-
-      const currentAction = actionRef.current;
-      const currentMotion = currentAction.motion;
-      if (currentMotion?.type !== "lust-duel" || !currentAction.lustCostFrame) return;
-      const events = duelJourneyEvents(currentAction, sourceNameRef.current);
-      const fresh = new Set(currentMotion.freshEventIds);
-      const latestFreshEvent = [...events].reverse().find((event) => fresh.has(event.eventId) && event.cardFace);
-      const lastEvent = events.at(-1);
-      const currentRootEvent = latestFreshEvent?.role === "root"
-        ? latestFreshEvent
-        : !latestFreshEvent && lastEvent?.role === "root" ? lastEvent : null;
-      if (!currentRootEvent) return;
-      const center = battlefieldLustCostCard();
-      setSettledLustFrameViewerKey(`${scopeKey}:${viewerId}`);
-      setJourney((current) => {
-        if (current.scopeKey !== scopeKey || !current.cards.some((card) => card.eventId === currentRootEvent.eventId && card.phase === "reveal")) return current;
-        if (current.center && cardRectsMatch(current.center, center)) return current;
-        const cards = current.cards.map((card) => card.eventId === currentRootEvent.eventId && card.phase === "reveal"
-          ? { ...card, rect: center, layoutChangeReason: "settled-lust-cost-frame-layout" }
-          : card);
-        const next = { ...current, center, cards, suppressTransitions: true };
-        journeyRef.current = next;
-        return next;
-      });
-    };
-    frame = window.requestAnimationFrame(measureSettledLustFrame);
-    return () => {
-      window.cancelAnimationFrame(frame);
-    };
-  }, [action.lustCostFrame?.activationEventId, action.motion?.type, enabled, freshSignature, journey.scopeKey, scopeKey, viewerId]);
-
-  useLayoutEffect(() => {
-    if (!enabled || journey.scopeKey !== scopeKey) return;
-    let resizeFrame = 0;
-    let sampledFrames = 0;
-    let stableFrames = 0;
-    let previousLayout = "";
-    let resizeObserver: ResizeObserver | null = null;
-    let mutationObserver: MutationObserver | null = null;
-    const observedElements = new WeakSet<Element>();
-    const readLayoutSignature = () => {
-      const elements = [
-        document.querySelector<HTMLElement>(".play-table"),
-        document.querySelector<HTMLElement>(".player-board"),
-        ...document.querySelectorAll<HTMLElement>("[data-player-anchor]"),
-      ].filter((element): element is HTMLElement => Boolean(element));
-      return [window.innerWidth, window.innerHeight, window.visualViewport?.width ?? 0,
-        window.visualViewport?.height ?? 0, window.visualViewport?.scale ?? 1,
-        ...elements.flatMap((element) => {
-          const rect = element.getBoundingClientRect();
-          return [rect.left, rect.top, rect.width, rect.height].map((value) => Math.round(value * 2) / 2);
-        })].join(":");
-    };
-    const observeLayout = () => {
-      const elements = [
-        document.querySelector<HTMLElement>(".play-table"),
-        document.querySelector<HTMLElement>(".player-board"),
-        ...document.querySelectorAll<HTMLElement>("[data-player-anchor]"),
-      ];
-      for (const element of elements) {
-        if (!element || observedElements.has(element)) continue;
-        observedElements.add(element);
-        resizeObserver?.observe(element);
-      }
-    };
-    const markLayoutPending = () => setJourney((current) => {
-      if (current.scopeKey !== scopeKey || current.layoutPending) return current;
-      const next: DuelJourneyState = {
-        ...current,
-        suppressTransitions: true,
-        layoutPending: true,
-        cards: current.cards.map((card) => card.phase === "move"
-          ? { ...card, phase: "parked", rect: card.target, moveStartedAtMs: null, layoutChangeReason: "layout-epoch-pending" }
-          : card),
-      };
-      journeyRef.current = next;
-      return next;
-    });
-    const repositionAfterLayoutSettles = () => {
-      window.cancelAnimationFrame(resizeFrame);
-      sampledFrames = 0;
-      stableFrames = 0;
-      previousLayout = "";
-      markLayoutPending();
-      const measure = () => {
-        sampledFrames += 1;
-        const signature = readLayoutSignature();
-        stableFrames = signature === previousLayout ? stableFrames + 1 : 0;
-        previousLayout = signature;
-        if (stableFrames < 2 && sampledFrames < 120) {
-          resizeFrame = window.requestAnimationFrame(measure);
-          return;
-        }
-        resizeFrame = 0;
-        const currentAction = actionRef.current;
-        const currentMotion = currentAction.motion;
-        const events = duelJourneyEvents(currentAction, sourceNameRef.current);
-        const fresh = new Set(currentMotion?.type === "duel" || currentMotion?.type === "lust-duel" ? currentMotion.freshEventIds : []);
-        const latestFreshEvent = [...events].reverse().find((event) => fresh.has(event.eventId) && event.cardFace) ?? null;
-        const lustRootIsCurrent = latestFreshEvent?.role === "root"
-          || (!latestFreshEvent && events.at(-1)?.role === "root");
-        const center = currentMotion?.type === "lust-duel" && currentAction.lustCostFrame && lustRootIsCurrent
-          ? battlefieldLustCostCard()
-          : battlefieldCenterCard(DUEL_REVEAL_CARD, { reservePlayerIds: [currentAction.sourceId, currentAction.targetId].filter((id): id is string => Boolean(id)) });
-        const targets = duelParkingTargets(events);
-        setJourney((current) => {
-          if (current.scopeKey !== scopeKey) return current;
-          const cards = current.cards.map((card) => {
-            const target = targets.get(card.eventId);
-            const phase = card.phase === "move" ? "parked" as const : card.phase;
-            return {
-              ...card,
-              phase,
-              target: target?.rect ?? card.target,
-              parkingSide: target?.side ?? card.parkingSide,
-              rect: phase === "reveal" ? center : phase === "parked" && target ? target.rect : card.rect,
-              moveStartedAtMs: phase === "parked" ? null : card.moveStartedAtMs,
-              layoutChangeReason: "viewport-or-seat-anchor-reflow",
-            };
-          });
-          const layoutPending = cards.some((card) => !targets.has(card.eventId));
-          const next: DuelJourneyState = { ...current, cards, center, suppressTransitions: true, layoutPending };
-          journeyRef.current = next;
-          return next;
-        });
-        if (sampledFrames < 120 && events.some((event) => !targets.has(event.eventId))) {
-          resizeFrame = window.requestAnimationFrame(measure);
-        }
-      };
-      resizeFrame = window.requestAnimationFrame(measure);
-    };
-    resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(repositionAfterLayoutSettles);
-    observeLayout();
-    const shell = document.querySelector<HTMLElement>(".game-shell");
-    mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver((records) => {
-      const hasAnchorChange = records.some((record) => record.type === "attributes"
-        || [...record.addedNodes, ...record.removedNodes].some((node) => node instanceof Element
-          && (node.matches("[data-player-anchor]") || Boolean(node.querySelector("[data-player-anchor]")))));
-      if (!hasAnchorChange) return;
-      observeLayout();
-      repositionAfterLayoutSettles();
-    });
-    if (shell) mutationObserver?.observe(shell, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-player-anchor"] });
-    window.addEventListener("resize", repositionAfterLayoutSettles);
-    window.addEventListener("scroll", repositionAfterLayoutSettles, true);
-    const viewport = window.visualViewport;
-    viewport?.addEventListener("resize", repositionAfterLayoutSettles);
-    return () => {
-      window.removeEventListener("resize", repositionAfterLayoutSettles);
-      window.removeEventListener("scroll", repositionAfterLayoutSettles, true);
-      viewport?.removeEventListener("resize", repositionAfterLayoutSettles);
-      resizeObserver?.disconnect();
-      mutationObserver?.disconnect();
-      window.cancelAnimationFrame(resizeFrame);
-    };
-  }, [enabled, journey.scopeKey, scopeKey]);
-
-  useEffect(() => {
-    if (!journey.suppressTransitions || journey.layoutPending || journey.scopeKey !== scopeKey) return;
-    const frame = window.requestAnimationFrame(() => setJourney((current) => {
-      if (current.scopeKey !== scopeKey || current.layoutPending || !current.suppressTransitions) return current;
-      const next = { ...current, suppressTransitions: false };
-      journeyRef.current = next;
-      return next;
-    }));
-    return () => window.cancelAnimationFrame(frame);
-  }, [journey.layoutPending, journey.suppressTransitions, journey.scopeKey, scopeKey]);
-
-  const latestResponse = action.responses?.at(-1) ?? null;
-  const activeEvent = activeCard
-    ?? [...journey.cards].reverse().find((card) => card.phase !== "queued")
-    ?? journey.cards.find((card) => card.eventId === action.rootEventId)
-    ?? null;
-  const activeEventId = activeEvent?.eventId ?? action.rootEventId;
-  const currentPublicCard = activeEvent?.cardFace ?? latestResponse?.cardFace ?? action.cardFace ?? null;
-  const activeActorId = activeEvent?.actorId ?? latestResponse?.actorId ?? action.sourceId;
-  const activeMessage = activeEvent?.ariaLabel ?? latestResponse?.ariaLabel ?? action.publicNotice ?? action.ariaLabel;
-  const announcementCopy = publicCardAnnouncementCopy(action, activeMessage, activeEvent?.actorName ?? latestResponse?.actorName ?? sourceName, activeActorId, sourceName, targetName, compactPlayerNamesById);
-  const announcement = withPublicCardPhaseNotice(announcementCopy.message, action.settlement ? undefined : action.phaseNotice);
-  const compactAnnouncement = announcementCopy.compactMessage || (!action.settlement && action.phaseNotice?.includes("NEGATION"))
-    ? withPublicCardPhaseNotice(announcementCopy.compactMessage ?? announcementCopy.message, action.settlement ? undefined : action.phaseNotice, true)
-    : undefined;
-
-  useEffect(() => {
-    if (!enabled || journey.scopeKey !== scopeKey) return;
-    const record = () => {
-      const elements = [...document.querySelectorAll<HTMLElement>("[data-public-card-journey-event-id]")];
-      for (const card of journey.cards) {
-        if (card.phase === "queued") continue;
-        const element = elements.find((candidate) => candidate.dataset.publicCardJourneyEventId === card.eventId);
-        const rect = element?.getBoundingClientRect();
-        const actualRect = rect ? {
-          left: Math.round(rect.left * 10) / 10,
-          top: Math.round(rect.top * 10) / 10,
-          width: Math.round(rect.width * 10) / 10,
-          height: Math.round(rect.height * 10) / 10,
-        } : card.rect;
-        const targetRect = {
-          left: Math.round(card.target.left * 10) / 10,
-          top: Math.round(card.target.top * 10) / 10,
-          width: card.target.width,
-          height: card.target.height,
-        };
-        const revealElapsedMs = Math.round((card.revealElapsedMs ?? 0) + (card.phase === "reveal" && card.revealStartedAtMs !== null
-          ? Math.max(0, performance.now() - card.revealStartedAtMs)
-          : 0));
-        const signature = JSON.stringify([card.phase, actualRect, targetRect, viewerId, card.layoutChangeReason, card.revealStartedAtIso, revealElapsedMs]);
-        if (traceSignaturesRef.current.get(card.eventId) === signature) continue;
-        traceSignaturesRef.current.set(card.eventId, signature);
-        recordAttackDodgeUxTrace("public-card-journey", {
-          rendererKind: "duel-journey",
-          motionType: action.motion?.type ?? null,
-          interactionId: action.interactionId ?? null,
-          rootEventId: action.rootEventId,
-          rootFrameId: action.rootFrameId ?? null,
-          checkpointId: action.checkpointId ?? null,
-          presentationRevision: action.presentationRevision ?? null,
-          revealDurationMs: DUEL_REVEAL_HOLD_MS,
-          moveDurationMs: MOVE_DURATION_MS,
-          eventId: card.eventId,
-          publicActorId: card.actorId,
-          publicViewerId: viewerId,
-          publicCardId: card.cardFace.id,
-          interactionTargetId: action.targetId,
-          viewerSeat,
-          cardKind: card.cardFace.kind,
-          visualPhase: card.phase.toUpperCase(),
-          actualCardRect: actualRect,
-          targetParkingRect: targetRect,
-          revealStartedAt: card.revealStartedAtIso,
-          revealElapsedMs,
-          layoutChangeReason: card.layoutChangeReason,
-        });
-      }
-    };
-    record();
-    if (!journey.cards.some((card) => card.phase === "reveal" || card.phase === "move")) return;
-    const interval = window.setInterval(record, 500);
-    return () => window.clearInterval(interval);
-  }, [action.targetId, enabled, scopeKey, journey.scopeKey, journey.cards, viewerId, viewerSeat]);
-
-  const lustSettlementExpired = action.motion?.type === "lust-duel" && action.settlement
-    && ((action.settlement.readRemainingMs ?? 0) === 0 || action.settlement.eventId === expiredLustSettlementEventId);
-  const awaitingLustFrameLayout = action.motion?.type === "lust-duel" && Boolean(action.lustCostFrame)
-    && incoming.at(-1)?.role === "root" && settledLustFrameViewerKey !== `${scopeKey}:${viewerId}`;
-  if (!enabled || !sourceName || journey.scopeKey !== scopeKey || !journey.center || lustSettlementExpired || awaitingLustFrameLayout) return null;
-
-  return <section
-    className={`public-card-display public-card-display-journey${action.settlement?.exiting || action.publicCounterRead?.exiting ? " is-exiting" : ""}${journey.suppressTransitions ? " is-reflowing" : ""}${journey.layoutPending ? " is-layout-pending" : ""}`}
-    data-public-card-display="true"
-    data-public-card-renderer-kind="duel-journey"
-    data-public-card-ready="true"
-    data-public-card-motion={action.motion?.type === "lust-duel" ? "lust-duel" : "duel"}
-    data-public-card-viewer-id={viewerId}
-    data-public-card-layout-pending={journey.layoutPending ? "true" : "false"}
-    data-public-card-interaction-id={action.interactionId ?? undefined}
-    data-public-card-root-frame-id={action.rootFrameId ?? undefined}
-    data-public-card-checkpoint-id={action.checkpointId ?? undefined}
-    data-public-card-presentation-revision={action.presentationRevision ?? undefined}
-    data-public-card-event-id={activeEventId}
-    data-public-card-root-event-id={action.rootEventId}
-    data-public-card-id={currentPublicCard?.id}
-    data-public-card-actor-id={activeActorId}
-    data-public-card-source-id={action.sourceId}
-    data-public-card-target-id={action.targetId ?? undefined}
-    data-public-card-settlement-event-id={action.settlement?.eventId}
-    data-public-card-settlement-outcome={action.settlement?.outcome}
-    data-public-card-result-remaining-ms={action.settlement?.readRemainingMs ?? resultReadRemainingMs ?? undefined}
-  >
-    {journey.cards.filter((card) => card.phase !== "queued").map((card) => <PublicJourneyCard
-      key={card.eventId}
-      card={card}
-      onInspectCard={onInspectCard}
-      size={card.phase === "reveal" || card.phase === "move" && card.rect.width >= DUEL_REVEAL_CARD.width ? "duel-reveal" : "thumbnail"}
-      className={`public-card-duel-parked-card ${card.phase === "parked" && card.eventId !== activeEventId ? "is-prior" : ""} ${card.eventId === activeEventId ? "is-current" : ""} ${card.role === "root" ? "is-duel-root" : "is-duel-response"}`}
-      primary={card.eventId === activeEventId}
-      parkingSide={card.parkingSide}
-      showOrdinal
-      lustCostFrame={action.motion?.type === "lust-duel" && card.role === "root" ? action.lustCostFrame : undefined}
-    />)}
-    <ol className="duel-public-card-history-accessible" aria-label="Chronological Duel card history">
-      {incoming.map((event) => <li key={event.eventId} value={event.globalOrdinal}>
-        Duel event {event.globalOrdinal}: {event.ariaLabel}
-      </li>)}
-    </ol>
+  return <section className="public-card-display public-card-display-journey public-interaction-event-announcement public-discard-announcement"
+    data-public-discard-announcement-event-id={announcement.eventId}
+    data-public-discard-announcement-card-ids={announcement.cards?.map((card) => card.id).join(",") ?? ""}
+    data-public-discard-announcement-card-count={announcement.count}>
     <PublicCardAnnouncement
-      eventId={action.motion?.type === "lust-duel" && activeCard?.role === "root" && action.lustCostFrame
-        ? action.lustCostFrame.activationEventId : activeEventId}
-      placementKey={publicCardAnnouncementPlacementKey(action)}
+      eventId={announcement.eventId}
+      h4Owner="PublicDiscardAnnouncementLayer"
+      h4PublicSequence={announcement.order}
+      anchorEventId={null}
+      eventCopyKey={buildPublicAnnouncementEventCopyKey({
+        roomCode,
+        rootEventId: announcement.eventId,
+        checkpointEventId: announcement.eventId,
+        proofEventId: announcement.eventId,
+        actorId: announcement.actorId,
+        actionClass: "committed-public-discard",
+      })}
+      geometryKey={publicAnnouncementGeometryKey(roomCode, viewerId)}
+      copyLifecycleStage="ACTIVE"
+      placementKey={`${roomCode}:public-discard-announcement`}
       viewerLayoutKey={viewerId}
-      anchorEventId={activeEventId}
-      phase={activeEvent?.phase ?? "static"}
-      message={announcement}
-      compactMessage={compactAnnouncement}
-      fallbackCardRect={action.motion?.type === "lust-duel" && action.lustCostFrame
-        ? battlefieldLustDuelAnnouncementAnchor(journey.center) : journey.center}
-      phaseNotice={action.phaseNotice}
-      outcome={action.settlement?.outcome}
-      negationWaiting={Boolean(action.phaseNotice?.includes("NEGATION"))}
-      stableCenterAnchor={action.motion?.type === "lust-duel"}
-      preferredVerticalMode={action.motion?.type === "lust-duel" ? "below" : undefined}
+      phase="static"
+      message={announcement.headline}
+      segments={announcement.segments}
+      compactMessage={announcement.headline}
+      accessibleLabel={announcement.accessibleLabel}
+      fallbackCardRect={null}
+      stableCenterAnchor
+      ignoreJourneyLayoutPending
     />
   </section>;
 }
@@ -4203,10 +2076,52 @@ export function publicCardActionKey(action: PresentationSnapshotRootAction): str
   return [action.interactionId, action.rootFrameId, action.checkpointId, action.presentationRevision, action.rootEventId, action.sourceId, action.targetId].join(":");
 }
 
+const publicCardJourneyServices = {
+  PublicCardAnnouncement,
+  PublicJourneyCard,
+  actorParkedCard,
+  battlefieldCenterCard,
+  battlefieldLustCostCard,
+  battlefieldLustDuelAnnouncementAnchor,
+  battlefieldPublicEffectFrame,
+  battlefieldPublicEffectFrameCard,
+  committedEquipmentSlotTarget,
+  directParkPublicJourneyOnPhone,
+  effectFramePrimaryRectFromSharedLayout,
+  hasPaintedLargePublicCard,
+  observeUntilPublicCardFirstPaint,
+  isKirinBowPublicEffectFrame,
+  publicAnnouncementGeometryKey,
+  publicCardAnnouncementCopy,
+  publicCardAnnouncementCopyKey,
+  publicCardAnnouncementLifecycleStage,
+  publicCardAnnouncementPlacementKey,
+  publicCardCommittedFactCopy,
+  publicCardJourneyOwnershipIdentity,
+  publicEffectFrameVisualFootprint,
+  committedPublicStageLayout,
+  publicNegationNarrationOwnsCopy,
+  publicSettlementCardFaceId,
+  publicStageCoordinateSpaceForTable,
+  publicStageRectToTableLocal,
+  publicStageRejectedEffectFrame,
+  publicVisibleHoldPaintIdentity,
+  publicVisibleHoldPolicyFor,
+  renderedJourneyCardRect,
+  seatHistoryCardParking,
+  seatHistoryParkingProtectedSelectors,
+};
+
+/** Family modules receive existing shared render/layout owners without runtime imports back into this router. */
+export type PublicCardJourneyServices = typeof publicCardJourneyServices;
+
 export function PublicCardDisplay({
   action,
   enabled,
+  suppressAnnouncement = false,
   retainHarvestHistory = false,
+  retainDuelHistoryDuringInspection = false,
+  protectFirstParkedMiniature = false,
   harvestChoiceActive = false,
   harvestPoolReadOnly = false,
   sourceName,
@@ -4214,15 +2129,22 @@ export function PublicCardDisplay({
   compactPlayerNamesById,
   roomCode,
   viewerId,
+  publicSequenceForEvent,
   viewerSeat,
   resultReadRemainingMs = null,
+  responseHistoryOwnership = [],
   onInspectCard,
   onJourneyEventParked,
+  onJourneyRevealCompleted,
   onJourneySettled,
+  onJourneyOwnershipChange,
 }: {
   action: PublicCardDisplayAction | null;
   enabled: boolean;
+  suppressAnnouncement?: boolean;
   retainHarvestHistory?: boolean;
+  retainDuelHistoryDuringInspection?: boolean;
+  protectFirstParkedMiniature?: boolean;
   harvestChoiceActive?: boolean;
   harvestPoolReadOnly?: boolean;
   sourceName: string | null;
@@ -4230,71 +2152,53 @@ export function PublicCardDisplay({
   compactPlayerNamesById: CompactPublicPlayerNames;
   roomCode: string;
   viewerId: string;
+  publicSequenceForEvent?: (eventId: string) => number | undefined;
   viewerSeat: number | null;
   resultReadRemainingMs?: number | null;
+  responseHistoryOwnership?: readonly { eventId: string; cardIds: readonly string[] }[];
   onInspectCard?: (card: Card, trigger: HTMLButtonElement) => void;
-  onJourneyEventParked?: (eventId: string) => void;
+  onJourneyEventParked?: (eventId: string, equipmentClaim?: NonNullable<PublicCardDisplayAction["zoneTransition"]>) => void;
+  onJourneyRevealCompleted?: (eventId: string, physicalCardId: string) => void;
   onJourneySettled?: (settlementEventId: string) => void;
+  onJourneyOwnershipChange?: (
+    roomCode: string,
+    actionKey: string,
+    ownerViewerId: string,
+    scopeGeneration: string,
+    ready: boolean,
+    cards: readonly { eventId: string; cardIds: readonly string[] }[],
+  ) => void;
 }) {
+  const committedPaintContextRef = useRef({ action, roomCode, viewerId });
+  useLayoutEffect(() => {
+    committedPaintContextRef.current = { action, roomCode, viewerId };
+  }, [action, roomCode, viewerId]);
+  const attackDodgeJourneyServices = useMemo<PublicCardJourneyServices>(() => ({
+    ...publicCardJourneyServices,
+    hasPaintedLargePublicCard: (eventId, size, effectFrame, identity, onFailure) => {
+      const { action: currentAction, roomCode: currentRoomCode, viewerId: currentViewerId } = committedPaintContextRef.current;
+      const currentEffectFrame = effectFrame ?? (currentAction?.publicCardEffectFrame?.eventId === eventId
+        ? currentAction.publicCardEffectFrame : undefined);
+      const currentIdentity = identity ?? (currentEffectFrame && currentAction ? {
+        roomId: currentRoomCode,
+        rootEventId: currentAction.rootEventId,
+        interactionId: currentAction.interactionId,
+        viewerId: currentViewerId,
+      } : undefined);
+      return hasPaintedLargePublicCard(eventId, size, currentEffectFrame, currentIdentity, onFailure);
+    },
+  }), []);
   if (!action) return null;
   if (action.motion?.type === "attack-dodge") {
-    return <AttackDodgeCardJourney action={action} enabled={enabled} sourceName={sourceName} targetName={targetName} compactPlayerNamesById={compactPlayerNamesById} roomCode={roomCode} viewerId={viewerId} resultReadRemainingMs={resultReadRemainingMs} onInspectCard={onInspectCard} onJourneyEventParked={onJourneyEventParked} />;
+    return <AttackDodgeCardJourney services={attackDodgeJourneyServices} action={action} enabled={enabled} sourceName={sourceName} targetName={targetName} compactPlayerNamesById={compactPlayerNamesById} roomCode={roomCode} viewerId={viewerId} publicSequenceForEvent={publicSequenceForEvent} resultReadRemainingMs={resultReadRemainingMs} onInspectCard={onInspectCard} onJourneyEventParked={onJourneyEventParked} />;
   }
   if (action.motion?.type === "single-target" || action.motion?.type === "negation"
-    || action.motion?.type === "group-root" || action.motion?.type === "lust-cost") {
-    return <SingleTargetCardJourney action={action} enabled={enabled} retainHarvestHistory={retainHarvestHistory} harvestChoiceActive={harvestChoiceActive} harvestPoolReadOnly={harvestPoolReadOnly} sourceName={sourceName} targetName={targetName} compactPlayerNamesById={compactPlayerNamesById} viewerId={viewerId} resultReadRemainingMs={resultReadRemainingMs} onInspectCard={onInspectCard} onJourneySettled={onJourneySettled} onJourneyEventParked={onJourneyEventParked} />;
+    || action.motion?.type === "group-root" || action.motion?.type === "lust-cost"
+    || action.motion?.type === "zone-transition") {
+    return <SingleTargetCardJourney services={publicCardJourneyServices} action={action} enabled={enabled} suppressAnnouncement={suppressAnnouncement || action.suppressAnnouncement === true} retainHarvestHistory={retainHarvestHistory} protectFirstParkedMiniature={protectFirstParkedMiniature} responseHistoryOwnership={responseHistoryOwnership} harvestChoiceActive={harvestChoiceActive} harvestPoolReadOnly={harvestPoolReadOnly} sourceName={sourceName} targetName={targetName} compactPlayerNamesById={compactPlayerNamesById} roomCode={roomCode} viewerId={viewerId} publicSequenceForEvent={publicSequenceForEvent} onInspectCard={onInspectCard} onJourneySettled={onJourneySettled} onJourneyEventParked={onJourneyEventParked} onJourneyRevealCompleted={onJourneyRevealCompleted} onJourneyOwnershipChange={onJourneyOwnershipChange} />;
   }
   if (action.motion?.type === "duel" || action.motion?.type === "lust-duel") {
-    return <DuelCardJourney action={action} enabled={enabled} sourceName={sourceName} targetName={targetName} compactPlayerNamesById={compactPlayerNamesById} viewerId={viewerId} viewerSeat={viewerSeat} resultReadRemainingMs={resultReadRemainingMs} onInspectCard={onInspectCard} onJourneyEventParked={onJourneyEventParked} />;
+    return <DuelCardJourney services={publicCardJourneyServices} action={action} enabled={enabled} suppressAnnouncement={suppressAnnouncement || action.suppressAnnouncement === true} retainHistoryDuringInspection={retainDuelHistoryDuringInspection} sourceName={sourceName} targetName={targetName} compactPlayerNamesById={compactPlayerNamesById} roomCode={roomCode} viewerId={viewerId} viewerSeat={viewerSeat} resultReadRemainingMs={resultReadRemainingMs} publicSequenceForEvent={publicSequenceForEvent} onInspectCard={onInspectCard} onJourneyEventParked={onJourneyEventParked} />;
   }
-  if (!enabled || !sourceName) return null;
-  const latestResponse = action.response ?? action.responses?.at(-1) ?? null;
-  const card = latestResponse?.cardFace ?? action.cardFace ?? null;
-  const eventId = latestResponse?.eventId ?? action.rootEventId;
-  const actorId = latestResponse?.actorId ?? action.sourceId;
-  const notice = latestResponse?.ariaLabel ?? action.publicNotice ?? action.ariaLabel;
-  const announcementCopy = publicCardAnnouncementCopy(action, notice, latestResponse?.actorName ?? sourceName, actorId, sourceName, targetName, compactPlayerNamesById);
-  const announcement = withPublicCardPhaseNotice(announcementCopy.message, action.settlement ? undefined : action.phaseNotice);
-  const compactAnnouncement = announcementCopy.compactMessage || (!action.settlement && action.phaseNotice?.includes("NEGATION"))
-    ? withPublicCardPhaseNotice(announcementCopy.compactMessage ?? announcementCopy.message, action.settlement ? undefined : action.phaseNotice, true)
-    : undefined;
-  const harvestRootParked = harvestChoiceActive && card?.kind === "BumperHarvest";
-  return <section
-    className={`public-card-display${action.settlement?.exiting || action.publicCounterRead?.exiting ? " is-exiting" : ""}${harvestRootParked ? " public-card-display-harvest-active" : ""}`}
-    data-public-card-display="true"
-    data-public-card-renderer-kind="static-fallback"
-    data-public-card-ready="true"
-    data-public-card-visual-phase="STATIC"
-    data-public-card-motion={action.motion?.type ?? undefined}
-    data-public-card-viewer-id={viewerId}
-    data-public-card-event-id={eventId}
-    data-public-card-root-event-id={action.rootEventId}
-    data-public-card-interaction-id={action.interactionId ?? undefined}
-    data-public-card-root-frame-id={action.rootFrameId ?? undefined}
-    data-public-card-checkpoint-id={action.checkpointId ?? undefined}
-    data-public-card-presentation-revision={action.presentationRevision ?? undefined}
-    data-public-card-id={card?.id}
-    data-public-card-kind={card?.kind}
-    data-public-card-harvest-active={harvestRootParked ? "true" : undefined}
-    data-public-card-actor-id={actorId}
-    data-public-card-source-id={action.sourceId}
-    data-public-card-target-id={action.targetId ?? undefined}
-    data-public-card-settlement-event-id={action.settlement?.eventId}
-    data-public-card-settlement-outcome={action.settlement?.outcome}
-    data-public-card-result-remaining-ms={resultReadRemainingMs ?? undefined}
-  >
-    {card && <div className="public-card-display-static-card" data-public-card-copy-anchor-event-id={eventId} data-public-card-static-event-id={eventId} data-public-card-static-card-id={card.id} data-harvest-root-parked={harvestRootParked ? "true" : undefined}><CardFace card={card} /></div>}
-    <PublicCardAnnouncement
-      eventId={eventId}
-      placementKey={publicCardAnnouncementPlacementKey(action, roomCode)}
-      viewerLayoutKey={viewerId}
-      phase="static"
-      message={announcement}
-      compactMessage={compactAnnouncement}
-      fallbackCardRect={null}
-      phaseNotice={action.phaseNotice}
-      outcome={action.settlement?.outcome}
-      negationWaiting={Boolean(action.phaseNotice?.includes("NEGATION"))}
-    />
-  </section>;
+  return null;
 }

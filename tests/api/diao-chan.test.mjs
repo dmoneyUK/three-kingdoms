@@ -1,5 +1,7 @@
 import test from "node:test";
 import { composePresentationSnapshot } from "../../game/presentation-snapshot.ts";
+import { projectPresentationV2 } from "../../game/presentation-v2.ts";
+import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
 import {
   assert, card, createHumanGame, createTestGame, discardIds, query, quote, request, requestAndSettle, roomCardCount,
   setDeck, setEquipment, setHand, setTurn, sql, state,
@@ -45,6 +47,7 @@ test("Lust offers ordered male Duel targets, accepts one Hand cost, bypasses Neg
     effectId: "diao_chan_lust", effectClass: "COST",
     activationOwnerId: setup.diao.id,
     materials: [{ cardId: setup.cost.id, ownerId: setup.diao.id, fromZone: "HAND", toZone: "DISCARD" }],
+    source: { kind: "skill", label: "Lust", providerId: "diao_chan_lust" },
     targetIds: [setup.first.id, setup.second.id],
     outcome: "DUEL_DECLARED",
   }], "the public proof identifies only the committed physical cost and its true payer");
@@ -107,6 +110,15 @@ test("Lust offers ordered male Duel targets, accepts one Hand cost, bypasses Neg
   assert.equal(finished.data.room.players.find((player) => player.id === setup.first.id).hp, 3);
   assert.equal(finished.data.room.players.find((player) => player.id === setup.second.id).hp, 4);
   assert.equal(finished.data.room.players.find((player) => player.id === setup.diao.id).hp, 3);
+  const committedDamageEvent = finished.data.room.timeline.find((event) => event.publicFact?.committedOutcome?.changes?.some((change) =>
+    change.kind === "DAMAGE_APPLIED" && change.playerId === setup.first.id));
+  assert.ok(committedDamageEvent, "the actual Duel HP loss has one typed committed public result");
+  assert.deepEqual(committedDamageEvent.publicFact.committedOutcome.changes, [
+    { kind: "DAMAGE_APPLIED", playerId: setup.first.id, amount: 1 },
+  ], "the outcome reports the true one HP loss, not only the attempted Duel damage");
+  const damageH4 = assertPublicOutcomeHasH4Owner(finished.data.room, committedDamageEvent.id);
+  assert.equal(damageH4.narration.headline, `${setup.second.name} dealt 1 damage to ${setup.first.name} with [Duel].`,
+    "the real damage result reaches the same shared H4 formatter and single-owner route");
   assert.ok(finished.data.room.log.some((entry) => entry.includes(`${setup.second.name}`) && entry.includes(`${setup.first.name}`)), JSON.stringify(finished.data.room.log));
   const lustResults = finished.data.room.presentationSnapshot.diaoChanSkillNotices.filter((notice) => notice.notice === "DUEL_RESULT");
   assert.equal(lustResults.length, 1, JSON.stringify(finished.data.room.presentationSnapshot.diaoChanSkillNotices));
@@ -125,6 +137,8 @@ test("Lust offers ordered male Duel targets, accepts one Hand cost, bypasses Neg
   assert.equal(settledExchange.settlement.damageSourceId, setup.second.id);
   const otherViewer = (await state(game.code, game.members[3].token)).data;
   assert.deepEqual(otherViewer.presentationSnapshot.diaoChanSkillNotices, finished.data.room.presentationSnapshot.diaoChanSkillNotices);
+  assert.deepEqual(assertPublicOutcomeHasH4Owner(otherViewer, committedDamageEvent.id).fact, damageH4.fact,
+    "observers receive the same committed damage count and H4 fact");
   const normalizeSettlementWindow = (exchange) => {
     const normalized = structuredClone(exchange);
     delete normalized.settlement.readRemainingMs;
@@ -134,6 +148,86 @@ test("Lust offers ordered male Duel targets, accepts one Hand cost, bypasses Neg
   assert.equal(finished.data.room.phase, "play");
   assert.equal(finished.data.room.causalEnvelope, null, "the settled Duel root clears after the exchange");
   assert.equal(JSON.parse(query(`SELECT skill_state_json FROM rooms WHERE code=${quote(game.code)}`)).lustUsed, true);
+});
+
+test("Lust result stays public through the same damage-trigger continuation, then yields to a new interaction", async () => {
+  const game = await createHumanGame();
+  const newAttack = card("Attack", "lust-after-settlement-new-root");
+  const setup = configureLust(game, { firstHero: "guo-jia", firstHand: [], secondHand: [] });
+  setHand(setup.diao.id, [setup.cost, newAttack], 3, 3);
+  const started = await requestAndSettle("trigger", {
+    code: game.code, token: game.members[0].token, providerId: "diao_chan_lust",
+    cardIds: [setup.cost.id], targetIds: [setup.first.id, setup.second.id], preserveResponse: true,
+  });
+  assert.equal(started.status, 200, JSON.stringify(started.data));
+
+  const failed = await requestAndSettle("decline_response", {
+    code: game.code, token: game.members[1].token, preserveResponse: true,
+  });
+  assert.equal(failed.status, 200, JSON.stringify(failed.data));
+  assert.equal(failed.data.room.currentAction.kind, "trigger", "Guo Jia receives the real optional post-damage Legacy choice");
+  assert.equal(failed.data.room.currentAction.actorId, setup.first.id);
+  const settlement = failed.data.room.presentationSnapshot.diaoChanSkillNotices.find((notice) => notice.notice === "DUEL_RESULT");
+  assert.equal(settlement?.outcome, "DAMAGE_APPLIED");
+  const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`));
+  assert.equal(pending?.kind, "trigger");
+  assert.equal(pending?.continuation?.kind, "damage_suffered_event");
+
+  const inputFor = (view) => ({
+    pending,
+    currentAction: view.currentAction,
+    actionRevision: view.actionRevision,
+    timeline: view.timeline,
+    causalEnvelope: view.causalEnvelope,
+  });
+  const immediateProjection = projectPresentationV2(inputFor(failed.data.room));
+  assert.equal(immediateProjection.lustDuelExchange?.settlement?.eventId, settlement.eventId,
+    "the pure projection retains the proven terminal result through its damage trigger");
+
+  const publicViews = await Promise.all(game.members.map((member) => state(game.code, member.token)));
+  const exchange = publicViews[0].data.presentationSnapshot.lustDuelExchange;
+  assert.equal(exchange?.settlement?.eventId, settlement.eventId,
+    "the proven terminal result is projected before the optional trigger is skipped");
+  const normalizeExchange = (value) => {
+    const normalized = structuredClone(value);
+    if (normalized?.settlement) delete normalized.settlement.readRemainingMs;
+    return normalized;
+  };
+  for (const view of publicViews) {
+    assert.deepEqual(normalizeExchange(view.data.presentationSnapshot.lustDuelExchange), normalizeExchange(exchange),
+      "the terminal result is identical in every viewer's public snapshot");
+    assert.equal(JSON.stringify(view.data.presentationSnapshot.lustDuelExchange).includes(newAttack.id), false,
+      "a later private Hand card is not included in the public settlement proof");
+  }
+  const originalNow = Date.now;
+  try {
+    Date.now = () => settlement.settledAt + 2_500;
+    const lateProjection = projectPresentationV2(inputFor(publicViews[0].data));
+    assert.equal(lateProjection.lustDuelExchange?.settlement?.eventId, settlement.eventId,
+      "a viewer whose first poll is late can still receive the bounded public proof");
+    assert.equal(lateProjection.lustDuelExchange?.settlement?.readRemainingMs, 0,
+      "the client-visible read lifetime is not extended from the server settlement clock");
+    Date.now = () => settlement.settledAt + 8_001;
+    assert.equal(projectPresentationV2(inputFor(publicViews[0].data)).lustDuelExchange, null,
+      "the server proof buffer remains bounded");
+  } finally {
+    Date.now = originalNow;
+  }
+
+  const skipped = await requestAndSettle("decline_trigger", { code: game.code, token: game.members[1].token, preserveResponse: true });
+  assert.equal(skipped.status, 200, JSON.stringify(skipped.data));
+  assert.equal(skipped.data.room.presentationSnapshot.lustDuelExchange?.settlement?.eventId, settlement.eventId,
+    "promptly skipping Legacy does not replace the active public result");
+  assert.equal(skipped.data.room.currentAction.actorId, setup.diao.id, "normal turn ownership resumes after the optional trigger");
+
+  const nextRoot = await requestAndSettle("play_card", {
+    code: game.code, token: game.members[0].token, cardId: newAttack.id, targetId: setup.first.id, preserveResponse: true,
+  });
+  assert.equal(nextRoot.status, 200, JSON.stringify(nextRoot.data));
+  assert.notEqual(nextRoot.data.room.causalEnvelope?.interactionId, exchange.interactionId,
+    "the new Attack begins an independent authoritative interaction");
+  assert.equal(nextRoot.data.room.presentationSnapshot.lustDuelExchange, null,
+    "a new committed interaction supersedes the older result buffer");
 });
 
 test("Lust accepts owned Equipment, rejects stale or duplicate selections, and resets on the next Play Phase", async () => {
@@ -311,6 +405,23 @@ test("Lust enters canonical Attack conversion providers for Guan Yu, Zhao Yun, a
     assert.equal(conversion.activationOwnerId, setup.first.id);
     assert.equal(conversion.resultingCardKind, "Attack");
     assert.deepEqual(conversion.materials.map((entry) => entry.cardId), Array.isArray(scenario.selection.cardIds) ? scenario.selection.cardIds : [scenario.selection.cardId]);
+    if (scenario.providerId === "serpent_spear_attack") {
+      const responseProof = conversionEvent.lustDuelAttackResponse;
+      assert.deepEqual(conversion.attackContext, {
+        kind: "LUST_DUEL_RESPONSE", providerId: conversionEvent.actorId,
+        semanticActorId: responseProof.decisionActorId, targetId: responseProof.targetId,
+        interactionId: responseProof.interactionId, rootFrameId: responseProof.rootFrameId,
+        activationEventId: responseProof.activationEventId, activationResolutionId: responseProof.activationResolutionId,
+        costEventId: responseProof.costEventId, costCardId: responseProof.costCardId,
+        ownerId: responseProof.ownerId, firstParticipantId: responseProof.firstParticipantId,
+        secondParticipantId: responseProof.secondParticipantId, firstActorId: responseProof.firstActorId,
+        ordinal: responseProof.ordinal,
+      }, "the two-card conversion is linked to the actual Lust Duel root and response ordinal");
+      const snapshotEffect = answered.data.room.presentationSnapshot.publicCardEffects.find((effect) => effect.eventId === conversionEvent.id);
+      assert.equal(snapshotEffect?.interactionId, responseProof.interactionId);
+      assert.equal(snapshotEffect?.rootFrameId, responseProof.rootFrameId,
+        "the public snapshot accepts the same typed Lust Duel response relationship");
+    }
     for (const held of scenario.hand) assert.equal(roomCardCount(game.code, held.id), 1);
   }
 });
@@ -361,6 +472,12 @@ test("Beauty Outshining the Moon is an optional private own-turn draw and shares
   const provenNotice = publicBeautyView.presentationSnapshot.diaoChanSkillNotices;
   assert.deepEqual(provenNotice.map((notice) => notice.notice), ["ACTIVATION", "DRAWN"]);
   assert.equal(provenNotice.find((notice) => notice.notice === "DRAWN").drawCount, 1);
+  const beautyDrawEvent = publicBeautyView.timeline.find((event) => event.publicDiaoChanNotice?.notice === "DRAWN");
+  assert.ok(beautyDrawEvent, "the committed Beauty draw keeps its existing public result event");
+  assert.deepEqual(beautyDrawEvent?.publicFact?.committedOutcome?.changes, [
+    { kind: "CARD_DRAWN", playerId: diao.id, amount: 1, fromZone: "DECK", toZone: "HAND" },
+  ], "the special Beauty result also enters the shared committed-outcome contract");
+  assertPublicOutcomeHasH4Owner(publicBeautyView, beautyDrawEvent.id);
   assert.equal(publicBeautyView.timeline.filter((event) => event.effectNotice === true && event.message.includes("Beauty")).length, 0);
   for (const [index, viewerView] of viewerViews.entries()) {
     assert.deepEqual(viewerView.presentationSnapshot.diaoChanSkillNotices, provenNotice,
@@ -417,7 +534,11 @@ test("Beauty draws from a shuffled discard pile and reports an empty-deck outcom
   assert.equal(shuffledOwner.log.some((entry) => entry.includes("The discard pile is shuffled into a new draw deck.")), true);
   const shuffledObservers = await Promise.all(shuffled.members.slice(1).map(async (member) => (await state(shuffled.code, member.token)).data));
   for (const observer of shuffledObservers) {
-    assert.deepEqual(observer.presentationSnapshot.diaoChanSkillNotices.map((notice) => notice.notice), ["ACTIVATION", "DRAWN"]);
+    const archivedNotices = observer.timeline.flatMap((event) => event.publicDiaoChanNotice ? [event.publicDiaoChanNotice] : []);
+    assert.deepEqual(archivedNotices.map((notice) => notice.notice), ["ACTIVATION", "DRAWN"],
+      "the complete event history retains the committed Beauty draw notice");
+    assert.deepEqual(observer.presentationSnapshot.diaoChanSkillNotices, [],
+      "the completed prior-turn Beauty notices no longer own current H4 presentation");
     assert.equal(JSON.stringify(observer).includes(shuffledCard.id), false);
   }
 
@@ -434,11 +555,15 @@ test("Beauty draws from a shuffled discard pile and reports an empty-deck outcom
   const emptyAccepted = await requestAndSettle("trigger", { code: exhausted.code, token: exhausted.members[0].token, providerId: "diao_chan_beauty_outshining_moon", preserveResponse: true });
   assert.equal(emptyAccepted.status, 200, JSON.stringify(emptyAccepted.data));
   const emptyOwner = (await state(exhausted.code, exhausted.members[0].token)).data;
-  assert.deepEqual(emptyOwner.presentationSnapshot.diaoChanSkillNotices.map((notice) => notice.notice), ["ACTIVATION"]);
+  assert.deepEqual(emptyOwner.timeline.flatMap((event) => event.publicDiaoChanNotice ? [event.publicDiaoChanNotice.notice] : []), ["ACTIVATION"],
+    "the committed activation remains in complete event history without an invented draw result");
+  assert.deepEqual(emptyOwner.presentationSnapshot.diaoChanSkillNotices, [],
+    "the prior-turn activation is retired from the current H4 presentation");
   assert.equal(JSON.stringify(emptyOwner).includes("used Beauty and drew 1 card"), false);
   for (const member of exhausted.members.slice(1)) {
     const observer = (await state(exhausted.code, member.token)).data;
-    assert.deepEqual(observer.presentationSnapshot.diaoChanSkillNotices.map((notice) => notice.notice), ["ACTIVATION"]);
+    assert.deepEqual(observer.timeline.flatMap((event) => event.publicDiaoChanNotice ? [event.publicDiaoChanNotice.notice] : []), ["ACTIVATION"]);
+    assert.deepEqual(observer.presentationSnapshot.diaoChanSkillNotices, []);
     assert.equal(JSON.stringify(observer).includes("used Beauty and drew 1 card"), false);
   }
 });

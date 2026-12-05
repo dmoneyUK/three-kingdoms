@@ -1,7 +1,33 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { composePresentationSnapshot } from "../game/presentation-snapshot.ts";
+import { composePresentationSnapshot, provenPublicCardEffects } from "../game/presentation-snapshot.ts";
 import { projectPresentationV2 } from "../game/presentation-v2.ts";
+
+test("Serpent Spear group context stays linked to its exact root and response frame in the public snapshot", () => {
+  const groupEffect = {
+    semantics: "PROVEN", effectId: "serpent_spear_attack", effectClass: "CONVERSION", eventId: "spear-response",
+    activationOwnerId: "B", materials: [
+      { cardId: "spear-face-1", ownerId: "B", fromZone: "HAND", toZone: "DISCARD" },
+      { cardId: "spear-face-2", ownerId: "B", fromZone: "HAND", toZone: "DISCARD" },
+    ], rootEventId: "barbarian-root", rootResolutionId: "barbarian-resolution",
+    interactionId: "group-interaction", rootFrameId: "group-frame", targetId: "B",
+    resultingCardKind: "Attack", outcome: "AS_ATTACK",
+    attackContext: {
+      kind: "GROUP_RESPONSE", providerId: "B", semanticActorId: "B", groupCardKind: "BarbarianInvasion",
+      rootEventId: "barbarian-root", rootResolutionId: "barbarian-resolution",
+      interactionId: "group-interaction", rootFrameId: "group-frame", participantIds: ["B", "C"], participantOrdinal: 1,
+    },
+    cards: [
+      { id: "spear-face-1", kind: "Peach", suit: "♥", rank: "8" },
+      { id: "spear-face-2", kind: "Dodge", suit: "♣", rank: "Q" },
+    ],
+  };
+  assert.deepEqual(provenPublicCardEffects([groupEffect]).map((effect) => effect.eventId), ["spear-response"]);
+  assert.deepEqual(provenPublicCardEffects([{ ...groupEffect, interactionId: "other-interaction" }]), [],
+    "a mismatched top-level interaction cannot rebind the committed group response");
+  assert.deepEqual(provenPublicCardEffects([{ ...groupEffect, rootFrameId: "other-frame" }]), [],
+    "a mismatched top-level causal frame cannot rebind the committed group response");
+});
 
 function scene(overrides = {}) {
   return {
@@ -103,6 +129,89 @@ function coherentBoundary(overrides = {}) {
     ...overrides,
   };
 }
+
+test("snapshot admits only the safe public Draw Phase decision fields", () => {
+  const input = { presentationV2: presentation(scene()), currentAction: null, actionRevision: "draw" };
+  const decision = { semantics: "PROVEN", visibility: "PUBLIC", actorId: "A", actionLabels: ["Heroic"], allowSkip: true };
+  assert.deepEqual(composePresentationSnapshot({ ...input, publicDrawPhaseDecision: { ...decision, privateCardIds: ["secret"] } }).publicDrawPhaseDecision, decision);
+  assert.equal(composePresentationSnapshot({ ...input, publicDrawPhaseDecision: { ...decision, visibility: "PRIVATE" } }).publicDrawPhaseDecision, null);
+  assert.equal(composePresentationSnapshot({ ...input, publicDrawPhaseDecision: { ...decision, actionLabels: [""] } }).publicDrawPhaseDecision, null);
+});
+
+test("a resumed interaction retains committed child outcomes without admitting another interaction", () => {
+  const priorIdentity = { interactionId: "interaction-1", rootFrameId: "root-frame", checkpointId: "child-checkpoint", presentationRevision: 2 };
+  const fact = (eventId, order, category, identity = priorIdentity) => ({
+    semantics: "PROVEN", visibility: "PUBLIC", identity, eventId, order, rootEventId: "root-event",
+    frameId: "child-frame", category, actorId: "B", affectedPlayerIds: ["B"],
+  });
+  const damage = fact("damage", 5, "DAMAGE_APPLIED");
+  const skill = fact("skill", 6, "SKILL_USED");
+  const stale = fact("other", 7, "SKILL_USED", { ...priorIdentity, interactionId: "other-interaction" });
+  const source = { ...presentation(scene()), publicEventFacts: [], retainedPublicEvent: skill, retainedPublicEventFacts: [damage, skill, stale] };
+  const project = (viewerId) => composePresentationSnapshot({ presentationV2: source, currentAction: { kind: "response", actorId: "B" }, actionRevision: "next", viewerId });
+  assert.deepEqual(project("B").publicEventFacts.map((event) => event.eventId), ["damage", "skill"]);
+  assert.deepEqual(project("C").publicEventFacts, project("B").publicEventFacts);
+});
+
+test("snapshot keeps an earlier committed public result available beside a newer active stage", () => {
+  const priorIdentity = {
+    interactionId: "prior-interaction", rootFrameId: "prior-root-frame",
+    checkpointId: "prior-checkpoint", presentationRevision: 1,
+  };
+  const priorDiscard = {
+    semantics: "PROVEN", visibility: "PUBLIC", identity: priorIdentity,
+    eventId: "prior-discard", order: 4, rootEventId: "prior-root",
+    frameId: "prior-root-frame", category: "CARD_DISCARDED", actorId: "A",
+    affectedPlayerIds: ["A"], label: "Discard phase",
+    committedOutcome: {
+      semantics: "PROVEN", visibility: "PUBLIC", eventId: "prior-discard",
+      identity: priorIdentity, order: 4, rootEventId: "prior-root",
+      frameId: "prior-root-frame", category: "CARD_DISCARDED", actorId: "A",
+      affectedPlayerIds: ["A"], source: { kind: "phase", label: "Discard phase" },
+      changes: [{ kind: "CARD_DISCARDED", playerId: "A", amount: 1, fromZone: "HAND", toZone: "DISCARD" }],
+    },
+  };
+  const currentRoot = {
+    semantics: "PROVEN", visibility: "PUBLIC", eventId: "current-root", order: 5,
+    rootEventId: "current-root", frameId: "root-frame", category: "CARD_PLAYED",
+    actorId: "A", affectedPlayerIds: ["B"], label: "Attack",
+  };
+  const laterIdentity = {
+    interactionId: "later-interaction", rootFrameId: "later-root-frame",
+    checkpointId: "later-checkpoint", presentationRevision: 1,
+  };
+  const laterDraw = {
+    semantics: "PROVEN", visibility: "PUBLIC", identity: laterIdentity,
+    eventId: "later-draw", order: 6, rootEventId: "later-root",
+    frameId: "later-root-frame", category: "EFFECT_APPLIED", actorId: "B",
+    affectedPlayerIds: ["B"], label: "Draw Phase",
+    committedOutcome: {
+      semantics: "PROVEN", visibility: "PUBLIC", eventId: "later-draw",
+      identity: laterIdentity, order: 6, rootEventId: "later-root",
+      frameId: "later-root-frame", category: "EFFECT_APPLIED", actorId: "B",
+      affectedPlayerIds: ["B"], source: { kind: "phase", label: "Draw Phase" },
+      changes: [{ kind: "CARD_DRAWN", playerId: "B", amount: 2, fromZone: "DECK", toZone: "HAND" }],
+    },
+  };
+  const currentPresentation = {
+    ...presentation(scene()), publicEventFacts: [currentRoot],
+    retainedPublicEvent: priorDiscard, retainedPublicEventFacts: [priorDiscard, laterDraw],
+  };
+
+  const snapshot = composePresentationSnapshot({
+    presentationV2: currentPresentation, currentAction: { kind: "response", actorId: "B" },
+    actionRevision: "current", viewerId: "B",
+  });
+
+  assert.deepEqual(snapshot.publicEventFacts.map((fact) => fact.eventId), ["current-root"],
+    "the active interaction stays scoped to its own event facts");
+  assert.deepEqual(snapshot.retainedPublicEventFacts?.map((fact) => fact.eventId), ["prior-discard", "later-draw"],
+    "validated older and newer outcomes retain server order for the shared H4 cursor");
+  assert.equal(snapshot.retainedPublicEventFacts?.[0]?.committedOutcome?.changes[0]?.amount, 1);
+  assert.equal(snapshot.retainedPublicEventFacts?.[1]?.committedOutcome?.changes[0]?.amount, 2);
+  assert.equal(snapshot.retainedPublicEvent, undefined,
+    "an earlier result is not promoted as the current singular H4 owner during a newer interaction");
+});
 
 test("snapshot composes proven identity and public scene while keeping CurrentAction local", () => {
   const publicPresentation = presentation(scene());

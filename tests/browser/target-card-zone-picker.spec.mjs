@@ -16,9 +16,9 @@ async function loadFrostSwordSelection(page, { width, height = 844, handCount = 
 
 async function loadFrostSwordModal(page, { width, height = 844, handCount = 4, targetCardCase = "valid" }) {
   const stage = await loadFrostSwordSelection(page, { width, height, handCount, targetCardCase });
-  const dialog = page.getByRole("dialog", { name: "Frost Sword target card selection" });
-  await expect(dialog).toBeVisible();
-  return { stage, dialog };
+  const pool = stage.locator('.card-pool-target-stage[data-trigger-target-pool="true"] .card-pool-panel--actor-target-select[aria-label="Frost Sword target card selection"]');
+  await expect(pool).toBeVisible();
+  return { stage, dialog: pool };
 }
 
 async function loadLocalEquipmentTargetCard(page, { width, height = 844, targetCardCase = "valid" }) {
@@ -279,7 +279,7 @@ test("Dismantle re-tap clears local selection without Cancel and submits the exi
   const dialog = page.getByRole("dialog", { name: "Burning Bridge target card selection" });
   const hiddenPosition = dialog.getByRole("button", { name: "Hidden hand card 2" });
   const dock = page.locator('[data-console-surface="local-operation"]');
-  const confirm = dialog.getByRole("button", { name: "Use Burning Bridge" });
+  const confirm = dialog.getByRole("button", { name: "Confirm Burning Bridge selection" });
 
   await hiddenPosition.click();
   await expect(hiddenPosition).toHaveAttribute("aria-pressed", "true");
@@ -307,7 +307,7 @@ test("Steal modal preserves the existing public Judgment ID payload", async ({ p
   await expect(dialog.locator("header span")).toHaveText("Choose 1 card to obtain");
   await publicCard.click();
   await expect(publicCard).toHaveAttribute("aria-pressed", "true");
-  await dialog.getByRole("button", { name: "Use Steal" }).click();
+  await dialog.getByRole("button", { name: "Confirm Steal selection" }).click();
   await expect.poll(() => page.evaluate(() => window.__browserActions)).toEqual([
     { action: "choose_target_card", extra: { targetCardZone: "judgement", targetCardId: "browser-target-judgement" } },
   ]);
@@ -359,7 +359,7 @@ test("Dismantle modal selection resets when CurrentAction revision changes", asy
   await loadPendingTargetCard(page, { width: 390 });
   const dialog = page.getByRole("dialog", { name: "Burning Bridge target card selection" });
   const hiddenPosition = dialog.getByRole("button", { name: "Hidden hand card 1" });
-  const confirm = dialog.getByRole("button", { name: "Use Burning Bridge" });
+  const confirm = dialog.getByRole("button", { name: "Confirm Burning Bridge selection" });
 
   await hiddenPosition.click();
   await expect(hiddenPosition).toHaveAttribute("aria-pressed", "true");
@@ -430,7 +430,7 @@ test("Retaliation modal submits the concealed Hand's existing semantic key exact
   await handZone.click();
   await expect(handZone).toHaveAttribute("aria-pressed", "true");
   await expect(dialog.locator(".target-card-picker-count")).toHaveText("1 / 1 selected");
-  const confirm = dialog.getByRole("button", { name: "Use Retaliation" });
+  const confirm = dialog.getByRole("button", { name: "Confirm Retaliation selection" });
   await expect(confirm).toBeEnabled();
   await confirm.click();
 
@@ -443,14 +443,16 @@ test("Retaliation selection clears locally while Skip remains authoritative", as
   const dialog = await loadPicker(page, { width: 390 });
   const handZone = dialog.locator('[data-target-card-zone="hand"]');
 
-  await expect(dialog.getByRole("button", { name: "Skip" })).toBeVisible();
+  const skip = dialog.getByRole("button", { name: "Skip" });
+  await expect(skip).toBeVisible();
+  await expect(skip).toHaveClass(/wtk-card-pool-action--skip/);
   await handZone.click();
   await expect(handZone).toHaveAttribute("aria-pressed", "true");
   await handZone.click();
   await expect(handZone).toHaveAttribute("aria-pressed", "false");
   expect(await page.evaluate(() => window.__browserActions.filter((entry) => ["trigger", "decline_trigger"].includes(entry.action)))).toEqual([]);
 
-  await dialog.getByRole("button", { name: "Skip" }).click();
+  await skip.click();
   await expect.poll(() => page.evaluate(() => window.__browserActions.filter((entry) => entry.action === "decline_trigger").map((entry) => entry.action))).toEqual(["decline_trigger"]);
 });
 
@@ -466,7 +468,7 @@ for (const { zone, key } of [
     await publicCard.click();
     await expect(publicCard).toHaveAttribute("aria-pressed", "true");
     await expect(handZone).toHaveAttribute("aria-pressed", "false");
-    await dialog.getByRole("button", { name: "Use Retaliation" }).click();
+    await dialog.getByRole("button", { name: "Confirm Retaliation selection" }).click();
 
     await expect.poll(() => page.evaluate(() => window.__browserActions.filter((entry) => entry.action === "trigger"))).toEqual([
       { action: "trigger", extra: { providerId: "browser_retaliation_zone", cardKeys: [key] } },
@@ -477,7 +479,7 @@ for (const { zone, key } of [
 test("a new action revision clears local selectable-detail input", async ({ page }) => {
   const dialog = await loadPicker(page, { width: 390 });
   const handZone = dialog.locator('[data-target-card-zone="hand"]');
-  const confirm = dialog.getByRole("button", { name: "Use Retaliation" });
+  const confirm = dialog.getByRole("button", { name: "Confirm Retaliation selection" });
 
   await handZone.click();
   await expect(handZone).toHaveAttribute("aria-pressed", "true");
@@ -502,7 +504,7 @@ test("supported opaque per-hand keys use anonymous target-card modal selection",
   expect(targetProjection.handCards ?? []).toEqual([]);
 
   await positions.nth(1).click();
-  await dialog.getByRole("button", { name: "Use Retaliation" }).click();
+  await dialog.getByRole("button", { name: "Confirm Retaliation selection" }).click();
   await expect.poll(() => page.evaluate(() => window.__browserActions.filter((entry) => entry.action === "trigger"))).toEqual([
     { action: "trigger", extra: { providerId: "browser-target-card", cardKeys: ["hand:1"] } },
   ]);
@@ -551,7 +553,7 @@ for (const viewport of [
 test("Fanjian modal keeps anonymous selection local and submits the existing key once", async ({ page }) => {
   const dialog = await loadFanjianSelectionModal(page, { width: 390 });
   const hiddenPosition = dialog.getByRole("button", { name: "Hidden hand card 2" });
-  const confirm = dialog.getByRole("button", { name: "Use Sowing Distrust — choose a hidden card" });
+  const confirm = dialog.getByRole("button", { name: "Confirm Sowing Distrust — choose a hidden card selection" });
 
   await hiddenPosition.click();
   await expect(hiddenPosition).toHaveAttribute("aria-pressed", "true");
@@ -566,7 +568,7 @@ test("Fanjian modal keeps anonymous selection local and submits the existing key
 test("Fanjian source selection clears when the CurrentAction revision changes", async ({ page }) => {
   const dialog = await loadFanjianSelectionModal(page, { width: 390 });
   const hiddenPosition = dialog.getByRole("button", { name: "Hidden hand card 1" });
-  const confirm = dialog.getByRole("button", { name: "Use Sowing Distrust — choose a hidden card" });
+  const confirm = dialog.getByRole("button", { name: "Confirm Sowing Distrust — choose a hidden card selection" });
 
   await hiddenPosition.click();
   await expect(hiddenPosition).toHaveAttribute("aria-pressed", "true");
@@ -616,7 +618,7 @@ for (const viewport of [
     await expect(page.locator('[data-hero-focus-mode="SELECTABLE DETAIL"]')).toHaveCount(0);
     await expect(page.locator('[data-console-surface="local-operation"]').getByRole("button", { name: "Confirm", exact: true })).toHaveCount(0);
     await expect(dialog.getByRole("button", { name: "Cancel" })).toBeVisible();
-    await expect(dialog.getByRole("button", { name: "Use Kirin Bow" })).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Confirm Kirin Bow selection" })).toBeDisabled();
     await expect(dialog.locator(".target-card-picker-count")).toHaveText("0 / 1 selected");
     const targetProjection = await page.evaluate(() => window.__browserRoom.players.find((player) => player.id === "p1"));
     expect(targetProjection.equipmentCards.map((card) => card.id)).toEqual([
@@ -640,7 +642,7 @@ for (const viewport of [
     await mounts.nth(1).click();
     await expect(mounts.nth(1)).toHaveAttribute("aria-pressed", "true");
     await expect(dialog.locator(".target-card-picker-count")).toHaveText("1 / 1 selected");
-    await expect(dialog.getByRole("button", { name: "Use Kirin Bow" })).toBeEnabled();
+    await expect(dialog.getByRole("button", { name: "Confirm Kirin Bow selection" })).toBeEnabled();
     await expect(mounts.nth(0)).toBeDisabled();
     await expectSelectionOverlayPassThrough(page);
     const dockAfter = await dock.boundingBox();
@@ -653,7 +655,7 @@ for (const viewport of [
 test("Kirin Bow modal submits exactly the selected authoritative Mount key", async ({ page }) => {
   const { dialog } = await loadKirinBowModal(page, { width: 390, height: 844 });
   const mount = dialog.getByRole("button", { name: "Equipment: Shadowrunner" });
-  const use = dialog.getByRole("button", { name: "Use Kirin Bow" });
+  const use = dialog.getByRole("button", { name: "Confirm Kirin Bow selection" });
 
   await mount.click();
   await expect(mount).toHaveAttribute("aria-pressed", "true");
@@ -669,7 +671,7 @@ test("Kirin Bow Cancel clears only local selection and does not submit", async (
   const { dialog } = await loadKirinBowModal(page, { width: 390, height: 844 });
   const mount = dialog.getByRole("button", { name: "Equipment: Red Hare" });
   const cancel = dialog.getByRole("button", { name: "Cancel" });
-  const use = dialog.getByRole("button", { name: "Use Kirin Bow" });
+  const use = dialog.getByRole("button", { name: "Confirm Kirin Bow selection" });
 
   await mount.click();
   await expect(mount).toHaveAttribute("aria-pressed", "true");
@@ -683,7 +685,7 @@ test("Kirin Bow Cancel clears only local selection and does not submit", async (
 test("Kirin Bow modal selection clears on CurrentAction revision change", async ({ page }) => {
   const { dialog } = await loadKirinBowModal(page, { width: 390, height: 844 });
   const mount = dialog.getByRole("button", { name: "Equipment: Red Hare" });
-  const use = dialog.getByRole("button", { name: "Use Kirin Bow" });
+  const use = dialog.getByRole("button", { name: "Confirm Kirin Bow selection" });
 
   await mount.click();
   await expect(mount).toHaveAttribute("aria-pressed", "true");
@@ -704,115 +706,113 @@ for (const targetCardCase of ["unfocused", "unprojected"]) {
     await expect(dialog.locator("header span")).toHaveText("Choose 1 Mount to discard");
     if (targetCardCase === "unprojected") {
       await expect(dialog.locator(".target-card-picker-zone-equipment")).toHaveCount(0);
-      await expect(dialog.getByRole("button", { name: "Use Kirin Bow" })).toBeDisabled();
+      await expect(dialog.getByRole("button", { name: "Confirm Kirin Bow selection" })).toBeDisabled();
     } else {
       await expect(dialog.locator('.target-card-picker-zone-equipment [data-target-card-zone="equipment"]')).toHaveCount(2);
     }
   });
 }
 
-for (const viewport of [
-  { width: 390, height: 640 },
-  { width: 480, height: 900 },
-  { width: 1440, height: 900 },
-]) {
-  test(`proven Frost Sword selection uses the unified modal at ${viewport.width}×${viewport.height}`, async ({ page }) => {
-    const { dialog } = await loadFrostSwordModal(page, viewport);
-    const positions = dialog.locator('[data-target-card-zone="hand-position"]');
-    const equipment = dialog.locator('[data-target-card-zone="equipment"]');
-    const dock = page.locator(".local-player-dock");
-    const [overlayLayout, dockBefore] = await Promise.all([expectSelectionOverlayPassThrough(page), dock.boundingBox()]);
+test("Frost Sword uses the shared tabbed pool and retains mixed-zone selections", async ({ page }) => {
+  const { stage, dialog } = await loadFrostSwordModal(page, { width: 390, height: 844 });
+  const handPositions = dialog.locator('[data-target-card-public-zone="hand"] .card-pool-panel__target-select');
+  const handTab = dialog.getByRole("tab", { name: /^Hand \(4\)/ });
+  const equipmentTab = dialog.getByRole("tab", { name: /^Equipment \(1\)/ });
+  const use = dialog.getByRole("button", { name: "Confirm Frost Sword selection" });
 
-    await expect(dialog.locator("header strong")).toHaveText("FROST SWORD");
-    await expect(dialog.locator("header span")).toHaveText("Choose 2 cards to discard");
-    await expect(dialog.locator(".target-card-picker-zone-hand h3")).toHaveText("HAND · 4");
-    await expect(dialog.locator(".target-card-picker-zone-equipment h3")).toHaveText("EQUIPMENT");
-    await expect(positions).toHaveCount(4);
-    for (let index = 0; index < 4; index += 1) {
-      await expect(positions.nth(index)).toHaveAccessibleName(`Hidden hand card ${index + 1}`);
-      await expect(positions.nth(index)).toHaveAttribute("aria-pressed", "false");
-      await expect(positions.nth(index)).not.toContainText(/Attack|Peach|Dodge|Negation/);
-    }
-    await expect(equipment).toHaveAccessibleName("Equipment: Nio Shield");
-    await expect(page.locator('[data-hero-focus-mode="SELECTABLE DETAIL"]')).toHaveCount(0);
-    await expect(dock.getByRole("button", { name: "Confirm", exact: true })).toHaveCount(0);
-    const targetProjection = await page.evaluate(() => window.__browserRoom.players.find((player) => player.id === "p1"));
-    expect(targetProjection.handCount).toBe(4);
-    expect(targetProjection.handCards ?? []).toEqual([]);
+  await expect(stage).toHaveAttribute("data-target-card-pool-layout", "central");
+  await expect(stage).toHaveAttribute("data-target-card-pool-ready", "true");
+  await expect(dialog.locator(".card-pool-panel__title")).toHaveText("FROST SWORD");
+  await expect(dialog.locator(".card-pool-panel__instruction")).toHaveText("Choose 2 cards to discard");
+  await expect(dialog.getByRole("tab", { name: /Judgement/ })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: /Cancel|Clear selection|Back/ })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Skip Frost Sword" })).toBeVisible();
+  await expect(handPositions).toHaveCount(2);
+  await expect(use).toBeDisabled();
+  const initialTabRects = await dialog.getByRole("tab").evaluateAll((tabs) => tabs.map((tab) => {
+    const rect = tab.getBoundingClientRect();
+    return { width: rect.width, height: rect.height };
+  }));
 
-    const [panelBox, positionBox, equipmentBox, actionBoxes] = await Promise.all([
-      dialog.boundingBox(), positions.first().boundingBox(), equipment.boundingBox(),
-      dialog.locator(".target-card-picker-actions button").evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height)),
-    ]);
-    expect(overlayLayout && dockBefore && panelBox && positionBox && equipmentBox).toBeTruthy();
-    expect(panelBox.x).toBeGreaterThanOrEqual(0);
-    expect(panelBox.x + panelBox.width).toBeLessThanOrEqual(viewport.width);
-    expect(panelBox.y).toBeGreaterThanOrEqual(0);
-    expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(viewport.height);
-    expect(actionBoxes.length).toBe(3);
-    for (const height of actionBoxes) expect(height).toBeGreaterThanOrEqual(44);
-    expect(positionBox.width).toBeGreaterThanOrEqual(44);
-    expect(positionBox.height).toBeGreaterThanOrEqual(44);
-    expect(equipmentBox.width).toBeGreaterThanOrEqual(44);
-    expect(equipmentBox.height).toBeGreaterThanOrEqual(44);
+  const [poolBox, dockBox] = await Promise.all([dialog.boundingBox(), page.locator(".local-player-dock").boundingBox()]);
+  expect(poolBox && dockBox).toBeTruthy();
+  expect(poolBox.bottom).toBeLessThanOrEqual(dockBox.y + 1);
+  const actionHeights = await dialog.locator(".card-pool-decision-footer__button").evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height));
+  expect(actionHeights).toHaveLength(2);
+  for (const height of actionHeights) expect(height).toBeGreaterThanOrEqual(44);
 
-    await positions.first().click();
-    await expectSelectionOverlayPassThrough(page);
-    const dockAfter = await dock.boundingBox();
-    expectDockBottomStable(dockAfter, dockBefore);
-    const overflow = await page.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }));
-    expect(overflow.document).toBeLessThanOrEqual(overflow.viewport);
-  });
-}
+  await handPositions.first().click();
+  await expect(handPositions.first()).toHaveAttribute("aria-pressed", "true");
+  await equipmentTab.click();
+  await expect(stage).toBeVisible();
+  await expect(stage).toHaveAttribute("data-target-card-pool-ready", "true");
+  await expect(dialog.locator('[data-active-zone="equipment"]')).toBeVisible();
+  const equipment = dialog.locator('[data-target-card-public-zone="equipment"] .card-pool-panel__target-select');
+  await expect(equipment).toHaveCount(1);
+  await equipment.click();
+  await expect(dialog.locator(".card-pool-decision-footer__count")).toHaveText("2 / 2 selected");
+  await expect(dialog.getByRole("tab", { name: "Hand (4), 1 selected" })).toBeVisible();
+  await expect(dialog.getByRole("tab", { name: "Equipment (1), 1 selected" })).toBeVisible();
+  await expect(dialog.locator(".card-pool-panel__selected-zone")).toHaveCount(0);
+  const selectedTabRects = await dialog.getByRole("tab").evaluateAll((tabs) => tabs.map((tab) => {
+    const rect = tab.getBoundingClientRect();
+    return { width: rect.width, height: rect.height };
+  }));
+  expect(selectedTabRects).toHaveLength(initialTabRects.length);
+  for (let index = 0; index < selectedTabRects.length; index += 1) {
+    expect(Math.abs(selectedTabRects[index].width - initialTabRects[index].width)).toBeLessThanOrEqual(1);
+    expect(Math.abs(selectedTabRects[index].height - initialTabRects[index].height)).toBeLessThanOrEqual(1);
+  }
+  await expect(use).toBeEnabled();
+  const actionCountBeforeInfo = await page.evaluate(() => window.__browserActions.length);
+  await dialog.getByRole("button", { name: /^Card details: Equipment:/ }).click();
+  const details = page.locator('.card-details-panel[data-card-details-context="public-zone"]');
+  await expect(details).toBeVisible();
+  await expect(details).toHaveAttribute("data-card-details-card-id", "browser-public-equipment");
+  await page.getByRole("button", { name: "Close card details" }).click();
+  await expect(details).toHaveCount(0);
+  await expect(dialog.locator(".card-pool-decision-footer__count")).toHaveText("2 / 2 selected");
+  expect(await page.evaluate(() => window.__browserActions.length)).toBe(actionCountBeforeInfo);
+  await expect(use).toBeEnabled();
+  await handTab.click();
+  await expect(handPositions.first()).toHaveAttribute("aria-pressed", "true");
+  await equipmentTab.click();
+  await expect(equipment).toHaveAttribute("aria-pressed", "true");
+  await use.click();
 
-test("Frost Sword keeps ten opaque Hand positions inside the modal's horizontally scrollable zone", async ({ page }) => {
+  await expect.poll(() => page.evaluate(() => window.__browserActions.filter((entry) => entry.action === "trigger"))).toEqual([
+    { action: "trigger", extra: { providerId: "frost_sword_damage_about_to_apply", cardKeys: ["hand:0", "browser-public-equipment"] } },
+  ]);
+  const overflow = await page.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }));
+  expect(overflow.document).toBeLessThanOrEqual(overflow.viewport);
+});
+
+test("Frost Sword keeps opaque Hand positions horizontally scrollable", async ({ page }) => {
   const { dialog } = await loadFrostSwordModal(page, { width: 390, height: 640, handCount: 10 });
-  const positions = dialog.locator('[data-target-card-zone="hand-position"]');
-  const row = dialog.locator(".target-card-picker-zone-hand .target-card-picker-card-row");
+  const positions = dialog.locator('[data-target-card-public-zone="hand"] .card-pool-panel__target-public-position');
+  const row = dialog.locator('[data-target-card-public-zone="hand"] .card-pool-panel__target-public-backs');
 
-  await expect(dialog.locator("header span")).toHaveText("Choose 2 cards to discard");
-  await expect(dialog.locator(".target-card-picker-zone-hand h3")).toHaveText("HAND · 10");
+  await expect(dialog.locator(".card-pool-panel__instruction")).toHaveText("Choose 2 cards to discard");
+  await expect(dialog.getByRole("tab", { name: "Hand (10)" })).toBeVisible();
   await expect(positions).toHaveCount(10);
   for (let index = 0; index < 10; index += 1) {
-    await expect(positions.nth(index)).toHaveAccessibleName(`Hidden hand card ${index + 1}`);
+    if (index < 2) await expect(positions.nth(index).locator(".card-pool-panel__target-select")).toHaveAccessibleName(`Choose hidden Hand position ${index + 1}`);
   }
   const geometry = await page.evaluate(() => ({
     viewportWidth: window.innerWidth,
     documentWidth: document.documentElement.scrollWidth,
-    rowClientWidth: document.querySelector(".target-card-picker-zone-hand .target-card-picker-card-row")?.clientWidth ?? 0,
-    rowScrollWidth: document.querySelector(".target-card-picker-zone-hand .target-card-picker-card-row")?.scrollWidth ?? 0,
+    rowClientWidth: document.querySelector('[data-target-card-public-zone="hand"] .card-pool-panel__target-public-backs')?.clientWidth ?? 0,
+    rowScrollWidth: document.querySelector('[data-target-card-public-zone="hand"] .card-pool-panel__target-public-backs')?.scrollWidth ?? 0,
   }));
   expect(geometry.documentWidth).toBeLessThanOrEqual(geometry.viewportWidth);
   expect(geometry.rowScrollWidth).toBeGreaterThan(geometry.rowClientWidth);
   await expect(row).toHaveCSS("overflow-x", "auto");
 });
 
-test("Frost Sword modal submits a mixed Hand + Equipment selection and requires exactly two cards", async ({ page }) => {
+test("Frost Sword selection clears on CurrentAction revision without duplicating Dock controls", async ({ page }) => {
   const { dialog } = await loadFrostSwordModal(page, { width: 390, height: 844 });
-  const positions = dialog.locator('[data-target-card-zone="hand-position"]');
-  const hiddenPosition = positions.nth(0);
-  const anotherPosition = positions.nth(1);
-  const equipment = dialog.locator('[data-target-card-zone="equipment"]');
-  const use = dialog.getByRole("button", { name: "Use Frost Sword" });
-
-  await hiddenPosition.click();
-  await expect(hiddenPosition).toHaveAttribute("aria-pressed", "true");
-  await equipment.click();
-  await expect(equipment).toHaveAttribute("aria-pressed", "true");
-  await expect(dialog.locator(".target-card-picker-count")).toHaveText("2 / 2 selected");
-  await expect(anotherPosition).toBeDisabled();
-  await expect(use).toBeEnabled();
-  await use.click();
-
-  await expect.poll(() => page.evaluate(() => window.__browserActions.filter((entry) => entry.action === "trigger"))).toEqual([
-    { action: "trigger", extra: { providerId: "frost_sword_damage_about_to_apply", cardKeys: ["hand:0", "browser-public-equipment"] } },
-  ]);
-});
-
-test("Frost Sword modal selection clears on CurrentAction revision without duplicating Dock controls", async ({ page }) => {
-  const { dialog } = await loadFrostSwordModal(page, { width: 390, height: 844 });
-  const hiddenPosition = dialog.getByRole("button", { name: "Hidden hand card 2" });
-  const use = dialog.getByRole("button", { name: "Use Frost Sword" });
+  const hiddenPosition = dialog.getByRole("button", { name: "Choose hidden Hand position 2" });
+  const use = dialog.getByRole("button", { name: "Confirm Frost Sword selection" });
 
   await hiddenPosition.click();
   await expect(hiddenPosition).toHaveAttribute("aria-pressed", "true");
@@ -893,7 +893,7 @@ for (const targetCardCase of ["mixed", "unprojected"]) {
     await expect(page.getByRole("dialog", { name: "Dauntless target card selection" })).toBeVisible();
     await expect(dock.locator(".local-equipment-panel").getByRole("button", { name: /^Select / })).toHaveCount(0);
     if (targetCardCase === "unprojected") {
-      await expect(page.getByRole("dialog").getByRole("button", { name: "Use Dauntless" })).toBeDisabled();
+      await expect(page.getByRole("dialog").getByRole("button", { name: "Confirm Dauntless selection" })).toBeDisabled();
       await expect(page.getByRole("dialog").locator("[aria-label='Eligible cards'] button")).toHaveCount(0);
     } else {
       await expect(page.getByRole("dialog").getByRole("button", { name: "Hand ×2 · Random card" })).toBeVisible();
@@ -903,10 +903,11 @@ for (const targetCardCase of ["mixed", "unprojected"]) {
 }
 
 for (const targetCardCase of ["unfocused", "out-of-range"]) {
-  test(`Frost Sword keeps the retained picker when opaque Hand proof is unsupported (${targetCardCase})`, async ({ page }) => {
+  test(`Frost Sword fails closed when opaque Hand proof is unsupported (${targetCardCase})`, async ({ page }) => {
     await loadFrostSwordSelection(page, { width: 390, height: 844, targetCardCase });
 
-    await expect(page.getByRole("dialog", { name: "Frost Sword target card selection" })).toBeVisible();
+    await expect(page.locator('.card-pool-target-stage[data-trigger-target-pool="true"] .card-pool-panel--actor-target-select[aria-label="Frost Sword target card selection"]')).toHaveCount(0);
+    await expect(page.locator(".target-card-picker-overlay, .target-card-picker-panel--zones")).toHaveCount(0);
     await expect(page.locator('[data-hero-focus-mode="SELECTABLE DETAIL"]')).toHaveCount(0);
   });
 }
@@ -943,7 +944,7 @@ for (const viewport of [
     await expect(dialog.locator(".target-card-picker-zone-equipment h3")).toHaveText("EQUIPMENT");
     await expect(dialog.locator(".target-card-picker-zone-judgement")).toHaveCount(0);
     await expect(equipment).toHaveAccessibleName("Equipment: Nio Shield");
-    await expect(dialog.getByRole("button", { name: "Use Retaliation" })).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Confirm Retaliation selection" })).toBeDisabled();
     await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(0);
     await expect(dialog.getByRole("button", { name: "Skip", exact: true })).toBeVisible();
     await expect(page.locator('[data-hero-focus-mode="SELECTABLE DETAIL"]')).toHaveCount(0);
@@ -1001,7 +1002,7 @@ for (const viewport of [
 test("Retaliation grouped-Hand fallback submits the authoritative Hand-zone key", async ({ page }) => {
   const { dialog } = await openRetaliationModal(page, { width: 390 });
   const handZone = dialog.locator('[data-target-card-zone="hand"]');
-  const use = dialog.getByRole("button", { name: "Use Retaliation" });
+  const use = dialog.getByRole("button", { name: "Confirm Retaliation selection" });
 
   await handZone.click();
   await expect(handZone).toHaveAttribute("aria-pressed", "true");
@@ -1025,7 +1026,7 @@ test("Retaliation modal preserves server-projected anonymous Hand positions and 
   await expect(equipment).toHaveAccessibleName("Equipment: Nio Shield");
   await equipment.click();
   await expect(equipment).toHaveAttribute("aria-pressed", "true");
-  await dialog.getByRole("button", { name: "Use Retaliation" }).click();
+  await dialog.getByRole("button", { name: "Confirm Retaliation selection" }).click();
   await expect.poll(() => page.evaluate(() => window.__browserActions.filter((entry) => entry.action === "trigger"))).toEqual([
     { action: "trigger", extra: { providerId: "sima_yi_fankui", cardKeys: ["browser-retaliation-equipment"] } },
   ]);
@@ -1042,7 +1043,7 @@ for (const viewport of [
     await expect(page.locator('[data-console-surface="local-operation"]').getByRole("button", { name: "Confirm", exact: true })).toHaveCount(0);
     await position.click();
     await expect(position).toHaveAttribute("aria-pressed", "true");
-    await dialog.getByRole("button", { name: "Use Retaliation" }).click();
+    await dialog.getByRole("button", { name: "Confirm Retaliation selection" }).click();
     await expect.poll(() => page.evaluate(() => window.__browserActions.filter((entry) => entry.action === "trigger"))).toEqual([
       { action: "trigger", extra: { providerId: "sima_yi_fankui", cardKeys: ["hand:2"] } },
     ]);
@@ -1060,7 +1061,7 @@ test("shared modal keeps a public Judgment card face and its authoritative key w
   const judgement = dialog.getByRole("button", { name: "Judgement: Lightning" });
   await expect(judgement.locator(".played-card")).toBeVisible();
   await judgement.click();
-  await dialog.getByRole("button", { name: "Use Retaliation" }).click();
+  await dialog.getByRole("button", { name: "Confirm Retaliation selection" }).click();
   await expect.poll(() => page.evaluate(() => window.__browserActions.filter((entry) => entry.action === "trigger"))).toEqual([
     { action: "trigger", extra: { providerId: "browser_retaliation_zone", cardKeys: ["browser-public-judgement"] } },
   ]);

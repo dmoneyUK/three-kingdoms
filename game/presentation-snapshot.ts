@@ -1,5 +1,9 @@
+import type { SharedResponseContribution } from "./shared-response-contribution";
+import { normalizePublicSharedWindow, type PublicSharedResponseWindow } from "./shared-response-presentation";
+import type { PublicJudgementPresentation } from "./public-judgement-presentation";
+import { isEntourageDodgeFor, entourageDecisionMatchesSnapshot, type EntourageDecision } from "./entourage-presentation";
 import type { CurrentAction } from "./protocol";
-import { CARD_KINDS, type Card, type CardKind } from "./model";
+import { CARD_KINDS, type Card, type CardKind, type CardSuit } from "./model";
 import { isGroupParticipantProgressOutcomeAllowed, type GroupParticipantProgressOutcome, type GroupParticipantProgressStatus, type GroupResolutionSemantics, type HarvestParticipantProgressStatus } from "./pending";
 import { isProvenOrderedAttackRootProof, isProvenRootActionCardProof } from "./presentation-v2";
 import type {
@@ -13,6 +17,8 @@ import type {
   PresentationRootAction,
   PresentationDismantleSettlement,
   PresentationStealSettlement,
+  PresentationCardAcquisitionSettlement,
+  PresentationTargetCardSettlementMovement,
   PresentationAttackHitSettlement,
   PresentationBumperHarvestSettlement,
   PresentationGroupSettlement,
@@ -30,8 +36,10 @@ import type {
   PresentationSelfTargetAction,
   PresentationStableBoundary,
   PresentationV2,
+  SerpentSpearAttackPresentationContext,
 } from "./presentation-v2";
 import { isProvenGroupRootCardProof, isSupportedAttackDodgeResponseProof } from "./presentation-v2";
+import { projectPublicPresentationSemantics, validateRetainedPublicEvent, type PublicBumperHarvestPick, type PublicPresentationDecision, type PublicPresentationEvent, type ViewerNegationChoice } from "./presentation-semantics";
 
 /** The only public identity a future presentation client may use. */
 export type PresentationSnapshotIdentity = {
@@ -81,12 +89,14 @@ export type PresentationSnapshotGroupProgress = {
 
 export type PresentationSnapshotOathRecipientScope = PresentationOathRecipientScope;
 export type PresentationSnapshotBumperHarvestProgress = PresentationBumperHarvestProgress;
+export type PresentationSnapshotBumperHarvestPick = PublicBumperHarvestPick;
 export type PresentationSnapshotRootAction = PresentationRootAction;
 export type PresentationSnapshotSkillEffectAction = PresentationSkillEffectAction;
 export type PresentationSnapshotSkillEffectSettlement = PresentationSkillEffectSettlement;
 export type PresentationSnapshotDiaoChanSkillNotice = PresentationDiaoChanSkillNotice;
 export type PresentationSnapshotDismantleSettlement = PresentationDismantleSettlement;
 export type PresentationSnapshotStealSettlement = PresentationStealSettlement;
+export type PresentationSnapshotCardAcquisitionSettlement = PresentationCardAcquisitionSettlement;
 export type PresentationSnapshotAttackHitSettlement = PresentationAttackHitSettlement;
 export type PresentationSnapshotGroupSettlement = PresentationGroupSettlement;
 export type PresentationSnapshotBumperHarvestSettlement = PresentationBumperHarvestSettlement;
@@ -96,14 +106,27 @@ export type PresentationSnapshotLustDuelExchange = PresentationLustDuelExchange;
 export type PresentationSnapshotSelfTargetAction = PresentationSelfTargetAction;
 export type PresentationSnapshotDeflectionAction = PresentationDeflectionAction;
 export type PresentationSnapshotPublicCardEffect = PresentationPublicCardEffect;
+export type PresentationPublicDrawPhaseDecision = {
+  semantics: "PROVEN";
+  visibility: "PUBLIC";
+  actorId: string;
+  actionLabels: readonly string[];
+  allowSkip: boolean;
+};
 
 export type PresentationSnapshot = {
+  sharedResponseContributions?: readonly SharedResponseContribution[];
+  sharedResponseRecovery?: { eventId: string; targetId: string };
+  sharedResponseWindow?: PublicSharedResponseWindow | null;
+  entourageDecision?: EntourageDecision | null;
   identity: PresentationSnapshotIdentity | null;
   stable: PresentationStableBoundary;
   interaction: PresentationSnapshotInteraction | null;
   groupParticipantProgress: PresentationSnapshotGroupProgress | null;
   oathRecipientScope: PresentationSnapshotOathRecipientScope | null;
   bumperHarvestProgress: PresentationSnapshotBumperHarvestProgress | null;
+  /** Independently validated committed picks from the public Harvest reveal. */
+  bumperHarvestPicks: readonly PresentationSnapshotBumperHarvestPick[];
   reactionChain: PresentationReactionChain | null;
   rootAction: PresentationSnapshotRootAction | null;
   skillEffectAction: PresentationSnapshotSkillEffectAction | null;
@@ -111,6 +134,7 @@ export type PresentationSnapshot = {
   diaoChanSkillNotices: readonly PresentationSnapshotDiaoChanSkillNotice[];
   dismantleSettlements: readonly PresentationSnapshotDismantleSettlement[];
   stealSettlements: readonly PresentationSnapshotStealSettlement[];
+  cardAcquisitionSettlements: readonly PresentationSnapshotCardAcquisitionSettlement[];
   attackHitSettlements: readonly PresentationSnapshotAttackHitSettlement[];
   groupSettlements: readonly PresentationSnapshotGroupSettlement[];
   bumperHarvestSettlements: readonly PresentationSnapshotBumperHarvestSettlement[];
@@ -124,6 +148,18 @@ export type PresentationSnapshot = {
   localControl: PresentationSnapshotLocalControl;
   /** Explicit public Negation disposition; legacy final-result hints never populate it. */
   settlement: PresentationNegationSettlement | null;
+  /** Server-committed public event facts; private room facts are never admitted. */
+  publicEventFacts: readonly PublicPresentationEvent[];
+  retainedPublicEvent?: PublicPresentationEvent;
+  retainedPublicEventFacts?: readonly PublicPresentationEvent[];
+  /** Server-authored current public decision; never reconstructed from viewer CurrentAction. */
+  publicNextDecision: PublicPresentationDecision | null;
+  /** Server-proven public Draw Phase choice when no interaction frame exists. */
+  publicDrawPhaseDecision?: PresentationPublicDrawPhaseDecision | null;
+  /** Server-proven public Judgement stage and canonical accessible H4 copy. */
+  publicJudgementPresentations?: readonly PublicJudgementPresentation[];
+  /** Current viewer's private Negation choice category only. */
+  viewerNegationChoice: ViewerNegationChoice | null;
   /** Reserved until durable public transition occurrences are accepted. */
   transitionEvents: readonly [];
 };
@@ -133,6 +169,10 @@ export type PresentationSnapshotInput = {
   currentAction: Pick<CurrentAction, "kind" | "actorId"> | null;
   actionRevision: string | null;
   viewerId?: string | null;
+  publicNextDecision?: unknown;
+  publicDrawPhaseDecision?: unknown;
+  viewerNegationChoice?: unknown;
+  publicJudgementPresentations?: readonly PublicJudgementPresentation[];
 };
 
 const REST_BOUNDARY: PresentationStableBoundary = {
@@ -145,6 +185,73 @@ const REST_BOUNDARY: PresentationStableBoundary = {
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
+}
+
+function provenSerpentSpearAttackContext(
+  value: unknown,
+  effect: PresentationSnapshotPublicCardEffect,
+): value is SerpentSpearAttackPresentationContext {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const context = value as Record<string, unknown>;
+  const providerId = context.providerId;
+  const semanticActorId = context.semanticActorId;
+  if (!nonEmptyString(providerId) || providerId !== effect.activationOwnerId || !nonEmptyString(semanticActorId)) return false;
+  const targetId = context.targetId;
+  switch (context.kind) {
+    case "DIRECT_ATTACK":
+      return semanticActorId === providerId && nonEmptyString(targetId) && effect.targetId === targetId
+        && !effect.rootEventId && !effect.rootResolutionId && !effect.interactionId && !effect.rootFrameId;
+    case "DUEL_RESPONSE":
+      return nonEmptyString(targetId) && effect.targetId === targetId
+        && [context.interactionId, context.rootFrameId, context.rootEventId, context.rootResolutionId].every(nonEmptyString)
+        && Number.isSafeInteger(context.ordinal) && (context.ordinal as number) > 0
+        && effect.rootEventId === context.rootEventId && effect.rootResolutionId === context.rootResolutionId
+        && effect.interactionId === context.interactionId && effect.rootFrameId === context.rootFrameId;
+    case "LUST_DUEL_RESPONSE":
+      return nonEmptyString(targetId) && effect.targetId === targetId
+        && [context.interactionId, context.rootFrameId, context.activationEventId, context.activationResolutionId,
+          context.costEventId, context.costCardId, context.ownerId, context.firstParticipantId,
+          context.secondParticipantId, context.firstActorId].every(nonEmptyString)
+        && Number.isSafeInteger(context.ordinal) && (context.ordinal as number) > 0
+        && effect.interactionId === context.interactionId && effect.rootFrameId === context.rootFrameId
+        && !effect.rootEventId;
+    case "GROUP_RESPONSE": {
+      const participantIds = Array.isArray(context.participantIds) ? context.participantIds : [];
+      const normalizedParticipantIds = participantIds.filter(nonEmptyString);
+      return context.groupCardKind === "BarbarianInvasion"
+        && [context.rootEventId, context.rootResolutionId, context.interactionId, context.rootFrameId].every(nonEmptyString)
+        && participantIds.length > 0 && normalizedParticipantIds.length === participantIds.length
+        && new Set(normalizedParticipantIds).size === normalizedParticipantIds.length
+        && Number.isSafeInteger(context.participantOrdinal)
+        && (context.participantOrdinal as number) > 0
+        && normalizedParticipantIds.indexOf(semanticActorId) + 1 === context.participantOrdinal
+        && semanticActorId === effect.targetId && effect.rootEventId === context.rootEventId
+        && effect.rootResolutionId === context.rootResolutionId
+        && effect.interactionId === context.interactionId && effect.rootFrameId === context.rootFrameId;
+    }
+    case "BORROWED_SWORD":
+      return nonEmptyString(targetId) && effect.targetId === targetId
+        && [context.borrowerId, context.holderId, context.borrowedSwordEventId,
+          context.borrowedSwordResolutionId, context.borrowedSwordCardId].every(nonEmptyString)
+        && context.holderId === semanticActorId
+        && effect.rootEventId === context.borrowedSwordEventId
+        && effect.rootResolutionId === context.borrowedSwordResolutionId;
+    case "INFLUENCING_RESPONSE":
+      return nonEmptyString(targetId) && effect.targetId === targetId && nonEmptyString(context.windowId);
+    default:
+      return false;
+  }
+}
+
+function provenPublicDrawPhaseDecision(value: unknown): PresentationPublicDrawPhaseDecision | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const candidate = value as Partial<PresentationPublicDrawPhaseDecision>;
+  if (candidate.semantics !== "PROVEN" || candidate.visibility !== "PUBLIC"
+    || !nonEmptyString(candidate.actorId) || typeof candidate.allowSkip !== "boolean"
+    || !Array.isArray(candidate.actionLabels) || candidate.actionLabels.length === 0
+    || !candidate.actionLabels.every((label) => typeof label === "string" && label.trim().length > 0 && label.length <= 160)) return null;
+  return { semantics: "PROVEN", visibility: "PUBLIC", actorId: candidate.actorId,
+    actionLabels: candidate.actionLabels.map((label) => label.trim()), allowSkip: candidate.allowSkip };
 }
 
 function nonNegativeInteger(value: unknown): value is number {
@@ -206,6 +313,9 @@ export function provenPublicCardEffects(value: unknown): PresentationSnapshotPub
     return effect.semantics === "PROVEN" && validIds.has(effect.effectId)
       && classesById[effect.effectId]?.includes(effect.effectClass)
       && nonEmptyString(effect.eventId) && nonEmptyString(effect.activationOwnerId)
+      && (effect.source === undefined || Boolean(effect.source && ["card", "skill", "equipment", "other"].includes(effect.source.kind)
+        && (effect.source.label === undefined || nonEmptyString(effect.source.label) && effect.source.label.trim().length <= 80)
+        && (effect.source.providerId === undefined || nonEmptyString(effect.source.providerId) && effect.source.providerId.trim().length <= 100)))
       && (effect.activationEventId === undefined || nonEmptyString(effect.activationEventId)
         && effect.activationEventId !== effect.eventId && effect.effectId === "diao_chan_lust" && effect.effectClass === "COST")
       && cards.length > 0 && cards.every((card): card is Card => Boolean(card))
@@ -228,6 +338,9 @@ export function provenPublicCardEffects(value: unknown): PresentationSnapshotPub
         && effect.targetIds.every(nonEmptyString) && new Set(effect.targetIds).size === effect.targetIds.length)
       && (effect.outcome === undefined || nonEmptyString(effect.outcome) && effect.outcome.length <= 80)
       && (effect.effectClass !== "CONVERSION" || conversionResult[effect.effectId] === effect.resultingCardKind)
+      && (effect.effectId === "serpent_spear_attack"
+        ? provenSerpentSpearAttackContext(effect.attackContext, effect)
+        : effect.attackContext === undefined)
       && (effect.effectClass !== "JUDGEMENT" || effect.resultingCardKind === undefined
         || effect.effectId === "eight_trigrams_dodge" && effect.resultingCardKind === "Dodge")
       && ((effect.effectClass === "CONVERSION" || effect.effectClass === "JUDGEMENT") || effect.resultingCardKind === undefined);
@@ -245,12 +358,14 @@ export function provenPublicCardEffects(value: unknown): PresentationSnapshotPub
     ...(effect.activationEventId ? { activationEventId: effect.activationEventId } : {}),
     activationOwnerId: effect.activationOwnerId,
     materials: effect.materials.map(({ cardId, ownerId, fromZone, toZone }) => ({ cardId, ownerId, fromZone, toZone })),
+    ...(effect.source ? { source: { ...effect.source } } : {}),
     ...(effect.rootEventId ? { rootEventId: effect.rootEventId, rootResolutionId: effect.rootResolutionId! } : {}),
     ...(effect.interactionId ? { interactionId: effect.interactionId, rootFrameId: effect.rootFrameId! } : {}),
     ...(effect.targetId ? { targetId: effect.targetId } : {}),
     ...(effect.targetIds ? { targetIds: [...effect.targetIds] } : {}),
     ...(effect.resultingCardKind ? { resultingCardKind: effect.resultingCardKind } : {}),
     ...(effect.outcome ? { outcome: effect.outcome } : {}),
+    ...(effect.attackContext ? { attackContext: { ...effect.attackContext } } : {}),
     cards: effect.cards.map(publicPhysicalCard).filter((card): card is Card => Boolean(card)),
   }));
 }
@@ -265,6 +380,32 @@ function publicPhysicalCard(value: unknown): Card | null {
     && typeof card.rank === "string" && ranks.includes(card.rank)
     ? { id: card.id, kind: card.kind as CardKind, suit: card.suit as Card["suit"], rank: card.rank as Card["rank"] }
     : null;
+}
+
+function provenTargetCardMovement(
+  candidate: Record<string, unknown>,
+  effect: "Dismantle" | "Steal",
+  sourceId: string,
+  targetId: string,
+): PresentationTargetCardSettlementMovement | null {
+  const sourceZone = candidate.sourceZone;
+  if (sourceZone !== "hand" && sourceZone !== "equipment" && sourceZone !== "judgement") return null;
+  const destinationZone = effect === "Dismantle" ? "discard" : "hand";
+  const destinationOwnerId = effect === "Dismantle" ? null : sourceId;
+  const affectedCardOwnerId = sourceZone === "judgement" ? null : targetId;
+  if (candidate.destinationZone !== destinationZone || candidate.destinationOwnerId !== destinationOwnerId
+    || candidate.affectedCardOwnerId !== affectedCardOwnerId) return null;
+  const hasCardFace = Object.prototype.hasOwnProperty.call(candidate, "affectedCardFace");
+  if (effect === "Steal" && sourceZone === "hand") return hasCardFace
+    ? null
+    : { sourceZone, affectedCardOwnerId, destinationZone, destinationOwnerId };
+  const affectedCardFace = publicPhysicalCard(candidate.affectedCardFace);
+  if (!hasCardFace || !affectedCardFace) return null;
+  if (effect === "Dismantle" && sourceZone === "hand") {
+    // The selected card is public only after commitment, when it enters the face-up discard pile.
+    return { sourceZone, affectedCardOwnerId, destinationZone, destinationOwnerId, affectedCardFace };
+  }
+  return { sourceZone, affectedCardOwnerId, destinationZone, destinationOwnerId, affectedCardFace };
 }
 
 export function provenDeflectionActions(value: unknown): PresentationSnapshotDeflectionAction[] {
@@ -312,24 +453,37 @@ export function provenDeflectionActions(value: unknown): PresentationSnapshotDef
 export function provenSkillEffectAction(value: unknown): PresentationSnapshotSkillEffectAction | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const action = value as Partial<PresentationSnapshotSkillEffectAction>;
+  const hasIdentity = nonEmptyString(action.interactionId) && nonEmptyString(action.rootFrameId);
   return action.semantics === "PROVEN" && action.effectId === "zhou_yu_fanjian"
     && nonEmptyString(action.rootEventId) && nonEmptyString(action.sourceId)
     && nonEmptyString(action.targetId) && action.sourceId !== action.targetId
-    ? { semantics: "PROVEN", effectId: "zhou_yu_fanjian", rootEventId: action.rootEventId, sourceId: action.sourceId, targetId: action.targetId }
+    && (action.interactionId === undefined && action.rootFrameId === undefined || hasIdentity)
+    ? { semantics: "PROVEN", effectId: "zhou_yu_fanjian", rootEventId: action.rootEventId, sourceId: action.sourceId, targetId: action.targetId,
+      ...(hasIdentity ? { interactionId: action.interactionId!, rootFrameId: action.rootFrameId! } : {}) }
     : null;
 }
 
 export function provenSkillEffectSettlements(value: unknown): PresentationSnapshotSkillEffectSettlement[] {
   if (!Array.isArray(value)) return [];
-  const settlements = value.filter((candidate): candidate is PresentationSnapshotSkillEffectSettlement => Boolean(candidate && typeof candidate === "object" && !Array.isArray(candidate)
-    && (candidate as PresentationSnapshotSkillEffectSettlement).semantics === "PROVEN"
-    && (candidate as PresentationSnapshotSkillEffectSettlement).effectId === "zhou_yu_fanjian"
-    && nonEmptyString((candidate as PresentationSnapshotSkillEffectSettlement).eventId)
-    && nonEmptyString((candidate as PresentationSnapshotSkillEffectSettlement).rootEventId)
-    && nonEmptyString((candidate as PresentationSnapshotSkillEffectSettlement).sourceId)
-    && nonEmptyString((candidate as PresentationSnapshotSkillEffectSettlement).targetId)
-    && (candidate as PresentationSnapshotSkillEffectSettlement).sourceId !== (candidate as PresentationSnapshotSkillEffectSettlement).targetId
-    && ((candidate as PresentationSnapshotSkillEffectSettlement).outcome === "SUITS_MATCHED" || (candidate as PresentationSnapshotSkillEffectSettlement).outcome === "SUITS_DIFFERED")));
+  const settlements = value.filter((candidate): candidate is PresentationSnapshotSkillEffectSettlement => {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return false;
+    const proof = candidate as PresentationSnapshotSkillEffectSettlement;
+    const validSuit = proof.guess === "♥" || proof.guess === "♦" || proof.guess === "♣" || proof.guess === "♠";
+    const damage = proof.damage;
+    const validDamage = Boolean(damage && Number.isSafeInteger(damage.amount) && damage.amount >= 0
+      && (damage.outcome === "NO_DAMAGE" && proof.outcome === "SUITS_MATCHED" && damage.amount === 0
+        && damage.eventId === undefined
+        || damage.outcome === "DAMAGE_APPLIED" && proof.outcome === "SUITS_DIFFERED" && damage.amount > 0 && nonEmptyString(damage.eventId)
+        || damage.outcome === "DAMAGE_PREVENTED" && proof.outcome === "SUITS_DIFFERED" && damage.amount === 0 && nonEmptyString(damage.eventId)));
+    return proof.semantics === "PROVEN" && proof.effectId === "zhou_yu_fanjian"
+      && nonEmptyString(proof.eventId) && nonEmptyString(proof.rootEventId)
+      && nonEmptyString(proof.sourceId) && nonEmptyString(proof.targetId)
+      && nonEmptyString(proof.interactionId) && nonEmptyString(proof.rootFrameId)
+      && proof.sourceId !== proof.targetId
+      && (proof.outcome === "SUITS_MATCHED" || proof.outcome === "SUITS_DIFFERED")
+      && validSuit && nonEmptyString(proof.revealEventId) && nonEmptyString(proof.physicalCardId)
+      && validDamage;
+  });
   const eventCounts = new Map<string, number>();
   const rootCounts = new Map<string, number>();
   settlements.forEach((settlement) => {
@@ -344,6 +498,12 @@ export function provenSkillEffectSettlements(value: unknown): PresentationSnapsh
     sourceId: settlement.sourceId,
     targetId: settlement.targetId,
     outcome: settlement.outcome,
+    interactionId: settlement.interactionId,
+    rootFrameId: settlement.rootFrameId,
+    guess: settlement.guess as CardSuit,
+    revealEventId: settlement.revealEventId,
+    physicalCardId: settlement.physicalCardId,
+    damage: { ...settlement.damage },
   }));
 }
 
@@ -443,60 +603,98 @@ export function provenDiaoChanSkillNotices(
 
 export function provenDismantleSettlements(value: unknown): PresentationSnapshotDismantleSettlement[] {
   if (!Array.isArray(value)) return [];
-  const settlements = value.filter((candidate): candidate is PresentationSnapshotDismantleSettlement => Boolean(candidate && typeof candidate === "object" && !Array.isArray(candidate)
-    && (candidate as PresentationSnapshotDismantleSettlement).semantics === "PROVEN"
-    && nonEmptyString((candidate as PresentationSnapshotDismantleSettlement).eventId)
-    && nonEmptyString((candidate as PresentationSnapshotDismantleSettlement).rootEventId)
-    && (candidate as PresentationSnapshotDismantleSettlement).eventId !== (candidate as PresentationSnapshotDismantleSettlement).rootEventId
-    && nonEmptyString((candidate as PresentationSnapshotDismantleSettlement).rootResolutionId)
-    && nonEmptyString((candidate as PresentationSnapshotDismantleSettlement).sourceId)
-    && nonEmptyString((candidate as PresentationSnapshotDismantleSettlement).targetId)
-    && (candidate as PresentationSnapshotDismantleSettlement).sourceId !== (candidate as PresentationSnapshotDismantleSettlement).targetId
-    && (candidate as PresentationSnapshotDismantleSettlement).outcome === "DISMANTLE_RESOLVED"));
+  const settlements = value.flatMap((valueCandidate) => {
+    if (!valueCandidate || typeof valueCandidate !== "object" || Array.isArray(valueCandidate)) return [];
+    const candidate = valueCandidate as Record<string, unknown>;
+    const eventId = candidate.eventId;
+    const rootEventId = candidate.rootEventId;
+    const rootResolutionId = candidate.rootResolutionId;
+    const sourceId = candidate.sourceId;
+    const targetId = candidate.targetId;
+    if (candidate.semantics !== "PROVEN" || !nonEmptyString(eventId) || !nonEmptyString(rootEventId)
+      || eventId === rootEventId || !nonEmptyString(rootResolutionId) || !nonEmptyString(sourceId)
+      || !nonEmptyString(targetId) || sourceId === targetId || candidate.outcome !== "DISMANTLE_RESOLVED") return [];
+    const rootContractFields = ["rootInteractionId", "rootFrameId", "rootPhysicalCard", "resultingCardKind"];
+    const hasRootContract = rootContractFields.some((field) => Object.prototype.hasOwnProperty.call(candidate, field));
+    const rootPhysicalCard = publicPhysicalCard(candidate.rootPhysicalCard);
+    const rootContractValid = !hasRootContract || nonEmptyString(candidate.rootInteractionId)
+      && nonEmptyString(candidate.rootFrameId) && Boolean(rootPhysicalCard)
+      && candidate.resultingCardKind === "Dismantle";
+    if (!rootContractValid) return [];
+    const movement = provenTargetCardMovement(candidate, "Dismantle", sourceId, targetId);
+    return movement ? [{ semantics: "PROVEN" as const, eventId, rootEventId, rootResolutionId, sourceId, targetId, outcome: "DISMANTLE_RESOLVED" as const,
+      ...(hasRootContract ? {
+        rootInteractionId: candidate.rootInteractionId as string,
+        rootFrameId: candidate.rootFrameId as string,
+        rootPhysicalCard: rootPhysicalCard!,
+        resultingCardKind: "Dismantle" as const,
+      } : {}),
+      ...movement }] : [];
+  });
   const eventCounts = new Map<string, number>();
   const rootCounts = new Map<string, number>();
   settlements.forEach((settlement) => {
     eventCounts.set(settlement.eventId, (eventCounts.get(settlement.eventId) ?? 0) + 1);
     rootCounts.set(settlement.rootEventId, (rootCounts.get(settlement.rootEventId) ?? 0) + 1);
   });
-  return settlements.filter((settlement) => eventCounts.get(settlement.eventId) === 1 && rootCounts.get(settlement.rootEventId) === 1).map((settlement) => ({
-    semantics: "PROVEN",
-    eventId: settlement.eventId,
-    rootEventId: settlement.rootEventId,
-    rootResolutionId: settlement.rootResolutionId,
-    sourceId: settlement.sourceId,
-    targetId: settlement.targetId,
-    outcome: "DISMANTLE_RESOLVED",
-  }));
+  return settlements.filter((settlement) => eventCounts.get(settlement.eventId) === 1 && rootCounts.get(settlement.rootEventId) === 1);
 }
 
 export function provenStealSettlements(value: unknown): PresentationSnapshotStealSettlement[] {
   if (!Array.isArray(value)) return [];
-  const settlements = value.filter((candidate): candidate is PresentationSnapshotStealSettlement => Boolean(candidate && typeof candidate === "object" && !Array.isArray(candidate)
-    && (candidate as PresentationSnapshotStealSettlement).semantics === "PROVEN"
-    && nonEmptyString((candidate as PresentationSnapshotStealSettlement).eventId)
-    && nonEmptyString((candidate as PresentationSnapshotStealSettlement).rootEventId)
-    && (candidate as PresentationSnapshotStealSettlement).eventId !== (candidate as PresentationSnapshotStealSettlement).rootEventId
-    && nonEmptyString((candidate as PresentationSnapshotStealSettlement).rootResolutionId)
-    && nonEmptyString((candidate as PresentationSnapshotStealSettlement).sourceId)
-    && nonEmptyString((candidate as PresentationSnapshotStealSettlement).targetId)
-    && (candidate as PresentationSnapshotStealSettlement).sourceId !== (candidate as PresentationSnapshotStealSettlement).targetId
-    && (candidate as PresentationSnapshotStealSettlement).outcome === "STEAL_RESOLVED"));
+  const settlements = value.flatMap((valueCandidate) => {
+    if (!valueCandidate || typeof valueCandidate !== "object" || Array.isArray(valueCandidate)) return [];
+    const candidate = valueCandidate as Record<string, unknown>;
+    const eventId = candidate.eventId;
+    const rootEventId = candidate.rootEventId;
+    const rootResolutionId = candidate.rootResolutionId;
+    const sourceId = candidate.sourceId;
+    const targetId = candidate.targetId;
+    if (candidate.semantics !== "PROVEN" || !nonEmptyString(eventId) || !nonEmptyString(rootEventId)
+      || eventId === rootEventId || !nonEmptyString(rootResolutionId) || !nonEmptyString(sourceId)
+      || !nonEmptyString(targetId) || sourceId === targetId || candidate.outcome !== "STEAL_RESOLVED") return [];
+    const movement = provenTargetCardMovement(candidate, "Steal", sourceId, targetId);
+    return movement ? [{ semantics: "PROVEN" as const, eventId, rootEventId, rootResolutionId, sourceId, targetId, outcome: "STEAL_RESOLVED" as const, ...movement }] : [];
+  });
   const eventCounts = new Map<string, number>();
   const rootCounts = new Map<string, number>();
   settlements.forEach((settlement) => {
     eventCounts.set(settlement.eventId, (eventCounts.get(settlement.eventId) ?? 0) + 1);
     rootCounts.set(settlement.rootEventId, (rootCounts.get(settlement.rootEventId) ?? 0) + 1);
   });
-  return settlements.filter((settlement) => eventCounts.get(settlement.eventId) === 1 && rootCounts.get(settlement.rootEventId) === 1).map((settlement) => ({
-    semantics: "PROVEN",
-    eventId: settlement.eventId,
-    rootEventId: settlement.rootEventId,
-    rootResolutionId: settlement.rootResolutionId,
-    sourceId: settlement.sourceId,
-    targetId: settlement.targetId,
-    outcome: "STEAL_RESOLVED",
-  }));
+  return settlements.filter((settlement) => eventCounts.get(settlement.eventId) === 1 && rootCounts.get(settlement.rootEventId) === 1);
+}
+
+export function provenCardAcquisitionSettlements(value: unknown): PresentationSnapshotCardAcquisitionSettlement[] {
+  if (!Array.isArray(value)) return [];
+  const settlements = value.flatMap((candidateValue) => {
+    if (!candidateValue || typeof candidateValue !== "object" || Array.isArray(candidateValue)) return [];
+    const candidate = candidateValue as Record<string, unknown>;
+    const eventId = candidate.eventId;
+    const rootEventId = candidate.rootEventId;
+    const rootResolutionId = candidate.rootResolutionId;
+    const sourceId = candidate.sourceId;
+    const targetId = candidate.targetId;
+    const acquisitionKind = candidate.acquisitionKind;
+    const providerId = candidate.providerId;
+    const outcome = candidate.outcome;
+    if (candidate.semantics !== "PROVEN" || !nonEmptyString(eventId) || !nonEmptyString(rootEventId)
+      || eventId === rootEventId || !nonEmptyString(rootResolutionId) || !nonEmptyString(sourceId)
+      || !nonEmptyString(targetId) || sourceId === targetId
+      || acquisitionKind !== "STEAL" && acquisitionKind !== "RETALIATION"
+      || providerId !== (acquisitionKind === "STEAL" ? "steal_card" : "sima_yi_fankui")
+      || outcome !== (acquisitionKind === "STEAL" ? "STEAL_RESOLVED" : "RETALIATION_RESOLVED")) return [];
+    const movement = provenTargetCardMovement(candidate, "Steal", sourceId, targetId);
+    if (!movement) return [];
+    if (acquisitionKind === "RETALIATION"
+      && (!nonEmptyString(candidate.interactionId) || !nonEmptyString(candidate.rootFrameId))) return [];
+    return [{ semantics: "PROVEN" as const, acquisitionKind, providerId, eventId, rootEventId, rootResolutionId,
+      sourceId, targetId, outcome, ...(typeof candidate.interactionId === "string" ? { interactionId: candidate.interactionId } : {}),
+      ...(typeof candidate.rootFrameId === "string" ? { rootFrameId: candidate.rootFrameId } : {}), ...movement }];
+  });
+  const eventCounts = new Map<string, number>();
+  settlements.forEach((settlement) => eventCounts.set(settlement.eventId, (eventCounts.get(settlement.eventId) ?? 0) + 1));
+  return settlements.filter((settlement) => eventCounts.get(settlement.eventId) === 1);
 }
 
 export function provenAttackHitSettlements(value: unknown): PresentationSnapshotAttackHitSettlement[] {
@@ -617,7 +815,7 @@ export function provenAttackDodgeResponses(value: unknown): PresentationSnapshot
     && nonEmptyString((candidate as PresentationSnapshotAttackDodgeResponse).rootSourceId)
     && nonEmptyString((candidate as PresentationSnapshotAttackDodgeResponse).targetId)
     && (candidate as PresentationSnapshotAttackDodgeResponse).rootSourceId !== (candidate as PresentationSnapshotAttackDodgeResponse).targetId
-    && (candidate as PresentationSnapshotAttackDodgeResponse).responseActorId === (candidate as PresentationSnapshotAttackDodgeResponse).targetId
+    && ((candidate as PresentationSnapshotAttackDodgeResponse).responseActorId === (candidate as PresentationSnapshotAttackDodgeResponse).targetId || isEntourageDodgeFor(candidate))
     && (candidate as PresentationSnapshotAttackDodgeResponse).rootCardKind === "Attack"
     && (candidate as PresentationSnapshotAttackDodgeResponse).responseCardKind === "Dodge"
     && ((candidate as PresentationSnapshotAttackDodgeResponse).turnSeatAtCommit === undefined
@@ -634,10 +832,14 @@ export function provenAttackDodgeResponses(value: unknown): PresentationSnapshot
     rootSourceId: response.rootSourceId,
     targetId: response.targetId,
     responseActorId: response.responseActorId,
+    ...(response.entourage ? { entourage: response.entourage } : {}),
     rootCardKind: "Attack",
     responseCardKind: "Dodge",
     responseEventId: response.responseEventId,
     responseResolutionId: response.responseResolutionId,
+    ...(response.responseConversionEffectId === "zhen_ji_black_card_dodge"
+      ? { responsePhysicalCardKind: response.responsePhysicalCardKind, responseConversionEffectId: "zhen_ji_black_card_dodge" as const }
+      : {}),
     ...(response.responsePhysicalCardKind === "Attack" && response.responsePlayedAs === "dodge"
       ? { responsePhysicalCardKind: "Attack" as const, responsePlayedAs: "dodge" as const }
       : {}),
@@ -709,6 +911,40 @@ export function provenDuelExchange(
     });
   }
 
+  let negationResponses: PresentationSnapshotDuelExchange["negationResponses"];
+  if (exchange.negationResponses !== undefined) {
+    if (!Array.isArray(exchange.negationResponses)) return null;
+    const responseCardIds = new Set<string>();
+    const validatedNegations: NonNullable<PresentationSnapshotDuelExchange["negationResponses"]>[number][] = [];
+    for (const [index, candidate] of exchange.negationResponses.entries()) {
+      if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
+      const response = candidate as Record<string, unknown>;
+      if (response.semantics !== "PROVEN" || response.relation !== "DUEL_NEGATION"
+        || response.interactionId !== exchange.interactionId || response.rootFrameId !== exchange.rootFrameId
+        || response.rootEventId !== root.eventId || response.rootResolutionId !== root.resolutionId
+        || response.ordinal !== index + 1 || !nonEmptyString(response.responseEventId)
+        || !nonEmptyString(response.responseResolutionId) || !nonEmptyString(response.responseActorId)
+        || !nonEmptyString(response.responseCardId)
+        || eventIds.has(response.responseEventId as string) || responseCardIds.has(response.responseCardId as string)) return null;
+      eventIds.add(response.responseEventId as string);
+      responseCardIds.add(response.responseCardId as string);
+      validatedNegations.push({
+        semantics: "PROVEN",
+        relation: "DUEL_NEGATION",
+        interactionId: exchange.interactionId as string,
+        rootFrameId: exchange.rootFrameId as string,
+        rootEventId: root.eventId as string,
+        rootResolutionId: root.resolutionId as string,
+        ordinal: index + 1,
+        responseActorId: response.responseActorId as string,
+        responseCardId: response.responseCardId as string,
+        responseEventId: response.responseEventId as string,
+        responseResolutionId: response.responseResolutionId as string,
+      });
+    }
+    negationResponses = validatedNegations;
+  }
+
   if (scene !== undefined || identity !== undefined || stable !== undefined) {
     if (!scene || !identity || !stable || scene.semantics !== "PROVEN"
       || scene.stage !== "DUEL_EXCHANGE" || stable.kind !== "CHOICE"
@@ -734,6 +970,7 @@ export function provenDuelExchange(
     root: { eventId: root.eventId as string, resolutionId: root.resolutionId as string, sourceId: root.sourceId as string, targetId: root.targetId as string, cardKind: "Duel" },
     responseCount: responseCount as number,
     responses,
+    ...(negationResponses ? { negationResponses } : {}),
     currentParticipantId: exchange.currentParticipantId as string,
     decisionActorId: exchange.decisionActorId as string | null,
   };
@@ -795,6 +1032,35 @@ export function provenLustDuelExchange(
     || settlement.failedPlayerId === settlement.damageSourceId)) return null;
   if (!settlement && !participants.has(exchange.currentParticipantId as string)
     || exchange.decisionActorId !== null && exchange.decisionActorId !== exchange.currentParticipantId) return null;
+  const settlementSharesDamageContinuation = Boolean(settlement && scene && identity && stable
+    && scene.semantics === "PROVEN"
+    && scene.interactionId === exchange.interactionId && identity.interactionId === exchange.interactionId
+    && scene.rootFrameId === exchange.rootFrameId && scene.continuity.relation === "CHILD_FRAME"
+    && scene.parentFrameId === exchange.rootFrameId && scene.stage === "DAMAGE"
+    && scene.effect?.toLowerCase() === "duel"
+    && scene.rootOrigin?.frameId === exchange.rootFrameId && scene.rootOrigin.stage === "DUEL_EXCHANGE"
+    && scene.rootOrigin.effect.toLowerCase() === "duel"
+    && scene.rootOrigin.targetIds.length === 2
+    && scene.rootOrigin.targetIds.includes(root.firstParticipantId as string)
+    && scene.rootOrigin.targetIds.includes(root.secondParticipantId as string)
+    && scene.sourceId === settlement.damageSourceId && scene.activeSourceId === settlement.damageSourceId
+    && scene.targetIds.length === 1 && scene.targetIds[0] === settlement.failedPlayerId
+    && scene.activeTargetIds.length === 1 && scene.activeTargetIds[0] === settlement.failedPlayerId
+    && scene.currentParticipantId === settlement.failedPlayerId
+    && scene.decisionActorId === settlement.failedPlayerId
+    && scene.activeResolverId === settlement.failedPlayerId
+    && scene.participantRoles.sourceId === settlement.damageSourceId
+    && scene.participantRoles.originalTargetIds.length === 1
+    && scene.participantRoles.originalTargetIds[0] === settlement.failedPlayerId
+    && scene.participantRoles.activeTargetIds.length === 1
+    && scene.participantRoles.activeTargetIds[0] === settlement.failedPlayerId
+    && scene.participantRoles.currentParticipantId === settlement.failedPlayerId
+    && scene.participantRoles.decisionActorId === settlement.failedPlayerId
+    && scene.participantRoles.activeResolverId === settlement.failedPlayerId
+    && stable.kind === "CHOICE" && stable.interactionId === identity.interactionId
+    && stable.checkpointId === identity.checkpointId
+    && stable.presentationRevision === identity.presentationRevision
+    && stable.decisionActorId === settlement.failedPlayerId);
   const eventIds = new Set<string>([root.activationEventId as string, root.costEventId as string]);
   if (settlement) {
     if (eventIds.has(settlement.eventId as string)) return null;
@@ -849,7 +1115,8 @@ export function provenLustDuelExchange(
 
   if (scene !== undefined || identity !== undefined || stable !== undefined) {
     if (hasSettlement) {
-      if (scene !== null || identity !== null || stable?.kind !== "REST") return null;
+      const settledAtRest = scene === null && identity === null && stable?.kind === "REST";
+      if (!settledAtRest && !settlementSharesDamageContinuation) return null;
     } else if (!scene || !identity || !stable || scene.semantics !== "PROVEN"
       || scene.stage !== "DUEL_EXCHANGE" || stable.kind !== "CHOICE"
       || scene.interactionId !== exchange.interactionId || identity.interactionId !== exchange.interactionId
@@ -1239,9 +1506,15 @@ function reactionChainFor(
   groupProgress: PresentationSnapshotGroupProgress | null,
 ): PresentationReactionChain | null {
   const chain = presentationV2.reactionChain;
-  if (scene.stage !== "NEGATION" || !chain || chain.semantics !== "PROVEN"
+  const rawChainRoot = chain?.rootCard && typeof chain.rootCard === "object" ? chain.rootCard : null;
+  const borrowedSwordStage = rawChainRoot?.cardKind === "BorrowedSword"
+    && (scene.stage === "NEGATION" || scene.stage === "SEQUENTIAL_CHOICE" || scene.stage === "FORCED_ACTION");
+  const chainFrameId = borrowedSwordStage && scene.continuity.relation === "CHILD_FRAME"
+    ? scene.rootFrameId
+    : scene.activeFrameId;
+  if (!(scene.stage === "NEGATION" || borrowedSwordStage) || !chain || chain.semantics !== "PROVEN"
     || chain.interactionId !== identity.interactionId || chain.interactionId !== scene.interactionId
-    || chain.frameId !== scene.activeFrameId
+    || chain.frameId !== chainFrameId
     || !Array.isArray(chain.nodes)) return null;
 
   const nodes: PresentationReactionChainNode[] = [];
@@ -1251,7 +1524,7 @@ function reactionChainFor(
     if (!value || typeof value !== "object") return null;
     const node = value as PresentationReactionChainNode;
     if (typeof node.nodeId !== "string" || !node.nodeId
-      || node.interactionId !== identity.interactionId || node.frameId !== scene.activeFrameId
+      || node.interactionId !== identity.interactionId || node.frameId !== chainFrameId
       || node.causedByNodeId !== previousNodeId
       || typeof node.actorId !== "string" || !node.actorId
       || node.kind !== "CARD_PLAY" || node.object?.type !== "card" || node.object.cardKind !== "Negation"
@@ -1273,6 +1546,16 @@ function reactionChainFor(
   if (rawRootCard && typeof rawRootCard === "object" && !Array.isArray(rawRootCard)) {
     const candidate = rawRootCard as Record<string, unknown>;
     const targetId = scene.targetIds.length === 1 ? scene.targetIds[0] : null;
+    const borrowedRootSourceId = scene.continuity.relation === "CHILD_FRAME" ? scene.rootOrigin?.sourceId : scene.sourceId;
+    const borrowedRootTargetId = scene.continuity.relation === "CHILD_FRAME"
+      ? scene.rootOrigin?.targetIds.length === 1 ? scene.rootOrigin.targetIds[0] : null
+      : scene.participantRoles.originalTargetIds.length === 1 ? scene.participantRoles.originalTargetIds[0] : null;
+    const borrowedSwordRoot = borrowedSwordStage && scene.rootFrameId === candidate.frameId
+      && candidate.sourceId === borrowedRootSourceId && candidate.targetId === borrowedRootTargetId
+      && (scene.continuity.relation === "CHILD_FRAME"
+        ? scene.rootOrigin?.effect === "Borrowed Sword" && scene.parentFrameId === scene.rootFrameId
+        : scene.continuity.relation === "ROOT_FRAME" && candidate.sourceId === scene.sourceId
+          && candidate.targetId === targetId && scene.effect === "Borrowed Sword");
     const singleTargetRoot = targetId !== null
       && candidate.targetId === targetId
       && scene.participantRoles.originalTargetIds.length === 1
@@ -1286,16 +1569,18 @@ function reactionChainFor(
       && scene.participantRoles.originalTargetIds[0] === candidate.targetId
       && scene.participantRoles.originalTargetIds[1] === candidate.sourceId
       && scene.currentParticipantId === candidate.targetId;
-    if (candidate.interactionId === identity.interactionId
-      && candidate.frameId === scene.rootFrameId && candidate.frameId === scene.activeFrameId
+    const ordinaryRoot = candidate.frameId === scene.rootFrameId && candidate.frameId === scene.activeFrameId
       && scene.rootFrameId === scene.activeFrameId && scene.continuity.relation === "ROOT_FRAME"
-      && typeof candidate.sourceId === "string" && candidate.sourceId === scene.sourceId && candidate.sourceId === scene.activeSourceId
-      && typeof candidate.targetId === "string" && (singleTargetRoot || duelNegationRoot)
-      && scene.activeTargetIds.length === 1 && scene.activeTargetIds[0] === candidate.targetId
+      && candidate.sourceId === scene.sourceId && candidate.sourceId === scene.activeSourceId
+      && (singleTargetRoot || duelNegationRoot)
+      && scene.activeTargetIds.length === 1 && scene.activeTargetIds[0] === candidate.targetId;
+    if (candidate.interactionId === identity.interactionId
+      && (ordinaryRoot || borrowedSwordRoot)
+      && typeof candidate.sourceId === "string" && typeof candidate.targetId === "string"
       && typeof candidate.cardKind === "string" && CARD_KINDS.includes(candidate.cardKind as CardKind)) {
       rootCard = {
         interactionId: identity.interactionId,
-        frameId: scene.activeFrameId as string,
+        frameId: chainFrameId as string,
         sourceId: candidate.sourceId,
         targetId: candidate.targetId,
         cardKind: candidate.cardKind as CardKind,
@@ -1360,7 +1645,7 @@ function reactionChainFor(
   if ((groupNegation && (!groupTargetEffectScope || nodes.length > 0 && !publicNodeEventLinks))
     || (rawGroupTargetEffectScope !== undefined && (!groupTargetEffectScope || rootCard !== null))) return null;
   return {
-    semantics: "PROVEN", interactionId: identity.interactionId, frameId: scene.activeFrameId, rootCard, nodes,
+    semantics: "PROVEN", interactionId: identity.interactionId, frameId: chainFrameId as string, rootCard, nodes,
     ...(groupTargetEffectScope ? { groupTargetEffectScope } : {}),
     ...(publicNodeEventLinks ? { publicNodeEventLinks } : {}),
     ...(publicEventLinks ? { publicEventLinks } : {}),
@@ -1430,7 +1715,12 @@ function rootActionFor(
     presentationRevision: identity.presentationRevision,
     rootEventId: action.rootEventId,
     sourceId: action.sourceId,
+    ...(action.physicalActorId ? { physicalActorId: action.physicalActorId } : {}),
     targetId: action.targetId,
+  };
+  if (action.action === "ATTACK" && "conversionId" in action && action.conversionId === "serpent_spear_attack") return {
+    ...common, action: "ATTACK", cardKind: "Attack", conversionId: "serpent_spear_attack",
+    materialCardIds: [...action.materialCardIds] as [string, string], playedAs: "attack",
   };
   if (action.action === "ATTACK" && action.physicalCardKind === "Attack") return {
     ...common, action: "ATTACK", cardKind: "Attack", physicalCardKind: "Attack",
@@ -1471,6 +1761,34 @@ function coherentPublicAuthority(presentationV2: PresentationV2): PublicAuthorit
  */
 export function composePresentationSnapshot(input: PresentationSnapshotInput): PresentationSnapshot {
   const authority = coherentPublicAuthority(input.presentationV2);
+  const semanticIdentity = authority ? {
+    ...authority.identity,
+    rootFrameId: authority.scene.rootFrameId as string,
+  } : null;
+  const activeFacts = authority ? (input.presentationV2.publicEventFacts ?? []).map((fact) => ({ ...fact, identity: semanticIdentity })) : [];
+  const activeFactIds = new Set(activeFacts.map((fact) => fact.eventId));
+  const retainedFacts = (input.presentationV2.retainedPublicEventFacts ?? [])
+    .map(validateRetainedPublicEvent)
+    .filter((fact): fact is PublicPresentationEvent => Boolean(fact));
+  const continuedFacts = semanticIdentity ? retainedFacts.filter((fact) =>
+    fact.identity.interactionId === semanticIdentity.interactionId
+      && fact.identity.rootFrameId === semanticIdentity.rootFrameId
+      && fact.identity.presentationRevision <= semanticIdentity.presentationRevision
+      && !activeFactIds.has(fact.eventId)) : [];
+  const semantic = projectPublicPresentationSemantics({
+    identity: semanticIdentity,
+    events: [...continuedFacts, ...activeFacts],
+    nextDecision: authority && (authority.stable.kind === "CHOICE" || authority.stable.kind === "SPECIAL")
+      ? input.publicNextDecision : null,
+    viewerNegationChoice: input.viewerNegationChoice,
+  });
+  const semanticFactIds = new Set(semantic.events.map((fact) => fact.eventId));
+  // Keep the validated queue in server order even when a retained result is
+  // newer than an active-root fact. The presentation cursor, not this snapshot
+  // boundary, decides which committed event currently owns H4.
+  const exposedRetainedFacts = retainedFacts.filter((fact) => !semanticFactIds.has(fact.eventId));
+  const acceptedViewerNegationChoice = semantic.nextDecision?.stage === "NEGATION"
+    && semantic.nextDecision.responseWindowOpen ? semantic.viewerNegationChoice : null;
   const publicCardEffects = provenPublicCardEffects(input.presentationV2.publicCardEffects);
   const groupParticipantProgress = authority
     ? groupParticipantProgressFor(input.presentationV2, authority.scene, authority.identity, authority.stable)
@@ -1485,13 +1803,17 @@ export function composePresentationSnapshot(input: PresentationSnapshotInput): P
     groupParticipantProgress,
     oathRecipientScope: authority ? oathRecipientScopeFor(input.presentationV2, authority.scene, authority.identity, reactionChain) : null,
     bumperHarvestProgress: authority ? bumperHarvestProgressFor(input.presentationV2, authority.scene, authority.identity, authority.stable) : null,
+    bumperHarvestPicks: semantic.events.flatMap((fact) => fact.bumperHarvestPick ? [fact.bumperHarvestPick] : []),
     reactionChain,
     rootAction: authority ? rootActionFor(input.presentationV2, authority.scene, authority.identity, authority.stable) : null,
     skillEffectAction: provenSkillEffectAction(input.presentationV2.skillEffectAction),
+    entourageDecision: authority && entourageDecisionMatchesSnapshot(input.presentationV2.entourageDecision, authority.identity, authority.scene)
+      ? input.presentationV2.entourageDecision : null,
     skillEffectSettlements: provenSkillEffectSettlements(input.presentationV2.skillEffectSettlements),
     diaoChanSkillNotices: provenDiaoChanSkillNotices(input.presentationV2.diaoChanSkillNotices, publicCardEffects),
     dismantleSettlements: provenDismantleSettlements(input.presentationV2.dismantleSettlements),
     stealSettlements: provenStealSettlements(input.presentationV2.stealSettlements),
+    cardAcquisitionSettlements: provenCardAcquisitionSettlements(input.presentationV2.cardAcquisitionSettlements),
     attackHitSettlements: provenAttackHitSettlements(input.presentationV2.attackHitSettlements),
     groupSettlements: provenGroupSettlements(input.presentationV2.groupSettlements),
     bumperHarvestSettlements: provenBumperHarvestSettlements(input.presentationV2.bumperHarvestSettlements),
@@ -1513,6 +1835,18 @@ export function composePresentationSnapshot(input: PresentationSnapshotInput): P
       entitled: Boolean(input.viewerId && input.currentAction?.actorId === input.viewerId),
     },
     settlement: provenNegationSettlement(input.presentationV2.negationSettlement),
+    publicEventFacts: semantic.events,
+    ...(exposedRetainedFacts.length ? { retainedPublicEventFacts: exposedRetainedFacts } : {}),
+    ...(!authority && input.presentationV2.retainedPublicEvent
+      && validateRetainedPublicEvent(input.presentationV2.retainedPublicEvent)
+      ? { retainedPublicEvent: validateRetainedPublicEvent(input.presentationV2.retainedPublicEvent)! } : {}),
+    publicNextDecision: semantic.nextDecision,
+    publicDrawPhaseDecision: provenPublicDrawPhaseDecision(input.publicDrawPhaseDecision),
+    ...(input.publicJudgementPresentations?.length ? { publicJudgementPresentations: input.publicJudgementPresentations } : {}),
+    ...(input.presentationV2.sharedResponseRecovery ? { sharedResponseRecovery: input.presentationV2.sharedResponseRecovery } : {}),
+    ...(input.presentationV2.sharedResponseContributions?.length ? { sharedResponseContributions: input.presentationV2.sharedResponseContributions } : {}),
+    ...(normalizePublicSharedWindow(input.presentationV2.sharedResponseWindow) ? { sharedResponseWindow: normalizePublicSharedWindow(input.presentationV2.sharedResponseWindow) } : {}),
+    viewerNegationChoice: acceptedViewerNegationChoice,
     transitionEvents: [],
   };
 }

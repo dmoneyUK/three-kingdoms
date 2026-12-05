@@ -1,7 +1,10 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import test from "node:test";
+import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
+import { projectPresentationV2 } from "../../game/presentation-v2.ts";
+import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
 import {
-  assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, roomCardCount, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
+  assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, roomCardCount, runBotStep, seedPlayingGame, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
 
 test("test controller accepts displayed Lord and non-first candidates through the normal selection flow", async () => {
@@ -68,10 +71,10 @@ test("Duel test preset keeps physical Standard inventory and test-view selection
   const configured = await requestAndSettle("configure_test_hands", { code, token, presetId: "duel_chain", expectedRevision: 0 });
   assert.equal(configured.status, 200, JSON.stringify(configured.data));
   assert.deepEqual(configured.data.room.testHandPreset.handsBySeat, {
-    0: ["Attack", "Attack", "Attack", "Dodge"],
-    1: ["Duel", "Attack", "Attack", "Dodge"],
-    2: ["Duel", "Attack", "Attack", "Dodge"],
-    3: ["Duel", "Attack", "Attack", "Dodge"],
+    0: ["Duel", "Negation", "Attack", "Dodge"],
+    1: ["Duel", "Negation", "Attack", "Dodge"],
+    2: ["Duel", "Negation", "Attack", "Dodge"],
+    3: ["Negation", "Attack", "Attack", "Dodge"],
   });
 
   let room = (await requestAndSettle("start", { code, token })).data.room;
@@ -91,10 +94,10 @@ test("Duel test preset keeps physical Standard inventory and test-view selection
   assert.equal(room.deckCount + allHandCards.length, 108, "opening hand allocation conserves all 108 Standard cards");
   for (const held of allHandCards) assert.equal(roomCardCount(code, held.id), 1, `${held.id} appears in exactly one live room zone`);
   const presetBySeat = {
-    0: ["Attack", "Attack", "Attack", "Dodge"],
-    1: ["Duel", "Attack", "Attack", "Dodge"],
-    2: ["Duel", "Attack", "Attack", "Dodge"],
-    3: ["Duel", "Attack", "Attack", "Dodge"],
+    0: ["Duel", "Negation", "Attack", "Dodge"],
+    1: ["Duel", "Negation", "Attack", "Dodge"],
+    2: ["Duel", "Negation", "Attack", "Dodge"],
+    3: ["Negation", "Attack", "Attack", "Dodge"],
   };
   for (const [seatText, kinds] of Object.entries(presetBySeat)) {
     const seat = Number(seatText);
@@ -330,15 +333,42 @@ test("Guo Jia Jealousy of God waits for the final Judgment card and handles Necr
   await passNegationWindows(accepted.game.code, accepted.game.members);
   const revealed = await waitForState(accepted.game.code, accepted.guoMember.token, (room) => room.currentAction?.kind === "trigger" && room.currentAction.triggerEvent === "judgement_revealed");
   assert.equal(revealed.currentAction.triggerOptions.length, 0, "Guo Jia is not offered before Necromancy finishes");
+  const provisionalJudgement = revealed.presentationSnapshot?.publicJudgementPresentations ?? [];
+  assert.equal(provisionalJudgement.length, 1);
+  assert.equal(provisionalJudgement[0].status, "PROVISIONAL");
+  assert.doesNotMatch(provisionalJudgement[0].copy.message, /\b(?:Not )?Match\.$/);
   const replaced = await requestAndSettle("trigger", { code: accepted.game.code, token: accepted.simaMember.token, providerId: "sima_yi_guicai", cardId: replacement.id });
   assert.equal(replaced.status, 200, JSON.stringify(replaced.data));
   const reloaded = await waitForState(accepted.game.code, accepted.guoMember.token, (room) => room.currentAction?.kind === "trigger" && room.currentAction.triggerEvent === "judgement_effective");
   assert.equal(reloaded.currentAction.triggerEvent, "judgement_effective");
   assert.deepEqual(reloaded.currentAction.triggerOptions.map((option) => option.label), ["Jealousy of God"]);
+  const replacedPresentation = reloaded.presentationSnapshot?.publicJudgementPresentations ?? [];
+  assert.deepEqual(replacedPresentation.map((entry) => entry.phase), ["ORIGINAL", "REPLACEMENT"]);
+  assert.equal(replacedPresentation[0].status, "PROVISIONAL");
+  assert.equal(replacedPresentation[1].status, "FINAL");
+  assert.equal(replacedPresentation[1].replacement.physicalCardId, replacement.id);
+  assert.equal(replacedPresentation[0].copy.message, "Alice is judging Overindulgence. Judgement: [7♠].");
+  assert.equal(replacedPresentation[1].copy.message,
+    "Alice is judging Overindulgence. Judgement: [7♠].\nBob used Necromancy to replace the Judgement card with [Q♥]. Match.");
   assert.deepEqual((await state(accepted.game.code, accepted.simaMember.token)).data.currentAction.triggerOptions ?? [], [], "the private Jealousy choice belongs only to Guo Jia");
   const acceptedResult = await requestAndSettle("trigger", { code: accepted.game.code, token: accepted.guoMember.token, providerId: "guo_jia_jealousy_of_god" });
   assert.equal(acceptedResult.status, 200, JSON.stringify(acceptedResult.data));
   assert.ok(acceptedResult.data.room.myHand.some((held) => held.id === replacement.id), "the replacement Judgment card enters Guo Jia's hand");
+  const jealousyOutcomeEvent = acceptedResult.data.room.timeline.find((event) => event.publicFact?.committedOutcome?.changes?.some((change) =>
+    change.kind === "CARD_GAINED" && change.playerId === accepted.guo.id && change.fromZone === "JUDGEMENT"));
+  assert.ok(jealousyOutcomeEvent, "the public result records the actual Judgement-to-Hand gain");
+  assert.deepEqual(jealousyOutcomeEvent.publicFact.committedOutcome.changes, [
+    { kind: "CARD_GAINED", playerId: accepted.guo.id, amount: 1, fromZone: "JUDGEMENT", toZone: "HAND" },
+  ]);
+  assertPublicOutcomeHasH4Owner(acceptedResult.data.room, jealousyOutcomeEvent.id);
+  const jealousyArrival = acceptedResult.data.room.timeline.find((event) => event.type === "card" && event.privateHandTransfer?.cardId === replacement.id);
+  assert.equal(jealousyArrival?.privateHandTransfer?.sourceZone, "judgement");
+  assert.equal(jealousyArrival?.privateHandTransfer?.recipientId, accepted.guo.id);
+  const jealousyObserver = (await state(accepted.game.code, accepted.simaMember.token)).data;
+  assert.equal(jealousyObserver.timeline.some((event) => event.privateHandTransfer), false, "only Guo Jia receives the private Hand arrival receipt");
+  const observerJealousyOutcome = jealousyObserver.timeline.find((event) => event.id === jealousyOutcomeEvent.id);
+  assert.deepEqual(observerJealousyOutcome?.publicFact?.committedOutcome, jealousyOutcomeEvent.publicFact.committedOutcome,
+    "every viewer receives the same public count without the private arrival receipt");
   assert.equal(roomCardCount(accepted.game.code, original.id), 1, "the original revealed card remains exactly once after normal discard/reshuffle processing");
   assert.equal(roomCardCount(accepted.game.code, replacement.id), 1, "the obtained replacement remains exactly once");
   assert.equal(JSON.parse(query(`SELECT COUNT(*) FROM players,json_each(players.hand_json) WHERE players.id=${quote(accepted.sima.id)} AND json_extract(value,'$.id')=${quote(replacement.id)}`)), 0, "Necromancy removes the replacement from Sima Yi");
@@ -352,6 +382,11 @@ test("Guo Jia Jealousy of God waits for the final Judgment card and handles Necr
   await waitForState(declined.game.code, declined.guoMember.token, (room) => room.currentAction?.kind === "trigger" && room.currentAction.triggerEvent === "judgement_effective");
   const declinedResult = await requestAndSettle("decline_trigger", { code: declined.game.code, token: declined.guoMember.token });
   assert.equal(declinedResult.status, 200, JSON.stringify(declinedResult.data));
+  const declinedPresentation = declinedResult.data.room.presentationSnapshot?.publicJudgementPresentations ?? [];
+  assert.equal(declinedPresentation.length, 1);
+  assert.equal(declinedPresentation[0].status, "FINAL");
+  assert.equal(declinedPresentation[0].phase, "ORIGINAL");
+  assert.equal(declinedPresentation[0].copy.message, "Alice is judging Overindulgence. Judgement: [7♠]. Not Match.");
   assert.equal(roomCardCount(declined.game.code, declinedOriginal.id), 1, "a declined final Judgment card follows the normal discard/reshuffle destination");
 });
 
@@ -522,6 +557,23 @@ test("Legacy privately distributes top two cards and repeats once per damage poi
   assert.equal(settled.room.players.find((player) => player.id === one.guo.id).hp, 3);
   assert.equal(settled.room.causalEnvelope, null);
   assert.deepEqual(settled.room.presentationV2.stableBoundary, { kind: "REST", interactionId: null, checkpointId: null, presentationRevision: null, decisionActorId: null });
+  const legacyOwner = (await state(one.game.code, one.guoMember.token)).data;
+  const legacyObserver = (await state(one.game.code, one.game.members[2].token)).data;
+  const distributionEvent = legacyObserver.timeline.find((event) => event.publicFact?.committedOutcome?.changes?.some((change) =>
+    change.kind === "CARD_GAINED" && change.fromZone === "DISTRIBUTION"));
+  assert.ok(distributionEvent, "completed Legacy distribution publishes its actual recipient count");
+  assert.deepEqual(distributionEvent.publicFact.committedOutcome.changes, [
+    { kind: "CARD_GAINED", playerId: one.guo.id, amount: 2, fromZone: "DISTRIBUTION", toZone: "HAND" },
+  ]);
+  assertPublicOutcomeHasH4Owner(legacyObserver, distributionEvent.id);
+  assert.equal(JSON.stringify(distributionEvent.publicFact.committedOutcome).includes(firstCards[0].id), false,
+    "the public count result excludes the private Legacy card identity");
+  const legacyArrivals = legacyOwner.timeline.filter((event) => event.type === "card" && event.privateHandTransfer);
+  assert.deepEqual(legacyArrivals.map((event) => event.privateHandTransfer.cardId), [firstCards[0].id, firstCards[1].id]);
+  assert.ok(legacyArrivals.every((event) => event.privateHandTransfer.sourceZone === "distribution"
+    && event.privateHandTransfer.recipientId === one.guo.id));
+  assert.equal(legacyObserver.timeline.some((event) => event.privateHandTransfer), false);
+  assert.equal(JSON.stringify(legacyObserver).includes(firstCards[0].id), false);
   assert.equal((await requestAndSettle("trigger", { code: one.game.code, token: one.guoMember.token, providerId: "private_card_distribution", assignments: [] })).status, 409, "stale distribution cannot replay cards");
   assert.ok(privateView.currentAction.triggerOptions.every((option) => option.effectId === "guo_jia_legacy"));
   void otherView;
@@ -637,6 +689,7 @@ test("normal multiplayer lobby starts after four named players join and keeps ro
   assert.equal(created.data.room.players[0].isHost, true);
   assert.equal(created.data.room.players[0].ready, false);
   assert.equal(created.data.room.players[0].role, null);
+  assert.equal(query(`SELECT controller_type FROM players WHERE id=${quote(created.data.room.meId)}`), "human");
   assert.equal(query(`SELECT ready FROM players WHERE id=${quote(created.data.room.meId)}`), "0");
 
   const members = [{ name: "Host", token: created.data.token }];
@@ -650,6 +703,7 @@ test("normal multiplayer lobby starts after four named players join and keeps ro
 
   const fourth = await requestAndSettle("join", { code: created.data.room.code, name: "Carol" });
   assert.equal(fourth.status, 201);
+  assert.equal(query(`SELECT controller_type FROM players WHERE id=${quote(fourth.data.room.meId)}`), "human");
   assert.equal(fourth.data.room.players.find((player) => player.name === "Carol").ready, false, "a joining seat never inherits another player's readiness");
   members.push({ name: "Carol", token: fourth.data.token });
   assert.equal((await requestAndSettle("start", { code: created.data.room.code, token: members[1].token })).status, 403, "only the host can start");
@@ -670,6 +724,218 @@ test("normal multiplayer lobby starts after four named players join and keeps ro
   }
 });
 
+test("genuine bot seats are host-owned, idempotent, bounded, and never expose a client credential", async () => {
+  sql("DELETE FROM bot_demo_rate_limits");
+  const created = await requestAndSettle("create", { name: "Bot Host" });
+  assert.equal(created.status, 201);
+  const { code, meId: hostId } = created.data.room;
+  const requestId = crypto.randomUUID();
+  const first = await request("add_bot", { code, token: created.data.token, requestId, actorId: "forged-actor", botId: "forged-bot-id" });
+  assert.equal(first.status, 201, JSON.stringify(first.data));
+  const firstBot = first.data.room.players.find((player) => player.isBot);
+  assert.ok(firstBot, "the host can add one genuine bot seat");
+  assert.equal(firstBot.isTestPlayer, false);
+  assert.equal(firstBot.name, `BOT ${firstBot.seat + 1}`);
+  assert.equal(firstBot.role, null);
+  assert.equal(firstBot.handCount, 0);
+  assert.equal(first.data.room.isTestController, false, "the host token does not gain control of a genuine bot seat");
+  assert.equal(first.data.room.botDemoEnabled, true);
+  assert.ok(!Object.hasOwn(first.data, "token"), "adding a bot never returns a bot or host token");
+  assert.ok(!JSON.stringify(first.data).includes("bot:no-login:"), "the internal no-login marker never enters a room projection");
+  assert.equal(query(`SELECT controller_type FROM players WHERE id=${quote(firstBot.id)}`), "bot");
+  const botNoLoginMarker = query(`SELECT token_hash FROM players WHERE id=${quote(firstBot.id)}`);
+  assert.match(botNoLoginMarker, /^bot:no-login:[0-9a-f-]{36}$/i);
+  assert.notEqual(botNoLoginMarker, query(`SELECT token_hash FROM players WHERE id=${quote(hostId)}`));
+  assert.notEqual(firstBot.id, "forged-bot-id", "the server generates the bot player ID");
+  const botCredentialAttempt = await request("add_bot", { code, token: botNoLoginMarker, requestId: crypto.randomUUID() });
+  assert.equal(botCredentialAttempt.status, 403, "the internal no-login marker cannot authenticate through the SHA-256 token lookup");
+  assert.equal(query(`SELECT controller_request_id FROM players WHERE id=${quote(firstBot.id)}`), requestId);
+
+  const replay = await request("add_bot", { code, token: created.data.token, requestId });
+  assert.equal(replay.status, 200, JSON.stringify(replay.data));
+  assert.equal(replay.data.room.players.filter((player) => player.isBot).length, 1, "replaying one request ID does not create a second seat");
+
+  for (let index = 0; index < 2; index++) {
+    const added = await request("add_bot", { code, token: created.data.token, requestId: crypto.randomUUID() });
+    assert.equal(added.status, 201, JSON.stringify(added.data));
+  }
+  const capped = await request("add_bot", { code, token: created.data.token, requestId: crypto.randomUUID() });
+  assert.equal(capped.status, 409, "one human lobby is capped at three bots");
+  const hostView = await state(code, created.data.token);
+  assert.equal(hostView.data.players.filter((player) => player.isBot).length, 3);
+  assert.equal(hostView.data.players.filter((player) => player.id === hostId).length, 1);
+});
+
+test("only the authenticated host can add bots and only genuine bot seats can be removed", async () => {
+  sql("DELETE FROM bot_demo_rate_limits");
+  const created = await requestAndSettle("create", { name: "Bot Host" });
+  assert.equal(created.status, 201);
+  const code = created.data.room.code;
+  const human = await requestAndSettle("join", { code, name: "Human Player" });
+  assert.equal(human.status, 201);
+  const requestId = crypto.randomUUID();
+  const forgedHost = await request("add_bot", { code, token: human.data.token, requestId, hostId: created.data.room.meId });
+  assert.equal(forgedHost.status, 403);
+  const unauthenticated = await request("add_bot", { code, requestId: crypto.randomUUID() });
+  assert.equal(unauthenticated.status, 403);
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=(SELECT id FROM rooms WHERE code=${quote(code)}) AND controller_type='bot'`), "0");
+
+  const added = await request("add_bot", { code, token: created.data.token, requestId });
+  assert.equal(added.status, 201, JSON.stringify(added.data));
+  const bot = added.data.room.players.find((player) => player.isBot);
+  const mixedTestPlayer = await request("add_test_players", { code, token: created.data.token });
+  assert.equal(mixedTestPlayer.status, 409, "legacy Test Players cannot be added to a genuine bot lobby");
+  const humanRemoval = await request("remove_bot", { code, token: created.data.token, botId: human.data.room.meId });
+  assert.equal(humanRemoval.status, 409, "a host cannot remove a human seat by presenting its ID");
+  const forgedRemoval = await request("remove_bot", { code, token: created.data.token, botId: "forged-bot-id" });
+  assert.equal(forgedRemoval.status, 409);
+  const removed = await request("remove_bot", { code, token: created.data.token, botId: bot.id });
+  assert.equal(removed.status, 200, JSON.stringify(removed.data));
+  assert.equal(removed.data.room.players.some((player) => player.id === bot.id), false);
+  assert.equal(query(`SELECT controller_type FROM players WHERE id=${quote(human.data.room.meId)}`), "human");
+
+  const testRoom = await requestAndSettle("create", { name: "Legacy Test Host" });
+  assert.equal(testRoom.status, 201);
+  const testSeats = await requestAndSettle("add_test_players", { code: testRoom.data.room.code, token: testRoom.data.token });
+  assert.equal(testSeats.status, 200);
+  const mixedBot = await request("add_bot", { code: testRoom.data.room.code, token: testRoom.data.token, requestId: crypto.randomUUID() });
+  assert.equal(mixedBot.status, 409, "genuine bots cannot be added to a Test Player lobby");
+  const testSeat = testSeats.data.room.players.find((player) => player.isTestPlayer);
+  const testRemoval = await request("remove_bot", { code: testRoom.data.room.code, token: testRoom.data.token, botId: testSeat.id });
+  assert.equal(testRemoval.status, 409, "a host cannot remove a legacy Test Player as a bot");
+  assert.equal(query(`SELECT controller_type FROM players WHERE id=${quote(testSeat.id)}`), "test");
+});
+
+test("bot operations reject a full lobby and cannot mutate seats after start", async () => {
+  sql("DELETE FROM bot_demo_rate_limits");
+  const full = await requestAndSettle("create", { name: "Full Lobby Host" });
+  assert.equal(full.status, 201);
+  for (let index = 0; index < 5; index++) {
+    const joined = await requestAndSettle("join", { code: full.data.room.code, name: `Human ${index + 1}` });
+    assert.equal(joined.status, 201, JSON.stringify(joined.data));
+  }
+  const fullAdd = await request("add_bot", { code: full.data.room.code, token: full.data.token, requestId: crypto.randomUUID() });
+  assert.equal(fullAdd.status, 409, "bot insertion checks the room capacity");
+
+  const startedLobby = await requestAndSettle("create", { name: "Started Lobby Host" });
+  assert.equal(startedLobby.status, 201);
+  let bot;
+  for (let index = 0; index < 3; index++) {
+    const added = await request("add_bot", { code: startedLobby.data.room.code, token: startedLobby.data.token, requestId: crypto.randomUUID() });
+    assert.equal(added.status, 201, JSON.stringify(added.data));
+    bot ??= added.data.room.players.find((player) => player.isBot);
+  }
+  const begin = await requestAndSettle("start", { code: startedLobby.data.room.code, token: startedLobby.data.token });
+  assert.equal(begin.status, 200, JSON.stringify(begin.data));
+  const lateAdd = await request("add_bot", { code: startedLobby.data.room.code, token: startedLobby.data.token, requestId: crypto.randomUUID() });
+  assert.equal(lateAdd.status, 409, "bot insertion closes when the lobby starts");
+  const lateRemove = await request("remove_bot", { code: startedLobby.data.room.code, token: startedLobby.data.token, botId: bot.id });
+  assert.equal(lateRemove.status, 409, "bot removal closes when the lobby starts");
+});
+
+test("server-owned bots use assigned Heroes and canonical draw, end-turn, discard, and decline paths", async () => {
+  sql("DELETE FROM bot_demo_rate_limits");
+  const created = await requestAndSettle("create", { name: "Canonical Bot Host" });
+  assert.equal(created.status, 201);
+  const code = created.data.room.code;
+  const hostId = created.data.room.meId;
+  for (let index = 0; index < 3; index++) {
+    const added = await request("add_bot", { code, token: created.data.token, requestId: crypto.randomUUID() });
+    assert.equal(added.status, 201, JSON.stringify(added.data));
+  }
+  const initial = (await state(code, created.data.token)).data;
+  const bot = initial.players.find((player) => player.isBot);
+  const publicBotAction = await request("bot_step", { code, token: created.data.token, botId: bot.id });
+  assert.equal(publicBotAction.status, 404, "bot_step is not a public HTTP action");
+
+  let room = (await requestAndSettle("start", { code, token: created.data.token })).data.room;
+  for (let guard = 0; room.status === "heroes" && guard < 8; guard++) {
+    const actor = room.players.find((player) => player.id === room.actionPlayerId);
+    assert.ok(actor, "Hero selection has a current server actor");
+    if (actor.isBot) {
+      const chosen = await runBotStep(code, actor.id, { actionRevision: room.actionRevision, decisionId: crypto.randomUUID() });
+      assert.equal(chosen.status, 200, JSON.stringify(chosen.data));
+      assert.notEqual(chosen.data.code, "UNSUPPORTED_BOT_DECISION");
+    } else {
+      assert.equal(actor.id, hostId, "the only human seat owns the human selection");
+      const selected = room.myHeroOptions[0];
+      assert.ok(selected, "the host's private options remain available to the human");
+      const result = await requestAndSettle("choose_hero", { code, token: created.data.token, heroId: selected.id });
+      assert.equal(result.status, 200, JSON.stringify(result.data));
+    }
+    room = (await state(code, created.data.token)).data;
+  }
+  assert.equal(room.status, "playing", "all three bots select only from the normal assigned Hero pools");
+  const botPlayer = room.players.find((player) => player.isBot);
+  assert.ok(botPlayer);
+  sql(`UPDATE players SET role='Rebel',hero='cao-cao',hp=4,max_hp=4 WHERE id=${quote(botPlayer.id)}`);
+
+  assert.equal((await runBotStep(code, hostId)).status, 403, "a human player ID cannot be used as a bot actor");
+  const anotherRoom = await requestAndSettle("create", { name: "Other Bot Room" });
+  assert.equal(anotherRoom.status, 201);
+  assert.equal((await runBotStep(anotherRoom.data.room.code, botPlayer.id)).status, 403, "a bot from another room cannot act here");
+
+  setTurn(code, room.players.find((player) => player.id === hostId).seat, "play");
+  const humanTurn = (await state(code, created.data.token)).data;
+  const waiting = await runBotStep(code, botPlayer.id, { actionRevision: humanTurn.actionRevision });
+  assert.equal(waiting.status, 200);
+  assert.equal(waiting.data.state, "waiting_for_human", "the bot driver does not take a human turn");
+  assert.equal((await state(code, created.data.token)).data.actionRevision, humanTurn.actionRevision);
+
+  setHand(botPlayer.id, [], 4, 4);
+  // This fixture isolates draw, end turn and discard. Active Attack has
+  // its own scheduler fixture, so both drawn cards are inert in play.
+  setDeck(code, [card("Dodge", "bot-draw-1"), card("Dodge", "bot-draw-2"), card("Peach", "bot-draw-3")]);
+  setTurn(code, botPlayer.seat, "draw");
+  const beforeDraw = (await state(code, created.data.token)).data;
+  const drawDecisionId = crypto.randomUUID();
+  const drawn = await runBotStep(code, botPlayer.id, { actionRevision: beforeDraw.actionRevision, decisionId: drawDecisionId });
+  assert.equal(drawn.status, 200, JSON.stringify(drawn.data));
+  assert.equal(JSON.stringify(drawn.data).includes("drawnCards"), false, "the internal result does not return the bot's private drawn cards");
+  const afterDraw = (await state(code, created.data.token)).data;
+  assert.equal(afterDraw.phase, "play");
+  assert.equal(afterDraw.players.find((player) => player.id === botPlayer.id).handCount, 2);
+  const replayedDraw = await runBotStep(code, botPlayer.id, { actionRevision: beforeDraw.actionRevision, decisionId: drawDecisionId });
+  assert.equal(replayedDraw.status, 409, "a consumed action revision cannot be replayed");
+
+  const ended = await runBotStep(code, botPlayer.id, { actionRevision: afterDraw.actionRevision, decisionId: crypto.randomUUID() });
+  assert.equal(ended.status, 200, JSON.stringify(ended.data));
+  assert.notEqual((await state(code, created.data.token)).data.actionPlayerId, botPlayer.id, "the canonical end-turn transition advances away from the bot");
+
+  const handBeforeDiscard = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(botPlayer.id)}`));
+  assert.ok(handBeforeDiscard.length >= 2);
+  setHand(botPlayer.id, handBeforeDiscard, 1, 4);
+  setTurn(code, botPlayer.seat, "discard");
+  const beforeDiscard = (await state(code, created.data.token)).data;
+  const required = Math.max(0, handBeforeDiscard.length - 1);
+  const expectedDiscardIds = handBeforeDiscard.slice(0, required).map((held) => held.id);
+  const discarded = await runBotStep(code, botPlayer.id, { actionRevision: beforeDiscard.actionRevision, decisionId: crypto.randomUUID() });
+  assert.equal(discarded.status, 200, JSON.stringify(discarded.data));
+  const afterDiscard = (await state(code, created.data.token)).data;
+  assert.equal(afterDiscard.players.find((player) => player.id === botPlayer.id).handCount, 1, "the canonical discard handler enforces the exact hand limit");
+  for (const cardId of expectedDiscardIds) {
+    assert.ok(discardIds(code).includes(cardId), `${cardId} is moved into the public discard pile`);
+    assert.equal(roomCardCount(code, cardId), 1, `${cardId} remains in exactly one room zone`);
+  }
+
+  // Hero assignment above is intentionally real. Fix the attacker's Hero
+  // only for this part so a random on-target skill cannot precede Dodge.
+  sql(`UPDATE players SET hero='zhang-fei' WHERE id=${quote(hostId)}`);
+  const hostAttack = card("Attack", "bot-response-attack");
+  setHand(hostId, [hostAttack], 4, 4);
+  setHand(botPlayer.id, [], 4, 4);
+  setTurn(code, room.players.find((player) => player.id === hostId).seat, "play");
+  const opened = await requestAndSettle("play_card", { code, token: created.data.token, cardId: hostAttack.id, targetId: botPlayer.id, preserveResponse: true });
+  assert.equal(opened.status, 200, JSON.stringify(opened.data));
+  assert.equal(opened.data.room.actionPlayerId, botPlayer.id, "the engine assigns the response to the targeted bot");
+  assert.equal(opened.data.room.currentAction.kind, "response");
+  const declined = await runBotStep(code, botPlayer.id, { actionRevision: opened.data.room.actionRevision, decisionId: crypto.randomUUID() });
+  assert.equal(declined.status, 200, JSON.stringify(declined.data));
+  const afterResponse = (await state(code, created.data.token)).data;
+  assert.equal(afterResponse.players.find((player) => player.id === botPlayer.id).hp, 3, "the normal response resolver applies the failed Attack response");
+  assert.notEqual(afterResponse.pending?.kind, "response");
+});
+
 test("host test seats remain controllable without exposing a mixed human seat", async () => {
   const created = await requestAndSettle("create", { name: "Host" });
   assert.equal(created.status, 201);
@@ -679,6 +945,8 @@ test("host test seats remain controllable without exposing a mixed human seat", 
   const added = await requestAndSettle("add_test_players", { code, token: created.data.token, name: "Host" });
   assert.equal(added.status, 200, JSON.stringify(added.data));
   assert.equal(added.data.room.players.length, 4);
+  assert.equal(query(`SELECT controller_type FROM players WHERE id=${quote(added.data.room.players.find((player) => player.isTestPlayer).id)}`), "test", "legacy Test Players remain explicitly distinct from bots");
+  assert.ok(added.data.room.players.filter((player) => player.isTestPlayer).every((player) => !player.isBot));
   assert.deepEqual(added.data.room.players.map((player) => player.name), ["Host", "Alice", "Test Player 3", "Test Player 4"]);
   assert.equal(added.data.room.isTestController, true);
   assert.ok(added.data.room.players.slice(2).every((player) => player.ready));
@@ -730,25 +998,29 @@ test("host test seats remain controllable without exposing a mixed human seat", 
   assert.equal(aliceTurnHostView.isMyTurn, false);
 });
 
-test("normal role allocation preserves the exact Standard sets for four through eight players", async () => {
+test("ROOM-6P-GATE-01 new rooms start with the exact Standard role sets for four through six players", async () => {
   const expected = {
     4: { Lord: 1, Loyalist: 1, Rebel: 1, Spy: 1 },
     5: { Lord: 1, Loyalist: 1, Rebel: 2, Spy: 1 },
     6: { Lord: 1, Loyalist: 1, Rebel: 3, Spy: 1 },
-    7: { Lord: 1, Loyalist: 2, Rebel: 3, Spy: 1 },
-    8: { Lord: 1, Loyalist: 2, Rebel: 4, Spy: 1 },
   };
   let hostWasNotLord = false;
-  for (const count of [4, 5, 6, 7, 8]) {
-    const created = await requestAndSettle("create", { name: `Host${count}` });
+  for (const count of [4, 5, 6]) {
+    const created = await requestAndSettle("create", { name: `Host${count}`, maxPlayers: 10 });
     assert.equal(created.status, 201);
+    assert.equal(created.data.room.maxPlayers, 6, "new rooms enforce the current availability cap, ignoring client capacity values");
     const members = [{ name: `Host${count}`, token: created.data.token }];
     for (let seat = 1; seat < count; seat++) {
       const joined = await requestAndSettle("join", { code: created.data.room.code, name: `Player${count}-${seat}` });
       assert.equal(joined.status, 201);
       members.push({ name: `Player${count}-${seat}`, token: joined.data.token });
     }
-    if (count === 8) assert.equal((await requestAndSettle("join", { code: created.data.room.code, name: "TooMany" })).status, 409, "room maximum remains eight");
+    if (count === 6) {
+      const rejected = await requestAndSettle("join", { code: created.data.room.code, name: "Seventh Player" });
+      assert.equal(rejected.status, 409, "the seventh independent player is rejected");
+      assert.match(rejected.data.error, /6-player limit/);
+      assert.equal((await state(created.data.room.code, members[0].token)).data.players.length, 6, "the room stays at six players after a rejected join");
+    }
     const started = await requestAndSettle("start", { code: created.data.room.code, token: members[0].token });
     assert.equal(started.status, 200, JSON.stringify(started.data));
     const views = await Promise.all(members.map((member) => state(created.data.room.code, member.token)));
@@ -763,7 +1035,75 @@ test("normal role allocation preserves the exact Standard sets for four through 
     }
     if (views[0].data.myRole !== "Lord") hostWasNotLord = true;
   }
+  // Role assignment is intentionally shuffled, so the three size samples above
+  // can all place the host in the Lord seat by chance. Only sample additional
+  // four-player rooms when that rare outcome occurs, with a bounded retry count.
+  for (let attempt = 1; !hostWasNotLord && attempt <= 8; attempt++) {
+    const created = await requestAndSettle("create", { name: `Role Shuffle Retry ${attempt}` });
+    assert.equal(created.status, 201);
+    for (let seat = 1; seat < 4; seat++) {
+      const joined = await requestAndSettle("join", { code: created.data.room.code, name: `Role Shuffle Player ${attempt}-${seat}` });
+      assert.equal(joined.status, 201);
+    }
+    const started = await requestAndSettle("start", { code: created.data.room.code, token: created.data.token });
+    assert.equal(started.status, 200, JSON.stringify(started.data));
+    const hostView = await state(created.data.room.code, created.data.token);
+    hostWasNotLord = hostView.data.myRole !== "Lord";
+  }
   assert.equal(hostWasNotLord, true, "the host is not forced to be Lord");
+});
+
+test("ROOM-6P-GATE-01 concurrent joins cannot use the last seat twice", async () => {
+  const created = await requestAndSettle("create", { name: "Concurrent Gate Host" });
+  for (let seat = 1; seat < 5; seat++) {
+    const joined = await requestAndSettle("join", { code: created.data.room.code, name: `Concurrent Player ${seat}` });
+    assert.equal(joined.status, 201);
+  }
+  const finalJoins = await Promise.all([
+    requestAndSettle("join", { code: created.data.room.code, name: "Concurrent Player A" }),
+    requestAndSettle("join", { code: created.data.room.code, name: "Concurrent Player B" }),
+  ]);
+  assert.deepEqual(finalJoins.map(({ status }) => status).sort(), [201, 409]);
+  assert.equal((await state(created.data.room.code, created.data.token)).data.players.length, 6);
+});
+
+test("ROOM-6P-GATE-01 test seats stop at six, legacy oversized lobbies cannot start, and started eight-player games remain playable", async () => {
+  const testRoom = await requestAndSettle("create", { name: "Six Seat Host", maxPlayers: 8 });
+  assert.equal(testRoom.data.room.maxPlayers, 6);
+  const sixSeats = await requestAndSettle("add_test_players", { code: testRoom.data.room.code, token: testRoom.data.token, count: 5 });
+  assert.equal(sixSeats.status, 200, JSON.stringify(sixSeats.data));
+  assert.equal(sixSeats.data.room.players.length, 6);
+  const seventhTestSeat = await requestAndSettle("add_test_players", { code: testRoom.data.room.code, token: testRoom.data.token, count: 1 });
+  assert.equal(seventhTestSeat.status, 409);
+  assert.equal((await state(testRoom.data.room.code, testRoom.data.token)).data.players.length, 6, "a rejected test-seat request does not partially add players");
+
+  for (const count of [7, 8]) {
+    const legacy = await requestAndSettle("create", { name: `Legacy ${count}` });
+    const roomId = query(`SELECT id FROM rooms WHERE code=${quote(legacy.data.room.code)}`);
+    sql(`UPDATE rooms SET max_players=8 WHERE id=${quote(roomId)}`);
+    for (let seat = 1; seat < count; seat++) {
+      const playerId = `legacy-${legacy.data.room.code}-${seat}`;
+      sql(`INSERT INTO players (id, room_id, name, token_hash, seat, connected_at) VALUES (${quote(playerId)}, ${quote(roomId)}, ${quote(`Legacy Player ${seat + 1}`)}, ${quote(`legacy-token-${seat}`)}, ${seat}, ${Date.now()})`);
+    }
+    const lobby = await state(legacy.data.room.code, legacy.data.token);
+    assert.equal(lobby.data.players.length, count, "legacy participants remain visible");
+    const rejectedStart = await requestAndSettle("start", { code: legacy.data.room.code, token: legacy.data.token });
+    assert.equal(rejectedStart.status, 409);
+    assert.match(rejectedStart.data.error, /4–6 players/);
+    const rejectedJoin = await requestAndSettle("join", { code: legacy.data.room.code, name: "Blocked New Join" });
+    assert.equal(rejectedJoin.status, 409, "legacy rooms do not admit another participant after the six-player cap");
+  }
+
+  const roles = ["Lord", "Loyalist", "Loyalist", "Rebel", "Rebel", "Rebel", "Rebel", "Renegade"];
+  const heroes = ["guan-yu", "simayi", "zhao-yun", "xiahou-dun", "zhang-liao", "cao-cao", "zhen-ji", "xu-chu"];
+  const startedLegacy = await seedPlayingGame({ players: roles.map((role, index) => ({ role, hero: heroes[index] })) });
+  assert.equal(startedLegacy.room.players.length, 8);
+  const stillReadable = await state(startedLegacy.code, startedLegacy.members[0].token);
+  assert.equal(stillReadable.data.status, "playing");
+  assert.equal(stillReadable.data.players.length, 8);
+  const action = await requestAndSettle("end_turn", { code: startedLegacy.code, token: startedLegacy.members[0].token });
+  assert.equal(action.status, 200, JSON.stringify(action.data));
+  assert.equal(action.data.room.status, "playing", "the cap does not gate already-started legacy gameplay");
 });
 
 test("Wu hero skills complete through the normal semantic API", async () => {
@@ -776,8 +1116,23 @@ test("Wu hero skills complete through the normal semantic API", async () => {
   assert.deepEqual(qixiEvent.publicCardEffects?.[0]?.materials, [{ cardId: blackCard.id, ownerId: qixiSource.id, fromZone: "HAND", toZone: "DISCARD" }]);
   assert.equal(qixiEvent.publicCardEffects?.[0]?.resultingCardKind, "Dismantle");
   assert.equal(qixiEvent.publicCardEffects?.[0]?.outcome, "AS_DISMANTLE");
+  assert.equal(qixi.data.room.presentationV2.rootAction?.rootEventId, qixiEvent.id, "the effective Dismantle action remains linked to the real public Qixi play");
+  assert.equal(qixi.data.room.presentationV2.rootAction?.cardKind, "Dismantle");
   const qixiChosen = await requestAndSettle("choose_target_card", { code: qixiGame.code, token: qixiGame.members[0].token, targetCardZone: "hand", targetCardIndex: 0 });
   assert.equal(qixiChosen.status, 200, JSON.stringify(qixiChosen.data)); assert.ok(discardIds(qixiGame.code).includes(blackCard.id)); assert.ok(!JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(qixiTarget.id)}`)).some((item) => item.id === targetCard.id));
+  const qixiSettlement = qixiChosen.data.room.presentationV2.dismantleSettlements[0];
+  assert.equal(qixiSettlement.rootEventId, qixiEvent.id);
+  assert.equal(qixiSettlement.rootResolutionId, qixiEvent.resolutionId);
+  assert.equal(qixiSettlement.rootInteractionId, qixi.data.room.presentationV2.rootAction.interactionId);
+  assert.equal(qixiSettlement.rootFrameId, qixi.data.room.presentationV2.rootAction.rootFrameId);
+  assert.deepEqual(qixiSettlement.rootPhysicalCard, blackCard, "the committed settlement carries the actual physical conversion card");
+  assert.equal(qixiSettlement.resultingCardKind, "Dismantle");
+  const qixiObserver = (await state(qixiGame.code, qixiGame.members[1].token)).data;
+  assert.deepEqual(qixiObserver.presentationSnapshot.dismantleSettlements, qixiChosen.data.room.presentationSnapshot.dismantleSettlements, "the proven converted settlement is identical for observers");
+  assert.equal(qixiObserver.presentationSnapshot.dismantleSettlements[0].rootPhysicalCard.id, blackCard.id);
+  const qixiSettledInput = { pending: null, currentAction: null, actionRevision: "", timeline: qixiChosen.data.room.timeline };
+  assert.deepEqual(projectPresentationV2({ ...qixiSettledInput, timeline: qixiSettledInput.timeline.map((event) => event.id === qixiEvent.id ? { ...event, publicCardEffects: [] } : event) }).dismantleSettlements, [], "a converted root without its committed effect proof fails closed");
+  assert.deepEqual(projectPresentationV2({ ...qixiSettledInput, timeline: qixiSettledInput.timeline.map((event) => event.id === qixiEvent.id ? { ...event, publicCardEffects: event.publicCardEffects.map((effect) => ({ ...effect, resultingCardKind: "Steal" })) } : event) }).dismantleSettlements, [], "a conversion proof for another effective kind cannot own the Dismantle settlement");
 
   const kejiGame = await createHumanGame(); const kejiSource = kejiGame.room.players[0]; const oversized = [card("Peach", "keji-1"), card("Peach", "keji-2"), card("Peach", "keji-3")];
   sql(`UPDATE players SET hero='lü-meng' WHERE id=${quote(kejiSource.id)}`); setHand(kejiSource.id, oversized, 2, 4); setTurn(kejiGame.code, kejiSource.seat);
@@ -791,12 +1146,60 @@ test("Wu hero skills complete through the normal semantic API", async () => {
   sql(`UPDATE players SET hero='zhou-yu' WHERE id=${quote(zhouSource.id)}`); setHand(zhouSource.id, [], 3, 3); setDeck(zhouGame.code, zhouDraw); setTurn(zhouGame.code, zhouSource.seat, "draw");
   const yingzi = await requestAndSettle("draw", { code: zhouGame.code, token: zhouGame.members[0].token }); assert.equal(yingzi.status, 200, JSON.stringify(yingzi.data)); assert.equal(yingzi.data.room.myHand.length, 0); assert.equal(yingzi.data.room.currentAction.kind, "trigger"); assert.equal(yingzi.data.room.currentAction.triggerOptions[0].effectId, "zhou_yu_yingzi"); assert.ok(yingzi.data.room.currentAction.legalActions.includes("decline_trigger"));
   const otherSeatView = await state(zhouGame.code, zhouGame.members[1].token); assert.equal(otherSeatView.data.currentAction.triggerOptions.length, 0, "Yingzi is private to Zhou Yu");
+  const publicDrawDecision = { semantics: "PROVEN", visibility: "PUBLIC", actorId: zhouSource.id, actionLabels: ["Heroic"], allowSkip: true };
+  assert.deepEqual(yingzi.data.room.presentationSnapshot.publicDrawPhaseDecision, publicDrawDecision);
+  assert.deepEqual(otherSeatView.data.presentationSnapshot.publicDrawPhaseDecision, publicDrawDecision, "all viewers receive the same public decision without private controls");
   const skippedYingzi = await requestAndSettle("decline_trigger", { code: zhouGame.code, token: zhouGame.members[0].token }); assert.equal(skippedYingzi.status, 200, JSON.stringify(skippedYingzi.data)); assert.equal(skippedYingzi.data.room.myHand.length, 2, "declining Yingzi draws exactly two normal cards");
+  assert.equal(skippedYingzi.data.room.presentationSnapshot.publicDrawPhaseDecision, null, "the decision disappears after the Draw Phase advances");
 
   const acceptedGame = await createHumanGame(); const acceptedSource = acceptedGame.room.players[0];
   sql(`UPDATE players SET hero='zhou-yu' WHERE id=${quote(acceptedSource.id)}`); setHand(acceptedSource.id, [], 3, 3); setDeck(acceptedGame.code, zhouDraw); setTurn(acceptedGame.code, acceptedSource.seat, "draw");
   await requestAndSettle("draw", { code: acceptedGame.code, token: acceptedGame.members[0].token });
   const acceptedYingzi = await requestAndSettle("trigger", { code: acceptedGame.code, token: acceptedGame.members[0].token, providerId: "zhou_yu_yingzi" }); assert.equal(acceptedYingzi.status, 200, JSON.stringify(acceptedYingzi.data)); assert.equal(acceptedYingzi.data.room.myHand.length, 3, "accepting Yingzi draws exactly three normal cards"); assert.equal(acceptedYingzi.data.room.phase, "play");
+  assert.equal(acceptedYingzi.data.room.presentationSnapshot.publicDrawPhaseDecision, null);
+  const acceptedYingziSnapshot = acceptedYingzi.data.room.presentationSnapshot;
+  const acceptedYingziFacts = [
+    ...(acceptedYingziSnapshot.publicEventFacts ?? []),
+    ...(acceptedYingziSnapshot.retainedPublicEventFacts ?? []),
+  ];
+  const heroicFact = acceptedYingziFacts.find((fact) => fact.actorId === acceptedSource.id && fact.label === "Heroic");
+  assert.ok(heroicFact, "the committed Heroic fact remains in the public result queue after the Draw Phase result");
+  assert.equal(heroicFact?.category, "SKILL_USED");
+  assert.equal(heroicFact?.actorId, acceptedSource.id);
+  assert.equal(heroicFact?.label, "Heroic");
+  assert.equal(heroicFact?.outcomeLabel, "drew one additional card");
+  const completedDrawFact = acceptedYingziFacts.find((fact) => fact.committedOutcome?.changes?.some((change) =>
+    change.kind === "CARD_DRAWN" && change.playerId === acceptedSource.id));
+  assert.ok(completedDrawFact, "the committed Draw Phase result is present after Heroic");
+  assert.equal(completedDrawFact?.committedOutcome?.changes?.find((change) => change.kind === "CARD_DRAWN")?.amount, 3,
+    "the latest public result reports the three cards actually drawn after Heroic");
+  const completedDrawNarration = derivePublicInteractionNarration({
+    snapshot: acceptedYingziSnapshot,
+    players: acceptedYingzi.data.room.players,
+    rootEventId: completedDrawFact.rootEventId,
+    interactionId: completedDrawFact.identity.interactionId,
+    rootFrameId: completedDrawFact.identity.rootFrameId,
+    eventId: completedDrawFact.eventId,
+  });
+  assert.equal(completedDrawNarration?.eventId, completedDrawFact.eventId);
+  assert.match(completedDrawNarration?.headline ?? "", /drew 3 cards/, "H4 reports Heroic's actual three-card draw, not only its extra card");
+  assert.equal(acceptedYingziSnapshot.retainedPublicEvent?.eventId, completedDrawFact?.eventId,
+    "the latest retained event follows the committed public sequence");
+  const heroicObserver = await state(acceptedGame.code, acceptedGame.members[1].token);
+  const observerDrawNarration = derivePublicInteractionNarration({
+    snapshot: heroicObserver.data.presentationSnapshot,
+    players: heroicObserver.data.players,
+    rootEventId: completedDrawFact.rootEventId,
+    interactionId: completedDrawFact.identity.interactionId,
+    rootFrameId: completedDrawFact.identity.rootFrameId,
+    eventId: completedDrawFact.eventId,
+  });
+  assert.equal(observerDrawNarration?.headline, completedDrawNarration?.headline);
+  assert.deepEqual(heroicObserver.data.presentationSnapshot.retainedPublicEvent, acceptedYingziSnapshot.retainedPublicEvent);
+  assert.deepEqual(heroicObserver.data.presentationSnapshot.retainedPublicEventFacts, acceptedYingziSnapshot.retainedPublicEventFacts,
+    "every viewer receives the same ordered public result queue");
+  assert.equal(JSON.stringify(heroicObserver.data.presentationSnapshot).includes("yingzi-a"), false, "private draw identities stay private");
+  assert.notEqual(skippedYingzi.data.room.presentationSnapshot.retainedPublicEvent?.label, "Heroic", "declining does not publish Heroic success");
 
   const fanjianGame = await createHumanGame(); const fanjianSource = fanjianGame.room.players[0]; const fanjianTarget = fanjianGame.room.players[1]; const concealed = card("Peach", "fanjian-card", "♥"); const spare = card("Dodge", "fanjian-spare", "♠");
   sql(`UPDATE players SET hero='zhou-yu' WHERE id=${quote(fanjianSource.id)}`); setHand(fanjianSource.id, [concealed, spare], 3, 3); setHand(fanjianTarget.id, [], 4, 4); setTurn(fanjianGame.code, fanjianSource.seat);
@@ -805,13 +1208,17 @@ test("Wu hero skills complete through the normal semantic API", async () => {
   assert.ok(initialOption); assert.deepEqual(initialOption.selection, { type: "target", targetIds: [fanjianTarget.id, fanjianGame.room.players[2].id, fanjianGame.room.players[3].id] });
   const fanjian = await requestAndSettle("trigger", { code: fanjianGame.code, token: fanjianGame.members[0].token, providerId: "zhou_yu_fanjian", targetId: fanjianTarget.id }); assert.equal(fanjian.status, 200, JSON.stringify(fanjian.data));
   assert.equal(JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(fanjianSource.id)}`)).length, 2, "activation does not transfer a card");
-  const suitView = await state(fanjianGame.code, fanjianGame.members[1].token); const suitOption = suitView.data.currentAction.triggerOptions.find((option) => option.effectId === "zhou_yu_fanjian_choice");
-  assert.deepEqual(suitOption.selection.choices.map((choice) => choice.id), ["♥", "♦", "♣", "♠"]); assert.equal(suitOption.allowDecline, false); assert.equal(JSON.stringify(suitView.data.currentAction).includes(concealed.id), false);
-  const guess = await requestAndSettle("trigger", { code: fanjianGame.code, token: fanjianGame.members[1].token, providerId: "zhou_yu_fanjian_choice", choice: "♠" }); assert.equal(guess.status, 200, JSON.stringify(guess.data));
-  const cardView = await state(fanjianGame.code, fanjianGame.members[1].token); const hiddenOption = cardView.data.currentAction.triggerOptions.find((option) => option.effectId === "zhou_yu_fanjian_choice");
-  assert.deepEqual(hiddenOption.selection, { type: "target_cards", targetId: fanjianSource.id, min: 1, max: 1, eligibleKeys: ["hand:0", "hand:1"] }); assert.equal(JSON.stringify(cardView.data.currentAction).includes(concealed.id), false); assert.equal(JSON.stringify(cardView.data.currentAction).includes(concealed.suit), false);
-  const obtained = await requestAndSettle("trigger", { code: fanjianGame.code, token: fanjianGame.members[1].token, providerId: "zhou_yu_fanjian_choice", cardKeys: ["hand:0"] }); assert.equal(obtained.status, 200, JSON.stringify(obtained.data)); assert.equal(obtained.data.room.players.find((player) => player.id === fanjianTarget.id).hp, 3); assert.deepEqual(JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(fanjianTarget.id)}`)).map((item) => item.id), [concealed.id]); assert.deepEqual(JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(fanjianSource.id)}`)).map((item) => item.id), [spare.id]);
-  const duplicate = await requestAndSettle("trigger", { code: fanjianGame.code, token: fanjianGame.members[1].token, providerId: "zhou_yu_fanjian_choice", cardKeys: ["hand:0"] }); assert.equal(duplicate.status, 409);
+  const choiceView = await state(fanjianGame.code, fanjianGame.members[1].token); const combinedOption = choiceView.data.currentAction.triggerOptions.find((option) => option.effectId === "zhou_yu_fanjian_choice");
+  assert.deepEqual(combinedOption.selection, { type: "choice_and_target_cards", choices: [{ id: "♥", label: "♥ Heart" }, { id: "♦", label: "♦ Diamond" }, { id: "♣", label: "♣ Club" }, { id: "♠", label: "♠ Spade" }], targetId: fanjianSource.id, min: 1, max: 1, eligibleKeys: ["hand:0", "hand:1"] });
+  assert.equal(combinedOption.allowDecline, false); assert.equal(JSON.stringify(choiceView.data.currentAction).includes(concealed.id), false);
+  const observerChoiceView = await state(fanjianGame.code, fanjianGame.members[2].token);
+  assert.equal(observerChoiceView.data.currentAction.triggerOptions.length, 0, "combined suit and anonymous-card choices remain private to the target");
+  const partialChoice = await requestAndSettle("trigger", { code: fanjianGame.code, token: fanjianGame.members[1].token, providerId: "zhou_yu_fanjian_choice", choice: "♠" });
+  assert.equal(partialChoice.status, 409); assert.equal(partialChoice.data.room.currentAction.triggerOptions[0].selection.type, "choice_and_target_cards");
+  const obtained = await requestAndSettle("trigger", { code: fanjianGame.code, token: fanjianGame.members[1].token, providerId: "zhou_yu_fanjian_choice", choice: "♠", cardKeys: ["hand:0"] }); assert.equal(obtained.status, 200, JSON.stringify(obtained.data)); assert.equal(obtained.data.room.players.find((player) => player.id === fanjianTarget.id).hp, 3); assert.deepEqual(JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(fanjianTarget.id)}`)).map((item) => item.id), [concealed.id]); assert.deepEqual(JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(fanjianSource.id)}`)).map((item) => item.id), [spare.id]);
+  const revealEvents = obtained.data.room.timeline.filter((event) => event.type === "card" && event.action === "reveal" && event.card.id === concealed.id);
+  assert.equal(revealEvents.length, 1, "one combined submission publishes one real-card reveal");
+  const duplicate = await requestAndSettle("trigger", { code: fanjianGame.code, token: fanjianGame.members[1].token, providerId: "zhou_yu_fanjian_choice", choice: "♠", cardKeys: ["hand:0"] }); assert.equal(duplicate.status, 409);
 });
 
 test("Qixi follows the normalized browser selection contract in multiplayer and host test flow", async () => {

@@ -1,3 +1,5 @@
+import type { EntourageInvocation } from "./entourage-presentation";
+import type { EntourageHelper } from "./entourage-presentation";
 import type { Card, CardKind } from "./model";
 import type { ActionRequirement } from "./responses";
 import type { JudgementPurpose } from "./decisions/judgement";
@@ -45,9 +47,9 @@ export type HarvestParticipantProgress = {
   publicNegationResponses?: HarvestNegationResponseRecord[];
 };
 export type HarvestPending = CausalFields & { kind: "harvest"; sourceId: string; actorId: string; remainingIds: string[]; revealed: Card[]; revealEventId?: string; availableIds?: string[]; choices?: HarvestChoice[]; participantProgress?: HarvestParticipantProgress; previewCardId?: string; choiceDeadlineAt?: number; completeAt?: number; resumePhase: string; reason: string; heldCards?: Card[] };
-export type TargetCardPending = CausalFields & { kind: "target_card"; sourceId: string; actorId: string; targetId: string; cardKind: "Dismantle" | "Steal"; resumePhase: string; reason: string; heldCards?: Card[] };
-export type BorrowedSwordPending = CausalFields & { kind: "borrowed_sword"; sourceId: string; actorId: string; targetId: string; holderId: string; resumePhase: string; reason: string; deadline?: number; weaponId?: string; stage: "choose_target" | "force_attack" };
-export type BorrowedSwordAttackContinuation = CausalFields & { kind: "borrowed_sword_attack"; sourceId: string; holderId: string; targetId: string; resumePhase: string; resumePlayerId: string; weaponId: string; origin: "borrowed_sword" };
+export type TargetCardPending = CausalFields & { kind: "target_card"; sourceId: string; actorId: string; targetId: string; cardKind: "Dismantle" | "Steal"; resumePhase: string; reason: string; heldCards?: Card[]; rootEventId?: string; rootResolutionId?: string; rootCardId?: string; rootCardKind?: CardKind };
+export type BorrowedSwordPending = CausalFields & { kind: "borrowed_sword"; sourceId: string; actorId: string; targetId: string; holderId: string; resumePhase: string; reason: string; deadline?: number; weaponId?: string; rootEventId?: string; rootResolutionId?: string; rootCardId?: string; negationHistory?: NegationHistoryRecord[]; stage: "choose_target" | "force_attack" };
+export type BorrowedSwordAttackContinuation = CausalFields & { kind: "borrowed_sword_attack"; sourceId: string; holderId: string; targetId: string; resumePhase: string; resumePlayerId: string; weaponId: string; rootEventId?: string; rootResolutionId?: string; rootCardId?: string; negationHistory?: NegationHistoryRecord[]; origin: "borrowed_sword" };
 export type DeferredStratagem =
   | { kind: "draw_two"; cardId: string } | { kind: "oath" } | { kind: "harvest"; chooserIds: string[]; rootEventId: string; rootResolutionId: string; rootCardId: string } | { kind: "harvest_target"; pending: HarvestPending } | { kind: "borrowed_sword"; targetId: string }
   | { kind: "dismantle"; targetId: string } | { kind: "steal"; targetId: string } | { kind: "duel"; pending: ResponsePending } | { kind: "group"; pending: GroupResponsePending }
@@ -99,7 +101,7 @@ export function isGroupParticipantProgressOutcomeAllowed(
   if (outcome === "DEFEATED") return cardKind === "RainingArrows" || cardKind === "BarbarianInvasion";
   return false;
 }
-export type DuelContinuation = { kind: "duel"; sourceId: string; targetId: string; opponentId: string; resumePhase: string; resumePlayerId?: string; damageCards?: Card[]; requiredAttackCount?: number; /** Count of server-accepted Attack responses; absent on legacy persisted Duels. */ attackResponseCount?: number; wushuangPlayerId?: string; lust?: { rootEventId: string; ownerId: string; firstParticipantId: string; secondParticipantId: string; firstActorId: string } } & CausalFields;
+export type DuelContinuation = { kind: "duel"; sourceId: string; targetId: string; opponentId: string; resumePhase: string; resumePlayerId?: string; /** Committed originating event, when known. */ rootEventId?: string; damageCards?: Card[]; requiredAttackCount?: number; /** Count of server-accepted Attack responses; absent on legacy persisted Duels. */ attackResponseCount?: number; /** Exact, committed Negation card history carried from the same printed Duel root. */ negationHistory?: NegationHistoryRecord[]; wushuangPlayerId?: string; lust?: { rootEventId: string; ownerId: string; firstParticipantId: string; secondParticipantId: string; firstActorId: string } } & CausalFields;
 export type NegationHistoryRecord = {
   nodeId: string;
   interactionId: string;
@@ -107,9 +109,11 @@ export type NegationHistoryRecord = {
   causedByNodeId: string | null;
   actorId: string;
   physicalCardId: string;
+  /** Public play event for a physical Negation card, when its commit has a direct event identity. */
+  publicEventId?: string;
   kind: "NEGATION_CARD";
 };
-export type NegationContinuation = { kind: "negation"; sourceId: string; remainingIds: string[]; negated: boolean; cardName: string; effectTargetId: string; resumePhase: string; effect: DeferredStratagem; /** Public root identity from the actual server-owned effective Stratagem card; legacy continuations may omit it. */ rootCardKind?: CardKind; heldCards?: Card[]; responseTarget?: string; latestNegationPlayerId?: string; latestNegationCardId?: string; chainDepth?: number; resolutionId?: string; negationHistory?: NegationHistoryRecord[] } & CausalFields;
+export type NegationContinuation = { kind: "negation"; sourceId: string; remainingIds: string[]; negated: boolean; cardName: string; effectTargetId: string; resumePhase: string; effect: DeferredStratagem; /** Public root identity from the actual server-owned effective Stratagem card; legacy continuations may omit it. */ rootCardKind?: CardKind; /** Exact committed event that opened this effect's Negation chain. */ rootEventId?: string; rootResolutionId?: string; rootCardId?: string; heldCards?: Card[]; responseTarget?: string; latestNegationPlayerId?: string; latestNegationCardId?: string; chainDepth?: number; resolutionId?: string; negationHistory?: NegationHistoryRecord[] } & CausalFields;
 /** One durable, shared Negation window. Private submissions live in D1 rows keyed by window/player, never in public Pending. */
 export type NegationWindowPending = CausalFields & {
   kind: "negation_window";
@@ -140,7 +144,7 @@ export type ResponsePending = CausalFields & {
   resolutionId?: string;
   readyAfterEventId?: string;
   disabledProviderIds?: string[];
-  delegation?: { kind: "attack" | "dodge"; requesterId: string; providerId: string; remainingActorIds: string[] };
+  delegation?: { kind: "attack" | "dodge"; requesterId: string; providerId: string; remainingActorIds: string[]; publicEntourage?: EntourageHelper };
   continuation: ResponseContinuation;
 };
 export type GroupResponsePending = Omit<ResponsePending, "continuation"> & { continuation: GroupContinuation };
@@ -152,6 +156,8 @@ export type AttackDodgedTriggerContinuation = CausalFields & {
   resumePhase: string;
   resumePlayerId?: string;
   sequenceStartCardId: string;
+  /** Exact physical materials of the committed original Attack, in source order. */
+  originalAttackCards?: Card[];
   rootEventId?: string;
   origin?: AttackOrigin;
   resolutionId?: string;
@@ -212,6 +218,8 @@ export type CardDistributionPending = CausalFields & {
   cards: Card[];
   eligibleRecipientIds: string[];
   resumeDamageSuffered: DamageSufferedTriggerContinuation;
+  /** Safe public skill/source label needed to narrate the committed distribution result. */
+  publicOutcomeLabel?: string;
   reason: string;
   deadline?: number;
   resolutionId?: string;
@@ -252,6 +260,8 @@ export type TurnEndTriggerContinuation = {
   sourceId?: string;
   targetId?: string;
   resolvedEffectIds?: string[];
+  /** Only a normally committed end-turn Discard owns this finite public handoff. */
+  discardHandoff?: { eventId: string; actorId: string; cardCount: number; deadline: number };
 };
 export type JudgementResponseResume = {
   kind: "response";
@@ -270,6 +280,10 @@ export type JudgementContinuation = CausalFields & {
   purpose: JudgementPurpose;
   revealedCard: Card;
   revealedEventId?: string;
+  /** Exact committed skill notice paired with this Judgement reveal, when proven. */
+  activationEventId?: string;
+  /** Exact public action event which caused this Judgement, when known. */
+  actionRootEventId?: string;
   resume: { kind: "luoshen"; playerId: string } | { kind: "delayed"; targetId: string; delayedCard: Card; remainingDelayedCards: Card[]; resumePhase: string } | { kind: "attack_targeted"; declaration: AttackDeclaration; group?: GroupResponsePending } | JudgementResponseResume | DamageSufferedJudgementResume;
   resolutionId?: string;
 };
@@ -283,11 +297,11 @@ export type JudgementEffectiveTriggerContinuation = {
   finalCard: Card;
   result: "satisfied" | "unsatisfied";
 };
-export type HeroChoiceTriggerContinuation = {
+export type HeroChoiceTriggerContinuation = CausalFields & {
   kind: "hero_choice_event";
   sourceId: string;
   targetId: string;
-  stage: "suit" | "card";
+  stage: "suit" | "card" | "combined";
   /** Exact public action root; absent on legacy or non-Fanjian hero choices. */
   effectRoot?: { effectId: "zhou_yu_fanjian"; rootEventId: string };
   guess?: string;
@@ -300,6 +314,7 @@ export type HandLossTriggerContinuation = {
   resumePhase: string;
   resumeTurnSeat: number | null;
   resumePending?: Pending;
+  resumeRecovery?: { records: RecoveryRecord[]; resume: RecoveryResume };
 };
 export type EquipmentLostRecord = { playerId: string; lostCards: Card[]; reason?: string };
 export type EquipmentLostResume =
@@ -307,7 +322,7 @@ export type EquipmentLostResume =
   | { kind: "lust_duel"; ownerId: string; firstId: string; secondId: string; resumePhase: string; rootEventId?: string; handLoss?: { playerId: string; beforeHand: Card[] } }
   | { kind: "attack_targeted"; continuation: AttackTargetedTriggerContinuation; handLoss?: { playerId: string; beforeHand: Card[] } }
   | { kind: "attack_dodged"; continuation: AttackDodgedTriggerContinuation; handLoss?: { playerId: string; beforeHand: Card[] } }
-  | { kind: "forced_damage"; sourceId: string; targetId: string; amount: number; resumePhase: string; resumePlayerId?: string; sequenceStartCardId: string; origin?: AttackOrigin; damageCards?: Card[]; label: string; damageDescription?: string; handLoss?: { playerId: string; beforeHand: Card[] } }
+  | ({ kind: "forced_damage"; sourceId: string; targetId: string; amount: number; resumePhase: string; resumePlayerId?: string; sequenceStartCardId: string; rootEventId?: string; origin?: AttackOrigin; damageCards?: Card[]; label: string; damageDescription?: string; handLoss?: { playerId: string; beforeHand: Card[] } } & CausalFields)
   | { kind: "turn_end"; continuation: TurnEndTriggerContinuation; handLoss?: { playerId: string; beforeHand: Card[] } }
   | { kind: "damage_about_to_apply"; continuation: DamageAboutToApplyTriggerContinuation; handLoss?: { playerId: string; beforeHand: Card[] } }
   | { kind: "damage_suffered"; continuation: DamageSufferedTriggerContinuation; handLoss?: { playerId: string; beforeHand: Card[] } };
@@ -329,11 +344,11 @@ export type StratagemUsedTriggerContinuation = {
   resume: "negation" | "direct";
   resumePhase: string;
 };
-export type RecoveryRecord = { playerId: string; amountRecovered: number; sourceId?: string; reason?: string };
+export type RecoveryRecord = { playerId: string; amountRecovered: number; sourceId?: string; reason?: string; /** Public recovery result already committed to the shared timeline. */ publicOutcomeEventId?: string } & CausalFields;
 export type RecoveryResume =
   | { kind: "phase"; phase: string; playerId?: string; handLoss?: { playerId: string; beforeHand: Card[] } }
   | { kind: "turn_start"; continuation: TurnStartTriggerContinuation }
-  | { kind: "dying"; pending: DyingPending }
+  | { kind: "dying"; pending: DyingPending; handLoss?: { playerId: string; beforeHand: Card[] } }
   | { kind: "damage_suffered"; continuation: DamageSufferedTriggerContinuation };
 export type HpRecoveredTriggerContinuation = {
   kind: "hp_recovered_event";
@@ -358,9 +373,33 @@ export type TriggerPending = CausalFields & {
   resolvedEffectIds?: string[];
   continuation: TriggerContinuation;
 };
-export type DyingResumeEffect = { kind: "draw_cards"; playerId: string; amount: number; label: string };
-export type DyingPending = CausalFields & { kind: "dying"; sourceId: string | null; targetId: string; actorId: string; remainingIds: string[]; deadline: number; resumePlayerId: string; resumePhase?: string; resumePending?: GroupResponsePending; resumeTrigger?: DamageSufferedTriggerContinuation; resumeEffect?: DyingResumeEffect; origin?: AttackOrigin; reason: string };
-export type Pending = HarvestPending | TargetCardPending | BorrowedSwordPending | CardDistributionPending | DeckReorderPending | ResponsePending | NegationWindowPending | TriggerPending | DyingPending;
+export type DyingResumeEffect = {
+  kind: "draw_cards";
+  playerId: string;
+  amount: number;
+  label: string;
+  /** Server-owned proof for a later public outcome; absent in older saved continuations. */
+  publicOutcome?: { eventId: string; rootEventId: string; skillLabel: string; hpCostLost: number };
+};
+export type DyingPending = CausalFields & { kind: "dying"; sharedRescue?: { round: number; responseEventId?: string }; sourceId: string | null; targetId: string; actorId: string; remainingIds: string[]; deadline: number; resumePlayerId: string; resumePhase?: string; resumePending?: GroupResponsePending; resumeTrigger?: DamageSufferedTriggerContinuation; resumeEffect?: DyingResumeEffect; rootEventId?: string; origin?: AttackOrigin; reason: string };
+export type SharedResponseWindowPending = CausalFields & {
+  kind: "shared_response_window";
+  version: 1;
+  windowId: string;
+  openedAt: number;
+  deadline: number;
+  eligiblePlayerIds: string[];
+  priorityPlayerIds: string[];
+  requesterId: string;
+  targetId: string;
+  round: number;
+  continuation: { mode: "ENTOURAGE_DODGE"; response: ResponsePending; invocation: EntourageInvocation }
+    | { mode: "INFLUENCING_ATTACK"; response: ResponsePending }
+    | { mode: "DYING_PEACH"; dying: DyingPending };
+  settlement?: { state: "CLAIMED"; claimId: string; leaseUntil: number;
+    winner: { playerId: string; providerId: string; cardIds: string[]; pending: ResponsePending | DyingPending } | null };
+};
+export type Pending = HarvestPending | TargetCardPending | BorrowedSwordPending | CardDistributionPending | DeckReorderPending | ResponsePending | NegationWindowPending | SharedResponseWindowPending | TriggerPending | DyingPending;
 
 export function asTriggerPending(pending: Pending | null | undefined): TriggerPending | null {
   return pending?.kind === "trigger" ? pending : null;

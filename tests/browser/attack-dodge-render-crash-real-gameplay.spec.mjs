@@ -274,7 +274,7 @@ test("Attack and Dodge mount the card journey and settle without a GameRoom cras
   const attackEventId = await defenderDisplay.getAttribute("data-public-card-event-id");
   expect(attackEventId).toBeTruthy();
   const standardGeometry = await assertAnnouncementAboveCurrentCard(defenderDisplay, attackEventId);
-  expect(standardGeometry.text).toBe("Cao Cao the Valiant Strategist played Attack on Zhao Yun of Changban.");
+  expect(standardGeometry.text).toBe("Cao Cao the Valiant Strategist played [Attack] on Zhao Yun of Changban.");
   await testInfo.attach("attack-announcement-440x894.json", {
     body: JSON.stringify(standardGeometry, null, 2),
     contentType: "application/json",
@@ -400,7 +400,7 @@ test("Attack and Dodge mount the card journey and settle without a GameRoom cras
   });
   await expect(defenderDisplay).toHaveAttribute("data-public-card-settlement-outcome", "ATTACK_BLOCKED_BY_DODGE", { timeout: 20_000 });
   const settledAnnouncement = defenderDisplay.locator('[data-public-card-announcement="true"]');
-  await expect(settledAnnouncement).toContainText("Zhao Yun of Changban played Dodge against Cao Cao the Valiant Strategist's Attack.");
+  await expect(settledAnnouncement).toContainText("Zhao Yun of Changban played [Dodge] against Cao Cao the Valiant Strategist's [Attack].");
   await expect(settledAnnouncement).toHaveAttribute("data-public-card-result", "ATTACK_BLOCKED_BY_DODGE");
   const dodgeCardJourney = defenderDisplay.locator(`[data-public-card-journey-card-id="${room.responseCard.id}"]`);
   await expect(dodgeCardJourney).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 12_000 });
@@ -450,7 +450,7 @@ for (const playerCount of [6, 8]) {
     await expect(revealCard).toHaveAttribute("data-public-card-journey-phase", "reveal");
     const initialGeometry = await assertAnnouncementAboveCurrentCard(display, eventId, 180);
     expect(initialGeometry.message.bottom).toBeLessThanOrEqual(initialGeometry.card.top - 5);
-    expect(initialGeometry.accessibleText).toBe("Cao Cao the Valiant Strategist played Attack on Zhao Yun of Changban.");
+    expect(initialGeometry.accessibleText).toBe("Cao Cao the Valiant Strategist played [Attack] on Zhao Yun of Changban.");
     await testInfo.attach(`announcement-${playerCount}-seats-440x894.json`, {
       body: JSON.stringify(initialGeometry, null, 2),
       contentType: "application/json",
@@ -468,8 +468,8 @@ for (const playerCount of [6, 8]) {
     for (const viewport of viewports) {
       await page.setViewportSize(viewport);
       const geometry = await assertAnnouncementAboveCurrentCard(display, eventId, 180);
-      expect(geometry.text).toMatch(/^(Cao Cao the Valiant Strategist played Attack on Zhao Yun of Changban\.|Cao Cao played Attack on Zhao Yun of Changban\.|Cao Cao the Valiant Strategist played Attack on Zhao Yun\.|Cao Cao played Attack on Zhao Yun\.)$/);
-      expect(geometry.accessibleText).toBe("Cao Cao the Valiant Strategist played Attack on Zhao Yun of Changban.");
+      expect(geometry.text).toMatch(/^(Cao Cao the Valiant Strategist played \[Attack\] on Zhao Yun of Changban\.|Cao Cao played \[Attack\] on Zhao Yun of Changban\.|Cao Cao the Valiant Strategist played \[Attack\] on Zhao Yun\.|Cao Cao played \[Attack\] on Zhao Yun\.)$/);
+      expect(geometry.accessibleText).toBe("Cao Cao the Valiant Strategist played [Attack] on Zhao Yun of Changban.");
       if (playerCount === 8) expect(geometry.compact).toBe(true);
       await testInfo.attach(`announcement-${playerCount}-seats-${viewport.width}x${viewport.height}.json`, {
         body: JSON.stringify(geometry, null, 2),
@@ -593,4 +593,86 @@ test("authorized Quick Test viewers switch manually at 440x894", async ({ page, 
   await expect(page.getByText("GAME SCREEN ERROR")).toHaveCount(0);
   expect(errors.boundaryErrors).toEqual([]);
   expect(errors.runtimeErrors).toEqual([]);
+});
+
+test("§10.49 shared Entourage locks private choices and commits only the priority helper Dodge", async ({ page, request }, testInfo) => {
+  test.setTimeout(90_000);
+  const attack = card("Attack", "entourage-ui-attack");
+  const dodge = card("Dodge", "entourage-ui-dodge", "♥");
+  const seeded = await request.post(`${API}/__test/seed-playing-game`, { data: {
+    phase: "play", turnSeat: 0, testController: true,
+    players: [
+      { name: "ATTACKER", hero: "sun-quan", role: "Rebel", hp: 4, maxHp: 4, hand: [attack] },
+      { name: "LORD", hero: "cao-cao", role: "Lord", hp: 4, maxHp: 4, hand: [] },
+      { name: "HELPER", hero: "simayi", role: "Loyalist", hp: 3, maxHp: 3, hand: [dodge] },
+      { name: "OTHER", hero: "zhen-ji", role: "Renegade", hp: 4, maxHp: 4, hand: [card("Dodge", "losing-ui-dodge")] },
+    ],
+  } });
+  expect(seeded.ok(), await seeded.text()).toBeTruthy();
+  const room = await seeded.json();
+  const [, lord, helper, other] = room.players;
+  await openPlayer(page, room, 0);
+  await page.setViewportSize({ width: 440, height: 766 });
+  await page.locator(`[data-hand-card-id="${attack.id}"] .game-card`).click();
+  await page.getByRole("button", { name: "Select LORD", exact: true }).click({ position: { x: 40, y: 45 } });
+  await expect(page.locator('.local-player-dock [data-console-surface="local-operation"] button.primary')).toBeEnabled();
+  await page.locator('.local-player-dock [data-console-surface="local-operation"] button.primary').click();
+  await page.getByTestId(`test-view-switch-${lord.id}`).click();
+  await expect(page.locator(`.local-player-dock[data-player-anchor="${lord.id}"]`)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Entourage", exact: true })).toBeEnabled();
+  const invokeResponse = page.waitForResponse((response) => response.url() === `${API}/api/rooms`
+    && response.request().method() === "POST" && response.request().postDataJSON()?.providerId === "cao_cao_hujia");
+  await page.getByRole("button", { name: "Entourage", exact: true }).click();
+  const invokeConfirm = page.locator('.local-player-dock [data-console-surface="local-operation"] button.primary');
+  await expect(invokeConfirm).toBeEnabled();
+  await invokeConfirm.click();
+  const invoked = await invokeResponse;
+  expect(invoked.ok()).toBeTruthy();
+  const pac = page.locator('[data-public-activity-chip="true"]');
+  await expect(pac).toBeVisible();
+  await expect(pac).toContainText("Waiting for Wei Dodge responses for LORD.");
+  await expect(page.locator('.public-card-display-journey-copy b')).toHaveText("LORD (Cao Cao) used Entourage.");
+  await page.getByTestId(`test-view-switch-${other.id}`).click();
+  await page.locator('[data-hand-card-id="losing-ui-dodge"] .game-card').click();
+  await page.locator('.local-player-dock [data-console-surface="local-operation"] button.primary').click();
+  await expect(page.locator('.local-player-dock .console-guidance')).toContainText("Response submitted. Waiting for the window to resolve.");
+  await expect(page.locator('[data-hand-card-id="losing-ui-dodge"]')).toBeVisible();
+  await expect(pac).toContainText("Waiting for Wei Dodge responses for LORD.");
+  await page.getByTestId(`test-view-switch-${helper.id}`).click();
+  await expect(page.locator(`.local-player-dock[data-player-anchor="${helper.id}"]`)).toBeVisible();
+  await expect(pac).toBeVisible();
+  await expect(pac).toContainText("Waiting for Wei Dodge responses for LORD.");
+  await expect(page.locator('.local-player-dock .console-guidance')).toContainText("Cao Cao asks you to provide Dodge. Choose Dodge and Confirm, or Skip.");
+  await expect(page.locator('.visible-countdown')).toBeVisible();
+  await page.locator(`[data-hand-card-id="${dodge.id}"] .game-card`).click();
+  const confirm = page.locator('.local-player-dock [data-console-surface="local-operation"] button.primary');
+  await expect(confirm).toBeEnabled();
+  const answerResponse = page.waitForResponse((response) => response.url() === `${API}/api/rooms`
+    && response.request().method() === "POST" && response.request().postDataJSON()?.action === "respond"
+    && response.request().postDataJSON()?.cardId === dodge.id);
+  await confirm.click();
+  const answered = await answerResponse;
+  expect(answered.ok()).toBeTruthy();
+  const result = await answered.json();
+  expect(result.room.presentationSnapshot.attackDodgeResponses).toHaveLength(1);
+  expect(result.room.presentationSnapshot.attackDodgeResponses[0]).toMatchObject({ responseActorId: helper.id, targetId: lord.id });
+  expect(result.room.players.find((player) => player.id === lord.id).hp).toBe(4);
+  expect(result.room.players.find((player) => player.id === other.id).handCount).toBe(1);
+  expect(result.room.timeline.some(event => event.card?.id === 'losing-ui-dodge')).toBe(false);
+  const physical = page.locator(`[data-public-card-journey-card-id="${dodge.id}"]`);
+  await expect(physical).toHaveCount(1);
+  await expect(physical).toBeVisible();
+  await expect(physical).toHaveAttribute('data-public-card-journey-actor-id', helper.id);
+  await expect(page.locator('.public-card-display-journey-copy b')).toHaveText("HELPER played Dodge for LORD using Entourage.");
+  await expect(physical).toHaveAttribute('data-public-card-journey-phase', 'parked', { timeout: 10_000 });
+  await expect(page.locator('.public-card-display-journey-copy b')).toHaveText("ATTACKER's Attack on LORD was blocked by HELPER's Dodge.");
+  const geometry = await physical.evaluate((element) => {
+    const card = element.getBoundingClientRect();
+    const dock = document.querySelector('.local-player-dock').getBoundingClientRect();
+    return { card: card.toJSON(), dock: dock.toJSON(), visibility: getComputedStyle(element).visibility };
+  });
+  expect(geometry.visibility).toBe('visible');
+  expect(geometry.card.bottom).toBeLessThanOrEqual(geometry.dock.top + 2);
+  await testInfo.attach('entourage-helper-parking', { body: JSON.stringify(geometry), contentType: 'application/json' });
+  await page.screenshot({ path: testInfo.outputPath('entourage-440x766.png') });
 });

@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import React from "react";
 import TestRenderer, { act } from "react-test-renderer";
-import { GameRoom, GameRoomErrorBoundary, HERO_PASSIVE_SKILL_NAMES, HERO_SKILL_EFFECT_IDS, HERO_SKILL_RESPONSE_IDS } from "../app/page.tsx";
+import { Countdown, GameRoom as GameRoomComponent, GameRoomErrorBoundary, HERO_PASSIVE_SKILL_NAMES, HERO_SKILL_EFFECT_IDS, HERO_SKILL_RESPONSE_IDS } from "../app/page.tsx";
+import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
+import { gameplayDeclineButtonClassName } from "../app/semantic-action-style.ts";
 import { normalizeRoomData } from "../game/room-safety.js";
 import { buildPresentationClientView } from "../game/presentation-client.ts";
 import { buildGroupScopePreview } from "../game/group-scope-preview.ts";
@@ -11,9 +13,16 @@ import { IMPLEMENTED_STANDARD_HEROES } from "../game/heroes.ts";
 
 const card = (id, kind = "Attack", suit = "♠") => ({ id, kind, suit, rank: "A" });
 
+function renderGameRoom(props) {
+  const roomSessionStore = new RoomSessionStore();
+  roomSessionStore.setSession({ roomCode: props.room.code, viewerId: props.room.meId, epoch: 1, active: true });
+  roomSessionStore.publish(props.room);
+  return React.createElement(GameRoomComponent, { ...props, roomSessionStore, sessionEpoch: 1 });
+}
+
 function installRenderEnvironment() {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  globalThis.window = { addEventListener: () => {}, removeEventListener: () => {}, setInterval, clearInterval };
+  globalThis.window = { addEventListener: () => {}, removeEventListener: () => {}, setInterval, clearInterval, confirm: () => false };
   globalThis.document = { visibilityState: "visible", addEventListener: () => {}, removeEventListener: () => {} };
   globalThis.getComputedStyle = () => ({ getPropertyValue: () => "" });
   globalThis.ResizeObserver = class { observe() {} disconnect() {} };
@@ -85,7 +94,21 @@ function normalHalberdTargetRoom() {
       { id: "p3", name: "SECOND TARGET", seat: 2, hero: "sun-quan", hp: 3, maxHp: 4, alive: true, connected: true, handCount: 1, equipmentCards: [], judgementCards: [], attackRange: 1, distance: 1, isHost: false, role: "Spy" },
     ],
     myHand: [card("halberd-attack", "Attack")], turnSeat: 0, deckCount: 20, discardTop: null, log: [], timeline: [], isMyTurn: true, actionPlayerId: "p1", actionReason: "Play a card", isMyAction: true,
-    actionRevision: "halberd-target-revision", phase: "play", currentAction: { version: 3, kind: "turn", actorId: "p1", deadline: 0, reason: "Play a card", legalActions: ["play_card"], canDeclareAttack: true, playPhaseActions: [{ cardId: "halberd-attack", canPlayAs: "attack" }] },
+    actionRevision: "halberd-target-revision", phase: "play", currentAction: { version: 3, kind: "turn", actorId: "p1", deadline: 0, reason: "Play a card", legalActions: ["play_card", "end_turn"], canDeclareAttack: true, playPhaseActions: [{ cardId: "halberd-attack", canPlayAs: "attack" }], playTargetEligibility: [{ mode: "card", cardId: "halberd-attack", effectiveKind: "Attack", eligibleTargetIds: ["p2", "p3"], rejections: [] }] },
+  });
+}
+
+function normalStealTargetRoom() {
+  const steal = card("steal-card", "Steal", "♦");
+  const dismantle = card("dismantle-card", "Dismantle", "♣");
+  return normalizeRoomData({
+    code: "STEAL-TARGET-UI", status: "playing", maxPlayers: 4, isHost: true, isTestController: true, meId: "p1", myRole: "Lord", myHeroOptions: [],
+    players: [
+      { id: "p1", name: "SOURCE", seat: 0, hero: "cao-cao", hp: 4, maxHp: 4, alive: true, connected: true, handCount: 1, equipmentCards: [], judgementCards: [], attackRange: 1, distance: null, isHost: true, role: "Lord" },
+      { id: "p2", name: "LEGAL TARGET", seat: 1, hero: "liu-bei", hp: 3, maxHp: 4, alive: true, connected: true, handCount: 1, equipmentCards: [], judgementCards: [], attackRange: 1, distance: 1, isHost: false, role: "Rebel" },
+    ],
+    myHand: [steal, dismantle], turnSeat: 0, deckCount: 20, discardTop: null, log: [], timeline: [], isMyTurn: true, actionPlayerId: "p1", actionReason: "Play a card", isMyAction: true,
+    actionRevision: "steal-target-revision", phase: "play", currentAction: { version: 3, kind: "turn", actorId: "p1", deadline: 0, reason: "Play a card", legalActions: ["play_card", "end_turn"], playTargetEligibility: [{ mode: "card", cardId: "steal-card", effectiveKind: "Steal", eligibleTargetIds: ["p2"], rejections: [] }, { mode: "card", cardId: "dismantle-card", effectiveKind: "Dismantle", eligibleTargetIds: ["p2"], rejections: [] }] },
   });
 }
 
@@ -97,7 +120,19 @@ function normalWushengTargetRoom() {
       { id: "p2", name: "TARGET", seat: 1, hero: "liu-bei", hp: 3, maxHp: 4, alive: true, connected: true, handCount: 1, equipmentCards: [], judgementCards: [], attackRange: 1, distance: 1, isHost: false, role: "Rebel" },
     ],
     myHand: [{ id: "wusheng-card", kind: "Dodge", suit: "♥", rank: "Q" }], turnSeat: 0, deckCount: 20, discardTop: null, log: [], timeline: [], isMyTurn: true, actionPlayerId: "p1", actionReason: "Play a card", isMyAction: true,
-    actionRevision: "wusheng-target-revision", phase: "play", currentAction: { version: 3, kind: "turn", actorId: "p1", deadline: 0, reason: "Play a card", legalActions: ["play_card"], canDeclareAttack: true, playPhaseActions: [{ cardId: "wusheng-card", canPlayAs: "attack" }] },
+    actionRevision: "wusheng-target-revision", phase: "play", currentAction: { version: 3, kind: "turn", actorId: "p1", deadline: 0, reason: "Play a card", legalActions: ["play_card"], canDeclareAttack: true, playPhaseActions: [{ cardId: "wusheng-card", canPlayAs: "attack" }], playTargetEligibility: [{ mode: "card", cardId: "wusheng-card", effectiveKind: "Attack", eligibleTargetIds: ["p2"], rejections: [] }] },
+  });
+}
+
+function normalLongdanTargetRoom() {
+  return normalizeRoomData({
+    code: "LONGDAN-TARGET-UI", status: "playing", maxPlayers: 2, isHost: true, isTestController: true, meId: "p1", myRole: "Lord", myHeroOptions: [],
+    players: [
+      { id: "p1", name: "ZHAO YUN", seat: 0, hero: "zhao-yun", hp: 4, maxHp: 4, alive: true, connected: true, handCount: 1, equipmentCards: [], judgementCards: [], attackRange: 1, distance: null, isHost: true, role: "Lord" },
+      { id: "p2", name: "TARGET", seat: 1, hero: "liu-bei", hp: 3, maxHp: 4, alive: true, connected: true, handCount: 1, equipmentCards: [], judgementCards: [], attackRange: 1, distance: 1, isHost: false, role: "Rebel" },
+    ],
+    myHand: [{ id: "longdan-card", kind: "Dodge", suit: "♠", rank: "Q" }], turnSeat: 0, deckCount: 20, discardTop: null, log: [], timeline: [], isMyTurn: true, actionPlayerId: "p1", actionReason: "Play a card", isMyAction: true,
+    actionRevision: "longdan-target-revision", phase: "play", currentAction: { version: 3, kind: "turn", actorId: "p1", deadline: 0, reason: "Play a card", legalActions: ["play_card"], canDeclareAttack: true, playPhaseActions: [{ cardId: "longdan-card", canPlayAs: "attack" }], playTargetEligibility: [{ mode: "card", cardId: "longdan-card", effectiveKind: "Attack", eligibleTargetIds: ["p2"], rejections: [] }] },
   });
 }
 
@@ -109,7 +144,7 @@ function serpentTargetRoom() {
       { id: "p2", name: "TARGET", seat: 1, hero: "liu-bei", hp: 3, maxHp: 4, alive: true, connected: true, handCount: 1, equipmentCards: [], judgementCards: [], attackRange: 1, distance: 1, isHost: false, role: "Rebel" },
     ],
     myHand: [card("serpent-cost-one", "Peach"), card("serpent-cost-two", "Dodge")], turnSeat: 0, deckCount: 20, discardTop: null, log: [], timeline: [], isMyTurn: true, actionPlayerId: "p1", actionReason: "Play a card", isMyAction: true,
-    actionRevision: "serpent-target-revision", phase: "play", currentAction: { version: 3, kind: "turn", actorId: "p1", deadline: 0, reason: "Play a card", legalActions: ["play_card"], canDeclareAttack: true, playPhaseActions: [] },
+    actionRevision: "serpent-target-revision", phase: "play", currentAction: { version: 3, kind: "turn", actorId: "p1", deadline: 0, reason: "Play a card", legalActions: ["play_card", "serpent_spear_attack"], canDeclareAttack: true, playPhaseActions: [], playTargetEligibility: [{ mode: "serpent_spear_attack", effectiveKind: "Attack", eligibleTargetIds: ["p2"], rejections: [] }] },
   });
 }
 
@@ -209,14 +244,22 @@ async function gameTree(skill, onAction) {
   let actionCalls = [];
   const action = async (...args) => { actionCalls.push(args); onAction?.(args); return true; };
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   return { renderer, actionCalls };
 }
 
 function buttons(renderer, props) { return renderer.root.findAllByType("button").filter((button) => Object.entries(props).every(([key, value]) => button.props[key] === value)); }
 function button(renderer, props) { const matches = buttons(renderer, props); assert.equal(matches.length, 1, `expected one button ${JSON.stringify(props)}, got ${matches.length}; buttons=${renderer.root.findAllByType("button").map((entry) => String(entry.props.children)).join(" | ")}`); return matches[0]; }
+
+test("red action class is reserved for the exact voluntary Skip label", () => {
+  for (const label of ["Skip", "Skipping…"]) assert.ok(gameplayDeclineButtonClassName(label).includes("wtk-skip-action"));
+  for (const label of ["Pass", "TAKE DAMAGE", "End", "Cancel", "Give up Weapon"]) {
+    assert.equal(gameplayDeclineButtonClassName(label), "end", `${label} keeps its existing action palette`);
+  }
+});
 function nodeWith(renderer, prop, value) { const matches = renderer.root.findAll((node) => node.props?.[prop] === value); assert.equal(matches.length, 1, `expected one node ${prop}=${value}, got ${matches.length}`); return matches[0]; }
+function nodeWithClass(renderer, className) { const matches = renderer.root.findAll((node) => typeof node.type === "string" && node.props?.className?.split(/\s+/).includes(className)); assert.equal(matches.length, 1, `expected one node class=${className}, got ${matches.length}`); return matches[0]; }
 function opponentHeroButton(renderer, playerId) {
   const seat = nodeWith(renderer, "data-player-anchor", playerId);
   const matches = seat.findAllByType("button").filter((entry) => entry.props.className?.split(/\s+/).includes("opponent-hero-target"));
@@ -231,6 +274,32 @@ function buttonsContaining(renderer, value) { return renderer.root.findAllByType
 function consoleButtons(renderer) { return nodeWith(renderer, "data-console-surface", "local-operation").findAllByType("button"); }
 function consoleButtonsByClass(renderer, className) { return consoleButtons(renderer).filter((node) => node.props.className === className); }
 function renderedNodeText(node) { return typeof node === "string" || typeof node === "number" ? String(node) : (node?.children ?? []).map(renderedNodeText).join(""); }
+async function verifyResponsePrecommitOwner({ room, ownerLabel, ownerProps, cardId, providerId }) {
+  const actionCalls = [];
+  let renderer;
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const actionsBeforeSelection = [...actionCalls];
+  const ownerButton = () => button(renderer, ownerProps);
+  assert.equal(renderedNodeText(ownerButton()), ownerLabel);
+  assert.equal(ownerButton().props["aria-pressed"], false);
+  await act(async () => { ownerButton().props.onClick(); });
+  assert.equal(ownerButton().props["aria-pressed"], true, "the current authoritative provider is visibly active");
+  assert.equal(renderedNodeText(ownerButton()), ownerLabel, "activation preserves the stable owner name");
+  await act(async () => { handCardButton(renderer, cardId).props.onClick(); });
+  assert.equal(button(renderer, { children: "Confirm" }).props.disabled, false, "one eligible physical card enables the existing Confirm");
+  assert.equal(buttonsContaining(renderer, "Cancel").length, 0, "the same reversible owner does not add a duplicate Local Cancel");
+  await act(async () => { ownerButton().props.onClick(); });
+  assert.deepEqual(actionCalls, actionsBeforeSelection, "owner retap only clears the unsubmitted local draft");
+  assert.equal(ownerButton().props["aria-pressed"], false);
+  assert.equal(handCardButton(renderer, cardId).props["aria-pressed"], false, "owner retap clears the selected physical card");
+  assert.equal(button(renderer, { children: "Confirm" }).props.disabled, true, "owner retap removes stale Confirm readiness");
+  await act(async () => { ownerButton().props.onClick(); });
+  await act(async () => { handCardButton(renderer, cardId).props.onClick(); });
+  await act(async () => { button(renderer, { children: "Confirm" }).props.onClick(); });
+  assert.deepEqual(actionCalls.slice(actionsBeforeSelection.length), [["respond", { providerId, cardId }]], "Confirm submits exactly one unchanged server response payload after mount-time timer setup");
+  await act(async () => { renderer.unmount(); });
+}
 function statusText(renderer) { return renderer.root.findAll((node) => node.props?.role === "status").map(renderedNodeText).join(" "); }
 function assertOnlyDeflectionProfile(renderer) {
   const matches = buttonsContaining(renderer, "Deflection");
@@ -307,6 +376,25 @@ function duelResponseRoom({ meId = "p2", actorId = "p2", actionRevision = "duel-
     myHand: meId === actorId ? [attack] : [], turnSeat: 0, deckCount: 20, discardTop: null, log: [], timeline: [], isMyTurn: false, actionPlayerId: actorId, actionReason: "Respond to Duel: select Attack or take 1 damage", isMyAction: meId === actorId,
     actionRevision, phase: "response", presentationSnapshot: snapshot, pendingDuel: { sourceId: "p1", targetId: "p2", actorId, opponentId: otherId },
     currentAction: { version: 3, kind: "response", actorId, deadline: 0, reason: "Respond to Duel: select Attack or take 1 damage", legalActions: ["respond", "decline_response"], declineAction: "decline_response", requirement: "attack", ...(meId === actorId ? { options: [{ providerId: "card", satisfies: "attack", label: "Attack", description: "Play Attack", activation: "implicit", selection: { type: "cards", min: 1, max: 1, eligibleCardIds: [attack.id] } }] } : {}) },
+  });
+}
+
+function conversionResponseRoom({ hero, providerId, label, cardId, kind, suit, actionRevision }) {
+  const responseCard = card(cardId, kind, suit);
+  const room = duelResponseRoom({ actionRevision });
+  return normalizeRoomData({
+    ...room,
+    myHand: [responseCard],
+    players: room.players.map((player) => player.id === room.meId
+      ? { ...player, hero, handCount: 1 }
+      : player),
+    currentAction: {
+      ...room.currentAction,
+      options: [
+        { providerId: "card", satisfies: "attack", label: "Attack", description: "Play Attack", activation: "implicit", selection: { type: "cards", min: 1, max: 1, eligibleCardIds: [] } },
+        { providerId, satisfies: "attack", label, description: label, activation: "explicit", playedAs: "attack", selection: { type: "cards", min: 1, max: 1, eligibleCardIds: [cardId] } },
+      ],
+    },
   });
 }
 
@@ -405,13 +493,20 @@ test("normal deferred multi-target selection is local until ordered Confirm", as
   const actionCalls = [];
   const { renderer } = await (async () => {
     let mounted;
-    await act(async () => { mounted = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+    await act(async () => { mounted = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     return { renderer: mounted };
   })();
   assert.equal(consoleButtonsByClass(renderer, "primary").length, 1, "ordinary turn exposes one footer primary");
   assert.equal(consoleButtons(renderer).filter((node) => node.props.children === "End").length, 1, "ordinary turn retains independent End");
   assert.equal(consoleButtons(renderer).filter((node) => node.props.children === "Confirm").length, 0, "ordinary turn does not expose a response Confirm");
+  await act(async () => { handCardButton(renderer, "halberd-attack").props.onClick(); });
+  assert.equal(handCardButton(renderer, "halberd-attack").props["aria-pressed"], true);
+  assert.equal(handCardButton(renderer, "halberd-attack").props["aria-label"], "Deselect Attack");
+  await act(async () => { handCardButton(renderer, "halberd-attack").props.onClick(); });
+  assert.equal(handCardButton(renderer, "halberd-attack").props["aria-pressed"], false, "retapping a selected physical card clears its local selection");
+  assert.equal(handCardButton(renderer, "halberd-attack").props["aria-label"], "Select Attack");
+  assert.equal(actionCalls.length, 0, "select and deselect remain local");
   await act(async () => { handCardButton(renderer, "halberd-attack").props.onClick(); });
   await act(async () => { button(renderer, { "aria-label": "Select FIRST TARGET" }).props.onClick(); });
   assert.equal(actionCalls.length, 0, "normal seat selection remains local");
@@ -421,11 +516,14 @@ test("normal deferred multi-target selection is local until ordered Confirm", as
   await act(async () => { button(renderer, { "aria-label": "Select FIRST TARGET" }).props.onClick(); });
   await act(async () => { button(renderer, { "aria-label": "Select SECOND TARGET" }).props.onClick(); });
   assert.equal(button(renderer, { children: "Confirm" }).props.disabled, false);
-  await act(async () => { button(renderer, { children: "Cancel" }).props.onClick(); });
-  assert.equal(actionCalls.length, 0, "Halberd Cancel sends no action");
+  assert.equal(buttonsContaining(renderer, "Cancel").length, 0, "ordinary Hand-card target selection has no redundant Cancel");
+  assert.equal(nodeWith(renderer, "data-console-local-cancel", "false").props["data-console-local-cancel"], "false", "ordinary Play guidance does not advertise LOCAL CANCEL");
+  await act(async () => { handCardButton(renderer, "halberd-attack").props.onClick(); });
+  assert.equal(actionCalls.length, 0, "retapping the selected card sends no action");
   assert.equal(nodeWith(renderer, "data-player-anchor", "p2").props.className.includes("selected-target"), false);
   assert.equal(nodeWith(renderer, "data-player-anchor", "p3").props.className.includes("selected-target"), false);
-  assert.equal(handCardButton(renderer, "halberd-attack").props.className.includes("selected"), false, "Halberd Cancel clears the card selection");
+  assert.equal(handCardButton(renderer, "halberd-attack").props.className.includes("selected"), false, "same-card retap clears the card selection");
+  assert.equal(button(renderer, { children: "Play" }).props.disabled, true, "retapping resets Play readiness");
   await act(async () => { handCardButton(renderer, "halberd-attack").props.onClick(); });
   await act(async () => { button(renderer, { "aria-label": "Select FIRST TARGET" }).props.onClick(); });
   await act(async () => { button(renderer, { "aria-label": "Select SECOND TARGET" }).props.onClick(); });
@@ -434,42 +532,226 @@ test("normal deferred multi-target selection is local until ordered Confirm", as
   await act(async () => { renderer.unmount(); });
 });
 
-test("converted Attack Cancel clears Wusheng mode, card, and target without acting", async () => {
+test("ordinary target Stratagem has no Cancel and same-card retap clears target before authorized Confirm", async () => {
+  const room = normalStealTargetRoom();
+  const actionCalls = [];
+  let renderer;
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+  const cancelSurface = nodeWith(renderer, "data-console-surface", "local-operation");
+  await act(async () => { handCardButton(renderer, "steal-card").props.onClick(); });
+  assert.equal(cancelSurface.props["data-ordinary-play-target-selection"], "true");
+  assert.equal(buttonsContaining(renderer, "Cancel").length, 0, "ordinary target-card selection has no Cancel button");
+  assert.equal(renderer.root.findAll((node) => node.props?.["data-local-target-selection"] === "true").length, 0, "ordinary target-card selection has no Cancel guidance");
+  await act(async () => { targetButton(renderer, "p2").props.onClick(); });
+  assert.equal(nodeWith(renderer, "data-player-anchor", "p2").props.className.includes("selected-target"), true);
+  assert.equal(button(renderer, { children: "Confirm" }).props.disabled, false);
+  assert.equal(actionCalls.length, 0, "selecting the card and target remains a local draft");
+
+  await act(async () => { handCardButton(renderer, "dismantle-card").props.onClick(); });
+  assert.equal(handCardButton(renderer, "steal-card").props["aria-pressed"], false, "selecting another physical card replaces the previous selection");
+  assert.equal(handCardButton(renderer, "dismantle-card").props["aria-pressed"], true);
+  assert.equal(nodeWith(renderer, "data-player-anchor", "p2").props.className.includes("selected-target"), false, "selecting another card clears the old target draft");
+  assert.equal(button(renderer, { children: "Confirm" }).props.disabled, true, "switching cards resets Confirm readiness");
+  assert.equal(actionCalls.length, 0, "switching the selected card sends no gameplay action");
+
+  await act(async () => { handCardButton(renderer, "dismantle-card").props.onClick(); });
+  assert.equal(handCardButton(renderer, "dismantle-card").props["aria-pressed"], false, "retapping the selected physical card deselects it");
+  assert.equal(nodeWith(renderer, "data-player-anchor", "p2").props.className.includes("selected-target"), false, "retapping clears its target draft");
+  assert.equal(button(renderer, { children: "Play" }).props.disabled, true, "retapping resets Play readiness");
+  assert.equal(actionCalls.length, 0, "retapping sends no gameplay action");
+
+  await act(async () => { handCardButton(renderer, "steal-card").props.onClick(); });
+  await act(async () => { targetButton(renderer, "p2").props.onClick(); });
+  await act(async () => { button(renderer, { children: "Confirm" }).props.onClick(); });
+  assert.deepEqual(actionCalls, [["play_card", { cardId: "steal-card", targetId: "p2" }]], "only the server-authorized Confirm submits the card");
+  await act(async () => { renderer.unmount(); });
+});
+
+test("End Turn opens the in-battlefield confirmation and preserves legal action authority", async () => {
+  const room = normalHalberdTargetRoom();
+  const actionCalls = [];
+  let browserConfirmCalls = 0;
+  let renderer;
+  globalThis.window.confirm = () => { browserConfirmCalls += 1; return true; };
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const endTurn = button(renderer, { children: "End" });
+  assert.equal(endTurn.props.disabled, false, "the authoritative End Turn action remains available");
+  assert.ok(!endTurn.props.className.includes("wtk-skip-action"), "End Turn keeps its existing red-button meaning");
+  await act(async () => { endTurn.props.onClick(); });
+  const stage = nodeWithClass(renderer, "end-turn-confirmation-stage");
+  assert.equal(renderedNodeText(stage).includes("End your Play Phase?"), true);
+  assert.equal(stage.props["data-end-turn-confirmation-ready"], "true", "the authorized confirmation is mounted immediately without measurement");
+  assert.equal(stage.props["data-end-turn-confirmation-placement"], "fixed-foreground");
+  assert.equal(stage.props["aria-hidden"], undefined, "an authorized confirmation is not hidden behind a layout-ready gate");
+  assert.equal(browserConfirmCalls, 0, "End Turn no longer opens a browser confirmation");
+  assert.equal(actionCalls.length, 0, "opening the confirmation does not submit end_turn");
+  const confirmEnd = button(renderer, { children: "Confirm End" });
+  assert.equal(confirmEnd.props.disabled, false, "currentAction-authorized confirmation is immediately actionable");
+  const previousRequestAnimationFrame = globalThis.window.requestAnimationFrame;
+  globalThis.window.requestAnimationFrame = (callback) => setTimeout(() => callback(Date.now()), 0);
+  await act(async () => { button(renderer, { children: "Cancel" }).props.onClick(); });
+  globalThis.window.requestAnimationFrame = previousRequestAnimationFrame;
+  assert.equal(renderer.root.findAll((node) => node.type === "div" && node.props?.["data-end-turn-confirmation"] === "true").length, 0, "Cancel closes the in-battlefield confirmation");
+  assert.equal(actionCalls.length, 0, "Cancel sends no gameplay action");
+  assert.equal(browserConfirmCalls, 0);
+  await act(async () => { button(renderer, { children: "End" }).props.onClick(); });
+  await act(async () => { button(renderer, { children: "Confirm End" }).props.onClick(); await Promise.resolve(); });
+  assert.deepEqual(actionCalls, [["end_turn"]], "the second confirmation sends exactly one authorized end_turn request");
+  await act(async () => { renderer.unmount(); });
+  globalThis.window.confirm = () => false;
+});
+
+test("Wusheng keeps its stable name and same-skill retap clears card and target without acting", async () => {
   const room = normalWushengTargetRoom();
   const actionCalls = [];
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   await act(async () => { button(renderer, { "aria-label": "God of War" }).props.onClick(); });
+  assert.equal(renderedNodeText(button(renderer, { "aria-label": "God of War" })), "God of War");
+  assert.equal(button(renderer, { "aria-label": "God of War" }).props["aria-pressed"], true);
   await act(async () => { handCardButton(renderer, "wusheng-card").props.onClick(); });
   await act(async () => { button(renderer, { "aria-label": "Select TARGET" }).props.onClick(); });
-  assert.equal(buttonsContaining(renderer, "Cancel").length, 1);
-  await act(async () => { buttonsContaining(renderer, "Cancel God of War")[0].props.onClick(); });
+  assert.equal(button(renderer, { children: "Confirm" }).props.disabled, false, "one authoritative Confirm is enabled after the legal conversion inputs are selected");
+  assert.equal(buttonsContaining(renderer, "Cancel").length, 0, "the same reversible draft has no duplicate Local Cancel");
+  await act(async () => { button(renderer, { "aria-label": "God of War" }).props.onClick(); });
   assert.equal(actionCalls.length, 0);
   assert.equal(button(renderer, { "aria-label": "God of War" }).props["aria-pressed"], false);
   assert.equal(handCardButton(renderer, "wusheng-card").props.className.includes("selected"), false);
   assert.equal(nodeWith(renderer, "data-player-anchor", "p2").props.className.includes("selected-target"), false);
+  assert.equal(button(renderer, { children: "Play" }).props.disabled, true, "cleared draft does not leave a stale playable card");
+  await act(async () => { button(renderer, { "aria-label": "God of War" }).props.onClick(); });
+  await act(async () => { handCardButton(renderer, "wusheng-card").props.onClick(); });
+  await act(async () => { button(renderer, { "aria-label": "Select TARGET" }).props.onClick(); });
+  await act(async () => { button(renderer, { children: "Confirm" }).props.onClick(); });
+  assert.deepEqual(actionCalls, [["play_card", { cardId: "wusheng-card", playAs: "attack", targetId: "p2" }],], "Confirm keeps the original physical card and server-projected Attack conversion");
   await act(async () => { renderer.unmount(); });
 });
 
-test("Serpent Spear Cancel clears mode, both cost cards, and target", async () => {
+test("Longdan Play keeps its stable name, toggles locally, and confirms the real Dodge as Attack", async () => {
+  const room = normalLongdanTargetRoom();
+  const actionCalls = [];
+  let renderer;
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const owner = () => button(renderer, { "aria-label": "Braveheart" });
+  await act(async () => { owner().props.onClick(); });
+  assert.equal(renderedNodeText(owner()), "Braveheart");
+  assert.equal(owner().props["aria-pressed"], true);
+  await act(async () => { handCardButton(renderer, "longdan-card").props.onClick(); });
+  await act(async () => { button(renderer, { "aria-label": "Select TARGET" }).props.onClick(); });
+  assert.equal(button(renderer, { children: "Confirm" }).props.disabled, false);
+  assert.equal(buttonsContaining(renderer, "Cancel").length, 0);
+  await act(async () => { owner().props.onClick(); });
+  assert.equal(actionCalls.length, 0, "retap clears a local selection without submitting");
+  assert.equal(owner().props["aria-pressed"], false);
+  assert.equal(handCardButton(renderer, "longdan-card").props["aria-pressed"], false);
+  assert.equal(nodeWith(renderer, "data-player-anchor", "p2").props.className.includes("selected-target"), false);
+  await act(async () => { owner().props.onClick(); });
+  await act(async () => { handCardButton(renderer, "longdan-card").props.onClick(); });
+  await act(async () => { button(renderer, { "aria-label": "Select TARGET" }).props.onClick(); });
+  await act(async () => { button(renderer, { children: "Confirm" }).props.onClick(); });
+  assert.deepEqual(actionCalls, [["play_card", { cardId: "longdan-card", playAs: "attack", targetId: "p2" }]], "Confirm preserves Longdan's original server-authorized conversion payload");
+  await act(async () => { renderer.unmount(); });
+});
+
+test("Wusheng Response retap clears its eligible card and Confirm submits once", async () => {
+  await verifyResponsePrecommitOwner({
+    room: conversionResponseRoom({ hero: "guan-yu", providerId: "guan_yu_red_card_attack", label: "Use God of War", cardId: "wusheng-response-red", kind: "Peach", suit: "♥", actionRevision: "wusheng-response" }),
+    ownerLabel: "God of War", ownerProps: { "aria-label": "God of War" }, cardId: "wusheng-response-red", providerId: "guan_yu_red_card_attack",
+  });
+});
+
+test("Longdan Response retap clears its eligible card and Confirm submits once", async () => {
+  await verifyResponsePrecommitOwner({
+    room: conversionResponseRoom({ hero: "zhao-yun", providerId: "zhao_yun_dodge_as_attack", label: "Use Braveheart", cardId: "longdan-response-dodge", kind: "Dodge", suit: "♠", actionRevision: "longdan-response" }),
+    ownerLabel: "Braveheart", ownerProps: { "aria-label": "Braveheart" }, cardId: "longdan-response-dodge", providerId: "zhao_yun_dodge_as_attack",
+  });
+});
+
+test("generic selectable Response uses the same stable retap and Confirm policy", async () => {
+  await verifyResponsePrecommitOwner({
+    room: conversionResponseRoom({ hero: "liu-bei", providerId: "future_response_cost", label: "Use Future Response", cardId: "future-response-card", kind: "Peach", suit: "♥", actionRevision: "generic-response" }),
+    ownerLabel: "Future Response", ownerProps: { children: "Future Response" }, cardId: "future-response-card", providerId: "future_response_cost",
+  });
+});
+
+test("Serpent Spear stays named, retap clears its draft, and Confirm preserves the server action", async () => {
   const room = serpentTargetRoom();
   const actionCalls = [];
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-  await act(async () => { button(renderer, { children: "Spear" }).props.onClick(); });
+  const modeButton = button(renderer, { "data-serpent-spear-control": "true" });
+  assert.equal(renderedNodeText(modeButton), "Serpent Spear");
+  assert.equal(modeButton.props["aria-label"], "Serpent Spear");
+  assert.equal(modeButton.props["aria-pressed"], false);
+  await act(async () => { modeButton.props.onClick(); });
+  assert.equal(renderedNodeText(button(renderer, { "data-serpent-spear-control": "true" })), "Serpent Spear");
+  assert.equal(button(renderer, { "data-serpent-spear-control": "true" }).props["aria-label"], "Serpent Spear");
+  assert.equal(button(renderer, { "data-serpent-spear-control": "true" }).props["aria-pressed"], true);
   await act(async () => { handCardButton(renderer, "serpent-cost-one").props.onClick(); });
   await act(async () => { handCardButton(renderer, "serpent-cost-two").props.onClick(); });
   await act(async () => { button(renderer, { "aria-label": "Select TARGET" }).props.onClick(); });
-  assert.equal(buttonsContaining(renderer, "Cancel").length, 1);
-  await act(async () => { button(renderer, { children: "Cancel" }).props.onClick(); });
-  const actionCountBeforeCancel = actionCalls.length;
-  assert.equal(actionCountBeforeCancel, 0);
-  assert.equal(button(renderer, { children: "Spear" }).props.className.includes("active"), false);
+  assert.equal(button(renderer, { children: "Confirm" }).props.disabled, false, "two physical costs and the eligible target enable the existing Confirm");
+  assert.equal(buttonsContaining(renderer, "Cancel").length, 0, "the active weapon itself owns the local exit");
+  await act(async () => { button(renderer, { "data-serpent-spear-control": "true" }).props.onClick(); });
+  assert.equal(actionCalls.length, 0, "retapping the weapon is local and sends no action");
+  assert.equal(button(renderer, { "data-serpent-spear-control": "true" }).props.className.includes("active"), false);
+  assert.equal(button(renderer, { "data-serpent-spear-control": "true" }).props["aria-pressed"], false);
   assert.equal(handCardButton(renderer, "serpent-cost-one").props.className.includes("selected"), false);
   assert.equal(handCardButton(renderer, "serpent-cost-two").props.className.includes("selected"), false);
   assert.equal(nodeWith(renderer, "data-player-anchor", "p2").props.className.includes("selected-target"), false);
+  await act(async () => { button(renderer, { "data-serpent-spear-control": "true" }).props.onClick(); });
+  await act(async () => { handCardButton(renderer, "serpent-cost-one").props.onClick(); });
+  await act(async () => { handCardButton(renderer, "serpent-cost-two").props.onClick(); });
+  await act(async () => { button(renderer, { "aria-label": "Select TARGET" }).props.onClick(); });
+  await act(async () => { await button(renderer, { children: "Confirm" }).props.onClick(); });
+  assert.deepEqual(actionCalls, [["serpent_spear_attack", { cardIds: ["serpent-cost-one", "serpent-cost-two"], targetId: "p2" }]], "Confirm retains the exact two-card weapon action and eligible target");
+  await act(async () => { renderer.unmount(); });
+});
+
+test("Serpent Spear response option keeps the full projected weapon name", async () => {
+  const roomWithoutProvider = duelResponseRoom();
+  let renderer;
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: roomWithoutProvider, onRecover: () => {} }, React.createElement(renderGameRoom, { room: roomWithoutProvider, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  assert.equal(renderer.root.findAllByType("button").filter((node) => renderedNodeText(node).includes("Serpent Spear")).length, 0, "the response label is not invented when CurrentAction omits the provider");
+  await act(async () => { renderer.unmount(); });
+
+  const responseCards = [card("spear-response-peach", "Peach"), card("spear-response-dodge", "Dodge")];
+  const room = duelResponseRoom();
+  room.myHand = responseCards;
+  room.players = room.players.map((player) => player.id === room.meId
+    ? { ...player, handCount: responseCards.length, equipmentCards: [card("spear-response-equipment", "SerpentSpear")] }
+    : player);
+  room.currentAction = {
+    ...room.currentAction,
+    options: [
+      ...(room.currentAction.options ?? []),
+      { providerId: "serpent_spear_attack", satisfies: "attack", label: "Use Serpent Spear", description: "Use Serpent Spear", activation: "explicit", selection: { type: "cards", min: 2, max: 2, eligibleCardIds: responseCards.map((item) => item.id) } },
+    ],
+  };
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const spearProviderButton = button(renderer, { children: "Serpent Spear" });
+  assert.match(spearProviderButton.props.className, /serpent-control/);
+  await act(async () => { spearProviderButton.props.onClick(); });
+  const activeSpearProviderButton = button(renderer, { children: "Serpent Spear" });
+  assert.match(activeSpearProviderButton.props.className, /active/);
+  assert.equal(activeSpearProviderButton.props["aria-pressed"], true);
+  assert.equal(activeSpearProviderButton.props["aria-label"], "Serpent Spear");
+  await act(async () => { handCardButton(renderer, "spear-response-peach").props.onClick(); });
+  await act(async () => { handCardButton(renderer, "spear-response-dodge").props.onClick(); });
+  assert.equal(button(renderer, { children: "Confirm" }).props.disabled, false);
+  assert.equal(buttonsContaining(renderer, "Cancel").length, 0, "the named provider is the only reversible exit");
+  await act(async () => { activeSpearProviderButton.props.onClick(); });
+  assert.equal(button(renderer, { children: "Serpent Spear" }).props["aria-pressed"], false);
+  assert.equal(handCardButton(renderer, "spear-response-peach").props.className.includes("selected"), false);
+  assert.equal(handCardButton(renderer, "spear-response-dodge").props.className.includes("selected"), false);
   await act(async () => { renderer.unmount(); });
 });
 
@@ -477,7 +759,7 @@ test("Borrowed Sword target selection stays local until Confirm and preserves th
   const room = borrowedSwordTargetRoom();
   const actionCalls = [];
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   const presentationBefore = { kind: renderer.root.findByType("main").props["data-presentation-kind"], interaction: renderer.root.findByType("main").props["data-presentation-has-interaction"], local: renderer.root.findByType("main").props["data-presentation-local-control"] };
   assert.equal(targetButton(renderer, "p3").props.disabled, false, "server-projected eligible target is selectable");
@@ -506,88 +788,106 @@ test("Borrowed Sword local target clears when the authoritative revision changes
   const room = borrowedSwordTargetRoom();
   const action = async () => true;
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   await act(async () => { targetButton(renderer, "p3").props.onClick(); });
   assert.equal(nodeWith(renderer, "data-player-anchor", "p3").props.className.includes("selected-target"), true);
   const revisedRoom = { ...room, actionRevision: "borrowed-sword-target-revision-2" };
-  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: revisedRoom, onRecover: () => {} }, React.createElement(GameRoom, { room: revisedRoom, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
+  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: revisedRoom, onRecover: () => {} }, React.createElement(renderGameRoom, { room: revisedRoom, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(nodeWith(renderer, "data-player-anchor", "p3").props.className.includes("selected-target"), false, "stale revision clears the local target");
   assert.equal(button(renderer, { children: "Confirm" }).props.disabled, true);
   await act(async () => { renderer.unmount(); });
 });
 
-test("pending Dismantle modal keeps opaque selection local across Use and retap deselect", async () => {
+test("pending Dismantle shared choice keeps opaque selection local until Confirm and retap deselect", async () => {
   const room = pendingTargetCardRoom("target-card-revision", { withFocusProjection: true });
   const actionCalls = [];
   const action = async (...args) => { actionCalls.push(args); return true; };
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   const mainBefore = { kind: renderer.root.findByType("main").props["data-presentation-kind"], interaction: renderer.root.findByType("main").props["data-presentation-has-interaction"], local: renderer.root.findByType("main").props["data-presentation-local-control"] };
   const publicRolesBefore = nodeWith(renderer, "data-player-anchor", "p2").props["data-interaction-roles"];
-  assert.ok(renderer.root.findByProps({ role: "dialog", "aria-label": "Burning Bridge target card selection" }));
-  assert.equal(button(renderer, { "aria-label": "Hidden hand card 1" }).props["aria-pressed"], false);
-  assert.equal(button(renderer, { children: "Use Burning Bridge" }).props.disabled, true, "the effect-specific action waits for an eligible selection");
+  const stage = nodeWithClass(renderer, "card-pool-target-stage");
+  assert.equal(stage.props.role, "region", "the shared card pool stays nonmodal");
+  assert.equal(stage.props["aria-label"], "Burning Bridge target card selection");
+  assert.equal(nodeWithClass(renderer, "card-pool-panel--actor-target-select").props["aria-label"], "Burning Bridge target card selection");
+  assert.equal(renderer.root.findAll((node) => node.props?.role === "dialog").length, 0, "target selection no longer creates a fullscreen dialog");
+  assert.equal(button(renderer, { "aria-label": "Choose hidden Hand position 1" }).props["aria-pressed"], false);
+  assert.equal(button(renderer, { "aria-label": "Confirm Burning Bridge selection" }).props.disabled, true, "the shared Confirm waits for an eligible selection");
   assert.equal(buttons(renderer, { children: "Cancel" }).length, 0, "mandatory discard has no Cancel control");
-  assert.equal(consoleButtonsByClass(renderer, "primary").length, 0, "dialog-owned target-card submission is not duplicated in the footer");
-  await act(async () => { button(renderer, { "aria-label": "Hidden hand card 1" }).props.onClick(); });
+  assert.equal(consoleButtonsByClass(renderer, "primary").length, 0, "shared-pool submission is not duplicated in the Local Dock");
+  await act(async () => { button(renderer, { "aria-label": "Choose hidden Hand position 1" }).props.onClick(); });
   assert.equal(actionCalls.length, 0, "private hand-card selection sends no action");
-  assert.equal(button(renderer, { "aria-label": "Hidden hand card 1" }).props["aria-pressed"], true);
+  assert.equal(button(renderer, { "aria-label": "Choose hidden Hand position 1" }).props["aria-pressed"], true);
   assert.deepEqual({ kind: renderer.root.findByType("main").props["data-presentation-kind"], interaction: renderer.root.findByType("main").props["data-presentation-has-interaction"], local: renderer.root.findByType("main").props["data-presentation-local-control"] }, mainBefore, "local private selection does not alter public presentation attributes");
   assert.equal(nodeWith(renderer, "data-player-anchor", "p2").props["data-interaction-roles"], publicRolesBefore, "private card selection does not change public seat roles");
-  assert.equal(button(renderer, { children: "Use Burning Bridge" }).props.disabled, false);
-  await act(async () => { button(renderer, { "aria-label": "Hidden hand card 1" }).props.onClick(); });
+  assert.equal(button(renderer, { "aria-label": "Confirm Burning Bridge selection" }).props.disabled, false);
+  await act(async () => { button(renderer, { "aria-label": "Judgement (1)" }).props.onClick(); });
+  assert.equal(text(renderer, "Selection retained · HAND 2").length, 1, "tab changes retain a legal private selection");
+  assert.equal(button(renderer, { "aria-label": "Judgement: Lightning" }).props["aria-pressed"], false);
+  await act(async () => { button(renderer, { "aria-label": "Hand (2)" }).props.onClick(); });
+  assert.equal(button(renderer, { "aria-label": "Choose hidden Hand position 1" }).props["aria-pressed"], true, "returning to the Hand tab preserves its local selection");
+  await act(async () => { button(renderer, { "aria-label": "Choose hidden Hand position 1" }).props.onClick(); });
   assert.equal(actionCalls.length, 0, "retap deselect sends no gameplay or decline action");
-  assert.equal(button(renderer, { "aria-label": "Hidden hand card 1" }).props["aria-pressed"], false, "retap clears the opaque card selection");
-  assert.equal(button(renderer, { children: "Use Burning Bridge" }).props.disabled, true);
+  assert.equal(button(renderer, { "aria-label": "Choose hidden Hand position 1" }).props["aria-pressed"], false, "retap clears the opaque card selection");
+  assert.equal(button(renderer, { "aria-label": "Confirm Burning Bridge selection" }).props.disabled, true);
+  await act(async () => { button(renderer, { "aria-label": "Equipment (1)" }).props.onClick(); });
   await act(async () => { button(renderer, { "aria-label": "Equipment: Nio Shield" }).props.onClick(); });
-  await act(async () => { button(renderer, { children: "Use Burning Bridge" }).props.onClick(); });
+  await act(async () => { button(renderer, { "aria-label": "Confirm Burning Bridge selection" }).props.onClick(); });
   assert.deepEqual(actionCalls, [["choose_target_card", { targetCardZone: "equipment", targetCardId: "target-armor" }]], "Confirm preserves the existing action and payload exactly once");
   await act(async () => { renderer.unmount(); });
 });
 
 for (const cardKind of ["Steal", "Dismantle"]) {
-test(`${cardKind} pending card choice uses the shared modal without Cancel or duplicate Local Dock controls`, async () => {
+test(`${cardKind} pending card choice uses the nonmodal shared pool without Cancel or duplicate Local Dock controls`, async () => {
     const room = pendingTargetCardRoom("target-card-focus", { cardKind, withFocusProjection: true });
     const actionName = cardKind === "Dismantle" ? "Burning Bridge" : cardKind;
-    const title = cardKind === "Dismantle" ? "BURNING BRIDGE" : "STEAL";
-    const instruction = cardKind === "Dismantle" ? "Choose 1 card to discard" : "Choose 1 card to obtain";
-    const useLabel = `Use ${actionName}`;
+    const title = cardKind === "Dismantle" ? "BURNING BRIDGES · SOURCE → TARGET" : "STEAL · SOURCE → TARGET";
+    const instruction = "Choose one card";
+    const confirmAccessibleLabel = `Confirm ${actionName} selection`;
     const actionCalls = [];
     let renderer;
-    await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+    await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
-    const modal = renderer.root.findByProps({ role: "dialog", "aria-label": `${actionName} target card selection` });
-    assert.ok(modal, "the proven external choice uses the shared accessible modal");
-    assert.equal(text(renderer, title).length, 1);
-    assert.equal(text(renderer, instruction).length, 1);
-    assert.equal(renderer.root.findAll((node) => node.props?.role === "dialog").length, 1);
+    const stage = nodeWithClass(renderer, "card-pool-target-stage");
+    assert.equal(stage.props.role, "region", "the proven external choice uses the shared nonmodal stage");
+    assert.equal(stage.props["aria-label"], `${actionName} target card selection`);
+    const sharedPanel = nodeWithClass(renderer, "card-pool-panel--actor-target-select");
+    assert.equal(sharedPanel.findAll((node) => node.props?.className?.split(/\s+/).includes("card-pool-panel__target-public-zone-title")).length, 0, "actor tabs are the only visible zone labels in both Steal and Burning Bridge");
+    assert.equal(nodeWithClass(renderer, "card-pool-panel__target-public-hand").props["aria-label"], "Hand: 2 face-down cards", "removing the duplicate visual label preserves the semantic public count");
+    const emptySelectionMessage = nodeWithClass(renderer, "card-pool-panel__selected-zone");
+    assert.match(emptySelectionMessage.props.className, /\bis-empty\b/, "an empty status row is marked for zero-height layout");
+    assert.equal(emptySelectionMessage.props["aria-hidden"], "true");
+    assert.equal(renderedNodeText(nodeWithClass(renderer, "card-pool-panel__title")), title);
+    assert.equal(renderedNodeText(nodeWithClass(renderer, "card-pool-panel__instruction")), instruction);
+    assert.equal(renderer.root.findAll((node) => node.props?.role === "dialog").length, 0);
     assert.equal(renderer.root.findAll((node) => node.props?.["data-hero-focus-mode"] === "SELECTABLE DETAIL").length, 0, "the choice is not duplicated in Hero Focus");
-    assert.equal(button(renderer, { "aria-label": "Hidden hand card 1" }).props["data-target-card-zone"], "hand-position");
-    assert.equal(button(renderer, { "aria-label": "Judgement: Lightning" }).props["data-target-card-zone"], "judgement");
-    assert.equal(button(renderer, { "aria-label": "Equipment: Nio Shield" }).props["data-target-card-zone"], "equipment");
-    assert.equal(button(renderer, { children: useLabel }).props.disabled, true, "modal confirmation waits for one eligible selection");
-    assert.equal(buttons(renderer, { children: "Confirm" }).length, 0, "no duplicate footer Confirm is rendered");
+    const hiddenHandChoice = button(renderer, { "aria-label": "Choose hidden Hand position 1" });
+    assert.equal(hiddenHandChoice.props["data-target-card-zone"], undefined, "hidden choices expose no physical zone-card identity");
+    assert.equal(hiddenHandChoice.props["aria-pressed"], false);
+    assert.equal(button(renderer, { "aria-label": confirmAccessibleLabel }).props.disabled, true, "Confirm waits for one eligible selection");
+    assert.equal(buttons(renderer, { children: "Confirm" }).length, 1, "the pool owns exactly one shared Confirm");
     assert.equal(consoleButtons(renderer).filter((node) => node.props.children === "Cancel").length, 0, "no duplicate footer Cancel is rendered");
     assert.equal(buttons(renderer, { children: "Cancel" }).length, 0, "mandatory card choice has no Cancel button");
     const mainBefore = { kind: renderer.root.findByType("main").props["data-presentation-kind"], interaction: renderer.root.findByType("main").props["data-presentation-has-interaction"], local: renderer.root.findByType("main").props["data-presentation-local-control"] };
 
-    await act(async () => { button(renderer, { "aria-label": "Hidden hand card 1" }).props.onClick(); });
+    await act(async () => { button(renderer, { "aria-label": "Choose hidden Hand position 1" }).props.onClick(); });
     assert.equal(actionCalls.length, 0, "hidden-position selection remains local");
-    assert.equal(button(renderer, { "aria-label": "Hidden hand card 1" }).props["aria-pressed"], true);
-    assert.equal(button(renderer, { children: useLabel }).props.disabled, false);
+    assert.equal(button(renderer, { "aria-label": "Choose hidden Hand position 1" }).props["aria-pressed"], true);
+    assert.equal(button(renderer, { "aria-label": confirmAccessibleLabel }).props.disabled, false);
     assert.deepEqual({ kind: renderer.root.findByType("main").props["data-presentation-kind"], interaction: renderer.root.findByType("main").props["data-presentation-has-interaction"], local: renderer.root.findByType("main").props["data-presentation-local-control"] }, mainBefore, "private choice does not mutate public presentation");
 
-    await act(async () => { button(renderer, { "aria-label": "Hidden hand card 1" }).props.onClick(); });
-    assert.equal(actionCalls.length, 0, "retap deselect remains local");
-    assert.equal(button(renderer, { "aria-label": "Hidden hand card 1" }).props["aria-pressed"], false);
-    assert.equal(button(renderer, { children: useLabel }).props.disabled, true);
+    await act(async () => { button(renderer, { "aria-label": "Equipment (1)" }).props.onClick(); });
+    assert.equal(text(renderer, "Selection retained · HAND 2").length, 1, "changing zones preserves the legal private selection");
+    assert.equal(button(renderer, { "aria-label": "Equipment: Nio Shield" }).props["aria-pressed"], false);
     await act(async () => { button(renderer, { "aria-label": "Equipment: Nio Shield" }).props.onClick(); });
-    await act(async () => { button(renderer, { children: useLabel }).props.onClick(); });
-    assert.deepEqual(actionCalls, [["choose_target_card", { targetCardZone: "equipment", targetCardId: "target-armor" }]], "modal action keeps the existing public-card payload exactly once");
+    assert.equal(button(renderer, { "aria-label": "Equipment: Nio Shield" }).props["aria-pressed"], true, "a new legal choice replaces the prior one-card selection");
+    assert.equal(actionCalls.length, 0, "tab and card selection remain local until Confirm");
+    await act(async () => { button(renderer, { "aria-label": confirmAccessibleLabel }).props.onClick(); });
+    assert.deepEqual(actionCalls, [["choose_target_card", { targetCardZone: "equipment", targetCardId: "target-armor" }]], "shared-pool action keeps the existing public-card payload exactly once");
     assert.equal(text(renderer, "target-armor").length, 0, "physical object IDs are not rendered as player-facing text");
     await act(async () => { renderer.unmount(); });
 });
@@ -595,18 +895,18 @@ test(`${cardKind} pending card choice uses the shared modal without Cancel or du
 
 test("pending target-card routing requires valid CurrentAction authority but not Stage Hero Focus", async () => {
   const cases = [
-    { room: pendingTargetCardRoom(), modal: false, label: "missing target-card projection" },
-    { room: pendingTargetCardRoom("target-card-unfocused", { withFocusProjection: true, focusTarget: false }), modal: true, label: "valid authority without external Hero Focus" },
-    { room: pendingTargetCardRoom("target-card-invalid-key", { withFocusProjection: true, eligibleKeys: ["hand:99"] }), modal: false, label: "invalid eligible position" },
+    { room: pendingTargetCardRoom(), selectable: false, label: "missing target-card projection" },
+    { room: pendingTargetCardRoom("target-card-unfocused", { withFocusProjection: true, focusTarget: false }), selectable: true, label: "valid authority without external Hero Focus" },
+    { room: pendingTargetCardRoom("target-card-invalid-key", { withFocusProjection: true, eligibleKeys: ["hand:99"] }), selectable: false, label: "invalid eligible position" },
   ];
-  for (const { room, modal, label } of cases) {
+  for (const { room, selectable, label } of cases) {
     let renderer;
-    await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+    await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    assert.equal(renderer.root.findAll((node) => node.props?.role === "dialog" && node.props?.className?.includes("target-card-picker")).length, modal ? 1 : 0, `${label}: only valid server-projected eligibility reaches the unified modal`);
+    assert.equal(renderer.root.findAll((node) => typeof node.type === "string" && node.props?.className?.split(/\s+/).includes("card-pool-target-stage")).length, selectable ? 1 : 0, `${label}: only valid server-projected eligibility reaches the shared choice stage`);
     assert.equal(renderer.root.findAll((node) => node.props?.className?.includes("table-hidden-card-picker")).length, 0, `${label}: no unrelated legacy picker is restored as fallback`);
     assert.equal(renderer.root.findAll((node) => node.props?.["data-hero-focus-mode"] === "SELECTABLE DETAIL").length, 0, `${label}: selection does not fall back to Hero Focus`);
-    if (!modal) assert.equal(renderer.root.findAll((node) => node.props?.["aria-label"]?.startsWith("Hidden hand card")).length, 0, `${label}: missing/invalid authority fails closed`);
+    if (!selectable) assert.equal(renderer.root.findAll((node) => node.props?.["aria-label"]?.startsWith("Choose hidden Hand position")).length, 0, `${label}: missing/invalid authority fails closed`);
     await act(async () => { renderer.unmount(); });
   }
 });
@@ -616,13 +916,13 @@ test("target-card trigger picker adds local Cancel while preserving Skip and opa
   const actionCalls = [];
   const action = async (...args) => { actionCalls.push(args); return true; };
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   const actionCountBeforeSelection = actionCalls.length;
   assert.equal(buttonsContaining(renderer, "Cancel").length, 0, "an empty mandatory picker does not present Cancel as if the trigger could be declined");
   assert.equal(buttonsContaining(renderer, "Skip").length, 1, "Skip remains the separate authoritative action");
-  assert.equal(consoleButtonsByClass(renderer, "primary").length, 0, "dialog-owned target-card trigger submission is not duplicated in the footer");
-  assert.equal(button(renderer, { children: "Use Future Target Cards" }).props.disabled, true);
+  assert.equal(consoleButtonsByClass(renderer, "primary").length, 0, "trigger-owned target-card submission is not duplicated in the footer");
+  assert.equal(button(renderer, { "aria-label": "Confirm Future Target Cards selection" }).props.disabled, true);
   await act(async () => { button(renderer, { "aria-label": "Hidden hand card 1" }).props.onClick(); });
   assert.equal(actionCalls.length, actionCountBeforeSelection, "target-card trigger selection sends no action");
   assert.equal(button(renderer, { "aria-label": "Hidden hand card 1" }).props["aria-pressed"], true);
@@ -632,7 +932,7 @@ test("target-card trigger picker adds local Cancel while preserving Skip and opa
   assert.equal(button(renderer, { "aria-label": "Hidden hand card 1" }).props["aria-pressed"], false, "modal Cancel resets the full local attempt");
   assert.equal(buttonsContaining(renderer, "Cancel").length, 0, "the local clearing action disappears when nothing is selected");
   await act(async () => { button(renderer, { "aria-label": "Hidden hand card 1" }).props.onClick(); });
-  await act(async () => { button(renderer, { children: "Use Future Target Cards" }).props.onClick(); });
+  await act(async () => { button(renderer, { "aria-label": "Confirm Future Target Cards selection" }).props.onClick(); });
   assert.deepEqual(actionCalls.filter(([actionName]) => actionName === "trigger"), [["trigger", { providerId: "future_target_cards", cardKeys: ["hand:0"] }]], "Confirm preserves the semantic trigger payload exactly once");
   assert.equal(renderer.root.findAll((node) => typeof node.props?.children === "string" && node.props.children.includes("hand:0")).length, 0, "opaque key is not rendered as public text");
   await act(async () => { renderer.unmount(); });
@@ -641,35 +941,40 @@ test("target-card trigger picker adds local Cancel while preserving Skip and opa
 test("pending target-card selection clears when authoritative availability changes", async () => {
   const room = pendingTargetCardRoom("target-card-revision", { withFocusProjection: true });
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-  await act(async () => { button(renderer, { "aria-label": "Hidden hand card 2" }).props.onClick(); });
-  assert.equal(button(renderer, { "aria-label": "Hidden hand card 2" }).props["aria-pressed"], true);
+  await act(async () => { button(renderer, { "aria-label": "Choose hidden Hand position 2" }).props.onClick(); });
+  assert.equal(button(renderer, { "aria-label": "Choose hidden Hand position 2" }).props["aria-pressed"], true);
   const changed = pendingTargetCardRoom(room.actionRevision, { handCount: 1, withFocusProjection: true });
-  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: changed, onRecover: () => {} }, React.createElement(GameRoom, { room: changed, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: changed, onRecover: () => {} }, React.createElement(renderGameRoom, { room: changed, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-  assert.equal(button(renderer, { "aria-label": "Hidden hand card 1" }).props["aria-pressed"], false, "availability change clears stale opaque selection");
-  assert.equal(button(renderer, { children: "Use Burning Bridge" }).props.disabled, true);
+  assert.equal(button(renderer, { "aria-label": "Choose hidden Hand position 1" }).props["aria-pressed"], false, "availability change clears stale opaque selection");
+  assert.equal(button(renderer, { "aria-label": "Confirm Burning Bridge selection" }).props.disabled, true);
   await act(async () => { renderer.unmount(); });
 });
 
-test("generic trigger Cancel clears provider and target without replacing Skip", async () => {
+test("generic selectable trigger keeps its name and retap clears target without replacing Skip", async () => {
   const room = { ...triggerRoom({ triggerOptions: [{ effectId: "future_target", label: "Future Target", selection: { type: "target", targetIds: ["p2"], min: 1, max: 1 } }] }), isMyTurn: true };
   const actionCalls = [];
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const actionsBeforeSelection = [...actionCalls];
   assert.equal(consoleButtonsByClass(renderer, "primary").length, 0, "a stale isMyTurn flag cannot expose a turn footer primary during a trigger");
   assert.equal(consoleButtons(renderer).filter((node) => node.props.children === "End").length, 0, "trigger owns the footer instead of stale End");
-  await act(async () => { button(renderer, { children: "Use Future Target" }).props.onClick(); });
+  await act(async () => { button(renderer, { children: "Future Target" }).props.onClick(); });
+  assert.equal(button(renderer, { children: "Future Target" }).props["aria-pressed"], true, "provider selection uses a stable named pressed control");
   await act(async () => { button(renderer, { "aria-label": "Select TARGET" }).props.onClick(); });
-  assert.equal(buttonsContaining(renderer, "Cancel").length, 1, "the provider-owned Cancel is the only cancel surface");
-  const actionCountBeforeCancel = actionCalls.length;
-  await act(async () => { buttonsContaining(renderer, "Cancel")[0].props.onClick(); });
-  assert.equal(actionCalls.length, actionCountBeforeCancel, "provider Cancel does not submit or decline");
-  assert.equal(button(renderer, { children: "Use Future Target" }).props.disabled, false, "the trigger can restart after Cancel");
+  assert.equal(button(renderer, { children: "Confirm" }).props.disabled, false, "the selected legal target enables the existing Confirm");
+  assert.equal(buttonsContaining(renderer, "Cancel").length, 0, "the named provider owns the only local exit");
+  await act(async () => { button(renderer, { children: "Future Target" }).props.onClick(); });
+  assert.deepEqual(actionCalls, actionsBeforeSelection, "provider retap does not submit or decline");
+  assert.equal(button(renderer, { children: "Future Target" }).props["aria-pressed"], false, "provider returns to idle");
+  assert.equal(button(renderer, { children: "Future Target" }).props.disabled, false, "the trigger can restart after retap");
   assert.equal(nodeWith(renderer, "data-player-anchor", "p2").props.className.includes("selected-target"), false);
+  assert.equal(consoleButtonsByClass(renderer, "primary").length, 0, "retap removes stale Confirm");
   assert.equal(button(renderer, { children: "Skip" }).props.disabled, false, "Skip remains authoritative and separate");
+  assert.ok(button(renderer, { children: "Skip" }).props.className.includes("wtk-skip-action"));
   await act(async () => { renderer.unmount(); });
 });
 
@@ -682,7 +987,7 @@ const activeSkills = [
 ];
 
 for (const skill of activeSkills) {
-  test(`${skill.label} survives click, selection, cancel, re-entry, and submission`, async () => {
+  test(`${skill.label} survives click, selection, owner retap, re-entry, and submission`, async () => {
     const { renderer, actionCalls } = await gameTree(skill);
     const skillButton = () => button(renderer, { "aria-label": skill.skill });
     const useButton = () => button(renderer, { children: "Confirm" });
@@ -709,15 +1014,13 @@ for (const skill of activeSkills) {
       assert.doesNotMatch(renderedNodeText(decisionStatus), /YOUR DECISION|LOCAL CANCEL|Change your selection/, "Lust guidance omits redundant headings and cancel text");
       assert.equal(buttonsContaining(renderer, "Cancel").length, 0, "Lust selection has no redundant Cancel button");
     }
-    const actionCountBeforeCancel = actionCalls.length;
-    await act(async () => {
-      if (skill.effectId === "diao_chan_lust") skillButton().props.onClick();
-      else button(renderer, { children: "Cancel" }).props.onClick();
-    });
-    assert.equal(actionCalls.length, actionCountBeforeCancel, `${skill.label} local cancellation sends no action`);
-    assert.equal(button(renderer, { "aria-label": skill.skill }).props["aria-pressed"], false, `${skill.label} Cancel exits the active local skill flow`);
-    for (const cardId of skill.cardIds) assert.equal(handCardButton(renderer, cardId).props.className.includes("selected"), false, `${skill.label} Cancel clears the selected card`);
-    for (const targetId of skill.targetIds) assert.equal(nodeWith(renderer, "data-player-anchor", targetId).props.className.includes("selected-target"), false, `${skill.label} Cancel clears the selected target`);
+    const actionCountBeforeRetap = actionCalls.length;
+    if (skill.effectId !== "diao_chan_lust") assert.equal(buttonsContaining(renderer, "Cancel").length, 0, `${skill.label} has no duplicate Local Cancel while its stable skill tile can exit the draft`);
+    await act(async () => { skillButton().props.onClick(); });
+    assert.equal(actionCalls.length, actionCountBeforeRetap, `${skill.label} owner retap sends no action`);
+    assert.equal(button(renderer, { "aria-label": skill.skill }).props["aria-pressed"], false, `${skill.label} owner retap exits the active local skill flow`);
+    for (const cardId of skill.cardIds) assert.equal(handCardButton(renderer, cardId).props.className.includes("selected"), false, `${skill.label} owner retap clears the selected card`);
+    for (const targetId of skill.targetIds) assert.equal(nodeWith(renderer, "data-player-anchor", targetId).props.className.includes("selected-target"), false, `${skill.label} owner retap clears the selected target`);
     await act(async () => { skillButton().props.onClick(); });
     for (const cardId of skill.cardIds) await act(async () => { handCardButton(renderer, cardId).props.onClick(); });
     for (const targetId of skill.targetIds) await act(async () => { targetButton(renderer, targetId).props.onClick(); });
@@ -746,6 +1049,8 @@ test("Zhang Liao Assault uses generic target controls during the Draw Phase", as
   assert.equal(inspectionPanels().length, 0, "tapping the inspected Hero closes the Inspector");
 
   await act(async () => { skillButton().props.onClick(); });
+  assert.equal(skillButton().props["data-precommit-owner"], "Assault", "selectable Hero skills expose their stable owner identity");
+  assert.match(skillButton().props.title, /Tap again to cancel this selection\./, "the active owner explains its local retap exit");
   assert.equal(button(renderer, { "aria-label": "Select TARGET ONE" }).props.disabled, false);
   assert.equal(button(renderer, { "aria-label": "Select TARGET TWO" }).props.disabled, false);
   assert.equal(button(renderer, { "aria-label": "Select INVALID TARGET" }).props.disabled, true, "non-eligible targets remain disabled");
@@ -754,29 +1059,30 @@ test("Zhang Liao Assault uses generic target controls during the Draw Phase", as
   await act(async () => { button(renderer, { "aria-label": "Select TARGET ONE" }).props.onClick(); });
   assert.equal(nodeWith(renderer, "data-player-anchor", "p2").props.className.includes("selected-target"), true);
   assert.equal(useButton().props.disabled, false, "one Assault target enables submission");
+  const actionCountBeforeOwnerRetap = actionCalls.length;
   await act(async () => { skillButton().props.onClick(); });
-  assert.equal(skillButton().props["aria-pressed"], true, "the skill button is not a second local Cancel surface");
-  assert.equal(nodeWith(renderer, "data-player-anchor", "p2").props.className.includes("selected-target"), true, "the second skill click preserves the local target");
-  const actionCountAfterSelection = actionCalls.length;
-  await act(async () => { button(renderer, { children: "Cancel" }).props.onClick(); });
-  assert.equal(nodeWith(renderer, "data-player-anchor", "p2").props.className.includes("selected-target"), false, "Cancel clears the local amber target");
-  assert.equal(actionCalls.length, actionCountAfterSelection, "local Cancel does not submit a gameplay action");
+  assert.equal(skillButton().props["aria-pressed"], false, "the stable skill owner exits its reversible target draft");
+  assert.equal(nodeWith(renderer, "data-player-anchor", "p2").props.className.includes("selected-target"), false, "owner retap clears the local target");
+  assert.equal(buttonsContaining(renderer, "Cancel").length, 0, "the reversible owner has no duplicate Local Cancel");
+  assert.equal(renderer.root.findAllByProps({ children: "Confirm" }).length, 0, "owner retap removes the stale Confirm");
+  assert.equal(actionCalls.length, actionCountBeforeOwnerRetap, "owner retap does not submit a gameplay action");
+
   await act(async () => { skillButton().props.onClick(); });
+  assert.equal(useButton().props.disabled, true, "re-entering the skill starts with an empty target draft");
   await act(async () => { button(renderer, { "aria-label": "Select TARGET ONE" }).props.onClick(); });
-  assert.equal(useButton().props.disabled, false, "the target can be reselected after local Cancel");
   await act(async () => { button(renderer, { "aria-label": "Select TARGET TWO" }).props.onClick(); });
+  await act(async () => { button(renderer, { "aria-label": "Select TARGET ONE" }).props.onClick(); });
+  assert.equal(nodeWith(renderer, "data-player-anchor", "p2").props.className.includes("selected-target"), false, "same-target retap removes only that target");
+  assert.equal(nodeWith(renderer, "data-player-anchor", "p3").props.className.includes("selected-target"), true, "removing one target preserves the other ordered target");
+  assert.equal(useButton().props.disabled, false, "the remaining legal target still satisfies Assault's minimum");
+  await act(async () => { button(renderer, { "aria-label": "Select TARGET ONE" }).props.onClick(); });
   assert.equal(nodeWith(renderer, "data-player-anchor", "p3").props.className.includes("selected-target"), true);
   assert.equal(button(renderer, { "aria-label": "Select INVALID TARGET" }).props.disabled, true);
   assert.doesNotMatch(statusText(renderer), /Lust order/, "Zhang Liao Assault never renders Diao Chan Lust guidance");
   assert.equal(useButton().props.disabled, false, "two Assault targets keep Confirm enabled");
   await act(async () => { useButton().props.onClick(); });
-  assert.deepEqual(actionCalls.at(-1), ["trigger", { providerId: "zhang_liao_assault", targetIds: ["p2", "p3"] }]);
+  assert.deepEqual(actionCalls.at(-1), ["trigger", { providerId: "zhang_liao_assault", targetIds: ["p3", "p2"] }], "retapping one target preserves the remaining target's order");
 
-  await act(async () => { button(renderer, { children: "Cancel" }).props.onClick(); });
-  assert.equal(opponentHeroButton(renderer, "p2").props.disabled, false, "explicit Cancel exits target mode");
-  await act(async () => { skillButton().props.onClick(); });
-  assert.equal(useButton().props.disabled, true, "reactivation resets target selection");
-  assert.equal(nodeWith(renderer, "data-player-anchor", "p2").props.className.includes("selected-target"), false);
   await act(async () => { renderer.unmount(); });
 });
 
@@ -788,7 +1094,7 @@ test("Quick Test projected Zhang Liao seat keeps Assault Confirm available", asy
   assert.equal(room.isMyAction, true, "the projected Zhang Liao seat owns the current decision");
   const actionCalls = [];
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   const assault = button(renderer, { "aria-label": "Assault" });
   assert.equal(assault.props.disabled, false);
@@ -811,7 +1117,7 @@ test("Zhang Liao Assault keeps Confirm visible when a late presentation is still
   const useButton = (tree) => button(tree, { children: "Confirm" });
   const action = async (...args) => { actionCalls.push(args); return true; };
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   await act(async () => { button(renderer, { "aria-label": "Assault" }).props.onClick(); });
   await act(async () => { button(renderer, { "aria-label": "Select TARGET ONE" }).props.onClick(); });
@@ -820,7 +1126,7 @@ test("Zhang Liao Assault keeps Confirm visible when a late presentation is still
 
   const lateCard = { type: "card", id: "late-assault-presentation", player: "ACTIVE HERO", target: "TARGET ONE", action: "play", card: card("late-assault-card", "Attack") };
   const lateRoom = normalizeRoomData({ ...room, timeline: [lateCard] });
-  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: lateRoom, onRecover: () => {} }, React.createElement(GameRoom, { room: lateRoom, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
+  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: lateRoom, onRecover: () => {} }, React.createElement(renderGameRoom, { room: lateRoom, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
   assert.equal(useButton(renderer).props.disabled, false, "a late presentation cannot hide or disable Assault Confirm");
@@ -833,37 +1139,37 @@ test("Cultivation trigger has a routed skill control, generic prompt, and contin
     let actionCalls = [];
     const onAction = async (...args) => { actionCalls.push(args); return true; };
     let renderer;
-    await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction, onLeave: () => {} }))); });
+    await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction, onLeave: () => {} }))); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
     const cultivation = button(renderer, { "aria-label": "Cultivation" });
     assert.equal(cultivation.props.disabled, false, "Cultivation exposes a Skills-panel control");
-    assert.equal(text(renderer, "Your action · Use Cultivation: Draw 1 card after using a Stratagem, or skip").length, 1, "Cultivation uses the trigger-specific prompt");
+    assert.equal(renderer.root.findAllByType("strong").filter((node) => renderedNodeText(node) === "Use Cultivation: Draw 1 card after using a Stratagem, or Skip.").length, 1, "Cultivation uses the trigger-specific prompt");
     assert.equal(button(renderer, { children: "Skip" }).props.disabled, false, "Cultivation keeps the optional skip action");
     await act(async () => { cultivation.props.onClick(); });
     assert.deepEqual(actionCalls.at(-1), ["trigger", { providerId: "huang_yueying_cultivation" }]);
 
     let skipRenderer;
     const skipRoom = triggerRoom();
-    await act(async () => { skipRenderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: skipRoom, onRecover: () => {} }, React.createElement(GameRoom, { room: skipRoom, busy: false, error: "", onAction, onLeave: () => {} }))); });
+    await act(async () => { skipRenderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: skipRoom, onRecover: () => {} }, React.createElement(renderGameRoom, { room: skipRoom, busy: false, error: "", onAction, onLeave: () => {} }))); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     await act(async () => { button(skipRenderer, { children: "Skip" }).props.onClick(); });
     assert.deepEqual(actionCalls.at(-1), ["decline_trigger"]);
 
     const opponentRoom = triggerRoom({ meId: "p2", triggerOptions: [] });
     let opponentRenderer;
-    await act(async () => { opponentRenderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: opponentRoom, onRecover: () => {} }, React.createElement(GameRoom, { room: opponentRoom, busy: false, error: "", onAction, onLeave: () => {} }))); });
+    await act(async () => { opponentRenderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: opponentRoom, onRecover: () => {} }, React.createElement(renderGameRoom, { room: opponentRoom, busy: false, error: "", onAction, onLeave: () => {} }))); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    assert.equal(opponentRenderer.root.findAll((node) => typeof node.props?.children === "string" && node.props.children.includes("NO ACTION NEEDED")).length, 1, "the public plaque owns the waiting actor while the non-actor Local Dock stays concise");
-    assert.equal(opponentRenderer.root.findAll((node) => typeof node.props?.children === "string" && node.props.children.includes("Waiting for the target to answer the attacker")).length, 0, "the Attack fallback prompt is absent");
-    assert.equal(opponentRenderer.root.findAll((node) => typeof node.props?.children === "string" && node.props.children.includes("Use Cultivation")).length, 0, "Cultivation remains private");
+    assert.equal(opponentRenderer.root.findAllByType("strong").filter((node) => renderedNodeText(node) === "No action needed.").length, 1, "absent public proof keeps the non-actor Local Dock neutral");
+    assert.equal(renderedNodeText(opponentRenderer.root).includes("Waiting for the target to answer the attacker"), false, "the Attack fallback prompt is absent");
+    assert.equal(renderedNodeText(opponentRenderer.root).includes("Use Cultivation"), false, "Cultivation remains private");
     assert.equal(opponentRoom.actionPlayerId, "p1");
     assert.equal(opponentRoom.currentAction.actorId, "p1");
 
     const continuationRoom = normalizeRoomData({ ...room, isMyAction: false, actionPlayerId: "p2", currentAction: { version: 3, kind: "response", actorId: "p2", deadline: 0, reason: "Negation window", requirement: "negate", legalActions: ["respond", "decline_response"], options: [], triggerOptions: [] }, pendingNegation: { kind: "negation", actorId: "p2", responseTarget: "Stratagem's effect on TARGET", cardName: "Stratagem" }, phase: "response" });
-    await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: continuationRoom, onRecover: () => {} }, React.createElement(GameRoom, { room: continuationRoom, busy: false, error: "", onAction, onLeave: () => {} }))); });
-    const continuationChip = renderer.root.find((node) => node.props?.["data-public-activity-chip"] === "true");
-    assert.equal(continuationChip.props["aria-label"], "Resolving…", "an unproven continuation fails closed in the public status plaque");
+    await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: continuationRoom, onRecover: () => {} }, React.createElement(renderGameRoom, { room: continuationRoom, busy: false, error: "", onAction, onLeave: () => {} }))); });
+    assert.equal(renderer.root.findAll((node) => node.props?.["data-public-activity-chip"] === "true").length, 0,
+      "an unproven continuation has no public status plaque or live announcement");
     assert.equal(renderer.root.findAll((node) => typeof node.props?.children === "string" && node.props.children.includes("Negation window")).length, 0, "a non-actor does not get a duplicate or CurrentAction-derived waiting message");
     await act(async () => { renderer.unmount(); skipRenderer.unmount(); opponentRenderer.unmount(); });
 });
@@ -874,7 +1180,7 @@ test("Diao Chan Beauty uses exactly one routed profile control and remains disab
   const actionCalls = [];
   const onAction = async (...args) => { actionCalls.push(args); return true; };
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
   const beautyButtons = renderer.root.findAllByType("button").filter((node) => node.props["aria-label"] === "Beauty Outshining the Moon");
@@ -887,7 +1193,7 @@ test("Diao Chan Beauty uses exactly one routed profile control and remains disab
   assert.deepEqual(actionCalls.at(-1), ["trigger", { providerId: "diao_chan_beauty_outshining_moon" }]);
 
   const unavailableRoom = triggerRoom({ hero: "diao-chan", playerName: "DIAO CHAN", code: "BEAUTY-UI-INACTIVE", triggerOptions: [], currentAction: { triggerEvent: "turn_end" } });
-  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: unavailableRoom, onRecover: () => {} }, React.createElement(GameRoom, { room: unavailableRoom, busy: false, error: "", onAction, onLeave: () => {} }))); });
+  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: unavailableRoom, onRecover: () => {} }, React.createElement(renderGameRoom, { room: unavailableRoom, busy: false, error: "", onAction, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   const inactiveBeauty = button(renderer, { "aria-label": "Beauty Outshining the Moon" });
   assert.equal(inactiveBeauty.props.disabled, true, "Beauty remains visible but disabled when unavailable");
@@ -898,7 +1204,7 @@ test("an unmapped future trigger remains available through generic trigger contr
   const room = triggerRoom({ triggerOptions: [{ effectId: "future_trigger", label: "Future Trigger", selection: null }] });
   const actionCalls = [];
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   const future = button(renderer, { children: "Use Future Trigger" });
   assert.equal(future.props.disabled, false);
@@ -914,7 +1220,7 @@ test("an unmapped attack_targeted trigger stays generic beside mapped Da Qiao De
   ] });
   const actionCalls = [];
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
   assertOnlyDeflectionProfile(renderer);
@@ -933,7 +1239,7 @@ test("Da Qiao Deflection is one mounted hero control with shared card/target sel
   const actionCalls = [];
   const action = async (...args) => { actionCalls.push(args); return true; };
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
   assert.equal(recoveryRendered(renderer), false);
@@ -941,6 +1247,7 @@ test("Da Qiao Deflection is one mounted hero control with shared card/target sel
   const profileButton = button(renderer, { "aria-label": "Deflection" });
   assert.equal(profileButton.props.disabled, false);
   assert.equal(button(renderer, { children: "Skip" }).props.disabled, false);
+  assert.ok(button(renderer, { children: "Skip" }).props.className.includes("wtk-skip-action"));
   assert.equal(renderer.root.findAllByProps({ children: "Confirm" }).length, 0);
   assert.equal(renderer.root.findAllByProps({ "aria-label": "Select ATTACKER as Deflection target" }).length, 0);
   assert.equal(renderer.root.findAllByProps({ "aria-label": "Select LEGAL TARGET as Deflection target" }).length, 0);
@@ -980,11 +1287,11 @@ test("Da Qiao Deflection is one mounted hero control with shared card/target sel
   assert.equal(button(renderer, { children: "Confirm" }).props.disabled, true);
   await act(async () => { button(renderer, { "aria-label": "Select LEGAL TARGET as Deflection target" }).props.onClick(); });
   assert.equal(button(renderer, { children: "Confirm" }).props.disabled, false);
-  const actionCountBeforeTargetCancel = actionCalls.length;
-  await act(async () => { button(renderer, { children: "Cancel" }).props.onClick(); });
-  assert.equal(nodeWith(renderer, "data-player-anchor", "p3").props.className.includes("selected-target"), false, "trigger Cancel clears the local target");
-  assert.equal(handCardButton(renderer, "deflection-hand").props.className.includes("selected"), false, "trigger Cancel clears the local cost card");
-  assert.equal(actionCalls.length, actionCountBeforeTargetCancel, "trigger Cancel does not decline the trigger");
+  const actionCountBeforeRetap = actionCalls.length;
+  await act(async () => { button(renderer, { "aria-label": "Deflection" }).props.onClick(); });
+  assert.equal(nodeWith(renderer, "data-player-anchor", "p3").props.className.includes("selected-target"), false, "owner retap clears the local target");
+  assert.equal(handCardButton(renderer, "deflection-hand").props.className.includes("selected"), false, "owner retap clears the local cost card");
+  assert.equal(actionCalls.length, actionCountBeforeRetap, "owner retap does not submit or decline the trigger");
   await act(async () => { button(renderer, { "aria-label": "Deflection" }).props.onClick(); });
   await act(async () => { handCardButton(renderer, "deflection-hand").props.onClick(); });
   await act(async () => { button(renderer, { "aria-label": "Select LEGAL TARGET as Deflection target" }).props.onClick(); });
@@ -1000,46 +1307,50 @@ test("Sima Yi Retaliation activates before opening target-card selection", async
   const actionCalls = [];
   const action = async (...args) => { actionCalls.push(args); return true; };
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
   const skillButton = () => button(renderer, { "aria-label": "Retaliation" });
-  const picker = () => renderer.root.findAllByProps({ "aria-label": "Retaliation target card selection" });
+  const picker = () => renderer.root.findAll((node) => node.type === "div" && node.props["aria-label"] === "Retaliation target card selection");
   assert.equal(skillButton().props.disabled, false);
   assert.equal(skillButton().props["aria-pressed"], false);
   assert.equal(picker().length, 0, "Retaliation does not open its picker before activation");
   assert.equal(button(renderer, { children: "Skip" }).props.disabled, false);
+  assert.ok(button(renderer, { children: "Skip" }).props.className.includes("wtk-skip-action"));
   assert.equal(actionCalls.filter(([actionName]) => actionName === "trigger").length, 0, "Retaliation does not submit before activation");
 
   await act(async () => { skillButton().props.onClick(); });
   assert.equal(skillButton().props["aria-pressed"], true);
   assert.equal(picker().length, 1, "activating Retaliation opens the picker");
   assert.equal(actionCalls.filter(([actionName]) => actionName === "trigger").length, 0, "activation does not submit the trigger");
-
-  const eligibleCard = button(renderer, { "data-target-card-zone": "hand" });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+  assert.ok(button(renderer, { children: "Skip" }).props.className.includes("wtk-card-pool-action--skip"));
+  assert.ok(button(renderer, { "aria-label": "Confirm Retaliation selection" }).props.className.includes("card-pool-decision-footer__confirm"));
+  assert.equal(button(renderer, { "aria-label": "Confirm Retaliation selection" }).props.children, "Confirm");
+  const eligibleCard = button(renderer, { "aria-label": "Choose one random Hand card, 1 cards" });
   assert.equal(eligibleCard.props["aria-pressed"], false);
   await act(async () => { eligibleCard.props.onClick(); });
-  assert.equal(button(renderer, { children: "Use Retaliation" }).props.disabled, false);
+  assert.equal(button(renderer, { "aria-label": "Confirm Retaliation selection" }).props.disabled, false);
 
   await act(async () => { skillButton().props.onClick(); });
   assert.equal(picker().length, 0, "clicking active Retaliation cancels the picker");
   await act(async () => { skillButton().props.onClick(); });
   assert.equal(picker().length, 1);
-  assert.equal(button(renderer, { "data-target-card-zone": "hand" }).props["aria-pressed"], false, "re-entry clears selected zones");
+  assert.equal(button(renderer, { "aria-label": "Choose one random Hand card, 1 cards" }).props["aria-pressed"], false, "re-entry clears selected zones");
 
-  await act(async () => { button(renderer, { "data-target-card-zone": "hand" }).props.onClick(); });
+  await act(async () => { button(renderer, { "aria-label": "Choose one random Hand card, 1 cards" }).props.onClick(); });
   const revisedRoom = retaliationRoom("retaliation-ui-revision-2");
-  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: revisedRoom, onRecover: () => {} }, React.createElement(GameRoom, { room: revisedRoom, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
+  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: revisedRoom, onRecover: () => {} }, React.createElement(renderGameRoom, { room: revisedRoom, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(picker().length, 0, "a new action revision clears active Retaliation");
   await act(async () => { skillButton().props.onClick(); });
-  assert.equal(button(renderer, { "data-target-card-zone": "hand" }).props["aria-pressed"], false, "a new action revision clears stale selection");
-  await act(async () => { button(renderer, { "data-target-card-zone": "hand" }).props.onClick(); });
-  await act(async () => { button(renderer, { children: "Use Retaliation" }).props.onClick(); });
+  assert.equal(button(renderer, { "aria-label": "Choose one random Hand card, 1 cards" }).props["aria-pressed"], false, "a new action revision clears stale selection");
+  await act(async () => { button(renderer, { "aria-label": "Choose one random Hand card, 1 cards" }).props.onClick(); });
+  await act(async () => { button(renderer, { "aria-label": "Confirm Retaliation selection" }).props.onClick(); });
   assert.deepEqual(actionCalls.at(-1), ["trigger", { providerId: "sima_yi_fankui", cardKeys: ["hand"] }]);
 
   const skipRendererRoom = retaliationRoom("retaliation-ui-skip");
-  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: skipRendererRoom, onRecover: () => {} }, React.createElement(GameRoom, { room: skipRendererRoom, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
+  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: skipRendererRoom, onRecover: () => {} }, React.createElement(renderGameRoom, { room: skipRendererRoom, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   await act(async () => { button(renderer, { children: "Skip" }).props.onClick(); });
   assert.deepEqual(actionCalls.at(-1), ["decline_trigger"]);
@@ -1052,7 +1363,7 @@ test("Da Qiao Deflection can select projected Equipment and resets stale selecti
   const actionCalls = [];
   const action = async (...args) => { actionCalls.push(args); return true; };
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   await act(async () => { button(renderer, { "aria-label": "Deflection" }).props.onClick(); });
   const equipmentButton = nodeWith(renderer, "data-equipment-id", "deflection-equipment").findAllByType("button").find((entry) => entry.props.className.includes("local-zone-card-button"));
@@ -1072,7 +1383,7 @@ test("Da Qiao Deflection can select projected Equipment and resets stale selecti
   assert.equal(recoveryRendered(renderer), false);
 
   const reloaded = normalizeRoomData({ ...room, actionRevision: "deflection-ui-revision-2" });
-  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: reloaded, onRecover: () => {} }, React.createElement(GameRoom, { room: reloaded, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
+  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: reloaded, onRecover: () => {} }, React.createElement(renderGameRoom, { room: reloaded, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(renderer.root.findAllByProps({ children: "Confirm" }).length, 0, "a new action revision cannot reuse the old selection");
   await act(async () => { button(renderer, { "aria-label": "Deflection" }).props.onClick(); });
@@ -1088,10 +1399,10 @@ test("group card scope preview is local, rule-derived, and does not become targe
   let renderer;
   const render = async (nextRoom, busy = false, presentationView) => {
     room = nextRoom;
-    await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, presentationView, busy, error: "", onAction: action, onLeave: () => {} }))); });
+    await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, presentationView, busy, error: "", onAction: action, onLeave: () => {} }))); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   };
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
   await act(async () => { handCardButton(renderer, "Oath-card").props.onClick(); });
@@ -1152,7 +1463,7 @@ test("mounted Duel response follows CurrentAction while the retired public stage
   const room = duelResponseRoom();
   const actionCalls = [];
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.deepEqual(seatAnchorIds(renderer), ["p1", "p2"], "Duel focus uses the existing stable seat anchors");
   assert.equal(renderer.root.findAllByProps({ "data-public-card-display": "true" }).length, 0, "the fixture has no public physical root event to display");
@@ -1171,7 +1482,7 @@ test("mounted Duel response follows CurrentAction while the retired public stage
 test("mounted Duel response keeps private controls and public focus viewer-equal", async () => {
   const room = duelResponseRoom({ meId: "p1", actorId: "p2" });
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(renderer.root.findAllByProps({ "data-public-card-display": "true" }).length, 0, "an observer does not receive an unproven Duel CardFace");
   assert.equal(buttonsContaining(renderer, "Confirm").length, 0, "a non-actor cannot see private response controls");
@@ -1184,7 +1495,7 @@ test("mounted Duel response keeps private controls and public focus viewer-equal
 test("mounted Duel response keeps legal cards unselectable while an authoritative request is busy", async () => {
   const room = duelResponseRoom();
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: true, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: true, error: "", onAction: async () => true, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(handCardButton(renderer, "duel-response-attack").props.disabled, true, "the response card cannot race a busy deadline/action update");
   assert.equal(consoleButtonsByClass(renderer, "primary")[0].props.disabled, true);
@@ -1194,12 +1505,12 @@ test("mounted Duel response keeps legal cards unselectable while an authoritativ
 test("mounted Duel response clears local selection when the server revision hands off", async () => {
   let room = duelResponseRoom();
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   await act(async () => { handCardButton(renderer, "duel-response-attack").props.onClick(); });
   assert.equal(handCardButton(renderer, "duel-response-attack").props.className.includes("selected"), true);
   room = duelResponseRoom({ actorId: "p1", actionRevision: "duel-response-2" });
-  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.deepEqual(seatAnchorIds(renderer), ["p1", "p2"], "responder handoff keeps seat order and count stable");
   assert.equal(renderer.root.findAllByProps({ "data-public-card-display": "true" }).length, 0, "the prior public card presenter remains fail-closed after handoff");
@@ -1212,7 +1523,7 @@ test("mounted Duel semantics ignore legacy action owner and turn fields", async 
   const base = duelResponseRoom();
   const room = { ...base, actionPlayerId: "p1", actionReason: "legacy owner", turnSeat: 1, isMyTurn: true };
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(renderer.root.findAllByProps({ "data-public-card-display": "true" }).length, 0, "legacy owner fields cannot create a public Duel card without its proven event");
   assert.equal(button(renderer, { children: "Confirm" }).props.disabled, true, "CurrentAction still owns the local response console");
@@ -1229,7 +1540,7 @@ test("mounted Negation window fails closed without public card proof while respo
   const room = negationReactionRoom();
   const actionCalls = [];
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(renderer.root.findAllByProps({ "data-public-card-display": "true" }).length, 0, "a missing public physical root event cannot create a card display");
   assert.equal(renderer.root.findAllByProps({ "data-reaction-chain": "proven" }).length, 0, "the retired reaction panel is absent");
@@ -1246,8 +1557,8 @@ test("mounted Negation keeps unproven public cards hidden, private controls scop
   const observerRoom = negationReactionRoom({ meId: "p1", actorId: "p2" });
   let actor;
   let observer;
-  await act(async () => { actor = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: actorRoom, onRecover: () => {} }, React.createElement(GameRoom, { room: actorRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
-  await act(async () => { observer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: observerRoom, onRecover: () => {} }, React.createElement(GameRoom, { room: observerRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { actor = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: actorRoom, onRecover: () => {} }, React.createElement(renderGameRoom, { room: actorRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { observer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: observerRoom, onRecover: () => {} }, React.createElement(renderGameRoom, { room: observerRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(actor.root.findAllByProps({ "data-public-card-display": "true" }).length, 0, "the actor fixture has no public committed root event");
   assert.equal(observer.root.findAllByProps({ "data-public-card-display": "true" }).length, 0, "the observer sees the same fail-closed public projection");
@@ -1259,7 +1570,7 @@ test("mounted Negation keeps unproven public cards hidden, private controls scop
   await act(async () => { handCardButton(actor, "negation-private").props.onClick(); });
   assert.equal(button(actor, { children: "Confirm" }).props.disabled, false);
   const nextRoom = negationReactionRoom({ actorId: "p1", actionRevision: "negation-response-2" });
-  await act(async () => { actor.update(React.createElement(GameRoomErrorBoundary, { room: nextRoom, onRecover: () => {} }, React.createElement(GameRoom, { room: nextRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { actor.update(React.createElement(GameRoomErrorBoundary, { room: nextRoom, onRecover: () => {} }, React.createElement(renderGameRoom, { room: nextRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(actor.root.findAllByProps({ "data-hand-card-id": "negation-private" }).length, 0, "revision/actor change clears the private card selection");
   assert.equal(buttonsContaining(actor, "Confirm").length, 0);
@@ -1270,7 +1581,7 @@ test("mounted Dying handoff keeps the dying player focused while Peach stays loc
   const actionCalls = [];
   const actorRoom = dyingRescueRoom();
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: actorRoom, onRecover: () => {} }, React.createElement(GameRoom, { room: actorRoom, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: actorRoom, onRecover: () => {} }, React.createElement(renderGameRoom, { room: actorRoom, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
   const handoff = renderer.root.findByProps({ "data-dying-handoff": "proven" });
@@ -1295,18 +1606,18 @@ test("mounted GameRoom exposes semantic transition hooks without animation or pr
   const initial = dyingRescueRoom();
   const rest = { ...initial, presentationSnapshot: null };
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: rest, onRecover: () => {} }, React.createElement(GameRoom, { room: rest, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: rest, onRecover: () => {} }, React.createElement(renderGameRoom, { room: rest, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: initial, onRecover: () => {} }, React.createElement(GameRoom, { room: initial, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: initial, onRecover: () => {} }, React.createElement(renderGameRoom, { room: initial, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   assert.equal(renderer.root.findByType("main").props["data-presentation-transition"], "INTERACTION_TRANSITION");
   assert.equal(renderer.root.findByProps({ "data-stage": "DYING" }).props["data-presentation-transition"], "INTERACTION_TRANSITION");
 
   const privateOnly = { ...initial, presentationSnapshot: { ...initial.presentationSnapshot, localControl: { ...initial.presentationSnapshot.localControl, actorId: "p1", actionRevision: "private-only", entitled: false } } };
-  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: privateOnly, onRecover: () => {} }, React.createElement(GameRoom, { room: privateOnly, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: privateOnly, onRecover: () => {} }, React.createElement(renderGameRoom, { room: privateOnly, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   assert.equal(renderer.root.findByType("main").props["data-presentation-transition"], "NONE");
 
-  const content = dyingRescueRoom({ actionRevision: "dying-rescue-2" });
-  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: content, onRecover: () => {} }, React.createElement(GameRoom, { room: content, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  const content = { ...dyingRescueRoom({ actionRevision: "dying-rescue-2" }), code: initial.code };
+  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: content, onRecover: () => {} }, React.createElement(renderGameRoom, { room: content, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   assert.equal(renderer.root.findByType("main").props["data-presentation-transition"], "CONTENT_UPDATE");
   await act(async () => { renderer.unmount(); });
 });
@@ -1316,8 +1627,8 @@ test("mounted Dying scene is viewer-equal, preserves child context, and hides re
   const observerRoom = dyingRescueRoom({ meId: "p1", actorId: "p3", continuity: "CHILD_FRAME", parentFrameId: "duel-frame" });
   let actor;
   let observer;
-  await act(async () => { actor = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: actorRoom, onRecover: () => {} }, React.createElement(GameRoom, { room: actorRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
-  await act(async () => { observer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: observerRoom, onRecover: () => {} }, React.createElement(GameRoom, { room: observerRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { actor = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: actorRoom, onRecover: () => {} }, React.createElement(renderGameRoom, { room: actorRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { observer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: observerRoom, onRecover: () => {} }, React.createElement(renderGameRoom, { room: observerRoom, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(actor.root.findByProps({ "data-dying-handoff": "proven" }).props["data-dying-continuity"], "CHILD_FRAME");
   assert.equal(actor.root.findByProps({ "data-dying-handoff": "proven" }).props["data-dying-parent-frame-id"], "duel-frame");
@@ -1334,12 +1645,12 @@ test("mounted Dying scene is viewer-equal, preserves child context, and hides re
 test("mounted Dying handoff follows the server actor revision and ignores legacy focus fields", async () => {
   const initial = dyingRescueRoom();
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: initial, onRecover: () => {} }, React.createElement(GameRoom, { room: initial, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: initial, onRecover: () => {} }, React.createElement(renderGameRoom, { room: initial, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   await act(async () => { handCardButton(renderer, "dying-peach").props.onClick(); });
   const handedOff = dyingRescueRoom({ actorId: "p1", actionRevision: "dying-rescue-2", meId: "p3" });
   const legacyMutated = { ...handedOff, actionPlayerId: "p3", actionReason: "legacy owner", turnSeat: 2, isMyTurn: true, players: handedOff.players.map((player) => player.id === "p2" ? { ...player, hp: 4 } : player), timeline: [{ id: "legacy-dying", type: "message", player: "legacy", target: "legacy", message: "legacy" }] };
-  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: legacyMutated, onRecover: () => {} }, React.createElement(GameRoom, { room: legacyMutated, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: legacyMutated, onRecover: () => {} }, React.createElement(renderGameRoom, { room: legacyMutated, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(renderer.root.findByProps({ "data-dying-handoff": "proven" }).props["data-dying-decision-actor-id"], "p1");
   assert.equal(renderer.root.findByProps({ "data-dying-handoff": "proven" }).props["data-dying-player-id"], "p2");
@@ -1355,7 +1666,7 @@ test("mounted Judgement replacement keeps subject focus public and replacement c
   const actionCalls = [];
   let renderer;
   const action = async (...args) => { actionCalls.push(args); return true; };
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(renderer.root.findByType("main").props["data-presentation-has-interaction"], "true", "the server-projected Judgement stage remains available without the old central panel");
   assert.equal(renderer.root.findAllByProps({ className: "interaction-stage" }).length, 0, "Judgement does not restore the oversized generic stage");
@@ -1372,7 +1683,7 @@ test("mounted Judgement replacement keeps subject focus public and replacement c
   assert.deepEqual(actionCalls.at(-1), ["trigger", { providerId: "sima_yi_guicai", cardIds: ["judgement-replacement"] }]);
 
   room = judgementReplacementRoom({ actorId: "p1", actionRevision: "judgement-effective-2", triggerEvent: "judgement_effective" });
-  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
+  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: action, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(renderer.root.findByType("main").props["data-presentation-has-interaction"], "true");
   assert.equal(button(renderer, { "aria-label": "Necromancy" }).props.disabled, true, "the old replacement provider is disabled after the authoritative actor changes");
@@ -1384,7 +1695,7 @@ test("mounted Judgement replacement keeps subject focus public and replacement c
 test("mounted Judgement keeps public focus viewer-equal without leaking replacement identity", async () => {
   const room = judgementReplacementRoom({ meId: "p1", actorId: "p2" });
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(GameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(renderer.root.findAllByProps({ "data-hero-focus": "true" }).length, 0, "the viewer's hero is not duplicated centrally when no unique external source is available");
   assert.equal(renderer.root.findAllByProps({ "data-hand-card-id": "judgement-replacement" }).length, 0, "replacement candidates remain private to Sima Yi");
@@ -1400,16 +1711,32 @@ test("mounted Judgement keeps public focus viewer-equal without leaking replacem
 test("mounted Judgement focus and controls ignore legacy owners and require an authorized reveal event", async () => {
   const legacy = { ...judgementReplacementRoom(), actionPlayerId: "p1", actionReason: "legacy owner", turnSeat: 1, isMyTurn: true };
   let renderer;
-  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: legacy, onRecover: () => {} }, React.createElement(GameRoom, { room: legacy, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room: legacy, onRecover: () => {} }, React.createElement(renderGameRoom, { room: legacy, busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(button(renderer, { "aria-label": "Necromancy" }).props.disabled, false);
   assert.equal(renderer.root.findByType("main").props["data-presentation-has-interaction"], "true");
-  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: judgementReplacementRoom({ includeReveal: false }), onRecover: () => {} }, React.createElement(GameRoom, { room: judgementReplacementRoom({ includeReveal: false }), busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
+  await act(async () => { renderer.update(React.createElement(GameRoomErrorBoundary, { room: judgementReplacementRoom({ includeReveal: false }), onRecover: () => {} }, React.createElement(renderGameRoom, { room: judgementReplacementRoom({ includeReveal: false }), busy: false, error: "", onAction: async () => true, onLeave: () => {} }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(renderer.root.findAllByProps({ "data-stage": "JUDGEMENT" }).length, 0, "Judgement semantics remain server-projected without restoring the retired central panel");
   const renderedDodgeCards = renderer.root.findAll((node) => typeof node.props.className === "string"
     && node.props.className.split(/\s+/u).includes("played-card")
     && node.props.className.split(/\s+/u).includes("dodge"));
   assert.equal(renderedDodgeCards.length, 0, "no Dodge card face is rendered without the server reveal event");
+  await act(async () => { renderer.unmount(); });
+});
+
+
+test("suppressed presentation countdown keeps its clock while response owns the visible timer", async () => {
+  let renderer;
+  const render = (response) => React.createElement(React.Fragment, null,
+    React.createElement(Countdown, { key: "event", durationMs: 1200, label: "Cards close in", compactEvent: true, suppressed: response }),
+    response ? React.createElement(Countdown, { key: "response", durationMs: 0, deadline: Date.now() + 30000, responseTimer: true }) : null);
+  await act(async () => { renderer = TestRenderer.create(render(true)); });
+  assert.equal(renderer.root.findAllByProps({ role: "timer" }).length, 1);
+  assert.match(renderer.root.findByProps({ role: "timer" }).props["aria-label"], /^Response Time /);
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 350)); });
+  await act(async () => { renderer.update(render(false)); });
+  const eventTimer = renderer.root.findByProps({ role: "timer" });
+  assert.match(eventTimer.props["aria-label"], /^Cards close in 1 seconds$/);
   await act(async () => { renderer.unmount(); });
 });
