@@ -1,6 +1,37 @@
 # Main Integration Handover — INT-MERGE-02
 
-**RELEASED — Owner 2026-12-05 18:51 UTC：合并 AI Bot 和 UX3 两个分支最新代码，直接通过原 main CI 发布 Production。** 取代先前旧验收 pin 限制；不等待 S1/R6 独立 Manager review 或 Staging。Owner 本次授权保留当前 UX3 R6。最新 HEAD 的合并授权不等于独立功能验收。保持性能 HOLD、现有功能/隐私测试与 Production 安全。不重新做 INT-MERGE-01。
+**当前状态 — 2026-12-05：公共测试配置已在 Main 完成；源码 SHA `4a59320a17c657be1db9117dcfadbf005fdc8ec2` 的原 Main CI 全绿并部署 Production。CI 前的失败已定位为 Main 本地测试配置错配并修复。真实 Production Bot 冒烟停在 Hero 选择阶段，根因未定；本任务不作通过验收，交 GPP / AI Manager 独立复核。**
+
+**授权记录：Owner 2026-12-05 18:51 UTC 授权合并 AI Bot 和 UX3 最新代码并经原 Main CI 发布 Production；不等待 S1/R6 独立 Manager review 或 Staging，保留 UX3 R6。最新 HEAD 的合并授权不等于独立功能验收。保持性能 HOLD、现有功能/隐私测试与 Production 安全。不重新做 INT-MERGE-01。**
+
+## INT-MERGE-02 公共测试交付与失败分析 — 2026-12-05
+
+### 源码与合并基线
+
+- Main 源码、测试与实际部署 SHA：`4a59320a17c657be1db9117dcfadbf005fdc8ec2`。AI Bot `4b8a64379818499299876034556b6ec1e5adb54e` 和 UX3 `eb2b327d18abc0f3df626ca2f0d57c7f8184ae3f` 均为该 Main HEAD 的祖先；AI merge commit 为 `70aa769b94c63d4f20bb611f11bc0f73493bffb3`。只读 `git ls-remote` 复核时远端三分支仍分别指向这些 SHA 和当前 Main SHA。
+- 本轮公共测试实现文件：`tests/local-worker-config.mjs`、`tests/run-tests.mjs`、`tests/run-bot-runtime-tests.mjs`、`tests/browser/worker-server.mjs`、`tests/run-api-suite.mjs`、`tests/run-fast-tests.mjs`。`package.json`、`package-lock.json`、Playwright 配置及 `.github/workflows/deploy.yml` 未修改；对照 `70aa769` 的工作流 diff 为空。
+- `tests/local-worker-config.mjs` 从默认 Production build 派生固定的 `legacy-api`、`bot-runtime`、`browser` 本地 profile；所有 profile 使用隔离本地 D1/state 和 `drizzle/production`。Legacy API 去除 DO/Queue 绑定；Runtime 保留真实本地 `BotProgressAlarm`、Queue/consumer/DLQ 与 D1；Browser 使用同一 helper。测试不按 branch 或 `GITHUB_REF` 选配置，不连接远程数据库。
+- `tests/free-budget-benchmark.test.mjs` 与 `tests/api/free-budget-runtime-benchmark.test.mjs` 依 Owner 的 Performance HOLD 移出普通自动执行，文件及手工入口保留。`tests/api/normal-bot-match-driver.test.mjs` 仍为既有 full-match manual-only。没有删除断言或常规功能测试。
+
+### CI 失败的根因及纠正
+
+- 失败 Run [47546766500](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47546766500)，HEAD `4dcac09e0e6f88c6f533ddae008a249c37dac355`（`feat: configure production bot runtime`）。Lint/Fast 和 Browser 成功；API 失败，Production deploy 被跳过。该 SHA 的父提交是 `c9fb154399b254fddcb21eafb7bb376fc985e4ed`；失败发生于 17:15 UTC，AI merge `70aa769` 于 19:12 UTC 才创建，且不在失败 SHA 的祖先链上。因此，这次 CI 失败不是 AI/UX 源码 merge 冲突造成的。
+- API 日志有 36 个不同失败用例：34 个位于 `tests/api/bot-scheduler.test.mjs`，另有 `tests/api/free-budget-runtime-benchmark.test.mjs` 和 `tests/api/lobby-heroes-wei.test.mjs` 各 1 个。主要错误是 `409 The Bot execution lease expired before canonical mutation`；另有旧手动 Scheduler 断言实际消耗数为 `0`、预期 `3`。
+- **这是 Main 集成测试配置的疏漏，责任在本次集成执行。** Main Production Wrangler build 已有 `BOT_PROGRESS_DO` 和 Queue 绑定，但旧 `tests/run-tests.mjs` 将该默认配置直接用于 Legacy API 手动 Scheduler fixtures。`--local` 只把 Cloudflare 资源留在本机，并不会移除 Worker 上的 runtime binding；fixture 因此进入了真实 runtime/lease guard 路径，和 Legacy Scheduler 预期不符。这个错配解释了为何开发分支原有 CI 通过、Main 当时的 API CI 失败；它不是可以忽略的测试问题。
+- 已通过 `03c59e98b23c0ecbdea7a7913a37d5fb741ffe80` 先隔离 Legacy API 的本地 DO/Queue 配置，再由 `4a59320` 的公共 helper 统一 Legacy、真实本地 Bot Runtime 和 Browser profile。测试用例断言、lease guard 和 runtime capability 验证保留；常规 API 使用 Legacy profile，Bot Runtime 的 93 个用例仍在真实本地 D1/DO/Queue 上执行。此次纠正的是本地 Worker 配置，不是修改远程 Production / Staging 资源，也不是改游戏规则。
+
+### 修复后的实际验证
+
+- 精确 SHA CI [47561221972](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47561221972)：Lint 成功；Fast `1270/1270` 通过；API `580` 个用例、`578` pass、`0` fail、`2` skipped，其中 Bot Runtime shard `93/93` 通过；Browser startup/room smoke 通过；Build、Production deploy 及 CI `/api/health` smoke 成功。
+- CI Production Migration 输出 `No migrations to apply!`；Worker `three-kingdoms` Version ID `118ba829-6b0b-4b26-b990-873214e813a9`。本次独立只读 HTTP 核验首页 `200`、`/api/health` `200`，返回 `{"ok":true,"worker":"available"}`。
+- 现有 Main Workflow 未修改，部署仍由 Main 原 CI 完成。CI 仅验证本地 runtime 测试和 Worker 健康 smoke，不代表真实 Production Bot 对局通过。
+
+### 尚未解决的 Production Bot 冒烟问题与复核请求
+
+- 为执行真人 + Bot 基本功能验证，创建了一个普通（`test_room=0`、非 Test Mode）Production 房间，添加 3 个 Bot 并开始 Hero 选择。Human 选将后只有一个 Bot 完成选择；下一位 Bot 未继续，房间仍处于 `heroes`，无法据此确认正常 Bot 游戏可运行。
+- 该房间只读 D1 记录显示：一条 Bot work 为 `consumed`、`attempts=1`、无错误；调度器 `actions_reserved=1`、`lease_until=0`；4 个座位中仅 Human 与一个 Bot 已选将。`heartbeat` 返回 200 后状态仍不变。Tail 未观察到 `bot_mutation_finish_deferred` 错误日志。当前证据不足以确定是 Production Queue/DO 调度、应用运行时还是其他原因，也不能把它归因于已修复的 Legacy API 配置错配。
+- 该 Smoke 房间是普通房间而非 Test Mode。现有 `expire_inactive_room` 仅关闭已进入 `playing` 且空闲五分钟的房间；当前房间仍在 `heroes`，仓库未发现可关闭此状态普通房间的应用 API。没有直接修改或删除 Production D1 数据。该房间清理尚未完成，应由 Owner/Manager 选择有授权的安全处理方式。
+- **请 GPP 审核上述 Main 测试配置失误、修复范围与精确 SHA CI 证据；请 AI Manager / 运行时负责人协助判定 Production Bot 停滞根因，并由 Owner 指定该普通 Smoke 房间的安全清理操作。** 在根因和清理得到处理前，不将 Production Bot 功能验证标记为通过，也不宣称 INT-MERGE-02 全面完成。
 
 上一轮真实部署：源码 `03c59e98b23c0ecbdea7a7913a37d5fb741ffe80`，CI [47548103410](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47548103410)，Worker version `6c2fc76c-7b2f-4ea6-a4c2-b2715a110f6f`；[原 Agent 交付](https://github.com/dmoneyUK/three-kingdoms/blob/f3c23ad1f54472982363039e7a14c5c2b5335b6b/INTEGRATION_HANDOVER.md)，[独立审核](https://github.com/dmoneyUK/three-kingdoms/blob/8144fa22fb379bd616585557a097d16eae3b5a41/docs/GAME_PRODUCT_PLANNER_STATUS.md#3-main-agent--int-merge-01-独立审核production-pass测试合并范围有待纠正)。旧任务已部署，不重复执行。
 
@@ -84,4 +115,4 @@ AI Manager、UX3 Manager 各自负责自己的 Agent，在 Main 最终 material 
 5. 正常 push 各自分支，真实 CI 验证全部公共测试成功，完成 Shared Staging 实际部署和必要 smoke。报告实际 main base、分支 SHA、公共配置/runner 文件一致证据、三组 CI 对应公共测试文件和 case/skip 结果及实际 Staging version。GPP 复核三分支 parity 后关闭本问题。此 Step 由两个 Manager 在 Main 成功后执行，Main Agent 不另起分支或阻塞 Production。
 6. 此后开发顺序：每次开发先同步已发布 main；新测试必须使用公共配置。开发分支通过 CI 后 merge main 时保留同一测试并执行；Main 如果需要修公共 harness，只修一次并由两个 Manager 继承。不同代码本身仍可能有真实 merge conflict/业务回归，不能以配置统一保证未来所有 CI 无条件通过；共同测试标准用于消除此类环境差异。
 
-本次任务发布为文档变更，不代表实际代码已合并、测试配置已实现、三个分支已对齐或部署。
+上文实际结果优先于本计划中的待办描述：Main 源码已合并、公共测试配置已实现并通过精确 SHA CI，Production 已由原 CI 部署；三个分支的公共测试 parity 尚未由两个 Manager 交付证明，Production Bot 基本功能与 Smoke 房间清理仍待复核。GPP / Owner 完成上述复核和操作授权前，不宣称任务全面完成。
