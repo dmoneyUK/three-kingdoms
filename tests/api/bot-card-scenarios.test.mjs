@@ -94,6 +94,30 @@ async function runCapturedTicket(room, ticket) {
   return result;
 }
 
+async function driveCapturedUntil(room, predicate, label, maxDeliveries = 16, afterGeneration = 0) {
+  let generation = afterGeneration;
+  const executed = [];
+  for (let delivery = 0; delivery < maxDeliveries; delivery += 1) {
+    if (predicate()) return executed;
+    const ticket = await capturedTicket(room, generation);
+    generation = ticket.generation;
+    const entry = { ticket, pending: pendingState(room), botId: pendingBotId(room) };
+    entry.result = await runCapturedTicket(room, ticket);
+    assert.equal(entry.result.result.kind, "committed_or_stale", `${label}: ${JSON.stringify(entry.result)}`);
+    executed.push(entry);
+  }
+  assert.ok(predicate(), `${label} did not settle through the durable Queue path: ${JSON.stringify({
+    pending: pendingState(room), work: workRows(room.roomId), state: safeRuntimeFailureContext(room.roomId),
+  })}`);
+  return executed;
+}
+
+async function replayCapturedTicketWithoutMutation(room, ticket, label, settledSnapshot) {
+  const replay = await runtimeControl("run-ticket", room, { ticket });
+  assert.ok(["covered", "stale"].includes(replay.claim.disposition), `${label} replay must be fenced: ${JSON.stringify(replay)}`);
+  assert.equal(canonicalRuntimeSnapshot(room), settledSnapshot, `${label} replay cannot repeat a canonical game mutation`);
+}
+
 async function observe(room, startedAt) {
   const params = new URLSearchParams({ code: room.code, token: room.token, botRuntimeObserver: "1" });
   const response = await fetch(`${baseUrl}/api/rooms?${params}`, { signal: AbortSignal.timeout(SCENARIO_DEADLINE_MS) });
@@ -180,7 +204,30 @@ function countPhysicalCard(roomId, id) {
       const row = JSON.parse(value);
       return [...JSON.parse(row.hand || "[]"), ...JSON.parse(row.judgement || "[]"), ...Object.values(JSON.parse(row.equipment || "{}"))];
     });
-  return [...room, ...players].filter((candidate) => candidate?.id === id).length;
+  const pendingJson = query(`SELECT pending_json FROM rooms WHERE id=${quote(roomId)}`);
+  const pending = pendingJson ? JSON.parse(pendingJson) : null;
+  const pendingCards = new Map();
+  const visitPending = (value) => {
+    if (!value || typeof value !== "object") return;
+    if (Array.isArray(value)) {
+      for (const item of value) visitPending(item);
+      return;
+    }
+    for (const field of ["heldCards", "revealed", "cards"]) {
+      if (Array.isArray(value[field])) {
+        for (const candidate of value[field]) {
+          if (candidate && typeof candidate.id === "string" && typeof candidate.kind === "string") {
+            pendingCards.set(candidate.id, candidate);
+          }
+        }
+      }
+    }
+    for (const [field, child] of Object.entries(value)) {
+      if (!["heldCards", "revealed", "cards"].includes(field)) visitPending(child);
+    }
+  };
+  visitPending(pending);
+  return [...room, ...players].filter((candidate) => candidate?.id === id).length + Number(pendingCards.has(id));
 }
 
 function canonicalRuntimeSnapshot(room) {
@@ -238,15 +285,15 @@ async function assertDurableSuccessor(room, label) {
       + quote(room.roomId) + " AND status IN ('pending','claimed')") }));
 }
 
-test("HY03 the mixed Bot offer pool includes only the existing safe Heroes plus Huang Yueying", () => {
+test("LX04 the mixed Bot offer pool preserves prior safe Heroes and adds only Lu Xun", () => {
   const routeSource = readFileSync(new URL("../../app/api/rooms/route.ts", import.meta.url), "utf8");
   const pool = routeSource.match(/const BOT_DEMO_SAFE_GENERAL_IDS = new Set\(\[([\s\S]*?)\]\);/);
   assert.ok(pool, "the server-owned mixed Bot safe offer pool remains explicit");
   const actual = [...pool[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
   const expected = ["xiahou-dun", "guo-jia", "guan-yu", "zhang-fei", "zhao-yun", "ma-chao", "gan-ning",
-    "huang-gai", "sun-shangxiang", "hua-tuo", "lü-bu", "huaxiong", "gongsun-zan", "pan-feng", "huang-yueying"];
+    "huang-gai", "sun-shangxiang", "hua-tuo", "lü-bu", "huaxiong", "gongsun-zan", "pan-feng", "huang-yueying", "lu-xun"];
   assert.equal(actual.length, new Set(actual).size, "the safe pool contains no duplicate offers");
-  assert.deepEqual([...actual].sort(), [...expected].sort(), "all prior safe Heroes remain and Huang Yueying is the only addition");
+  assert.deepEqual([...actual].sort(), [...expected].sort(), "all 15 prior safe Heroes remain and Lu Xun is the only addition");
   assert.match(routeSource, /botDemoSafeGenerals\.slice\(botDemoGeneralCursor, botDemoGeneralCursor \+ count\)/,
     "Bot offers are allocated from disjoint slices of the safe pool");
   assert.match(routeSource, /botDemoGeneralCursor \+= count;/, "each reserved offer advances the shared allocation cursor");
@@ -255,6 +302,316 @@ test("HY03 the mixed Bot offer pool includes only the existing safe Heroes plus 
     "human candidate generation excludes the Bot-reserved offer IDs");
   assert.deepEqual(HOSTED_BOT_SMOKE_FIRST_HEROES, ["gongsun-zan", "zhao-yun", "zhang-fei", "xiahou-dun"],
     "the deterministic D83 Hosted roster remains unchanged");
+});
+
+test("LX01 genuine Bots cannot use Steal or Overindulgence against Lu Xun", { timeout: 20_000 }, async () => {
+  await pauseQueue();
+  for (const kind of ["Steal", "Overindulgence"]) {
+    const blockedCard = card(kind, `lx01-blocked-${kind.toLowerCase()}`);
+    const luCard = card("Peach", `lx01-lu-hand-${kind.toLowerCase()}`);
+    const room = await createRuntimeFixture({ players: [
+      { name: "Lord Bot", role: "Lord", hero: "cao-cao", hand: [blockedCard] },
+      { name: "Lu Xun Rebel Bot", role: "Rebel", hero: "lu-xun", hand: [luCard] },
+      { name: "Eliminated Loyalist", role: "Loyalist", hero: "simayi", hp: 0, alive: false, hand: [] },
+      { name: "Eliminated Renegade", role: "Renegade", hero: "xiahou-dun", hp: 0, alive: false, hand: [] },
+    ] });
+    const actorId = room.botIds[0];
+    const luId = room.botIds[1];
+    const ticket = await capturedTicket(room);
+    const decision = await runCapturedTicket(room, ticket);
+    assert.equal(decision.result.kind, "committed_or_stale", JSON.stringify(decision));
+    assert.equal(playerCards(room.roomId, actorId, "hand_json").some(({ id }) => id === blockedCard.id), true,
+      `the canonical Bot decision must retain a Modesty-blocked ${kind}`);
+    assert.equal(playerCards(room.roomId, luId, "hand_json").some(({ id }) => id === luCard.id), true,
+      `Lu Xun's private card remains untouched by ${kind}`);
+    assert.equal(playerCards(room.roomId, luId, "judgement_json").some(({ id }) => id === blockedCard.id), false,
+      `Modesty prevents ${kind} from opening an illegal placement`);
+    assert.notEqual(pendingState(room)?.kind, "target_card", `${kind} cannot open an illegal target-card continuation`);
+    assert.equal(countPhysicalCard(room.roomId, blockedCard.id), 1);
+    assert.equal(countPhysicalCard(room.roomId, luCard.id), 1);
+    const observer = await state(room.code, room.token);
+    assert.equal(observer.status, 200);
+    assert.equal(JSON.stringify(observer.data).includes(luCard.id), false, "a non-seated controller cannot read Lu Xun's hand identity");
+  }
+});
+
+test("LX01 genuine Bots select only an equivalent legal non-Lu Xun target", { timeout: 25_000 }, async () => {
+  await pauseQueue();
+  for (const kind of ["Steal", "Overindulgence"]) {
+    const actionCard = card(kind, `lx01-allowed-${kind.toLowerCase()}`);
+    const luCard = card("Peach", `lx01-allowed-lu-card-${kind.toLowerCase()}`);
+    const otherCard = card("Dodge", `lx01-allowed-other-card-${kind.toLowerCase()}`);
+    const room = await createRuntimeFixture({ players: [
+      { name: "Lord Bot", role: "Lord", hero: "cao-cao", hand: [actionCard] },
+      { name: "Lu Xun Rebel Bot", role: "Rebel", hero: "lu-xun", hand: [luCard] },
+      { name: "Eliminated Loyalist", role: "Loyalist", hero: "simayi", hp: 0, alive: false, hand: [] },
+      { name: "Renegade Bot", role: "Renegade", hero: "xiahou-dun", hand: [otherCard] },
+    ] });
+    const actorId = room.botIds[0];
+    const luId = room.botIds[1];
+    const otherId = room.botIds[3];
+    const initialTicket = await capturedTicket(room);
+    const initialDecision = await runCapturedTicket(room, initialTicket);
+    assert.equal(initialDecision.result.kind, "committed_or_stale", JSON.stringify(initialDecision));
+    assert.equal(playerCards(room.roomId, actorId, "hand_json").some(({ id }) => id === actionCard.id), false,
+      `${kind} should be selected against its canonical non-Lu Xun alternative: ${JSON.stringify({
+        actor: playerSnapshot(room.roomId, actorId), luXun: playerSnapshot(room.roomId, luId), other: playerSnapshot(room.roomId, otherId),
+        pending: pendingState(room), work: workRows(room.roomId), discard: roomCards(room.roomId, "discard_json"),
+      })}`);
+    const firstPending = pendingState(room);
+    const selectedTargetId = firstPending?.targetId
+      ?? firstPending?.continuation?.effect?.targetId
+      ?? firstPending?.continuation?.effect?.pending?.targetId
+      ?? null;
+    const selectedAllowedTarget = kind === "Steal"
+      ? playerCards(room.roomId, actorId, "hand_json").some(({ id }) => id === otherCard.id) || selectedTargetId === otherId
+      : playerCards(room.roomId, otherId, "judgement_json").some(({ id }) => id === actionCard.id) || selectedTargetId === otherId;
+    assert.equal(selectedAllowedTarget, true, `${kind} must select the legal Renegade target and never Lu Xun: ${JSON.stringify({
+      selectedTargetId, expectedOtherId: otherId, pending: firstPending, actor: playerSnapshot(room.roomId, actorId),
+      luXun: playerSnapshot(room.roomId, luId), other: playerSnapshot(room.roomId, otherId),
+    })}`);
+    assert.equal(playerCards(room.roomId, actorId, "hand_json").some(({ id }) => id === actionCard.id), false,
+      "the selected action crossed the canonical play handler");
+    assert.equal(playerCards(room.roomId, luId, "hand_json").some(({ id }) => id === luCard.id), true,
+      `${kind} must not select Lu Xun when another equivalent legal target exists`);
+    assert.equal(countPhysicalCard(room.roomId, actionCard.id), 1);
+    if (kind === "Overindulgence") {
+      assert.equal(playerCards(room.roomId, luId, "judgement_json").some(({ id }) => id === actionCard.id), false);
+    }
+    for (const physical of [actionCard, luCard, otherCard]) assert.equal(countPhysicalCard(room.roomId, physical.id), 1);
+    const publicState = await state(room.code, room.token);
+    assert.equal(JSON.stringify(publicState.data).includes(luCard.id), false, "target card identities remain private after canonical resolution");
+  }
+});
+
+test("LX01 Huang Yueying Wizardry cannot bypass Lu Xun Modesty", { timeout: 15_000 }, async () => {
+  const steal = card("Steal", "lx01-wizardry-steal");
+  const hiddenLuCard = card("Dodge", "lx01-wizardry-lu-card");
+  await pauseQueue();
+  const room = await createRuntimeFixture({ players: [
+    { name: "Huang Yueying Rebel Bot", role: "Rebel", hero: "huang-yueying", hand: [steal] },
+    { name: "Lu Xun Lord Bot", role: "Lord", hero: "lu-xun", hand: [hiddenLuCard] },
+    { name: "Eliminated Loyalist", role: "Loyalist", hero: "simayi", hp: 0, alive: false, hand: [] },
+    { name: "Eliminated Renegade", role: "Renegade", hero: "xiahou-dun", hp: 0, alive: false, hand: [] },
+  ] });
+  const ticket = await capturedTicket(room);
+  const decision = await runCapturedTicket(room, ticket);
+  assert.equal(decision.result.kind, "committed_or_stale", JSON.stringify(decision));
+  assert.equal(playerCards(room.roomId, room.botIds[0], "hand_json").some(({ id }) => id === steal.id), true);
+  assert.equal(playerCards(room.roomId, room.botIds[1], "hand_json").some(({ id }) => id === hiddenLuCard.id), true);
+  assert.notEqual(pendingState(room)?.kind, "target_card", "Wizardry does not create a Modesty-prohibited Steal continuation");
+  assert.equal(JSON.parse(query(`SELECT log_json FROM rooms WHERE id=${quote(room.roomId)}`)).some((entry) => entry.includes("Cultivation")), false,
+    "a blocked Steal never opens Huang Yueying's Stratagem-used trigger");
+  assert.equal(countPhysicalCard(room.roomId, steal.id), 1);
+  assert.equal(countPhysicalCard(room.roomId, hiddenLuCard.id), 1);
+});
+
+test("LX01 genuine Bots may Attack and Dismantle Lu Xun", { timeout: 25_000 }, async () => {
+  await pauseQueue();
+  const attack = card("Attack", "lx01-allowed-attack");
+  const attackRoom = await createRuntimeFixture({ players: [
+    { name: "Rebel Bot", role: "Rebel", hero: "guan-yu", hand: [attack] },
+    { name: "Lu Xun Lord Bot", role: "Lord", hero: "lu-xun", hand: [] },
+    { name: "Loyalist Bot", role: "Loyalist", hero: "simayi", hand: [] },
+    { name: "Renegade Bot", role: "Renegade", hero: "xiahou-dun", hand: [] },
+  ] });
+  const luHp = playerHp(attackRoom.roomId, attackRoom.botIds[1]);
+  await driveCapturedUntil(attackRoom, () => playerHp(attackRoom.roomId, attackRoom.botIds[1]) < luHp,
+    "LX01 canonical Attack against Lu Xun");
+  assert.equal(countPhysicalCard(attackRoom.roomId, attack.id), 1);
+
+  const dismantle = card("Dismantle", "lx01-allowed-dismantle");
+  const targetCards = [card("Peach", "lx01-dismantle-peach"), card("Dodge", "lx01-dismantle-dodge")];
+  const dismantleRoom = await createRuntimeFixture({ players: [
+    { name: "Rebel Bot", role: "Rebel", hero: "guan-yu", hand: [dismantle] },
+    { name: "Lu Xun Lord Bot", role: "Lord", hero: "lu-xun", hand: targetCards },
+    { name: "Loyalist Bot", role: "Loyalist", hero: "simayi", hand: [] },
+    { name: "Renegade Bot", role: "Renegade", hero: "xiahou-dun", hand: [] },
+  ] });
+  const luId = dismantleRoom.botIds[1];
+  await driveCapturedUntil(dismantleRoom, () => playerCards(dismantleRoom.roomId, luId, "hand_json").length === 1
+    && roomCards(dismantleRoom.roomId, "discard_json").some(({ id }) => id === dismantle.id),
+  "LX01 canonical Dismantle against Lu Xun");
+  assert.equal(playerCards(dismantleRoom.roomId, luId, "hand_json").filter(({ id }) => targetCards.some((cardValue) => cardValue.id === id)).length, 1);
+  for (const physical of [dismantle, ...targetCards]) assert.equal(countPhysicalCard(dismantleRoom.roomId, physical.id), 1);
+});
+
+test("LX02 genuine Bot Dodge opens Lu Xun's private Second Wind and safely resumes Attack", { timeout: 20_000 }, async () => {
+  const attack = card("Attack", "lx02-attack");
+  const dodge = card("Dodge", "lx02-last-dodge", "♥");
+  const knownDraw = card("Peach", "lx02-known-private-draw", "♦");
+  const filler = card("Dodge", "lx02-filler", "♠");
+  await pauseQueue();
+  const room = await createRuntimeFixture({ players: [
+    { name: "Rebel Attacker Bot", role: "Rebel", hero: "sun-quan", hand: [attack] },
+    { name: "Lu Xun Lord Bot", role: "Lord", hero: "lu-xun", hand: [dodge] },
+    { name: "Loyalist Bot", role: "Loyalist", hero: "simayi", hand: [] },
+    { name: "Renegade Bot", role: "Renegade", hero: "xiahou-dun", hand: [] },
+  ], deck: [knownDraw, filler], runtimeTest: { testDeliveryBudget: 16 } });
+  const attackerId = room.botIds[0];
+  const luId = room.botIds[1];
+  const initialHp = playerHp(room.roomId, luId);
+  const attackTicket = await capturedTicket(room);
+  const attackResult = await runCapturedTicket(room, attackTicket);
+  assert.equal(attackResult.result.kind, "committed_or_stale", JSON.stringify(attackResult));
+  const attackResponse = pendingState(room);
+  assert.equal(attackResponse?.kind, "response");
+  assert.equal(attackResponse?.actorId, luId);
+  assert.equal(attackResponse?.continuation?.kind, "attack");
+  const beforeDodgeView = await state(room.code, room.token);
+  assert.equal(JSON.stringify(beforeDodgeView.data).includes(dodge.id), false, "a non-seated view cannot inspect Lu Xun's unplayed Dodge");
+  assert.equal(JSON.stringify(beforeDodgeView.data).includes(knownDraw.id), false, "the top deck card remains private");
+
+  const responseTicket = await capturedTicket(room, attackTicket.generation);
+  assert.equal(pendingBotId(room), luId, "the actual response Work is owned by Lu Xun, not the attacker");
+  const responseResult = await runCapturedTicket(room, responseTicket);
+  assert.equal(responseResult.result.kind, "committed_or_stale", JSON.stringify(responseResult));
+  const handLoss = pendingState(room);
+  assert.equal(handLoss?.kind, "trigger");
+  assert.equal(handLoss?.event, "hand_lost");
+  assert.equal(handLoss?.actorId, luId, "the hand-loss trigger belongs to the player who spent Dodge");
+  assert.equal(handLoss?.continuation?.kind, "hand_loss_event");
+  assert.equal(handLoss?.continuation?.playerId, luId, "the trigger continuation identifies Lu Xun, not the attacker or observer");
+  assert.deepEqual(handLoss.continuation.lostCards.map(({ id }) => id), [dodge.id]);
+
+  const controllerView = await state(room.code, room.token);
+  const unapprovedViewerView = await state(room.code, room.token, false, attackerId);
+  assert.equal(controllerView.status, 200);
+  assert.deepEqual(controllerView.data.currentAction?.triggerOptions ?? [], [], "non-actor projections do not expose Second Wind providers");
+  assert.equal(JSON.stringify(controllerView.data).includes(knownDraw.id), false, "the known draw remains private before resolution");
+  assert.equal(unapprovedViewerView.status, 403, "a testViewerId cannot impersonate a Bot seat");
+  assert.equal(JSON.stringify(unapprovedViewerView.data).includes(knownDraw.id), false);
+
+  const consumedBeforeTrigger = Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status='consumed'`));
+  const triggerTicket = await capturedTicket(room, responseTicket.generation);
+  assert.equal(pendingBotId(room), luId, "the trigger decision receives its own durable Work revision for Lu Xun");
+  const triggerResult = await runCapturedTicket(room, triggerTicket);
+  assert.equal(triggerResult.result.kind, "committed_or_stale", JSON.stringify(triggerResult));
+  const consumedAfterTrigger = Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status='consumed'`));
+  assert.equal(consumedAfterTrigger, consumedBeforeTrigger + 1, "exactly one new Work revision resolves Second Wind");
+  assert.deepEqual(playerCards(room.roomId, luId, "hand_json").map(({ id }) => id), [knownDraw.id]);
+  assert.equal(playerHp(room.roomId, luId), initialHp, "the canonical Dodge prevents extra Attack damage");
+  assert.equal(query(`SELECT phase FROM rooms WHERE id=${quote(room.roomId)}`), "play-struck",
+    "the original turn resumes in the legal post-Attack phase after its one Attack was used");
+  assert.equal(query(`SELECT turn_seat FROM rooms WHERE id=${quote(room.roomId)}`), "0", "the interrupted Attack resumes the original turn owner");
+  assert.equal(pendingState(room), null, "the Attack response and optional continuation settle exactly once");
+  assert.equal(roomCards(room.roomId, "discard_json").filter(({ id }) => id === attack.id).length, 1);
+  assert.equal(roomCards(room.roomId, "discard_json").filter(({ id }) => id === dodge.id).length, 1);
+  for (const physical of [attack, dodge, knownDraw, filler]) assert.equal(countPhysicalCard(room.roomId, physical.id), 1);
+  const log = JSON.parse(query(`SELECT log_json FROM rooms WHERE id=${quote(room.roomId)}`));
+  assert.equal(log.filter((entry) => entry.includes("blocks the Attack")).length, 1, "the original combat settles once");
+  const settled = canonicalRuntimeSnapshot(room);
+  await replayCapturedTicketWithoutMutation(room, responseTicket, "LX02 Dodge response", settled);
+  await replayCapturedTicketWithoutMutation(room, triggerTicket, "LX02 Second Wind", settled);
+  await assertDurableSuccessor(room, "LX02 resumed Attack turn");
+});
+
+test("LX02 Lu Xun with two cards does not trigger Second Wind after Dodge", { timeout: 15_000 }, async () => {
+  const attack = card("Attack", "lx02-two-card-attack");
+  const dodge = card("Dodge", "lx02-two-card-dodge", "♥");
+  const remaining = card("Peach", "lx02-two-card-remaining", "♦");
+  const knownDraw = card("Dodge", "lx02-two-card-unchanged-top", "♠");
+  await pauseQueue();
+  const room = await createRuntimeFixture({ players: [
+    { name: "Rebel Attacker Bot", role: "Rebel", hero: "sun-quan", hand: [attack] },
+    { name: "Lu Xun Lord Bot", role: "Lord", hero: "lu-xun", hand: [dodge, remaining] },
+    { name: "Loyalist Bot", role: "Loyalist", hero: "simayi", hand: [] },
+    { name: "Renegade Bot", role: "Renegade", hero: "xiahou-dun", hand: [] },
+  ], deck: [knownDraw], runtimeTest: { testDeliveryBudget: 12 } });
+  const luId = room.botIds[1];
+  const attackTicket = await capturedTicket(room);
+  await runCapturedTicket(room, attackTicket);
+  const responseTicket = await capturedTicket(room, attackTicket.generation);
+  assert.equal(pendingBotId(room), luId);
+  await runCapturedTicket(room, responseTicket);
+  assert.notEqual(pendingState(room)?.kind, "trigger", "retaining one card prevents a hand_lost trigger");
+  assert.deepEqual(playerCards(room.roomId, luId, "hand_json").map(({ id }) => id), [remaining.id]);
+  assert.equal(query(`SELECT instr(deck_json, ${quote(knownDraw.id)}) > 0 FROM rooms WHERE id=${quote(room.roomId)}`), "1",
+    "Second Wind does not consume the next private draw while a card remains in hand");
+  assert.equal(JSON.parse(query(`SELECT log_json FROM rooms WHERE id=${quote(room.roomId)}`)).some((entry) => entry.includes("Second Wind")), false);
+  assert.equal(countPhysicalCard(room.roomId, attack.id), 1);
+  assert.equal(countPhysicalCard(room.roomId, dodge.id), 1);
+  assert.equal(countPhysicalCard(room.roomId, remaining.id), 1);
+  assert.equal(countPhysicalCard(room.roomId, knownDraw.id), 1);
+  await assertDurableSuccessor(room, "LX02 two-card response");
+});
+
+test("LX03 Bot Dismantle passes a legal Negation, opens Second Wind for Lu Xun and resumes", { timeout: 20_000 }, async () => {
+  const dismantle = card("Dismantle", "lx03-last-card-dismantle");
+  const removed = card("Peach", "lx03-last-lu-card", "♦");
+  const negation = card("Negation", "lx03-legal-negation", "♣");
+  const knownDraw = card("Dodge", "lx03-known-private-draw", "♥");
+  const filler = card("Peach", "lx03-filler", "♠");
+  await pauseQueue();
+  const room = await createRuntimeFixture({ players: [
+    { name: "Rebel Dismantle Bot", role: "Rebel", hero: "guan-yu", hand: [dismantle] },
+    { name: "Lu Xun Lord Bot", role: "Lord", hero: "lu-xun", hand: [removed] },
+    { name: "Loyalist Negation Bot", role: "Loyalist", hero: "simayi", hand: [negation] },
+    { name: "Renegade Bot", role: "Renegade", hero: "xiahou-dun", hand: [] },
+  ], deck: [knownDraw, filler], runtimeTest: { testDeliveryBudget: 20 } });
+  const sourceId = room.botIds[0];
+  const luId = room.botIds[1];
+  const negationBotId = room.botIds[2];
+  const negationBot = playerSnapshot(room.roomId, negationBotId);
+  assert.equal(canRespondWithNegation({ hand: negationBot.hand, equipment: Object.values(negationBot.equipment),
+    hero: negationBot.hero, role: negationBot.role, playerId: negationBotId },
+  { kind: "negate", sourceId, targetId: luId }), true, "the eligible Bot's physical Negation is genuinely offered by canonical rules");
+
+  const toTrigger = await driveCapturedUntil(room, () => pendingState(room)?.kind === "trigger"
+    && pendingState(room)?.event === "hand_lost", "LX03 last-card Dismantle through Negation/pass", 12);
+  assert.ok(toTrigger.some(({ pending, botId }) => pending?.kind === "negation_window" && botId === negationBotId),
+  `the genuine Negation-capable Bot owns and passes its canonical response decision: ${JSON.stringify(toTrigger.map(({ pending, botId, ticket }) => ({
+    kind: pending?.kind ?? null, actorId: pending?.actorId ?? null, continuation: pending?.continuation?.kind ?? null, botId,
+    generation: ticket.generation,
+  })))}`);
+  const handLoss = pendingState(room);
+  assert.equal(handLoss.actorId, luId, "Dismantle's hand_lost event belongs to Lu Xun");
+  assert.equal(handLoss.continuation.playerId, luId);
+  assert.deepEqual(handLoss.continuation.lostCards.map(({ id }) => id), [removed.id]);
+  assert.equal(playerCards(room.roomId, negationBotId, "hand_json").some(({ id }) => id === negation.id), true,
+    "passing the optional Negation does not consume it");
+  assert.equal(playerCards(room.roomId, luId, "hand_json").length, 0);
+  assert.equal(countPhysicalCard(room.roomId, removed.id), 1);
+
+  const triggerTicket = await capturedTicket(room, toTrigger.at(-1)?.ticket.generation ?? 0);
+  assert.equal(pendingBotId(room), luId);
+  const triggerResult = await runCapturedTicket(room, triggerTicket);
+  assert.equal(triggerResult.result.kind, "committed_or_stale", JSON.stringify(triggerResult));
+  assert.deepEqual(playerCards(room.roomId, luId, "hand_json").map(({ id }) => id), [knownDraw.id]);
+  assert.equal(roomCards(room.roomId, "discard_json").filter(({ id }) => id === removed.id).length, 1);
+  assert.equal(roomCards(room.roomId, "discard_json").filter(({ id }) => id === dismantle.id).length, 1);
+  assert.equal(query(`SELECT phase FROM rooms WHERE id=${quote(room.roomId)}`), "play");
+  assert.equal(query(`SELECT turn_seat FROM rooms WHERE id=${quote(room.roomId)}`), "0");
+  assert.equal(pendingState(room), null, "the original Dismantle turn continuation resumes after Second Wind");
+  for (const physical of [dismantle, removed, negation, knownDraw, filler]) assert.equal(countPhysicalCard(room.roomId, physical.id), 1);
+  const targetCardTicket = toTrigger.find(({ pending }) => pending?.kind === "target_card")?.ticket;
+  assert.ok(targetCardTicket, "the canonical opaque target_card choice was delivered through Queue");
+  const settled = canonicalRuntimeSnapshot(room);
+  await replayCapturedTicketWithoutMutation(room, targetCardTicket, "LX03 target_card", settled);
+  await replayCapturedTicketWithoutMutation(room, triggerTicket, "LX03 Second Wind", settled);
+  await assertDurableSuccessor(room, "LX03 resumed Dismantle turn");
+});
+
+test("LX03 Dismantle from an empty Lu Xun hand does not invent a hand-loss trigger", { timeout: 15_000 }, async () => {
+  const dismantle = card("Dismantle", "lx03-empty-hand-dismantle");
+  const equipment = card("ZhugeCrossbow", "lx03-empty-hand-equipment", "♣");
+  await pauseQueue();
+  const room = await createRuntimeFixture({ players: [
+    { name: "Rebel Dismantle Bot", role: "Rebel", hero: "guan-yu", hand: [dismantle] },
+    { name: "Lu Xun Lord Bot", role: "Lord", hero: "lu-xun", hand: [], equipment: { weapon: equipment } },
+    { name: "Loyalist Bot", role: "Loyalist", hero: "simayi", hand: [] },
+    { name: "Renegade Bot", role: "Renegade", hero: "xiahou-dun", hand: [] },
+  ] });
+  const luId = room.botIds[1];
+  const executed = await driveCapturedUntil(room, () => !playerCards(room.roomId, luId, "equipment_json").weapon
+    && roomCards(room.roomId, "discard_json").some(({ id }) => id === equipment.id)
+    && pendingState(room) === null, "LX03 empty-hand Dismantle", 10);
+  assert.equal(executed.some(({ pending }) => pending?.kind === "trigger" && pending.event === "hand_lost"), false,
+    "an initially empty hand cannot synthesize a hand-loss event");
+  assert.equal(JSON.parse(query(`SELECT log_json FROM rooms WHERE id=${quote(room.roomId)}`)).some((entry) => entry.includes("Second Wind")), false);
+  assert.equal(playerCards(room.roomId, luId, "hand_json").length, 0);
+  for (const physical of [dismantle, equipment]) assert.equal(countPhysicalCard(room.roomId, physical.id), 1);
+  await assertDurableSuccessor(room, "LX03 empty-hand continuation");
 });
 
 test("HY01 a genuine Huang Yueying Bot resolves DrawTwo and Cultivation once through durable Queue tickets", { timeout: 20_000 }, async () => {

@@ -29,7 +29,7 @@ const ROLES = ["Lord", "Loyalist", "Rebel", "Renegade"];
 const HEROES = ["cao-cao", "liu-bei", "sun-quan", "xiahou-dun"];
 const SAFE_DEMO_HERO_IDS = new Set([
   "cao-cao", "liu-bei", "sun-quan", "xiahou-dun", "guo-jia", "guan-yu", "zhang-fei", "zhao-yun", "ma-chao",
-  "gan-ning", "huang-gai", "sun-shangxiang", "hua-tuo", "lü-bu", "huaxiong", "gongsun-zan", "pan-feng", "huang-yueying",
+  "gan-ning", "huang-gai", "sun-shangxiang", "hua-tuo", "lü-bu", "huaxiong", "gongsun-zan", "pan-feng", "huang-yueying", "lu-xun",
 ]);
 
 function percentile(values, p) {
