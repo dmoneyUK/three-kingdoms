@@ -82,6 +82,7 @@ import { useBattlefieldChoicePlacement } from "../../battlefield-choice-stage";
 import { CardDetailsPreview } from "../../card-details-preview";
 import { publicCardActionKey, publicCardJourneyOwnershipIdentity, publicCardMotionForCommittedCard, type PublicCardDisplayAction } from "../../public-card-display";
 import { PublicStageView } from "./public-stage-view";
+import { projectPublicDrawJourney, samePublicDrawJourneyIdentity, type PublicDrawJourney, type PublicDrawTimelineMetadata } from "../../presentation/projection/public-draw-journey";
 import { PublicJudgementCardTransition, PublicJudgementOriginalReveal } from "./zones/judgement-transition-view";
 import { PublicDiscardCardTransition } from "./zones/discard-transition-view";
 import { PublicHandRevealCardTransition } from "./zones/hand-reveal-transition-view";
@@ -133,6 +134,86 @@ type EffectNoticeState = EffectNoticeQueueEntry;
 
 type LocalTargetPreviewPresentation = { id: string; name: string; hero: Hero | null; hp: number | null; maxHp: number | null };
 type LocalTargetPreviewSubmission = { targetId: string; presentationKey: string; actionRevision: string; currentActionKey: string };
+
+function narrowPublicDrawIdentity(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const identity = value as Record<string, unknown>;
+  return {
+    interactionId: identity.interactionId,
+    rootFrameId: identity.rootFrameId,
+    checkpointId: identity.checkpointId,
+    presentationRevision: identity.presentationRevision,
+  };
+}
+
+function narrowPublicDrawChanges(value: unknown) {
+  if (!Array.isArray(value)) return undefined;
+  return value.map((change) => {
+    if (!change || typeof change !== "object" || Array.isArray(change)) return change;
+    const item = change as Record<string, unknown>;
+    switch (item.kind) {
+      case "CARD_DRAWN": return { kind: item.kind, playerId: item.playerId, amount: item.amount, fromZone: item.fromZone, toZone: item.toZone };
+      case "CARD_GAINED": return { kind: item.kind, playerId: item.playerId, amount: item.amount, fromZone: item.fromZone, toZone: item.toZone };
+      case "CARD_TRANSFERRED": return { kind: item.kind, fromPlayerId: item.fromPlayerId, toPlayerId: item.toPlayerId, amount: item.amount, fromZone: item.fromZone, toZone: item.toZone };
+      case "CARD_DISCARDED": return { kind: item.kind, playerId: item.playerId, amount: item.amount, fromZone: item.fromZone, toZone: item.toZone };
+      case "CARD_EQUIPPED": return { kind: item.kind, playerId: item.playerId, amount: item.amount, fromZone: item.fromZone, toZone: item.toZone };
+      case "CARD_UNEQUIPPED": return { kind: item.kind, playerId: item.playerId, amount: item.amount, fromZone: item.fromZone, toZone: item.toZone };
+      case "HP_COST_LOST":
+      case "HP_LOST_TO_EFFECT":
+      case "DAMAGE_APPLIED":
+      case "HP_RECOVERED": return { kind: item.kind, playerId: item.playerId, amount: item.amount };
+      default: return { kind: item.kind };
+    }
+  });
+}
+
+function narrowPublicDrawOutcome(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const outcome = value as Record<string, unknown>;
+  const source = outcome.source && typeof outcome.source === "object" && !Array.isArray(outcome.source)
+    ? outcome.source as Record<string, unknown> : null;
+  return {
+    ...(outcome.semantics !== undefined ? { semantics: outcome.semantics } : {}),
+    ...(outcome.visibility !== undefined ? { visibility: outcome.visibility } : {}),
+    ...(outcome.eventId !== undefined ? { eventId: outcome.eventId } : {}),
+    ...(outcome.identity !== undefined ? { identity: narrowPublicDrawIdentity(outcome.identity) } : {}),
+    ...(outcome.order !== undefined ? { order: outcome.order } : {}),
+    ...(outcome.rootEventId !== undefined ? { rootEventId: outcome.rootEventId } : {}),
+    ...(outcome.frameId !== undefined ? { frameId: outcome.frameId } : {}),
+    ...(outcome.parentFrameId !== undefined ? { parentFrameId: outcome.parentFrameId } : {}),
+    ...(outcome.category !== undefined ? { category: outcome.category } : {}),
+    ...(outcome.actorId !== undefined ? { actorId: outcome.actorId } : {}),
+    ...(outcome.affectedPlayerIds !== undefined ? { affectedPlayerIds: outcome.affectedPlayerIds } : {}),
+    ...(source ? { source: { kind: source.kind, label: source.label, cardKind: source.cardKind } } : {}),
+    ...(outcome.changes !== undefined ? { changes: narrowPublicDrawChanges(outcome.changes) } : {}),
+  };
+}
+
+function narrowPublicDrawFact(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const fact = value as Record<string, unknown>;
+  const effect = fact.effect && typeof fact.effect === "object" && !Array.isArray(fact.effect)
+    ? fact.effect as Record<string, unknown> : null;
+  return {
+    ...(fact.semantics !== undefined ? { semantics: fact.semantics } : {}),
+    ...(fact.visibility !== undefined ? { visibility: fact.visibility } : {}),
+    ...(fact.identity !== undefined ? { identity: narrowPublicDrawIdentity(fact.identity) } : {}),
+    ...(fact.eventId !== undefined ? { eventId: fact.eventId } : {}),
+    ...(fact.resolutionId !== undefined ? { resolutionId: fact.resolutionId } : {}),
+    ...(fact.order !== undefined ? { order: fact.order } : {}),
+    ...(fact.interactionId !== undefined ? { interactionId: fact.interactionId } : {}),
+    ...(fact.frameId !== undefined ? { frameId: fact.frameId } : {}),
+    ...(fact.parentFrameId !== undefined ? { parentFrameId: fact.parentFrameId } : {}),
+    ...(fact.rootEventId !== undefined ? { rootEventId: fact.rootEventId } : {}),
+    ...(fact.category !== undefined ? { category: fact.category } : {}),
+    ...(fact.actorId !== undefined ? { actorId: fact.actorId } : {}),
+    ...(fact.affectedPlayerIds !== undefined ? { affectedPlayerIds: fact.affectedPlayerIds } : {}),
+    ...(fact.label !== undefined ? { label: fact.label } : {}),
+    ...(effect ? { effect: { kind: effect.kind, label: effect.label } } : {}),
+    ...(fact.committedOutcome !== undefined ? { committedOutcome: narrowPublicDrawOutcome(fact.committedOutcome) } : {}),
+    ...(fact.committedIdentity !== undefined ? { committedIdentity: narrowPublicDrawIdentity(fact.committedIdentity) } : {}),
+  };
+}
 type RoomSessionDecision = Pick<Room, "code" | "meId" | "status" | "phase" | "turnSeat" | "actionRevision" | "isMyTurn" | "isMyAction" | "currentAction">;
 
 function selectRoomSessionDecision(room: Room | null): RoomSessionDecision | null {
@@ -585,6 +666,37 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   [privateDrawArrivals, privateDrawPresentation.playerId, privateStealViewerSwitchPending, room.meId]);
   const { eventQueue, setEventQueue, activeEvent, setActiveEvent } = usePublicEventQueueState();
   const seenEvents = useRef(new Set((room.timeline ?? []).map((event) => event.id)));
+  const [publicDrawJourneyCandidate, setPublicDrawJourneyCandidate] = useState<PublicDrawJourney | null>(null);
+  const activePublicDrawJourneyKey = useRef("");
+  const clearPublicDrawJourney = useCallback((expected: PublicDrawJourney) => {
+    setPublicDrawJourneyCandidate((current) => samePublicDrawJourneyIdentity(current, expected) ? null : current);
+  }, []);
+  useEffect(() => {
+    if (!publicDrawJourneyCandidate) {
+      activePublicDrawJourneyKey.current = "";
+      return;
+    }
+    const candidate = publicDrawJourneyCandidate;
+    const key = JSON.stringify([candidate.scope.roomCode, candidate.scope.viewerId,
+      candidate.scope.sessionEpoch, candidate.scope.turnEpoch, candidate.eventId, candidate.rootEventId,
+      candidate.recipientId, candidate.order, candidate.amount, candidate.kind]);
+    const currentTurnEpoch = room.publicPresentationTurn?.epoch;
+    if (candidate.scope.roomCode !== room.code || candidate.scope.viewerId !== room.meId
+      || candidate.scope.sessionEpoch !== sessionEpoch || candidate.scope.turnEpoch !== currentTurnEpoch) {
+      activePublicDrawJourneyKey.current = "";
+      clearPublicDrawJourney(candidate);
+      return;
+    }
+    if (activeEvent?.id === candidate.eventId) {
+      activePublicDrawJourneyKey.current = key;
+      return;
+    }
+    if (activePublicDrawJourneyKey.current === key || !eventQueue.some((event) => event.id === candidate.eventId)) {
+      activePublicDrawJourneyKey.current = "";
+      clearPublicDrawJourney(candidate);
+    }
+  }, [activeEvent?.id, clearPublicDrawJourney, eventQueue, publicDrawJourneyCandidate,
+    room.code, room.meId, room.publicPresentationTurn?.epoch, sessionEpoch]);
   const { queuedPublicH4Facts, setQueuedPublicH4Facts } = useQueuedPublicH4FactsState();
   const queuedPublicH4RoomCode = useRef(room.code);
   const effectNoticeScope = useRef(JSON.stringify([room.code, room.meId]));
@@ -2321,13 +2433,76 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       setProcessedTimelineKey(timelineKey);
       setEffectNotices([]);
     }
+    const currentPublicEventFacts = room.presentationSnapshot?.publicEventFacts ?? [];
+    const retainedPublicEventFacts = room.presentationSnapshot?.retainedPublicEventFacts ?? [];
     const projectedPublicH4Facts = uniquePublicH4Facts([
-      ...(room.presentationSnapshot?.publicEventFacts ?? []),
-      ...(room.presentationSnapshot?.retainedPublicEventFacts ?? []),
+      ...currentPublicEventFacts,
+      ...retainedPublicEventFacts,
     ].filter((fact) => fact.rootEventId && isPublicInteractionOutcomeFact(fact)));
     const projectedPublicH4FactsById = new Map(projectedPublicH4Facts.map((fact) => [fact.eventId, fact]));
     const fresh = (room.timeline ?? []).filter((event) => !seenEvents.current.has(event.id));
     fresh.forEach((event) => seenEvents.current.add(event.id));
+    const freshPublicEvents = fresh.filter((event) => event.presentation !== false && !("privateToPlayerId" in event && event.privateToPlayerId));
+    const freshPublicEventIds = new Set(freshPublicEvents.map((event) => event.id));
+    const drawRootFactIds = new Set(freshPublicEvents.flatMap((event) => {
+      const rootEventId = event.type === "message" ? event.publicFact?.rootEventId : undefined;
+      return typeof rootEventId === "string" ? [rootEventId] : [];
+    }));
+    const drawFactIds = new Set([...freshPublicEventIds, ...drawRootFactIds]);
+    const drawJourneyFacts = (facts: readonly unknown[]) => facts.flatMap((fact) => {
+      const narrow = narrowPublicDrawFact(fact);
+      const eventId = narrow?.eventId;
+      return typeof eventId === "string" && drawFactIds.has(eventId) ? [narrow] : [];
+    });
+    const drawTimelineMetadata: PublicDrawTimelineMetadata[] = (room.timeline ?? []).flatMap((event) => {
+      if (event.presentation === false || ("privateToPlayerId" in event && event.privateToPlayerId)) return [];
+      const common = {
+        id: event.id,
+        type: event.type,
+        ...(typeof event.publicSequence === "number" ? { publicSequence: event.publicSequence } : {}),
+        ...(typeof event.resolutionId === "string" ? { resolutionId: event.resolutionId } : {}),
+        ...(event.presentation !== undefined ? { presentation: event.presentation } : {}),
+        ...(event.type === "message" && event.initialDeal === true ? { initialDeal: true } : {}),
+        ...(event.actorId !== undefined ? { actorId: event.actorId } : {}),
+      };
+      if (event.type === "message") return [{
+        ...common,
+        ...(event.finalResult !== undefined ? { finalResult: event.finalResult } : {}),
+        ...(event.effectNotice !== undefined ? { effectNotice: event.effectNotice } : {}),
+        ...(event.publicFact ? { publicFact: narrowPublicDrawFact(event.publicFact) } : {}),
+      }];
+      const hasRawRootFact = Boolean(event.publicFact);
+      return [{
+        ...common,
+        action: event.action,
+        ...(event.type === "card" ? { cardKind: event.card.kind } : {}),
+        ...(hasRawRootFact ? { publicFactPresent: true } : {}),
+        ...(event.publicFact ? { publicFact: narrowPublicDrawFact(event.publicFact) } : {}),
+      }];
+    });
+    const drawTurnEpoch = room.publicPresentationTurn?.epoch;
+    const projectedDrawJourney = projectPublicDrawJourney({
+      scope: {
+        roomCode: room.code, viewerId: room.meId, sessionEpoch,
+        turnEpoch: Number.isSafeInteger(drawTurnEpoch) ? drawTurnEpoch! : -1,
+      },
+      currentFacts: drawJourneyFacts(currentPublicEventFacts),
+      retainedFacts: drawJourneyFacts(retainedPublicEventFacts),
+      timeline: drawTimelineMetadata,
+      freshEventIds: freshPublicEventIds,
+      publicOpponentIds: new Set(room.players.filter((player) => player.id !== room.meId).map((player) => player.id)),
+    });
+    const newestFreshPublicOrder = freshPublicEvents.reduce((latest, event) => {
+      const sequence = event.publicSequence;
+      return Number.isSafeInteger(sequence) ? Math.max(latest, sequence as number) : latest;
+    }, -1);
+    const hasUnorderedFreshPublicAction = freshPublicEvents.some((event) => !Number.isSafeInteger(event.publicSequence)
+      && (event.type !== "message" || Boolean(event.publicFact)));
+    setPublicDrawJourneyCandidate((current) => {
+      if (projectedDrawJourney && (!current || projectedDrawJourney.order >= current.order)) return projectedDrawJourney;
+      if (current && (newestFreshPublicOrder > current.order || hasUnorderedFreshPublicAction)) return null;
+      return current;
+    });
     fresh.forEach((event) => {
       if (event.type === "message" && event.finalResult === true && event.publicGroupSettlement?.semantics === "PROVEN") {
         pendingGroupSettlementEventIds.current.add(event.id);
@@ -2536,7 +2711,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       setSelfTargetWindowEvents,
     });
     setProcessedTimelineKey(timelineKey);
-  }, [room.timeline, timelineKey, room.code, room.meId, room.phase, room.turnSeat, room.status, room.players, room.actionRevision, room.presentationSnapshot?.diaoChanSkillNotices, room.presentationSnapshot?.publicCardEffects, room.presentationSnapshot?.publicEventFacts, room.presentationSnapshot?.retainedPublicEventFacts, room.presentationSnapshot?.publicJudgementPresentations, lustFramePresentationBlocked, optimisticPlay, activeEvent, activeGroupSettlement?.eventId, eventQueue, skillEffectSettlements, dismantleSettlements, stealSettlements, cardAcquisitionSettlements, attackHitSettlements, persistedRetiredAttackDodgeEvents, clientPresentation.rootAction?.rootEventId, clientPresentation.groupSettlements, clientPresentation.bumperHarvestSettlements, validatedJudgementTransitionSourceEventIds, latestDismantleSettlementPublicSequence]);
+  }, [room.timeline, timelineKey, room.code, room.meId, room.phase, room.turnSeat, room.status, room.players, room.actionRevision, sessionEpoch, room.publicPresentationTurn?.epoch, room.presentationSnapshot?.diaoChanSkillNotices, room.presentationSnapshot?.publicCardEffects, room.presentationSnapshot?.publicEventFacts, room.presentationSnapshot?.retainedPublicEventFacts, room.presentationSnapshot?.publicJudgementPresentations, lustFramePresentationBlocked, optimisticPlay, activeEvent, activeGroupSettlement?.eventId, eventQueue, skillEffectSettlements, dismantleSettlements, stealSettlements, cardAcquisitionSettlements, attackHitSettlements, persistedRetiredAttackDodgeEvents, clientPresentation.rootAction?.rootEventId, clientPresentation.groupSettlements, clientPresentation.bumperHarvestSettlements, validatedJudgementTransitionSourceEventIds, latestDismantleSettlementPublicSequence]);
   useEffectNoticeQueue({
     effectNotice,
     roomCode: room.code,
@@ -6344,6 +6519,48 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
             harvestPoolReadOnly: harvestReadOnlyDuringNegation,
             stableLowerCenter: targetCardActivityOwnsPac,
           } : null}
+        drawJourney={(() => {
+          const candidate = publicDrawJourneyCandidate;
+          if (!candidate || !activeEvent || activeEvent.type !== "message" || activeEvent.id !== candidate.eventId
+            || activeEvent.publicSequence !== candidate.order
+            || candidate.scope.roomCode !== room.code || candidate.scope.viewerId !== room.meId
+            || candidate.scope.sessionEpoch !== sessionEpoch
+            || candidate.scope.turnEpoch !== room.publicPresentationTurn?.epoch
+            || candidate.recipientId === room.meId
+            || !cursorPublicH4Fact || currentInteractionFact?.eventId !== candidate.eventId
+            || currentInteractionFact.rootEventId !== candidate.rootEventId
+            || currentInteractionFact.order !== candidate.order || currentInteractionFact.actorId !== candidate.recipientId
+            || currentInteractionFact.category !== "EFFECT_APPLIED"
+            || publicInteractionNarration?.eventId !== candidate.eventId
+            || publicInteractionNarration.rootEventId !== candidate.rootEventId
+            || publicInteractionNarration.publicSequence !== candidate.order
+            || publicInteractionNarration.interactionId !== currentInteractionFact.identity.interactionId
+            || publicH4Owner?.eventId !== candidate.eventId
+            || publicH4Owner.owner !== "PublicInteractionAnnouncementLayer"
+              && publicH4Owner.owner !== "PublicCardDisplay") return null;
+          const outcome = currentInteractionFact.committedOutcome;
+          const drawChanges = outcome?.changes ?? [];
+          const drawChange = drawChanges.length === 1 ? drawChanges[0] : null;
+          const sourceMatches = candidate.kind === "normal-draw"
+            ? currentInteractionFact.effect?.kind === "draw_phase" && outcome?.source.kind === "phase"
+              && outcome.source.label === "Draw Phase" && candidate.rootEventId === candidate.eventId
+            : currentInteractionFact.effect?.kind === "draw" && currentInteractionFact.effect.label === cardDefinition("DrawTwo").name
+              && outcome?.source.kind === "card" && outcome.source.label === cardDefinition("DrawTwo").name
+              && activeEvent.finalResult === true && candidate.rootEventId !== candidate.eventId;
+          if (!sourceMatches || drawChange?.kind !== "CARD_DRAWN" || drawChange.playerId !== candidate.recipientId
+            || drawChange.fromZone !== "DECK" || drawChange.toZone !== "HAND" || drawChange.amount !== candidate.amount
+            || currentInteractionFact.affectedPlayerIds.length !== 1
+            || currentInteractionFact.affectedPlayerIds[0] !== candidate.recipientId) return null;
+          const localActionKind = room.currentAction?.kind ?? "none";
+          const higherPriorityStage = localActionKind !== "turn" && localActionKind !== "none"
+            || Boolean(rescueDecisionReady || canRespond || triggerResponse || privateDistribution || privateDeckReorder
+              || privateDrawVisible || targetPreviewPresentation || opponentInspectionPresentation || expandedOpponentId
+              || visibleInfoCard || infoHero || room.pendingTargetCard || targetCardPickerInModal || targetCardChoiceMergeActive
+              || groupScopePreview.active || harvestPending || endTurnConfirmationIsCurrent
+              || activeJudgementRevealRoute || activeJudgementZoneTransition || activePublicDiscardTransition
+              || activePublicHandRevealTransition || activeEquipmentZoneTransition || pendingEquipmentArrivalCardIds.size);
+          return higherPriorityStage ? null : { candidate, onCancel: clearPublicDrawJourney };
+        })()}
       />
       </PublicStageLayoutProvider>
       {visibleInfoCard && <CardDetailsPreview card={visibleInfoCard} context={infoCardContext} onClose={closeCardDetails} returnFocusTo={cardInfoReturnFocusRef.current} />}

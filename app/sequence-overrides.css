@@ -4272,6 +4272,29 @@
   padding: 2px 8px;
 }
 
+/* D22.45: anonymous observer-only draw count, outside all interactive layers. */
+.game-shell .play-table > .public-draw-journey {
+  box-sizing: border-box;
+  align-items: stretch;
+  justify-content: center;
+  overflow: visible;
+  contain: layout style;
+  user-select: none;
+}
+
+.game-shell .public-draw-journey-back {
+  box-sizing: border-box;
+  flex: 0 0 26px;
+  width: 26px;
+  height: 39px;
+  border: 1px solid #d0b675;
+  border-radius: 4px;
+  background:
+    repeating-linear-gradient(135deg, transparent 0 4px, rgb(208 182 117 / 22%) 4px 5px),
+    linear-gradient(155deg, #26352e 0%, #111a17 48%, #25342d 100%);
+  box-shadow: 0 2px 5px rgb(0 0 0 / 55%), inset 0 0 0 2px rgb(10 14 12 / 82%);
+}
+
 .game-shell .play-table > .public-activity-chip[data-public-activity-compact="true"][data-public-activity-has-stage="true"] > strong {
   display: none;
 }

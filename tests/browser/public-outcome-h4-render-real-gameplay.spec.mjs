@@ -128,6 +128,201 @@ async function beginCaughtRenderCallsiteObservation(page, failures) {
 
 const card = (kind, id, suit = "♠", rank = "7") => ({ id, kind, suit, rank });
 
+async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
+  await page.addInitScript(({ privateCardIds: hiddenIds }) => {
+    const capture = { samples: [] };
+    Object.defineProperty(window, "__ux3PublicDrawJourneyCapture", { configurable: true, value: capture });
+    let wasMounted = false;
+    let mountCycle = 0;
+    let activeCycle = 0;
+    let lastEventId = null;
+    let lastRecipientId = null;
+    let frameId = 0;
+    let frames = 0;
+    const roundedRect = (node) => {
+      if (!(node instanceof HTMLElement)) return null;
+      const rect = node.getBoundingClientRect();
+      return [rect.left, rect.top, rect.right, rect.bottom].map((value) => Math.round(value * 10) / 10);
+    };
+    const read = () => {
+      const table = document.querySelector(".play-table");
+      const pending = table?.querySelector(".public-draw-journey[hidden][data-public-draw-journey-event-id]") ?? null;
+      if (pending) capture.samples.push({
+        eventId: pending.getAttribute("data-public-draw-journey-event-id"),
+        recipientId: pending.getAttribute("data-public-draw-journey-recipient-id"),
+        phase: "pending", mountCycle: mountCycle + 1,
+        visibilityState: document.visibilityState,
+        reducedMotion: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true,
+      });
+      const journey = table?.querySelector(".public-draw-journey[data-public-draw-journey-event-id]:not([hidden])") ?? null;
+      if (!journey) {
+        if (wasMounted) {
+          capture.samples.push({ eventId: lastEventId, recipientId: lastRecipientId, phase: "absent", nodeCount: 0, mountCycle: activeCycle });
+          wasMounted = false;
+          frames = 0;
+        }
+        return;
+      }
+      if (!wasMounted) {
+        wasMounted = true;
+        activeCycle = ++mountCycle;
+      }
+      lastEventId = journey.getAttribute("data-public-draw-journey-event-id");
+      lastRecipientId = journey.getAttribute("data-public-draw-journey-recipient-id");
+      const anchors = [...(table?.querySelectorAll("[data-player-anchor]") ?? [])]
+        .filter((node) => node.dataset.playerAnchor === lastRecipientId);
+      const portraits = anchors.length === 1 ? [...anchors[0].querySelectorAll(".opponent-hero-portrait")] : [];
+      const tableRect = table?.getBoundingClientRect();
+      const style = getComputedStyle(journey);
+      capture.samples.push({
+        eventId: lastEventId,
+        recipientId: lastRecipientId,
+        phase: journey.getAttribute("data-public-draw-journey-phase"),
+        mountCycle: activeCycle,
+        backCount: journey.querySelectorAll('[data-public-draw-back="true"]').length,
+        nodeCount: table?.querySelectorAll(`[data-public-draw-journey-event-id="${CSS.escape(lastEventId ?? "")}"]`).length ?? 0,
+        visible: journey.isConnected && journey.getClientRects().length > 0 && style.visibility !== "hidden"
+          && style.display !== "none" && Number(style.opacity) > 0,
+        ariaHidden: journey.getAttribute("aria-hidden") === "true",
+        containsPrivateCardId: hiddenIds.some((id) => journey.outerHTML.includes(id)),
+        hasPhysicalCardMarker: Boolean(journey.querySelector(
+          "[data-public-card-journey-card-id], [data-hand-card-id], [data-equipment-id], [data-physical-card-id]",
+        )),
+        rect: roundedRect(journey),
+        targetRect: portraits.length === 1 ? roundedRect(portraits[0]) : null,
+        h4Rect: roundedRect(table?.querySelector(`[data-public-h4-event-id="${CSS.escape(lastEventId ?? "")}"]`)),
+        anchorCount: anchors.length,
+        portraitCount: portraits.length,
+        tableScale: table && tableRect?.width && tableRect?.height
+          ? [tableRect.width / table.clientWidth, tableRect.height / table.clientHeight].map((value) => Math.round(value * 1000) / 1000)
+          : null,
+      });
+      if (capture.samples.length > 1600) capture.samples.splice(0, capture.samples.length - 1600);
+      if (!frameId && frames < 180) frameId = requestAnimationFrame(tick);
+    };
+    const tick = () => {
+      frameId = 0;
+      frames += 1;
+      read();
+      if (wasMounted && frames < 180 && !frameId) frameId = requestAnimationFrame(tick);
+    };
+    const observer = new MutationObserver(read);
+    const start = () => {
+      if (!document.documentElement) return;
+      observer.observe(document.documentElement, {
+        subtree: true, childList: true, attributes: true,
+        attributeFilter: ["style", "class", "data-public-draw-journey-phase", "data-public-draw-journey-event-id", "data-public-draw-journey-recipient-id"],
+      });
+      read();
+    };
+    if (document.documentElement) start();
+    else document.addEventListener("DOMContentLoaded", start, { once: true });
+  }, { privateCardIds });
+}
+
+async function publicDrawJourneySamples(page) {
+  return page.evaluate(() => window.__ux3PublicDrawJourneyCapture?.samples?.slice() ?? []);
+}
+
+async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventId, recipientId, amount, privateCardIds = [], expectScaledTable = false }) {
+  try {
+    await expect.poll(async () => {
+      const samples = await publicDrawJourneySamples(observerPage);
+      const matching = samples.filter((sample) => sample.eventId === eventId);
+      return [matching.some((sample) => sample.phase === "reveal"), matching.some((sample) => sample.phase === "move"),
+        matching.some((sample) => sample.phase === "absent")];
+    }, { timeout: 15_000, intervals: [100, 200, 400] }).toEqual([true, true, true]);
+  } catch (error) {
+    const diagnostic = await observerPage.evaluate((expectedEventId) => {
+      const rect = (node) => {
+        if (!(node instanceof HTMLElement)) return null;
+        const bounds = node.getBoundingClientRect();
+        return [bounds.left, bounds.top, bounds.right, bounds.bottom].map((value) => Math.round(value * 10) / 10);
+      };
+      const table = document.querySelector(".play-table");
+      const matching = (selector, idAttribute) => [...(table?.querySelectorAll(selector) ?? [])]
+        .filter((node) => node.getAttribute(idAttribute) === expectedEventId)
+        .map((node) => ({
+          eventId: node.getAttribute(idAttribute),
+          phase: node.getAttribute("data-public-draw-journey-phase"),
+          owner: node.getAttribute("data-public-h4-owner"),
+          sequence: node.getAttribute("data-public-h4-public-sequence"),
+          hidden: node.hasAttribute("hidden"),
+          visible: node.isConnected && node.getClientRects().length > 0
+            && getComputedStyle(node).display !== "none" && getComputedStyle(node).visibility !== "hidden",
+          rect: rect(node),
+        }));
+      const tableRect = rect(table);
+      const dockGuidance = document.querySelector(".local-player-dock .console-guidance");
+      return {
+        capturePresent: Boolean(window.__ux3PublicDrawJourneyCapture),
+        visibilityState: document.visibilityState,
+        reducedMotion: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true,
+        matchingSamples: window.__ux3PublicDrawJourneyCapture?.samples?.filter((sample) => sample.eventId === expectedEventId).slice(-30) ?? [],
+        journeyMarkers: matching(".public-draw-journey[data-public-draw-journey-event-id]", "data-public-draw-journey-event-id"),
+        h4Markers: matching("[data-public-h4-event-id]", "data-public-h4-event-id"),
+        announcementMarkers: matching("[data-public-card-announcement-event-id]", "data-public-card-announcement-event-id"),
+        table: table ? { rect: tableRect, clientWidth: table.clientWidth, clientHeight: table.clientHeight } : null,
+        dockGuidance: dockGuidance ? { rect: rect(dockGuidance), visible: dockGuidance.getClientRects().length > 0 } : null,
+        anchors: [...(table?.querySelectorAll("[data-player-anchor]") ?? [])].map((node) => ({
+          recipientId: node.getAttribute("data-player-anchor"),
+          portraitCount: node.querySelectorAll(".opponent-hero-portrait").length,
+          rect: rect(node),
+        })),
+        activePhysicalJourneys: [...(table?.querySelectorAll(".public-card-journey-card[data-public-card-primary-card='true']") ?? [])]
+          .map((node) => ({ eventId: node.getAttribute("data-public-card-journey-event-id"), phase: node.getAttribute("data-public-card-journey-phase") })),
+      };
+    }, eventId);
+    throw new Error(`Public draw first-divergence probe: ${JSON.stringify(diagnostic)}; ${error.message}`);
+  }
+  const samples = (await publicDrawJourneySamples(observerPage)).filter((sample) => sample.eventId === eventId);
+  const revealed = samples.find((sample) => sample.phase === "reveal");
+  const moveSamples = samples.filter((sample) => sample.phase === "move");
+  const finalMove = moveSamples.at(-1);
+  expect(revealed, "the observer saw the public reveal phase").toBeTruthy();
+  expect(finalMove, "the observer saw the public move phase").toBeTruthy();
+  expect(revealed.recipientId).toBe(recipientId);
+  expect(new Set(samples.filter((sample) => sample.phase !== "absent").map((sample) => sample.mountCycle)).size)
+    .toBe(1);
+  expect(revealed.backCount).toBe(amount);
+  expect(revealed.nodeCount).toBe(1);
+  expect(revealed.visible).toBe(true);
+  expect(revealed.ariaHidden).toBe(true);
+  expect(revealed.containsPrivateCardId).toBe(false);
+  expect(revealed.anchorCount).toBe(1);
+  expect(revealed.portraitCount).toBe(1);
+  expect(revealed.targetRect).toBeTruthy();
+  expect(revealed.rect).toBeTruthy();
+  expect(revealed.h4Rect).toBeTruthy();
+  expect(revealed.tableScale).toBeTruthy();
+  if (expectScaledTable) {
+    expect(Math.abs(revealed.tableScale[0] - 1), "the real observer table has a measured non-unit horizontal scale").toBeGreaterThan(0.05);
+    expect(Math.abs(revealed.tableScale[1] - 1), "the real observer table has a measured non-unit vertical scale").toBeGreaterThan(0.05);
+    expect((revealed.rect[2] - revealed.rect[0]) / revealed.tableScale[0])
+      .toBeCloseTo(amount * 26 + (amount - 1) * 4, 0);
+    expect((revealed.rect[3] - revealed.rect[1]) / revealed.tableScale[1]).toBeCloseTo(39, 0);
+  }
+  expect(revealed.hasPhysicalCardMarker).toBe(false);
+  expect(finalMove.hasPhysicalCardMarker).toBe(false);
+  expect(finalMove.containsPrivateCardId).toBe(false);
+  const [left, top, right, bottom] = finalMove.rect;
+  const [targetLeft, targetTop, targetRight, targetBottom] = finalMove.targetRect;
+  const delta = Math.hypot((left + right - targetLeft - targetRight) / 2, (top + bottom - targetTop - targetBottom) / 2);
+  expect(delta, "the anonymous group lands on the measured recipient portrait").toBeLessThan(12);
+  expect(right - left).toBeLessThanOrEqual(targetRight - targetLeft + 1);
+  expect(bottom - top).toBeLessThanOrEqual(targetBottom - targetTop + 1);
+  const stationary = revealed.rect;
+  const h4 = revealed.h4Rect;
+  expect(stationary[2] <= h4[0] || stationary[0] >= h4[2] || stationary[3] <= h4[1] || stationary[1] >= h4[3], "the stationary cards do not overlap H4").toBe(true);
+  for (const privateCardId of privateCardIds) {
+    await expect(observerPage.locator(".game-shell")).not.toContainText(privateCardId);
+  }
+  await expect(observerPage.locator(`[data-public-draw-journey-event-id="${eventId}"]`)).toHaveCount(0);
+  await expect(actorPage.locator(`[data-public-draw-journey-event-id="${eventId}"]`)).toHaveCount(0);
+  const actorSamples = await publicDrawJourneySamples(actorPage);
+  expect(actorSamples.some((sample) => sample.eventId === eventId)).toBe(false);
+}
+
 async function seedNormalPlayRoom(request, playerHands, deck = []) {
   const seeded = await request.post(`${API}/__test/seed-playing-game`, {
     data: {
@@ -1117,15 +1312,29 @@ test("a committed public draw is rendered as exactly one visible React H4 for ev
   const viewerPages = [];
   for (const viewer of room.players.slice(1)) {
     const viewerPage = await page.context().newPage();
+    await installPublicDrawJourneyObservation(viewerPage, drawnCards.map((drawn) => drawn.id));
     await openPlayer(viewerPage, room, room.players.indexOf(viewer), { trace: false });
     viewerPages.push({ player: viewer, page: viewerPage });
   }
+  await viewerPages[0].page.locator(".play-table").evaluate((table) => {
+    table.style.transformOrigin = "top left";
+    table.style.transform = "translate(8px, 6px) scale(.82, 1.12)";
+    window.dispatchEvent(new Event("resize"));
+  });
+  const scaledObserverTable = await viewerPages[0].page.locator(".play-table").evaluate((table) => {
+    const rect = table.getBoundingClientRect();
+    return [rect.width / table.clientWidth, rect.height / table.clientHeight];
+  });
+  expect(scaledObserverTable[0]).toBeCloseTo(0.82, 2);
+  expect(scaledObserverTable[1]).toBeCloseTo(1.12, 2);
+  const firstObserverRoomPolls = countRoomGetPolls(viewerPages[0].page, room.code);
 
   const actorStateResponse = await request.get(`${API}/api/rooms?code=${room.code}&token=${actor.token}`);
   expect(actorStateResponse.ok()).toBeTruthy();
   const actorState = await actorStateResponse.json();
   expect(actorState.currentAction.legalActions).toContain("draw");
   await page.setViewportSize({ width: 440, height: 894 });
+  await installPublicDrawJourneyObservation(page);
   const actorRoomPolls = countRoomGetPolls(page, room.code);
   await openPlayer(page, room, 0);
   await expect.poll(async () => (await stateFor(request, room, actor)).myHand.map((heldCard) => heldCard.id), {
@@ -1154,6 +1363,7 @@ test("a committed public draw is rendered as exactly one visible React H4 for ev
     await expect(page.locator(`[data-hand-card-id="${drawn.id}"]`)).toHaveCount(1, { timeout: 10_000 });
     await expect(page.locator(`[data-hand-card-id="${drawn.id}"] .game-card`)).toBeEnabled();
   }
+  await expect(page.locator(`[data-public-draw-journey-event-id="${eventId}"]`)).toHaveCount(0);
   const afterHold = await stateFor(request, room, actor, "after-private-draw-hold");
   expect(afterHold.myHand.map((heldCard) => heldCard.id)).toEqual(committedActorHandIds);
   expect(afterHold.currentAction.legalActions).toContain("play_card");
@@ -1203,11 +1413,24 @@ test("a committed public draw is rendered as exactly one visible React H4 for ev
       await expect(retainedOwner).toHaveAttribute("data-public-h4-public-sequence", String(committedEvent.publicSequence));
       await expect(retainedH4).toContainText("drew 2 cards");
       await expect(viewerPage.locator('[data-public-card-announcement="true"]:visible')).toHaveCount(1);
+      await expect(viewerPage.locator(`[data-public-draw-journey-event-id="${eventId}"]`)).toHaveCount(0);
+      expect(await publicDrawJourneySamples(viewerPage), "rejoin does not replay an already-seen draw journey").toEqual([]);
       visibleCopy = await retainedH4.innerText();
     }
     return visibleCopy;
   }));
   expect(new Set(viewerCopies).size, "actor and three observers receive identical public H4 copy").toBe(1);
+  await assertObservedPublicDrawJourney({
+    observerPage: viewerPages[0].page, actorPage: page, eventId, recipientId: actor.id, amount: 2,
+    privateCardIds: drawnCards.map((drawn) => drawn.id), expectScaledTable: true,
+  });
+  const pollsAfterJourney = firstObserverRoomPolls.count;
+  await expect.poll(() => firstObserverRoomPolls.count, { timeout: 12_000, intervals: [100, 250, 500] })
+    .toBeGreaterThanOrEqual(pollsAfterJourney + 2);
+  const repeatedPollSamples = (await publicDrawJourneySamples(viewerPages[0].page)).filter((sample) => sample.eventId === eventId);
+  expect(new Set(repeatedPollSamples.map((sample) => sample.mountCycle)).size, "later room polls do not replay the same journey").toBe(1);
+  await expect(viewerPages[0].page.locator(`[data-public-draw-journey-event-id="${eventId}"]`)).toHaveCount(0);
+  firstObserverRoomPolls.stop();
   actorRoomPolls.stop();
 });
 
@@ -1225,6 +1448,8 @@ test("real DrawTwo gain renders both exact private receipts and returns them to 
     { name: "HAND DRAWTWO OBSERVER", hand: [] },
   ], gained);
   const observerPage = await browser.newPage();
+  await installPublicDrawJourneyObservation(page);
+  await installPublicDrawJourneyObservation(observerPage, gained.map((drawn) => drawn.id));
   const actorPolls = countRoomGetPolls(page, room.code);
   try {
     const actor = await openPlayer(page, room, 0);
@@ -1241,6 +1466,38 @@ test("real DrawTwo gain renders both exact private receipts and returns them to 
     const committedIds = committed.myHand.map((heldCard) => heldCard.id);
     expect([...committedIds].sort()).toEqual(gained.map((drawn) => drawn.id).sort());
     expect(committed.currentAction.legalActions).toContain("play_card");
+    const committedDrawResult = committed.timeline.find((event) => event.type === "message"
+      && event.publicFact?.committedOutcome?.changes?.some((change) => change.kind === "CARD_DRAWN"));
+    expect(committedDrawResult, "the DrawTwo result is a persisted public draw count").toBeTruthy();
+    const matchingRoots = committed.timeline.filter((event) => event.type === "card" && event.id === rootEvent.id);
+    expect(matchingRoots, "the committed result links one exact public DrawTwo root").toHaveLength(1);
+    const committedRoot = matchingRoots[0];
+    expect(committedRoot.action).toBe("play");
+    expect(committedRoot.card).toMatchObject({ id: drawTwo.id, kind: "DrawTwo" });
+    expect(committedRoot.actorId, "the real route does not synthesize a root actor for this proof").toBeUndefined();
+    expect(committedRoot.publicFact, "the real route supplies no mocked root fact").toBeUndefined();
+    expect(committedRoot.publicSequence).toBeLessThan(committedDrawResult.publicSequence);
+    expect(committedDrawResult.finalResult).toBe(true);
+    expect(committedDrawResult.actorId).toBe(actor.id);
+    expect(committedDrawResult.resolutionId).toBe(committedRoot.resolutionId);
+    expect(committedDrawResult.publicFact).toMatchObject({
+      semantics: "PROVEN", visibility: "PUBLIC", eventId: committedDrawResult.id,
+      rootEventId: committedRoot.id, resolutionId: committedRoot.resolutionId,
+      order: committedDrawResult.publicSequence, actorId: actor.id,
+      category: "EFFECT_APPLIED", affectedPlayerIds: [actor.id],
+    });
+    expect(committedDrawResult.publicFact.committedOutcome).toMatchObject({
+      eventId: committedDrawResult.id, rootEventId: committedRoot.id,
+      order: committedDrawResult.publicSequence, actorId: actor.id,
+      category: "EFFECT_APPLIED", affectedPlayerIds: [actor.id],
+    });
+    expect(committedDrawResult.publicFact.committedOutcome.changes).toEqual([
+      { kind: "CARD_DRAWN", playerId: actor.id, amount: 2, fromZone: "DECK", toZone: "HAND" },
+    ]);
+    await assertObservedPublicDrawJourney({
+      observerPage, actorPage: page, eventId: committedDrawResult.id, recipientId: actor.id, amount: 2,
+      privateCardIds: gained.map((drawn) => drawn.id),
+    });
 
     const stage = page.locator('[data-private-hand-arrival-stage="true"]');
     const gainedIds = gained.map((drawn) => drawn.id);
@@ -1703,6 +1960,8 @@ test("real DrawTwo and Negation keep the public physical Journey and H4 through 
     { name: "HOTFIX OBSERVER", hand: [] },
   ], [card("Attack", "ux3-hotfix-draw-pile-a"), card("Dodge", "ux3-hotfix-draw-pile-b", "♥")]);
   const observerPage = await browser.newPage();
+  await installPublicDrawJourneyObservation(page);
+  await installPublicDrawJourneyObservation(observerPage);
   const sourceFailures = watchRendererFailures(page);
   const observerFailures = watchRendererFailures(observerPage);
   try {
@@ -1726,6 +1985,8 @@ test("real DrawTwo and Negation keep the public physical Journey and H4 through 
     expect(heldRootWindow.ok()).toBeTruthy();
     const rootJourney = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${rootEvent.id}"][data-public-card-journey-card-id="${drawTwo.id}"]`);
     await expect(rootJourney).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+    await expect(page.locator(".public-draw-journey")).toHaveCount(0);
+    await expect(observerPage.locator(".public-draw-journey")).toHaveCount(0);
     await assertNoRendererFailure(observerPage, observerFailures);
     await assertNoRendererFailure(page, sourceFailures);
     await assertCommittedPhysicalJourney(page, rootEvent, drawTwo, source.name);
@@ -1773,6 +2034,11 @@ test("real DrawTwo and Negation keep the public physical Journey and H4 through 
     expect(progressed.pendingNegation).toBeNull();
     expect(progressed.currentAction.negationWindowId).toBeFalsy();
     expect(progressed.currentAction.actorId).toBe(source.id);
+    for (const viewer of [page, observerPage]) {
+      await expect(viewer.locator(".public-draw-journey")).toHaveCount(0);
+      const samples = await publicDrawJourneySamples(viewer);
+      expect(samples.filter((sample) => sample.phase !== "absent"), "cancelled DrawTwo produces no public draw journey").toEqual([]);
+    }
     if (progressed.currentAction.legalActions.includes("end_turn")) {
       const ended = await postAcceptedAction(request, room, source, { action: "end_turn" });
       expect(ended.room.turnSeat).toBe(1);
