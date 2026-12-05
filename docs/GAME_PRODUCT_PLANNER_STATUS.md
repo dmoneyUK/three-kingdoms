@@ -12,6 +12,8 @@
 - 16:50 Owner 明确纠正：先合并指定代码、缺什么 Production 配置/资源就补什么、原 CI 发布 Production；不考虑跨环境历史兼容。之后两个 Manager 按已部署 main 对齐开发分支和 Shared Staging，数据/资源隔离。GPP 更新 Main Handover 的完整执行步骤以及 R4/guide/status；未改变 source pins、开发分支任务、CI 或云资源。
 - 性能/容量测试、优化全部 HOLD，未来另行人工监督；普通功能测试继续，live OpenAI 禁用。真实完整对局专项仍需单独许可。Owner 直接管理执行额度，Manager 设计完整有序批次，不因每个绿色单元重新申请审批。
 
+- **18:51 Owner：合并两个 branch 最新代码。** 本轮 INT-MERGE-02 已授权，以 Main Handover 为执行合同，覆盖旧 pin 限制；UX3 R6 保留，不重做已部署的合并。AI HEAD 4b8a6437 尚缺 5 commits，UX3 eb2b327d 已在 main。保留独立审核证据与性能 HOLD 纠正要求，不新增测试项目。完成本轮 Production 发布后由两 Manager 对齐 Main/Staging。
+
 ## 2. 最新远程基线（更新 Planner 文档前读取；新会话须刷新）
 
 | 分支 | 实际 HEAD | 最新材料/证据 |
@@ -35,7 +37,7 @@ Agent 完成报告 [INTEGRATION_HANDOVER.md](../INTEGRATION_HANDOVER.md) @ f3c23
 - 指定 AI cbd025c3、UX3 0f730eda 均是最终源码祖先；但 UX3 R6 merge 6b882aa270091f02c67a19dec459464e3aa7e47d 和 origin/ux3 merge a8fdbfa5c88baee3f6fe3fdf961c71cff989a1a6 亦是交付历史。最终 ancestry 含 UX3 eb2b327d18abc0f3df626ca2f0d57c7f8184ae3f；非仅指定 pins，Owner 若另行授权则按其指令，否则属 scope deviation。Fast 注册：main premerge 20、AI 108、指定 UX3 93、final 122；对三个指定 baseline 并集仅额外 tests/ux3-public-draw-journey.test.mjs，无缺失文件；与实际 UX3 tip 的并集完全一致。Browser H4 文件及 R6 draw journey 文件 blob 与实际 UX3 tip 相同。package.json browser smoke 从旧 main 单文件变为两指定分支继承的三个文件，实际 17 tests；workflow 文件未改。没有证据证明新增 R6 测试由 Main Agent 原创，但额外合并范围需 Owner 确认。
 - **性能 HOLD 未落实：** 真实测试 tests/free-budget-benchmark.test.mjs、tests/api/free-budget-runtime-benchmark.test.mjs 已在最终 Fast/API CI 日志输出 FREE_BUDGET_BENCHMARK_JSON / FREE_BUDGET_RUNTIME_BENCHMARK_JSON，后者首次失败。两项来自 AI pin，并非 Main Agent 新写；应暂停常规自动执行，保留历史源码及合法性、安全功能回归。勿按文件名盲目删 ai-offline-benchmark 或 perf-baseline-metrics 的普通逻辑测试。现有 full-match manualOnlyFiles 隔离继续保留。
 
-**判定：** Production deploy PASS；API harness 修复 PASS；合并/测试授权范围 REVIEW_REQUIRED（不宣称全部完成）。Owner 确认 R6 实际授权前，不擅自回滚已部署源码、不删合理安全断言、不触发新发布。建议下一步仅针对实际问题：确认 R6 是否批准保留；移除两个真实性能 Benchmark 的常规注册并保留手工入口/显式 manual-only 分类及发现完整性验证；核对现有功能断言迁移；不得再加新的测试项目或修改 workflow。后续两个 Manager 按已确认的 Production 基线同步并对齐 Staging，非 Main 新的跨环境兼容任务。本状态记录不独立派发新任务。
+**判定：** Production deploy PASS；API harness 修复 PASS；合并/测试授权范围 REVIEW_REQUIRED（不宣称全部完成）。18:51 Owner 已授权两 branch 最新代码，因此 R6 合并范围问题关闭；不擅自回滚已部署源码、不删合理安全断言、不触发新发布。建议下一步仅针对实际问题：保留 Owner 18:51 已批准的 R6；移除两个真实性能 Benchmark 的常规注册并保留手工入口/显式 manual-only 分类及发现完整性验证；核对现有功能断言迁移；不得再加新的测试项目或修改 workflow。后续两个 Manager 按已确认的 Production 基线同步并对齐 Staging，非 Main 新的跨环境兼容任务。本状态记录不独立派发任务；18:51 本轮执行合同另见 Main Handover。
 
 ## 4. UX3 — 功能验证 green，Shared Staging 部署阻塞
 
