@@ -65,6 +65,17 @@ test("Bot/Test lobby restrictions and status normalization fail closed across th
   assert.equal(normalized.players[1].botStatus, "waiting_for_human");
 
   const props = { busy: false, error: "", onStart: () => {}, onAddTestPlayers: () => {}, onAddBot: () => {}, onRemoveBot: () => {}, onEnableTestRoom: () => {}, onConfigureTestHands: () => {}, onLeave: () => {} };
+  const emptyBotDemoLobby = lobbyRoom({ botDemoEnabled: true });
+  const emptyBotDemoHtml = renderToStaticMarkup(React.createElement(WaitingRoom, { ...props, room: emptyBotDemoLobby }));
+  assert.match(emptyBotDemoHtml, />\+ Bot<\/button>/, "an empty Bot-enabled lobby keeps the genuine Bot entry point");
+  assert.match(emptyBotDemoHtml, /\+ Add 3 Test Players/, "an empty Bot-enabled lobby keeps the UX3 Test Player entry point");
+  assert.match(emptyBotDemoHtml, /Enable Test Game/, "an empty Bot-enabled lobby keeps the UX3 Test Game entry point");
+
+  const botDemoTestRoom = lobbyRoom({ botDemoEnabled: true, isTestRoom: true });
+  const botDemoTestRoomHtml = renderToStaticMarkup(React.createElement(WaitingRoom, { ...props, room: botDemoTestRoom }));
+  assert.match(botDemoTestRoomHtml, /\+ Add 3 Test Players/, "an existing Bot-enabled Test Game can still add its controlled Test Players");
+  assert.doesNotMatch(botDemoTestRoomHtml, />\+ Bot<\/button>/, "a Test Game cannot add genuine Bot seats");
+
   const mixed = lobbyRoom({ botDemoEnabled: true, players: [
     { id: "host", name: "Host", seat: 0, isHost: true, isTestPlayer: false },
     { id: "test", name: "Test Player", seat: 1, isTestPlayer: true },

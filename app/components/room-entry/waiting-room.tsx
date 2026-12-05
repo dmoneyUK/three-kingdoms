@@ -47,7 +47,7 @@ function WaitingRoomEditor({ room, busy, error, onStart, onAddTestPlayers, onAdd
   const availableBotSeats = Math.max(0, Math.min(playerLimit - room.players.length, 3 - botCount));
   const canManageBotSeats = room.isHost && room.botDemoEnabled && !room.isTestRoom
     && !room.players.some((player) => player.isTestPlayer);
-  const showTestPlayerControls = room.isHost && !room.botDemoEnabled && !room.players.some((player) => player.isBot);
+  const showTestPlayerControls = room.isHost && !room.players.some((player) => player.isBot);
   const availableTestPlayerSeats = Math.max(0, playerLimit - room.players.length);
   const [testPlayerCount, setTestPlayerCount] = useState(() => Math.max(1, Math.min(3, 4 - room.players.length)));
   const selectedTestPlayerCount = Math.min(testPlayerCount, availableTestPlayerSeats);
