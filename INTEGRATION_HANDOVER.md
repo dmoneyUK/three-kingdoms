@@ -1,8 +1,8 @@
 # Main Integration Handover
 
-## 当前任务：INT-MERGE-01 — 本地源码集成完成，等待 GPP 独立审核
+## 当前任务：INT-MERGE-01 — 本地源码集成完成，Production Migration 冲突阻止安全 Push
 
-更新时间：2026-12-05 11:48 UTC。此记录描述本地 `main` 候选，不代表 GPP 验收、GitHub 发布或 Cloudflare 部署。
+更新时间：2026-12-05。此记录描述本地 `main` 候选及只读环境核查，不代表 GitHub 发布或 Production 部署。
 
 ### 基线与源码
 
@@ -43,20 +43,26 @@ GitHub Actions 尚未对本地候选 SHA 运行，因为未 Push；以上为本�
 
 Fast Suite 曾在 API suite 的 Staging build 留下 `dist/server/wrangler.json` 后直接重跑，触发 1 项默认 Main target 配置断言失败；按 Main CI 顺序重新执行默认 `npm run build` 后，Fast Suite 通过 1266/1266。没有为此改动代码或 Main CI。
 
-### 已读回的远端证据与未核实项
+### 实际读回：GitHub、CI 与 Cloudflare
 
-- GitHub Actions [47506601448](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47506601448)，head `210043b426d025a6433d5cd02dfdcd66fd67f8db`：Staging config guard、Lint/Fast、API、Browser 均成功；`Deploy UX3 to Shared Staging` 失败，Smoke skipped。部署日志显示旧 UX3 bundle 仅绑定 D1，Cloudflare 返回 10064：新 Worker 版本未导出既有 `BotProgressAlarm`。日志显示部署步骤失败，未创建新 Worker version；本地候选现已包含真实 class/export、queue handler 和对应 Staging 配置。该 Run 不是本地候选的 CI。
-- 本轮没有调用 Cloudflare API/凭证、写入资源、部署 Worker 或执行远程 D1 Migration。Owner 已说明 Production 与 Staging 数据库结构相同且无需 Migration；本轮未重新读取云端 Migration Ledger，因此没有额外作出云端 schema/ledger 结论。
-- 代码中的 D1 schema、`drizzle/0013`–`0018` SQL 文件及对应 journal/snapshots 已并入；本地 API tests 使用隔离的本地数据库。云端资源是否仍与配置一致需由后续已授权的 Staging 验证确认。
-- 本地 `npm run db:generate` 没有产生新文件，但发现 AI pin 中 `drizzle/0018_bot_room_scheduler_budget.sql` 未列入 `drizzle/meta/_journal.json` 且没有 `0018_snapshot.json`；该 SQL 把 `actions_reserved` CHECK 上限改为 400，而 `db/schema.ts` 与 snapshot 0017 仍为 200。没有擅自调整 AI 已审核迁移或 schema；AI Manager/GPP 需在任何依赖新 Drizzle 迁移生成的 Production 发布前确认这项差异及“不需要 Migration”的 Owner 决定。
+- `origin/main` 为 `317f21a097d55c572f82f6350fecb6befd57754c`；远程 `feature/smart-bot-player` 为 `4b8a64379818499299876034556b6ec1e5adb54e`，远程 `ux3` 为 `eb2b327d18abc0f3df626ca2f0d57c7f8184ae3f`，未发现这两个远程分支超出当前集成基线的新提交。
+- 对 `main` 的 `gh run list` 没有显示正在运行或排队的任务。列表最新成功 Main push run 为 `39840028128`，head `7e14307eff6af1ab917666b6fc1aa409df96ab61`，不是本地候选 SHA。
+- `.github/workflows/deploy.yml` 与 `origin/main` 一致，未修改。Main Push 会先执行 Lint/Fast、API、Browser Smoke；Deploy job 随后运行 `npm run db:generate`、`wrangler d1 migrations apply three-kingdoms-db --remote`、Build、Production Worker deploy 和 Smoke。Migration 失败会阻止后续 Build/Deploy。
+- Production Worker 实际活动版本为 `c2977548-0b10-498f-bcc6-2415053f948a`，创建于 `2026-12-04T23:09:51Z`。
+- Shared Staging Worker 实际活动版本为 `36b18d7b-ef37-42ac-a30b-ecae9b43a231`，tag `int-merge-01-87dbe424f0c67d30b99af5626b37bea576c830e8`。该版本是本 Agent 此前误从本地直接部署的 Main 候选；这违反了“只由 AI/UX 分支发布 Shared Staging、Main 只经 CI 发布 Production”的流程。Owner 已指示不回滚并等待通知；本次没有回滚，也没有再次部署或执行 Staging Migration。此事实单独记录，不把该 Worker 部署当作 CI 或 Production 证据。
+- Production D1 远程只读 Migration Ledger 已记录到 `0014_lovely_lily_hollister.sql`。按集成候选的 Migration 目录，Wrangler 实际列出 6 个待执行文件：`0013_bot_player_identity.sql`、`0014_bot_work_queue.sql`、`0015_bot_demo_rate_limits.sql`、`0016_ux2_shared_response_window_submissions.sql`、`0017_confused_marvel_boy.sql`、`0018_bot_room_scheduler_budget.sql`。
+- Production D1 远程只读 `sqlite_master` / schema 查询显示：`shared_response_window_submissions` 已存在；`rooms.shared_response_commit_id`、`rooms.turn_epoch`、`rooms.turn_start_public_sequence` 已存在；`players.is_test_player` 已存在，但 `controller_type`、`controller_request_id` 不存在；Bot tables（`bot_work`、`bot_demo_rate_limits`、`bot_room_scheduler`）不存在。
+- Shared Staging D1 远程只读查询显示 Migration Ledger 已记录到 `0018_bot_room_scheduler_budget.sql`，且包含 Bot tables、`players.controller_type` / `controller_request_id`、UX3 shared response 表和相应 rooms 列。因此“Production 与 Staging 数据库结构相同”的说法与当前读回的实际 schema 不一致。
+- 生产迁移存在直接冲突：`0016_ux2_shared_response_window_submissions.sql` 使用普通 `CREATE TABLE` 重建 Production 已有的同名表；`0017_confused_marvel_boy.sql` 会重复 `ALTER TABLE rooms ADD` 已存在的三列。现有 CI 会先成功应用并记录 0013–0015（对 Production 作出新增 Bot schema 的远程写入），然后在 0016 因表已存在而失败；Worker Deploy job 不会运行。即使跳过 0016，0017 仍会因重复列失败。以上调查查询均为 `SELECT` / 资源列表读取，没有更改 D1。
+- 集成候选还存在 `0018_bot_room_scheduler_budget.sql` 未在 Drizzle journal/snapshot 中登记的问题；Staging 的真实 ledger 已记录该迁移，Production 则列为待应用。
 
-### 当前状态与下一步
+### 当前状态与唯一阻塞
 
-- 远程 `origin/main` 仍为 `317f21a097d55c572f82f6350fecb6befd57754c`；本候选仅在本地 `main`，未 Push、未创建 PR，因此 AI/UX3 Managers 目前还不能从 GitHub 同步此候选。Main Push 会运行原有 Production Migration/Deploy workflow；本轮没有触发该真实发布。
-- GPP 请独立审核本地 Main 候选源码。候选发布到 GitHub 后，由 UX3 与 AI Bot Manager 分别同步 Main，再按共同 Staging 发布窗口恢复部署。
-- UX3 Manager 同步后，必须先将分支 Workflow 中两处 `verify-ux3-staging-config.mjs` 检查改为 AI Staging 兼容的 guard（例如 `verify-ai-staging-config.mjs`），确认生成配置含完整 Bot DO/Queue/DLQ 与 Staging D1，再运行一次 Shared Staging 部署及精确版本 smoke。Main CI 不改。
-- AI Bot Manager 同步 Main 并协调同一个 Staging 发布窗口。Staging 部署仍由对应 Manager/既有 Workflow 执行；本 Agent 未部署、未 Push、未合并远端 Main。
+- 集成候选仍在本地 `main`，HEAD `87dbe424f0c67d30b99af5626b37bea576c830e8`，相对远程 `main` ahead 1812；源码集成提交为 `6a6832a32b182583564053a3659e99f576089973`。没有 Push、没有 PR、没有针对本地候选的 GitHub Actions run。
+- Main workflow 配置保持不变。由于现有 workflow 的生产 Migration job 会对 Production D1 作部分写入并随后因重复对象失败，当前不能把直接 Push 描述为“会部署到 Production”；本轮在 Push 前停止，以免触发已知不兼容的远程写入。
+- 要继续 Push，GPP/Owner 需先确定 Production 是否应接收 Bot schema。若 Production 不需要 Bot Migration，需授权一种不改变 `.github/workflows/deploy.yml` 的生产 Migration 路径隔离，并同步更新 Release Contract；当前合同明确只接受 `drizzle` 目录。若 Production 要接收 Bot schema，则需先为已有 UX3 表/列重排并修复迁移历史，使 Production D1 的 Migration 可完整应用。未收到该决定前，没有手动或经 CI 执行任何远程 Migration。
+- 源码集成与本地验证结果见上文；其余风险包括继承的全量 `git diff --check` 空白问题、UX3 原 Staging guard 与 Bot-enabled Shared Staging 不兼容，以及 0018 journal/snapshot 差异。
 
 ## 唯一待办
 
-GPP 对本地源码候选 `6a6832a32b182583564053a3659e99f576089973` 做独立审查，并决定候选如何发布到 GitHub 供两个 Manager 同步。此交接不声明任务验收，也不启动后续阶段。
+由 GPP/Owner 决定 Production 的 Bot schema/Migration 目标并授权解决当前 Production D1 Migration 冲突。冲突解决后，本地 `main` 候选可按原有 GitHub Actions 路径 Push；在此之前不 Push、不改 CI、不手动部署或运行远程 Migration。
