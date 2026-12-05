@@ -224,7 +224,7 @@ async function publicDrawJourneySamples(page) {
   return page.evaluate(() => window.__ux3PublicDrawJourneyCapture?.samples?.slice() ?? []);
 }
 
-async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventId, recipientId, amount, privateCardIds = [] }) {
+async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventId, recipientId, amount, privateCardIds = [], expectScaledTable = false }) {
   try {
     await expect.poll(async () => {
       const samples = await publicDrawJourneySamples(observerPage);
@@ -295,6 +295,13 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
   expect(revealed.rect).toBeTruthy();
   expect(revealed.h4Rect).toBeTruthy();
   expect(revealed.tableScale).toBeTruthy();
+  if (expectScaledTable) {
+    expect(Math.abs(revealed.tableScale[0] - 1), "the real observer table has a measured non-unit horizontal scale").toBeGreaterThan(0.05);
+    expect(Math.abs(revealed.tableScale[1] - 1), "the real observer table has a measured non-unit vertical scale").toBeGreaterThan(0.05);
+    expect((revealed.rect[2] - revealed.rect[0]) / revealed.tableScale[0])
+      .toBeCloseTo(amount * 26 + (amount - 1) * 4, 0);
+    expect((revealed.rect[3] - revealed.rect[1]) / revealed.tableScale[1]).toBeCloseTo(39, 0);
+  }
   expect(revealed.hasPhysicalCardMarker).toBe(false);
   expect(finalMove.hasPhysicalCardMarker).toBe(false);
   expect(finalMove.containsPrivateCardId).toBe(false);
@@ -1309,6 +1316,17 @@ test("a committed public draw is rendered as exactly one visible React H4 for ev
     await openPlayer(viewerPage, room, room.players.indexOf(viewer), { trace: false });
     viewerPages.push({ player: viewer, page: viewerPage });
   }
+  await viewerPages[0].page.locator(".play-table").evaluate((table) => {
+    table.style.transformOrigin = "top left";
+    table.style.transform = "translate(8px, 6px) scale(.82, 1.12)";
+    window.dispatchEvent(new Event("resize"));
+  });
+  const scaledObserverTable = await viewerPages[0].page.locator(".play-table").evaluate((table) => {
+    const rect = table.getBoundingClientRect();
+    return [rect.width / table.clientWidth, rect.height / table.clientHeight];
+  });
+  expect(scaledObserverTable[0]).toBeCloseTo(0.82, 2);
+  expect(scaledObserverTable[1]).toBeCloseTo(1.12, 2);
   const firstObserverRoomPolls = countRoomGetPolls(viewerPages[0].page, room.code);
 
   const actorStateResponse = await request.get(`${API}/api/rooms?code=${room.code}&token=${actor.token}`);
@@ -1404,7 +1422,7 @@ test("a committed public draw is rendered as exactly one visible React H4 for ev
   expect(new Set(viewerCopies).size, "actor and three observers receive identical public H4 copy").toBe(1);
   await assertObservedPublicDrawJourney({
     observerPage: viewerPages[0].page, actorPage: page, eventId, recipientId: actor.id, amount: 2,
-    privateCardIds: drawnCards.map((drawn) => drawn.id),
+    privateCardIds: drawnCards.map((drawn) => drawn.id), expectScaledTable: true,
   });
   const pollsAfterJourney = firstObserverRoomPolls.count;
   await expect.poll(() => firstObserverRoomPolls.count, { timeout: 12_000, intervals: [100, 250, 500] })

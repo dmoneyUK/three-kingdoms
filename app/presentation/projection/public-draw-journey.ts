@@ -114,13 +114,29 @@ function exactPublicFactOnTimeline(event: PublicDrawTimelineMetadata, fact: Publ
     || raw.parentFrameId !== fact.parentFrameId || raw.rootEventId !== fact.rootEventId
     || raw.category !== fact.category || raw.actorId !== fact.actorId
     || !sameStringList(raw.affectedPlayerIds, fact.affectedPlayerIds)
+    || raw.eventId !== undefined && raw.eventId !== fact.eventId
+    || raw.resolutionId !== undefined && raw.resolutionId !== fact.resolutionId
+    || raw.order !== undefined && raw.order !== fact.order
+    || raw.identity !== undefined && !sameIdentity(raw.identity, fact.identity)
     || !sameIdentity(rawIdentity, bound.identity)
     || !sameIdentity(bound.identity, record(rawIdentity))) return false;
   const rawEffect = record(raw.effect);
   if (rawEffect?.kind !== fact.effect?.kind || rawEffect?.label !== fact.effect?.label) return false;
   const rawSource = record(rawOutcome.source);
+  const rawOutcomeIdentity = rawOutcome.identity;
   return Boolean(rawSource && rawSource.kind === bound.source.kind && rawSource.label === bound.source.label
     && rawSource.cardKind === bound.source.cardKind
+    && (rawOutcome.semantics === undefined || rawOutcome.semantics === bound.semantics)
+    && (rawOutcome.visibility === undefined || rawOutcome.visibility === bound.visibility)
+    && (rawOutcome.eventId === undefined || rawOutcome.eventId === bound.eventId)
+    && (rawOutcome.order === undefined || rawOutcome.order === bound.order)
+    && (rawOutcome.rootEventId === undefined || rawOutcome.rootEventId === bound.rootEventId)
+    && (rawOutcome.frameId === undefined || rawOutcome.frameId === bound.frameId)
+    && (rawOutcome.parentFrameId === undefined || rawOutcome.parentFrameId === bound.parentFrameId)
+    && (rawOutcome.category === undefined || rawOutcome.category === bound.category)
+    && (rawOutcome.actorId === undefined || rawOutcome.actorId === bound.actorId)
+    && (rawOutcome.affectedPlayerIds === undefined || sameStringList(rawOutcome.affectedPlayerIds, bound.affectedPlayerIds))
+    && (rawOutcomeIdentity === undefined || sameIdentity(rawOutcomeIdentity, bound.identity))
     && Array.isArray(rawOutcome.changes) && rawOutcome.changes.length === bound.changes.length
     && rawOutcome.changes.every((change, index) => sameOutcomeChange(change, bound.changes[index])));
 }
@@ -147,6 +163,16 @@ function samePublicRootFact(
 ): boolean {
   const raw = record(root.publicFact);
   if (root.publicFactPresent && !raw || hasSnapshotFact && !projectedRootFact) return false;
+  const validated = raw ? validateRetainedPublicEvent(raw) : null;
+  if (root.actorId !== undefined && root.actorId !== actorId
+    || raw?.actorId !== undefined && raw.actorId !== actorId
+    || raw?.eventId !== undefined && raw.eventId !== root.id
+    || raw?.resolutionId !== undefined && raw.resolutionId !== root.resolutionId
+    || raw?.order !== undefined && raw.order !== root.publicSequence
+    || raw?.identity !== undefined && !sameCausalFrame(raw.identity, fact.committedOutcome?.identity)
+    || raw?.frameId !== undefined && raw.frameId !== fact.committedOutcome?.identity.rootFrameId
+    || raw?.rootEventId !== undefined && raw.rootEventId !== root.id
+    || raw?.category !== undefined && raw.category !== "CARD_PLAYED") return false;
   if (raw && (raw.semantics !== "PROVEN" || raw.visibility !== "PUBLIC"
     || raw.interactionId !== fact.identity.interactionId
     || raw.category !== "CARD_PLAYED" || raw.rootEventId !== root.id
@@ -158,11 +184,19 @@ function samePublicRootFact(
     || projectedRootFact.actorId !== actorId || projectedRootFact.rootEventId !== root.id
     || !sameCausalFrame(projectedRootFact.identity, fact.committedOutcome?.identity)
     || root.resolutionId && projectedRootFact.resolutionId !== root.resolutionId)) return false;
-  const validated = raw ? validateRetainedPublicEvent(raw) : null;
-  return !validated || validated.eventId === root.id && validated.order === root.publicSequence
+  const validatedRootProvesActor = Boolean(validated && validated.eventId === root.id
+    && validated.order === root.publicSequence && validated.category === "CARD_PLAYED"
+    && validated.actorId === actorId && validated.rootEventId === root.id
+    && sameCausalFrame(validated.identity, fact.committedOutcome?.identity));
+  const projectedRootProvesActor = Boolean(projectedRootFact && projectedRootFact.eventId === root.id
+    && projectedRootFact.order === root.publicSequence && projectedRootFact.category === "CARD_PLAYED"
+    && projectedRootFact.actorId === actorId && projectedRootFact.rootEventId === root.id
+    && sameCausalFrame(projectedRootFact.identity, fact.committedOutcome?.identity));
+  return (root.actorId === actorId || validatedRootProvesActor || projectedRootProvesActor)
+    && (!validated || validated.eventId === root.id && validated.order === root.publicSequence
     && validated.category === "CARD_PLAYED" && validated.actorId === actorId
     && sameCausalFrame(validated.identity, fact.committedOutcome?.identity)
-    && validated.rootEventId === root.id;
+    && validated.rootEventId === root.id);
 }
 
 function projectDrawResult(

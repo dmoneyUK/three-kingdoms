@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import TestRenderer, { act } from "react-test-renderer";
+import { publicStationaryCardPlacement } from "../app/public-upper-anchor.ts";
+import { publicStageRectToTableLocal } from "../game/public-stage-layout.ts";
 import {
   projectPublicDrawJourney,
   samePublicDrawJourneyIdentity,
@@ -38,7 +40,7 @@ function drawFixture({ kind = "normal-draw", amount = 2, eventId = "draw-result"
       frameId: "draw-root-frame", rootEventId, category: "EFFECT_APPLIED", actorId,
       affectedPlayerIds: [actorId], committedIdentity: structuredClone(identity),
       effect, label: source.label,
-      committedOutcome: { source, changes: [change] },
+      committedOutcome: { source, changes: [structuredClone(change)] },
     },
   };
   const boundFact = {
@@ -56,7 +58,7 @@ function drawFixture({ kind = "normal-draw", amount = 2, eventId = "draw-result"
   Object.assign(boundFact, overrides.fact ?? {});
   const root = kind === "draw-two" ? {
     id: rootEventId, type: "card", action: "play", publicSequence: order - 3,
-    resolutionId, cardKind: "DrawTwo", presentation: true,
+    resolutionId, cardKind: "DrawTwo", presentation: true, actorId,
     ...(overrides.root ?? {}),
   } : null;
   return { event, fact: boundFact, root };
@@ -112,6 +114,64 @@ test("checks optional public DrawTwo root identity and causal linkage", () => {
   const missingFact = structuredClone(valid);
   delete missingFact.root.publicFact;
   assert.equal(projection(missingFact), null);
+});
+
+test("requires DrawTwo root actor proof and rejects contradictory raw root bindings", () => {
+  const missingActor = drawFixture({ kind: "draw-two" });
+  delete missingActor.root.actorId;
+  assert.equal(projection(missingActor), null, "a root without actor metadata or a validated root fact is unproven");
+
+  const validatedLegacyRoot = drawFixture({ kind: "draw-two" });
+  delete validatedLegacyRoot.root.actorId;
+  const rootFact = {
+    semantics: "PROVEN", visibility: "PUBLIC", identity: structuredClone(identity),
+    eventId: validatedLegacyRoot.root.id, resolutionId: validatedLegacyRoot.root.resolutionId,
+    order: validatedLegacyRoot.root.publicSequence, frameId: "draw-root-frame",
+    rootEventId: validatedLegacyRoot.root.id, category: "CARD_PLAYED", actorId: "opponent",
+    affectedPlayerIds: ["opponent"],
+  };
+  validatedLegacyRoot.root.publicFactPresent = true;
+  validatedLegacyRoot.root.publicFact = {
+    ...rootFact, interactionId: identity.interactionId, committedIdentity: structuredClone(identity),
+  };
+  assert.equal(projection(validatedLegacyRoot, { currentFacts: [validatedLegacyRoot.fact, rootFact] })?.kind, "draw-two");
+
+  for (const mutate of [
+    (fixture) => { fixture.root.publicFact = { semantics: "PROVEN", visibility: "PUBLIC", interactionId: identity.interactionId,
+      frameId: "wrong-frame", rootEventId: fixture.root.id, category: "CARD_PLAYED", actorId: "opponent" }; },
+    (fixture) => { fixture.root.publicFact = { semantics: "PROVEN", visibility: "PUBLIC", interactionId: identity.interactionId,
+      frameId: "draw-root-frame", rootEventId: fixture.root.id, category: "CARD_PLAYED", actorId: "other-opponent" }; },
+    (fixture) => { fixture.root.publicFact = { semantics: "PROVEN", visibility: "PUBLIC", interactionId: identity.interactionId,
+      frameId: "draw-root-frame", rootEventId: "different-root", category: "CARD_PLAYED", actorId: "opponent" }; },
+  ]) {
+    const fixture = drawFixture({ kind: "draw-two" });
+    fixture.root.publicFactPresent = true;
+    mutate(fixture);
+    assert.equal(projection(fixture), null);
+  }
+});
+
+test("rejects optional raw timeline bindings that contradict the canonical Draw result", () => {
+  const mutations = [
+    (fixture) => { fixture.event.publicFact.eventId = "wrong-event"; },
+    (fixture) => { fixture.event.publicFact.resolutionId = "wrong-resolution"; },
+    (fixture) => { fixture.event.publicFact.order = 999; },
+    (fixture) => { fixture.event.publicFact.identity = { ...identity, presentationRevision: 99 }; },
+    (fixture) => { fixture.event.publicFact.committedOutcome.eventId = "wrong-event"; },
+    (fixture) => { fixture.event.publicFact.committedOutcome.order = 999; },
+    (fixture) => { fixture.event.publicFact.committedOutcome.rootEventId = "wrong-root"; },
+    (fixture) => { fixture.event.publicFact.committedOutcome.frameId = "wrong-frame"; },
+    (fixture) => { fixture.event.publicFact.committedOutcome.category = "CARD_OBTAINED"; },
+    (fixture) => { fixture.event.publicFact.committedOutcome.actorId = "other-opponent"; },
+    (fixture) => { fixture.event.publicFact.committedOutcome.affectedPlayerIds = ["other-opponent"]; },
+    (fixture) => { fixture.event.publicFact.committedOutcome.source.label = "Other effect"; },
+    (fixture) => { fixture.event.publicFact.committedOutcome.changes[0].amount = 1; },
+  ];
+  for (const [index, mutate] of mutations.entries()) {
+    const fixture = drawFixture();
+    mutate(fixture);
+    assert.equal(projection(fixture), null, `contradictory optional binding ${index} must fail closed`);
+  }
 });
 
 test("coalesces only equivalent current and retained replicas before candidate selection", () => {
@@ -267,6 +327,7 @@ test("GameRoom composition has one fresh ingress and never imports private Hand 
   const fastRunner = await readFile(new URL("../tests/run-fast-tests.mjs", import.meta.url), "utf8");
   assert.equal((source.match(/projectPublicDrawJourney\(/g) ?? []).length, 1);
   assert.match(source, /freshEventIds/);
+  assert.match(source, /visibleInfoCard \|\| infoHero/);
   assert.doesNotMatch(projectionSource, /PrivateHandTransfer|privateHandEvents|myHand|GameplayAction|onAction|completePublic|PACE/i);
   assert.doesNotMatch(projectionSource, /card\.id|cardId|suit|rank|CardFace/i);
   assert.doesNotMatch(view, /\bmyHand\b|\bcardId\b|\bCardFace\b|\bonAction\b|\bPACE\b|\bsuit\b|\brank\b/i);
@@ -281,24 +342,65 @@ test("GameRoom composition has one fresh ingress and never imports private Hand 
 
 function mountedDrawDom(candidate, options = {}) {
   const rect = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top });
-  const coordinates = { originLeft: 10, originTop: 20, borderLeft: 2, borderTop: 3, scaleX: 2, scaleY: 2 };
-  const element = (className, dataset, bounds, children = []) => ({
-    isConnected: true,
-    classList: { contains: (value) => className.split(" ").includes(value) },
-    dataset,
-    querySelectorAll: (selector) => selector === ".opponent-hero-portrait" ? children : [],
-    getBoundingClientRect: () => rect(...bounds),
+  const scaleX = options.scaleX ?? 2;
+  const scaleY = options.scaleY ?? 2;
+  const coordinates = { originLeft: 10, originTop: 20, borderLeft: 2, borderTop: 3, scaleX, scaleY };
+  const fromLocal = (local) => rect(
+    coordinates.originLeft + (local.left + coordinates.borderLeft) * scaleX,
+    coordinates.originTop + (local.top + coordinates.borderTop) * scaleY,
+    coordinates.originLeft + (local.right + coordinates.borderLeft) * scaleX,
+    coordinates.originTop + (local.bottom + coordinates.borderTop) * scaleY,
+  );
+  const makeStyle = () => ({
+    cssText: "", width: "", height: "", display: "block", visibility: "visible", opacity: "1",
+    setProperty(key, value) { this[key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = value; },
   });
-  const portrait = element("opponent-hero-portrait", {}, [574, 926, 630, 986]);
-  const anchor = element("opponent-player-card", { playerAnchor: candidate.recipientId }, [510, 820, 700, 1040], [portrait]);
-  const h4 = element("public-interaction-event-announcement", { publicH4EventId: candidate.eventId }, [20, 80, 300, 120]);
+  const element = (className, dataset = {}, bounds = null, children = []) => {
+    const node = {
+      isConnected: true, className, dataset, style: makeStyle(), children, parentElement: null,
+      classList: { contains: (value) => className.split(" ").includes(value) },
+      setAttribute() {}, removeAttribute() {}, append(...items) { items.forEach((item) => { item.parentElement = this; this.children.push(item); }); },
+      remove() { this.parentElement?.removeChild?.(this); this.isConnected = false; },
+      removeChild(item) { this.children = this.children.filter((child) => child !== item); item.parentElement = null; },
+      querySelectorAll(selector) {
+        if (selector === ".opponent-hero-portrait") return children.filter((child) => child.classList.contains("opponent-hero-portrait"));
+        return [];
+      },
+      querySelector(selector) {
+        if (selector === "b") return this.children.find((child) => child.tagName === "B") ?? null;
+        if (selector === ".public-negation-narration-support") return this.children.find((child) => child.className.includes("public-negation-narration-support")) ?? null;
+        return null;
+      },
+      getBoundingClientRect() {
+        if (bounds) return bounds;
+        const width = Number.parseFloat(this.style.width) || 0;
+        const height = this.className.includes("public-card-display") ? 66 : 56;
+        return rect(0, 0, width * scaleX, height * scaleY);
+      },
+    };
+    return node;
+  };
+  const portrait = element("opponent-hero-portrait", {}, fromLocal({ left: 187, top: 48, right: 213, bottom: 78 }));
+  const anchor = element("opponent-player-card", { playerAnchor: candidate.recipientId },
+    fromLocal({ left: 130, top: 30, right: 270, bottom: 100 }), [portrait]);
+  const h4 = element("public-interaction-event-announcement", { publicH4EventId: candidate.eventId },
+    fromLocal({ left: 18, top: 112, right: 382, bottom: 154 }));
+  const playerBoard = element("player-board", { playerCount: "4" }, fromLocal({ left: 0, top: 0, right: 400, bottom: 120 }));
+  const consoleGuidance = element("console-guidance", {}, fromLocal({ left: 80, top: 620, right: 320, bottom: 660 }));
+  const dock = element("local-player-dock", {}, fromLocal({ left: 0, top: 555, right: 400, bottom: 700 }));
+  const seat = anchor;
   const activePhysical = [];
   const table = {
     isConnected: true, clientWidth: 400, clientHeight: 700, clientLeft: 2, clientTop: 3,
     offsetWidth: 400, offsetHeight: 700,
-    getBoundingClientRect: () => rect(10, 20, 810, 1420),
+    getBoundingClientRect: () => rect(10, 20, 10 + 400 * scaleX, 20 + 700 * scaleY),
+    append(node) { node.parentElement = this; node.isConnected = true; },
+    removeChild(node) { node.parentElement = null; node.isConnected = false; },
+    closest: () => null,
+    querySelector(selector) { return selector === ".player-board" ? playerBoard : null; },
     querySelectorAll(selector) {
-      if (selector === "[data-public-h4-event-id]") return [h4];
+      if (selector === ".player-board > [data-player-anchor]") return [seat];
+      if (selector === "[data-public-h4-event-id]") return options.missingH4 ? [] : [h4];
       if (selector.startsWith(".public-card-journey-card")) return activePhysical;
       if (selector === "[data-player-anchor]") return options.missingAnchor ? [] : [anchor];
       if (selector === "[data-public-activity-chip='true']") return [];
@@ -307,22 +409,43 @@ function mountedDrawDom(candidate, options = {}) {
     },
   };
   const rootElement = { isConnected: true, closest: (selector) => selector === ".play-table" ? table : null };
-  const stationaryRect = { left: 328, top: 466, right: 500, bottom: 544 };
+  const stationaryRect = (drawCandidate) => {
+    const width = drawCandidate.amount * 26 + (drawCandidate.amount - 1) * 4;
+    return rect(328, 466, 328 + width * scaleX, 466 + 39 * scaleY);
+  };
   const eventListeners = new Map();
   const mockWindow = {
     matchMedia: () => ({ matches: options.reducedMotion === true,
       addEventListener() {}, removeEventListener() {} }),
-    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    innerWidth: 1200, innerHeight: 900,
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1",
+      fontSize: "16px", lineHeight: "20px", marginTop: "4px", paddingTop: "0px", paddingBottom: "0px",
+      borderTopWidth: "0px", borderBottomWidth: "0px", rowGap: "0px" }),
     addEventListener(type, callback) { eventListeners.set(type, callback); },
     removeEventListener(type) { eventListeners.delete(type); },
     visualViewport: null,
   };
   const mockDocument = {
     visibilityState: options.hidden ? "hidden" : "visible",
-    querySelector: () => null,
+    createElement(tagName) {
+      const node = element(tagName.toLowerCase(), {});
+      node.tagName = tagName.toUpperCase();
+      if (tagName === "b") node.children = [];
+      return node;
+    },
+    querySelector(selector) {
+      if (selector === ".local-player-dock .console-guidance") return consoleGuidance;
+      if (selector === ".local-player-dock") return dock;
+      return null;
+    },
+    querySelectorAll(selector) {
+      return selector === ".card-details-panel, .hero-details-panel" && options.details
+        ? [element("card-details-panel", {}, fromLocal({ left: 10, top: 20, right: 100, bottom: 180 }))] : [];
+    },
     addEventListener() {}, removeEventListener() {},
   };
-  return { table, rootElement, activePhysical, stationaryRect, coordinates, mockWindow, mockDocument, eventListeners };
+  return { table, rootElement, activePhysical, stationaryRect, coordinates, mockWindow, mockDocument, eventListeners,
+    portrait, h4, consoleGuidance, dock, fromLocal };
 }
 
 async function withMountedView(candidate, options, run) {
@@ -380,7 +503,7 @@ test("mounted view renders anonymous backs, converts scaled geometry and removes
     await act(async () => {
       rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, {
         candidate, onCancel: (value) => cleared.push(value), coordinateSpace: dom.coordinates,
-        stationaryRectForTest: () => dom.stationaryRect,
+        stationaryRectForTest: ({ candidate: active }) => dom.stationaryRect(active),
       }), { createNodeMock: () => dom.rootElement });
     });
     await frame();
@@ -399,8 +522,8 @@ test("mounted view renders anonymous backs, converts scaled geometry and removes
     await timer(800);
     journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
     assert.equal(journey.props["data-public-draw-journey-phase"], "move");
-    assert.match(journey.props.style.transform, /scale\(0\.5\)/);
-    assert.match(journey.props.style.transform, /translate3d\(94px, 225\.5px, 0\)/);
+    assert.match(journey.props.style.transform, /scale\(0\.4642857142857143\)/);
+    assert.match(journey.props.style.transform, /translate3d\(15px, -176\.5px, 0\)/);
     await timer(380);
     assert.equal(rootNode.root.findAllByProps({ "data-public-draw-journey-event-id": candidate.eventId }).length, 0);
     assert.equal(cleared.length, 1);
@@ -418,7 +541,7 @@ test("mounted view renders anonymous backs, converts scaled geometry and removes
       await act(async () => {
         rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, {
           candidate: scaledCandidate, onCancel: (value) => scopedClears.push(value),
-          coordinateSpace: dom.coordinates, stationaryRectForTest: () => dom.stationaryRect,
+          coordinateSpace: dom.coordinates, stationaryRectForTest: ({ candidate: active }) => dom.stationaryRect(active),
         }), { createNodeMock: () => dom.rootElement });
       });
       await frame();
@@ -428,6 +551,68 @@ test("mounted view renders anonymous backs, converts scaled geometry and removes
       assert.equal(scopedClears.length, 1);
       assert.equal(samePublicDrawJourneyIdentity(scopedClears[0], scaledCandidate), true);
     });
+  }
+});
+
+test("mounted production lane keeps exact local footprints and portrait endpoints across table scales", async () => {
+  for (const [scaleX, scaleY] of [[1, 1], [0.5, 0.5], [2, 2], [0.65, 1.35]]) {
+    for (const amount of [1, 2, 3]) {
+      const candidate = projection(drawFixture({ amount, eventId: `draw-${scaleX}-${scaleY}-${amount}` }));
+      const cleared = [];
+      const fallbackCoordinates = scaleX === 2 && scaleY === 2 && amount === 3;
+      await withMountedView(candidate, { scaleX, scaleY }, async ({ PublicDrawJourneyView, dom, frame, timer, frames }) => {
+        const width = amount * 26 + (amount - 1) * 4;
+        const placement = publicStationaryCardPlacement(dom.table, {
+          width: width * scaleX, height: 39 * scaleY,
+        }, dom.coordinates);
+        assert.ok(placement, `real lane solver placement at scale ${scaleX}x${scaleY}, amount ${amount}`);
+        const props = {
+          candidate, onCancel: (value) => cleared.push(value),
+          ...(!fallbackCoordinates ? { coordinateSpace: dom.coordinates } : {}),
+        };
+        let rootNode;
+        await act(async () => {
+          rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, props), {
+            createNodeMock: () => dom.rootElement,
+          });
+        });
+        await frame();
+        await frame();
+        let journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
+        assert.equal(journey.props.style.width, width);
+        assert.equal(journey.props.style.height, 39);
+        assert.ok(Math.abs(journey.props.style.left - placement.tableLocalRect.left) < 0.01);
+        assert.ok(Math.abs(journey.props.style.top - placement.tableLocalRect.top) < 0.01);
+        assert.ok(Math.abs(placement.tableLocalRect.right - placement.tableLocalRect.left - width) < 0.01);
+        assert.ok(Math.abs(placement.tableLocalRect.bottom - placement.tableLocalRect.top - 39) < 0.01);
+        const convertedClient = publicStageRectToTableLocal(placement.clientRect, dom.coordinates);
+        for (const key of ["left", "top", "right", "bottom"]) {
+          assert.ok(Math.abs(convertedClient[key] - placement.tableLocalRect[key]) < 0.01, `${key} client/local pair`);
+        }
+        assert.equal(journey.findAll((node) => node.props["data-public-draw-back"] === "true").length, amount);
+
+        await timer(800);
+        journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
+        const target = publicStageRectToTableLocal({
+          left: dom.portrait.getBoundingClientRect().left,
+          top: dom.portrait.getBoundingClientRect().top,
+          right: dom.portrait.getBoundingClientRect().right,
+          bottom: dom.portrait.getBoundingClientRect().bottom,
+        }, dom.coordinates);
+        const [, dxText, dyText] = journey.props.style.transform.match(/translate3d\(([-\d.]+)px, ([-\d.]+)px, 0\)/) ?? [];
+        assert.ok(target);
+        const localCenter = {
+          x: (placement.tableLocalRect.left + placement.tableLocalRect.right) / 2,
+          y: (placement.tableLocalRect.top + placement.tableLocalRect.bottom) / 2,
+        };
+        assert.ok(Math.abs(localCenter.x + Number(dxText) - (target.left + target.right) / 2) < 0.01);
+        assert.ok(Math.abs(localCenter.y + Number(dyText) - (target.top + target.bottom) / 2) < 0.01);
+        await act(async () => { rootNode.unmount(); });
+        assert.equal(cleared.length, 1);
+        assert.equal(frames.size, 0);
+        assert.equal(dom.eventListeners.size, 0);
+      });
+    }
   }
 });
 
@@ -442,7 +627,7 @@ test("mounted view measures the live table when the provider has no scoped coord
         onCancel: (value) => cleared.push(value),
         stationaryRectForTest: ({ coordinates }) => {
           assert.deepEqual(coordinates, dom.coordinates);
-          return dom.stationaryRect;
+          return dom.stationaryRect(candidate);
         },
       }), { createNodeMock: () => dom.rootElement });
     });
@@ -466,7 +651,7 @@ test("mounted view cancels for missing anchor, reduced motion, and an arriving f
       await act(async () => {
         rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, {
           candidate, onCancel: (value) => cleared.push(value), coordinateSpace: dom.coordinates,
-          stationaryRectForTest: () => dom.stationaryRect,
+          stationaryRectForTest: ({ candidate: active }) => dom.stationaryRect(active),
         }), { createNodeMock: () => dom.rootElement });
       });
       if (options.missingAnchor) {
@@ -478,25 +663,133 @@ test("mounted view cancels for missing anchor, reduced motion, and an arriving f
       await act(async () => { rootNode.unmount(); });
       assert.equal(cleared.length, 1);
       assert.equal(frames.size, 0);
+    assert.equal(dom.eventListeners.size, 0);
     });
   }
 
   const cleared = [];
-  await withMountedView(candidate, {}, async ({ PublicDrawJourneyView, dom, frame, timer }) => {
+  await withMountedView(candidate, {}, async ({ PublicDrawJourneyView, dom, frame, frames }) => {
     let rootNode;
     await act(async () => {
       rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, {
         candidate, onCancel: (value) => cleared.push(value), coordinateSpace: dom.coordinates,
-        stationaryRectForTest: () => dom.stationaryRect,
+        stationaryRectForTest: ({ candidate: active }) => dom.stationaryRect(active),
       }), { createNodeMock: () => dom.rootElement });
     });
     await frame(); await frame();
     assert.equal(rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId }).props["data-public-draw-journey-phase"], "reveal");
     dom.activePhysical.push({ isConnected: true, getBoundingClientRect: () => ({ left: 400, top: 400, right: 500, bottom: 500, width: 100, height: 100 }) });
-    await timer(800);
+    await frame();
     assert.equal(rootNode.root.findAll((node) => node.props["data-public-draw-back"] === "true").length, 0);
     assert.equal(cleared.length, 1);
     await act(async () => { rootNode.unmount(); });
     assert.equal(cleared.length, 1);
+    assert.equal(frames.size, 0);
+    assert.equal(dom.eventListeners.size, 0);
   });
+});
+
+test("consumes pre-paint interruptions and keeps later same-scope candidates from stale cleanup", async () => {
+  const candidate = projection(drawFixture({ eventId: "prepaint-draw" }));
+  const nextCandidate = projection(drawFixture({ eventId: "later-draw", order: 52 }));
+  let current = candidate;
+  await withMountedView(candidate, {}, async ({ PublicDrawJourneyView, dom, frames, timers }) => {
+    let rootNode;
+    await act(async () => {
+      rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, {
+        candidate, onCancel: (expected) => {
+          if (samePublicDrawJourneyIdentity(current, expected)) current = null;
+        }, coordinateSpace: dom.coordinates,
+        stationaryRectForTest: ({ candidate: active }) => dom.stationaryRect(active),
+      }), { createNodeMock: () => dom.rootElement });
+    });
+    assert.equal(frames.size, 1);
+    await act(async () => { rootNode.unmount(); });
+    assert.equal(current, null, "pre-paint unmount consumes the candidate identity");
+    assert.equal(frames.size, 0);
+    assert.equal(timers.size, 0);
+    assert.equal(dom.eventListeners.size, 0);
+  });
+
+  current = nextCandidate;
+  await withMountedView(candidate, {}, async ({ PublicDrawJourneyView, dom }) => {
+    let rootNode;
+    await act(async () => {
+      rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, {
+        candidate, onCancel: (expected) => {
+          if (samePublicDrawJourneyIdentity(current, expected)) current = null;
+        }, coordinateSpace: dom.coordinates,
+        stationaryRectForTest: ({ candidate: active }) => dom.stationaryRect(active),
+      }), { createNodeMock: () => dom.rootElement });
+    });
+    await act(async () => { rootNode.unmount(); });
+    assert.equal(samePublicDrawJourneyIdentity(current, nextCandidate), true,
+      "cleanup for the old draw cannot clear a later candidate in the same scope");
+  });
+});
+
+test("equivalent coordinate updates do not restart or cancel an in-flight reveal", async () => {
+  const candidate = projection(drawFixture({ eventId: "stable-coordinate-draw" }));
+  const cleared = [];
+  await withMountedView(candidate, { scaleX: 1, scaleY: 1 }, async ({ PublicDrawJourneyView, dom, frames, frame }) => {
+    let rootNode;
+    let props = { candidate, onCancel: (value) => cleared.push(value), coordinateSpace: dom.coordinates };
+    await act(async () => {
+      rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, props), {
+        createNodeMock: () => dom.rootElement,
+      });
+    });
+    await frame();
+    props = { ...props, coordinateSpace: { ...dom.coordinates } };
+    await act(async () => { rootNode.update(React.createElement(PublicDrawJourneyView, props)); });
+    assert.equal(cleared.length, 0);
+    assert.equal(frames.size, 1, "the existing bounded paint check remains singular");
+    await frame();
+    assert.equal(rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId })
+      .props["data-public-draw-journey-phase"], "reveal");
+    assert.equal(cleared.length, 0);
+    assert.equal(dom.eventListeners.size, 2);
+    await act(async () => { rootNode.unmount(); });
+    assert.equal(cleared.length, 1);
+    assert.equal(dom.eventListeners.size, 0);
+  });
+});
+
+test("DOM-only H4, portrait, foreground, and Details interruptions cancel during reveal and move", async () => {
+  const candidate = projection(drawFixture({ eventId: "dom-interruption-draw" }));
+  for (const interruptedNode of ["h4", "portrait", "foreground", "details"]) {
+    for (const phase of ["reveal", "move"]) {
+      const options = { scaleX: 1, scaleY: 1 };
+      const cleared = [];
+      await withMountedView(candidate, options, async ({ PublicDrawJourneyView, dom, frame, timer, frames, timers }) => {
+        let rootNode;
+        await act(async () => {
+          rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, {
+            candidate, onCancel: (value) => cleared.push(value), coordinateSpace: dom.coordinates,
+            stationaryRectForTest: ({ candidate: active }) => dom.stationaryRect(active),
+          }), { createNodeMock: () => dom.rootElement });
+        });
+        await frame(); await frame();
+        if (phase === "move") {
+          await timer(800);
+          assert.equal(rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId })
+            .props["data-public-draw-journey-phase"], "move");
+        }
+        if (interruptedNode === "h4") dom.h4.isConnected = false;
+        if (interruptedNode === "portrait") dom.portrait.isConnected = false;
+        if (interruptedNode === "foreground") dom.activePhysical.push({ isConnected: true,
+          getBoundingClientRect: () => ({ left: 400, top: 400, right: 500, bottom: 500, width: 100, height: 100 }) });
+        if (interruptedNode === "details") options.details = true;
+        await frame();
+        assert.equal(rootNode.root.findAll((node) => node.props["data-public-draw-back"] === "true").length, 0,
+          `${interruptedNode} interruption during ${phase} removes the draw backs`);
+        assert.equal(cleared.length, 1);
+        assert.equal(frames.size, 0);
+        assert.equal(timers.size, 0);
+        assert.equal(dom.eventListeners.size, 0);
+        await act(async () => { rootNode.unmount(); });
+        assert.equal(cleared.length, 1);
+      });
+    }
+  }
 });

@@ -6553,7 +6553,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
           const higherPriorityStage = localActionKind !== "turn" && localActionKind !== "none"
             || Boolean(rescueDecisionReady || canRespond || triggerResponse || privateDistribution || privateDeckReorder
               || privateDrawVisible || targetPreviewPresentation || opponentInspectionPresentation || expandedOpponentId
-              || room.pendingTargetCard || targetCardPickerInModal || targetCardChoiceMergeActive
+              || visibleInfoCard || infoHero || room.pendingTargetCard || targetCardPickerInModal || targetCardChoiceMergeActive
               || groupScopePreview.active || harvestPending || endTurnConfirmationIsCurrent
               || activeJudgementRevealRoute || activeJudgementZoneTransition || activePublicDiscardTransition
               || activePublicHandRevealTransition || activeEquipmentZoneTransition || pendingEquipmentArrivalCardIds.size);

@@ -75,6 +75,15 @@ function reducedMotionRequested(): boolean {
   return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 }
 
+function sameRect(left: PublicStageRect, right: PublicStageRect): boolean {
+  return [left.left - right.left, left.top - right.top, left.right - right.right, left.bottom - right.bottom]
+    .every((difference) => Math.abs(difference) < 0.25);
+}
+
+function coordinateSpaceSignature(space: PublicStageTableCoordinateSpace): string {
+  return JSON.stringify([space.originLeft, space.originTop, space.borderLeft, space.borderTop, space.scaleX, space.scaleY]);
+}
+
 function drawJourneyGeometry(
   candidate: PublicDrawJourney,
   root: HTMLElement,
@@ -103,23 +112,38 @@ function drawJourneyGeometry(
   if (!validRect(targetLocalRect)) return null;
 
   const width = candidate.amount * CARD_WIDTH + (candidate.amount - 1) * CARD_GAP;
-  const stationaryClientRect = stationaryRectForTest
-    ? stationaryRectForTest({ candidate, table, coordinates })
-    : publicStationaryCardPlacement(table, { width, height: CARD_HEIGHT }, coordinates)?.clientRect ?? null;
+  let stationaryClientRect: PublicStageRect | null;
+  let stationaryLocalRect: PublicStageRect | null;
+  if (stationaryRectForTest) {
+    stationaryClientRect = stationaryRectForTest({ candidate, table, coordinates });
+    stationaryLocalRect = validRect(stationaryClientRect)
+      ? publicStageRectToTableLocal(stationaryClientRect, coordinates)
+      : null;
+  } else {
+    const placement = publicStationaryCardPlacement(table, {
+      width: width * coordinates.scaleX,
+      height: CARD_HEIGHT * coordinates.scaleY,
+    }, coordinates);
+    stationaryClientRect = placement?.clientRect ?? null;
+    stationaryLocalRect = placement?.tableLocalRect ?? null;
+  }
   if (!validRect(stationaryClientRect)) return null;
-  const stationaryLocalRect = publicStageRectToTableLocal(stationaryClientRect, coordinates);
   if (!validRect(stationaryLocalRect)) return null;
-  if (stationaryLocalRect.right - stationaryLocalRect.left < width - 1
-    || stationaryLocalRect.bottom - stationaryLocalRect.top < CARD_HEIGHT - 1) return null;
+  if (Math.abs((stationaryLocalRect.right - stationaryLocalRect.left) - width) >= 1
+    || Math.abs((stationaryLocalRect.bottom - stationaryLocalRect.top) - CARD_HEIGHT) >= 1) return null;
 
   const h4Rect = rectOf(h4);
   if (overlaps(stationaryClientRect, h4Rect)) return null;
   const activityChips = [...table.querySelectorAll<HTMLElement>("[data-public-activity-chip='true']")]
     .filter(visibleElement);
   if (activityChips.length > 1 || activityChips.some((element) => overlaps(stationaryClientRect, rectOf(element)))) return null;
+  const recipientAnchor = anchors[0];
   const protectedElements = [...table.querySelectorAll<HTMLElement>(PROTECTED_STAGE_SELECTOR)]
-    .filter((element) => element !== h4 && !activityChips.includes(element) && visibleElement(element));
+    .filter((element) => element !== h4 && element !== recipientAnchor && !activityChips.includes(element) && visibleElement(element));
   if (protectedElements.some((element) => overlaps(stationaryClientRect, rectOf(element)))) return null;
+  const floatingDetails = [...document.querySelectorAll<HTMLElement>(".card-details-panel, .hero-details-panel")]
+    .filter(visibleElement);
+  if (floatingDetails.length > 0) return null;
   const dock = document.querySelector<HTMLElement>(".local-player-dock");
   if (dock && visibleElement(dock) && overlaps(stationaryClientRect, rectOf(dock))) return null;
 
@@ -143,14 +167,11 @@ function drawJourneyGeometry(
 
 function sameGeometry(left: DrawJourneyGeometry, right: DrawJourneyGeometry): boolean {
   return left.table === right.table
-    && left.stationaryClientRect.left === right.stationaryClientRect.left
-    && left.stationaryClientRect.top === right.stationaryClientRect.top
-    && left.stationaryClientRect.right === right.stationaryClientRect.right
-    && left.stationaryClientRect.bottom === right.stationaryClientRect.bottom
-    && left.targetClientRect.left === right.targetClientRect.left
-    && left.targetClientRect.top === right.targetClientRect.top
-    && left.targetClientRect.right === right.targetClientRect.right
-    && left.targetClientRect.bottom === right.targetClientRect.bottom;
+    && sameRect(left.stationaryClientRect, right.stationaryClientRect)
+    && sameRect(left.stationaryLocalRect, right.stationaryLocalRect)
+    && sameRect(left.targetClientRect, right.targetClientRect)
+    && sameRect(left.targetLocalRect, right.targetLocalRect)
+    && Math.abs(left.targetScale - right.targetScale) < 0.005;
 }
 
 export function PublicDrawJourneyView({
@@ -165,24 +186,27 @@ export function PublicDrawJourneyView({
   const [cancelled, setCancelled] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const cancelledRef = useRef(false);
-  const startedRef = useRef(false);
   const mountedRef = useRef(false);
-  const initialGeometryRef = useRef<DrawJourneyGeometry | null>(null);
-  const coordinateSignatureRef = useRef("");
-  const rafIdsRef = useRef<number[]>([]);
-  const timerIdsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const coordinatesRef = useRef(coordinates);
+  const frameIdRef = useRef<number | null>(null);
+  const disposeAttemptRef = useRef<(() => void) | null>(null);
   const candidateRef = useRef(candidate);
   const cancelCallbackRef = useRef(onCancel);
   useLayoutEffect(() => {
+    coordinatesRef.current = coordinates;
     candidateRef.current = candidate;
     cancelCallbackRef.current = onCancel;
-  }, [candidate, onCancel]);
+  }, [candidate, coordinates, onCancel]);
 
   const cancel = useCallback(() => {
     if (cancelledRef.current) return;
     cancelledRef.current = true;
-    setCancelled(true);
-    if (mountedRef.current) setVisual(null);
+    disposeAttemptRef.current?.();
+    disposeAttemptRef.current = null;
+    if (mountedRef.current) {
+      setCancelled(true);
+      setVisual(null);
+    }
     const active = candidateRef.current;
     if (active) cancelCallbackRef.current(active);
   }, []);
@@ -190,26 +214,22 @@ export function PublicDrawJourneyView({
   const scopeKey = JSON.stringify([candidate.scope.roomCode, candidate.scope.viewerId,
     candidate.scope.sessionEpoch, candidate.scope.turnEpoch, candidate.eventId,
     candidate.rootEventId, candidate.recipientId, candidate.order, candidate.amount, candidate.kind]);
-  const coordinateSignature = coordinates ? JSON.stringify(coordinates) : "";
 
-  useLayoutEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
+  const setRoot = useCallback((node: HTMLDivElement | null) => {
+    rootRef.current = node;
+    if (node) {
+      mountedRef.current = true;
+      return;
+    }
+    if (mountedRef.current) {
+      mountedRef.current = false;
+      cancel();
+    }
+  }, [cancel]);
 
   useLayoutEffect(() => {
     if (typeof window === "undefined") return;
-    if (startedRef.current) {
-      if (coordinateSignatureRef.current !== coordinateSignature) {
-        cancel();
-      }
-      return;
-    }
     if (cancelledRef.current) return;
-    if (initialGeometryRef.current && coordinateSignatureRef.current !== coordinateSignature) {
-      cancel();
-      return;
-    }
     if (reducedMotionRequested() || document.visibilityState === "hidden") {
       cancel();
       return;
@@ -219,9 +239,23 @@ export function PublicDrawJourneyView({
     if (!root) return;
     let attempts = 0;
     let disposed = false;
+    let initialGeometry: DrawJourneyGeometry | null = null;
+    let initialCoordinateSignature = "";
+    const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
     const schedule = (callback: FrameRequestCallback) => {
-      const id = window.requestAnimationFrame(callback);
-      rafIdsRef.current.push(id);
+      if (disposed || cancelledRef.current || frameIdRef.current !== null) return;
+      const id = window.requestAnimationFrame((time) => {
+        frameIdRef.current = null;
+        callback(time);
+      });
+      frameIdRef.current = id;
+    };
+    const scheduleTimer = (callback: () => void, delay: number) => {
+      const id = setTimeout(() => {
+        pendingTimers.delete(id);
+        if (!disposed && !cancelledRef.current) callback();
+      }, delay);
+      pendingTimers.add(id);
     };
     const onInvalidatingChange = () => cancel();
     const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
@@ -232,7 +266,15 @@ export function PublicDrawJourneyView({
     document.addEventListener("visibilitychange", onInvalidatingChange);
     media?.addEventListener?.("change", onInvalidatingChange);
 
-    const removeListeners = () => {
+    const cleanup = () => {
+      if (disposed) return;
+      disposed = true;
+      if (frameIdRef.current !== null) {
+        window.cancelAnimationFrame(frameIdRef.current);
+        frameIdRef.current = null;
+      }
+      pendingTimers.forEach((id) => clearTimeout(id));
+      pendingTimers.clear();
       window.removeEventListener("resize", onInvalidatingChange);
       window.removeEventListener("orientationchange", onInvalidatingChange);
       window.visualViewport?.removeEventListener("resize", onInvalidatingChange);
@@ -240,13 +282,30 @@ export function PublicDrawJourneyView({
       document.removeEventListener("visibilitychange", onInvalidatingChange);
       media?.removeEventListener?.("change", onInvalidatingChange);
     };
+    disposeAttemptRef.current = cleanup;
 
     const measure = () => {
       const table = root.closest<HTMLElement>(".play-table");
-      const measuredCoordinates = coordinates ?? (table ? publicStageCoordinateSpaceForTable(table) : null);
+      const currentCoordinates = coordinatesRef.current;
+      const measuredCoordinates = currentCoordinates ?? (table ? publicStageCoordinateSpaceForTable(table) : null);
       if (!measuredCoordinates) return null;
       const geometry = drawJourneyGeometry(candidate, root, measuredCoordinates, stationaryRectForTest);
-      return geometry ? { geometry, coordinateSignature: JSON.stringify(measuredCoordinates) } : null;
+      return geometry ? { geometry, coordinateSignature: coordinateSpaceSignature(measuredCoordinates) } : null;
+    };
+    const checkDuringJourney = () => {
+      if (disposed || cancelledRef.current) return;
+      if (reducedMotionRequested() || document.visibilityState === "hidden") {
+        cancel();
+        return;
+      }
+      const measurement = measure();
+      if (!measurement || !initialGeometry
+        || !sameGeometry(initialGeometry, measurement.geometry)
+        || measurement.coordinateSignature !== initialCoordinateSignature) {
+        cancel();
+        return;
+      }
+      schedule(checkDuringJourney);
     };
     const attemptReveal = () => {
       if (disposed || cancelledRef.current) return;
@@ -254,12 +313,12 @@ export function PublicDrawJourneyView({
       if (!measurement) {
         attempts += 1;
         if (attempts < MAX_MEASURE_FRAMES) schedule(attemptReveal);
-        else { removeListeners(); cancel(); }
+        else cancel();
         return;
       }
       const geometry = measurement.geometry;
-      initialGeometryRef.current = geometry;
-      coordinateSignatureRef.current = measurement.coordinateSignature;
+      initialGeometry = geometry;
+      initialCoordinateSignature = measurement.coordinateSignature;
       setVisual({
         rect: geometry.stationaryLocalRect,
         transform: "translate3d(0, 0, 0) scale(1)",
@@ -267,28 +326,24 @@ export function PublicDrawJourneyView({
       });
       schedule(() => {
         if (disposed || cancelledRef.current || reducedMotionRequested() || document.visibilityState === "hidden") {
-          removeListeners();
           cancel();
           return;
         }
         const firstPaintMeasurement = measure();
         if (!firstPaintMeasurement || !sameGeometry(geometry, firstPaintMeasurement.geometry)
-          || coordinateSignatureRef.current !== firstPaintMeasurement.coordinateSignature) {
-          removeListeners();
+          || initialCoordinateSignature !== firstPaintMeasurement.coordinateSignature) {
           cancel();
           return;
         }
-        startedRef.current = true;
-        const hold = setTimeout(() => {
+        schedule(checkDuringJourney);
+        scheduleTimer(() => {
           if (cancelledRef.current || reducedMotionRequested() || document.visibilityState === "hidden") {
-            removeListeners();
             cancel();
             return;
           }
           const beforeMoveMeasurement = measure();
           if (!beforeMoveMeasurement || !sameGeometry(geometry, beforeMoveMeasurement.geometry)
-            || coordinateSignatureRef.current !== beforeMoveMeasurement.coordinateSignature) {
-            removeListeners();
+            || initialCoordinateSignature !== beforeMoveMeasurement.coordinateSignature) {
             cancel();
             return;
           }
@@ -300,30 +355,22 @@ export function PublicDrawJourneyView({
             transform: `translate3d(${dx}px, ${dy}px, 0) scale(${beforeMove.targetScale})`,
             phase: "move",
           });
-          const move = setTimeout(() => {
-            removeListeners();
+          schedule(checkDuringJourney);
+          scheduleTimer(() => {
             cancel();
           }, MOVE_DURATION_MS);
-          timerIdsRef.current.push(move);
         }, REVEAL_HOLD_MS);
-        timerIdsRef.current.push(hold);
       });
     };
     schedule(attemptReveal);
     return () => {
-      disposed = true;
-      removeListeners();
+      cleanup();
+      if (disposeAttemptRef.current === cleanup) disposeAttemptRef.current = null;
     };
-  }, [cancel, candidate, coordinateSignature, coordinates, scopeKey, stationaryRectForTest]);
-
-  useLayoutEffect(() => () => {
-    rafIdsRef.current.forEach((id) => window.cancelAnimationFrame(id));
-    timerIdsRef.current.forEach((id) => clearTimeout(id));
-    if (startedRef.current) cancel();
-  }, [cancel]);
+  }, [cancel, candidate, scopeKey, stationaryRectForTest]);
 
   if (!visual) return <div
-    ref={rootRef}
+    ref={setRoot}
     className="public-draw-journey"
     hidden
     aria-hidden="true"
@@ -348,7 +395,7 @@ export function PublicDrawJourneyView({
     transition: visual.phase === "move" ? `transform ${MOVE_DURATION_MS}ms ease-in-out` : "none",
   };
   return <div
-    ref={rootRef}
+    ref={setRoot}
     className="public-draw-journey"
     aria-hidden="true"
     data-public-draw-journey-event-id={candidate.eventId}
