@@ -154,7 +154,7 @@ const d95StartedAt = performance.now();
 const d95NormalPaced = spawn(process.execPath, ["tests/run-bot-runtime-tests.mjs", "--hero-normal-paced"], {
   cwd: root,
   env: { ...process.env, GAME_TEST_PROFILE: "bot-runtime",
-    GAME_TEST_NAME_PATTERN: "D95 mixed human and genuine Bots automatically settle Lü Bu Dismantle target_card without client polling",
+    GAME_TEST_NAME_PATTERN: "^(?:D95 mixed human and genuine Bots automatically settle Lü Bu Dismantle target_card without client polling|D95 screenshot repro: Lord Bot automatically settles Burning Bridges target_card against the human)$",
     GAME_TEST_PORT: "3157", GAME_TEST_INSPECTOR_PORT: "9257" },
   stdio: ["ignore", "pipe", "pipe"],
 });

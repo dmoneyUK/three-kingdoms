@@ -52,6 +52,7 @@ function expectedGeneratedConfig(configPath) {
       BOT_TEST_MODE_ENABLED: "false",
       BOT_DIAGNOSTICS_ENABLED: "false",
       BOT_DIAGNOSTICS_PRIVATE_STAGING: "false",
+      BOT_ISSUE_DIAGNOSTICS_ENABLED: "false",
     },
     durable_objects: { bindings: [{ name: "BOT_PROGRESS_DO", class_name: "BotProgressAlarm" }] },
     workflows: [],

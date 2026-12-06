@@ -4,7 +4,7 @@ import {
   createBotActionPrincipal,
   createBotExecutionContext,
 } from "./bot-principal";
-import { emitBotDiagnostic, isBotWorkStatus, type BotErrorCode, type BotSchedulerDiagnosticContext, type BotWorkStatus } from "./bot-diagnostics";
+import { emitBotDiagnostic, emitTargetCardIssueDiagnostic, isBotWorkStatus, type BotErrorCode, type BotSchedulerDiagnosticContext, type BotWorkStatus } from "./bot-diagnostics";
 import {
   isBotActionOutcome,
   type BotActionOutcome,
@@ -28,6 +28,7 @@ import {
   type BotProgressErrorCode,
   type BotProgressStage,
   type BotRoomIdentity,
+  type BotTargetCardIssueProbe,
 } from "./bot-progress";
 
 type BotStepInput = {
@@ -759,6 +760,18 @@ export async function runBotScheduler(
 type RuntimeWork = BotWorkRow;
 type RuntimeSnapshot = Awaited<ReturnType<Awaited<ReturnType<typeof loadRoomRouteHandlers>>["botControllerSnapshot"]>>;
 
+function targetCardIssueFacts(identity: BotRoomIdentity, snapshot: RuntimeSnapshot) {
+  const issueProbe = snapshot?.targetCardIssue as BotTargetCardIssueProbe | undefined;
+  return snapshot?.actionRevision && issueProbe
+    ? { roomId: identity.roomId, actionRevision: snapshot.actionRevision, ...issueProbe }
+    : null;
+}
+
+function targetCardIssueActionKey(identity: BotRoomIdentity, snapshot: RuntimeSnapshot, actorId: string, revision: string) {
+  const issueProbe = snapshot?.targetCardIssue as BotTargetCardIssueProbe | undefined;
+  return { roomId: identity.roomId, actorId, revision, ...(issueProbe ? { issueProbe } : {}) };
+}
+
 const RUN_LEASE_MS = 60_000;
 
 function canonicalSnapshotFailure(snapshot: RuntimeSnapshot): BotProgressCompletion | null {
@@ -840,7 +853,13 @@ async function reconcileRuntimeNext(
   if (snapshot.status === "finished") return { kind: "committed_or_stale", next: { kind: "idle", reason: "terminal" } };
   if (snapshot.status !== "playing" && snapshot.status !== "heroes") return { kind: "idle", reason: "missing" };
   const failed = canonicalSnapshotFailure(snapshot);
-  if (failed) return failed;
+  if (failed) {
+    const issueFacts = targetCardIssueFacts(identity, snapshot);
+    if (issueFacts) await emitTargetCardIssueDiagnostic(diagnostics, issueFacts, {
+      stage: "runtime_failure", phase: "response", result: "failed", errorCode: failed.code,
+    });
+    return failed;
+  }
   if (snapshot.obligation.kind === "terminal") {
     return { kind: "committed_or_stale", next: { kind: "idle", reason: "terminal" } };
   }
@@ -855,9 +874,19 @@ async function reconcileRuntimeNext(
   }
   const actorId = snapshot.obligation.kind === "bot_action" ? snapshot.obligation.actorId : null;
   if (!actorId || !snapshot.eligibleBotIds.includes(actorId)) {
+    const issueFacts = targetCardIssueFacts(identity, snapshot);
+    if (issueFacts) await emitTargetCardIssueDiagnostic(options.diagnostics, issueFacts, {
+      stage: "runtime_failure", phase: "response", result: "failed", errorCode: "unowned_active_state",
+    });
     return { kind: "failed", stage: "reconcile", code: "unowned_active_state" };
   }
-  if (!snapshot.actionRevision) return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
+  if (!snapshot.actionRevision) {
+    const issueFacts = targetCardIssueFacts(identity, snapshot);
+    if (issueFacts) await emitTargetCardIssueDiagnostic(options.diagnostics, issueFacts, {
+      stage: "runtime_failure", phase: "response", result: "failed", errorCode: "invalid_completion",
+    });
+    return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
+  }
 
   const scheduleStartedAt = Date.now();
   const now = Date.now();
@@ -883,7 +912,12 @@ async function reconcileRuntimeNext(
   }
   if (work.status === "claimed") {
     const dueAt = (work.lease_until ?? 0) > now ? work.lease_until! : Math.max(now, work.available_at);
-    return { kind: "committed_or_stale", next: { kind: "bot", actionKey: { roomId: identity.roomId, actorId, revision: snapshot.actionRevision }, decisionId: work.decision_id, dueAt } };
+    const issueFacts = targetCardIssueFacts(identity, snapshot);
+    if (issueFacts) await emitTargetCardIssueDiagnostic(diagnostics, issueFacts, {
+      stage: "work_claimed", result: "scheduled", workStatus: "claimed", attempt: work.attempts,
+      availableDelayMs: Math.max(0, work.available_at - now), leaseValid: (work.lease_until ?? 0) > now,
+    });
+    return { kind: "committed_or_stale", next: { kind: "bot", actionKey: targetCardIssueActionKey(identity, snapshot, actorId, snapshot.actionRevision), decisionId: work.decision_id, dueAt } };
   }
   if (work.status !== "pending") return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
   emitBotDiagnostic(diagnostics, { event: "bot_runtime_timing", roomCode: identity.roomCode,
@@ -894,7 +928,12 @@ async function reconcileRuntimeNext(
     decisionId: completedDecisionId, stage: "successor_schedule", elapsedMs: Date.now() - scheduleStartedAt,
     atMs: Date.now(), createdAtMs: work.created_at, availableAtMs: work.available_at, dueAtMs: work.available_at,
     actorSeat: snapshot.actorSeat ?? undefined, heroSelection: snapshot.status === "heroes" && !snapshot.heroFinalizationRequired });
-  return { kind: "committed_or_stale", next: { kind: "bot", actionKey: { roomId: identity.roomId, actorId, revision: snapshot.actionRevision }, decisionId: work.decision_id, dueAt: work.available_at } };
+  const issueFacts = targetCardIssueFacts(identity, snapshot);
+  if (issueFacts) await emitTargetCardIssueDiagnostic(diagnostics, issueFacts, {
+    stage: "work_scheduled", result: "scheduled", workStatus: "pending", attempt: work.attempts,
+    availableDelayMs: Math.max(0, work.available_at - now), leaseValid: false,
+  });
+  return { kind: "committed_or_stale", next: { kind: "bot", actionKey: targetCardIssueActionKey(identity, snapshot, actorId, snapshot.actionRevision), decisionId: work.decision_id, dueAt: work.available_at } };
 }
 
 type ExecuteBotProgressOptions = { clock?: () => number; random?: () => number; dispatch?: typeof runBotStepOutcome; fastTestPacing?: boolean;
@@ -950,7 +989,14 @@ async function executeBotProgressOneImpl(
   if (snapshot.status === "finished") return { kind: "idle", reason: "terminal" };
   if (snapshot.status !== "playing" && snapshot.status !== "heroes") return { kind: "idle", reason: "human" };
   const initialSnapshotFailure = canonicalSnapshotFailure(snapshot);
-  if (initialSnapshotFailure) return initialSnapshotFailure;
+  if (initialSnapshotFailure) {
+    const issueFacts = targetCardIssueFacts(identity, snapshot);
+    if (issueFacts) await emitTargetCardIssueDiagnostic(options.diagnostics, issueFacts, {
+      stage: "runtime_failure", phase: "response", result: "failed", errorCode: initialSnapshotFailure.code,
+      generation: options.diagnostics?.generation,
+    });
+    return initialSnapshotFailure;
+  }
   const immediateCheckpoint = snapshot.obligation.kind === "immediate_checkpoint" ? snapshot.obligation : null;
   const dueTimer = snapshot.obligation.kind === "timer" && snapshot.obligation.dueAt <= clock()
     ? snapshot.obligation : null;
@@ -1006,9 +1052,21 @@ async function executeBotProgressOneImpl(
   if (snapshot.obligation.kind === "terminal") return { kind: "idle", reason: "terminal" };
   const actorId = snapshot.obligation.kind === "bot_action" ? snapshot.obligation.actorId : null;
   if (!actorId || !snapshot.eligibleBotIds.includes(actorId)) {
+    const issueFacts = targetCardIssueFacts(identity, snapshot);
+    if (issueFacts) await emitTargetCardIssueDiagnostic(options.diagnostics, issueFacts, {
+      stage: "runtime_failure", phase: "response", result: "failed", errorCode: "unowned_active_state",
+      generation: options.diagnostics?.generation,
+    });
     return { kind: "failed", stage: "reconcile", code: "unowned_active_state" };
   }
-  if (!snapshot.actionRevision) return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
+  if (!snapshot.actionRevision) {
+    const issueFacts = targetCardIssueFacts(identity, snapshot);
+    if (issueFacts) await emitTargetCardIssueDiagnostic(options.diagnostics, issueFacts, {
+      stage: "runtime_failure", phase: "response", result: "failed", errorCode: "invalid_completion",
+      generation: options.diagnostics?.generation,
+    });
+    return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
+  }
   const roomLeaseToken = crypto.randomUUID();
   const actorSeat = snapshot.actorSeat;
   try {
@@ -1169,6 +1227,11 @@ async function executeBotProgressOneImpl(
     }
     work = { ...work, attempts: work.attempts + 1, status: "claimed", budget_reserved: 1,
       lease_token: ownedWorkLeaseToken, lease_until: workLeaseUntil };
+    const targetCardFacts = targetCardIssueFacts(identity, snapshot);
+    if (targetCardFacts) await emitTargetCardIssueDiagnostic(options.diagnostics, targetCardFacts, {
+      stage: "work_claimed", result: "scheduled", workStatus: "claimed", attempt: work.attempts,
+      generation: options.diagnostics?.generation, availableDelayMs: Math.max(0, work.available_at - claimAt), leaseValid: work.lease_until > claimAt,
+    });
 
     const updateWork = async (status: BotWorkStatus, errorCode: BotErrorCode | null, availableAt?: number, attempts?: number) => {
       const updateAt = clock();
@@ -1182,6 +1245,19 @@ async function executeBotProgressOneImpl(
       const changed = (updated.meta.changes ?? 0) > 0;
       if (changed && work) work = { ...work, status, error_code: errorCode, available_at: nextAvailableAt,
         attempts: attempts ?? work.attempts, lease_token: null, lease_until: null };
+      if (changed && targetCardFacts) await emitTargetCardIssueDiagnostic(options.diagnostics, targetCardFacts, {
+        stage: status === "consumed" ? "work_consumed"
+          : status === "failed" || status === "stale" || status === "unsupported" ? "runtime_failure" : "dispatch_completed",
+        result: status === "consumed" ? "consumed"
+          : status === "pending" ? "retry"
+            : status === "stale" ? "stale"
+              : status === "failed" || status === "unsupported" ? "failed" : "rejected",
+        workStatus: status, attempt: work?.attempts ?? attempts ?? 0,
+        generation: options.diagnostics?.generation,
+        availableDelayMs: status === "pending" ? Math.max(0, nextAvailableAt - updateAt) : 0,
+        leaseValid: false,
+        ...(errorCode ? { errorCode } : {}),
+      });
       return changed;
     };
     updateClaimedWork = updateWork;
@@ -1192,6 +1268,10 @@ async function executeBotProgressOneImpl(
       decisionId: work.decision_id, stage: "dispatch_start", elapsedMs: 0, atMs: dispatchStartedAt,
       ticketId: options.diagnostics?.ticketId, generation: options.diagnostics?.generation,
       actorSeat, heroSelection: snapshot.status === "heroes" && !snapshot.heroFinalizationRequired });
+    if (targetCardFacts) await emitTargetCardIssueDiagnostic(options.diagnostics, targetCardFacts, {
+      stage: "dispatch_started", phase: "response", workStatus: "claimed", attempt: work.attempts,
+      generation: options.diagnostics?.generation, leaseValid: work.lease_until > dispatchStartedAt,
+    });
     const runtimeFence = { runToken, roomLeaseToken, workLeaseToken: ownedWorkLeaseToken };
     const actionOutcome = snapshot.status === "heroes" && !options.dispatch
       ? await handlers.runCanonicalBotHeroSelection(attachBotExecutionContext(createBotActionPrincipal({
@@ -1212,6 +1292,20 @@ async function executeBotProgressOneImpl(
       decisionId: work.decision_id, stage: "dispatch_end", elapsedMs: dispatchEndedAt - dispatchStartedAt,
       atMs: dispatchEndedAt, ticketId: options.diagnostics?.ticketId, generation: options.diagnostics?.generation,
       actorSeat, heroSelection: snapshot.status === "heroes" && !snapshot.heroFinalizationRequired });
+    if (targetCardFacts) {
+      const outcomeKind = isBotActionOutcome(actionOutcome) ? actionOutcome.kind : "failed";
+      await emitTargetCardIssueDiagnostic(options.diagnostics, targetCardFacts, {
+        stage: "dispatch_completed", phase: "response",
+        result: outcomeKind === "committed" ? "committed"
+          : outcomeKind === "stale" ? "stale"
+            : outcomeKind === "unsupported" ? "rejected" : "failed",
+        workStatus: "claimed", attempt: work.attempts, generation: options.diagnostics?.generation,
+        leaseValid: work.lease_until > dispatchEndedAt,
+        ...("errorCode" in actionOutcome && typeof actionOutcome.errorCode === "string"
+          && ["dispatch_error", "dispatch_rejected", "unsupported_bot_decision", "revision_changed"].includes(actionOutcome.errorCode)
+          ? { errorCode: actionOutcome.errorCode as BotErrorCode } : {}),
+      });
+    }
     stage = "canonical_commit";
     const correlated = isBotActionOutcome(actionOutcome)
       && actionOutcome.decisionId === work.decision_id && actionOutcome.actorId === actorId
@@ -1240,6 +1334,21 @@ async function executeBotProgressOneImpl(
         atMs: clock(), ticketId: options.diagnostics?.ticketId, generation: options.diagnostics?.generation,
         actorSeat, heroSelection: options.diagnostics?.heroSelection });
       const next = await reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics, work.decision_id);
+      if (targetCardFacts) {
+        const nextObligation = next.kind === "committed_or_stale"
+          ? next.next.kind === "idle" ? next.next.reason : next.next.kind
+          : next.kind === "retryable_error" || next.kind === "deferred" ? "retry"
+            : next.kind === "idle" ? next.reason : "failed";
+        await emitTargetCardIssueDiagnostic(options.diagnostics, targetCardFacts, {
+          stage: "successor_scheduled",
+          phase: "play",
+          result: nextObligation === "retry" ? "retry" : nextObligation === "failed" ? "failed" : "scheduled",
+          nextObligation,
+          workStatus: "consumed",
+          attempt: work.attempts,
+          generation: options.diagnostics?.generation,
+        });
+      }
       return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
     }
     if (actionOutcome.kind === "stale") {

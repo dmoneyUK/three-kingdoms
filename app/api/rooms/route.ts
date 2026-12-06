@@ -53,7 +53,8 @@ import { getBotExecutionContext, isBotActionPrincipal, isTrustedNestedBotCanonic
 import type { BotPacingKind } from "../../../worker/bot-continuation-transport";
 import { incrementBotRuntimeCounter } from "../../../worker/bot-runtime-counters";
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
-import { emitBotDiagnostic, emitBotDecisionDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext,
+import { emitBotDiagnostic, emitBotDecisionDiagnostic, emitTargetCardIssueDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext,
+  type TargetCardIssueFacts,
   type BotDecisionOption, type BotSchedulerDiagnosticContext } from "../../../worker/bot-diagnostics";
 import type { BotActionOutcome, BotCommitKind } from "../../../worker/bot-outcome";
 import { appendSequencedLogRecord, decodePublicLog, publicEventSequencesFromLog, publicSequenceWatermarkFromLog, type DecodedPublicLog } from "../../../game/public-log-sequence";
@@ -274,6 +275,21 @@ const MAX_TEST_BOT_SEATS_PER_ROOM = 4;
 const MAX_BOT_DEMO_ACTIVE_ROOMS = 8;
 const MAX_BOT_ADDS_PER_HOUR = 12;
 const botDemoEnabled = () => (env as typeof env & { BOT_DEMO_ENABLED?: string }).BOT_DEMO_ENABLED === "true";
+function botIssueDiagnostics(roomId: string, wakeSource: "postwrite" | "queue" = "postwrite"): BotSchedulerDiagnosticContext | undefined {
+  const runtimeEnv = env as typeof env & {
+    BOT_ISSUE_DIAGNOSTICS_ENABLED?: string;
+    CF_VERSION_METADATA?: { id?: string };
+  };
+  if (!botDemoEnabled() || runtimeEnv.BOT_ISSUE_DIAGNOSTICS_ENABLED !== "true") return undefined;
+  return {
+    enabled: false,
+    issueDiagnosticsEnabled: true,
+    scriptVersion: runtimeEnv.CF_VERSION_METADATA?.id ?? "unavailable",
+    wakeSource,
+    roomId,
+    sink: (line) => console.log(line),
+  };
+}
 function heroProgressDiagnostics(roomId: string): BotSchedulerDiagnosticContext | undefined {
   const runtimeEnv = env as typeof env & { BOT_DIAGNOSTICS_ENABLED?: string; CF_VERSION_METADATA?: { id?: string } };
   if (!botDemoEnabled() || runtimeEnv.BOT_DIAGNOSTICS_ENABLED !== "true") return undefined;
@@ -6549,7 +6565,28 @@ async function resolveDeferredStratagem(roomId: string, pending: NegationContinu
           rootCardKind: rootPhysicalCard.kind,
         } : {}),
       };
-      await causalRoomStateWrite(roomId, { phase: "response", pending: next, log, causalEnvelope: targetCardEnvelope }).run();
+      const targetCardWrite = await causalRoomStateWrite(roomId, { phase: "response", pending: next, log, causalEnvelope: targetCardEnvelope }).run();
+      if ((targetCardWrite.meta.changes ?? 0) > 0 && source.controller_type === "bot" && source.is_test_player === 0) {
+        const diagnostics = botIssueDiagnostics(roomId);
+        const facts: TargetCardIssueFacts = {
+          roomId,
+          actionRevision: await actionRevisionFor({ ...room, phase: "response", pending_json: serializePending(next) }, players, source.id),
+          effect: isDismantle ? "burning_bridges" : "steal",
+          actorSeat: source.seat,
+          targetSeat: target.seat,
+        };
+        await emitTargetCardIssueDiagnostic(diagnostics, facts, {
+          stage: "opened",
+          phase: "response",
+          result: "scheduled",
+          candidateCounts: {
+            hand: parse<Card[]>(target.hand_json, []).length,
+            equipment: equipmentCards(target).length,
+            judgement: parse<Card[]>(target.judgement_json, []).length,
+          },
+          canonicalProofPresent: canProveTargetCardChoice,
+        });
+      }
     }
   } else if (pending.effect.kind === "borrowed_sword") {
     const target = players.find((player) => player.id === pending.effect.targetId && player.alive);
@@ -10216,6 +10253,19 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     publicLordId: players.find((player) => player.role === "Lord" && player.alive)?.id ?? null,
     livingPlayerIds: players.filter((player) => player.alive).map(({ id }) => id),
   } : undefined;
+  const targetCardActor = pending?.kind === "target_card" ? players.find((player) => player.id === pending.actorId) : null;
+  const targetCardTarget = pending?.kind === "target_card" ? players.find((player) => player.id === pending.targetId) : null;
+  const targetCardIssue = pending?.kind === "target_card" && targetCardActor?.controller_type === "bot"
+    && targetCardActor.is_test_player === 0 && targetCardTarget ? {
+      effect: pending.cardKind === "Dismantle" ? "burning_bridges" as const : "steal" as const,
+      actorSeat: targetCardActor.seat,
+      targetSeat: targetCardTarget.seat,
+      candidateCounts: {
+        hand: parse<Card[]>(targetCardTarget.hand_json, []).length,
+        equipment: equipmentCards(targetCardTarget).length,
+        judgement: parse<Card[]>(targetCardTarget.judgement_json, []).length,
+      },
+    } : undefined;
   return { roomId: room.id, status: room.status, botIds, eligibleBotIds, actorSeat,
     heroFinalizationRequired: completedHeroRoster, pacingKind,
     allBotMode, humanEligible, obligation,
@@ -10225,6 +10275,7 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     ...(obligation.kind === "timer" ? { canonicalDueAt: obligation.dueAt } : {}),
     ...(obligation.kind === "invalid" ? { invariantError: obligation.code } : {}),
     actionRevision: botActionCheckpoint?.actionRevision ?? await actionRevisionFor(room, players, actorId),
+    ...(targetCardIssue ? { targetCardIssue } : {}),
     ...(timer ? { wakeAt: timer.dueAt } : {}),
     ...(rolePolicyContext ? { rolePolicyContext } : {}) };
 }
@@ -10973,6 +11024,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       const { targetId } = pendingForController;
       const target = allRoomPlayers.find(({ id }) => id === targetId);
       const selection = targetCardSelectionFor(pendingForController, target);
+      let blockedCandidates = 0;
       for (const key of selection?.eligibleKeys ?? []) {
         if (!target) break;
         let fields: Record<string, unknown> | null = null;
@@ -10987,6 +11039,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         const intent = roleIntentForDispatch("choose_target_card", fields);
         const assessment = assessRoleAction(rolePolicyContext, intent);
         if (!assessment.allowed) {
+          blockedCandidates += 1;
           blockedRoleReasons.add(assessment.reason ?? "unknown_harm_requires_review");
           continue;
         }
@@ -10997,6 +11050,27 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         }
         if (!mockPolicy) break;
       }
+      if (internalBot && target) await emitTargetCardIssueDiagnostic(internalBot.diagnostics, {
+        roomId: room.id,
+        actionRevision: internalBot.actionRevision,
+        effect: pendingForController.cardKind === "Dismantle" ? "burning_bridges" : "steal",
+        actorSeat: actor.seat,
+        targetSeat: target.seat,
+      }, {
+        stage: "decision_evaluated",
+        phase: "response",
+        result: nextAction === "choose_target_card" ? "selected"
+          : (selection?.eligibleKeys.length ?? 0) === 0 ? "no_candidates" : "all_candidates_blocked",
+        candidateCounts: {
+          hand: parse<Card[]>(target.hand_json, []).length,
+          equipment: equipmentCards(target).length,
+          judgement: parse<Card[]>(target.judgement_json, []).length,
+        },
+        eligibleCandidates: selection?.eligibleKeys.length ?? 0,
+        blockedCandidates,
+        ...(actionFields?.targetCardZone === "hand" || actionFields?.targetCardZone === "equipment" || actionFields?.targetCardZone === "judgement"
+          ? { selectedZone: actionFields.targetCardZone } : {}),
+      });
     } else if (pendingForController?.kind === "borrowed_sword" && legalActions.includes("choose_borrowed_sword_target")) {
       const targetIds = borrowedSwordForcedTargetIds(allRoomPlayers, pendingForController.sourceId, pendingForController.holderId);
       const ranked = rankRoleActions(targetIds.map((id) => ({
@@ -14037,7 +14111,25 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     const pending = parse<Pending | null>(liveRoom?.pending_json ?? null, null);
     if (!liveRoom || liveRoom.phase !== "response" || pending?.kind !== "target_card" || pending.actorId !== me.id) return json({ error: "Wait until the stratagem has finished its Negation responses." }, 409);
     const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, pending.targetId).first<PlayerRow>();
-    if (!target?.alive) return json({ error: "That target is no longer available." }, 409);
+    const targetIssueFacts: TargetCardIssueFacts | null = internalBot && target ? {
+      roomId: room.id,
+      actionRevision: internalBot.actionRevision,
+      effect: pending.cardKind === "Dismantle" ? "burning_bridges" : "steal",
+      actorSeat: me.seat,
+      targetSeat: target.seat,
+    } : null;
+    const targetIssueCounts = target ? {
+      hand: parse<Card[]>(target.hand_json, []).length,
+      equipment: equipmentCards(target).length,
+      judgement: parse<Card[]>(target.judgement_json, []).length,
+    } : undefined;
+    if (!target?.alive) {
+      if (targetIssueFacts) await emitTargetCardIssueDiagnostic(internalBot?.diagnostics, targetIssueFacts, {
+        stage: "settlement_rejected", phase: "response", result: "rejected", candidateCounts: targetIssueCounts,
+        errorCode: "canonical_rejected",
+      });
+      return json({ error: "That target is no longer available." }, 409);
+    }
     const zone = String(body.targetCardZone ?? "") as TargetCardZone;
     let targetHand = parse<Card[]>(target.hand_json, []); const targetHandBefore = [...targetHand]; let targetJudgement = parse<Card[]>(target.judgement_json, []); const targetEquipment = equipmentZone(target);
     let chosen: Card | undefined;
@@ -14045,14 +14137,24 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       const index = Number(body.targetCardIndex); if (Number.isInteger(index) && index >= 0 && index < targetHand.length) chosen = targetHand[index];
     } else if (zone === "equipment") chosen = equipmentCards(target).find((card) => card.id === String(body.targetCardId ?? ""));
     else if (zone === "judgement") chosen = targetJudgement.find((card) => card.id === String(body.targetCardId ?? ""));
-    if (!chosen) return json({ error: "Choose one of the target's current cards." }, 400);
+    if (!chosen) {
+      if (targetIssueFacts) await emitTargetCardIssueDiagnostic(internalBot?.diagnostics, targetIssueFacts, {
+        stage: "settlement_rejected", phase: "response", result: "rejected", candidateCounts: targetIssueCounts,
+        eligibleCandidates: targetableCardCount(target),
+        ...(zone === "hand" || zone === "equipment" || zone === "judgement" ? { affectedZone: zone } : {}),
+        errorCode: "canonical_rejected",
+      });
+      return json({ error: "Choose one of the target's current cards." }, 400);
+    }
     if (zone === "hand") targetHand = targetHand.filter((card) => card.id !== chosen?.id);
     else if (zone === "judgement") targetJudgement = targetJudgement.filter((card) => card.id !== chosen?.id);
     else for (const key of Object.keys(targetEquipment) as (keyof EquipmentZone)[]) if (targetEquipment[key]?.id === chosen.id) delete targetEquipment[key];
     let sourceHand = parse<Card[]>(me.hand_json, []); const discard = parse<Card[]>(liveRoom.discard_json, []); let log = parse<string[]>(liveRoom.log_json, []);
     discard.push(...(pending.heldCards ?? []));
+    let canonicalProofPresent = false;
     if (pending.cardKind === "Dismantle") {
       const settlementProof = dismantleSettlementProofFor(liveRoom, pending, zone, chosen, log);
+      canonicalProofPresent = Boolean(settlementProof);
       discard.push(chosen);
       const settlementEventId = crypto.randomUUID();
       const publicZoneTransitions = publicDiscardTransitions(settlementEventId, target, [chosen], settlementProof?.rootEventId);
@@ -14083,6 +14185,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       log = addHistory(log, `${me.name} uses Burning Bridges to discard one ${zone === "hand" ? "hidden hand" : zone} card from ${target.name}.`);
     } else {
       const settlementProof = stealSettlementProofFor(liveRoom, pending, zone, chosen, log);
+      canonicalProofPresent = Boolean(settlementProof);
       sourceHand = [...sourceHand, chosen];
       const message = `${me.name} uses Steal to obtain one ${zone === "hand" ? "hidden hand" : zone} card from ${target.name}.`;
       if (settlementProof) {
@@ -14135,7 +14238,9 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       phase: pending.resumePhase, turnSeat: liveRoom.turn_seat, pending: null, log,
     });
     const committedLog = JSON.stringify(next?.log ?? log);
-    const [settled] = await db.batch([
+    let settled: D1Result<unknown>;
+    try {
+      [settled] = await db.batch([
       db.prepare(`UPDATE rooms SET phase = ?, pending_json = ?, discard_json = ?, log_json = ?
         WHERE id = ? AND status = 'playing' AND phase = 'response' AND turn_seat IS ? AND turn_epoch IS ?
           AND pending_json IS ? AND log_json IS ? AND discard_json IS ? AND causal_envelope_json IS ? AND skill_state_json IS ?
@@ -14153,9 +14258,32 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       db.prepare(`UPDATE players SET hand_json = ? WHERE id = ? AND room_id = ?
         AND EXISTS (SELECT 1 FROM rooms WHERE id = players.room_id AND log_json = ?)`)
         .bind(JSON.stringify(sourceHand), me.id, room.id, committedLog),
-    ]);
-    if ((settled.meta.changes ?? 0) === 0) return json({ error: "That card choice has already resolved or changed.", stale: true, room: await roomState(code, token) }, 409);
+      ]);
+    } catch {
+      if (targetIssueFacts) await emitTargetCardIssueDiagnostic(internalBot?.diagnostics, targetIssueFacts, {
+        stage: "runtime_failure", phase: "resolving", result: "failed", candidateCounts: targetIssueCounts,
+        selectedZone: zone, errorCode: "d1_unavailable",
+      });
+      throw new Error("canonical_target_card_commit_failed");
+    }
+    if ((settled.meta.changes ?? 0) === 0) {
+      if (targetIssueFacts) await emitTargetCardIssueDiagnostic(internalBot?.diagnostics, targetIssueFacts, {
+        stage: "settlement_rejected", phase: "response", result: "stale", candidateCounts: targetIssueCounts,
+        selectedZone: zone, errorCode: "revision_changed",
+      });
+      return json({ error: "That card choice has already resolved or changed.", stale: true, room: await roomState(code, token) }, 409);
+    }
     recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(next?.log ?? log) ?? "" });
+    if (targetIssueFacts) await emitTargetCardIssueDiagnostic(internalBot?.diagnostics, targetIssueFacts, {
+      stage: "settlement_committed", phase: "response", result: "committed", candidateCounts: targetIssueCounts,
+      eligibleCandidates: targetableCardCount(target), selectedZone: zone, affectedZone: zone,
+      handCountAfter: targetHand.length,
+      equipmentCountAfter: equipmentCards(targetAfterChoice).length,
+      judgementCountAfter: targetJudgement.length,
+      paymentCount: pending.heldCards?.length ?? 0,
+      discardCount: (pending.heldCards?.length ?? 0) + (pending.cardKind === "Dismantle" ? 1 : 0),
+      canonicalProofPresent,
+    });
     return json({ room: await roomState(code, token) });
   }
 

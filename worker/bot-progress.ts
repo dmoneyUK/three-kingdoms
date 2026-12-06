@@ -15,6 +15,15 @@ export type BotActionKey = {
   roomId: string;
   actorId: string;
   revision: string;
+  /** Minimal public-state metadata used only to correlate sanitized Staging issue logs. */
+  issueProbe?: BotTargetCardIssueProbe;
+};
+
+export type BotTargetCardIssueProbe = {
+  effect: "burning_bridges" | "steal";
+  actorSeat: number;
+  targetSeat: number;
+  candidateCounts: { hand: number; equipment: number; judgement: number };
 };
 
 export type BotProgressNext =

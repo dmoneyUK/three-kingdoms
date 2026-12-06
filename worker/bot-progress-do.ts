@@ -26,7 +26,7 @@ import {
   type BotTestLifecycleProbe,
   type BotTestLifecycleStopResult,
 } from "./bot-test-lifecycle";
-import { emitBotDiagnostic, type BotRuntimeTimingStage, type BotSchedulerDiagnosticContext } from "./bot-diagnostics";
+import { emitBotDiagnostic, emitTargetCardIssueDiagnostic, type BotRuntimeTimingStage, type BotSchedulerDiagnosticContext } from "./bot-diagnostics";
 
 type StorageLike = {
   get<T = unknown>(key: string): Promise<T | undefined>;
@@ -46,6 +46,7 @@ export type BotProgressDurableObjectEnv = {
   BOT_CONTINUATIONS: { send(message: BotProgressTicket): Promise<void> };
   WTK_TEST_CAPABILITIES?: string;
   BOT_DIAGNOSTICS_ENABLED?: string;
+  BOT_ISSUE_DIAGNOSTICS_ENABLED?: string;
   CF_VERSION_METADATA?: { id: string };
 };
 
@@ -140,13 +141,33 @@ function parseNext(value: unknown): BotProgressNext | null {
       || typeof key.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(key.actorId)
       || typeof key.revision !== "string" || !key.revision.trim() || key.revision.length > 512
       || !validMutationId(next.decisionId) || !validDue(next.dueAt)) return null;
-    return { kind: "bot", actionKey: { roomId: key.roomId, actorId: key.actorId, revision: key.revision }, decisionId: next.decisionId, dueAt: next.dueAt };
+    const issueProbe = parseTargetCardIssueProbe(key.issueProbe);
+    if (key.issueProbe !== undefined && !issueProbe) return null;
+    return { kind: "bot", actionKey: { roomId: key.roomId, actorId: key.actorId, revision: key.revision,
+      ...(issueProbe ? { issueProbe } : {}) }, decisionId: next.decisionId, dueAt: next.dueAt };
   }
   if (next.kind === "timer" && validDue(next.dueAt)) return { kind: "timer", dueAt: next.dueAt };
   if (next.kind === "idle" && ["human", "terminal"].includes(String(next.reason))) {
     return { kind: "idle", reason: next.reason as "human" | "terminal" };
   }
   return null;
+}
+
+function parseTargetCardIssueProbe(value: unknown) {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const probe = value as Record<string, unknown>;
+  const counts = probe.candidateCounts;
+  if (!(probe.effect === "burning_bridges" || probe.effect === "steal")
+    || !Number.isInteger(probe.actorSeat) || (probe.actorSeat as number) < 0 || (probe.actorSeat as number) > 3
+    || !Number.isInteger(probe.targetSeat) || (probe.targetSeat as number) < 0 || (probe.targetSeat as number) > 3
+    || !counts || typeof counts !== "object" || Array.isArray(counts)) return null;
+  const zoneCounts = counts as Record<string, unknown>;
+  if (!["hand", "equipment", "judgement"].every((key) => Number.isInteger(zoneCounts[key])
+    && (zoneCounts[key] as number) >= 0 && (zoneCounts[key] as number) <= 108)) return null;
+  return { effect: probe.effect, actorSeat: probe.actorSeat as number, targetSeat: probe.targetSeat as number,
+    candidateCounts: { hand: zoneCounts.hand as number, equipment: zoneCounts.equipment as number,
+      judgement: zoneCounts.judgement as number } } as const;
 }
 
 function validStage(value: unknown): value is BotProgressStage {
@@ -245,12 +266,13 @@ export class BotProgressAlarm {
   private uuid() { return this.dependencies.uuid?.() ?? crypto.randomUUID(); }
 
   private timingContext(): BotSchedulerDiagnosticContext {
-    return { enabled: this.env.BOT_DIAGNOSTICS_ENABLED === "true", privateStagingEnabled: false,
+    return { enabled: this.env.BOT_DIAGNOSTICS_ENABLED === "true",
+      issueDiagnosticsEnabled: this.env.BOT_ISSUE_DIAGNOSTICS_ENABLED === "true", privateStagingEnabled: false,
       scriptVersion: this.env.CF_VERSION_METADATA?.id ?? (this.env.WTK_TEST_CAPABILITIES === "1" ? "local-test" : "unavailable"),
       wakeSource: "queue" };
   }
 
-  private emitRuntimeTiming(context: BotSchedulerDiagnosticContext, state: StoredBotProgress,
+  private async emitRuntimeTiming(context: BotSchedulerDiagnosticContext, state: StoredBotProgress,
     stage: BotRuntimeTimingStage, elapsedMs: number, attempt?: number, atMs = this.now()) {
     const decisionId = state.actionKey?.decisionId ?? state.ticketId;
     if (!decisionId) return;
@@ -259,6 +281,25 @@ export class BotProgressAlarm {
       elapsedMs, atMs, ...(state.actionKey ? { dueAtMs: state.actionKey.dueAt } : {}),
       ...(state.ticketId ? { ticketId: state.ticketId } : {}), generation: state.generation,
       attempt: attempt ?? Math.max(1, state.transportAttempts) });
+    const issueProbe = state.actionKey?.issueProbe;
+    const issueStage = stage === "queue_send_start" ? "queue_send_started"
+      : stage === "queue_send_end" ? "queue_published"
+        : stage === "queue_send_failed" ? "queue_send_failed"
+          : stage === "alarm_entry" || stage === "alarm_retry_entry" ? "alarm_fired"
+            : stage === "claim" ? "queue_claimed" : null;
+    if (issueProbe && issueStage) await emitTargetCardIssueDiagnostic(context, {
+      roomId: state.roomId,
+      actionRevision: state.actionKey!.revision,
+      ...issueProbe,
+    }, {
+      stage: issueStage,
+      phase: "response",
+      result: stage === "queue_send_end" ? "scheduled" : stage === "queue_send_failed" ? "retry" : undefined,
+      generation: state.generation,
+      attempt: attempt ?? Math.max(1, state.transportAttempts),
+      availableDelayMs: Math.max(0, (state.actionKey.dueAt ?? atMs) - atMs),
+      ...(stage === "queue_send_failed" ? { errorCode: "queue_send_failed" } : {}),
+    });
   }
 
   private async serialized<T>(work: () => Promise<T>): Promise<T> {
@@ -680,6 +721,7 @@ export class BotProgressAlarm {
           current.dueAt = null;
           current.watchdogAt = now + RUNNING_WATCHDOG_MS;
           await this.persist(current);
+          await this.emitRuntimeTiming(this.timingContext(), current, "claim", 0, Math.max(1, current.transportAttempts), now);
           return { disposition: "granted" as const, runToken, watchdogAt: current.watchdogAt, durable: true as const };
         }
         const dueAt = nextAlarmAt(current);
@@ -880,7 +922,9 @@ export class BotProgressAlarm {
             current.dueAt = this.now();
             current.actionKey = { roomId: identity.roomId, actorId: probe.completedWork.bot_id,
               revision: probe.completedWork.action_revision, decisionId: probe.completedWork.decision_id,
-              dueAt: Math.max(this.now(), probe.completedWork.available_at) };
+              dueAt: Math.max(this.now(), probe.completedWork.available_at),
+              ...(current.actionKey?.revision === probe.completedWork.action_revision && current.actionKey.issueProbe
+                ? { issueProbe: current.actionKey.issueProbe } : {}) };
             current.lastError = { stage: result.stage, code: result.code };
             await this.persist(current);
             return { status: current.state, durable: true };
@@ -899,7 +943,9 @@ export class BotProgressAlarm {
               && probe.completedWork.status === "pending" && probe.completedWork.available_at === result.retryAt) {
               current.dueAt = probe.completedWork.available_at;
               current.actionKey = { roomId: identity.roomId, actorId: probe.completedWork.bot_id,
-                revision: probe.completedWork.action_revision, decisionId: probe.completedWork.decision_id, dueAt: current.dueAt };
+                revision: probe.completedWork.action_revision, decisionId: probe.completedWork.decision_id, dueAt: current.dueAt,
+                ...(current.actionKey?.revision === probe.completedWork.action_revision && current.actionKey.issueProbe
+                  ? { issueProbe: current.actionKey.issueProbe } : {}) };
             } else if (result.decisionId) {
               current.state = "failed";
               current.dueAt = null;
@@ -1164,7 +1210,7 @@ export class BotProgressAlarm {
       }
       state.transportAttempts += 1;
       await this.persist(state);
-      this.emitRuntimeTiming(diagnostics, state,
+      await this.emitRuntimeTiming(diagnostics, state,
         state.transportAttempts === 1 ? "alarm_entry" : "alarm_retry_entry",
         Math.max(0, alarmEntryAt - (state.dueAt ?? alarmEntryAt)), state.transportAttempts, alarmEntryAt);
       return { kind: "send" as const, state: structuredClone(state), ticket: this.ticket(state) };
@@ -1188,15 +1234,15 @@ export class BotProgressAlarm {
         throw new Error("test-only Queue send failure");
       }
       const sendStartedAt = this.now();
-      this.emitRuntimeTiming(diagnostics, snapshot.state, "queue_send_start", 0,
+      await this.emitRuntimeTiming(diagnostics, snapshot.state, "queue_send_start", 0,
         snapshot.state.transportAttempts, sendStartedAt);
       await this.env.BOT_CONTINUATIONS.send(snapshot.ticket);
       const sendEndedAt = this.now();
-      this.emitRuntimeTiming(diagnostics, snapshot.state, "queue_send_end", sendEndedAt - sendStartedAt,
+      await this.emitRuntimeTiming(diagnostics, snapshot.state, "queue_send_end", sendEndedAt - sendStartedAt,
         snapshot.state.transportAttempts, sendEndedAt);
     } catch {
       const sendFailedAt = this.now();
-      this.emitRuntimeTiming(diagnostics, snapshot.state, "queue_send_failed", 0,
+      await this.emitRuntimeTiming(diagnostics, snapshot.state, "queue_send_failed", 0,
         snapshot.state.transportAttempts, sendFailedAt);
       await this.serialized(async () => {
         const current = await this.load(snapshot.state);

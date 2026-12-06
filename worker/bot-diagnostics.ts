@@ -13,6 +13,9 @@ export type BotErrorCode =
 
 export type BotSchedulerDiagnosticContext = {
   enabled: boolean;
+  /** Sanitized, target-card lifecycle probes; enabled independently from private decision capture. */
+  issueDiagnosticsEnabled?: boolean;
+  issueDiagnosticEventsLogged?: number;
   privateStagingEnabled?: boolean;
   scriptVersion?: string;
   wakeSource: BotWakeSource;
@@ -32,6 +35,42 @@ export type BotSchedulerDiagnosticContext = {
   generation?: number;
   /** Test-only callers may collect the already-sanitized line instead of writing it. */
   sink?: (line: string, level: "info" | "warn" | "error") => void;
+};
+
+export type TargetCardIssueFacts = {
+  roomId: string;
+  actionRevision: string;
+  effect: "burning_bridges" | "steal";
+  actorSeat: number;
+  targetSeat: number;
+};
+
+export type TargetCardIssueEvent = {
+  stage: "opened" | "no_target_cards" | "work_scheduled" | "work_claimed" | "dispatch_started"
+    | "decision_evaluated" | "dispatch_completed" | "work_consumed" | "settlement_committed"
+    | "settlement_rejected" | "successor_scheduled" | "runtime_failure" | "queue_send_started"
+    | "queue_published" | "queue_send_failed" | "alarm_fired" | "queue_claimed";
+  phase?: "response" | "resolving" | "play";
+  result?: "selected" | "no_candidates" | "all_candidates_blocked" | "committed" | "stale"
+    | "rejected" | "failed" | "scheduled" | "consumed" | "retry" | "no_target_cards";
+  nextObligation?: "bot" | "timer" | "human" | "terminal" | "retry" | "failed";
+  workStatus?: BotWorkStatus;
+  attempt?: number;
+  generation?: number;
+  availableDelayMs?: number;
+  leaseValid?: boolean;
+  candidateCounts?: { hand: number; equipment: number; judgement: number };
+  eligibleCandidates?: number;
+  blockedCandidates?: number;
+  selectedZone?: "hand" | "equipment" | "judgement";
+  affectedZone?: "hand" | "equipment" | "judgement";
+  handCountAfter?: number;
+  equipmentCountAfter?: number;
+  judgementCountAfter?: number;
+  paymentCount?: number;
+  discardCount?: number;
+  canonicalProofPresent?: boolean;
+  errorCode?: BotErrorCode | BotProgressErrorCode;
 };
 
 export type BotRuntimeTimingStage = "work_schedule" | "alarm_entry" | "alarm_retry_entry"
@@ -279,6 +318,108 @@ function writeRuntimeTimingLine(context: BotSchedulerDiagnosticContext, line: st
     else console.log(line);
   } catch {
     // Timing diagnostics must never affect a committed game action or response.
+  }
+}
+
+function isSeat(value: number) {
+  return Number.isInteger(value) && value >= 0 && value <= 3;
+}
+
+function safeReferenceInput(value: string, pattern: RegExp) {
+  return value.length <= 2048 && pattern.test(value);
+}
+
+async function opaqueReference(scope: string, value: string) {
+  const bytes = new TextEncoder().encode(`${scope}\u0000${value}`);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest).slice(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Emit one allowlisted target-card lifecycle fact. The stable game/action refs
+ * are one-way SHA-256 digests, so a finished room can be correlated in Workers
+ * Logs without retaining its code, player IDs, action revision, or card data.
+ */
+export async function emitTargetCardIssueDiagnostic(
+  context: BotSchedulerDiagnosticContext | undefined,
+  facts: TargetCardIssueFacts,
+  event: TargetCardIssueEvent,
+) {
+  if (!context?.issueDiagnosticsEnabled) return;
+  try {
+    if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(facts.roomId)
+      || !safeReferenceInput(facts.actionRevision, /^[\w|:-]+$/)
+      || !["burning_bridges", "steal"].includes(facts.effect)
+      || !isSeat(facts.actorSeat) || !isSeat(facts.targetSeat)) return;
+    const logged = context.issueDiagnosticEventsLogged ?? 0;
+    if (logged >= 24) return;
+    context.issueDiagnosticEventsLogged = logged + 1;
+    const [gameRef, operationRef] = await Promise.all([
+      opaqueReference("wtk-game", facts.roomId.toLowerCase()),
+      opaqueReference("wtk-game-action", `${facts.roomId.toLowerCase()}|${facts.actionRevision}`),
+    ]);
+    const stages = new Set<TargetCardIssueEvent["stage"]>([
+      "opened", "no_target_cards", "work_scheduled", "work_claimed", "dispatch_started",
+      "decision_evaluated", "dispatch_completed", "work_consumed", "settlement_committed",
+      "settlement_rejected", "successor_scheduled", "runtime_failure", "queue_send_started",
+      "queue_published", "queue_send_failed", "alarm_fired", "queue_claimed",
+    ]);
+    if (!stages.has(event.stage)) return;
+    const phase = event.phase && ["response", "resolving", "play"].includes(event.phase) ? event.phase : undefined;
+    const resultValues = new Set<TargetCardIssueEvent["result"]>([
+      "selected", "no_candidates", "all_candidates_blocked", "committed", "stale", "rejected",
+      "failed", "scheduled", "consumed", "retry", "no_target_cards",
+    ]);
+    const errorCodes = new Set<string>([
+      ...ERROR_CODES,
+      "mutation_prepare_failed", "mutation_expired", "room_missing", "room_identity_mismatch", "d1_unavailable",
+      "work_missing", "same_key_still_eligible", "dispatch_failed", "canonical_rejected", "queue_send_failed",
+      "transport_exhausted", "lease_fence_rejected", "invalid_completion", "unknown_resolving_checkpoint",
+      "unowned_active_state", "canonical_checkpoint_no_progress", "canonical_timer_no_progress",
+    ]);
+    const counts = event.candidateCounts ? {
+      hand: boundedCount(event.candidateCounts.hand, 108),
+      equipment: boundedCount(event.candidateCounts.equipment, 8),
+      judgement: boundedCount(event.candidateCounts.judgement, 16),
+    } : undefined;
+    const record = {
+      component: "bot_game_issue",
+      schemaVersion: 1,
+      event: "target_card_lifecycle",
+      eventTimeUtc: new Date().toISOString(),
+      scriptVersion: safePrivateId(context.scriptVersion) ?? "unavailable",
+      ...(context.wakeSource ? { wakeSource: context.wakeSource } : {}),
+      gameRef,
+      operationRef,
+      stage: event.stage,
+      effect: facts.effect,
+      actorSeat: facts.actorSeat,
+      targetSeat: facts.targetSeat,
+      ...(phase ? { phase } : {}),
+      ...(event.result && resultValues.has(event.result) ? { result: event.result } : {}),
+      ...(event.nextObligation && ["bot", "timer", "human", "terminal", "retry", "failed"].includes(event.nextObligation)
+        ? { nextObligation: event.nextObligation } : {}),
+      ...(event.workStatus && STATUSES.has(event.workStatus) ? { workStatus: event.workStatus } : {}),
+      ...(event.attempt === undefined ? {} : { attempt: boundedCount(event.attempt, 3) }),
+      ...(event.generation === undefined ? {} : { generation: boundedCount(event.generation, 1_000_000) }),
+      ...(event.availableDelayMs === undefined ? {} : { availableDelayMs: boundedCount(event.availableDelayMs, 120_000) }),
+      ...(typeof event.leaseValid === "boolean" ? { leaseValid: event.leaseValid } : {}),
+      ...(counts ? { candidateCounts: counts, candidateCount: counts.hand + counts.equipment + counts.judgement } : {}),
+      ...(event.eligibleCandidates === undefined ? {} : { eligibleCandidates: boundedCount(event.eligibleCandidates, 132) }),
+      ...(event.blockedCandidates === undefined ? {} : { blockedCandidates: boundedCount(event.blockedCandidates, 132) }),
+      ...(event.selectedZone && ["hand", "equipment", "judgement"].includes(event.selectedZone) ? { selectedZone: event.selectedZone } : {}),
+      ...(event.affectedZone && ["hand", "equipment", "judgement"].includes(event.affectedZone) ? { affectedZone: event.affectedZone } : {}),
+      ...(event.handCountAfter === undefined ? {} : { handCountAfter: boundedCount(event.handCountAfter, 108) }),
+      ...(event.equipmentCountAfter === undefined ? {} : { equipmentCountAfter: boundedCount(event.equipmentCountAfter, 8) }),
+      ...(event.judgementCountAfter === undefined ? {} : { judgementCountAfter: boundedCount(event.judgementCountAfter, 16) }),
+      ...(event.paymentCount === undefined ? {} : { paymentCount: boundedCount(event.paymentCount, 8) }),
+      ...(event.discardCount === undefined ? {} : { discardCount: boundedCount(event.discardCount, 16) }),
+      ...(typeof event.canonicalProofPresent === "boolean" ? { canonicalProofPresent: event.canonicalProofPresent } : {}),
+      ...(event.errorCode && errorCodes.has(event.errorCode) ? { errorCode: event.errorCode } : {}),
+    };
+    writeLine(context, JSON.stringify(record), event.errorCode ? "warn" : "info");
+  } catch {
+    // Issue diagnostics are best-effort and must never affect canonical gameplay.
   }
 }
 

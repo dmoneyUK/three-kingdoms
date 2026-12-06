@@ -24,6 +24,7 @@ interface Env {
   BOT_POSTWRITE_SCHEDULER_ENABLED?: string;
   BOT_DIAGNOSTICS_ENABLED?: string;
   BOT_DIAGNOSTICS_PRIVATE_STAGING?: string;
+  BOT_ISSUE_DIAGNOSTICS_ENABLED?: string;
   BOT_CONTINUATIONS?: BotQueueBinding;
   BOT_PROGRESS_DO?: BotProgressNamespace;
   CF_VERSION_METADATA?: { id: string; tag?: string; timestamp?: string };
@@ -57,6 +58,7 @@ async function setupTestCapabilities(env: Env) {
 function botSchedulerDiagnostics(env: Env, wakeSource: BotWakeSource, sink?: BotSchedulerDiagnosticContext["sink"]): BotSchedulerDiagnosticContext {
   return {
     enabled: env.BOT_DIAGNOSTICS_ENABLED === "true",
+    issueDiagnosticsEnabled: env.BOT_ISSUE_DIAGNOSTICS_ENABLED === "true",
     // D74 runtime evidence is strictly sanitized, including local test output.
     // Never enable private hand/role decision traces through the runtime path.
     privateStagingEnabled: false,

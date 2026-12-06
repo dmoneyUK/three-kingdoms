@@ -803,6 +803,179 @@ test("D95 mixed human and genuine Bots automatically settle Lü Bu Dismantle tar
     "cards still in the Bot target's private hand remain hidden after subsequent turns");
 });
 
+test("D95 screenshot repro: Lord Bot automatically settles Burning Bridges target_card against the human", {
+  timeout: 40_000,
+  skip: process.env.GAME_TEST_BOT_FAST_PACING === "true"
+    ? "runs in the dedicated real-pacing API subprofile so the transient target_card checkpoint remains observable"
+    : false,
+}, async () => {
+  const burningBridges = card("Dismantle", "d95-human-target-burning-bridges");
+  const targetCards = [
+    card("Peach", "d95-human-target-1", "♥"), card("Peach", "d95-human-target-2", "♦"),
+    card("Peach", "d95-human-target-3", "♣"), card("Peach", "d95-human-target-4", "♠"),
+  ];
+  const fixture = await seedPlayingGame({
+    players: [
+      { name: "BOT 2", role: "Loyalist", hero: "zhao-yun", hand: [] },
+      { name: "sv", role: "Rebel", hero: "lü-bu", hand: targetCards },
+      { name: "BOT 3", role: "Lord", hero: "cao-cao", hand: [burningBridges] },
+      { name: "BOT 4", role: "Renegade", hero: "guan-yu", hand: [] },
+    ],
+    turnSeat: 1,
+    phase: "play",
+    deck: [card("Dodge", "d95-human-target-safe-1"), card("Peach", "d95-human-target-safe-2", "♥")],
+  });
+  const room = { code: fixture.code, token: fixture.members[1].token };
+  const roomId = fixture.fixture.roomId;
+  const [bot2Id, humanId, sourceId, bot4Id] = fixture.fixture.players.map(({ id }) => id);
+  sql(`UPDATE players SET controller_type='bot',token_hash='bot:no-login:' || id WHERE room_id=${quote(roomId)} AND seat!=1`);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)} AND controller_type='human' AND seat=1`)), 1,
+    "the targeted player is the one authenticated human seat");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)} AND controller_type='bot' AND is_test_player=0`)), 3,
+    "the remaining seats are genuine Bot identities in a Normal game");
+  assert.equal(query(`SELECT controller_type FROM players WHERE id=${quote(humanId)}`), "human");
+  assert.equal(query(`SELECT controller_type FROM players WHERE id IN (${quote(bot2Id)},${quote(sourceId)},${quote(bot4Id)}) AND controller_type='human'`), "");
+
+  const initial = await state(room.code, room.token);
+  assert.equal(initial.status, 200, JSON.stringify(initial.data));
+  assert.equal(initial.data.currentAction?.actorId, humanId, "the authenticated Rebel starts the real turn");
+  assert.equal(initial.data.currentAction?.legalActions?.includes("end_turn"), true);
+  const endedHumanTurn = await requestForViewer("end_turn", room, humanId);
+  assert.equal(endedHumanTurn.status, 200, JSON.stringify(endedHumanTurn.data));
+
+  const deadline = Date.now() + 30_000;
+  let humanPassedNegation = false;
+  let targetCardRevision = null;
+  let targetCardObserved = false;
+  let latest = null;
+  const snapshot = () => JSON.parse(query(`SELECT json_object(
+    'status',status,'phase',phase,'turnSeat',turn_seat,'turnEpoch',turn_epoch,
+    'pendingKind',json_extract(pending_json,'$.kind'),'pendingActorId',json_extract(pending_json,'$.actorId'),
+    'pendingTargetId',json_extract(pending_json,'$.targetId'),
+    'sourceId',json_extract(pending_json,'$.continuation.sourceId'),
+    'effectKind',json_extract(pending_json,'$.continuation.effect.kind'),
+    'effectTargetId',json_extract(pending_json,'$.continuation.effect.targetId')) FROM rooms WHERE id=${quote(roomId)}`));
+
+  while (Date.now() < deadline) {
+    latest = snapshot();
+    if (latest.pendingKind === "negation_window" && latest.sourceId === sourceId
+      && latest.effectKind === "dismantle" && latest.effectTargetId === humanId) {
+      const responseView = await state(room.code, room.token);
+      assert.equal(responseView.status, 200, JSON.stringify(responseView.data));
+      if (responseView.data.currentAction?.kind === "response"
+        && responseView.data.currentAction?.legalActions?.includes("decline_response")) {
+        const passed = await request("decline_response", {
+          ...room,
+          windowId: responseView.data.currentAction.negationWindowId,
+        });
+        if (passed.status === 200) humanPassedNegation = true;
+        else if (passed.status !== 409) assert.equal(passed.status, 200, JSON.stringify(passed.data));
+      }
+    }
+
+    if (latest.pendingKind === "target_card" && latest.pendingActorId === sourceId) {
+      targetCardObserved = true;
+      const actionView = await state(room.code, room.token);
+      assert.equal(actionView.status, 200, JSON.stringify(actionView.data));
+      targetCardRevision = actionView.data.actionRevision ?? null;
+      assert.equal(actionView.data.currentAction?.kind, "target_card");
+      assert.equal(actionView.data.currentAction?.actorId, sourceId,
+        "the canonical mandatory choice belongs to BOT 3, not the human target");
+      assert.equal(latest.pendingTargetId, humanId,
+        "the exact screenshot sequence targets the authenticated human");
+      assert.equal(actionView.data.isMyAction, false, "the human target cannot choose on the Bot's behalf");
+      assert.equal(actionView.data.myHand?.length, 4, "the human can still see their own private hand during the Bot choice");
+      const targetPending = JSON.parse(query(`SELECT json_object(
+        'cardKind',json_extract(pending_json,'$.cardKind'),
+        'heldCardIds',json_extract(pending_json,'$.heldCards'),
+        'sourceId',json_extract(pending_json,'$.sourceId'),
+        'targetId',json_extract(pending_json,'$.targetId')) FROM rooms WHERE id=${quote(roomId)}`));
+      assert.equal(targetPending.cardKind, "Dismantle", JSON.stringify(targetPending));
+      assert.ok(targetPending.heldCardIds.some(({ id }) => id === burningBridges.id),
+        `the target_card obligation must durably carry its paid physical Burning Bridges card: ${JSON.stringify(targetPending)}`);
+
+      await pauseQueue();
+      const work = JSON.parse(query(`SELECT COALESCE(json_group_array(json_object(
+        'seat',p.seat,'status',w.status,'revision',w.action_revision,
+        'createdAt',w.created_at,'availableAt',w.available_at)),json('[]'))
+        FROM bot_work w JOIN players p ON p.id=w.bot_id
+        WHERE w.room_id=${quote(roomId)} AND w.action_revision=${quote(targetCardRevision)}`));
+      assert.equal(work.length, 1, "the target_card revision has exactly one durable successor");
+      assert.equal(work[0].seat, 2, "BOT 3 owns the durable target-card work");
+      assert.equal(work[0].status, "pending");
+      assert.ok(work[0].availableAt - work[0].createdAt >= 1_000
+        && work[0].availableAt - work[0].createdAt <= 4_000,
+      `normal Bot pacing is retained: ${JSON.stringify(work[0])}`);
+      const runtime = await localRuntimeStatus(roomId, room.code);
+      assert.equal(runtime.status, 200);
+      assert.equal(runtime.data.durable, true);
+      assert.ok(ACTIVE_RUNTIME_STATES.has(runtime.data.state), JSON.stringify(runtime.data));
+      await resumeQueue();
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
+
+  assert.equal(targetCardObserved, true, `the real Bot action never opened target_card: ${JSON.stringify(latest)}`);
+  assert.equal(humanPassedNegation, true, "the only human passed the canonical Negation window before target_card");
+  assert.ok(targetCardRevision, "the target-card action has an exact revision");
+
+  const settleDeadline = Date.now() + 8_000;
+  let settled = null;
+  while (Date.now() < settleDeadline) {
+    settled = snapshot();
+    const handCount = Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(humanId)}`));
+    if (settled.status === "playing" && settled.phase === "play" && settled.turnSeat === 2
+      && settled.pendingKind === null && handCount === 3) {
+      await pauseQueue();
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(settled.status, "playing", JSON.stringify(settled));
+  assert.equal(settled.phase, "play", JSON.stringify(settled));
+  assert.equal(settled.turnSeat, 2, "the target-card choice settles into BOT 3's ordinary play turn");
+  assert.equal(settled.pendingKind, null, `the mandatory human-target choice must settle: ${JSON.stringify(settled)}`);
+  assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(humanId)}`)), 3,
+    "the Bot removed exactly one card from the human's hand");
+  const burningBridgesDiscardCount = Number(query(`SELECT COUNT(*) FROM rooms,json_each(rooms.discard_json)
+    WHERE rooms.id=${quote(roomId)} AND json_extract(value,'$.id')=${quote(burningBridges.id)}`));
+  assert.equal(burningBridgesDiscardCount, 1, `the real Burning Bridges card is paid exactly once: ${JSON.stringify({
+    totalPhysicalCopies: roomCardCount(room.code, burningBridges.id),
+    sourceHandCopies: query(`SELECT COUNT(*) FROM players,json_each(hand_json) WHERE players.id=${quote(sourceId)} AND json_extract(value,'$.id')=${quote(burningBridges.id)}`),
+    holderSeats: query(`SELECT group_concat(players.seat) FROM players,json_each(hand_json) WHERE players.room_id=${quote(roomId)} AND json_extract(value,'$.id')=${quote(burningBridges.id)}`),
+    equipmentCopies: query(`SELECT COUNT(*) FROM players,json_each(equipment_json) WHERE players.room_id=${quote(roomId)} AND json_extract(value,'$.id')=${quote(burningBridges.id)}`),
+    judgementCopies: query(`SELECT COUNT(*) FROM players,json_each(judgement_json) WHERE players.room_id=${quote(roomId)} AND json_extract(value,'$.id')=${quote(burningBridges.id)}`),
+    deckCopies: query(`SELECT COUNT(*) FROM rooms,json_each(deck_json) WHERE rooms.id=${quote(roomId)} AND json_extract(value,'$.id')=${quote(burningBridges.id)}`),
+    discardCopies: burningBridgesDiscardCount,
+    causalEnvelopeContainsCard: query(`SELECT CASE WHEN causal_envelope_json LIKE '%${burningBridges.id}%' THEN 1 ELSE 0 END FROM rooms WHERE id=${quote(roomId)}`),
+    turn: settled.turnSeat,
+    phase: settled.phase,
+  })}`);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM rooms,json_each(rooms.discard_json)
+    WHERE rooms.id=${quote(roomId)} AND json_extract(value,'$.id') IN (${targetCards.map((targetCard) => quote(targetCard.id)).join(",")})`)), 1,
+  "exactly one of the human's four hand cards is discarded by Burning Bridges");
+  assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(roomId)}
+    AND action_revision=${quote(targetCardRevision)} AND status='consumed'`), "1",
+  "the durable target-card successor is consumed exactly once");
+  for (const physical of [burningBridges, ...targetCards]) assert.equal(roomCardCount(room.code, physical.id), 1,
+    `${physical.id} remains in exactly one physical zone`);
+
+  await resumeQueue();
+  const handoffDeadline = Date.now() + 8_000;
+  let handedToNextBot = null;
+  while (Date.now() < handoffDeadline) {
+    handedToNextBot = snapshot();
+    if (handedToNextBot.status === "playing" && handedToNextBot.phase === "play"
+      && handedToNextBot.turnSeat === 3 && handedToNextBot.pendingKind === null) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(handedToNextBot.status, "playing", JSON.stringify(handedToNextBot));
+  assert.equal(handedToNextBot.phase, "play", JSON.stringify(handedToNextBot));
+  assert.equal(handedToNextBot.turnSeat, 3, "BOT 4 automatically receives the next turn");
+  assert.equal(handedToNextBot.pendingKind, null, JSON.stringify(handedToNextBot));
+});
+
 test("C08 legal Bot responders own a Negation window instead of leaving it to the deadline timer", { timeout: 10_000 }, async () => {
   await runtimeControl("pause-queue");
   try {
