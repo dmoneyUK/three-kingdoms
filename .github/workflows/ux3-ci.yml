@@ -218,7 +218,6 @@ jobs:
       STAGING_URL: https://three-kingdoms-ai-staging.dai-jinge.workers.dev
       STAGING_DEPLOY_TAG: ux3-staging-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
       STAGING_EVIDENCE_DIR: .wrangler/ai-staging
-      STAGING_PRIVATE_ROOM_CONTEXT: ${{ runner.temp }}/ux3-staging-room-context.json
       STAGING_WRANGLER_CONFIG: dist/server/wrangler.json
       WRANGLER_SEND_METRICS: "false"
     steps:
@@ -458,13 +457,13 @@ jobs:
           STAGING_EVIDENCE_DIR: ${{ env.STAGING_EVIDENCE_DIR }}
           GITHUB_SHA: ${{ github.sha }}
           STAGING_URL: ${{ env.STAGING_URL }}
-          STAGING_PRIVATE_ROOM_CONTEXT: ${{ env.STAGING_PRIVATE_ROOM_CONTEXT }}
+          STAGING_PRIVATE_ROOM_CONTEXT: ${{ runner.temp }}/ux3-staging-room-context.json
       - name: Close the smoke room through normal idle expiry
         if: always()
         run: timeout 7m node scripts/close-ai-staging-smoke-room.mjs
         env:
           GAME_TEST_URL: ${{ env.STAGING_URL }}
-          STAGING_PRIVATE_ROOM_CONTEXT: ${{ env.STAGING_PRIVATE_ROOM_CONTEXT }}
+          STAGING_PRIVATE_ROOM_CONTEXT: ${{ runner.temp }}/ux3-staging-room-context.json
           STAGING_EVIDENCE_DIR: ${{ env.STAGING_EVIDENCE_DIR }}
       - name: Require successful smoke and verified normal room closure
         if: ${{ always() && steps.hosted-smoke.outcome == 'success' }}
