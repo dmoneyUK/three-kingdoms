@@ -3,11 +3,11 @@
 Branch: `feature/smart-bot-player`
 
 Design/workflow: AIP-D93 / D92 / D91, GPP-04 / R6, AUTO-9.
-Status: **B3 / H1b / PLAY-06B (Zhou Yu) — implementation ready; exact CI/CD pending. B1 and B2 remain PENDING_REVIEW, not accepted.**
+Status: **B3 / H1b / PLAY-06B (Zhou Yu) — delivered, PENDING_REVIEW; D91 batch continues at B4 / H2a (Zhen Ji). B1 and B2 remain PENDING_REVIEW, not accepted.**
 
 ## Main synchronization and safety
 
-- Fetched current `origin/main` SHA `ad9ef5466b34de515380b391577e637231b4776c`; current remote AI baseline before this change was `7b22a44e414c42ae36bbb1c8c5c807b981845a98`. `git merge-base --is-ancestor origin/main HEAD` passed. Main was already an ancestor through merge `508ab3299cca1d845e1b0ecbf99db564448cb0e2`, so no redundant merge commit was needed.
+- Fetched current `origin/main` SHA `ad9ef5466b34de515380b391577e637231b4776c`; current remote AI baseline before B3 was `7b22a44e414c42ae36bbb1c8c5c807b981845a98`. `git merge-base --is-ancestor origin/main HEAD` passed. Main was already an ancestor through merge `508ab3299cca1d845e1b0ecbf99db564448cb0e2`, so no redundant merge commit was needed. After delivery, `origin/feature/smart-bot-player` and HEAD both equal `aa8b48bd8dfad96abfbd3c0f623bbe17d177530d`; `origin/main` remains `ad9ef546…` and is an ancestor.
 - Retained Main's public tests and CI definitions, AI runtime/regressions, formal migration chain, AI-only design/workflow documents, and isolated AI Staging deployment configuration. No tests were deleted.
 - D93 Staging path remains read-only canonical-prefix check → ordinary formal incremental migrations → exact ledger check → isolated Worker deploy. The retired `--reset-if-legacy` command rejects before Cloudflare access. This task has not invoked it, changed schema, or touched Production.
 
@@ -17,7 +17,9 @@ Status: **B3 / H1b / PLAY-06B (Zhou Yu) — implementation ready; exact CI/CD pe
 - ZY01 real Queue tests cover optional Yingzi, exactly three draws versus the two-card non-Zhou Yu baseline, privacy, card conservation, and replay safety.
 - ZY02 real Queue tests cover Bot source activation, canonical opaque target selection, matching and mismatching suits, exact card transfer/damage, replay safety, and original-turn resumption. A mixed fixture uses a real authenticated human seat plus three `controller_type='bot'` identities; it verifies the runtime waits for the human Fanjian choice, hides source card IDs before reveal, accepts the real human's canonical choice, and resumes the Bot turn.
 - Focused local evidence: Bot card scenarios **4/4 PASS**; mixed human-target runtime **1/1 PASS**; `npm run build`, targeted ESLint, Node syntax checks, and `git diff --check` PASS. The mixed fixture is seeded before any action/Queue work; no active runtime state is rewritten.
-- Source commit SHA, exact GitHub Actions run, Hosted Staging smoke/closure, and final remote refs are pending this delivery. Initial submission budget: `0/1`; repair commits: `0/4`.
+- Source SHA `aa8b48bd8dfad96abfbd3c0f623bbe17d177530d`; exact [GitHub Actions run 47642581637](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47642581637) completed **success**: API, Lint/Fast, Browser startup smoke, isolated Staging deploy, and Production `skipped`.
+- Staging Worker version `d244a39c-ddaa-4abc-bc04-e374c2e4e2aa` (`three-kingdoms-ai-staging`); generated target/Dry-run, read-only migration-prefix guard, ordinary formal migrations, no-pending check and exact ledger check passed. Hosted normal 1-human + 3-Bot smoke passed: all three selected Bot heroes, 2 Bot actions, 7 revisions, human action, handoff and private isolation; the room reached `playing/response`. Functional smoke only; no performance metrics. Authenticated normal-idle-expiry closure and finished-state readback passed. Evidence artifact `15985306894` (`staging-headless-bot-smoke-evidence`). No reset path or Production operation was used.
+- B3 initial material submission `1/1`; repairs `0/4`. B3 is delivered, **PENDING_REVIEW**, not accepted. D91 explicitly continues this ordered batch without intermediate acceptance; next bounded unit is B4 / H2a, Zhen Ji (ZJ01 black-card Dodge conversion; ZJ02 Luoshen black-black-red sequence), after refreshing Main and reviewing its canonical providers.
 
 ## Prior engineering gates
 
@@ -26,4 +28,4 @@ Status: **B3 / H1b / PLAY-06B (Zhou Yu) — implementation ready; exact CI/CD pe
 
 ## Remaining boundary
 
-Complete exact-SHA CI and one authorized normal AI Staging smoke with verified room closure, then set B3 to **PENDING_REVIEW** for independent review. No Production deploy, D1 reset, full match, performance study, UX3 edit, or unrelated Hero/runtime work. Hero-selection stall remains unreproduced; its root cause is unknown.
+Continue the D91 ordered batch at B4 only after the required fresh Main sync; preserve B1–B3 review states and cumulative evidence. Stop at the specified external gate/final batch review. No Production deploy, D1 reset, full match, performance study, UX3 edit, or unrelated Hero/runtime work. Hero-selection stall remains unreproduced; its root cause is unknown.
