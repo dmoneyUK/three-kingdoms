@@ -1,0 +1,79 @@
+import { spawn, spawnSync } from "node:child_process";
+import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
+import { buildLocalProcessEnvironment, inspectProductionBuild } from "./local-worker-config.mjs";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const requested = new Set(process.argv.slice(2));
+const mode = requested.has("--hero-normal-paced") ? "hero-normal-paced"
+  : requested.has("--d83-normal-paced") ? "d83-normal-paced"
+  : requested.has("--runtime") ? "runtime" : requested.has("--cards") ? "cards" : "all";
+if (process.env.GAME_TEST_PROFILE && process.env.GAME_TEST_PROFILE !== "bot-runtime") {
+  throw new Error("The Bot Runtime runner requires the explicit bot-runtime profile.");
+}
+const files = mode === "d83-normal-paced"
+  ? ["tests/d83-normal-paced-smoke.test.mjs"]
+  : mode === "runtime" || mode === "hero-normal-paced"
+    ? ["tests/api/bot-runtime-integration.test.mjs"]
+    : mode === "cards"
+      ? ["tests/api/bot-card-scenarios.test.mjs"]
+      : ["tests/api/bot-runtime-integration.test.mjs", "tests/api/bot-card-scenarios.test.mjs"];
+const testEnv = {
+  ...buildLocalProcessEnvironment("bot-runtime", process.env),
+  WRANGLER_LOG_PATH: process.env.WRANGLER_LOG_PATH ?? ".wrangler/bot-runtime-build.log",
+  GAME_TEST_PROFILE: "bot-runtime",
+};
+
+let buildStatus = inspectProductionBuild();
+if (!buildStatus.valid) {
+  console.log(`[bot-runtime-build] ${buildStatus.reason} Running the default Production build with Cloudflare credentials and environment selection removed.`);
+  const buildStarted = performance.now();
+  const build = spawnSync("npm", ["run", "build"], {
+    cwd: root,
+    env: testEnv,
+    encoding: "utf8",
+    timeout: 600_000,
+  });
+  process.stdout.write(build.stdout ?? "");
+  process.stderr.write(build.stderr ?? "");
+  if (build.status !== 0) {
+    process.exitCode = build.status ?? 1;
+    throw new Error(`The default Production Worker build failed (${build.error?.message ?? build.signal ?? build.status}).`);
+  }
+  buildStatus = inspectProductionBuild();
+  if (!buildStatus.valid) throw new Error(`Refusing Bot Runtime tests after build: ${buildStatus.reason}`);
+  console.log(`[bot-runtime-build] default Production build verified in ${(performance.now() - buildStarted).toFixed(0)}ms.`);
+} else {
+  console.log("[bot-runtime-build] reusing the current default Production build.");
+}
+
+const port = Number(testEnv.GAME_TEST_PORT ?? 3157);
+const inspectorPort = Number(testEnv.GAME_TEST_INSPECTOR_PORT ?? 9257);
+Object.assign(testEnv, {
+  GAME_TEST_FILES: files.join(","),
+  GAME_TEST_PORT: String(port),
+  GAME_TEST_URL: `http://127.0.0.1:${port}`,
+  GAME_TEST_INSPECTOR_PORT: String(inspectorPort),
+});
+if (mode !== "d83-normal-paced" && mode !== "hero-normal-paced") testEnv.GAME_TEST_BOT_FAST_PACING = "true";
+else delete testEnv.GAME_TEST_BOT_FAST_PACING;
+// Keep the seeded local runtime scenarios deterministic while exercising the
+// real Worker, D1, Durable Object, Queue consumer and DLQ bindings.
+testEnv.GAME_TEST_BOT_DECK_SEED = "aip-d76-c07-v1";
+testEnv.GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT = "true";
+delete testEnv.GAME_TEST_BOT_SCHEDULER_AUTOMATIC;
+if (process.env.GAME_TEST_NAME_PATTERN) testEnv.GAME_TEST_NAME_PATTERN = process.env.GAME_TEST_NAME_PATTERN;
+if (mode === "d83-normal-paced") {
+  testEnv.GAME_TEST_BOT_TIMING_SUMMARY = "true";
+  testEnv.GAME_TEST_BOT_TIMING_EXPECT_HEROES = "8";
+}
+if (mode === "hero-normal-paced") testEnv.GAME_TEST_BOT_TIMING_SUMMARY = "true";
+
+console.log(`[bot-runtime-tests] profile=bot-runtime migration=drizzle/production files=${files.length}`);
+for (const path of files) console.log(`[bot-runtime-test-file] ${path}`);
+const runner = spawn(process.execPath, ["tests/run-tests.mjs"], { cwd: root, env: testEnv, stdio: "inherit" });
+const code = await new Promise((resolve, reject) => {
+  runner.once("error", reject);
+  runner.once("exit", (status, signal) => resolve(status ?? (signal ? 1 : 0)));
+});
+process.exit(Number(code));

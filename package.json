@@ -11,6 +11,9 @@
     "start": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext start",
     "test:fast": "node tests/run-fast-tests.mjs",
     "test:api": "node tests/run-api-suite.mjs",
+    "test:bot:runtime": "node tests/run-bot-runtime-tests.mjs --runtime",
+    "test:bot:cards": "node tests/run-bot-runtime-tests.mjs --cards",
+    "test:bot:all": "node tests/run-bot-runtime-tests.mjs --all",
     "test:browser": "playwright test --config tests/browser/playwright.config.mjs",
     "test:browser:smoke": "playwright test --config tests/browser/playwright.config.mjs tests/browser/room-creation-real-gameplay.spec.mjs tests/browser/public-outcome-h4-render-real-gameplay.spec.mjs tests/browser/local-selected-hand-above-skill.spec.mjs --workers=1",
     "test:all": "npm run build && npm run test:fast && npm run test:api",
@@ -45,6 +48,7 @@
     "tailwindcss": "4.2.1",
     "typescript": "5.9.3",
     "typescript-eslint": "8.59.3",
+    "tsx": "4.22.1",
     "vinext": "1.0.0-beta.2",
     "vite": "8.0.13",
     "wrangler": "4.129.1"

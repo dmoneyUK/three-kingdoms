@@ -1,127 +1,68 @@
-# WTK Game Product Planner — Current State and Cross-Agent Handover
+# WTK Game Product Planner — 当前状态及新对话交接
 
-**Status snapshot:** **2026-11-26** — Owner-approved UX3 DESIGN board, AI Player **AIP-D46 G/M/S reset**, D45 CLOSE-01 code-only authority. Previous 2026-11-23 status preserved in Git history. **No code, Hosted, production or UX3 Agent launch was authorized by this main status edit**.  
-**Canonical status file:** `docs/GAME_PRODUCT_PLANNER_STATUS.md` on `main`  
-**Operating charter:** [GAME_PRODUCT_PLANNER_GUIDE.md](GAME_PRODUCT_PLANNER_GUIDE.md)  
-**Role:** independent Game Product Planner/Architect/Reviewer, NOT UX2/AI Coding Agent.  
-**Execution permission:** NONE from this main status file; GP-* and UX3 source tasks remain **DRAFT**, while **AIP-PERF-BOT-02-CLOSE-01 has separate Owner APPROVED CODE-ONLY authority** on the AI design's non-deploy review branch. Never infer Hosted/merge/GET/PLAY approval.  
-**Update rule:** Before any new review, reread the live branch heads, design-status indexes, actual code/CI and the two agent-owned handovers. This is a historical **as-of** checkpoint, not an automatically refreshed dashboard.
+**状态快照：2026-12-06 01:01 UTC（INT-MERGE-03 已授权并派发，AI Production-parity Staging 已核验）。**
+**常设设计及工作流程：** [GAME_PRODUCT_PLANNER_GUIDE.md](GAME_PRODUCT_PLANNER_GUIDE.md) GPP-03。  
+**历史状态：** [2026-11-26 完整记录](https://github.com/dmoneyUK/three-kingdoms/blob/317f21a097d55c572f82f6350fecb6befd57754c/docs/GAME_PRODUCT_PLANNER_STATUS.md)；旧集成 [R2](https://github.com/dmoneyUK/three-kingdoms/blob/16f336f7d8080589ea3ebabc302607792df3580e/INTEGRATION_PLAN.md)、[R3](https://github.com/dmoneyUK/three-kingdoms/blob/8119b31d331708171dce5a3dcca5c9addfb0f13a/INTEGRATION_PLAN.md) 仅历史。此状态文件不授权新任务。
 
-## 1. How a new Planner resumes safely
+## 1. Owner 当前决定
 
-1. Read the full canonical [Game Product Planner guide](GAME_PRODUCT_PLANNER_GUIDE.md), including roles, authority, source-reading order, frontend architecture, work-routing, approval gates and separate G/M acceptance criteria.
-2. Read this entire status file. Treat the evidence/source pins below as **last-reviewed references**, not as a substitute for refreshing GitHub.
-3. Refresh `main`, `ux-v2`, **`ux3`**, `feature/smart-bot-player` and `review/aip-perf-bot-02` heads. Read repo `AGENTS.md` plus the current UX and AI planner guides and design sources. **Per AI Planner rules, read the full current AI_PLAYER_DESIGN.md at each new Planner session.**
-4. Read the current `ux-v2/HANDOVER.md` and `review/aip-perf-bot-02/AI_PLAYER_HANDOVER.md` **read-only**; future `ux3/UX3_HANDOVER.md` exists only after first separately authorized UX3 Agent coding task; compare status with authoritative original design sections and exact-SHA code/CI. Never assume a prior `PENDING_REVIEW` became accepted.
-5. If the Owner asks for a cross-domain review or planning, inspect relevant code/tests/CI, update this status with **verified new facts** under user-authorized review/write scope, and route any approved implementation specification into the authorized source-of-truth design in its OWN branch. Do NOT dispatch a GP-* item merely because it appears here.
-6. For a fresh conversation with no substantive task, summarize current status and ask for the Owner's next decision; do not autonomously continue a previous task or interfere with an existing Coding Agent.
+- 目前没有正式用户，使用 main 直接合并、push、原有 CI 自动部署 Production。不要 Foundation、额外发布系统、临时开发分支、复杂在线迁移或重复审批；main CI 不变。
+- Main Agent 只负责集成及 Production；AI/UX3 各自 Manager/Coding Agent 负责自己的功能、CI、Shared Staging、同步 main。后者须用完整集成 runtime，不能覆盖为单域 Worker。
+- 2026-12-05 12:27 Owner 已直接给 Main Agent 指派执行指令，要求 GPP 只检查之前的任务和 handover，不再修改当前工作指令。该直接指令具体文字/本地执行情况未在 GPP 对话提供；不猜测，不重新派发。
+- 16:50 Owner 明确纠正：先合并指定代码、缺什么 Production 配置/资源就补什么、原 CI 发布 Production；不考虑跨环境历史兼容。之后两个 Manager 按已部署 main 对齐开发分支和 Shared Staging，数据/资源隔离。GPP 更新 Main Handover 的完整执行步骤以及 R4/guide/status；未改变 source pins、开发分支任务、CI 或云资源。
+- 性能/容量测试、优化全部 HOLD，未来另行人工监督；普通功能测试继续，live OpenAI 禁用。真实完整对局专项仍需单独许可。Owner 直接管理执行额度，Manager 设计完整有序批次，不因每个绿色单元重新申请审批。
 
-**One-link startup:** The Owner may simply say: “担任 WTK Game Product Planner，读取 `https://github.com/dmoneyUK/three-kingdoms/blob/main/docs/GAME_PRODUCT_PLANNER_GUIDE.md`，按其中要求读取当前进度文档及 AI/UX 分支最新设计与代码，先汇报状态，不要擅自实施或修改其他文件。”
+- **18:51 Owner：合并两个 branch 最新代码。** 本轮 INT-MERGE-02 已授权，以 Main Handover 为执行合同，覆盖旧 pin 限制；UX3 R6 保留，不重做已部署的合并。AI HEAD 4b8a6437 尚缺 5 commits，UX3 eb2b327d 已在 main。保留独立审核证据与性能 HOLD 纠正要求，不新增测试项目。完成本轮 Production 发布后由两 Manager 对齐 Main/Staging。
 
-## 2. Last verified GitHub baselines — refresh at every new session
+## 2. 最新远程基线（更新 Planner 文档前读取；新会话须刷新）
 
-**Verified live refs as of this status update.** Source pins must be refreshed after either Agent pushes; a docs HEAD is never the same as a previously validated source SHA.
-
-| Branch | Verified HEAD / code-bearing baseline | Responsibility and current gate |
+| 分支 | 实际 HEAD | 最新材料/证据 |
 | --- | --- | --- |
-| `main` | Guide update `2b36113262bcf64b94d27e4d31a566254399cb08` (this status commit follows it) | Cross-product ADRs, G/M/S and status; **NO coding authority** |
-| `ux-v2` | `136c2788a2589b536d7a8883c7bad8d961690fca`; UX2 design blob `69ef97b782b9cf427c114d8bdce85869f2da0402` | Production-facing UX2 Owner-accepted semantics, 77 original headings, §10.80 in-flight / later §10.78 etc; `HANDOVER.md` Agent-owned |
-| **`ux3` NEW** | `92649c62503e7e913e54d7c15e7ad27ab8a14237`, forked from UX2 `136c2788` | [`docs/UX3_DESIGN.md`](https://github.com/dmoneyUK/three-kingdoms/blob/ux3/docs/UX3_DESIGN.md) full UX2 crosswalk, architecture task board; [UX3 workflow](https://github.com/dmoneyUK/three-kingdoms/blob/ux3/docs/UX3_AGENT_WORKFLOW.md). **Design-only; UX3-FE-01 code DRAFT; no UX3 Agent/CI/deploy** |
-| `feature/smart-bot-player` | `51fd33ab30b0dcb2e334255a853c97854c152cd1`; AI design `AIP-D46` blob `b0f9888b87aed652ea83535f7980ce17417a5b25` | [AI Player D46](https://github.com/dmoneyUK/three-kingdoms/blob/feature/smart-bot-player/docs/AI_PLAYER_DESIGN.md) G/M/S priority; **CLOSE-01 code only approved**, no Hosted/merge |
-| `review/aip-perf-bot-02` | `14e79104a314de699635009e7d46c3c5291bc88c`; last code `d218807d3711378431eaff37a157c397f447e84d` | Bot CORR-01 exact [Actions 45719390668](https://github.com/dmoneyUK/three-kingdoms/actions/runs/45719390668): lint/fast/API/browser GREEN, BOTH deployment jobs SKIPPED. D43 review found R2/S1/S2/S3 still open; D45 CLOSE-01 new capped code permission, Agent handover historically at D42 |
+| main | 78ac1be376bf2800bf7eb5ec1972fddacc954e96（本轮 GPP 更新前） | material 4a59320a；INT-MERGE-03 RELEASED |
+| ux3 | eb2b327d18abc0f3df626ca2f0d57c7f8184ae3f | R6 source 34e1b340c6f9c7677782ba99124898d582cd9190；deploy attempt 210043b426d025a6433d5cd02dfdcd66fd67f8db |
+| feature/smart-bot-player | 8594b44117bc4f5eefb373b4982b89d8df5433f0 | material ff5f1645；CI 47587084647；Staging parity PASS |
+| ux-v2 | 上次读回 f8dbda6f90f33d9ca1b4421a1884447aa2e06c3f（本次未重新 pin） | legacy，不再开发/部署 |
+| integration/foundation | 上次读回 1902a07604a1c898355bf7b61593e5aaa0c47241 | PR #3 历史离线 Foundation；取消后续，勿合并 |
 
-**Source authorities:**
-- **UX2:** [original authoritative UX2 refinement](https://github.com/dmoneyUK/three-kingdoms/blob/ux-v2/docs/UX2-refine.md), its original accepted sections and closed/pending verdicts; prior `docs/UX_V2_INTERACTION_STAGE_DESIGN.md` historical only. **Do not edit UX2 Agent's `HANDOVER.md`.**
-- **UX3:** [new UX3 design](https://github.com/dmoneyUK/three-kingdoms/blob/ux3/docs/UX3_DESIGN.md), [new UX3 Agent workflow](https://github.com/dmoneyUK/three-kingdoms/blob/ux3/docs/UX3_AGENT_WORKFLOW.md); UX3 source fork 136c2788 includes original UX2 documents/source. Need reconcile post-fork UX2 changes before any code.
-- **AI:** [new AIP-D46 manager roadmap](https://github.com/dmoneyUK/three-kingdoms/blob/feature/smart-bot-player/docs/AI_PLAYER_DESIGN.md) §0B and current D45 CLOSE-01 contract §7.2D. **Do not edit AI Agent's `AI_PLAYER_HANDOVER.md`.**
-- **Rules:** `docs/OFFICIAL_CARD_REFERENCE.md`, `docs/STANDARD_HERO_REFERENCE.md`, `docs/STANDARD_108_DECK_MANIFEST.md`; supplement `https://wtkgames.com/generalCard/`.
+本次 Handover、R4、guide/status 文档更新不能当作集成源码交付。
 
-**Branch integration warning:** UX2 and UX3 have the same inherited runtime only at fork. AI `app/api/rooms/route.ts` and `app/page.tsx` have different blobs; future UX2 pushes diverge from UX3. No cross-branch merge or concurrent same-file editing without versioned Owner/PM integration manifest.
+## 3. Main Agent — INT-MERGE-03 RELEASED / INT-MERGE-02 历史
 
-## 3. Product goal and readiness — TWO DIFFERENT GATES
+**当前指令（覆盖以下历史）：** Owner 01:01 授权 Main 合并 AI 已验证最新代码并完成原 CI/Production；允许重置 Production 游戏 D1，无需保留数据。AI HEAD 8594b441，material ff5f1645，已含 main 78ac1be3；CI 47587084647 实际 Fast1269/1269、API success/runtime93/93、Browser17/17、Staging deploy success、Production skipped；Staging D1 16 canonical migrations、version 21819c1d-8840-46fb-b871-aa5c0746bdd4，普通真人+3 Bot smoke all heroes/4 Bot actions/11 revisions/private isolation/playing 通过，Agent 报告关闭。原 stall 未复现、根因未知。Main 当前唯一合同 [INT-MERGE-03](../INTEGRATION_HANDOVER.md)；一次性现有 Production D1 UUID 原位重建、正式 chain、原 CI 发布、真实游戏 smoke，后续 UX3 同步。GPP 未执行实际 reset/merge/deploy。
 
-| Goal | As-of review status | Missing proof / next acceptance |
-| --- | --- | --- |
-| **G — Complete standard game**: 4 humans and separately 1 human + 3 deterministic Bots reach actual canonical winner/terminal game from authentic sessions | **NOT CERTIFIED**. The Owner authorized deterministic full-game AIP-PLAY work, subject to preceding review gates. The passing Staging single-bot-cycle smoke was not a finished real game. | Legal and complete turn/response/skill/Negation/Dying/death/winner test matrix; multi-device/reconnect; full game-over; real-device Owner approval. |
-| **M — Multiple live independent rooms**: declare and prove meaningful concurrent active rooms and users, no starvation/privacy leak, UI smoothness, server cost/recovery | **NOT CERTIFIED**. Architecture risks confirmed at source level; no measured supported concurrency/cost/SLO promise. | GP-00 characterized workload; AI AIP-SCALE-00..05 only after separate approval; 1/4/8 active room evidence with actual viewers, browser metrics, D1/Worker/queue profiling, recovery/fairness and Owner capacity decision. |
-| **S — Security and operations** | **EXISTING GUARDS, NOT PRODUCT CERTIFIED**. Canonical server authority, viewer-specific controls, privacy and Cloudflare environment isolation are required; not a full security/operational audit. | Test cross-room/private leakage, action idempotency, production observability/cost/admission, rollback and abuse limits. |
+历史：Owner 18:51 授权最新两分支；18:58 要求公共测试体系。最新 Main material 4a59320a17c657be1db9117dcfadbf005fdc8ec2（AI merge 70aa769，AI tip 4b8a6437、UX3 tip eb2b327d），Agent 报告 dc7d8476。GPP 20:42 独立读 CI 47561221972 全部 jobs/logs：Fast 1270/1270、API 578 pass/2 skipped/0 fail（真实本地 Bot runtime 93/93）、Browser17/17、两个性能 benchmark 未执行；deploy 145804712356 success、D1 No migrations to apply、Worker Version 118ba829-6b0b-4b26-b990-873214e813a9。原 Main CI 不变。公共测试 helper 和五个 Runner 文件修改，正式 drizzle/production、local-only profile/DO/Queue、安全断言保留。未新增测试用例。纯可移植 deployment/script 单测的 common Fast 注册尚待整理；两开发分支尚未同步，不能称 parity PASS。
 
-**Do not use “single 9m28s Bot smoke passed” as evidence that G or M passed.** Actual game-completion and concurrent-room certification are separate, parallel release gates; both must PASS for the declared product.
+实际 Production 真人+3 Bot smoke 据 Agent 报告 Human 和一个 Bot 选将后停在 heroes；一条 consumed work、attempts=1、actions_reserved=1、lease_until=0，heartbeat 不恢复；原房间 UUID/DO/Queue 证据尚未提供。GPP 已核实 worker/index.ts、worker/bot-progress-do.ts、wrangler.jsonc 与上一部署 03c59e98 blob 一致；不能归因于 S1 或 CI helper，亦不能排除其他源代码/配置问题。Production 诊断关闭，缺日志不代表无异常。现有 expireInactiveRoom 仅适用 playing，heroes 无现成安全清理路径。禁止直接修改/删除生产数据、启用测试后门或盲回滚。
 
-## 4. AI branch — current verified tasks and next direction (D46)
+**历史 INT-MERGE-02 后续任务（由新指令取代）：** [INTEGRATION_HANDOVER.md](../INTEGRATION_HANDOVER.md) 已替换为聚焦排查的 Step 1–4；Main Agent 保留原房间只读证据，AI Manager 协助追踪 canonical successor→DO persist/alarm→Queue→claim→D1 work，已有正常速度测试 P02 有界复核（注意已有 deadline 局限），证据驱动最小修复，原 CI 发布并实际正常 Bot smoke；如房间仍无法通过正常路径关闭，先提供准确 UUID/状态及安全清理方案让 Owner 授权。完成后两个 Manager 按历史 [dc7d8476](https://github.com/dmoneyUK/three-kingdoms/blob/dc7d8476d4e97296dc62636521880d011dedac6f/INTEGRATION_HANDOVER.md) Step 6 对齐 Main 公共测试及 Shared Staging。性能 HOLD 不变，不重做已完成合并/CI 修复。
 
-| Scope | Verified status | Next rule |
-| --- | --- | --- |
-| **`AIP-PERF-BOT-02-CLOSE-01`** | **Owner APPROVED CODE ONLY 2026-11-25 23:49:46 UTC.** R2 terminal commit proof + S1 continuous old-room/single smoke guard + S2 safe full reporter/artifact boundary + S3 external SHA/run Owner gate and <=20m active window. Max **3 NEW** materially changed source submissions on nondeploy `review/aip-perf-bot-02` | **Current sole executable AI coding task.** Agent implements/tests/pushes once within budget and STOPS after exact-SHA lint/fast/API/browser; both deploy jobs SKIPPED. No Hosted/merge/GET/PLAY. Historical CORR-01 material budget stays 0 |
-| **Prior `BOT-02-CORR-01` & `AIP-PERF-01`** | Historical CORR-01 BLOCKED after D43, parent BOT-02/PERF-01 CHANGES_REQUESTED; source `d218807d` tests green non-deploy, Hosted CPU and rejoin not certified | Preserve code; Reviewer independently checks new code. No another open-ended Bot JSON micro-optimization without controlled evidence and new Owner decision |
-| **`AIP-LOG-02 / OBS-02 / RSP-01`** | Independent `PENDING_REVIEW`/human Owner gates; existing Staging/CI success was not specific persisted log and ordinary Dodge evidence | Cannot self-accept; original gate still precedes full PLAY integrated batch |
-| **`AIP-GAP-01`** | **Planner/Reviewer only; NOT Agent work** | After CLOSE-01 code boundary, Planner maps already implemented 108-card/30-Hero Standard action and real normal game evidence, then selects only missing `AIP-PLAY` code |
-| **`AIP-PLAY-01..07` (incl. 05B/06B)** | **Original integrated batch Owner-approved but GATED** on safe PERF review, independent GAP and LOG/OBS/RSP human acceptance and branch reconciliation | Game-completion **Track G** next engineering outcome. Avoid duplicate existing Bot candidate code; real unseeded full game + persisted winner and Owner phone needed |
-| **`GET-02` + `SCALE-00..05`** | **DRAFT / NOT CODE-AUTHORIZED** | Measured viewer-safe protocol jointly with UX3/NET-01, 1/4/8 room synthetic fairness and D1 CPU first. No duplicate implementation, capacity lift, new services or paid plan |
-| **`AIP-AI-INT`, Live OpenAI/production** | Offline gated / live DRAFT respectively | Deterministic G and M/S first. No real model expenditure, real-player data export or production inferred |
+历史 INT-MERGE-01 独立审核见 [8144fa22](https://github.com/dmoneyUK/three-kingdoms/blob/8144fa22fb379bd616585557a097d16eae3b5a41/docs/GAME_PRODUCT_PLANNER_STATUS.md)。旧 CI 47546766500 的 36 个不同失败为 scheduler34 + benchmark1 + lobby1，另 opt-out 34 重复；真实根因为 legacy harness/Production DO/Queue 错配，已修复。AI 历史两 benchmark 本就自动执行，非 Main 新写；已暂停。R6 合并范围 Owner 18:51 已授权。
 
-**Correct next management direction:** S closes once under current bounded budget → G full ordinary game with existing AIP-PLAY sequence → UX3 RoomSession/presentation architecture in a separate branch and safe window → M actual synthetic/GET/CPU bottleneck evidence. These are **product outcome priorities**, not automatic overrides of existing Owner approval gates.
+## 4. UX3 — 功能验证 green，Shared Staging 部署阻塞
 
-## 5. UX2 and NEW UX3 boards — preserve original and migrate architecture separately
+当前 [UX3_DESIGN.md D22.50](https://github.com/dmoneyUK/three-kingdoms/blob/ux3/docs/UX3_DESIGN.md)、[UX3_AGENT_WORKFLOW.md AUTO-06](https://github.com/dmoneyUK/three-kingdoms/blob/ux3/docs/UX3_AGENT_WORKFLOW.md)、[UX3_HANDOVER.md](https://github.com/dmoneyUK/three-kingdoms/blob/ux3/UX3_HANDOVER.md)。
 
-| Board / evidence | Current verified work | Authority and safe next decision |
-| --- | --- | --- |
-| **UX2 `ux-v2`** | Latest `docs/UX2-refine.md` 2026-11-25 23:53 UTC; **77 original §10.* feature headings**; table A current §10.80 Retaliation CI/delivery, then §10.78 Frost correction and §10.79 Kirin attribution recheck, then §§10.81-A/B Judgement, 10.82-A/B universal discard and §10.83 Serpent Spear. §10.67 HOLD, §10.72 final wording Owner review, §10.76-B Frost partial. Many earlier §10.* are explicit phone-ACCEPTED, never reopen | UX2 Agent owns `HANDOVER.md`, current approved visual semantics and unfinished tasks. No UX3 redesign of genuine card/H4/PAC/Console, 4/5/6 seats, response deadlines, Steal/privacy, Owner-approved visual behavior; no new causal-arrow graph or 7/8-player new-room UI |
-| **UX3 `ux3` NEW** | Forked from `ux-v2` `136c2788`, [UX3 design](https://github.com/dmoneyUK/three-kingdoms/blob/ux3/docs/UX3_DESIGN.md) 77-source-section index + historical refs + exact active task preservation, [UX3 execution guide](https://github.com/dmoneyUK/three-kingdoms/blob/ux3/docs/UX3_AGENT_WORKFLOW.md). **No source or CI/deploy setup yet** | UX3-GATE-00 Planner characterization, then **UX3-FE-01 proposed** typed RoomSession/CommandGateway, FE-02 immutable store, FE-03 event cursor/reducer, FE-05 root geometry, FE-06 modularization, NET-01 with AI GET-02. **All new code tasks DRAFT**; start at safe UX2 file ownership boundary and only after explicit Owner code/CI-only approval. No editing UX2 `HANDOVER.md` |
-| **Cross-domain integration** | AI vs UX2 frontend/backend blobs differ; no combined G/M certification | PM owns exact-sha manifest and integration test; UX2 accepted H4/PAC/CardFace/Hand and user-device PASS are invariants; no auto merge or production |
+- R6 修复真实 DrawTwo public proof：exact canonical linked result 归属证明，不要求实际 producer 不存在的单独 root actor；若 present metadata 矛盾仍 fail closed。保留实际 painted rect/collision，Owner 接受 recipient seat 为运动 endpoint，H4/PAC/其他 seat/control/hand privacy 不变。R6 不等于 iPhone Owner acceptance；独立 Manager 复核不可仅凭 CI 代替。
+- [CI 47502220766](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47502220766) source 34e1b340，Agent 记录验证全绿，deploy 由 CI-only fence skipped。
+- [CI 47506601448](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47506601448) source 210043b4：GPP 独立核实 4 validation jobs success（guard145632183488、API145632183594、Browser145632183600、Lint/Fast145632183670）；Agent 数量 Fast1021/1021、API397/397、Browser17/17、Guard53/53。Deploy145633507397 fail，preflight/build/dry-run/read-only D1 list success、publish failed、smoke skipped。
+- Agent 报告 Cloudflare 10064，existing DO class BotProgressAlarm 未导出；5 个静态资源上传、无新 Worker version、无 remote migration apply。该失败发生在 Main 集成前；现 Main Production 已部署真实 Bot runtime。配置-only、空壳 DO、删除迁移、反复 retry 都不能解决。完整 AI + UX3 runtime 由 Main Agent 集成后，UX3 Manager 同步并实际验证导出、queue/ledger、重新部署 Shared Staging。无需重复开发 R6，不恢复旧 D17 Production 部署。
+- UX3 已修改工作流指向 Shared Staging 且取消旧 queued Production run（Agent 报告）；仍需在集成后核实完整 runtime gate、与 AI 部署锁及真实 smoke。当前不宣称部署 PASS。
+- FE-19、Lord Badge 已验收工程基线保留；UX2 crosswalk 残余（普通回合 §10.90、实机 §10.83、A/B discard owner §10.82）由 Manager 按当前状态处理。性能暂停。
 
-**Live evidence limitation:** these are independently read GitHub source documents / current handover, **not** a new phone test or Cloudflare verification. UX3 design-only GitHub pushes did not run full source CI.
+## 5. AI Bot — D91 自主有限批次
 
-## 6. Original architecture review and NEW UX3 implementation board — this main guide remains non-executable
+当前 [AI_PLAYER_DESIGN.md D91](https://github.com/dmoneyUK/three-kingdoms/blob/feature/smart-bot-player/docs/AI_PLAYER_DESIGN.md)、[AI_PLAYER_ROADMAP.md R3](https://github.com/dmoneyUK/three-kingdoms/blob/feature/smart-bot-player/docs/AI_PLAYER_ROADMAP.md)、[AI_PLAYER_AGENT_WORKFLOW.md](https://github.com/dmoneyUK/three-kingdoms/blob/feature/smart-bot-player/docs/AI_PLAYER_AGENT_WORKFLOW.md)、[AI_PLAYER_HANDOVER.md](https://github.com/dmoneyUK/three-kingdoms/blob/feature/smart-bot-player/AI_PLAYER_HANDOVER.md)。
 
-**Last independent audit:** 2026-11-23. Frontend is the first architectural investment, while backend remains a scalability and reliability risk.
+- D90 Lu Xun 独立工程 PASS，safe pool 16/30（不是全部技能/全局完整玩法验收），GAP-01 由 AI Manager 维护。D91 B1–B18 是已设计 ordered batch，G1/B19/B20 特定 gate，Roadmap 不独立授权。
+- B1 S1 public tactical targeting：source 0f574054adcca39b280868873214ac5f16e0efc5；[CI 47478804973](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47478804973) GPP 独立核实 lint/Fast、API、Browser、AI Staging success，Production skipped。Agent 报告 Fast1152/1152、API579 pass/2 skipped、Browser2/2；Worker version 56ea0090-acef-4614-b424-6efb14b0624b，bounded smoke 15 revisions、epoch1→2、5 successors、privacy true、room closed/runtime idle/pending+claimed0/lease inactive/alarm cleared。具体日志/代码尚未在本次独立审核，当前 Agent 明确 PENDING_REVIEW/STOP，H1 B2 未启动；不能自动改成 Manager PASS 或另派 H1。
+- 继续 canonical rules、public-only strategy、D1/DO/Queue lease/CAS，live model off、1 bounded hosted smoke 和同房间 cleanup，D71 不自动 full-match。当前 perf/LOG-02/OBS-02/RSP-01 历史证据缺口不等于当前功能失败，不擅自重新开启。
+- Main 合并后，AI Manager 同步 main，协调与 UX3 共用 Staging 锁/验收窗口；各自完整 runtime，不覆盖成单域 Worker。保持自己工作流程与测试，不改 main CI。
 
-- UX `app/page.tsx` about **13,807 lines**, mixes Home transport, polling, mutation, recovery, deadlines, game scenes and many effect/ref/timer owners. UX `app/public-card-display.tsx` about **7,005 lines** carries multiple public card/animation/layout systems and observers. Long CSS override chains make changed geometry fragile. Code size/counts are a design smell, **not measured CPU proof**.
-- Existing server PresentationSnapshot/public-event projection, client semantic adapter and shared PublicStageLayoutProvider are valuable and should be finished, not removed. Main architectural mismatch: several older client state/observer/event owners continue to reconstruct/coordinate public scenes independently.
-- Target **mainstream server-authoritative room protocol** (inspired by established Colyseus/Nakama patterns, without adopting their new infrastructure): command → atomic canonical server state and ordered committed events → viewer-safe stable projection → one versioned authenticated RoomSessionStore → one pure PresentationCoordinator/reducer → narrow React components, declarative CSS layout and one root geometry owner.
-- Existing D1 read/projection amplification from per-viewer 2s/1s full GET, globally bounded Bot scheduler and one D1 primary still need performance and fairness measurements. No unapproved paid infrastructure, aggressive polling removal, client legality, or speculative WebSocket/Durable Object rewrite.
+## 6. 继续工作规则及下一次会话
 
-**Original GP-* proposals remain DRAFT; the new UX3 design is now the dedicated future frontend architecture task authority, not a duplicate implementation queue**. Main §3 ADR-001–006 remain binding across projects. Current UX3-FE-01 is still CODE-DRAFT, not an Agent start. Original draft tasks for traceability:
+1. 阅读 GPP-03 和本状态文件，再读取最新 main/INTEGRATION_HANDOVER.md、R4、三条 branch HEAD、两个 Manager 最新设计/工作流和相关 handover。必要时按具体任务读源码/CI；不要用旧状态猜测今日交付。
+2. Main 已实际部署，当前优先 §3 Production Bot follow-up；公共测试修复不重复执行，三分支 parity 待后续同步。
+3. Main 集成实际交付后检查 exact SHA、原 CI、真实 Production deployment；再通知两个 Manager 自行同步/恢复 Shared Staging。完整游戏和性能验收不是本次集成的前置条件。
+4. 继续使用中文沟通及工作文档、英文代码与 commit message。不要自行实现游戏代码，不更改 Agent 当前任务、Cloudflare、CI 或其他分支，除非 Owner 明确要求相应操作。
 
-| Planning priority | Work item | Reason/order |
-| --- | --- | --- |
-| 1 | **GP-00** unified frontend/backend source ownership and repeatable performance/reconnect benchmark | First proposed implementation item; independent approval necessary. |
-| 2 | **GP-FE-01** one client RoomSessionStore / CommandGateway, typed versioned snapshots | Establish transport/identity/state ownership before animation refactor. |
-| 3 | **GP-FE-02** one public presentation reducer/event cursor | Eliminate duplicate public lifecycle owners incrementally and preserve all accepted proof/read holds. |
-| 3 (profile-sensitive) | **GP-FE-03** one layout measurement coordinator and mobile rendering budget | Address measured DOM observer/layout work; preserve accepted phone UX. |
-| 4 | **GP-FE-04** narrow module/CSS ownership extraction | After behavior-safe state/geometry architecture; no giant rewrite. |
-| parallel gated | **GP-GAME-01** full-game acceptance with existing AI AIP-PLAY roadmap | Do not duplicate AI tasks; verify terminal game evidence. |
-| parallel gated | **GP-REL-01, GP-REL-02** multi-room/polling/fairness certification, respecting AIP-SCALE drafts | Require independent Owner authorization and measured SLOs. |
-| later | **GP-OPS-01 / GP-ARCH-RFC-01** telemetry/cost/admission and optional push/partition design | Add infrastructure only if benchmark demands it and Owner approves. |
-
-## 7. Open Owner/Planner decisions and the next safe code boundary
-
-| Decision | Current permitted action | Not yet permitted |
-| --- | --- | --- |
-| AI `CLOSE-01` | **Already Owner-approved code-only** on nondeploy review branch, max 3 material submissions and exact-SHA regular CI; independent Reviewer assesses once | Feature merge, Hosted Staging, token revocation without authorized operator, GET-02, further scope or production |
-| UX2 current | Finish existing §10.80 in-flight delivery safely; retain original §10.78/79/81/82/83 approved work and all explicit Owner UX acceptance | Silently cancelling UX2 tasks, moving them into UX3, pretending partial Frost/Judgement/Steal results were accepted |
-| UX3 first coding opportunity | Independent Planner source/UX2 acceptance reconciliation; Owner decides **when to give exclusive `app/page.tsx` editing window** and approves `UX3-FE-01` + CI-only workflow | Automatic UX3 Agent start, source edit under design-only approval, production deploy, unreviewed UX2 upstream merge |
-| M / GET decision | PM/AI/UX3 jointly define same viewer freshness/room state contract and synthetic 1/4/8 measurement gate | `GET-02` or `AIP-SCALE-00` code, more D1/DO/Queues/paid resources, claimed multi-room capacity |
-| Track G & release | Planner independently identifies missing original AIP-PLAY implementation; after original Owner gates, Agent implements bounded missing PLAY; actual physical Owner iPhone acceptance | Treat seeded winners, local P95 or green unit tests as ordinary full game or launch proof |
-| Cross-branch | version-specific manifest, compatible public/private contracts and exact-source CI at a safe ownership boundary | Force-merge, rewrite UX2 design/handover, parallel conflicting modifications |
-
-**Startup response for next Game Product Planner:** “我已读取更新的 GPP-02 和这份状态索引，并重新核验 live GitHub。当前代码授权只有 AI CLOSE-01；UX3 是独立的新架构设计计划，但首个编码任务还需 UX2 安全边界与 Owner/CI 授权；下一产品目标是完整对局 G，然后用真实证据改善 GET/多房间 M。UX2 所有已验收行为和待处理任务仍保留。”
-
-## 8. File permission and write ledger
-
-| Files | Allowed action for this separate Game Product Planner |
-| --- | --- |
-| `main/docs/GAME_PRODUCT_PLANNER_GUIDE.md` | Can read; edit only on explicit Owner charter/workflow revision. |
-| `main/docs/GAME_PRODUCT_PLANNER_STATUS.md` | Cross-domain status/handover document; can maintain **after an Owner-requested verified Planner review or explicit status update**, with source HEAD/SHA/evidence and no invented verdicts. |
-| `ux-v2/docs/UX2-refine.md` | Preserve as current UX2 UI semantics/task authority; new UX3 does not overwrite. Any change requires separate Owner+UX2 permission. |
-| `ux3/docs/UX3_DESIGN.md`, `ux3/docs/UX3_AGENT_WORKFLOW.md` | New Owner-directed architecture program; design-only files currently created; future source/CI changes need separate Owner approval and safety gate. |
-| `feature/smart-bot-player/docs/AI_PLAYER_DESIGN.md` | Read the **full latest** at fresh-session startup. Revise only with explicit Owner authorization and existing AI Planner rules; never upgrade DRAFT capacity work silently. |
-| `ux-v2/HANDOVER.md`, `feature/smart-bot-player/AI_PLAYER_HANDOVER.md` | **READ-ONLY** for this Planner unless Owner gives an explicit file-specific exception. Coding Agents own execution handovers. |
-| `AGENTS.md`, both Agent workflow/Planner guides, gameplay and frontend source, DB schema/migrations, tests, CI, Cloudflare config | **READ/REVIEW ONLY** for this role unless separately authorized; no opportunistic change during cross-domain status write. |
-| Production, deployment, migration, new paid service, real OpenAI, branch merge | **Never implied** by guide/status; separate explicit Owner action, environment plan, spend and safety gate required. |
-
-When a review changes this file, update the as-of timestamp, branch heads, exact source evidence, milestone statuses and decisions together. Do not recopy the entire UX/AI design or accumulate an unbounded chronological transcript: replace stale status with the latest evidence and keep accepted architecture/remaining blocker. Historical snapshots remain in immutable Git history.
-
----
-
-**Handover boundary:** Current as-of 2026-11-26 GitHub sources and AI/UX2 Agent handovers were read independently; no UX3 Agent exists yet, CI/Cloudflare not rerun. This main status is neither a Coding Agent command nor a game/capacity/production readiness certificate. Always refresh actual remote SHA and original Owner verdict before planning.
+本次更新 Main Handover 和 GPP status；未修改源码、CI、领域分支或真实环境，未独立重演生产房间。

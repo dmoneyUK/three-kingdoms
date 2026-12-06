@@ -328,6 +328,10 @@ function normalizePlayers(value) {
   if (!Array.isArray(value)) return [];
   return value.filter((player) => isRecord(player) && typeof player.id === "string" && typeof player.name === "string").map((player) => ({
     ...player,
+    isBot: player.isBot === true,
+    botStatus: player.isBot === true
+      && (player.botStatus === "thinking" || player.botStatus === "waiting_for_human" || player.botStatus === "unsupported" || player.botStatus === "error")
+      ? player.botStatus : null,
     equipmentCards: normalizeCards(player.equipmentCards),
     judgementCards: normalizeCards(player.judgementCards),
   }));
@@ -491,6 +495,7 @@ export function normalizeRoomData(value) {
     : { epoch: 0, startPublicSequence: null };
   const normalized = {
     ...value,
+    botDemoEnabled: value.botDemoEnabled === true,
     players: normalizePlayers(value.players),
     myHand: normalizeCards(value.myHand),
     // The original projection remains available for the System Menu history.

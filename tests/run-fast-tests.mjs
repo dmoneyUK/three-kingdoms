@@ -3,8 +3,28 @@ import { existsSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 
 const fastTests = [
+  "tests/bot-outcome.test.mjs",
+  "tests/bot-mutation-guard.test.mjs",
+  "tests/bot-continuation-transport.test.mjs",
+  "tests/bot-smoke-fixture.test.mjs",
+  "tests/bot-runtime-timing.test.mjs",
+  "tests/bot-progress.test.mjs",
+  "tests/bot-orchestrator-state.test.mjs",
+  "tests/bot-test-lifecycle-model.test.mjs",
+  "tests/bot-test-lifecycle-harness.test.mjs",
+  "tests/bot-headless-observer.test.mjs",
+  "tests/bot-diagnostics.test.mjs",
+  "tests/postwrite-bot-scheduler.test.mjs",
+  "tests/room-log-decode.test.mjs",
   "tests/equipment-arrival.test.mjs",
   "tests/dying.test.mjs",
+  "tests/ai-decision-prototype.test.mjs",
+  "tests/ai-response-candidates.test.mjs",
+  "tests/ai-play-candidates.test.mjs",
+  "tests/ai-trigger-selection.test.mjs",
+  "tests/ai-standard-coverage.test.mjs",
+  "tests/ai-decision-router.test.mjs",
+  "tests/ai-offline-benchmark.test.mjs",
   "tests/standard-deck.test.mjs",
   "tests/test-hand-presets.test.mjs",
   "tests/private-hand.test.mjs",
@@ -30,6 +50,12 @@ const fastTests = [
   "tests/room-session-gateway.test.mjs",
   "tests/room-session-store.test.mjs",
   "tests/ux3-room-contracts.test.mjs",
+  "tests/ai-role-target-policy.test.mjs",
+  "tests/ai-staging-config.test.mjs",
+  "tests/ai-staging-hosted-evidence.test.mjs",
+  "tests/browser/staging-room-reconnect-diagnostics.test.mjs",
+  "tests/browser/staging-safe-reporter.test.mjs",
+  "tests/ai-ux3-integration.test.mjs",
   "tests/ux3-presentation-proofs.test.mjs",
   "tests/ux3-presentation-projections.test.mjs",
   "tests/ux3-effect-frames.test.mjs",
@@ -94,9 +120,12 @@ const fastTests = [
   "tests/verified-player-copy.test.mjs",
   "tests/public-card-effect-frame-view.test.mjs",
   "tests/wrangler-worker-supervisor.test.mjs",
+  "tests/browser/staging-room-reconnect-logic.test.mjs",
   "tests/ux3-staging-config.test.mjs",
   "tests/shared-deploy-config.test.mjs",
 ];
+// Keep this performance HOLD manually runnable without making it a common CI gate.
+const manualOnlyTests = ["tests/free-budget-benchmark.test.mjs"];
 
 // rendered-html exercises the built SSR bundle, so test:fast includes it when
 // a build already exists (test:all builds first) while remaining build-free on
@@ -104,6 +133,9 @@ const fastTests = [
 if (existsSync("dist/server/index.js")) fastTests.push("tests/rendered-html.test.mjs");
 
 const startedAt = performance.now();
+console.log(`[fast-tests] profile=shared-local files=${fastTests.length}`);
+for (const path of fastTests) console.log(`[fast-test-file] ${path}`);
+console.log(`[fast-tests] manual-only=${manualOnlyTests.join(",")}`);
 const child = spawn(process.execPath, ["--import", "tsx", "--test", "--test-concurrency=1", ...fastTests], {
   stdio: ["ignore", "pipe", "pipe"],
 });
@@ -112,6 +144,7 @@ for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => 
 
 const exitCode = await new Promise((resolve) => child.on("exit", (code) => resolve(code ?? 1)));
 const durationMs = performance.now() - startedAt;
-const testCount = Number(output.match(/^\s*(?:#|ℹ)\s+tests\s+(\d+)\s*$/m)?.[1] ?? 0);
-console.log(`\nTiming: fast tests=${testCount}, duration=${(durationMs / 1000).toFixed(2)}s, files=${fastTests.length}`);
+const summaryValue = (label) => Number(output.match(new RegExp(`^\\s*(?:#|ℹ)\\s+${label}\\s+(\\d+)\\s*$`, "m"))?.[1] ?? 0);
+console.log(`[fast-test-summary] tests=${summaryValue("tests")} pass=${summaryValue("pass")} fail=${summaryValue("fail")} skipped=${summaryValue("skipped")} todo=${summaryValue("todo")}`);
+console.log(`\nTiming: fast tests=${summaryValue("tests")}, duration=${(durationMs / 1000).toFixed(2)}s, files=${fastTests.length}`);
 process.exit(exitCode);

@@ -184,7 +184,7 @@ function gameRoomElement(room, presentationView, roomSessionStore) {
   roomSessionStore.setSession({ roomCode: room.code, viewerId: room.meId, epoch: 1, active: true });
   roomSessionStore.publish(room);
   return React.createElement(GameRoom, {
-    room, roomSessionStore, presentationView, busy: false, error: "", onAction: async () => true,
+    room, roomSessionStore, sessionEpoch: 1, presentationView, busy: false, error: "", onAction: async () => true,
     onRefreshRoom: async () => room, onLeave() {}, onPublicCounterReadVisible() {},
   });
 }

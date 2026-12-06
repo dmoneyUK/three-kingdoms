@@ -646,8 +646,8 @@ for (const kind of ["Steal", "Dismantle"]) {
     if (kind === "Dismantle" && await page.evaluate(() => innerWidth) <= 520) {
       await expect(page.locator('[data-public-card-display="true"] [data-public-card-announcement="true"]')).toHaveCount(0);
     }
-    await expect(dialog.locator('.card-pool-panel__target-choice[data-choice-key-type="concealed-position"]')).toHaveCount(2);
-    await dialog.getByRole("tab", { name: "EQUIPMENT 1" }).click();
+    await expect(dialog.getByRole("button", { name: /^Choose hidden Hand position \d+$/ })).toHaveCount(2);
+    await dialog.getByRole("tab", { name: "EQUIPMENT (1)" }).click();
     await expect(dialog.getByRole("button", { name: "Equipment: Nio Shield", exact: true })).toBeVisible();
 
     const sourceBeforeObserver = await roomView(request, seed, 0);
@@ -678,7 +678,7 @@ for (const kind of ["Steal", "Dismantle"]) {
       await spectatorPage.close();
     }
 
-    await dialog.getByRole("tab", { name: "JUDGEMENT 1" }).click();
+    await dialog.getByRole("tab", { name: "JUDGEMENT (1)" }).click();
     const judgment = dialog.getByRole("button", { name: "Judgement: Lightning", exact: true });
     await judgment.click({ position: { x: 8, y: 8 } });
     await expect(judgment).toHaveAttribute("aria-pressed", "true");
@@ -959,11 +959,13 @@ for (const kind of ["Steal", "Dismantle"]) {
           expect(chipRect.x).toBeGreaterThanOrEqual(tableRect.x);
           expect(chipRect.y).toBeGreaterThanOrEqual(tableRect.y);
           expect(chipRect.x + chipRect.width).toBeLessThanOrEqual(tableRect.x + tableRect.width);
-          expect(chipRect.y + chipRect.height).toBeLessThanOrEqual(tableRect.y + tableRect.height);
+          const consoleRect = await viewerPage.locator(".local-player-dock .console-guidance").boundingBox();
+          expect(consoleRect).toBeTruthy();
+          expect(Math.abs(consoleRect.y - (chipRect.y + chipRect.height))).toBeLessThanOrEqual(2);
         }
         if (chipRect && index !== 1) {
           const layout = await chip.getAttribute("data-public-activity-layout");
-          expect(layout).toMatch(/^fixed-lower-center(?:-blocked)?$/);
+          expect(layout).toMatch(/^(?:fixed-lower-center(?:-blocked)?|shared-parked)$/);
         }
         const targetPicker = viewerPage.locator(".card-pool-panel--actor-target-select");
         if (await targetPicker.isVisible().catch(() => false) && chipRect) {
@@ -1112,17 +1114,26 @@ test("settled Steal and Burning Bridges share proven source-to-destination outco
         expect(view.currentAction?.targetCardSelection).toBeUndefined();
         expect(view.presentationV2[publicField]).toEqual(views[0].presentationV2[publicField]);
         expect(view.presentationSnapshot[publicField]).toEqual(views[0].presentationSnapshot[publicField]);
-        const wire = JSON.stringify({ presentationV2: view.presentationV2, presentationSnapshot: view.presentationSnapshot, timeline: view.timeline, log: view.log });
-        expect(wire.includes(hidden.id)).toBe(effect === "Dismantle" && zone === "hand");
+        const publicFields = { presentationV2: view.presentationV2, presentationSnapshot: view.presentationSnapshot, log: view.log };
+        const publicWire = JSON.stringify(publicFields);
+        const publicLeakFields = Object.entries(publicFields).filter(([, value]) => JSON.stringify(value).includes(hidden.id)).map(([field]) => field);
+        expect(publicWire.includes(hidden.id), `${effect}/${zone} public hidden-hand identity privacy; fields=${publicLeakFields.join(",")}`).toBe(effect === "Dismantle" && zone === "hand");
+        const timelineHasIdentity = JSON.stringify(view.timeline).includes(hidden.id);
+        if (effect === "Steal" && zone === "hand") {
+          expect(timelineHasIdentity, `${effect}/${zone} viewer-scoped Hand arrival belongs only to the Taker`).toBe(view.meId === seed.players[0].id);
+        } else {
+          expect(timelineHasIdentity, `${effect}/${zone} timeline identity follows the committed public face`).toBe(effect === "Dismantle" && zone === "hand");
+        }
       }
 
       const expectedOutcome = effect === "Steal" ? "STEAL_RESOLVED" : "DISMANTLE_RESOLVED";
       const expectedFaceId = publiclyIdentified ? affected.id : null;
       const expectedName = publiclyIdentified ? zone === "hand" ? "Peach" : zone === "equipment" ? "Nio Shield" : "Lightning" : null;
+      const expectedPublicFace = publiclyIdentified ? `${affected.suit}${affected.rank}${expectedName}` : null;
       const zoneName = zone[0].toUpperCase() + zone.slice(1);
       const expectedCopy = effect === "Steal"
         ? zone === "hand" ? "SOURCE took 1 hidden card from TARGET (Hand)." : `SOURCE took ${expectedName} from TARGET (${zoneName}).`
-        : `SOURCE discarded ${expectedName} from TARGET (${zoneName}).`;
+        : `SOURCE discarded ${expectedPublicFace} from TARGET (${zoneName}).`;
 
       await Promise.all(pages.map(async (viewerPage, index) => {
         const journey = viewerPage.locator('[data-public-card-display="true"]');
@@ -1143,7 +1154,18 @@ test("settled Steal and Burning Bridges share proven source-to-destination outco
         }
         const publicPresenterMarkup = await journey.innerHTML();
         if (effect === "Steal" && zone === "hand") expect(publicPresenterMarkup).not.toContain(hidden.id);
-        if (index > 0 && effect === "Steal" && zone === "hand") {
+        if (index === 1 && effect === "Steal" && zone === "hand") {
+          expect(views[index].privateStealParticipantResult).toMatchObject({
+            role: "FORMER_OWNER",
+            viewerId: seed.players[index].id,
+            physicalCardId: hidden.id,
+            card: hidden,
+          });
+          const privateResult = viewerPage.locator(`[data-public-result-event-id][data-public-result-card-id="${hidden.id}"]`);
+          await expect(privateResult).toHaveAttribute("data-public-result-face", "private");
+        }
+        if (index > 1 && effect === "Steal" && zone === "hand") {
+          expect(views[index].privateStealParticipantResult).toBeNull();
           expect(await viewerPage.locator("body").innerHTML()).not.toContain(hidden.id);
         }
       }));

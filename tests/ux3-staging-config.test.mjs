@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,7 +14,6 @@ import {
 const LOCAL_FIXTURE_D1_ID = "8a5a0648-1c23-4adf-9a38-f9c6449711a0";
 const EXPECTED_PRODUCTION_D1_ID = "3151997a-f69e-4a45-ab51-9e4fd062aeb3";
 const EXPECTED_STAGING_D1_ID = "62616495-59ea-4a9c-b669-2d3267a83cab";
-const UX3_WORKFLOW = readFileSync(new URL("../.github/workflows/ux3-ci.yml", import.meta.url), "utf8");
 
 const BASE_CONFIG = Object.freeze({
   targetEnvironment: "ai-staging",
@@ -182,23 +181,6 @@ for (const key of ["wasm_modules", "text_blobs", "data_blobs"]) {
     );
   });
 }
-
-test("the R6 workflow deploys only the shared Staging target after all CI jobs", () => {
-  const deployJob = UX3_WORKFLOW.split("  deploy-staging:")[1];
-  assert.ok(deployJob, "workflow has a dedicated Staging deployment job");
-  assert.match(deployJob, /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/ux3'/);
-  assert.match(deployJob, /needs: \[staging-config, lint-fast, api, browser-smoke\]/);
-  assert.match(deployJob, /group: cloudflare-deploy-refs\/heads\/feature\/smart-bot-player/,
-    "UX3 Staging shares the active AI Staging workflow lock without changing the AI branch");
-  assert.match(deployJob, /cancel-in-progress: false/);
-  assert.match(deployJob, /CLOUDFLARE_ENV: ai-staging/);
-  assert.match(deployJob, /--config dist\/server\/wrangler\.json/);
-  assert.match(deployJob, /wrangler deploy --config dist\/server\/wrangler\.json --name three-kingdoms-ai-staging/);
-  assert.match(deployJob, /three-kingdoms-ai-staging\.dai-jinge\.workers\.dev/);
-  assert.match(deployJob, /git merge-base --is-ancestor origin\/main/);
-  assert.doesNotMatch(deployJob, /three-kingdoms\.dai-jinge\.workers\.dev|3151997a-f69e-4a45-ab51-9e4fd062aeb3|--name three-kingdoms(?:\s|$)|wrangler d1 .*migrations apply/,
-    "the CI workflow must never publish to Production or mutate remote D1 migrations");
-});
 
 test("preparation rejects active unsafe settings", () => {
   const config = cloneConfig();

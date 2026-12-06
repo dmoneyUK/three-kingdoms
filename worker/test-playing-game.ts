@@ -17,10 +17,21 @@ type SeedPlayer = {
 export type SeedPlayingGameInput = {
   players?: SeedPlayer[];
   testController?: boolean;
+  /** Local-only integration fixture: four genuine Bot seats plus a non-seated Test Mode controller. */
+  botRuntime?: boolean;
   turnSeat?: number;
-  phase?: Extract<GamePhase, "draw" | "play" | "discard">;
+  phase?: Extract<GamePhase, "draw" | "play" | "discard" | "resolving">;
   deck?: Card[];
   discard?: Card[];
+  /** Local-only runtime boundary fixtures; Worker endpoint is capability-gated. */
+  runtimeTest?: {
+    schedulerLeaseOffsetMs?: number;
+    timerHandoffMs?: number;
+    checkpoint?: "defeat_handoff" | "peach_recovery" | "turn_end" | "unknown_resolving" | "negation_window";
+    queueSendFailures?: number;
+    /** Local integration-only Queue delivery fence; does not change scheduler limits. */
+    testDeliveryBudget?: number;
+  };
 };
 
 type FixturePlayer = Required<Pick<SeedPlayer, "name" | "role" | "hero" | "hp" | "maxHp" | "alive" | "hand" | "equipment" | "judgement">>;
@@ -130,14 +141,43 @@ export async function seedPlayingGame(db: D1Database, input: SeedPlayingGameInpu
   const expectedRoles = STANDARD_ROLE_SETS[playerInputs.length];
   if (!expectedRoles) fixtureError("seedPlayingGame requires between four and eight players.");
   const players = playerInputs.map(normalizePlayer);
+  const botRuntime = input.botRuntime === true;
+  if (botRuntime && players.length !== 4) fixtureError("botRuntime fixtures require exactly four genuine Bot seats.");
   if (players.map((player) => player.role).sort().join("|") !== [...expectedRoles].sort().join("|")) {
     fixtureError(`seedPlayingGame requires a Standard ${players.length}-player role set.`);
   }
   const turnSeat = input.turnSeat ?? 0;
   if (!Number.isInteger(turnSeat) || turnSeat < 0 || turnSeat >= players.length) fixtureError("turnSeat must identify one fixture player.");
-  const phase = input.phase ?? "play";
+  const runtimeTest = input.runtimeTest;
+  if (runtimeTest && !botRuntime) fixtureError("runtimeTest fixtures require four genuine Bot seats.");
+  const schedulerLeaseOffsetMs = runtimeTest?.schedulerLeaseOffsetMs;
+  if (schedulerLeaseOffsetMs !== undefined && (!Number.isSafeInteger(schedulerLeaseOffsetMs) || schedulerLeaseOffsetMs < -1_000 || schedulerLeaseOffsetMs > 8_000)) {
+    fixtureError("runtimeTest.schedulerLeaseOffsetMs must be between -1000 and 8000ms.");
+  }
+  const timerHandoffMs = runtimeTest?.timerHandoffMs;
+  if (timerHandoffMs !== undefined && (!Number.isSafeInteger(timerHandoffMs) || timerHandoffMs < 250 || timerHandoffMs > 8_000
+    || !Array.isArray(input.discard) || input.discard.length < 1)) {
+    fixtureError("A timer handoff fixture needs a 250–8000ms deadline and at least one preexisting discard card.");
+  }
+  const checkpointKind = runtimeTest?.checkpoint;
+  if (checkpointKind !== undefined && !["defeat_handoff", "peach_recovery", "turn_end", "unknown_resolving", "negation_window"].includes(checkpointKind)) {
+    fixtureError("runtimeTest.checkpoint is not a supported canonical checkpoint fixture.");
+  }
+  if (checkpointKind && (timerHandoffMs !== undefined || input.phase !== undefined && input.phase !== "resolving")) {
+    fixtureError("A canonical checkpoint fixture must be the room's only resolving continuation.");
+  }
+  if (runtimeTest?.queueSendFailures !== undefined && runtimeTest.queueSendFailures !== 1) {
+    fixtureError("runtimeTest.queueSendFailures may inject one failure only.");
+  }
+  if (runtimeTest?.testDeliveryBudget !== undefined
+    && (!Number.isSafeInteger(runtimeTest.testDeliveryBudget) || runtimeTest.testDeliveryBudget < 1 || runtimeTest.testDeliveryBudget > 64)) {
+    fixtureError("runtimeTest.testDeliveryBudget must be between 1 and 64 local Queue deliveries.");
+  }
+  const phase = checkpointKind === "negation_window" ? "response"
+    : timerHandoffMs === undefined && !checkpointKind ? input.phase ?? "play" : "resolving";
   const deck = input.deck === undefined ? makeDeck() : validCards(input.deck, "deck");
   const discard = validCards(input.discard, "discard");
+  if (timerHandoffMs !== undefined && discard.length === 0) fixtureError("A timer handoff needs a preexisting discard card.");
   uniqueCards(players, deck, discard);
 
   const roomId = crypto.randomUUID();
@@ -148,20 +188,69 @@ export async function seedPlayingGame(db: D1Database, input: SeedPlayingGameInpu
     return { ...player, id: playerId, token: playerToken, tokenHash: await tokenHash(playerToken), seat: players.indexOf(player) };
   }));
   const host = credentials[0];
+  const controller = botRuntime
+    ? { id: crypto.randomUUID(), token: token(), tokenHash: "" }
+    : null;
+  if (controller) controller.tokenHash = await tokenHash(controller.token);
+  const hostPlayerId = controller?.id ?? host.id;
+  const pendingJson = timerHandoffMs !== undefined ? JSON.stringify({
+    kind: "discard_turn_handoff", version: 1, state: "waiting", eventId: crypto.randomUUID(),
+    // The canonical handoff stores turn_seat as the already-selected next
+    // seat; actorId identifies the player whose discard was just committed.
+    actorId: credentials[(turnSeat + players.length - 1) % players.length].id, cardCount: 1, nextTurnSeat: turnSeat,
+    deadline: createdAt + timerHandoffMs,
+  }) : checkpointKind === "defeat_handoff" ? (() => {
+    const target = credentials[turnSeat];
+    if (target.alive || target.hp !== 0) fixtureError("A defeat handoff checkpoint requires a dead current turn owner.");
+    const nextAlive = Array.from({ length: credentials.length - 1 }, (_, offset) => (turnSeat + offset + 1) % credentials.length)
+      .find((seat) => credentials[seat]?.alive);
+    if (nextAlive === undefined) fixtureError("A defeat handoff checkpoint requires another living player.");
+    return JSON.stringify({
+      kind: "defeat_handoff", version: 1, id: crypto.randomUUID(), targetId: target.id,
+      resumePlayerId: target.id, expectedTurnSeat: turnSeat, expectedTurnEpoch: 0,
+      expectedPhase: "resolving", expectedPendingJson: JSON.stringify({ kind: "dying", targetId: target.id,
+        resumePlayerId: target.id, resumePhase: "draw" }), nextTurnSeat: nextAlive,
+    });
+  })() : checkpointKind === "peach_recovery" ? JSON.stringify({
+    kind: "recovery_checkpoint", version: 1, id: crypto.randomUUID(), effect: "peach",
+    records: [{ playerId: credentials[turnSeat].id, amountRecovered: 1,
+      sourceId: credentials[turnSeat].id, reason: "peach" }],
+    resume: { kind: "phase", phase: "play", playerId: credentials[turnSeat].id },
+  }) : checkpointKind === "turn_end" ? JSON.stringify({
+    kind: "turn_end_checkpoint", version: 1, id: crypto.randomUUID(),
+    continuation: { kind: "turn_end_event", endingPlayerId: credentials[turnSeat].id,
+      endingSeat: turnSeat, stage: "activation", resolvedEffectIds: [] },
+  }) : checkpointKind === "unknown_resolving" ? JSON.stringify({
+    kind: "unknown_resolving_checkpoint", version: 1, id: crypto.randomUUID(),
+  }) : checkpointKind === "negation_window" ? JSON.stringify({
+    kind: "negation_window", windowId: crypto.randomUUID(), openedAt: createdAt, deadline: createdAt + 8_000,
+    startSeat: turnSeat, seatOrderPlayerIds: credentials.map(({ id }) => id),
+    continuation: { kind: "negation", sourceId: credentials[turnSeat].id, remainingIds: [], negated: false,
+      cardName: "Dismantle", effectTargetId: credentials[(turnSeat + 1) % credentials.length].id,
+      resumePhase: "play", effect: { kind: "dismantle", targetId: credentials[(turnSeat + 1) % credentials.length].id } },
+  }) : null;
   for (let attempt = 0; attempt < MAX_ROOM_CODE_ATTEMPTS; attempt += 1) {
     const code = roomCode();
     const statements = [
-      db.prepare("INSERT INTO rooms (id, code, host_player_id, status, max_players, created_at, turn_seat, phase, deck_json, discard_json, log_json, pending_json, skill_state_json, last_activity_at) VALUES (?, ?, ?, 'playing', ?, ?, ?, ?, ?, ?, '[]', NULL, ?, ?)")
-        .bind(roomId, code, host.id, players.length, createdAt, turnSeat, phase, JSON.stringify(deck), JSON.stringify(discard), JSON.stringify({ turnPlayerId: credentials[turnSeat].id }), createdAt),
-      ...credentials.map((player) => db.prepare("INSERT INTO players (id, room_id, name, token_hash, seat, role, ready, hero, hp, max_hp, hero_options_json, hand_json, judgement_json, equipment_json, alive, connected_at, is_test_player) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)")
-        .bind(player.id, roomId, player.name, input.testController ? host.tokenHash : player.tokenHash, player.seat, player.role, player.hero, player.hp, player.maxHp, JSON.stringify(player.hand), JSON.stringify(player.judgement), JSON.stringify(player.equipment), player.alive ? 1 : 0, createdAt, input.testController && player.id !== host.id ? 1 : 0)),
+      db.prepare("INSERT INTO rooms (id, code, host_player_id, status, max_players, created_at, turn_seat, phase, deck_json, discard_json, log_json, pending_json, skill_state_json, last_activity_at, test_room) VALUES (?, ?, ?, 'playing', ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?)")
+        .bind(roomId, code, hostPlayerId, players.length, createdAt, turnSeat, phase, JSON.stringify(deck), JSON.stringify(discard), pendingJson,
+          JSON.stringify({ turnPlayerId: credentials[turnSeat].id }), createdAt, botRuntime ? 1 : 0),
+      ...(schedulerLeaseOffsetMs === undefined ? [] : [db.prepare(`INSERT INTO bot_room_scheduler
+        (room_id, lease_token, lease_until, actions_reserved, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?)`)
+        .bind(roomId, crypto.randomUUID(), createdAt + schedulerLeaseOffsetMs, createdAt, createdAt)]),
+      ...credentials.map((player) => db.prepare("INSERT INTO players (id, room_id, name, token_hash, seat, role, ready, hero, hp, max_hp, hero_options_json, hand_json, judgement_json, equipment_json, alive, connected_at, is_test_player, controller_type) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?)")
+        .bind(player.id, roomId, player.name, botRuntime ? player.tokenHash : input.testController ? host.tokenHash : player.tokenHash, player.seat, player.role, player.hero, player.hp, player.maxHp, JSON.stringify(player.hand), JSON.stringify(player.judgement), JSON.stringify(player.equipment), player.alive ? 1 : 0, createdAt, !botRuntime && input.testController && player.id !== host.id ? 1 : 0, botRuntime ? "bot" : "human")),
+      ...(controller ? [db.prepare("INSERT INTO players (id, room_id, name, token_hash, seat, ready, hero_options_json, hand_json, judgement_json, equipment_json, alive, is_test_player, controller_type, connected_at) VALUES (?, ?, ?, ?, -1, 1, '[]', '[]', '[]', '{}', 0, 1, 'test', ?)")
+        .bind(controller.id, roomId, "Headless Test Controller", controller.tokenHash, createdAt)] : []),
     ];
     try {
       await db.batch(statements);
       return {
         code,
         roomId,
-        players: credentials.map(({ id, name, seat, role, hero, token }) => ({ id, name, seat, role, hero, token: input.testController ? host.token : token })),
+        ...(controller ? { token: controller.token, testControllerId: controller.id } : {}),
+        players: credentials.map(({ id, name, seat, role, hero, token: playerToken }) => ({ id, name, seat, role, hero,
+          ...(!botRuntime ? { token: input.testController ? host.token : playerToken } : {}) })),
       };
     } catch (error) {
       if (!isRoomCodeConflict(error) || attempt === MAX_ROOM_CODE_ATTEMPTS - 1) throw error;

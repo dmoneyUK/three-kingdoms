@@ -1,4 +1,4 @@
-name: UX3 CI and shared deploy
+name: UX3 CI and Shared Staging
 
 on:
   push:
@@ -17,11 +17,11 @@ env:
   NEXT_PUBLIC_BUILD_SHA: ${{ github.sha }}
   WRANGLER_SEND_METRICS: "false"
 
-# UX3 validation followed by the Owner-authorized existing Shared Staging deployment.
+# UX3 validation followed by the authorized existing Shared Staging deployment.
 jobs:
   staging-config:
     if: github.event_name == 'push' && github.ref == 'refs/heads/ux3'
-    name: UX3 staging config guard
+    name: Shared Staging config guard
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -33,14 +33,77 @@ jobs:
           node-version: "22.13.0"
           cache: "npm"
       - run: npm ci
-      - name: Run staging config guard unit tests
-        run: node --test tests/ux3-staging-config.test.mjs
-      - name: Build the existing Shared Staging config offline
+      - name: Test the canonical Staging config and deployment verifier
+        run: node --test tests/ai-staging-config.test.mjs tests/ai-staging-deployment.test.mjs
+      - name: Build the integrated Shared Staging config offline
         run: npm run build
         env:
           CLOUDFLARE_ENV: ai-staging
-      - name: Reject unsafe generated targets
-        run: node scripts/verify-ux3-staging-config.mjs --mode preparation --config dist/server/wrangler.json
+      - name: Verify the canonical integrated Staging target
+        run: node scripts/verify-ai-staging-config.mjs dist/server/wrangler.json
+      - name: Reject extra bindings and unsafe generated targets
+        run: |
+          node - dist/server/wrangler.json <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const generatedPath = fs.realpathSync(process.argv[2]);
+          const expectedPath = fs.realpathSync("dist/server/wrangler.json");
+          const config = JSON.parse(fs.readFileSync(generatedPath, "utf8"));
+          const root = fs.realpathSync(".");
+          const stagingDb = "three-kingdoms-ai-staging-db";
+          const stagingQueue = "three-kingdoms-ai-staging-bot-progress";
+          assert.equal(generatedPath, expectedPath, "only the generated Worker config may be checked");
+          assert.equal(config.name, "three-kingdoms-ai-staging");
+          assert.equal(config.targetEnvironment, "ai-staging");
+          assert.equal(config.workers_dev, true);
+          assert.equal(config.preview_urls, false);
+          assert.deepEqual(Object.entries(config.vars ?? {}).sort(), [
+            ["BOT_AI_ENABLED", "false"],
+            ["BOT_DEMO_ENABLED", "true"],
+            ["BOT_DIAGNOSTICS_ENABLED", "false"],
+            ["BOT_DIAGNOSTICS_PRIVATE_STAGING", "false"],
+            ["BOT_TEST_MODE_ENABLED", "false"],
+          ].sort());
+          assert.equal(config.routes?.length ?? 0, 0);
+          assert.equal(config.route ?? "", "");
+          assert.equal(config.triggers?.crons?.length ?? 0, 0);
+          assert.equal(config.custom_domains?.length ?? 0, 0);
+          assert.equal(config.d1_databases?.length, 1);
+          assert.equal(config.d1_databases[0].binding, "DB");
+          assert.equal(config.d1_databases[0].database_name, stagingDb);
+          assert.equal(config.durable_objects?.bindings?.length, 1);
+          assert.deepEqual(config.durable_objects.bindings[0], { name: "BOT_PROGRESS_DO", class_name: "BotProgressAlarm" });
+          assert.equal(config.migrations?.length, 1);
+          assert.equal(config.migrations[0].tag, "aip-bot-progress-v1");
+          assert.deepEqual(config.migrations[0].new_sqlite_classes, ["BotProgressAlarm"]);
+          assert.deepEqual(config.queues?.producers?.map((entry) => [entry.binding, entry.queue]), [["BOT_CONTINUATIONS", stagingQueue]]);
+          assert.equal(config.queues?.consumers?.length, 1);
+          assert.equal(config.queues.consumers[0].queue, stagingQueue);
+          assert.equal(config.queues.consumers[0].max_batch_size, 1);
+          assert.equal(config.queues.consumers[0].max_batch_timeout, 1);
+          assert.equal(config.queues.consumers[0].max_retries ?? 2, 10);
+          assert.equal(config.queues.consumers[0].dead_letter_queue, "three-kingdoms-ai-staging-bot-progress-dlq");
+          const migrationPath = path.resolve(path.dirname(generatedPath), config.d1_databases[0].migrations_dir);
+          assert.equal(migrationPath, path.resolve(root, "drizzle/production"));
+          assert.deepEqual(Object.entries(config.vars ?? {}).sort(), [
+            ["BOT_AI_ENABLED", "false"],
+            ["BOT_DEMO_ENABLED", "true"],
+            ["BOT_DIAGNOSTICS_ENABLED", "false"],
+            ["BOT_DIAGNOSTICS_PRIVATE_STAGING", "false"],
+            ["BOT_TEST_MODE_ENABLED", "false"],
+          ].sort());
+          for (const key of ["kv_namespaces", "r2_buckets", "hyperdrive", "services", "analytics_engine_datasets", "dispatch_namespaces", "send_email", "pipelines", "vectorize", "workflows", "tail_consumers", "mtls_certificates", "ai_search_namespaces", "ai_search", "agent_memory", "connect", "secrets_store_secrets", "artifacts", "unsafe_hello_world", "flagship", "worker_loaders", "ratelimits", "vpc_services", "vpc_networks"]) {
+            const value = config[key];
+            assert.ok(value === undefined || (Array.isArray(value) ? value.length === 0 : Object.keys(value).length === 0), `unexpected additional ${key} binding`);
+          }
+          assert.deepEqual(config.cloudchamber, {});
+          assert.deepEqual(config.logfwdr, { bindings: [] });
+          assert.deepEqual(config.python_modules, { exclude: ["**/*.pyc"] });
+          assert.ok(config.unsafe?.bindings === undefined || (Array.isArray(config.unsafe.bindings) && config.unsafe.bindings.length === 0), "unexpected unsafe binding");
+          assert.equal(JSON.stringify(config).includes("3151997a-f69e-4a45-ab51-9e4fd062aeb3"), false, "production D1 must not be in the Staging config");
+          console.log(JSON.stringify({ target: config.name, database: stagingDb, durableObject: "BotProgressAlarm", queue: stagingQueue, migrations: "drizzle/production" }));
+          NODE
 
   lint-fast:
     if: github.event_name == 'push' && github.ref == 'refs/heads/ux3'
@@ -148,9 +211,16 @@ jobs:
     permissions:
       contents: read
     concurrency:
-      # Matches the AI Staging workflow's current workflow-level group on feature/smart-bot-player.
+      # Matches the active AI workflow's resolved group for feature/smart-bot-player.
       group: cloudflare-deploy-refs/heads/feature/smart-bot-player
       cancel-in-progress: false
+    env:
+      STAGING_URL: https://three-kingdoms-ai-staging.dai-jinge.workers.dev
+      STAGING_DEPLOY_TAG: ux3-staging-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+      STAGING_EVIDENCE_DIR: .wrangler/ai-staging
+      STAGING_PRIVATE_ROOM_CONTEXT: ${{ runner.temp }}/ux3-staging-room-context.json
+      STAGING_WRANGLER_CONFIG: dist/server/wrangler.json
+      WRANGLER_SEND_METRICS: "false"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -163,22 +233,324 @@ jobs:
           cache: "npm"
       - name: Install dependencies
         run: npm ci
-      - name: Require the current main tip in this source
+      - name: Require integrated Main ancestry and reject stale material
+        shell: bash
         run: |
-          set -eu
-          git fetch origin main
-          git merge-base --is-ancestor origin/main "$GITHUB_SHA"
-      - name: Build the fixed Shared Staging Worker
+          set -euo pipefail
+          git fetch --no-tags origin main ux3
+          readonly main_material='80d2aed579f57b498736d2d42d435dcc57dcb834'
+          git merge-base --is-ancestor "$main_material" "$GITHUB_SHA"
+          readonly main_deploy_blob='0a51c47f3cac5c9d57a9ed804222fa4f0860f8da'
+          test "$(git rev-parse "$GITHUB_SHA:.github/workflows/deploy.yml")" = "$main_deploy_blob"
+          if git merge-base --is-ancestor origin/main "$GITHUB_SHA"; then
+            echo "Source contains the current Main tip."
+          else
+            common_base="$(git merge-base "$GITHUB_SHA" origin/main)"
+            main_delta="$(git diff --name-only "$common_base" origin/main)"
+            while IFS= read -r changed_path; do
+              [ -z "$changed_path" ] && continue
+              case "$changed_path" in
+                *.md) ;;
+                *) echo "Main has new material outside the synchronized source: $changed_path"; exit 1 ;;
+              esac
+            done <<< "$main_delta"
+            echo "Main advanced only by Markdown after the synchronized material."
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/ux3; then
+            echo "The exact source SHA is no longer an ancestor of current ux3."
+            exit 1
+          fi
+          ux3_delta="$(git diff --name-only "$GITHUB_SHA" origin/ux3)"
+          while IFS= read -r changed_path; do
+            [ -z "$changed_path" ] && continue
+            case "$changed_path" in
+              *.md) ;;
+              *) echo "Current ux3 has newer material than this run: $changed_path"; exit 1 ;;
+            esac
+          done <<< "$ux3_delta"
+          if ! git diff --quiet origin/main "$GITHUB_SHA" -- .github/workflows ':!.github/workflows/ux3-ci.yml'; then
+            echo "An inherited Main workflow differs from the synchronized baseline."
+            exit 1
+          fi
+      - name: Build the integrated Shared Staging Worker
         run: npm run build
         env:
           CLOUDFLARE_ENV: ai-staging
       - name: Verify the generated shared target
-        run: node scripts/verify-ux3-staging-config.mjs --mode preparation --config dist/server/wrangler.json
-      - name: Dry-run the exact shared target
-        run: npx wrangler deploy --dry-run --config dist/server/wrangler.json --name three-kingdoms-ai-staging --tag "$STAGING_DEPLOY_TAG"
+        run: node scripts/verify-ai-staging-config.mjs "$STAGING_WRANGLER_CONFIG"
+      - name: Reject extra bindings and unsafe generated targets
+        run: |
+          set -euo pipefail
+          node - "$STAGING_WRANGLER_CONFIG" <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const generatedPath = fs.realpathSync(process.argv[2]);
+          const config = JSON.parse(fs.readFileSync(generatedPath, "utf8"));
+          const root = fs.realpathSync(".");
+          const stagingQueue = "three-kingdoms-ai-staging-bot-progress";
+          assert.equal(generatedPath, fs.realpathSync("dist/server/wrangler.json"));
+          assert.equal(config.name, "three-kingdoms-ai-staging");
+          assert.equal(config.targetEnvironment, "ai-staging");
+          assert.equal(config.workers_dev, true);
+          assert.equal(config.preview_urls, false);
+          assert.deepEqual(Object.entries(config.vars ?? {}).sort(), [
+            ["BOT_AI_ENABLED", "false"],
+            ["BOT_DEMO_ENABLED", "true"],
+            ["BOT_DIAGNOSTICS_ENABLED", "false"],
+            ["BOT_DIAGNOSTICS_PRIVATE_STAGING", "false"],
+            ["BOT_TEST_MODE_ENABLED", "false"],
+          ].sort());
+          assert.equal(config.routes?.length ?? 0, 0);
+          assert.equal(config.route ?? "", "");
+          assert.equal(config.triggers?.crons?.length ?? 0, 0);
+          assert.equal(config.custom_domains?.length ?? 0, 0);
+          assert.equal(config.durable_objects?.bindings?.length, 1);
+          const durableObject = config.durable_objects.bindings[0];
+          assert.equal(durableObject.name, "BOT_PROGRESS_DO");
+          assert.equal(durableObject.class_name, "BotProgressAlarm");
+          assert.equal(durableObject.script_name, undefined, "Staging must not bind an external Worker script");
+          assert.equal(config.migrations?.length, 1);
+          assert.equal(config.migrations[0].tag, "aip-bot-progress-v1");
+          assert.deepEqual(config.migrations[0].new_sqlite_classes, ["BotProgressAlarm"]);
+          assert.deepEqual(config.queues?.producers?.map((entry) => [entry.binding, entry.queue]), [["BOT_CONTINUATIONS", stagingQueue]]);
+          assert.equal(config.queues?.consumers?.length, 1);
+          assert.equal(config.queues.consumers[0].queue, stagingQueue);
+          assert.equal(config.queues.consumers[0].max_batch_size, 1);
+          assert.equal(config.queues.consumers[0].max_batch_timeout, 1);
+          assert.equal(config.queues.consumers[0].max_retries ?? 2, 10);
+          assert.equal(config.queues.consumers[0].dead_letter_queue, "three-kingdoms-ai-staging-bot-progress-dlq");
+          assert.equal(config.d1_databases?.length, 1);
+          assert.equal(config.d1_databases[0].binding, "DB");
+          assert.equal(config.d1_databases[0].database_name, "three-kingdoms-ai-staging-db");
+          assert.equal(config.d1_databases[0].database_id, "62616495-59ea-4a9c-b669-2d3267a83cab");
+          assert.equal(JSON.stringify(config).includes("3151997a-f69e-4a45-ab51-9e4fd062aeb3"), false);
+          assert.equal(path.resolve(path.dirname(generatedPath), config.d1_databases[0].migrations_dir), path.resolve(root, "drizzle/production"));
+          for (const key of ["kv_namespaces", "r2_buckets", "hyperdrive", "services", "analytics_engine_datasets", "dispatch_namespaces", "send_email", "pipelines", "vectorize", "workflows", "tail_consumers", "mtls_certificates", "ai_search_namespaces", "ai_search", "agent_memory", "connect", "secrets_store_secrets", "artifacts", "unsafe_hello_world", "flagship", "worker_loaders", "ratelimits", "vpc_services", "vpc_networks"]) {
+            const value = config[key];
+            assert.ok(value === undefined || (Array.isArray(value) ? value.length === 0 : Object.keys(value).length === 0), `unexpected additional ${key} binding`);
+          }
+          assert.deepEqual(config.cloudchamber, {});
+          assert.deepEqual(config.logfwdr, { bindings: [] });
+          assert.deepEqual(config.python_modules, { exclude: ["**/*.pyc"] });
+          assert.ok(config.unsafe?.bindings === undefined || (Array.isArray(config.unsafe.bindings) && config.unsafe.bindings.length === 0), "unexpected unsafe binding");
+          console.log(JSON.stringify({ target: config.name, database: config.d1_databases[0].database_id, durableObject: durableObject.class_name, queue: stagingQueue, migrationDirectory: "drizzle/production" }));
+          NODE
+      - name: Dry-run the exact integrated Shared Staging Worker
+        run: npx wrangler deploy --dry-run --config "$STAGING_WRANGLER_CONFIG" --name three-kingdoms-ai-staging --tag "$STAGING_DEPLOY_TAG"
+      - name: Confirm current Staging version before deployment
+        run: |
+          set -euo pipefail
+          mkdir -p "$STAGING_EVIDENCE_DIR"
+          npx wrangler deployments list --name three-kingdoms-ai-staging --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/before-deployments.json"
+          npx wrangler versions list --name three-kingdoms-ai-staging --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/before-versions.json"
+          node - "$STAGING_EVIDENCE_DIR/before-deployments.json" "$STAGING_EVIDENCE_DIR/before-versions.json" <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const [deploymentPath, versionPath] = process.argv.slice(2);
+          const deploymentValue = JSON.parse(fs.readFileSync(deploymentPath, "utf8"));
+          const versionValue = JSON.parse(fs.readFileSync(versionPath, "utf8"));
+          const deployments = Array.isArray(deploymentValue) ? deploymentValue : deploymentValue.result ?? deploymentValue.deployments ?? [];
+          const versions = Array.isArray(versionValue) ? versionValue : versionValue.versions ?? versionValue.result ?? [];
+          const latest = [...deployments].sort((a, b) => String(b.created_on ?? b.createdOn ?? "").localeCompare(String(a.created_on ?? a.createdOn ?? "")))[0];
+          assert.ok(latest, "Cloudflare returned no current Staging deployment");
+          const active = (latest.versions ?? []).filter((entry) => Number(entry.percentage) > 0);
+          assert.equal(active.length, 1, "Staging must have exactly one active version before deployment");
+          assert.equal(Number(active[0].percentage), 100, "the current Staging version must receive 100% traffic");
+          const versionId = active[0].version_id ?? active[0].versionId;
+          assert.equal(versionId, "21819c1d-8840-46fb-b871-aa5c0746bdd4", "Staging changed from the last verified AI deployment");
+          const version = versions.find((entry) => (entry.id ?? entry.version_id ?? entry.versionId) === versionId);
+          assert.ok(version, "current Staging version metadata is missing");
+          assert.equal(version.annotations?.["workers/tag"], "aip-staging-47587084647-1-ff5f1645acbf0c3bfdcefe356f3e289952a29541");
+          console.log(JSON.stringify({ phase: "staging_predeploy_version", workerName: "three-kingdoms-ai-staging", versionId, percentage: 100, tag: version.annotations["workers/tag"] }));
+          NODE
         env:
-          STAGING_DEPLOY_TAG: ux3-staging-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
-      - name: Read the existing shared D1 migration history
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Read and verify the canonical shared D1 migration history
+        run: |
+          set -euo pipefail
+          npx wrangler d1 migrations list three-kingdoms-ai-staging-db --remote --config "$STAGING_WRANGLER_CONFIG"
+          node scripts/rebuild-ai-staging-d1.mjs --verify-canonical "$STAGING_WRANGLER_CONFIG"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Deploy the exact integrated source to Shared Staging
+        id: deploy
+        run: timeout 300s npx wrangler deploy --config "$STAGING_WRANGLER_CONFIG" --name three-kingdoms-ai-staging --tag "$STAGING_DEPLOY_TAG" --message "UX3 $STAGING_DEPLOY_TAG"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Capture and verify the exact deployed Staging version
+        id: version
+        if: ${{ always() && steps.deploy.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$STAGING_EVIDENCE_DIR"
+          npx wrangler deployments list --name three-kingdoms-ai-staging --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/deployments.json"
+          npx wrangler versions list --name three-kingdoms-ai-staging --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/versions.json"
+          node scripts/verify-ai-staging-deployment.mjs "$STAGING_EVIDENCE_DIR/deployments.json" "$STAGING_EVIDENCE_DIR/versions.json" | tee "$STAGING_EVIDENCE_DIR/deployment-evidence.json"
+          node - "$STAGING_EVIDENCE_DIR/deployments.json" "$STAGING_EVIDENCE_DIR/versions.json" "$STAGING_EVIDENCE_DIR/deployment-evidence.json" "$STAGING_EVIDENCE_DIR/deployment-traffic-evidence.json" <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const [deploymentPath, versionPath, evidencePath, outputPath] = process.argv.slice(2);
+          const deploymentValue = JSON.parse(fs.readFileSync(deploymentPath, "utf8"));
+          const versionValue = JSON.parse(fs.readFileSync(versionPath, "utf8"));
+          const evidence = JSON.parse(fs.readFileSync(evidencePath, "utf8"));
+          const deployments = Array.isArray(deploymentValue) ? deploymentValue : deploymentValue.result ?? deploymentValue.deployments ?? [];
+          const versions = Array.isArray(versionValue) ? versionValue : versionValue.versions ?? versionValue.result ?? [];
+          const latest = [...deployments].sort((a, b) => String(b.created_on ?? b.createdOn ?? "").localeCompare(String(a.created_on ?? a.createdOn ?? "")))[0];
+          assert.ok(latest, "Cloudflare returned no deployment");
+          const active = (latest.versions ?? []).filter((entry) => Number(entry.percentage) > 0);
+          assert.equal(active.length, 1, "latest Staging deployment must have exactly one active version");
+          assert.equal(Number(active[0].percentage), 100, "latest Staging deployment must route 100% to its version");
+          const versionId = active[0].version_id ?? active[0].versionId;
+          assert.equal(versionId, evidence.versionId, "active deployment version differs from source-verified version");
+          const version = versions.find((entry) => (entry.id ?? entry.version_id ?? entry.versionId) === versionId);
+          assert.ok(version, "active version metadata is missing");
+          assert.equal(version.annotations?.["workers/tag"], process.env.STAGING_DEPLOY_TAG);
+          const traffic = { workerName: "three-kingdoms-ai-staging", sourceSha: evidence.sourceSha, deployTag: evidence.deployTag, versionId, percentage: 100, createdOn: latest.created_on ?? latest.createdOn ?? null };
+          fs.writeFileSync(outputPath, `${JSON.stringify(traffic, null, 2)}\n`);
+          console.log(JSON.stringify(traffic));
+          NODE
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Verify public Staging health and exact build marker
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$STAGING_EVIDENCE_DIR"
+          root_body="$(mktemp)"
+          health_body="$(mktemp)"
+          trap 'rm -f "$root_body" "$health_body"' EXIT
+          root_status="$(curl --compressed --silent --show-error --max-time 30 --output "$root_body" --write-out '%{http_code}' "$STAGING_URL/")"
+          health_status="$(curl --compressed --silent --show-error --max-time 30 --output "$health_body" --write-out '%{http_code}' "$STAGING_URL/api/health")"
+          test "$root_status" = 200
+          test "$health_status" = 200
+          test -s "$root_body"
+          test -s "$health_body"
+          node - "$health_body" "$STAGING_EVIDENCE_DIR/health.json" <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const health = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          assert.equal(health.ok, true, "Staging health is not ok");
+          const safe = { ok: true };
+          if (typeof health.worker === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(health.worker)) safe.worker = health.worker;
+          fs.writeFileSync(process.argv[3], `${JSON.stringify(safe)}\n`);
+          NODE
+          marker="$(grep -oE 'data-build-sha="[^"]+"' "$root_body" | head -n 1 || true)"
+          if [ -n "$marker" ]; then
+            marker_sha="${marker#data-build-sha=\"}"
+            marker_sha="${marker_sha%\"}"
+            test "$marker_sha" = "$GITHUB_SHA"
+            echo "Staging HTML build marker matches this exact source SHA."
+          else
+            echo "No HTML build marker; exact Wrangler version/tag evidence is required."
+          fi
+      - name: Run bounded ordinary Staging game smoke
+        id: hosted-smoke
+        run: node scripts/run-ai-staging-hosted-smoke.mjs
+        env:
+          GAME_TEST_URL: ${{ env.STAGING_URL }}
+          STAGING_EVIDENCE_DIR: ${{ env.STAGING_EVIDENCE_DIR }}
+          GITHUB_SHA: ${{ github.sha }}
+          STAGING_URL: ${{ env.STAGING_URL }}
+          STAGING_PRIVATE_ROOM_CONTEXT: ${{ env.STAGING_PRIVATE_ROOM_CONTEXT }}
+      - name: Close the smoke room through normal idle expiry
+        if: always()
+        run: timeout 7m node scripts/close-ai-staging-smoke-room.mjs
+        env:
+          GAME_TEST_URL: ${{ env.STAGING_URL }}
+          STAGING_PRIVATE_ROOM_CONTEXT: ${{ env.STAGING_PRIVATE_ROOM_CONTEXT }}
+          STAGING_EVIDENCE_DIR: ${{ env.STAGING_EVIDENCE_DIR }}
+      - name: Require successful smoke and verified normal room closure
+        if: ${{ always() && steps.hosted-smoke.outcome == 'success' }}
+        run: |
+          node - "$STAGING_EVIDENCE_DIR/normal-bot-game-smoke.json" "$GITHUB_SHA" <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const evidence = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          assert.equal(evidence.sourceSha, process.argv[3]);
+          assert.equal(evidence.roomCreated, true);
+          assert.equal(evidence.smoke?.status, "playing");
+          assert.equal(evidence.smoke?.humanSeatCount, 1);
+          assert.equal(evidence.smoke?.botSeatCount, 3);
+          assert.equal(evidence.smoke?.botGameActions >= 1, true);
+          assert.equal(evidence.smoke?.botTurnHandoff, true);
+          assert.equal(evidence.smoke?.privateIsolation, true);
+          assert.equal(evidence.closure, "closed");
+          console.log(JSON.stringify({ sourceSha: evidence.sourceSha, roomCreated: evidence.roomCreated, normalGame: true, closure: evidence.closure }));
+          NODE
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          STAGING_EVIDENCE_DIR: ${{ env.STAGING_EVIDENCE_DIR }}
+      - name: Prepare sanitized browser evidence
+        if: always()
+        run: node scripts/prepare-staging-artifacts.mjs
+        env:
+          STAGING_ARTIFACT_INPUT_DIR: tests/browser/test-results/staging-browser
+          STAGING_ARTIFACT_OUTPUT_DIR: .wrangler/staging-safe-artifacts
+      - name: Re-read and verify final Staging version after cleanup
+        if: ${{ always() && steps.deploy.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$STAGING_EVIDENCE_DIR"
+          npx wrangler deployments list --name three-kingdoms-ai-staging --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/final-deployments.json"
+          npx wrangler versions list --name three-kingdoms-ai-staging --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/final-versions.json"
+          node - "$STAGING_EVIDENCE_DIR/final-deployments.json" "$STAGING_EVIDENCE_DIR/final-versions.json" "$STAGING_EVIDENCE_DIR/deployment-evidence.json" "$STAGING_EVIDENCE_DIR/final-deployment-evidence.json" "$STEPS_DEPLOY_OUTCOME" <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const [deploymentPath, versionPath, initialPath, outputPath, deployOutcome] = process.argv.slice(2);
+          const deploymentValue = JSON.parse(fs.readFileSync(deploymentPath, "utf8"));
+          const versionValue = JSON.parse(fs.readFileSync(versionPath, "utf8"));
+          const deployments = Array.isArray(deploymentValue) ? deploymentValue : deploymentValue.result ?? deploymentValue.deployments ?? [];
+          const versions = Array.isArray(versionValue) ? versionValue : versionValue.versions ?? versionValue.result ?? [];
+          const latest = [...deployments].sort((a, b) => String(b.created_on ?? b.createdOn ?? "").localeCompare(String(a.created_on ?? a.createdOn ?? "")))[0];
+          assert.ok(latest, "Cloudflare returned no final Staging deployment");
+          const active = (latest.versions ?? []).filter((entry) => Number(entry.percentage) > 0);
+          assert.equal(active.length, 1, "final Staging must have exactly one active version");
+          assert.equal(Number(active[0].percentage), 100, "final Staging version must receive 100% traffic");
+          const versionId = active[0].version_id ?? active[0].versionId;
+          const version = versions.find((entry) => (entry.id ?? entry.version_id ?? entry.versionId) === versionId);
+          assert.ok(version, "final active version metadata is missing");
+          const tag = version.annotations?.["workers/tag"];
+          const final = { workerName: "three-kingdoms-ai-staging", versionId, percentage: 100, deployTag: typeof tag === "string" ? tag : null, createdOn: latest.created_on ?? latest.createdOn ?? null };
+          if (fs.existsSync(initialPath)) {
+            const initial = JSON.parse(fs.readFileSync(initialPath, "utf8"));
+            assert.equal(final.versionId, initial.versionId, "Staging version changed during smoke or cleanup");
+          }
+          if (deployOutcome === "success") {
+            assert.equal(tag, process.env.STAGING_DEPLOY_TAG, "final Staging tag differs from the exact UX3 source");
+            assert.ok(JSON.stringify(version).toLowerCase().includes(process.env.GITHUB_SHA.toLowerCase()), "final version is not bound to the exact UX3 source SHA");
+            const initial = JSON.parse(fs.readFileSync(initialPath, "utf8"));
+            assert.equal(final.versionId, initial.versionId, "the exact version changed after initial verification");
+          }
+          fs.writeFileSync(outputPath, `${JSON.stringify(final, null, 2)}\n`);
+          console.log(JSON.stringify(final));
+          NODE
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GITHUB_SHA: ${{ github.sha }}
+          STAGING_DEPLOY_TAG: ${{ env.STAGING_DEPLOY_TAG }}
+          STEPS_DEPLOY_OUTCOME: ${{ steps.deploy.outcome }}
+      - name: Upload sanitized Shared Staging evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ux3-shared-staging-evidence
+          path: |
+            .wrangler/staging-safe-artifacts/
+            .wrangler/ai-staging/deployment-evidence.json
+            .wrangler/ai-staging/deployment-traffic-evidence.json
+            .wrangler/ai-staging/final-deployment-evidence.json
+            .wrangler/ai-staging/health.json
+            .wrangler/ai-staging/normal-bot-game-smoke.json
+          if-no-files-found: ignore
+          retention-days: 14
         run: npx wrangler d1 migrations list three-kingdoms-ai-staging-db --remote --config dist/server/wrangler.json
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

@@ -1,12 +1,32 @@
+import { BOT_CHOICE_KINDS, type BotChoiceKind } from "../ai/bot-observation";
+import { createOpenAIMockDecisionPolicy } from "../ai/openai-decision-transport";
 /** Cloudflare Worker entry point for the vinext-starter template. */
 import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } from "vinext/server/image-optimization";
 import handler from "vinext/server/app-router-entry";
 import { seedPlayingGame, type SeedPlayingGameInput } from "./test-playing-game";
+import { BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP, executeBotProgressOne, runBotScheduler, runBotStep, runBotStepOutcome } from "./bot-driver";
+import { emitBotDiagnostic, runBotSchedulerWake, type BotSchedulerDiagnosticContext, type BotWakeSource } from "./bot-diagnostics";
+import {
+  createBotProgressRecovery,
+  isBotProgressTicket,
+  type BotProgressNamespace,
+  type BotQueueBinding,
+} from "./bot-progress";
+import { BotProgressAlarm } from "./bot-progress-do";
 
 interface Env {
   ASSETS: Fetcher;
   DB: D1Database;
   WTK_TEST_CAPABILITIES?: string;
+  BOT_TEST_FAST_PACING?: string;
+  BOT_DEMO_ENABLED?: string;
+  BOT_TEST_MODE_ENABLED?: string;
+  BOT_POSTWRITE_SCHEDULER_ENABLED?: string;
+  BOT_DIAGNOSTICS_ENABLED?: string;
+  BOT_DIAGNOSTICS_PRIVATE_STAGING?: string;
+  BOT_CONTINUATIONS?: BotQueueBinding;
+  BOT_PROGRESS_DO?: BotProgressNamespace;
+  CF_VERSION_METADATA?: { id: string; tag?: string; timestamp?: string };
   IMAGES: {
     input(stream: ReadableStream): {
       transform(options: Record<string, unknown>): {
@@ -16,8 +36,15 @@ interface Env {
   };
 }
 
+type BotQueueMessage = { body: unknown; ack?(): void; retry?(options?: { delaySeconds?: number }): void };
+type BotQueueBatch = { messages: readonly BotQueueMessage[]; queue: string };
+
 let testCapabilityCleanup: (() => void) | null = null;
 let testCapabilitySetup: Promise<void> | null = null;
+let localBotQueuePaused = false;
+const localBotQueueTickets = new Map<string, import("./bot-progress").BotProgressTicket>();
+const localBotQueueHeldRooms = new Set<string>();
+const localBotQueueDeliveryBudgets = new Map<string, number>();
 
 async function setupTestCapabilities(env: Env) {
   if (env.WTK_TEST_CAPABILITIES !== "1" || testCapabilityCleanup) return;
@@ -25,6 +52,20 @@ async function setupTestCapabilities(env: Env) {
     testCapabilityCleanup = registerTestSemanticCapabilities();
   });
   await testCapabilitySetup;
+}
+
+function botSchedulerDiagnostics(env: Env, wakeSource: BotWakeSource, sink?: BotSchedulerDiagnosticContext["sink"]): BotSchedulerDiagnosticContext {
+  return {
+    enabled: env.BOT_DIAGNOSTICS_ENABLED === "true",
+    // D74 runtime evidence is strictly sanitized, including local test output.
+    // Never enable private hand/role decision traces through the runtime path.
+    privateStagingEnabled: false,
+    scriptVersion: env.CF_VERSION_METADATA?.id ?? (env.WTK_TEST_CAPABILITIES === "1" && sink ? "local-test" : "unavailable"),
+    wakeSource,
+    maxSuccessfulTransitions: BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP * 2,
+    successfulTransitionsLogged: 0,
+    ...(sink ? { sink } : {}),
+  };
 }
 
 interface ExecutionContext {
@@ -39,6 +80,82 @@ interface ExecutionContext {
 // const imageConfig: ImageConfig = { dangerouslyAllowSVG: true };
 
 const worker = {
+  async queue(batch: BotQueueBatch, env: Env): Promise<void> {
+    const recovery = env.BOT_PROGRESS_DO ? createBotProgressRecovery(env.BOT_PROGRESS_DO) : null;
+    for (const message of batch.messages) {
+      const ack = () => message.ack?.();
+      const retry = (delaySeconds: 2 | 5 = 2) => message.retry?.({ delaySeconds });
+      if (!isBotProgressTicket(message.body)) {
+        console.warn(JSON.stringify({ event: "bot_progress_invalid_ticket", queue: batch.queue }));
+        ack();
+        continue;
+      }
+      if (!recovery) {
+        retry(5);
+        continue;
+      }
+      const ticket = message.body;
+      const testDeliveryBudget = env.WTK_TEST_CAPABILITIES === "1" ? localBotQueueDeliveryBudgets.get(ticket.roomId) : undefined;
+      if (env.WTK_TEST_CAPABILITIES === "1" && (localBotQueuePaused || localBotQueueHeldRooms.has(ticket.roomId) || testDeliveryBudget === 0)) {
+        localBotQueueTickets.set(ticket.roomId, ticket);
+        ack();
+        continue;
+      }
+      const diagnostics = botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line));
+      diagnostics.ticketId = ticket.ticketId;
+      diagnostics.generation = ticket.generation;
+      diagnostics.roomId = ticket.roomId;
+      const queueReceivedAt = Date.now();
+      emitBotDiagnostic(diagnostics, { event: "bot_runtime_timing", roomCode: ticket.roomCode,
+        decisionId: ticket.ticketId, stage: "queue_receive", elapsedMs: 0, atMs: queueReceivedAt,
+        ticketId: ticket.ticketId, generation: ticket.generation });
+      const claimStartedAt = Date.now();
+      let claim;
+      try { claim = await recovery.claim(ticket); }
+      catch {
+        retry(2);
+        continue;
+      }
+      if (claim.disposition === "granted") emitBotDiagnostic(diagnostics, {
+        event: "bot_runtime_timing", roomCode: ticket.roomCode, decisionId: ticket.ticketId,
+        stage: "claim", elapsedMs: Date.now() - claimStartedAt, atMs: Date.now(),
+        ticketId: ticket.ticketId, generation: ticket.generation,
+      });
+      if (claim.disposition !== "granted") {
+        if (claim.durable) ack(); else retry(claim.delaySeconds);
+        continue;
+      }
+      if (testDeliveryBudget !== undefined) localBotQueueDeliveryBudgets.set(ticket.roomId, Math.max(0, testDeliveryBudget - 1));
+      let result;
+      try {
+        result = await executeBotProgressOne(env.DB, { roomId: ticket.roomId, roomCode: ticket.roomCode }, claim.runToken, recovery, {
+          fastTestPacing: env.WTK_TEST_CAPABILITIES === "1" && env.BOT_TEST_FAST_PACING === "true",
+          diagnostics,
+        });
+      } catch {
+        emitBotDiagnostic(diagnostics, { event: "bot_progress_failure", roomCode: ticket.roomCode,
+          stage: "dispatch", code: "dispatch_failed" });
+        result = { kind: "retryable_error" as const, stage: "dispatch" as const, code: "dispatch_failed" as const, retryAt: Date.now() + 1_000 };
+      }
+      try {
+        const completionStartedAt = Date.now();
+        const completed = await recovery.complete(ticket, claim.runToken, result);
+        const completionDecisionId = result.kind === "committed_or_stale"
+          ? result.completedDecisionId ?? ticket.ticketId
+          : "decisionId" in result && result.decisionId ? result.decisionId : ticket.ticketId;
+        emitBotDiagnostic(diagnostics, { event: "bot_runtime_timing", roomCode: ticket.roomCode,
+          decisionId: completionDecisionId, stage: "do_completion", elapsedMs: Date.now() - completionStartedAt,
+          atMs: Date.now(), ticketId: ticket.ticketId, generation: ticket.generation,
+          heroSelection: diagnostics.heroSelection });
+        if (completed.durable) ack(); else retry(2);
+      } catch {
+        // The DO running watchdog remains the independent obligation. Queue
+        // redelivery is only a transport retry, never a second owner.
+        retry(2);
+      }
+    }
+  },
+
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
@@ -46,15 +163,433 @@ const worker = {
       testCapabilityCleanup?.();
       testCapabilityCleanup = null;
       testCapabilitySetup = null;
+      localBotQueuePaused = false;
+      localBotQueueTickets.clear();
+      localBotQueueHeldRooms.clear();
+      localBotQueueDeliveryBudgets.clear();
       return new Response("ok");
+    }
+    if (url.pathname === "/__test/bot-runtime-control" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "POST") {
+      const body = await request.json<{
+        op?: unknown; roomId?: unknown; roomCode?: unknown; ticket?: unknown; mutationId?: unknown;
+        dropComplete?: unknown; raceMutation?: unknown; steps?: unknown;
+        operation?: unknown; runToken?: unknown; closeRoomBeforeWorkInsert?: unknown;
+        takeoverBeforeWorkInsert?: unknown; controllerToken?: unknown;
+        interruptBeforeWorkClaim?: unknown; takeoverBeforeWorkClaim?: unknown; closeRoomBeforeWorkClaim?: unknown;
+        lateTakeoverBeforeInitialDeal?: unknown; closeRoomBeforeInitialDeal?: unknown;
+        raceInitialDealAttempts?: unknown;
+      }>().catch(() => ({}));
+      const op = body.op;
+      if (op === "pause-queue") {
+        localBotQueuePaused = true;
+        localBotQueueTickets.clear();
+        return Response.json({ paused: true });
+      }
+      if (op === "resume-queue") {
+        localBotQueuePaused = false;
+        return Response.json({ paused: false });
+      }
+      if (typeof body.roomId !== "string" || !/^[0-9a-f-]{36}$/i.test(body.roomId)
+        || typeof body.roomCode !== "string" || !/^[A-Z0-9]{1,5}$/.test(body.roomCode)) {
+        return Response.json({ error: "A local Test Mode room identity is required." }, { status: 400 });
+      }
+      const identity = { roomId: body.roomId, roomCode: body.roomCode };
+      const testRoom = await env.DB.prepare(`SELECT 1 FROM rooms WHERE id = ? AND code = ? AND test_room = 1
+        AND EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND controller_type = 'test' AND is_test_player = 1)`)
+        .bind(identity.roomId, identity.roomCode).first();
+      if (!testRoom) return Response.json({ error: "Only a local all-Bot Test Mode fixture is available." }, { status: 404 });
+      if (op === "limit-queue-messages") {
+        if (typeof body.steps !== "number" || !Number.isSafeInteger(body.steps) || body.steps < 1 || body.steps > 64) {
+          return Response.json({ error: "A local Queue delivery budget between 1 and 64 is required." }, { status: 400 });
+        }
+        localBotQueueDeliveryBudgets.set(identity.roomId, body.steps);
+        return Response.json({ remainingDeliveries: body.steps });
+      }
+      if (op === "hold-room") {
+        localBotQueueHeldRooms.add(identity.roomId);
+        localBotQueueTickets.delete(identity.roomId);
+        return Response.json({ held: true });
+      }
+      if (op === "captured-ticket") {
+        const ticket = localBotQueueTickets.get(identity.roomId);
+        return ticket ? Response.json({ ticket }) : Response.json({ error: "No local Queue ticket has been captured." }, { status: 404 });
+      }
+      if (op === "forged-hero-principal") {
+        const { runCanonicalBotHeroSelection } = await import("../app/api/rooms/route");
+        const result = await runCanonicalBotHeroSelection(body.principal ?? {
+          roomId: identity.roomId, botId: body.botId ?? "00000000-0000-4000-8000-000000000000",
+          decisionId: crypto.randomUUID(), actionRevision: "forged-revision", runtimeFence: {
+            runToken: crypto.randomUUID(), roomLeaseToken: crypto.randomUUID(), workLeaseToken: crypto.randomUUID(),
+          },
+        });
+        return Response.json({ result });
+      }
+      if (op === "interrupt-final-hero-before-begin-match") {
+        const { armLocalHeroFinalizationInterrupt } = await import("../app/api/rooms/route");
+        const armed = armLocalHeroFinalizationInterrupt(identity.roomId);
+        return Response.json({ armed }, { status: armed ? 200 : 403 });
+      }
+      const namespace = env.BOT_PROGRESS_DO;
+      if (!namespace) return Response.json({ error: "The local Durable Object binding is unavailable." }, { status: 503 });
+      const stub = namespace.get(namespace.idFromName(identity.roomId));
+      const recovery = createBotProgressRecovery(namespace);
+      if (op === "fail-next-queue-send") {
+        const response = await stub.fetch("https://bot-progress.invalid/__test/fail-next-queue-send", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ...identity, count: 1 }),
+        });
+        return new Response(await response.text(), { status: response.status, headers: { "content-type": "application/json" } });
+      }
+      if (op === "expire-watchdog") {
+        const response = await stub.fetch("https://bot-progress.invalid/__test/expire-watchdog", {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(identity),
+        });
+        return new Response(await response.text(), { status: response.status, headers: { "content-type": "application/json" } });
+      }
+      if (op === "lifecycle-control" || op === "lifecycle-status") {
+        const stub = env.BOT_PROGRESS_DO?.get(env.BOT_PROGRESS_DO.idFromName(identity.roomId));
+        if (!stub) return Response.json({ error: "The local Durable Object binding is unavailable." }, { status: 503 });
+        const operation = op === "lifecycle-status" ? "status" : body.operation;
+        const response = await stub.fetch("https://bot-progress.invalid/__test/lifecycle-control", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ...identity, operation }),
+        });
+        return new Response(await response.text(), { status: response.status, headers: { "content-type": "application/json" } });
+      }
+      if (op === "claim") {
+        if (!isBotProgressTicket(body.ticket) || body.ticket.roomId !== identity.roomId || body.ticket.roomCode !== identity.roomCode) {
+          return Response.json({ error: "The local ticket does not match its room." }, { status: 400 });
+        }
+        return Response.json(await recovery.claim(body.ticket));
+      }
+      if (op === "prepare-test-mutation") {
+        if (typeof body.mutationId !== "string" || !/^[0-9a-f-]{36}$/i.test(body.mutationId)) {
+          return Response.json({ error: "A local mutation ID is required." }, { status: 400 });
+        }
+        await recovery.prepareMutation(identity, body.mutationId, Date.now() + 10_000);
+        return Response.json({ prepared: true });
+      }
+      if (op === "complete-held") {
+        if (!isBotProgressTicket(body.ticket) || body.ticket.roomId !== identity.roomId || body.ticket.roomCode !== identity.roomCode
+          || typeof body.runToken !== "string" || !/^[0-9a-f-]{36}$/i.test(body.runToken)) {
+          return Response.json({ error: "The local running grant is invalid." }, { status: 400 });
+        }
+        const completion = await recovery.complete(body.ticket, body.runToken,
+          { kind: "deferred", reason: "active_intent", until: Date.now() + 1_000 });
+        return Response.json({ completion });
+      }
+      if (op === "finish-mutation") {
+        if (typeof body.mutationId !== "string") return Response.json({ error: "A mutation ID is required." }, { status: 400 });
+        await recovery.finishMutation(identity, body.mutationId);
+        return Response.json({ finished: true });
+      }
+      if (op === "run-ticket") {
+        if (!isBotProgressTicket(body.ticket) || body.ticket.roomId !== identity.roomId || body.ticket.roomCode !== identity.roomCode) {
+          return Response.json({ error: "The local ticket does not match its room." }, { status: 400 });
+        }
+        const closeAtBoundary = body.closeRoomBeforeWorkInsert === true || body.closeRoomBeforeWorkClaim === true
+          || body.closeRoomBeforeInitialDeal === true;
+        const incompatibleBoundaries = [body.closeRoomBeforeWorkInsert, body.takeoverBeforeWorkInsert,
+          body.interruptBeforeWorkClaim, body.takeoverBeforeWorkClaim, body.closeRoomBeforeWorkClaim,
+          body.lateTakeoverBeforeInitialDeal, body.closeRoomBeforeInitialDeal, body.raceInitialDealAttempts]
+          .filter((enabled) => enabled === true).length > 1;
+        if ((closeAtBoundary && typeof body.controllerToken !== "string") || incompatibleBoundaries) {
+          return Response.json({ error: "The local late-writer boundary options are invalid." }, { status: 400 });
+        }
+        const claim = await recovery.claim(body.ticket);
+        if (claim.disposition !== "granted") return Response.json({ claim });
+        if (body.lateTakeoverBeforeInitialDeal === true || body.closeRoomBeforeInitialDeal === true || body.raceInitialDealAttempts === true) {
+          const { armLocalHeroFinalizationBoundary } = await import("../app/api/rooms/route");
+          const mode = body.lateTakeoverBeforeInitialDeal === true ? "takeover"
+            : body.closeRoomBeforeInitialDeal === true ? "close" : "race";
+          const armed = armLocalHeroFinalizationBoundary(identity.roomId, mode,
+            mode === "race" ? undefined : async (principal) => {
+              const fence = principal.runtimeFence;
+              if (!fence) throw new Error("initial_deal_fixture_requires_runtime_fence");
+              const now = Date.now();
+              if (mode === "takeover") {
+                const [roomLease, workLease] = await env.DB.batch([
+                  env.DB.prepare(`UPDATE bot_room_scheduler SET lease_token = ?, lease_until = ?, updated_at = ?
+                    WHERE room_id = ? AND lease_token = ? AND lease_until > ?`)
+                    .bind(crypto.randomUUID(), now - 1, now, identity.roomId, fence.roomLeaseToken, now),
+                  env.DB.prepare(`UPDATE bot_work SET lease_until = ?, updated_at = ?
+                    WHERE room_id = ? AND decision_id = ? AND bot_id = ? AND action_revision = ?
+                      AND status = 'claimed' AND lease_token = ? AND lease_until > ?`)
+                    .bind(now - 1, now, identity.roomId, principal.decisionId, principal.botId,
+                      principal.actionRevision, fence.workLeaseToken, now),
+                ]);
+                if ((roomLease?.meta.changes ?? 0) !== 1 || (workLease?.meta.changes ?? 0) !== 1) {
+                  throw new Error("initial_deal_fixture_lease_takeover_failed");
+                }
+                return;
+              }
+              const stopRequest = () => handler.fetch(new Request(`${url.origin}/api/rooms`, {
+                method: "POST", headers: { "content-type": "application/json" },
+                body: JSON.stringify({ action: "stop_all_bot_test", code: identity.roomCode,
+                  token: body.controllerToken, roomId: identity.roomId }),
+              }), env, ctx);
+              const firstResponse = await stopRequest();
+              const firstResult = await firstResponse.json() as { closure?: string };
+              if (firstResponse.status === 202 && firstResult.closure === "pending") {
+                const stoppedAt = Date.now();
+                const [roomLease, workLease] = await env.DB.batch([
+                  env.DB.prepare(`UPDATE bot_room_scheduler SET lease_until = ?, updated_at = ?
+                    WHERE room_id = ? AND lease_token = ? AND lease_until > ?`)
+                    .bind(stoppedAt - 1, stoppedAt, identity.roomId, fence.roomLeaseToken, stoppedAt),
+                  env.DB.prepare(`UPDATE bot_work SET lease_until = ?, updated_at = ?
+                    WHERE room_id = ? AND decision_id = ? AND bot_id = ? AND action_revision = ?
+                      AND status = 'claimed' AND lease_token = ? AND lease_until > ?`)
+                    .bind(stoppedAt - 1, stoppedAt, identity.roomId, principal.decisionId, principal.botId,
+                      principal.actionRevision, fence.workLeaseToken, stoppedAt),
+                ]);
+                if ((roomLease?.meta.changes ?? 0) !== 1 || (workLease?.meta.changes ?? 0) !== 1) {
+                  throw new Error("initial_deal_fixture_lease_expiry_failed");
+                }
+                const stub = env.BOT_PROGRESS_DO!.get(env.BOT_PROGRESS_DO!.idFromName(identity.roomId));
+                const expiredWatchdog = await stub.fetch("https://bot-progress.invalid/__test/expire-watchdog", {
+                  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(identity),
+                });
+                if (!expiredWatchdog.ok) throw new Error("initial_deal_fixture_watchdog_expiry_failed");
+              } else if (firstResponse.status !== 200 || !["closed", "already_terminal"].includes(firstResult.closure ?? "")) {
+                throw new Error("initial_deal_fixture_stop_latch_failed");
+              }
+              const finalResponse = firstResponse.status === 200 ? firstResponse : await stopRequest();
+              const finalResult = await finalResponse.json() as { closure?: string; runtimeIdle?: boolean;
+                pendingWorkCount?: number; claimedWorkCount?: number; leaseActive?: boolean; alarmCleared?: boolean };
+              if (finalResponse.status !== 200 || finalResult.closure !== "closed" || finalResult.runtimeIdle !== true
+                || finalResult.pendingWorkCount !== 0 || finalResult.claimedWorkCount !== 0
+                || finalResult.leaseActive !== false || finalResult.alarmCleared !== true) {
+                throw new Error("initial_deal_fixture_close_not_verified");
+              }
+            });
+          if (!armed) return Response.json({ error: "The local initial-deal boundary injection was refused." }, { status: 403 });
+        }
+        const result = await executeBotProgressOne(env.DB, identity, claim.runToken, recovery, {
+          fastTestPacing: env.BOT_TEST_FAST_PACING === "true" || env.WTK_TEST_CAPABILITIES === "1",
+          diagnostics: botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line)),
+          ...(body.interruptBeforeWorkClaim === true || body.takeoverBeforeWorkClaim === true || body.closeRoomBeforeWorkClaim === true ? {
+            beforeWorkClaim: async ({ roomLeaseToken, decisionId }) => {
+              if (body.interruptBeforeWorkClaim === true) throw new Error("injected_process_interruption_before_work_claim");
+              const now = Date.now();
+              if (body.takeoverBeforeWorkClaim === true) {
+                const newLeaseToken = crypto.randomUUID();
+                const takenOver = await env.DB.prepare(`UPDATE bot_room_scheduler SET lease_token = ?, lease_until = ?, updated_at = ?
+                  WHERE room_id = ? AND lease_token = ? AND lease_until > ?`)
+                  .bind(newLeaseToken, now - 1, now, identity.roomId, roomLeaseToken, now).run();
+                if ((takenOver.meta.changes ?? 0) !== 1) throw new Error("claim_fixture_lease_takeover_failed");
+                return;
+              }
+              const expired = await env.DB.prepare(`UPDATE bot_room_scheduler SET lease_until = ?, updated_at = ?
+                WHERE room_id = ? AND lease_token = ? AND lease_until > ?`)
+                .bind(now - 1, now, identity.roomId, roomLeaseToken, now).run();
+              if ((expired.meta.changes ?? 0) !== 1) throw new Error("claim_fixture_lease_expiry_failed");
+              const stopRequest = () => handler.fetch(new Request(`${url.origin}/api/rooms`, {
+                method: "POST", headers: { "content-type": "application/json" },
+                body: JSON.stringify({ action: "stop_all_bot_test", code: identity.roomCode,
+                  token: body.controllerToken, roomId: identity.roomId }),
+              }), env, ctx);
+              const firstResponse = await stopRequest();
+              const firstResult = await firstResponse.json() as { closure?: string };
+              if (firstResponse.status === 202 && firstResult.closure === "pending") {
+                const stub = env.BOT_PROGRESS_DO!.get(env.BOT_PROGRESS_DO!.idFromName(identity.roomId));
+                const expiredWatchdog = await stub.fetch("https://bot-progress.invalid/__test/expire-watchdog", {
+                  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(identity),
+                });
+                if (!expiredWatchdog.ok) throw new Error("claim_fixture_watchdog_expiry_failed");
+              } else if (firstResponse.status !== 200 || !["closed", "already_terminal"].includes(firstResult.closure ?? "")) {
+                throw new Error("claim_fixture_stop_latch_failed");
+              }
+              const finalResponse = firstResponse.status === 200 ? firstResponse : await stopRequest();
+              const finalResult = await finalResponse.json() as { closure?: string; runtimeIdle?: boolean;
+                pendingWorkCount?: number; claimedWorkCount?: number; leaseActive?: boolean; alarmCleared?: boolean };
+              if (finalResponse.status !== 200 || finalResult.closure !== "closed" || finalResult.runtimeIdle !== true
+                || finalResult.pendingWorkCount !== 0 || finalResult.claimedWorkCount !== 0 || finalResult.leaseActive !== false
+                || finalResult.alarmCleared !== true) throw new Error("claim_fixture_close_not_verified");
+              void decisionId;
+            },
+          } : {}),
+          ...(body.closeRoomBeforeWorkInsert === true || body.takeoverBeforeWorkInsert === true ? {
+            beforeInitialWorkInsert: async ({ roomLeaseToken }) => {
+              const now = Date.now();
+              const expired = await env.DB.prepare(`UPDATE bot_room_scheduler SET lease_until = ?, updated_at = ?
+                WHERE room_id = ? AND lease_token = ? AND lease_until > ?`)
+                .bind(now - 1, now, identity.roomId, roomLeaseToken, now).run();
+              if ((expired.meta.changes ?? 0) !== 1) throw new Error("late_writer_fixture_lease_expiry_failed");
+              if (body.closeRoomBeforeWorkInsert === true) {
+                const stopRequest = () => handler.fetch(new Request(`${url.origin}/api/rooms`, {
+                  method: "POST", headers: { "content-type": "application/json" },
+                  body: JSON.stringify({ action: "stop_all_bot_test", code: identity.roomCode,
+                    token: body.controllerToken, roomId: identity.roomId }),
+                }), env, ctx);
+                const firstResponse = await stopRequest();
+                const firstResult = await firstResponse.json() as { closure?: string };
+                if (firstResponse.status === 202 && firstResult.closure === "pending") {
+                  const stub = env.BOT_PROGRESS_DO!.get(env.BOT_PROGRESS_DO!.idFromName(identity.roomId));
+                  const expiredWatchdog = await stub.fetch("https://bot-progress.invalid/__test/expire-watchdog", {
+                    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(identity),
+                  });
+                  if (!expiredWatchdog.ok) throw new Error("late_writer_fixture_watchdog_expiry_failed");
+                } else if (firstResponse.status !== 200 || !["closed", "already_terminal"].includes(firstResult.closure ?? "")) {
+                  throw new Error("late_writer_fixture_stop_latch_failed");
+                }
+                const finalResponse = firstResponse.status === 200 ? firstResponse : await stopRequest();
+                const finalResult = await finalResponse.json() as { closure?: string; runtimeIdle?: boolean;
+                  pendingWorkCount?: number; claimedWorkCount?: number; leaseActive?: boolean };
+                if (finalResponse.status !== 200 || finalResult.closure !== "closed" || finalResult.runtimeIdle !== true
+                  || finalResult.pendingWorkCount !== 0 || finalResult.claimedWorkCount !== 0 || finalResult.leaseActive !== false) {
+                  throw new Error("late_writer_fixture_close_not_verified");
+                }
+              } else {
+                const newLeaseToken = crypto.randomUUID();
+                const takeoverAt = Date.now();
+                const takenOver = await env.DB.prepare(`UPDATE bot_room_scheduler SET lease_token = ?, lease_until = ?, updated_at = ?
+                  WHERE room_id = ? AND lease_token = ? AND lease_until <= ?`)
+                  .bind(newLeaseToken, takeoverAt + 300, takeoverAt, identity.roomId, roomLeaseToken, takeoverAt).run();
+                if ((takenOver.meta.changes ?? 0) !== 1) throw new Error("late_writer_fixture_lease_takeover_failed");
+              }
+            },
+          } : {}),
+        });
+        if (body.dropComplete === true) {
+          return Response.json({ claim, result, completion: null, syntheticBoundary: "canonical_commit_before_do_complete" });
+        }
+        let mutationId: string | null = null;
+        if (body.raceMutation === true) {
+          mutationId = crypto.randomUUID();
+          await recovery.prepareMutation(identity, mutationId, Date.now() + 10_000);
+        }
+        const completion = await recovery.complete(body.ticket, claim.runToken, result);
+        return Response.json({ claim, result, completion, mutationId });
+      }
+      return Response.json({ error: "Unsupported local Bot runtime control operation." }, { status: 400 });
+    }
+    if (url.pathname === "/__test/bot-runtime-capabilities" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "GET") {
+      return Response.json({
+        d1: Boolean(env.DB),
+        queue: Boolean(env.BOT_CONTINUATIONS),
+        durableObject: Boolean(env.BOT_PROGRESS_DO),
+        legacySchedulerEnabled: env.BOT_POSTWRITE_SCHEDULER_ENABLED === "true",
+      });
+    }
+    if (url.pathname === "/__test/bot-runtime-status" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "GET") {
+      const roomId = url.searchParams.get("roomId") ?? "";
+      const roomCode = url.searchParams.get("roomCode") ?? "";
+      const namespace = env.BOT_PROGRESS_DO;
+      if (!namespace || !/^[0-9a-f-]{36}$/i.test(roomId) || !/^[A-Z0-9]{1,5}$/.test(roomCode)) {
+        return Response.json({ error: "A local Bot runtime room identity is required." }, { status: 400 });
+      }
+      try {
+        const recovery = createBotProgressRecovery(namespace);
+        return Response.json(await recovery.status({ roomId, roomCode }));
+      } catch {
+        return Response.json({ error: "Local Bot runtime status is unavailable." }, { status: 503 });
+      }
     }
     if (url.pathname === "/__test/seed-playing-game" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "POST") {
       const body = await request.json<SeedPlayingGameInput>().catch(() => ({}));
       try {
-        return Response.json(await seedPlayingGame(env.DB, body));
+        const fixture = await seedPlayingGame(env.DB, body);
+        if (body.botRuntime === true) {
+          if (!env.BOT_PROGRESS_DO || !fixture.token) return Response.json({ error: "Local Bot runtime fixture bindings are unavailable." }, { status: 503 });
+          const identity = { roomId: fixture.roomId, roomCode: fixture.code };
+          if (body.runtimeTest?.testDeliveryBudget !== undefined) {
+            localBotQueueDeliveryBudgets.set(identity.roomId, body.runtimeTest.testDeliveryBudget);
+          }
+          const recovery = createBotProgressRecovery(env.BOT_PROGRESS_DO);
+          if (body.runtimeTest?.queueSendFailures === 1) {
+            const stub = env.BOT_PROGRESS_DO.get(env.BOT_PROGRESS_DO.idFromName(identity.roomId));
+            const injected = await stub.fetch("https://bot-progress.invalid/__test/fail-next-queue-send", {
+              method: "POST", headers: { "content-type": "application/json" },
+              body: JSON.stringify({ ...identity, count: 1 }),
+            });
+            if (!injected.ok) return Response.json({ error: "Local Queue send fault injection was refused." }, { status: 503 });
+          }
+          const mutationId = crypto.randomUUID();
+          await recovery.prepareMutation(identity, mutationId, Date.now() + 10_000);
+          await recovery.finishMutation(identity, mutationId);
+        }
+        return Response.json(fixture);
       } catch (error) {
         return Response.json({ error: error instanceof Error ? error.message : "Invalid test fixture." }, { status: 400 });
       }
+    }
+    if (url.pathname === "/__test/run-bot-step" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "POST") {
+      const body = await request.json<{ code?: unknown; botId?: unknown; actionRevision?: unknown; decisionId?: unknown; mockChoiceKind?: unknown; compactOutcome?: unknown; runtimeFence?: unknown }>().catch(() => ({}));
+      const runtimeFence = body.runtimeFence && typeof body.runtimeFence === "object" && !Array.isArray(body.runtimeFence)
+        ? body.runtimeFence as Record<string, unknown> : null;
+      if (typeof body.code !== "string" || typeof body.botId !== "string"
+        || body.actionRevision !== undefined && typeof body.actionRevision !== "string"
+        || body.decisionId !== undefined && typeof body.decisionId !== "string"
+        || body.runtimeFence !== undefined && (!runtimeFence || !["runToken", "roomLeaseToken", "workLeaseToken"].every((key) =>
+          typeof runtimeFence[key] === "string" && /^[0-9a-f-]{36}$/i.test(runtimeFence[key] as string)))
+        || body.mockChoiceKind !== undefined && !BOT_CHOICE_KINDS.includes(body.mockChoiceKind as BotChoiceKind)
+        || body.compactOutcome !== undefined && typeof body.compactOutcome !== "boolean") {
+        return Response.json({ error: "A valid room, bot, and optional revision/decision ID are required." }, { status: 400 });
+      }
+      const stepInput = {
+        code: body.code,
+        botId: body.botId,
+        ...(typeof body.actionRevision === "string" ? { actionRevision: body.actionRevision } : {}),
+        ...(typeof body.decisionId === "string" ? { decisionId: body.decisionId } : {}),
+        ...(runtimeFence ? { runtimeFence: {
+          runToken: runtimeFence.runToken as string,
+          roomLeaseToken: runtimeFence.roomLeaseToken as string,
+          workLeaseToken: runtimeFence.workLeaseToken as string,
+        } } : {}),
+        ...(body.mockChoiceKind ? { mockPolicy: createOpenAIMockDecisionPolicy({
+          enabled: "true",
+          model: "ci-mock",
+          fetch: async (_url, init) => {
+            const envelope = JSON.parse(String(init.body)) as { input: string };
+            const observation = JSON.parse(envelope.input) as {
+              observationVersion: number; decisionId: string; choices: { id: string; kind: BotChoiceKind }[];
+            };
+            const result = { observationVersion: observation.observationVersion, decisionId: observation.decisionId,
+              selectedCandidateId: observation.choices.find(({ kind }) => kind === body.mockChoiceKind)?.id ?? "not-offered",
+              reason: "CI mock selection" };
+            return Response.json({ status: "completed", output: [{ type: "message", status: "completed",
+              content: [{ type: "output_text", text: JSON.stringify(result) }] }] });
+          },
+        }) } : {}),
+      };
+      // This remains behind the existing local test capability gate and only
+      // returns the server-owned compact outcome needed by proof regressions.
+      // It is not a public runtime response mode.
+      if (body.compactOutcome === true) return Response.json(await runBotStepOutcome(env.DB, stepInput));
+      return runBotStep(env.DB, stepInput);
+    }
+    if (url.pathname === "/__test/run-bot-scheduler" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "POST") {
+      const body = await request.json<{ maxRoomsPerWakeup?: unknown; maxStepsPerWakeup?: unknown; captureDiagnostics?: unknown; captureRuntimeCounters?: unknown; roomCode?: unknown; simulateDispatchError?: unknown }>().catch(() => ({}));
+      if (body.maxRoomsPerWakeup !== undefined && typeof body.maxRoomsPerWakeup !== "number"
+        || body.maxStepsPerWakeup !== undefined && typeof body.maxStepsPerWakeup !== "number"
+        || body.captureDiagnostics !== undefined && typeof body.captureDiagnostics !== "boolean"
+        || body.captureRuntimeCounters !== undefined && typeof body.captureRuntimeCounters !== "boolean"
+        || body.simulateDispatchError !== undefined && typeof body.simulateDispatchError !== "boolean"
+        || body.roomCode !== undefined && (typeof body.roomCode !== "string" || !/^[A-Z0-9]{1,5}$/i.test(body.roomCode))) {
+        return Response.json({ error: "Scheduler test options are invalid." }, { status: 400 });
+      }
+      const capturedLines: string[] = [];
+      const diagnostics = botSchedulerDiagnostics(env, "cron", body.captureDiagnostics === true ? (line) => capturedLines.push(line) : undefined);
+      // Legacy Scheduler regressions run only behind WTK_TEST_CAPABILITIES and
+      // explicitly request an in-memory capture. Keep their decision fixtures
+      // inspectable without enabling private diagnostics on Queue/Staging.
+      if (body.captureDiagnostics === true) diagnostics.privateStagingEnabled = true;
+      const outcome = await runBotSchedulerWake(diagnostics, () => runBotScheduler(env.DB, {
+        ...(typeof body.roomCode === "string" ? { roomCode: body.roomCode.toUpperCase() } : {}),
+        ...(typeof body.maxRoomsPerWakeup === "number" ? { maxRoomsPerWakeup: body.maxRoomsPerWakeup } : {}),
+        ...(typeof body.maxStepsPerWakeup === "number" ? { maxStepsPerWakeup: body.maxStepsPerWakeup } : {}),
+        ...(body.captureRuntimeCounters === true ? { captureRuntimeCounters: true } : {}),
+      }, diagnostics, body.simulateDispatchError === true
+        ? async () => { throw new Error("test-only dispatch exception token=must-not-be-logged"); }
+        : undefined));
+      const captured = body.captureDiagnostics === true ? capturedLines.map((line) => JSON.parse(line) as { event?: string }) : null;
+      return Response.json({
+        ...(outcome ?? {}),
+        ...(captured ? {
+          diagnostics: captured.filter((event) => ["bot_work_transition", "bot_scheduler_summary", "bot_scheduler_error"].includes(event.event ?? "")),
+          decisionDiagnostics: captured.filter((event) => ["bot_decision_context", "bot_decision_evaluation", "bot_decision_result", "diagnostic_incomplete"].includes(event.event ?? "")),
+        } : {}),
+      });
     }
     if (url.pathname === "/__test/enable-seeded-controller" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "POST") {
       const body = await request.json<{ code?: unknown; hostToken?: unknown; targetPlayerId?: unknown }>().catch(() => ({}));
@@ -132,6 +667,8 @@ const worker = {
 
     return handler.fetch(request, env, ctx);
   },
+
 };
 
+export { BotProgressAlarm };
 export default worker;

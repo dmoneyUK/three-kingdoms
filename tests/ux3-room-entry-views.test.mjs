@@ -49,6 +49,8 @@ function players(count, { host = true, heroBySeat = {} } = {}) {
     seat,
     isHost: seat === 0 && host,
     isTestPlayer: false,
+    isBot: false,
+    botStatus: null,
     generalReady: false,
     hero: heroBySeat[seat] ?? null,
   }));
@@ -61,6 +63,7 @@ function waitingRoom({ count = 4, maxPlayers = 4, host = true, isTestRoom = fals
     maxPlayers,
     isHost: host,
     isTestRoom,
+    botDemoEnabled: false,
     testHandPreset,
     players: players(count, { host }),
   };
@@ -73,6 +76,8 @@ function waitingProps(room, callbacks = {}) {
     error: "",
     onStart: callbacks.onStart ?? (() => {}),
     onAddTestPlayers: callbacks.onAddTestPlayers ?? (() => {}),
+    onAddBot: callbacks.onAddBot ?? (() => {}),
+    onRemoveBot: callbacks.onRemoveBot ?? (() => {}),
     onEnableTestRoom: callbacks.onEnableTestRoom ?? (() => {}),
     onConfigureTestHands: callbacks.onConfigureTestHands ?? (() => {}),
     onLeave: callbacks.onLeave ?? (() => {}),

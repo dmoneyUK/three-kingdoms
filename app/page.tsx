@@ -64,9 +64,10 @@ export default function Home() {
     maxPlayers: room.maxPlayers,
     isHost: room.isHost,
     isTestRoom: room.isTestRoom,
+    botDemoEnabled: room.botDemoEnabled,
     testHandPreset: room.testHandPreset,
-    players: room.players.map((player) => ({ id: player.id, name: player.name, seat: player.seat, isHost: player.isHost, isTestPlayer: player.isTestPlayer, generalReady: player.generalReady })),
-  }} busy={busy || connectionInterrupted} error={error} onStart={() => send("start")} onAddTestPlayers={(count) => send("add_test_players", { count })} onEnableTestRoom={() => send("enable_test_room")} onConfigureTestHands={(presetId, handsBySeat, expectedRevision) => send("configure_test_hands", { presetId, handsBySeat, expectedRevision })} onLeave={leave} /></>;
+    players: room.players.map((player) => ({ id: player.id, name: player.name, seat: player.seat, isHost: player.isHost, isTestPlayer: player.isTestPlayer, isBot: player.isBot, botStatus: player.botStatus, generalReady: player.generalReady })),
+  }} busy={busy || connectionInterrupted} error={error} onStart={() => send("start")} onAddTestPlayers={(count) => send("add_test_players", { count })} onAddBot={() => send("add_bot", { requestId: crypto.randomUUID() })} onRemoveBot={(botId) => send("remove_bot", { botId })} onEnableTestRoom={() => send("enable_test_room")} onConfigureTestHands={(presetId, handsBySeat, expectedRevision) => send("configure_test_hands", { presetId, handsBySeat, expectedRevision })} onLeave={leave} /></>;
 
   const traceControl = traceAvailable ? <div className="trace-download-entry"><small>A game UX trace is available in this tab.</small><TraceDownloadControl buttonClassName="outline-button trace-download-landing" fallbackClassName="outline-button trace-download-landing trace-download-fallback" /></div> : null;
   return <LandingView name={name} onNameChange={setName} code={code} onCodeChange={setCode} busy={busy} connectionInterrupted={connectionInterrupted} error={error} traceControl={traceControl} onCreate={() => send("create")} onJoin={() => send("join")} />;

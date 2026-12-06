@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { buildActiveSkillSubmission, buildDecisionPresentation, calculateHandCardStep, GameRoom as GameRoomComponent, HERO_ART_BY_ID, HERO_SKILL_EFFECT_IDS, HERO_SKILL_RESPONSE_IDS, hpDisplay, HeroDetailsPreview, HeroInfoDialog, HeroPortrait, HeroSelection, InteractionStage, MandatoryChoiceDialog, normalizeActiveCardSkillSelection, WaitingRoom } from "../app/page.tsx";
+import { buildActiveSkillSubmission, buildDecisionPresentation, calculateHandCardStep, GameRoom, HERO_ART_BY_ID, HERO_SKILL_EFFECT_IDS, HERO_SKILL_RESPONSE_IDS, hpDisplay, HeroDetailsPreview, HeroInfoDialog, HeroPortrait, HeroSelection, InteractionStage, MandatoryChoiceDialog, normalizeActiveCardSkillSelection, WaitingRoom } from "../app/page.tsx";
 import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
 import { CardPoolDecisionFooter, CardPoolPanel } from "../app/card-pool-panel.tsx";
 import { buildConsoleDecisionDisplay } from "../game/console-decision.ts";
@@ -41,7 +41,7 @@ function renderGameRoom(props) {
   const roomSessionStore = new RoomSessionStore();
   roomSessionStore.setSession({ roomCode: props.room.code, viewerId: props.room.meId, epoch: 1, active: true });
   roomSessionStore.publish(props.room);
-  return React.createElement(GameRoomComponent, { ...props, roomSessionStore });
+  return React.createElement(GameRoom, { ...props, roomSessionStore, sessionEpoch: 1 });
 }
 
 function localDecisionStatusMarkup(html) {
@@ -349,6 +349,15 @@ test("shared decision presentation keeps turn ownership, action ownership, priva
   assert.doesNotMatch(html, /Start Attack\/Dodge trace|Stop Attack\/Dodge trace|Copy UX trace/);
   assert.equal((html.match(/class="decision-status/g) ?? []).length, 1, "one primary status area is rendered");
   assert.equal((html.match(/class="interaction-stage"/g) ?? []).length, 0, "ordinary combat does not render the retired Interaction Stage");
+
+  const botHtml = renderToStaticMarkup(React.createElement(renderGameRoom, {
+    room: { ...uxRoom, players: uxRoom.players.map((player) => player.id === "p2" ? { ...player, isBot: true, botStatus: "unsupported" } : player) },
+    busy: false, error: "", onAction: async () => true, onLeave: () => {},
+  }));
+  assert.match(botHtml, /data-testid="bot-status-p2"/);
+  assert.match(botHtml, /data-bot-status="unsupported"/);
+  assert.match(botHtml, /aria-label="Bot unsupported"/);
+  assert.match(botHtml, /BOT · UNSUPPORTED/);
   assert.equal((html.match(/data-public-card-display="true"/g) ?? []).length, 0, "an interaction without a committed physical root event does not invent a public CardFace");
   assert.equal((html.match(/data-player-anchor="/g) ?? []).length, 2, "retiring the Stage preserves both physical player anchors");
   assert.equal((html.match(/class="local-player-dock/g) ?? []).length, 1, "retiring the Stage keeps one local dock");
@@ -570,11 +579,36 @@ test("waiting room starts without lobby readiness controls", () => {
       { id: "p4", name: "CAROL", seat: 3, isHost: false, ready: false },
     ],
   });
-  const html = renderToStaticMarkup(React.createElement(WaitingRoom, { room, busy: false, error: "", onStart: () => {}, onAddTestPlayers: () => {}, onLeave: () => {} }));
+  const html = renderToStaticMarkup(React.createElement(WaitingRoom, { room, busy: false, error: "", onStart: () => {}, onAddTestPlayers: () => {}, onAddBot: () => {}, onRemoveBot: () => {}, onEnableTestRoom: () => {}, onConfigureTestHands: () => {}, onLeave: () => {} }));
   assert.match(html, />Start game<\/button>/);
   assert.doesNotMatch(html, />Ready<\/button>/);
   assert.doesNotMatch(html, /NOT READY|ready<\/span>|everybody is ready/i);
   assert.doesNotMatch(gameRoomSource, /set_ready/);
+});
+
+test("AI Staging bot lobby controls are host-only and hidden in default or Test Game mode", () => {
+  const makeRoom = ({ isHost, botDemoEnabled, isTestRoom = false }) => normalizeRoomData({
+    code: "BOT01", status: "lobby", maxPlayers: 4, isHost, isTestRoom, botDemoEnabled, meId: isHost ? "host" : "visitor",
+    players: [
+      { id: "host", name: "Host", seat: 0, isHost: true },
+      { id: "bot-1", name: "BOT 1", seat: 1, isBot: true },
+    ],
+  });
+  const props = { busy: false, error: "", onStart: () => {}, onAddTestPlayers: () => {}, onAddBot: () => {}, onRemoveBot: () => {}, onEnableTestRoom: () => {}, onConfigureTestHands: () => {}, onLeave: () => {} };
+  const hostHtml = renderToStaticMarkup(React.createElement(WaitingRoom, { ...props, room: makeRoom({ isHost: true, botDemoEnabled: true }) }));
+  assert.match(hostHtml, />\+ Bot<\/button>/);
+  assert.match(hostHtml, /aria-label="Remove bot BOT 1"/);
+  assert.match(hostHtml, /BOT<\/small>/);
+  assert.doesNotMatch(hostHtml, /Add \d+ Test Player|Enable Test Game/);
+
+  const visitorHtml = renderToStaticMarkup(React.createElement(WaitingRoom, { ...props, room: makeRoom({ isHost: false, botDemoEnabled: true }) }));
+  assert.doesNotMatch(visitorHtml, /\+ Bot|Remove bot/);
+  assert.match(visitorHtml, /BOT<\/small>/, "the public bot label is visible to a nonhost viewer");
+
+  const defaultHtml = renderToStaticMarkup(React.createElement(WaitingRoom, { ...props, room: makeRoom({ isHost: true, botDemoEnabled: false }) }));
+  assert.doesNotMatch(defaultHtml, /\+ Bot|Remove bot/);
+  const testGameHtml = renderToStaticMarkup(React.createElement(WaitingRoom, { ...props, room: makeRoom({ isHost: true, botDemoEnabled: true, isTestRoom: true }) }));
+  assert.doesNotMatch(testGameHtml, /\+ Bot|Remove bot/);
 });
 
 test("waiting room preserves every existing player in an over-capacity legacy lobby and disables starting", () => {
@@ -584,7 +618,7 @@ test("waiting room preserves every existing player in an over-capacity legacy lo
       id: `legacy-${seat}`, name: `Legacy Player ${seat + 1}`, seat, isHost: seat === 0, isTestPlayer: false,
     })),
   });
-  const html = renderToStaticMarkup(React.createElement(WaitingRoom, { room, busy: false, error: "", onStart: () => {}, onAddTestPlayers: () => {}, onEnableTestRoom: () => {}, onConfigureTestHands: () => {}, onLeave: () => {} }));
+  const html = renderToStaticMarkup(React.createElement(WaitingRoom, { room, busy: false, error: "", onStart: () => {}, onAddTestPlayers: () => {}, onAddBot: () => {}, onRemoveBot: () => {}, onEnableTestRoom: () => {}, onConfigureTestHands: () => {}, onLeave: () => {} }));
   assert.match(html, /4–6 players have joined/);
   assert.match(html, /This legacy lobby has more than six players/);
   assert.match(html, /7 \/ 6 players/);

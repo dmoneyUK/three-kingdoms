@@ -670,6 +670,7 @@ export function publicCardAnnouncementCopy(
   if (exactNegationResponse) return exactNegationResponse;
   const sameEventConversionCopy = action.publicCardEffectFrame?.effectClass === "CONVERSION"
     && action.publicCardEffectFrame.eventId === eventId
+    && action.publicCardEffectFrame.eventId === action.rootEventId
     && Boolean(action.publicNotice)
     && (!action.publicInteractionNarration
       || action.publicInteractionNarration.eventId === action.publicCardEffectFrame.eventId);

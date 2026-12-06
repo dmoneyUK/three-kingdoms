@@ -6387,6 +6387,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
               judgementCards: player.judgementCards,
               isHost: player.isHost,
               isTestPlayer: player.isTestPlayer,
+              isBot: player.isBot,
+              botStatus: player.botStatus,
               isPublicLord: player.role === "Lord",
             },
             viewerId: room.meId,

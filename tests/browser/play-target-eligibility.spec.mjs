@@ -119,7 +119,9 @@ test("five-seat phone Attack selection uses portrait touch and retap deselection
       expect(await page.evaluate(() => window.__browserActions)).toEqual([]);
 
       await page.keyboard.press("Escape");
-      await attack.tap();
+      // The centered 44px Details action intentionally wins taps on its own
+      // area. Retap the visible card corner to exercise card deselection.
+      await attack.tap({ position: { x: 6, y: 6 } });
       await expect(page.locator('[data-hand-card-id="browser-target-eligibility-attack"]')).toHaveAttribute("data-card-selected", "false");
       await expect(page.locator(".opponent-player-card.selected-target")).toHaveCount(0);
       await expect(page.locator('[data-console-surface="local-operation"] button.primary')).toBeDisabled();

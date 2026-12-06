@@ -424,6 +424,17 @@ test("same-event proven conversion copy outranks its generic root narration but 
   assert.equal(copyFor({ ...conversionAction, publicCardEffectFrame: { ...frame, eventId: "different-event" } }).message, genericRootHeadline,
     "a conversion frame for another event cannot replace this event's narration");
 
+  const nonRootHeadline = "Responder played Dodge against Source's Attack.";
+  const nonRootNarration = { ...rootNarration, eventId: "response-event", headline: nonRootHeadline,
+    compactHeadline: nonRootHeadline, accessibleLabel: nonRootHeadline };
+  const nonRootConversion = copyFor({
+    ...conversionAction,
+    publicCardEffectFrame: { ...frame, eventId: "response-event" },
+    publicInteractionNarration: nonRootNarration,
+  }, "response-event");
+  assert.equal(nonRootConversion.message, nonRootHeadline,
+    "a conversion frame attached to a response event cannot claim the root effect copy");
+
   const normalAttack = action({ cardKind: "Attack", cardLabel: "ATTACK", publicNotice: undefined,
     publicCardEffectFrame: undefined, publicInteractionNarration: undefined });
   const normalAttackCopy = copyFor(normalAttack);

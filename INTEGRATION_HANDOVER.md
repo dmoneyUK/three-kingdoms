@@ -1,0 +1,44 @@
+# Main Integration Handover — INT-MERGE-03
+
+**执行状态：已完成，等待 Game Product Planner 独立审核。** 本文记录源码同步、Production D1 重置、Main CI/部署和实际 Production 功能验证的读回结果。未合并 PR，也未修改 AI Bot、UX3 或 Staging 资源。
+
+## 源码合并
+
+- Worktree：`/Users/jingedai/.codex/worktrees/integration-merge-01-20261205/WTK`；分支 `main`。同步时本地 Main 从 `64156b1fef4cd4fc0968e714c7763b4e11b29986` 开始。
+- 授权 AI HEAD：`8594b44117bc4f5eefb373b4982b89d8df5433f0`；已验证源码 material：`ff5f1645acbf0c3bfdcefe356f3e289952a29541`。
+- 实际 merge commit / Production 源码 SHA：`80d2aed579f57b498736d2d42d435dcc57dcb834`。真实双亲 ancestry：Main `64156b1fef4cd4fc0968e714c7763b4e11b29986`、AI `8594b44117bc4f5eefb373b4982b89d8df5433f0`。
+- 应用、Bot Runtime、数据库、正式 migrations、公共测试/Runner 和依赖配置与已验证 AI material 一致。AI HEAD 自带已合入 Main 的 UX3 集成；本次没有重新合并 UX3。Main `.github/workflows/` 保持原样，`deploy.yml` blob 为 `0a51c47f3cac5c9d57a9ed804222fa4f0860f8da`。
+
+## Production D1 重置与 Migration
+
+- Owner 授权丢弃旧游戏数据。唯一操作目标：Production `three-kingdoms-db`，UUID `3151997a-f69e-4a45-ab51-9e4fd062aeb3`。Staging D1 UUID 为 `62616495-59ea-4a9c-b669-2d3267a83cab`，本次未操作。
+- 在默认 Production Build 配置下核对 Worker、D1 binding 和 `drizzle/production`。重置前 D1 有 14 个相关对象：平台 `_cf_KV`、`d1_migrations`，9 个应用表和 3 个触发器；重置前确认没有并发部署、近 15 分钟活动房间、活跃 Bot Work 或有效 Lease。
+- 复用 AI Staging 已验证脚本中的纯 SQL 生成函数，审阅 SQL 后只执行一次原位重置；未删除 D1 实例、UUID、Worker binding、Queue 或 Durable Object namespace。reset SQL SHA-256：`4d2987599d0a491d0514c455506a3bf5fbbdcac0387d26c97e79beebf36f038a`；Wrangler 回报 13 queries、31 rows written。执行后保留 `_cf_KV` 和 `d1_migrations` 表结构，应用对象及 migration 记录已清空。
+- 随即应用 `drizzle/production` 的 16 项正式 Migration；Production ledger 与 16 个 Migration 文件顺序一致。Main CI 再次核对显示 `No migrations to apply!`。重置发生于 2026-12-06 UTC、Main push 之前；本地没有记录到更精确的秒级时间。
+
+## Main CI 与 Production 部署
+
+- Push 的源码 SHA：`80d2aed579f57b498736d2d42d435dcc57dcb834`。
+- 原 Main Actions：[Run 47592367985](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47592367985)，event `push`，head SHA 与上述 merge commit 一致，结论 `success`。
+- 实际 job 结果：
+  - Lint and fast tests：成功；Fast `1269/1269`。
+  - API tests：成功；`581` total，`579` pass、`0` fail、`2` skipped。
+  - Bot Runtime：API job 内 `93/93` pass。
+  - Browser startup and room smoke：成功，`1/1`。
+  - Production deploy：成功；Migration 无待执行项、Build、Worker deploy 和 Production health smoke 均成功。
+- Cloudflare Worker `three-kingdoms` 实际部署版本：`6c570e00-909a-42d0-aecc-70b6a94c89df`，100% 流量，创建时间 `2026-12-06T01:26:13Z`。Wrangler 部署列表确认该版本。
+- Production 首页 `https://three-kingdoms.dai-jinge.workers.dev/` 与 `/api/health` 均实际返回 HTTP 200；Health body 为 `{"ok":true,"worker":"available"}`。部署配置使用 Production D1 UUID，并保留 Production BotProgressAlarm、Queue/DLQ 与安全 Runtime 参数；真实 OpenAI 调用保持关闭。
+
+## Production 普通游戏 smoke 与清理
+
+- 对当前 Production Worker 执行一次普通应用 API smoke，复用 `tests/api/four-bot-headless-integration.mjs` 中 `runNormalBotGameSmoke`。未启用 Test Mode、诊断变量、测试端点或手动 Scheduler。
+- 实际结果：真人 1 席、真实 Bot 3 席；3 个 Bot 均自动完成武将选择并进入 `Playing`；观察到 3 次 Bot 游戏操作、4 次真人操作、14 个 revision；Bot 行动后回到真人行动位；私有投影隔离断言通过。烟测结束状态为 `playing/response`，未执行完整对局。
+- 按应用五分钟无游戏事件规则等待并调用正常 `expire_inactive_room` API。认证读回结果为 `status=finished`、`phase=finished`。Production D1 对该房间的只读汇总为：活跃 Bot Work `0`、活跃 Work Lease `0`、活跃房间 Lease `0`。关闭后的 finished 房间记录保留，未直接删除数据库行。
+- 清理后再次读回 Migration 无待执行项、首页和 Health 均 HTTP 200，Worker 版本仍为 `6c570e00-909a-42d0-aecc-70b6a94c89df`。
+
+## 已知事项与审核交接
+
+- `npm ci` 和 Production Build 成功。安装过程报告 36 项 npm audit findings；本任务未改依赖版本或 lockfile。Build 的非致命 chunk-size/deprecation 提示不影响构建和 CI。
+- 本次没有 CI 失败、Migration pending 或已观察到的 Production 功能阻塞。两项 API skipped 按原 Main CI 汇总如实保留。
+- Main Workflow 对 `**/*.md` 使用 `paths-ignore`。本交接文档的后续文档提交不会触发另一轮 CI/部署；Production 源码和实际部署仍对应 `80d2aed579f57b498736d2d42d435dcc57dcb834`。
+- 请 GPP 独立核对上述精确 SHA、Actions Run、D1 ledger、Worker 版本和 smoke/关闭证据。本文仅为执行记录，任务等待 GPP 审核。

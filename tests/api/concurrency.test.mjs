@@ -365,6 +365,66 @@ test("stale and concurrent response submissions claim each transition once", { t
   assert.equal(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`), "", "the response does not strand the room");
 });
 
+test("interrupted Dodge against a converted Attack remains retryable in a long room", { timeout: 30_000 }, async () => {
+  const game = await createHumanGame();
+  const [attacker, defender] = game.members;
+  const [source, target] = game.room.players;
+  const attack = { ...card("Dodge", "interrupted-dodge-attack"), rank: "2", suit: "♥" };
+  const dodge = { ...card("Dodge", "interrupted-dodge-response"), rank: "J", suit: "♦" };
+  sql(`UPDATE players SET hero='zhao-yun', equipment_json='{}' WHERE id=${quote(source.id)};
+    UPDATE players SET hero='zhen-ji', equipment_json='{}' WHERE id=${quote(target.id)};`);
+  setHand(source.id, [attack], 4, 4);
+  setHand(target.id, [dodge], 3, 3);
+  setTurn(game.code, source.seat, "play");
+  const history = Array.from({ length: 198 }, (_, index) => `@event:${JSON.stringify({
+    id: `interrupted-dodge-history-${index}`, message: `Committed public history ${index}`,
+  })}`);
+  sql(`UPDATE rooms SET log_json=${quote(JSON.stringify(history))} WHERE code=${quote(game.code)}`);
+  const opened = await requestAndSettle("play_card", { code: game.code, token: attacker.token, cardId: attack.id, playAs: "attack", targetId: target.id });
+  assert.equal(opened.status, 200, JSON.stringify(opened.data));
+  const before = (await state(game.code, defender.token)).data;
+  assert.equal(before.currentAction.requirement, "dodge");
+  const snapshot = () => query(`SELECT json_object('phase',phase,'pending',pending_json,'log',log_json,'discard',discard_json,'causal',causal_envelope_json) FROM rooms WHERE code=${quote(game.code)}`);
+  const beforeCommit = snapshot();
+  const context = { actionRevision: before.actionRevision, meId: target.id, phase: "response", pendingKind: "response", actorId: target.id };
+  const payload = { code: game.code, token: defender.token, providerId: "card", cardId: dodge.id, context };
+  const respond = () => request("respond", payload);
+
+  // Abort the card write after the room statement. An earlier standalone
+  // phase claim would survive this failure and strand the response.
+  sql(`CREATE TRIGGER interrupted_dodge_payment BEFORE UPDATE OF hand_json ON players
+    WHEN OLD.id=${quote(target.id)} AND NEW.hand_json IS NOT OLD.hand_json
+    BEGIN SELECT RAISE(ABORT, 'injected interrupted Dodge payment'); END;`);
+  try {
+    const interrupted = await fetch(new URL("/api/rooms", process.env.GAME_TEST_URL ?? "http://localhost:3137"), {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "respond", ...payload }),
+    });
+    assert.equal(interrupted.status, 500);
+    await interrupted.body?.cancel();
+    assert.equal(snapshot(), beforeCommit, "a failed write leaves the exact room response retryable");
+    const refreshed = (await state(game.code, defender.token)).data;
+    assert.equal(refreshed.actionRevision, before.actionRevision);
+    assert.equal(refreshed.currentAction.requirement, "dodge");
+    assert.ok(refreshed.myHand.some(({ id }) => id === dodge.id));
+    assert.ok(!discardIds(game.code).includes(dodge.id));
+  } finally {
+    sql("DROP TRIGGER interrupted_dodge_payment");
+  }
+
+  const replay = await Promise.all([respond(), respond()]);
+  assert.deepEqual(replay.map(({ status }) => status).sort(), [200, 409]);
+  const after = (await state(game.code, defender.token)).data;
+  assert.equal(after.phase, "play-struck");
+  assert.equal(after.players.find(({ id }) => id === target.id).hp, 3);
+  assert.equal(after.myHand.length, 0);
+  assert.equal(discardIds(game.code).filter((id) => id === dodge.id).length, 1);
+  assert.equal(roomCardCount(game.code, dodge.id), 1);
+  const cards = after.timeline.filter((event) => event.action === "play" && event.card?.id === dodge.id);
+  assert.equal(cards.length, 1, "the committed Dodge is recorded once");
+  assert.equal(cards[0].attackDodgeResponse?.counterRelation, "BLOCKS_TARGET_EFFECT", "canonical presentation proof survives the atomic commit");
+  assert.equal(cards[0].attackDodgeResponse?.responseActorId, target.id);
+});
+
 test("FIX9 Group stale response preserves causal identity and card state", { timeout: 30_000 }, async () => {
   const opened = await openGanglieGroup({ kind: "RainingArrows", suffix: "fix8-group-stale", judge: { ...card("Dodge", "fix8-group-stale-judge"), suit: "♥", rank: "2" } });
   const advanced = await requestAndSettle("decline_trigger", { code: opened.code, token: opened.targetMember.token });
@@ -661,4 +721,356 @@ test("classic role deaths apply cleanup, rewards, penalties, and victory rules",
   await requestAndSettle("play_card", { code: rebelVictoryGame.code, token: falseTraitor.token, cardId: "attack-rebel-victory", targetId: fallenLord.id });
   const rebelVictory = await takeDamageIfPending(rebelVictoryGame.code, fallenLordMember.token);
   assert.equal(rebelVictory.data.room.status, "finished"); assert.ok(rebelVictory.data.room.timeline.some((event) => /Rebel victory/.test(event.message ?? "")));
+});
+
+test("interrupted End Turn and Beauty payment recover from one private checkpoint", { timeout: 60_000 }, async () => {
+  const game = await createHumanGame();
+  const players = game.room.players;
+  const [actor, next] = players;
+  const [member] = game.members;
+  const token = member.token;
+  const code = game.code;
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
+  const filter = `id=${quote(roomId)}`;
+  const snapshot = () => JSON.parse(query(`SELECT json_array(phase,pending_json,log_json,turn_epoch) FROM rooms WHERE ${filter}`));
+  const own = players.map((_, seat) => card("Dodge", `turn-end-private-${seat}`));
+  const beautyDraw = card("Peach", "turn-end-beauty-payment");
+  players.forEach((player, seat) => setHand(player.id, [own[seat]], 4, 4));
+  sql(`UPDATE players SET hero=CASE seat WHEN ${actor.seat} THEN 'diao-chan' ELSE 'zhang-fei' END WHERE room_id=${quote(roomId)}`);
+  setDeck(code, [beautyDraw]);
+  setTurn(code, actor.seat);
+  const before = snapshot();
+  const initial = (await state(code, token)).data;
+  const payload = { code, token, context: { actionRevision: initial.actionRevision, meId: actor.id, actorId: actor.id, phase: initial.phase } };
+  const failedPost = async (action, data) => {
+    const response = await fetch(new URL("/api/rooms", process.env.GAME_TEST_URL ?? "http://localhost:3137"), {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, ...data }),
+    });
+    assert.equal(response.status, 500);
+    await response.body?.cancel();
+  };
+
+  sql(`CREATE TRIGGER abort_end_turn_entry BEFORE UPDATE OF phase ON rooms
+    WHEN OLD.id=${quote(roomId)} AND NEW.phase='resolving'
+    BEGIN SELECT RAISE(ABORT, 'interrupted checkpoint entry'); END;`);
+  try {
+    await failedPost("end_turn", payload);
+    assert.deepEqual(snapshot(), before, "an interrupted first write leaves the legal Play decision unchanged");
+  } finally {
+    sql("DROP TRIGGER abort_end_turn_entry");
+  }
+
+  const stallSettlement = () => sql(`CREATE TRIGGER abort_end_turn_exit BEFORE UPDATE OF phase ON rooms
+    WHEN OLD.id=${quote(roomId)} AND json_extract(OLD.pending_json,'$.kind')='turn_end_checkpoint'
+    BEGIN SELECT RAISE(ABORT, 'interrupted checkpoint settlement'); END;`);
+  stallSettlement();
+  try {
+    await failedPost("end_turn", payload);
+    const paused = snapshot();
+    assert.equal(paused[0], "resolving");
+    assert.equal(JSON.parse(paused[1]).kind, "turn_end_checkpoint");
+    assert.equal(paused[3], before[3]);
+    for (const outsider of ["", "not-a-room-member"]) {
+      const { data } = await state(code, outsider);
+      assert.equal(data.pending, null);
+      assert.equal(data.currentAction.kind, "none");
+      assert.deepEqual(data.currentAction.legalActions, []);
+      assert.ok(own.every(({ id }) => !JSON.stringify(data).includes(id)));
+    }
+    assert.deepEqual(snapshot(), paused, "unauthenticated reads neither reveal nor advance the checkpoint");
+  } finally {
+    sql("DROP TRIGGER abort_end_turn_exit");
+  }
+
+  await Promise.all([request("advance_timers", { code, token }), ...game.members.map((viewer) => state(code, viewer.token))]);
+  const views = await Promise.all(game.members.map((viewer) => state(code, viewer.token)));
+  const triggerView = views[0].data;
+  assert.equal(triggerView.phase, "response");
+  assert.equal(triggerView.currentAction.triggerOptions[0].effectId, "diao_chan_beauty_outshining_moon");
+  for (const [index, { data }] of views.entries()) {
+    assert.deepEqual(data.myHand.map(({ id }) => id), [own[index].id]);
+    assert.ok(own.every(({ id }, seat) => seat === index || !JSON.stringify(data).includes(id)));
+    assert.ok(data.myRole);
+    const lordId = data.players.find(({ role }) => role === "Lord")?.id;
+    for (const publicPlayer of data.players) {
+      if (publicPlayer.id !== players[index].id && publicPlayer.id !== lordId) assert.equal(publicPlayer.role, null);
+    }
+    if (index !== 0) assert.deepEqual(data.currentAction.legalActions, []);
+  }
+  const activation = { code, token, providerId: "diao_chan_beauty_outshining_moon",
+    context: { actionRevision: triggerView.actionRevision, actorId: actor.id, meId: actor.id, phase: "response" } };
+  stallSettlement();
+  try {
+    await failedPost("trigger", activation);
+    const paused = snapshot();
+    assert.equal(JSON.parse(paused[1]).continuation.resolvedEffectIds.includes("diao_chan_beauty_outshining_moon"), true);
+    assert.equal(roomCardCount(code, beautyDraw.id), 1);
+  } finally {
+    sql("DROP TRIGGER abort_end_turn_exit");
+  }
+  const replay = await Promise.all([request("trigger", activation), ...game.members.map((viewer) => state(code, viewer.token))]);
+  assert.equal(replay[0].status, 409);
+  const restored = (await state(code, token)).data;
+  assert.equal(restored.phase, "draw");
+  assert.equal(restored.currentAction.actorId, next.id);
+  assert.equal(snapshot()[3], before[3] + 1);
+  assert.equal(restored.myHand.filter(({ id }) => id === beautyDraw.id).length, 1);
+  assert.equal(restored.log.filter((log) => log.includes("finishes Play; the turn-end event begins")).length, 1);
+  assert.equal(restored.log.filter((log) => log.includes("activated Beauty Outshining the Moon")).length, 1);
+});
+
+test("interrupted Peach recovery resumes from one private checkpoint", { timeout: 60_000 }, async () => {
+  const game = await createHumanGame();
+  const [actor] = game.room.players;
+  const [{ token }] = game.members;
+  const code = game.code;
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
+  const peach = card("Peach", "interrupted-recovery");
+  setHand(actor.id, [peach], 2, 4);
+  setEquipment(actor.id, {});
+  sql(`UPDATE players SET hero='zhang-fei' WHERE id=${quote(actor.id)}`);
+  setTurn(code, actor.seat);
+  const before = (await state(code, token)).data;
+  const payload = {
+    code,
+    token,
+    cardId: peach.id,
+    context: { actionRevision: before.actionRevision, meId: actor.id, actorId: actor.id, phase: before.phase },
+  };
+  const roomSnapshot = () => JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json,'log',log_json,'turnEpoch',turn_epoch) FROM rooms WHERE id=${quote(roomId)}`));
+  const playerSnapshot = () => JSON.parse(query(`SELECT json_object('hand',hand_json,'hp',hp) FROM players WHERE id=${quote(actor.id)}`));
+  const beforeRoom = roomSnapshot();
+  const beforePlayer = playerSnapshot();
+  const failedPost = async () => {
+    const response = await fetch(new URL("/api/rooms", process.env.GAME_TEST_URL ?? "http://localhost:3137"), {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "play_card", ...payload }),
+    });
+    assert.equal(response.status, 500);
+    await response.body?.cancel();
+  };
+
+  sql(`CREATE TRIGGER abort_peach_checkpoint_entry BEFORE UPDATE OF phase ON rooms
+    WHEN OLD.id=${quote(roomId)} AND NEW.phase='resolving'
+    BEGIN SELECT RAISE(ABORT, 'interrupted Peach checkpoint entry'); END;`);
+  try {
+    await failedPost();
+    assert.deepEqual(roomSnapshot(), beforeRoom, "an interrupted checkpoint entry leaves the Play decision unchanged");
+    assert.deepEqual(playerSnapshot(), beforePlayer, "an interrupted checkpoint entry leaves the Peach in hand");
+  } finally {
+    sql("DROP TRIGGER abort_peach_checkpoint_entry");
+  }
+
+  sql(`CREATE TRIGGER abort_peach_checkpoint_settlement BEFORE UPDATE OF phase ON rooms
+    WHEN OLD.id=${quote(roomId)} AND json_extract(OLD.pending_json,'$.kind')='recovery_checkpoint' AND NEW.phase <> 'resolving'
+    BEGIN SELECT RAISE(ABORT, 'interrupted Peach checkpoint settlement'); END;`);
+  try {
+    await failedPost();
+    const paused = roomSnapshot();
+    const pausedPlayer = playerSnapshot();
+    assert.equal(paused.phase, "resolving");
+    assert.equal(JSON.parse(paused.pending).kind, "recovery_checkpoint");
+    assert.equal(JSON.parse(paused.pending).effect, "peach");
+    assert.equal(paused.turnEpoch, beforeRoom.turnEpoch);
+    assert.equal(JSON.parse(pausedPlayer.hand).some(({ id }) => id === peach.id), false);
+    assert.equal(pausedPlayer.hp, 3);
+    const publicView = (await state(code, "")).data;
+    assert.equal(publicView.pending, null, "unauthenticated reads do not expose the recovery checkpoint");
+    assert.equal(publicView.currentAction.kind, "none");
+    assert.equal(publicView.currentAction.legalActions.length, 0);
+    assert.equal(JSON.stringify(publicView).includes("recovery_checkpoint"), false);
+  } finally {
+    sql("DROP TRIGGER abort_peach_checkpoint_settlement");
+  }
+
+  const recovered = await Promise.all([state(code, token), state(code, token)]);
+  assert.equal(recovered[0].data.phase, "play");
+  assert.equal(recovered[0].data.players.find(({ id }) => id === actor.id).hp, 3);
+  assert.equal(recovered[0].data.myHand.some(({ id }) => id === peach.id), false);
+  assert.equal(recovered[0].data.log.filter((entry) => entry.includes("plays Peach and recovers 1 HP")).length, 1);
+  assert.equal(discardIds(code).filter((id) => id === peach.id).length, 1);
+  assert.equal(roomCardCount(code, peach.id), 1);
+  assert.equal(query(`SELECT json_extract(pending_json,'$.kind') FROM rooms WHERE id=${quote(roomId)}`), "");
+  for (const viewer of game.members) {
+    const view = (await state(code, viewer.token)).data;
+    assert.equal(view.myHand.some(({ id }) => id === peach.id), false);
+  }
+});
+
+test("interrupted Discard commits its payment and public handoff at most once", { timeout: 60_000 }, async () => {
+  const game = await createHumanGame();
+  const [actor, next] = game.room.players;
+  const [{ token }] = game.members;
+  const code = game.code;
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
+  const keep = card("Dodge", "recover-discard-keep");
+  const discard = card("Peach", "recover-discard-pay");
+  sql(`UPDATE players SET hero='zhang-fei' WHERE room_id=${quote(roomId)}`);
+  setHand(actor.id, [keep, discard], 1, 4);
+  setTurn(code, actor.seat, "discard");
+  const view = (await state(code, token)).data;
+  const payload = { code, token, cardIds: [discard.id], context: {
+    phase: "discard", actorId: actor.id, meId: actor.id, actionRevision: view.actionRevision,
+  } };
+  const epoch = Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(roomId)}`));
+  const failedDiscard = async () => {
+    const response = await fetch(new URL("/api/rooms", process.env.GAME_TEST_URL ?? "http://localhost:3137"), {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "discard_cards", ...payload }),
+    });
+    assert.equal(response.status, 500);
+    await response.body?.cancel();
+  };
+
+  sql(`CREATE TRIGGER abort_discard_payment BEFORE UPDATE OF hand_json ON players
+    WHEN OLD.id=${quote(actor.id)} BEGIN SELECT RAISE(ABORT, 'interrupted discard payment'); END;`);
+  try {
+    await failedDiscard();
+    assert.equal((await state(code, token)).data.actionRevision, view.actionRevision);
+    assert.ok(!discardIds(code).includes(discard.id));
+  } finally {
+    sql("DROP TRIGGER abort_discard_payment");
+  }
+  sql(`CREATE TRIGGER abort_discard_handoff BEFORE UPDATE OF phase ON rooms
+    WHEN OLD.id=${quote(roomId)} AND json_extract(OLD.pending_json,'$.kind')='turn_end_checkpoint'
+    BEGIN SELECT RAISE(ABORT, 'interrupted discard handoff'); END;`);
+  try {
+    await failedDiscard();
+    assert.equal(query(`SELECT json_extract(pending_json,'$.kind') FROM rooms WHERE id=${quote(roomId)}`), "turn_end_checkpoint");
+    assert.equal(discardIds(code).filter((id) => id === discard.id).length, 1);
+    assert.equal(roomCardCount(code, discard.id), 1);
+  } finally {
+    sql("DROP TRIGGER abort_discard_handoff");
+  }
+
+  const [replay] = await Promise.all([request("discard_cards", payload), ...game.members.map((viewer) => state(code, viewer.token))]);
+  assert.equal(replay.status, 409);
+  const handoff = (await state(code, token)).data;
+  assert.equal(handoff.phase, "resolving");
+  assert.equal(handoff.publicDiscardHandoff.cardCount, 1);
+  assert.deepEqual(handoff.currentAction.legalActions, []);
+  assert.equal(Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(roomId)}`)), epoch);
+  const eventId = handoff.publicDiscardHandoff.eventId;
+  assert.equal(handoff.timeline.filter(({ id }) => id === eventId).length, 1);
+  assert.equal((await request("draw", { code, token: game.members[1].token })).status, 409);
+
+  sql(`UPDATE rooms SET pending_json=json_set(pending_json,'$.deadline',${Date.now() - 1}) WHERE id=${quote(roomId)}`);
+  await Promise.all(game.members.map((viewer) => state(code, viewer.token)));
+  const restored = (await state(code, token)).data;
+  assert.equal(restored.phase, "draw");
+  assert.equal(restored.currentAction.actorId, next.id);
+  assert.equal(Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(roomId)}`)), epoch + 1);
+  assert.deepEqual(restored.myHand.map(({ id }) => id), [keep.id]);
+  assert.equal(discardIds(code).filter((id) => id === discard.id).length, 1);
+});
+
+test("defeated current-turn owner persists and recovers one private handoff", { timeout: 60_000 }, async () => {
+  const game = await createHumanGame();
+  const [ownerMember, opponentMember, lordMember] = game.members;
+  const [owner, opponent, lord, other] = game.room.players;
+  const code = game.code;
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
+  const duel = card("Duel", "defeat-handoff");
+  const attack = card("Attack", "defeat-handoff-reply");
+  const hiddenOpponentCard = card("Dodge", "defeat-handoff-private");
+
+  // The owner is a non-Lord so a four-seat match remains non-terminal after
+  // the lethal Duel loss.  All heroes are pinned to a no-trigger fixture.
+  sql(`UPDATE players SET role=CASE seat WHEN ${owner.seat} THEN 'Rebel' WHEN ${opponent.seat} THEN 'Loyalist' WHEN ${lord.seat} THEN 'Lord' ELSE 'Renegade' END, hero='zhao-yun' WHERE room_id=${quote(roomId)}`);
+  setHand(owner.id, [duel], 1, 4);
+  setHand(opponent.id, [attack, hiddenOpponentCard], 4, 4);
+  setHand(lord.id, [], 4, 4);
+  setHand(other.id, [], 4, 4);
+  setTurn(code, owner.seat, "play");
+
+  const duelOpened = await request("play_card", { code, token: ownerMember.token, cardId: duel.id, targetId: opponent.id });
+  assert.equal(duelOpened.status, 200, JSON.stringify(duelOpened.data));
+  assert.equal(duelOpened.data.room.currentAction.kind, "response");
+  assert.ok(duelOpened.data.room.currentAction.negationWindowId);
+  await passNegationWindows(code, game.members);
+  const duelTargetView = (await state(code, opponentMember.token)).data;
+  assert.equal(duelTargetView.currentAction.kind, "response");
+  assert.equal(duelTargetView.currentAction.actorId, opponent.id);
+
+  const duelAnswered = await request("respond", { code, token: opponentMember.token, providerId: "card", cardId: attack.id });
+  assert.equal(duelAnswered.status, 200, JSON.stringify(duelAnswered.data));
+  const ownerResponse = (await state(code, ownerMember.token)).data;
+  assert.equal(ownerResponse.currentAction.kind, "response");
+  assert.equal(ownerResponse.currentAction.actorId, owner.id);
+
+  const duelLost = await request("decline_response", { code, token: ownerMember.token });
+  assert.equal(duelLost.status, 200, JSON.stringify(duelLost.data));
+  const dying = (await state(code, ownerMember.token)).data;
+  assert.equal(dying.phase, "dying", JSON.stringify(dying));
+  assert.equal(dying.pendingDying.targetId, owner.id);
+
+  const failedPost = async (token) => {
+    const view = (await state(code, token)).data;
+    const response = await fetch(new URL("/api/rooms", process.env.GAME_TEST_URL ?? "http://localhost:3137"), {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "skip_rescue", code, token, windowId: view.currentAction.sharedWindow?.windowId }),
+    });
+    assert.equal(response.status, 500);
+    await response.body?.cancel();
+  };
+
+  // The old implementation committed death, then exposed play with the dead
+  // seat before the separate continuation.  Keep that boundary armed so the
+  // regression proves the new checkpoint is the only committed handoff.
+  sql(`CREATE TRIGGER abort_legacy_defeat_handoff BEFORE UPDATE OF phase ON rooms
+    WHEN OLD.id=${quote(roomId)} AND OLD.phase='resolving' AND NEW.phase='resolving' AND NEW.pending_json IS NULL
+      AND json_extract(OLD.pending_json,'$.kind') != 'defeat_handoff'
+    BEGIN SELECT RAISE(ABORT, 'interrupted legacy defeat handoff'); END;`);
+  sql(`CREATE TRIGGER abort_defeat_checkpoint_start BEFORE UPDATE OF phase ON rooms
+    WHEN OLD.id=${quote(roomId)} AND OLD.phase='resolving' AND json_extract(OLD.pending_json,'$.kind')='defeat_handoff' AND NEW.phase IN ('draw','response')
+    BEGIN SELECT RAISE(ABORT, 'interrupted defeat checkpoint start'); END;`);
+  try {
+    let finalRescueToken = ownerMember.token;
+    for (let guard = 0; guard < game.members.length + 1; guard++) {
+      const open = [];
+      for (const member of game.members) {
+        const view = (await state(code, member.token)).data;
+        if (view.currentAction?.legalActions?.includes("skip_rescue") && !view.currentAction.sharedWindow?.locked) open.push(member);
+      }
+      assert.ok(open.length > 0, "a shared Dying window keeps one pass available");
+      finalRescueToken = open[open.length - 1].token;
+      if (open.length === 1) break;
+      const passed = await request("skip_rescue", { code, token: open[0].token });
+      assert.equal(passed.status, 200, JSON.stringify(passed.data));
+    }
+    await failedPost(finalRescueToken);
+    const persisted = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json,'turnSeat',turn_seat,'turnEpoch',turn_epoch) FROM rooms WHERE id=${quote(roomId)}`));
+    assert.equal(persisted.phase, "resolving");
+    assert.equal(JSON.parse(persisted.pending).kind, "defeat_handoff");
+    assert.equal(persisted.turnSeat, owner.seat);
+    assert.equal(Number(persisted.turnEpoch), Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(roomId)}`)));
+    const defeated = JSON.parse(query(`SELECT json_object('alive',alive,'hp',hp,'hand',hand_json) FROM players WHERE id=${quote(owner.id)}`));
+    assert.equal(defeated.alive, 0);
+    assert.equal(defeated.hp, 0);
+    assert.deepEqual(JSON.parse(defeated.hand), []);
+
+    // The internal checkpoint is hidden from both anonymous and authenticated
+    // public projections while the recovery write is fault-injected.
+    const hidden = await state(code, "");
+    assert.equal(hidden.data.pending, null);
+    assert.equal(hidden.data.currentAction.kind, "none");
+    assert.deepEqual(hidden.data.currentAction.legalActions, []);
+    assert.equal(JSON.stringify(hidden.data).includes("defeat_handoff"), false);
+  } finally {
+    sql("DROP TRIGGER abort_legacy_defeat_handoff");
+    sql("DROP TRIGGER abort_defeat_checkpoint_start");
+  }
+
+  const epoch = Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(roomId)}`));
+  const [first, second] = await Promise.all([state(code, ownerMember.token), state(code, opponentMember.token)]);
+  assert.equal(first.data.phase, "draw");
+  assert.equal(first.data.turnSeat, opponent.seat);
+  assert.equal(first.data.currentAction.actorId, opponent.id);
+  assert.equal(second.data.phase, "draw");
+  assert.equal(Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(roomId)}`)), epoch + 1);
+  assert.equal(query(`SELECT json_extract(pending_json,'$.kind') FROM rooms WHERE id=${quote(roomId)}`), "");
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE id=${quote(owner.id)} AND alive=0 AND hp=0`), "1");
+  assert.equal((await state(code, ownerMember.token)).data.isMyAction, false);
+  assert.equal((await state(code, ownerMember.token)).data.myHand.some(({ id }) => id === duel.id), false);
+  assert.equal((await state(code, ownerMember.token)).data.currentAction.actorId, opponent.id);
+  assert.equal((await state(code, lordMember.token)).data.currentAction.actorId, opponent.id);
+  assert.equal(JSON.stringify(first.data).includes(hiddenOpponentCard.id), false, "private opponent hand stays private");
 });

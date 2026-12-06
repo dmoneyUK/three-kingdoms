@@ -22,6 +22,14 @@ const attackDodgeJourneyLifecycles = new Map<string, AttackDodgeJourneyLifecycle
 
 const MAX_RETAINED_ATTACK_DODGE_JOURNEYS = 256;
 
+export function presentationNarrationForCommittedCopy<T extends { headline: string }>(
+  narration: T | null | undefined,
+  committedMessage: string,
+  negationNarration: unknown,
+): T | undefined {
+  return negationNarration || !narration || committedMessage !== narration.headline ? undefined : narration;
+}
+
 
 function attackDodgeJourneyLifecycleKey(roomCode: string, rootEventId: string, scopeKey: string, eventId: string) {
   return `${roomCode}|${rootEventId}|${scopeKey}|${eventId}`;
@@ -156,6 +164,7 @@ export function AttackDodgeCardJourney({
   const announcementCopy = publicCardAnnouncementCopy(announcementAction, activeNotice, activeActorName, activeActorId, sourceName, targetName, compactPlayerNamesById, activeEventId);
   const committedFactCopy = publicCardCommittedFactCopy(announcementAction, announcementCopy);
   const negationNarration = action.publicNegationNarration;
+  const presentationNarration = presentationNarrationForCommittedCopy(publicNarration, committedFactCopy.message, negationNarration);
   const announcementEventId = negationNarration?.eventId ?? action.publicInteractionNarration?.eventId ?? activeEventId;
   const resolvedResponseCopy = committedFactCopy.responseEventId === announcementEventId
     && action.response?.eventId === announcementEventId && action.settlement?.eventId === announcementEventId
@@ -956,7 +965,7 @@ export function AttackDodgeCardJourney({
       accessibleLabel={committedFactCopy.accessibleLabel}
       resolvedResponseCopy={resolvedResponseCopy}
       responseCopyEvidence={responseCopyEvidence}
-      presentationNarration={negationNarration ? undefined : publicNarration}
+      presentationNarration={presentationNarration}
       negationNarration={negationNarration}
       fallbackCardRect={journey.framePlacementUnavailable ? null : publicEffectFrameOwnsAnnouncementAnchor && journey.center && action.publicCardEffectFrame
         ? battlefieldPublicEffectFrame(journey.center, action.publicCardEffectFrame) : journey.center}

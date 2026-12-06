@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "7bec83dc-df3f-446b-b9ab-4b423b24c71c",
+  "id": "70932c51-dd2f-44c8-81a6-90650d7f1186",
   "prevId": "4c12655a-66b1-418d-9d1b-12c262201693",
   "tables": {
     "audit_scope": {
@@ -339,6 +339,21 @@
           "autoincrement": false,
           "default": false
         },
+        "controller_type": {
+          "name": "controller_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'human'"
+        },
+        "controller_request_id": {
+          "name": "controller_request_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "connected_at": {
           "name": "connected_at",
           "type": "integer",
@@ -353,6 +368,14 @@
           "columns": [
             "room_id",
             "seat"
+          ],
+          "isUnique": true
+        },
+        "players_room_controller_request_unique": {
+          "name": "players_room_controller_request_unique",
+          "columns": [
+            "room_id",
+            "controller_request_id"
           ],
           "isUnique": true
         }
@@ -451,13 +474,6 @@
           "notNull": false,
           "autoincrement": false
         },
-        "shared_response_commit_id": {
-          "name": "shared_response_commit_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "skill_state_json": {
           "name": "skill_state_json",
           "type": "text",
@@ -507,87 +523,6 @@
       },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "shared_response_window_submissions": {
-      "name": "shared_response_window_submissions",
-      "columns": {
-        "room_id": {
-          "name": "room_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "window_id": {
-          "name": "window_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "player_id": {
-          "name": "player_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "submission_json": {
-          "name": "submission_json",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "shared_response_window_submissions_room_id_rooms_id_fk": {
-          "name": "shared_response_window_submissions_room_id_rooms_id_fk",
-          "tableFrom": "shared_response_window_submissions",
-          "tableTo": "rooms",
-          "columnsFrom": [
-            "room_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "shared_response_window_submissions_player_id_players_id_fk": {
-          "name": "shared_response_window_submissions_player_id_players_id_fk",
-          "tableFrom": "shared_response_window_submissions",
-          "tableTo": "players",
-          "columnsFrom": [
-            "player_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "shared_response_window_submissions_room_id_window_id_player_id_pk": {
-          "columns": [
-            "room_id",
-            "window_id",
-            "player_id"
-          ],
-          "name": "shared_response_window_submissions_room_id_window_id_player_id_pk"
-        }
-      },
       "uniqueConstraints": {},
       "checkConstraints": {}
     }

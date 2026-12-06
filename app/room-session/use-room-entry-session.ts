@@ -8,7 +8,7 @@ import { RoomSessionStore } from "./room-session-store";
 import { PUBLIC_NEGATION_COUNTER_READ_MS } from "../presentation/lifecycle/use-negation-read";
 import { beginAttackDodgeUxTraceSession, getAttackDodgeUxTraceId, getAttackDodgeUxTraceServerSnapshot, hasAttackDodgeUxTrace, recordAttackDodgeUxTrace, recordPublicGameRoomSnapshot, resumeAttackDodgeUxTraceSession, sanitizeAttackDodgeUxTraceData, stopAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "../attack-dodge-ux-trace";
 
-type RoomEntryAction = "create" | "join" | "start" | "add_test_players" | "enable_test_room" | "configure_test_hands" | "choose_hero" | "heartbeat" | "expire_inactive_room" | GameplayAction;
+type RoomEntryAction = "create" | "join" | "start" | "add_test_players" | "add_bot" | "remove_bot" | "enable_test_room" | "configure_test_hands" | "choose_hero" | "heartbeat" | "expire_inactive_room" | GameplayAction;
 
 type RoomEntrySession = {
   name: string;
@@ -35,6 +35,7 @@ const ROOM_ENTRY_TIMING = {
   roomPoll: 8000,
   activeGamePoll: 2000,
   activePoll: 1000,
+  heroSelectionPoll: 1000,
   hiddenPoll: 60000,
   presenceHeartbeat: 60000,
   inactivityCheck: 60000,
@@ -172,6 +173,7 @@ export function useRoomEntrySession(): RoomEntrySession {
     if (!roomCode || !sessionView.active || busy) return;
     const publicReadActive = publicCounterReadUntil > Date.now();
     const interval = !pageVisible ? ROOM_ENTRY_TIMING.hiddenPoll
+      : room?.status === "heroes" && room.botDemoEnabled ? ROOM_ENTRY_TIMING.heroSelectionPoll
       : room?.phase === "response" || room?.phase === "dying" || publicReadActive
         ? ROOM_ENTRY_TIMING.activePoll
         : room?.status === "playing" ? ROOM_ENTRY_TIMING.activeGamePoll : ROOM_ENTRY_TIMING.roomPoll;
@@ -184,7 +186,7 @@ export function useRoomEntrySession(): RoomEntrySession {
     };
     schedule();
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [roomCode, sessionView.active, busy, pageVisible, fetchRoom, gateway, room?.phase, room?.status, publicCounterReadUntil]);
+  }, [roomCode, sessionView.active, busy, pageVisible, fetchRoom, gateway, room?.phase, room?.status, room?.botDemoEnabled, publicCounterReadUntil]);
   const previousPageVisibleRef = useRef(pageVisible);
   useEffect(() => {
     const wasVisible = previousPageVisibleRef.current;

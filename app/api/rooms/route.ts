@@ -10,9 +10,16 @@ import { cardDefinition, effectivePhysicalSuit, isAttackCard, makeDeck, shuffle 
 import { CARD_KINDS, type Card, type CardSuit, type EquipmentZone } from "../../../game/model";
 import { MAX_AVAILABLE_CLASSIC_PLAYERS, MIN_CLASSIC_PLAYERS, roomAvailabilityLimit } from "../../../game/room-availability";
 import { testHandPresetCompatibilityError, testHandPresetFor, validateStoredTestHandPreset, validateTestHandPreset } from "../../../game/test-hand-presets";
+import { canArmHostedBotSmoke, HOSTED_BOT_SMOKE_FIRST_HEROES, HOSTED_BOT_SMOKE_HANDS, HOSTED_BOT_SMOKE_MARKER, HOSTED_BOT_SMOKE_ROLES, isHostedBotSmokeHands, orderHostedBotSmokeDeck, orderHostedBotSmokeDrawPile } from "../../../game/bot-smoke-fixture";
 import { canDeclareAttack as canDeclareAttackFor, effectiveDistanceBetween, nextAliveSeat, playPhaseAfterAttack, playersInTurnOrder } from "../../../game/rules";
 import { canRespondWithNegation, getAttackCardProvider, getPlayPhaseActions, type ResponseExecution } from "../../../game/responses";
 import { responseDecisionFor, resolveResponseDecision } from "../../../game/response-decision";
+import { buildPlayCandidates } from "../../../ai/play-candidates";
+import { assessRoleAction, filterAndRankRoleActions, type RoleActionIntent, type RolePolicyContext } from "../../../ai/role-target-policy";
+import { recentTargetPressure, type PublicTargetFacts, type TargetPressureRecord, type TargetRanking, type TacticalTargetClass } from "../../../ai/target-pressure";
+import { buildBotObservation, type BotChoiceKind } from "../../../ai/bot-observation";
+import { chooseExact, openBotDecision, policyForBotDispatch, selectBotChoice, type BotDecisionPlan } from "../../../ai/decision-router";
+import { botTriggerChoices } from "../../../ai/trigger-selection";
 import { responseCostActor, semanticResponseActor } from "../../../game/response-identity";
 import { resolvePassiveAttackModifiers } from "../../../game/capabilities/passive";
 import { borrowedSwordLegality as resolveBorrowedSwordLegality, type BorrowedSwordPlayer } from "../../../game/capabilities/borrowed-sword";
@@ -30,7 +37,7 @@ import { drawJudgementCard, judgementResolutionFor, judgementSucceeds, resolveJu
 import { projectPublicJudgementPresentations, type PublicJudgementPresentationRecord } from "../../../game/public-judgement-presentation";
 import { deckReorderCount, rebuildDeckForReorder } from "../../../game/decisions/deck-reorder";
 import { asTriggerPending, isGroupParticipantProgressOutcomeAllowed, serializePending, type AttackContinuation, type AttackDeclaration, type AttackDodgedTriggerContinuation, type AttackOrigin, type AttackTargetedTriggerContinuation, type BorrowedSwordAttackContinuation, type BorrowedSwordPending, type CardDistributionPending, type DamageAboutToApplyTriggerContinuation, type DamageSufferedTriggerContinuation, type DeckReorderPending, type DeferredStratagem, type DuelContinuation, type DyingPending, type DyingResumeEffect, type DrawPhaseTriggerContinuation, type EquipmentLostRecord, type EquipmentLostResume, type GroupContinuation, type GroupParticipantProgress, type GroupParticipantProgressOutcome, type GroupResolutionSemantics, type GroupResponsePending, type HarvestChoice, type HarvestNegationResponseRecord, type HarvestParticipantProgress, type HarvestParticipantProgressOutcome, type HarvestParticipantProgressStatus, type HarvestPending, type HeroChoiceTriggerContinuation, type HpRecoveredTriggerContinuation, type JudgementContinuation, type JudgementEffectiveTriggerContinuation, type NegationContinuation, type NegationWindowPending, type Pending, type RecoveryRecord, type RecoveryResume, type ResponsePending, type StratagemUsedTriggerContinuation, type TargetCardPending, type TriggerPending, type TurnEndTriggerContinuation, type TurnStartTriggerContinuation } from "../../../game/pending";
-import { getActiveHeroSkillOptions, resolveActiveHeroSkill, type KingSkillState } from "../../../game/capabilities/heroes/kings";
+import { getActiveHeroSkillOptions, KING_SKILL_IDS, resolveActiveHeroSkill, type KingSkillState } from "../../../game/capabilities/heroes/kings";
 import { canTargetCharacter } from "../../../game/capabilities/targeting";
 import { evaluatePlayTarget, type PlayTargetEligibilityPlayer, type PlayTargetMode, type PlayTargetRejection } from "../../../game/capabilities/play-target-eligibility";
 import { resolveDamageModifiers, type DamageCause } from "../../../game/capabilities/damage-modifiers";
@@ -42,16 +49,27 @@ import { oathRecipientIds } from "../../../game/oath";
 import { parseCausalEnvelope, type CausalEnvelope } from "../../../game/presentation-causality";
 import { childCausalFrame, contextFor, createCausalRoot, resumeCausalFrame, type CausalContext } from "../../../game/causal-context";
 import { advanceCausalSemanticCheckpoint } from "../causal-envelope";
-import { appendSequencedLogRecord, publicEventSequencesFromLog, publicSequenceWatermarkFromLog } from "../../../game/public-log-sequence";
+import { getBotExecutionContext, isBotActionPrincipal, isTrustedNestedBotCanonicalAction, recordBotCommit, recordBotOutcome, withNestedCanonicalBotAction, type BotActionPrincipal, type BotExecutionContext } from "../../../worker/bot-principal";
+import type { BotPacingKind } from "../../../worker/bot-continuation-transport";
+import { incrementBotRuntimeCounter } from "../../../worker/bot-runtime-counters";
+import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
+import { emitBotDiagnostic, emitBotDecisionDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext,
+  type BotDecisionOption, type BotSchedulerDiagnosticContext } from "../../../worker/bot-diagnostics";
+import type { BotActionOutcome, BotCommitKind } from "../../../worker/bot-outcome";
+import { appendSequencedLogRecord, decodePublicLog, publicEventSequencesFromLog, publicSequenceWatermarkFromLog, type DecodedPublicLog } from "../../../game/public-log-sequence";
+import { legacyLogMessages, roomLogTimeline } from "../../../game/room-log-decode";
 import { publicPresentationTimelineForTurn } from "../../../game/public-presentation-turn";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../../game/private-hand.js";
+import { BotMutationPrepareError, botMutationGuardedDatabase, recordBotD1BatchAccess, withBotMutationGuard } from "../../../worker/bot-mutation-guard";
+import { authoritativeBotActor, createBotProgressRecovery, type BotProgressNamespace, type BotRoomIdentity } from "../../../worker/bot-progress";
+import { isAuthorizedAllBotTestRoster } from "../../../worker/bot-test-lifecycle";
 
 export const runtime = "edge";
 
 type TargetCardZone = "hand" | "equipment" | "judgement";
 const PRIVATE_STEAL_RESULT_WINDOW_MS = 12_000;
 type PresentationImportance = "essential" | "informational";
-type PresentationMeta = { sharedResponseContribution?: SharedResponseContribution; entourageInvocation?: EntourageInvocation; resolutionId?: string; importance?: PresentationImportance; finalResult?: boolean; playedAs?: "attack" | "dodge" | "peach"; actorId?: string; effectNotice?: boolean; judgement?: boolean; initialDeal?: boolean; publicFact?: PublicPresentationEventFactDraft; publicJudgementPresentation?: PublicJudgementPresentationRecord; publicZoneTransition?: PublicPhysicalZoneTransition; publicZoneTransitions?: readonly PublicPhysicalZoneTransition[]; publicDiscardContext?: PresentationPublicDiscardContext; negationSettlement?: PresentationNegationSettlementProof; selfTargetAction?: PresentationSelfTargetActionProof; attackDodgeResponse?: PresentationAttackDodgeResponseProof; duelAttackResponse?: PresentationDuelAttackResponseProof; lustDuelAttackResponse?: PresentationLustDuelAttackResponseProof; publicSkillEffect?: PresentationSkillEffectActionEvent; publicDiaoChanNotice?: DiaoChanSkillNoticeProof; publicDeflectionAction?: PresentationDeflectionActionProof; publicCardEffects?: readonly PresentationPublicCardEffectProof[]; publicSkillEffectSettlement?: PresentationSkillEffectSettlementProof; publicDismantleSettlement?: PresentationDismantleSettlementProof; publicStealSettlement?: PresentationStealSettlementProof; publicCardAcquisitionSettlement?: PresentationCardAcquisitionSettlementProof; publicAttackHitSettlement?: PresentationAttackHitSettlementProof; publicGroupSettlement?: PresentationGroupSettlementProof; publicBumperHarvestSettlement?: PresentationBumperHarvestSettlementProof; bumperHarvestRoot?: { semantics: "PROVEN"; sourceId: string; cardId: string; interactionId?: string; rootFrameId?: string } };
+type PresentationMeta = { botTargetPressure?: TargetPressureRecord; sharedResponseContribution?: SharedResponseContribution; entourageInvocation?: EntourageInvocation; resolutionId?: string; importance?: PresentationImportance; finalResult?: boolean; playedAs?: "attack" | "dodge" | "peach"; actorId?: string; effectNotice?: boolean; judgement?: boolean; initialDeal?: boolean; publicFact?: PublicPresentationEventFactDraft; publicJudgementPresentation?: PublicJudgementPresentationRecord; publicZoneTransition?: PublicPhysicalZoneTransition; publicZoneTransitions?: readonly PublicPhysicalZoneTransition[]; publicDiscardContext?: PresentationPublicDiscardContext; negationSettlement?: PresentationNegationSettlementProof; selfTargetAction?: PresentationSelfTargetActionProof; attackDodgeResponse?: PresentationAttackDodgeResponseProof; duelAttackResponse?: PresentationDuelAttackResponseProof; lustDuelAttackResponse?: PresentationLustDuelAttackResponseProof; publicSkillEffect?: PresentationSkillEffectActionEvent; publicDiaoChanNotice?: DiaoChanSkillNoticeProof; publicDeflectionAction?: PresentationDeflectionActionProof; publicCardEffects?: readonly PresentationPublicCardEffectProof[]; publicSkillEffectSettlement?: PresentationSkillEffectSettlementProof; publicDismantleSettlement?: PresentationDismantleSettlementProof; publicStealSettlement?: PresentationStealSettlementProof; publicCardAcquisitionSettlement?: PresentationCardAcquisitionSettlementProof; publicAttackHitSettlement?: PresentationAttackHitSettlementProof; publicGroupSettlement?: PresentationGroupSettlementProof; publicBumperHarvestSettlement?: PresentationBumperHarvestSettlementProof; bumperHarvestRoot?: { semantics: "PROVEN"; sourceId: string; cardId: string; interactionId?: string; rootFrameId?: string } };
 type AttackDodgeProofDiagnostic = {
   result: "PROVEN" | "REJECTED" | "NOT_ATTEMPTED";
   reason: string;
@@ -61,14 +79,189 @@ type AttackDodgeProofDiagnostic = {
 type AttackDodgeProofEvaluation = { proof: PresentationAttackDodgeResponseProof | null; diagnostic: AttackDodgeProofDiagnostic };
 type RoomRow = { id: string; code: string; host_player_id: string; status: string; max_players: number; created_at: number; last_activity_at: number | null; turn_seat: number | null; turn_epoch: number; turn_start_public_sequence: number | null; phase: string | null; deck_json: string | null; discard_json: string | null; log_json: string | null; pending_json: string | null; skill_state_json: string | null; causal_envelope_json: string | null; test_room: number; test_hand_preset_json: string | null; test_hand_config_revision: number };
 type DiscardTurnHandoffPending = { kind: "discard_turn_handoff"; version: 1; state: "waiting" | "advancing"; eventId: string; actorId: string; cardCount: number; nextTurnSeat: number; deadline: number };
+type TurnEndCheckpoint = {
+  kind: "turn_end_checkpoint";
+  version: 1;
+  id: string;
+  continuation: TurnEndTriggerContinuation;
+  lostHand?: Card[];
+};
+/**
+ * A private checkpoint for the one canonical Bot action that can be stranded
+ * after the room is fenced into `resolving` and before its D1 settlement.
+ * This is deliberately not part of the public Pending union: projections must
+ * continue to hide the internal Bot revision and recovery fields.
+ */
+type BotActionCheckpoint = {
+  kind: "bot_action_checkpoint";
+  version: 1;
+  id: string;
+  action: "draw";
+  actorId: string;
+  actorSeat: number;
+  actionRevision: string;
+  resumePhase: string;
+  fields: Record<string, unknown>;
+};
+/**
+ * A private checkpoint for a card effect that has committed its domain result
+ * (for example Oath's HP writes) but still has to publish and resume the
+ * canonical recovery event.  It is intentionally outside Pending so public
+ * projections never expose internal recovery records or actor data.
+ */
+type RecoveryCheckpoint = {
+  kind: "recovery_checkpoint";
+  version: 1;
+  id: string;
+  effect: "oath" | "peach";
+  records: RecoveryRecord[];
+  resume: RecoveryResume;
+};
+/**
+ * A private checkpoint for the only defeat branch that may own the turn:
+ * the current turn owner was defeated without a parent/group continuation.
+ * The checkpoint is never part of the public Pending union.  Its expected
+ * source state is retained only as an internal CAS/fencing record so a retry
+ * cannot repeat death settlement or advance two turns.
+ */
+type DefeatHandoffCheckpoint = {
+  kind: "defeat_handoff";
+  version: 1;
+  id: string;
+  targetId: string;
+  resumePlayerId: string;
+  expectedTurnSeat: number;
+  expectedTurnEpoch: number;
+  expectedPhase: string;
+  expectedPendingJson: string;
+  nextTurnSeat: number;
+};
 type Hero = HeroDefinition;
-type PlayerRow = { id: string; room_id: string; name: string; token_hash: string; seat: number; role: string | null; ready: number; hero: string | null; hp: number | null; max_hp: number | null; hero_options_json: string | null; hand_json: string | null; judgement_json: string | null; equipment_json: string | null; alive: number; is_test_player: number; connected_at: number };
+type PlayerRow = { id: string; room_id: string; name: string; token_hash: string; seat: number; role: string | null; ready: number; hero: string | null; hp: number | null; max_hp: number | null; hero_options_json: string | null; hand_json: string | null; judgement_json: string | null; equipment_json: string | null; alive: number; is_test_player: number; controller_type: "human" | "bot" | "test"; controller_request_id: string | null; connected_at: number };
 type CausalCreation<T> = { value: T; createdEnvelope: CausalEnvelope | null };
 
 const ROLE_SETS: Record<number, string[]> = { 4: ["Lord", "Loyalist", "Rebel", "Renegade"], 5: ["Lord", "Loyalist", "Rebel", "Rebel", "Renegade"], 6: ["Lord", "Loyalist", "Rebel", "Rebel", "Rebel", "Renegade"], 7: ["Lord", "Loyalist", "Loyalist", "Rebel", "Rebel", "Rebel", "Renegade"], 8: ["Lord", "Loyalist", "Loyalist", "Rebel", "Rebel", "Rebel", "Rebel", "Renegade"] };
 const LORD_GENERAL_IDS = new Set(["cao-cao", "liu-bei", "sun-quan"]);
+// The deterministic Staging bot demo offers only this bounded, runtime-covered
+// non-Lord pool. Huang Yueying and Lu Xun are admitted after focused Queue
+// coverage for their canonical skills, target legality and private continuations.
+// Normal Standard rooms keep the full random pool.
+const BOT_DEMO_SAFE_GENERAL_IDS = new Set([
+  "xiahou-dun", "guo-jia", "guan-yu", "zhang-fei", "zhao-yun", "ma-chao",
+  "gan-ning", "huang-gai", "sun-shangxiang", "hua-tuo", "lü-bu", "huaxiong",
+  "gongsun-zan", "pan-feng", "huang-yueying", "lu-xun",
+]);
 
-const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
+const json = (data: unknown, status = 200, extraHeaders: Record<string, string> = {}) => Response.json(data, { status, headers: { "Cache-Control": "no-store", ...extraHeaders } });
+
+// Compact Bot dispatch is an in-process capability, not a request marker.  The
+// driver brackets each trusted dispatch with these reference-counted guards so
+// every nested canonical branch can call roomState without constructing a
+// viewer projection.  The key is only a room code; public requests cannot add
+// an entry because these functions are never called from the HTTP body/header
+// path.
+const compactProjectionGuards = new Map<string, Map<string, { count: number; context: BotExecutionContext }>>();
+const localHeroFinalizationInterrupts = new Set<string>();
+type LocalHeroFinalizationBoundary = {
+  mode: "takeover" | "close" | "race";
+  run?: (principal: BotActionPrincipal) => Promise<void>;
+};
+const localHeroFinalizationBoundaries = new Map<string, LocalHeroFinalizationBoundary>();
+
+/** Local-only fault injection for the exact last-Hero / initial-deal boundary. */
+export function armLocalHeroFinalizationInterrupt(roomId: string) {
+  if ((env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES !== "1"
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(roomId)) return false;
+  localHeroFinalizationInterrupts.add(roomId.toLowerCase());
+  return true;
+}
+
+function consumeLocalHeroFinalizationInterrupt(roomId: string) {
+  const normalized = roomId.toLowerCase();
+  if (!localHeroFinalizationInterrupts.has(normalized)) return false;
+  localHeroFinalizationInterrupts.delete(normalized);
+  return true;
+}
+
+/** Local-only exact D85 boundary for lease takeover, authorized close and initialization races. */
+export function armLocalHeroFinalizationBoundary(
+  roomId: string,
+  mode: "takeover" | "close" | "race",
+  run?: (principal: BotActionPrincipal) => Promise<void>,
+) {
+  if ((env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES !== "1"
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(roomId)
+    || mode === "close" && !run) return false;
+  localHeroFinalizationBoundaries.set(roomId.toLowerCase(), { mode, ...(run ? { run } : {}) });
+  return true;
+}
+
+async function consumeLocalHeroFinalizationBoundary(roomId: string, players: PlayerRow[], principal?: BotActionPrincipal) {
+  if ((env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES !== "1") return;
+  const key = roomId.toLowerCase();
+  const boundary = localHeroFinalizationBoundaries.get(key);
+  if (!boundary) return;
+  localHeroFinalizationBoundaries.delete(key);
+  if (!principal || !principal.runtimeFence) throw new Error("local_initial_deal_boundary_requires_bot_runtime_fence");
+  if (boundary.mode === "race") {
+    await Promise.all([
+      beginMatch(roomId, players, principal),
+      beginMatch(roomId, players, principal),
+    ]);
+    return;
+  }
+  await boundary.run?.(principal);
+}
+
+export function beginBotCompactProjection(code: string, projectionToken: string, context: BotExecutionContext) {
+  const tokens = compactProjectionGuards.get(code) ?? new Map<string, { count: number; context: BotExecutionContext }>();
+  const current = tokens.get(projectionToken);
+  tokens.set(projectionToken, { count: (current?.count ?? 0) + 1, context });
+  compactProjectionGuards.set(code, tokens);
+}
+export function endBotCompactProjection(code: string, projectionToken: string) {
+  const tokens = compactProjectionGuards.get(code);
+  const current = tokens?.get(projectionToken);
+  if (!tokens || !current || current.count <= 1) tokens?.delete(projectionToken);
+  else tokens.set(projectionToken, { ...current, count: current.count - 1 });
+  if (tokens && tokens.size === 0) compactProjectionGuards.delete(code);
+}
+function compactProjectionContext(code: string, token?: string): BotExecutionContext | null {
+  return token ? compactProjectionGuards.get(code)?.get(token)?.context ?? null : null;
+}
+
+function botEventIdFromCanonicalLog(log: readonly string[]) {
+  for (let index = log.length - 1; index >= 0; index -= 1) {
+    const entry = log[index];
+    const marker = entry.startsWith("@event:") ? "@event:" : entry.startsWith("@card:") ? "@card:"
+      : entry.startsWith("@cards:") ? "@cards:" : entry.startsWith("@history:") ? "@history:" : null;
+    if (!marker) continue;
+    try {
+      const id = (JSON.parse(entry.slice(marker.length)) as { id?: unknown }).id;
+      if (typeof id === "string" && id.length > 0) return id;
+    } catch { /* Canonical proof remains absent when the event is malformed. */ }
+  }
+  return null;
+}
+
+function recordCanonicalBotCommit(context: BotExecutionContext | null | undefined, roomId: string,
+  commitKind: BotCommitKind, reference: { kind: "event" | "checkpoint" | "submission" | "row"; id: string } | null) {
+  if (!context || !reference) return;
+  // Some legacy canonical writers do not emit a public event for an otherwise
+  // successful CAS. Their affected room row is still the durable proof; never
+  // fabricate an event ID or silently turn that successful write into an
+  // ambiguous completion.
+  const durableReference = reference.id ? reference : { kind: "row" as const, id: roomId };
+  recordBotCommit(context, {
+    source: "canonical_executor",
+    roomId,
+    decisionId: context.correlation.decisionId,
+    actorId: context.correlation.actorId,
+    actionRevision: context.correlation.actionRevision,
+    commitKind,
+    reference: durableReference,
+  });
+}
 const publicRoleName = (role: string | null | undefined) => role === "Renegade" ? "Spy" : role ?? null;
 const HARVEST_CHOICE_HOLD_MS = 1400;
 const HARVEST_CHOICE_DURATION_MS = 60_000;
@@ -76,6 +269,39 @@ const HUMAN_RESPONSE_TIMEOUT_MS = 60_000;
 const NEGATION_WINDOW_MS = 8_000;
 const NEGATION_SETTLEMENT_LEASE_MS = 30_000;
 const ROOM_IDLE_TIMEOUT_MS = 5 * 60_000;
+const MAX_BOT_SEATS_PER_ROOM = 3;
+const MAX_TEST_BOT_SEATS_PER_ROOM = 4;
+const MAX_BOT_DEMO_ACTIVE_ROOMS = 8;
+const MAX_BOT_ADDS_PER_HOUR = 12;
+const botDemoEnabled = () => (env as typeof env & { BOT_DEMO_ENABLED?: string }).BOT_DEMO_ENABLED === "true";
+function heroProgressDiagnostics(roomId: string): BotSchedulerDiagnosticContext | undefined {
+  const runtimeEnv = env as typeof env & { BOT_DIAGNOSTICS_ENABLED?: string; CF_VERSION_METADATA?: { id?: string } };
+  if (!botDemoEnabled() || runtimeEnv.BOT_DIAGNOSTICS_ENABLED !== "true") return undefined;
+  return {
+    enabled: true,
+    privateStagingEnabled: false,
+    scriptVersion: runtimeEnv.CF_VERSION_METADATA?.id ?? "unavailable",
+    wakeSource: "postwrite",
+    roomId,
+    runtimeTimingEventsLogged: 0,
+    runtimeTimingKeys: new Set<string>(),
+    sink: (line, level) => console[level](line),
+  };
+}
+const testModeEnabled = () => (env as typeof env & { BOT_TEST_MODE_ENABLED?: string }).BOT_TEST_MODE_ENABLED === "true"
+  || (env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES === "1";
+const botDemoHourlyAddLimitDisabled = () => (env as typeof env & { BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT?: string }).BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT === "true";
+function localTestDeckRandom() {
+  const testEnv = env as typeof env & { WTK_TEST_CAPABILITIES?: string; BOT_TEST_DECK_SEED?: string };
+  const seedText = testEnv.WTK_TEST_CAPABILITIES === "1" ? testEnv.BOT_TEST_DECK_SEED : undefined;
+  if (!seedText || !/^[A-Za-z0-9_-]{1,64}$/.test(seedText)) return Math.random;
+  let state = 2_166_136_261;
+  for (const character of seedText) state = Math.imul(state ^ character.charCodeAt(0), 16_777_619) >>> 0;
+  return () => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return state / 4_294_967_296;
+  };
+}
 // Human decisions do not begin their clock until the client has finished the
 // public presentation and explicitly arms it.
 const nextResponseDeadline = (_actor?: PlayerRow | null, startHumanClock = false) => startHumanClock ? Date.now() + HUMAN_RESPONSE_TIMEOUT_MS : 0;
@@ -95,7 +321,7 @@ type CausalRoomState = {
   deck?: Card[];
   discard?: Card[];
 };
-function causalRoomStateWrite(roomId: string, state: CausalRoomState, expectedPendingJson?: string | null) {
+function causalRoomStateWrite(roomId: string, state: CausalRoomState, expectedPendingJson?: string | null, expectedPhase?: string | null) {
   const columns = ["phase = ?", "pending_json = ?", "log_json = ?", "causal_envelope_json = ?"];
   const values: unknown[] = [state.phase, state.pending ? serializePending(state.pending) : null, JSON.stringify(state.log), state.causalEnvelope ? JSON.stringify(state.causalEnvelope) : null];
   if (state.deck) { columns.push("deck_json = ?"); values.push(JSON.stringify(state.deck)); }
@@ -103,6 +329,7 @@ function causalRoomStateWrite(roomId: string, state: CausalRoomState, expectedPe
   let where = "id = ?";
   values.push(roomId);
   if (expectedPendingJson !== undefined) { where += " AND pending_json = ?"; values.push(expectedPendingJson); }
+  if (expectedPhase !== undefined) { where += " AND phase = ?"; values.push(expectedPhase); }
   return db().prepare(`UPDATE rooms SET ${columns.join(", ")} WHERE ${where}`).bind(...values);
 }
 function causalEnvelopeAtStage(room: RoomRow, causal: CausalContext | undefined, stage: CausalEnvelope["checkpoint"]["stage"], current: { currentSourceId?: string | null; currentEffect?: string; currentTargetIds?: string[]; resolvingPlayerId?: string | null }) {
@@ -114,22 +341,27 @@ function causalEnvelopeAtStage(room: RoomRow, causal: CausalContext | undefined,
 }
 
 async function recordAuditAction(room: RoomRow, actor: PlayerRow | null, actorName: string, action: string) {
-  const scope = await env.DB.prepare("SELECT room_id FROM audit_scope WHERE id = 1").first<{ room_id: string }>();
+  const scope = await db().prepare("SELECT room_id FROM audit_scope WHERE id = 1").first<{ room_id: string }>();
   if (scope?.room_id !== room.id) return;
   const storedPending = parse<Pending | null>(room.pending_json, null);
   const pending = storedPending;
   const actingPlayer = room.phase === "response" || room.phase === "dying"
     ? actionPlayerIdForPending(room, pending, [])
-    : (await env.DB.prepare("SELECT id FROM players WHERE room_id = ? AND seat = ?").bind(room.id, room.turn_seat).first<{ id: string }>())?.id ?? null;
-  await env.DB.prepare("INSERT INTO game_audit (room_id,event_type,actor_id,actor_name,action,phase_before,turn_seat_before,acting_player_before,detail_json,created_at) VALUES (?, 'action_submitted', ?, ?, ?, ?, ?, ?, ?, ?)")
+    : (await db().prepare("SELECT id FROM players WHERE room_id = ? AND seat = ?").bind(room.id, room.turn_seat).first<{ id: string }>())?.id ?? null;
+  await db().prepare("INSERT INTO game_audit (room_id,event_type,actor_id,actor_name,action,phase_before,turn_seat_before,acting_player_before,detail_json,created_at) VALUES (?, 'action_submitted', ?, ?, ?, ?, ?, ?, ?, ?)")
     .bind(room.id, actor?.id ?? null, (actor?.name ?? actorName) || null, action, room.phase, room.turn_seat, actingPlayer, JSON.stringify({ submitted: true }), Date.now()).run();
 }
 
 async function expireInactiveRoom(room: RoomRow) {
-  if (room.status !== "playing" || room.phase === "resolving" || Date.now() - (room.last_activity_at ?? room.created_at) < ROOM_IDLE_TIMEOUT_MS) return false;
-  const log = addHistory(parse<string[]>(room.log_json, []), "This game closes after five minutes with no game events.");
-  const closed = await env.DB.prepare("UPDATE rooms SET status = 'finished', phase = 'finished', pending_json = NULL, log_json = ? WHERE id = ? AND status = 'playing' AND last_activity_at <= ? AND phase IS ? AND (phase IS NULL OR phase <> 'resolving') AND pending_json IS ? AND log_json IS ?")
-    .bind(JSON.stringify(log), room.id, Date.now() - ROOM_IDLE_TIMEOUT_MS, room.phase, room.pending_json, room.log_json).run();
+  const lastActivityAt = room.last_activity_at && room.last_activity_at > 0 ? room.last_activity_at : room.created_at;
+  if (!["lobby", "playing"].includes(room.status) || room.phase === "resolving"
+    || Date.now() - lastActivityAt < ROOM_IDLE_TIMEOUT_MS) return false;
+  const message = room.status === "lobby"
+    ? "This room closes after five minutes with no activity."
+    : "This game closes after five minutes with no game events.";
+  const log = addHistory(parse<string[]>(room.log_json, []), message);
+  const closed = await db().prepare("UPDATE rooms SET status = 'finished', phase = 'finished', pending_json = NULL, log_json = ? WHERE id = ? AND status = ? AND COALESCE(NULLIF(last_activity_at, 0), created_at) <= ? AND phase IS ? AND (phase IS NULL OR phase <> 'resolving') AND pending_json IS ? AND log_json IS ?")
+    .bind(JSON.stringify(log), room.id, room.status, Date.now() - ROOM_IDLE_TIMEOUT_MS, room.phase, room.pending_json, room.log_json).run();
   return (closed.meta.changes ?? 0) > 0;
 }
 
@@ -152,6 +384,57 @@ function parseDiscardTurnHandoff(value: string | null): DiscardTurnHandoffPendin
     return pending as DiscardTurnHandoffPending;
   } catch { return null; }
 }
+function parseTurnEndCheckpoint(value: string | null): TurnEndCheckpoint | null {
+  const pending = parse<TurnEndCheckpoint | null>(value, null);
+  return pending?.kind === "turn_end_checkpoint" && pending.version === 1 && typeof pending.id === "string"
+    && pending.continuation?.kind === "turn_end_event" && pending.continuation.stage === "activation"
+    && typeof pending.continuation.endingPlayerId === "string" && Number.isSafeInteger(pending.continuation.endingSeat)
+    && (pending.lostHand === undefined || Array.isArray(pending.lostHand)) ? pending : null;
+}
+
+function parseBotActionCheckpoint(value: string | null): BotActionCheckpoint | null {
+  const pending = parse<Record<string, unknown> | null>(value, null);
+  const fields = record(pending?.fields);
+  return pending?.kind === "bot_action_checkpoint" && pending.version === 1 && typeof pending.id === "string" && pending.id.length > 0
+    && pending.action === "draw" && typeof pending.actorId === "string" && pending.actorId.length > 0
+    && Number.isSafeInteger(pending.actorSeat) && typeof pending.actionRevision === "string" && pending.actionRevision.length > 0
+    && typeof pending.resumePhase === "string" && pending.resumePhase.startsWith("draw") && Boolean(fields)
+    ? { ...pending, fields: fields as Record<string, unknown> } as BotActionCheckpoint
+    : null;
+}
+
+function parseRecoveryCheckpoint(value: string | null): RecoveryCheckpoint | null {
+  const checkpoint = parse<Record<string, unknown> | null>(value, null);
+  const records = checkpoint?.records;
+  const resume = record(checkpoint?.resume);
+  return checkpoint?.kind === "recovery_checkpoint" && checkpoint.version === 1
+    && typeof checkpoint.id === "string" && checkpoint.id.length > 0
+    && (checkpoint.effect === "oath" || checkpoint.effect === "peach") && Array.isArray(records)
+    && resume?.kind === "phase" && typeof resume.phase === "string"
+    ? checkpoint as unknown as RecoveryCheckpoint : null;
+}
+
+function parseDefeatHandoffCheckpoint(value: string | null): DefeatHandoffCheckpoint | null {
+  const checkpoint = parse<Record<string, unknown> | null>(value, null);
+  return checkpoint?.kind === "defeat_handoff" && checkpoint.version === 1
+    && typeof checkpoint.id === "string" && checkpoint.id.length > 0
+    && typeof checkpoint.targetId === "string" && checkpoint.targetId.length > 0
+    && typeof checkpoint.resumePlayerId === "string" && checkpoint.resumePlayerId.length > 0
+    && Number.isSafeInteger(checkpoint.expectedTurnSeat)
+    && Number.isSafeInteger(checkpoint.expectedTurnEpoch)
+    && typeof checkpoint.expectedPhase === "string" && checkpoint.expectedPhase.length > 0
+    && typeof checkpoint.expectedPendingJson === "string" && checkpoint.expectedPendingJson.length > 0
+    && Number.isSafeInteger(checkpoint.nextTurnSeat)
+    ? checkpoint as unknown as DefeatHandoffCheckpoint : null;
+}
+
+function resumableBotActionCheckpoint(room: RoomRow, checkpoint: BotActionCheckpoint | null, players: PlayerRow[]) {
+  if (!checkpoint || room.status !== "playing" || room.phase !== "resolving" || room.turn_seat !== checkpoint.actorSeat) return null;
+  const actor = players.find((player) => player.id === checkpoint.actorId && player.seat === checkpoint.actorSeat
+    && player.controller_type === "bot" && player.is_test_player === 0 && player.alive);
+  return actor ? checkpoint : null;
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
@@ -171,7 +454,7 @@ function currentHeroOptions(value: string | null): Hero[] {
 }
 
 function generalSelectionOrder(players: PlayerRow[]) {
-  return [...players].sort((left, right) => {
+  return players.filter((player) => player.seat >= 0).sort((left, right) => {
     if (left.role === "Lord" && right.role !== "Lord") return -1;
     if (left.role !== "Lord" && right.role === "Lord") return 1;
     return left.seat - right.seat;
@@ -182,11 +465,29 @@ function nextGeneralSelector(players: PlayerRow[]) {
   return generalSelectionOrder(players).find((player) => !player.hero) ?? null;
 }
 
+function isTestControllerPlayer(player: PlayerRow | null | undefined) {
+  return Boolean(player && player.seat < 0 && player.controller_type === "test" && player.is_test_player === 1);
+}
+
+function seatedPlayers(players: PlayerRow[]) {
+  return players.filter((player) => player.seat >= 0);
+}
+
+function allBotTestRoom(room: RoomRow, players: PlayerRow[]) {
+  if (!room.test_room) return false;
+  const controller = players.find((player) => player.id === room.host_player_id);
+  const participants = seatedPlayers(players);
+  return isTestControllerPlayer(controller)
+    && participants.length <= MAX_TEST_BOT_SEATS_PER_ROOM
+    && participants.every((player) => player.controller_type === "bot" && player.is_test_player === 0);
+}
+
 function hostControlledTestRoster(room: RoomRow, players: PlayerRow[], hostTokenHash: string) {
-  return players.length >= 4
-    && players.length <= room.max_players
-    && players.some((player) => player.id === room.host_player_id && player.token_hash === hostTokenHash)
-    && players.every((player) => player.id === room.host_player_id
+  const participants = seatedPlayers(players);
+  return participants.length >= 4
+    && participants.length <= room.max_players
+    && players.some((player) => player.id === room.host_player_id && player.seat >= 0 && player.token_hash === hostTokenHash)
+    && participants.every((player) => player.id === room.host_player_id
       ? player.token_hash === hostTokenHash
       : player.is_test_player === 1 && player.token_hash === hostTokenHash);
 }
@@ -197,8 +498,18 @@ function testPresetFromRoom(room: RoomRow, seats: ReadonlySet<number>) {
   return validateStoredTestHandPreset(stored, seats);
 }
 
-async function beginStandardHeroSelection(roomId: string, players: PlayerRow[], testRoom = false) {
-  const roles = shuffle([...(ROLE_SETS[players.length] ?? [])]);
+function storedHostedSmokeMarker(room: RoomRow) {
+  const value = parse<unknown>(room.test_hand_preset_json, null);
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>).serverSmokeFixture ?? null : null;
+}
+
+async function beginStandardHeroSelection(roomId: string, roomCode: string, players: PlayerRow[], testRoom = false, hostedSmoke = false): Promise<boolean | "active_room_limit"> {
+  if (hostedSmoke && (!testRoom || players.length !== 4
+    || players.some((player) => player.controller_type !== "bot" || player.is_test_player !== 0 || player.seat < 0))) {
+    throw new Error("The hosted smoke Hero fixture requires four genuine Bot seats in Test Mode.");
+  }
+  const roles = hostedSmoke ? [...HOSTED_BOT_SMOKE_ROLES] : shuffle([...(ROLE_SETS[players.length] ?? [])]);
   const rulers = IMPLEMENTED_STANDARD_HEROES.filter((hero) => LORD_GENERAL_IDS.has(hero.id));
   const shuffledGenerals = shuffle(IMPLEMENTED_STANDARD_HEROES.filter((hero) => !LORD_GENERAL_IDS.has(hero.id)));
   const rolesByPlayerId = new Map(players.map((player, index) => [player.id, roles[index]]));
@@ -208,15 +519,59 @@ async function beginStandardHeroSelection(roomId: string, players: PlayerRow[], 
     if (leftRole !== "Lord" && rightRole === "Lord") return 1;
     return left.seat - right.seat;
   });
+  const botDemoScenario = botDemoEnabled() && players.some((player) => player.controller_type === "bot" && player.is_test_player === 0);
+  const botDemoSafeGenerals = botDemoScenario
+    ? shuffle(IMPLEMENTED_STANDARD_HEROES.filter((hero) => BOT_DEMO_SAFE_GENERAL_IDS.has(hero.id)))
+    : [];
+  const botDemoOptionsByPlayerId = new Map<string, HeroDefinition[]>();
+  const botDemoReservedGeneralIds = new Set<string>();
+  if (botDemoScenario) {
+    let botDemoGeneralCursor = 0;
+    for (const player of selectionOrder) {
+      if (player.controller_type !== "bot" || player.is_test_player !== 0) continue;
+      const count = rolesByPlayerId.get(player.id) === "Lord" ? 2 : 3;
+      const options = botDemoSafeGenerals.slice(botDemoGeneralCursor, botDemoGeneralCursor + count);
+      if (options.length !== count) throw new Error("The Staging bot demo has too few safe Standard General choices.");
+      botDemoGeneralCursor += count;
+      botDemoOptionsByPlayerId.set(player.id, options);
+      for (const option of options) botDemoReservedGeneralIds.add(option.id);
+    }
+  }
+  const botDemoHumanGenerals = shuffledGenerals.filter((hero) => !botDemoReservedGeneralIds.has(hero.id));
   let generalCursor = 0;
   let remainingNonLordPlayers = selectionOrder.filter((player) => rolesByPlayerId.get(player.id) !== "Lord").length;
+  let botDemoHumanGeneralCursor = 0;
+  let remainingBotDemoHumanNonLordPlayers = selectionOrder.filter((player) => rolesByPlayerId.get(player.id) !== "Lord"
+    && (!botDemoScenario || player.controller_type !== "bot" || player.is_test_player !== 0)).length;
   const optionsByPlayerId = new Map<string, HeroDefinition[]>();
   for (const player of selectionOrder) {
     if (testRoom) {
-      optionsByPlayerId.set(player.id, [...IMPLEMENTED_STANDARD_HEROES]);
+      if (hostedSmoke) {
+        const firstHero = IMPLEMENTED_STANDARD_HEROES.find((hero) => hero.id === HOSTED_BOT_SMOKE_FIRST_HEROES[player.seat]);
+        if (!firstHero) throw new Error("The hosted smoke first-choice Hero is not implemented in Standard.");
+        optionsByPlayerId.set(player.id, [firstHero, ...IMPLEMENTED_STANDARD_HEROES.filter((hero) => hero.id !== firstHero.id)]);
+      } else optionsByPlayerId.set(player.id, [...IMPLEMENTED_STANDARD_HEROES]);
       continue;
     }
     const role = rolesByPlayerId.get(player.id);
+    if (botDemoScenario) {
+      if (player.controller_type === "bot" && player.is_test_player === 0) {
+        const safeOptions = botDemoOptionsByPlayerId.get(player.id) ?? [];
+        optionsByPlayerId.set(player.id, role === "Lord" ? [...rulers, ...safeOptions] : safeOptions);
+      } else if (role === "Lord") {
+        const nonLordOptions = botDemoHumanGenerals.slice(botDemoHumanGeneralCursor, botDemoHumanGeneralCursor + 2);
+        if (nonLordOptions.length !== 2) throw new Error("The Staging bot demo has too few Standard General choices for the human Lord.");
+        botDemoHumanGeneralCursor += 2;
+        optionsByPlayerId.set(player.id, [...rulers, ...nonLordOptions]);
+      } else {
+        const available = botDemoHumanGenerals.length - botDemoHumanGeneralCursor;
+        const optionCount = Math.min(3, Math.max(1, available - Math.max(0, remainingBotDemoHumanNonLordPlayers - 1)));
+        optionsByPlayerId.set(player.id, botDemoHumanGenerals.slice(botDemoHumanGeneralCursor, botDemoHumanGeneralCursor + optionCount));
+        botDemoHumanGeneralCursor += optionCount;
+        remainingBotDemoHumanNonLordPlayers -= 1;
+      }
+      continue;
+    }
     if (role === "Lord") {
       optionsByPlayerId.set(player.id, [...rulers, ...shuffledGenerals.slice(generalCursor, generalCursor + 2)]);
       generalCursor += 2;
@@ -230,15 +585,58 @@ async function beginStandardHeroSelection(roomId: string, players: PlayerRow[], 
   }
   const assigned = players.map((player, index) => ({ player, role: roles[index], options: optionsByPlayerId.get(player.id) ?? [] }));
   const claim = `hero-selection:${crypto.randomUUID()}`;
+  const botDemoRoom = botDemoEnabled() && players.some((player) => player.controller_type === "bot" && player.is_test_player === 0);
+  const activeRoomCutoff = Date.now() - ROOM_IDLE_TIMEOUT_MS;
+  const activeBotRoomGuard = botDemoRoom
+    ? `AND (
+        SELECT COUNT(*) FROM rooms AS active_room
+        WHERE active_room.status IN ('heroes', 'playing') AND active_room.test_room = 0
+          AND (active_room.status = 'heroes' OR active_room.phase = 'resolving'
+            OR COALESCE(active_room.last_activity_at, active_room.created_at) > ?)
+          AND EXISTS (SELECT 1 FROM players AS active_bot WHERE active_bot.room_id = active_room.id
+            AND active_bot.controller_type = 'bot' AND active_bot.is_test_player = 0)
+      ) < ?`
+    : "";
+  const startBindings: Array<string | number> = hostedSmoke
+    ? [claim, JSON.stringify({ id: "custom", handsBySeat: HOSTED_BOT_SMOKE_HANDS, serverSmokeFixture: HOSTED_BOT_SMOKE_MARKER }), roomId, players.length, MAX_AVAILABLE_CLASSIC_PLAYERS]
+    : [claim, roomId, players.length, MAX_AVAILABLE_CLASSIC_PLAYERS];
+  if (botDemoRoom) startBindings.push(activeRoomCutoff, MAX_BOT_DEMO_ACTIVE_ROOMS);
+  const startRoom = db().prepare(`UPDATE rooms SET status = 'heroes', turn_seat = NULL, phase = ?, pending_json = NULL
+      ${hostedSmoke ? ", test_hand_preset_json = ?" : ""}
+      WHERE id = ? AND status = 'lobby'
+        AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id AND seat >= 0) = ?
+        AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id) <= MIN(rooms.max_players, ?)
+        ${activeBotRoomGuard}`)
+    .bind(...startBindings);
+  const selectionStartAt = Date.now();
   const result = await db().batch([
-    db().prepare("UPDATE rooms SET status = 'heroes', turn_seat = NULL, phase = ?, pending_json = NULL WHERE id = ? AND status = 'lobby' AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id) = ? AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id) <= MIN(max_players, ?)").bind(claim, roomId, players.length, MAX_AVAILABLE_CLASSIC_PLAYERS),
+    startRoom,
     ...assigned.map(({ player, role, options }) => db().prepare("UPDATE players SET role = ?, hero = NULL, hp = NULL, max_hp = NULL, hero_options_json = ? WHERE id = ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'heroes' AND phase = ?)").bind(role, JSON.stringify(options), player.id, roomId, claim)),
     db().prepare("UPDATE rooms SET phase = NULL WHERE id = ? AND status = 'heroes' AND phase = ?").bind(roomId, claim),
   ]);
-  return (result[0]?.meta.changes ?? 0) > 0;
+  if ((result[0]?.meta.changes ?? 0) > 0) {
+    if (botDemoRoom) emitBotDiagnostic(heroProgressDiagnostics(roomId), {
+      event: "bot_runtime_timing", roomCode, decisionId: crypto.randomUUID(), stage: "hero_selection_started",
+      elapsedMs: Date.now() - selectionStartAt, atMs: Date.now(), heroSelection: true,
+    });
+    return true;
+  }
+  if (botDemoRoom) {
+    const liveRoom = await db().prepare("SELECT status FROM rooms WHERE id = ?").bind(roomId).first<{ status: string }>();
+    const activeRooms = await db().prepare(`SELECT COUNT(*) AS count FROM rooms AS active_room
+      WHERE active_room.status IN ('heroes', 'playing') AND active_room.test_room = 0
+        AND (active_room.status = 'heroes' OR active_room.phase = 'resolving'
+          OR COALESCE(active_room.last_activity_at, active_room.created_at) > ?)
+        AND EXISTS (SELECT 1 FROM players AS active_bot WHERE active_bot.room_id = active_room.id
+          AND active_bot.controller_type = 'bot' AND active_bot.is_test_player = 0)`)
+      .bind(activeRoomCutoff).first<{ count: number }>();
+    if (liveRoom?.status === "lobby" && (activeRooms?.count ?? 0) >= MAX_BOT_DEMO_ACTIVE_ROOMS) return "active_room_limit";
+  }
+  return false;
 }
 function parsePersistedPending(value: string | null): Pending | null {
-  try { return value ? JSON.parse(value) as Pending : null; } catch { return null; }
+  const pending = parse<Pending | TurnEndCheckpoint | BotActionCheckpoint | RecoveryCheckpoint | DefeatHandoffCheckpoint | null>(value, null);
+  return pending?.kind === "turn_end_checkpoint" || pending?.kind === "bot_action_checkpoint" || pending?.kind === "recovery_checkpoint" || pending?.kind === "defeat_handoff" ? null : pending;
 }
 function actionPlayerIdForPending(room: RoomRow, pending: Pending | null, players: PlayerRow[]) {
   if (room.status !== "playing") return null;
@@ -495,6 +893,52 @@ function responseContext(player?: PlayerRow | null, players: PlayerRow[] = [], t
     : [];
   return { hand: parse<Card[]>(player?.hand_json ?? null, []), equipment: equipmentCards(player), hero: player?.hero, role: player?.role, playerId: player?.id, turnPlayerId: players.find((candidate) => candidate.seat === turnSeat)?.id, delegates };
 }
+function botDiagnosticCard(card: Card): BotDecisionCard {
+  let canonicalName = String(card?.kind ?? "Unknown");
+  try { canonicalName = cardDefinition(card.kind).name; } catch { /* The bounded diagnostic emitter records incomplete malformed card data. */ }
+  return { cardId: String(card?.id ?? ""), canonicalKind: String(card?.kind ?? ""), canonicalName, suit: String(card?.suit ?? ""), rank: String(card?.rank ?? "") };
+}
+function pendingKindForDiagnostic(pending: Pending | null) { return pending?.kind ?? null; }
+function seatForDiagnostic(players: PlayerRow[], playerId: string | null | undefined) {
+  return players.find((player) => player.id === playerId)?.seat ?? null;
+}
+function responseForBotDiagnostics(pending: Pending | null, actor: PlayerRow, players: PlayerRow[], turnSeat: number | null) {
+  if (pending?.kind === "response") {
+    const continuation = pending.continuation;
+    const attack = continuation.kind === "attack" ? continuation : null;
+    return {
+      decision: responseDecisionFor(pending, responseContext(actor, players, turnSeat)),
+      context: {
+        continuationKind: continuation.kind,
+        requirement: pending.requirement.kind,
+        requiredCount: pending.requirement.kind === "dodge" ? pending.requirement.count ?? attack?.requiredDodgeCount ?? 1 : pending.requirement.count ?? 1,
+        attackOrigin: attack?.origin ?? null,
+        sourceSeat: seatForDiagnostic(players, attack?.sourceId ?? ("sourceId" in continuation ? continuation.sourceId : null)),
+        targetSeat: seatForDiagnostic(players, attack?.targetId ?? ("targetId" in continuation ? continuation.targetId : null)),
+        attackCardKind: null,
+        attackCardSuit: attack?.physicalSuit ?? null,
+        attackCardRank: null,
+      },
+    };
+  }
+  if (pending?.kind === "dying") {
+    return {
+      decision: responseDecisionFor(pending, responseContext(actor, players, turnSeat)),
+      context: {
+        continuationKind: "dying",
+        requirement: "peach",
+        requiredCount: 1,
+        attackOrigin: pending.origin ?? null,
+        sourceSeat: seatForDiagnostic(players, pending.sourceId),
+        targetSeat: seatForDiagnostic(players, pending.targetId),
+        attackCardKind: null,
+        attackCardSuit: null,
+        attackCardRank: null,
+      },
+    };
+  }
+  return { decision: null, context: undefined };
+}
 function heroDisplayName(player?: PlayerRow | null) { return player ? STANDARD_HEROES.find((hero) => hero.id === player.hero)?.name ?? player.name : "The requester"; }
 function delegatedResponseReason(response: ResponsePending, viewer: PlayerRow | undefined, players: PlayerRow[]) {
   const delegation = response.delegation;
@@ -547,12 +991,16 @@ async function actionRevisionFor(room: RoomRow, players: PlayerRow[], projectedA
       ? JSON.stringify({ kind: discardTurnHandoff.kind, version: discardTurnHandoff.version, eventId: discardTurnHandoff.eventId,
         actorId: discardTurnHandoff.actorId, cardCount: discardTurnHandoff.cardCount, nextTurnSeat: discardTurnHandoff.nextTurnSeat })
     : room.pending_json ?? "";
-  const [pendingRevision, skillStateRevision, handRevision] = await Promise.all([
+  const [pendingRevision, skillStateRevision, handRevision, heroRosterRevision] = await Promise.all([
     hash(pendingRevisionInput),
     hash(room.skill_state_json ?? ""),
     hash(players.map((player) => `${player.id}:${player.hand_json ?? "[]"}`).join("|")),
+    room.status === "heroes"
+      ? hash(seatedPlayers(players).map((player) => `${player.id}:${player.hero ?? ""}`).join("|"))
+      : Promise.resolve(null),
   ]);
-  return [room.status, room.phase ?? "", room.turn_epoch ?? 0, projectedActionPlayerId ?? "", pendingRevision, skillStateRevision, handRevision].join("|");
+  return [room.status, room.phase ?? "", room.turn_epoch ?? 0, projectedActionPlayerId ?? "", pendingRevision,
+    skillStateRevision, handRevision, ...(heroRosterRevision ? [heroRosterRevision] : [])].join("|");
 }
 function attackRangeFor(player?: PlayerRow | null) { const weapon = weaponCard(player); return weapon ? cardDefinition(weapon.kind).attackRange ?? 1 : 1; }
 function attackDistance(players: PlayerRow[], sourceId: string, targetId: string) {
@@ -636,6 +1084,9 @@ function playTargetFailureFor(rejection: PlayTargetRejection, kind: Card["kind"]
 }
 function hasSerpentSpear(player?: PlayerRow | null) { return equipmentZone(player).weapon?.kind === "SerpentSpear"; }
 function hasSkyPiercingHalberd(player?: PlayerRow | null) { return equipmentZone(player).weapon?.kind === "SkyPiercingHalberd"; }
+function physicalAttackTargetLimit(player: PlayerRow, handCount: number): 1 | 3 {
+  return hasSkyPiercingHalberd(player) && handCount === 1 ? 3 : 1;
+}
 function hasBlueSteelSword(player?: PlayerRow | null) { return equipmentZone(player).weapon?.kind === "BlueSteelSword"; }
 function passiveAttackPrevention(target?: PlayerRow | null, attack?: Card | null, source?: PlayerRow | null) {
   return target ? resolvePassiveAttackModifiers({ targetEquipment: equipmentCards(target), sourceEquipment: equipmentCards(source), attack }) : null;
@@ -703,13 +1154,16 @@ function attackTargetedActor(source: PlayerRow, target: PlayerRow, resolvedEffec
   if (options.some((option) => (triggerActorId(option.effectId, context) ?? target.id) === source.id)) return source;
   return options.some((option) => (triggerActorId(option.effectId, context) ?? target.id) === target.id) ? target : null;
 }
+function attackTargetedPending(declaration: AttackDeclaration, actor: PlayerRow, log: string[], eventId: string, resolvedEffectIds: readonly string[] = [], group?: GroupResponsePending): TriggerPending {
+  return withPresentationBarrier<TriggerPending>({ kind: "trigger", event: "attack_targeted", actorId: actor.id, reason: `${actor.name} may resolve an Attack-targeted ability, or skip`, deadline: nextResponseDeadline(actor), causal: declaration.causal, continuation: { kind: "attack_targeted_event", declaration, causal: declaration.causal, ...(group ? { group } : {}), ...(resolvedEffectIds.length ? { resolvedEffectIds: [...resolvedEffectIds] } : {}) } }, log, eventId);
+}
 async function beginAttackTargeted(room: RoomRow, declaration: AttackDeclaration, source: PlayerRow, target: PlayerRow, discard: Card[], log: string[], eventId: string, writes: D1PreparedStatement[] = [], resolvedEffectIds: readonly string[] = [], group?: GroupResponsePending, createdEnvelope: CausalEnvelope | null = null) {
   const players = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [];
   const options = attackTargetedOptions(source, target, resolvedEffectIds, players);
   if (!options.length) return false;
   const actor = attackTargetedActor(source, target, resolvedEffectIds, players);
   if (!actor) return false;
-  const pending: TriggerPending = withPresentationBarrier({ kind: "trigger", event: "attack_targeted", actorId: actor.id, reason: `${actor.name} may resolve an Attack-targeted ability, or skip`, deadline: nextResponseDeadline(actor), causal: declaration.causal, continuation: { kind: "attack_targeted_event", declaration, causal: declaration.causal, ...(group ? { group } : {}), ...(resolvedEffectIds.length ? { resolvedEffectIds: [...resolvedEffectIds] } : {}) } }, log, eventId);
+  const pending = attackTargetedPending(declaration, actor, log, eventId, resolvedEffectIds, group);
   const envelope = exactCausalEnvelope(room, createdEnvelope);
   await db().batch([...writes, causalRoomStateWrite(room.id, { phase: "response", pending, discard, log, causalEnvelope: envelope })]);
   return true;
@@ -724,17 +1178,57 @@ function selectedSerpentSpearCards(player: PlayerRow | null | undefined, hand: C
 }
 function attackUseLimitContext(player?: PlayerRow | null) { return { hero: player?.hero, equipment: equipmentCards(player) }; }
 function phaseAfterAttack(player?: PlayerRow | null) { return playPhaseAfterAttack(attackUseLimitContext(player)); }
-function turnHistoryAttackWrite(room: RoomRow, player: PlayerRow) {
+function attackTurnHistory(room: RoomRow, player: PlayerRow) {
   const state = parse<KingSkillState>(room.skill_state_json, {});
-  const next = room.turn_seat === player.seat ? recordAttackForTurn(state, player.id, player.id) : state;
-  return db().prepare("UPDATE rooms SET skill_state_json = ? WHERE id = ?").bind(JSON.stringify(next), room.id);
+  return JSON.stringify(room.turn_seat === player.seat ? recordAttackForTurn(state, player.id, player.id) : state);
 }
-function latestResolutionId(log: string[]) {
+function turnHistoryAttackWrite(room: RoomRow, player: PlayerRow) {
+  return db().prepare("UPDATE rooms SET skill_state_json = ? WHERE id = ?").bind(attackTurnHistory(room, player), room.id);
+}
+
+async function commitSingleTargetAttack(room: RoomRow, source: PlayerRow, hand: Card[], state: CausalRoomState & { discard: Card[] }, botContext: BotExecutionContext | null = null) {
+  const database = db();
+  const committedLog = JSON.stringify(state.log);
+  let writes: Array<{ meta: { changes?: number } }>;
+  try {
+    writes = await database.batch([
+      database.prepare(`UPDATE rooms SET phase = ?, pending_json = ?, discard_json = ?, log_json = ?,
+          skill_state_json = ?, causal_envelope_json = ?
+        WHERE id = ? AND status = 'playing' AND turn_seat = ? AND phase = 'resolving' AND turn_epoch = ? AND pending_json IS NULL
+          AND log_json IS ? AND skill_state_json IS ? AND causal_envelope_json IS ?
+          AND EXISTS (SELECT 1 FROM players WHERE id = ? AND room_id = rooms.id AND alive = 1
+            AND hand_json IS ? AND equipment_json IS ?)`)
+        .bind(state.phase, state.pending ? serializePending(state.pending) : null, JSON.stringify(state.discard),
+          committedLog, attackTurnHistory(room, source), state.causalEnvelope ? JSON.stringify(state.causalEnvelope) : null,
+          room.id, source.seat, room.turn_epoch, room.log_json, room.skill_state_json, room.causal_envelope_json,
+          source.id, source.hand_json, source.equipment_json),
+      // The new log includes the unique Attack event. This write only runs
+      // when that exact transition is present in the same D1 transaction.
+      database.prepare(`UPDATE players SET hand_json = ? WHERE id = ? AND room_id = ?
+        AND EXISTS (SELECT 1 FROM rooms WHERE id = players.room_id AND log_json = ?)`)
+        .bind(JSON.stringify(hand), source.id, room.id, committedLog),
+    ]);
+  } catch (error) {
+    await releaseTurnActionClaim(room, source);
+    throw error;
+  }
+  const [updatedRoom] = writes;
+  const changed = (updatedRoom.meta.changes ?? 0) > 0;
+  if (!changed) await releaseTurnActionClaim(room, source);
+  if (changed) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(state.log) ?? "" });
+  return changed;
+}
+function latestResolutionId(log: string[], decodedLog?: DecodedPublicLog) {
   for (let index = log.length - 1; index >= 0; index--) {
     const entry = log[index];
     const marker = entry.match(/^@(event|card|cards|history):(.*)$/);
     if (!marker) continue;
-    try { const value = JSON.parse(marker[2]) as { resolutionId?: unknown }; if (typeof value.resolutionId === "string") return value.resolutionId; } catch { /* Ignore legacy entries. */ }
+    try {
+      const decoded = decodedLog?.entries[index];
+      if (decoded?.prefix === `@${marker[1]}:` && decoded.parsed === undefined) continue;
+      const value = (decoded?.prefix === `@${marker[1]}:` ? decoded.parsed : JSON.parse(marker[2])) as { resolutionId?: unknown };
+      if (typeof value.resolutionId === "string") return value.resolutionId;
+    } catch { /* Ignore legacy entries. */ }
   }
   return crypto.randomUUID();
 }
@@ -773,7 +1267,7 @@ function freshDecision<T extends { readyAfterEventId?: string }>(pending: T, log
 }
 
 function presentationMeta(log: string[], meta: PresentationMeta | undefined, defaultImportance: PresentationImportance) {
-  return { ...(meta?.sharedResponseContribution ? { sharedResponseContribution: meta.sharedResponseContribution } : {}), ...(meta?.entourageInvocation ? { entourageInvocation: meta.entourageInvocation } : {}), resolutionId: meta?.resolutionId ?? latestResolutionId(log), importance: meta?.importance ?? defaultImportance, ...(meta?.finalResult ? { finalResult: true } : {}), ...(meta?.playedAs ? { playedAs: meta.playedAs } : {}), ...(meta?.actorId ? { actorId: meta.actorId } : {}), ...(meta?.effectNotice ? { effectNotice: true } : {}), ...(meta?.judgement ? { judgement: true } : {}), ...(meta?.initialDeal ? { initialDeal: true } : {}), ...(meta?.publicFact ? { publicFact: meta.publicFact } : {}), ...(meta?.publicJudgementPresentation ? { publicJudgementPresentation: meta.publicJudgementPresentation } : {}), ...(meta?.publicZoneTransition ? { publicZoneTransition: meta.publicZoneTransition } : {}), ...(meta?.publicZoneTransitions?.length ? { publicZoneTransitions: meta.publicZoneTransitions } : {}), ...(meta?.publicDiscardContext ? { publicDiscardContext: meta.publicDiscardContext } : {}), ...(meta?.negationSettlement ? { negationSettlement: meta.negationSettlement } : {}), ...(meta?.selfTargetAction ? { selfTargetAction: meta.selfTargetAction } : {}), ...(meta?.attackDodgeResponse ? { attackDodgeResponse: meta.attackDodgeResponse } : {}), ...(meta?.duelAttackResponse ? { duelAttackResponse: meta.duelAttackResponse } : {}), ...(meta?.lustDuelAttackResponse ? { lustDuelAttackResponse: meta.lustDuelAttackResponse } : {}), ...(meta?.publicSkillEffect ? { publicSkillEffect: meta.publicSkillEffect } : {}), ...(meta?.publicDiaoChanNotice ? { publicDiaoChanNotice: meta.publicDiaoChanNotice } : {}), ...(meta?.publicDeflectionAction ? { publicDeflectionAction: meta.publicDeflectionAction } : {}), ...(meta?.publicCardEffects?.length ? { publicCardEffects: meta.publicCardEffects } : {}), ...(meta?.publicSkillEffectSettlement ? { publicSkillEffectSettlement: meta.publicSkillEffectSettlement } : {}), ...(meta?.publicDismantleSettlement ? { publicDismantleSettlement: meta.publicDismantleSettlement } : {}), ...(meta?.publicStealSettlement ? { publicStealSettlement: meta.publicStealSettlement } : {}), ...(meta?.publicCardAcquisitionSettlement ? { publicCardAcquisitionSettlement: meta.publicCardAcquisitionSettlement } : {}), ...(meta?.publicAttackHitSettlement ? { publicAttackHitSettlement: meta.publicAttackHitSettlement } : {}), ...(meta?.publicGroupSettlement ? { publicGroupSettlement: meta.publicGroupSettlement } : {}), ...(meta?.publicBumperHarvestSettlement ? { publicBumperHarvestSettlement: meta.publicBumperHarvestSettlement } : {}), ...(meta?.bumperHarvestRoot ? { bumperHarvestRoot: meta.bumperHarvestRoot } : {}) };
+  return { ...(meta?.botTargetPressure ? { botTargetPressure: meta.botTargetPressure } : {}), ...(meta?.sharedResponseContribution ? { sharedResponseContribution: meta.sharedResponseContribution } : {}), ...(meta?.entourageInvocation ? { entourageInvocation: meta.entourageInvocation } : {}), resolutionId: meta?.resolutionId ?? latestResolutionId(log), importance: meta?.importance ?? defaultImportance, ...(meta?.finalResult ? { finalResult: true } : {}), ...(meta?.playedAs ? { playedAs: meta.playedAs } : {}), ...(meta?.actorId ? { actorId: meta.actorId } : {}), ...(meta?.effectNotice ? { effectNotice: true } : {}), ...(meta?.judgement ? { judgement: true } : {}), ...(meta?.initialDeal ? { initialDeal: true } : {}), ...(meta?.publicFact ? { publicFact: meta.publicFact } : {}), ...(meta?.publicJudgementPresentation ? { publicJudgementPresentation: meta.publicJudgementPresentation } : {}), ...(meta?.publicZoneTransition ? { publicZoneTransition: meta.publicZoneTransition } : {}), ...(meta?.publicZoneTransitions?.length ? { publicZoneTransitions: meta.publicZoneTransitions } : {}), ...(meta?.publicDiscardContext ? { publicDiscardContext: meta.publicDiscardContext } : {}), ...(meta?.negationSettlement ? { negationSettlement: meta.negationSettlement } : {}), ...(meta?.selfTargetAction ? { selfTargetAction: meta.selfTargetAction } : {}), ...(meta?.attackDodgeResponse ? { attackDodgeResponse: meta.attackDodgeResponse } : {}), ...(meta?.duelAttackResponse ? { duelAttackResponse: meta.duelAttackResponse } : {}), ...(meta?.lustDuelAttackResponse ? { lustDuelAttackResponse: meta.lustDuelAttackResponse } : {}), ...(meta?.publicSkillEffect ? { publicSkillEffect: meta.publicSkillEffect } : {}), ...(meta?.publicDiaoChanNotice ? { publicDiaoChanNotice: meta.publicDiaoChanNotice } : {}), ...(meta?.publicDeflectionAction ? { publicDeflectionAction: meta.publicDeflectionAction } : {}), ...(meta?.publicCardEffects?.length ? { publicCardEffects: meta.publicCardEffects } : {}), ...(meta?.publicSkillEffectSettlement ? { publicSkillEffectSettlement: meta.publicSkillEffectSettlement } : {}), ...(meta?.publicDismantleSettlement ? { publicDismantleSettlement: meta.publicDismantleSettlement } : {}), ...(meta?.publicStealSettlement ? { publicStealSettlement: meta.publicStealSettlement } : {}), ...(meta?.publicCardAcquisitionSettlement ? { publicCardAcquisitionSettlement: meta.publicCardAcquisitionSettlement } : {}), ...(meta?.publicAttackHitSettlement ? { publicAttackHitSettlement: meta.publicAttackHitSettlement } : {}), ...(meta?.publicGroupSettlement ? { publicGroupSettlement: meta.publicGroupSettlement } : {}), ...(meta?.publicBumperHarvestSettlement ? { publicBumperHarvestSettlement: meta.publicBumperHarvestSettlement } : {}), ...(meta?.bumperHarvestRoot ? { bumperHarvestRoot: meta.bumperHarvestRoot } : {}) };
 }
 function publicFactFor(causal: CausalContext | undefined, category: PublicPresentationEventFactDraft["category"], fields: Partial<Pick<PublicPresentationEventFactDraft, "rootEventId" | "actorId" | "affectedPlayerIds" | "label" | "outcomeLabel" | "outcomeCopySegments" | "amount" | "effect" | "bumperHarvestPickProof" | "committedOutcome">> = {}, envelope?: CausalEnvelope | null, rootIdentity?: NonNullable<PublicPresentationEventFactDraft["committedIdentity"]>): PublicPresentationEventFactDraft | undefined {
   if (!causal?.interactionId || !causal.frameId) return undefined;
@@ -1260,6 +1754,9 @@ function addTriggeredEffectNotice(log: string[], actor: string, label: string, p
     ? { ...publicFact, rootEventId: eventId } : publicFact;
   return addLogWithId(log, `${actor} resolves an optional reaction with ${label.replace(/^Use\s+/, "")}.`, undefined,
     { effectNotice: true, ...(fact ? { publicFact: fact } : {}) }, eventId);
+}
+function hostileTargetMeta(room: RoomRow, targetIds: readonly string[]): PresentationMeta {
+  return botDemoEnabled() ? { botTargetPressure: { turnEpoch: room.turn_epoch, targetIds } } : {};
 }
 function addLog(log: string[], message: string, drawPlayerId?: string, meta?: PresentationMeta) {
   return appendSequencedLogRecord(log, "@event:", { id: crypto.randomUUID(), message, ...presentationMeta(log, meta, "informational"), ...(drawPlayerId ? { drawPlayerId } : {}) });
@@ -2739,7 +3236,8 @@ async function finishDamageSufferedEvent(room: RoomRow, continuation: DamageSuff
     return;
   }
   if (continuation.resumeTurnEnd) {
-    await continueTurnEndEvent({ ...room, phase: "resolving", pending_json: null }, continuation.resumeTurnEnd, players, deck, discard, log);
+    const checkpointJson = await persistTurnEndCheckpoint({ ...room, phase: "resolving", pending_json: null }, continuation.resumeTurnEnd, deck, discard, log);
+    if (checkpointJson) await advanceTurnEndCheckpoint(room.id, checkpointJson);
     return;
   }
   if (continuation.resumeGroup) {
@@ -3234,6 +3732,7 @@ function messageEvent(entry: string, index: number) {
 }
 function timelineRecordFields(value: Record<string, unknown>, publicSequences: ReadonlyMap<string, number> | null) {
   const fields = { ...value };
+  delete fields.botTargetPressure;
   delete fields.publicSequenceWatermark;
   delete fields.publicSequence;
   const sequence = typeof value.id === "string" ? publicSequences?.get(value.id) : undefined;
@@ -3280,6 +3779,7 @@ function gameTimeline(entries: string[], viewerPlayerId?: string) {
     return false;
   });
 }
+
 function privateStealResultForEvent(event: Record<string, unknown>, roomCode: string, viewerId: string) {
   const proof = record(event.privateStealResult);
   const transfer = record(event.privateHandTransfer);
@@ -3310,11 +3810,13 @@ function privateStealResultForEvent(event: Record<string, unknown>, roomCode: st
     card: card as unknown as Card,
   };
 }
-function privateStealParticipantProofEvents(log: readonly string[], settlementEventId: string) {
-  return log.flatMap((entry) => {
+function privateStealParticipantProofEvents(log: readonly string[], settlementEventId: string, decodedLog?: DecodedPublicLog) {
+  return log.flatMap((entry, index) => {
     if (!entry.startsWith("@card:")) return [];
     try {
-      const value: unknown = JSON.parse(entry.slice(6));
+      const decoded = decodedLog?.entries[index];
+      if (decoded?.prefix === "@card:" && decoded.parsed === undefined) return [];
+      const value: unknown = decoded?.prefix === "@card:" ? decoded.parsed : JSON.parse(entry.slice(6));
       if (!value || typeof value !== "object" || Array.isArray(value)) return [];
       const event = value as Record<string, unknown>;
       const proof = record(event.privateStealParticipantResult);
@@ -3394,6 +3896,20 @@ async function claimTurnAction(roomId: string, seat: number, phase: string, turn
       AND EXISTS (SELECT 1 FROM players WHERE room_id = ? AND seat = ? AND alive = 1)`)
     .bind(roomId, seat, phase, turnEpoch, roomId, seat).run();
   return (result.meta.changes ?? 0) > 0;
+}
+async function releaseTurnActionClaim(room: RoomRow, source: PlayerRow) {
+  if (!room.phase) return;
+  // A claim is a reservation only. If the canonical transition fails before
+  // any room/player state is changed, restore the original phase so a retry
+  // can use the same action revision. Every original value is part of the
+  // guard; a competing writer therefore keeps its reservation.
+  await db().prepare(`UPDATE rooms SET phase = ?
+    WHERE id = ? AND status = 'playing' AND turn_seat = ? AND phase = 'resolving' AND turn_epoch = ? AND pending_json IS NULL
+      AND log_json IS ? AND skill_state_json IS ? AND causal_envelope_json IS ?
+      AND EXISTS (SELECT 1 FROM players WHERE id = ? AND room_id = rooms.id AND alive = 1
+        AND hand_json IS ? AND equipment_json IS ?)`)
+    .bind(room.phase, room.id, source.seat, room.turn_epoch, room.log_json, room.skill_state_json,
+      room.causal_envelope_json, source.id, source.hand_json, source.equipment_json).run();
 }
 function groupSequenceFromPending(pending: Pending | null): GroupContinuation | null {
   if (pending?.kind === "response" && pending.continuation.kind === "negation" && pending.continuation.effect.kind === "group") return { ...pending.continuation.effect.pending.continuation, heldCards: pending.continuation.heldCards ?? pending.continuation.effect.pending.continuation.heldCards } satisfies GroupContinuation;
@@ -3477,39 +3993,56 @@ function groupDamageCards(continuation: GroupContinuation) {
   if (continuation.cardKind === "BarbarianInvasion" || continuation.cardKind === "RainingArrows") return heldCards.filter((card) => card.kind === continuation.cardKind);
   return heldCards.slice(0, 1);
 }
-async function finishIfWon(roomId: string) {
-  const rows = await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>(); const outcome = determineMatchOutcome(rows.results ?? []);
-  if (!outcome) return false;
+function matchVictoryLog(log: string[], outcome: NonNullable<ReturnType<typeof determineMatchOutcome>>) {
   const winner = outcome === "traitor" ? "Traitor victory" : outcome === "rebel" ? "Rebel victory" : "Lord and Loyalist victory";
-  const room = await db().prepare("SELECT log_json, discard_json, pending_json FROM rooms WHERE id = ?").bind(roomId).first<{ log_json: string | null; discard_json: string | null; pending_json: string | null }>();
-  const stored = parse<Pending | null>(room?.pending_json ?? null, null);
+  return addLog(log, `${winner}! The match is over.`);
+}
+function matchVictoryLogOnce(log: string[], outcome: NonNullable<ReturnType<typeof determineMatchOutcome>>) {
+  const victoryLine = outcome === "traitor" ? "Traitor victory! The match is over." : outcome === "rebel" ? "Rebel victory! The match is over." : "Lord and Loyalist victory! The match is over.";
+  return log.some((entry) => entry === victoryLine || entry.includes(victoryLine)) ? log : matchVictoryLog(log, outcome);
+}
+
+async function finishIfWon(roomId: string, botContext: BotExecutionContext | null = null) {
+  const rows = await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>();
+  const players = rows.results ?? [];
+  const room = await db().prepare("SELECT id, status, phase, turn_seat, turn_epoch, log_json, discard_json, pending_json FROM rooms WHERE id = ?")
+    .bind(roomId).first<Pick<RoomRow, "id" | "status" | "phase" | "turn_seat" | "turn_epoch" | "log_json" | "discard_json" | "pending_json">>();
+  if (!room) return false;
+  // A competing writer may have completed the same outcome already.  Treat
+  // the fresh durable read as finished, without appending another victory log
+  // or attributing the other writer's terminal proof to this Bot dispatch.
+  if (room.status === "finished") return true;
+  const outcome = determineMatchOutcome(players);
+  if (!outcome || room.status !== "playing") return false;
+  const stored = parse<Pending | null>(room.pending_json ?? null, null);
   const sequence = stored?.kind === "response" || stored?.kind === "dying" ? groupSequenceFromPending(stored) : null;
-  const discard = sequence ? commitHeldGroupCards(parse<Card[]>(room?.discard_json ?? null, []), sequence) : parse<Card[]>(room?.discard_json ?? null, []);
-  const log = addLog(parse<string[]>(room?.log_json ?? null, []), `${winner}! The match is over.`);
-  await db().prepare("UPDATE rooms SET status = 'finished', phase = 'finished', pending_json = NULL, discard_json = ?, log_json = ? WHERE id = ?").bind(JSON.stringify(discard), JSON.stringify(log), roomId).run(); return true;
+  const discard = sequence ? commitHeldGroupCards(parse<Card[]>(room.discard_json ?? null, []), sequence) : parse<Card[]>(room.discard_json ?? null, []);
+  const currentLog = parse<string[]>(room.log_json ?? null, []);
+  const log = matchVictoryLogOnce(currentLog, outcome);
+  // Fence the terminal write to the exact outcome-bearing snapshot we read.
+  // This prevents a stale death/recovery continuation from finishing a room
+  // after another action changed the authoritative player or room state.
+  let where = "id = ? AND status = 'playing' AND phase IS ? AND turn_seat IS ? AND turn_epoch = ? AND pending_json IS ? AND log_json IS ? AND discard_json IS ?";
+  const values: unknown[] = [roomId, room.phase, room.turn_seat, room.turn_epoch, room.pending_json, room.log_json, room.discard_json];
+  for (const player of players) {
+    where += " AND EXISTS (SELECT 1 FROM players AS terminal_player WHERE terminal_player.room_id = rooms.id AND terminal_player.id = ? AND terminal_player.role IS ? AND terminal_player.alive = ? AND terminal_player.hp IS ?)";
+    values.push(player.id, player.role, player.alive, player.hp);
+  }
+  const settled = await db().prepare(`UPDATE rooms SET status = 'finished', phase = 'finished', pending_json = NULL, discard_json = ?, log_json = ? WHERE ${where}`)
+    .bind(JSON.stringify(discard), JSON.stringify(log), ...values).run();
+  if ((settled.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, roomId, "terminal", { kind: "row", id: roomId });
+  if ((settled.meta.changes ?? 0) > 0) return true;
+  // A CAS loser must not continue using the obsolete snapshot.  A fresh read
+  // distinguishes a normal competing terminal commit from a changed playing
+  // room; both paths stop this recovery attempt and allow a later canonical
+  // wake/GET to re-evaluate the new state.
+  const latest = await db().prepare("SELECT status, phase FROM rooms WHERE id = ?").bind(roomId).first<{ status: string; phase: string | null }>();
+  if (latest?.status === "finished") return true;
+  return true;
 }
 
 function turnStartContext(player: PlayerRow) {
   return { event: "turn_start" as const, sourceEquipment: equipmentCards(player), sourceHand: parse<Card[]>(player.hand_json, []), playerId: player.id, hero: player.hero };
-}
-
-function prepareTurnStart(player: PlayerRow, log: string[]) {
-  const options = getTriggeredEffects(turnStartContext(player));
-  const skillState = JSON.stringify(turnHistoryFor(player.id));
-  const startPublicSequence = publicSequenceWatermarkFromLog(log);
-  if (!options.length) return { phase: "draw" as const, pending: null, log, skillState, startPublicSequence };
-
-  const labels = options.map((option) => option.label).join(" or ");
-  const presentation = addLogWithId(log, `${player.name} may use ${labels}.`);
-  const pending: TriggerPending = withPresentationBarrier({
-    kind: "trigger",
-    event: "turn_start",
-    actorId: player.id,
-    reason: `${player.name} may use ${labels}, or decline`,
-    deadline: nextResponseDeadline(player),
-    continuation: { kind: "turn_start_event", playerId: player.id },
-  }, presentation.log, presentation.eventId);
-  return { phase: "response" as const, pending, log: presentation.log, skillState, startPublicSequence };
 }
 
 function hpRecoveredTriggerContext(player: PlayerRow, recovery: RecoveryRecord, players: PlayerRow[]) {
@@ -3561,7 +4094,7 @@ async function resumeTurnStartEvent(room: RoomRow, continuation: TurnStartTrigge
 }
 
 /** Opens each actual recovery reaction in order, then resumes its saved domain. */
-async function advanceHpRecoveredEvents(roomId: string, records: RecoveryRecord[], resume: RecoveryResume, initialResolvedEffectIds: readonly string[] = []) {
+async function advanceHpRecoveredEvents(roomId: string, records: RecoveryRecord[], resume: RecoveryResume, initialResolvedEffectIds: readonly string[] = [], expectedPendingJson?: string) {
   let remaining = [...records];
   let resolvedEffectIds = [...initialResolvedEffectIds];
   let committedOutcomeLog: string[] | null = null;
@@ -3707,11 +4240,16 @@ async function advanceHpRecoveredEvents(roomId: string, records: RecoveryRecord[
       continuation,
     }, presentation.log, presentation.eventId);
     const causalEnvelope = recoveryEnvelopeFor(room, [recovery, ...rest]);
+    const pendingGuard = expectedPendingJson === undefined ? "pending_json IS NULL" : "pending_json = ?";
     const updated = causalEnvelope
-      ? await db().prepare("UPDATE rooms SET phase = 'response', pending_json = ?, log_json = ?, causal_envelope_json = ? WHERE id = ? AND phase = 'resolving' AND pending_json IS NULL")
-        .bind(serializePending(pending), JSON.stringify(presentation.log), JSON.stringify(causalEnvelope), roomId).run()
-      : await db().prepare("UPDATE rooms SET phase = 'response', pending_json = ?, log_json = ? WHERE id = ? AND phase = 'resolving' AND pending_json IS NULL")
-        .bind(serializePending(pending), JSON.stringify(presentation.log), roomId).run();
+      ? await db().prepare(`UPDATE rooms SET phase = 'response', pending_json = ?, log_json = ?, causal_envelope_json = ? WHERE id = ? AND phase = 'resolving' AND ${pendingGuard}`)
+        .bind(...(expectedPendingJson === undefined
+          ? [serializePending(pending), JSON.stringify(presentation.log), JSON.stringify(causalEnvelope), roomId]
+          : [serializePending(pending), JSON.stringify(presentation.log), JSON.stringify(causalEnvelope), roomId, expectedPendingJson])).run()
+      : await db().prepare(`UPDATE rooms SET phase = 'response', pending_json = ?, log_json = ? WHERE id = ? AND phase = 'resolving' AND ${pendingGuard}`)
+        .bind(...(expectedPendingJson === undefined
+          ? [serializePending(pending), JSON.stringify(presentation.log), roomId]
+          : [serializePending(pending), JSON.stringify(presentation.log), roomId, expectedPendingJson])).run();
     if ((updated.meta.changes ?? 0) > 0) return;
     return;
   }
@@ -3733,10 +4271,14 @@ async function advanceHpRecoveredEvents(roomId: string, records: RecoveryRecord[
   }
   if (resume.kind === "phase") {
     if (recoveryEnvelope) {
-      await causalRoomStateWrite(roomId, { phase: resume.phase, pending: null, deck, discard, log, causalEnvelope: recoveryEnvelope }).run();
+      const settled = await causalRoomStateWrite(roomId, { phase: resume.phase, pending: null, deck, discard, log, causalEnvelope: recoveryEnvelope }, expectedPendingJson, expectedPendingJson === undefined ? undefined : "resolving").run();
+      if (expectedPendingJson !== undefined && (settled.meta.changes ?? 0) <= 0) return;
     } else {
-      await db().prepare("UPDATE rooms SET phase = ?, pending_json = NULL, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ?")
-        .bind(resume.phase, JSON.stringify(deck), JSON.stringify(discard), JSON.stringify(log), roomId).run();
+      const pendingGuard = expectedPendingJson === undefined ? "" : " AND phase = 'resolving' AND pending_json = ?";
+      await db().prepare(`UPDATE rooms SET phase = ?, pending_json = NULL, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ?${pendingGuard}`)
+        .bind(...(expectedPendingJson === undefined
+          ? [resume.phase, JSON.stringify(deck), JSON.stringify(discard), JSON.stringify(log), roomId]
+          : [resume.phase, JSON.stringify(deck), JSON.stringify(discard), JSON.stringify(log), roomId, expectedPendingJson])).run();
     }
     if (resume.handLoss) await maybeOpenHandLossTrigger(roomId, resume.handLoss.playerId, resume.handLoss.beforeHand);
     return;
@@ -3879,6 +4421,20 @@ async function settleBorrowedSwordNoAttackTarget(input: {
   if ((settled.meta.changes ?? 0) > 0 && source) await continueAfterDying(input.roomId, source.id);
 }
 
+function equipmentLossTriggerTransition(player: PlayerRow, loss: EquipmentLostRecord, rest: EquipmentLostRecord[], resume: EquipmentLostResume, log: string[]) {
+  const context = { event: "equipment_lost" as const, sourceId: player.id, sourceEquipment: equipmentCards(player), sourceHand: parse<Card[]>(player.hand_json, []), lostCards: loss.lostCards, playerId: player.id, hero: player.hero };
+  const options = getTriggeredEffects(context);
+  if (!options.length) return null;
+  const labels = options.map((option) => option.label).join(" or ");
+  const presentation = addLogWithId(log, `${player.name} may use ${labels}.`);
+  const pending: TriggerPending = withPresentationBarrier({
+    kind: "trigger", event: "equipment_lost", actorId: player.id,
+    reason: `${player.name} may use ${labels}, or decline`, deadline: nextResponseDeadline(player),
+    continuation: { kind: "equipment_lost_event", loss, remaining: rest, resume },
+  }, presentation.log, presentation.eventId);
+  return { pending, log: presentation.log };
+}
+
 /** Opens one Daredevil opportunity per physical Equipment card that left a zone. */
 async function advanceEquipmentLostEvents(roomId: string, records: EquipmentLostRecord[], resume: EquipmentLostResume) {
   let remaining = [...records];
@@ -3888,18 +4444,10 @@ async function advanceEquipmentLostEvents(roomId: string, records: EquipmentLost
     const players = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>()).results ?? [];
     const player = players.find((candidate) => candidate.id === loss.playerId && candidate.alive);
     if (!room || !player) { remaining = rest; continue; }
-    const context = { event: "equipment_lost" as const, sourceId: player.id, sourceEquipment: equipmentCards(player), sourceHand: parse<Card[]>(player.hand_json, []), lostCards: loss.lostCards, playerId: player.id, hero: player.hero };
-    const options = getTriggeredEffects(context);
-    if (!options.length) { remaining = rest; continue; }
-    const labels = options.map((option) => option.label).join(" or ");
-    const presentation = addLogWithId(parse<string[]>(room.log_json, []), `${player.name} may use ${labels}.`);
-    const pending: TriggerPending = withPresentationBarrier({
-      kind: "trigger", event: "equipment_lost", actorId: player.id,
-      reason: `${player.name} may use ${labels}, or decline`, deadline: nextResponseDeadline(player),
-      continuation: { kind: "equipment_lost_event", loss, remaining: rest, resume },
-    }, presentation.log, presentation.eventId);
+    const transition = equipmentLossTriggerTransition(player, loss, rest, resume, parse<string[]>(room.log_json, []));
+    if (!transition) { remaining = rest; continue; }
     const updated = await db().prepare("UPDATE rooms SET phase = 'response', pending_json = ?, log_json = ? WHERE id = ? AND phase = 'resolving' AND pending_json IS NULL")
-      .bind(serializePending(pending), JSON.stringify(presentation.log), roomId).run();
+      .bind(serializePending(transition.pending), JSON.stringify(transition.log), roomId).run();
     if ((updated.meta.changes ?? 0) > 0) return;
     return;
   }
@@ -3942,38 +4490,62 @@ async function advanceEquipmentLostEvents(roomId: string, records: EquipmentLost
   if (handLoss) await maybeOpenHandLossTrigger(roomId, handLoss.playerId, handLoss.beforeHand);
 }
 
-/** Canonical beginning-of-turn transition. Only this path may offer turn-start capabilities. */
-async function beginTurnStart(roomId: string, turnSeat: number, expectedPendingJson?: string) {
-  const room = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
-  const rows = await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>();
-  const players = rows.results ?? [];
-  const player = players.find((candidate) => candidate.seat === turnSeat && candidate.alive);
-  if (!room || !player) return;
-  const prepared = prepareTurnStart(player, parse<string[]>(room.log_json, []));
-  const boundary = expectedPendingJson !== undefined
-    ? { where: "phase = 'resolving' AND pending_json = ? AND turn_seat = ?", values: [expectedPendingJson, turnSeat] }
-    : { where: "phase = 'resolving' AND pending_json IS NULL AND turn_seat = ?", values: [turnSeat] };
-  const updateSql = "UPDATE rooms SET turn_seat = ?, phase = ?, pending_json = ?, log_json = ?, skill_state_json = ?, turn_epoch = turn_epoch + 1, turn_start_public_sequence = ? WHERE id = ? AND status = 'playing' AND " + boundary.where;
-  const update = await db().prepare(updateSql)
-    .bind(turnSeat, prepared.phase, prepared.pending ? serializePending(prepared.pending) : null, JSON.stringify(prepared.log), prepared.skillState, prepared.startPublicSequence, roomId, ...boundary.values).run();
-  if ((update.meta.changes ?? 0) <= 0) return;
+function turnStartTransition(player: PlayerRow, log: string[]) {
+  const startPublicSequence = publicSequenceWatermarkFromLog(log);
+  const skillState = JSON.stringify(turnHistoryFor(player.id));
+  const options = getTriggeredEffects(turnStartContext(player));
+  if (!options.length) return { phase: "draw", pending: null, log, skillState, startPublicSequence };
+  const labels = options.map((option) => option.label).join(" or ");
+  const presentation = addLogWithId(log, `${player.name} may use ${labels}.`);
+  const pending: TriggerPending = withPresentationBarrier({
+    kind: "trigger",
+    event: "turn_start",
+    actorId: player.id,
+    reason: `${player.name} may use ${labels}, or decline`,
+    deadline: nextResponseDeadline(player),
+    continuation: { kind: "turn_start_event", playerId: player.id },
+  }, presentation.log, presentation.eventId);
+  return { phase: "response", pending, log: presentation.log, skillState, startPublicSequence };
 }
 
-async function advanceDiscardTurnHandoff(roomId: string) {
-  let room = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
-  let handoff = parseDiscardTurnHandoff(room?.pending_json ?? null);
-  if (!room || room.status !== "playing" || room.phase !== "resolving" || !handoff) return false;
-  let expectedPendingJson = room.pending_json!;
+/** Canonical beginning-of-turn transition. Only this path may offer turn-start capabilities. */
+async function beginTurnStart(roomId: string, turnSeat: number, expectedPendingJson?: string, expectedPhase: "draw" | "resolving" = "resolving", database: D1Database = db(), expectedTurnSeat = turnSeat, botContext: BotExecutionContext | null = null) {
+  void botContext;
+  const room = await database.prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
+  const rows = await database.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>();
+  const player = rows.results?.find((candidate) => candidate.seat === turnSeat && candidate.alive);
+  if (!room || !player) return;
+  const next = turnStartTransition(player, parse<string[]>(room.log_json, []));
+  const boundary = expectedPendingJson !== undefined
+    ? { where: "phase = 'resolving' AND pending_json = ? AND turn_seat = ?", values: [expectedPendingJson, expectedTurnSeat] }
+    : expectedPhase === "draw"
+      ? { where: "phase = 'draw' AND pending_json IS NULL AND turn_seat = ? AND turn_epoch = 0", values: [turnSeat] }
+      : { where: "phase = 'resolving' AND pending_json IS NULL AND turn_seat = ?", values: [turnSeat] };
+  const logWrite = next.pending ? { column: "log_json = ?,", values: [JSON.stringify(next.log)] } : { column: "", values: [] };
+  const beginStatement = database.prepare(`UPDATE rooms SET turn_seat = ?, phase = ?, pending_json = ?, ${logWrite.column} skill_state_json = ?,
+    turn_epoch = turn_epoch + 1, turn_start_public_sequence = ? WHERE id = ? AND status = 'playing' AND ${boundary.where}`)
+    .bind(turnSeat, next.phase, next.pending ? serializePending(next.pending) : null, ...logWrite.values,
+      next.skillState, next.startPublicSequence, roomId, ...boundary.values);
+  const beginResult = await beginStatement.run();
+  return beginResult.meta.changes ?? 0;
+}
+
+async function advanceDiscardTurnHandoff(roomId: string, observedPendingJson?: string | null) {
+  const currentHandoff = db().prepare("SELECT pending_json FROM rooms WHERE id = ? AND status = 'playing' AND phase = 'resolving'").bind(roomId);
+  let expectedPendingJson = observedPendingJson === undefined
+    ? await currentHandoff.first<string>("pending_json")
+    : observedPendingJson;
+  let handoff = parseDiscardTurnHandoff(expectedPendingJson);
+  if (!expectedPendingJson || !handoff) return false;
   if (handoff.state === "waiting") {
     if (handoff.deadline > Date.now()) return false;
     const advancing = { ...handoff, state: "advancing" as const };
     const update = await db().prepare("UPDATE rooms SET pending_json = ? WHERE id = ? AND status = 'playing' AND phase = 'resolving' AND pending_json = ?")
       .bind(JSON.stringify(advancing), roomId, expectedPendingJson).run();
     if ((update.meta.changes ?? 0) <= 0) {
-      room = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
-      handoff = parseDiscardTurnHandoff(room?.pending_json ?? null);
-      if (!room || room.phase !== "resolving" || handoff?.state !== "advancing") return true;
-      expectedPendingJson = room.pending_json!;
+      expectedPendingJson = await currentHandoff.first<string>("pending_json");
+      handoff = parseDiscardTurnHandoff(expectedPendingJson);
+      if (!expectedPendingJson || handoff?.state !== "advancing") return true;
     } else {
       handoff = advancing;
       expectedPendingJson = JSON.stringify(advancing);
@@ -3987,8 +4559,173 @@ function turnEndContinuation(endingPlayer: PlayerRow, discardHandoff?: TurnEndTr
   return { kind: "turn_end_event", endingPlayerId: endingPlayer.id, endingSeat: endingPlayer.seat, stage: "activation", resolvedEffectIds: [], ...(discardHandoff ? { discardHandoff } : {}) };
 }
 
+function createTurnEndCheckpoint(continuation: TurnEndTriggerContinuation, lostHand?: Card[]): TurnEndCheckpoint {
+  return {
+    kind: "turn_end_checkpoint", version: 1, id: crypto.randomUUID(), continuation,
+    ...(lostHand?.length ? { lostHand } : {}),
+  };
+}
+
+type TurnEndCheckpointGuards = {
+  hp?: { playerId: string; value: number | null };
+  hand?: { playerId: string; value: string };
+  equipment?: { playerId: string; value: string };
+};
+
+function turnEndCheckpointWrite(room: RoomRow, continuation: TurnEndTriggerContinuation, deck: Card[], discard: Card[], log: string[], lostHand?: Card[], causalEnvelopeJson: string | null = room.causal_envelope_json, guards?: TurnEndCheckpointGuards) {
+  const checkpoint = createTurnEndCheckpoint(continuation, lostHand);
+  const pendingJson = JSON.stringify(checkpoint);
+  let where = "id = ? AND status = 'playing' AND phase IS ? AND pending_json IS ? AND turn_seat IS ? AND turn_epoch = ?";
+  const guardValues: unknown[] = [];
+  if (guards?.hp) {
+    where += " AND EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND id = ? AND hp IS ?)";
+    guardValues.push(guards.hp.playerId, guards.hp.value);
+  }
+  if (guards?.hand) {
+    where += " AND EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND id = ? AND hand_json IS ?)";
+    guardValues.push(guards.hand.playerId, guards.hand.value);
+  }
+  if (guards?.equipment) {
+    where += " AND EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND id = ? AND equipment_json IS ?)";
+    guardValues.push(guards.equipment.playerId, guards.equipment.value);
+  }
+  const statement = db().prepare(`UPDATE rooms SET phase = 'resolving', pending_json = ?, deck_json = ?, discard_json = ?, log_json = ?, causal_envelope_json = ?
+    WHERE ${where}`)
+    .bind(pendingJson, JSON.stringify(deck), JSON.stringify(discard), JSON.stringify(log), causalEnvelopeJson,
+      room.id, room.phase, room.pending_json, room.turn_seat, room.turn_epoch, ...guardValues);
+  return { pendingJson, statement };
+}
+
+/** Persist the canonical end-turn continuation before invoking the next step.
+ * A worker may terminate after this CAS; the normal authenticated GET, Bot
+ * wake, or timer path can then resume the same checkpoint without guessing
+ * which private action had already committed. */
+async function persistTurnEndCheckpoint(room: RoomRow, continuation: TurnEndTriggerContinuation, deck: Card[], discard: Card[], log: string[], lostHand?: Card[]) {
+  const { pendingJson, statement } = turnEndCheckpointWrite(room, continuation, deck, discard, log, lostHand);
+  const update = await statement.run();
+  return (update.meta.changes ?? 0) > 0 ? pendingJson : null;
+}
+
+async function commitTurnBoundary(room: RoomRow, actor: PlayerRow, state: {
+  phase: string;
+  pending: TriggerPending | null;
+  log: string[];
+  continuation?: TurnEndTriggerContinuation;
+  payment?: { hand: Card[]; discard: Card[]; deck?: Card[]; lostHand?: Card[] };
+}, botContext: BotExecutionContext | null = null) {
+  const { payment, continuation } = state;
+  const database = db();
+  const checkpoint: TurnEndCheckpoint | null = continuation ? createTurnEndCheckpoint(continuation, payment?.lostHand) : null;
+  const pendingJson = checkpoint ? JSON.stringify(checkpoint) : state.pending ? serializePending(state.pending) : null;
+  const write = database.prepare(`UPDATE rooms SET phase = ?, pending_json = ?, log_json = ?, discard_json = ?, deck_json = ?
+    WHERE id = ? AND status = 'playing' AND turn_seat IS ? AND turn_epoch = ? AND phase IS ?
+      AND pending_json IS ? AND log_json IS ? AND discard_json IS ? AND deck_json IS ? AND skill_state_json IS ?
+      AND causal_envelope_json IS ?
+      AND EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND id = ? AND alive = 1
+        AND hand_json IS ? AND hp IS ? AND hero IS ? AND equipment_json IS ?)`)
+    .bind(state.phase, pendingJson, JSON.stringify(state.log), payment ? JSON.stringify(payment.discard) : room.discard_json,
+      payment?.deck ? JSON.stringify(payment.deck) : room.deck_json,
+      room.id, room.turn_seat, room.turn_epoch, room.phase, room.pending_json, room.log_json,
+      room.discard_json, room.deck_json, room.skill_state_json, room.causal_envelope_json,
+      actor.id, actor.hand_json, actor.hp, actor.hero, actor.equipment_json);
+  // A fresh checkpoint ID ties the hand update to this transaction's successful CAS.
+  const result = payment
+    ? (await database.batch([write, database.prepare(`UPDATE players SET hand_json = ?
+      WHERE room_id = ? AND id = ? AND EXISTS (SELECT 1 FROM rooms WHERE id = players.room_id AND pending_json = ?)`)
+      .bind(JSON.stringify(payment.hand), room.id, actor.id, pendingJson)]))[0]
+    : await write.run();
+  if (!(result.meta.changes ?? 0)) return false;
+  recordCanonicalBotCommit(botContext, room.id, checkpoint ? "checkpoint" : "transition",
+    checkpoint ? { kind: "checkpoint", id: checkpoint.id } : { kind: "event", id: botEventIdFromCanonicalLog(state.log) ?? "" });
+  if (checkpoint) await advanceTurnEndCheckpoint(room.id, pendingJson!, botContext);
+  return true;
+}
+
+async function advanceTurnEndCheckpoint(roomId: string, observedPendingJson: string, botContext: BotExecutionContext | null = null) {
+  const checkpoint = parseTurnEndCheckpoint(observedPendingJson);
+  if (!checkpoint) return false;
+  const room = await db().prepare("SELECT * FROM rooms WHERE id = ? AND status = 'playing' AND phase = 'resolving' AND pending_json = ?")
+    .bind(roomId, observedPendingJson).first<RoomRow>();
+  if (!room || room.turn_seat !== checkpoint.continuation.endingSeat) return true;
+  const players = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>()).results ?? [];
+  await continueTurnEndEvent(room, checkpoint.continuation, players, parse<Card[]>(room.deck_json, []),
+    parse<Card[]>(room.discard_json, []), parse<string[]>(room.log_json, []), checkpoint, botContext);
+  return true;
+}
+
+/** Resumes a private post-effect recovery checkpoint exactly once. */
+async function advanceRecoveryCheckpoint(roomId: string, observedPendingJson: string) {
+  const checkpoint = parseRecoveryCheckpoint(observedPendingJson);
+  if (!checkpoint) return false;
+  const room = await db().prepare("SELECT * FROM rooms WHERE id = ? AND status = 'playing' AND phase = 'resolving' AND pending_json = ?")
+    .bind(roomId, observedPendingJson).first<RoomRow>();
+  if (!room) return true;
+  await advanceHpRecoveredEvents(roomId, checkpoint.records, checkpoint.resume, [], observedPendingJson);
+  return true;
+}
+
+/** Resume a defeated current-turn owner through the canonical turn-start CAS. */
+async function advanceDefeatHandoffCheckpoint(roomId: string, observedPendingJson: string, botContext: BotExecutionContext | null = null) {
+  const checkpoint = parseDefeatHandoffCheckpoint(observedPendingJson);
+  if (!checkpoint) return false;
+  const room = await db().prepare("SELECT * FROM rooms WHERE id = ? AND status = 'playing' AND phase = 'resolving' AND pending_json = ?")
+    .bind(roomId, observedPendingJson).first<RoomRow>();
+  if (!room) return true;
+  const players = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>()).results ?? [];
+  const target = players.find((player) => player.id === checkpoint.targetId);
+  if (!target || target.alive || target.hp !== 0 || room.turn_seat !== checkpoint.expectedTurnSeat
+    || room.turn_epoch !== checkpoint.expectedTurnEpoch || !["dying", "resolving"].includes(checkpoint.expectedPhase)
+    || checkpoint.nextTurnSeat === checkpoint.expectedTurnSeat) return true;
+  const decision = determineDefeatContinuation({
+    players,
+    turnSeat: checkpoint.expectedTurnSeat,
+    resumePlayerId: checkpoint.resumePlayerId,
+    hasGroupContinuation: false,
+  });
+  if (decision.kind === "finish") {
+    await finishIfWon(roomId, botContext);
+    return true;
+  }
+  if (decision.kind !== "advance_turn" || decision.nextSeat !== checkpoint.nextTurnSeat) return true;
+  // beginTurnStart() uses the checkpoint JSON as its exact expected pending
+  // value, so concurrent GET/timer/Bot wakes can only create one new epoch.
+  await beginTurnStart(roomId, checkpoint.nextTurnSeat, observedPendingJson, "resolving", db(), checkpoint.expectedTurnSeat, botContext);
+  return true;
+}
+
+async function settleTurnEndCheckpoint(room: RoomRow, checkpoint: TurnEndCheckpoint, endingPlayer: PlayerRow | null, state: {
+  phase: string;
+  pending: Pending | DiscardTurnHandoffPending | null;
+  log: string[];
+  nextSeat?: number;
+  turnStart?: ReturnType<typeof turnStartTransition>;
+  envelope?: CausalEnvelope | null;
+}, botContext: BotExecutionContext | null = null) {
+  const finished = state.phase === "finished";
+  const turnSeat = state.nextSeat ?? room.turn_seat;
+  const trigger = !finished && endingPlayer && checkpoint.lostHand
+    ? handLossTriggerTransition(endingPlayer, checkpoint.lostHand, parse<Card[]>(endingPlayer.hand_json, []), {
+      phase: state.phase, pending: state.pending as Pending | null, log: state.log, turnSeat,
+    }) : null;
+  const pending = trigger?.pending ?? state.pending;
+  const settled = await db().prepare(`UPDATE rooms SET status = ?, phase = ?, pending_json = ?, log_json = ?, turn_seat = ?,
+    turn_epoch = turn_epoch + ?, turn_start_public_sequence = ?, skill_state_json = ?, causal_envelope_json = ?
+    WHERE id = ? AND status = 'playing' AND phase = 'resolving' AND turn_seat IS ? AND turn_epoch = ?
+      AND pending_json = ? AND log_json IS ?`)
+    .bind(finished ? "finished" : "playing", trigger ? "response" : state.phase, pending ? serializePending(pending) : null,
+      JSON.stringify(trigger?.log ?? state.log), turnSeat, state.turnStart ? 1 : 0,
+      state.turnStart ? state.turnStart.startPublicSequence : room.turn_start_public_sequence,
+      state.turnStart?.skillState ?? room.skill_state_json,
+      state.envelope === undefined ? room.causal_envelope_json : state.envelope ? JSON.stringify(state.envelope) : null,
+      room.id, room.turn_seat, room.turn_epoch, room.pending_json, room.log_json).run();
+  if (finished && (settled.meta.changes ?? 0) > 0) {
+    recordCanonicalBotCommit(botContext, room.id, "terminal", { kind: "row", id: room.id });
+  }
+  return (settled.meta.changes ?? 0) > 0;
+}
+
 /** Finds turn-end providers, then advances only after the persisted event is exhausted. */
-async function continueTurnEndEvent(room: RoomRow, continuation: TurnEndTriggerContinuation, players: PlayerRow[], deck: Card[], discard: Card[], log: string[]) {
+async function continueTurnEndEvent(room: RoomRow, continuation: TurnEndTriggerContinuation, players: PlayerRow[], deck: Card[], discard: Card[], log: string[], checkpoint?: TurnEndCheckpoint, botContext: BotExecutionContext | null = null) {
   const endingPlayer = players.find((player) => player.id === continuation.endingPlayerId) ?? null;
   if (endingPlayer?.alive) {
     const resolved = continuation.resolvedEffectIds ?? [];
@@ -4021,6 +4758,12 @@ async function continueTurnEndEvent(room: RoomRow, continuation: TurnEndTriggerC
       const pending: TriggerPending = presentation
         ? withPresentationBarrier(pendingWithoutBarrier, presentation.log, presentation.eventId)
         : pendingWithoutBarrier;
+      if (checkpoint) {
+        await settleTurnEndCheckpoint(room, checkpoint, endingPlayer, {
+          phase: "response", pending, log: presentation?.log ?? log, envelope: publicTriggerRoot?.envelope,
+        }, botContext);
+        return;
+      }
       await causalRoomStateWrite(room.id, {
         phase: "response",
         pending,
@@ -4032,9 +4775,17 @@ async function continueTurnEndEvent(room: RoomRow, continuation: TurnEndTriggerC
       return;
     }
   }
-  if (await finishIfWon(room.id)) return;
-  const currentRoom = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
-  const currentPlayers = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [];
+  if (checkpoint) {
+    const outcome = determineMatchOutcome(players);
+    if (outcome) {
+      await settleTurnEndCheckpoint(room, checkpoint, endingPlayer, {
+        phase: "finished", pending: null, log: matchVictoryLogOnce(log, outcome),
+      }, botContext);
+      return;
+    }
+  } else if (await finishIfWon(room.id, botContext)) return;
+  const currentRoom = checkpoint ? room : await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
+  const currentPlayers = checkpoint ? players : (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [];
   if (!currentRoom || currentRoom.status !== "playing") return;
   const next = nextAliveSeat(currentPlayers, continuation.endingSeat);
   const handoff = continuation.discardHandoff;
@@ -4061,58 +4812,122 @@ async function continueTurnEndEvent(room: RoomRow, continuation: TurnEndTriggerC
       actorId: handoff.actorId, cardCount: handoff.cardCount, nextTurnSeat: next, deadline: handoff.deadline,
     };
     const nextLog = addLog(log, `${endingPlayer?.name ?? "The ending character"}'s turn-end effects finish; the next turn will begin after the public discard handoff.`);
+    if (checkpoint) {
+      await settleTurnEndCheckpoint(room, checkpoint, endingPlayer, { phase: "resolving", pending, log: nextLog, nextSeat: next }, botContext);
+      return;
+    }
     await db().prepare("UPDATE rooms SET turn_seat = ?, phase = 'resolving', pending_json = ?, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ? AND status = 'playing'")
       .bind(next, JSON.stringify(pending), JSON.stringify(deck), JSON.stringify(discard), JSON.stringify(nextLog), room.id).run();
     return;
   }
   const nextLog = addLog(log, `${endingPlayer?.name ?? "The ending character"}'s turn-end effects finish; the next living character begins.`);
+  if (checkpoint) {
+    const player = currentPlayers.find((candidate) => candidate.seat === next && candidate.alive);
+    if (player) {
+      const turnStart = turnStartTransition(player, nextLog);
+      await settleTurnEndCheckpoint(room, checkpoint, endingPlayer, { ...turnStart, nextSeat: next, turnStart }, botContext);
+    }
+    return;
+  }
   await db().prepare("UPDATE rooms SET turn_seat = ?, phase = 'resolving', pending_json = NULL, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ? AND status = 'playing'")
     .bind(next, JSON.stringify(deck), JSON.stringify(discard), JSON.stringify(nextLog), room.id).run();
-  await beginTurnStart(room.id, next);
+  await beginTurnStart(room.id, next, undefined, "resolving", db(), next, botContext);
 }
 
-async function beginTurnEnd(roomId: string, endingPlayer: PlayerRow, discardHandoff?: TurnEndTriggerContinuation["discardHandoff"]) {
-  const room = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
-  if (!room) return;
-  const players = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>()).results ?? [];
-  await continueTurnEndEvent(room, turnEndContinuation(endingPlayer, discardHandoff), players, parse<Card[]>(room.deck_json, []), parse<Card[]>(room.discard_json, []), parse<string[]>(room.log_json, []));
+type BeginMatchResult = "started" | "already_started" | "pending" | "stale";
+
+async function botFinalizationFenceCurrent(roomId: string, principal: BotActionPrincipal, now = Date.now()) {
+  const fence = principal.runtimeFence;
+  if (!fence) return false;
+  const current = await db().prepare(`SELECT 1 AS owned
+    WHERE EXISTS (SELECT 1 FROM bot_work w WHERE w.room_id = ? AND w.decision_id = ? AND w.bot_id = ?
+      AND w.action_revision = ? AND w.status = 'claimed' AND w.budget_reserved = 1
+      AND w.lease_token = ? AND w.lease_until > ?)
+      AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = ? AND s.lease_token = ? AND s.lease_until > ?)`)
+    .bind(roomId, principal.decisionId, principal.botId, principal.actionRevision,
+      fence.workLeaseToken, now, roomId, fence.roomLeaseToken, now).first<{ owned: number }>();
+  return current?.owned === 1;
 }
 
-async function beginMatch(roomId: string, players: PlayerRow[]) {
+async function beginMatch(roomId: string, players: PlayerRow[], principal?: BotActionPrincipal): Promise<BeginMatchResult> {
   const room = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
-  if (!room || room.status !== "heroes") return false;
-  const seatSet = new Set(players.map((player) => player.seat));
+  if (!room) return "stale";
+  if (room.status !== "heroes") return room.status === "playing" && room.turn_epoch > 0 ? "already_started" : "stale";
+  const smokeMarker = storedHostedSmokeMarker(room);
+  if (smokeMarker !== null && smokeMarker !== HOSTED_BOT_SMOKE_MARKER) {
+    return "stale";
+  }
+  const hostedSmoke = smokeMarker === HOSTED_BOT_SMOKE_MARKER;
+  const participants = seatedPlayers(players);
+  const participantIds = new Set(participants.map((player) => player.id));
+  const participantSeats = new Set(participants.map((player) => player.seat));
+  const participantHeroes = new Set(participants.map((player) => player.hero));
+  const standardHeroIds = new Set(STANDARD_HEROES.map((hero) => hero.id));
+  if (participants.length < MIN_CLASSIC_PLAYERS || participants.length > roomAvailabilityLimit(room.max_players)
+    || participantIds.size !== participants.length || participantSeats.size !== participants.length
+    || participants.some((player, seat) => player.seat !== seat || !player.role || !player.hero || !standardHeroIds.has(player.hero))
+    || participantHeroes.size !== participants.length) return "stale";
+  const expectedHeroRoster = JSON.stringify(participants.map(({ id, seat, role, hero }) => ({ id, seat, role, hero })));
+  const seatSet = new Set(participants.map((player) => player.seat));
   const configured = testPresetFromRoom(room, seatSet);
   if (configured.error || !configured.preset) throw new Error(configured.error ?? "The saved test-hand preset is invalid.");
   if (room.test_room) {
     const compatibilityError = testHandPresetCompatibilityError(configured.preset.id, seatSet);
-    if (compatibilityError) throw new Error(compatibilityError);
+      if (compatibilityError) return "stale";
   }
   if (room.test_room) {
-    const host = players.find((player) => player.id === room.host_player_id);
-    if (!host || players.some((player) => player.id !== host.id && (player.is_test_player !== 1 || player.token_hash !== host.token_hash))) {
-      throw new Error("A test room may contain only its host and host-controlled Test Players.");
+    if (allBotTestRoom(room, players)) {
+      if (participants.length !== MAX_TEST_BOT_SEATS_PER_ROOM) throw new Error("An all-Bot test room requires exactly four genuine Bot seats.");
+    } else {
+      const host = participants.find((player) => player.id === room.host_player_id);
+      if (!host || participants.some((player) => player.id !== host.id && (player.is_test_player !== 1 || player.token_hash !== host.token_hash))) {
+        throw new Error("A test room may contain only its host and host-controlled Test Players.");
+      }
     }
   }
-  const deck = makeDeck();
-  const openingHands = players.map((player) => ({ player, cards: [] as Card[] }));
+  if (hostedSmoke) {
+    const bySeat = [...participants].sort((left, right) => left.seat - right.seat);
+    if (!room.test_room || !allBotTestRoom(room, players) || bySeat.length !== 4
+      || bySeat.some((player, seat) => player.seat !== seat || player.role !== HOSTED_BOT_SMOKE_ROLES[seat]
+        || player.hero !== HOSTED_BOT_SMOKE_FIRST_HEROES[seat])
+      || configured.preset.id !== "custom" || !isHostedBotSmokeHands(configured.preset.handsBySeat)) {
+      return "stale";
+    }
+  }
+  if (principal) {
+    const context = getBotExecutionContext(principal);
+    const actor = participants.find((player) => player.id === principal.botId);
+    const fence = principal.runtimeFence;
+    const contextMismatch = context && (context.roomId !== room.id || context.roomCode !== room.code
+      || context.correlation.decisionId !== principal.decisionId || context.correlation.actorId !== principal.botId
+      || context.correlation.actionRevision !== principal.actionRevision);
+    if (!isBotActionPrincipal(principal) || principal.roomId !== room.id || (fence && !context)
+      || contextMismatch || !actor
+      || actor.controller_type !== "bot" || actor.is_test_player !== 0 || actor.seat < 0
+      || fence && (!/^[0-9a-f-]{36}$/i.test(fence.runToken) || !/^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken)
+        || !/^[0-9a-f-]{36}$/i.test(fence.workLeaseToken))) return "stale";
+  }
+  let deck = makeDeck(hostedSmoke ? (() => 0) : localTestDeckRandom());
+  if (hostedSmoke) deck = orderHostedBotSmokeDeck(deck);
+  const openingHands = participants.map((player) => ({ player, cards: [] as Card[] }));
   for (const entry of openingHands) {
     for (const kind of configured.preset.handsBySeat[entry.player.seat] ?? []) {
       const physicalIndex = deck.findIndex((card) => card.kind === kind);
       if (physicalIndex < 0) throw new Error(`The Standard deck has no remaining physical ${kind} card for seat ${entry.player.seat + 1}.`);
       entry.cards.push(...deck.splice(physicalIndex, 1));
     }
-    entry.cards = shuffle([...entry.cards, ...deck.splice(0, Math.max(0, 4 - entry.cards.length))]);
+    entry.cards = shuffle([...entry.cards, ...deck.splice(0, Math.max(0, 4 - entry.cards.length))], hostedSmoke ? (() => 0) : Math.random);
   }
-  let openingLog = [`${(players.find((player) => player.role === "Lord") ?? players[0]).name} begins the match.`];
+  if (hostedSmoke) deck = orderHostedBotSmokeDrawPile(deck);
+  let openingLog = [`${(participants.find((player) => player.role === "Lord") ?? participants[0]).name} begins the match.`];
   for (const { player, cards } of openingHands) for (const drawn of cards) openingLog = addPrivateDrawEvent(openingLog, player, drawn, true);
   const claim = `initial-deal:${crypto.randomUUID()}`;
-  const lord = players.find((player) => player.role === "Lord") ?? players[0];
+  const lord = participants.find((player) => player.role === "Lord") ?? participants[0];
   const lordOpening = openingHands.find((entry) => entry.player.id === lord.id);
   const lordHero = STANDARD_HEROES.find((candidate) => candidate.id === lord.hero);
   const lordMaxHp = lordHero?.hp ?? lord.max_hp ?? 0;
   const lordHp = lordMaxHp + (lord.role === "Lord" ? 1 : 0);
-  const firstTurn = prepareTurnStart({
+  const firstTurn = turnStartTransition({
     ...lord,
     hp: lordHp,
     max_hp: lordHp,
@@ -4127,28 +4942,253 @@ async function beginMatch(roomId: string, players: PlayerRow[]) {
     const hp = maxHp + (player.role === "Lord" ? 1 : 0);
     return db().prepare("UPDATE players SET hp = ?, max_hp = ?, hand_json = ?, judgement_json = '[]', equipment_json = '{}', alive = 1 WHERE id = ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'playing' AND phase = ?)").bind(hp, hp, JSON.stringify(cards), player.id, roomId, claim);
   });
+  await consumeLocalHeroFinalizationBoundary(roomId, players, principal);
+  const fenceNow = Date.now();
+  const runtimeFence = principal?.runtimeFence;
+  const runtimeFenceSql = runtimeFence ? `
+      AND EXISTS (SELECT 1 FROM players actor WHERE actor.room_id = rooms.id AND actor.id = ?
+        AND actor.controller_type = 'bot' AND actor.is_test_player = 0 AND actor.seat >= 0)
+      AND EXISTS (SELECT 1 FROM bot_work w WHERE w.room_id = rooms.id AND w.decision_id = ? AND w.bot_id = ?
+        AND w.action_revision = ? AND w.status = 'claimed' AND w.budget_reserved = 1
+        AND w.lease_token = ? AND w.lease_until > ?)
+      AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = rooms.id AND s.lease_token = ? AND s.lease_until > ?)` : "";
+  const initialDealClaim = db().prepare(`UPDATE rooms SET status = 'playing', phase = ?
+    WHERE id = ? AND code = ? AND status = 'heroes' AND phase IS ? AND turn_epoch = ? AND pending_json IS ?
+      AND (SELECT COUNT(*) FROM players roster WHERE roster.room_id = rooms.id AND roster.seat >= 0) = ?
+      AND (SELECT COUNT(DISTINCT roster.hero) FROM players roster WHERE roster.room_id = rooms.id AND roster.seat >= 0) = ?
+      AND NOT EXISTS (SELECT 1 FROM players roster WHERE roster.room_id = rooms.id AND roster.seat >= 0
+        AND (roster.hero IS NULL OR roster.hero = ''))
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) expected
+        LEFT JOIN players actual ON actual.room_id = rooms.id AND actual.id = json_extract(expected.value, '$.id')
+        WHERE actual.id IS NULL
+          OR actual.seat != CAST(json_extract(expected.value, '$.seat') AS INTEGER)
+          OR actual.role IS NOT json_extract(expected.value, '$.role')
+          OR actual.hero IS NOT json_extract(expected.value, '$.hero'))
+      ${runtimeFenceSql}`);
+  const claimValues: Array<string | number | null> = [claim, roomId, room.code, room.phase, room.turn_epoch,
+    room.pending_json, participants.length, participants.length, expectedHeroRoster];
+  if (runtimeFence) claimValues.push(principal!.botId, principal!.decisionId, principal!.botId,
+    principal!.actionRevision, runtimeFence.workLeaseToken, fenceNow, runtimeFence.roomLeaseToken, fenceNow);
   const committed = await db().batch([
-    db().prepare("UPDATE rooms SET status = 'playing', phase = ? WHERE id = ? AND status = 'heroes'").bind(claim, roomId),
+    initialDealClaim.bind(...claimValues),
     ...updates,
     db().prepare("UPDATE rooms SET turn_seat = ?, phase = ?, pending_json = ?, deck_json = ?, discard_json = '[]', log_json = ?, skill_state_json = ?, turn_epoch = turn_epoch + 1, turn_start_public_sequence = ?, test_hand_preset_json = NULL WHERE id = ? AND status = 'playing' AND phase = ?")
       .bind(lord.seat, firstTurn.phase, firstTurn.pending ? serializePending(firstTurn.pending) : null, JSON.stringify(deck), JSON.stringify(firstTurn.log), firstTurn.skillState, firstTurn.startPublicSequence, roomId, claim),
   ]);
-  if ((committed[0]?.meta.changes ?? 0) <= 0 || (committed.at(-1)?.meta.changes ?? 0) <= 0) return false;
-  return true;
+  if ((committed[0]?.meta.changes ?? 0) === 1 && (committed.at(-1)?.meta.changes ?? 0) === 1) return "started";
+  const current = await db().prepare("SELECT status, turn_epoch FROM rooms WHERE id = ? AND code = ?")
+    .bind(roomId, room.code).first<{ status: string; turn_epoch: number }>();
+  if (current?.status === "playing" && current.turn_epoch > 0) return "already_started";
+  if (current?.status === "heroes" && principal && runtimeFence && await botFinalizationFenceCurrent(roomId, principal)) return "pending";
+  return "stale";
 }
-function db() { return sharedResponseDatabase(env.DB); }
+function db() { return botMutationGuardedDatabase(sharedResponseDatabase(env.DB)); }
 
-/** Open a private semantic hand-loss trigger after the completed mutation. */
-async function maybeOpenHandLossTrigger(roomId: string, playerId: string, beforeHand: Card[], resumeRecovery?: { records: RecoveryRecord[]; resume: RecoveryResume }) {
-  if (beforeHand.length === 0) return;
-  const room = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
-  const player = await db().prepare("SELECT * FROM players WHERE id = ? AND room_id = ?").bind(playerId, roomId).first<PlayerRow>();
-  if (!room || !player) return;
-  const afterHand = parse<Card[]>(player.hand_json, []);
-  if (afterHand.length !== 0) return;
-  const afterIds = new Set(afterHand.map((card) => card.id));
-  const lostCards = beforeHand.filter((card) => !afterIds.has(card.id));
-  if (!lostCards.length) return;
+async function renewBotRuntimeLease(roomId: string, principal: BotActionPrincipal) {
+  const fence = principal.runtimeFence;
+  if (!fence || !/^[0-9a-f-]{36}$/i.test(fence.runToken)
+    || !/^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken) || !/^[0-9a-f-]{36}$/i.test(fence.workLeaseToken)) return false;
+  const now = Date.now();
+  const renewedUntil = now + 60_000;
+  const [work, room] = await db().batch([
+    db().prepare(`UPDATE bot_work SET lease_until = ?, updated_at = ?
+      WHERE room_id = ? AND decision_id = ? AND bot_id = ? AND action_revision = ? AND status = 'claimed'
+        AND lease_token = ? AND lease_until > ?
+        AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = ? AND lease_token = ? AND lease_until > ?)`)
+      .bind(renewedUntil, now, roomId, principal.decisionId, principal.botId, principal.actionRevision,
+        fence.workLeaseToken, now, roomId, fence.roomLeaseToken, now),
+    db().prepare(`UPDATE bot_room_scheduler SET lease_until = ?, updated_at = ?
+      WHERE room_id = ? AND lease_token = ? AND lease_until > ?
+        AND EXISTS (SELECT 1 FROM bot_work WHERE room_id = ? AND decision_id = ? AND status = 'claimed'
+          AND lease_token = ? AND lease_until > ?)`)
+      .bind(renewedUntil, now, roomId, fence.roomLeaseToken, now, roomId, principal.decisionId, fence.workLeaseToken, now),
+  ]);
+  return (work?.meta.changes ?? 0) > 0 && (room?.meta.changes ?? 0) > 0;
+}
+
+type CanonicalHeroSelection =
+  | { kind: "selected"; selector: PlayerRow; hero: HeroDefinition; players: PlayerRow[] }
+  | { kind: "not_current" | "stale" | "invalid_hero" };
+
+/** The one canonical Hero write shared by authenticated humans and the leased Bot runtime. */
+async function commitCanonicalHeroSelection(input: {
+  room: RoomRow;
+  players: PlayerRow[];
+  actorId: string;
+  heroId: string;
+  tokenHash?: string;
+  principal?: BotActionPrincipal;
+  expectedRevision?: string;
+}): Promise<CanonicalHeroSelection> {
+  const { room, players, actorId, heroId, principal } = input;
+  if (room.status !== "heroes") return { kind: "stale" };
+  const selector = nextGeneralSelector(players);
+  if (!selector || selector.id !== actorId) return { kind: "not_current" };
+  if (principal) {
+    const context = getBotExecutionContext(principal);
+    if (!isBotActionPrincipal(principal) || principal.roomId !== room.id || principal.botId !== selector.id
+      || selector.controller_type !== "bot" || selector.is_test_player !== 0
+      || principal.runtimeFence && !context
+      || context && (context.roomId !== room.id || context.roomCode !== room.code
+        || context.correlation.actorId !== selector.id || context.correlation.actionRevision !== principal.actionRevision
+        || context.correlation.decisionId !== principal.decisionId)) return { kind: "stale" };
+  } else if (!input.tokenHash || selector.token_hash !== input.tokenHash) return { kind: "not_current" };
+  if (selector.hero) return { kind: "stale" };
+  const revision = await actionRevisionFor(room, players, selector.id);
+  if (input.expectedRevision && input.expectedRevision !== revision) return { kind: "stale" };
+  if (principal && principal.actionRevision !== revision) return { kind: "stale" };
+  const hero = currentHeroOptions(selector.hero_options_json).find((candidate) => candidate.id === heroId);
+  if (!hero) return { kind: "invalid_hero" };
+
+  const now = Date.now();
+  const fence = principal?.runtimeFence;
+  const botFenceSql = fence ? `
+      AND controller_type = 'bot' AND is_test_player = 0
+      AND EXISTS (SELECT 1 FROM bot_work w WHERE w.room_id = ? AND w.decision_id = ? AND w.bot_id = ?
+        AND w.action_revision = ? AND w.status = 'claimed' AND w.lease_token = ? AND w.lease_until > ? AND w.budget_reserved = 1)
+      AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = ? AND s.lease_token = ? AND s.lease_until > ?)` : "";
+  if (principal?.runtimeFence && (!fence || !/^[0-9a-f-]{36}$/i.test(fence.runToken)
+    || !/^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken) || !/^[0-9a-f-]{36}$/i.test(fence.workLeaseToken))) return { kind: "stale" };
+  const values: Array<string | number | null> = [hero.id, selector.id, room.id, selector.seat, selector.role,
+    selector.controller_type, selector.is_test_player, selector.token_hash, selector.hero_options_json, room.id, room.code,
+    room.phase, room.turn_epoch, room.pending_json, room.id, hero.id, selector.id];
+  if (principal && fence) values.push(room.id, principal.decisionId, principal.botId, principal.actionRevision,
+    fence.workLeaseToken, now, room.id, fence.roomLeaseToken, now);
+  const writeStartedAt = Date.now();
+  const committed = await db().prepare(`UPDATE players SET hero = ?, hp = NULL, max_hp = NULL
+    WHERE id = ? AND room_id = ? AND seat = ? AND role IS ? AND controller_type = ? AND is_test_player = ?
+      AND token_hash IS ? AND hero IS NULL AND hero_options_json IS ?
+      AND EXISTS (SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status = 'heroes'
+        AND r.phase IS ? AND r.turn_epoch = ? AND r.pending_json IS ?)
+      AND NOT EXISTS (SELECT 1 FROM players earlier WHERE earlier.room_id = players.room_id
+        AND earlier.seat >= 0 AND earlier.hero IS NULL AND (
+          (CASE WHEN earlier.role = 'Lord' THEN 0 ELSE 1 END) < (CASE WHEN players.role = 'Lord' THEN 0 ELSE 1 END)
+          OR ((CASE WHEN earlier.role = 'Lord' THEN 0 ELSE 1 END) = (CASE WHEN players.role = 'Lord' THEN 0 ELSE 1 END)
+            AND earlier.seat < players.seat)))
+      AND NOT EXISTS (SELECT 1 FROM players taken WHERE taken.room_id = ? AND taken.hero = ? AND taken.id <> ?)
+      ${botFenceSql}`)
+    .bind(...values).run();
+  if ((committed.meta.changes ?? 0) !== 1) return { kind: "stale" };
+  const committedAt = Date.now();
+  if (principal) emitBotDiagnostic(principal.diagnostics, { event: "bot_runtime_timing", roomCode: room.code,
+    decisionId: principal.decisionId, stage: "hero_canonical_write", elapsedMs: committedAt - writeStartedAt,
+    atMs: committedAt, actorSeat: selector.seat, readCount: 0 });
+  else if (players.some((player) => player.controller_type === "bot" && player.is_test_player === 0)) {
+    emitBotDiagnostic(heroProgressDiagnostics(room.id), { event: "bot_runtime_timing", roomCode: room.code,
+      decisionId: crypto.randomUUID(), stage: "hero_human_commit", elapsedMs: committedAt - writeStartedAt,
+      atMs: committedAt, actorSeat: selector.seat, heroSelection: true });
+  }
+  return { kind: "selected", selector, hero, players: players.map((player) => player.id === selector.id
+    ? { ...player, hero: hero.id, hp: null, max_hp: null } : player) };
+}
+
+async function beginMatchForSelectedHeroes(room: RoomRow, players: PlayerRow[], diagnostics?: BotSchedulerDiagnosticContext,
+  decisionId = "", actorSeat?: number, principal?: BotActionPrincipal): Promise<"not_ready" | BeginMatchResult> {
+  if (!seatedPlayers(players).length || seatedPlayers(players).some((player) => !player.hero)) return "not_ready";
+  const readyPlayers = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat")
+    .bind(room.id).all<PlayerRow>()).results ?? [];
+  if (!seatedPlayers(readyPlayers).length || seatedPlayers(readyPlayers).some((player) => !player.hero)) return "pending";
+  const startedAt = Date.now();
+  const started = await beginMatch(room.id, readyPlayers, principal);
+  emitBotDiagnostic(diagnostics, { event: "bot_runtime_timing", roomCode: room.code, decisionId,
+    stage: "begin_match", elapsedMs: Date.now() - startedAt, actorSeat });
+  return started;
+}
+
+/**
+ * Runtime-only Hero fast path. The capability is created after a Queue ticket
+ * claim and room/work lease acquisition; the canonical SQL still rechecks both.
+ */
+export async function runCanonicalBotHeroSelection(value: unknown): Promise<BotActionOutcome> {
+  const invalid = { decisionId: "invalid", actorId: "invalid", actionRevision: "invalid", kind: "failed" as const,
+    errorCode: "dispatch_rejected" as const, retryable: false };
+  if (!isBotActionPrincipal(value)) return invalid;
+  const principal = value;
+  const correlation = { decisionId: principal.decisionId, actorId: principal.botId, actionRevision: principal.actionRevision };
+  const context = getBotExecutionContext(principal);
+  const fence = principal.runtimeFence;
+  const namespace = (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+  if (!context || !fence || !namespace || context.roomId !== principal.roomId
+    || context.correlation.decisionId !== principal.decisionId || context.correlation.actorId !== principal.botId
+    || context.correlation.actionRevision !== principal.actionRevision) {
+    return { ...correlation, kind: "failed", errorCode: "dispatch_rejected", retryable: false };
+  }
+  const identity = { roomId: principal.roomId, roomCode: context.roomCode };
+  return withBotMutationGuard(identity, createBotProgressRecovery(namespace), async () => {
+    const leaseStartedAt = Date.now();
+    const renewed = await renewBotRuntimeLease(identity.roomId, principal);
+    emitBotDiagnostic(principal.diagnostics, { event: "bot_runtime_timing", roomCode: identity.roomCode,
+      decisionId: principal.decisionId, stage: "hero_lease_renewal", elapsedMs: Date.now() - leaseStartedAt,
+      actorSeat: undefined, readCount: 0 });
+    if (!renewed) return { ...correlation, kind: "stale", reason: "revision_changed" };
+
+    const readsStartedAt = Date.now();
+    const [roomRead, playersRead] = await db().batch([
+      db().prepare("SELECT * FROM rooms WHERE id = ? AND code = ?").bind(identity.roomId, identity.roomCode),
+      db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(identity.roomId),
+    ]);
+    const room = (roomRead?.results?.[0] ?? null) as RoomRow | null;
+    const players = (playersRead?.results ?? []) as PlayerRow[];
+    const actor = players.find((player) => player.id === principal.botId);
+    emitBotDiagnostic(principal.diagnostics, { event: "bot_runtime_timing", roomCode: identity.roomCode,
+      decisionId: principal.decisionId, stage: "hero_route_reads", elapsedMs: Date.now() - readsStartedAt,
+      readCount: 2, actorSeat: actor?.seat });
+    if (!room || room.status !== "heroes" || !actor || actor.controller_type !== "bot" || actor.is_test_player !== 0
+      || actor.seat < 0) return { ...correlation, kind: "stale", reason: "revision_changed" };
+    const revision = await actionRevisionFor(room, players, principal.botId);
+    if (revision !== principal.actionRevision) return { ...correlation, kind: "stale", reason: "revision_changed" };
+
+    const selector = nextGeneralSelector(players);
+    if (!selector) {
+      // Recover only the narrowly defined interruption after all canonical
+      // Hero writes but before the existing atomic initial-deal transition.
+      if (seatedPlayers(players).every((player) => Boolean(player.hero))) {
+        const recovered = await beginMatchForSelectedHeroes(room, players, principal.diagnostics,
+          principal.decisionId, actor.seat, principal);
+        if (recovered === "started" || recovered === "already_started") return { ...correlation, kind: "stale", reason: "revision_changed" };
+        if (recovered === "pending") return { ...correlation, kind: "failed", errorCode: "dispatch_error", retryable: true };
+      }
+      return { ...correlation, kind: "stale", reason: "revision_changed" };
+    }
+    if (selector.id !== principal.botId) return { ...correlation, kind: "waiting_for_human" };
+    const decisionStartedAt = Date.now();
+    const chosen = currentHeroOptions(selector.hero_options_json)
+      .find((candidate) => !players.some((player) => player.id !== selector.id && player.hero === candidate.id));
+    emitBotDiagnostic(principal.diagnostics, { event: "bot_runtime_timing", roomCode: identity.roomCode,
+      decisionId: principal.decisionId, stage: "hero_decision", elapsedMs: Date.now() - decisionStartedAt,
+      actorSeat: selector.seat });
+    if (!chosen) return { ...correlation, kind: "unsupported", reason: "unsupported_bot_decision" };
+    const selection = await commitCanonicalHeroSelection({ room, players, actorId: principal.botId,
+      heroId: chosen.id, principal, expectedRevision: principal.actionRevision });
+    if (selection.kind !== "selected") {
+      return { ...correlation, kind: "stale", reason: "revision_changed" };
+    }
+    if (seatedPlayers(selection.players).every((player) => Boolean(player.hero))
+      && consumeLocalHeroFinalizationInterrupt(room.id)) {
+      // Simulate a one-time Worker interruption after the final canonical Hero
+      // CAS. The durable retry must recover initialization without another
+      // selection or a fabricated commit proof.
+      return { ...correlation, kind: "failed", errorCode: "dispatch_error", retryable: true };
+    }
+    if (seatedPlayers(selection.players).every((player) => Boolean(player.hero))) {
+      const finalization = await beginMatchForSelectedHeroes(room, selection.players, principal.diagnostics,
+        principal.decisionId, selector.seat, principal);
+      if (finalization === "pending") return { ...correlation, kind: "failed", errorCode: "dispatch_error", retryable: true };
+      if (finalization === "stale" || finalization === "not_ready") return { ...correlation, kind: "stale", reason: "revision_changed" };
+    }
+    recordCanonicalBotCommit(context, room.id, "transition", { kind: "row", id: selector.id });
+    return context.commit ? { ...correlation, kind: "committed", commitProof: context.commit }
+      : { ...correlation, kind: "failed", errorCode: "malformed_result", retryable: true };
+  });
+}
+
+function handLossTriggerTransition(player: PlayerRow, beforeHand: Card[], afterHand: Card[],
+  state: { phase: string | null; turnSeat: number | null; pending: Pending | null; log: string[] },
+  resumeRecovery?: { records: RecoveryRecord[]; resume: RecoveryResume }) {
+  if (!beforeHand.length || afterHand.length) return null;
+  const existing = state.pending;
+  if (existing?.kind === "trigger" && existing.event === "hand_lost" && existing.continuation.kind === "hand_loss_event" && existing.continuation.playerId === player.id) return null;
+  const lostCards = beforeHand;
   const context = {
     event: "hand_lost" as const,
     sourceId: player.id,
@@ -4158,10 +5198,8 @@ async function maybeOpenHandLossTrigger(roomId: string, playerId: string, before
     playerId: player.id,
     hero: player.hero,
   };
-  if (!getTriggeredEffects(context).length) return;
-  const existing = parse<Pending | null>(room.pending_json, null);
-  if (existing?.kind === "trigger" && existing.event === "hand_lost" && existing.continuation.kind === "hand_loss_event" && existing.continuation.playerId === player.id) return;
-  const presentation = addLogWithId(parse<string[]>(room.log_json, []), `${player.name} may use Second Wind to draw 1 card, or decline.`);
+  if (!getTriggeredEffects(context).length) return null;
+  const presentation = addLogWithId(state.log, `${player.name} may use Second Wind to draw 1 card, or decline.`);
   const pending: TriggerPending = withPresentationBarrier({
     kind: "trigger",
     event: "hand_lost",
@@ -4172,15 +5210,29 @@ async function maybeOpenHandLossTrigger(roomId: string, playerId: string, before
       kind: "hand_loss_event",
       playerId: player.id,
       lostCards,
-      resumePhase: room.phase ?? "play",
-      resumeTurnSeat: room.turn_seat,
+      resumePhase: state.phase ?? "play",
+      resumeTurnSeat: state.turnSeat,
       ...(existing ? { resumePending: existing } : {}),
       ...(resumeRecovery ? { resumeRecovery } : {}),
     },
   }, presentation.log, presentation.eventId);
-  const update = room.pending_json === null
-    ? await db().prepare("UPDATE rooms SET phase = 'response', pending_json = ?, log_json = ? WHERE id = ? AND pending_json IS NULL").bind(serializePending(pending), JSON.stringify(presentation.log), roomId).run()
-    : await db().prepare("UPDATE rooms SET phase = 'response', pending_json = ?, log_json = ? WHERE id = ? AND pending_json = ?").bind(serializePending(pending), JSON.stringify(presentation.log), roomId, room.pending_json).run();
+  return { pending, log: presentation.log };
+}
+
+/** Open a private semantic hand-loss trigger after the completed mutation. */
+async function maybeOpenHandLossTrigger(roomId: string, playerId: string, beforeHand: Card[], resumeRecovery?: { records: RecoveryRecord[]; resume: RecoveryResume }) {
+  if (!beforeHand.length) return;
+  const room = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
+  const player = await db().prepare("SELECT * FROM players WHERE id = ? AND room_id = ?").bind(playerId, roomId).first<PlayerRow>();
+  if (!room || !player) return;
+  const afterHand = parse<Card[]>(player.hand_json, []);
+  if (afterHand.length) return;
+  const transition = handLossTriggerTransition(player, beforeHand, afterHand, {
+    phase: room.phase, turnSeat: room.turn_seat, pending: parse<Pending | null>(room.pending_json, null), log: parse<string[]>(room.log_json, []),
+  }, resumeRecovery);
+  if (!transition) return;
+  const update = await db().prepare("UPDATE rooms SET phase = 'response', pending_json = ?, log_json = ? WHERE id = ? AND pending_json IS ?")
+    .bind(serializePending(transition.pending), JSON.stringify(transition.log), roomId, room.pending_json).run();
   return (update.meta.changes ?? 0) > 0;
 }
 
@@ -4534,7 +5586,8 @@ async function resetAudit(roomId: string) {
   ]);
 }
 
-async function continueAfterDying(roomId: string, sourceId: string) {
+async function continueAfterDying(roomId: string, sourceId: string, _botContext: BotExecutionContext | null = null) {
+  void _botContext;
   void roomId; void sourceId;
   // Human turn endings are committed by the explicit end_turn/discard action.
 }
@@ -4569,8 +5622,54 @@ async function resumeGroupAfterDying(roomId: string, pending: DyingPending) {
   }, room.pending_json).run();
 }
 
-async function continueAfterDefeat(roomId: string, pending: DyingPending) {
-  if (await finishIfWon(roomId)) return;
+/**
+ * Identify the one defeat continuation that can safely be persisted without
+ * carrying a parent event forward: the defeated player is the current turn
+ * owner, is also the canonical resume player, and no Group/Dying/turn-end
+ * continuation is present. Every other branch stays on the existing
+ * resolver so no parent causal frame or response is silently dropped.
+ */
+function defeatHandoffDecision(room: RoomRow, pending: DyingPending, players: PlayerRow[]) {
+  if (pending.resumePending || pending.resumeTrigger || pending.resumeEffect || pending.sharedRescue) return null;
+  const target = players.find((player) => player.id === pending.targetId);
+  // A response/skill can kill the current turn owner while the interrupted
+  // effect still names its living source as the resume player (for example
+  // Stauchness after a Duel).  The dead turn owner still cannot resume the
+  // turn, so do not require resumePlayerId to equal target.id here.
+  if (!target || room.turn_seat === null || target.seat !== room.turn_seat) return null;
+  const afterDefeat = players.map((player) => player.id === target.id ? { ...player, alive: 0, hp: 0 } : player);
+  const decision = determineDefeatContinuation({
+    players: afterDefeat,
+    turnSeat: room.turn_seat,
+    // The target owns the turn being handed off. Passing that canonical owner
+    // into the shared decision function preserves its victory check and
+    // next-alive-seat selection after the simulated death.
+    resumePlayerId: target.id,
+    hasGroupContinuation: false,
+  });
+  return decision.kind === "advance_turn" ? decision : null;
+}
+
+function createDefeatHandoffCheckpoint(room: RoomRow, pending: DyingPending, nextTurnSeat: number): DefeatHandoffCheckpoint {
+  return {
+    kind: "defeat_handoff",
+    version: 1,
+    id: crypto.randomUUID(),
+    targetId: pending.targetId,
+    // This checkpoint is specifically a turn-owner handoff.  Retaining the
+    // defeated target as the decision subject makes the CAS resume path advance
+    // even when the interrupted effect's source is still alive.
+    resumePlayerId: pending.targetId,
+    expectedTurnSeat: room.turn_seat!,
+    expectedTurnEpoch: room.turn_epoch,
+    expectedPhase: room.phase ?? "resolving",
+    expectedPendingJson: room.pending_json ?? serializePending(pending),
+    nextTurnSeat,
+  };
+}
+
+async function continueAfterDefeat(roomId: string, pending: DyingPending, botContext: BotExecutionContext | null = null) {
+  if (await finishIfWon(roomId, botContext)) return;
   if (pending.resumePending) await resumeGroupAfterDying(roomId, pending);
   const room = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
   const rows = await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>();
@@ -4581,8 +5680,8 @@ async function continueAfterDefeat(roomId: string, pending: DyingPending) {
     return;
   }
   const decision = determineDefeatContinuation({ players: rows.results ?? [], turnSeat: room.turn_seat, resumePlayerId: pending.resumePlayerId, hasGroupContinuation: Boolean(pending.resumePending) });
-  if (decision.kind === "finish") { await finishIfWon(roomId); return; }
-  if (decision.kind === "resume_group") { await advanceGroup(roomId); return; }
+  if (decision.kind === "finish") { await finishIfWon(roomId, botContext); return; }
+  if (decision.kind === "resume_group") { await advanceGroup(roomId, botContext); return; }
   if (pending.resumeTrigger) {
     const current = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
     const rows = await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>();
@@ -4592,7 +5691,7 @@ async function continueAfterDefeat(roomId: string, pending: DyingPending) {
   if (decision.kind === "advance_turn") {
     const log = addLog(parse<string[]>(room.log_json, []), "The defeated turn owner cannot continue; the next living player begins their turn.");
     await db().prepare("UPDATE rooms SET turn_seat = ?, phase = 'resolving', pending_json = NULL, log_json = ? WHERE id = ? AND status = 'playing'").bind(decision.nextSeat, JSON.stringify(log), roomId).run();
-    await beginTurnStart(roomId, decision.nextSeat);
+    await beginTurnStart(roomId, decision.nextSeat, undefined, "resolving", db(), decision.nextSeat, botContext);
     return;
   }
   if (!pending.resumePhase?.startsWith("draw")) await continueAfterDying(roomId, pending.resumePlayerId);
@@ -4606,11 +5705,11 @@ function dyingResumeState(pending: DyingPending, resume?: PlayerRow | null) {
     : { phase: pending.resumePhase ?? phaseAfterAttack(resume), pendingJson: null };
 }
 
-async function continueDyingResolution(roomId: string, pending: DyingPending) {
-  if (await finishIfWon(roomId)) return;
+async function continueDyingResolution(roomId: string, pending: DyingPending, botContext: BotExecutionContext | null = null) {
+  if (await finishIfWon(roomId, botContext)) return;
   if (pending.resumePending) {
     await resumeGroupAfterDying(roomId, pending);
-    await advanceGroup(roomId);
+    await advanceGroup(roomId, botContext);
   }
   else if (pending.resumeEffect) await continueDyingResumeEffect(roomId, pending.resumeEffect, pending.causal);
   else if (pending.resumeTrigger) {
@@ -4618,7 +5717,7 @@ async function continueDyingResolution(roomId: string, pending: DyingPending) {
     const rows = await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>();
     if (room) await continueDamageSufferedEvent(room, pending.resumeTrigger, rows.results ?? [], parse<Card[]>(room.deck_json, []), parse<Card[]>(room.discard_json, []), parse<string[]>(room.log_json, []));
   }
-  else if (!pending.resumePhase?.startsWith("draw")) await continueAfterDying(roomId, pending.resumePlayerId);
+  else if (!pending.resumePhase?.startsWith("draw")) await continueAfterDying(roomId, pending.resumePlayerId, botContext);
 }
 
 /** Resume a small persisted effect after canonical Dying/rescue settles. */
@@ -4707,89 +5806,150 @@ async function continueDyingResumeEffect(roomId: string, effect: DyingResumeEffe
     .bind(JSON.stringify(draw.deck), JSON.stringify(draw.discard), JSON.stringify(nextLog), roomId).run();
 }
 
-async function defeatDyingPlayer(room: RoomRow, pending: DyingPending, target?: PlayerRow | null, source?: PlayerRow | null) {
-  let deck = parse<Card[]>(room.deck_json, []); let discard = parse<Card[]>(room.discard_json, []); let log = addLog(parse<string[]>(room.log_json, []), `${target?.name ?? "The dying player"} receives no Peach and is defeated.`);
+async function defeatDyingPlayer(room: RoomRow, pending: DyingPending, target?: PlayerRow | null, source?: PlayerRow | null, botContext: BotExecutionContext | null = null) {
+  // Read the fencing inputs before constructing any settlement writes.  The
+  // current-turn-owner branch is allowed to move directly from the canonical
+  // Dying state into a private checkpoint; all other callers retain the
+  // existing resolver path.
+  const liveRoom = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
+  const livePlayers = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [];
+  const livePending = liveRoom ? parsePersistedPending(liveRoom.pending_json) : null;
+  const sharedDyingPending = livePending?.kind === "shared_response_window"
+    && livePending.continuation.mode === "DYING_PEACH"
+    && !livePending.settlement?.winner
+    && livePending.continuation.dying.targetId === pending.targetId
+    && livePending.continuation.dying.resumePlayerId === pending.resumePlayerId;
+  const handoffPendingMatches = Boolean(liveRoom && (liveRoom.pending_json === serializePending(pending) || sharedDyingPending));
+  const handoffDecision = liveRoom && handoffPendingMatches
+    ? defeatHandoffDecision(liveRoom, pending, livePlayers)
+    : null;
+  const handoffCheckpoint = handoffDecision && liveRoom
+    ? createDefeatHandoffCheckpoint(liveRoom, pending, handoffDecision.nextSeat)
+    : null;
+  const settlementRoom = handoffCheckpoint && liveRoom ? liveRoom : room;
+  const settlementTarget = handoffCheckpoint && liveRoom ? livePlayers.find((player) => player.id === pending.targetId) ?? null : target ?? null;
+  const settlementSource = handoffCheckpoint && liveRoom ? livePlayers.find((player) => player.id === pending.sourceId) ?? null : source ?? null;
+  const checkpointJson = handoffCheckpoint ? JSON.stringify(handoffCheckpoint) : null;
+  let deck = parse<Card[]>(settlementRoom.deck_json, []); let discard = parse<Card[]>(settlementRoom.discard_json, []); let log = addLog(parse<string[]>(settlementRoom.log_json, []), `${settlementTarget?.name ?? "The dying player"} receives no Peach and is defeated.`);
   const resume = await db().prepare("SELECT * FROM players WHERE id = ?").bind(pending.resumePlayerId).first<PlayerRow>();
-  if (target?.role) log = addLog(log, `${target.name}'s role is revealed: ${publicRoleName(target.role)}.`);
-  const defeatedHand = parse<Card[]>(target?.hand_json ?? null, []);
-  const defeatedJudgement = parse<Card[]>(target?.judgement_json ?? null, []);
-  const defeatedEquipment = equipmentCards(target);
+  if (settlementTarget?.role) log = addLog(log, `${settlementTarget.name}'s role is revealed: ${publicRoleName(settlementTarget.role)}.`);
+  const defeatedHand = parse<Card[]>(settlementTarget?.hand_json ?? null, []);
+  const defeatedJudgement = parse<Card[]>(settlementTarget?.judgement_json ?? null, []);
+  const defeatedEquipment = equipmentCards(settlementTarget);
   if (defeatedHand.length) {
     discard.push(...defeatedHand);
-    log = addDiscardEvent(log, target ?? "The defeated player", defeatedHand, {
-      mode: "defeat", source: { kind: "other", label: "Defeat" }, ...(source?.id ? { activationOwnerId: source.id } : {}),
+    log = addDiscardEvent(log, settlementTarget ?? "The defeated player", defeatedHand, {
+      mode: "defeat", source: { kind: "other", label: "Defeat" }, ...(settlementSource?.id ? { activationOwnerId: settlementSource.id } : {}),
     });
-    log = addLog(log, `${target?.name ?? "The defeated player"} discards all remaining cards after being defeated.`);
+    log = addLog(log, `${settlementTarget?.name ?? "The defeated player"} discards all remaining cards after being defeated.`);
   }
   if (defeatedJudgement.length) {
     discard.push(...defeatedJudgement);
-    log = addDiscardEvent(log, target ?? "The defeated player", defeatedJudgement, {
-      mode: "defeat", source: { kind: "other", label: "Defeat" }, ...(source?.id ? { activationOwnerId: source.id } : {}),
+    log = addDiscardEvent(log, settlementTarget ?? "The defeated player", defeatedJudgement, {
+      mode: "defeat", source: { kind: "other", label: "Defeat" }, ...(settlementSource?.id ? { activationOwnerId: settlementSource.id } : {}),
     });
   }
   if (defeatedEquipment.length) {
     discard.push(...defeatedEquipment);
-    log = addDiscardEvent(log, target ?? "The defeated player", defeatedEquipment, {
-      mode: "defeat", source: { kind: "other", label: "Defeat" }, ...(source?.id ? { activationOwnerId: source.id } : {}),
+    log = addDiscardEvent(log, settlementTarget ?? "The defeated player", defeatedEquipment, {
+      mode: "defeat", source: { kind: "other", label: "Defeat" }, ...(settlementSource?.id ? { activationOwnerId: settlementSource.id } : {}),
     });
   }
-  const writes = [db().prepare("UPDATE players SET hp = 0, alive = 0, hand_json = '[]', judgement_json = '[]', equipment_json = '{}' WHERE id = ?").bind(pending.targetId)];
-  if (target?.role === "Rebel" && source?.alive) {
+  const checkpointPlayerFence = handoffCheckpoint && liveRoom && checkpointJson
+    ? " AND EXISTS (SELECT 1 FROM rooms WHERE id = players.room_id AND id = ? AND status = 'playing' AND phase = 'resolving' AND pending_json = ?)"
+    : "";
+  const checkpointFenceValues = handoffCheckpoint && liveRoom && checkpointJson ? [room.id, checkpointJson] : [];
+  const targetWrite = handoffCheckpoint && liveRoom && settlementTarget
+    ? db().prepare(`UPDATE players SET hp = 0, alive = 0, hand_json = '[]', judgement_json = '[]', equipment_json = '{}'
+      WHERE id = ? AND alive IS ? AND hp IS ? AND hand_json IS ? AND judgement_json IS ? AND equipment_json IS ?${checkpointPlayerFence}`)
+      .bind(settlementTarget.id, settlementTarget.alive, settlementTarget.hp, settlementTarget.hand_json, settlementTarget.judgement_json, settlementTarget.equipment_json, ...checkpointFenceValues)
+    : db().prepare("UPDATE players SET hp = 0, alive = 0, hand_json = '[]', judgement_json = '[]', equipment_json = '{}' WHERE id = ?").bind(pending.targetId);
+  const writes = [targetWrite];
+  if (settlementTarget?.role === "Rebel" && settlementSource?.alive) {
     const reward = drawCards(deck, discard, 3, log); deck = reward.deck; discard = reward.discard; log = reward.log;
-    for (const drawn of reward.drawn) log = addPrivateDrawEvent(log, source, drawn);
-    const sourceHand = [...parse<Card[]>(source.hand_json, []), ...reward.drawn];
-    writes.push(db().prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(sourceHand), source.id));
-    const rewardMessage = `${source.name} defeated Rebel ${target.name} and draws ${reward.drawn.length} reward card${reward.drawn.length === 1 ? "" : "s"}.`;
+    for (const drawn of reward.drawn) log = addPrivateDrawEvent(log, settlementSource, drawn);
+    const sourceHand = [...parse<Card[]>(settlementSource.hand_json, []), ...reward.drawn];
+    writes.push(handoffCheckpoint && liveRoom
+      ? db().prepare(`UPDATE players SET hand_json = ? WHERE id = ? AND alive IS ? AND hand_json IS ?${checkpointPlayerFence}`).bind(JSON.stringify(sourceHand), settlementSource.id, settlementSource.alive, settlementSource.hand_json, ...checkpointFenceValues)
+      : db().prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(sourceHand), settlementSource.id));
+    const rewardMessage = `${settlementSource.name} defeated Rebel ${settlementTarget.name} and draws ${reward.drawn.length} reward card${reward.drawn.length === 1 ? "" : "s"}.`;
     if (reward.drawn.length > 0) {
       const rewardEventId = crypto.randomUUID();
-      const rewardEnvelope = parseCausalEnvelope(room.causal_envelope_json);
+      const rewardEnvelope = parseCausalEnvelope(settlementRoom.causal_envelope_json);
       const committedRoot = committedPublicRootForInteraction(log, pending.causal?.interactionId);
       const rewardFact = pending.causal ? publicFactFor(pending.causal, "EFFECT_APPLIED", {
         rootEventId: pending.rootEventId ?? committedRoot?.eventId ?? rewardEventId,
-        actorId: source.id,
-        affectedPlayerIds: [source.id, target.id],
+        actorId: settlementSource.id,
+        affectedPlayerIds: [settlementSource.id, settlementTarget.id],
         label: "Rebel Defeat Reward",
         effect: { kind: "draw" },
       }, rewardEnvelope, committedRoot?.identity) : undefined;
       const committedRewardFact = withCommittedPublicOutcome(rewardFact, {
         outcomeLabel: `drew ${reward.drawn.length} reward card${reward.drawn.length === 1 ? "" : "s"}`,
         source: { kind: "other", label: "Rebel Defeat Reward" },
-        changes: [{ kind: "CARD_DRAWN", playerId: source.id, amount: reward.drawn.length, fromZone: "DECK", toZone: "HAND" }],
+        changes: [{ kind: "CARD_DRAWN", playerId: settlementSource.id, amount: reward.drawn.length, fromZone: "DECK", toZone: "HAND" }],
       });
-      log = addLogWithId(log, rewardMessage, source.id, {
-        actorId: source.id,
+      log = addLogWithId(log, rewardMessage, settlementSource.id, {
+        actorId: settlementSource.id,
         importance: "essential",
         ...(committedRewardFact?.committedIdentity && committedRewardFact.committedOutcome ? { publicFact: committedRewardFact } : {}),
       }, rewardEventId).log;
     } else {
-      log = addLog(log, rewardMessage, source.id);
+      log = addLog(log, rewardMessage, settlementSource.id);
     }
-  } else if (target?.role === "Loyalist" && source?.role === "Lord") {
-    const lordHand = parse<Card[]>(source.hand_json, []);
-    const lordEquipment = equipmentCards(source);
+  } else if (settlementTarget?.role === "Loyalist" && settlementSource?.role === "Lord") {
+    const lordHand = parse<Card[]>(settlementSource.hand_json, []);
+    const lordEquipment = equipmentCards(settlementSource);
     if (lordHand.length) {
       discard.push(...lordHand);
-      log = addDiscardEvent(log, source, lordHand, {
-        mode: "lord-punishment", source: { kind: "other", label: "Lord's penalty" }, activationOwnerId: source.id,
+      log = addDiscardEvent(log, settlementSource, lordHand, {
+        mode: "lord-punishment", source: { kind: "other", label: "Lord's penalty" }, activationOwnerId: settlementSource.id,
       });
     }
     if (lordEquipment.length) {
       discard.push(...lordEquipment);
-      log = addDiscardEvent(log, source, lordEquipment, {
-        mode: "lord-punishment", source: { kind: "other", label: "Lord's penalty" }, activationOwnerId: source.id,
+      log = addDiscardEvent(log, settlementSource, lordEquipment, {
+        mode: "lord-punishment", source: { kind: "other", label: "Lord's penalty" }, activationOwnerId: settlementSource.id,
       });
     }
-    writes.push(db().prepare("UPDATE players SET hand_json = '[]', equipment_json = '{}' WHERE id = ?").bind(source.id));
-    log = addLog(log, `${source.name} defeated Loyalist ${target.name} and discards all cards as the Lord's penalty.`);
+    writes.push(handoffCheckpoint && liveRoom
+      ? db().prepare(`UPDATE players SET hand_json = '[]', equipment_json = '{}' WHERE id = ? AND alive IS ? AND hand_json IS ? AND equipment_json IS ?${checkpointPlayerFence}`).bind(settlementSource.id, settlementSource.alive, settlementSource.hand_json, settlementSource.equipment_json, ...checkpointFenceValues)
+      : db().prepare("UPDATE players SET hand_json = '[]', equipment_json = '{}' WHERE id = ?").bind(settlementSource.id));
+    log = addLog(log, `${settlementSource.name} defeated Loyalist ${settlementTarget.name} and discards all cards as the Lord's penalty.`);
   }
-  if (target && pending.resumeEffect) {
-    log = appendDyingResumePublicOutcome(log, target, pending.resumeEffect, pending.causal,
-      parseCausalEnvelope(room.causal_envelope_json), 0);
+  if (settlementTarget && pending.resumeEffect) {
+    log = appendDyingResumePublicOutcome(log, settlementTarget, pending.resumeEffect, pending.causal,
+      parseCausalEnvelope(settlementRoom.causal_envelope_json), 0);
+  }
+  if (handoffCheckpoint && liveRoom) {
+    const handoffLog = addLog(log, "The defeated turn owner cannot continue; the next living player begins their turn.");
+    const sourceReward = settlementTarget.role === "Rebel" && settlementSource?.alive;
+    const sourcePenalty = settlementTarget.role === "Loyalist" && settlementSource?.role === "Lord";
+    const sourceGuard = sourceReward
+      ? " AND EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND id = ? AND alive IS ? AND hand_json IS ?)"
+      : sourcePenalty
+        ? " AND EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND id = ? AND alive IS ? AND hand_json IS ? AND equipment_json IS ? AND role IS ?)"
+        : "";
+    const roomStatement = db().prepare(`UPDATE rooms SET phase = 'resolving', pending_json = ?, deck_json = ?, discard_json = ?, log_json = ?, causal_envelope_json = NULL
+      WHERE id = ? AND status = 'playing' AND phase = ? AND pending_json = ? AND turn_seat = ? AND turn_epoch = ?
+        AND deck_json IS ? AND discard_json IS ? AND log_json IS ? AND causal_envelope_json IS ?
+        AND EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND id = ? AND alive IS ? AND hp IS ? AND hand_json IS ? AND judgement_json IS ? AND equipment_json IS ?)
+        ${sourceGuard}`)
+      .bind(checkpointJson, JSON.stringify(deck), JSON.stringify(discard), JSON.stringify(handoffLog), room.id,
+        liveRoom.phase, liveRoom.pending_json, liveRoom.turn_seat, liveRoom.turn_epoch,
+        liveRoom.deck_json, liveRoom.discard_json, liveRoom.log_json, liveRoom.causal_envelope_json,
+        settlementTarget.id, settlementTarget.alive, settlementTarget.hp, settlementTarget.hand_json, settlementTarget.judgement_json, settlementTarget.equipment_json,
+        ...(sourceReward ? [settlementSource.id, settlementSource.alive, settlementSource.hand_json] : sourcePenalty ? [settlementSource.id, settlementSource.alive, settlementSource.hand_json, settlementSource.equipment_json, settlementSource.role] : []));
+    const result = await db().batch([roomStatement, ...writes]);
+    if ((result[0]?.meta.changes ?? 0) > 0) {
+      await advanceDefeatHandoffCheckpoint(room.id, checkpointJson, botContext);
+    }
+    return;
   }
   const next = dyingResumeState(pending, resume);
   writes.push(db().prepare("UPDATE rooms SET phase = ?, pending_json = ?, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ?").bind(next.phase, next.pendingJson, JSON.stringify(deck), JSON.stringify(discard), JSON.stringify(log), room.id));
   if (writes.length) await db().batch(writes);
-  await continueAfterDefeat(room.id, pending);
+  await continueAfterDefeat(room.id, pending, botContext);
 }
 
 /** Find the next real rescue blocker without publishing skipped candidates. */
@@ -4844,6 +6004,13 @@ async function advanceDyingRescue(roomId: string) {
       if ((moved.meta.changes ?? 0) > 0) return;
       continue;
     }
+    // The current-turn-owner defeat path is committed directly from Dying to
+    // the private handoff checkpoint.  Avoid a separate resolving claim here;
+    // otherwise termination between the claim and the settlement would leave
+    // an unowned Dying record that no recovery boundary can identify.
+    if (defeatHandoffDecision(room, pending, players)) {
+      await defeatDyingPlayer(room, pending, target, source); return;
+    }
     const claimed = await db().prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'dying' AND pending_json = ?").bind(roomId, room.pending_json).run();
     if ((claimed.meta.changes ?? 0) <= 0) continue;
     await defeatDyingPlayer(room, pending, target, source); return;
@@ -4865,14 +6032,14 @@ async function expireDyingRescue(roomId: string) {
   }
 }
 
-async function startDyingRescue(room: RoomRow, source: PlayerRow | null, target: PlayerRow, players: PlayerRow[], deck: Card[], discard: Card[], log: string[], extraWrites: D1PreparedStatement[] = [], resumePlayer: PlayerRow = source ?? target, resumePhase = source ? phaseAfterAttack(source) : "draw", resumePending?: ResponsePending, dyingHp = target.hp ?? 0, origin?: AttackOrigin, resumeTrigger?: DamageSufferedTriggerContinuation, resumeEffect?: DyingResumeEffect, causal?: CausalContext, rootEventId?: string) {
+async function startDyingRescue(room: RoomRow, source: PlayerRow | null, target: PlayerRow, players: PlayerRow[], deck: Card[], discard: Card[], log: string[], extraWrites: D1PreparedStatement[] = [], resumePlayer: PlayerRow = source ?? target, resumePhase = source ? phaseAfterAttack(source) : "draw", resumePending?: ResponsePending, dyingHp = target.hp ?? 0, origin?: AttackOrigin, resumeTrigger?: DamageSufferedTriggerContinuation, resumeEffect?: DyingResumeEffect, causal?: CausalContext, rootEventId?: string, expectedPendingJson?: string | null, expectedPhase?: string | null, botContext: BotExecutionContext | null = null) {
   const order = playersInTurnOrder(players, room.turn_seat ?? source?.seat ?? target.seat);
   const committedRootEventId = rootEventId ?? resumeTrigger?.rootEventId ?? resumeEffect?.publicOutcome?.rootEventId;
   const basePending: DyingPending = { kind: "dying", sourceId: source?.id ?? null, targetId: target.id, actorId: "", remainingIds: order.map((player) => player.id), deadline: 0, resumePlayerId: resumePlayer.id, resumePhase, resumePending, ...(causal ? { causal } : {}), ...(committedRootEventId ? { rootEventId: committedRootEventId } : {}), ...(origin ? { origin } : {}), ...(resumeTrigger ? { resumeTrigger } : {}), ...(resumeEffect ? { resumeEffect } : {}), reason: `Decide whether to give Peach to ${target.name}` };
-  await startSharedDyingWindow(room, basePending, players, deck, discard, log, extraWrites, dyingHp);
+  await startSharedDyingWindow(room, basePending, players, deck, discard, log, extraWrites, dyingHp, expectedPendingJson, expectedPhase, botContext);
 }
 
-async function resolveDuelLoss(room: RoomRow, pending: { response: ResponsePending; continuation: DuelContinuation }, loser: PlayerRow, opponent: PlayerRow, discard: Card[], log: string[]) {
+async function resolveDuelLoss(room: RoomRow, pending: { response: ResponsePending; continuation: DuelContinuation }, loser: PlayerRow, opponent: PlayerRow, discard: Card[], log: string[], botContext: BotExecutionContext | null = null) {
   const resume = await db().prepare("SELECT * FROM players WHERE id = ?").bind(pending.continuation.resumePlayerId ?? pending.continuation.sourceId).first<PlayerRow>();
   if (!resume) return;
   const rows = await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
@@ -4922,6 +6089,7 @@ async function resolveDuelLoss(room: RoomRow, pending: { response: ResponsePendi
     cause: "duel",
     label: "Duel damage",
     damageDescription: (amount) => `${loser.name} fails to play Attack and takes ${amount} Duel damage from ${opponent.name}`,
+    botContext,
     ...(pending.continuation.lust ? { finalizeDamageLog: (damageLog: string[], damageAmount: number) => attachDiaoChanNotice(damageLog, {
       semantics: "PROVEN",
       effectId: "diao_chan_lust",
@@ -5281,17 +6449,20 @@ async function resolveDeferredStratagem(roomId: string, pending: NegationContinu
       committedOutcome: { source: { kind: "card", label: oathName }, changes: recoveryChanges },
     }, resumedEnvelope, publicIdentityFromCommittedRoot(log, pending.rootEventId, causal)) : undefined;
     const resultMessage = wounded.length ? `${wounded.map((player) => player.name).join(", ")} recover 1 HP.` : "No character is wounded, so nobody recovers HP.";
-    let outcomeLog = log;
+    // Preserve the legacy informational wording while reserving the committed
+    // final-result event below as the public recovery outcome.
+    let outcomeLog = addLog(log, resultMessage);
     let committedRecoveryEventId: string | undefined;
     if (outcomeFact?.committedOutcome) {
-      const resultEvent = addLogWithId(log, resultMessage, undefined, {
+      const recoveryOutcomeMessage = wounded.length
+        ? `${wounded.map((player) => player.name).join(", ")} recovered 1 HP.`
+        : "No character is wounded, so nobody recovers HP.";
+      const resultEvent = addLogWithId(outcomeLog, recoveryOutcomeMessage, undefined, {
         resolutionId: pending.resolutionId, importance: "essential", finalResult: true,
         actorId: pending.sourceId, publicFact: outcomeFact,
       }, outcomeEventId);
       outcomeLog = resultEvent.log;
       committedRecoveryEventId = resultEvent.eventId;
-    } else {
-      outcomeLog = addFinalResult(log, resultMessage, undefined, pending.resolutionId);
     }
     const recoveriesForTriggers = committedRecoveryEventId
       ? recoveries.map((recovery) => ({
@@ -5300,11 +6471,29 @@ async function resolveDeferredStratagem(roomId: string, pending: NegationContinu
         ...(causal ? { causal } : {}),
       }))
       : recoveries;
-    await db().batch([
-      ...wounded.map((player) => db().prepare("UPDATE players SET hp = ? WHERE id = ?").bind(applyRecovery(player.hp ?? 0, 1, player.max_hp ?? player.hp ?? 0), player.id)),
-      db().prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL, log_json = ? WHERE id = ?").bind(JSON.stringify(outcomeLog), roomId),
+    const checkpoint: RecoveryCheckpoint = {
+      kind: "recovery_checkpoint",
+      version: 1,
+      id: crypto.randomUUID(),
+      effect: "oath",
+      records: recoveriesForTriggers,
+      resume: { kind: "phase", phase: pending.resumePhase, playerId: source?.id },
+    };
+    const checkpointJson = JSON.stringify(checkpoint);
+    const expectedRoomPending = expectedPendingJson ?? room.pending_json;
+    const roomGuard = expectedRoomPending === null ? "pending_json IS NULL" : "pending_json = ?";
+    const writes = await db().batch([
+      ...wounded.map((player) => db().prepare(`UPDATE players SET hp = ? WHERE id = ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND phase = 'resolving' AND ${roomGuard})`)
+        .bind(...(expectedRoomPending === null
+          ? [applyRecovery(player.hp ?? 0, 1, player.max_hp ?? player.hp ?? 0), player.id, roomId]
+          : [applyRecovery(player.hp ?? 0, 1, player.max_hp ?? player.hp ?? 0), player.id, roomId, expectedRoomPending]))),
+      db().prepare(`UPDATE rooms SET phase = 'resolving', pending_json = ?, log_json = ? WHERE id = ? AND phase = 'resolving' AND ${roomGuard}`)
+        .bind(...(expectedRoomPending === null
+          ? [checkpointJson, JSON.stringify(outcomeLog), roomId]
+          : [checkpointJson, JSON.stringify(outcomeLog), roomId, expectedRoomPending])),
     ]);
-    await advanceHpRecoveredEvents(roomId, recoveriesForTriggers, { kind: "phase", phase: pending.resumePhase, playerId: source?.id });
+    const checkpointWrite = writes[writes.length - 1];
+    if ((checkpointWrite?.meta.changes ?? 0) > 0) await advanceRecoveryCheckpoint(roomId, checkpointJson);
   } else if (pending.effect.kind === "dismantle" || pending.effect.kind === "steal") {
     const target = players.find((player) => player.id === pending.effect.targetId && player.alive);
     if (!target || targetableCardCount(target) === 0) {
@@ -5872,10 +7061,14 @@ async function resumeNormalStratagemUse(room: RoomRow, source: PlayerRow, player
   return startNegation(room, source, players, card, targetName, effectTargetId, effect, hand, deck, discard, log, effect.kind === "duel" ? effect.pending.causal : undefined, createdEnvelope);
 }
 
-async function beginStratagemUse(room: RoomRow, source: PlayerRow, players: PlayerRow[], physicalCard: Card, effectiveCard: Card, targetName: string, effectTargetId: string, effect: DeferredStratagem, hand: Card[], deck: Card[], discard: Card[], log: string[], createdEnvelope: CausalEnvelope | null = null): Promise<Card[]> {
+async function beginStratagemUse(room: RoomRow, source: PlayerRow, players: PlayerRow[], physicalCard: Card, effectiveCard: Card, targetName: string, effectTargetId: string, effect: DeferredStratagem, hand: Card[], deck: Card[], discard: Card[], log: string[], createdEnvelope: CausalEnvelope | null = null, botContext: BotExecutionContext | null = null): Promise<Card[]> {
   const context = { event: "stratagem_used" as const, sourceId: source.id, sourceEquipment: equipmentCards(source), sourceHand: hand, playerId: source.id, hero: source.hero, effectiveCard };
   const options = getTriggeredEffects(context);
-  if (!options.length) return resumeNormalStratagemUse(room, source, players, effectiveCard, effectTargetId, targetName, effect, hand, deck, discard, log, createdEnvelope);
+  if (!options.length) {
+    const result = await resumeNormalStratagemUse(room, source, players, effectiveCard, effectTargetId, targetName, effect, hand, deck, discard, log, createdEnvelope);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(log) ?? "" });
+    return result;
+  }
   const physicalCardWasDiscarded = discard.some((card) => card.id === physicalCard.id);
   const continuation: StratagemUsedTriggerContinuation = {
     kind: "stratagem_used_event",
@@ -5898,10 +7091,11 @@ async function beginStratagemUse(room: RoomRow, source: PlayerRow, players: Play
     deadline: nextResponseDeadline(source),
     continuation,
   }, presentation.log, presentation.eventId);
-  await db().batch([
+  const committed = await db().batch([
     db().prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), source.id),
     causalRoomStateWrite(room.id, { phase: "response", pending, deck, discard, log: presentation.log, causalEnvelope: createdEnvelope ?? parseCausalEnvelope(room.causal_envelope_json) }),
   ]);
+  if ((committed[1]?.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: presentation.eventId });
   return [];
 }
 
@@ -6188,6 +7382,7 @@ type AttackDamageTransition = {
   onDamageApplied?: (hp: number) => Promise<void> | void;
   finalizeAttackHitLog?: (log: string[]) => string[];
   skipTriggers?: boolean;
+  botContext?: BotExecutionContext | null;
 };
 type AttackDamageResult =
   | { kind: "reaction_pending" }
@@ -6221,13 +7416,17 @@ type SourcedDamageTransition = {
   resumePending?: GroupResponsePending;
   resumeDamageSuffered?: DamageSufferedTriggerContinuation;
   resumeTurnEnd?: TurnEndTriggerContinuation;
+  expectedRoomPhase?: string | null;
+  expectedPendingJson?: string | null;
+  resumeTurnEndPayment?: { playerId: string; hand: Card[]; expectedHandJson: string };
   onDamageApplied?: (hp: number) => Promise<void> | void;
   finalizeDamageLog?: (log: string[], actualHpLost: number) => string[];
   finalizeAttackHitLog?: (log: string[]) => string[];
+  botContext?: BotExecutionContext | null;
 };
 
 /** Applies sourced damage, then discovers the generic post-damage event. */
-async function resolveSourcedDamage({ room, source, target, players, amount, deck = parse<Card[]>(room.deck_json, []), discard, log, resumePhase, resumePlayerId, sequenceStartCardId, rootEventId, resolutionId, damageCards = [], physicalSuit, origin, causal, cause = "other", label = "Damage", damageDescription, writes = [], resumeGroup, resumeChildCausal, resumePending, resumeDamageSuffered, resumeTurnEnd, onDamageApplied, finalizeDamageLog, finalizeAttackHitLog }: SourcedDamageTransition): Promise<AttackDamageResult> {
+async function resolveSourcedDamage({ room, source, target, players, amount, deck = parse<Card[]>(room.deck_json, []), discard, log, resumePhase, resumePlayerId, sequenceStartCardId, rootEventId, resolutionId, damageCards = [], physicalSuit, origin, causal, cause = "other", label = "Damage", damageDescription, writes = [], resumeGroup, resumeChildCausal, resumePending, resumeDamageSuffered, resumeTurnEnd, expectedRoomPhase, expectedPendingJson, resumeTurnEndPayment, onDamageApplied, finalizeDamageLog, finalizeAttackHitLog, botContext = null }: SourcedDamageTransition): Promise<AttackDamageResult> {
   const inheritedCausal = causal ?? resumeGroup?.causal ?? resumePending?.causal ?? resumeDamageSuffered?.causal ?? resumeTurnEnd?.causal;
   const finalAmount = resolveDamageModifiers({ sourceId: source?.id, sourceHero: source?.hero, cause, baseAmount: amount, turnState: parse<KingSkillState>(room.skill_state_json, {}) });
   const effectiveResumeGroup = finalAmount > 0 ? withPendingGroupDamageOutcome(resumeGroup, target.id) : resumeGroup;
@@ -6289,7 +7488,7 @@ async function resolveSourcedDamage({ room, source, target, players, amount, dec
       ? damageSufferedTriggerOptions(dyingSource?.alive ? dyingSource : null, dyingTarget, finalAmount, undefined, [], damageCards, [], cause, physicalSuit, skillState, playPhase, recoverableCardIds)
       : [];
     const needsPostDamageResume = pendingPostDamageOptions.length > 0 || Boolean(effectiveResumeGroup || resumeDamageSuffered || resumeTurnEnd);
-    await startDyingRescue(room, source, dyingTarget, players, deck, discard, damageLog, writes, resumePlayer, resumePhase, effectiveResumePending, hp, origin, needsPostDamageResume ? damageContinuation : undefined, undefined, inheritedCausal, rootEventId);
+    await startDyingRescue(room, source, dyingTarget, players, deck, discard, damageLog, writes, resumePlayer, resumePhase, effectiveResumePending, hp, origin, needsPostDamageResume ? damageContinuation : undefined, undefined, inheritedCausal, rootEventId, expectedPendingJson, expectedRoomPhase, botContext);
     return { kind: "dying" };
   }
 
@@ -6314,11 +7513,19 @@ async function resolveSourcedDamage({ room, source, target, players, amount, dec
     const pendingResult = damageSufferedTriggerPending(source, updatedTarget, finalAmount, resumePhase, sequenceStartCardId, presentation.eventId, origin, resumePlayerId, effectiveResumeGroup, resumeDamageSuffered, damageCards, resumeTurnEnd, cause, physicalSuit, actor.id, inheritedCausal, rootEventId);
     const pending = pendingResult.value;
     const causalEnvelope = pendingResult.createdEnvelope ?? causalEnvelopeAtStage(room, inheritedCausal, "DAMAGE", { currentSourceId: source?.id ?? null, currentEffect: label, currentTargetIds: [target.id], resolvingPlayerId: actor.id });
-    await db().batch([
-      ...writes,
-      db().prepare("UPDATE players SET hp = ? WHERE id = ?").bind(hp, target.id),
-      causalRoomStateWrite(room.id, { phase: "response", pending, discard, log: presentation.log, causalEnvelope }),
-    ]);
+    const roomWrite = causalRoomStateWrite(room.id, { phase: "response", pending, discard, log: presentation.log, causalEnvelope }, expectedPendingJson, expectedRoomPhase);
+    const persistedPendingJson = serializePending(pending);
+    const guardedPayment = resumeTurnEndPayment
+      ? db().prepare("UPDATE players SET hand_json = ? WHERE id = ? AND hand_json IS ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND pending_json = ?)")
+        .bind(JSON.stringify(resumeTurnEndPayment.hand), resumeTurnEndPayment.playerId, resumeTurnEndPayment.expectedHandJson, room.id, persistedPendingJson)
+      : null;
+    const guardedHp = resumeTurnEndPayment
+      ? db().prepare("UPDATE players SET hp = ? WHERE id = ? AND hp IS ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND pending_json = ?)")
+        .bind(hp, target.id, target.hp, room.id, persistedPendingJson)
+      : db().prepare("UPDATE players SET hp = ? WHERE id = ?").bind(hp, target.id);
+    await db().batch(resumeTurnEndPayment
+      ? [roomWrite, guardedPayment!, guardedHp]
+      : [...writes, guardedHp, roomWrite]);
     return { kind: "reaction_pending" };
   }
 
@@ -6328,14 +7535,24 @@ async function resolveSourcedDamage({ room, source, target, players, amount, dec
     return { kind: "damage_applied", hp, log: damageLog };
   }
   if (resumeTurnEnd) {
-    await db().batch([...writes, db().prepare("UPDATE players SET hp = ? WHERE id = ?").bind(hp, target.id), causalRoomStateWrite(room.id, { phase: "resolving", pending: null, deck, discard, log: damageLog, causalEnvelope: null })]);
-    const updatedPlayers = players.map((player) => player.id === target.id ? updatedTarget : player);
-    await continueTurnEndEvent({ ...room, phase: "resolving", pending_json: null }, resumeTurnEnd, updatedPlayers, deck, discard, damageLog);
+    const checkpoint = turnEndCheckpointWrite(room, resumeTurnEnd, deck, discard, damageLog, undefined, null, {
+      hp: { playerId: target.id, value: target.hp },
+      ...(resumeTurnEndPayment ? { hand: { playerId: resumeTurnEndPayment.playerId, value: resumeTurnEndPayment.expectedHandJson } } : {}),
+    });
+    const guardedHp = db().prepare("UPDATE players SET hp = ? WHERE id = ? AND hp IS ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND pending_json = ?)")
+      .bind(hp, target.id, target.hp, room.id, checkpoint.pendingJson);
+    const guardedPayment = resumeTurnEndPayment
+      ? db().prepare("UPDATE players SET hand_json = ? WHERE id = ? AND hand_json IS ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND pending_json = ?)")
+        .bind(JSON.stringify(resumeTurnEndPayment.hand), resumeTurnEndPayment.playerId, resumeTurnEndPayment.expectedHandJson, room.id, checkpoint.pendingJson)
+      : null;
+    const committed = await db().batch([checkpoint.statement, guardedHp, ...(guardedPayment ? [guardedPayment] : [])]);
+    if ((committed[0]?.meta.changes ?? 0) <= 0) return { kind: "damage_applied", hp: target.hp ?? 0, log };
+    await advanceTurnEndCheckpoint(room.id, checkpoint.pendingJson, botContext);
     return { kind: "damage_applied", hp, log: damageLog };
   }
   if (effectiveResumeGroup) {
     const resumedRoom = resumeGroupCausalRoom(room, resumeChildCausal);
-    await finishGroupStep(resumedRoom, effectiveResumeGroup, effectiveResumeGroup.continuation, updatedPlayers, discard, damageLog, [...writes, db().prepare("UPDATE players SET hp = ? WHERE id = ?").bind(hp, target.id)]);
+    await finishGroupStep(resumedRoom, effectiveResumeGroup, effectiveResumeGroup.continuation, updatedPlayers, discard, damageLog, [...writes, db().prepare("UPDATE players SET hp = ? WHERE id = ?").bind(hp, target.id)], undefined, botContext);
     return { kind: "damage_applied", hp, log: damageLog };
   }
   if (resumePhase.startsWith("draw")) {
@@ -6352,7 +7569,7 @@ async function resolveSourcedDamage({ room, source, target, players, amount, dec
     causalRoomStateWrite(room.id, { phase: resumePhase, pending: null, deck, discard, log: finalDamageLog, causalEnvelope: null }),
   ]);
   if (onDamageApplied) await onDamageApplied(hp);
-  else await continueAfterDying(room.id, resumePlayerId ?? source?.id ?? target.id);
+  else await continueAfterDying(room.id, resumePlayerId ?? source?.id ?? target.id, botContext);
   return { kind: "damage_applied", hp, log: finalDamageLog };
 }
 
@@ -6361,7 +7578,7 @@ async function resolveSourcedDamage({ room, source, target, players, amount, dec
  * discovery, the canonical reaction decision, original damage, and Dying all
  * belong here; Attack callers only provide their continuation and presentation.
  */
-async function resolveAttackDamageAboutToApply({ room, source, target, players, sourceHand, discard, log, resumePhase, resumePlayerId, sequenceStartCardId, rootEventId, damageCards = [], physicalSuit, origin, causal, label = "Attack", writes = [], onDamageApplied, finalizeAttackHitLog, skipTriggers = false }: AttackDamageTransition): Promise<AttackDamageResult> {
+async function resolveAttackDamageAboutToApply({ room, source, target, players, sourceHand, discard, log, resumePhase, resumePlayerId, sequenceStartCardId, rootEventId, damageCards = [], physicalSuit, origin, causal, label = "Attack", writes = [], onDamageApplied, finalizeAttackHitLog, skipTriggers = false, botContext = null }: AttackDamageTransition): Promise<AttackDamageResult> {
   const options = damageTriggerOptions(source, target);
   if (!skipTriggers && options.length) {
     const presentation = addLogWithId(log, `${source.name}'s ${label} would damage ${target.name}. Optional reactions may prevent that damage.`);
@@ -6380,7 +7597,7 @@ async function resolveAttackDamageAboutToApply({ room, source, target, players, 
   // future source-owned damage provider is discovered.
   return resolveSourcedDamage({
     room, source: { ...source, hand_json: JSON.stringify(sourceHand) }, target, players, amount: 1, discard, log, resumePhase, resumePlayerId,
-    sequenceStartCardId, rootEventId, damageCards, physicalSuit, origin, causal, cause: "attack", label, writes: [
+    sequenceStartCardId, rootEventId, damageCards, physicalSuit, origin, causal, cause: "attack", label, botContext, writes: [
       ...writes,
       db().prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(sourceHand), source.id),
     ], onDamageApplied, finalizeAttackHitLog,
@@ -6399,11 +7616,11 @@ function prepareAttackDodgePublicResponse(room: RoomRow, response: ResponsePendi
         responseEventId = crypto.randomUUID();
         attackDodgeEvaluation = attackDodgeResponseProof(
           log, response, actor.id, room.turn_seat, dodgeCards[0], responseExecution, actor.hero,
-          provenEntourageDecision(response, parseCausalEnvelope(room.causal_envelope_json), gameTimeline(log)), responseEventId,
+          response.delegation?.publicEntourage ? provenEntourageDecision(response, parseCausalEnvelope(room.causal_envelope_json), gameTimeline(log)) : null, responseEventId,
         );
         const attackDodgeResponse = attackDodgeEvaluation.proof ?? undefined;
         const conversion = publicConversionDraft(responseExecution?.providerId, actor.id, [dodgeCards[0]], { playerId: actor.id, hand: handBefore, equipment: equipmentCards(actor) }, semanticTarget.id, "Dodge");
-        const responseRoot = publicRootLink(log, continuation.rootEventId);
+        const responseRoot = conversion ? publicRootLink(log, continuation.rootEventId) : null;
         const provenConversion = conversion ? { ...conversion, ...(responseRoot ?? {}) } : null;
         const entourageFact = attackDodgeResponse?.entourage ? publicFactFor(response.causal, "EFFECT_APPLIED", {
           rootEventId: attackDodgeResponse.rootEventId, actorId: actor.id, affectedPlayerIds: [semanticTarget.id],
@@ -6466,6 +7683,30 @@ async function finishDodgedAttack(room: RoomRow, source: PlayerRow | null, targe
     .bind(transition.phase, transition.pending ? serializePending(transition.pending) : null, JSON.stringify(discard), JSON.stringify(transition.log), transition.clearEnvelope ? null : room.causal_envelope_json, room.id));
   await db().batch(writes);
   if (!transition.pending && (resumePlayerId ?? source?.id)) await continueAfterDying(room.id, resumePlayerId ?? source!.id);
+}
+
+/** An ordinary Dodge has no durable intermediate claim. The exact response
+ * and card payment either both advance or are both available for a retry. */
+async function commitAttackDodge(room: RoomRow, payer: PlayerRow, hand: Card[], discard: Card[], state: ReturnType<typeof dodgedAttackTransition>, botContext: BotExecutionContext | null = null) {
+  const database = db();
+  const committedLog = JSON.stringify(state.log);
+  const [updatedRoom] = await database.batch([
+    database.prepare(`UPDATE rooms SET phase = ?, pending_json = ?, discard_json = ?, log_json = ?, causal_envelope_json = ?
+      WHERE id = ? AND status = 'playing' AND phase = 'response' AND turn_seat IS ? AND pending_json IS ?
+        AND log_json IS ? AND discard_json IS ? AND causal_envelope_json IS ?
+        AND EXISTS (SELECT 1 FROM players WHERE id = ? AND room_id = rooms.id AND alive = 1
+          AND hand_json IS ? AND equipment_json IS ?)`)
+      .bind(state.phase, state.pending ? serializePending(state.pending) : null, JSON.stringify(discard), committedLog,
+        state.clearEnvelope ? null : room.causal_envelope_json, room.id, room.turn_seat, room.pending_json,
+        room.log_json, room.discard_json, room.causal_envelope_json, payer.id, payer.hand_json, payer.equipment_json),
+    // The freshly generated public event identifies this exact commit.
+    database.prepare(`UPDATE players SET hand_json = ? WHERE id = ? AND room_id = ?
+      AND EXISTS (SELECT 1 FROM rooms WHERE id = players.room_id AND log_json = ?)`)
+      .bind(JSON.stringify(hand), payer.id, room.id, committedLog),
+  ]);
+  const changed = (updatedRoom.meta.changes ?? 0) > 0;
+  if (changed) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(state.log) ?? "" });
+  return changed;
 }
 
 /** Applies the semantic force-damage outcome after an Attack has been dodged. */
@@ -6940,7 +8181,7 @@ function groupSettlementProofFor(room: RoomRow, response: ResponsePending, conti
   };
 }
 
-async function finishGroupStep(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, players: PlayerRow[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], outcome?: GroupParticipantProgressOutcome) {
+async function finishGroupStep(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, players: PlayerRow[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], outcome?: GroupParticipantProgressOutcome, botContext: BotExecutionContext | null = null) {
   const participantOutcome = outcome ?? pendingGroupDamageOutcomeFor(continuation, response.actorId, players);
   const completedContinuation = finishGroupParticipant(continuation, response.actorId, players, participantOutcome);
   const next = nextGroupResponse(response, completedContinuation, players);
@@ -6960,10 +8201,10 @@ async function finishGroupStep(room: RoomRow, response: ResponsePending, continu
   }).log;
   writes.push(causalRoomStateWrite(room.id, { phase: completedContinuation.resumePhase, pending: null, discard: commitHeldGroupCards(discard, completedContinuation), log: finalResult, causalEnvelope: null }));
   if (writes.length) await db().batch(writes);
-  await continueAfterDying(room.id, completedContinuation.sourceId);
+  await continueAfterDying(room.id, completedContinuation.sourceId, botContext);
 }
 
-async function resolveGroupDamage(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, actor: PlayerRow, source: PlayerRow, players: PlayerRow[], discard: Card[], log: string[]) {
+async function resolveGroupDamage(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, actor: PlayerRow, source: PlayerRow, players: PlayerRow[], discard: Card[], log: string[], botContext: BotExecutionContext | null = null) {
   const cardName = groupCardName(continuation.cardKind);
   const pausedContinuation = withGroupParticipantStatus(continuation, actor.id, "PAUSED");
   const pausedResponse = { ...response, continuation: pausedContinuation } as GroupResponsePending;
@@ -6999,10 +8240,11 @@ async function resolveGroupDamage(room: RoomRow, response: ResponsePending, cont
     damageDescription: `${actor.name} does not play ${continuation.requiredKind} and takes 1 damage from ${cardName}`,
     resumeGroup: pausedResponse,
     resumePending,
+    botContext,
   });
 }
 
-async function advanceGroup(roomId: string) {
+async function advanceGroup(roomId: string, botContext: BotExecutionContext | null = null) {
   for (let guard = 0; guard < 30; guard++) {
     const room = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
     const stored = parse<Pending | null>(room?.pending_json ?? null, null);
@@ -7015,7 +8257,7 @@ async function advanceGroup(roomId: string) {
     if (!actor) {
       const claim = await db().prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(roomId, room.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) continue;
-      await finishGroupStep(room, responsePending, continuation, players, parse<Card[]>(room.discard_json, []), parse<string[]>(room.log_json, []));
+      await finishGroupStep(room, responsePending, continuation, players, parse<Card[]>(room.discard_json, []), parse<string[]>(room.log_json, []), [], undefined, botContext);
       return;
     }
     // The group response is always a real private decision. An empty option
@@ -7387,6 +8629,18 @@ function legalActionsFor(room: RoomRow, actor: PlayerRow | undefined, pending: P
     ? (["skip_rescue", ...(responseDecisionFor(pending, responseContext(actor, players, room.turn_seat))?.options.length ? ["respond"] : []), ...(hand.some((card) => card.kind === "Peach") ? ["give_peach"] : [])] as GameplayAction[])
     : [];
   if (room.phase === "response") {
+    if (pending?.kind === "negation_window") {
+      if (!pending.seatOrderPlayerIds.includes(actor.id)) return [];
+      const response = responseForNegationWindow(pending, actor);
+      const options = responseDecisionFor(response, responseContext(actor, players, room.turn_seat))?.options ?? [];
+      return ["decline_response", ...(options.length ? ["respond"] : [])] as GameplayAction[];
+    }
+    if (pending?.kind === "shared_response_window") {
+      const response = sharedResponseForPlayer(pending, actor);
+      if (!response) return [];
+      const options = responseDecisionFor(response, responseContext(actor, players, room.turn_seat))?.options ?? [];
+      return ["decline_response", ...(options.length ? ["respond"] : [])] as GameplayAction[];
+    }
     if (!pending || !("actorId" in pending) || pending.actorId !== actor.id) return [];
     const response = pending?.kind === "response" ? pending : null;
     if (response) {
@@ -7505,12 +8759,34 @@ function publicHarvestPoolDuringNegation(
 }
 
 async function roomState(code: string, token?: string, includeAttackDodgeDiagnostics = false, requestedViewerId?: string | null) {
+  const projectionContext = compactProjectionContext(code, token);
+  incrementBotRuntimeCounter(projectionContext?.runtimeCounters, "roomStateCalls");
+  if (projectionContext) {
+    incrementBotRuntimeCounter(projectionContext.runtimeCounters, "compactProjectionShortCircuits");
+    return null;
+  }
   const db = env.DB;
   const room = await db.prepare("SELECT * FROM rooms WHERE code = ?").bind(code).first<RoomRow>();
   if (!room) return null;
   const result = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-  const players = result.results ?? [];
+  const allPlayers = result.results ?? [];
+  // An all-Bot Test Mode room keeps its authenticated controller as a
+  // non-seated identity. It may observe the public room, but it must never be
+  // projected as a fifth participant or receive a player-private hand.
+  const controllerOnly = Boolean(room.test_room && isTestControllerPlayer(allPlayers.find((player) => player.id === room.host_player_id)));
+  const players = controllerOnly ? seatedPlayers(allPlayers) : allPlayers;
+  const latestBotWorkStatus = new Map<string, string>();
+  if (players.some((player) => player.controller_type === "bot")) {
+    const botWork = await db.prepare(`SELECT bot_id, status FROM (
+      SELECT bot_id, status, ROW_NUMBER() OVER (
+        PARTITION BY bot_id ORDER BY updated_at DESC, created_at DESC, decision_id DESC
+      ) AS work_rank
+      FROM bot_work WHERE room_id = ?
+    ) WHERE work_rank = 1`).bind(room.id).all<{ bot_id: string; status: string }>();
+    for (const work of botWork.results ?? []) latestBotWorkStatus.set(work.bot_id, work.status);
+  }
   const rawLog = parse<string[]>(room.log_json, []);
+  const decodedLog = decodePublicLog(rawLog);
   const serverNow = Date.now();
   const causalEnvelope = parseCausalEnvelope(room.causal_envelope_json);
   const discardTurnHandoff = parseDiscardTurnHandoff(room.pending_json);
@@ -7540,12 +8816,17 @@ async function roomState(code: string, token?: string, includeAttackDodgeDiagnos
     ? { kind: "negation" as const, sourceId: responseContinuation.sourceId, actorId: null, effectTargetId: responseContinuation.effectTargetId, cardName: responseContinuation.cardName, responseTarget: responseContinuation.responseTarget ?? responseContinuation.cardName, latestNegationPlayerId: responseContinuation.latestNegationPlayerId ?? null, latestNegationCardId: responseContinuation.latestNegationCardId ?? null, chainDepth: responseContinuation.chainDepth ?? 0, negated: responseContinuation.negated, deadline: projectedResponsePending.deadline ?? 0 }
     : null;
   const tokenHash = token ? await hash(token) : "";
-  const actualActionPlayerId = discardTurnHandoff ? null : actionPlayerIdForPending(room, pending, players);
-  const sessionPlayers = players.filter((player) => player.token_hash === tokenHash);
+  const turnEndInProgress = room.phase === "resolving" && Boolean(parseTurnEndCheckpoint(room.pending_json));
+  const recoveryInProgress = room.phase === "resolving" && Boolean(parseRecoveryCheckpoint(room.pending_json));
+  const defeatHandoffInProgress = room.phase === "resolving" && Boolean(parseDefeatHandoffCheckpoint(room.pending_json));
+  const internalCheckpointInProgress = turnEndInProgress || recoveryInProgress || defeatHandoffInProgress;
+  const actualActionPlayerId = discardTurnHandoff || internalCheckpointInProgress ? null : actionPlayerIdForPending(room, pending, players);
+  const sessionPlayers = allPlayers.filter((player) => player.token_hash === tokenHash);
   // A host token may control the host plus generated test seats. In a mixed
   // room, only project an active seat when that seat belongs to this token;
   // otherwise keep the host as the private fallback perspective.
-  const isTestController = sessionPlayers.length > 1 && sessionPlayers.some((player) => player.id === room.host_player_id);
+  const isTestController = sessionPlayers.some((player) => player.id === room.host_player_id)
+    && (sessionPlayers.length > 1 || controllerOnly);
   const heroSelectionPlayer = room.status === "heroes" ? nextGeneralSelector(players) : null;
   const projectedActionPlayerId = heroSelectionPlayer?.id ?? actualActionPlayerId;
   const controlledPlayerIds = new Set(sessionPlayers.map((player) => player.id));
@@ -7654,7 +8935,7 @@ async function roomState(code: string, token?: string, includeAttackDodgeDiagnos
   const legacyFrostAvailable = triggerPending?.event === "damage_about_to_apply"
     && triggerOptionsFor(triggerPending, players, room).some((option) => option.effectId === "frost_sword_damage_about_to_apply");
   const presentation = room.phase === "response" && pending
-    ? { resolutionId: decisionResponsePending?.resolutionId ?? triggerPending?.resolutionId ?? latestResolutionId(rawLog), readyAfterEventId: decisionResponsePending?.readyAfterEventId ?? triggerPending?.readyAfterEventId ?? null }
+    ? { resolutionId: decisionResponsePending?.resolutionId ?? triggerPending?.resolutionId ?? latestResolutionId(rawLog, decodedLog), readyAfterEventId: decisionResponsePending?.readyAfterEventId ?? triggerPending?.readyAfterEventId ?? null }
     : undefined;
   const legalActions = sharedWindow ? sharedPendingForViewer
     ? ([...(sharedDecisionForViewer?.options.length ? ["respond"] : []), sharedPendingForViewer.kind === "dying" ? "skip_rescue" : "decline_response"] as GameplayAction[]) : [] : negationWindow ? sharedWindowResponse && me ? legalActionsFor(room, me, sharedWindowResponse, players) : []
@@ -7674,7 +8955,7 @@ async function roomState(code: string, token?: string, includeAttackDodgeDiagnos
     : undefined;
   const currentAction: CurrentAction = {
     version: 3,
-    kind: sharedWindow ? sharedWindow.continuation.mode === "DYING_PEACH" ? "dying" : "response" : concealPrivateTriggerDecision || discardTurnHandoff ? "none" : responsePending || negationWindow ? "response" : triggerPending ? "trigger" : legacyResponsePending ? "none" : pending?.kind ?? (actualActionPlayerId ? "turn" : "none"),
+    kind: sharedWindow ? sharedWindow.continuation.mode === "DYING_PEACH" ? "dying" : "response" : concealPrivateTriggerDecision || discardTurnHandoff || internalCheckpointInProgress ? "none" : responsePending || negationWindow ? "response" : triggerPending ? "trigger" : legacyResponsePending ? "none" : pending?.kind ?? (actualActionPlayerId ? "turn" : "none"),
     actorId: sharedWindow ? sharedPendingForViewer ? me?.id ?? null : null : concealPrivateTriggerDecision ? null : room.status === "heroes" ? projectedActionPlayerId : negationWindow ? me?.id ?? null : actionPlayerId,
     deadline: concealPrivateTriggerDecision ? 0 : responseDeadline,
     reason: actionReason,
@@ -7696,7 +8977,7 @@ async function roomState(code: string, token?: string, includeAttackDodgeDiagnos
     ...(deckReorderPending && me?.id === deckReorderPending.actorId ? { deckReorder: { cards: deckReorderPending.cards, minTop: deckReorderPending.minTop, maxTop: deckReorderPending.maxTop } } : {}),
     ...(!concealPrivateTriggerDecision && presentation ? { presentation } : {}),
   };
-  const viewerTimeline = gameTimeline(rawLog, me?.id);
+  const viewerTimeline = roomLogTimeline(rawLog, me?.id, decodedLog);
   const privateStealResultEvents = viewerTimeline.filter((event) => event.privateStealResult !== undefined);
   const projectedTimeline = viewerTimeline.flatMap((event) => {
     const participantProof = record(event.privateStealParticipantResult);
@@ -7755,7 +9036,7 @@ async function roomState(code: string, token?: string, includeAttackDodgeDiagnos
     : [];
   const privateStealResult = privateStealResultCandidates.length === 1 ? privateStealResultCandidates[0] : null;
   const participantProofEvents = me && latestCardAcquisitionSettlement?.sourceZone === "hand"
-    ? privateStealParticipantProofEvents(rawLog, latestCardAcquisitionSettlement.eventId)
+    ? privateStealParticipantProofEvents(rawLog, latestCardAcquisitionSettlement.eventId, decodedLog)
     : [];
   const participantResults = participantProofEvents.flatMap((event) => {
     const proof = record(event.privateStealParticipantResult);
@@ -7802,14 +9083,14 @@ async function roomState(code: string, token?: string, includeAttackDodgeDiagnos
   return {
     ...(attackDodgeProjectionDiagnostics ? { attackDodgeProjectionDiagnostics } : {}),
     serverNow,
-    code: room.code, status: room.status, maxPlayers: room.max_players, isTestController, isTestRoom: Boolean(room.test_room), testHandPreset: hostTestHandPreset, responseCountdownVisibleAt: concealPrivateTriggerDecision ? 0 : responseCountdownVisibleAt, actionRevision, causalEnvelope, pending: pending && !concealPrivateTriggerDecision && !discardTurnHandoff ? { kind: sharedWindow ? sharedWindow.continuation.mode === "DYING_PEACH" ? "dying" : "response" : responsePending || negationWindow ? "response" : triggerPending ? "trigger" : pending.kind } : null, currentAction, presentationSnapshot,
+    code: room.code, status: room.status, maxPlayers: room.max_players, isTestController, isTestRoom: Boolean(room.test_room), botDemoEnabled: botDemoEnabled(), testHandPreset: hostTestHandPreset, responseCountdownVisibleAt: concealPrivateTriggerDecision ? 0 : responseCountdownVisibleAt, actionRevision, causalEnvelope, pending: pending && !concealPrivateTriggerDecision && !discardTurnHandoff ? { kind: sharedWindow ? sharedWindow.continuation.mode === "DYING_PEACH" ? "dying" : "response" : responsePending || negationWindow ? "response" : triggerPending ? "trigger" : pending.kind } : null, currentAction, presentationSnapshot,
     publicDiscardHandoff: discardTurnHandoff ? { eventId: discardTurnHandoff.eventId, actorId: discardTurnHandoff.actorId, cardCount: discardTurnHandoff.cardCount } : null,
     isHost: isRoomHost, meId: me?.id ?? null,
     myRole: room.status !== "lobby" ? publicRoleName(me?.role) : null,
     myHeroOptions,
     turnSeat: room.turn_seat, phase: room.phase, deckCount: parse<Card[]>(room.deck_json, []).length, discardTop: parse<Card[]>(room.discard_json, []).at(-1) ?? null,
-    log: rawLog.flatMap((entry, index) => { if (entry.startsWith("@card:") || entry.startsWith("@cards:")) return []; if (entry.startsWith("@history:")) { try { return [(JSON.parse(entry.slice(9)) as { message: string }).message]; } catch { return []; } } const event = messageEvent(entry, index); return event ? [event.message] : []; }),
-    timeline: projectedTimeline, publicPresentationTimeline, publicPresentationTurn, presentationV2, privateStealResult, privateStealParticipantResult, myHand: me ? parse<Card[]>(me.hand_json, []) : [], isMyTurn: room.status === "playing" && !discardTurnHandoff && me?.seat === room.turn_seat, actionPlayerId: concealPrivateTriggerDecision || discardTurnHandoff ? null : actionPlayerId, actionReason, isMyAction: room.status === "heroes" ? me?.id === projectedActionPlayerId : room.status === "playing" && !discardTurnHandoff && (sharedWindow ? Boolean(sharedPendingForViewer) : negationWindow ? Boolean(sharedWindowResponse) : me?.id === actualActionPlayerId),
+    log: legacyLogMessages(decodedLog),
+    timeline: projectedTimeline, publicPresentationTimeline, publicPresentationTurn, presentationV2, privateStealResult, privateStealParticipantResult, myHand: me ? parse<Card[]>(me.hand_json, []) : [], isMyTurn: room.status === "playing" && !discardTurnHandoff && !turnEndInProgress && me?.seat === room.turn_seat, actionPlayerId: concealPrivateTriggerDecision || discardTurnHandoff ? null : actionPlayerId, actionReason, isMyAction: room.status === "heroes" ? me?.id === projectedActionPlayerId : room.status === "playing" && !discardTurnHandoff && (sharedWindow ? Boolean(sharedPendingForViewer) : negationWindow ? Boolean(sharedWindowResponse) : me?.id === actualActionPlayerId),
     pendingAttack,
     // Compatibility projection for old clients/tests; canonical damage
     // reactions are persisted as TriggerPending and submitted via trigger or
@@ -7833,7 +9114,15 @@ async function roomState(code: string, token?: string, includeAttackDodgeDiagnos
     pendingTargetCard: pending?.kind === "target_card" ? { kind: "target_card", sourceId: pending.sourceId, actorId: pending.actorId, targetId: pending.targetId, cardKind: pending.cardKind } : null,
     pendingBorrowedSword: pending?.kind === "borrowed_sword" ? { kind: "borrowed_sword", sourceId: pending.sourceId, actorId: pending.actorId, targetId: pending.targetId, holderId: pending.holderId, stage: pending.stage, weaponId: pending.weaponId ?? null, eligibleTargetIds: pending.stage === "choose_target" ? borrowedSwordForcedTargetIds(players, pending.sourceId, pending.holderId) : [] } : responsePending?.continuation.kind === "borrowed_sword_attack" ? { kind: "borrowed_sword", sourceId: responsePending.continuation.sourceId, actorId: responsePending.actorId, targetId: responsePending.continuation.targetId, holderId: responsePending.continuation.holderId, stage: "force_attack", weaponId: responsePending.continuation.weaponId, eligibleTargetIds: [] } : null,
     pendingDying: sharedWindow?.continuation.mode === "DYING_PEACH" ? { kind: "dying", sourceId: sharedWindow.continuation.dying.sourceId, targetId: sharedWindow.targetId, origin: sharedWindow.continuation.dying.origin ?? null, recoveryNeeded: recoveryNeeded(players.find((player) => player.id === sharedWindow.targetId)?.hp ?? 0), deadline: sharedWindow.deadline } : pending?.kind === "dying" ? { kind: "dying", sourceId: pending.sourceId, targetId: pending.targetId, origin: pending.origin ?? null, recoveryNeeded: recoveryNeeded(players.find((player) => player.id === pending.targetId)?.hp ?? 0), deadline: me?.id === pending.actorId ? pending.deadline : 0 } : null,
-    players: players.map((player) => ({ id: player.id, name: player.name, seat: player.seat, hero: room.status === "heroes" && !(room.test_room && isTestController) && player.role !== "Lord" && player.id !== me?.id ? null : player.hero, generalReady: Boolean(player.hero), ready: Boolean(player.ready), hp: room.status === "heroes" ? null : player.hp, maxHp: room.status === "heroes" ? null : player.max_hp, alive: Boolean(player.alive), connected: viewerPlayerIds.has(player.id) || Date.now() - player.connected_at < 90_000, handCount: parse<Card[]>(player.hand_json, []).length, handCards: [], judgementCards: parse<Card[]>(player.judgement_json, []), equipmentCards: equipmentCards(player), attackRange: attackRangeFor(player), distance: me ? attackDistance(players, me.id, player.id) : null, isHost: player.id === room.host_player_id, isTestPlayer: Boolean(player.is_test_player), role: player.role === "Lord" || !player.alive || room.status === "finished" || player.id === me?.id ? publicRoleName(player.role) : null })),
+    players: players.map((player) => {
+      const latestStatus = latestBotWorkStatus.get(player.id);
+      const botStatus = player.controller_type !== "bot" || room.status === "lobby" || room.status === "finished" ? null
+        : latestStatus === "unsupported" ? "unsupported"
+          : latestStatus === "failed" ? "error"
+            : latestStatus === "pending" || latestStatus === "claimed" || actionPlayerId === player.id ? "thinking"
+              : "waiting_for_human";
+      return { id: player.id, name: player.name, seat: player.seat, hero: room.status === "heroes" && !(room.test_room && isTestController) && player.role !== "Lord" && player.id !== me?.id ? null : player.hero, generalReady: Boolean(player.hero), ready: Boolean(player.ready), hp: room.status === "heroes" ? null : player.hp, maxHp: room.status === "heroes" ? null : player.max_hp, alive: Boolean(player.alive), connected: viewerPlayerIds.has(player.id) || Date.now() - player.connected_at < 90_000, handCount: parse<Card[]>(player.hand_json, []).length, handCards: [], judgementCards: parse<Card[]>(player.judgement_json, []), equipmentCards: equipmentCards(player), attackRange: attackRangeFor(player), distance: me ? attackDistance(players, me.id, player.id) : null, isHost: player.id === room.host_player_id, isTestPlayer: Boolean(player.is_test_player), isBot: player.controller_type === "bot", botStatus, role: player.role === "Lord" || !player.alive || room.status === "finished" || player.id === me?.id ? publicRoleName(player.role) : null };
+    }),
   };
 }
 
@@ -7876,7 +9165,8 @@ function attackDodgeProjectionTrace(traceId: string, state: RoomStateResult, sta
   };
 }
 
-async function playCardRoomResponse(code: string, token: string, traceId: string | null) {
+async function playCardRoomResponse(code: string, token: string, traceId: string | null, botContext: BotExecutionContext | null = null) {
+  if (botContext) return json({ state: "committed" });
   const state = await roomState(code, token, Boolean(traceId));
   if (!state) return json({ error: "Room not found." }, 404);
   if (traceId && state.pendingAttack) return json(attackDodgeProjectionTrace(traceId, state, "server-projection-after-play"));
@@ -7885,10 +9175,11 @@ async function playCardRoomResponse(code: string, token: string, traceId: string
   return json({ room });
 }
 
-export async function GET(request: Request) {
+async function getRoomCore(request: Request) {
   const url = new URL(request.url);
   const code = (url.searchParams.get("code") ?? "").toUpperCase();
   const token = url.searchParams.get("token") ?? "";
+  if (url.searchParams.get("botRuntimeObserver") === "1") return botRuntimeObserverView(code, token);
   const requestedViewerId = url.searchParams.get("testViewerId");
   const requestedTraceId = url.searchParams.get("uxTraceId") ?? "";
   const uxTraceId = /^[a-zA-Z0-9-]{8,80}$/.test(requestedTraceId) ? requestedTraceId : null;
@@ -7900,18 +9191,44 @@ export async function GET(request: Request) {
     const result = await env.DB.prepare("SELECT id,event_key,event_type,actor_id,actor_name,action,phase_before,phase_after,turn_seat_before,turn_seat_after,acting_player_before,acting_player_after,detail_json,created_at FROM game_audit WHERE room_id = ? ORDER BY id").bind(room.id).all();
     return json({ code, audit: result.results ?? [] });
   }
-  // The first projection exists only to identify the authenticated viewer and
-  // advance the discard handoff. Diagnostics belong to the final fresh view.
-  let state = await roomState(code, token, false, requestedViewerId);
+  // Read only a potential handoff in the member lookup. Project from fresh
+  // storage after the canonical handoff has had a chance to settle.
+  let authenticated = false;
+  if (token) {
+    const membership = await env.DB.prepare(`SELECT rooms.id AS room_id,
+      CASE WHEN rooms.status = 'playing' AND rooms.phase = 'resolving' THEN rooms.pending_json END AS handoff_pending_json
+      FROM rooms JOIN players ON players.room_id = rooms.id
+      WHERE rooms.code = ? AND players.token_hash = ? AND (? IS NULL OR players.id = ?)
+      LIMIT 1`).bind(code, await hash(token), requestedViewerId || null, requestedViewerId || null)
+      .first<{ room_id: string; handoff_pending_json: string | null }>();
+    if (membership) {
+      authenticated = true;
+      if (membership.handoff_pending_json) {
+        let recoveryAdvanced = false;
+        try {
+          recoveryAdvanced = await advanceDefeatHandoffCheckpoint(membership.room_id, membership.handoff_pending_json);
+          if (!recoveryAdvanced) recoveryAdvanced = await advanceRecoveryCheckpoint(membership.room_id, membership.handoff_pending_json);
+        } catch (error) {
+          // A failed recovery write must remain retryable. Keep returning the
+          // same private-checkpoint projection instead of turning a refresh
+          // into a 500 while preserving a low-cardinality diagnostic.
+          console.warn(JSON.stringify({
+            event: "internal_checkpoint_get_retry",
+            roomId: membership.room_id,
+            error: error instanceof Error ? error.message : String(error),
+          }));
+        }
+        if (!recoveryAdvanced
+          && !await advanceTurnEndCheckpoint(membership.room_id, membership.handoff_pending_json)) {
+          await advanceDiscardTurnHandoff(membership.room_id, membership.handoff_pending_json);
+        }
+      }
+    }
+  }
+  const state = await roomState(code, token, authenticated && Boolean(uxTraceId), requestedViewerId);
   if (!state) return json({ error: "Room not found." }, 404);
   if (requestedViewerId && state.meId !== requestedViewerId) {
     return json({ error: "That test viewer is not controlled by this session." }, 403);
-  }
-  if (state.meId) {
-    const room = await env.DB.prepare("SELECT id FROM rooms WHERE code = ?").bind(code).first<{ id: string }>();
-    if (room) await advanceDiscardTurnHandoff(room.id);
-    state = await roomState(code, token, Boolean(uxTraceId), requestedViewerId);
-    if (!state) return json({ error: "Room not found." }, 404);
   }
   if (uxTraceId) {
     if (!state.meId) return json({ error: "A valid room member session is required for UX diagnostics." }, 403);
@@ -7936,20 +9253,21 @@ function sharedWindowFor(room: RoomRow): SharedResponseWindowPending | null {
   return pending?.kind === "shared_response_window" ? pending : null;
 }
 async function startSharedDyingWindow(room: RoomRow, pending: DyingPending, players: PlayerRow[],
-  deck: Card[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], hp?: number) {
+  deck: Card[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], hp?: number,
+  expectedPendingJson?: string | null, expectedPhase?: string | null, botContext: BotExecutionContext | null = null) {
   const target = players.find((player) => player.id === pending.targetId);
   if (!target) return;
   const source = players.find((player) => player.id === pending.sourceId);
   const window = createSharedResponseWindow(players, pending.targetId, pending.targetId,
     { mode: "DYING_PEACH", dying: pending }, Date.now(), room.turn_seat ?? source?.seat ?? target.seat);
-  if (!window) { await defeatDyingPlayer(room, pending, target, source ?? null); return; }
+  if (!window) { await defeatDyingPlayer(room, pending, target, source ?? null, botContext); return; }
   await db().batch([...writes,
     ...(hp === undefined ? [] : [db().prepare("UPDATE players SET hp = ?, alive = 1 WHERE id = ?").bind(hp, target.id)]),
     causalRoomStateWrite(room.id, { phase: "dying", pending: window, deck, discard, log,
       causalEnvelope: causalEnvelopeAtStage(room, pending.causal, "DYING", {
         currentSourceId: pending.sourceId, currentEffect: pending.origin ?? "damage",
         currentTargetIds: [pending.targetId], resolvingPlayerId: null,
-      }) })]);
+      }) }, expectedPendingJson, expectedPhase)]);
 }
 async function advanceSharedResponseWindow(roomId: string, code: string, token: string) {
   const room = await env.DB.prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
@@ -7958,8 +9276,8 @@ async function advanceSharedResponseWindow(roomId: string, code: string, token: 
   if (!window || !["response", "dying", "resolving"].includes(room.phase ?? "")) return;
   const now = Date.now();
   if (window.settlement && window.settlement.leaseUntil > now) return;
-  const rows = await responseWindowRows(env.DB, "shared_response_window_submissions", roomId, window.windowId);
-  const players = (await env.DB.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>()).results ?? [];
+  const rows = await responseWindowRows(db(), "shared_response_window_submissions", roomId, window.windowId);
+  const players = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>()).results ?? [];
   const livingParticipants = window.eligiblePlayerIds.filter((id) => players.some((player) => player.id === id && player.alive));
   if (!window.settlement && now < window.deadline && !allWindowParticipantsSubmitted(livingParticipants, window.deadline, rows)) return;
   const winner = await selectFirstValidIntent(window.priorityPlayerIds, window.deadline, rows, async (playerId, choice) => {
@@ -7981,7 +9299,7 @@ async function advanceSharedResponseWindow(roomId: string, code: string, token: 
     leaseUntil: now + SHARED_RESPONSE_SETTLEMENT_LEASE_MS,
     winner: winner ? { playerId: winner.actor.id, providerId: winner.choice.providerId, cardIds: winner.choice.cardIds, pending: winner.pending } : null } };
   const expectedPending = serializePending(claimed);
-  const claimedResult = await env.DB.prepare("UPDATE rooms SET pending_json = ?, phase = 'resolving' WHERE id = ? AND pending_json = ? AND phase = ?")
+  const claimedResult = await db().prepare("UPDATE rooms SET pending_json = ?, phase = 'resolving' WHERE id = ? AND pending_json = ? AND phase = ?")
     .bind(expectedPending, roomId, room.pending_json, room.phase).run();
   if ((claimedResult.meta.changes ?? 0) === 0) return;
   const claimedRoom = { ...room, phase: "resolving", pending_json: expectedPending };
@@ -8018,8 +9336,8 @@ async function advanceSharedResponseWindow(roomId: string, code: string, token: 
       }
     }
   });
-  const current = await env.DB.prepare("SELECT pending_json FROM rooms WHERE id = ?").bind(roomId).first<{ pending_json: string | null }>();
-  if (current?.pending_json !== expectedPending) await env.DB.prepare("DELETE FROM shared_response_window_submissions WHERE room_id = ? AND window_id = ?")
+  const current = await db().prepare("SELECT pending_json FROM rooms WHERE id = ?").bind(roomId).first<{ pending_json: string | null }>();
+  if (current?.pending_json !== expectedPending) await db().prepare("DELETE FROM shared_response_window_submissions WHERE room_id = ? AND window_id = ?")
     .bind(roomId, window.windowId).run();
 }
 
@@ -8027,11 +9345,11 @@ async function commitCanonicalResponse(input: {
   room: RoomRow; me: PlayerRow | null; code: string; token: string; action: string;
   body: { cardId?: string; cardIds?: string[]; providerId?: string }; canonicalResponseKind: string | null;
   canonicalResponseSatisfied: boolean; canonicalResponseDeclined: boolean;
-  responseExecution: ResponseExecution | null; uxTraceId: string | null;
+  responseExecution: ResponseExecution | null; uxTraceId: string | null; botContext?: BotExecutionContext | null;
 }): Promise<Response | null> {
   const { room, me, code, token, action, body, canonicalResponseKind, canonicalResponseSatisfied,
-    canonicalResponseDeclined, responseExecution, uxTraceId } = input;
-  const db = sharedResponseDatabase(env.DB);
+    canonicalResponseDeclined, responseExecution, uxTraceId, botContext = null } = input;
+  const db = botMutationGuardedDatabase(sharedResponseDatabase(env.DB));
   if (canonicalResponseKind === "borrowed_sword_attack" && (canonicalResponseSatisfied || canonicalResponseDeclined)) {
     if (!me) return json({ error: "Your player session is no longer valid." }, 403);
     const liveRoom = await db.prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
@@ -8089,16 +9407,18 @@ async function commitCanonicalResponse(input: {
         ...(continuation.causal?.interactionId ? { interactionId: continuation.causal.interactionId } : {}),
         ...(continuation.causal?.frameId ? { frameId: continuation.causal.frameId } : {}),
       });
-      await db.batch([
+      const transferCommit = await db.batch([
         db.prepare("UPDATE players SET equipment_json = ? WHERE id = ?").bind(JSON.stringify(equipment), currentHolder.id),
         db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(sourceHand), currentSource.id),
         db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL, log_json = ?, causal_envelope_json = ? WHERE id = ? AND phase = 'resolving'").bind(JSON.stringify(log), resumedEnvelopeJson, room.id),
       ]);
+      if ((transferCommit[2]?.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: transferEvent.eventId });
       await advanceEquipmentLostEvents(room.id, equipmentLostRecords(currentHolder.id, [weapon], "borrowed_sword"), { kind: "phase", phase: continuation.resumePhase, playerId: continuation.resumePlayerId });
     };
     if (canonicalResponseDeclined || !responseExecution) {
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Borrowed Sword response has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       await transferOrEnd();
       return json({ room: await roomState(code, token) });
     }
@@ -8107,6 +9427,7 @@ async function commitCanonicalResponse(input: {
     if (attackCards.length !== (responseExecution.consumeCardIds ?? []).length) return json({ error: "That Attack provider is no longer available.", stale: true, room: await roomState(code, token) }, 409);
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Borrowed Sword response has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     const attack = attackCards.length === 1 ? attackCards[0] : undefined;
     const hand = costHand.filter((card) => !attackCards.some((played) => played.id === card.id));
     const discard = [...parse<Card[]>(liveRoom.discard_json, []), ...attackCards];
@@ -8160,20 +9481,23 @@ async function commitCanonicalResponse(input: {
     const next = attackResponseDecision(declaration, target);
     if (attackTargetedOptions(holder, target, [], players).length) {
       await beginAttackTargeted(liveRoom, declaration, holder, target, discard, presentation.log, presentation.eventId, [db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), costActorId), turnHistoryAttackWrite(liveRoom, holder)]);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: presentation.eventId });
       await maybeOpenHandLossTrigger(room.id, costActorId, costHandBefore);
       return json({ room: await roomState(code, token) });
     }
     const prevention = addPassiveAttackPreventionNotice(presentation.log, holder, target, attack, declaration.causal, declaration.rootEventId, exactCausalEnvelope(liveRoom, declarationResult.createdEnvelope));
     if (prevention) {
-      await db.batch([
+      const borrowedTargetedCommit = await db.batch([
         db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), costActorId),
         turnHistoryAttackWrite(liveRoom, holder),
         db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, discard_json = ?, log_json = ?, causal_envelope_json = ? WHERE id = ?").bind(continuation.resumePhase, JSON.stringify(discard), JSON.stringify(prevention.log), attackEnvelope ? JSON.stringify(attackEnvelope) : null, room.id),
       ]);
-        await continueAfterDying(room.id, continuation.resumePlayerId);
+      if ((borrowedTargetedCommit[0]?.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: presentation.eventId });
+      await continueAfterDying(room.id, continuation.resumePlayerId);
     } else {
       await db.batch([db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), costActorId), turnHistoryAttackWrite(liveRoom, holder)]);
-      await db.prepare("UPDATE rooms SET phase = 'response', pending_json = ?, discard_json = ?, log_json = ?, causal_envelope_json = ? WHERE id = ?").bind(serializePending(withPresentationBarrier(next, presentation.log, presentation.eventId)), JSON.stringify(discard), JSON.stringify(presentation.log), attackEnvelope ? JSON.stringify(attackEnvelope) : null, room.id).run();
+      const borrowedAttackCommit = await db.prepare("UPDATE rooms SET phase = 'response', pending_json = ?, discard_json = ?, log_json = ?, causal_envelope_json = ? WHERE id = ?").bind(serializePending(withPresentationBarrier(next, presentation.log, presentation.eventId)), JSON.stringify(discard), JSON.stringify(presentation.log), attackEnvelope ? JSON.stringify(attackEnvelope) : null, room.id).run();
+      if ((borrowedAttackCommit.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: presentation.eventId });
     }
     await maybeOpenHandLossTrigger(room.id, costActorId, costHandBefore);
     return json({ room: await roomState(code, token) });
@@ -8197,8 +9521,9 @@ async function commitCanonicalResponse(input: {
     if (canonicalRespond && responseExecution && attackCards.length !== (responseExecution.consumeCardIds ?? []).length) return json({ error: "The selected Attack provider requested unavailable costs." }, 409);
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Duel response has already been resolved.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     if (!canonicalRespond || !responseExecution) {
-      await resolveDuelLoss(liveRoom, pending, semanticActor, opponent, discard, log);
+      await resolveDuelLoss(liveRoom, pending, semanticActor, opponent, discard, log, botContext);
     } else {
       const attackIds = new Set(attackCards.map((card) => card.id)); hand = hand.filter((card) => !attackIds.has(card.id)); discard.push(...attackCards);
       const responseOrdinal = Number.isSafeInteger(pending.continuation.attackResponseCount)
@@ -8282,6 +9607,7 @@ async function commitCanonicalResponse(input: {
         turnHistoryAttackWrite(liveRoom, semanticActor),
         causalRoomStateWrite(room.id, { phase: "response", pending: nextPending, discard, log: nextLog, causalEnvelope: nextEnvelope }),
       ]);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: contributionEventId });
       await advanceDuel(room.id);
     }
     await maybeOpenHandLossTrigger(room.id, costActorId, handBeforeDuel);
@@ -8311,8 +9637,9 @@ async function commitCanonicalResponse(input: {
     if (canonicalRespond && (!groupExecution || groupExecution.status !== "satisfied" || groupCards.length !== (groupExecution.consumeCardIds ?? []).length)) return json({ error: `Select a valid ${continuation.requiredKind} response and pay its required costs.` }, 409);
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That global card response has already been resolved.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     if (!canonicalRespond || !groupExecution) {
-      await resolveGroupDamage(liveRoom, response, continuation, semanticActor, source, players, discard, log);
+      await resolveGroupDamage(liveRoom, response, continuation, semanticActor, source, players, discard, log, botContext);
     } else {
       const responseCards = selectedResponse ? [selectedResponse] : serpentCards; const responseIds = new Set(responseCards.map((card) => card.id)); hand = hand.filter((card) => !responseIds.has(card.id)); const nextContinuation = appendHeldGroupCards(continuation, responseCards);
       const root = publicRootLink(log, continuation.rootEventId);
@@ -8363,6 +9690,7 @@ async function commitCanonicalResponse(input: {
       } else {
         await finishGroupStep(liveRoom, settledResponse, nextContinuation, players, discard, log, [db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), costActorId), ...(continuation.requiredKind === "Attack" ? [turnHistoryAttackWrite(liveRoom, semanticActor)] : [])], satisfiedGroupParticipantOutcome(continuation));
       }
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: responseEventId });
     }
     await maybeOpenHandLossTrigger(room.id, costActorId, handBeforeGroup);
     return json({ room: await roomState(code, token) });
@@ -8378,6 +9706,7 @@ async function commitCanonicalResponse(input: {
     const consumedIds = responseExecution.consumeCardIds ?? []; const hand = parse<Card[]>(me.hand_json, []); const providedCards = consumedIds.map((id) => hand.find((card) => card.id === id)).filter((card): card is Card => Boolean(card)); const attackCard = providedCards.length === 1 ? providedCards[0] : undefined;
     if (!source || !source.alive || !target || !target.alive || providedCards.length !== consumedIds.length) return json({ error: "The Shu Attack or its target is no longer available.", stale: true, room: await roomState(code, token) }, 409);
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run(); if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Influencing Attack has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     const nextHand = hand.filter((card) => !consumedIds.includes(card.id)); const discard = parse<Card[]>(liveRoom.discard_json, []); discard.push(...providedCards); let log = parse<string[]>(liveRoom.log_json, []);
     const responseEventId = crypto.randomUUID();
     const { value: declaration, createdEnvelope } = attackDeclaration(source, target, "triggered", providedCards,
@@ -8414,6 +9743,7 @@ async function commitCanonicalResponse(input: {
         await db.batch([db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(nextHand), me.id), turnHistoryAttackWrite(liveRoom, source), causalRoomStateWrite(room.id, { phase: "response", pending: responsePending, discard, log: presentation.log, causalEnvelope: exactCausalEnvelope(liveRoom, createdEnvelope) })]);
       }
     }
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: responseEventId });
     return json({ room: await roomState(code, token) });
   }
 
@@ -8430,6 +9760,7 @@ async function commitCanonicalResponse(input: {
     if (!semanticTarget) {
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Attack response has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const endedLog = addLog(log, "The Attack target is no longer available; the response ends without applying damage.");
       await db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, log_json = ? WHERE id = ? AND phase = 'resolving'").bind(continuation.resumePhase ?? phaseAfterAttack(source), JSON.stringify(endedLog), room.id).run();
       return json({ room: await roomState(code, token) });
@@ -8438,7 +9769,12 @@ async function commitCanonicalResponse(input: {
     const dodgeIds = canonicalDodge ? (responseExecution?.consumeCardIds ?? []) : [];
     const dodgeCards = dodgeIds.map((id) => hand.find((card) => card.id === id)).filter((card): card is Card => Boolean(card));
     if (canonicalDodge && dodgeCards.length !== dodgeIds.length) return json({ error: "That Dodge provider is no longer available." }, 409);
-    const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run(); if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Attack response has already been resolved.", stale: true, room: await roomState(code, token) }, 409);
+    const atomicDodge = canonicalDodge && !isSharedDomainResolution(liveRoom);
+    if (!atomicDodge) {
+      const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
+      if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Attack response has already been resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
+    }
     let attackDodgeEvaluation: AttackDodgeProofEvaluation | null = null;
     let responseEventId: string | null = null;
     if (canonicalDodge) {
@@ -8455,7 +9791,16 @@ async function commitCanonicalResponse(input: {
       const reopened = responseAfterSemanticSuccess(response)
         ? reopenSemanticResponse(response, semanticTarget, log, `${semanticTarget.name} must provide another Dodge.`)
         : null;
-      if (reopened) {
+      if (atomicDodge) {
+        const next = reopened
+          ? { phase: "response", pending: reopened.pending, log: reopened.log, clearEnvelope: false }
+          : dodgedAttackTransition(liveRoom, source, semanticTarget, log, continuation.resumePhase ?? phaseAfterAttack(source), continuation.sequenceStartCardId ?? "", continuation.origin, continuation.resumePlayerId, continuation.rootEventId, continuation.causal, continuation.damageCards);
+        const handLoss = handLossTriggerTransition(me, handBeforeResponse, hand, { ...next, turnSeat: liveRoom.turn_seat });
+        const transition = handLoss ? { ...next, ...handLoss, phase: "response" } : next;
+        if (!await commitAttackDodge(liveRoom, me, hand, discard, transition, botContext)) {
+          return json({ error: "That Attack response has already changed.", stale: true, room: await roomState(code, token) }, 409);
+        }
+      } else if (reopened) {
         await db.batch([
           db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), costActorId),
           db.prepare("UPDATE rooms SET phase = 'response', pending_json = ?, discard_json = ?, log_json = ? WHERE id = ?").bind(serializePending(reopened.pending), JSON.stringify(discard), JSON.stringify(reopened.log), room.id),
@@ -8463,7 +9808,7 @@ async function commitCanonicalResponse(input: {
       } else {
         await finishDodgedAttack(liveRoom, source, semanticTarget, discard, log, continuation.resumePhase ?? phaseAfterAttack(source), continuation.sequenceStartCardId ?? "", [db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), costActorId)], continuation.origin, continuation.resumePlayerId, continuation.rootEventId, continuation.causal, continuation.damageCards);
       }
-      await maybeOpenHandLossTrigger(room.id, me.id, handBeforeResponse);
+      if (!atomicDodge) await maybeOpenHandLossTrigger(room.id, me.id, handBeforeResponse);
     } else {
       if (!source?.alive) {
         await db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, log_json = ? WHERE id = ?").bind(continuation.resumePhase ?? "play", JSON.stringify(addLog(log, "The Attack source is no longer available; the response ends.")), room.id).run();
@@ -8475,9 +9820,10 @@ async function commitCanonicalResponse(input: {
           && continuation.damageCards[0].id === continuation.sequenceStartCardId
           ? attackHitSettlementProofFor(liveRoom, source, semanticTarget, continuation.sequenceStartCardId ?? "", response.resolutionId ?? continuation.resolutionId, continuation.causal, log)
           : undefined;
-        await resolveAttackDamageAboutToApply({ room: liveRoom, source, target: semanticTarget, players: rows.results ?? [], sourceHand: parse<Card[]>(source.hand_json, []), discard, log, resumePhase: continuation.resumePhase ?? phaseAfterAttack(source), resumePlayerId: continuation.resumePlayerId, sequenceStartCardId: continuation.sequenceStartCardId ?? "", rootEventId: continuation.rootEventId, damageCards: continuation.damageCards, physicalSuit: continuation.physicalSuit, origin: continuation.origin, causal: continuation.causal, label: "Attack", ...(attackHitProof ? { finalizeAttackHitLog: (damageLog: string[]) => attachAttackHitSettlement(damageLog, attackHitProof) } : {}) });
+        await resolveAttackDamageAboutToApply({ room: liveRoom, source, target: semanticTarget, players: rows.results ?? [], sourceHand: parse<Card[]>(source.hand_json, []), discard, log, resumePhase: continuation.resumePhase ?? phaseAfterAttack(source), resumePlayerId: continuation.resumePlayerId, sequenceStartCardId: continuation.sequenceStartCardId ?? "", rootEventId: continuation.rootEventId, damageCards: continuation.damageCards, physicalSuit: continuation.physicalSuit, origin: continuation.origin, causal: continuation.causal, label: "Attack", botContext, ...(attackHitProof ? { finalizeAttackHitLog: (damageLog: string[]) => attachAttackHitSettlement(damageLog, attackHitProof) } : {}) });
       }
     }
+    if (canonicalDodge) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: responseEventId ?? "" });
     const nextRoom = await roomState(code, token);
     if (uxTraceId && attackDodgeEvaluation) {
       const responseEvent = responseEventId ? nextRoom?.timeline.find((event) => event.id === responseEventId) : undefined;
@@ -8531,6 +9877,7 @@ async function commitCanonicalResponse(input: {
     const peach = selectedPeach && (!canonicalResponseSatisfied || selectedExecution?.status === "satisfied" && selectedExecution.satisfies === "peach" && selectedExecution.consumeCardIds?.length === 1 && selectedExecution.consumeCardIds[0] === selectedPeach.id) ? selectedPeach : null;
     if (action === "give_peach" && !peach) return json({ error: "Select a valid Peach or First Aid card for this rescue." }, 409);
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'dying' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run(); if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Peach rescue decision has already moved on." }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     if (peach) {
       hand = hand.filter((card) => card.id !== peach.id);
       const resumedPending = appendDyingSequenceCard(pending, peach);
@@ -8625,23 +9972,24 @@ async function commitCanonicalResponse(input: {
           const settledPlayers = await db.prepare("SELECT * FROM players WHERE id IN (?, ?)").bind(target.id, source?.id ?? target.id).all<PlayerRow>();
           const settledTarget = settledPlayers.results?.find((player) => player.id === target.id) ?? target;
           const settledSource = settledPlayers.results?.find((player) => player.id === source?.id) ?? source;
-          if (settledRoom) await defeatDyingPlayer(settledRoom, resumedPending, settledTarget, settledSource);
+          if (settledRoom) await defeatDyingPlayer(settledRoom, resumedPending, settledTarget, settledSource, botContext);
         }
       } else {
         const next = dyingResumeState(resumedPending, resume);
         await db.batch([db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id), db.prepare("UPDATE players SET hp = ?, alive = 1 WHERE id = ?").bind(nextHp, pending.targetId), causalRoomStateWrite(room.id, { phase: next.phase, pending: next.pendingJson ? resumedPending : null, discard, log, causalEnvelope: liveRoom.causal_envelope_json ? causalEnvelopeAtStage(liveRoom, resumedPending.causal, "DAMAGE", { currentSourceId: pending.sourceId, currentEffect: "damage", currentTargetIds: [pending.targetId], resolvingPlayerId: resumedPending.actorId }) : null })]);
-        await continueDyingResolution(room.id, resumedPending);
+        await continueDyingResolution(room.id, resumedPending, botContext);
       }
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: peachEventId });
     } else if (pending.remainingIds.length) {
       const transition = nextDyingTransition(liveRoom, pending, players, pending.remainingIds);
       if (transition.pending) {
         await causalRoomStateWrite(room.id, { phase: "dying", pending: transition.pending, log: parse<string[]>(liveRoom.log_json, []), causalEnvelope: transition.causalEnvelope }, liveRoom.pending_json).run();
       } else {
-        await defeatDyingPlayer(liveRoom, pending, target, source);
+        await defeatDyingPlayer(liveRoom, pending, target, source, botContext);
       }
       return json({ room: await roomState(code, token) });
     } else {
-      await defeatDyingPlayer(liveRoom, pending, target, source);
+      await defeatDyingPlayer(liveRoom, pending, target, source, botContext);
     }
     if (peach && !pending.sharedRescue) await maybeOpenHandLossTrigger(room.id, me.id, handBeforePeach);
     return json({ room: await roomState(code, token) });
@@ -8658,10 +10006,245 @@ function pendingForDomainResolution(room: RoomRow | null | undefined): Pending |
   if (pending?.kind === "shared_response_window" && isSharedDomainResolution(room)) return pending.settlement?.winner?.pending ?? (pending.continuation.mode === "INFLUENCING_ATTACK" ? pending.continuation.response : null);
   return pending;
 }
-export async function POST(request: Request) {
+type BotResponseWindow = Extract<Pending, { kind: "shared_response_window" | "negation_window" }>;
+
+function botResponseWindow(pending: Pending | null): BotResponseWindow | null {
+  return pending?.kind === "shared_response_window" || pending?.kind === "negation_window" ? pending : null;
+}
+
+async function unlockedWindowResponses(room: RoomRow, pending: BotResponseWindow, players: PlayerRow[]) {
+  if (pending.settlement || Date.now() >= pending.deadline
+    || (pending.kind === "negation_window" ? room.phase !== "response" : !["response", "dying"].includes(room.phase ?? ""))) return [];
+  const rows = await responseWindowRows(db(), pending.kind === "negation_window" ? "negation_window_submissions" : "shared_response_window_submissions",
+    room.id, pending.windowId);
+  const locked = new Set(rows.map(({ player_id }) => player_id));
+  const order = pending.kind === "negation_window" ? pending.seatOrderPlayerIds : pending.priorityPlayerIds;
+  const eligible = new Set(pending.eligiblePlayerIds ?? order);
+  const seen = new Set<string>();
+  return order.filter((playerId) => {
+    if (seen.has(playerId) || !eligible.has(playerId) || locked.has(playerId)) return false;
+    seen.add(playerId);
+    return true;
+  }).flatMap((playerId) => {
+    const player = players.find((candidate) => candidate.id === playerId);
+    if (!player || !player.alive || player.is_test_player) return [];
+    const response = pending.kind === "negation_window"
+      ? pending.seatOrderPlayerIds.includes(player.id) ? responseForNegationWindow(pending, player) : null
+      : sharedResponseForPlayer(pending, player);
+    return response ? [{ actorId: player.id, controllerType: player.controller_type, response }] : [];
+  });
+}
+
+function sameCanonicalRoomState(left: Pick<RoomRow, "status" | "phase" | "pending_json" | "turn_seat" | "turn_epoch">,
+  right: Pick<RoomRow, "status" | "phase" | "pending_json" | "turn_seat" | "turn_epoch">) {
+  return left.status === right.status && left.phase === right.phase && left.pending_json === right.pending_json
+    && left.turn_seat === right.turn_seat && left.turn_epoch === right.turn_epoch;
+}
+
+/** Internal Worker import. Public room projections continue to omit an actor for shared windows. */
+export async function botControllerSnapshot(code: string, advanceExpiredWindows = false, roleBotId?: string, expectedRoomId?: string): Promise<{
+  roomId: string; status: RoomRow["status"]; botIds: string[]; eligibleBotIds: string[]; actionRevision: string;
+  actorSeat: number | null;
+  heroFinalizationRequired: boolean;
+  pacingKind: BotPacingKind;
+  allBotMode: boolean;
+  humanEligible: boolean;
+  canonicalObligationKind: string;
+  canonicalDueAt?: number;
+  obligation:
+    | { kind: "bot_action"; actorId: string }
+    | { kind: "human_action"; actorId: string }
+    | { kind: "timer"; timerKind: string; dueAt: number }
+    | { kind: "immediate_checkpoint"; checkpointKind: string; identity: string }
+    | { kind: "terminal" }
+    | { kind: "invalid"; code: string };
+  invariantError?: string;
+  /** Next canonical timer checkpoint that can advance without a Bot actor. */
+  wakeAt?: number;
+  rolePolicyContext?: RolePolicyContext;
+} | null> {
+  const roomQuery = expectedRoomId ? "SELECT * FROM rooms WHERE code = ? AND id = ?" : "SELECT * FROM rooms WHERE code = ?";
+  const playerQuery = expectedRoomId
+    ? "SELECT * FROM players WHERE room_id = (SELECT id FROM rooms WHERE code = ? AND id = ?) ORDER BY seat"
+    : "SELECT * FROM players WHERE room_id = (SELECT id FROM rooms WHERE code = ?) ORDER BY seat";
+  const [roomRead, playersRead] = await db().batch([
+    db().prepare(roomQuery).bind(...(expectedRoomId ? [code, expectedRoomId] : [code])),
+    db().prepare(playerQuery).bind(...(expectedRoomId ? [code, expectedRoomId] : [code])),
+  ]);
+  const room = (roomRead?.results?.[0] ?? null) as RoomRow | null;
+  if (!room || !botDemoEnabled()) return null;
+  const players = (playersRead?.results ?? []) as PlayerRow[];
+  if (room.test_room && !allBotTestRoom(room, players)) return null;
+  const botIds = players.filter((player) => player.controller_type === "bot" && !player.is_test_player).map(({ id }) => id);
+  let invariantError: string | undefined;
+  if (advanceExpiredWindows && room.status === "playing") {
+    const before = room;
+    let checkpointKind: string | null = null;
+    let checkpointAdvanced = false;
+    if (room.phase === "resolving" && room.pending_json) {
+      if (parseDefeatHandoffCheckpoint(room.pending_json)) {
+        checkpointKind = "defeat_handoff";
+        checkpointAdvanced = await advanceDefeatHandoffCheckpoint(room.id, room.pending_json);
+      } else if (parseRecoveryCheckpoint(room.pending_json)) {
+        checkpointKind = "recovery_checkpoint";
+        checkpointAdvanced = await advanceRecoveryCheckpoint(room.id, room.pending_json);
+      } else if (parseTurnEndCheckpoint(room.pending_json)) {
+        checkpointKind = "turn_end_checkpoint";
+        checkpointAdvanced = await advanceTurnEndCheckpoint(room.id, room.pending_json);
+      }
+      if (checkpointAdvanced) {
+        const after = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
+        if (after && !sameCanonicalRoomState(before, after)) return botControllerSnapshot(code, false, roleBotId, expectedRoomId);
+        invariantError = "canonical_checkpoint_no_progress";
+      }
+    }
+    if (!invariantError && !checkpointKind) {
+      const handoff = parseDiscardTurnHandoff(room.pending_json);
+      const pending = parsePersistedPending(room.pending_json);
+      const window = botResponseWindow(pending);
+      const now = Date.now();
+      if (handoff && handoff.deadline <= now) await advanceDiscardTurnHandoff(room.id);
+      else if (room.phase === "dying" && pending?.kind === "dying" && pending.deadline > 0 && pending.deadline <= now) {
+        await expireDyingRescue(room.id);
+      } else if (pending?.kind === "harvest" && pending.completeAt && now >= pending.completeAt) {
+        await advanceHarvest(room.id);
+      } else if (window && (window.settlement
+        ? window.settlement.leaseUntil <= now : now >= window.deadline)) {
+        if (window.kind === "negation_window") await advanceNegation(room.id);
+        else await advanceSharedResponseWindow(room.id, code, "");
+      } else {
+        const raw = parse<Record<string, unknown> | null>(room.pending_json, null);
+        if (room.phase === "resolving" && raw
+          && ["defeat_handoff", "recovery_checkpoint", "turn_end_checkpoint", "bot_action_checkpoint"].includes(String(raw.kind))) {
+          invariantError = "unknown_resolving_checkpoint";
+        }
+      }
+      if (!invariantError) {
+        const after = await db().prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
+        if (after && !sameCanonicalRoomState(before, after)) return botControllerSnapshot(code, false, roleBotId, expectedRoomId);
+        const due = [
+          handoff && handoff.deadline <= now ? handoff.deadline : undefined,
+          room.phase === "dying" && pending?.kind === "dying" && pending.deadline > 0 && pending.deadline <= now ? pending.deadline : undefined,
+          pending?.kind === "harvest" && pending.completeAt && now >= pending.completeAt ? pending.completeAt : undefined,
+          window && (window.settlement ? window.settlement.leaseUntil <= now : now >= window.deadline)
+            ? window.settlement?.leaseUntil ?? window.deadline : undefined,
+        ].filter((value): value is number => Number.isSafeInteger(value));
+        if (due.length) invariantError = checkpointKind ? "canonical_checkpoint_no_progress" : "canonical_timer_no_progress";
+      }
+    }
+  }
+
+  const pending = parsePersistedPending(room.pending_json);
+  const handoff = parseDiscardTurnHandoff(room.pending_json);
+  const window = botResponseWindow(pending);
+  const timer = window
+    ? { kind: window.kind, dueAt: window.settlement?.leaseUntil ?? window.deadline }
+    : handoff ? { kind: "discard_turn_handoff", dueAt: handoff.deadline }
+      : pending?.kind === "harvest" && Number.isSafeInteger(pending.completeAt)
+        ? { kind: "harvest_settlement", dueAt: pending.completeAt! }
+        : pending?.kind === "dying" && Number.isSafeInteger(pending.deadline)
+          ? { kind: "dying_deadline", dueAt: pending.deadline } : null;
+  const botActionCheckpoint = resumableBotActionCheckpoint(room, parseBotActionCheckpoint(room.pending_json), players);
+  const windowResponses = window ? await unlockedWindowResponses(room, window, players) : [];
+  const windowBotActorId = windowResponses.find(({ controllerType }) => controllerType === "bot")?.actorId ?? null;
+  const windowHumanActorId = windowResponses.find(({ controllerType }) => controllerType === "human")?.actorId ?? null;
+  const completedHeroRoster = room.status === "heroes" && seatedPlayers(players).length > 0
+    && seatedPlayers(players).every((player) => Boolean(player.hero));
+  const heroFinalizationBot = completedHeroRoster
+    ? players.find((player) => player.seat >= 0 && player.controller_type === "bot" && player.is_test_player === 0) ?? null
+    : null;
+  const actorId = room.status === "heroes" ? nextGeneralSelector(players)?.id ?? heroFinalizationBot?.id ?? null
+    : window ? windowBotActorId ?? windowHumanActorId
+      : botActionCheckpoint?.actorId ?? actionPlayerIdForPending(room, pending, players);
+  const activePhase = room.phase?.startsWith("play") || room.phase?.startsWith("draw")
+    || room.phase === "discard" || room.phase === "response" || room.phase === "dying";
+  const completingHarvest = pending?.kind === "harvest" && Boolean(pending.completeAt);
+  const eligibleBotIds = botActionCheckpoint
+    ? [botActionCheckpoint.actorId]
+    : window
+    ? windowResponses.filter(({ controllerType }) => controllerType === "bot").map(({ actorId }) => actorId)
+    : (room.status === "heroes" || activePhase && !completingHarvest) && actorId && botIds.includes(actorId) ? [actorId] : [];
+  const actor = actorId ? players.find((player) => player.id === actorId && player.alive && !player.is_test_player) : null;
+  const actorSeat = actor?.seat ?? null;
+  const humanEligible = window
+    ? windowResponses.some(({ controllerType }) => controllerType === "human")
+    : Boolean(actor && actor.controller_type === "human"
+      && (room.status === "heroes" || activePhase || room.phase === "resolving"));
+  const rawPending = parse<Record<string, unknown> | null>(room.pending_json, null);
+  const rawCheckpointKind = room.phase === "resolving" && typeof rawPending?.kind === "string" ? rawPending.kind : null;
+  const parsedImmediateCheckpoint = room.phase === "resolving" && room.pending_json
+    ? parseDefeatHandoffCheckpoint(room.pending_json) ?? parseRecoveryCheckpoint(room.pending_json) ?? parseTurnEndCheckpoint(room.pending_json)
+    : null;
+  const checkpointName = parsedImmediateCheckpoint?.kind ?? null;
+  const allBotMode = room.test_room === 1 && allBotTestRoom(room, players);
+  let obligation:
+    | { kind: "bot_action"; actorId: string }
+    | { kind: "human_action"; actorId: string }
+    | { kind: "timer"; timerKind: string; dueAt: number }
+    | { kind: "immediate_checkpoint"; checkpointKind: string; identity: string }
+    | { kind: "terminal" }
+    | { kind: "invalid"; code: string };
+  if (invariantError) obligation = { kind: "invalid", code: invariantError };
+  else if (room.status === "finished") obligation = { kind: "terminal" };
+  else if (checkpointName && parsedImmediateCheckpoint) obligation = {
+    kind: "immediate_checkpoint", checkpointKind: checkpointName, identity: parsedImmediateCheckpoint.id,
+  };
+  else if (botActionCheckpoint) obligation = {
+    kind: "bot_action", actorId: botActionCheckpoint.actorId,
+  };
+  else if (eligibleBotIds.length && actorId) obligation = { kind: "bot_action", actorId };
+  else if (timer) obligation = { kind: "timer", timerKind: timer.kind, dueAt: timer.dueAt };
+  else if (humanEligible && actorId) obligation = { kind: "human_action", actorId };
+  else {
+    const knownResolvingKinds = new Set(["bot_action_checkpoint", "discard_turn_handoff", "shared_response_window", "negation_window",
+      "trigger", "response", "harvest", "dying"]);
+    const invalidCode = room.phase === "resolving"
+      ? rawCheckpointKind && !knownResolvingKinds.has(rawCheckpointKind) || rawCheckpointKind === "bot_action_checkpoint" && !botActionCheckpoint
+        ? "unknown_resolving_checkpoint" : "unowned_active_state"
+      : room.status === "playing" || room.status === "heroes" ? "unowned_active_state" : "invalid_room_state";
+    obligation = { kind: "invalid", code: invalidCode };
+  }
+  const pacingKind: BotPacingKind = room.status === "heroes" ? "hero_selection"
+    : window || room.phase === "response" || room.phase === "dying" ? "response"
+      : room.phase === "discard" ? "discard"
+        : room.phase?.startsWith("draw") ? "draw"
+          : room.phase?.startsWith("play") ? "card" : "end_turn";
+  const roleActor = roleBotId ? players.find((player) => player.id === roleBotId && player.controller_type === "bot" && !player.is_test_player) : null;
+  const rolePolicyContext = roleActor ? {
+    actorId: roleActor.id,
+    actorRole: roleActor.role,
+    publicLordId: players.find((player) => player.role === "Lord" && player.alive)?.id ?? null,
+    livingPlayerIds: players.filter((player) => player.alive).map(({ id }) => id),
+  } : undefined;
+  return { roomId: room.id, status: room.status, botIds, eligibleBotIds, actorSeat,
+    heroFinalizationRequired: completedHeroRoster, pacingKind,
+    allBotMode, humanEligible, obligation,
+    canonicalObligationKind: obligation.kind === "timer" ? obligation.timerKind
+      : obligation.kind === "immediate_checkpoint" ? obligation.checkpointKind
+        : obligation.kind,
+    ...(obligation.kind === "timer" ? { canonicalDueAt: obligation.dueAt } : {}),
+    ...(obligation.kind === "invalid" ? { invariantError: obligation.code } : {}),
+    actionRevision: botActionCheckpoint?.actionRevision ?? await actionRevisionFor(room, players, actorId),
+    ...(timer ? { wakeAt: timer.dueAt } : {}),
+    ...(rolePolicyContext ? { rolePolicyContext } : {}) };
+}
+
+async function postRoomCore(request: Request, routeContext?: unknown) {
+  const internalBot = isBotActionPrincipal(routeContext) ? routeContext : null;
+  const botContext = getBotExecutionContext(internalBot);
+  const compactBot = botContext !== null;
+  if (botContext) incrementBotRuntimeCounter(botContext.runtimeCounters, "requestJsonParses");
   const body = await request.json<Record<string, unknown>>().catch(() => ({}));
   const uxTraceId = typeof body.uxTraceId === "string" && /^[a-zA-Z0-9-]{8,80}$/.test(body.uxTraceId) ? body.uxTraceId : null;
   let action = String(body.action ?? "");
+  const internalBotPlayActions = ["draw", "play_card", "serpent_spear_attack", "end_turn", "discard_cards", "decline_response", "respond",
+    "skip_rescue", "choose_harvest", "choose_target_card", "choose_borrowed_sword_target", "trigger", "decline_trigger"];
+  const internalBotActions = new Set(["bot_step", "choose_hero", ...internalBotPlayActions]);
+  if (action === "bot_step" && !internalBot) return json({ error: "Unknown action." }, 404);
+  if (internalBot && (!botDemoEnabled() || !internalBotActions.has(action))) return json({ error: "The server bot principal cannot perform this action." }, 403);
+  if (internalBot && (!/^[0-9a-f-]{36}$/i.test(internalBot.roomId) || !/^[0-9a-f-]{36}$/i.test(internalBot.botId)
+    || !/^[0-9a-f-]{8}-[0-9a-f-]{4}-[1-8][0-9a-f-]{3}-[89ab][0-9a-f-]{3}-[0-9a-f-]{12}$/i.test(internalBot.decisionId)
+    || !internalBot.actionRevision)) return json({ error: "The internal bot decision is invalid." }, 400);
   let responseExecution: ResponseExecution | null = null;
   let triggerExecution: ReturnType<typeof resolveTriggeredEffect> = null;
   let triggerPublicFact: PublicPresentationEventFactDraft | undefined;
@@ -8684,27 +10267,34 @@ export async function POST(request: Request) {
   // Saved clients may still submit concrete names. Translate them once at the
   // HTTP boundary; the domain path below only receives semantic decisions.
   const name = cleanName(body.name);
-  const db = env.DB;
+  const db = botMutationGuardedDatabase(sharedResponseDatabase(env.DB));
 
   if (action === "create") {
     if (name.length < 2) return json({ error: "Enter a name with at least 2 characters." }, 400);
     const roomId = crypto.randomUUID(); const playerId = crypto.randomUUID(); const token = newToken(); const tokenHash = await hash(token); let code = randomCode();
     for (let attempt = 0; attempt < 4; attempt++) { const exists = await db.prepare("SELECT 1 FROM rooms WHERE code = ?").bind(code).first(); if (!exists) break; code = randomCode(); }
+    const createdAt = Date.now();
     const inserts = [
-      db.prepare("INSERT INTO rooms (id, code, host_player_id, status, max_players, created_at) VALUES (?, ?, ?, 'lobby', ?, ?)").bind(roomId, code, playerId, MAX_AVAILABLE_CLASSIC_PLAYERS, Date.now()),
-      db.prepare("INSERT INTO players (id, room_id, name, token_hash, seat, connected_at) VALUES (?, ?, ?, ?, 0, ?)").bind(playerId, roomId, name, tokenHash, Date.now()),
+      db.prepare("INSERT INTO rooms (id, code, host_player_id, status, max_players, created_at) VALUES (?, ?, ?, 'lobby', ?, ?)").bind(roomId, code, playerId, MAX_AVAILABLE_CLASSIC_PLAYERS, createdAt),
+      db.prepare("INSERT INTO players (id, room_id, name, token_hash, seat, connected_at) VALUES (?, ?, ?, ?, 0, ?)").bind(playerId, roomId, name, tokenHash, createdAt),
     ];
     await db.batch(inserts);
     return json({ token, room: await roomState(code, token) }, 201);
   }
 
   const code = String(body.code ?? "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5);
-  const token = String(body.token ?? "");
+  // The trusted in-process context replaces the body token for the whole
+  // nested call graph. Public HTTP requests never possess this opaque value,
+  // so an arbitrary marker (including an empty string) cannot suppress a
+  // viewer projection during another Bot dispatch.
+  const token = botContext?.projectionToken ?? String(body.token ?? "");
   let room = await db.prepare("SELECT * FROM rooms WHERE code = ?").bind(code).first<RoomRow>();
   if (!room) return json({ error: "Room not found. Check the five-character code." }, 404);
+  if (internalBot && room.id !== internalBot.roomId) return json({ error: "The internal bot decision targets a different room." }, 403);
   // Let the acting client submit its automatic decline at the deadline before
   // the general expiry check races that same request.
-  if (GAMEPLAY_ACTION_SET.has(action) && !["give_peach", "skip_rescue", "advance_timers"].includes(action)) await expireDyingRescue(room.id);
+  // Public expiry settlement is deferred until after the request has proved
+  // room membership below; the authenticated mutation guard then protects it.
 
   if (action === "join") {
     if (name.length < 2) return json({ error: "Enter a name with at least 2 characters." }, 400);
@@ -8722,13 +10312,29 @@ export async function POST(request: Request) {
     return json({ token: playerToken, room: await roomState(code, playerToken) }, 201);
   }
 
-  const tokenHash = await hash(token);
-  const authenticated = await db.prepare("SELECT * FROM players WHERE room_id = ? AND token_hash = ? ORDER BY seat").bind(room.id, tokenHash).all<PlayerRow>();
-  let sessionPlayers = authenticated.results ?? [];
+  let tokenHash = "";
+  let sessionPlayers: PlayerRow[] = [];
+  if (shouldLookupAuthenticatedSession(Boolean(internalBot))) {
+    tokenHash = await hash(token);
+    const authenticated = await db.prepare("SELECT * FROM players WHERE room_id = ? AND token_hash = ? ORDER BY seat").bind(room.id, tokenHash).all<PlayerRow>();
+    sessionPlayers = authenticated.results ?? [];
+  }
   let allPlayers = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-  let allRoomPlayers = allPlayers.results ?? [];
+  let allRoomPlayers: PlayerRow[] = allPlayers.results ?? [];
+  if (internalBot) {
+    const bot = allRoomPlayers.find((player) => player.id === internalBot.botId && player.controller_type === "bot" && player.is_test_player === 0);
+    if (!bot) return json({ error: "The internal bot actor is no longer a bot in this room." }, 403);
+    sessionPlayers = [bot];
+  }
+  if (internalBot && action !== "bot_step" && (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO
+    && !await renewBotRuntimeLease(room.id, internalBot)) {
+    return json({ error: "The Bot execution lease expired before canonical mutation.", stale: true }, 409);
+  }
+  if (GAMEPLAY_ACTION_SET.has(action) && !["give_peach", "skip_rescue", "advance_timers"].includes(action)
+    && sessionPlayers.length > 0) await expireDyingRescue(room.id);
+  let botActionCheckpoint = resumableBotActionCheckpoint(room, parseBotActionCheckpoint(room.pending_json), allRoomPlayers);
   let rawControllerPending = parsePersistedPending(room.pending_json);
-  if (action !== "advance_timers" && room.phase === "response" && rawControllerPending?.kind === "response" && rawControllerPending.continuation.kind === "negation") {
+  if (action !== "stop_all_bot_test" && !internalBot && action !== "advance_timers" && room.phase === "response" && rawControllerPending?.kind === "response" && rawControllerPending.continuation.kind === "negation") {
     await advanceNegation(room.id);
     room = await db.prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>() ?? room;
     allPlayers = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
@@ -8736,13 +10342,1086 @@ export async function POST(request: Request) {
     rawControllerPending = parsePersistedPending(room.pending_json);
   }
   let pendingForController = rawControllerPending;
-  let actionPlayerIdForController = room.status === "heroes" ? nextGeneralSelector(allRoomPlayers)?.id : actionPlayerIdForPending(room, pendingForController, allRoomPlayers);
-  let isTestController = sessionPlayers.length > 1 && sessionPlayers.some((player) => player.id === room.host_player_id);
+  const controllerWindow = internalBot ? botResponseWindow(pendingForController) : null;
+  const controllerWindowActorId = controllerWindow
+    ? (await unlockedWindowResponses(room, controllerWindow, allRoomPlayers))
+      .find(({ controllerType }) => controllerType === "bot")?.actorId ?? null
+    : null;
+  let actionPlayerIdForController = room.status === "heroes" ? nextGeneralSelector(allRoomPlayers)?.id
+    : botActionCheckpoint?.actorId ?? controllerWindowActorId ?? actionPlayerIdForPending(room, pendingForController, allRoomPlayers);
+  const controllerOnly = Boolean(room.test_room && isTestControllerPlayer(allRoomPlayers.find((player) => player.id === room.host_player_id)));
+  let isTestController = sessionPlayers.some((player) => player.id === room.host_player_id)
+    && (sessionPlayers.length > 1 || controllerOnly);
   const controlledPlayerIds = new Set(sessionPlayers.map((player) => player.id));
   const controllerFallback = sessionPlayers.find((player) => player.id === room.host_player_id) ?? sessionPlayers[0];
   let me = isTestController
     ? actionPlayerIdForController && controlledPlayerIds.has(actionPlayerIdForController) ? allRoomPlayers.find((player) => player.id === actionPlayerIdForController) ?? controllerFallback : controllerFallback
     : sessionPlayers[0];
+
+  if (action === "enable_all_bot_test_mode") {
+    if (!botDemoEnabled() || !testModeEnabled()) return json({ error: "All-Bot Test Mode is not enabled in this environment." }, 404);
+    const host = sessionPlayers.find((player) => player.id === room.host_player_id
+      && player.controller_type === "human" && player.is_test_player === 0 && player.seat >= 0);
+    if (!host) return json({ error: "Only the authenticated room Host can enable All-Bot Test Mode." }, 403);
+    if (room.status !== "lobby") return json({ error: "All-Bot Test Mode can only be enabled before the match starts." }, 409);
+    if (room.test_room) return json({ error: "This room is already a Test Mode room." }, 409);
+    const seated = seatedPlayers(allRoomPlayers);
+    if (seated.length !== 1 || seated[0]?.id !== host.id) return json({ error: "All-Bot Test Mode requires a room with only its Host." }, 409);
+    const enabled = await db.batch([
+      db.prepare("UPDATE rooms SET test_room = 1, test_hand_preset_json = ?, test_hand_config_revision = 0 WHERE id = ? AND host_player_id = ? AND status = 'lobby' AND test_room = 0 AND (SELECT COUNT(*) FROM players WHERE room_id = ? AND seat >= 0) = 1").bind(JSON.stringify(testHandPresetFor("random")), room.id, host.id, room.id),
+      db.prepare("UPDATE players SET seat = -1, ready = 1, alive = 0, is_test_player = 1, controller_type = 'test' WHERE id = ? AND room_id = ? AND token_hash = ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND test_room = 1 AND status = 'lobby')").bind(host.id, room.id, tokenHash, room.id),
+    ]);
+    if ((enabled[0]?.meta.changes ?? 0) <= 0 || (enabled[1]?.meta.changes ?? 0) <= 0) return json({ error: "The room changed before Test Mode could be enabled. Refresh and try again." }, 409);
+    return json({ roomId: room.id, room: await roomState(code, token) });
+  }
+
+  if (action === "stop_all_bot_test") {
+    const stopNamespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+    const suppliedCode = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
+    const suppliedRoomId = typeof body.roomId === "string" ? body.roomId : "";
+    if (internalBot) return json({ error: "Only the authenticated Test Mode controller can stop this room." }, 403);
+    if (!botDemoEnabled() || !testModeEnabled() || !stopNamespace) return json({ error: "Test Mode lifecycle is unavailable in this environment." }, 404);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(suppliedRoomId)
+      || suppliedRoomId !== room.id || suppliedCode !== room.code) {
+      return json({ error: "The room identity does not match this Test Mode room." }, 403);
+    }
+    const controller = sessionPlayers.find((player) => player.id === room.host_player_id
+      && player.token_hash === tokenHash && player.seat < 0
+      && player.controller_type === "test" && player.is_test_player === 1);
+    if (!controller || !isAuthorizedAllBotTestRoster(room, allRoomPlayers)) {
+      return json({ error: "Only the authenticated non-seated controller of an all-Bot Test Mode room can stop it." }, 403);
+    }
+    try {
+      const result = await createBotProgressRecovery(stopNamespace).requestTestLifecycleStop({ roomId: room.id, roomCode: room.code });
+      const sanitized = {
+        roomId: room.id,
+        closure: result.closure,
+        runtimeIdle: result.runtimeIdle,
+        pendingWorkCount: result.pendingWorkCount,
+        claimedWorkCount: result.claimedWorkCount,
+        leaseActive: result.leaseActive,
+        ...(typeof result.alarmCleared === "boolean" ? { alarmCleared: result.alarmCleared } : {}),
+      };
+      return json(sanitized, result.closure === "failed" ? 503 : result.closure === "pending" ? 202 : 200);
+    } catch {
+      return json({ roomId: room.id, closure: "failed", runtimeIdle: false,
+        pendingWorkCount: 0, claimedWorkCount: 0, leaseActive: true }, 503);
+    }
+  }
+  const botWindowResponseEntry = controllerWindow
+    ? (await unlockedWindowResponses(room, controllerWindow, allRoomPlayers)).find(({ actorId }) => actorId === internalBot?.botId)
+    : undefined;
+  const botWindowResponse = botWindowResponseEntry?.response;
+  if (internalBot) {
+    const bot = sessionPlayers[0];
+    const expectedRevision = botActionCheckpoint?.actionRevision
+      ?? await actionRevisionFor(room, allRoomPlayers, actionPlayerIdForController);
+    if (!bot || bot.id !== internalBot.botId || (controllerWindow ? !botWindowResponseEntry : actionPlayerIdForController !== bot.id)) {
+      return json({ error: "The bot is not the current server-authorized actor." , stale: true }, 409);
+    }
+    if (expectedRevision !== internalBot.actionRevision) {
+      return json({ error: "The bot action revision is stale." , stale: true }, 409);
+    }
+    if (room.status === "heroes" && action !== "bot_step" && action !== "choose_hero"
+      || room.status === "playing" && action !== "bot_step" && !internalBotPlayActions.includes(action)) {
+      return json({ error: "The internal bot action does not match the current game stage." }, 409);
+    }
+    if (room.status !== "heroes" && room.status !== "playing") return json({ error: "The bot room is not in an actionable stage." }, 409);
+  }
+  if (action === "bot_step" && internalBot) {
+    const actor = sessionPlayers[0];
+    if (!actor) return json({ error: "The bot actor is unavailable." }, 409);
+    const diagnosticContext: BotDecisionDiagnosticContext = {
+      enabled: internalBot.diagnostics?.enabled === true,
+      privateStagingEnabled: internalBot.diagnostics?.privateStagingEnabled === true,
+      scriptVersion: internalBot.diagnostics?.scriptVersion,
+      wakeSource: internalBot.diagnostics?.wakeSource,
+      sink: internalBot.diagnostics?.sink,
+    };
+    const ownHand = parse<Card[]>(actor.hand_json, []);
+    const ownEquipment = equipmentCards(actor);
+    const responseData = responseForBotDiagnostics(botWindowResponse ?? pendingForController, actor, allRoomPlayers, room.turn_seat);
+    const responseDecision = responseData.decision;
+    const ownCardIds = new Set(ownHand.map((card) => card.id));
+    const ownedCostIds = new Set([...ownHand, ...ownEquipment].map(({ id }) => id));
+    const policyPending = botWindowResponse ?? pendingForController;
+    const diagnosticOptions: BotDecisionOption[] = responseDecision?.options.map((option) => ({
+      providerId: option.providerId,
+      satisfies: option.satisfies,
+      activation: option.activation,
+      selection: option.selection?.type === "cards" ? {
+        min: option.selection.min,
+        max: option.selection.max,
+        eligibleCardIds: option.selection.eligibleCardIds.filter((cardId) => ownCardIds.has(cardId)),
+      } : null,
+      ...(option.playedAs ? { playedAs: option.playedAs } : {}),
+    })) ?? [];
+    const before = {
+      hp: actor.hp,
+      hand: ownHand.map(botDiagnosticCard),
+      phase: room.phase,
+      pendingKind: pendingKindForDiagnostic(pendingForController),
+    };
+    const beforeFingerprint = JSON.stringify({ hp: before.hp, hand: ownHand.map((card) => card.id), phase: before.phase, pending: room.pending_json });
+    const decisionStartedAt = Date.now();
+    const decisionPath = pendingForController?.kind === "response" || pendingForController?.kind === "dying"
+      ? "bot_step.response"
+      : room.status === "heroes" ? "bot_step.hero_selection" : `bot_step.${room.phase ?? "unknown"}`;
+    emitBotDecisionDiagnostic(diagnosticContext, {
+      event: "bot_decision_context",
+      roomCode: code,
+      decisionId: internalBot.decisionId,
+      actionRevision: internalBot.actionRevision,
+      botSeat: actor.seat,
+      hero: actor.hero,
+      role: actor.role,
+      hp: actor.hp,
+      maxHp: actor.max_hp,
+      phase: room.phase,
+      pendingKind: pendingKindForDiagnostic(pendingForController),
+      hand: ownHand.map(botDiagnosticCard),
+      equipment: ownEquipment.map(botDiagnosticCard),
+      activeSkills: STANDARD_HEROES.find((hero) => hero.id === actor.hero)?.skills.map((skill) => skill.name) ?? [],
+      ...(responseData.context ? { response: responseData.context } : {}),
+    });
+    const botCorrelation = internalBot ? {
+      decisionId: internalBot.decisionId,
+      actorId: actor.id,
+      actionRevision: internalBot.actionRevision,
+    } : null;
+    const finishDecision = async (response: Response, selectedAction: string | null, cause: string, hintedOutcome?: BotActionOutcome) => {
+      let responseBody: { state?: unknown; code?: unknown; error?: unknown; stale?: unknown } | null = null;
+      if (!compactBot) {
+        try { responseBody = await response.clone().json() as typeof responseBody; } catch { /* legacy adapter remains body-safe */ }
+      }
+      let compactOutcome: BotActionOutcome | null = null;
+      if (compactBot && botContext && botCorrelation) {
+        if (hintedOutcome) recordBotOutcome(botContext, hintedOutcome);
+        if (!botContext.outcome) {
+          if (response.status === 409) recordBotOutcome(botContext, { ...botCorrelation, kind: "stale", reason: "revision_changed" });
+          else if (response.status >= 500) recordBotOutcome(botContext, { ...botCorrelation, kind: "failed", errorCode: "dispatch_error", retryable: true });
+          else if (!response.ok) recordBotOutcome(botContext, { ...botCorrelation, kind: "failed", errorCode: "canonical_rejected", retryable: false });
+          else if (selectedAction === null) recordBotOutcome(botContext, { ...botCorrelation, kind: "unsupported", reason: cause || "unsupported_bot_decision" });
+          else if (botContext.commit) {
+            recordBotOutcome(botContext, { ...botCorrelation, kind: "committed", commitProof: botContext.commit });
+          } else {
+            recordBotOutcome(botContext, { ...botCorrelation, kind: "failed", errorCode: "malformed_result", retryable: true });
+          }
+        }
+        compactOutcome = botContext.outcome ?? null;
+      }
+      if (compactBot && !response.ok && internalBot) {
+        emitBotDecisionDiagnostic(diagnosticContext, {
+          event: "bot_dispatch_failure",
+          roomCode: code,
+          decisionId: internalBot.decisionId,
+          phase: room.phase,
+          pendingKind: pendingKindForDiagnostic(pendingForController),
+          decisionPath,
+          selectedAction,
+          cause,
+          httpStatus: response.status,
+        });
+      }
+      // Private diagnostic reads are an explicitly authorized Staging-only
+      // option.  A scheduler can keep the coarse LOG/OBS stream enabled while
+      // the compact path remains free of post-dispatch room/hand/work reads.
+      const detailDiagnostics = diagnosticContext.enabled && diagnosticContext.privateStagingEnabled;
+      if (compactBot && !detailDiagnostics) return response;
+      let currentRoom: { phase: string | null; pending_json: string | null } | null = null;
+      let currentActor: { hp: number | null; hand_json: string | null } | null = null;
+      let work: { status: string; error_code: string | null; attempts: number } | null = null;
+      try {
+        if (botContext) incrementBotRuntimeCounter(botContext.runtimeCounters, "diagnosticD1Reads", 3);
+        [currentRoom, currentActor, work] = await Promise.all([
+          db.prepare("SELECT phase, pending_json FROM rooms WHERE id = ?").bind(room.id).first<{ phase: string | null; pending_json: string | null }>(),
+          db.prepare("SELECT hp, hand_json FROM players WHERE room_id = ? AND id = ? AND controller_type = 'bot'").bind(room.id, actor.id).first<{ hp: number | null; hand_json: string | null }>(),
+          db.prepare("SELECT status, error_code, attempts FROM bot_work WHERE decision_id = ? AND room_id = ?").bind(internalBot.decisionId, room.id).first<{ status: string; error_code: string | null; attempts: number }>(),
+        ]);
+      } catch {
+        emitBotDecisionDiagnostic(diagnosticContext, {
+          event: "diagnostic_incomplete", roomCode: code, decisionId: internalBot.decisionId,
+          actionRevision: internalBot.actionRevision, botSeat: actor.seat, hero: actor.hero, role: actor.role,
+          decisionPath, expectedHandCount: ownHand.length, loggedHandCount: 0,
+          missingFields: ["post_dispatch_state", "bot_work_transition"],
+        });
+        return response;
+      }
+      const afterHand = parse<Card[]>(currentActor?.hand_json ?? null, []);
+      const afterPending = parsePersistedPending(currentRoom?.pending_json ?? null);
+      const after = {
+        hp: currentActor?.hp ?? null,
+        hand: afterHand.map(botDiagnosticCard),
+        phase: currentRoom?.phase ?? null,
+        pendingKind: pendingKindForDiagnostic(afterPending),
+      };
+      const afterFingerprint = JSON.stringify({ hp: after.hp, hand: afterHand.map((card) => card.id), phase: after.phase, pending: currentRoom?.pending_json ?? null });
+      const causeAfterDispatch = responseBody?.stale === true || compactOutcome?.kind === "stale" ? "stale_action_revision"
+        : responseBody?.error && response.status < 500 ? "canonical_validation_rejected" : cause;
+      const canonicalOutcome = compactBot ? compactOutcome?.kind ?? "missing"
+        : responseBody?.state === "unsupported" ? "unsupported"
+        : responseBody?.stale === true || response.status >= 400 && response.status < 500 ? "canonical_validation_rejected"
+          : response.ok ? "accepted" : "failed";
+      emitBotDecisionDiagnostic(diagnosticContext, {
+        event: "bot_decision_result",
+        roomCode: code,
+        decisionId: internalBot.decisionId,
+        actionRevision: internalBot.actionRevision,
+        botSeat: actor.seat,
+        hero: actor.hero,
+        role: actor.role,
+        decisionPath,
+        selectedAction,
+        cause: causeAfterDispatch,
+        httpStatus: response.status,
+        canonicalOutcome,
+        mutationCommitted: beforeFingerprint !== afterFingerprint,
+        before,
+        after,
+        workStatus: work?.status ?? null,
+        workErrorCode: work?.error_code ?? null,
+        attempts: work?.attempts ?? null,
+        elapsedMs: Date.now() - decisionStartedAt,
+      });
+      return response;
+    };
+    const emitEvaluation = (selectedAction: string | null, cause: string) => emitBotDecisionDiagnostic(diagnosticContext, {
+      event: "bot_decision_evaluation",
+      roomCode: code,
+      decisionId: internalBot.decisionId,
+      actionRevision: internalBot.actionRevision,
+      botSeat: actor.seat,
+      hero: actor.hero,
+      role: actor.role,
+      phase: room.phase,
+      pendingKind: pendingKindForDiagnostic(pendingForController),
+      decisionPath,
+      options: diagnosticOptions,
+      selectedAction,
+      cause,
+    });
+    if (botActionCheckpoint && botActionCheckpoint.actorId === actor.id
+      && botActionCheckpoint.actionRevision === internalBot.actionRevision) {
+      const nextBody = {
+        ...botActionCheckpoint.fields,
+        action: botActionCheckpoint.action,
+        code,
+        token: "",
+        context: {
+          actionRevision: internalBot.actionRevision,
+          meId: actor.id,
+          phase: botActionCheckpoint.resumePhase,
+          pendingKind: null,
+          actorId: actor.id,
+        },
+      };
+      emitEvaluation("draw", "durable_checkpoint_recovery");
+      let result: Response;
+      try {
+        if (botContext) incrementBotRuntimeCounter(botContext.runtimeCounters, "requestJsonEncodes");
+        result = await POST(new Request(request.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(nextBody) }), internalBot satisfies BotActionPrincipal);
+      } catch {
+        return finishDecision(json({ error: "The canonical Bot action dispatch failed." }, 500), "draw", "dispatch_threw");
+      }
+      return finishDecision(result, "draw", "durable_checkpoint_recovery");
+    }
+    if (room.status === "heroes") {
+      const heroDecisionStartedAt = Date.now();
+      const selector = nextGeneralSelector(allRoomPlayers);
+      const hero = selector?.id === actor.id
+        ? currentHeroOptions(selector.hero_options_json).find((option) => !allRoomPlayers.some((player) => player.id !== selector.id && player.hero === option.id)) ?? null
+        : null;
+      emitBotDiagnostic(internalBot.diagnostics, { event: "bot_runtime_timing", roomCode: code,
+        decisionId: internalBot.decisionId, stage: "hero_decision", elapsedMs: Date.now() - heroDecisionStartedAt,
+        actorSeat: actor.seat });
+      if (!hero) {
+        emitEvaluation(null, "no_supported_action");
+        return finishDecision(json({ state: "unsupported", code: "UNSUPPORTED_BOT_DECISION", actionRevision: internalBot.actionRevision }), null, "no_supported_action");
+      }
+      const nextBody = { action: "choose_hero", code, token: "", heroId: hero.id };
+      emitEvaluation("choose_hero", "non_response_decision");
+      let result: Response;
+      try {
+        if (botContext) incrementBotRuntimeCounter(botContext.runtimeCounters, "requestJsonEncodes");
+        result = await withNestedCanonicalBotAction(botContext, () => POST(new Request(request.url, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(nextBody),
+        }), internalBot satisfies BotActionPrincipal));
+      } catch {
+        return finishDecision(json({ error: "The canonical Bot action dispatch failed." }, 500), "choose_hero", "dispatch_threw");
+      }
+      return finishDecision(result, "choose_hero", "non_response_decision");
+    }
+
+    const legalActions = legalActionsFor(room, actor, botWindowResponse ?? pendingForController, allRoomPlayers);
+    let nextAction: string | null = null;
+    let actionFields: Record<string, unknown> = {};
+    let decisionCause = "no_supported_action";
+    const authority = { decisionId: internalBot.decisionId, actorId: actor.id,
+      actionRevision: internalBot.actionRevision, decisionConsumed: false };
+    const workerFlags = env as { BOT_AI_ENABLED?: string; WTK_TEST_CAPABILITIES?: string };
+    const mockPolicy = policyForBotDispatch(workerFlags.WTK_TEST_CAPABILITIES === "1" ? "true" : workerFlags.BOT_AI_ENABLED,
+      workerFlags.WTK_TEST_CAPABILITIES === "1" ? internalBot.mockPolicy : undefined);
+    const rolePolicyContext: RolePolicyContext = {
+      actorId: actor.id,
+      actorRole: actor.role,
+      publicLordId: allRoomPlayers.find((player) => player.role === "Lord" && player.alive)?.id ?? null,
+      livingPlayerIds: allRoomPlayers.filter((player) => player.alive).map(({ id }) => id),
+    };
+    let targeting: TargetRanking | undefined;
+    const tacticalClassForEffectiveKind = (effectiveKind: string): TacticalTargetClass | undefined => {
+      if (effectiveKind === "Attack" || effectiveKind === "Duel") return "damage";
+      if (effectiveKind === "Dismantle" || effectiveKind === "Steal") return "card_removal";
+      return undefined;
+    };
+    const rankRoleActions = <T,>(entries: readonly { value: T; intent: RoleActionIntent }[]) => {
+      if (!targeting && entries.some(({ intent }) => intent.disposition === "hostile" && (!intent.forced || intent.targetDiscretion))) {
+        // The action revision contains a fingerprint of private hands. Seed
+        // the tie from match, actor and public turn context instead.
+        const publicTargetFacts = new Map<string, PublicTargetFacts>();
+        for (const player of allRoomPlayers) {
+          if (!player.alive) continue;
+          const weapon = weaponCard(player);
+          const weaponRange = weapon ? cardDefinition(weapon.kind).attackRange ?? 1 : null;
+          if (Number.isSafeInteger(player.hp) && Number(player.hp) > 0
+            && (weaponRange === null || Number.isSafeInteger(weaponRange) && weaponRange > 0)) {
+            publicTargetFacts.set(player.id, { hp: Number(player.hp), weaponRange });
+          }
+        }
+        targeting = { seed: JSON.stringify([room.id, actor.id, room.turn_epoch, room.phase, pendingForController?.kind]),
+          recentPressure: recentTargetPressure(room.log_json, room.turn_epoch), publicTargetFacts };
+      }
+      return filterAndRankRoleActions(rolePolicyContext, entries, targeting);
+    };
+    type BotDispatch = { action: string; fields: Record<string, unknown> };
+    const alternatives: BotDecisionPlan<BotDispatch>[] = [];
+    let plansIncomplete = false;
+    let preferredKind: BotChoiceKind | undefined;
+    let activeRoleOptions: ReturnType<typeof activeHeroSkillOptions> = [];
+    const blockedRoleReasons = new Set<string>();
+    const roleSkillState = parse<KingSkillState>(room.skill_state_json, {});
+    const harmfulRoleOutcomes = new Set(["follow_up_attack", "force_damage", "target_discard", "discard_cards", "damage_player",
+      "gain_target_card", "gain_damage_cards", "fanjian_guess", "fanjian_card", "fanjian_combined",
+      "draw_phase_replacement", "redirect_attack", "dismantle", "fanjian", "place_delayed", "lust", "influencing_attack"]);
+    const helpfulRoleOutcomes = new Set(["attacker_draw", "deck_reorder", "judgement_replacement", "obtain_judgement_card",
+      "legacy_distribution", "draw_phase_modifier", "draw_cards", "recover_player", "draw_target_cards",
+      "discard_all_hand_recover", "skip_discard", "give_cards", "betrothment", "prodigal_healer"]);
+    const neutralRoleOutcomes = new Set(["prevent_damage", "continue_event", "lose_draw", "discard_draw"]);
+    const targetIdsForFields = (fields: Record<string, unknown>) => [
+      ...(typeof fields.targetId === "string" ? [fields.targetId] : []),
+      ...(Array.isArray(fields.targetIds) ? fields.targetIds.filter((id): id is string => typeof id === "string") : []),
+    ];
+    const outcomeIntent = (outcome: unknown, fallbackTargetIds: readonly string[] = []): RoleActionIntent => {
+      const value = record(outcome);
+      const kind = typeof value?.kind === "string" ? value.kind : "";
+      const ownTargets = [
+        ...(typeof value?.targetId === "string" ? [value.targetId] : []),
+        ...(Array.isArray(value?.targetIds) ? value.targetIds.filter((id): id is string => typeof id === "string") : []),
+        ...(typeof value?.playerId === "string" && ["damage_player", "recover_player", "lose_hp", "draw_target_cards", "legacy_distribution", "discard_all_hand_recover"].includes(kind) ? [value.playerId] : []),
+      ];
+      const targetIds = [...new Set([...ownTargets, ...fallbackTargetIds])];
+      const disposition = harmfulRoleOutcomes.has(kind) ? "hostile" : helpfulRoleOutcomes.has(kind) ? "helpful"
+        : neutralRoleOutcomes.has(kind) ? "neutral" : "unknown";
+      return { disposition, ...(targetIds.length ? { targetIds } : {}),
+        ...(disposition === "unknown" && !targetIds.length ? { mayAffectLord: true } : {}) };
+    };
+    const activeSkillContextFor = (option: (typeof activeRoleOptions)[number]) => {
+      const targetIds = option.selection && "targetIds" in option.selection ? option.selection.targetIds ?? [] : [];
+      const base = {
+        playerId: actor.id, hero: actor.hero, role: actor.role, hand: ownHand, equipment: ownEquipment,
+        livingTargetIds: allRoomPlayers.filter((player) => player.alive && player.id !== actor.id).map(({ id }) => id),
+        skillState: roleSkillState,
+        canDeclareAttack: canDeclareAttackFor({ ...actor, ...attackUseLimitContext(actor) }, room.phase),
+      };
+      if (option.effectId === KING_SKILL_IDS.rende || option.effectId === KING_SKILL_IDS.fanjian) return { ...base, livingTargetIds: targetIds };
+      if (option.effectId === "liu_bei_jijiang") return { ...base, attackTargetIds: targetIds, influencingAvailable: true };
+      if (option.effectId === KING_SKILL_IDS.qixi) return { ...base, targetableTargetIds: targetIds };
+      if (option.effectId === KING_SKILL_IDS.captivating) return { ...base, overindulgenceTargetIds: targetIds };
+      if (option.effectId === KING_SKILL_IDS.betrothment) return { ...base, betrothmentTargetIds: targetIds };
+      if (option.effectId === KING_SKILL_IDS.prodigalHealer) return { ...base, injuredLivingTargetIds: targetIds };
+      if (option.effectId === KING_SKILL_IDS.lust) return { ...base, lustTargetIds: targetIds };
+      return base;
+    };
+    const triggerChoicesForRole = (option: (typeof activeRoleOptions)[number]) => {
+      const selection = option.selection;
+      const choices: ReturnType<typeof botTriggerChoices> = [];
+      const append = (candidate: typeof option) => {
+        choices.push(...botTriggerChoices(candidate, ownedCostIds));
+      };
+      const targetIds = selection && "targetIds" in selection ? selection.targetIds ?? [] : [];
+      if (!selection || !targetIds.length || selection.type !== "target" && selection.type !== "cards") {
+        append(option);
+        return choices;
+      }
+      const min = selection.type === "target" ? selection.min ?? 1 : selection.targetMin ?? 1;
+      const max = selection.type === "target" ? selection.max ?? 1 : selection.targetMax ?? 1;
+      for (let count = min; count <= max && choices.length < 256; count++) {
+        for (const selectedTargets of chooseExact(targetIds, count)) {
+          if (choices.length >= 256) break;
+          const narrowedSelection = selection.type === "target"
+            ? { ...selection, targetIds: [...selectedTargets], min: count, max: count }
+            : { ...selection, targetIds: [...selectedTargets], targetMin: count, targetMax: count };
+          append({ ...option, selection: narrowedSelection });
+        }
+      }
+      return choices;
+    };
+    const roleIntentForDispatch = (action: string, fields: Record<string, unknown>): RoleActionIntent => {
+      const fieldTargets = targetIdsForFields(fields);
+      const comparisonKey = action === "serpent_spear_attack" ? "Attack:2"
+        : action === "play_card" ? (() => {
+          const card = ownHand.find(({ id }) => id === fields.cardId);
+          return `${fields.playAs === "attack" ? "Attack" : card?.kind ?? "unknown"}:1`;
+        })()
+        : action === "trigger" ? `skill:${String(fields.providerId ?? "unknown")}`
+        : action === "respond" && responseDecision?.requirement === "attack" ? "Attack:forced"
+        : action === "choose_borrowed_sword_target" ? "Attack:borrowed_sword"
+        : action;
+      if (action === "serpent_spear_attack") return { disposition: "hostile", targetIds: fieldTargets, comparisonKey,
+        tacticalTargetClass: "damage" };
+      if (action === "play_card") {
+        const card = ownHand.find(({ id }) => id === fields.cardId);
+        if (!card) return { disposition: "unknown", targetIds: fieldTargets, comparisonKey };
+        const effectiveKind = fields.playAs === "attack" ? "Attack" : card.kind;
+        const definition = cardDefinition(effectiveKind);
+        if (effectiveKind === "Lightning") return { disposition: "delayed_harm", mayAffectLord: true, comparisonKey };
+        if (definition.target === "all-opponents") return { disposition: "global_harm", mayAffectLord: true, comparisonKey };
+        if (definition.target === "opponent") {
+          const tacticalTargetClass = tacticalClassForEffectiveKind(effectiveKind);
+          return { disposition: "hostile", targetIds: fieldTargets, comparisonKey,
+            ...(tacticalTargetClass ? { tacticalTargetClass } : {}) };
+        }
+        if (definition.target === "self") return { disposition: "helpful", comparisonKey };
+        return { disposition: "neutral", targetIds: fieldTargets, comparisonKey };
+      }
+      if (action === "choose_target_card" && pendingForController?.kind === "target_card") {
+        return { disposition: "hostile", targetIds: [pendingForController.targetId], forced: true, comparisonKey };
+      }
+      if (action === "choose_borrowed_sword_target") return { disposition: "hostile", targetIds: fieldTargets, forced: true,
+        targetDiscretion: true, comparisonKey, tacticalTargetClass: "damage" };
+      if (action === "respond" && responseDecision?.requirement === "attack") {
+        const continuation = policyPending?.kind === "response" ? policyPending.continuation : null;
+        const forcedTargetId = continuation?.kind === "duel" ? continuation.opponentId
+          : continuation?.kind === "borrowed_sword_attack" || continuation?.kind === "influencing_attack" ? continuation.targetId
+          : continuation?.kind === "group" ? continuation.sourceId : null;
+        const forcedTargets = forcedTargetId ? [forcedTargetId] : fieldTargets;
+        return { disposition: forcedTargets.length ? "hostile" : "unknown", targetIds: forcedTargets,
+          mayAffectLord: !forcedTargets.length, forced: true, comparisonKey };
+      }
+      if (action === "trigger") {
+        const providerId = fields.providerId;
+        const activeOption = activeRoleOptions.find((option) => option.effectId === providerId);
+        if (activeOption) {
+          const cardIds = Array.isArray(fields.cardIds) ? fields.cardIds : typeof fields.cardId === "string" ? [fields.cardId] : [];
+          const targetIds = Array.isArray(fields.targetIds) ? fields.targetIds : typeof fields.targetId === "string" ? [fields.targetId] : [];
+          const execution = resolveActiveHeroSkill(providerId, activeSkillContextFor(activeOption), {
+            cardIds, targetId: fields.targetId, targetIds,
+          });
+          return execution ? { ...outcomeIntent(execution.outcome, fieldTargets), comparisonKey }
+            : { disposition: "unknown", targetIds: fieldTargets, mayAffectLord: true, comparisonKey };
+        }
+        if (policyPending) {
+          const trigger = asTriggerPending(policyPending);
+          const context = trigger ? triggerContextFor(trigger, allRoomPlayers, room) : null;
+          const option = trigger ? triggerOptionsFor(trigger, allRoomPlayers, room).find(({ effectId }) => effectId === providerId) : null;
+          const execution = context && option ? resolveTriggeredEffect(option.effectId, context, fields) : null;
+          if (execution) return { ...outcomeIntent(execution.outcome, [...fieldTargets, ...(context?.targetId ? [context.targetId] : []),
+            ...(execution.outcome.kind === "judgement" && context?.sourceId ? [context.sourceId] : [])]),
+            ...(option?.allowDecline === false ? { forced: true } : {}), comparisonKey };
+          if (context && option) return { disposition: "unknown", targetIds: fieldTargets,
+            mayAffectLord: true, ...(option.allowDecline === false ? { forced: true } : {}), comparisonKey };
+        }
+        if (providerId === "private_card_distribution") return { disposition: "helpful", comparisonKey };
+        if (providerId === "private_deck_reorder") return { disposition: "neutral", comparisonKey };
+        return { disposition: "unknown", targetIds: fieldTargets, mayAffectLord: true, comparisonKey };
+      }
+      if (fieldTargets.length) return { disposition: "unknown", targetIds: fieldTargets, comparisonKey };
+      if (["draw", "discard_cards", "end_turn", "decline_response", "decline_trigger", "skip_rescue", "choose_harvest", "choose_hero", "respond"].includes(action)) {
+        return { disposition: "neutral", comparisonKey };
+      }
+      return { disposition: "unknown", mayAffectLord: true, comparisonKey };
+    };
+    const offer = (kind: BotChoiceKind, action: string, fields: Record<string, unknown>) => {
+      const intent = roleIntentForDispatch(action, fields);
+      const assessment = assessRoleAction(rolePolicyContext, intent);
+      if (!assessment.allowed) {
+        blockedRoleReasons.add(assessment.reason ?? "unknown_harm_requires_review");
+        return false;
+      }
+      if (mockPolicy && alternatives.length <= 256) alternatives.push({ kind, payload: { action, fields } });
+      return true;
+    };
+    if (room.phase?.startsWith("draw") && pendingForController === null && legalActions.includes("draw")) {
+      const delayed = takeNextDelayedCard(parse<Card[]>(actor.judgement_json, []))?.delayed ?? null;
+      nextAction = "draw";
+      decisionCause = delayed ? "canonical_judgement" : "non_response_decision";
+    } else if (room.phase === "discard" && pendingForController === null && legalActions.includes("discard_cards")) {
+      const hand = parse<Card[]>(actor.hand_json, []);
+      const required = Math.max(0, hand.length - (actor.hp ?? 0));
+      nextAction = "discard_cards";
+      actionFields = { cardIds: hand.slice(0, required).map((card) => card.id) };
+      if (mockPolicy) for (const ids of chooseExact(hand.map(({ id }) => id), required)) {
+        offer("discard", "discard_cards", { cardIds: ids });
+        if (alternatives.length > 256) break;
+      }
+      decisionCause = "non_response_decision";
+    } else if (room.phase?.startsWith("play") && pendingForController === null) {
+      const canDeclareAttack = canDeclareAttackFor({ ...actor, ...attackUseLimitContext(actor) }, room.phase);
+      const playPhaseActions = getPlayPhaseActions(responseContext(actor, allRoomPlayers));
+      const basicPlays: { cardId: string; kind: "heal" | "draw" | "equip" | "stratagem" }[] = [];
+      const equipped = equipmentZone(actor);
+      const hasOtherLivingPlayer = allRoomPlayers.some((player) => player.alive && player.id !== actor.id);
+      const hasLightning = parse<Card[]>(actor.judgement_json, []).some(({ kind }) => kind === "Lightning");
+      for (const card of ownHand) {
+        const slot = cardDefinition(card.kind).equipmentSlot;
+        if (card.kind === "Peach" && (actor.hp ?? 0) < (actor.max_hp ?? 0)) {
+          basicPlays.push({ cardId: card.id, kind: "heal" });
+        } else if (card.kind === "DrawTwo") {
+          basicPlays.push({ cardId: card.id, kind: "draw" });
+        } else if (card.kind === "Oath" || card.kind === "BumperHarvest"
+          || (card.kind === "BarbarianInvasion" || card.kind === "RainingArrows") && hasOtherLivingPlayer
+          || card.kind === "Lightning" && !hasLightning) {
+          basicPlays.push({ cardId: card.id, kind: "stratagem" });
+        } else if (slot && !equipped[slot]) {
+          // Filling empty slots avoids replacement loops and gives a stable policy.
+          basicPlays.push({ cardId: card.id, kind: "equip" });
+        }
+      }
+      const safeBasicPlays = basicPlays.filter(({ cardId }) => {
+        const intent = roleIntentForDispatch("play_card", { cardId });
+        const assessment = assessRoleAction(rolePolicyContext, intent);
+        if (!assessment.allowed) blockedRoleReasons.add(assessment.reason ?? "unknown_harm_requires_review");
+        return assessment.allowed;
+      });
+      const catalogue = buildPlayCandidates({
+        ...authority, phase: room.phase, selfHand: ownHand, basicPlays: safeBasicPlays,
+        attackTargetLimit: physicalAttackTargetLimit(actor, ownHand.length),
+        publicSeatContext: allRoomPlayers.map(({ id, seat }) => ({ id, seat })),
+        currentAction: { version: 3, kind: "turn", actorId: actionPlayerIdForController ?? null, deadline: 0, reason: "",
+          legalActions, canDeclareAttack, playPhaseActions,
+          playTargetEligibility: playTargetEligibilityFor(actor, allRoomPlayers, playPhaseActions, canDeclareAttack) },
+      });
+      if (catalogue.status === "ready") {
+        const serverPlans = catalogue.serverPlans();
+        const planByChoiceId = new Map(catalogue.publicChoices.map((choice, index) => [choice.id, serverPlans[index]]));
+        const safeChoices = rankRoleActions(catalogue.publicChoices.map((choice) => {
+          const plan = planByChoiceId.get(choice.id);
+          const fields = plan ? Object.fromEntries(Object.entries(plan.payload).filter(([key]) => key !== "action" && key !== "actionRevision")) : {};
+          return { value: choice, intent: plan ? roleIntentForDispatch(plan.payload.action, fields) : { disposition: "unknown" as const } };
+        }));
+        for (const rejected of safeChoices.rejected) blockedRoleReasons.add(rejected.reason);
+        if (mockPolicy) for (const choice of safeChoices.allowed) {
+          const plan = planByChoiceId.get(choice.id);
+          if (!plan) continue;
+          const fields = Object.fromEntries(Object.entries(plan.payload).filter(([key]) => key !== "action" && key !== "actionRevision"));
+          offer(plan.kind, plan.payload.action, fields);
+        }
+        const choice = safeChoices.allowed.find(({ kind }) => kind !== "end_turn") ?? safeChoices.allowed[0];
+        const selected = choice && catalogue.resolve(choice.id, authority);
+        if (selected) {
+          nextAction = selected.action;
+          preferredKind = choice.kind;
+          if (selected.action === "play_card") {
+            actionFields = { cardId: selected.cardId, ...(selected.targetId ? { targetId: selected.targetId } : {}),
+              ...(selected.targetIds ? { targetIds: selected.targetIds } : {}), ...(selected.playAs ? { playAs: selected.playAs } : {}) };
+          } else if (selected.action === "serpent_spear_attack") {
+            actionFields = { cardIds: selected.cardIds, targetId: selected.targetId };
+          }
+          decisionCause = "non_response_decision";
+        }
+      } else {
+        decisionCause = catalogue.reason;
+      }
+      if ((nextAction === "end_turn" || mockPolicy) && legalActions.includes("trigger")) {
+        activeRoleOptions = activeHeroSkillOptions(actor, room, allRoomPlayers);
+        if (mockPolicy) for (const option of activeRoleOptions) {
+          for (const choice of triggerChoicesForRole(option)) offer("skill", "trigger", choice);
+        }
+        const active = nextAction === "end_turn" ? activeRoleOptions.find((option) => {
+          if (option.effectId === "huang_gai_kurou") return (actor.hp ?? 0) > 2 && ownHand.length < 2;
+          if (option.effectId === "liu_bei_rende") {
+            return (actor.hp ?? 0) < (actor.max_hp ?? 0) && ownHand.length >= 2;
+          }
+          return triggerChoicesForRole(option).some((choice) => assessRoleAction(rolePolicyContext, roleIntentForDispatch("trigger", choice)).allowed);
+        }) : undefined;
+        const choice = active && rankRoleActions(triggerChoicesForRole(active).map((value) => ({
+          value, intent: roleIntentForDispatch("trigger", value),
+        }))).allowed[0];
+        if (choice) {
+          nextAction = "trigger";
+          preferredKind = "skill";
+          actionFields = choice;
+        }
+      }
+    } else if (pendingForController?.kind === "harvest" && legalActions.includes("choose_harvest")) {
+      const available = harvestAvailableIds(pendingForController);
+      const chosen = pendingForController.revealed.find(({ id }) => available.includes(id));
+      if (!pendingForController.completeAt) {
+        for (const id of available) offer("choose_card", "choose_harvest", { cardId: id });
+      }
+      if (!pendingForController.completeAt && chosen) {
+        nextAction = "choose_harvest";
+        actionFields = { cardId: chosen.id };
+      }
+    } else if (pendingForController?.kind === "target_card" && legalActions.includes("choose_target_card")) {
+      const { targetId } = pendingForController;
+      const target = allRoomPlayers.find(({ id }) => id === targetId);
+      const selection = targetCardSelectionFor(pendingForController, target);
+      for (const key of selection?.eligibleKeys ?? []) {
+        if (!target) break;
+        let fields: Record<string, unknown> | null = null;
+        if (/^hand:\d+$/.test(key)) {
+          fields = { targetCardZone: "hand", targetCardIndex: Number(key.slice(5)) };
+        } else if (equipmentCards(target).some(({ id }) => id === key)) {
+          fields = { targetCardZone: "equipment", targetCardId: key };
+        } else if (parse<Card[]>(target.judgement_json, []).some(({ id }) => id === key)) {
+          fields = { targetCardZone: "judgement", targetCardId: key };
+        }
+        if (!fields) continue;
+        const intent = roleIntentForDispatch("choose_target_card", fields);
+        const assessment = assessRoleAction(rolePolicyContext, intent);
+        if (!assessment.allowed) {
+          blockedRoleReasons.add(assessment.reason ?? "unknown_harm_requires_review");
+          continue;
+        }
+        offer("choose_card", "choose_target_card", fields);
+        if (!nextAction) {
+          nextAction = "choose_target_card";
+          actionFields = fields;
+        }
+        if (!mockPolicy) break;
+      }
+    } else if (pendingForController?.kind === "borrowed_sword" && legalActions.includes("choose_borrowed_sword_target")) {
+      const targetIds = borrowedSwordForcedTargetIds(allRoomPlayers, pendingForController.sourceId, pendingForController.holderId);
+      const ranked = rankRoleActions(targetIds.map((id) => ({
+        value: id, intent: roleIntentForDispatch("choose_borrowed_sword_target", { targetId: id }),
+      })));
+      for (const rejected of ranked.rejected) blockedRoleReasons.add(rejected.reason);
+      const targetId = ranked.allowed[0];
+      for (const id of ranked.allowed) offer("choose_target", "choose_borrowed_sword_target", { targetId: id });
+      if (targetId) nextAction = "choose_borrowed_sword_target";
+      // The canonical handler also owns settlement if no target remains.
+      actionFields = targetId ? { targetId } : {};
+    } else if (pendingForController?.kind === "card_distribution" && legalActions.includes("trigger")) {
+      const { cards, eligibleRecipientIds } = pendingForController;
+      const recipients = allRoomPlayers.filter((player) => player.alive && eligibleRecipientIds.includes(player.id));
+      const recipient = recipients[0];
+      if (recipient && pendingForController.cards.length) {
+        nextAction = "trigger";
+        actionFields = { providerId: "private_card_distribution",
+          assignments: cards.map(({ id }) => ({ cardId: id, recipientId: recipient.id })) };
+        if (mockPolicy) {
+          const assignments: { cardId: string; recipientId: string }[] = [];
+          const assign = (index: number): void => {
+            if (alternatives.length > 256) return;
+            if (index === cards.length) {
+              offer("skill", "trigger", { providerId: "private_card_distribution", assignments: [...assignments] });
+              return;
+            }
+            for (const { id } of recipients) {
+              assignments.push({ cardId: cards[index].id, recipientId: id });
+              assign(index + 1);
+              assignments.pop();
+            }
+          };
+          assign(0);
+        }
+      }
+    } else if (pendingForController?.kind === "deck_reorder" && legalActions.includes("trigger")) {
+      const { cards, minTop, maxTop } = pendingForController;
+      if (Number.isSafeInteger(minTop) && minTop >= 0 && minTop <= maxTop && minTop <= cards.length) {
+        nextAction = "trigger";
+        actionFields = { providerId: "private_deck_reorder",
+          topCardIds: cards.slice(0, minTop).map(({ id }) => id),
+          bottomCardIds: cards.slice(minTop).map(({ id }) => id) };
+        if (mockPolicy) {
+          const reorder = (ordered: readonly string[], remaining: readonly string[]): void => {
+            if (alternatives.length > 256) return;
+            if (!remaining.length) {
+              for (let top = minTop; top <= Math.min(maxTop, ordered.length) && alternatives.length <= 256; top++) {
+                offer("skill", "trigger", { providerId: "private_deck_reorder", topCardIds: ordered.slice(0, top), bottomCardIds: ordered.slice(top) });
+              }
+              return;
+            }
+            remaining.forEach((id, index) => reorder([...ordered, id], remaining.filter((_, next) => next !== index)));
+          };
+          reorder([], cards.map(({ id }) => id));
+        }
+      }
+    } else if (botWindowResponse || pendingForController?.kind === "response" || pendingForController?.kind === "dying") {
+      const pending = botWindowResponse ?? pendingForController;
+      if (!pending || pending.kind !== "response" && pending.kind !== "dying") throw new Error("Invalid Bot response window");
+      const options = responseDecision?.options ?? [];
+      const requirementKind = responseDecision?.requirement;
+      const declineAction = responseDecision?.declineAction;
+      const context = responseContext(actor, allRoomPlayers, room.turn_seat);
+      const optionalNegation = pending.kind === "response" && pending.continuation.kind === "negation"
+        && (pending.continuation.effectTargetId !== actor.id || !["dismantle", "steal", "duel", "group", "overindulgence"].includes(pending.continuation.effect.kind));
+      decisionCause = "unsupported_response_provider";
+      const responseKind: BotChoiceKind = requirementKind === "peach" ? "rescue" : requirementKind === "negate" ? "counter"
+        : requirementKind === "attack" ? "attack" : "defend";
+      for (const option of optionalNegation && !mockPolicy ? [] : options) {
+        const selection = option.selection;
+        if (selection && (!Number.isSafeInteger(selection.min) || selection.min < 1 || selection.min > selection.max)) continue;
+        const eligible = selection ? [...new Set(selection.eligibleCardIds)].filter((id) => ownCardIds.has(id)).sort() : [];
+        if (selection && eligible.length < selection.min) continue;
+        const cardIds = selection ? eligible.slice(0, selection.min) : [];
+        const execution = resolveResponseDecision(pending, context, option.providerId, { cardIds });
+        if (!execution || execution.satisfies !== requirementKind) continue;
+        if (execution.status === "satisfied") {
+          if (!cardIds.length || execution.consumeCardIds?.length !== cardIds.length
+            || !execution.consumeCardIds.every((id, index) => id === cardIds[index])) continue;
+        } else if (controllerWindow || cardIds.length) continue;
+        const fields = { providerId: option.providerId, ...(cardIds.length ? { cardIds } : {}) };
+        const roleAllowed = offer(responseKind, "respond", fields);
+        if (!roleAllowed) continue;
+        if (mockPolicy && selection) {
+          const max = Math.min(eligible.length, selection.max);
+          let examined = 0;
+          const offerCosts = (start: number, count: number, chosen: string[]): void => {
+            if (plansIncomplete || alternatives.length > 256) return;
+            if (!count) {
+              if (++examined > 256) {
+                plansIncomplete = true;
+                return;
+              }
+              const verified = resolveResponseDecision(pending, context, option.providerId, { cardIds: chosen });
+              if (verified?.status === "satisfied" && verified.satisfies === requirementKind
+                && verified.consumeCardIds?.length === chosen.length
+                && verified.consumeCardIds.every((id, index) => id === chosen[index])) {
+                offer(responseKind, "respond", { providerId: option.providerId, cardIds: chosen });
+              }
+              return;
+            }
+            for (let index = start; index <= eligible.length - count && !plansIncomplete && alternatives.length <= 256; index++) {
+              offerCosts(index + 1, count - 1, [...chosen, eligible[index]]);
+            }
+          };
+          for (let count = selection.min; count <= max && !plansIncomplete && alternatives.length <= 256; count++) offerCosts(0, count, []);
+        }
+        if (optionalNegation || nextAction) continue;
+        nextAction = "respond";
+        preferredKind = responseKind;
+        actionFields = fields;
+        decisionCause = pending.kind === "response" && requirementKind === "dodge" && pending.requirement.kind === "dodge"
+          && (pending.requirement.count ?? 1) === 1 && option.providerId === "card" && eligible.length === 1 && options.length === 1
+          ? "single_physical_dodge_supported" : "canonical_combat_response";
+        if (!mockPolicy) break;
+      }
+      if (declineAction && legalActions.includes(declineAction)) offer("pass", declineAction, {});
+      if (!nextAction && declineAction && legalActions.includes(declineAction)
+        && (!options.length || optionalNegation || controllerWindow && options.every(({ selection }) => !selection)
+          || blockedRoleReasons.size > 0)) {
+        nextAction = declineAction;
+        decisionCause = blockedRoleReasons.size ? [...blockedRoleReasons][0] : "no_legal_defense_declined";
+      }
+    }
+    if (!nextAction && !controllerWindow) {
+      const trigger = asTriggerPending(pendingForController);
+      if (trigger?.actorId === actor.id) {
+        const context = triggerContextFor(trigger, allRoomPlayers, room);
+        const options = triggerOptionsFor(trigger, allRoomPlayers, room);
+        if (context && legalActions.includes("trigger")) {
+          for (const option of options) {
+            for (const choice of triggerChoicesForRole(option)) {
+              if (!resolveTriggeredEffect(option.effectId, context, choice)) continue;
+              if (!offer("skill", "trigger", choice)) continue;
+              if (!nextAction) {
+                nextAction = "trigger";
+                actionFields = choice;
+              }
+              if (!mockPolicy) break;
+            }
+            if (!mockPolicy && nextAction) break;
+          }
+        }
+        if (legalActions.includes("decline_trigger")) {
+          offer("pass", "decline_trigger", {});
+          if (!nextAction) {
+            nextAction = "decline_trigger";
+            if (blockedRoleReasons.size) decisionCause = [...blockedRoleReasons][0];
+          }
+        }
+      }
+    }
+    const legalRoleFallback = (): { kind: BotChoiceKind; payload: BotDispatch } | null => {
+      if (responseDecision?.declineAction && legalActions.includes(responseDecision.declineAction)) {
+        return { kind: "pass", payload: { action: responseDecision.declineAction, fields: {} } };
+      }
+      if (legalActions.includes("decline_trigger")) return { kind: "pass", payload: { action: "decline_trigger", fields: {} } };
+      if (room.phase?.startsWith("play") && legalActions.includes("end_turn")) {
+        return { kind: "end_turn", payload: { action: "end_turn", fields: {} } };
+      }
+      return null;
+    };
+    if (!nextAction && blockedRoleReasons.size) {
+      const fallback = legalRoleFallback();
+      if (fallback) {
+        nextAction = fallback.payload.action;
+        actionFields = fallback.payload.fields;
+        decisionCause = [...blockedRoleReasons][0];
+        preferredKind = fallback.kind;
+      } else {
+        const reason = blockedRoleReasons.has("authority_gap_forced_harm") ? "authority_gap_forced_harm" : [...blockedRoleReasons][0];
+        const code = reason === "authority_gap_forced_harm" ? "BOT_ROLE_AUTHORITY_GAP_FORCED_HARM" : "BOT_ROLE_DECISION_REQUIRES_REVIEW";
+        emitEvaluation(null, reason);
+        return finishDecision(json({ state: "unsupported", code, reason }), null, reason);
+      }
+    }
+    if (nextAction) {
+      const actionKinds: Partial<Record<string, BotChoiceKind>> = {
+        draw: "draw", discard_cards: "discard", end_turn: "end_turn", trigger: "skill",
+        decline_response: "pass", decline_trigger: "pass", skip_rescue: "pass",
+        choose_harvest: "choose_card", choose_target_card: "choose_card", choose_borrowed_sword_target: "choose_target",
+      };
+      const initial = { action: nextAction, fields: actionFields };
+      const seen = new Set<string>();
+      const plans = [{ kind: preferredKind ?? actionKinds[nextAction] ?? "stratagem", payload: initial }, ...alternatives]
+        .filter(({ payload }) => {
+          const key = JSON.stringify([payload.action, Object.entries(payload.fields).sort(([left], [right]) => left.localeCompare(right))]);
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+      const roleFilteredPlans = rankRoleActions(plans.map((plan) => ({
+        value: plan, intent: roleIntentForDispatch(plan.payload.action, plan.payload.fields),
+      })));
+      for (const rejected of roleFilteredPlans.rejected) blockedRoleReasons.add(rejected.reason);
+      let safePlans = roleFilteredPlans.allowed;
+      if (!safePlans.length) {
+        const fallback = legalRoleFallback();
+        if (!fallback) {
+          const reason = blockedRoleReasons.has("authority_gap_forced_harm") ? "authority_gap_forced_harm"
+            : [...blockedRoleReasons][0] ?? "unknown_harm_requires_review";
+          const code = reason === "authority_gap_forced_harm" ? "BOT_ROLE_AUTHORITY_GAP_FORCED_HARM" : "BOT_ROLE_DECISION_REQUIRES_REVIEW";
+          emitEvaluation(null, reason);
+          return finishDecision(json({ state: "unsupported", code, reason }), null, reason);
+        }
+        safePlans = [fallback];
+      }
+      const offeredPlans = mockPolicy ? safePlans.map((plan) => {
+        const fields = plan.payload.fields;
+        const targetIds = Array.isArray(fields.targetIds) ? fields.targetIds : typeof fields.targetId === "string" ? [fields.targetId] : [];
+        const targetSeats = targetIds.flatMap((id) => {
+          const target = allRoomPlayers.find((player) => player.id === id);
+          return target ? [target.seat] : [];
+        });
+        const cardIds = Array.isArray(fields.cardIds) ? fields.cardIds : typeof fields.cardId === "string" ? [fields.cardId] : [];
+        const ownCost = cardIds.filter((id) => ownedCostIds.has(id));
+        const cardKind = ownHand.find(({ id }) => id === ownCost[0])?.kind;
+        return { ...plan, details: { targetSeats, cardKind, cardCost: ownCost.length } };
+      }) : safePlans;
+      const router = openBotDecision(authority, plansIncomplete ? [] : offeredPlans);
+      const observation = mockPolicy && router.choices.length > 1 ? buildBotObservation({
+        authority, actorId: actor.id, phase: room.phase ?? "",
+        self: { seat: actor.seat, hp: actor.hp, maxHp: actor.max_hp, role: actor.role, hero: actor.hero,
+          canUseSkill: legalActions.includes("trigger"), hand: ownHand, equipment: ownEquipment },
+        publicSeats: allRoomPlayers.filter(({ id }) => id !== actor.id).map((player) => ({
+          seat: player.seat, hp: player.hp ?? 0, alive: Boolean(player.alive),
+          handCount: parse<Card[]>(player.hand_json, []).length,
+          ...(player.role && (player.role === "Lord" || !player.alive) ? { revealedRole: player.role } : {}),
+        })),
+        publicHistory: gameTimeline(parse<string[]>(room.log_json, [])).flatMap((event) => {
+          const fact = record(event.publicFact);
+          const kind = record(event.card)?.kind;
+          return event.type === "card" && event.action === "play" && !event.privateToPlayerId
+            && fact?.semantics === "PROVEN" && CARD_KINDS.includes(kind as Card["kind"]) ? [kind as Card["kind"]] : [];
+        }),
+        choices: router.choices,
+      }) : null;
+      const chosen = await selectBotChoice(router.choices, observation, mockPolicy);
+      if ("error" in chosen) {
+        emitEvaluation(null, "policy_decision_rejected");
+        return finishDecision(json({ state: "unsupported", code: "BOT_POLICY_DECISION_REJECTED" }), null, "policy_decision_rejected");
+      }
+      const needsRoleRevalidation = rolePolicyContext.actorRole === "Loyalist" || rolePolicyContext.actorRole === "Rebel"
+        || rolePolicyContext.actorRole === "Renegade";
+      const latest = mockPolicy || needsRoleRevalidation ? await botControllerSnapshot(code, false, actor.id) : null;
+      const liveAuthority = mockPolicy || needsRoleRevalidation ? { ...authority, actionRevision: latest?.actionRevision ?? "",
+        decisionConsumed: latest?.eligibleBotIds.includes(actor.id) !== true } : authority;
+      const resolved = router.resolve(chosen.id, liveAuthority);
+      if (!resolved) {
+        emitEvaluation(null, "stale_action_revision");
+        return finishDecision(json({ error: "The Bot decision is stale.", stale: true }, 409), null, "stale_action_revision");
+      }
+      let resolvedAction = resolved;
+      if (needsRoleRevalidation) {
+        const latestPolicyContext = latest?.rolePolicyContext;
+        if (!latestPolicyContext || latestPolicyContext.actorRole !== actor.role) {
+          emitEvaluation(null, "stale_action_revision");
+          return finishDecision(json({ error: "The Bot role policy snapshot is stale.", stale: true }, 409), null, "stale_action_revision");
+        }
+        const assessment = assessRoleAction(latestPolicyContext, roleIntentForDispatch(resolved.action, resolved.fields));
+        if (!assessment.allowed) {
+          const fallback = safePlans.find((plan) => assessRoleAction(latestPolicyContext,
+            roleIntentForDispatch(plan.payload.action, plan.payload.fields)).allowed) ?? legalRoleFallback();
+          if (!fallback) {
+            const reason = assessment.reason ?? "unknown_harm_requires_review";
+            const code = reason === "authority_gap_forced_harm" ? "BOT_ROLE_AUTHORITY_GAP_FORCED_HARM" : "BOT_ROLE_DECISION_REQUIRES_REVIEW";
+            emitEvaluation(null, reason);
+            return finishDecision(json({ state: "unsupported", code, reason }), null, reason);
+          }
+          resolvedAction = fallback.payload;
+          decisionCause = assessment.reason ?? "unknown_harm_requires_review";
+        }
+      }
+      nextAction = resolvedAction.action;
+      actionFields = resolvedAction.fields;
+    }
+    if (nextAction && decisionCause === "no_supported_action") decisionCause = "non_response_decision";
+    emitEvaluation(nextAction, decisionCause);
+    if (!nextAction) return finishDecision(json({ state: "unsupported", code: "UNSUPPORTED_BOT_DECISION", actionRevision: internalBot.actionRevision }), null, decisionCause);
+    const expectedPendingKind = botWindowResponse
+      ? botWindowResponse.kind
+      : pendingForController?.kind === "response" || pendingForController?.kind === "negation_window"
+      ? "response"
+      : asTriggerPending(pendingForController) ? "trigger" : pendingForController?.kind ?? null;
+    const nextBody = {
+      ...actionFields,
+      action: nextAction,
+      code,
+        token: "",
+      context: {
+        actionRevision: internalBot.actionRevision,
+        meId: actor.id,
+        phase: room.phase ?? null,
+        pendingKind: expectedPendingKind,
+        actorId: actionPlayerIdForController ?? null,
+        ...(controllerWindow ? { windowId: controllerWindow.windowId } : {}),
+      },
+    };
+    if (nextAction === "draw" && room.status === "playing" && room.phase?.startsWith("draw")
+      && !pendingForController && !controllerWindow) {
+      const checkpoint: BotActionCheckpoint = {
+        kind: "bot_action_checkpoint",
+        version: 1,
+        id: crypto.randomUUID(),
+        action: "draw",
+        actorId: actor.id,
+        actorSeat: actor.seat,
+        actionRevision: internalBot.actionRevision,
+        resumePhase: room.phase,
+        fields: {},
+      };
+      const checkpointed = await db.prepare(`UPDATE rooms SET phase = 'resolving', pending_json = ?
+        WHERE id = ? AND status = 'playing' AND turn_seat = ? AND phase = ? AND pending_json IS NULL`)
+        .bind(JSON.stringify(checkpoint), room.id, actor.seat, room.phase).run();
+      if ((checkpointed.meta.changes ?? 0) <= 0) {
+        return finishDecision(json({ error: "The Bot turn changed before its durable checkpoint was written.", stale: true }, 409), nextAction, "stale_action_revision");
+      }
+      recordCanonicalBotCommit(botContext, room.id, "checkpoint", { kind: "checkpoint", id: checkpoint.id });
+    }
+    let result: Response;
+    try {
+      if (botContext) incrementBotRuntimeCounter(botContext.runtimeCounters, "requestJsonEncodes");
+      result = await POST(new Request(request.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(nextBody) }), internalBot satisfies BotActionPrincipal);
+    } catch {
+      return finishDecision(json({ error: "The canonical Bot action dispatch failed." }, 500), nextAction, "dispatch_threw");
+    }
+    return finishDecision(result, nextAction, decisionCause);
+  }
+  if (action === "add_bot" || action === "remove_bot") {
+    if (!botDemoEnabled()) return json({ error: "The bot demo is not enabled in this environment." }, 404);
+    const allBotTestMode = allBotTestRoom(room, allRoomPlayers);
+    const authorizedHost = sessionPlayers.some((player) => player.id === room.host_player_id
+      && (player.controller_type === "human" && player.is_test_player === 0 || allBotTestMode && isTestControllerPlayer(player)));
+    if (!authorizedHost) {
+      return json({ error: "Only the authenticated host can change bot seats." }, 403);
+    }
+    if (room.status !== "lobby") return json({ error: "Bot seats can only be changed before the match starts." }, 409);
+    if (room.test_room && !allBotTestMode) return json({ error: "Bots cannot be added to a host-controlled Test Player game." }, 409);
+
+    if (action === "add_bot") {
+      const requestId = typeof body.requestId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.requestId)
+        ? body.requestId.toLowerCase()
+        : null;
+      if (!requestId) return json({ error: "A valid bot request ID is required." }, 400);
+      const existing = await db.prepare("SELECT * FROM players WHERE room_id = ? AND controller_request_id = ?").bind(room.id, requestId).first<PlayerRow>();
+      if (existing) {
+        if (existing.controller_type !== "bot") return json({ error: "That request ID is already in use." }, 409);
+        return json({ room: await roomState(code, token) });
+      }
+      const testSeatCount = await db.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ? AND is_test_player = 1 AND seat >= 0").bind(room.id).first<{ count: number }>();
+      if ((testSeatCount?.count ?? 0) > 0) return json({ error: "Bot seats cannot be mixed with host-controlled Test Players." }, 409);
+      const roster = await db.prepare("SELECT seat FROM players WHERE room_id = ? AND seat >= 0 ORDER BY seat").bind(room.id).all<{ seat: number }>();
+      const occupiedSeats = new Set((roster.results ?? []).map((player) => player.seat));
+      const botCount = await db.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ? AND controller_type = 'bot'").bind(room.id).first<{ count: number }>();
+      let seat = 0;
+      const maxBotSeats = allBotTestMode ? MAX_TEST_BOT_SEATS_PER_ROOM : MAX_BOT_SEATS_PER_ROOM;
+      const seatLimit = allBotTestMode ? MAX_TEST_BOT_SEATS_PER_ROOM : roomAvailabilityLimit(room.max_players);
+      while (seat < seatLimit && occupiedSeats.has(seat)) seat++;
+      if (seat >= seatLimit || (botCount?.count ?? 0) >= maxBotSeats) {
+        return json({ error: allBotTestMode ? "An all-Bot Test Mode room may contain at most four Bot seats." : "This room has reached the three-Bot limit." }, 409);
+      }
+
+      if (!botDemoHourlyAddLimitDisabled()) {
+        const rateNow = Date.now();
+        const hourBucket = Math.floor(rateNow / 3_600_000);
+        const rateReservation = await db.prepare(`INSERT INTO bot_demo_rate_limits (hour_bucket, bot_add_count)
+          VALUES (?, 1) ON CONFLICT(hour_bucket) DO UPDATE SET bot_add_count = bot_add_count + 1
+          WHERE bot_add_count < ?`).bind(hourBucket, MAX_BOT_ADDS_PER_HOUR).run();
+        if ((rateReservation.meta.changes ?? 0) <= 0) {
+          const retryAfterSeconds = Math.max(1, Math.ceil(((hourBucket + 1) * 3_600_000 - rateNow) / 1000));
+          return json({ error: "The Staging bot creation limit has been reached. Try again after the current hour." }, 429, { "Retry-After": String(retryAfterSeconds) });
+        }
+        await db.prepare("DELETE FROM bot_demo_rate_limits WHERE hour_bucket < ?").bind(hourBucket - 24).run();
+      }
+
+      const botId = crypto.randomUUID();
+      const noLoginTokenHash = `bot:no-login:${botId}`;
+      let inserted;
+      try {
+        inserted = await db.prepare(`INSERT INTO players
+          (id, room_id, name, token_hash, seat, ready, connected_at, controller_type, controller_request_id)
+          SELECT ?, rooms.id, ?, ?, ?, 0, ?, 'bot', ?
+          FROM rooms
+          WHERE rooms.id = ? AND rooms.host_player_id = ? AND rooms.status = 'lobby' AND (rooms.test_room = 0 OR ? = 1)
+            AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id) < rooms.max_players
+            AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id AND controller_type = 'bot') < ?
+            AND NOT EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND is_test_player = 1 AND seat >= 0)
+            AND NOT EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND seat = ?)
+            AND NOT EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND controller_request_id = ?)`)
+          .bind(botId, `BOT ${seat + 1}`, noLoginTokenHash, seat, Date.now(), requestId, room.id, room.host_player_id, allBotTestMode ? 1 : 0, maxBotSeats, seat, requestId)
+          .run();
+      } catch (error) {
+        if (!(error instanceof Error) || !error.message.includes("UNIQUE constraint failed")) throw error;
+        const replay = await db.prepare("SELECT * FROM players WHERE room_id = ? AND controller_request_id = ?").bind(room.id, requestId).first<PlayerRow>();
+        if (replay?.controller_type === "bot") return json({ room: await roomState(code, token) });
+        return json({ error: "The lobby changed while adding a bot. Refresh and try again." }, 409);
+      }
+      if ((inserted.meta.changes ?? 0) <= 0) {
+        const replay = await db.prepare("SELECT * FROM players WHERE room_id = ? AND controller_request_id = ?").bind(room.id, requestId).first<PlayerRow>();
+        if (replay?.controller_type === "bot") return json({ room: await roomState(code, token) });
+        return json({ error: "The lobby is full or no longer accepts bot seats." }, 409);
+      }
+      return json({ room: await roomState(code, token) }, 201);
+    }
+
+    if (typeof body.botId !== "string" || body.botId.length > 80) return json({ error: "A bot seat ID is required." }, 400);
+    const removed = await db.prepare(`DELETE FROM players
+      WHERE id = ? AND room_id = ? AND controller_type = 'bot' AND is_test_player = 0
+        AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'lobby' AND host_player_id = ? AND (test_room = 0 OR ? = 1))`)
+      .bind(body.botId, room.id, room.id, room.host_player_id, allBotTestMode ? 1 : 0).run();
+    if ((removed.meta.changes ?? 0) <= 0) {
+      const target = await db.prepare("SELECT controller_type FROM players WHERE id = ? AND room_id = ?").bind(body.botId, room.id).first<{ controller_type: string }>();
+      return json({ error: target ? "Only a bot seat can be removed." : "That bot seat is no longer available." }, 409);
+    }
+    return json({ room: await roomState(code, token) });
+  }
+
+  if (GAMEPLAY_ACTION_SET.has(action) && sessionPlayers.length && room.phase === "resolving" && room.pending_json
+    && (await advanceDefeatHandoffCheckpoint(room.id, room.pending_json, botContext) || await advanceRecoveryCheckpoint(room.id, room.pending_json))) {
+    const refreshed = await roomState(code, token, false, typeof body.testViewerId === "string" ? body.testViewerId : undefined);
+    return action === "advance_timers" ? json({ room: refreshed })
+      : json({ error: "The effect is being resumed. Refresh for the current legal action.", stale: true, room: refreshed }, 409);
+  }
+
+  if (GAMEPLAY_ACTION_SET.has(action) && sessionPlayers.length && room.phase === "resolving" && room.pending_json
+    && await advanceTurnEndCheckpoint(room.id, room.pending_json, botContext)) {
+    const refreshed = await roomState(code, token, false, typeof body.testViewerId === "string" ? body.testViewerId : undefined);
+    return action === "advance_timers" ? json({ room: refreshed })
+      : json({ error: "The turn is being handed off. Refresh for the current legal action.", stale: true, room: refreshed }, 409);
+  }
+
   if (GAMEPLAY_ACTION_SET.has(action) && sessionPlayers.length && parseDiscardTurnHandoff(room.pending_json)) {
     await advanceDiscardTurnHandoff(room.id);
     const refreshed = await roomState(code, token, false, typeof body.testViewerId === "string" ? body.testViewerId : undefined);
@@ -8792,11 +11471,21 @@ export async function POST(request: Request) {
     room = currentRoom;
     allPlayers = currentPlayerRows;
     allRoomPlayers = currentPlayerRows;
-    sessionPlayers = currentSessionPlayers;
+    sessionPlayers = internalBot
+      ? allRoomPlayers.filter((player) => player.id === internalBot.botId && player.controller_type === "bot" && player.is_test_player === 0)
+      : currentSessionPlayers;
+    botActionCheckpoint = resumableBotActionCheckpoint(room, parseBotActionCheckpoint(room.pending_json), allRoomPlayers);
     const rawCurrentPending = parsePersistedPending(room.pending_json);
     pendingForController = rawCurrentPending;
-    actionPlayerIdForController = room.status === "heroes" ? nextGeneralSelector(allRoomPlayers)?.id : actionPlayerIdForPending(room, pendingForController, allRoomPlayers);
-    isTestController = sessionPlayers.length > 1 && sessionPlayers.some((player) => player.id === room.host_player_id);
+    const gameplayControllerWindow = internalBot ? botResponseWindow(pendingForController) : null;
+    const gameplayWindowActorId = gameplayControllerWindow
+      ? (await unlockedWindowResponses(room, gameplayControllerWindow, allRoomPlayers))
+        .find(({ controllerType }) => controllerType === "bot")?.actorId ?? null
+      : null;
+    actionPlayerIdForController = room.status === "heroes" ? nextGeneralSelector(allRoomPlayers)?.id
+      : botActionCheckpoint?.actorId ?? gameplayWindowActorId ?? actionPlayerIdForPending(room, pendingForController, allRoomPlayers);
+    isTestController = sessionPlayers.some((player) => player.id === room.host_player_id)
+      && (sessionPlayers.length > 1 || controllerOnly);
     me = isTestController
       ? actionPlayerIdForController && sessionPlayers.some((player) => player.id === actionPlayerIdForController) ? allRoomPlayers.find((player) => player.id === actionPlayerIdForController) ?? controllerFallback : controllerFallback
       : sessionPlayers[0];
@@ -8804,9 +11493,15 @@ export async function POST(request: Request) {
     if (action !== "advance_timers" && (pendingForController?.kind === "negation_window" || pendingForController?.kind === "shared_response_window") && isTestController && typeof submitted?.meId === "string" && controlledPlayerIds.has(submitted.meId)) {
       me = allRoomPlayers.find((player) => player.id === submitted.meId) ?? controllerFallback;
     }
-    const expectedRevision = await actionRevisionFor(room, allRoomPlayers, actionPlayerIdForController);
+    const expectedRevision = botActionCheckpoint?.actionRevision
+      ?? await actionRevisionFor(room, allRoomPlayers, actionPlayerIdForController);
     const expectedPendingKind = pendingForController?.kind === "shared_response_window" ? pendingForController.continuation.mode === "DYING_PEACH" ? "dying" : "response" : pendingForController?.kind === "response" || pendingForController?.kind === "negation_window" ? "response" : asTriggerPending(pendingForController) ? "trigger" : pendingForController?.kind ?? null;
-    const expectedContext = { meId: me?.id ?? null, phase: room.phase ?? null, pendingKind: expectedPendingKind, actorId: actionPlayerIdForController ?? null };
+    const expectedContext = {
+      meId: me?.id ?? null,
+      phase: botActionCheckpoint?.resumePhase ?? room.phase ?? null,
+      pendingKind: botActionCheckpoint ? null : expectedPendingKind,
+      actorId: actionPlayerIdForController ?? null,
+    };
     const submittedPendingKind = submitted?.pendingKind === undefined ? undefined : String(submitted.pendingKind);
     const contextMismatchReasons: string[] = [];
     if (submitted?.actorId !== undefined && String(submitted.actorId) !== String(expectedContext.actorId)) contextMismatchReasons.push("ACTOR_CONTEXT");
@@ -8882,9 +11577,11 @@ export async function POST(request: Request) {
           || window.continuation.mode === "DYING_PEACH" && execution.consumeCardIds.length !== 1) return json({ error: "Choose a legal physical response from your own cards." }, 409);
         choice = { kind: "intent", providerId: execution.providerId, cardIds: execution.consumeCardIds };
       }
-      const result = await insertResponseWindowChoice(env.DB, "shared_response_window_submissions", {
+      const result = await insertResponseWindowChoice(db, "shared_response_window_submissions", {
         roomId: room.id, windowId: window.windowId, playerId: me.id, expectedPending: room.pending_json!, submission: choice, now: Date.now() });
       if (result === "conflict" || result === "closed") return json({ error: "This response is already locked or the window has closed.", stale: true, room: await viewerRoom() }, 409);
+      if (result === "inserted") recordCanonicalBotCommit(botContext, room.id, "shared_submission", { kind: "submission", id: `${window.windowId}:${me.id}` });
+      else if (result === "identical" && botContext) recordBotOutcome(botContext, { ...botContext.correlation, kind: "stale", reason: "duplicate" });
       await advanceSharedResponseWindow(room.id, code, token);
       return json({ room: await viewerRoom() });
     }
@@ -8926,6 +11623,8 @@ export async function POST(request: Request) {
         if (result === "conflict" || result === "closed") return json({ error: result === "conflict"
           ? "A different response was already submitted for this window." : "That Negation intent or Pass was not accepted before the shared deadline.",
           stale: true, room: await roomState(code, token, false, isTestController ? me.id : undefined) }, 409);
+        if (result === "inserted") recordCanonicalBotCommit(botContext, room.id, "shared_submission", { kind: "submission", id: `${livePending.windowId}:${me.id}` });
+        else if (result === "identical" && botContext) recordBotOutcome(botContext, { ...botContext.correlation, kind: "stale", reason: "duplicate" });
         await advanceNegation(room.id, { allowExplicitEarlySettlement: true });
         return json({ room: await roomState(code, token, false, isTestController ? me.id : undefined) });
       }
@@ -8964,12 +11663,14 @@ export async function POST(request: Request) {
           }
         const claim = await db.prepare("UPDATE rooms SET pending_json = ?, log_json = ? WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(serializePending(next), JSON.stringify(log), room.id, room.pending_json).run();
           if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That response has already advanced.", stale: true, room: await roomState(code, token) }, 409);
+          recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
           return json({ room: await roomState(code, token) });
         }
         if (response.continuation.kind === "influencing_attack") {
           const log = addLog(parse<string[]>(room.log_json, []), `${me?.name ?? "The current character"} declines Influencing; no Attack is produced.`);
           const claim = await db.prepare("UPDATE rooms SET phase = 'play', pending_json = NULL, log_json = ? WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(JSON.stringify(log), room.id, room.pending_json).run();
           if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Influencing decision has already advanced.", stale: true, room: await roomState(code, token) }, 409);
+          recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
           return json({ room: await roomState(code, token) });
         }
         const requesterId = response.delegation.requesterId;
@@ -8985,6 +11686,7 @@ export async function POST(request: Request) {
           { resolutionId: entourage!.rootResolutionId, importance: "essential", publicFact: declineFact }).log;
         const claim = await db.prepare("UPDATE rooms SET pending_json = ?, log_json = ? WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(serializePending(withoutDelegation), JSON.stringify(returnLog), room.id, room.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That response has already advanced.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         return json({ room: await roomState(code, token) });
       }
       const declined = applyResponseDeclined(response);
@@ -9072,6 +11774,7 @@ export async function POST(request: Request) {
         }
         const claim = await db.prepare("UPDATE rooms SET pending_json = ?, log_json = ? WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(serializePending(nextPending), JSON.stringify(log), room.id, room.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That delegated response has already advanced.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         return json({ room: await roomState(code, token) });
       }
     }
@@ -9093,12 +11796,14 @@ export async function POST(request: Request) {
       if (!validSubmission || !topIds || !bottomIds) return json({ error: "Assign every Stargazing card exactly once between the ordered top and bottom groups.", stale: true, room: await roomState(code, token) }, 409);
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Stargazing decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const deck = parse<Card[]>(liveRoom.deck_json, []);
       const rebuiltDeck = rebuildDeckForReorder(deck, reorder.cards, topIds, bottomIds);
       if (!rebuiltDeck) return json({ error: "The held Stargazing cards are inconsistent; the decision was not completed.", stale: true, room: await roomState(code, token) }, 409);
       const log = addHistory(parse<string[]>(liveRoom.log_json, []), `${me.name} completes Stargazing; normal turn processing resumes.`);
-      await db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, deck_json = ?, log_json = ? WHERE id = ? AND phase = 'resolving'")
+      const reorderCommit = await db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, deck_json = ?, log_json = ? WHERE id = ? AND phase = 'resolving'")
         .bind(reorder.resumePhase, JSON.stringify(rebuiltDeck), JSON.stringify(log), room.id).run();
+      if ((reorderCommit.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       return json({ room: await roomState(code, token) });
     }
 
@@ -9121,6 +11826,7 @@ export async function POST(request: Request) {
       if (recipients.some((recipient) => !recipient)) return json({ error: "A Legacy recipient is no longer available.", stale: true, room: await roomState(code, token) }, 409);
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That private card distribution has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const byRecipient = new Map<string, Card[]>();
       for (const assignment of normalized as Array<{ cardId: string; recipientId: string }>) {
         const card = held.get(assignment.cardId)!;
@@ -9261,6 +11967,7 @@ export async function POST(request: Request) {
         AND EXISTS (SELECT 1 FROM players WHERE room_id = ? AND id = ? AND seat = ? AND alive = 1)`)
         .bind(room.id, liveMe.seat, liveRoom.phase, liveRoom.turn_epoch, room.id, liveMe.id, liveMe.seat).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "The turn changed before that hero skill resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       if (execution.outcome.kind === "influencing_attack") {
         const target = livePlayers.find((player) => player.id === execution.outcome.targetId && player.alive);
         const delegates = playersInTurnOrder(livePlayers, liveMe.seat).slice(1).filter((player) => player.alive && STANDARD_HEROES.find((hero) => hero.id === player.hero)?.faction === "Shu");
@@ -9275,7 +11982,7 @@ export async function POST(request: Request) {
         const fact = publicFactFor(root.context, "SKILL_USED", { actorId: liveMe.id, affectedPlayerIds: [target.id],
           label: "Influencing", effect: { kind: "influencing_invocation" } }, root.envelope);
         const presentation = addLogWithId(parse<string[]>(liveRoom.log_json, []), `${liveMe.name} (Liu Bei) used Influencing.`, undefined,
-          { actorId: liveMe.id, ...(fact ? { publicFact: fact } : {}), importance: "essential" });
+          { ...hostileTargetMeta(liveRoom, [target.id]), actorId: liveMe.id, ...(fact ? { publicFact: fact } : {}), importance: "essential" });
         const original: ResponsePending = { kind: "response", actorId: liveMe.id,
           requirement: { kind: "attack", sourceId: liveMe.id, actorId: liveMe.id }, reason: "Influencing Attack", causal: root.context,
           continuation: { kind: "influencing_attack", sourceId: liveMe.id, targetId: target.id, resumePhase: "play",
@@ -9314,6 +12021,7 @@ export async function POST(request: Request) {
         });
         const lustActivation = first && second
           ? addLogWithId(log, `${liveMe.name} uses Lust: ${first.name} and ${second.name} enter a Duel. ${first.name} plays Attack first.`, undefined, {
+            ...hostileTargetMeta(liveRoom, [first.id, second.id]),
             importance: "essential",
             publicDiaoChanNotice: {
               semantics: "PROVEN",
@@ -9433,10 +12141,10 @@ export async function POST(request: Request) {
             ? addCardEventWithPublicEffect(log, liveMe.name, physicalCard, target.name, "play", {
               effectId: "daqiao_captivating", effectClass: "CONVERSION", activationOwnerId: liveMe.id,
               materials, targetId: target.id, resultingCardKind: "Overindulgence", outcome: "AS_OVERINDULGENCE",
-            })
-            : addCardEventWithId(log, liveMe.name, physicalCard, target.name);
+            }, hostileTargetMeta(liveRoom, [target.id]))
+            : addCardEventWithId(log, liveMe.name, physicalCard, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id]));
           log = addLog(presentation.log, `${liveMe.name} uses Captivating to play ${physicalCard.rank}${physicalCard.suit} as Overindulgence on ${target.name}.`);
-          await beginStratagemUse(liveRoom, { ...liveMe, hand_json: JSON.stringify(hand) }, livePlayers, physicalCard, delayed, target.name, target.id, { kind: "overindulgence", targetId: target.id, cardId: delayed.id }, hand, deck, discard, log);
+          await beginStratagemUse(liveRoom, { ...liveMe, hand_json: JSON.stringify(hand) }, livePlayers, physicalCard, delayed, target.name, target.id, { kind: "overindulgence", targetId: target.id, cardId: delayed.id }, hand, deck, discard, log, null, botContext);
         }
       } else if (execution.outcome.kind === "give_cards") {
         const target = livePlayers.find((player) => player.id === execution.outcome.targetId && player.alive);
@@ -9504,11 +12212,12 @@ export async function POST(request: Request) {
         if (!target || !card) await recoverClaimedHeroSkill(liveRoom, liveMe, hand, selected, discard, log, `${liveMe.name}'s Ambushment could not find a valid target and was settled safely.`);
         else {
           const proof = publicConversionDraft("gan_ning_qixi", liveMe.id, [card], { playerId: liveMe.id, hand: liveHand, equipment: liveEquipment }, target.id, "Dismantle");
+          const pressure = hostileTargetMeta(liveRoom, [target.id]);
           const presentation = proof
-            ? addCardEventWithPublicEffect(log, liveMe.name, card, target.name, "play", proof)
-            : addCardEventWithId(log, liveMe.name, card, target.name);
+            ? addCardEventWithPublicEffect(log, liveMe.name, card, target.name, "play", proof, pressure)
+            : addCardEventWithId(log, liveMe.name, card, target.name, "play", true, pressure);
           const qixiLog = addLog(presentation.log, `${liveMe.name} uses Ambushment as Burning Bridges on ${target.name}.`);
-          await beginStratagemUse(liveRoom, { ...liveMe, hand_json: JSON.stringify(hand) }, livePlayers, card, card, target.name, target.id, { kind: "dismantle", targetId: target.id }, hand, deck, discard, qixiLog);
+          await beginStratagemUse(liveRoom, { ...liveMe, hand_json: JSON.stringify(hand) }, livePlayers, card, card, target.name, target.id, { kind: "dismantle", targetId: target.id }, hand, deck, discard, qixiLog, null, botContext);
         }
       } else if (execution.outcome.kind === "fanjian") {
         const target = livePlayers.find((player) => player.id === execution.outcome.targetId && player.alive);
@@ -9530,6 +12239,7 @@ export async function POST(request: Request) {
           effect: { kind: "targeted_skill" },
         }, choiceCausal.envelope);
         const presentation = addLogWithId(log, `${liveMe.name} uses Sowing Distrust on ${target.name}; ${target.name} must choose a suit and one hidden card from ${liveMe.name}'s hand.`, undefined, {
+          ...hostileTargetMeta(liveRoom, [target.id]),
           actorId: liveMe.id,
           publicSkillEffect: { effectId: "zhou_yu_fanjian", sourceId: liveMe.id, targetId: target.id },
           ...(activationFact ? { publicFact: activationFact } : {}),
@@ -9615,6 +12325,7 @@ export async function POST(request: Request) {
     }
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That triggered effect has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
     const players = rows.results ?? [];
     const next = continueTriggerEvent(trigger, triggerExecution, nextResponseDeadline(players.find((player) => player.id === trigger.actorId)));
@@ -9662,6 +12373,7 @@ export async function POST(request: Request) {
       }
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That recovery decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       let log = parse<string[]>(liveRoom.log_json, []);
       let deck = parse<Card[]>(liveRoom.deck_json, []);
       let discard = parse<Card[]>(liveRoom.discard_json, []);
@@ -9707,6 +12419,7 @@ export async function POST(request: Request) {
       }
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Equipment-loss decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       let deck = parse<Card[]>(liveRoom.deck_json, []);
       let discard = parse<Card[]>(liveRoom.discard_json, []);
       let log = parse<string[]>(liveRoom.log_json, []);
@@ -9744,6 +12457,7 @@ export async function POST(request: Request) {
       }
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Cultivation decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       let deck = parse<Card[]>(liveRoom.deck_json, []);
       let discard = parse<Card[]>(liveRoom.discard_json, []);
       let log = parse<string[]>(liveRoom.log_json, []);
@@ -9791,14 +12505,16 @@ export async function POST(request: Request) {
         const requestedCost = parse<Card[]>(source.hand_json, []).find((card) => card.id === requestedCostId);
         if (!requestedCost || cardDefinition(requestedCost.kind).category !== "basic") return json({ error: "The Dauntless cost must be exactly 1 Basic card from Yue Jin's hand.", stale: true, room: await roomState(code, token) }, 409);
       }
-      const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
-      if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That turn-end decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
       const discard = parse<Card[]>(liveRoom.discard_json, []);
       let log = parse<string[]>(liveRoom.log_json, []);
       if (action === "decline_trigger_effect") {
         const privateWindows = context ? privateOpportunityWindowEffectIds(context, trigger.resolvedEffectIds) : [];
         const resolved = { ...continuation, resolvedEffectIds: [...new Set([...(continuation.resolvedEffectIds ?? []), ...available.map((option) => option.effectId), ...privateWindows])] } satisfies TurnEndTriggerContinuation;
-        await continueTurnEndEvent({ ...liveRoom, phase: "resolving", pending_json: null }, resolved, players, parse<Card[]>(liveRoom.deck_json, []), discard, addLog(log, `${source.name} declines the turn-end option; the event continues.`));
+        const committed = await commitTurnBoundary(liveRoom, me, {
+          phase: "resolving", pending: null, continuation: { ...resolved, stage: "activation" },
+          log: addLog(log, `${source.name} declines the turn-end option; the event continues.`),
+        }, botContext);
+        if (!committed) return json({ error: "That turn-end decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
         return json({ room: await roomState(code, token) });
       }
       if (continuation.stage === "activation" && triggerExecution.outcome.kind === "draw_cards") {
@@ -9845,12 +12561,11 @@ export async function POST(request: Request) {
         }
         for (const drawn of draw.drawn) nextLog = addPrivateDrawEvent(nextLog, source, drawn);
         const resolved = { ...continuation, resolvedEffectIds: [...new Set([...(continuation.resolvedEffectIds ?? []), triggerExecution.effectId])] } satisfies TurnEndTriggerContinuation;
-        const nextPlayers = players.map((player) => player.id === source.id ? { ...player, hand_json: JSON.stringify(nextHand) } : player);
-        await db.batch([
-          db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(nextHand), source.id),
-          db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ?").bind(JSON.stringify(deck), JSON.stringify(nextDiscard), JSON.stringify(nextLog), room.id),
-        ]);
-        await continueTurnEndEvent({ ...liveRoom, phase: "resolving", pending_json: null, deck_json: JSON.stringify(deck), discard_json: JSON.stringify(nextDiscard), log_json: JSON.stringify(nextLog) }, resolved, nextPlayers, deck, nextDiscard, nextLog);
+        const committed = await commitTurnBoundary(liveRoom, me, {
+          phase: "resolving", pending: null, log: nextLog, continuation: resolved,
+          payment: { hand: nextHand, deck, discard: nextDiscard },
+        }, botContext);
+        if (!committed) return json({ error: "That turn-end decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
         return json({ room: await roomState(code, token) });
       }
       if (continuation.stage === "equipment") {
@@ -9874,11 +12589,32 @@ export async function POST(request: Request) {
           });
         log = addLog(log, `${endingPlayer.name} discards Equipment with Dauntless; no damage is dealt.`);
         const resolved = { ...continuation, stage: "activation" as const, sourceId: undefined, targetId: undefined, resolvedEffectIds: [...new Set([...(continuation.resolvedEffectIds ?? []), "yue_jin_dauntless"])] } satisfies TurnEndTriggerContinuation;
-        await db.batch([
-          db.prepare("UPDATE players SET equipment_json = ? WHERE id = ?").bind(JSON.stringify(equipment), endingPlayer.id),
-          db.prepare("UPDATE rooms SET deck_json = ?, discard_json = ?, log_json = ? WHERE id = ?").bind(liveRoom.deck_json, JSON.stringify(discard), JSON.stringify(log), room.id),
+        const updatedEndingPlayer = { ...endingPlayer, equipment_json: JSON.stringify(equipment) } satisfies PlayerRow;
+        const loss = equipmentLostRecords(endingPlayer.id, [selected], "dauntless")[0];
+        const lossTransition = loss
+          ? equipmentLossTriggerTransition(updatedEndingPlayer, loss, [], { kind: "turn_end", continuation: resolved }, log)
+          : null;
+        if (lossTransition) {
+          const pendingJson = serializePending(lossTransition.pending);
+          const committed = await db.batch([
+            db.prepare("UPDATE rooms SET phase = 'response', pending_json = ?, discard_json = ?, log_json = ? WHERE id = ? AND status = 'playing' AND phase = 'response' AND pending_json = ? AND EXISTS (SELECT 1 FROM players WHERE id = ? AND equipment_json IS ?)")
+              .bind(pendingJson, JSON.stringify(discard), JSON.stringify(lossTransition.log), room.id, liveRoom.pending_json, endingPlayer.id, endingPlayer.equipment_json),
+            db.prepare("UPDATE players SET equipment_json = ? WHERE id = ? AND equipment_json IS ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND pending_json = ?)")
+              .bind(updatedEndingPlayer.equipment_json, endingPlayer.id, endingPlayer.equipment_json, room.id, pendingJson),
+          ]);
+          if ((committed[0]?.meta.changes ?? 0) <= 0) return json({ error: "That Equipment decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+          return json({ room: await roomState(code, token) });
+        }
+        const checkpoint = turnEndCheckpointWrite(liveRoom, resolved, parse<Card[]>(liveRoom.deck_json, []), discard, log, undefined, liveRoom.causal_envelope_json, {
+          equipment: { playerId: endingPlayer.id, value: endingPlayer.equipment_json },
+        });
+        const committed = await db.batch([
+          checkpoint.statement,
+          db.prepare("UPDATE players SET equipment_json = ? WHERE id = ? AND equipment_json IS ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND pending_json = ?)")
+            .bind(updatedEndingPlayer.equipment_json, endingPlayer.id, endingPlayer.equipment_json, room.id, checkpoint.pendingJson),
         ]);
-        await advanceEquipmentLostEvents(room.id, equipmentLostRecords(endingPlayer.id, [selected], "dauntless"), { kind: "turn_end", continuation: resolved });
+        if ((committed[0]?.meta.changes ?? 0) <= 0) return json({ error: "That Equipment decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+        await advanceTurnEndCheckpoint(room.id, checkpoint.pendingJson);
         return json({ room: await roomState(code, token) });
       }
       const costId = (triggerExecution.outcome as { kind: "discard_cards"; targetCardIds: string[] }).targetCardIds[0];
@@ -9932,7 +12668,11 @@ export async function POST(request: Request) {
         label: "Dauntless",
         damageDescription: `${endingPlayer.name} takes 1 damage from ${source.name} with Dauntless`,
         resumeTurnEnd: resolved,
-        writes: [db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(nextHand), source.id)],
+        expectedRoomPhase: "response",
+        expectedPendingJson: liveRoom.pending_json,
+        resumeTurnEndPayment: { playerId: source.id, hand: nextHand, expectedHandJson: source.hand_json },
+        writes: [db.prepare("UPDATE players SET hand_json = ? WHERE id = ? AND hand_json IS ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND phase = ? AND pending_json IS ?)")
+          .bind(JSON.stringify(nextHand), source.id, source.hand_json, room.id, "response", liveRoom.pending_json)],
       });
       return json({ room: await roomState(code, token) });
     }
@@ -9943,8 +12683,6 @@ export async function POST(request: Request) {
       const player = (await db.prepare("SELECT * FROM players WHERE id = ? AND room_id = ?").bind(continuation.playerId, room.id).first<PlayerRow>()) ?? null;
       const context = triggerContextFor(trigger, allRoomPlayers, liveRoom);
       if (!player || !player.alive || !context || getTriggeredEffects(context).length === 0) return json({ error: "That Composure decision is no longer available.", stale: true, room: await roomState(code, token) }, 409);
-      const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
-      if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Composure decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
       const hand = parse<Card[]>(player.hand_json, []);
       let log = parse<string[]>(liveRoom.log_json, []);
       if (action === "apply_trigger") {
@@ -9952,12 +12690,12 @@ export async function POST(request: Request) {
       } else {
         log = addLog(log, `${player.name} declines Composure; normal Discard Phase processing continues.`);
       }
-      if (action === "decline_trigger_effect" && hand.length > Math.max(0, player.hp ?? 0)) {
-        await db.prepare("UPDATE rooms SET phase = 'discard', pending_json = NULL, log_json = ? WHERE id = ?").bind(JSON.stringify(addLog(log, `${player.name} enters Discard. Keep at most ${player.hp ?? 0} cards.`)), room.id).run();
-      } else {
-        await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL, log_json = ? WHERE id = ?").bind(JSON.stringify(addLog(log, `${player.name} skips Discard with Composure; the turn-end event begins.`)), room.id).run();
-        await beginTurnEnd(room.id, player);
-      }
+      const mustDiscard = action === "decline_trigger_effect" && hand.length > Math.max(0, player.hp ?? 0);
+      const committed = await commitTurnBoundary(liveRoom, player, mustDiscard
+        ? { phase: "discard", pending: null, log: addLog(log, `${player.name} enters Discard. Keep at most ${player.hp ?? 0} cards.`) }
+        : { phase: "resolving", pending: null, log: addLog(log, `${player.name} skips Discard with Composure; the turn-end event begins.`),
+          continuation: turnEndContinuation(player) }, botContext);
+      if (!committed) return json({ error: "That Composure decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
       return json({ room: await roomState(code, token) });
     }
     if (liveRoom && trigger && continuation?.kind === "hand_loss_event" && trigger.actorId === me.id) {
@@ -9970,6 +12708,7 @@ export async function POST(request: Request) {
       if (!actor || parse<Card[]>(actor.hand_json, []).length !== 0) return json({ error: "That hand-loss decision is no longer available.", stale: true, room: await roomState(code, token) }, 409);
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That hand-loss decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       let deck = parse<Card[]>(liveRoom.deck_json, []);
       let discard = parse<Card[]>(liveRoom.discard_json, []);
       let log = parse<string[]>(liveRoom.log_json, []);
@@ -10036,6 +12775,7 @@ export async function POST(request: Request) {
         const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?")
           .bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Sowing Distrust choice has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         const sourceHandAfter = sourceHand.filter((held) => held.id !== card.id);
         const targetHand = [...parse<Card[]>(target.hand_json, []), card];
         const updatedSource = { ...source, hand_json: JSON.stringify(sourceHandAfter) } satisfies PlayerRow;
@@ -10107,6 +12847,7 @@ export async function POST(request: Request) {
         if (execution?.outcome.kind !== "fanjian_guess") return json({ error: "That Sowing Distrust suit choice is no longer available.", stale: true, room: await roomState(code, token) }, 409);
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Fanjian choice has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         const log = addTriggeredEffectNotice(parse<string[]>(liveRoom.log_json, []), target.name, "Sowing Distrust — choose a suit", triggerPublicFact).log;
         const presentation = addLogWithId(log, `${target.name} chooses ${execution.outcome.guess}. ${target.name} now chooses one hidden card from ${source.name}'s hand.`);
         const next: TriggerPending = {
@@ -10125,6 +12866,7 @@ export async function POST(request: Request) {
       if (!card || !continuation.guess) return json({ error: "That Sowing Distrust hidden-card choice is stale.", stale: true, room: await roomState(code, token) }, 409);
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Fanjian choice has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const sourceHandAfter = sourceHand.filter((held) => held.id !== card.id);
       const targetHand = [...parse<Card[]>(target.hand_json, []), card];
       const updatedSource = { ...source, hand_json: JSON.stringify(sourceHandAfter) } satisfies PlayerRow;
@@ -10195,6 +12937,7 @@ export async function POST(request: Request) {
       if (action === "apply_trigger" && !replacement) return json({ error: "The selected Necromancy card is no longer in Sima Yi's hand.", stale: true, room: await roomState(code, token) }, 409);
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Judgement decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const discard = parse<Card[]>(liveRoom.discard_json, []);
       if (replacement) {
         const nextHand = hand.filter((card) => card.id !== replacement.id);
@@ -10232,6 +12975,7 @@ export async function POST(request: Request) {
       if (execution?.outcome.kind === "obtain_judgement_card" && (execution.outcome.playerId !== actor.id || execution.outcome.cardId !== continuation.finalCard.id)) return json({ error: "That Judgment card is no longer available.", stale: true, room: await roomState(code, token) }, 409);
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That post-Judgment decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       let log = parse<string[]>(liveRoom.log_json, []);
       const finalCard = continuation.finalCard;
       const obtained = action === "apply_trigger";
@@ -10275,6 +13019,7 @@ export async function POST(request: Request) {
       }
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Draw Phase decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       let log = parse<string[]>(liveRoom.log_json, []);
       const optionLabel = triggerExecution?.presentation?.label ?? triggerOptionsFor(trigger, players, liveRoom)[0]?.label ?? "Draw Phase effect";
       const drawModifier = action === "apply_trigger" && triggerExecution?.outcome.kind === "draw_phase_modifier" ? triggerExecution.outcome : null;
@@ -10306,6 +13051,7 @@ export async function POST(request: Request) {
       }
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That turn-start decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
       const player = (rows.results ?? []).find((candidate) => candidate.id === continuation.playerId && candidate.alive);
       if (!player) return json({ error: "The turn-start player is no longer available.", stale: true, room: await roomState(code, token) }, 409);
@@ -10399,6 +13145,7 @@ export async function POST(request: Request) {
       }
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That target decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const deflectionDiscardEventId = redirect && redirectTarget && redirectCost ? crypto.randomUUID() : null;
       const deflectionProof = execution?.effectId === "daqiao_deflection" && redirect && redirectTarget && redirectCost && deflectionDiscardEventId
         ? daQiaoDeflectionActionProofFor(liveRoom, continuation.declaration, source, target, redirectTarget, redirectCost, deflectionDiscardEventId, log)
@@ -10549,6 +13296,7 @@ export async function POST(request: Request) {
         if (!mount) return json({ error: "The selected Mount is no longer available.", stale: true, room: await roomState(code, token) }, 409);
         const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That damage reaction has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         await applyKirinBowOutcome(liveRoom, continuation, source, target, players, discard, log, mount.id, triggerExecution.effectId);
         return json({ room: await roomState(code, token) });
       }
@@ -10558,12 +13306,14 @@ export async function POST(request: Request) {
         if (selected.length !== 2 || selected.some((id) => !all.some((card) => card.id === id))) return json({ error: "The selected reaction no longer has its required two cards.", stale: true, room: await roomState(code, token) }, 409);
         const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That damage reaction has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         await applyPreventDamageOutcome(liveRoom, continuation, source, target, discard, log, selected, triggerExecution.effectId,
           { label: triggerExecution.presentation?.label ?? "an optional effect", publicFact: triggerPublicFact });
         return json({ room: await roomState(code, token) });
       }
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That damage reaction has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       await resumeCanonicalTriggerContinuation(liveRoom, continuation, players, discard, log);
       return json({ room: await roomState(code, token) });
     }
@@ -10609,8 +13359,9 @@ export async function POST(request: Request) {
           retaliationSelection = { sourceHand, sourceHandBefore: [...sourceHand], sourceEquipment, sourceJudgement, selected, handIndex };
         }
         if (action === "apply_trigger" && execution?.outcome.kind !== "legacy_distribution" && execution?.outcome.kind !== "gain_damage_cards" && execution?.outcome.kind !== "gain_target_card" && (!source || execution.outcome.kind === "recover_player" && (execution.outcome.playerId !== source.id || execution.outcome.amount !== 1) || execution.outcome.kind === "draw_cards" && execution.outcome.amount !== 1)) return json({ error: "The damage source is no longer available for this post-damage reaction.", stale: true, room: await roomState(code, token) }, 409);
-        const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
+        const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That post-damage reaction has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+         recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         if (action === "decline_trigger_effect") {
           const decliningPlayer = trigger.actorId === source?.id ? source : target;
           log = addLog(log, `${decliningPlayer.name} declines the optional post-damage reaction. Normal processing resumes.`);
@@ -10824,8 +13575,9 @@ export async function POST(request: Request) {
         const resolvedEffectIds = continuation.secondaryEffectId
           ? [...new Set([...(continuation.resolvedEffectIds ?? []), continuation.secondaryEffectId])]
           : continuation.resolvedEffectIds;
-        const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
+        const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That post-damage consequence has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         await continueDamageSufferedEvent(liveRoom, { ...continuation, stage: "reaction", resolvedEffectIds, secondaryEffectId: undefined, judgementCard: undefined }, players, parse<Card[]>(liveRoom.deck_json, []), discard, addLog(log, "The damage source is no longer available; the post-damage consequence ends."));
         return json({ room: await roomState(code, token) });
       }
@@ -10836,8 +13588,9 @@ export async function POST(request: Request) {
         const hand = parse<Card[]>(source.hand_json, []); const handBeforeStauchness = [...hand];
         const selected = execution.outcome.targetCardIds.map((id) => hand.find((card) => card.id === id)).filter((card): card is Card => Boolean(card));
         if (selected.length !== 2) return json({ error: "The selected hand cards are no longer available.", stale: true, room: await roomState(code, token) }, 409);
-        const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
+        const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Stauchness consequence has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         const nextHand = hand.filter((card) => !execution.outcome.targetCardIds.includes(card.id));
         discard.push(...selected);
         const root = continuation.secondaryEffectId === "xiahou_dun_ganglie" ? publicRootLink(log, continuation.rootEventId) : null;
@@ -10883,8 +13636,9 @@ export async function POST(request: Request) {
       }
 
       if (execution.outcome.targetId !== source.id || execution.outcome.amount !== 1) return json({ error: "That Stauchness damage consequence is no longer available.", stale: true, room: await roomState(code, token) }, 409);
-      const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
+      const claim = await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Stauchness consequence has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const resolvedEffectIds = continuation.secondaryEffectId
         ? [...new Set([...(continuation.resolvedEffectIds ?? []), continuation.secondaryEffectId])]
         : continuation.resolvedEffectIds;
@@ -10926,6 +13680,7 @@ export async function POST(request: Request) {
       if (!source || !target || action === "decline_trigger_effect") {
         const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That trigger decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         const nextLog = addLog(log, `${source?.name ?? "The attacker"} declines the remaining optional reactions.`);
         await resumeCanonicalTriggerContinuation(liveRoom, continuation, players, discard, nextLog);
         return json({ room: await roomState(code, token) });
@@ -10935,6 +13690,7 @@ export async function POST(request: Request) {
         if (!attack) return json({ error: "The selected reaction no longer has its required card.", stale: true, room: await roomState(code, token) }, 409);
         const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That trigger decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         log = addTriggeredEffectNotice(log, source.name, triggerExecution.presentation?.label ?? "an optional effect", triggerPublicFact).log;
         await applyFollowUpAttackOutcome(liveRoom, continuation, source, target, players, attack, hand, discard, log, triggerExecution.presentation?.label, triggerExecution.effectId);
         return json({ room: await roomState(code, token) });
@@ -10945,6 +13701,7 @@ export async function POST(request: Request) {
         if (materials.length !== triggerExecution.outcome.consumeCardIds.length || materials.length === 0) return json({ error: "The selected reaction no longer has its required costs.", stale: true, room: await roomState(code, token) }, 409);
         const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
         if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That trigger decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
         log = addTriggeredEffectNotice(log, source.name, triggerExecution.presentation?.label ?? "an optional effect", triggerPublicFact).log;
         await applyForcedDamageOutcome(liveRoom, continuation, source, target, players, materials, hand, discard, log, triggerExecution.outcome.amount, triggerExecution.presentation?.label, triggerExecution.effectId);
         return json({ room: await roomState(code, token) });
@@ -10974,6 +13731,7 @@ export async function POST(request: Request) {
     }
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That response has already been resolved.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     await applyResponseOutcome(liveRoom, pending, me, source, players, parse<Card[]>(liveRoom.discard_json, []), parse<string[]>(liveRoom.log_json, []), responseExecution.providerId, responseExecution.resolution);
     return json({ room: await roomState(code, token) });
   }
@@ -10992,6 +13750,9 @@ export async function POST(request: Request) {
   if (action === "add_test_players") {
     if (!me || me.id !== room.host_player_id) return json({ error: "Only the host can add test players." }, 403);
     if (room.status !== "lobby") return json({ error: "Test players can only be added before the match starts." }, 409);
+    if (isTestControllerPlayer(me)) return json({ error: "All-Bot Test Mode cannot add host-controlled Test Players." }, 409);
+    const existingBots = await db.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ? AND controller_type = 'bot'").bind(room.id).first<{ count: number }>();
+    if ((existingBots?.count ?? 0) > 0) return json({ error: "Test Players cannot be mixed with genuine bot seats." }, 409);
     const requestedCount = body.count;
     if (requestedCount !== undefined && (typeof requestedCount !== "number" || !Number.isInteger(requestedCount) || requestedCount < 1)) {
       return json({ error: "Choose a whole number of test players to add." }, 400);
@@ -11011,7 +13772,7 @@ export async function POST(request: Request) {
     }
     if (requestedSeats.length) {
       const valuePlaceholders = requestedSeats.map(() => "(?, ?, ?)").join(", ");
-      const query = `WITH requested(id, name, seat) AS (VALUES ${valuePlaceholders}), gate AS (SELECT rooms.id FROM rooms WHERE rooms.id = ? AND rooms.status = 'lobby' AND rooms.host_player_id = ? AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id) + ? <= MIN(rooms.max_players, ?) AND NOT EXISTS (SELECT 1 FROM requested AS candidate WHERE EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND seat = candidate.seat))) INSERT INTO players (id, room_id, name, token_hash, seat, ready, connected_at, is_test_player) SELECT requested.id, gate.id, requested.name, ?, requested.seat, 1, ?, 1 FROM requested CROSS JOIN gate`;
+      const query = `WITH requested(id, name, seat) AS (VALUES ${valuePlaceholders}), gate AS (SELECT rooms.id FROM rooms WHERE rooms.id = ? AND rooms.status = 'lobby' AND rooms.host_player_id = ? AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id) + ? <= MIN(rooms.max_players, ?) AND NOT EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND controller_type = 'bot') AND NOT EXISTS (SELECT 1 FROM requested AS candidate WHERE EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND seat = candidate.seat))) INSERT INTO players (id, room_id, name, token_hash, seat, ready, connected_at, is_test_player, controller_type) SELECT requested.id, gate.id, requested.name, ?, requested.seat, 1, ?, 1, 'test' FROM requested CROSS JOIN gate`;
       const bindings = [
         ...requestedSeats.flatMap(({ id, name, seat }) => [id, name, seat]),
         room.id, room.host_player_id, requestedSeats.length, MAX_AVAILABLE_CLASSIC_PLAYERS,
@@ -11044,14 +13805,15 @@ export async function POST(request: Request) {
       return json({ error: "The saved preset changed. Refresh the lobby before saving again.", stale: true }, 409);
     }
     const participants = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-    if (!hostControlledTestRoster(room, participants.results ?? [], tokenHash)) {
+    const participantRows = participants.results ?? [];
+    if (!allBotTestRoom(room, participantRows) && !hostControlledTestRoster(room, participantRows, tokenHash)) {
       return json({ error: "Test-hand presets require only the host and host-controlled Test Players." }, 409);
     }
     const requestConfig = {
       id: body.presetId,
       ...(Object.prototype.hasOwnProperty.call(body, "handsBySeat") ? { handsBySeat: body.handsBySeat } : {}),
     };
-    const validated = validateTestHandPreset(requestConfig, new Set((participants.results ?? []).map((player) => player.seat)));
+    const validated = validateTestHandPreset(requestConfig, new Set(seatedPlayers(participants.results ?? []).map((player) => player.seat)));
     if (validated.error || !validated.preset) return json({ error: validated.error ?? "Choose a valid starting-hand preset." }, 400);
     const updated = await db.prepare("UPDATE rooms SET test_hand_preset_json = ?, test_hand_config_revision = test_hand_config_revision + 1 WHERE id = ? AND status = 'lobby' AND test_room = 1 AND test_hand_config_revision = ?")
       .bind(JSON.stringify(validated.preset), room.id, room.test_hand_config_revision).run();
@@ -11062,18 +13824,54 @@ export async function POST(request: Request) {
   if (action === "start") {
     if (room.status !== "lobby") return json({ error: "The lobby is no longer open." }, 409);
     if (!me || me.id !== room.host_player_id) return json({ error: "Only the host can start the match." }, 403);
+    if (Object.hasOwn(body, "serverSmokeFixture")) return json({ error: "The hosted smoke fixture marker is server-owned." }, 400);
+    const hostedSmokeRequested = body.smokeLifecycle === true;
+    const existingSmokeMarker = storedHostedSmokeMarker(room);
+    if (existingSmokeMarker !== null && (!hostedSmokeRequested || existingSmokeMarker !== HOSTED_BOT_SMOKE_MARKER)) {
+      return json({ error: "An unexpected server smoke fixture marker is stored in this lobby." }, 409);
+    }
     const result = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-    const players = result.results ?? [];
+    const allPlayers = result.results ?? [];
+    const players = seatedPlayers(allPlayers);
     if (players.length < MIN_CLASSIC_PLAYERS || players.length > roomAvailabilityLimit(room.max_players)) return json({ error: "Classic mode needs 4–6 players." }, 409);
     if (room.test_room) {
-      if (!hostControlledTestRoster(room, players, tokenHash)) return json({ error: "A test game may contain only the host and host-controlled Test Players." }, 409);
+      if (allBotTestRoom(room, allPlayers)) {
+        if (players.length !== MAX_TEST_BOT_SEATS_PER_ROOM) return json({ error: "All-Bot Test Mode requires exactly four genuine Bot seats before start." }, 409);
+      } else if (!hostControlledTestRoster(room, allPlayers, tokenHash)) {
+        return json({ error: "A test game may contain only the host and host-controlled Test Players." }, 409);
+      }
       const seatSet = new Set(players.map((player) => player.seat));
       const preset = testPresetFromRoom(room, seatSet);
       if (preset.error || !preset.preset) return json({ error: preset.error ?? "The saved test-hand preset is invalid." }, 409);
       const compatibilityError = testHandPresetCompatibilityError(preset.preset.id, seatSet);
       if (compatibilityError) return json({ error: compatibilityError }, 409);
+      if (hostedSmokeRequested && (preset.preset.id !== "custom" || !isHostedBotSmokeHands(preset.preset.handsBySeat))) {
+        return json({ error: "Hosted Integration Smoke requires the exact server-owned four-seat starting-hand fixture." }, 409);
+      }
+    } else if (hostedSmokeRequested) {
+      return json({ error: "Hosted Integration Smoke requires explicitly enabled Test Mode." }, 403);
     }
-    if (!await beginStandardHeroSelection(room.id, players, Boolean(room.test_room))) return json({ error: "The lobby has already started." }, 409);
+    if (hostedSmokeRequested) {
+      const startNamespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+      const controller = allPlayers.find((player) => player.id === room.host_player_id
+        && player.token_hash === tokenHash && player.seat < 0
+        && player.controller_type === "test" && player.is_test_player === 1);
+      if (!canArmHostedBotSmoke({ botDemoEnabled: botDemoEnabled(), testModeEnabled: testModeEnabled(),
+        hasProgressNamespace: Boolean(startNamespace), testRoom: Boolean(room.test_room),
+        authenticatedController: Boolean(controller), allBotRoster: allBotTestRoom(room, allPlayers), seatedCount: players.length })) {
+        return json({ error: "Smoke lifecycle requires an enabled four-Bot Test Mode controller." }, 403);
+      }
+      try {
+        await createBotProgressRecovery(startNamespace).armSmokeLifecycle({ roomId: room.id, roomCode: room.code });
+      } catch {
+        return json({ error: "The Test Mode smoke lifecycle could not be durably armed." }, 503);
+      }
+    } else if (Object.hasOwn(body, "smokeLifecycle") && body.smokeLifecycle !== false) {
+      return json({ error: "Invalid smoke lifecycle option." }, 400);
+    }
+    const started = await beginStandardHeroSelection(room.id, room.code, players, Boolean(room.test_room), hostedSmokeRequested);
+    if (started === "active_room_limit") return json({ error: "The Staging bot demo already has eight active rooms. Try again after a room finishes." }, 429, { "Retry-After": "60" });
+    if (!started) return json({ error: "The lobby has already started." }, 409);
     await resetAudit(room.id);
     await recordAuditAction(room, me, name, action);
     return json({ room: await roomState(code, token) });
@@ -11081,25 +13879,32 @@ export async function POST(request: Request) {
 
   if (action === "choose_hero") {
     if (room.status !== "heroes") return json({ error: "Hero selection is not active." }, 409);
-    const livePlayers = (await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [];
+    const heroRouteReadStartedAt = Date.now();
+    const [liveRoomRead, livePlayersRead] = await db.batch([
+      db.prepare("SELECT * FROM rooms WHERE id = ? AND code = ?").bind(room.id, code),
+      db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id),
+    ]);
+    const liveRoom = (liveRoomRead?.results?.[0] ?? null) as RoomRow | null;
+    const livePlayers = (livePlayersRead?.results ?? []) as PlayerRow[];
+    emitBotDiagnostic(internalBot?.diagnostics, { event: "bot_runtime_timing", roomCode: code,
+      decisionId: internalBot?.decisionId ?? "", stage: "hero_route_reads", elapsedMs: Date.now() - heroRouteReadStartedAt,
+      readCount: 2, actorSeat: livePlayers.find((player) => player.id === internalBot?.botId)?.seat });
     const selector = nextGeneralSelector(livePlayers);
-    if (!selector || selector.token_hash !== tokenHash) return json({ error: "Wait for the current seat to choose its general.", stale: true, room: await roomState(code, token) }, 409);
-    if (selector.hero) return json({ error: "Your hero is already locked in.", stale: true, room: await roomState(code, token) }, 409);
-    const heroId = String(body.heroId ?? "");
-    const options = currentHeroOptions(selector.hero_options_json);
-    const hero = options.find((item) => item.id === heroId);
-    if (!hero) return json({ error: "That hero is not one of your choices." }, 400);
-    const locked = await db.prepare("UPDATE players SET hero = ?, hp = NULL, max_hp = NULL WHERE id = ? AND hero IS NULL AND NOT EXISTS (SELECT 1 FROM players AS taken WHERE taken.room_id = ? AND taken.hero = ?)").bind(hero.id, selector.id, room.id, hero.id).run();
-    if ((locked.meta.changes ?? 0) <= 0) {
-      const taken = await db.prepare("SELECT 1 FROM players WHERE room_id = ? AND hero = ? AND id <> ?").bind(room.id, hero.id, selector.id).first();
-      return json({ error: taken ? "That hero was just selected. Choose another." : "That general choice is stale. Refresh the table and try again.", stale: true, room: await roomState(code, token) }, 409);
-    }
-    const remaining = await db.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ? AND hero IS NULL").bind(room.id).first<{ count: number }>();
-    if ((remaining?.count ?? 0) === 0) {
-      const ready = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-      const readyPlayers = ready.results ?? [];
-      await beginMatch(room.id, readyPlayers);
-      }
+    if (!liveRoom || liveRoom.status !== "heroes") return json({ error: "Hero selection is no longer active.", stale: true, room: await roomState(code, token) }, 409);
+    const actorId = internalBot?.botId ?? selector?.id ?? "";
+    const selection = await commitCanonicalHeroSelection({ room: liveRoom, players: livePlayers, actorId,
+      heroId: String(body.heroId ?? ""), tokenHash, ...(internalBot ? { principal: internalBot, expectedRevision: internalBot.actionRevision } : {}) });
+    if (selection.kind === "not_current") return json({ error: "Wait for the current seat to choose its general.", stale: true, room: await roomState(code, token) }, 409);
+    if (selection.kind === "invalid_hero") return json({ error: "That hero is not one of your choices." }, 400);
+    if (selection.kind !== "selected") return json({ error: "That general choice is stale. Refresh the table and try again.", stale: true, room: await roomState(code, token) }, 409);
+    const completeRoster = seatedPlayers(selection.players).every((player) => Boolean(player.hero));
+    const finalization = completeRoster
+      ? await beginMatchForSelectedHeroes(liveRoom, selection.players, internalBot?.diagnostics,
+        internalBot?.decisionId ?? "", selection.selector.seat, internalBot)
+      : "not_ready";
+    if (finalization === "pending") return json({ error: "Hero selection was saved, but match initialization needs a retry.", stale: true }, 503);
+    if (finalization === "stale") return json({ error: "The selected Heroes are saved, but the room changed before the initial deal.", stale: true }, 409);
+    recordCanonicalBotCommit(botContext, liveRoom.id, "transition", { kind: "row", id: selection.selector.id });
     return json({ room: await roomState(code, token) });
   }
 
@@ -11137,6 +13942,7 @@ export async function POST(request: Request) {
     const consumedCards = consumedIds.map((id) => hand.find((card) => card.id === id)).filter((card): card is Card => Boolean(card));
     if (canonicalRespond && (!responseExecution || responseExecution.status !== "satisfied" || consumedCards.length !== consumedIds.length)) return json({ error: "That Negation provider is no longer available." }, 409);
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run(); if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Negation decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     if (canonicalRespond) {
       hand = hand.filter((card) => !consumedIds.includes(card.id)); const discard = parse<Card[]>(liveRoom.discard_json, []); let log = parse<string[]>(liveRoom.log_json, []);
       let committedNegationEventId: string | undefined;
@@ -11165,6 +13971,7 @@ export async function POST(request: Request) {
       const readyAfterEventId = latestDecisionPresentationEventId(log, response.resolutionId);
       const readyPending = readyAfterEventId ? withPresentationBarrier(nextPending, log, readyAfterEventId) : nextPending;
       await db.batch([db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id), causalRoomStateWrite(room.id, { phase: next.actor ? "response" : "resolving", pending: readyPending, discard, log, causalEnvelope: nextEnvelope })]);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: committedNegationEventId ?? botEventIdFromCanonicalLog(log) ?? "" });
       if (next.actor) await advanceNegation(room.id); else await resolveDeferredStratagem(room.id, nextPending.continuation);
     } else if (continuation.remainingIds[0]) {
       const next = nextEligibleNegationResponder((await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [], continuation.remainingIds, continuation);
@@ -11207,6 +14014,7 @@ export async function POST(request: Request) {
     if (!chosen) return json({ error: "Choose one of the revealed Bumper Harvest cards." }, 400);
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Bumper Harvest choice has already been resolved." }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
     await resolveHarvestChoice(liveRoom, pending, me, rows.results ?? [], chosen);
     return json({ room: await roomState(code, token) });
@@ -11227,13 +14035,10 @@ export async function POST(request: Request) {
     } else if (zone === "equipment") chosen = equipmentCards(target).find((card) => card.id === String(body.targetCardId ?? ""));
     else if (zone === "judgement") chosen = targetJudgement.find((card) => card.id === String(body.targetCardId ?? ""));
     if (!chosen) return json({ error: "Choose one of the target's current cards." }, 400);
-    const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
-    if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That card choice has already resolved." }, 409);
     if (zone === "hand") targetHand = targetHand.filter((card) => card.id !== chosen?.id);
     else if (zone === "judgement") targetJudgement = targetJudgement.filter((card) => card.id !== chosen?.id);
     else for (const key of Object.keys(targetEquipment) as (keyof EquipmentZone)[]) if (targetEquipment[key]?.id === chosen.id) delete targetEquipment[key];
     let sourceHand = parse<Card[]>(me.hand_json, []); const discard = parse<Card[]>(liveRoom.discard_json, []); let log = parse<string[]>(liveRoom.log_json, []);
-    const lostEquipment = zone === "equipment" ? [chosen] : [];
     discard.push(...(pending.heldCards ?? []));
     if (pending.cardKind === "Dismantle") {
       const settlementProof = dismantleSettlementProofFor(liveRoom, pending, zone, chosen, log);
@@ -11306,16 +14111,40 @@ export async function POST(request: Request) {
         });
       }
     }
-    await db.batch([
-      db.prepare("UPDATE players SET hand_json = ?, judgement_json = ?, equipment_json = ? WHERE id = ?").bind(JSON.stringify(targetHand), JSON.stringify(targetJudgement), JSON.stringify(targetEquipment), target.id),
-      db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(sourceHand), me.id),
-      db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, discard_json = ?, log_json = ? WHERE id = ?").bind(lostEquipment.length ? "resolving" : pending.resumePhase, JSON.stringify(discard), JSON.stringify(log), room.id),
+    // Persist the next legal state with the payment. There is no separate
+    // resolving claim and no post-commit equipment/hand-loss activation gap.
+    const nextEquipment = JSON.stringify(targetEquipment);
+    const targetAfterChoice = { ...target, equipment_json: nextEquipment, hand_json: JSON.stringify(targetHand) };
+    const handoff = zone === "equipment"
+      ? equipmentLossTriggerTransition(targetAfterChoice, { playerId: target.id, lostCards: [chosen], reason: pending.cardKind === "Steal" ? "steal" : "dismantle" }, [], {
+        kind: "phase", phase: pending.resumePhase, playerId: me.id, handLoss: { playerId: target.id, beforeHand: targetHandBefore },
+      }, log)
+      : null;
+    const next = handoff ?? handLossTriggerTransition(targetAfterChoice, targetHandBefore, targetHand, {
+      phase: pending.resumePhase, turnSeat: liveRoom.turn_seat, pending: null, log,
+    });
+    const committedLog = JSON.stringify(next?.log ?? log);
+    const [settled] = await db.batch([
+      db.prepare(`UPDATE rooms SET phase = ?, pending_json = ?, discard_json = ?, log_json = ?
+        WHERE id = ? AND status = 'playing' AND phase = 'response' AND turn_seat IS ? AND turn_epoch IS ?
+          AND pending_json IS ? AND log_json IS ? AND discard_json IS ? AND causal_envelope_json IS ? AND skill_state_json IS ?
+          AND EXISTS (SELECT 1 FROM players WHERE id = ? AND room_id = rooms.id AND alive = 1 AND hand_json IS ?)
+          AND EXISTS (SELECT 1 FROM players WHERE id = ? AND room_id = rooms.id AND alive = 1
+            AND hand_json IS ? AND judgement_json IS ? AND equipment_json IS ?)`)
+        .bind(next ? "response" : pending.resumePhase, next ? serializePending(next.pending) : null, JSON.stringify(discard), committedLog,
+          room.id, liveRoom.turn_seat, liveRoom.turn_epoch, liveRoom.pending_json, liveRoom.log_json, liveRoom.discard_json,
+          liveRoom.causal_envelope_json, liveRoom.skill_state_json, me.id, me.hand_json,
+          target.id, target.hand_json, target.judgement_json, target.equipment_json),
+      // The new event ID in committedLog ties each player write to this batch's room update.
+      db.prepare(`UPDATE players SET hand_json = ?, judgement_json = ?, equipment_json = ? WHERE id = ? AND room_id = ?
+        AND EXISTS (SELECT 1 FROM rooms WHERE id = players.room_id AND log_json = ?)`)
+        .bind(targetAfterChoice.hand_json, JSON.stringify(targetJudgement), nextEquipment, target.id, room.id, committedLog),
+      db.prepare(`UPDATE players SET hand_json = ? WHERE id = ? AND room_id = ?
+        AND EXISTS (SELECT 1 FROM rooms WHERE id = players.room_id AND log_json = ?)`)
+        .bind(JSON.stringify(sourceHand), me.id, room.id, committedLog),
     ]);
-    if (lostEquipment.length) await advanceEquipmentLostEvents(room.id, equipmentLostRecords(target.id, lostEquipment, pending.cardKind === "Steal" ? "steal" : "dismantle"), { kind: "phase", phase: pending.resumePhase, playerId: me.id, handLoss: { playerId: target.id, beforeHand: targetHandBefore } });
-    else {
-      await maybeOpenHandLossTrigger(room.id, target.id, targetHandBefore);
-      await continueAfterDying(room.id, me.id);
-    }
+    if ((settled.meta.changes ?? 0) === 0) return json({ error: "That card choice has already resolved or changed.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(next?.log ?? log) ?? "" });
     return json({ room: await roomState(code, token) });
   }
 
@@ -11332,6 +14161,7 @@ export async function POST(request: Request) {
     if (!liveWeapon || liveWeapon.id !== pending.weaponId) {
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Borrowed Sword choice has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const settledLog = addLog(parse<string[]>(liveRoom.log_json, []), "Borrowed Sword ends because its targeted Weapon changed or disappeared before a legal Attack target could be chosen.");
       await db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, log_json = ? WHERE id = ? AND phase = 'resolving'").bind(pending.resumePhase, JSON.stringify(settledLog), room.id).run();
       return json({ room: await roomState(code, token) });
@@ -11339,6 +14169,7 @@ export async function POST(request: Request) {
     if (!forcedTargetIds.length) {
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Borrowed Sword choice has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       await settleBorrowedSwordNoAttackTarget({
         roomId: room.id,
         sourceId: pending.sourceId,
@@ -11360,6 +14191,7 @@ export async function POST(request: Request) {
     if (!chosen || !forcedTargetIds.includes(chosen.id)) return json({ error: `Choose a currently legal Attack target for ${holder.name}.` }, 400);
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Borrowed Sword choice has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     let log = parse<string[]>(liveRoom.log_json, []);
     const weapon = equipmentZone(holder).weapon;
     if (!weapon || weapon.id !== pending.weaponId) {
@@ -11404,9 +14236,10 @@ export async function POST(request: Request) {
       continuation: { kind: "borrowed_sword_attack", sourceId: pending.sourceId, holderId: holder.id, targetId: chosen.id, resumePhase: pending.resumePhase, resumePlayerId: pending.sourceId, weaponId: pending.weaponId ?? weapon.id, ...(pending.rootEventId ? { rootEventId: pending.rootEventId } : {}), ...(pending.rootResolutionId ? { rootResolutionId: pending.rootResolutionId } : {}), ...(pending.rootCardId ? { rootCardId: pending.rootCardId } : {}), ...(pending.negationHistory ? { negationHistory: pending.negationHistory } : {}), origin: "borrowed_sword", causal: forcedCausal },
     };
     const choiceEvent = addLogWithId(log, `${me.name} chooses ${chosen.name} as the target of ${holder.name}'s forced Attack.`, undefined,
-      { actorId: me.id, ...(targetChoiceFact ? { publicFact: targetChoiceFact } : {}) });
+      { ...hostileTargetMeta(liveRoom, [chosen.id]), actorId: me.id, ...(targetChoiceFact ? { publicFact: targetChoiceFact } : {}) });
     log = choiceEvent.log;
-    await db.prepare("UPDATE rooms SET phase = 'response', pending_json = ?, log_json = ?, causal_envelope_json = ? WHERE id = ?").bind(serializePending(forced), JSON.stringify(log), child ? JSON.stringify(child.envelope) : liveRoom.causal_envelope_json, room.id).run();
+    const targetCommit = await db.prepare("UPDATE rooms SET phase = 'response', pending_json = ?, log_json = ?, causal_envelope_json = ? WHERE id = ?").bind(serializePending(forced), JSON.stringify(log), child ? JSON.stringify(child.envelope) : liveRoom.causal_envelope_json, room.id).run();
+    if ((targetCommit.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: choiceEvent.eventId });
     return json({ room: await roomState(code, token) });
   }
 
@@ -11415,7 +14248,7 @@ export async function POST(request: Request) {
   }
 
   const committedResponse = await commitCanonicalResponse({ room, me, code, token, action, body,
-    canonicalResponseKind, canonicalResponseSatisfied, canonicalResponseDeclined, responseExecution, uxTraceId });
+    canonicalResponseKind, canonicalResponseSatisfied, canonicalResponseDeclined, responseExecution, uxTraceId, botContext });
   if (committedResponse) return committedResponse;
 
   if (action === "start_rescue_timer") {
@@ -11437,27 +14270,33 @@ export async function POST(request: Request) {
     const deck = parse<Card[]>(liveRoom.deck_json, []); const discard = parse<Card[]>(liveRoom.discard_json, []); let log = parse<string[]>(liveRoom.log_json, []); let hand = parse<Card[]>(me.hand_json, []); const handBeforeAction = [...hand]; let drawnCards: Card[] = [];
 
     if (action === "draw") {
-      if (!liveRoom.phase?.startsWith("draw")) return json({ error: "You have already drawn this turn." }, 409);
-      if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+      const drawCheckpoint = internalBot
+        ? resumableBotActionCheckpoint(liveRoom, parseBotActionCheckpoint(liveRoom.pending_json), allRoomPlayers)
+        : null;
+      const drawPhase = drawCheckpoint?.resumePhase ?? liveRoom.phase;
+      if (!drawPhase?.startsWith("draw")) return json({ error: "You have already drawn this turn." }, 409);
+      if (!drawCheckpoint && !await claimTurnAction(room.id, me.seat, liveRoom.phase ?? drawPhase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+      const drawRoom = drawCheckpoint ? { ...liveRoom, phase: drawPhase } : liveRoom;
       const delayed = takeNextDelayedCard(parse<Card[]>(me.judgement_json, []))?.delayed ?? null;
       if (delayed) {
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-        const negationStart = await startJudgementNegation(liveRoom, me, rows.results ?? [], delayed, deck, discard, log);
+        const negationStart = await startJudgementNegation(drawRoom, me, rows.results ?? [], delayed, deck, discard, log);
         if (negationStart.handled) return json({ room: await roomState(code, token) });
         const players = rows.results ?? [];
         const selectedDelayed = takeNextDelayedCard(parse<Card[]>(me.judgement_json, []));
         if (selectedDelayed) {
-          const delayedDrawn = await beginDelayedJudgement(liveRoom, me, players, selectedDelayed.delayed, selectedDelayed.remaining, deck, discard, log, liveRoom.phase ?? "draw", [db.prepare("UPDATE players SET judgement_json = ? WHERE id = ?").bind(JSON.stringify(selectedDelayed.remaining), me.id)], negationStart.causalRoot);
+          const delayedDrawn = await beginDelayedJudgement(drawRoom, me, players, selectedDelayed.delayed, selectedDelayed.remaining, deck, discard, log, drawPhase, [db.prepare("UPDATE players SET judgement_json = ? WHERE id = ?").bind(JSON.stringify(selectedDelayed.remaining), me.id)], negationStart.causalRoot);
           return json({ room: await roomState(code, token), ...(delayedDrawn?.length ? { drawnCards: delayedDrawn } : {}) });
         }
       }
       const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>(); const players = rows.results ?? [];
       const selectedDelayed = takeNextDelayedCard(parse<Card[]>(me.judgement_json, []));
       if (selectedDelayed) {
-        const delayedDrawn = await beginDelayedJudgement(liveRoom, me, players, selectedDelayed.delayed, selectedDelayed.remaining, deck, discard, log, liveRoom.phase ?? "draw", [db.prepare("UPDATE players SET judgement_json = ? WHERE id = ?").bind(JSON.stringify(selectedDelayed.remaining), me.id)]);
+        const delayedDrawn = await beginDelayedJudgement(drawRoom, me, players, selectedDelayed.delayed, selectedDelayed.remaining, deck, discard, log, drawPhase, [db.prepare("UPDATE players SET judgement_json = ? WHERE id = ?").bind(JSON.stringify(selectedDelayed.remaining), me.id)]);
         return json({ room: await roomState(code, token), ...(delayedDrawn?.length ? { drawnCards: delayedDrawn } : {}) });
       }
-      drawnCards = await beginDrawPhaseDecision(liveRoom, me, liveRoom.phase ?? "draw", deck, discard, log, 0, [], players);
+      drawnCards = await beginDrawPhaseDecision(drawRoom, me, drawPhase, deck, discard, log, 0, [], players);
+      if (drawCheckpoint) recordCanonicalBotCommit(botContext, room.id, "checkpoint", { kind: "checkpoint", id: drawCheckpoint.id });
     } else if (action === "serpent_spear_attack") {
       if (!liveRoom.phase?.startsWith("play")) return json({ error: "Draw before forming an Attack." }, 409);
       if (!canDeclareAttackFor({ ...me, ...attackUseLimitContext(me) }, liveRoom.phase)) return json({ error: "You may use only one Attack per turn." }, 409);
@@ -11476,18 +14315,21 @@ export async function POST(request: Request) {
       const serpentPresentation = serpentProof
         ? addCardGroupEventWithPublicEffect(log, me.name, materials, "play", target.name, serpentProof, undefined, { actorId: me.id, playedAs: "attack" })
         : { log: addCardGroupEvent(log, me.name, materials, "play", true, target.name), eventId: undefined };
-      log = addLog(serpentPresentation.log, `${me.name} discards 2 cards with Serpent Spear to form an Attack on ${target.name}.`);
+      log = addLog(serpentPresentation.log, `${me.name} discards 2 cards with Serpent Spear to form an Attack on ${target.name}.`,
+        undefined, hostileTargetMeta(liveRoom, [target.id]));
       const { value: declaration, createdEnvelope } = attackDeclaration(me, target, "serpent_spear", materials, phaseAfterAttack(me), undefined, undefined, serpentPresentation.eventId);
       if (attackTargetedOptions(me, target, [], players).length) {
         const targetedPresentation = addLogWithId(log, `${me.name}'s Attack-targeted abilities open for ${target.name}.`);
         await beginAttackTargeted(liveRoom, declaration, me, target, discard, targetedPresentation.log, targetedPresentation.eventId, [db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id), turnHistoryAttackWrite(liveRoom, me)], [], undefined, createdEnvelope);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: serpentPresentation.eventId ?? targetedPresentation.eventId });
         await maybeOpenHandLossTrigger(room.id, me.id, handBeforeAction);
         return json({ room: await roomState(code, token) });
       }
       const presentation = addLogWithId(log, `Action passes from ${me.name} to ${target.name} for Dodge response.`);
       const readyAfterEventId = latestDecisionPresentationEventId(presentation.log, latestResolutionId(presentation.log));
       const nextPending = readyAfterEventId ? withPresentationBarrier(attackResponseDecision(declaration, target), presentation.log, readyAfterEventId) : attackResponseDecision(declaration, target);
-      await db.batch([db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id), turnHistoryAttackWrite(liveRoom, me), causalRoomStateWrite(room.id, { phase: "response", pending: nextPending, discard, log: presentation.log, causalEnvelope: exactCausalEnvelope(liveRoom, createdEnvelope) })]);
+      const serpentCommit = await db.batch([db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id), turnHistoryAttackWrite(liveRoom, me), causalRoomStateWrite(room.id, { phase: "response", pending: nextPending, discard, log: presentation.log, causalEnvelope: exactCausalEnvelope(liveRoom, createdEnvelope) })]);
+      if ((serpentCommit[2]?.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: serpentPresentation.eventId ?? botEventIdFromCanonicalLog(presentation.log) ?? "" });
     } else if (action === "play_card") {
       if (!liveRoom.phase?.startsWith("play")) return json({ error: "Draw before playing a card." }, 409);
       const card = hand.find((item) => item.id === String(body.cardId ?? ""));
@@ -11530,11 +14372,42 @@ export async function POST(request: Request) {
           selfTargetAction: { semantics: "PROVEN", sourceId: me.id, targetId: me.id, cardKind: "Peach" },
         }, peachEventId);
         log = addLog(peachPresentation.log, `${me.name} plays Peach and recovers ${amountRecovered} HP.`);
-        await db.batch([
-          db.prepare("UPDATE players SET hand_json = ?, hp = ? WHERE id = ?").bind(JSON.stringify(hand), applyRecovery(beforeHp, amountRecovered, maxHp), me.id),
-          db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL, discard_json = ?, log_json = ?, causal_envelope_json = ? WHERE id = ?").bind(JSON.stringify(discard), JSON.stringify(log), JSON.stringify(peachCausal.envelope), room.id),
-        ]);
-        await advanceHpRecoveredEvents(room.id, amountRecovered ? [{ playerId: me.id, amountRecovered, sourceId: me.id, reason: "peach", ...(peachFact?.committedIdentity && peachFact.committedOutcome ? { publicOutcomeEventId: peachEventId, causal: peachCausal.context } : {}) }] : [], { kind: "phase", phase: liveRoom.phase ?? "play", playerId: me.id });
+        const recovery: RecoveryRecord = {
+          playerId: me.id,
+          amountRecovered,
+          sourceId: me.id,
+          reason: "peach",
+          ...(peachFact?.committedIdentity && peachFact.committedOutcome
+            ? { publicOutcomeEventId: peachEventId, causal: peachCausal.context }
+            : {}),
+        };
+        const checkpoint: RecoveryCheckpoint = {
+          kind: "recovery_checkpoint",
+          version: 1,
+          id: crypto.randomUUID(),
+          effect: "peach",
+          records: amountRecovered > 0 ? [recovery] : [],
+          resume: { kind: "phase", phase: liveRoom.phase ?? "play", playerId: me.id },
+        };
+        const checkpointJson = JSON.stringify(checkpoint);
+        const roomWrite = db.prepare(`UPDATE rooms SET phase = 'resolving', pending_json = ?, discard_json = ?, log_json = ?, causal_envelope_json = ?
+          WHERE id = ? AND status = 'playing' AND turn_seat IS ? AND turn_epoch = ? AND phase = 'resolving' AND pending_json IS ?
+            AND log_json IS ? AND discard_json IS ? AND causal_envelope_json IS ?
+            AND EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND id = ? AND alive = 1
+              AND hand_json IS ? AND hp IS ? AND hero IS ? AND equipment_json IS ?)`)
+          .bind(checkpointJson, JSON.stringify(discard), JSON.stringify(log), JSON.stringify(peachCausal.envelope),
+            liveRoom.id, liveRoom.turn_seat, liveRoom.turn_epoch, liveRoom.pending_json,
+            liveRoom.log_json, liveRoom.discard_json, liveRoom.causal_envelope_json,
+            me.id, me.hand_json, me.hp, me.hero, me.equipment_json);
+        const playerWrite = db.prepare(`UPDATE players SET hand_json = ?, hp = ?
+          WHERE room_id = ? AND id = ? AND hand_json IS ? AND hp IS ?
+            AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND pending_json = ?)`)
+          .bind(JSON.stringify(hand), applyRecovery(beforeHp, amountRecovered, maxHp), liveRoom.id, me.id,
+            me.hand_json, me.hp, liveRoom.id, checkpointJson);
+        const writes = await db.batch([roomWrite, playerWrite]);
+        if ((writes[0]?.meta.changes ?? 0) <= 0) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "checkpoint", { kind: "checkpoint", id: checkpoint.id });
+        await advanceRecoveryCheckpoint(liveRoom.id, checkpointJson);
       } else if (cardDefinition(card.kind).equipmentSlot && !playableAttack) {
         if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         const beforeHand = [...hand];
@@ -11601,23 +14474,24 @@ export async function POST(request: Request) {
         }
         log = addCardEvent(log, me.name, card, me.name, "equip", true,
           { actorId: me.id, ...(committedEquipPublicFact ? { publicFact: committedEquipPublicFact } : equipPublicFact ? { publicFact: equipPublicFact } : {}) }, equipEventId);
-        await db.batch([
+        const equipmentCommit = await db.batch([
           db.prepare("UPDATE players SET hand_json = ?, equipment_json = ? WHERE id = ?").bind(JSON.stringify(hand), JSON.stringify(equipment), me.id),
           db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, discard_json = ?, log_json = ? WHERE id = ?").bind(replacedEquipment ? "resolving" : liveRoom.phase, JSON.stringify(discard), JSON.stringify(log), room.id),
         ]);
+        if ((equipmentCommit[1]?.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: equipEventId });
         if (replacedEquipment) await advanceEquipmentLostEvents(room.id, equipmentLostRecords(me.id, [replacedEquipment], "replacement"), { kind: "phase", phase: liveRoom.phase ?? "play", playerId: me.id, handLoss: { playerId: me.id, beforeHand } });
         else await maybeOpenHandLossTrigger(room.id, me.id, beforeHand);
       } else if (card.kind === "DrawTwo" && !playableAttack) {
         if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card);
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-        drawnCards = await beginStratagemUse(liveRoom, me, rows.results ?? [], card, card, me.name, me.id, { kind: "draw_two", cardId: card.id }, hand, deck, discard, log);
+        drawnCards = await beginStratagemUse(liveRoom, me, rows.results ?? [], card, card, me.name, me.id, { kind: "draw_two", cardId: card.id }, hand, deck, discard, log, null, botContext);
       } else if (card.kind === "Oath" && !playableAttack) {
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
         if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card);
         log = addCardEvent(log, me.name, card, "All living players"); log = addLog(log, `${me.name} plays Oath of the Peach Garden.`);
-        await beginStratagemUse(liveRoom, me, rows.results ?? [], card, card, "all living players", me.id, { kind: "oath" }, hand, deck, discard, log);
+        await beginStratagemUse(liveRoom, me, rows.results ?? [], card, card, "all living players", me.id, { kind: "oath" }, hand, deck, discard, log, null, botContext);
       } else if (card.kind === "BumperHarvest" && !playableAttack) {
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
         const players = rows.results ?? []; const choosersInOrder = playersInTurnOrder(players, me.seat);
@@ -11635,7 +14509,7 @@ export async function POST(request: Request) {
           rootEventId: root.eventId,
           rootResolutionId,
           rootCardId: card.id,
-        }, hand, deck, discard, root.log);
+        }, hand, deck, discard, root.log, null, botContext);
       } else if ((card.kind === "BarbarianInvasion" || card.kind === "RainingArrows") && !playableAttack) {
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>(); const players = rows.results ?? [];
         const targets = playersInTurnOrder(players, me.seat).filter((player) => player.id !== me.id);
@@ -11643,17 +14517,18 @@ export async function POST(request: Request) {
         if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id);
         const requiredKind = card.kind === "BarbarianInvasion" ? "Attack" : "Dodge"; const cardName = card.kind === "BarbarianInvasion" ? "Barbarian Invasion" : "Raining Arrows";
-        const presentation = addCardEventWithId(log, me.name, card, "All other players"); log = addLog(presentation.log, `${me.name} plays ${cardName}.`);
         const orderedTargetIds = targets.map((player) => player.id);
+        const presentation = addCardEventWithId(log, me.name, card, "All other players", "play", true, hostileTargetMeta(liveRoom, orderedTargetIds));
+        log = addLog(presentation.log, `${me.name} plays ${cardName}.`);
         const groupCreation = groupResponseDecision(card.kind, "GROUP", me.id, targets[0].id, orderedTargetIds, orderedTargetIds.slice(1), requiredKind, liveRoom.phase, `Respond to ${cardName}: select ${requiredKind} or take 1 damage`, nextResponseDeadline(targets[0]), [card], latestResolutionId(log), [card], undefined, presentation.eventId);
         const pending = withPresentationBarrier(groupCreation.value, log, presentation.eventId);
-        await beginStratagemUse(liveRoom, me, players, card, card, "all other players", targets[0].id, { kind: "group", pending }, hand, deck, discard, log, groupCreation.createdEnvelope);
+        await beginStratagemUse(liveRoom, me, players, card, card, "all other players", targets[0].id, { kind: "group", pending }, hand, deck, discard, log, groupCreation.createdEnvelope, botContext);
       } else if (card.kind === "Lightning" && !playableAttack) {
         if (parse<Card[]>(me.judgement_json, []).some((delayed) => delayed.kind === "Lightning")) return json({ error: "You already have Lightning in your Judgement Zone." }, 409);
         if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card);
         log = addCardEvent(log, me.name, card); log = addLog(log, `${me.name} plays Lightning into their own Judgement Zone.`);
-        await beginStratagemUse(liveRoom, me, (await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [], card, card, me.name, me.id, { kind: "lightning", targetId: me.id, cardId: card.id }, hand, deck, discard, log);
+        await beginStratagemUse(liveRoom, me, (await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [], card, card, me.name, me.id, { kind: "lightning", targetId: me.id, cardId: card.id }, hand, deck, discard, log, null, botContext);
       } else if (card.kind === "Overindulgence" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id) return json({ error: "Choose another living character for Overindulgence." }, 400);
@@ -11662,8 +14537,8 @@ export async function POST(request: Request) {
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, 409);
         if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card);
-        log = addCardEvent(log, me.name, card, target.name); log = addLog(log, `${me.name} plays Overindulgence on ${target.name}.`);
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "overindulgence", targetId: target.id, cardId: card.id }, hand, deck, discard, log);
+        log = addCardEvent(log, me.name, card, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id])); log = addLog(log, `${me.name} plays Overindulgence on ${target.name}.`);
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "overindulgence", targetId: target.id, cardId: card.id }, hand, deck, discard, log, null, botContext);
       } else if (card.kind === "RationsDepleted" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id) return json({ error: "Choose another living character for Rations Depleted." }, 400);
@@ -11672,8 +14547,8 @@ export async function POST(request: Request) {
         const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "card", cardId: card.id, effectiveKind: card.kind });
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, 409);
         if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
-        hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name);
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "rations_depleted", targetId: target.id, cardId: card.id }, hand, deck, discard, log);
+        hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id]));
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "rations_depleted", targetId: target.id, cardId: card.id }, hand, deck, discard, log, null, botContext);
       } else if (card.kind === "BorrowedSword" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id || !weaponCard(target)) return json({ error: "Choose another living character who has a Weapon for Borrowed Sword." }, 400);
@@ -11681,8 +14556,8 @@ export async function POST(request: Request) {
         const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "card", cardId: card.id, effectiveKind: card.kind });
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, 409);
         if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
-        hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name, "play", true, { actorId: me.id }); log = addLog(log, `${me.name} plays Borrowed Sword on ${target.name}.`);
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "borrowed_sword", targetId: target.id }, hand, deck, discard, log);
+        hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name, "play", true, { ...hostileTargetMeta(liveRoom, [target.id]), actorId: me.id }); log = addLog(log, `${me.name} plays Borrowed Sword on ${target.name}.`);
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "borrowed_sword", targetId: target.id }, hand, deck, discard, log, null, botContext);
       } else if (card.kind === "Dismantle" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id) return json({ error: "Choose a living opponent for Burning Bridges." }, 400);
@@ -11690,8 +14565,8 @@ export async function POST(request: Request) {
         const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "card", cardId: card.id, effectiveKind: card.kind });
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, 400);
         if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
-        hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name);
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "dismantle", targetId: target.id }, hand, deck, discard, log);
+        hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id]));
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "dismantle", targetId: target.id }, hand, deck, discard, log, null, botContext);
       } else if (card.kind === "Steal" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id) return json({ error: "Choose a living opponent for Steal." }, 400);
@@ -11700,8 +14575,8 @@ export async function POST(request: Request) {
         const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "card", cardId: card.id, effectiveKind: card.kind });
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, targetEvaluation.rejection.code === "NO_TARGETABLE_CARDS" ? 400 : 409);
         if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
-        hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name);
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "steal", targetId: target.id }, hand, deck, discard, log);
+        hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id]));
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "steal", targetId: target.id }, hand, deck, discard, log, null, botContext);
       } else if (card.kind === "Duel" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id) return json({ error: "Choose a living opponent for Duel." }, 400);
@@ -11710,18 +14585,20 @@ export async function POST(request: Request) {
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, 409);
         if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card);
-        const presentation = addCardEventWithId(log, me.name, card, target.name); log = addLog(presentation.log, `${me.name} starts a Duel with ${target.name}.`);
+        const presentation = addCardEventWithId(log, me.name, card, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id]));
+        log = addLog(presentation.log, `${me.name} starts a Duel with ${target.name}.`);
         const wushuangPlayerId = me.hero === "lü-bu" ? me.id : target.hero === "lü-bu" ? target.id : undefined;
         const duelCreation = duelResponseDecision(me.id, target.id, me.id, liveRoom.phase, "Respond to Duel: select Attack or take 1 damage", nextResponseDeadline(target), [card], wushuangPlayerId, undefined, undefined, presentation.eventId);
         const pending = withPresentationBarrier(duelCreation.value, log, presentation.eventId);
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "duel", pending }, hand, deck, discard, log, duelCreation.createdEnvelope);
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "duel", pending }, hand, deck, discard, log, duelCreation.createdEnvelope, botContext);
       } else if (playableAttack) {
-      if (!canDeclareAttackFor({ ...me, ...attackUseLimitContext(me) }, liveRoom.phase)) return json({ error: "You may play only one Attack per turn." }, 409);
+        if (!canDeclareAttackFor({ ...me, ...attackUseLimitContext(me) }, liveRoom.phase)) return json({ error: "You may play only one Attack per turn." }, 409);
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>(); const players = rows.results ?? [];
         const requestedTargetIds = Array.isArray(body.targetIds) ? body.targetIds.map(String) : [String(body.targetId ?? "")];
-        const halberdAttack = hasSkyPiercingHalberd(me) && hand.length === 1;
+        const targetLimit = physicalAttackTargetLimit(me, hand.length);
+        const halberdAttack = targetLimit === 3;
         const targetIds = [...new Set(requestedTargetIds.filter(Boolean))];
-        if (!targetIds.length || targetIds.length > (halberdAttack ? 3 : 1)) return json({ error: halberdAttack ? "Sky Piercing Halberd can target from one to three opponents." : "Choose one living opponent as the target." }, 400);
+        if (!targetIds.length || targetIds.length > targetLimit) return json({ error: halberdAttack ? "Sky Piercing Halberd can target from one to three opponents." : "Choose one living opponent as the target." }, 400);
         if (!halberdAttack && targetIds.length !== 1) return json({ error: "Choose one living opponent as the target." }, 400);
         const targets = playersInTurnOrder(players, me.seat).filter((player) => targetIds.includes(player.id));
         if (targets.length !== targetIds.length || targets.some((target) => !target.alive || target.id === me.id)) return json({ error: "Choose living opponents as Attack targets." }, 400);
@@ -11739,7 +14616,7 @@ export async function POST(request: Request) {
         if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id);
         if (!(halberdAttack && targets.length > 1)) discard.push(card);
-        const attackMeta: PresentationMeta = playedAsAttack ? { playedAs: "attack" } : {};
+        const attackMeta: PresentationMeta = { ...hostileTargetMeta(liveRoom, targets.map(({ id }) => id)), ...(playedAsAttack ? { playedAs: "attack" } : {}) };
         const effectProofs: PresentationPublicCardEffectDraft[] = [];
         const cardOwnerSnapshot = { playerId: me.id, hand: handBeforeAction, equipment: equipmentCards(me) };
         const conversion = publicConversionDraft(attackCardProvider?.providerId, me.id, [card], cardOwnerSnapshot, target.id, "Attack");
@@ -11753,7 +14630,7 @@ export async function POST(request: Request) {
         }
         const attackPresentation = effectProofs.length
           ? addCardEventWithPublicEffects(log, me.name, card, targets.map((entry) => entry.name).join(", "), "play", effectProofs, attackMeta)
-          : addCardEventWithId(log, me.name, card, targets.map((entry) => entry.name).join(", "), "play", true, playedAsAttack ? attackMeta : undefined);
+          : addCardEventWithId(log, me.name, card, targets.map((entry) => entry.name).join(", "), "play", true, attackMeta);
         log = attackPresentation.log;
         if (halberdAttack && targets.length > 1) {
           const orderedTargetIds = targets.map((entry) => entry.id);
@@ -11762,38 +14639,36 @@ export async function POST(request: Request) {
           log = addLog(log, `${me.name} uses their last hand card as Attack with Sky Piercing Halberd, targeting ${targets.map((entry) => entry.name).join(", ")}. ${target.name} resolves first.`);
           await beginGroupTarget(liveRoom, pending, pending.continuation, players, discard, log, [db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id), turnHistoryAttackWrite(liveRoom, me)], groupCreation.createdEnvelope);
           await maybeOpenHandLossTrigger(room.id, me.id, handBeforeAction);
-          return playCardRoomResponse(code, token, uxTraceId);
+          return playCardRoomResponse(code, token, uxTraceId, botContext);
         }
         // A provider-supplied virtual Attack keeps the original physical card
         // as its identity for suit, history, conservation, and stale checks.
         const { value: declaration, createdEnvelope } = attackDeclaration(me, target, halberdAttack ? "halberd" : "card", [card], phaseAfterAttack(me), card, undefined, attackPresentation.eventId);
-        const targetedOptions = attackTargetedOptions(me, target, [], players);
-        if (targetedOptions.length) {
-          const targetedPresentation = addLogWithId(log, `${me.name}'s Attack-targeted abilities open for ${target.name}.`);
-          await beginAttackTargeted(liveRoom, declaration, me, target, discard, targetedPresentation.log, targetedPresentation.eventId, [db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id), turnHistoryAttackWrite(liveRoom, me)], [], undefined, createdEnvelope);
-          await maybeOpenHandLossTrigger(room.id, me.id, handBeforeAction);
-          return playCardRoomResponse(code, token, uxTraceId);
+        const envelope = exactCausalEnvelope(liveRoom, createdEnvelope);
+        const targetedActor = attackTargetedActor(me, target, [], players);
+        let attackState: CausalRoomState & { discard: Card[] };
+        if (targetedActor) {
+          const targeted = addLogWithId(log, `${me.name}'s Attack-targeted abilities open for ${target.name}.`);
+          const pending = attackTargetedPending(declaration, targetedActor, targeted.log, targeted.eventId);
+          attackState = { phase: "response", pending, discard, log: targeted.log, causalEnvelope: envelope };
+        } else {
+          const prevention = addPassiveAttackPreventionNotice(log, me, target, attackPhysicalCard(declaration), declaration.causal, declaration.rootEventId, envelope);
+          if (prevention) {
+            attackState = { phase: phaseAfterAttack(me), pending: null, discard, log: prevention.log, causalEnvelope: parseCausalEnvelope(liveRoom.causal_envelope_json) };
+          } else {
+            const presentation = addLogWithId(log, `${me.name} plays Attack on ${target.name}. Action passes from ${me.name} to ${target.name} for Dodge response.`);
+            const pending = withPresentationBarrier(attackResponseDecision(declaration, target), presentation.log, attackPresentation.eventId);
+            attackState = { phase: "response", pending, discard, log: presentation.log, causalEnvelope: envelope };
+          }
         }
-        const prevention = addPassiveAttackPreventionNotice(log, me, target, attackPhysicalCard(declaration), declaration.causal, declaration.rootEventId, exactCausalEnvelope(liveRoom, createdEnvelope));
-        if (prevention) {
-          log = prevention.log;
-          await db.batch([
-            db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id),
-            turnHistoryAttackWrite(liveRoom, me),
-            db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, discard_json = ?, log_json = ? WHERE id = ?").bind(phaseAfterAttack(me), JSON.stringify(discard), JSON.stringify(log), room.id),
-          ]);
-          await maybeOpenHandLossTrigger(room.id, me.id, handBeforeAction);
-          return playCardRoomResponse(code, token, uxTraceId);
+        if (!await commitSingleTargetAttack(liveRoom, me, hand, attackState, botContext)) {
+          return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         }
-        const presentation = addLogWithId(log, `${me.name} plays Attack on ${target.name}. Action passes from ${me.name} to ${target.name} for Dodge response.`);
-        const responsePending = withPresentationBarrier(attackResponseDecision(declaration, target), presentation.log, attackPresentation.eventId);
-        await db.batch([db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id), turnHistoryAttackWrite(liveRoom, me), causalRoomStateWrite(room.id, { phase: "response", pending: responsePending, discard, log: presentation.log, causalEnvelope: exactCausalEnvelope(liveRoom, createdEnvelope) })]);
       } else {
         return json({ error: "That card is not playable yet." }, 400);
       }
     } else {
-      if (!liveRoom.phase?.startsWith("play")) return json({ error: "Only the active player can finish the Play Phase." }, 409);
-      if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+      if (!liveRoom.phase?.startsWith("play") || liveRoom.pending_json !== null || liveRoom.turn_epoch !== room.turn_epoch) return json({ error: "Only the active player can finish the Play Phase." }, 409);
       const skillState = parse<KingSkillState>(liveRoom.skill_state_json, {});
       const attackUsed = attackWasUsed(skillState, me.id);
       const discardOptions = getTriggeredEffects({
@@ -11805,6 +14680,7 @@ export async function POST(request: Request) {
         attackUsed,
       });
       const needsDiscard = hand.length > Math.max(0, me.hp ?? 0);
+      let committed: boolean;
       if (needsDiscard && discardOptions.length > 0) {
         const presentation = addLogWithId(log, `${me.name} may use Composure to skip the Discard Phase.`);
         const pending: TriggerPending = {
@@ -11815,20 +14691,23 @@ export async function POST(request: Request) {
           deadline: nextResponseDeadline(me),
           continuation: { kind: "discard_phase_event", playerId: me.id, attackUsed },
         };
-        await db.prepare("UPDATE rooms SET phase = 'response', pending_json = ?, log_json = ? WHERE id = ?").bind(serializePending(withPresentationBarrier(pending, presentation.log, presentation.eventId)), JSON.stringify(presentation.log), room.id).run();
-        return json({ room: await roomState(code, token) });
-      }
-      if (hand.length > Math.max(0, me.hp ?? 0)) {
-        await db.prepare("UPDATE rooms SET phase = 'discard', log_json = ? WHERE id = ?").bind(JSON.stringify(addLog(log, `${me.name} finishes Play and enters Discard. Keep at most ${me.hp ?? 0} cards.`)), room.id).run();
+        committed = await commitTurnBoundary(liveRoom, me, {
+          phase: "response", pending: withPresentationBarrier(pending, presentation.log, presentation.eventId), log: presentation.log,
+        }, botContext);
+      } else if (needsDiscard) {
+        committed = await commitTurnBoundary(liveRoom, me, { phase: "discard", pending: null,
+          log: addLog(log, `${me.name} finishes Play and enters Discard. Keep at most ${me.hp ?? 0} cards.`),
+        }, botContext);
       } else {
-        await db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL, log_json = ? WHERE id = ?").bind(JSON.stringify(addLog(log, `${me.name} finishes Play; the turn-end event begins.`)), room.id).run();
-        await beginTurnEnd(room.id, me);
-        await maybeOpenHandLossTrigger(room.id, me.id, handBeforeAction);
-        const immediateRoom = await roomState(code, token); return json({ room: immediateRoom });
+        committed = await commitTurnBoundary(liveRoom, me, { phase: "resolving", pending: null,
+          log: addLog(log, `${me.name} finishes Play; the turn-end event begins.`), continuation: turnEndContinuation(me),
+        }, botContext);
       }
+      if (!committed) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+      return json({ room: await roomState(code, token) });
     }
     await maybeOpenHandLossTrigger(room.id, me.id, handBeforeAction);
-    if (action === "play_card") return playCardRoomResponse(code, token, uxTraceId);
+    if (action === "play_card") return playCardRoomResponse(code, token, uxTraceId, botContext);
     return json({ room: await roomState(code, token), ...(drawnCards.length ? { drawnCards } : {}) });
   }
 
@@ -11838,13 +14717,201 @@ export async function POST(request: Request) {
     let hand = parse<Card[]>(me.hand_json, []); const handBeforeDiscard = [...hand]; const required = Math.max(0, hand.length - (me.hp ?? 0)); const requested = Array.isArray(body.cardIds) ? [...new Set(body.cardIds.map(String))] : [];
     if (requested.length !== required) return json({ error: `Choose exactly ${required} card${required === 1 ? "" : "s"} to discard.` }, 400);
     const selectedCards = requested.map((id) => hand.find((card) => card.id === id)).filter((card): card is Card => Boolean(card)); if (selectedCards.length !== required) return json({ error: "One of those cards is no longer in your hand." }, 409);
+    if (liveRoom.pending_json !== null || liveRoom.turn_epoch !== room.turn_epoch) return json({ error: "The turn changed before that action completed." }, 409);
+    const selectedIds = new Set(requested);
+    hand = hand.filter((item) => !selectedIds.has(item.id));
+    const discard = [...parse<Card[]>(liveRoom.discard_json, []), ...selectedCards];
+    const discardEvent = addDiscardEventWithId(parse<string[]>(liveRoom.log_json, []), me, selectedCards, { mode: "self", source: { kind: "phase", label: "Discard phase" }, activationOwnerId: me.id });
+    const log = addLog(addLog(discardEvent.log, `${me.name} discards ${selectedCards.length} selected card${selectedCards.length === 1 ? "" : "s"}.`),
+      `${me.name} completes Discard; the turn-end event begins.`);
+    const handoff = discardEvent.eventId ? { eventId: discardEvent.eventId, actorId: me.id, cardCount: selectedCards.length, deadline: Date.now() + PUBLIC_DISCARD_HANDOFF_MS } : undefined;
+    const committed = await commitTurnBoundary(liveRoom, me, { phase: "resolving", pending: null, log,
+      continuation: turnEndContinuation(me, handoff),
+      payment: { hand, discard, ...(hand.length ? {} : { lostHand: handBeforeDiscard }) },
+    }, botContext);
+    if (!committed) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+    return json({ room: await roomState(code, token) });
+/*
     if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
     const selectedIds = new Set(requested); hand = hand.filter((card) => !selectedIds.has(card.id)); const discard = [...parse<Card[]>(liveRoom.discard_json, []), ...selectedCards]; const discardEvent = addDiscardEventWithId(parse<string[]>(liveRoom.log_json, []), me, selectedCards, { mode: "self", source: { kind: "phase", label: "Discard phase" }, activationOwnerId: me.id }); let log = addLog(discardEvent.log, `${me.name} discards ${selectedCards.length} selected card${selectedCards.length === 1 ? "" : "s"}.`);
     log = addLog(log, `${me.name} completes Discard; the turn-end event begins.`); await db.batch([db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), me.id), db.prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL, discard_json = ?, log_json = ? WHERE id = ?").bind(JSON.stringify(discard), JSON.stringify(log), room.id)]); await beginTurnEnd(room.id, me, discardEvent.eventId ? { eventId: discardEvent.eventId, actorId: me.id, cardCount: selectedCards.length, deadline: Date.now() + PUBLIC_DISCARD_HANDOFF_MS } : undefined);
     await maybeOpenHandLossTrigger(room.id, me.id, handBeforeDiscard);
     const immediateRoom = await roomState(code, token);
     return json({ room: immediateRoom });
+*/
   }
 
   return json({ error: "Unknown action." }, 400);
+}
+
+async function botRuntimeObserverView(code: string, token: string) {
+  if (!/^[A-Z0-9]{1,5}$/.test(code) || !token) return json({ error: "An authenticated Test Mode controller is required." }, 403);
+  const room = await env.DB.prepare("SELECT * FROM rooms WHERE code = ?").bind(code).first<RoomRow>();
+  if (!room) return json({ error: "Room not found." }, 404);
+  const players = (await env.DB.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [];
+  const tokenHash = await hash(token);
+  const controller = players.find((player) => player.id === room.host_player_id && player.controller_type === "test"
+    && player.is_test_player === 1 && player.seat < 0 && player.token_hash === tokenHash);
+  if (!controller || !room.test_room || !allBotTestRoom(room, players)) return json({ error: "Observer access is limited to the authenticated all-Bot Test Mode controller." }, 403);
+  const snapshot = await botControllerSnapshot(code, false);
+  if (!snapshot) return json({ error: "The Test Mode room is not available to the Bot runtime." }, 409);
+  const progressNamespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+  if (!progressNamespace) return json({ error: "The Bot runtime observer is unavailable." }, 503);
+  const progress = await createBotProgressRecovery(progressNamespace).status({ roomId: room.id, roomCode: room.code });
+  const projection = await roomState(code, token);
+  if (!projection) return json({ error: "The Test Mode room could not be projected." }, 409);
+  const botSeats = players.filter((player) => player.seat >= 0
+    && player.controller_type === "bot" && player.is_test_player === 0);
+  const currentBotId = authoritativeBotActor(snapshot.eligibleBotIds) ?? "";
+  const currentRevision = snapshot.actionRevision ?? "";
+  const work = await env.DB.prepare(`SELECT
+      SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending_count,
+      SUM(CASE WHEN status = 'claimed' THEN 1 ELSE 0 END) AS claimed_count,
+      SUM(CASE WHEN bot_id = ? AND action_revision = ? THEN 1 ELSE 0 END) AS current_action_count,
+      MAX(CASE WHEN bot_id = ? AND action_revision = ? THEN status END) AS current_action_status,
+      MIN(CASE WHEN status = 'pending' AND bot_id = ? AND action_revision = ? THEN available_at END) AS next_due_at,
+      MAX(CASE WHEN status = 'claimed' AND bot_id = ? AND action_revision = ? THEN lease_until END) AS lease_until,
+      MAX(CASE WHEN bot_id = ? AND action_revision = ? THEN attempts END) AS attempts
+    FROM bot_work WHERE room_id = ? AND status IN ('pending', 'claimed')`)
+    .bind(currentBotId, currentRevision, currentBotId, currentRevision, currentBotId, currentRevision,
+      currentBotId, currentRevision, currentBotId, currentRevision, room.id)
+    .first<{ pending_count: number | null; claimed_count: number | null; current_action_count: number | null;
+      current_action_status: string | null; next_due_at: number | null; lease_until: number | null; attempts: number | null }>();
+  return json({
+    roomId: room.id,
+    status: projection.status,
+    phase: projection.phase,
+    allBotMode: true,
+    humanEligible: false,
+    currentActionKind: projection.currentAction?.kind ?? null,
+    revisionCorrelation: await hash(snapshot.actionRevision),
+    publicEpoch: Number.isSafeInteger(projection.publicPresentationTurn?.epoch) ? projection.publicPresentationTurn.epoch : null,
+    seatCount: botSeats.length,
+    selectedHeroCount: botSeats.filter((player) => Boolean(player.hero)).length,
+    heroComplete: botSeats.length === 4 && botSeats.every((player) => Boolean(player.hero)),
+    eligibleBot: snapshot.eligibleBotIds.length > 0,
+    canonicalObligationKind: snapshot.invariantError ?? snapshot.canonicalObligationKind,
+    canonicalDueAt: snapshot.canonicalDueAt ?? null,
+    runtime: {
+      state: progress.state,
+      generation: progress.generation,
+      dueAt: progress.dueAt,
+      ticketId: progress.ticketId,
+      watchdogAt: progress.watchdogAt,
+      attempt: progress.attempt,
+      transportAttempts: progress.transportAttempts,
+      lastError: progress.lastError,
+      durable: progress.durable,
+    },
+    work: {
+      status: work?.current_action_status ?? null,
+      pendingCount: work?.pending_count ?? 0,
+      claimedCount: work?.claimed_count ?? 0,
+      matchesCurrentAction: (work?.current_action_count ?? 0) > 0,
+      nextDueAt: work?.next_due_at ?? null,
+      leaseUntil: work?.lease_until ?? null,
+      attempts: work?.attempts ?? 0,
+    },
+  });
+}
+
+async function authenticatedBotRoomIdentity(request: Request, routeContext?: unknown): Promise<BotRoomIdentity | null> {
+  const namespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+  const localLegacyHarness = (env as unknown as { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES === "1";
+  if (request.method !== "POST" && request.method !== "GET") return null;
+  const url = new URL(request.url);
+  if (request.method === "GET" && url.searchParams.get("botRuntimeObserver") === "1") return null;
+  let body: Record<string, unknown> = {};
+  if (request.method === "POST") {
+    const parsed: unknown = await request.clone().json().catch(() => null);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
+  }
+  const code = request.method === "GET" ? (url.searchParams.get("code") ?? "").trim().toUpperCase()
+    : String(body.code ?? "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5);
+  if (!/^[A-Z0-9]{1,5}$/.test(code)) return null;
+  const action = String(body.action ?? "");
+  if (request.method === "POST" && !GAMEPLAY_ACTION_SET.has(action) && action !== "start" && action !== "choose_hero") return null;
+  const authStartedAt = Date.now();
+  if (isBotActionPrincipal(routeContext) && isTrustedNestedBotCanonicalAction(routeContext, { roomCode: code, action })) {
+    const context = getBotExecutionContext(routeContext)!;
+    incrementBotRuntimeCounter(context.runtimeCounters, "botIdentityCacheHits");
+    emitBotDiagnostic(routeContext.diagnostics, { event: "bot_runtime_timing", roomCode: code,
+      decisionId: context.correlation.decisionId, stage: "hero_auth_cache", elapsedMs: 0, readCount: 0,
+      cacheHit: true, actorSeat: undefined });
+    return { roomId: context.roomId, roomCode: context.roomCode };
+  }
+  let identityReads = 0;
+  try {
+    const roomSql = "SELECT id, code, status FROM rooms WHERE code = ?";
+    const authSql = isBotActionPrincipal(routeContext)
+      ? "SELECT id FROM players WHERE room_id = (SELECT id FROM rooms WHERE code = ?) AND id = ? AND controller_type = 'bot' AND is_test_player = 0"
+      : "SELECT id FROM players WHERE room_id = (SELECT id FROM rooms WHERE code = ?) AND token_hash = ? LIMIT 1";
+    const botCountSql = "SELECT COUNT(*) AS count FROM players WHERE room_id = (SELECT id FROM rooms WHERE code = ?) AND controller_type = 'bot' AND is_test_player = 0";
+    let tokenOrBotId: string;
+    if (isBotActionPrincipal(routeContext)) tokenOrBotId = routeContext.botId;
+    else {
+      const token = request.method === "GET" ? url.searchParams.get("token") ?? "" : String(body.token ?? "");
+      if (!token) return null;
+      tokenOrBotId = await hash(token);
+    }
+    recordBotD1BatchAccess([roomSql, authSql, botCountSql]);
+    const [roomRead, authRead, botRead] = await env.DB.batch([
+      env.DB.prepare(roomSql).bind(code),
+      env.DB.prepare(authSql).bind(code, tokenOrBotId),
+      env.DB.prepare(botCountSql).bind(code),
+    ]);
+    const room = (roomRead?.results?.[0] ?? null) as { id: string; code: string; status: string } | null;
+    identityReads = 3;
+    if (!room || room.status !== "heroes" && room.status !== "playing" && !(request.method === "POST" && action === "start" && room.status === "lobby")) return null;
+    if (isBotActionPrincipal(routeContext) && routeContext.roomId !== room.id) return null;
+    const authenticated = Boolean(authRead?.results?.[0]);
+    if (!authenticated) return null;
+    const bots = botRead?.results?.[0] as { count: number } | undefined;
+    if ((bots?.count ?? 0) < 1) return null;
+    if (!namespace) {
+      if (!localLegacyHarness) throw new BotMutationPrepareError();
+      return null;
+    }
+    if (isBotActionPrincipal(routeContext)) {
+      const context = getBotExecutionContext(routeContext);
+      if (context) {
+        incrementBotRuntimeCounter(context.runtimeCounters, "botIdentityReads", identityReads);
+        if (room.status === "heroes" && action === "bot_step" || room.status === "heroes" && action === "choose_hero") {
+          emitBotDiagnostic(routeContext.diagnostics, { event: "bot_runtime_timing", roomCode: code,
+            decisionId: context.correlation.decisionId, stage: action === "choose_hero" ? "hero_auth_nested" : "hero_auth",
+            elapsedMs: Date.now() - authStartedAt,
+            readCount: identityReads, cacheHit: false });
+        }
+      }
+    }
+    return { roomId: room.id, roomCode: room.code };
+  } catch (error) {
+    if (error instanceof BotMutationPrepareError) throw error;
+    if (!localLegacyHarness) throw new BotMutationPrepareError();
+    return null;
+  }
+}
+
+export async function GET(request: Request) {
+  try {
+    const identity = await authenticatedBotRoomIdentity(request);
+    const namespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+    const recovery = namespace ? createBotProgressRecovery(namespace) : null;
+    return await withBotMutationGuard(identity, recovery, () => getRoomCore(request));
+  } catch (error) {
+    if (error instanceof BotMutationPrepareError) return json({ error: "Bot progression could not be durably prepared. Retry the request." }, 503);
+    throw error;
+  }
+}
+
+export async function POST(request: Request, routeContext?: unknown) {
+  try {
+    const identity = await authenticatedBotRoomIdentity(request, routeContext);
+    const namespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+    const recovery = namespace ? createBotProgressRecovery(namespace) : null;
+    return await withBotMutationGuard(identity, recovery, () => postRoomCore(request, routeContext));
+  } catch (error) {
+    if (error instanceof BotMutationPrepareError) return json({ error: "Bot progression could not be durably prepared. Retry the action." }, 503);
+    throw error;
+  }
 }
