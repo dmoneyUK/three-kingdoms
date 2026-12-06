@@ -567,15 +567,15 @@ async function assertDurableSuccessor(room, label) {
       + quote(room.roomId) + " AND status IN ('pending','claimed')") }));
 }
 
-test("H1a the mixed Bot offer pool preserves prior safe Heroes and adds Xu Zhu and Lv Meng", () => {
+test("B3 the mixed Bot offer pool preserves prior safe Heroes and adds Zhou Yu", () => {
   const routeSource = readFileSync(new URL("../../app/api/rooms/route.ts", import.meta.url), "utf8");
   const pool = routeSource.match(/const BOT_DEMO_SAFE_GENERAL_IDS = new Set\(\[([\s\S]*?)\]\);/);
   assert.ok(pool, "the server-owned mixed Bot safe offer pool remains explicit");
   const actual = [...pool[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
   const expected = ["xiahou-dun", "guo-jia", "guan-yu", "zhang-fei", "zhao-yun", "ma-chao", "gan-ning",
-    "huang-gai", "sun-shangxiang", "hua-tuo", "lü-bu", "huaxiong", "gongsun-zan", "pan-feng", "huang-yueying", "lu-xun", "xu-chu", "lü-meng"];
+    "huang-gai", "sun-shangxiang", "hua-tuo", "lü-bu", "huaxiong", "gongsun-zan", "pan-feng", "huang-yueying", "lu-xun", "xu-chu", "lü-meng", "zhou-yu"];
   assert.equal(actual.length, new Set(actual).size, "the safe pool contains no duplicate offers");
-  assert.deepEqual([...actual].sort(), [...expected].sort(), "all 16 prior safe Heroes remain and only the two H1a additions join them");
+  assert.deepEqual([...actual].sort(), [...expected].sort(), "all prior safe Heroes remain and only the B3 proof adds Zhou Yu");
   assert.match(routeSource, /botDemoSafeGenerals\.slice\(botDemoGeneralCursor, botDemoGeneralCursor \+ count\)/,
     "Bot offers are allocated from disjoint slices of the safe pool");
   assert.match(routeSource, /botDemoGeneralCursor \+= count;/, "each reserved offer advances the shared allocation cursor");
@@ -1737,4 +1737,132 @@ test("B2 LM01 genuine Queue does not offer Composure after a real Attack and dis
   await assertControllerCannotReadCards(room, playerCards(room.roomId, actorId, "hand_json"), "post-Attack retained hand");
   await replayCapturedTicketWithoutMutation(room, steps.at(-1).ticket, "Attack-use discard handoff", canonicalRuntimeSnapshot(room));
   await assertDurableSuccessor(room, "Attack-use discard");
+});
+
+test("B3 ZY01 genuine Queue invokes Heroic once and draws exactly three normal cards", { timeout: 20_000 }, async () => {
+  await pauseQueue();
+  const draws = [card("Dodge", "b3-yingzi-draw-1"), card("Peach", "b3-yingzi-draw-2"), card("Dodge", "b3-yingzi-draw-3")];
+  const room = await createRuntimeFixture({
+    players: [
+      { name: "Lord", role: "Lord", hero: "cao-cao", hand: [] },
+      { name: "Zhou Yu Loyalist", role: "Loyalist", hero: "zhou-yu", hand: [] },
+      { name: "Rebel", role: "Rebel", hero: "gongsun-zan", alive: false, hp: 0, maxHp: 4, hand: [] },
+      { name: "Renegade", role: "Renegade", hero: "xiahou-dun", alive: false, hp: 0, maxHp: 4, hand: [] },
+    ],
+    deck: draws,
+    turnSeat: 1,
+    phase: "draw",
+    runtimeTest: { testDeliveryBudget: 12 },
+  });
+  const zhouYuId = room.botIds[1];
+  const opening = await capturedTicket(room);
+  await runCapturedTicket(room, opening);
+  assert.equal(pendingState(room)?.kind, "trigger", "the canonical Draw Phase opens Heroic for its genuine Bot owner");
+  assert.equal(pendingState(room)?.event, "draw_phase");
+  assert.equal(pendingState(room)?.actorId, zhouYuId);
+
+  const triggerTicket = await capturedTicket(room, opening.generation);
+  await runCapturedTicket(room, triggerTicket);
+  await driveCapturedUntil(room, () => botRuntimeRoomState(room).phase === "play"
+    && draws.every(({ id }) => playerCards(room.roomId, zhouYuId, "hand_json").some((held) => held.id === id)),
+  "Heroic resolves through the normal three-card Draw Phase", 8, triggerTicket.generation);
+
+  assert.equal(roomCards(room.roomId, "deck_json").length, 0, "Heroic consumes exactly three normal deck cards");
+  assert.equal(botRuntimeLog(room).filter((entry) => entry.includes("resolves an optional reaction with Heroic")).length, 1,
+    "the optional trigger is recorded once");
+  for (const physical of draws) assert.equal(countPhysicalCard(room.roomId, physical.id), 1, `${physical.id} remains in one physical zone`);
+  await assertControllerCannotReadCards(room, draws, "Heroic private draw");
+  await replayCapturedTicketWithoutMutation(room, triggerTicket, "Heroic trigger", canonicalRuntimeSnapshot(room));
+  await assertDurableSuccessor(room, "Heroic Draw Phase");
+});
+
+test("B3 ZY01 a non-Zhou Yu Bot draws the ordinary two cards without inventing Heroic", { timeout: 15_000 }, async () => {
+  await pauseQueue();
+  const draws = [card("Dodge", "b3-no-yingzi-draw-1"), card("Peach", "b3-no-yingzi-draw-2")];
+  const room = await createRuntimeFixture({
+    players: [
+      { name: "Lord", role: "Lord", hero: "cao-cao", hand: [] },
+      { name: "Loyalist", role: "Loyalist", hero: "simayi", hand: [] },
+      { name: "Rebel", role: "Rebel", hero: "gongsun-zan", alive: false, hp: 0, maxHp: 4, hand: [] },
+      { name: "Renegade", role: "Renegade", hero: "xiahou-dun", alive: false, hp: 0, maxHp: 4, hand: [] },
+    ],
+    deck: draws,
+    turnSeat: 1,
+    phase: "draw",
+    runtimeTest: { testDeliveryBudget: 8 },
+  });
+  const actorId = room.botIds[1];
+  const opening = await capturedTicket(room);
+  await runCapturedTicket(room, opening);
+  await driveCapturedUntil(room, () => botRuntimeRoomState(room).phase === "play",
+    "a hero without Heroic uses the standard Draw Phase continuation", 4, opening.generation);
+  assert.deepEqual(playerCards(room.roomId, actorId, "hand_json").map(({ id }) => id), draws.map(({ id }) => id));
+  assert.equal(roomCards(room.roomId, "deck_json").length, 0, "the ordinary Draw Phase consumes exactly two cards");
+  assert.equal(botRuntimeLog(room).some((entry) => entry.includes("Heroic")), false);
+  for (const physical of draws) assert.equal(countPhysicalCard(room.roomId, physical.id), 1, `${physical.id} remains conserved`);
+  await assertControllerCannotReadCards(room, draws, "ordinary Bot draw");
+});
+
+test("B3 ZY02 genuine Queue resolves Fanjian with opaque target choices, exact transfer, and resumed turn", { timeout: 30_000 }, async () => {
+  await pauseQueue();
+  for (const scenario of [
+    { label: "matching", sourceSuit: "♥", expectedHp: 4 },
+    { label: "mismatching", sourceSuit: "♠", expectedHp: 3 },
+  ]) {
+    const chosen = card("Dodge", `b3-fanjian-${scenario.label}-chosen`, scenario.sourceSuit);
+    const stillHidden = card("Peach", `b3-fanjian-${scenario.label}-remaining`, "♦");
+    const room = await createRuntimeFixture({
+      players: [
+        { name: "Eliminated Renegade", role: "Renegade", hero: "xiahou-dun", alive: false, hp: 0, maxHp: 4, hand: [] },
+        { name: "Zhou Yu Lord", role: "Lord", hero: "zhou-yu", hand: [chosen, stillHidden] },
+        { name: "Rebel target", role: "Rebel", hero: "gongsun-zan", hp: 4, maxHp: 4, hand: [] },
+        { name: "Eliminated Loyalist", role: "Loyalist", hero: "simayi", alive: false, hp: 0, maxHp: 4, hand: [] },
+      ],
+      turnSeat: 1,
+      phase: "play",
+      runtimeTest: { testDeliveryBudget: 16 },
+    });
+    const zhouYuId = room.botIds[1];
+    const targetId = room.botIds[2];
+    const opened = await driveCapturedUntil(room, () => {
+      const pending = pendingState(room);
+      return pending?.kind === "trigger" && pending.event === "hero_choice" && pending.actorId === targetId;
+    }, `Zhou Yu ${scenario.label} Fanjian reaches the canonical target actor`, 6, 0);
+    assert.ok(opened.length > 0, "the source Zhou Yu activates Fanjian through genuine Bot Queue work");
+    const sourceTicket = opened.at(-1).ticket;
+    const pending = pendingState(room);
+    assert.equal(pending.continuation?.kind, "hero_choice_event");
+    assert.equal(pending.continuation?.sourceId, zhouYuId);
+    assert.equal(pending.continuation?.targetId, targetId);
+    assert.equal(botRuntimeRoomState(room).phase, "response", "the target's canonical decision suspends the source Play Phase");
+
+    const beforeChoice = await state(room.code, room.token);
+    assert.equal(beforeChoice.status, 200, JSON.stringify(beforeChoice.data));
+    const beforeChoiceJson = JSON.stringify(beforeChoice.data);
+    assert.equal(beforeChoiceJson.includes(chosen.id), false, "the target sees no source card identity before choosing");
+    assert.equal(beforeChoiceJson.includes(stillHidden.id), false, "the remaining source card stays private");
+    const targetTicket = await capturedTicket(room, sourceTicket.generation);
+    const result = await runCapturedTicket(room, targetTicket);
+    assert.equal(result.result.kind, "committed_or_stale", JSON.stringify(result));
+
+    const resumed = () => {
+      const current = botRuntimeRoomState(room);
+      return current.status === "playing" && current.phase === "play" && current.turnSeat === 1
+        && current.skillState.fanjianUsed === true && pendingState(room) === null;
+    };
+    await driveCapturedUntil(room, resumed, `Fanjian ${scenario.label} choice resumes the original Zhou Yu turn`, 8, targetTicket.generation);
+    assert.equal(resumed(), true, "the original actor resumes its canonical turn after the target choice");
+    assert.equal(playerHp(room.roomId, targetId), scenario.expectedHp, `Fanjian ${scenario.label} suit has its canonical damage result`);
+    assert.ok(playerCards(room.roomId, targetId, "hand_json").some(({ id }) => id === chosen.id), "the selected hidden card transfers to its chooser");
+    assert.ok(playerCards(room.roomId, zhouYuId, "hand_json").some(({ id }) => id === stillHidden.id), "only the selected card leaves Zhou Yu's hand");
+    assert.equal(playerCards(room.roomId, zhouYuId, "hand_json").some(({ id }) => id === chosen.id), false);
+    assert.equal(countPhysicalCard(room.roomId, chosen.id), 1);
+    assert.equal(countPhysicalCard(room.roomId, stillHidden.id), 1);
+    assert.equal(pendingState(room), null, "Fanjian did not open an unsupported or extra Negation response");
+    const afterChoice = await state(room.code, room.token);
+    assert.equal(afterChoice.status, 200, JSON.stringify(afterChoice.data));
+    assert.equal(JSON.stringify(afterChoice.data).includes(stillHidden.id), false, "the unchosen source card remains private after settlement");
+    await replayCapturedTicketWithoutMutation(room, targetTicket, `Fanjian ${scenario.label} target choice`, canonicalRuntimeSnapshot(room));
+    await assertDurableSuccessor(room, `Fanjian ${scenario.label} target choice`);
+  }
 });

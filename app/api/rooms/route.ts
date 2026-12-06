@@ -149,7 +149,7 @@ const LORD_GENERAL_IDS = new Set(["cao-cao", "liu-bei", "sun-quan"]);
 const BOT_DEMO_SAFE_GENERAL_IDS = new Set([
   "xiahou-dun", "guo-jia", "guan-yu", "zhang-fei", "zhao-yun", "ma-chao",
   "gan-ning", "huang-gai", "sun-shangxiang", "hua-tuo", "lü-bu", "huaxiong",
-  "gongsun-zan", "pan-feng", "huang-yueying", "lu-xun", "xu-chu", "lü-meng",
+  "gongsun-zan", "pan-feng", "huang-yueying", "lu-xun", "xu-chu", "lü-meng", "zhou-yu",
 ]);
 
 const json = (data: unknown, status = 200, extraHeaders: Record<string, string> = {}) => Response.json(data, { status, headers: { "Cache-Control": "no-store", ...extraHeaders } });

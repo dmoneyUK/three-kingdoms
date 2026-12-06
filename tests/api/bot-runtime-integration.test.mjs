@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { FOUR_BOT_SMOKE_HANDS_BY_SEAT, runFourBotHeadless } from "./four-bot-headless-integration.mjs";
 import { advanceBotProgressTracker, createBotProgressTracker } from "../bot-headless-observer.mjs";
-import { baseUrl, card, query, request, quote, sql, state } from "./harness.mjs";
+import { baseUrl, card, query, request, requestForViewer, quote, roomCardCount, seedPlayingGame, sql, state } from "./harness.mjs";
 
 const ACTIVE_RUNTIME_STATES = new Set(["scheduled", "issued", "running", "retry_scheduled"]);
 const roomsCreatedInTest = [];
+let queuePaused = false;
 
 afterEach(async () => {
   for (const room of roomsCreatedInTest.splice(0)) {
@@ -27,6 +28,7 @@ afterEach(async () => {
     }
     await runtimeControl("hold-room", room);
   }
+  await resumeQueue();
 });
 
 async function observer(code, token) {
@@ -105,6 +107,20 @@ async function runtimeControl(op, room = null, extra = {}) {
   const data = await response.json();
   assert.equal(response.status, 200, `${op}: ${JSON.stringify(data)}`);
   return data;
+}
+
+async function pauseQueue() {
+  if (queuePaused) return;
+  const result = await runtimeControl("pause-queue");
+  assert.equal(result.paused, true);
+  queuePaused = true;
+}
+
+async function resumeQueue() {
+  if (!queuePaused) return;
+  const result = await runtimeControl("resume-queue");
+  assert.equal(result.paused, false);
+  queuePaused = false;
 }
 
 async function waitForRuntime(room, predicate, label, timeoutMs = 9_000) {
@@ -477,6 +493,90 @@ test("C05 mixed normal room remains idle while its canonical Hero decision belon
   }
   assert.equal(runtime.state, "idle", JSON.stringify(runtime));
   assert.ok(!runtime.lastError, JSON.stringify(runtime));
+});
+
+test("B3 ZY02 a genuine Bot Fanjian waits for the real human target and resumes the same turn", { timeout: 30_000 }, async () => {
+  const hostDraws = [card("Attack", "b3-human-target-draw-1", "♣"), card("Dodge", "b3-human-target-draw-2", "♦")];
+  const sourceDraws = [card("Dodge", "b3-human-target-source-first", "♥"),
+    card("Dodge", "b3-human-target-source-second", "♠"), card("Dodge", "b3-human-target-source-third", "♦")];
+  const fixture = await seedPlayingGame({
+    players: [
+      { name: "Human Lord", role: "Lord", hero: "cao-cao", hp: 5, maxHp: 5 },
+      { name: "Zhou Yu Bot", role: "Rebel", hero: "zhou-yu" },
+      { name: "Eliminated Loyalist", role: "Loyalist", hero: "simayi", hp: 0, maxHp: 4, alive: false },
+      { name: "Eliminated Renegade", role: "Renegade", hero: "xiahou-dun", hp: 0, maxHp: 4, alive: false },
+    ],
+    turnSeat: 0,
+    phase: "draw",
+    deck: [...hostDraws, ...sourceDraws],
+  });
+  const room = { code: fixture.code, token: fixture.members[0].token };
+  const roomId = fixture.fixture.roomId;
+  const hostId = fixture.fixture.players[0].id;
+  const sourceId = fixture.fixture.players[1].id;
+  sql(`UPDATE players SET controller_type='bot',token_hash='bot:no-login:' || id WHERE room_id=${quote(roomId)} AND seat BETWEEN 1 AND 3`);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)} AND controller_type='human' AND seat=0`)), 1,
+    "the human target has a real authenticated player seat");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)} AND controller_type='bot' AND is_test_player=0 AND seat>0`)), 3,
+    "the three opposing seats are genuine Bot identities");
+
+  // This fixture setup finishes before any action or Bot work is created. From
+  // the first human draw onward, Worker, Queue and the ordinary game handler
+  // own every transition.
+  const humanTurn = await state(room.code, room.token);
+  assert.equal(humanTurn.data.currentAction?.actorId, hostId, JSON.stringify(humanTurn.data.currentAction));
+  assert.ok(humanTurn.data.currentAction?.legalActions?.includes("draw"), JSON.stringify(humanTurn.data.currentAction));
+  const drew = await requestForViewer("draw", { code: room.code, token: room.token }, hostId);
+  assert.equal(drew.status, 200, JSON.stringify(drew.data));
+  const ended = await requestForViewer("end_turn", { code: room.code, token: room.token }, hostId);
+  assert.equal(ended.status, 200, JSON.stringify(ended.data));
+
+  const responseDeadline = Date.now() + 12_000;
+  let targetView;
+  while (Date.now() < responseDeadline) {
+    targetView = await state(room.code, room.token);
+    assert.equal(targetView.status, 200, JSON.stringify(targetView.data));
+    if (targetView.data.currentAction?.kind === "trigger" && targetView.data.currentAction.actorId === hostId
+      && targetView.data.currentAction.triggerOptions?.some((option) => option.effectId === "zhou_yu_fanjian_choice")) break;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
+  assert.equal(targetView.data.currentAction?.actorId, hostId, "the actual human target owns the mandatory skill choice");
+  assert.equal(targetView.data.currentAction?.kind, "trigger");
+  const choiceOption = targetView.data.currentAction.triggerOptions.find((option) => option.effectId === "zhou_yu_fanjian_choice");
+  assert.equal(choiceOption.selection.type, "choice_and_target_cards");
+  assert.ok(choiceOption.selection.eligibleKeys.includes("hand:0"), "the human receives an opaque source-hand key, not a card id");
+  const hiddenSourceIds = sourceDraws.map(({ id }) => id);
+  for (const id of hiddenSourceIds) assert.equal(JSON.stringify(targetView.data).includes(id), false, `${id} stays hidden before reveal`);
+  const sourceWork = Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(roomId)} AND bot_id=${quote(sourceId)}
+    AND status='consumed'`));
+  assert.ok(sourceWork >= 1, "the source's turn was executed by durable Bot work");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(roomId)} AND bot_id=${quote(hostId)}`)), 0,
+    "a real human target is never represented by Bot work");
+  await waitForRuntime({ roomId, code: room.code }, (runtime) => runtime.state === "idle",
+    "the runtime yields while the canonical mandatory choice belongs to the human", 8_000);
+  await pauseQueue();
+
+  const submitted = await requestForViewer("trigger", { code: room.code, token: room.token,
+    providerId: "zhou_yu_fanjian_choice", choice: "♥", cardKeys: ["hand:0"] }, hostId);
+  assert.equal(submitted.status, 200, JSON.stringify(submitted.data));
+  const after = await state(room.code, room.token);
+  assert.equal(after.status, 200, JSON.stringify(after.data));
+  assert.equal(after.data.pending, null, "the canonical human choice settles without leaving a response window");
+  assert.equal(Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(roomId)}`)), 1,
+    "the original Zhou Yu actor's turn resumes after the target choice");
+  assert.equal(query(`SELECT phase FROM rooms WHERE id=${quote(roomId)}`), "play");
+  assert.equal(query(`SELECT json_extract(skill_state_json,'$.fanjianUsed') FROM rooms WHERE id=${quote(roomId)}`), "1");
+  assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(hostId)}`)), 5, "the matching suit causes no damage");
+  const revealed = after.data.timeline.find((event) => event.type === "card" && event.action === "reveal"
+    && hiddenSourceIds.includes(event.card?.id));
+  assert.ok(revealed, "the selected card is revealed only after the real human choice commits");
+  assert.equal(revealed.card.id, sourceDraws[0].id, "hand:0 transfers the first canonical draw without a client card id");
+  assert.ok(after.data.myHand.some((held) => held.id === sourceDraws[0].id), "the chosen physical card transfers to the human exactly once");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE id=${quote(sourceId)}
+    AND EXISTS (SELECT 1 FROM json_each(hand_json) WHERE json_extract(value,'$.id')=${quote(sourceDraws[0].id)})`)), 0,
+    "the selected card is no longer in the source's private hand");
+  assert.equal(roomCardCount(room.code, sourceDraws[0].id), 1,
+    "the revealed card remains in exactly one physical zone");
 });
 
 test("C08 legal Bot responders own a Negation window instead of leaving it to the deadline timer", { timeout: 10_000 }, async () => {
