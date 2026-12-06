@@ -141,14 +141,14 @@ test("normal smoke fails explicitly when it only reaches timed human responses",
   }), (error) => error.normalSmokeFailure?.code === "stable_human_untimed_handoff_deadline");
 });
 
-test("authenticated idle cleanup verifies finished/finished and restarts idle time when the revision advanced", async () => {
+test("authenticated idle cleanup verifies canonical closure after revision activity during its idle window", async () => {
   let clock = 10_000;
   const sleeps = [];
   const responses = [
     http(200, state("playing", "play", "rev-2")),
-    http(200, state("playing", "play", "rev-2")),
+    http(200, state("playing", "play", "rev-3")),
     http(200, {}),
-    http(200, state("finished", "finished", "rev-3")),
+    http(200, state("finished", "finished", "rev-4")),
   ];
   const result = await closeRoom(context({ idleSince: 1_000, lastActionRevision: "rev-1" }), {
     baseUrl,
@@ -161,22 +161,28 @@ test("authenticated idle cleanup verifies finished/finished and restarts idle ti
   assert.equal(result.closure, "closed");
   assert.equal(result.diagnostics.reason, "authenticated_idle_expiry_verified");
   assert.equal(result.diagnostics.idleReset, true);
+  assert.equal(result.diagnostics.revisionChangedDuringWait, true);
   assert.equal(result.diagnostics.attempts, 1);
   assert.deepEqual(sleeps, [5 * 60_000 + 10_000]);
 });
 
-test("revision activity during the idle window prevents premature canonical expiry", async () => {
+test("the canonical endpoint keeps an active room open when revision activity is too recent", async () => {
   let clock = 10_000;
   const calls = [];
-  const responses = [http(200, state("playing", "play", "rev-1")), http(200, state("playing", "play", "rev-2"))];
+  const responses = [
+    http(200, state("playing", "play", "rev-1")),
+    http(200, state("playing", "play", "rev-2")),
+    ...Array.from({ length: 3 }, () => [http(200, { room: state("playing", "play", "rev-2") }), http(200, state("playing", "play", "rev-2"))]).flat(),
+  ];
   await assert.rejects(closeRoom(context({ idleSince: 1_000 }), {
     baseUrl,
     now: () => clock,
-    sleep: async (ms) => { clock += ms; },
+    sleep: async (ms) => { calls.push(`sleep:${ms}`); clock += ms; },
     fetchImpl: async (_url, init) => { calls.push(init.method ?? "GET"); return responses.shift(); },
-  }), (error) => error.cleanupReason === "activity_during_idle_window"
+  }), (error) => error.cleanupReason === "canonical_expiry_not_finished"
     && error.cleanupDiagnostics.revisionChangedDuringWait === true);
-  assert.deepEqual(calls, ["GET", "GET"], "no expiry request is issued after observing newer game activity");
+  assert.deepEqual(calls, ["GET", "sleep:301000", "GET", "POST", "GET", "sleep:10000", "POST", "GET", "sleep:10000", "POST", "GET"],
+    "canonical expiry is attempted but an active room cannot pass readback");
 });
 
 test("HTTP failure, an unclosed CAS result, and a transport timeout remain bounded and diagnostic", async (t) => {

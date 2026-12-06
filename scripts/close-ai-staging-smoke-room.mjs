@@ -109,7 +109,7 @@ export async function closeRoom(context, {
   if (observed.status !== "playing" && observed.status !== "lobby") fail("unexpected_room_state");
   if (!observed.actionRevision) fail("initial_revision_unavailable");
 
-  const expectedRevision = observed.actionRevision;
+  let expectedRevision = observed.actionRevision;
   if (typeof context.lastActionRevision === "string" && context.lastActionRevision !== expectedRevision) {
     // The game advanced after the smoke's private checkpoint. Restart the
     // canonical idle window from this authenticated observation.
@@ -132,8 +132,12 @@ export async function closeRoom(context, {
   if (observed.status !== "playing" && observed.status !== "lobby") fail("unexpected_room_state");
   if (!observed.actionRevision) fail("pre_expiry_revision_unavailable");
   if (observed.actionRevision !== expectedRevision) {
+    // The canonical endpoint checks the authoritative last-activity timestamp
+    // and CAS state before closing. Let it decide whether a revision observed
+    // during our wait is already idle long enough; a still-active room remains
+    // open and fails the finished/finished readback below.
     revisionChangedDuringWait = true;
-    fail("activity_during_idle_window");
+    expectedRevision = observed.actionRevision;
   }
 
   for (let attempt = 0; attempt < maxExpiryAttempts; attempt += 1) {
