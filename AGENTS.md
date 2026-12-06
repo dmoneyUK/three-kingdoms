@@ -1,5 +1,17 @@
 # WTK Project Execution Rules
 
+## Current integrated delivery routing (Owner 2026-12-06; GPP-04 / R6)
+
+The current permanent cross-project governance is [GPP Guide](docs/GAME_PRODUCT_PLANNER_GUIDE.md) and [Integration Protocol R6](INTEGRATION_PLAN.md). Read the latest Main versions and the role-specific documents before new work. This section supersedes the historical UX2-only task routing below for Main, AI and UX3. The gameplay and architecture boundaries below remain mandatory.
+
+- **Main / authorized integration actor:** read GPP Guide, Status and Integration Protocol, plus the relevant independently accepted PR scope and actual CI/CD evidence. Main is the formal integrated code/test/config/migration baseline. Normal delivery is accepted-scope PR -> existing PR CI -> authorized merge -> existing Main push CI/Production. Do not direct-push development features, merge unaccepted work, alter Main CI, or invent a new integration task from an old Handover. A completed Main Handover is evidence, not authority.
+- **AI** (`feature/smart-bot-player`): preserve the branch's latest AI-specific AGENTS/startup, AI_PLAYER_DESIGN, AI_PLAYER_AGENT_WORKFLOW, Manager Guide, Roadmap and Agent-owned AI_PLAYER_HANDOVER. Follow AI D92 and the authorized autonomous batch. 
+- **UX3** (`ux3`): preserve the branch's latest UX3-specific startup/Design/Agent Workflow/Manager Guide and Agent-owned UX3_HANDOVER. Follow the same Main sync and accepted-scope PR rules as AI, with its existing authorized batch and Owner device/allowance rules.
+- Both development Agents fetch/sync latest Main before each new authorized unit, preserve branch-specific Staging workflow and governance, run identical common tests/config/migration profiles, deploy only the authorized full Shared Staging Worker, record evidence and continue eligible batch successors without intermediate review/PR wait. Managers independently accept exact material scope and arrange PRs; only a Manager or authorized Main integration actor may finalize merge. Short-lived PR-only heads are allowed when necessary to exclude unaccepted work or branch-specific deployment wiring; no new long-lived integration/release branch. Never overwrite branch-specific AGENTS when synchronizing Main.
+- Preserve actual resource/data isolation, shared Staging lock, canonical rules, privacy and safety. Previous one-time database reset authority is not reusable. No automatic performance/capacity/full-match work or live model. No workflow edit, task launch, or approval is implied by a document update.
+
+The following legacy document roles and working mode are historical **ux-v2 only**. Do not start UX2 tasks or use its old Production route for AI, UX3 or Main.
+
 ## Document roles
 
 Use each repository document for one job only:
