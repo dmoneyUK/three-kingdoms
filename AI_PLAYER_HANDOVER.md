@@ -1,24 +1,24 @@
 # AI Player — Current Handover
 
 Branch: `feature/smart-bot-player`
-Latest design read: AIP-D91
-Status: **PENDING_REVIEW — Main sync and isolated Production-parity Staging delivery verified.**
+Current authority: AIP-D92 / D91 B1–B18, AUTO-9.
+Status: **BLOCKED — execution environment access at B2 start-of-unit Main synchronization; not a Manager corrective-round or task-authorization gate.**
 
-## Delivered
+## Active checkpoint — B2 / H1a / PLAY-06B (Xu Zhu, Lv Meng)
 
-- AI source branch includes latest `origin/main` `78ac1be376bf2800bf7eb5ec1972fddacc954e96` as an ancestor. Main worktree and Main CI were not modified. AI branch remains the source of truth for its Bot behavior and Bot regressions.
-- Retained the AI branch's Bot and hero tests. `tests/api/bot-runtime-integration.test.mjs` and `tests/api/heroes-wu-shu.test.mjs` are registered in the API suite; the four-Bot headless helper is exercised by the runtime integration tests. No Bot tests were deleted.
-- Production-parity Staging uses the canonical Production migration chain and runtime configuration, with isolated Worker/D1/Queue/DO resource identities and data. The isolated D1 was rebuilt from the approved no-data-retention baseline; canonical migration ledger has 16 entries. Cloudflare's reserved `_cf_KV` table is excluded from reset checks.
-- Reported Hero-selection stall was **not reproduced** in the bounded ordinary game smoke. This is not proof the issue cannot recur, and no Bot policy/runtime fix is claimed. Three Bot heroes were selected and play advanced normally.
+- Next preauthorized unit is B2 (XU01, LM01); B1 evidence recovered below. Do not restart B1 or wait for routine intermediate approval. No B2 implementation or submission has started; initial 0/1, repairs 0/4 (no round opened).
+- Remote observed 2026-12-06 UTC: AI `d0139f3336568092a0e1973392805de903fd0cfa`, Main `ad9ef5466b34de515380b391577e637231b4776c`, merge base `8594b44117bc4f5eefb373b4982b89d8df5433f0`; [compare](https://github.com/dmoneyUK/three-kingdoms/compare/main...feature/smart-bot-player) AI ahead 1 / behind 9 before this evidence-only commit. Main-only changes in comparison are GPP/integration docs, AGENTS.md and Production deploy.yml. Preserve AI governance, Handover and isolated deployment wiring.
+- GitHub connector reads succeeded. Local `git ls-remote https://github.com/dmoneyUK/three-kingdoms.git refs/heads/main refs/heads/feature/smart-bot-player` failed (exit 128, Could not resolve host: github.com); no local repository available in this execution environment. Cannot inspect an existing worktree, perform the required safe local merge, install dependencies or run focused tests. No remote merge/tree workaround, material push, deployment or PR attempted.
+- Resume in a Git-enabled coding worktree: refresh both HEADs, inspect local changes, read complete latest startup documents, safely merge latest Main per D92/GPP-04/R6, verify ancestry and preservation of shared code/tests/migrations and destination-specific config, then implement B2 exactly as D91 specifies. Run genuine Worker/D1/DO/Queue focused XU01/LM01 positive/negative/replay/privacy tests, add only proven non-Lord pool IDs, push material and verify exact CI and authorized Staging closure. Continue B3 only after B2 gates. No additional Owner task assignment needed.
 
-## Exact-SHA evidence
+## Cumulative delivery evidence (not independent acceptance)
 
-- Source SHA: `ff5f1645acbf0c3bfdcefe356f3e289952a29541`.
-- GitHub Actions [run #47587084647](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47587084647): Lint/Build/Fast, API, Browser Smoke and isolated AI Staging deployment all **SUCCESS**; Production deploy **SKIPPED**.
-- Staging Worker `three-kingdoms-ai-staging`; deployed version `21819c1d-8840-46fb-b871-aa5c0746bdd4`; D1 `62616495-59ea-4a9c-b669-2d3267a83cab`; canonical migration count 16.
-- Ordinary authenticated 1-human + 3-Bot smoke completed in 55.4 seconds: all three Bot heroes selected, 4 Bot game actions, 11 revisions, one human action, handoff observed, private-view isolation passed, and game status advanced to `playing` / `response`. No failure or performance metrics recorded.
-- The test room closed as `finished`; closure was verified by the workflow. Production was not modified.
+| Unit | Source and focused evidence | Exact CI / Staging | Round / state |
+| --- | --- | --- | --- |
+| B1 / S1 D90 ST01–ST04 | `0f574054adcca39b280868873214ac5f16e0efc5`; prior Agent records pure policy 11/11, genuine local runtime 3/3, role API 6/6, targeted lint/diff/build PASS. [Original detailed Handover](https://github.com/dmoneyUK/three-kingdoms/blob/4b8a64379818499299876034556b6ec1e5adb54e/AI_PLAYER_HANDOVER.md). | [Run 47478804973](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47478804973): exact-source run success; Lint/Fast, API, Browser, Staging success, Production skipped. Deployment log confirms Worker version `56ea0090-acef-4614-b424-6efb14b0624b`, 81.6s, 15 revisions, epoch 1→2, private isolation true. Prior Agent reports closure HTTP 200/runtime idle/work 0/lease inactive/alarm cleared. No new cloud readback or smoke. | Round 1 initial 1/1, repairs 0/4 per original record; PENDING_REVIEW, not self-accepted. |
+| Subsequent integrated Main sync / parity | `ff5f1645acbf0c3bfdcefe356f3e289952a29541`; original [sync handover](https://github.com/dmoneyUK/three-kingdoms/blob/d0139f3336568092a0e1973392805de903fd0cfa/AI_PLAYER_HANDOVER.md). Retained B1 ST01 converted Attack, ST02 removal and Borrowed Sword genuine Queue tests: actual API log PASS. Retained Bot/hero runtime tests. | [Run 47587084647](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47587084647) exact SHA, all required jobs success, Production skipped. Actual deployment log confirms version `21819c1d-8840-46fb-b871-aa5c0746bdd4` and room closure finished; prior Agent reports 55.4s, 3 Bot heroes, 4 Bot actions, 11 revisions, privacy/handoff PASS; canonical ledger16. Prior isolated reset authority consumed, not reusable. | Historical sync/parity PENDING_REVIEW; preserve prior counters, no new round. |
+| Main INT-MERGE-03 (historical, not AI acceptance) | Main material `80d2aed579f57b498736d2d42d435dcc57dcb834`; [integration handover](https://github.com/dmoneyUK/three-kingdoms/blob/ad9ef5466b34de515380b391577e637231b4776c/INTEGRATION_HANDOVER.md). Existing integrated source already includes prior AI delivery; no duplicate PR. | [Run 47592367985](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47592367985) jobs all success; GPP records Production Worker version `6c570e00-909a-42d0-aecc-70b6a94c89df`, health/game/closure evidence. No fresh Production operation or health readback in this session. | Main historical integration complete; independent review/product acceptance separate. |
 
-## Review handoff
+## Limits
 
-AI Manager: independently review the delivered sync, Staging parity and bounded gameplay evidence. The Hero-selection stall remains unconfirmed because this run did not reproduce it. After review, GPP may update `INTEGRATION_HANDOVER.md` for Main-side follow-up. Do not treat this evidence as Owner product acceptance or a Production deployment approval.
+Hero-selection stall was not reproduced in prior ordinary smoke; root cause not established. No performance, full-match, device, live-model or new infrastructure work. The earlier B1 Handover's explicit stop is superseded by current D91/D92 sequential authority. The only current pause is the concrete execution environment blocker; no claim of new implementation, CI, Staging, acceptance, or full independent review. Full startup document review and local worktree inspection must be completed in the resumed coding environment.
