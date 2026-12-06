@@ -1249,13 +1249,16 @@ test("Q07 concurrent initialization commits one deal and the unfenced human path
   }
 });
 
-test("R21 timer-only handoff advances from its actual DO alarm and R27 observer reads do not mutate it", { timeout: 10_000 }, async () => {
+test("R21 timer-only handoff advances from its actual DO alarm and R27 observer reads do not mutate it", { timeout: 15_000 }, async () => {
   const room = await createSeededRuntimeRoom("R21-R27", {
-    runtimeTest: { timerHandoffMs: 3_000 }, discard: [card("Dodge", "r21-prior-discard", "♠")],
+    runtimeTest: { timerHandoffMs: 8_000 }, discard: [card("Dodge", "r21-prior-discard", "♠")],
   });
   const before = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json,'turnEpoch',turn_epoch) FROM rooms WHERE id=${quote(room.roomId)}`));
-  const scheduled = await waitForRuntime(room, (state) => state.state === "scheduled", "R21 timer checkpoint", 1_500);
-  assert.ok(scheduled.dueAt >= Date.now());
+  const canonicalDeadline = Number(query(`SELECT json_extract(pending_json,'$.deadline') FROM rooms WHERE id=${quote(room.roomId)}`));
+  const scheduled = await waitForRuntime(room,
+    (state) => state.state === "scheduled" && state.dueAt === canonicalDeadline,
+    "R21 canonical timer checkpoint", 1_500);
+  assert.ok(canonicalDeadline >= Date.now(), "the fixture's actual persisted handoff deadline is still in the future");
   const observed = [];
   for (let index = 0; index < 3; index += 1) {
     const view = await observer(room.code, room.token);
@@ -1266,7 +1269,7 @@ test("R21 timer-only handoff advances from its actual DO alarm and R27 observer 
   }
   assert.ok(Date.now() < scheduled.dueAt, "read-only samples complete before the actual timer alarm");
   assert.deepEqual(observed, [before, before, before], "observer reads alone leave canonical revision checkpoint unchanged");
-  const deadline = Date.now() + 4_000;
+  const deadline = scheduled.dueAt + 4_000;
   while (Date.now() < deadline && Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(room.roomId)}`)) <= before.turnEpoch) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }

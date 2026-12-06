@@ -1,25 +1,24 @@
-# Smart Bot Player — Current Handover
+# AI Player — Current Handover
 
 Branch: `feature/smart-bot-player`
+Latest design read: AIP-D91
+Status: **PENDING_REVIEW — Main sync and isolated Production-parity Staging delivery verified.**
 
-Latest design reviewed: **AIP-D91** (`751b2921611ab33a700dd2a03648091cab3b4021`).
+## Delivered
 
-Status: **PENDING_REVIEW** — D91 B1 / AIP-STRAT-01A, Roadmap S1 (D90 ST01–ST04).
+- AI source branch includes latest `origin/main` `78ac1be376bf2800bf7eb5ec1972fddacc954e96` as an ancestor. Main worktree and Main CI were not modified. AI branch remains the source of truth for its Bot behavior and Bot regressions.
+- Retained the AI branch's Bot and hero tests. `tests/api/bot-runtime-integration.test.mjs` and `tests/api/heroes-wu-shu.test.mjs` are registered in the API suite; the four-Bot headless helper is exercised by the runtime integration tests. No Bot tests were deleted.
+- Production-parity Staging uses the canonical Production migration chain and runtime configuration, with isolated Worker/D1/Queue/DO resource identities and data. The isolated D1 was rebuilt from the approved no-data-retention baseline; canonical migration ledger has 16 entries. Cloudflare's reserved `_cf_KV` table is excluded from reset checks.
+- Reported Hero-selection stall was **not reproduced** in the bounded ordinary game smoke. This is not proof the issue cannot recur, and no Bot policy/runtime fix is claimed. Three Bot heroes were selected and play advanced normally.
 
-| Unit | Source / focused evidence | Exact CI and Staging | AUTO-9 round | Review boundary |
-| --- | --- | --- | --- | --- |
-| B1 / S1 | `0f574054adcca39b280868873214ac5f16e0efc5`; pure policy 11/11, genuine local Worker/D1/DO/Queue ST01–ST02 3/3, existing role API regressions 6/6; targeted ESLint, `git diff --check`, default build passed. | [Actions #47478804973](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47478804973), exact SHA; Lint/Fast 1152/1152, API 579 pass / 2 skipped / 0 fail, Browser 2/2, isolated Staging success, Production `deploy` skipped. Worker version `56ea0090-acef-4614-b424-6efb14b0624b`, source SHA matched. One Hosted room `528d8d98-7783-41ec-b06b-7e7737d7f4ff`: 81.6s, 15 observed revisions, epoch 1→2, 5 successor revisions, private isolation true; closed HTTP 200, runtime idle, pending/claimed Work 0, Lease inactive, alarm cleared. No D1 migration applied/pending. | Round 1: initial 1/1; repairs 0/4. | Awaiting independent Manager review. H1/B2 was not started under the current explicit task boundary; no acceptance is claimed. |
+## Exact-SHA evidence
 
-## Implemented scope
+- Source SHA: `ff5f1645acbf0c3bfdcefe356f3e289952a29541`.
+- GitHub Actions [run #47587084647](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47587084647): Lint/Build/Fast, API, Browser Smoke and isolated AI Staging deployment all **SUCCESS**; Production deploy **SKIPPED**.
+- Staging Worker `three-kingdoms-ai-staging`; deployed version `21819c1d-8840-46fb-b871-aa5c0746bdd4`; D1 `62616495-59ea-4a9c-b669-2d3267a83cab`; canonical migration count 16.
+- Ordinary authenticated 1-human + 3-Bot smoke completed in 55.4 seconds: all three Bot heroes selected, 4 Bot game actions, 11 revisions, one human action, handoff observed, private-view isolation passed, and game status advanced to `playing` / `response`. No failure or performance metrics recorded.
+- The test room closed as `finished`; closure was verified by the workflow. Production was not modified.
 
-- Added public tactical priority only inside existing comparable hostile-target groups: vulnerable 1-HP targets for Attack/Duel, and equipped weapon threat for Dismantle/Steal. ROLE-01 remains first; equal scores retain pressure and stable tie ordering. Missing or malformed public facts neutralize the entire bucket.
-- Facts are typed and derived from already-loaded living players; there are no extra database reads or viewer DTO fields. Effective Attack kind covers converted Attack, Serpent Spear and Borrowed Sword victim choice. Canonical legal candidates/execution, forced responses, privacy, physical-card conservation and runtime fences remain unchanged.
-- Changed only `ai/role-target-policy.ts`, `ai/target-pressure.ts`, existing wiring in `app/api/rooms/route.ts`, focused regressions, and this Handover. No Roadmap, rules, UI, schema, scheduler, model, Hero pool, UX3 or performance changes.
-- Lu Xun remains the independently reviewed D90 engineering PASS (`cbd025c3543439a2b70d2c9028561412ce08ac9b`, Actions #47453613672); not reimplemented.
+## Review handoff
 
-## Evidence details and limits
-
-- Pure tests retain 120-seed seat/controller rotation and add vulnerability, multi-target, equal-score fallback, weapon-range, unknown-fact, ROLE-01 and hidden-identity invariance cases.
-- Genuine local Queue scenarios prove converted Attack chooses the 1-HP target despite higher pressure; Dismantle and Steal prefer public weapon threat; Borrowed Sword chooses a vulnerable legal victim while forced holder response remains canonical. They check target-card progression, physical conservation, privacy, pressure-marker behavior and replay.
-- Hosted evidence is the one normal bounded smoke for this material SHA; no second smoke, performance benchmark, full match or phone acceptance was run. Smoke artifact: `15914539267`.
-- Current explicit task boundary requires stopping at S1/PENDING_REVIEW and not starting H1. D91 otherwise orders B2/H1 after B1 is green; no H1 implementation is included here.
+AI Manager: independently review the delivered sync, Staging parity and bounded gameplay evidence. The Hero-selection stall remains unconfirmed because this run did not reproduce it. After review, GPP may update `INTEGRATION_HANDOVER.md` for Main-side follow-up. Do not treat this evidence as Owner product acceptance or a Production deployment approval.

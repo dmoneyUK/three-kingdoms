@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import {
   BOT_PROGRESS_PROFILES,
   BOT_SMOKE_DEADLINE_MS,
@@ -367,7 +369,294 @@ export async function runFourBotHeadless({ fullMatch = false,
   return result;
 }
 
-if (process.argv.includes("--run")) {
+const NORMAL_GAME_MODE = "normal-human-plus-three-bots";
+const NORMAL_GAME_SMOKE_MAX_MS = 180_000;
+const NORMAL_GAME_OBSERVE_INTERVAL_MS = 1_000;
+
+async function normalRoomState(code, token, deadlineAt) {
+  const query = new URLSearchParams({ code, ...(token ? { token } : {}) });
+  return jsonFetch(`${baseUrl}/api/rooms?${query.toString()}`, {}, deadlineAt);
+}
+
+async function normalRoomAudit(code, token, deadlineAt) {
+  const query = new URLSearchParams({ code, token, audit: "1" });
+  return jsonFetch(`${baseUrl}/api/rooms?${query.toString()}`, {}, deadlineAt);
+}
+
+function normalBotRoster(view) {
+  return Array.isArray(view?.players) ? view.players.filter((player) => player?.isBot === true) : [];
+}
+
+function privateProjectionIsolated(view, anonymousView, hostId) {
+  const bots = normalBotRoster(view);
+  const anonymousBots = normalBotRoster(anonymousView);
+  const safeBot = (player, viewerId) => player.id !== viewerId
+    && !Object.hasOwn(player, "hand") && !Object.hasOwn(player, "roleCards")
+    && Array.isArray(player.handCards) && player.handCards.length === 0
+    && (player.role === null || player.role === "Lord" || player.alive === false);
+  const anonymousHasNoPrivateProjection = anonymousView && Array.isArray(anonymousView.myHand)
+    && anonymousView.myHand.length === 0
+    && anonymousView.players?.every((player) => safeBot(player, null)
+      && (player.role === null || player.role === "Lord"));
+  return bots.length === 3 && bots.every((player) => safeBot(player, hostId))
+    && anonymousBots.length === 3 && anonymousBots.every((player) => safeBot(player, null))
+    && anonymousHasNoPrivateProjection;
+}
+
+function humanActionForSmoke(view, hostId) {
+  const current = view?.currentAction;
+  if (!current || !Array.isArray(current.legalActions) || current.actorId !== hostId) return null;
+  const legal = new Set(current.legalActions);
+  if (view.status === "heroes" || legal.has("choose_hero")) {
+    const heroId = view.myHeroOptions?.[0]?.id;
+    return heroId ? { action: "choose_hero", values: { heroId } } : { unsupported: true };
+  }
+  if (legal.has("draw")) return { action: "draw" };
+  if (legal.has("discard_cards")) {
+    const me = view.players?.find((player) => player.id === hostId);
+    const required = Math.max(0, (view.myHand?.length ?? 0) - Number(me?.hp ?? 0));
+    return { action: "discard_cards", values: { cardIds: (view.myHand ?? []).slice(0, required).map((card) => card.id) } };
+  }
+  if (legal.has("decline_trigger")) return { action: "decline_trigger" };
+  if (legal.has("skip_rescue")) {
+    const windowId = current.sharedWindow?.windowId;
+    return { action: "skip_rescue", values: windowId ? { windowId } : {} };
+  }
+  if (legal.has("decline_response")) {
+    const windowId = current.negationWindowId ?? current.sharedWindow?.windowId;
+    const values = windowId ? { windowId } : {};
+    if (current.negationWindowId) values.context = { actionRevision: view.actionRevision, meId: hostId,
+      phase: view.phase, pendingKind: "response", actorId: view.actionPlayerId ?? null, windowId };
+    return { action: "decline_response", values };
+  }
+  if (legal.has("respond")) {
+    const option = (current.options ?? []).find((candidate) => candidate?.selection?.eligibleCardIds?.length);
+    if (!option || option.selection?.type !== "cards") return { unsupported: true };
+    const cardIds = option.selection.eligibleCardIds.slice(0, option.selection.min);
+    if (cardIds.length !== option.selection.min) return { unsupported: true };
+    const values = { providerId: option.providerId, ...(cardIds.length === 1 ? { cardId: cardIds[0] } : { cardIds }) };
+    if (current.negationWindowId) values.context = { actionRevision: view.actionRevision, meId: hostId,
+      phase: view.phase, pendingKind: "response", actorId: view.actionPlayerId ?? null, windowId: current.negationWindowId };
+    return { action: "respond", values };
+  }
+  if (legal.has("choose_borrowed_sword_target")) {
+    const choice = current.borrowedSwordTargets?.find((candidate) => candidate.targetIds?.length);
+    return choice ? { action: "choose_borrowed_sword_target", values: { cardId: choice.cardId, targetId: choice.targetIds[0] } } : { unsupported: true };
+  }
+  if (legal.has("choose_target_card")) {
+    const key = current.targetCardSelection?.eligibleKeys?.[0];
+    if (key?.startsWith("hand:")) return { action: "choose_target_card", values: { targetCardZone: "hand", targetCardIndex: Number(key.slice(5)) } };
+    const target = view.players?.find((player) => player.id === current.targetCardSelection?.targetId);
+    if (target?.equipmentCards?.some((card) => card.id === key)) return { action: "choose_target_card", values: { targetCardZone: "equipment", targetCardId: key } };
+    if (target?.judgementCards?.some((card) => card.id === key)) return { action: "choose_target_card", values: { targetCardZone: "judgement", targetCardId: key } };
+    return { unsupported: true };
+  }
+  if (legal.has("choose_harvest")) {
+    const choice = view.pendingHarvest?.choices?.[0];
+    return choice ? { action: "choose_harvest", values: { cardId: choice.id ?? choice.cardId } } : { unsupported: true };
+  }
+  if (legal.has("end_turn")) return { action: "end_turn" };
+  return { unsupported: true };
+}
+
+function smokeFailure(code, view, elapsedMs, counts = {}) {
+  const failure = {
+    code,
+    status: typeof view?.status === "string" ? view.status : "UNKNOWN",
+    phase: typeof view?.phase === "string" ? view.phase : "UNKNOWN",
+    elapsedMs,
+    selectedBotHeroes: counts.selectedBotHeroes ?? 0,
+    botGameActions: counts.botGameActions ?? 0,
+    revisionCount: counts.revisionCount ?? 0,
+  };
+  const error = new Error(`Normal Bot game smoke failed: ${JSON.stringify(failure)}`);
+  error.normalSmokeFailure = failure;
+  return error;
+}
+
+/**
+ * Exercises the public normal room flow: one authenticated human seat, three
+ * real Bot seats, canonical Hero selection, Worker-driven gameplay and a real
+ * handoff back to the human. It never enables Test Mode or invokes a scheduler.
+ */
+export async function runNormalBotGameSmoke({ deadlineMs = NORMAL_GAME_SMOKE_MAX_MS,
+  onRoomCreated, onProgress, postRequest = post, getRequest = normalRoomState, auditRequest = normalRoomAudit } = {}) {
+  if (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0 || deadlineMs > NORMAL_GAME_SMOKE_MAX_MS) {
+    throw new RangeError(`Normal Staging game smoke cannot exceed ${NORMAL_GAME_SMOKE_MAX_MS}ms.`);
+  }
+  const startedAt = Date.now();
+  const deadlineAt = startedAt + deadlineMs;
+  let latest = null;
+  const revisions = new Set();
+  let selectedBotHeroes = 0;
+  let botGameActions = 0;
+  let humanActions = 0;
+  let hostId = null;
+  let botIds = new Set();
+  let heroSelectionCompleted = false;
+  let botTurnHandoff = false;
+  let privateIsolation = false;
+  let lastProgressKey = "";
+  const onProgressEvent = (view) => {
+    if (typeof view?.actionRevision === "string") revisions.add(view.actionRevision);
+    const next = {
+      status: view?.status ?? "UNKNOWN",
+      phase: view?.phase ?? "UNKNOWN",
+      selectedBotHeroes,
+      botGameActions,
+      humanActions,
+      revisionCount: revisions.size,
+      elapsedMs: Date.now() - startedAt,
+    };
+    const key = JSON.stringify(next);
+    if (key !== lastProgressKey) {
+      lastProgressKey = key;
+      if (typeof onProgress === "function") onProgress(next);
+    }
+  };
+  const counts = () => ({ selectedBotHeroes, botGameActions, revisionCount: revisions.size });
+  const assertResponse = (response, expected, operation) => {
+    if (response.status !== expected) throw smokeFailure(`${operation}_${safeError(response.status, response.data)}`, latest, Date.now() - startedAt, counts());
+    return response.data;
+  };
+
+  try {
+    const created = await postRequest("create", { name: "AI staging normal-game verifier" }, deadlineAt);
+    const room = assertResponse(created, 201, "create").room;
+    const code = room?.code;
+    const token = created.data?.token;
+    hostId = room?.meId;
+    if (!/^[A-Z0-9]{5}$/.test(String(code)) || typeof token !== "string" || !hostId || room?.isTestRoom === true) {
+      throw smokeFailure("normal_room_identity_invalid", room, Date.now() - startedAt, counts());
+    }
+    if (typeof onRoomCreated === "function") await onRoomCreated({ code, token, hostId });
+
+    for (let index = 0; index < 3; index += 1) {
+      assertResponse(await postRequest("add_bot", { code, token, requestId: crypto.randomUUID() }, deadlineAt), 201, "add_bot");
+    }
+    let viewResponse = await getRequest(code, token, deadlineAt);
+    latest = assertResponse(viewResponse, 200, "read_lobby");
+    const bots = normalBotRoster(latest);
+    const occupiedSeats = Array.isArray(latest.players) ? latest.players : [];
+    const humanSeats = occupiedSeats.filter((player) => player?.id === hostId && player?.isBot !== true && player?.isTestPlayer !== true);
+    if (latest.isTestRoom === true || occupiedSeats.length !== 4 || humanSeats.length !== 1
+      || bots.length !== 3 || bots.some((bot) => bot.isTestPlayer === true || !bot.id)) {
+      throw smokeFailure("normal_bot_roster_invalid", latest, Date.now() - startedAt, counts());
+    }
+    botIds = new Set(bots.map(({ id }) => id));
+    const started = await postRequest("start", { code, token }, deadlineAt);
+    assertResponse(started, 200, "start");
+
+    while (Date.now() < deadlineAt) {
+      viewResponse = await getRequest(code, token, deadlineAt);
+      latest = assertResponse(viewResponse, 200, "observe_hero_selection");
+      const roster = normalBotRoster(latest);
+      if (roster.length !== 3 || latest.isTestRoom === true) throw smokeFailure("normal_room_mode_changed", latest, Date.now() - startedAt, counts());
+      selectedBotHeroes = roster.filter((bot) => bot.generalReady === true).length;
+      onProgressEvent(latest);
+      if (latest.status === "playing") {
+        heroSelectionCompleted = selectedBotHeroes === 3 && roster.every((bot) => bot.generalReady === true);
+        break;
+      }
+      if (latest.status !== "heroes") throw smokeFailure("unexpected_status_during_hero_selection", latest, Date.now() - startedAt, counts());
+      const humanChoice = latest.isMyAction && Array.isArray(latest.myHeroOptions) && latest.myHeroOptions.length
+        ? { action: "choose_hero", values: { heroId: latest.myHeroOptions[0].id } }
+        : null;
+      if (humanChoice) {
+        const result = await postRequest(humanChoice.action, { code, token, ...humanChoice.values }, deadlineAt);
+        assertResponse(result, 200, "human_choose_hero");
+        humanActions += 1;
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(NORMAL_GAME_OBSERVE_INTERVAL_MS, Math.max(0, deadlineAt - Date.now()))));
+      }
+    }
+    if (!heroSelectionCompleted) throw smokeFailure("hero_selection_deadline", latest, Date.now() - startedAt, counts());
+
+    const anonymous = await getRequest(code, "", deadlineAt);
+    if (anonymous.status !== 200) throw smokeFailure("anonymous_projection_unavailable", latest, Date.now() - startedAt, counts());
+    privateIsolation = privateProjectionIsolated(latest, anonymous.data, hostId);
+    if (!privateIsolation) throw smokeFailure("private_projection_leak", latest, Date.now() - startedAt, counts());
+
+    while (Date.now() < deadlineAt) {
+      const audit = await auditRequest(code, token, deadlineAt);
+      if (audit.status !== 200 || !Array.isArray(audit.data?.audit)) {
+        throw smokeFailure("game_audit_unavailable", latest, Date.now() - startedAt, counts());
+      }
+      botGameActions = audit.data.audit.filter((entry) => botIds.has(entry.actor_id)
+        && !["start", "choose_hero"].includes(entry.action)).length;
+      if (latest.status === "finished") throw smokeFailure("game_ended_before_bot_handoff", latest, Date.now() - startedAt, counts());
+      if (botGameActions > 0 && latest.currentAction?.actorId === hostId && latest.status === "playing") {
+        botTurnHandoff = true;
+        break;
+      }
+      if (latest.currentAction?.actorId === hostId && latest.isMyAction) {
+        const action = humanActionForSmoke(latest, hostId);
+        if (!action || action.unsupported) throw smokeFailure("unsupported_human_progress_action", latest, Date.now() - startedAt, counts());
+        const result = await postRequest(action.action, { code, token, ...(action.values ?? {}) }, deadlineAt);
+        if (result.status < 200 || result.status >= 300) throw smokeFailure(`human_${safeError(result.status, result.data)}`, latest, Date.now() - startedAt, counts());
+        humanActions += 1;
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(NORMAL_GAME_OBSERVE_INTERVAL_MS, Math.max(0, deadlineAt - Date.now()))));
+      }
+      viewResponse = await getRequest(code, token, deadlineAt);
+      latest = assertResponse(viewResponse, 200, "observe_gameplay");
+      onProgressEvent(latest);
+    }
+    if (!botTurnHandoff) throw smokeFailure("bot_game_handoff_deadline", latest, Date.now() - startedAt, counts());
+
+    const result = {
+      mode: NORMAL_GAME_MODE,
+      elapsedMs: Date.now() - startedAt,
+      status: latest.status,
+      phase: latest.phase,
+      humanSeatCount: 1,
+      botSeatCount: botIds.size,
+      selectedBotHeroes,
+      heroSelectionCompleted,
+      botGameActions,
+      botTurnHandoff,
+      privateIsolation,
+      revisionCount: revisions.size,
+      humanActions,
+    };
+    return result;
+  } catch (error) {
+    if (error?.normalSmokeFailure) throw error;
+    throw smokeFailure("normal_game_transport_or_protocol_error", latest, Date.now() - startedAt, counts());
+  }
+}
+
+async function writePrivateRoomContext(context) {
+  const path = process.env.STAGING_PRIVATE_ROOM_CONTEXT;
+  if (!path) throw new Error("Staging private cleanup context path is required.");
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, `${JSON.stringify(context)}\n`, { mode: 0o600 });
+}
+
+if (process.argv.includes("--normal-bot-game")) {
+  let privateContext = null;
+  runNormalBotGameSmoke({
+    onRoomCreated: async ({ code, token, hostId }) => {
+      privateContext = { code, token, hostId, createdAt: Date.now() };
+      await writePrivateRoomContext(privateContext);
+      console.log(JSON.stringify({ event: "normal_bot_room_created", roomCreated: true }));
+    },
+    onProgress: (progress) => console.log(JSON.stringify({ event: "normal_bot_game_progress", ...progress })),
+  })
+    .then(async (result) => {
+      if (privateContext) await writePrivateRoomContext({ ...privateContext, idleSince: Date.now() });
+      console.log(JSON.stringify(result));
+    })
+    .catch((error) => {
+      if (error?.normalSmokeFailure) {
+        console.error(JSON.stringify({ event: "normal_bot_game_failure", failure: error.normalSmokeFailure }));
+      }
+      console.error(error instanceof Error ? error.message.slice(0, 1_000) : "Normal Staging Bot game smoke failed.");
+      process.exitCode = 1;
+    });
+}
+
+if (process.argv.includes("--run") && !process.argv.includes("--normal-bot-game")) {
   const selection = selectBotHeadlessProfile(process.argv.slice(2));
   runFourBotHeadless({ ...selection,
     onRoomCreated: ({ roomId }) => console.log(JSON.stringify({ event: "test_room_created", roomId })),
