@@ -113,7 +113,7 @@ jobs:
       STAGING_DEPLOY_TAG: aip-staging-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
       STAGING_EVIDENCE_DIR: .wrangler/ai-staging
       STAGING_ARTIFACT_CANARY: aip-synthetic-token-${{ github.run_id }}-${{ github.run_attempt }}
-      STAGING_WRANGLER_CONFIG: dist/server/wrangler.ai-staging.json
+      STAGING_WRANGLER_CONFIG: dist/server/wrangler.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -127,8 +127,6 @@ jobs:
         run: npm run build
         env:
           CLOUDFLARE_ENV: ai-staging
-      - name: Prepare the flattened Staging Worker config
-        run: node scripts/prepare-ai-staging-config.mjs dist/server/wrangler.json "$STAGING_WRANGLER_CONFIG"
       - name: Verify generated Worker and D1 target
         run: node scripts/verify-ai-staging-config.mjs "$STAGING_WRANGLER_CONFIG"
       - name: Dry-run the Staging Worker deployment

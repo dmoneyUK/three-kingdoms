@@ -3,13 +3,13 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { AI_STAGING_TARGET, verifyAiStagingConfig } from "../scripts/verify-ai-staging-config.mjs";
-import { prepareAiStagingConfig } from "../scripts/prepare-ai-staging-config.mjs";
 import { classifyStagingMigrationLedger, createStagingResetSql } from "../scripts/rebuild-ai-staging-d1.mjs";
 
 const rootDirectory = fileURLToPath(new URL("../", import.meta.url));
 
 function validConfig() {
   return {
+    targetEnvironment: "ai-staging",
     name: AI_STAGING_TARGET.workerName,
     workers_dev: true,
     preview_urls: false,
@@ -38,44 +38,6 @@ function validConfig() {
 
 test("accepts the isolated Staging targets with Production runtime parity", () => {
   assert.deepEqual(verifyAiStagingConfig(validConfig()), {
-    workerName: AI_STAGING_TARGET.workerName,
-    databaseBinding: "DB",
-    databaseId: AI_STAGING_TARGET.databaseId,
-    canonicalMigrationDirectory: fileURLToPath(new URL("../drizzle/production", import.meta.url)),
-    productionDatabaseExcluded: true,
-    workersDev: true,
-    previewUrls: false,
-    productionRuntimeVarsMatch: true,
-    productionObservabilityMatch: true,
-    botProgressQueueName: AI_STAGING_TARGET.queueName,
-    botProgressQueueSettingsMatch: true,
-    botProgressDurableObjectBound: true,
-    cleanupCronEnabled: false,
-  });
-});
-
-test("flattens the audited Staging overlay onto the built Worker without production bindings", async () => {
-  const source = JSON.parse(await readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
-  const outputPath = `${rootDirectory}/dist/server/wrangler.ai-staging.json`;
-  const built = {
-    name: source.name,
-    main: "index.js",
-    assets: { directory: "../client" },
-    d1_databases: [{ binding: "DB", database_name: source.d1_databases[0].database_name,
-      database_id: source.d1_databases[0].database_id, migrations_dir: "../../drizzle" }],
-  };
-  const config = prepareAiStagingConfig(built, source, outputPath, rootDirectory);
-  assert.equal(config.name, AI_STAGING_TARGET.workerName);
-  assert.equal(config.workers_dev, true);
-  assert.equal(config.preview_urls, false);
-  assert.equal(config.main, built.main);
-  assert.equal(config.assets.directory, built.assets.directory);
-  assert.equal(config.d1_databases[0].database_id, AI_STAGING_TARGET.databaseId);
-  assert.equal(config.d1_databases[0].migrations_dir, "../../drizzle/production");
-  assert.equal(config.queues.producers[0].queue, AI_STAGING_TARGET.queueName);
-  assert.equal(config.migrations[0].tag, "aip-bot-progress-v1");
-  assert.equal(JSON.stringify(config).includes(AI_STAGING_TARGET.productionDatabaseId), false);
-  assert.deepEqual(verifyAiStagingConfig(config, { configPath: outputPath, rootDir: rootDirectory }), {
     workerName: AI_STAGING_TARGET.workerName,
     databaseBinding: "DB",
     databaseId: AI_STAGING_TARGET.databaseId,
@@ -122,14 +84,20 @@ test("AI Staging mirrors Production migrations, runtime vars, observability, Que
 });
 
 test("rejects a default build artifact or Production D1 binding", () => {
+  assert.throws(() => verifyAiStagingConfig({ ...validConfig(), targetEnvironment: "production" }), /not targeted/);
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), name: "three-kingdoms" }), /Worker name/);
-  const built = { name: "three-kingdoms", d1_databases: [{ database_id: AI_STAGING_TARGET.databaseId }] };
-  assert.throws(() => prepareAiStagingConfig(built, {}, `${rootDirectory}/dist/server/wrangler.ai-staging.json`, rootDirectory), /not the expected Production Worker artifact/);
   const config = validConfig();
   config.d1_databases[0].database_id = AI_STAGING_TARGET.productionDatabaseId;
   assert.throws(() => verifyAiStagingConfig(config), /expected Staging/);
   const embedded = { ...validConfig(), metadata: AI_STAGING_TARGET.productionDatabaseId };
   assert.throws(() => verifyAiStagingConfig(embedded), /contains the production/);
+});
+
+test("resolves the generated Staging migration path relative to its Worker config", () => {
+  const config = { ...validConfig(), d1_databases: [{ ...validConfig().d1_databases[0], migrations_dir: "../../drizzle/production" }] };
+  const configPath = `${rootDirectory}/dist/server/wrangler.json`;
+  assert.equal(verifyAiStagingConfig(config, { configPath, rootDir: rootDirectory }).canonicalMigrationDirectory,
+    fileURLToPath(new URL("../drizzle/production", import.meta.url)));
 });
 
 test("rejects runtime, migration or observability drift from Production", () => {

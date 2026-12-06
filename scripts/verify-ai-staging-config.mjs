@@ -24,6 +24,9 @@ function queueRetryCount(consumer) {
 }
 
 export function verifyAiStagingConfig(config, { configPath = resolve("wrangler.jsonc"), rootDir = process.cwd() } = {}) {
+  if (config?.targetEnvironment !== "ai-staging") {
+    throw new Error("generated config is not targeted at ai-staging");
+  }
   if (config?.name !== AI_STAGING_TARGET.workerName) {
     throw new Error("generated Worker name is not the Staging Worker");
   }
@@ -117,7 +120,7 @@ export function verifyAiStagingConfig(config, { configPath = resolve("wrangler.j
 }
 
 async function main() {
-  const configPath = resolve(process.argv[2] ?? "dist/server/wrangler.ai-staging.json");
+  const configPath = resolve(process.argv[2] ?? "dist/server/wrangler.json");
   let config;
   try {
     config = JSON.parse(await readFile(configPath, "utf8"));
