@@ -7,6 +7,7 @@ import { AI_STAGING_TARGET, verifyAiStagingConfig } from "./verify-ai-staging-co
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const sqliteObjectName = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const protectedD1Objects = new Set(["d1_migrations", "_cf_KV"]);
 
 function exactSequence(actual, expected) {
   return actual.length === expected.length && actual.every((value, index) => value === expected[index]);
@@ -52,7 +53,7 @@ function childFirstTables(objects) {
 
 export function createStagingResetSql(objects) {
   const supportedTypes = new Set(["table", "view", "trigger"]);
-  const resettable = objects.filter((object) => object.name !== "d1_migrations" && !object.name.startsWith("sqlite_"));
+  const resettable = objects.filter((object) => !protectedD1Objects.has(object.name) && !object.name.startsWith("sqlite_"));
   if (resettable.some((object) => !supportedTypes.has(object.type))) {
     throw new Error("Staging schema contains an unsupported SQLite object type; reset refused.");
   }
@@ -117,7 +118,7 @@ function runReset(configPath, wranglerPath) {
   }
 
   const objects = wranglerJson(wranglerPath, configPath,
-    "SELECT type, name, sql FROM sqlite_master WHERE type IN ('table','view','trigger') AND name NOT LIKE 'sqlite_%' AND name <> 'd1_migrations' ORDER BY type, name");
+    "SELECT type, name, sql FROM sqlite_master WHERE type IN ('table','view','trigger') AND name NOT LIKE 'sqlite_%' AND name NOT IN ('d1_migrations','_cf_KV') ORDER BY type, name");
   const sql = createStagingResetSql(objects);
   const scratch = mkdtempSync(resolve(tmpdir(), "wtk-ai-staging-reset-"));
   const sqlPath = resolve(scratch, "reset.sql");
@@ -132,7 +133,7 @@ function runReset(configPath, wranglerPath) {
 
   const remainingLedger = wranglerJson(wranglerPath, configPath, "SELECT name FROM d1_migrations ORDER BY id");
   const remainingObjects = wranglerJson(wranglerPath, configPath,
-    "SELECT name FROM sqlite_master WHERE type IN ('table','view','trigger') AND name NOT LIKE 'sqlite_%' AND name <> 'd1_migrations'");
+    "SELECT name FROM sqlite_master WHERE type IN ('table','view','trigger') AND name NOT LIKE 'sqlite_%' AND name NOT IN ('d1_migrations','_cf_KV')");
   if (remainingLedger.length !== 0 || remainingObjects.length !== 0) {
     throw new Error("AI Staging schema reset did not finish cleanly; migration apply was not started.");
   }

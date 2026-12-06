@@ -132,6 +132,7 @@ test("Staging schema reset drops dependent tables before parents and clears only
   const sql = createStagingResetSql([
     { type: "table", name: "rooms", sql: "CREATE TABLE rooms (id TEXT PRIMARY KEY)" },
     { type: "table", name: "players", sql: "CREATE TABLE players (id TEXT PRIMARY KEY)" },
+    { type: "table", name: "_cf_KV", sql: "CREATE TABLE _cf_KV (key TEXT PRIMARY KEY)" },
     { type: "table", name: "shared_response_window_submissions", sql: "CREATE TABLE child (room_id TEXT REFERENCES rooms(id), player_id TEXT REFERENCES players(id))" },
     { type: "trigger", name: "room_touch", sql: "CREATE TRIGGER room_touch" },
     { type: "table", name: "d1_migrations", sql: "CREATE TABLE d1_migrations (name TEXT)" },
@@ -141,5 +142,6 @@ test("Staging schema reset drops dependent tables before parents and clears only
   assert.ok(sql.indexOf("DROP TABLE IF EXISTS \"shared_response_window_submissions\"") < sql.indexOf("DROP TABLE IF EXISTS \"players\""));
   assert.match(sql, /DELETE FROM d1_migrations;\n$/);
   assert.doesNotMatch(sql, /DROP TABLE IF EXISTS "d1_migrations"/);
+  assert.doesNotMatch(sql, /DROP TABLE IF EXISTS "_cf_KV"/, "the Cloudflare-managed D1 key-value table is preserved");
   assert.throws(() => createStagingResetSql([{ type: "table", name: "unexpected-table;DROP", sql: "CREATE TABLE" }]), /unexpected SQLite object name/);
 });
