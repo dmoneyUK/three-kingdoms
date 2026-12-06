@@ -1,17 +1,19 @@
-# WTK 集成执行计划 R4 — Production first（2026-12-05 16:50 修订）
+# WTK 集成执行计划 R5 — 同步已验证 AI + Production clean baseline
 
 日期：2026-12-05 03:32 UTC。Owner 最新决定：目前没有正式用户，直接在 main 工作，立即安排代码合并，然后由 UX3 Manager 将 UX3 CI 的部署目标改为 Staging；**main 的 CI 保持原样**。本文件取代 R2/R3 的执行顺序及所有冲突的旧计划。历史方案通过 Git 历史保留，不再作为任务队列。
 
 **Owner 16:50 最新决定：** 指定代码直接合并、缺少的 Production 配置/资源直接补齐、原 CI 发布 Production；然后 AI/UX3 Manager 将分支及 Shared Staging 对齐已部署 main。Main 不承担跨环境历史兼容。详细逐步执行合同以 [INTEGRATION_HANDOVER.md](INTEGRATION_HANDOVER.md) 为准；保留在途工作和 Owner 额度。18:51 最新指令改用两个开发分支最新 HEAD，详见本轮 Handover。
 
-## 当前唯一 Integration Agent 任务：INT-MERGE-02（RELEASED）
+## 当前唯一 Integration Agent 任务：INT-MERGE-03（RELEASED）
+
+**Owner 2026-12-06 01:01 最新授权，优先于下方历史要求：** AI 已同步 Main，Staging 已重建并使用正式 drizzle/production（16 项），CI 47587084647 和普通真人+3 Bot smoke 通过。Main 只需 merge AI HEAD 8594b441（material ff5f1645），保留 Main 原 workflow、公共测试与完整代码。Owner 明确允许 Production 游戏 D1 无保留数据重置，采用现有 UUID 的一次性原位重建并应用同一正式链；不要求旧数据或迁移兼容。只按当前 [INTEGRATION_HANDOVER.md](INTEGRATION_HANDOVER.md) Step 1–5 执行，下方旧任务、source pin、旧房间清理或数据保留约束不再作为本轮执行合同；安全隔离、性能 HOLD、禁止自动全库 reset 不变。无需再等待 Manager 复核或 Staging。
 
 - 停止 INT-FND-02、额外 Release Contract、Foundation PR 推进及新发布平台建设。PR #3 的离线实现虽通过审核，但不符合新的 Owner 决定，**不要合并 PR #3**。不用继续维护 integration/foundation，不创建 integration 或任何新工作分支。
 - Integration Agent 使用独立干净 worktree 的本地 main，基于最新 origin/main 开始。允许在 main 完成代码合并、验证、交接及满足下述最小安全条件后正常 push。不要重置/清理其他 worktree、force-push 或覆盖未提交工作。
 - 保留 main 现有所有 .github/workflows 文件逐字节一致；不得引入 AI/UX3 专属工作流到 main（包括 ux3-ci.yml），不得改 main CI、加新 Release gate 或把现有 npm 命令偷偷改成跳过验证/部署。正常 main push 原有 CI 通过后会自动执行 Production D1 migration、build、deploy、smoke。这是实际发布，不是仅 push 代码。本轮按 Owner 明确授权合并最新两 HEAD，不以旧独立审核状态作为额外前置。
 - 不做性能优化、容量/性能测试或未经批准的完整对局测试。不另外设计用户在线切换，不新增付费资源或删除数据。
 
-## 1. 本轮输入：最新两个远程 HEAD
+## 1. 历史 INT-MERGE-02 输入（已完成，不重复执行）
 
 Owner 2026-12-05 18:51 UTC 明确授权合并两个开发分支最新代码，覆盖旧验收 pins 及等待 S1/R6 审核的合并限制。当前任务 INT-MERGE-02，以最新 INTEGRATION_HANDOVER.md 执行；上一轮 INT-MERGE-01 已部署，不重做。Agent 启动 fetch origin，记录一次实际两个 HEAD，已是 main ancestor 的输入直接跳过；否则正常 merge 并保留 ancestry。18:51 观察 AI 4b8a64379818499299876034556b6ec1e5adb54e（S1，5 个未合并提交），UX3 eb2b327d18abc0f3df626ca2f0d57c7f8184ae3f（已在 main）。旧 pin 及首次发布历史见 Git 历史。授权合并不等于独立功能验收；不改 main CI，不等待 Staging。维持旧 UX2 无 Production 发布。
 
