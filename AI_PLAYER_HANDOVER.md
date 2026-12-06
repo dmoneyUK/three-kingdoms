@@ -7,7 +7,7 @@ Status: **B4 / H2a / PLAY-06B (Zhen Ji) — IN_PROGRESS. B1–B3 remain delivere
 
 ## Main synchronization and safety
 
-- Fetched current `origin/main` SHA `ad9ef5466b34de515380b391577e637231b4776c`; current remote AI baseline before B3 was `7b22a44e414c42ae36bbb1c8c5c807b981845a98`. `git merge-base --is-ancestor origin/main HEAD` passed. Main was already an ancestor through merge `508ab3299cca1d845e1b0ecbf99db564448cb0e2`, so no redundant merge commit was needed. After delivery, `origin/feature/smart-bot-player` and HEAD both equal `aa8b48bd8dfad96abfbd3c0f623bbe17d177530d`; `origin/main` remains `ad9ef546…` and is an ancestor.
+- Before B4, fetched `origin/main` SHA `ad9ef5466b34de515380b391577e637231b4776c` and `origin/feature/smart-bot-player` SHA `23e942e92d803a347309f426e6a5f061cc3ae52c`. `git merge-base --is-ancestor origin/main HEAD` passed; no merge was needed. The latest Main code is retained as an AI-branch ancestor. B3 source SHA remains `aa8b48bd8dfad96abfbd3c0f623bbe17d177530d` (exact CI and Staging evidence below).
 - Retained Main's public tests and CI definitions, AI runtime/regressions, formal migration chain, AI-only design/workflow documents, and isolated AI Staging deployment configuration. No tests were deleted.
 - D93 Staging path remains read-only canonical-prefix check → ordinary formal incremental migrations → exact ledger check → isolated Worker deploy. The retired `--reset-if-legacy` command rejects before Cloudflare access. This task has not invoked it, changed schema, or touched Production.
 
@@ -23,9 +23,10 @@ Status: **B4 / H2a / PLAY-06B (Zhen Ji) — IN_PROGRESS. B1–B3 remain delivere
 
 ## Current unit — B4 / ZJ01–ZJ02
 
-- D91/D92/D93 and GPP-04/R6 reviewed. Before B4, fetched latest `origin/main` `ad9ef5466b34de515380b391577e637231b4776c` and `origin/feature/smart-bot-player`; current base `3aeb62f4aaf9a48a55006e38e429349bd09bb858`. Main remains an ancestor; no merge was necessary. Worktree is clean.
-- Scope: genuine incoming-Attack black-card Dodge conversion and canonical Luoshen black/black/red judgement sequence, including negative/decline controls, exact physical-card conservation, actor ownership, successor/resumption, privacy and replay safety. Add `zhen-ji` to the safe offer pool only after proof. No scheduler/policy/runtime redesign.
-- Initial material submission `0/1`; repairs `0/4`. First step: inspect official Hero reference and canonical skill/trigger providers, then add deterministic failing runtime cases in the existing Bot card-scenarios tests.
+- B4 source changes: retain canonical Empress Dowager providers and one-card-per-response handling; treat only the canonical Zhen Ji self-owned turn-start Luoshen judgement as a helpful Bot choice, preserving fail-closed role handling for other judgement skills; add `zhen-ji` to the bounded offer pool after runtime proof. No scheduler, Queue, schema, Migration, or deploy workflow changes.
+- Deterministic real Queue coverage in `tests/api/bot-card-scenarios.test.mjs`: exact black non-Dodge response and original-turn resumption; red-only decline/damage; ordinary physical Dodge; Lü Bu's two-Dodge response consumes only one black card; Luoshen black-black-red, finite reveal order, one ordinary draw, role safety, privacy, replay and durable successor. Pool expectations in scheduler/benchmark tests remain aligned; no public tests removed.
+- Focused validation: B4 scenarios **6/6 PASS** on a serialized local Worker/D1 run; `npm run build`, targeted ESLint, Node syntax checks, and `git diff --check` PASS. A separate local safe-pool scheduler probe returned `409 BOT execution lease expired before canonical mutation` during lobby Hero-selection setup; it did not reach its assertions and no out-of-scope runtime/test-harness change was made. Exact Actions will determine the required full-suite gate.
+- Initial material submission `1/1`; repairs `0/4`. Next: commit/push this bounded B4 source and Handover update, inspect every exact-SHA GitHub Actions job, then perform the single authorized Shared Staging smoke and verify room closure. Staging/Production evidence for B4 is still pending; Production and the retired D1 reset path remain forbidden.
 
 ## Prior engineering gates
 
