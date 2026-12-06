@@ -1,5 +1,11 @@
 # WTK Project Execution Rules
 
+## UX3 mode (ux3 branch only)
+
+When acting as UX3 Manager/Planner or UX3 Coding Agent on `ux3`, read `docs/UX3_MANAGER_GUIDE.md` (Manager role), `docs/UX3_DESIGN.md`, `docs/UX3_AGENT_WORKFLOW.md`, `docs/UX3_DEBUGGING_SKILL.md` and Agent-owned `UX3_HANDOVER.md`. The current UX3 Design is sole live task scope/order; historical UX2 routing below is not a UX3 task queue. Preserve shared gameplay/privacy/engineering safety below and UX2 accepted behavior, including cancelled visible graph exclusions. Do not execute AI strategy/scheduler/Hero tasks or import AI Agent instructions.
+
+**Before each new UX3 unit fetch and non-destructively synchronize latest released Main into ux3** at a safe boundary, retaining compatible unmerged UX work, common gameplay/Bot runtime/tests/runner/config/formal migrations, UX3-owned live governance and Handover, this UX3-only AGENTS section and branch-only Shared Staging workflow. Inherit latest Main's shared AGENTS content below; preserve this branch-only section, not stale shared rules. No direct AI branch merge or force/reset. Execute the predesigned finite UX3 batch in order, validate exact source CI and applicable guarded Shared Staging, update Handover and automatically advance without intermediate Manager review wait. Manager may independently review completed units concurrently and prepare accepted-scope PRs to Main. Only explicitly promotion-accepted immutable changes with all applicable device/shared gates may merge via PR after current Main PR CI; exclude unaccepted successors, branch-only workflow/governance and secrets. Manager coordinates authorized merge with GPP/Main integration actor; Agent never self-accepts or merges/direct-pushes Main. Main Production automation is a consequence of accepted PR merge, not UX3 direct cloud authority. Owner controls Agent allowance and real iPhone acceptance. Preserve all ordinary UX regression coverage, actual shared Staging lock/window and no performance/full-match without separate authority. See current UX3 role guides for exact rules. No new long-lived branch; short-lived accepted PR-only head allowed only under scoped promotion procedure.
+
 ## Document roles
 
 Use each repository document for one job only:
