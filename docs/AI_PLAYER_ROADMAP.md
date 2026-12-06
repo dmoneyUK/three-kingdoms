@@ -1,6 +1,6 @@
 # WTK AI Player — Durable product roadmap and progression ledger
 
-Branch: feature/smart-bot-player. Roadmap revision R6, 2026-12-06. Manager-owned; Owner controls product direction and material scope.
+Branch: feature/smart-bot-player. Roadmap revision R7, 2026-12-06. Manager-owned; Owner controls product direction and material scope.
 
 **Authority:** this is the durable sequencing and progress authority for AI Player, not an executable task queue, task design, or permission grant. Owner direction and safety/architecture gates prevail. Only docs/AI_PLAYER_DESIGN.md releases concrete executable units. AI_PLAYER_HANDOVER.md is Agent-owned factual evidence. Mandatory startup and review procedures are in docs/AI_PLAYER_PLANNER_REVIEWER_GUIDE.md and docs/AI_PLAYER_AGENT_WORKFLOW.md. The roadmap survives sessions, task completion and design compaction; never delete it as stale task content. Original D89 plan is preserved at [immutable 75fe7679](https://github.com/dmoneyUK/three-kingdoms/blob/75fe7679a522f868aabf0fae4d368a3af0b0f17b/docs/AI_PLAYER_DESIGN.md).
 
@@ -69,7 +69,7 @@ Status vocabulary: PLANNED (not executable), ACTIVE (linked authorized unit), EN
 | H9 | APPROVED — D91 B18 | Machine-checked actual capability/targeted terminal proof; final engineering review before G1. Full match/device/Owner separate. |
 | S4 | CONDITIONALLY APPROVED / GATED — D91 B19–B20 | Detailed mock-only contracts; G1 PLAY-07 Owner/Track G/device prerequisites and D71 remain. No live model. |
 
-Current executable authority: D91 B1–B18 with D92/D93 and D94 overlay in Design. Main synced (ad9ef54 ancestor, ahead16/behind0 at review). B4 blocked at exact-room recovery; D94 same-round repair and bounded Owner acceptance checkpoint, B5 held. Latest observed shared Worker is UX3 `67414cb2-ac2c-4975-867b-0a8dfc56b224`, not B4; exact version must be verified before device test. No promotion or Owner acceptance yet. Remaining order and G1 unchanged.
+Current executable authority: D91 B1–B18 with D92/D93 and D94/D95 overlays in Design. Main synced (ad9ef54 ancestor, ahead16/behind0 at review). B4 blocked at exact-room recovery; D94 same-round repair and bounded Owner acceptance checkpoint, B5 held. D95 adds Owner iPhone P0 shared-runtime mandatory target_card stall; local regression/repair authorized despite unresolved D94 closure, no material deployment until safety clearance. Latest observed shared Worker is UX3 `67414cb2-ac2c-4975-867b-0a8dfc56b224`, not B4; exact version must be verified before device test. No promotion or Owner acceptance yet. Remaining order and G1 unchanged.
 
 ## 5. Decision and deviation log
 
@@ -87,3 +87,5 @@ Current executable authority: D91 B1–B18 with D92/D93 and D94 overlay in Desig
 Maintain concise ledger entries, not transcripts. Keep accepted evidence by immutable commit/CI links; archive old milestone details if necessary without removing unresolved work or future checkpoints.
 
 - 2026-12-06 13:07 UTC — D94 independent source/diff and actual CI review: B1 D93 corrective engineering PASS, B2/B3 scoped functional evidence PASS, B4 implementation/runtime smoke PASS but exact room closure FAIL. Later UX3 CI independently verified source/version and its own closure, not B4. Recovery and phone acceptance gate in Design; no reset, no new material deployment until closure blocker resolved, no B5 auto-advance.
+
+- 2026-12-06 13:44 UTC — D95 Owner real-device failure on UX3 build `4e051679` (same common runtime as Main `ad9ef54`): Lü Bu Dismantle -> Guo Jia, Negation settled, mandatory target_card actor seat2 stalled through 72 successful polls and reconnect. Root cause not yet established. Block affected runtime promotion and B4 acceptance/B5; D94 original-room identity lookup returned zero candidates, no safety clearance. Local mixed regression and narrow evidence-driven fix authorized in current stability repair candidate.
