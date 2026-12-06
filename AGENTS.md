@@ -1,5 +1,9 @@
 # WTK Project Execution Rules
 
+## AI Player mode (AI branch only)
+
+When acting as AI Bot Manager/Planner or AI Player Coding Agent on `feature/smart-bot-player`, use AI-specific documents rather than historical UX2 branch/task selection below: read `docs/AI_PLAYER_ROADMAP.md`, `docs/AI_PLAYER_DESIGN.md`, `docs/AI_PLAYER_PLANNER_REVIEWER_GUIDE.md`, `docs/AI_PLAYER_AGENT_WORKFLOW.md` and Agent-owned `AI_PLAYER_HANDOVER.md`. Execute preauthorized integrated batch units sequentially on exact-SHA green and safe Shared Staging closure, no mandatory intermediate review pause. **Before each new unit fetch and non-destructively synchronize latest Main into AI**, preserving shared code/tests/migrations and destination-specific deployment configuration, AI-owned governance and Handover. **After independent Manager acceptance of exact source**, arrange scoped PR to Main; merge only accepted content after applicable Main PR CI and verify actual Main push CI/CD; never direct-push Main or self-accept. Main automatic Production CD is consequent to authorized accepted PR merge, not permission for direct AI production commands, data resets, extra resources or live models. Keep unaccepted successors out of PR and preserve one active unit at a time. See role workflows for source/PR/merge evidence, conflict handling and genuine gates. This AI-specific rule must survive Main sync; historical UX2 instructions remain unchanged for their own role. All common gameplay/privacy/repository safety rules below remain.
+
 ## Document roles
 
 Use each repository document for one job only:

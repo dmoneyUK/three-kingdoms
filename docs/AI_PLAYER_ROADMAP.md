@@ -1,10 +1,12 @@
 # WTK AI Player — Durable product roadmap and progression ledger
 
-Branch: feature/smart-bot-player. Roadmap revision R3, 2026-12-05. Manager-owned; Owner controls product direction and material scope.
+Branch: feature/smart-bot-player. Roadmap revision R4, 2026-12-06. Manager-owned; Owner controls product direction and material scope.
 
 **Authority:** this is the durable sequencing and progress authority for AI Player, not an executable task queue, task design, or permission grant. Owner direction and safety/architecture gates prevail. Only docs/AI_PLAYER_DESIGN.md releases concrete executable units. AI_PLAYER_HANDOVER.md is Agent-owned factual evidence. Mandatory startup and review procedures are in docs/AI_PLAYER_PLANNER_REVIEWER_GUIDE.md and docs/AI_PLAYER_AGENT_WORKFLOW.md. The roadmap survives sessions, task completion and design compaction; never delete it as stale task content. Original D89 plan is preserved at [immutable 75fe7679](https://github.com/dmoneyUK/three-kingdoms/blob/75fe7679a522f868aabf0fae4d368a3af0b0f17b/docs/AI_PLAYER_DESIGN.md).
 
 ## 1. Binding progression procedure
+
+- D92 Owner standing direction: before every new executable unit synchronize latest origin/main into AI non-destructively, preserving common integrated source/tests/migrations and destination deployment wiring; after independent scoped acceptance Manager arranges PR to main, verifies exact PR CI, merges accepted content only, checks actual Main CI/CD, and records accepted-source/PR/merge/release evidence. Agent continues eligible D91 units on internal green checkpoints, not per-unit acceptance stops. Details in permanent Manager/Agent workflow. Main auto-CD is the consequence of authorized merge; no direct AI production operations. No duplicate promotion of content already integrated.
 
 - Manager reads the latest roadmap, design, role workflow, AGENTS.md and Handover at every new session; refresh changed documents and actual remote state before every review/release. Roadmap priority is durable across model/session changes. No need for Owner to repeat the plan or paste a new instruction after each review.
 - On every completed delivery, independently verify exact material source, tests, CI/CD, actual staging/closure as applicable. Update the milestone ledger below with evidence and actual scope, keeping Owner acceptance distinct. Reconcile all 30 Heroes/46 printed skills and 32 card types/108 physical copies with evidence; pool inclusion is not full skill verification.
@@ -75,5 +77,7 @@ Current executable authority: D91 integrated batch B1–B18 in Design, starting 
 - 2026-12-05 — LX engineering PASS and actual CI/closure verified at cbd025c; S1 missing tactical rank identified from source and released in D90, H1 next after S1 review. No change to ordered sequence or broader authority.
 
 - 2026-12-05 03:47 — Owner rejects single-unit stop/release mode. D91 pre-authorizes detailed sequential integrated batch; Manager independent consolidated review, Agent advances on exact-SHA green. Corrected special Lord option/non-Lord safe-pool count based on actual beginStandardHeroSelection; no product order deviation. Retain external gates.
+
+- 2026-12-06 — Owner requires inbound Main sync before every new task and accepted-change PR/merge to Main. D92 updates standing workflows; no change to D91 order or actual milestone acceptance. Main already contains AI HEAD 8594b441 as observed at workflow update; Main 43ae8f6 ahead 5. Sync/parity delivery awaits independent review, no new PR now.
 
 Maintain concise ledger entries, not transcripts. Keep accepted evidence by immutable commit/CI links; archive old milestone details if necessary without removing unresolved work or future checkpoints.
