@@ -1,22 +1,32 @@
 # UX3 Coding Agent Handover
 
-**Batch:** `INT-UX-STAGING-01` (live D22.53 retains D22.51 S1→S2→S3; AUTO-08). S1/S2 are locally prepared; S3 exact-SHA CI and Shared Staging deployment are pending. No deployment has been attempted by this batch.
+**INT-UX-STAGING-01: S1/S2/S3 complete; PENDING_MANAGER_REVIEW.** Live Design D22.53 retains the D22.51 finite batch; current workflow is AUTO-08. Stop here. Owner iPhone acceptance and Manager review are separate and pending.
 
-## S1 — Main synchronization
+## Sync and source
 
-- UX3 pre-sync `UX_PRE=d4053eede9769e3cd4ae6d75569233838a31cc4b`; task-pinned Main `M=43ae8f6ca088048259224d93a37c54373e6f6073`; deployed Main material `P=80d2aed579f57b498736d2d42d435dcc57dcb834` ([CI 47592367985](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47592367985)). Current `origin/main=ad9ef5466b34de515380b391577e637231b4776c` is a docs-only descendant; changed paths are AGENTS, Integration Plan and GPP guide/status. Current `origin/ux3=5c9b57a15441e9fc0e5ff726fb6ce7e0bc0f27bd` adds docs-only UX3 governance/design commits. Both diffs were inspected; no new shared runtime material.
-- A real no-commit Main merge into UX_PRE is prepared. Latest UX3 Design, Workflow, Manager Guide, Bootstrap and Debugging Skill are preserved. AGENTS combines current Main's shared body with the latest UX3-only routing section. The workflow and factual Handover are UX3-owned. Current UX3 docs ancestry will be included before push; no force push.
-- Shared `app`, `game`, `worker`, `tests`, `scripts`, `drizzle`, package/lock, root config and migration paths are byte-identical to current Main. Inherited `.github/workflows/*` are unchanged; only branch-specific `.github/workflows/ux3-ci.yml` differs. Its Main deployment workflow blob is `0a51c47f3cac5c9d57a9ed804222fa4f0860f8da`.
-- The integrated Worker exports the existing `BotProgressAlarm` class and queue handler. `drizzle/production` contains the existing 16 migration files. R6 is already in Main and was not reimplemented.
+- Pre-sync UX3 `d4053eede9769e3cd4ae6d75569233838a31cc4b`; pinned Main `43ae8f6ca088048259224d93a37c54373e6f6073`; deployed Main material `80d2aed579f57b498736d2d42d435dcc57dcb834` ([Main CI 47592367985](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47592367985)). UX3 current docs head `5c9b57a15441e9fc0e5ff726fb6ce7e0bc0f27bd` is preserved as merge ancestry. Latest Main `ad9ef5466b34de515380b391577e637231b4776c` and AI head `f59d83cfb7363227d2530858b08edea4fcf1930b` were docs-only descendants at S3.
+- Material source `ce3be950fa72a89cd229148c99704e165c3d0d32`; ancestry includes Main sync `7d038128` and UX3-doc ancestry merge `d5adb4b1`. Common app/game/worker/tests/scripts/migrations/package/config match Main exactly; inherited Main workflows are unchanged. Only branch-specific delivery workflow is `.github/workflows/ux3-ci.yml`. R6 was already integrated and not reimplemented.
 
-## S2 — Shared Staging workflow
+## Workflow diagnosis
 
-- Only the UX3 workflow adds material code/configuration. It keeps the four full validation gates, adds canonical Staging config validation and the gated fifth Shared Staging job. No Main CI, game code, tests, dependency, AI branch or remote database was changed.
-- The deploy job uses the AI workflow's current shared lock key `cloudflare-deploy-refs/heads/feature/smart-bot-player` with cancellation disabled. It checks exact source, Main ancestry and workflow identity; validates the generated fixed target; reads the existing canonical D1 ledger and Worker version; deploys only the existing integrated Worker; performs health plus the existing bounded human+3-Bot smoke and normal room expiry; then reads back the same version/tag at 100% traffic.
-- Local checks passed: `npm ci` (36 existing audit findings reported); canonical Staging config/deployment tests 10/10; Staging build and canonical guard; both embedded exact-target guards; Wrangler dry-run with `BotProgressAlarm`, existing Queue and D1; workflow YAML parse, eight embedded Node syntax checks, and targeted `git diff --check`. No local Browser/device test, Cloudflare write, migration or database reset occurred.
+- Pushes `d5adb4b1` / [run 47626823630](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47626823630) and `27920179` / [run 47627304576](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47627304576) failed before jobs, each with zero check runs and no log; neither reached Cloudflare.
+- `actionlint v1.7.12` exposed the workflow-definition defect: an artifact `uses:` step also contained `run:`, followed by a stale duplicate D1 read, second deploy and reduced smoke. It was removed. The independent job-level `runner.temp` context was moved to the smoke/cleanup step envs. `actionlint`, YAML parse, exact deploy/read/smoke/cleanup shape checks and targeted `git diff --check` then passed. The duplicate path is gone; the full guarded deploy path remains.
 
-## S3 — exact CI and deployment
+## Exact-SHA CI and Shared Staging
 
-- Immediately before push, no queued or running Actions jobs were observed. The latest AI source movement after deployed material `ff5f1645acbf0c3bfdcefe356f3e289952a29541` is docs-only; its deployment workflow still uses the lock key above. Latest observed Staging baseline is Worker version `21819c1d-8840-46fb-b871-aa5c0746bdd4`, tag `aip-staging-47587084647-1-ff5f1645acbf0c3bfdcefe356f3e289952a29541`; the hosted job rechecks the actual version and canonical 16-entry ledger under the shared lock before publishing.
-- Exact-SHA push runs [47626823630](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47626823630) (`d5adb4b1`) and [47627304576](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47627304576) (`27920179`) both failed immediately with zero jobs/check-runs and no logs; no validation or Cloudflare step ran. `actionlint v1.7.12` on `27920179` identifies a deterministic definition error: the sanitized-artifact `uses:` step also has a `run:` key, followed by a stale duplicate remote migration read, second Worker deployment and reduced smoke. This exact structural error was also present at `d5adb4b1`; the first GitHub server-side error text is unavailable, so that attribution is high-confidence rather than server-log-confirmed. **Classification: ENVIRONMENT_FAILURE (invalid workflow definition).** The separate `runner.temp` job-level context was also invalid per GitHub's context table; commit `27920179` moved it into the smoke and cleanup step environments, but that alone did not restore jobs. Minimal correction: remove the obsolete duplicate tail and retain the earlier locked canonical read/deploy/ordinary-smoke/cleanup/final-readback sequence. No Worker publish or database operation has occurred.
-- **Current result:** the correction is prepared locally; exact-SHA CI and this batch's Worker version/smoke/cleanup do not yet exist. After deployment, record exact source/run/jobs/counts, Worker version/tag/traffic, health, bounded smoke and room closure. Stop at batch end for Manager review. Owner iPhone acceptance, Main integration/Production and independent Manager acceptance remain separate.
+[Run 47627594629](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47627594629), exact source `ce3be950fa72a89cd229148c99704e165c3d0d32`: **all five jobs passed**.
+
+| Job | Result |
+| --- | --- |
+| Lint / Build / Fast | Full-rule lint partitions and build passed; Fast 1269/1269 |
+| API | 581 total, 579 passed, 0 failed, 2 baseline skips; Bot Runtime 93/93 |
+| Browser Smoke | 17/17 |
+| Shared Staging config | 10/10; generated fixed target and canonical guard passed |
+| Deploy UX3 to Shared Staging | Passed, including preflight, deploy, smoke, cleanup and final readback |
+
+- Target `three-kingdoms-ai-staging`; tag `ux3-staging-47627594629-1-ce3be950fa72a89cd229148c99704e165c3d0d32`. Worker version `bcc21f5b-44e8-4c79-a43c-4d00391d27ab` was verified at 100% traffic after deploy and unchanged at 100% after cleanup. Final readback: 2026-12-06 08:40:02 UTC.
+- `/` and `/api/health` returned HTTP 200; health was `ok:true`, `worker:available`. Existing Stage D1 `62616495-59ea-4a9c-b669-2d3267a83cab` was read-only verified canonical with 16 migrations and no pending migration. No database reset, remote migration, Production deploy, or resource creation occurred.
+- Hosted smoke used the ordinary `normal-human-plus-three-bots` path: one human, three Bot seats, hero selection complete; two Bot actions, turn handoff and private-isolation checks passed. Smoke ended in `playing/response`; the created room closed through normal idle expiry. No full match was run.
+- The deploy job used the existing shared lock `cloudflare-deploy-refs/heads/feature/smart-bot-player`, with cancellation disabled. No competing Actions jobs were queued/running before S3. Main CI and AI source were not modified.
+
+**Pending:** Manager's independent review and Owner's iPhone acceptance. The recorded Worker version is verified as of the final readback above; another authorized shared-Stage deployment can change it later. No next task is started.
