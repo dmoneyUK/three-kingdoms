@@ -8,28 +8,34 @@ import {
 } from "../scripts/ai-staging-hosted-evidence.mjs";
 
 const sourceSha = "a".repeat(40);
+const roomCorrelation = "c".repeat(64);
 const deployment = { workerName: "three-kingdoms-ai-staging", versionId: "40decfb5-bdfc-4659-a3bb-f45e749a7073" };
 
 test("Hosted evidence records normal mixed-game progression without room credentials or private cards", () => {
   const capture = createHostedSmokeEvidenceCapture();
-  captureHostedSmokeRecord(capture, JSON.stringify({ event: "normal_bot_room_created", roomCreated: true, roomCode: "ABCDE", token: "secret" }));
+  captureHostedSmokeRecord(capture, JSON.stringify({ event: "normal_bot_room_created", roomCreated: true,
+    roomCorrelation, sourceSha, runId: "12345", versionId: deployment.versionId, roomCode: "ABCDE", token: "secret" }));
   captureHostedSmokeRecord(capture, JSON.stringify({
     mode: "normal-human-plus-three-bots", elapsedMs: 48_000, status: "playing", phase: "draw",
     humanSeatCount: 1, botSeatCount: 3, selectedBotHeroes: 3, heroSelectionCompleted: true,
-    botGameActions: 8, botTurnHandoff: true, privateIsolation: true, revisionCount: 19, humanActions: 2,
+    botGameActions: 8, botTurnHandoff: true, stableHumanDecision: true, privateIsolation: true, revisionCount: 19, humanActions: 2,
     myHand: [{ id: "hidden-card" }], role: "Rebel", token: "secret", roomCode: "ABCDE",
   }));
   captureHostedSmokeRecord(capture, JSON.stringify({ event: "normal_bot_room_closed", closed: true, token: "secret" }));
+  capture.runId = "12345";
 
   const evidence = createStagingHostedSmokeEvidence({ sourceSha, deployment, capture });
   assert.equal(evidence.sourceSha, sourceSha);
+  assert.equal(evidence.runId, "12345");
   assert.equal(evidence.workerName, deployment.workerName);
   assert.equal(evidence.versionId, deployment.versionId);
   assert.equal(evidence.roomCreated, true);
+  assert.equal(evidence.roomCorrelation, roomCorrelation);
   assert.equal(evidence.smoke.mode, "normal-human-plus-three-bots");
   assert.equal(evidence.smoke.selectedBotHeroes, 3);
   assert.equal(evidence.smoke.botGameActions, 8);
   assert.equal(evidence.smoke.botTurnHandoff, true);
+  assert.equal(evidence.smoke.stableHumanDecision, true);
   assert.equal(evidence.smoke.privateIsolation, true);
   assert.equal(evidence.closure, "closed");
   const serialized = JSON.stringify(evidence);
@@ -42,8 +48,15 @@ test("Hosted evidence records normal mixed-game progression without room credent
 });
 
 test("room cleanup can only be recorded as closed after its authenticated expiry verifies", () => {
-  assert.equal(recordStagingRoomClosure({ smoke: { status: "playing" } }, true).closure, "closed");
-  assert.equal(recordStagingRoomClosure({ smoke: { status: "playing" } }, false).closure, "unverified");
+  assert.equal(recordStagingRoomClosure({ smoke: { mode: "normal-human-plus-three-bots", status: "playing" }, roomCreated: true },
+    { closure: "closed", roomCorrelation, diagnostics: { reason: "authenticated_idle_expiry_verified", attempts: 1, httpStatuses: [200, 200] } }).closure, "closed");
+  assert.equal(recordStagingRoomClosure({ roomCreated: false }, { closure: "not_created", diagnostics: { reason: "no_room_created" } }).closure, "not_created");
+  const unverified = recordStagingRoomClosure({ roomCreated: true, roomCode: "ABCDE", token: "secret", nested: { hand: ["hidden"] } },
+    { closure: "unverified", roomCorrelation, diagnostics: { reason: "created_context_missing", status: "unknown" } });
+  assert.equal(unverified.closure, "unverified");
+  assert.equal(JSON.stringify(unverified).includes("secret"), false);
+  assert.equal(JSON.stringify(unverified).includes("ABCDE"), false);
+  assert.equal(JSON.stringify(unverified).includes("hidden"), false);
 });
 
 test("Hosted evidence preserves bounded failure classification without payload details", () => {

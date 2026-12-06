@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { createHmac, randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import {
   BOT_PROGRESS_PROFILES,
@@ -474,13 +475,31 @@ function smokeFailure(code, view, elapsedMs, counts = {}) {
   return error;
 }
 
+export function isStableHumanUntimedDecision(view, hostId) {
+  const current = view?.currentAction;
+  const legalActions = current?.legalActions;
+  return view?.status === "playing"
+    && typeof view.phase === "string" && view.phase.startsWith("play")
+    && view.isMyAction === true
+    && current?.kind === "turn"
+    && current.actorId === hostId
+    && current.deadline === 0
+    && Array.isArray(legalActions)
+    && (legalActions.includes("play_card") || legalActions.includes("end_turn"))
+    && view.pending == null
+    && view.publicDiscardHandoff == null
+    && view.pendingNegation == null
+    && view.sharedResponseWindow == null
+    && view.responseCountdownVisibleAt === 0;
+}
+
 /**
  * Exercises the public normal room flow: one authenticated human seat, three
  * real Bot seats, canonical Hero selection, Worker-driven gameplay and a real
  * handoff back to the human. It never enables Test Mode or invokes a scheduler.
  */
 export async function runNormalBotGameSmoke({ deadlineMs = NORMAL_GAME_SMOKE_MAX_MS,
-  onRoomCreated, onProgress, postRequest = post, getRequest = normalRoomState, auditRequest = normalRoomAudit } = {}) {
+  onRoomCreated, onProgress, onPrivateCheckpoint, postRequest = post, getRequest = normalRoomState, auditRequest = normalRoomAudit } = {}) {
   if (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0 || deadlineMs > NORMAL_GAME_SMOKE_MAX_MS) {
     throw new RangeError(`Normal Staging game smoke cannot exceed ${NORMAL_GAME_SMOKE_MAX_MS}ms.`);
   }
@@ -495,10 +514,14 @@ export async function runNormalBotGameSmoke({ deadlineMs = NORMAL_GAME_SMOKE_MAX
   let botIds = new Set();
   let heroSelectionCompleted = false;
   let botTurnHandoff = false;
+  let stableHumanDecision = false;
   let privateIsolation = false;
   let lastProgressKey = "";
-  const onProgressEvent = (view) => {
+  const onProgressEvent = async (view) => {
     if (typeof view?.actionRevision === "string") revisions.add(view.actionRevision);
+    if (typeof onPrivateCheckpoint === "function" && typeof view?.actionRevision === "string") {
+      await onPrivateCheckpoint({ actionRevision: view.actionRevision, observedAt: Date.now() });
+    }
     const next = {
       status: view?.status ?? "UNKNOWN",
       phase: view?.phase ?? "UNKNOWN",
@@ -553,7 +576,7 @@ export async function runNormalBotGameSmoke({ deadlineMs = NORMAL_GAME_SMOKE_MAX
       const roster = normalBotRoster(latest);
       if (roster.length !== 3 || latest.isTestRoom === true) throw smokeFailure("normal_room_mode_changed", latest, Date.now() - startedAt, counts());
       selectedBotHeroes = roster.filter((bot) => bot.generalReady === true).length;
-      onProgressEvent(latest);
+      await onProgressEvent(latest);
       if (latest.status === "playing") {
         heroSelectionCompleted = selectedBotHeroes === 3 && roster.every((bot) => bot.generalReady === true);
         break;
@@ -585,8 +608,9 @@ export async function runNormalBotGameSmoke({ deadlineMs = NORMAL_GAME_SMOKE_MAX
       botGameActions = audit.data.audit.filter((entry) => botIds.has(entry.actor_id)
         && !["start", "choose_hero"].includes(entry.action)).length;
       if (latest.status === "finished") throw smokeFailure("game_ended_before_bot_handoff", latest, Date.now() - startedAt, counts());
-      if (botGameActions > 0 && latest.currentAction?.actorId === hostId && latest.status === "playing") {
+      if (botGameActions > 0 && isStableHumanUntimedDecision(latest, hostId)) {
         botTurnHandoff = true;
+        stableHumanDecision = true;
         break;
       }
       if (latest.currentAction?.actorId === hostId && latest.isMyAction) {
@@ -600,9 +624,11 @@ export async function runNormalBotGameSmoke({ deadlineMs = NORMAL_GAME_SMOKE_MAX
       }
       viewResponse = await getRequest(code, token, deadlineAt);
       latest = assertResponse(viewResponse, 200, "observe_gameplay");
-      onProgressEvent(latest);
+      await onProgressEvent(latest);
     }
-    if (!botTurnHandoff) throw smokeFailure("bot_game_handoff_deadline", latest, Date.now() - startedAt, counts());
+    if (!botTurnHandoff || !stableHumanDecision) {
+      throw smokeFailure("stable_human_untimed_handoff_deadline", latest, Date.now() - startedAt, counts());
+    }
 
     const result = {
       mode: NORMAL_GAME_MODE,
@@ -615,39 +641,75 @@ export async function runNormalBotGameSmoke({ deadlineMs = NORMAL_GAME_SMOKE_MAX
       heroSelectionCompleted,
       botGameActions,
       botTurnHandoff,
+      stableHumanDecision,
       privateIsolation,
       revisionCount: revisions.size,
       humanActions,
     };
     return result;
   } catch (error) {
+    if (error && typeof error === "object") {
+      Object.defineProperty(error, "privateCleanupCheckpoint", {
+        value: { actionRevision: typeof latest?.actionRevision === "string" ? latest.actionRevision : null },
+        configurable: true,
+      });
+    }
     if (error?.normalSmokeFailure) throw error;
     throw smokeFailure("normal_game_transport_or_protocol_error", latest, Date.now() - startedAt, counts());
   }
 }
 
-async function writePrivateRoomContext(context) {
-  const path = process.env.STAGING_PRIVATE_ROOM_CONTEXT;
+export async function writePrivateRoomContext(context, path = process.env.STAGING_PRIVATE_ROOM_CONTEXT) {
   if (!path) throw new Error("Staging private cleanup context path is required.");
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, `${JSON.stringify(context)}\n`, { mode: 0o600 });
+  await chmod(path, 0o600);
 }
 
 if (process.argv.includes("--normal-bot-game")) {
   let privateContext = null;
+  const saveFinalPrivateContext = async (actionRevision = null) => {
+    if (!privateContext) return;
+    await writePrivateRoomContext({ ...privateContext,
+      idleSince: Date.now(),
+      lastActionRevision: typeof actionRevision === "string" ? actionRevision : privateContext.lastActionRevision ?? null,
+    });
+  };
   runNormalBotGameSmoke({
     onRoomCreated: async ({ code, token, hostId }) => {
-      privateContext = { code, token, hostId, createdAt: Date.now() };
+      const roomCorrelationKey = randomBytes(32).toString("hex");
+      const roomCorrelation = createHmac("sha256", Buffer.from(roomCorrelationKey, "hex")).update(code).digest("hex");
+      privateContext = {
+        code, token, hostId, roomCorrelationKey, roomCorrelation,
+        sourceSha: process.env.STAGING_SOURCE_SHA ?? null,
+        runId: process.env.STAGING_RUN_ID ?? null,
+        versionId: process.env.STAGING_VERSION_ID ?? null,
+        createdAt: Date.now(), idleSince: Date.now(), lastActionRevision: null,
+      };
+      // The parent persists this non-secret marker before attempting the
+      // private credential write, so a failed write cannot masquerade as
+      // "no room was created" in the later cleanup step.
+      console.log(JSON.stringify({ event: "normal_bot_room_created", roomCreated: true,
+        roomCorrelation, sourceSha: privateContext.sourceSha, runId: privateContext.runId,
+        versionId: privateContext.versionId }));
       await writePrivateRoomContext(privateContext);
-      console.log(JSON.stringify({ event: "normal_bot_room_created", roomCreated: true }));
+    },
+    onPrivateCheckpoint: async ({ actionRevision, observedAt }) => {
+      if (privateContext) {
+        privateContext.lastActionRevision = actionRevision;
+        privateContext.idleSince = observedAt;
+        await writePrivateRoomContext(privateContext);
+      }
     },
     onProgress: (progress) => console.log(JSON.stringify({ event: "normal_bot_game_progress", ...progress })),
   })
     .then(async (result) => {
-      if (privateContext) await writePrivateRoomContext({ ...privateContext, idleSince: Date.now() });
+      await saveFinalPrivateContext();
       console.log(JSON.stringify(result));
     })
-    .catch((error) => {
+    .catch(async (error) => {
+      await saveFinalPrivateContext(error?.privateCleanupCheckpoint?.actionRevision)
+        .catch(() => console.error(JSON.stringify({ event: "normal_bot_room_context_persist_failed" })));
       if (error?.normalSmokeFailure) {
         console.error(JSON.stringify({ event: "normal_bot_game_failure", failure: error.normalSmokeFailure }));
       }

@@ -158,6 +158,11 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Initialize sanitized Hosted smoke evidence before room creation
+        run: node scripts/initialize-ai-staging-hosted-smoke-evidence.mjs
+        env:
+          STAGING_EVIDENCE_DIR: ${{ env.STAGING_EVIDENCE_DIR }}
+          GITHUB_SHA: ${{ github.sha }}
       - name: Verify public Staging health and build evidence
         shell: bash
         run: |
@@ -174,6 +179,7 @@ jobs:
           STAGING_PRIVATE_ROOM_CONTEXT: ${{ runner.temp }}/ai-staging-room-context.json
           GITHUB_SHA: ${{ github.sha }}
           STAGING_URL: ${{ env.STAGING_URL }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
       - name: Close the verified Staging game after normal idle expiry
         if: always()
         run: timeout 7m node scripts/close-ai-staging-smoke-room.mjs

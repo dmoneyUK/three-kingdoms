@@ -579,7 +579,12 @@ test("B3 ZY02 a genuine Bot Fanjian waits for the real human target and resumes 
     "the revealed card remains in exactly one physical zone");
 });
 
-test("D95 mixed human and genuine Bots automatically settle Lü Bu Dismantle target_card without client polling", { timeout: 40_000 }, async () => {
+test("D95 mixed human and genuine Bots automatically settle Lü Bu Dismantle target_card without client polling", {
+  timeout: 40_000,
+  skip: process.env.GAME_TEST_BOT_FAST_PACING === "true"
+    ? "runs in the dedicated real-pacing API subprofile so the transient target_card checkpoint remains observable"
+    : false,
+}, async () => {
   const dismantle = card("Dismantle", "d95-mixed-lubu-dismantle");
   const hiddenTargetCards = [
     card("Peach", "d95-target-hidden-1", "♥"),
@@ -666,23 +671,45 @@ test("D95 mixed human and genuine Bots automatically settle Lü Bu Dismantle tar
       && latest.room.continuationSourceId === sourceId
       && latest.room.effectKind === "dismantle"
       && latest.room.effectTargetId === targetId) {
-      const humanSubmission = query(`SELECT submission_json FROM negation_window_submissions
-        WHERE room_id=${quote(roomId)} AND window_id=(SELECT json_extract(pending_json,'$.windowId') FROM rooms WHERE id=${quote(roomId)})
-          AND player_id=${quote(humanId)}`);
-      if (!humanSubmission) {
+      const observedWindow = JSON.parse(query(`SELECT json_object(
+        'phase',phase,'kind',json_extract(pending_json,'$.kind'),'windowId',json_extract(pending_json,'$.windowId'),
+        'deadline',json_extract(pending_json,'$.deadline'),'sourceId',json_extract(pending_json,'$.continuation.sourceId'),
+        'effectKind',json_extract(pending_json,'$.continuation.effect.kind'),
+        'targetId',json_extract(pending_json,'$.continuation.effect.targetId'),
+        'participantIds',json_extract(pending_json,'$.seatOrderPlayerIds'))
+        FROM rooms WHERE id=${quote(roomId)}`));
+      if (observedWindow.phase === "response" && observedWindow.kind === "negation_window"
+        && observedWindow.sourceId === sourceId && observedWindow.effectKind === "dismantle"
+        && observedWindow.targetId === targetId && Array.isArray(observedWindow.participantIds)
+        && observedWindow.participantIds.includes(humanId)) {
         const responseView = await state(room.code, room.token);
         assert.equal(responseView.status, 200, JSON.stringify(responseView.data));
-        assert.equal(responseView.data.currentAction?.negationWindowId,
-          JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(roomId)}`)).windowId);
+        // A Bot can commit the next canonical transition while this GET is in
+        // flight. Only inspect or answer the exact window from the current D1
+        // revision; a stale view is retried by the outer integration loop.
+        if (responseView.data.currentAction?.kind !== "response"
+          || responseView.data.currentAction?.negationWindowId !== observedWindow.windowId) continue;
+        const currentWindowId = query(`SELECT json_extract(pending_json,'$.windowId') FROM rooms WHERE id=${quote(roomId)}`);
+        if (currentWindowId !== observedWindow.windowId) continue;
+        const humanSubmission = query(`SELECT submission_json FROM negation_window_submissions
+          WHERE room_id=${quote(roomId)} AND window_id=${quote(observedWindow.windowId)} AND player_id=${quote(humanId)}`);
+        if (humanSubmission) continue;
+        const negationEligibility = JSON.parse(query(`SELECT json_object('alive',alive,'seat',seat,'hp',hp)
+          FROM players WHERE id=${quote(humanId)}`));
         assert.ok(responseView.data.currentAction?.legalActions?.includes("decline_response"),
-          "the authenticated human receives the canonical Negation Pass even with no eligible Negation card");
+          `the authenticated living window participant receives the canonical Negation Pass even with no eligible Negation card: ${JSON.stringify({
+            currentAction: responseView.data.currentAction,
+            human: negationEligibility,
+            window: observedWindow,
+          })}`);
         assert.deepEqual(responseView.data.currentAction?.options ?? [], [],
           "the human has no Negation provider in this deterministic fixture");
-        const passed = await requestForViewer("decline_response", {
-          ...room, windowId: responseView.data.currentAction.negationWindowId,
-        }, humanId);
-        assert.equal(passed.status, 200, JSON.stringify(passed.data));
-        humanPassedNegation = true;
+        const passed = await request("decline_response", { ...room, windowId: observedWindow.windowId,
+          context: { actionRevision: responseView.data.actionRevision, meId: responseView.data.meId,
+            phase: responseView.data.phase, pendingKind: responseView.data.pending?.kind ?? null,
+            actorId: responseView.data.actionPlayerId, windowId: observedWindow.windowId } });
+        if (passed.status === 200) humanPassedNegation = true;
+        else if (passed.status !== 409) assert.equal(passed.status, 200, JSON.stringify(passed.data));
       }
     }
 
@@ -717,9 +744,9 @@ test("D95 mixed human and genuine Bots automatically settle Lü Bu Dismantle tar
         assert.equal(pendingTargetWork.length, 1, "the exact target_card revision has one durable successor before Queue delivery");
         assert.equal(pendingTargetWork[0].seat, 2);
         assert.equal(pendingTargetWork[0].status, "pending");
-        assert.ok(pendingTargetWork[0].availableAt - pendingTargetWork[0].createdAt >= 1_000
-          && pendingTargetWork[0].availableAt - pendingTargetWork[0].createdAt <= 4_000,
-        "the genuine target-card decision retains its normal sampled Bot pacing deadline");
+        const targetCardPacingMs = pendingTargetWork[0].availableAt - pendingTargetWork[0].createdAt;
+        assert.ok(targetCardPacingMs >= 1_000 && targetCardPacingMs <= 4_000,
+          `the genuine target-card decision retains normal sampled pacing; observed ${targetCardPacingMs}ms`);
         const durableRuntime = await localRuntimeStatus(roomId, room.code);
         assert.equal(durableRuntime.status, 200);
         assert.equal(durableRuntime.data.durable, true);

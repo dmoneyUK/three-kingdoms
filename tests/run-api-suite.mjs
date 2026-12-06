@@ -146,6 +146,28 @@ const botRuntimeCode = await new Promise((resolve) => botRuntime.on("exit", (cod
 results.push({ index: shardGroups.length, label: "bot-runtime", code: Number(botRuntimeCode), output: botRuntimeOutput, wranglerLog: "" });
 console.log(`Bot runtime shard elapsed=${((performance.now() - botRuntimeStartedAt) / 1000).toFixed(2)}s`);
 
+// D95 observes the short server-owned target_card checkpoint between a Bot
+// action and its Queue continuation. Run this one regression with real sampled
+// pacing so the test can inspect that committed state without changing the
+// shared fast-profile contract for the rest of API CI.
+const d95StartedAt = performance.now();
+const d95NormalPaced = spawn(process.execPath, ["tests/run-bot-runtime-tests.mjs", "--hero-normal-paced"], {
+  cwd: root,
+  env: { ...process.env, GAME_TEST_PROFILE: "bot-runtime",
+    GAME_TEST_NAME_PATTERN: "D95 mixed human and genuine Bots automatically settle Lü Bu Dismantle target_card without client polling",
+    GAME_TEST_PORT: "3157", GAME_TEST_INSPECTOR_PORT: "9257" },
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let d95Output = "";
+for (const stream of [d95NormalPaced.stdout, d95NormalPaced.stderr]) stream.on("data", (chunk) => {
+  const text = chunk.toString();
+  d95Output += text;
+  process.stdout.write(`[bot-runtime-d95-normal-paced] ${text.replaceAll("\n", "\n[bot-runtime-d95-normal-paced] ")}`);
+});
+const d95Code = await new Promise((resolve) => d95NormalPaced.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))));
+results.push({ index: shardGroups.length + 1, label: "bot-runtime-d95-normal-paced", code: Number(d95Code), output: d95Output, wranglerLog: "" });
+console.log(`D95 normal-paced regression elapsed=${((performance.now() - d95StartedAt) / 1000).toFixed(2)}s`);
+
 const durationMs = performance.now() - startedAt;
 const aggregateCount = (label) => results.reduce((total, result) => {
   const matches = [...result.output.matchAll(new RegExp(`^\\s*(?:#|ℹ)\\s+${label}\\s+(\\d+)\\s*$`, "gm"))];

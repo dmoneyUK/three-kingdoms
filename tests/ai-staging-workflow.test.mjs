@@ -26,7 +26,13 @@ test("only the AI feature push deploys Staging and Production keeps its original
   assert.match(staging, /rebuild-ai-staging-d1\.mjs --verify-canonical "\$STAGING_WRANGLER_CONFIG"/);
   assert.doesNotMatch(staging, /prepare-ai-staging-config\.mjs/);
   assert.match(staging, /node scripts\/run-ai-staging-hosted-smoke\.mjs/);
+  assert.match(staging, /Initialize sanitized Hosted smoke evidence before room creation[\s\S]*initialize-ai-staging-hosted-smoke-evidence\.mjs[\s\S]*Verify public Staging health/);
   assert.match(staging, /node scripts\/close-ai-staging-smoke-room\.mjs/);
+  assert.match(staging, /Close the verified Staging game after normal idle expiry\s+if: always\(\)/);
+  assert.match(staging, /STAGING_PRIVATE_ROOM_CONTEXT:\s+\$\{\{ runner\.temp \}\}\/ai-staging-room-context\.json/);
+  const artifactStep = staging.slice(staging.indexOf("name: Upload Staging deployment and gameplay evidence"));
+  assert.doesNotMatch(artifactStep, /runner\.temp|ai-staging-room-context/);
+  assert.match(staging, /\.wrangler\/ai-staging\//);
   const jobEnvironment = staging.slice(0, staging.indexOf("    steps:"));
   assert.doesNotMatch(jobEnvironment, /runner\.temp/, "runner.temp is only available in step-level expressions");
   assert.equal((staging.match(/STAGING_PRIVATE_ROOM_CONTEXT:\s+\$\{\{ runner\.temp \}\}\/ai-staging-room-context\.json/g) ?? []).length, 2);
