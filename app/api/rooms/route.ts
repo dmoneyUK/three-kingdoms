@@ -62,7 +62,8 @@ import { legacyLogMessages, roomLogTimeline } from "../../../game/room-log-decod
 import { publicPresentationTimelineForTurn } from "../../../game/public-presentation-turn";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../../game/private-hand.js";
 import { BotMutationPrepareError, botMutationGuardedDatabase, recordBotD1BatchAccess, withBotMutationGuard } from "../../../worker/bot-mutation-guard";
-import { authoritativeBotActor, createBotProgressRecovery, type BotProgressNamespace, type BotRoomIdentity } from "../../../worker/bot-progress";
+import { appendBotIssueDiagnostic, authoritativeBotActor, createBotProgressRecovery, readBotIssueDiagnostics,
+  type BotProgressNamespace, type BotRoomIdentity } from "../../../worker/bot-progress";
 import { isAuthorizedAllBotTestRoster } from "../../../worker/bot-test-lifecycle";
 
 export const runtime = "edge";
@@ -275,18 +276,24 @@ const MAX_TEST_BOT_SEATS_PER_ROOM = 4;
 const MAX_BOT_DEMO_ACTIVE_ROOMS = 8;
 const MAX_BOT_ADDS_PER_HOUR = 12;
 const botDemoEnabled = () => (env as typeof env & { BOT_DEMO_ENABLED?: string }).BOT_DEMO_ENABLED === "true";
-function botIssueDiagnostics(roomId: string, wakeSource: "postwrite" | "queue" = "postwrite"): BotSchedulerDiagnosticContext | undefined {
+function botIssueDiagnostics(roomId: string, roomCode: string, wakeSource: "postwrite" | "queue" = "postwrite"): BotSchedulerDiagnosticContext | undefined {
   const runtimeEnv = env as typeof env & {
     BOT_ISSUE_DIAGNOSTICS_ENABLED?: string;
+    BOT_PROGRESS_DO?: BotProgressNamespace;
     CF_VERSION_METADATA?: { id?: string };
   };
   if (!botDemoEnabled() || runtimeEnv.BOT_ISSUE_DIAGNOSTICS_ENABLED !== "true") return undefined;
+  const identity = { roomId, roomCode };
   return {
     enabled: false,
     issueDiagnosticsEnabled: true,
     scriptVersion: runtimeEnv.CF_VERSION_METADATA?.id ?? "unavailable",
     wakeSource,
     roomId,
+    roomCode,
+    ...(runtimeEnv.BOT_PROGRESS_DO ? {
+      persistIssueDiagnostic: (record) => appendBotIssueDiagnostic(runtimeEnv.BOT_PROGRESS_DO!, identity, record),
+    } : {}),
     sink: (line) => console.log(line),
   };
 }
@@ -6567,7 +6574,7 @@ async function resolveDeferredStratagem(roomId: string, pending: NegationContinu
       };
       const targetCardWrite = await causalRoomStateWrite(roomId, { phase: "response", pending: next, log, causalEnvelope: targetCardEnvelope }).run();
       if ((targetCardWrite.meta.changes ?? 0) > 0 && source.controller_type === "bot" && source.is_test_player === 0) {
-        const diagnostics = botIssueDiagnostics(roomId);
+        const diagnostics = botIssueDiagnostics(roomId, room.code);
         const facts: TargetCardIssueFacts = {
           roomId,
           actionRevision: await actionRevisionFor({ ...room, phase: "response", pending_json: serializePending(next) }, players, source.id),
@@ -10376,6 +10383,38 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     const bot = allRoomPlayers.find((player) => player.id === internalBot.botId && player.controller_type === "bot" && player.is_test_player === 0);
     if (!bot) return json({ error: "The internal bot actor is no longer a bot in this room." }, 403);
     sessionPlayers = [bot];
+  }
+  if (action === "download_server_diagnostics") {
+    if (internalBot || sessionPlayers.length === 0) return json({ error: "An authenticated room player is required to download server diagnostics." }, 403);
+    const diagnosticsNamespace = (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+    if (!diagnosticsNamespace) return json({ error: "Server diagnostics are unavailable in this environment." }, 503);
+    try {
+      const snapshot = await readBotIssueDiagnostics(diagnosticsNamespace, { roomId: room.id, roomCode: room.code });
+      const payload = {
+        schemaVersion: 1,
+        source: "server",
+        generatedAt: snapshot.generatedAt,
+        captureEnabled: snapshot.captureEnabled,
+        scope: "sanitized Bot Burning Bridges / Steal target-card lifecycle diagnostics",
+        retentionDays: snapshot.retentionDays,
+        maxRecords: snapshot.maxRecords,
+        recordCount: snapshot.recordCount,
+        droppedRecords: snapshot.droppedRecords,
+        records: snapshot.records,
+      };
+      const filename = `wtk-server-diagnostics-${snapshot.generatedAt.replaceAll(":", "-")}.json`;
+      return new Response(JSON.stringify(payload, null, 2), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${filename}"`,
+          "Cache-Control": "no-store, private",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    } catch {
+      return json({ error: "Server diagnostics could not be read. Please try again." }, 503);
+    }
   }
   if (internalBot && action !== "bot_step" && (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO
     && !await renewBotRuntimeLease(room.id, internalBot)) {
@@ -15045,6 +15084,10 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request, routeContext?: unknown) {
   try {
+    const submittedAction = await request.clone().json().then((body) =>
+      body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>).action : undefined,
+    ).catch(() => undefined);
+    if (submittedAction === "download_server_diagnostics") return await postRoomCore(request, routeContext);
     const identity = await authenticatedBotRoomIdentity(request, routeContext);
     const namespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
     const recovery = namespace ? createBotProgressRecovery(namespace) : null;

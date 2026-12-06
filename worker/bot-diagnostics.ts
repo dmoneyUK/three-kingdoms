@@ -25,6 +25,9 @@ export type BotSchedulerDiagnosticContext = {
   runtimeTimingKeys?: Set<string>;
   /** Immutable room UUID used to isolate overlapping Staging smoke rooms. */
   roomId?: string;
+  /** Private routing context used only to persist sanitized diagnostics in this room's DO. */
+  roomCode?: string;
+  persistIssueDiagnostic?: (record: Record<string, unknown>) => Promise<void>;
   /** Bounded D1 access counters for the current Queue ticket. */
   d1Access?: {
     roundTrips: number; readRoundTrips: number; writeRoundTrips: number; batchRoundTrips: number;
@@ -72,6 +75,13 @@ export type TargetCardIssueEvent = {
   canonicalProofPresent?: boolean;
   errorCode?: BotErrorCode | BotProgressErrorCode;
 };
+
+const TARGET_CARD_ISSUE_STAGES = new Set<TargetCardIssueEvent["stage"]>([
+  "opened", "no_target_cards", "work_scheduled", "work_claimed", "dispatch_started",
+  "decision_evaluated", "dispatch_completed", "work_consumed", "settlement_committed",
+  "settlement_rejected", "successor_scheduled", "runtime_failure", "queue_send_started",
+  "queue_published", "queue_send_failed", "alarm_fired", "queue_claimed",
+]);
 
 export type BotRuntimeTimingStage = "work_schedule" | "alarm_entry" | "alarm_retry_entry"
   | "queue_send_start" | "queue_send_end" | "queue_send_failed" | "queue_receive" | "claim"
@@ -329,6 +339,58 @@ function safeReferenceInput(value: string, pattern: RegExp) {
   return value.length <= 2048 && pattern.test(value);
 }
 
+/** Rebuild the persisted/downloadable record from a strict allowlist. */
+export function sanitizePersistedTargetCardIssueDiagnostic(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (record.component !== "bot_game_issue" || record.schemaVersion !== 1 || record.event !== "target_card_lifecycle"
+    || typeof record.eventTimeUtc !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(record.eventTimeUtc)
+    || !Number.isFinite(Date.parse(record.eventTimeUtc))
+    || typeof record.scriptVersion !== "string" || record.scriptVersion.length > 100
+    || !/^[A-Za-z0-9._:-]+$/.test(record.scriptVersion)
+    || typeof record.gameRef !== "string" || !/^[0-9a-f]{32}$/.test(record.gameRef)
+    || typeof record.operationRef !== "string" || !/^[0-9a-f]{32}$/.test(record.operationRef)
+    || typeof record.stage !== "string" || !TARGET_CARD_ISSUE_STAGES.has(record.stage as TargetCardIssueEvent["stage"])
+    || record.effect !== "burning_bridges" && record.effect !== "steal"
+    || typeof record.actorSeat !== "number" || !Number.isInteger(record.actorSeat) || record.actorSeat < 0 || record.actorSeat > 3
+    || typeof record.targetSeat !== "number" || !Number.isInteger(record.targetSeat) || record.targetSeat < 0 || record.targetSeat > 3) return null;
+
+  const output: Record<string, unknown> = {
+    component: "bot_game_issue", schemaVersion: 1, event: "target_card_lifecycle",
+    eventTimeUtc: record.eventTimeUtc, scriptVersion: record.scriptVersion,
+    gameRef: record.gameRef, operationRef: record.operationRef, stage: record.stage,
+    effect: record.effect, actorSeat: record.actorSeat, targetSeat: record.targetSeat,
+  };
+  if (record.wakeSource === "postwrite" || record.wakeSource === "queue" || record.wakeSource === "cron") output.wakeSource = record.wakeSource;
+  if (record.phase === "response" || record.phase === "resolving" || record.phase === "play") output.phase = record.phase;
+  if (["selected", "no_candidates", "all_candidates_blocked", "committed", "stale", "rejected", "failed", "scheduled", "consumed", "retry", "no_target_cards"].includes(String(record.result))) output.result = record.result;
+  if (["bot", "timer", "human", "terminal", "retry", "failed"].includes(String(record.nextObligation))) output.nextObligation = record.nextObligation;
+  if (typeof record.workStatus === "string" && STATUSES.has(record.workStatus as BotWorkStatus)) output.workStatus = record.workStatus;
+  const boundedIntegerFields: Record<string, number> = {
+    attempt: 3, generation: 1_000_000, availableDelayMs: 120_000, eligibleCandidates: 132,
+    blockedCandidates: 132, handCountAfter: 108, equipmentCountAfter: 8, judgementCountAfter: 16,
+    paymentCount: 8, discardCount: 16,
+  };
+  for (const [key, max] of Object.entries(boundedIntegerFields)) {
+    const field = record[key];
+    if (typeof field === "number" && Number.isInteger(field) && field >= 0 && field <= max) output[key] = field;
+  }
+  if (typeof record.leaseValid === "boolean") output.leaseValid = record.leaseValid;
+  if (typeof record.canonicalProofPresent === "boolean") output.canonicalProofPresent = record.canonicalProofPresent;
+  if (record.candidateCounts && typeof record.candidateCounts === "object" && !Array.isArray(record.candidateCounts)) {
+    const counts = record.candidateCounts as Record<string, unknown>;
+    const validCount = (value: unknown, max: number) => typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
+    if (validCount(counts.hand, 108) && validCount(counts.equipment, 8) && validCount(counts.judgement, 16)) {
+      output.candidateCounts = { hand: counts.hand, equipment: counts.equipment, judgement: counts.judgement };
+      output.candidateCount = (counts.hand as number) + (counts.equipment as number) + (counts.judgement as number);
+    }
+  }
+  if (record.selectedZone === "hand" || record.selectedZone === "equipment" || record.selectedZone === "judgement") output.selectedZone = record.selectedZone;
+  if (record.affectedZone === "hand" || record.affectedZone === "equipment" || record.affectedZone === "judgement") output.affectedZone = record.affectedZone;
+  if (typeof record.errorCode === "string" && /^[a-z_]{1,64}$/.test(record.errorCode)) output.errorCode = record.errorCode;
+  return JSON.stringify(output).length <= 4096 ? output : null;
+}
+
 async function opaqueReference(scope: string, value: string) {
   const bytes = new TextEncoder().encode(`${scope}\u0000${value}`);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -358,13 +420,7 @@ export async function emitTargetCardIssueDiagnostic(
       opaqueReference("wtk-game", facts.roomId.toLowerCase()),
       opaqueReference("wtk-game-action", `${facts.roomId.toLowerCase()}|${facts.actionRevision}`),
     ]);
-    const stages = new Set<TargetCardIssueEvent["stage"]>([
-      "opened", "no_target_cards", "work_scheduled", "work_claimed", "dispatch_started",
-      "decision_evaluated", "dispatch_completed", "work_consumed", "settlement_committed",
-      "settlement_rejected", "successor_scheduled", "runtime_failure", "queue_send_started",
-      "queue_published", "queue_send_failed", "alarm_fired", "queue_claimed",
-    ]);
-    if (!stages.has(event.stage)) return;
+    if (!TARGET_CARD_ISSUE_STAGES.has(event.stage)) return;
     const phase = event.phase && ["response", "resolving", "play"].includes(event.phase) ? event.phase : undefined;
     const resultValues = new Set<TargetCardIssueEvent["result"]>([
       "selected", "no_candidates", "all_candidates_blocked", "committed", "stale", "rejected",
@@ -417,7 +473,11 @@ export async function emitTargetCardIssueDiagnostic(
       ...(typeof event.canonicalProofPresent === "boolean" ? { canonicalProofPresent: event.canonicalProofPresent } : {}),
       ...(event.errorCode && errorCodes.has(event.errorCode) ? { errorCode: event.errorCode } : {}),
     };
-    writeLine(context, JSON.stringify(record), event.errorCode ? "warn" : "info");
+    const sanitizedRecord = sanitizePersistedTargetCardIssueDiagnostic(record);
+    if (!sanitizedRecord) return;
+    writeLine(context, JSON.stringify(sanitizedRecord), event.errorCode ? "warn" : "info");
+    try { await context.persistIssueDiagnostic?.(sanitizedRecord); }
+    catch { /* Persisted issue diagnostics are best-effort and never block canonical actions. */ }
   } catch {
     // Issue diagnostics are best-effort and must never affect canonical gameplay.
   }

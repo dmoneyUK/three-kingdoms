@@ -24,6 +24,7 @@ type RoomEntrySession = {
   connectionInterrupted: boolean;
   traceAvailable: boolean;
   send: (action: RoomEntryAction, extra?: Record<string, unknown>) => Promise<boolean>;
+  downloadServerDiagnostics: () => Promise<Blob>;
   fetchRoom: (options?: { viewerId?: string | null; forceFresh?: boolean; reason?: string }) => Promise<Room | false>;
   notePublicCounterReadVisible: (identity: string, durationMs?: number, renew?: boolean) => void;
   switchTestViewer: (playerId: string) => Promise<void>;
@@ -216,6 +217,10 @@ export function useRoomEntrySession(): RoomEntrySession {
       }
       : undefined;
     return gateway.command({ action, name, code, extra, context, room: currentRoom });
+  }
+
+  async function downloadServerDiagnostics() {
+    return gateway.downloadServerDiagnostics();
   }
 
   useLayoutEffect(() => {
@@ -441,6 +446,7 @@ export function useRoomEntrySession(): RoomEntrySession {
     connectionInterrupted,
     traceAvailable,
     send,
+    downloadServerDiagnostics,
     fetchRoom,
     notePublicCounterReadVisible,
     switchTestViewer,

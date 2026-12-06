@@ -7,8 +7,10 @@ import { seedPlayingGame, type SeedPlayingGameInput } from "./test-playing-game"
 import { BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP, executeBotProgressOne, runBotScheduler, runBotStep, runBotStepOutcome } from "./bot-driver";
 import { emitBotDiagnostic, runBotSchedulerWake, type BotSchedulerDiagnosticContext, type BotWakeSource } from "./bot-diagnostics";
 import {
+  appendBotIssueDiagnostic,
   createBotProgressRecovery,
   isBotProgressTicket,
+  type BotRoomIdentity,
   type BotProgressNamespace,
   type BotQueueBinding,
 } from "./bot-progress";
@@ -55,7 +57,7 @@ async function setupTestCapabilities(env: Env) {
   await testCapabilitySetup;
 }
 
-function botSchedulerDiagnostics(env: Env, wakeSource: BotWakeSource, sink?: BotSchedulerDiagnosticContext["sink"]): BotSchedulerDiagnosticContext {
+function botSchedulerDiagnostics(env: Env, wakeSource: BotWakeSource, sink?: BotSchedulerDiagnosticContext["sink"], identity?: BotRoomIdentity): BotSchedulerDiagnosticContext {
   return {
     enabled: env.BOT_DIAGNOSTICS_ENABLED === "true",
     issueDiagnosticsEnabled: env.BOT_ISSUE_DIAGNOSTICS_ENABLED === "true",
@@ -64,6 +66,10 @@ function botSchedulerDiagnostics(env: Env, wakeSource: BotWakeSource, sink?: Bot
     privateStagingEnabled: false,
     scriptVersion: env.CF_VERSION_METADATA?.id ?? (env.WTK_TEST_CAPABILITIES === "1" && sink ? "local-test" : "unavailable"),
     wakeSource,
+    ...(identity ? { roomId: identity.roomId, roomCode: identity.roomCode } : {}),
+    ...(env.BOT_PROGRESS_DO && identity ? {
+      persistIssueDiagnostic: (record) => appendBotIssueDiagnostic(env.BOT_PROGRESS_DO!, identity, record),
+    } : {}),
     maxSuccessfulTransitions: BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP * 2,
     successfulTransitionsLogged: 0,
     ...(sink ? { sink } : {}),
@@ -103,7 +109,7 @@ const worker = {
         ack();
         continue;
       }
-      const diagnostics = botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line));
+      const diagnostics = botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line), ticket);
       diagnostics.ticketId = ticket.ticketId;
       diagnostics.generation = ticket.generation;
       diagnostics.roomId = ticket.roomId;
@@ -368,7 +374,7 @@ const worker = {
         }
         const result = await executeBotProgressOne(env.DB, identity, claim.runToken, recovery, {
           fastTestPacing: env.BOT_TEST_FAST_PACING === "true" || env.WTK_TEST_CAPABILITIES === "1",
-          diagnostics: botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line)),
+          diagnostics: botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line), identity),
           ...(body.interruptBeforeWorkClaim === true || body.takeoverBeforeWorkClaim === true || body.closeRoomBeforeWorkClaim === true ? {
             beforeWorkClaim: async ({ roomLeaseToken, decisionId }) => {
               if (body.interruptBeforeWorkClaim === true) throw new Error("injected_process_interruption_before_work_claim");

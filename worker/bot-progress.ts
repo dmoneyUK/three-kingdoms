@@ -108,6 +108,17 @@ export interface BotProgressNamespace {
   get(id: unknown): BotProgressStub;
 }
 
+export type BotIssueDiagnosticsSnapshot = {
+  schemaVersion: 1;
+  captureEnabled: boolean;
+  generatedAt: string;
+  retentionDays: number;
+  maxRecords: number;
+  recordCount: number;
+  droppedRecords: number;
+  records: Record<string, unknown>[];
+};
+
 export type BotProgressRecovery = {
   prepareMutation(identity: BotRoomIdentity, mutationId: string, expiresAt: number): Promise<void>;
   finishMutation(identity: BotRoomIdentity, mutationId: string): Promise<void>;
@@ -135,6 +146,36 @@ export function authoritativeBotActor(eligibleBotIds: readonly string[], preferr
 function validIdentity(identity: BotRoomIdentity) {
   return typeof identity.roomId === "string" && /^[0-9a-f-]{36}$/i.test(identity.roomId)
     && typeof identity.roomCode === "string" && /^[A-Z0-9]{1,5}$/.test(identity.roomCode);
+}
+
+export async function appendBotIssueDiagnostic(
+  namespace: BotProgressNamespace,
+  identity: BotRoomIdentity,
+  record: Record<string, unknown>,
+): Promise<void> {
+  if (!validIdentity(identity) || JSON.stringify(record).length > 4096) throw new Error("bot_issue_diagnostic_invalid_record");
+  const response = await namespace.get(namespace.idFromName(identity.roomId))
+    .fetch(internalRequest("/diagnostics/append", { ...identity, record }));
+  if (!response.ok) throw new Error("bot_issue_diagnostic_persist_failed");
+}
+
+export async function readBotIssueDiagnostics(
+  namespace: BotProgressNamespace,
+  identity: BotRoomIdentity,
+): Promise<BotIssueDiagnosticsSnapshot> {
+  if (!validIdentity(identity)) throw new Error("bot_issue_diagnostic_invalid_room_identity");
+  const response = await namespace.get(namespace.idFromName(identity.roomId))
+    .fetch(internalRequest("/diagnostics/read", identity));
+  if (!response.ok) throw new Error("bot_issue_diagnostic_read_failed");
+  const value = await response.json() as Partial<BotIssueDiagnosticsSnapshot>;
+  if (value.schemaVersion !== 1 || typeof value.captureEnabled !== "boolean"
+    || typeof value.generatedAt !== "string" || !Number.isSafeInteger(value.retentionDays)
+    || !Number.isSafeInteger(value.maxRecords) || !Number.isSafeInteger(value.recordCount)
+    || !Number.isSafeInteger(value.droppedRecords) || !Array.isArray(value.records)
+    || value.records.length !== value.recordCount || value.records.some((record) => !record || typeof record !== "object" || Array.isArray(record))) {
+    throw new Error("bot_issue_diagnostic_invalid_snapshot");
+  }
+  return value as BotIssueDiagnosticsSnapshot;
 }
 
 function validMutationId(value: string) {

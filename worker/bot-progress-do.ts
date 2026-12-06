@@ -26,7 +26,8 @@ import {
   type BotTestLifecycleProbe,
   type BotTestLifecycleStopResult,
 } from "./bot-test-lifecycle";
-import { emitBotDiagnostic, emitTargetCardIssueDiagnostic, type BotRuntimeTimingStage, type BotSchedulerDiagnosticContext } from "./bot-diagnostics";
+import { emitBotDiagnostic, emitTargetCardIssueDiagnostic, sanitizePersistedTargetCardIssueDiagnostic,
+  type BotRuntimeTimingStage, type BotSchedulerDiagnosticContext } from "./bot-diagnostics";
 
 type StorageLike = {
   get<T = unknown>(key: string): Promise<T | undefined>;
@@ -75,12 +76,17 @@ type StoredBotProgress = BotRoomIdentity & {
   completedRunToken: string | null;
   lifecycle?: BotTestLifecycle;
 };
+type StoredIssueDiagnostic = { sequence: number; record: Record<string, unknown> };
+type StoredIssueDiagnostics = { version: 1; nextSequence: number; droppedRecords: number; records: StoredIssueDiagnostic[] };
 
 type RoomProbe = { id: string; code: string; status: string; phase: string | null; pending_json: string | null };
 type WorkProbe = { decision_id: string; bot_id: string; action_revision: string; status: string; available_at: number; lease_until: number | null; attempts: number };
 type LeaseProbe = { room_lease_until: number | null; work_lease_until: number | null };
 
 const STORAGE_KEY = "bot-progress.runtime.v2";
+const ISSUE_DIAGNOSTICS_STORAGE_KEY = "bot-progress.issue-diagnostics.v1";
+const ISSUE_DIAGNOSTICS_MAX_RECORDS = 512;
+const ISSUE_DIAGNOSTICS_RETENTION_MS = 7 * 24 * 60 * 60_000;
 const LEGACY_WAKE_KEY = "wake";
 const TEST_QUEUE_SEND_FAILURES_KEY = "bot-progress.test.queue-send-failures";
 const TEST_LIFECYCLE_FAULT_KEY = "bot-progress.test.lifecycle-fault";
@@ -287,6 +293,12 @@ export class BotProgressAlarm {
         : stage === "queue_send_failed" ? "queue_send_failed"
           : stage === "alarm_entry" || stage === "alarm_retry_entry" ? "alarm_fired"
             : stage === "claim" ? "queue_claimed" : null;
+    context.roomId = state.roomId;
+    context.roomCode = state.roomCode;
+    context.persistIssueDiagnostic = (record) => this.appendIssueDiagnostic(
+      { roomId: state.roomId, roomCode: state.roomCode }, record,
+      stage === "alarm_entry" || stage === "alarm_retry_entry" || stage === "claim",
+    );
     if (issueProbe && issueStage) await emitTargetCardIssueDiagnostic(context, {
       roomId: state.roomId,
       actionRevision: state.actionKey!.revision,
@@ -308,6 +320,70 @@ export class BotProgressAlarm {
     this.mutationTail = new Promise<void>((resolve) => { release = resolve; });
     await previous;
     try { return await work(); } finally { release(); }
+  }
+
+  private async appendIssueDiagnostic(identity: BotRoomIdentity, value: Record<string, unknown>, alreadySerialized = false) {
+    const append = async () => {
+      await this.load(identity);
+      const record = sanitizePersistedTargetCardIssueDiagnostic(value);
+      if (!record) throw new Error("bot_issue_diagnostic_invalid_record");
+      const previous = await this.state.storage.get<StoredIssueDiagnostics>(ISSUE_DIAGNOSTICS_STORAGE_KEY);
+      const cutoff = this.now() - ISSUE_DIAGNOSTICS_RETENTION_MS;
+      const existing = previous?.version === 1 && Array.isArray(previous.records) ? previous.records : [];
+      let droppedRecords = Number.isSafeInteger(previous?.droppedRecords) ? previous!.droppedRecords : 0;
+      const retained = existing.flatMap((item) => {
+        const safeRecord = item && sanitizePersistedTargetCardIssueDiagnostic(item.record);
+        return safeRecord && Number.isSafeInteger(item.sequence) && Date.parse(String(safeRecord.eventTimeUtc)) >= cutoff
+          ? [{ sequence: item.sequence, record: safeRecord }] : [];
+      }).slice(-ISSUE_DIAGNOSTICS_MAX_RECORDS);
+      droppedRecords = Math.min(1_000_000_000, droppedRecords + existing.length - retained.length);
+      const nextSequence = Number.isSafeInteger(previous?.nextSequence) && previous!.nextSequence > 0 ? previous!.nextSequence : 1;
+      retained.push({ sequence: nextSequence, record });
+      if (retained.length > ISSUE_DIAGNOSTICS_MAX_RECORDS) {
+        const overflow = retained.length - ISSUE_DIAGNOSTICS_MAX_RECORDS;
+        retained.splice(0, overflow);
+        droppedRecords = Math.min(1_000_000_000, droppedRecords + overflow);
+      }
+      await this.state.storage.put<StoredIssueDiagnostics>(ISSUE_DIAGNOSTICS_STORAGE_KEY, {
+        version: 1, nextSequence: nextSequence + 1, droppedRecords, records: retained,
+      });
+    };
+    if (alreadySerialized) await append();
+    else await this.serialized(append);
+  }
+
+  private async readIssueDiagnostics(identity: BotRoomIdentity) {
+    return await this.serialized(async () => {
+      await this.load(identity);
+      const previous = await this.state.storage.get<StoredIssueDiagnostics>(ISSUE_DIAGNOSTICS_STORAGE_KEY);
+      const cutoff = this.now() - ISSUE_DIAGNOSTICS_RETENTION_MS;
+      const existing = previous?.version === 1 && Array.isArray(previous.records) ? previous.records : [];
+      let droppedRecords = Number.isSafeInteger(previous?.droppedRecords) ? previous!.droppedRecords : 0;
+      const retained = existing.flatMap((item) => {
+        const record = item && sanitizePersistedTargetCardIssueDiagnostic(item.record);
+        return record && Number.isSafeInteger(item.sequence) && Date.parse(String(record.eventTimeUtc)) >= cutoff
+          ? [{ sequence: item.sequence, record }] : [];
+      }).slice(-ISSUE_DIAGNOSTICS_MAX_RECORDS);
+      droppedRecords = Math.min(1_000_000_000, droppedRecords + existing.length - retained.length);
+      const nextSequence = Number.isSafeInteger(previous?.nextSequence) && previous!.nextSequence > 0 ? previous!.nextSequence : 1;
+      const changed = previous?.version !== 1 || existing.length !== retained.length
+        || previous.droppedRecords !== droppedRecords
+        || existing.some((item, index) => item.sequence !== retained[index]?.sequence
+          || JSON.stringify(item.record) !== JSON.stringify(retained[index]?.record));
+      if (changed) await this.state.storage.put<StoredIssueDiagnostics>(ISSUE_DIAGNOSTICS_STORAGE_KEY, {
+        version: 1, nextSequence, droppedRecords, records: retained,
+      });
+      return {
+        schemaVersion: 1 as const,
+        captureEnabled: this.env.BOT_ISSUE_DIAGNOSTICS_ENABLED === "true",
+        generatedAt: new Date(this.now()).toISOString(),
+        retentionDays: 7,
+        maxRecords: ISSUE_DIAGNOSTICS_MAX_RECORDS,
+        recordCount: retained.length,
+        droppedRecords,
+        records: retained.sort((a, b) => a.sequence - b.sequence).map((item) => item.record),
+      };
+    });
   }
 
   private async load(identity: BotRoomIdentity) {
@@ -592,6 +668,22 @@ export class BotProgressAlarm {
         return Response.json({ error: "Local lifecycle boundary injection failed." }, { status: 503 });
       }
       return Response.json({ error: "Unsupported local lifecycle operation." }, { status: 400 });
+    }
+
+    if (path === "/diagnostics/append" && request.method === "POST") {
+      if (this.env.BOT_ISSUE_DIAGNOSTICS_ENABLED !== "true") return Response.json({ error: "Issue diagnostics are disabled." }, { status: 404 });
+      try {
+        if (!body.record || typeof body.record !== "object" || Array.isArray(body.record)) return Response.json({ error: "Invalid diagnostic record." }, { status: 400 });
+        await this.appendIssueDiagnostic(identity, body.record as Record<string, unknown>);
+        return Response.json({ stored: true });
+      } catch {
+        return Response.json({ error: "Issue diagnostic persistence failed." }, { status: 503 });
+      }
+    }
+
+    if (path === "/diagnostics/read" && request.method === "POST") {
+      try { return Response.json(await this.readIssueDiagnostics(identity)); }
+      catch { return Response.json({ error: "Issue diagnostic read failed." }, { status: 503 }); }
     }
 
     if (path === "/arm-smoke-lifecycle" && request.method === "POST") {
