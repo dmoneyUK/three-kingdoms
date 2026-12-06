@@ -34,7 +34,7 @@ jobs:
           cache: "npm"
       - run: npm ci
       - name: Test the canonical Staging config and deployment verifier
-        run: node --test tests/ai-staging-config.test.mjs tests/ai-staging-deployment.test.mjs
+        run: node --test tests/ai-staging-config.test.mjs tests/ai-staging-deployment.test.mjs .github/ux3/staging-preflight.test.mjs
       - name: Build the integrated Shared Staging config offline
         run: npm run build
         env:
@@ -232,45 +232,6 @@ jobs:
           cache: "npm"
       - name: Install dependencies
         run: npm ci
-      - name: Require integrated Main ancestry and reject stale material
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch --no-tags origin main ux3
-          readonly main_material='80d2aed579f57b498736d2d42d435dcc57dcb834'
-          git merge-base --is-ancestor "$main_material" "$GITHUB_SHA"
-          readonly main_deploy_blob='0a51c47f3cac5c9d57a9ed804222fa4f0860f8da'
-          test "$(git rev-parse "$GITHUB_SHA:.github/workflows/deploy.yml")" = "$main_deploy_blob"
-          if git merge-base --is-ancestor origin/main "$GITHUB_SHA"; then
-            echo "Source contains the current Main tip."
-          else
-            common_base="$(git merge-base "$GITHUB_SHA" origin/main)"
-            main_delta="$(git diff --name-only "$common_base" origin/main)"
-            while IFS= read -r changed_path; do
-              [ -z "$changed_path" ] && continue
-              case "$changed_path" in
-                *.md) ;;
-                *) echo "Main has new material outside the synchronized source: $changed_path"; exit 1 ;;
-              esac
-            done <<< "$main_delta"
-            echo "Main advanced only by Markdown after the synchronized material."
-          fi
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/ux3; then
-            echo "The exact source SHA is no longer an ancestor of current ux3."
-            exit 1
-          fi
-          ux3_delta="$(git diff --name-only "$GITHUB_SHA" origin/ux3)"
-          while IFS= read -r changed_path; do
-            [ -z "$changed_path" ] && continue
-            case "$changed_path" in
-              *.md) ;;
-              *) echo "Current ux3 has newer material than this run: $changed_path"; exit 1 ;;
-            esac
-          done <<< "$ux3_delta"
-          if ! git diff --quiet origin/main "$GITHUB_SHA" -- .github/workflows ':!.github/workflows/ux3-ci.yml'; then
-            echo "An inherited Main workflow differs from the synchronized baseline."
-            exit 1
-          fi
       - name: Build the integrated Shared Staging Worker
         run: npm run build
         env:
@@ -337,32 +298,17 @@ jobs:
           NODE
       - name: Dry-run the exact integrated Shared Staging Worker
         run: npx wrangler deploy --dry-run --config "$STAGING_WRANGLER_CONFIG" --name three-kingdoms-ai-staging --tag "$STAGING_DEPLOY_TAG"
-      - name: Confirm current Staging version before deployment
+      - name: Capture expected Shared Staging baseline
         run: |
           set -euo pipefail
           mkdir -p "$STAGING_EVIDENCE_DIR"
           npx wrangler deployments list --name three-kingdoms-ai-staging --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/before-deployments.json"
           npx wrangler versions list --name three-kingdoms-ai-staging --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/before-versions.json"
-          node - "$STAGING_EVIDENCE_DIR/before-deployments.json" "$STAGING_EVIDENCE_DIR/before-versions.json" <<'NODE'
-          const assert = require("node:assert/strict");
-          const fs = require("node:fs");
-          const [deploymentPath, versionPath] = process.argv.slice(2);
-          const deploymentValue = JSON.parse(fs.readFileSync(deploymentPath, "utf8"));
-          const versionValue = JSON.parse(fs.readFileSync(versionPath, "utf8"));
-          const deployments = Array.isArray(deploymentValue) ? deploymentValue : deploymentValue.result ?? deploymentValue.deployments ?? [];
-          const versions = Array.isArray(versionValue) ? versionValue : versionValue.versions ?? versionValue.result ?? [];
-          const latest = [...deployments].sort((a, b) => String(b.created_on ?? b.createdOn ?? "").localeCompare(String(a.created_on ?? a.createdOn ?? "")))[0];
-          assert.ok(latest, "Cloudflare returned no current Staging deployment");
-          const active = (latest.versions ?? []).filter((entry) => Number(entry.percentage) > 0);
-          assert.equal(active.length, 1, "Staging must have exactly one active version before deployment");
-          assert.equal(Number(active[0].percentage), 100, "the current Staging version must receive 100% traffic");
-          const versionId = active[0].version_id ?? active[0].versionId;
-          assert.equal(versionId, "21819c1d-8840-46fb-b871-aa5c0746bdd4", "Staging changed from the last verified AI deployment");
-          const version = versions.find((entry) => (entry.id ?? entry.version_id ?? entry.versionId) === versionId);
-          assert.ok(version, "current Staging version metadata is missing");
-          assert.equal(version.annotations?.["workers/tag"], "aip-staging-47587084647-1-ff5f1645acbf0c3bfdcefe356f3e289952a29541");
-          console.log(JSON.stringify({ phase: "staging_predeploy_version", workerName: "three-kingdoms-ai-staging", versionId, percentage: 100, tag: version.annotations["workers/tag"] }));
-          NODE
+          node .github/ux3/staging-preflight.mjs capture \
+            --deployments "$STAGING_EVIDENCE_DIR/before-deployments.json" \
+            --versions "$STAGING_EVIDENCE_DIR/before-versions.json" \
+            --receipt "$STAGING_EVIDENCE_DIR/baseline-receipt.json" \
+            | tee "$STAGING_EVIDENCE_DIR/baseline-evidence.json"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -371,6 +317,61 @@ jobs:
           set -euo pipefail
           npx wrangler d1 migrations list three-kingdoms-ai-staging-db --remote --config "$STAGING_WRANGLER_CONFIG"
           node scripts/rebuild-ai-staging-d1.mjs --verify-canonical "$STAGING_WRANGLER_CONFIG"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Recheck current Main and UX3 source immediately before publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main ux3
+          readonly main_material='80d2aed579f57b498736d2d42d435dcc57dcb834'
+          git merge-base --is-ancestor "$main_material" "$GITHUB_SHA"
+          readonly main_deploy_blob='0a51c47f3cac5c9d57a9ed804222fa4f0860f8da'
+          test "$(git rev-parse "$GITHUB_SHA:.github/workflows/deploy.yml")" = "$main_deploy_blob"
+          if git merge-base --is-ancestor origin/main "$GITHUB_SHA"; then
+            echo "Source contains the current Main tip."
+          else
+            common_base="$(git merge-base "$GITHUB_SHA" origin/main)"
+            main_delta="$(git diff --name-only "$common_base" origin/main)"
+            while IFS= read -r changed_path; do
+              [ -z "$changed_path" ] && continue
+              case "$changed_path" in
+                *.md) ;;
+                *) echo "Main has new material outside the synchronized source: $changed_path"; exit 1 ;;
+              esac
+            done <<< "$main_delta"
+            echo "Main advanced only by Markdown after the synchronized material."
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/ux3; then
+            echo "The exact source SHA is no longer an ancestor of current ux3."
+            exit 1
+          fi
+          ux3_delta="$(git diff --name-only "$GITHUB_SHA" origin/ux3)"
+          while IFS= read -r changed_path; do
+            [ -z "$changed_path" ] && continue
+            case "$changed_path" in
+              *.md) ;;
+              *) echo "Current ux3 has newer material than this run: $changed_path"; exit 1 ;;
+            esac
+          done <<< "$ux3_delta"
+          if ! git diff --quiet origin/main "$GITHUB_SHA" -- .github/workflows ':!.github/workflows/ux3-ci.yml'; then
+            echo "An inherited Main workflow differs from the synchronized baseline."
+            exit 1
+          fi
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+      - name: Confirm the Staging baseline is unchanged before deployment
+        run: |
+          set -euo pipefail
+          npx wrangler deployments list --name three-kingdoms-ai-staging --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/recheck-deployments.json"
+          npx wrangler versions list --name three-kingdoms-ai-staging --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/recheck-versions.json"
+          node .github/ux3/staging-preflight.mjs compare \
+            --initial "$STAGING_EVIDENCE_DIR/baseline-receipt.json" \
+            --deployments "$STAGING_EVIDENCE_DIR/recheck-deployments.json" \
+            --versions "$STAGING_EVIDENCE_DIR/recheck-versions.json" \
+            --receipt "$STAGING_EVIDENCE_DIR/confirmed-baseline-receipt.json" \
+            | tee "$STAGING_EVIDENCE_DIR/confirmed-baseline-evidence.json"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -543,6 +544,8 @@ jobs:
           name: ux3-shared-staging-evidence
           path: |
             .wrangler/staging-safe-artifacts/
+            .wrangler/ai-staging/baseline-evidence.json
+            .wrangler/ai-staging/confirmed-baseline-evidence.json
             .wrangler/ai-staging/deployment-evidence.json
             .wrangler/ai-staging/deployment-traffic-evidence.json
             .wrangler/ai-staging/final-deployment-evidence.json
