@@ -143,13 +143,13 @@ type CausalCreation<T> = { value: T; createdEnvelope: CausalEnvelope | null };
 const ROLE_SETS: Record<number, string[]> = { 4: ["Lord", "Loyalist", "Rebel", "Renegade"], 5: ["Lord", "Loyalist", "Rebel", "Rebel", "Renegade"], 6: ["Lord", "Loyalist", "Rebel", "Rebel", "Rebel", "Renegade"], 7: ["Lord", "Loyalist", "Loyalist", "Rebel", "Rebel", "Rebel", "Renegade"], 8: ["Lord", "Loyalist", "Loyalist", "Rebel", "Rebel", "Rebel", "Rebel", "Renegade"] };
 const LORD_GENERAL_IDS = new Set(["cao-cao", "liu-bei", "sun-quan"]);
 // The deterministic Staging bot demo offers only this bounded, runtime-covered
-// non-Lord pool. Huang Yueying and Lu Xun are admitted after focused Queue
-// coverage for their canonical skills, target legality and private continuations.
+// non-Lord pool. New Heroes are admitted after focused coverage for their
+// canonical skills, target legality, effect resolution and private continuations.
 // Normal Standard rooms keep the full random pool.
 const BOT_DEMO_SAFE_GENERAL_IDS = new Set([
   "xiahou-dun", "guo-jia", "guan-yu", "zhang-fei", "zhao-yun", "ma-chao",
   "gan-ning", "huang-gai", "sun-shangxiang", "hua-tuo", "lü-bu", "huaxiong",
-  "gongsun-zan", "pan-feng", "huang-yueying", "lu-xun",
+  "gongsun-zan", "pan-feng", "huang-yueying", "lu-xun", "xu-chu", "lü-meng",
 ]);
 
 const json = (data: unknown, status = 200, extraHeaders: Record<string, string> = {}) => Response.json(data, { status, headers: { "Cache-Control": "no-store", ...extraHeaders } });
@@ -11122,6 +11122,10 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         const options = triggerOptionsFor(trigger, allRoomPlayers, room);
         if (context && legalActions.includes("trigger")) {
           for (const option of options) {
+            if (option.effectId === "xu_chu_bared_bodied"
+              && !ownHand.some((physical) => physical.kind === "Attack" || physical.kind === "Duel")) {
+              continue;
+            }
             for (const choice of triggerChoicesForRole(option)) {
               if (!resolveTriggeredEffect(option.effectId, context, choice)) continue;
               if (!offer("skill", "trigger", choice)) continue;
