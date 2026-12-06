@@ -3,7 +3,7 @@
 Branch: `feature/smart-bot-player`
 
 Design/workflow: AIP-D93 / D92 / D91, GPP-04 / R6, AUTO-9.
-Status: **B3 / H1b / PLAY-06B (Zhou Yu) — delivered, PENDING_REVIEW; D91 batch continues at B4 / H2a (Zhen Ji). B1 and B2 remain PENDING_REVIEW, not accepted.**
+Status: **B4 / H2a / PLAY-06B (Zhen Ji) — IN_PROGRESS. B1–B3 remain delivered PENDING_REVIEW, not accepted.**
 
 ## Main synchronization and safety
 
@@ -21,6 +21,12 @@ Status: **B3 / H1b / PLAY-06B (Zhou Yu) — delivered, PENDING_REVIEW; D91 batch
 - Staging Worker version `d244a39c-ddaa-4abc-bc04-e374c2e4e2aa` (`three-kingdoms-ai-staging`); generated target/Dry-run, read-only migration-prefix guard, ordinary formal migrations, no-pending check and exact ledger check passed. Hosted normal 1-human + 3-Bot smoke passed: all three selected Bot heroes, 2 Bot actions, 7 revisions, human action, handoff and private isolation; the room reached `playing/response`. Functional smoke only; no performance metrics. Authenticated normal-idle-expiry closure and finished-state readback passed. Evidence artifact `15985306894` (`staging-headless-bot-smoke-evidence`). No reset path or Production operation was used.
 - B3 initial material submission `1/1`; repairs `0/4`. B3 is delivered, **PENDING_REVIEW**, not accepted. D91 explicitly continues this ordered batch without intermediate acceptance; next bounded unit is B4 / H2a, Zhen Ji (ZJ01 black-card Dodge conversion; ZJ02 Luoshen black-black-red sequence), after refreshing Main and reviewing its canonical providers.
 
+## Current unit — B4 / ZJ01–ZJ02
+
+- D91/D92/D93 and GPP-04/R6 reviewed. Before B4, fetched latest `origin/main` `ad9ef5466b34de515380b391577e637231b4776c` and `origin/feature/smart-bot-player`; current base `3aeb62f4aaf9a48a55006e38e429349bd09bb858`. Main remains an ancestor; no merge was necessary. Worktree is clean.
+- Scope: genuine incoming-Attack black-card Dodge conversion and canonical Luoshen black/black/red judgement sequence, including negative/decline controls, exact physical-card conservation, actor ownership, successor/resumption, privacy and replay safety. Add `zhen-ji` to the safe offer pool only after proof. No scheduler/policy/runtime redesign.
+- Initial material submission `0/1`; repairs `0/4`. First step: inspect official Hero reference and canonical skill/trigger providers, then add deterministic failing runtime cases in the existing Bot card-scenarios tests.
+
 ## Prior engineering gates
 
 - B1 D93 corrective delivery `508ab3299cca1d845e1b0ecbf99db564448cb0e2`: [exact run 47630560068](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47630560068) passed Lint/Fast, API, Browser, and isolated AI Staging; Production skipped. Prefix/apply/exact-ledger checks and authenticated room closure passed. Status remains **PENDING_REVIEW**.
@@ -28,4 +34,4 @@ Status: **B3 / H1b / PLAY-06B (Zhou Yu) — delivered, PENDING_REVIEW; D91 batch
 
 ## Remaining boundary
 
-Continue the D91 ordered batch at B4 only after the required fresh Main sync; preserve B1–B3 review states and cumulative evidence. Stop at the specified external gate/final batch review. No Production deploy, D1 reset, full match, performance study, UX3 edit, or unrelated Hero/runtime work. Hero-selection stall remains unreproduced; its root cause is unknown.
+Continue the D91 ordered batch from B4 after each unit's exact-SHA CI, one bounded Shared Staging smoke and verified cleanup; preserve cumulative evidence and pending review states. Stop at the specified external gate/final batch review. No Production deploy, D1 reset, full match, performance study, UX3 edit, or unrelated Hero/runtime work. Hero-selection stall remains unreproduced; its root cause is unknown.
