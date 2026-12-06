@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AI_STAGING_TARGET, verifyAiStagingConfig } from "./verify-ai-staging-config.mjs";
@@ -8,15 +7,10 @@ import { AI_STAGING_TARGET, verifyAiStagingConfig } from "./verify-ai-staging-co
 const root = fileURLToPath(new URL("../", import.meta.url));
 const sqliteObjectName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const protectedD1Objects = new Set(["d1_migrations", "_cf_KV"]);
+const canonicalLedgerQuery = "SELECT name FROM d1_migrations ORDER BY id";
 
 function exactSequence(actual, expected) {
   return actual.length === expected.length && actual.every((value, index) => value === expected[index]);
-}
-
-export function classifyStagingMigrationLedger(actual, legacy, canonical) {
-  if (exactSequence(actual, canonical)) return "already-canonical";
-  if (exactSequence(actual, legacy)) return "reset-required";
-  throw new Error("AI Staging migration ledger is neither the approved legacy chain nor the canonical Production chain; no reset was performed.");
 }
 
 function quoteIdentifier(value) {
@@ -51,6 +45,7 @@ function childFirstTables(objects) {
   return ordered;
 }
 
+// Offline-only historical SQL builder retained for regression tests; the CLI never executes it.
 export function createStagingResetSql(objects) {
   const supportedTypes = new Set(["table", "view", "trigger"]);
   const resettable = objects.filter((object) => !protectedD1Objects.has(object.name) && !object.name.startsWith("sqlite_"));
@@ -86,13 +81,13 @@ function executeWrangler(wranglerPath, args, options) {
   }
 }
 
-function wranglerJson(wranglerPath, configPath, command) {
+function readMigrationLedger(wranglerPath, configPath) {
   const stdout = executeWrangler(wranglerPath, ["d1", "execute", AI_STAGING_TARGET.databaseName,
-    "--remote", "--yes", "--json", "--config", configPath, "--command", command],
+    "--remote", "--yes", "--json", "--config", configPath, "--command", canonicalLedgerQuery],
   { cwd: root, env: process.env, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
   const parsed = JSON.parse(stdout);
   if (!Array.isArray(parsed) || parsed.some((entry) => entry?.success !== true || !Array.isArray(entry.results))) {
-    throw new Error("Cloudflare returned an incomplete D1 result; Staging reset stopped.");
+    throw new Error("Cloudflare returned an incomplete migration-ledger result; verification stopped.");
   }
   return parsed.flatMap((entry) => entry.results);
 }
@@ -103,61 +98,67 @@ function assertStagingConfig(configPath) {
   return config;
 }
 
-function runReset(configPath, wranglerPath) {
-  const config = assertStagingConfig(configPath);
-  const database = config.d1_databases[0];
-  if (database.database_name !== AI_STAGING_TARGET.databaseName || database.database_id !== AI_STAGING_TARGET.databaseId) {
-    throw new Error("The reset target must be the pinned AI Staging D1 database.");
+export function assertCanonicalMigrationPrefix(actual, canonical) {
+  if (!Array.isArray(actual) || !Array.isArray(canonical) || actual.length === 0 || actual.length > canonical.length
+    || new Set(actual).size !== actual.length || !exactSequence(actual, canonical.slice(0, actual.length))) {
+    throw new Error("AI Staging migration ledger is not a nonempty exact ordered prefix of the canonical Production chain.");
   }
-  const legacy = migrationNames(resolve(root, "drizzle"));
+  return { state: actual.length === canonical.length ? "canonical" : "canonical-prefix", migrationCount: actual.length };
+}
+
+export function assertCanonicalMigrationLedger(actual, canonical) {
+  if (!Array.isArray(actual) || !Array.isArray(canonical) || !exactSequence(actual, canonical)) {
+    throw new Error("AI Staging D1 migration ledger does not exactly match the canonical Production chain.");
+  }
+  return { state: "canonical", migrationCount: canonical.length };
+}
+
+export function verifyCanonicalMigrationPrefix({ config, canonical, validateConfig, readLedger }) {
+  if (typeof validateConfig !== "function" || typeof readLedger !== "function") {
+    throw new Error("Canonical-prefix verification requires configuration and ledger readers.");
+  }
+  validateConfig(config);
+  const rows = readLedger(canonicalLedgerQuery);
+  const actual = Array.isArray(rows) ? rows.map((row) => row?.name) : rows;
+  const result = assertCanonicalMigrationPrefix(actual, canonical);
+  return { ...result, databaseId: config.d1_databases[0].database_id, canonicalMigrationCount: canonical.length };
+}
+
+function verifyCanonicalPrefix(configPath, wranglerPath) {
+  const config = JSON.parse(readFileSync(configPath, "utf8"));
   const canonical = migrationNames(resolve(root, "drizzle/production"));
-  const current = wranglerJson(wranglerPath, configPath, "SELECT name FROM d1_migrations ORDER BY id").map(({ name }) => name);
-  const state = classifyStagingMigrationLedger(current, legacy, canonical);
-  if (state === "already-canonical") {
-    return { state, databaseId: database.database_id, migrationCount: canonical.length };
-  }
-
-  const objects = wranglerJson(wranglerPath, configPath,
-    "SELECT type, name, sql FROM sqlite_master WHERE type IN ('table','view','trigger') AND name NOT LIKE 'sqlite_%' AND name NOT IN ('d1_migrations','_cf_KV') ORDER BY type, name");
-  const sql = createStagingResetSql(objects);
-  const scratch = mkdtempSync(resolve(tmpdir(), "wtk-ai-staging-reset-"));
-  const sqlPath = resolve(scratch, "reset.sql");
-  try {
-    writeFileSync(sqlPath, sql, { mode: 0o600 });
-    executeWrangler(wranglerPath, ["d1", "execute", AI_STAGING_TARGET.databaseName,
-      "--remote", "--yes", "--config", configPath, "--file", sqlPath],
-    { cwd: root, env: process.env, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
-
-  const remainingLedger = wranglerJson(wranglerPath, configPath, "SELECT name FROM d1_migrations ORDER BY id");
-  const remainingObjects = wranglerJson(wranglerPath, configPath,
-    "SELECT name FROM sqlite_master WHERE type IN ('table','view','trigger') AND name NOT LIKE 'sqlite_%' AND name NOT IN ('d1_migrations','_cf_KV')");
-  if (remainingLedger.length !== 0 || remainingObjects.length !== 0) {
-    throw new Error("AI Staging schema reset did not finish cleanly; migration apply was not started.");
-  }
-  return { state: "reset", databaseId: database.database_id, droppedObjectCount: objects.length, migrationCount: 0 };
+  return verifyCanonicalMigrationPrefix({
+    config,
+    canonical,
+    validateConfig: (value) => verifyAiStagingConfig(value, { configPath, rootDir: root }),
+    readLedger: (query) => {
+      if (query !== canonicalLedgerQuery) throw new Error("Only the canonical migration ledger may be read.");
+      return readMigrationLedger(wranglerPath, configPath);
+    },
+  });
 }
 
 function verifyCanonical(configPath, wranglerPath) {
   const config = assertStagingConfig(configPath);
   const canonical = migrationNames(resolve(root, "drizzle/production"));
-  const current = wranglerJson(wranglerPath, configPath, "SELECT name FROM d1_migrations ORDER BY id").map(({ name }) => name);
-  if (!exactSequence(current, canonical)) {
-    throw new Error("AI Staging D1 migration ledger does not exactly match the canonical Production chain.");
-  }
-  return { state: "canonical", databaseId: config.d1_databases[0].database_id, migrationCount: canonical.length };
+  const current = readMigrationLedger(wranglerPath, configPath).map(({ name }) => name);
+  const result = assertCanonicalMigrationLedger(current, canonical);
+  return { ...result, databaseId: config.d1_databases[0].database_id };
 }
 
 function main() {
   const [mode, configArg] = process.argv.slice(2);
-  if (!new Set(["--reset-if-legacy", "--verify-canonical"]).has(mode)) {
-    throw new Error("Specify --reset-if-legacy or --verify-canonical and the generated AI Staging config path.");
+  if (mode === "--reset-if-legacy") {
+    throw new Error("--reset-if-legacy is retired; Staging database reset is not available.");
+  }
+  if (!new Set(["--verify-canonical-prefix", "--verify-canonical"]).has(mode)) {
+    throw new Error("Specify --verify-canonical-prefix or --verify-canonical and the generated AI Staging config path.");
   }
   const configPath = resolve(configArg ?? "dist/server/wrangler.json");
   const wranglerPath = resolve(root, "node_modules/wrangler/bin/wrangler.js");
-  const result = mode === "--reset-if-legacy" ? runReset(configPath, wranglerPath) : verifyCanonical(configPath, wranglerPath);
+  const result = mode === "--verify-canonical-prefix"
+    ? verifyCanonicalPrefix(configPath, wranglerPath)
+    : verifyCanonical(configPath, wranglerPath);
   console.log(JSON.stringify(result));
 }
 

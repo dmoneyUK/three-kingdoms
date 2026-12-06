@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { AI_STAGING_TARGET, verifyAiStagingConfig } from "../scripts/verify-ai-staging-config.mjs";
-import { classifyStagingMigrationLedger, createStagingResetSql } from "../scripts/rebuild-ai-staging-d1.mjs";
+import {
+  assertCanonicalMigrationLedger,
+  assertCanonicalMigrationPrefix,
+  createStagingResetSql,
+  verifyCanonicalMigrationPrefix,
+} from "../scripts/rebuild-ai-staging-d1.mjs";
 
 const rootDirectory = fileURLToPath(new URL("../", import.meta.url));
 
@@ -119,16 +125,80 @@ test("rejects unsafe target flags, retired access variables, Cron, or extra D1 b
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), d1_databases: [...validConfig().d1_databases, {}] }), /exactly one/);
 });
 
-test("Staging reset runs only for the exact legacy ledger or reports the canonical chain", () => {
-  const legacy = ["0000_old.sql", "0001_old.sql"];
-  const canonical = ["0000_prod.sql", "0001_prod.sql"];
-  assert.equal(classifyStagingMigrationLedger(legacy, legacy, canonical), "reset-required");
-  assert.equal(classifyStagingMigrationLedger(canonical, legacy, canonical), "already-canonical");
-  assert.throws(() => classifyStagingMigrationLedger(["0000_old.sql"], legacy, canonical), /neither the approved legacy chain/);
-  assert.throws(() => classifyStagingMigrationLedger(["0000_prod.sql", "0001_old.sql"], legacy, canonical), /neither the approved legacy chain/);
+test("canonical-prefix verifier validates the pinned config before reading only the migration ledger", () => {
+  const canonical = ["0000_prod.sql", "0001_prod.sql", "0002_prod.sql"];
+  const config = validConfig();
+  let validated = false;
+  const readQueries = [];
+  const result = verifyCanonicalMigrationPrefix({
+    config,
+    canonical,
+    validateConfig: (candidate) => {
+      assert.deepEqual(verifyAiStagingConfig(candidate), verifyAiStagingConfig(config));
+      validated = true;
+    },
+    readLedger: (queryText) => {
+      assert.equal(validated, true, "the Staging config and pinned D1 identity are checked first");
+      readQueries.push(queryText);
+      return canonical.slice(0, 2).map((name) => ({ name }));
+    },
+  });
+  assert.deepEqual(result, {
+    state: "canonical-prefix", migrationCount: 2, databaseId: AI_STAGING_TARGET.databaseId, canonicalMigrationCount: 3,
+  });
+  assert.deepEqual(readQueries, ["SELECT name FROM d1_migrations ORDER BY id"]);
 });
 
-test("Staging schema reset drops dependent tables before parents and clears only migration history", () => {
+test("canonical-prefix verifier rejects an unpinned target before any ledger read", () => {
+  const config = validConfig();
+  config.d1_databases[0].database_id = AI_STAGING_TARGET.productionDatabaseId;
+  let queried = false;
+  assert.throws(() => verifyCanonicalMigrationPrefix({
+    config,
+    canonical: ["0000_prod.sql"],
+    validateConfig: (candidate) => verifyAiStagingConfig(candidate),
+    readLedger: () => { queried = true; return [{ name: "0000_prod.sql" }]; },
+  }), /expected Staging/);
+  assert.equal(queried, false);
+});
+
+test("canonical-prefix verifier accepts full or partial prefixes and rejects every non-prefix ledger", () => {
+  const canonical = ["0000_prod.sql", "0001_prod.sql", "0002_prod.sql"];
+  assert.deepEqual(assertCanonicalMigrationPrefix(canonical, canonical), { state: "canonical", migrationCount: 3 });
+  assert.deepEqual(assertCanonicalMigrationPrefix(canonical.slice(0, 1), canonical), { state: "canonical-prefix", migrationCount: 1 });
+  for (const invalid of [
+    [],
+    ["0000_old.sql"],
+    [canonical[0], "0001_old.sql"],
+    [canonical[0], canonical[2]],
+    [canonical[1], canonical[0]],
+    [...canonical, "0003_extra.sql"],
+    [canonical[0], canonical[0]],
+  ]) {
+    assert.throws(() => assertCanonicalMigrationPrefix(invalid, canonical), /nonempty exact ordered prefix/);
+  }
+  assert.throws(() => assertCanonicalMigrationLedger(canonical.slice(0, 2), canonical), /does not exactly match/,
+    "the post-migration exact check must reject a partial ledger");
+});
+
+test("retired reset CLI rejects before reading a config or accessing Wrangler", () => {
+  const scriptPath = fileURLToPath(new URL("../scripts/rebuild-ai-staging-d1.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [scriptPath, "--reset-if-legacy", "/path/that/does/not/exist.json"], {
+    cwd: rootDirectory,
+    encoding: "utf8",
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /--reset-if-legacy is retired/);
+  assert.doesNotMatch(result.stderr, /ENOENT|Wrangler|Cloudflare/);
+});
+
+test("the executable D1 verifier exposes no remote reset, schema query, scratch, or --file path", async () => {
+  const script = await readFile(new URL("../scripts/rebuild-ai-staging-d1.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(script, /sqlite_master|--file|mkdtempSync|tmpdir|rmSync|writeFileSync/);
+  assert.match(script, /SELECT name FROM d1_migrations ORDER BY id/);
+});
+
+test("offline historical SQL helper preserves Cloudflare-managed _cf_KV", () => {
   const sql = createStagingResetSql([
     { type: "table", name: "rooms", sql: "CREATE TABLE rooms (id TEXT PRIMARY KEY)" },
     { type: "table", name: "players", sql: "CREATE TABLE players (id TEXT PRIMARY KEY)" },

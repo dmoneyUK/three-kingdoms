@@ -333,6 +333,65 @@ test("AIP-D90 ST01 genuine Queue ranks a public 1-HP target before prior pressur
   assert.equal(pressureCountFor(room, vulnerable), 2, "a replay does not duplicate a committed target marker");
 });
 
+test("AIP-D93 ST04 genuine runtime keeps the public 1-HP Attack target under hidden role and hand swaps", { timeout: 45_000 }, async () => {
+  await pauseQueue();
+  for (const swapIndex of [0, 1]) {
+    const attack = card("Attack", `d93-st04-lord-attack-${swapIndex}`);
+    const hiddenA = card("Dismantle", `d93-st04-hidden-a-${swapIndex}`);
+    const hiddenB = card("Duel", `d93-st04-hidden-b-${swapIndex}`);
+    const roles = swapIndex === 0
+      ? { seatOne: "Loyalist", seatThree: "Rebel", seatTwo: "Renegade" }
+      : { seatOne: "Rebel", seatThree: "Loyalist", seatTwo: "Renegade" };
+    const hands = swapIndex === 0
+      ? { seatOne: hiddenA, seatThree: hiddenB }
+      : { seatOne: hiddenB, seatThree: hiddenA };
+    const room = await createRuntimeFixture({
+      players: [
+        { name: "Lord seat", role: "Lord", hero: "cao-cao", hand: [attack] },
+        { name: "Seat one", role: roles.seatOne, hero: "simayi", hp: 1, maxHp: 4, hand: [hands.seatOne] },
+        { name: "Seat two", role: roles.seatTwo, hero: "xiahou-dun", hp: 3, maxHp: 4, hand: [] },
+        { name: "Seat three", role: roles.seatThree, hero: "zhao-yun", hp: 3, maxHp: 4, hand: [hands.seatThree] },
+      ],
+      runtimeTest: { testDeliveryBudget: 2 },
+    });
+    const lordId = room.botIds[0];
+    const vulnerableId = room.botIds[1];
+    const otherLegalTargetId = room.botIds[3];
+    assert.equal(query(`SELECT role FROM players WHERE id=${quote(lordId)}`), "Lord");
+    assert.equal(query(`SELECT controller_type FROM players WHERE id=${quote(lordId)}`), "bot");
+    assert.equal(playerHp(room.roomId, vulnerableId), 1);
+    assert.equal(playerHp(room.roomId, otherLegalTargetId), 3);
+
+    const ticket = await capturedTicket(room);
+    const action = await runCapturedTicket(room, ticket);
+    assert.equal(action.result.kind, "committed_or_stale", JSON.stringify(action));
+    const pending = pendingState(room);
+    assert.equal(pending?.kind, "response", "the canonical Attack opens its real response window");
+    assert.equal(pending?.actorId, vulnerableId,
+      "the public 1-HP player remains the chosen target after hidden roles and hand identities are swapped");
+    assert.equal(pending?.requirement?.kind, "dodge");
+    assert.equal(pending?.continuation?.sourceId, lordId, "the response belongs to the genuine Lord Bot's Attack");
+    assert.equal(playerHp(room.roomId, vulnerableId), 1, "targeting does not bypass the responder's canonical choice");
+    assert.equal(playerCards(room.roomId, lordId, "hand_json").some(({ id }) => id === attack.id), false);
+    assert.equal(roomCards(room.roomId, "discard_json").filter(({ id }) => id === attack.id).length, 1);
+    for (const physical of [attack, hiddenA, hiddenB]) assert.equal(countPhysicalCard(room.roomId, physical.id), 1);
+
+    const publicView = await state(room.code, room.token);
+    assert.equal(publicView.status, 200);
+    const publicJson = JSON.stringify(publicView.data);
+    for (const privateId of [hiddenA.id, hiddenB.id]) {
+      assert.equal(publicJson.includes(privateId), false, "the nonseated test controller cannot see either opponent hand identity");
+    }
+    for (const hiddenRole of ["Loyalist", "Rebel", "Renegade"]) {
+      assert.equal(publicJson.includes(hiddenRole), false, `the public/test-controller projection excludes hidden role ${hiddenRole}`);
+    }
+    assert.equal(publicJson.includes("botTargetPressure"), false, "internal tactical evidence is not projected");
+
+    const settled = canonicalRuntimeSnapshot(room);
+    await replayCapturedTicketWithoutMutation(room, ticket, `D93 ST04 paired hidden-data fixture ${swapIndex}`, settled);
+  }
+});
+
 test("AIP-D90 ST02 genuine Queue prefers public weapon threat for Dismantle and Steal", { timeout: 40_000 }, async () => {
   await pauseQueue();
   for (const removalKind of ["Dismantle", "Steal"]) {

@@ -1,44 +1,44 @@
-# Main Integration Handover — INT-MERGE-02 / Production Bot follow-up
+# Main Integration Handover — INT-MERGE-03
 
-**2026-12-05 20:42 UTC GPP review: 公共测试实现和 exact SHA CI / Production deploy PASS；Production Bot 功能 BLOCKED（Hero successor 未推进），三分支测试 parity 尚未交付。继续当前 INT-MERGE-02，不重做合并，不另建分支或测试项目。**
+**执行状态：已完成，等待 Game Product Planner 独立审核。** 本文记录源码同步、Production D1 重置、Main CI/部署和实际 Production 功能验证的读回结果。未合并 PR，也未修改 AI Bot、UX3 或 Staging 资源。
 
-## 已完成且不得重复执行
+## 源码合并
 
-- 两最新分支 AI `4b8a64379818499299876034556b6ec1e5adb54e` / UX3 `eb2b327d18abc0f3df626ca2f0d57c7f8184ae3f` 已合入本轮 main；AI merge `70aa769b94c63d4f20bb611f11bc0f73493bffb3`。已部署源码 `4a59320a17c657be1db9117dcfadbf005fdc8ec2`。
-- [CI 47561221972](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47561221972) GPP 独立读取实际 jobs/logs：Fast 1270/1270、API 578 pass/2 skip/0 fail（含真实 Bot Runtime 93/93）、Browser 17/17；无真实性能 Benchmark JSON；deploy 145804712356 success、D1 No migrations to apply、Worker version 118ba829-6b0b-4b26-b990-873214e813a9。原 workflow 未改。
-- 公共配置 helper tests/local-worker-config.mjs + 5 runner 文件修复合理，保留 local-only profiles、正式 drizzle/production、真实 DO/Queue capabilities、安全/功能断言。仅 runner/helper 变化，无新增测试用例。旧 Legacy API 409 已解决；不要回退该修复。
-- 两项真实性能 benchmark manual-only；不恢复自动执行。旧报告 36 个不同失败为普通 scheduler 34 + benchmark 1 + lobby 功能 1；另同一 scheduler opt-out 34 个重复失败。与 S1 merge 无因果证据。
-- 原 Agent 交付及全部实施合同历史：[dc7d8476](https://github.com/dmoneyUK/three-kingdoms/blob/dc7d8476d4e97296dc62636521880d011dedac6f/INTEGRATION_HANDOVER.md)。原公共测试任务的纯可移植 deployment/script 单测整理（Step 3A.3）尚未完成；不重新设计公共测试体系。三分支同步（原 Step 6）待 Production Bot 恢复后执行。
+- Worktree：`/Users/jingedai/.codex/worktrees/integration-merge-01-20261205/WTK`；分支 `main`。同步时本地 Main 从 `64156b1fef4cd4fc0968e714c7763b4e11b29986` 开始。
+- 授权 AI HEAD：`8594b44117bc4f5eefb373b4982b89d8df5433f0`；已验证源码 material：`ff5f1645acbf0c3bfdcefe356f3e289952a29541`。
+- 实际 merge commit / Production 源码 SHA：`80d2aed579f57b498736d2d42d435dcc57dcb834`。真实双亲 ancestry：Main `64156b1fef4cd4fc0968e714c7763b4e11b29986`、AI `8594b44117bc4f5eefb373b4982b89d8df5433f0`。
+- 应用、Bot Runtime、数据库、正式 migrations、公共测试/Runner 和依赖配置与已验证 AI material 一致。AI HEAD 自带已合入 Main 的 UX3 集成；本次没有重新合并 UX3。Main `.github/workflows/` 保持原样，`deploy.yml` blob 为 `0a51c47f3cac5c9d57a9ed804222fa4f0860f8da`。
 
-## 当前唯一优先工作：定位并恢复 Production Hero 自动续接
+## Production D1 重置与 Migration
 
-Agent 证据：普通真人+3 Bot 房间，Human 和一个 Bot 已选将，下一 Bot 未推进；一条 consumed work、attempts=1、actions_reserved=1、lease_until=0；heartbeat 200 未恢复。尚无精确房间 UUID/时间与 DO/Queue 证据，不能宣称根因。GPP 对比上一部署 03c59e98：worker/index.ts、worker/bot-progress-do.ts、wrangler.jsonc 与现部署逐字节相同；S1 改动集中在 role-target-policy、target-pressure 与 route 的游戏内目标排序，不能据此断言 S1 导致或排除回归。Production BOT_DIAGNOSTICS_ENABLED=false，未出现某条诊断日志并非没有错误的证据。
+- Owner 授权丢弃旧游戏数据。唯一操作目标：Production `three-kingdoms-db`，UUID `3151997a-f69e-4a45-ab51-9e4fd062aeb3`。Staging D1 UUID 为 `62616495-59ea-4a9c-b669-2d3267a83cab`，本次未操作。
+- 在默认 Production Build 配置下核对 Worker、D1 binding 和 `drizzle/production`。重置前 D1 有 14 个相关对象：平台 `_cf_KV`、`d1_migrations`，9 个应用表和 3 个触发器；重置前确认没有并发部署、近 15 分钟活动房间、活跃 Bot Work 或有效 Lease。
+- 复用 AI Staging 已验证脚本中的纯 SQL 生成函数，审阅 SQL 后只执行一次原位重置；未删除 D1 实例、UUID、Worker binding、Queue 或 Durable Object namespace。reset SQL SHA-256：`4d2987599d0a491d0514c455506a3bf5fbbdcac0387d26c97e79beebf36f038a`；Wrangler 回报 13 queries、31 rows written。执行后保留 `_cf_KV` 和 `d1_migrations` 表结构，应用对象及 migration 记录已清空。
+- 随即应用 `drizzle/production` 的 16 项正式 Migration；Production ledger 与 16 个 Migration 文件顺序一致。Main CI 再次核对显示 `No migrations to apply!`。重置发生于 2026-12-06 UTC、Main push 之前；本地没有记录到更精确的秒级时间。
 
-### Step 1 — Main Agent 保存原房间并做只读排查，AI Manager 协助源码诊断
+## Main CI 与 Production 部署
 
-1. 在当前已部署版本确认原 smoke 的准确 immutable room UUID、code、创建/人选将/首 Bot commit/最后观察 UTC；仅内部保存凭证，不在 handover 泄露 token、手牌、角色或完整私有日志。先核实房间现在仍卡住还是已自行推进，不再创建更多房间，不反复手动 wake。
-2. 用现有已授权 Cloudflare access 核实真实 Production Worker/version、Queue producer/consumer/DLQ 配置、consumer 绑定目标、实际消息/失败/retry/DLQ/积压及 DO alarm/异常证据（只读现有 dashboard/CLI/tail；不得消费或清空队列、修改资源或冒用测试 endpoint）。核对当前版本而非 Staging。若某项无法获取，记录具体可用证据和权限限制。
-3. 只读 D1 按该 room UUID 查询 rooms status/phase/turn_epoch/last_activity_at、players seat/controller_type/是否已选将、bot_work status/attempt/available_at/lease_until/decision correlation、bot_room_scheduler budget/lease。核实当前合法选择者究竟是未选 Bot 还是 Human、当前 canonical revision 与上一 consumed work、后续 pending/claimed 行。不要查询/输出私有手牌/身份/token。不能仅凭 consumed+lease=0 判定 DO idle。
-4. AI Manager 与 Main Agent 依据实际 source 检查 start/choose_hero、authenticatedBotRoomIdentity/withBotMutationGuard、executeBotProgressOne result.next、Worker queue claim→execute→complete→ack/retry、BotProgressAlarm.complete/applyNext/persist/alarm/issueQueue 及 watchdog。沿原 room 的同一 generation/ticket/decision 找首个缺失的 durable obligation：是否计算 successor、DO 状态/next due/alarm 是否持久化、是否发出/收到 ticket、claim 是否成功、D1 是否有后续 work。若没有可安全取得普通房间 DO 状态的既有接口，明确不可见，不调用 Test Mode observer 或暴露 production test endpoint。
-5. Production 正常诊断默认关闭，不能把无 bot_mutation_finish_deferred 日志解释为没有异常。优先现有平台元数据、日志、只读事实；若必要的诊断不足，先提出具体最小的 sanitized operational evidence 和安全边界，由 GPP/Owner 确认，不开启 private diagnostics、WTK_TEST_CAPABILITIES 或 live OpenAI，不为排查建立新基础设施。
+- Push 的源码 SHA：`80d2aed579f57b498736d2d42d435dcc57dcb834`。
+- 原 Main Actions：[Run 47592367985](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47592367985)，event `push`，head SHA 与上述 merge commit 一致，结论 `success`。
+- 实际 job 结果：
+  - Lint and fast tests：成功；Fast `1269/1269`。
+  - API tests：成功；`581` total，`579` pass、`0` fail、`2` skipped。
+  - Bot Runtime：API job 内 `93/93` pass。
+  - Browser startup and room smoke：成功，`1/1`。
+  - Production deploy：成功；Migration 无待执行项、Build、Worker deploy 和 Production health smoke 均成功。
+- Cloudflare Worker `three-kingdoms` 实际部署版本：`6c570e00-909a-42d0-aecc-70b6a94c89df`，100% 流量，创建时间 `2026-12-06T01:26:13Z`。Wrangler 部署列表确认该版本。
+- Production 首页 `https://three-kingdoms.dai-jinge.workers.dev/` 与 `/api/health` 均实际返回 HTTP 200；Health body 为 `{"ok":true,"worker":"available"}`。部署配置使用 Production D1 UUID，并保留 Production BotProgressAlarm、Queue/DLQ 与安全 Runtime 参数；真实 OpenAI 调用保持关闭。
 
-### Step 2 — 用已有测试复现，不增加测试
+## Production 普通游戏 smoke 与清理
 
-1. 当前真实 Runtime P02 已覆盖混合真人+3 Bot、Human CAS 后自动完成三个 Bot Hero 决策；正常 CI 强制 fast pacing 与 deterministic seed。先在同一 main 源码默认 build 下用现有 runner 的正常速度入口运行必要的 P02（核对其固定 deadline 是否适用于正常 pacing；若不足，仅记录局限并使用已存在的适用正常速度入口，不放宽游戏断言、不改超时以伪造 PASS）：
-   `npm run build`
-   `GAME_TEST_NAME_PATTERN='P02' node tests/run-bot-runtime-tests.mjs --hero-normal-paced`
-   只作有界功能验证，不运行性能 benchmark、不测容量或完整对局。实际正常速度入口如仍依赖短 deadline，报告证据，不据失败直接定根因。
-2. 对比原已通过生产版本 03c59e98 与当前 4a59320a 的相关源码差异，结合真实证据确定故障是业务决策、durable successor、queue delivery、DO alarm 或环境资源问题；不要盲回滚 S1，不引入第二调度器/轮询补偿、关闭 lease 或改游戏规则来掩盖。
-3. 根因明确后只修实际最小缺陷：Production 资源缺项直接修必要配置（原 CI 部署），代码缺陷由 AI Manager 给出确切文件/符号及最小修法，Main Agent 在 main 执行；保留公共配置、原测试与 CI。若无法确定，交具体断点、证据和所需权限，不猜测、不重复部署。禁止额外测试项目、性能/容量测试和跨环境兼容项目。
-4. 若需要 material 修复，正常 push main，原 CI 全绿及实际 Production version/health 成功。然后只做一个必要真人+3 Bot bounded functional smoke（优先在既有 smoke 能安全恢复的情况下利用该房间）：自动完成全部 Hero，进入 Playing，至少一次合法 Bot 回合推进，私有投影隔离；记录实际进展。不得启用生产测试后门。若又卡住立即停止、保留证据，不创建房间循环。
+- 对当前 Production Worker 执行一次普通应用 API smoke，复用 `tests/api/four-bot-headless-integration.mjs` 中 `runNormalBotGameSmoke`。未启用 Test Mode、诊断变量、测试端点或手动 Scheduler。
+- 实际结果：真人 1 席、真实 Bot 3 席；3 个 Bot 均自动完成武将选择并进入 `Playing`；观察到 3 次 Bot 游戏操作、4 次真人操作、14 个 revision；Bot 行动后回到真人行动位；私有投影隔离断言通过。烟测结束状态为 `playing/response`，未执行完整对局。
+- 按应用五分钟无游戏事件规则等待并调用正常 `expire_inactive_room` API。认证读回结果为 `status=finished`、`phase=finished`。Production D1 对该房间的只读汇总为：活跃 Bot Work `0`、活跃 Work Lease `0`、活跃房间 Lease `0`。关闭后的 finished 房间记录保留，未直接删除数据库行。
+- 清理后再次读回 Migration 无待执行项、首页和 Health 均 HTTP 200，Worker 版本仍为 `6c570e00-909a-42d0-aecc-70b6a94c89df`。
 
-### Step 3 — 原 smoke 房间安全清理
+## 已知事项与审核交接
 
-源码 expireInactiveRoom 仅允许 playing、非 resolving、空闲超过阈值且 CAS 一致；heroes 房间不能通过该接口关闭。保持原房间作为只读故障证据。若根因修复后自然进入 playing，可用现有受授权的正常关闭路径并核实终态、pending/claimed=0、lease inactive、无继续推进。若仍为 heroes，先向 Owner 提供准确 UUID、status、work/lease/DO 状态及最小安全清理方案，取得明确授权后再操作；不直接 UPDATE/DELETE Production D1、不借用 Test Mode closure 或清空 DO/Queue、不扩大到其他房间。不得声称已清理，若 Owner 暂不授权则记录此遗留项。
-
-### Step 4 — 交付与后续 Manager 同步
-
-记录：根因证据（或明确未知及具体阻塞）、实际改动、精确 CI/deploy SHA/version、真人+3 Bot functional smoke、原/新房间 cleanup 结果。GPP 独立审核后再关闭功能阻塞。
-Production Bot 恢复后，AI/UX3 Manager 按原 INT-MERGE-02 Step 6（历史 dc7d8476）同步最终 main 公共 tests/helper/runner/依赖/正式 Migration；补齐已存在可移植脚本/版本单测的公共注册、真实目标 guard 留 CD，禁止新增测试项目；三分支用相同本地测试，完整 runtime Shared Staging 向 Production 对齐，数据/资源独立。先同步代码，再用现有 CI 和同一 Staging 发布锁验证。此阶段由两个 Manager 执行，Main 不部署 Staging。
-
-**本次 GPP 仅通过 GitHub 审核源码及 CI；没有云端房间权限/DO 状态证据，未重演生产对局、未更改任何源码、CI 或 Cloudflare。以上为继续执行现有任务的纠正步骤，不是生产功能已通过。**
+- `npm ci` 和 Production Build 成功。安装过程报告 36 项 npm audit findings；本任务未改依赖版本或 lockfile。Build 的非致命 chunk-size/deprecation 提示不影响构建和 CI。
+- 本次没有 CI 失败、Migration pending 或已观察到的 Production 功能阻塞。两项 API skipped 按原 Main CI 汇总如实保留。
+- Main Workflow 对 `**/*.md` 使用 `paths-ignore`。本交接文档的后续文档提交不会触发另一轮 CI/部署；Production 源码和实际部署仍对应 `80d2aed579f57b498736d2d42d435dcc57dcb834`。
+- 请 GPP 独立核对上述精确 SHA、Actions Run、D1 ledger、Worker 版本和 smoke/关闭证据。本文仅为执行记录，任务等待 GPP 审核。
