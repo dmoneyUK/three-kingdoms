@@ -875,14 +875,14 @@ async function reconcileRuntimeNext(
   const actorId = snapshot.obligation.kind === "bot_action" ? snapshot.obligation.actorId : null;
   if (!actorId || !snapshot.eligibleBotIds.includes(actorId)) {
     const issueFacts = targetCardIssueFacts(identity, snapshot);
-    if (issueFacts) await emitTargetCardIssueDiagnostic(options.diagnostics, issueFacts, {
+    if (issueFacts) await emitTargetCardIssueDiagnostic(diagnostics, issueFacts, {
       stage: "runtime_failure", phase: "response", result: "failed", errorCode: "unowned_active_state",
     });
     return { kind: "failed", stage: "reconcile", code: "unowned_active_state" };
   }
   if (!snapshot.actionRevision) {
     const issueFacts = targetCardIssueFacts(identity, snapshot);
-    if (issueFacts) await emitTargetCardIssueDiagnostic(options.diagnostics, issueFacts, {
+    if (issueFacts) await emitTargetCardIssueDiagnostic(diagnostics, issueFacts, {
       stage: "runtime_failure", phase: "response", result: "failed", errorCode: "invalid_completion",
     });
     return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
