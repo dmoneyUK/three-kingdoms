@@ -225,25 +225,26 @@ function verifyVersionEvidenceMatrix() {
 }
 
 function verifyCaller(root, expectedWorkflowSha) {
-  const candidates = [
-    { path: ".github/workflows/ai-staging.yml", branch: "feature/smart-bot-player" },
-    { path: ".github/workflows/ux3-ci.yml", branch: "ux3" },
-  ].filter(({ path }) => existsSync(resolve(root, path)));
-  assert.equal(candidates.length, 1, "candidate must contain exactly one Shared Staging caller");
-  const [{ path, branch }] = candidates;
+  const path = ".github/workflows/staging-ci.yml";
+  const callerFile = resolve(root, path);
+  assert.equal(existsSync(callerFile), true, "candidate must contain the shared Staging CI caller");
+  assert.equal(existsSync(resolve(root, ".github/workflows/ai-staging.yml")), false,
+    "branch-specific AI Staging callers must be removed");
+  assert.equal(existsSync(resolve(root, ".github/workflows/ux3-ci.yml")), false,
+    "branch-specific UX3 callers must be removed");
   const caller = readText(root, path);
-  assert.match(caller, new RegExp(`push:[\\s\\S]*?branches: \\[[^\\]]*${branch}[^\\]]*\\]`));
+  assert.match(caller, /push:[\s\S]*?branches: \[feature\/smart-bot-player, ux3\]/);
   assert.match(caller, /pull_request:\s*\n\s+branches: \[main\]/);
   const uses = [...caller.matchAll(/^\s+uses:\s+(\S+)\s*$/gm)].map((match) => match[1]);
   assert.equal(uses.length, 1, "caller must contain one reusable-workflow call and no copied Actions");
-  assert.match(uses[0], /^dmoneyUK\/three-kingdoms\/\.github\/workflows\/shared-staging-reusable\.yml@[0-9a-f]{40}$/);
+  assert.match(uses[0], /^dmoneyUK\/three-kingdoms\/\.github\/workflows\/staging-ci-reusable\.yml@[0-9a-f]{40}$/);
   if (expectedWorkflowSha !== undefined) {
     assert.match(expectedWorkflowSha, /^[0-9a-f]{40}$/);
     assert.equal(uses[0].split("@").at(-1), expectedWorkflowSha, "caller must reference this exact immutable workflow commit");
   }
   assert.doesNotMatch(caller, /^\s+(?:run|with|secrets):|CLOUDFLARE|WRANGLER|STAGING_URL|hosted|smoke|room|cleanup|migration/im);
   assert.doesNotMatch(caller, /^\s+(?:workflow_dispatch|workflow_run|pull_request_target):/m);
-  return { path, branch, workflowSha: uses[0].split("@").at(-1) };
+  return { path, branches: ["feature/smart-bot-player", "ux3"], workflowSha: uses[0].split("@").at(-1) };
 }
 
 function verifySource(sourceRoot, workflowPath, expectedWorkflowSha) {
@@ -279,7 +280,7 @@ function verifySource(sourceRoot, workflowPath, expectedWorkflowSha) {
   assert.match(browserServer, /createLocalWorkerConfig\(\{ profile: "browser"/);
   assert.match(browserServer, /127\.0\.0\.1:3137/);
   assert.doesNotMatch(browserServer, /STAGING_URL|workers\.dev/);
-  const workflow = readFileSync(resolve(workflowPath ?? resolve(templateRoot, ".github/workflows/shared-staging-reusable.yml")), "utf8");
+  const workflow = readFileSync(resolve(workflowPath ?? resolve(templateRoot, ".github/workflows/staging-ci-reusable.yml")), "utf8");
   const workflowResult = verifyWorkflowText(workflow);
 
   const baselineMigrations = readdirSync(resolve(templateRoot, "drizzle/production"))
@@ -427,12 +428,12 @@ function main(args) {
     assert.equal(shaFlag, "--workflow-sha");
     assert.ok(expectedWorkflowSha);
     const saved = templateRoot;
-    const result = verifySource(sourceRoot, resolve(templateDir, ".github/workflows/shared-staging-reusable.yml"), expectedWorkflowSha);
+    const result = verifySource(sourceRoot, resolve(templateDir, ".github/workflows/staging-ci-reusable.yml"), expectedWorkflowSha);
     console.log(JSON.stringify({ ...result, templateRoot: saved }));
     return;
   }
   if (mode === "check-template") {
-    const workflowPath = resolve(values[0] ?? resolve(templateRoot, ".github/workflows/shared-staging-reusable.yml"));
+    const workflowPath = resolve(values[0] ?? resolve(templateRoot, ".github/workflows/staging-ci-reusable.yml"));
     console.log(JSON.stringify(verifyWorkflowText(readFileSync(workflowPath, "utf8"))));
     return;
   }

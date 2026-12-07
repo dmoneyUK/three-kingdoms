@@ -1,23 +1,18 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-const aiCallerPath = fileURLToPath(new URL("../.github/workflows/ai-staging.yml", import.meta.url));
-const uxCallerPath = fileURLToPath(new URL("../.github/workflows/ux3-ci.yml", import.meta.url));
-const callers = [aiCallerPath, uxCallerPath].filter(existsSync);
-assert.equal(callers.length, 1, "a development checkout must contain exactly one Shared Staging caller");
-const callerPath = callers[0];
-const branch = callerPath === aiCallerPath ? "feature/smart-bot-player" : "ux3";
+const callerPath = fileURLToPath(new URL("../.github/workflows/staging-ci.yml", import.meta.url));
 const caller = await readFile(callerPath, "utf8");
 const mainWorkflow = await readFile(new URL("../.github/workflows/deploy.yml", import.meta.url), "utf8");
 const smokeScript = await readFile(new URL("../scripts/run-ai-staging-hosted-smoke.mjs", import.meta.url), "utf8");
 
-test("the development branch delegates the same CI and Staging policy to one immutable reusable workflow", () => {
-  assert.match(caller, new RegExp(`push:[\\s\\S]*branches: \\[${branch}\\]`));
+test("both development branches use the same Staging CI caller and immutable reusable workflow", () => {
+  assert.match(caller, /^name: Staging CI$/m);
+  assert.match(caller, /push:[\s\S]*branches: \[feature\/smart-bot-player, ux3\]/);
   assert.match(caller, /pull_request:[\s\S]*branches: \[main\]/);
-  assert.match(caller, /uses: dmoneyUK\/three-kingdoms\/\.github\/workflows\/shared-staging-reusable\.yml@8f759fc3b0b684c2c55759840bc41f3d9750207a/);
+  assert.match(caller, /uses: dmoneyUK\/three-kingdoms\/\.github\/workflows\/staging-ci-reusable\.yml@[0-9a-f]{40}/);
   assert.equal((caller.match(/^\s+uses:/gm) ?? []).length, 1);
   assert.doesNotMatch(caller, /^\s+(?:run|with|secrets):|CLOUDFLARE|WRANGLER|STAGING_URL|hosted|smoke|room|cleanup|migration/im);
 });
