@@ -64,11 +64,58 @@ export function TraceDownloadControl({ buttonClassName, fallbackClassName, onKey
   </>;
 }
 
-export function GameSystemMenu({ onLeave, messages, messagesCollapsed, onToggleMessages }: {
+export function ServerDiagnosticsDownloadControl({ onDownload, buttonClassName, fallbackClassName, onKeyDown }: {
+  onDownload: () => Promise<Blob>;
+  buttonClassName: string;
+  fallbackClassName: string;
+  onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
+}) {
+  const [preparedFile, setPreparedFile] = useState<{ url: string; name: string } | null>(null);
+  const [notice, setNotice] = useState("");
+  const [downloading, setDownloading] = useState(false);
+  useEffect(() => {
+    if (!preparedFile) return;
+    return () => URL.revokeObjectURL(preparedFile.url);
+  }, [preparedFile]);
+
+  const downloadLogs = async () => {
+    setDownloading(true);
+    setNotice("");
+    try {
+      const blob = await onDownload();
+      const name = `wtk-server-diagnostics-${new Date().toISOString().replaceAll(":", "-")}.json`;
+      const url = URL.createObjectURL(blob);
+      setPreparedFile({ url, name });
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setNotice("Download requested. If it did not appear, tap Save server log file below.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Server diagnostics could not be downloaded. Please try again.");
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  return <>
+    <button type="button" className={buttonClassName} onClick={() => void downloadLogs()} onKeyDown={onKeyDown} disabled={downloading}>
+      {downloading ? "Preparing server logs…" : "Download server logs"}
+    </button>
+    {preparedFile && <a className={fallbackClassName} href={preparedFile.url} download={preparedFile.name}>Save server log file</a>}
+    {notice && <small className="stage-system-diagnostics-status" role="status">{notice}</small>}
+  </>;
+}
+
+export function GameSystemMenu({ onLeave, messages, messagesCollapsed, onToggleMessages,
+  onDownloadServerDiagnostics = async () => { throw new Error("Server diagnostics are unavailable in this view."); } }: {
   onLeave: () => void;
   messages: readonly { id: string; message: string }[];
   messagesCollapsed: boolean;
   onToggleMessages: () => void;
+  onDownloadServerDiagnostics?: () => Promise<Blob>;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -92,6 +139,7 @@ export function GameSystemMenu({ onLeave, messages, messagesCollapsed, onToggleM
         {!messagesCollapsed && <div id="stage-system-game-messages-list" className="stage-system-game-messages-list" aria-live="polite">{messages.length ? messages.map((entry, index) => <p className={index === messages.length - 1 ? "latest" : ""} key={entry.id}><span>{entry.message}</span></p>) : <p className="empty">No gameplay messages yet.</p>}</div>}
       </aside>
       <TraceDownloadControl buttonClassName="stage-system-diagnostics" fallbackClassName="stage-system-diagnostics stage-system-diagnostics-fallback" onKeyDown={closeMenuOnEscape} />
+      <ServerDiagnosticsDownloadControl onDownload={onDownloadServerDiagnostics} buttonClassName="stage-system-diagnostics" fallbackClassName="stage-system-diagnostics stage-system-diagnostics-fallback" onKeyDown={closeMenuOnEscape} />
       <button type="button" className="stage-system-exit" onClick={confirmExit} onKeyDown={closeMenuOnEscape}>Exit Game</button>
     </div>
     <button ref={menuButtonRef} type="button" className="stage-system-menu-trigger" aria-label="System menu" aria-expanded={menuOpen} aria-controls="stage-system-menu-actions" onClick={() => setMenuOpen((open) => !open)} onKeyDown={closeMenuOnEscape}><span aria-hidden="true">⚙︎</span></button>

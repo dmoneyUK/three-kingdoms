@@ -12,6 +12,7 @@ const evidenceDir = process.env.STAGING_EVIDENCE_DIR ?? ".wrangler/ai-staging";
 const evidencePath = `${evidenceDir}/normal-bot-game-smoke.json`;
 const deployEvidencePath = `${evidenceDir}/deployment-evidence.json`;
 const sourceSha = process.env.GITHUB_SHA?.toLowerCase();
+const runId = process.env.GITHUB_RUN_ID;
 const stagingUrl = process.env.STAGING_URL;
 const smokeMaximumMs = 180_000;
 
@@ -40,9 +41,13 @@ async function main() {
   }
 
   const capture = createHostedSmokeEvidenceCapture();
+  capture.runId = runId;
+  capture.sourceSha = sourceSha;
+  capture.versionId = deployment.versionId;
   const child = spawn(process.execPath, ["--import", "tsx", "tests/api/four-bot-headless-integration.mjs", "--normal-bot-game"], {
     cwd: root,
-    env: { ...process.env, GAME_TEST_URL: stagingUrl },
+    env: { ...process.env, GAME_TEST_URL: stagingUrl, STAGING_SOURCE_SHA: sourceSha,
+      STAGING_RUN_ID: runId, STAGING_VERSION_ID: deployment.versionId },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let primaryFailure = null;
@@ -77,8 +82,13 @@ async function main() {
       || capture.smoke.humanSeatCount !== 1 || capture.smoke.botSeatCount !== 3
       || capture.smoke.selectedBotHeroes !== 3 || capture.smoke.heroSelectionCompleted !== true
       || capture.smoke.botGameActions < 1 || capture.smoke.botTurnHandoff !== true
-      || capture.smoke.privateIsolation !== true || capture.smoke.elapsedMs > smokeMaximumMs) {
+      || capture.smoke.stableHumanDecision !== true || capture.smoke.privateIsolation !== true
+      || capture.smoke.elapsedMs > smokeMaximumMs) {
       throw new Error("Normal Staging Bot game smoke did not meet its genuine-room, progression, handoff and privacy assertions.");
+    }
+    if (capture.sourceSha !== sourceSha || capture.runId !== runId || capture.versionId !== deployment.versionId
+      || !capture.roomCorrelation) {
+      throw new Error("Normal Staging smoke evidence is missing its exact run, source, version or room correlation.");
     }
     console.log(`Validated one ordinary human plus three-Bot game on Staging version ${deployment.versionId}.`);
   } catch (error) {

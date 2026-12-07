@@ -519,6 +519,25 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     return this.session?.code === code && this.session.token ? "stop" : "continue";
   }
 
+  async downloadServerDiagnostics(): Promise<Blob> {
+    const capture = this.capture();
+    if (!capture?.token || !capture.code) throw new Error("Join an authenticated game before downloading server diagnostics.");
+    const response = await this.timeoutFetch("/api/rooms", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "download_server_diagnostics", code: capture.code, token: capture.token }),
+    });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      throw new Error(responseErrorMessage(payload) ?? "Server diagnostics could not be downloaded. Please try again.");
+    }
+    if (!this.isCurrent(capture)) throw new Error("The game session changed before the diagnostics download completed.");
+    if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")) {
+      throw new Error("The game server returned an invalid diagnostics file.");
+    }
+    return await response.blob();
+  }
+
   async command(input: RoomCommandInput<TRoom>): Promise<boolean> {
     const { action } = input;
     const bootstrap = action === "create" || action === "join";

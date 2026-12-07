@@ -47,7 +47,8 @@
     "BOT_DEMO_ENABLED": "true",
     "BOT_TEST_MODE_ENABLED": "false",
     "BOT_DIAGNOSTICS_ENABLED": "false",
-    "BOT_DIAGNOSTICS_PRIVATE_STAGING": "false"
+    "BOT_DIAGNOSTICS_PRIVATE_STAGING": "false",
+    "BOT_ISSUE_DIAGNOSTICS_ENABLED": "false"
   },
   "env": {
     "ai-staging": {
@@ -97,7 +98,13 @@
         "BOT_DEMO_ENABLED": "true",
         "BOT_TEST_MODE_ENABLED": "false",
         "BOT_DIAGNOSTICS_ENABLED": "false",
-        "BOT_DIAGNOSTICS_PRIVATE_STAGING": "false"
+        "BOT_DIAGNOSTICS_PRIVATE_STAGING": "false",
+        "BOT_ISSUE_DIAGNOSTICS_ENABLED": "true"
+      },
+      "observability": {
+        "enabled": true,
+        "head_sampling_rate": 1,
+        "logs": { "enabled": true, "persist": true, "head_sampling_rate": 1, "invocation_logs": false }
       }
     }
   }

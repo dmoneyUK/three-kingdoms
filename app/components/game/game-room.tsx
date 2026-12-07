@@ -347,7 +347,7 @@ function privateResponseGuidanceForRoom(room: Room, input: Parameters<typeof der
   return entouragePrivateConsoleInstruction(room) ?? derivePrivateResponseGuidance(input);
 }
 
-export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentationView, busy, busyAction = null, error, onAction, onRefreshRoom, onLeave, onPublicCounterReadVisible, onSwitchTestViewer = async () => undefined }: { room: Room; roomSessionStore: RoomSessionStore<Room>; sessionEpoch?: number; presentationView?: PresentationClientView; busy: boolean; busyAction?: string | null; error: string; onAction: (action: GameplayAction, extra?: Record<string, unknown>) => Promise<boolean>; onRefreshRoom: () => Promise<Room | false>; onLeave: () => void; onPublicCounterReadVisible: (identity: string, durationMs?: number, renew?: boolean) => void; onSwitchTestViewer?: (playerId: string) => Promise<void> }) {
+export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentationView, busy, busyAction = null, error, onAction, onRefreshRoom, onLeave, onPublicCounterReadVisible, onSwitchTestViewer = async () => undefined, onDownloadServerDiagnostics }: { room: Room; roomSessionStore: RoomSessionStore<Room>; sessionEpoch?: number; presentationView?: PresentationClientView; busy: boolean; busyAction?: string | null; error: string; onAction: (action: GameplayAction, extra?: Record<string, unknown>) => Promise<boolean>; onRefreshRoom: () => Promise<Room | false>; onLeave: () => void; onPublicCounterReadVisible: (identity: string, durationMs?: number, renew?: boolean) => void; onSwitchTestViewer?: (playerId: string) => Promise<void>; onDownloadServerDiagnostics?: () => Promise<Blob> }) {
   const currentDecision = useRoomSessionSelector(roomSessionStore, selectRoomSessionDecision, sameRoomSessionDecision);
   const nextOperationCommitExpectation: NextOperationCommitExpectation = {
     scope: { roomCode: room.code, viewerId: room.meId, sessionEpoch },
@@ -6622,7 +6622,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
           daqiaoDeflectionTargetCount={daqiaoDeflectionTargetCount}
           showSelectionSummary={Boolean(!negationResponseGuidance && consoleDecision.selectionSummary)}
           selectionSummary={consoleDecision.selectionSummary ?? null}
-          systemMenu={<GameSystemMenu onLeave={onLeave} messages={gameMessages} messagesCollapsed={messagesCollapsed} onToggleMessages={() => setMessagesCollapsed((collapsed) => !collapsed)} />}
+          systemMenu={<GameSystemMenu onLeave={onLeave} messages={gameMessages} messagesCollapsed={messagesCollapsed} onToggleMessages={() => setMessagesCollapsed((collapsed) => !collapsed)} onDownloadServerDiagnostics={onDownloadServerDiagnostics} />}
           invalidResponse={invalidResponseState}
         />
       }>

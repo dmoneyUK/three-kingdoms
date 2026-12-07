@@ -15,7 +15,30 @@ export type BotActionKey = {
   roomId: string;
   actorId: string;
   revision: string;
+  /** Minimal public-state metadata used only to correlate sanitized Staging issue logs. */
+  issueProbe?: BotActionIssueProbe;
 };
+
+export type BotTargetCardIssueProbe = {
+  effect: "burning_bridges" | "steal";
+  actorSeat: number;
+  targetSeat: number;
+  candidateCounts: { hand: number; equipment: number; judgement: number };
+};
+
+export type BotHarvestIssueProbe = {
+  effect: "bumper_harvest";
+  actorSeat: number;
+  sourceSeat: number;
+  participantIndex: number;
+  participantCount: number;
+  availableCount: number;
+  interactionId?: string;
+  choiceDeadlineAt?: number;
+  completeAt?: number;
+};
+
+export type BotActionIssueProbe = BotTargetCardIssueProbe | BotHarvestIssueProbe;
 
 export type BotProgressNext =
   | {
@@ -99,6 +122,19 @@ export interface BotProgressNamespace {
   get(id: unknown): BotProgressStub;
 }
 
+export type BotIssueDiagnosticsSnapshot = {
+  schemaVersion: 2;
+  captureEnabled: boolean;
+  generatedAt: string;
+  retentionDays: number;
+  maxRecords: number;
+  recordCount: number;
+  droppedRecords: number;
+  recordsReadStatus: "ok" | "error";
+  records: Record<string, unknown>[];
+  runtimeSnapshot: Record<string, unknown>;
+};
+
 export type BotProgressRecovery = {
   prepareMutation(identity: BotRoomIdentity, mutationId: string, expiresAt: number): Promise<void>;
   finishMutation(identity: BotRoomIdentity, mutationId: string): Promise<void>;
@@ -126,6 +162,38 @@ export function authoritativeBotActor(eligibleBotIds: readonly string[], preferr
 function validIdentity(identity: BotRoomIdentity) {
   return typeof identity.roomId === "string" && /^[0-9a-f-]{36}$/i.test(identity.roomId)
     && typeof identity.roomCode === "string" && /^[A-Z0-9]{1,5}$/.test(identity.roomCode);
+}
+
+export async function appendBotIssueDiagnostic(
+  namespace: BotProgressNamespace,
+  identity: BotRoomIdentity,
+  record: Record<string, unknown>,
+): Promise<void> {
+  if (!validIdentity(identity) || JSON.stringify(record).length > 4096) throw new Error("bot_issue_diagnostic_invalid_record");
+  const response = await namespace.get(namespace.idFromName(identity.roomId))
+    .fetch(internalRequest("/diagnostics/append", { ...identity, record }));
+  if (!response.ok) throw new Error("bot_issue_diagnostic_persist_failed");
+}
+
+export async function readBotIssueDiagnostics(
+  namespace: BotProgressNamespace,
+  identity: BotRoomIdentity,
+): Promise<BotIssueDiagnosticsSnapshot> {
+  if (!validIdentity(identity)) throw new Error("bot_issue_diagnostic_invalid_room_identity");
+  const response = await namespace.get(namespace.idFromName(identity.roomId))
+    .fetch(internalRequest("/diagnostics/read", identity));
+  if (!response.ok) throw new Error("bot_issue_diagnostic_read_failed");
+  const value = await response.json() as Partial<BotIssueDiagnosticsSnapshot>;
+  if (value.schemaVersion !== 2 || typeof value.captureEnabled !== "boolean"
+    || typeof value.generatedAt !== "string" || !Number.isSafeInteger(value.retentionDays)
+    || !Number.isSafeInteger(value.maxRecords) || !Number.isSafeInteger(value.recordCount)
+    || !Number.isSafeInteger(value.droppedRecords) || !Array.isArray(value.records)
+    || value.records.length !== value.recordCount || value.records.some((record) => !record || typeof record !== "object" || Array.isArray(record))
+    || !["ok", "error"].includes(String(value.recordsReadStatus))
+    || !value.runtimeSnapshot || typeof value.runtimeSnapshot !== "object" || Array.isArray(value.runtimeSnapshot)) {
+    throw new Error("bot_issue_diagnostic_invalid_snapshot");
+  }
+  return value as BotIssueDiagnosticsSnapshot;
 }
 
 function validMutationId(value: string) {

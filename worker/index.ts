@@ -7,8 +7,10 @@ import { seedPlayingGame, type SeedPlayingGameInput } from "./test-playing-game"
 import { BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP, executeBotProgressOne, runBotScheduler, runBotStep, runBotStepOutcome } from "./bot-driver";
 import { emitBotDiagnostic, runBotSchedulerWake, type BotSchedulerDiagnosticContext, type BotWakeSource } from "./bot-diagnostics";
 import {
+  appendBotIssueDiagnostic,
   createBotProgressRecovery,
   isBotProgressTicket,
+  type BotRoomIdentity,
   type BotProgressNamespace,
   type BotQueueBinding,
 } from "./bot-progress";
@@ -24,6 +26,7 @@ interface Env {
   BOT_POSTWRITE_SCHEDULER_ENABLED?: string;
   BOT_DIAGNOSTICS_ENABLED?: string;
   BOT_DIAGNOSTICS_PRIVATE_STAGING?: string;
+  BOT_ISSUE_DIAGNOSTICS_ENABLED?: string;
   BOT_CONTINUATIONS?: BotQueueBinding;
   BOT_PROGRESS_DO?: BotProgressNamespace;
   CF_VERSION_METADATA?: { id: string; tag?: string; timestamp?: string };
@@ -45,6 +48,8 @@ let localBotQueuePaused = false;
 const localBotQueueTickets = new Map<string, import("./bot-progress").BotProgressTicket>();
 const localBotQueueHeldRooms = new Set<string>();
 const localBotQueueDeliveryBudgets = new Map<string, number>();
+const localHarvestChoiceDispatchFailureSeats = new Map<string, number>();
+const localHarvestCommittedAckDropSeats = new Map<string, number>();
 
 async function setupTestCapabilities(env: Env) {
   if (env.WTK_TEST_CAPABILITIES !== "1" || testCapabilityCleanup) return;
@@ -54,14 +59,19 @@ async function setupTestCapabilities(env: Env) {
   await testCapabilitySetup;
 }
 
-function botSchedulerDiagnostics(env: Env, wakeSource: BotWakeSource, sink?: BotSchedulerDiagnosticContext["sink"]): BotSchedulerDiagnosticContext {
+function botSchedulerDiagnostics(env: Env, wakeSource: BotWakeSource, sink?: BotSchedulerDiagnosticContext["sink"], identity?: BotRoomIdentity): BotSchedulerDiagnosticContext {
   return {
     enabled: env.BOT_DIAGNOSTICS_ENABLED === "true",
+    issueDiagnosticsEnabled: env.BOT_ISSUE_DIAGNOSTICS_ENABLED === "true",
     // D74 runtime evidence is strictly sanitized, including local test output.
     // Never enable private hand/role decision traces through the runtime path.
     privateStagingEnabled: false,
     scriptVersion: env.CF_VERSION_METADATA?.id ?? (env.WTK_TEST_CAPABILITIES === "1" && sink ? "local-test" : "unavailable"),
     wakeSource,
+    ...(identity ? { roomId: identity.roomId, roomCode: identity.roomCode } : {}),
+    ...(env.BOT_PROGRESS_DO && identity ? {
+      persistIssueDiagnostic: (record) => appendBotIssueDiagnostic(env.BOT_PROGRESS_DO!, identity, record),
+    } : {}),
     maxSuccessfulTransitions: BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP * 2,
     successfulTransitionsLogged: 0,
     ...(sink ? { sink } : {}),
@@ -101,7 +111,7 @@ const worker = {
         ack();
         continue;
       }
-      const diagnostics = botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line));
+      const diagnostics = botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line), ticket);
       diagnostics.ticketId = ticket.ticketId;
       diagnostics.generation = ticket.generation;
       diagnostics.roomId = ticket.roomId;
@@ -128,9 +138,52 @@ const worker = {
       if (testDeliveryBudget !== undefined) localBotQueueDeliveryBudgets.set(ticket.roomId, Math.max(0, testDeliveryBudget - 1));
       let result;
       try {
+        let injectedDispatch: typeof runBotStepOutcome | undefined;
+        const failureSeat = env.WTK_TEST_CAPABILITIES === "1" ? localHarvestChoiceDispatchFailureSeats.get(ticket.roomId) : undefined;
+        const dropAckSeat = env.WTK_TEST_CAPABILITIES === "1" ? localHarvestCommittedAckDropSeats.get(ticket.roomId) : undefined;
+        if (failureSeat !== undefined || dropAckSeat !== undefined) {
+          injectedDispatch = async (database, input) => {
+            // Inspect the canonical action at the dispatcher boundary. Earlier
+            // Negation response work for the same Harvest participant passes
+            // through normally; the second mode drops only a real successful
+            // canonical choice result to model a lost dispatch acknowledgement.
+            const { botControllerSnapshot } = await import("../app/api/rooms/route");
+            const snapshot = await botControllerSnapshot(ticket.roomCode, false, undefined, ticket.roomId);
+            const pending = await database.prepare("SELECT json_extract(pending_json, '$.kind') AS kind FROM rooms WHERE id = ?")
+              .bind(ticket.roomId).first<{ kind: string | null }>();
+            const actorSeat = snapshot?.actorSeat;
+            const harvestChoice = snapshot?.obligation.kind === "bot_action" && snapshot.harvestIssue
+              && snapshot.harvestIssue.actorSeat === actorSeat && pending?.kind === "harvest";
+            if (failureSeat !== undefined && harvestChoice && actorSeat === failureSeat) {
+              localHarvestChoiceDispatchFailureSeats.delete(ticket.roomId);
+              return {
+                decisionId: input.decisionId ?? "missing",
+                actorId: input.botId,
+                actionRevision: input.actionRevision ?? "missing",
+                kind: "failed",
+                errorCode: "dispatch_error",
+                retryable: true,
+              };
+            }
+            const outcome = await runBotStepOutcome(database, input);
+            if (dropAckSeat !== undefined && harvestChoice && actorSeat === dropAckSeat && outcome.kind === "committed") {
+              localHarvestCommittedAckDropSeats.delete(ticket.roomId);
+              return {
+                decisionId: input.decisionId ?? "missing",
+                actorId: input.botId,
+                actionRevision: input.actionRevision ?? "missing",
+                kind: "failed",
+                errorCode: "dispatch_error",
+                retryable: true,
+              };
+            }
+            return outcome;
+          };
+        }
         result = await executeBotProgressOne(env.DB, { roomId: ticket.roomId, roomCode: ticket.roomCode }, claim.runToken, recovery, {
           fastTestPacing: env.WTK_TEST_CAPABILITIES === "1" && env.BOT_TEST_FAST_PACING === "true",
           diagnostics,
+          ...(injectedDispatch ? { dispatch: injectedDispatch } : {}),
         });
       } catch {
         emitBotDiagnostic(diagnostics, { event: "bot_progress_failure", roomCode: ticket.roomCode,
@@ -167,13 +220,17 @@ const worker = {
       localBotQueueTickets.clear();
       localBotQueueHeldRooms.clear();
       localBotQueueDeliveryBudgets.clear();
+      localHarvestChoiceDispatchFailureSeats.clear();
+      localHarvestCommittedAckDropSeats.clear();
       return new Response("ok");
     }
     if (url.pathname === "/__test/bot-runtime-control" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "POST") {
       const body = await request.json<{
         op?: unknown; roomId?: unknown; roomCode?: unknown; ticket?: unknown; mutationId?: unknown;
+        actorSeat?: unknown;
         dropComplete?: unknown; raceMutation?: unknown; steps?: unknown;
         operation?: unknown; runToken?: unknown; closeRoomBeforeWorkInsert?: unknown;
+        effect?: unknown;
         takeoverBeforeWorkInsert?: unknown; controllerToken?: unknown;
         interruptBeforeWorkClaim?: unknown; takeoverBeforeWorkClaim?: unknown; closeRoomBeforeWorkClaim?: unknown;
         lateTakeoverBeforeInitialDeal?: unknown; closeRoomBeforeInitialDeal?: unknown;
@@ -197,7 +254,25 @@ const worker = {
       const testRoom = await env.DB.prepare(`SELECT 1 FROM rooms WHERE id = ? AND code = ? AND test_room = 1
         AND EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND controller_type = 'test' AND is_test_player = 1)`)
         .bind(identity.roomId, identity.roomCode).first();
-      if (!testRoom) return Response.json({ error: "Only a local all-Bot Test Mode fixture is available." }, { status: 404 });
+      // The mixed-game regression uses a normal-mode room so that the human
+      // owns a real authenticated seat. Permit only this one local fault
+      // injection for that exact one-human/three-Bot fixture shape; every
+      // other runtime control remains restricted to all-Bot Test Mode.
+      const mixedGameQueueFaultRoom = op === "fail-next-queue-send" || op === "fail-next-harvest-dispatch"
+        || op === "drop-next-harvest-commit-ack"
+        ? await env.DB.prepare(`SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status = 'playing'
+          AND r.test_room = 0
+          AND (SELECT COUNT(*) FROM players p WHERE p.room_id = r.id AND p.seat BETWEEN 0 AND 3) = 4
+          AND (SELECT COUNT(*) FROM players p WHERE p.room_id = r.id AND p.controller_type = 'human'
+            AND p.is_test_player = 0 AND p.seat BETWEEN 0 AND 3) = 1
+          AND (SELECT COUNT(*) FROM players p WHERE p.room_id = r.id AND p.controller_type = 'bot'
+            AND p.is_test_player = 0 AND p.seat BETWEEN 0 AND 3) = 3
+          AND NOT EXISTS (SELECT 1 FROM players p WHERE p.room_id = r.id AND p.controller_type = 'test')`)
+          .bind(identity.roomId, identity.roomCode).first()
+        : null;
+      if (!testRoom && !mixedGameQueueFaultRoom) {
+        return Response.json({ error: "Only a local runtime test fixture is available." }, { status: 404 });
+      }
       if (op === "limit-queue-messages") {
         if (typeof body.steps !== "number" || !Number.isSafeInteger(body.steps) || body.steps < 1 || body.steps > 64) {
           return Response.json({ error: "A local Queue delivery budget between 1 and 64 is required." }, { status: 400 });
@@ -208,6 +283,8 @@ const worker = {
       if (op === "hold-room") {
         localBotQueueHeldRooms.add(identity.roomId);
         localBotQueueTickets.delete(identity.roomId);
+        localHarvestChoiceDispatchFailureSeats.delete(identity.roomId);
+        localHarvestCommittedAckDropSeats.delete(identity.roomId);
         return Response.json({ held: true });
       }
       if (op === "captured-ticket") {
@@ -229,6 +306,24 @@ const worker = {
         const armed = armLocalHeroFinalizationInterrupt(identity.roomId);
         return Response.json({ armed }, { status: armed ? 200 : 403 });
       }
+      if (op === "fail-next-harvest-dispatch") {
+        if (!mixedGameQueueFaultRoom || body.effect !== "bumper_harvest"
+          || typeof body.actorSeat !== "number" || !Number.isSafeInteger(body.actorSeat)
+          || body.actorSeat < 1 || body.actorSeat > 3) {
+          return Response.json({ error: "A local mixed-game Harvest Bot seat is required." }, { status: 400 });
+        }
+        localHarvestChoiceDispatchFailureSeats.set(identity.roomId, body.actorSeat);
+        return Response.json({ armed: true, actorSeat: body.actorSeat });
+      }
+      if (op === "drop-next-harvest-commit-ack") {
+        if (!mixedGameQueueFaultRoom || body.effect !== "bumper_harvest"
+          || typeof body.actorSeat !== "number" || !Number.isSafeInteger(body.actorSeat)
+          || body.actorSeat < 1 || body.actorSeat > 3) {
+          return Response.json({ error: "A local mixed-game Harvest Bot seat is required." }, { status: 400 });
+        }
+        localHarvestCommittedAckDropSeats.set(identity.roomId, body.actorSeat);
+        return Response.json({ armed: true, actorSeat: body.actorSeat });
+      }
       const namespace = env.BOT_PROGRESS_DO;
       if (!namespace) return Response.json({ error: "The local Durable Object binding is unavailable." }, { status: 503 });
       const stub = namespace.get(namespace.idFromName(identity.roomId));
@@ -236,7 +331,9 @@ const worker = {
       if (op === "fail-next-queue-send") {
         const response = await stub.fetch("https://bot-progress.invalid/__test/fail-next-queue-send", {
           method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ ...identity, count: 1 }),
+          body: JSON.stringify({ ...identity, count: 1,
+            ...(body.effect !== undefined ? { effect: body.effect } : {}),
+            ...(body.actorSeat !== undefined ? { actorSeat: body.actorSeat } : {}) }),
         });
         return new Response(await response.text(), { status: response.status, headers: { "content-type": "application/json" } });
       }
@@ -366,7 +463,7 @@ const worker = {
         }
         const result = await executeBotProgressOne(env.DB, identity, claim.runToken, recovery, {
           fastTestPacing: env.BOT_TEST_FAST_PACING === "true" || env.WTK_TEST_CAPABILITIES === "1",
-          diagnostics: botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line)),
+          diagnostics: botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line), identity),
           ...(body.interruptBeforeWorkClaim === true || body.takeoverBeforeWorkClaim === true || body.closeRoomBeforeWorkClaim === true ? {
             beforeWorkClaim: async ({ roomLeaseToken, decisionId }) => {
               if (body.interruptBeforeWorkClaim === true) throw new Error("injected_process_interruption_before_work_claim");

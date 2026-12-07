@@ -1,6 +1,6 @@
 import type { BotPolicy } from "../ai/decision-router";
 import type { BotSchedulerDiagnosticContext } from "./bot-diagnostics";
-import type { BotActionOutcome, BotActionOutcomeBase, BotCommitProof } from "./bot-outcome";
+import type { BotActionOutcome, BotActionOutcomeBase, BotCanonicalActionName, BotCommitProof } from "./bot-outcome";
 import { createBotRuntimeCounters, type BotRuntimeCounters } from "./bot-runtime-counters";
 
 const BOT_ACTION_CAPABILITY = Symbol("server-owned-bot-action");
@@ -33,6 +33,7 @@ export type BotExecutionContext = {
   readonly projectionToken: string;
   outcome?: BotActionOutcome;
   commit?: BotCommitProof;
+  canonicalAction?: BotCanonicalActionName;
   readonly diagnosticsDetailEnabled?: boolean;
   readonly runtimeCounters: BotRuntimeCounters;
   nestedCanonicalAction: boolean;

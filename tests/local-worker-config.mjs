@@ -34,6 +34,7 @@ const LOCAL_ONLY_ENV_KEYS = new Set([
   "GAME_TEST_BOT_DECK_SEED",
   "GAME_TEST_BOT_TIMING_SUMMARY",
   "GAME_TEST_BOT_TIMING_EXPECT_HEROES",
+  "GAME_TEST_EXPECT_TARGET_CARD_ISSUE_LOGS",
 ]);
 const PROFILE_ENV_KEYS = Object.freeze({
   "legacy-api": new Set([
@@ -48,6 +49,7 @@ const PROFILE_ENV_KEYS = Object.freeze({
     "GAME_TEST_BOT_DECK_SEED",
     "GAME_TEST_BOT_TIMING_SUMMARY",
     "GAME_TEST_BOT_TIMING_EXPECT_HEROES",
+    "GAME_TEST_EXPECT_TARGET_CARD_ISSUE_LOGS",
   ]),
   browser: new Set(),
 });
@@ -209,6 +211,7 @@ function applyProfileVars(config, profile, sourceEnv) {
     BOT_TEST_MODE_ENABLED: "false",
     BOT_DIAGNOSTICS_ENABLED: profile === "browser" ? "false" : "true",
     BOT_DIAGNOSTICS_PRIVATE_STAGING: "false",
+    BOT_ISSUE_DIAGNOSTICS_ENABLED: profile === "bot-runtime" ? "true" : "false",
     WTK_TEST_CAPABILITIES: "1",
     BOT_POSTWRITE_SCHEDULER_ENABLED: "false",
   };
@@ -281,7 +284,8 @@ function assertLocalTestConfig(config, profile) {
     }
   }
   if (config.vars?.BOT_AI_ENABLED !== "false" || config.vars?.WTK_TEST_CAPABILITIES !== "1"
-    || config.vars?.BOT_DIAGNOSTICS_PRIVATE_STAGING !== "false") {
+    || config.vars?.BOT_DIAGNOSTICS_PRIVATE_STAGING !== "false"
+    || config.vars?.BOT_ISSUE_DIAGNOSTICS_ENABLED !== (profile === "bot-runtime" ? "true" : "false")) {
     fail(`${profile} has unsafe local runtime variables.`);
   }
 }

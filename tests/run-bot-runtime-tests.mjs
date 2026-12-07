@@ -68,6 +68,10 @@ if (mode === "d83-normal-paced") {
   testEnv.GAME_TEST_BOT_TIMING_EXPECT_HEROES = "8";
 }
 if (mode === "hero-normal-paced") testEnv.GAME_TEST_BOT_TIMING_SUMMARY = "true";
+if (mode === "hero-normal-paced" && process.env.GAME_TEST_NAME_PATTERN ===
+  "D95 screenshot repro: Lord Bot automatically settles Burning Bridges target_card against the human") {
+  testEnv.GAME_TEST_EXPECT_TARGET_CARD_ISSUE_LOGS = "true";
+}
 
 console.log(`[bot-runtime-tests] profile=bot-runtime migration=drizzle/production files=${files.length}`);
 for (const path of files) console.log(`[bot-runtime-test-file] ${path}`);
