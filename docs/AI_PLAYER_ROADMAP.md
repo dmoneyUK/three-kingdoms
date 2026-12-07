@@ -1,6 +1,6 @@
 # WTK AI Player — Durable product roadmap and progression ledger
 
-Branch: feature/smart-bot-player. Roadmap revision R11, 2026-12-07. Manager-owned; Owner controls product direction and material scope.
+Branch: feature/smart-bot-player. Roadmap revision R12, 2026-12-07. Manager-owned; Owner controls product direction and material scope.
 
 **Authority:** this is the durable sequencing and progress authority for AI Player, not an executable task queue, task design, or permission grant. Owner direction and safety/architecture gates prevail. Only docs/AI_PLAYER_DESIGN.md releases concrete executable units. AI_PLAYER_HANDOVER.md is Agent-owned factual evidence. Mandatory startup and review procedures are in docs/AI_PLAYER_PLANNER_REVIEWER_GUIDE.md and docs/AI_PLAYER_AGENT_WORKFLOW.md. The roadmap survives sessions, task completion and design compaction; never delete it as stale task content. Original D89 plan is preserved at [immutable 75fe7679](https://github.com/dmoneyUK/three-kingdoms/blob/75fe7679a522f868aabf0fae4d368a3af0b0f17b/docs/AI_PLAYER_DESIGN.md).
 
@@ -97,3 +97,5 @@ Maintain concise ledger entries, not transcripts. Keep accepted evidence by immu
 - 2026-12-07 00:33 UTC — D98 P0 Owner mixed-game Harvest stall on dd80a29: Cao Cao and human Zhang Liao picked, Lu Xun mandatory choice stalled for >=83.843s through 73 successful polls; Zhao Yun not reached. Server export capture enabled but target_card-only, zero records. Source confirms neutral choice logic and no server choiceDeadlineAt recovery timer; exact runtime cause unknown. Extend existing sanitized diagnostic scope and read-only current-state snapshot, add exact four-alive mixed and race/fault regression, repair proven shared liveness defect. D97 unchanged.
 
 - 2026-12-07 09:19 UTC — D99 P0 confirmed orphaned play obligation after Lightning resolution: actual generation100 decline committed/consumed, concurrent timer request, two cards drawn, then no successor; export shows missing exact Work and failed DO reconcile/invalid_completion, no alarm/lease. D99 specifies deterministic stale completion race regression and bounded shared repair, plus persistence of DO completion failure evidence. D97 unrestricted safe incremental delivery remains binding.
+
+- 2026-12-07 09:26 UTC — D99.1 detailed implementation contract: internal snapshot-time mutationVersion/generation fence, exact /complete decision order, bounded fresh-reconciliation state machine, additive protocol/storage, DO persisted diagnostics, deterministic before/after race and mixed-runtime regression matrix. Same D99/B4 scope, D97 unchanged; no submission gate or speculative incident closure.
