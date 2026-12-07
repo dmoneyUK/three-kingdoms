@@ -1,6 +1,6 @@
 # UX3 Coding Agent Handover
 
-**D22.55 / AUTO-08 — Main sync completed; guarded Shared Staging deploy published exact UX3 source, but the Bot game smoke gate failed.** Stop here for Manager review. No new UX3 feature task is released, and this sync made no game-source changes.
+**D22.56 / AUTO-08 — Main sync and exact UX3 Staging publication are recorded; independent follow-up confirmed a shared Bot scheduler liveness defect, and a diagnostic room stopped in Hero selection without a supported public expiry path.** Current Staging acceptance remains blocked. D22.56 releases UX3-VISUAL-01 V1→V2 local implementation as the next bounded task; its push/deploy remains conditional on the shared environment gate. This diagnosis made no Main/AI branch, game-source, or D1 changes.
 
 ## Main sync
 
@@ -17,7 +17,19 @@
 
 STAGING_PREDEP_EXPECTED version=4b6adf8c-1d06-4bc2-8f64-a98ce292d615 tag=ux3-staging-47798732056-1-064730f3807de7a9cf9d77c64f360b199157f679
 
+## Independent failure diagnosis
+
+| Case | Expected | Observed / first divergence | Classification |
+| --- | --- | --- | --- |
+| UX3 CI run 47798732056 | Bot work reaches a stable human turn within the existing smoke deadline | At 170001 ms, canonical obligation remained `bot_action` (seat 2); work was `claimed`, runtime `running`, no runtime error, alarm present; no stable handoff. | **PRODUCT_DEFECT:** bounded liveness failure confirmed; exact failed completion branch unresolved. |
+| Manual bounded smoke on the same live version | All three genuine Bot seats complete Hero selection, then reach the ordinary handoff | At 170000 ms, room remained `heroes` with one Bot selected. Sanitized read-only diagnostics: canonical `bot_action` (seat 1), exact work `missing`, runtime `idle`, no error and no alarm. | **PRODUCT_DEFECT:** legal Bot obligation has no durable work/wake; reproduced. |
+
+- The test setup exercised the public room/create, add-Bot, start and Hero-selection flow; it used no Test Mode, seeded fixture, or direct database mutation. The existing 170-second deadline and assertions were unchanged. The manual evidence is under `/tmp/ux3-staging-diagnostic-20261207/`; it contains sanitized gameplay evidence, and the cleanup command removed its private cleanup context after the closure attempt failed.
+- Successful comparison: AI Staging run [47759263212](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47759263212) on source `782ecfde` reached the same ordinary Bot handoff in 107.839 seconds. Current UX3 source `064730f3` and that successful source have byte-identical `worker/`, `app/api`, `tests/api`, `wrangler.jsonc`, package manifests and inherited Main `deploy.yml` (checked with `git diff --quiet`; SHA-256 matches for `wrangler.jsonc`, `tests/api/four-bot-headless-integration.mjs`, and `worker/bot-progress-do.ts`). Thus the green run is a valid prior pass, but does not cover the currently observed missing-work state. Main run 477941 used its Production browser/room smoke, not this same hosted Bot smoke; AI run 477904 passed CI with its staging deploy skipped.
+- Source path: `worker/bot-driver.ts:931-953` reads the canonical Bot obligation and creates/reads exact `bot_work`; after a committed action it reconciles the next obligation at `:1469`. `worker/bot-progress-do.ts:1225-1238` probes next work; `:1280-1321` handles a missing/mismatched row by marking the scheduler failed and clearing `dueAt` / `actionKey`; `:229-236` has no alarm candidate when no wake is persisted. `worker/index.ts:193-204` acknowledges durable completion. This matches the missing-work/no-wake state observed on Staging. Latest AI D99.3 independently identifies this exact liveness gap as F3, while F1/F2 leave the incident's precise race/reconciliation branch unproven. Classification is a confirmed scheduler liveness defect; exact incident branch remains **UNRESOLVED**.
+- Cleanup boundary: the manual room ended in `heroes`. `scripts/close-ai-staging-smoke-room.mjs:17-18` accepts only `lobby`, `playing`, or `finished`; it classified the authenticated HTTP 200 read as `unknown` and returned `unexpected_room_state` before calling expiry. Server `app/api/rooms/route.ts:426-435` expires only `lobby`/`playing`, and `:11709-11712` exposes that same operation; the generated Staging config has cleanup cron disabled. The cleanup attempt made no D1 write and removed the private room context. Closure is therefore **UNVERIFIED**; no supported public close path for this `heroes` state was found. Do not reset D1 or issue a manual row update.
+
 ## Current boundary and next action
 
-- Latest authority reviewed: UX3 Design D22.55 and Agent Workflow AUTO-08. D22.55 releases no new feature batch. Do not resume W1, start another UX3 task, modify Bot/game behavior, weaken smoke assertions, or infer Owner device acceptance.
-- **Next:** Manager reviews the bounded Staging Bot smoke failure and decides whether a separate authorized follow-up is required. UX3 Agent stops pending that review.
+- Latest authority reviewed: UX3 Design D22.56 and Agent Workflow AUTO-08. The only released batch is UX3-VISUAL-01 V1→V2; local implementation is allowed, while material push/deployment requires the documented shared environment gate and device window. The hosted smoke failure is in shared Worker/DO Bot scheduling, outside the UX3-only Staging guard correction; no branch-private runtime workaround is authorized. Do not resume W1, modify Main/AI, weaken smoke assertions, reset D1, or infer Owner device acceptance.
+- **Next:** UX3-VISUAL-01 V1→V2 local implementation under D22.56. Before material push/deployment, resolve the hosted Bot smoke/cleanup gate exactly as D22.56 requires. The UX3 Agent does not alter shared Bot behavior or the unverified room through unsupported D1 operations.
