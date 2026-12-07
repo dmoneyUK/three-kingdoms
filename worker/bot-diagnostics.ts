@@ -125,11 +125,14 @@ export type BotProgressIssueEvent = {
   casOutcome?: "committed" | "rejected" | "not_attempted";
   errorCode?: BotErrorCode | BotProgressErrorCode;
   completionDisposition?: "applied" | "superseded" | "recheck" | "rejected";
+  coverage?: "bot_work" | "timer" | "work_missing" | "reconciliation_scheduled" | "human_wait" | "terminal" | "retry" | "genuine_failed";
+  roomStampMatched?: boolean;
   expectedNextKind?: BotSuccessorExpectedNextKind;
   expectedObligationKind?: "bot_action" | "human_action" | "timer" | "immediate_checkpoint" | "terminal" | "invalid" | "missing" | null;
   observedPhase?: string | null;
   expectedTimerKind?: string;
   observedTimerKind?: string | null;
+  observedTimerPresent?: boolean;
   timerIdentityMatches?: boolean;
   expectedTimerDueAt?: number | null;
   observedTimerDueAt?: number | null;
@@ -532,9 +535,12 @@ export function sanitizePersistedBotProgressIssueDiagnostic(value: unknown): Rec
   if (["applied", "superseded", "recheck", "rejected"].includes(String(record.completionDisposition))) {
     output.completionDisposition = record.completionDisposition;
   }
-  if (["bot", "timer", "human", "terminal", "failed", "retry", "unknown"].includes(String(record.expectedNextKind))) {
+  if (["bot", "timer", "reconcile", "human", "terminal", "failed", "retry", "unknown"].includes(String(record.expectedNextKind))) {
     output.expectedNextKind = record.expectedNextKind;
   }
+  if (["bot_work", "timer", "work_missing", "reconciliation_scheduled", "human_wait", "terminal", "retry", "genuine_failed"]
+    .includes(String(record.coverage))) output.coverage = record.coverage;
+  if (typeof record.roomStampMatched === "boolean") output.roomStampMatched = record.roomStampMatched;
   if (record.expectedObligationKind === null || ["bot_action", "human_action", "timer", "immediate_checkpoint", "terminal", "invalid", "missing"]
     .includes(String(record.expectedObligationKind))) output.expectedObligationKind = record.expectedObligationKind;
   const safePhases = new Set(["lobby", "heroes", "turn_start", "judgement", "draw", "play", "discard", "response", "resolving", "finished"]);
@@ -550,6 +556,7 @@ export function sanitizePersistedBotProgressIssueDiagnostic(value: unknown): Rec
     if (record[field] === null && field === "observedTimerKind") output[field] = null;
     else if (typeof record[field] === "string" && timerKinds.has(record[field] as string)) output[field] = record[field];
   }
+  if (typeof record.observedTimerPresent === "boolean") output.observedTimerPresent = record.observedTimerPresent;
   if (typeof record.timerIdentityMatches === "boolean") output.timerIdentityMatches = record.timerIdentityMatches;
   for (const [field, maximum] of Object.entries({ snapshotMutationVersion: Number.MAX_SAFE_INTEGER,
     completionMutationVersion: Number.MAX_SAFE_INTEGER, finalMutationVersion: Number.MAX_SAFE_INTEGER,
@@ -558,7 +565,8 @@ export function sanitizePersistedBotProgressIssueDiagnostic(value: unknown): Rec
     if (typeof candidate === "number" && Number.isSafeInteger(candidate) && candidate >= 0 && candidate <= maximum) output[field] = candidate;
   }
   if (["version_advanced", "active_intent", "legacy_unfenced", "timer_missing", "timer_changed", "idle_conflict",
-    "next_work_missing", "next_work_status", "next_work_due", "proof_invalid", "reconcile_exhausted", "obligation_missing"].includes(String(record.completionReason))) {
+    "next_work_missing", "next_work_status", "next_work_due", "proof_invalid", "reconcile_exhausted", "obligation_missing",
+    "room_stamp_changed"].includes(String(record.completionReason))) {
     output.completionReason = record.completionReason;
   }
   if (record.critical === true) output.critical = true;
@@ -699,14 +707,19 @@ export async function emitBotProgressIssueDiagnostic(
       event.generation ?? "", event.attempt ?? "", event.workStatus ?? "", event.result ?? "",
       event.dispatchOutcome ?? "", event.dueAt ?? ""].join("|"));
     const completionKey = [event.completionDisposition ?? "", event.expectedNextKind ?? "", event.expectedObligationKind ?? "",
-      event.expectedTimerKind ?? "", event.observedTimerKind ?? "", event.timerIdentityMatches ?? "", event.completionReason ?? "",
+      event.expectedTimerKind ?? "", event.observedTimerKind ?? "", event.observedTimerPresent ?? "",
+      event.timerIdentityMatches ?? "", event.completionReason ?? "",
       event.snapshotMutationVersion ?? "", event.completionMutationVersion ?? "", event.finalMutationVersion ?? "",
-      event.expectedTimerDueAt ?? "", event.observedTimerDueAt ?? ""].join("|");
+      event.expectedTimerDueAt ?? "", event.observedTimerDueAt ?? "", event.coverage ?? "", event.roomStampMatched ?? ""].join("|");
     const hasCompletionEvidence = event.completionDisposition !== undefined || event.expectedNextKind !== undefined
       || event.expectedObligationKind !== undefined || event.timerIdentityMatches !== undefined
+      || event.observedTimerPresent !== undefined
       || event.completionReason !== undefined || event.snapshotMutationVersion !== undefined
-      || event.completionMutationVersion !== undefined || event.finalMutationVersion !== undefined;
-    const completionEventKey = !hasCompletionEvidence ? eventKey
+      || event.completionMutationVersion !== undefined || event.finalMutationVersion !== undefined
+      || event.coverage !== undefined || event.roomStampMatched !== undefined;
+    const completionEventKey = event.completionDisposition
+      ? await opaqueReference("wtk-bot-completion-event", `${gameRef}|${facts.ticketId ?? facts.decisionId ?? event.stage}|${event.completionDisposition}`)
+      : !hasCompletionEvidence ? eventKey
       : await opaqueReference("wtk-bot-completion-event", `${eventKey}|${completionKey}`);
     const record = {
       component: "bot_game_issue", schemaVersion: 2, event: "bot_progress_lifecycle",
@@ -742,6 +755,8 @@ export async function emitBotProgressIssueDiagnostic(
       ...(event.casOutcome ? { casOutcome: event.casOutcome } : {}),
       ...(event.errorCode && SAFE_PROGRESS_ERRORS.has(event.errorCode) ? { errorCode: event.errorCode } : {}),
       ...(event.completionDisposition ? { completionDisposition: event.completionDisposition } : {}),
+      ...(event.coverage ? { coverage: event.coverage } : {}),
+      ...(typeof event.roomStampMatched === "boolean" ? { roomStampMatched: event.roomStampMatched } : {}),
       ...(event.expectedNextKind ? { expectedNextKind: event.expectedNextKind } : {}),
       ...(event.expectedObligationKind === null ? { expectedObligationKind: null }
         : event.expectedObligationKind ? { expectedObligationKind: event.expectedObligationKind } : {}),
@@ -749,6 +764,7 @@ export async function emitBotProgressIssueDiagnostic(
       ...(event.expectedTimerKind ? { expectedTimerKind: event.expectedTimerKind } : {}),
       ...(event.observedTimerKind === null ? { observedTimerKind: null }
         : event.observedTimerKind ? { observedTimerKind: event.observedTimerKind } : {}),
+      ...(typeof event.observedTimerPresent === "boolean" ? { observedTimerPresent: event.observedTimerPresent } : {}),
       ...(typeof event.timerIdentityMatches === "boolean" ? { timerIdentityMatches: event.timerIdentityMatches } : {}),
       ...(event.expectedTimerDueAt === null ? { expectedTimerDueAt: null } : event.expectedTimerDueAt === undefined ? {} : { expectedTimerDueAt: event.expectedTimerDueAt }),
       ...(event.observedTimerDueAt === null ? { observedTimerDueAt: null } : event.observedTimerDueAt === undefined ? {} : { observedTimerDueAt: event.observedTimerDueAt }),

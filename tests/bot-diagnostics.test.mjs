@@ -405,7 +405,7 @@ test("D99 completion diagnostics retain bounded fence evidence and reject unsafe
     stage: "terminal_failure", result: "failed", obligation: "timer", runtimeState: "failed",
     completionDisposition: "rejected", expectedNextKind: "timer", observedPhase: "play",
     expectedObligationKind: "timer", expectedTimerKind: "negation_window",
-    observedTimerKind: "shared_response_window", timerIdentityMatches: false,
+    observedTimerKind: "shared_response_window", observedTimerPresent: true, timerIdentityMatches: false,
     expectedTimerDueAt: 8_000, observedTimerDueAt: 9_000, snapshotMutationVersion: 2,
     completionMutationVersion: 3, finalMutationVersion: 3, intentCount: 0, reconcileCount: 1,
     completionReason: "timer_changed", errorCode: "canonical_timer_no_progress", critical: true,
@@ -417,6 +417,7 @@ test("D99 completion diagnostics retain bounded fence evidence and reject unsafe
   assert.equal(record.expectedObligationKind, "timer");
   assert.equal(record.expectedTimerKind, "negation_window");
   assert.equal(record.observedTimerKind, "shared_response_window");
+  assert.equal(record.observedTimerPresent, true);
   assert.equal(record.timerIdentityMatches, false);
   assert.equal(record.expectedTimerDueAt, 8_000);
   assert.equal(record.observedTimerDueAt, 9_000);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BotProgressAlarm } from "../worker/bot-progress-do.ts";
 import { canonicalPendingTimerDescriptor } from "../worker/bot-obligation.ts";
+import { canonicalRoomStamp, canonicalTimerCheckpointRef } from "../worker/bot-obligation-proof.ts";
 import { withBotMutationGuard, botMutationGuardedDatabase } from "../worker/bot-mutation-guard.ts";
 
 const roomId = "10000000-0000-4000-8000-000000000001";
@@ -22,7 +23,7 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
   let beforeProbe = null;
   let runtimeRef = null;
   let failNextStatePut = false;
-  const room = { id: roomId, code: roomCode, status: roomStatus, phase: "play", pending_json: pending };
+  const room = { id: roomId, code: roomCode, status: roomStatus, phase: "play", turn_epoch: 1, turn_seat: 0, pending_json: pending };
   const storage = {
     async get(key) { return values.get(key); },
     async put(key, value) {
@@ -41,12 +42,11 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
       return {
         bind(...values_) { params = values_; return this; },
         async first() {
-          if (/SELECT id, code, status, phase, pending_json FROM rooms WHERE id/.test(sql)) {
+          if (/FROM rooms WHERE id = \?/.test(sql)) {
             const result = room.id === params[0] ? structuredClone(room) : null;
             if (beforeProbe) { const hook = beforeProbe; beforeProbe = null; await hook(runtimeRef); }
             return result;
           }
-          if (/SELECT id, code, status FROM rooms WHERE id/.test(sql)) return room.id === params[0] ? { id: room.id, code: room.code, status: room.status } : null;
           if (/SELECT\s+\(SELECT lease_until FROM bot_room_scheduler/.test(sql)) return { room_lease_until: 0, work_lease_until: 0 };
           if (/SELECT COUNT\(\*\) AS count FROM bot_work/.test(sql)) {
             return { count: [...work.values()].filter((row) => row.room_id === params[0] && ["pending", "claimed"].includes(row.status)).length };
@@ -103,41 +103,58 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
     const response = await request("/claim", ticket);
     return { response, body: await response.json() };
   };
+  const observationFor = async (ticket, result, fenceOverride) => {
+    let obligation = result.successorObservation?.obligation;
+    if (!obligation) {
+      if (result.kind === "committed_or_stale") {
+        if (result.next.kind === "bot") obligation = { kind: "bot_action", actorId: result.next.actionKey.actorId,
+          actionRevision: result.next.actionKey.revision, pacingKind: "card" };
+        else if (result.next.kind === "reconcile") obligation = { kind: "bot_action", actorId: actorA,
+          actionRevision: "test-reconcile-revision", pacingKind: "card" };
+        else if (result.next.kind === "timer" && result.next.timerKind === "immediate_checkpoint") {
+          obligation = { kind: "immediate_checkpoint", checkpointKind: "turn_end_checkpoint",
+            checkpointRef: result.next.checkpointIdentity };
+        } else if (result.next.kind === "timer") {
+          const parsed = canonicalPendingTimerDescriptor(room.pending_json);
+          const timerKind = parsed?.timerKind ?? result.next.timerKind ?? "response";
+          const checkpointRef = result.next.timerIdentity ?? (parsed?.timerKind === timerKind
+            ? parsed.identity ?? await canonicalTimerCheckpointRef(room.pending_json ?? "null", timerKind)
+            : await canonicalTimerCheckpointRef(room.pending_json ?? "null", timerKind));
+          obligation = { kind: "timer", timerKind, checkpointRef,
+            dueAt: parsed?.timerKind === timerKind ? parsed.dueAt : result.next.dueAt };
+        } else if (result.next.reason === "human") obligation = { kind: "human_action", actorId: actorA,
+          actionRevision: "test-human-revision" };
+        else obligation = { kind: "terminal" };
+      } else if (result.kind === "idle") {
+        obligation = result.reason === "human" ? { kind: "human_action", actorId: actorA, actionRevision: "test-human-revision" }
+          : result.reason === "terminal" ? { kind: "terminal" } : { kind: "missing" };
+      } else if (result.kind === "failed" && result.stage === "reconcile") obligation = { kind: "invalid", code: result.code };
+      else if (result.kind === "deferred") {
+        const parsed = canonicalPendingTimerDescriptor(room.pending_json);
+        obligation = parsed ? { kind: "timer", timerKind: parsed.timerKind,
+          checkpointRef: parsed.identity ?? await canonicalTimerCheckpointRef(room.pending_json ?? "null", parsed.timerKind),
+          dueAt: parsed.dueAt } : { kind: "bot_action", actorId: actorA,
+          actionRevision: "test-deferred-revision", pacingKind: "card" };
+      }
+    }
+    const status = await (await request("/status")).json();
+    const successorFence = fenceOverride ?? result.successorObservation?.successorFence
+      ?? result.successorFence ?? { mutationVersion: status.mutationVersion, generation: ticket.generation };
+    return { successorFence, obligation, roomStamp: await canonicalRoomStamp(room) };
+  };
   const complete = async (ticket, runToken, result, { legacyUnfenced = false, omitObligation = false } = {}) => {
     let proposal = result;
-    if (!legacyUnfenced && (result.kind === "committed_or_stale" || result.kind === "idle"
-      || result.kind === "failed" && result.stage === "reconcile") && !result.successorFence) {
-      const current = await request("/status");
-      const status = await current.json();
-      proposal = { ...result, successorFence: { mutationVersion: status.mutationVersion, generation: ticket.generation } };
-    }
-    if (!legacyUnfenced && !omitObligation && (proposal.kind === "committed_or_stale" || proposal.kind === "idle"
-      || proposal.kind === "failed" && proposal.stage === "reconcile") && !proposal.successorObligation) {
-      let successorObligation;
-      if (proposal.kind === "committed_or_stale" && proposal.next.kind === "bot") {
-        successorObligation = { kind: "bot_action", actorId: proposal.next.actionKey.actorId,
-          actionRevision: proposal.next.actionKey.revision, pacingKind: "card" };
-      } else if (proposal.kind === "committed_or_stale" && proposal.next.kind === "timer"
-        && proposal.next.timerKind === "immediate_checkpoint") {
-        successorObligation = { kind: "immediate_checkpoint", checkpointKind: "turn_end_checkpoint",
-          identity: proposal.next.checkpointIdentity };
-      } else if (proposal.kind === "committed_or_stale" && proposal.next.kind === "timer") {
-        const observed = canonicalPendingTimerDescriptor(room.pending_json);
-        const timerIdentity = proposal.next.timerIdentity ?? (observed?.timerKind === proposal.next.timerKind
-          ? observed.identity : "test-" + (proposal.next.timerKind ?? "timer"));
-        proposal = { ...proposal, next: { ...proposal.next, timerIdentity } };
-        successorObligation = { kind: "timer", timerKind: proposal.next.timerKind ?? "response",
-          identity: timerIdentity, dueAt: proposal.next.dueAt };
-      } else if (proposal.kind === "committed_or_stale" && proposal.next.kind === "idle") {
-        successorObligation = proposal.next.reason === "human" ? { kind: "human_action", actorId: actorA,
-          actionRevision: "test-human-revision" } : { kind: "terminal" };
-      } else if (proposal.kind === "idle") {
-        successorObligation = proposal.reason === "human" ? { kind: "human_action", actorId: actorA,
-          actionRevision: "test-human-revision" } : proposal.reason === "terminal" ? { kind: "terminal" } : { kind: "missing" };
-      } else {
-        successorObligation = { kind: "invalid", code: proposal.code };
+    const snapshotDerived = result.kind === "committed_or_stale" || result.kind === "idle"
+      || result.kind === "deferred" || result.kind === "failed" && result.stage === "reconcile";
+    if (!legacyUnfenced && snapshotDerived && !result.successorObservation && !omitObligation) {
+      const successorObservation = await observationFor(ticket, result);
+      proposal = { ...result, successorObservation };
+      if (result.kind === "committed_or_stale" && result.next.kind === "timer"
+        && result.next.timerKind !== "immediate_checkpoint" && result.next.timerIdentity === undefined
+        && successorObservation.obligation.kind === "timer"
+        && successorObservation.obligation.timerKind === result.next.timerKind) {
+        proposal.next = { ...result.next, timerIdentity: successorObservation.obligation.checkpointRef };
       }
-      proposal = { ...proposal, successorObligation };
     }
     const response = await request("/complete", { ...ticket, runToken, result: proposal });
     const body = await response.json();
@@ -152,6 +169,7 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
     get storageWrites() { return storageWrites; },
     id: () => id(nextId++),
     setBeforeProbe(hook) { beforeProbe = hook; },
+    observe: (ticket, result, fenceOverride) => observationFor(ticket, result, fenceOverride),
     failNextStatePut() { failNextStatePut = true; },
   };
   runtimeRef = runtime;
@@ -585,7 +603,7 @@ test("D99 critical completion evidence survives routine diagnostic ring turnover
   for (let index = 10_001; index <= 10_512; index += 1) await runtime.request("/diagnostics/append", { record: record(index) });
   const snapshot = await (await runtime.request("/diagnostics/read")).json();
   assert.equal(snapshot.criticalRecordCount, 1);
-  assert.equal(snapshot.records.length, 513, "512 routine records and one bounded critical record are downloadable");
+  assert.equal(snapshot.records.length, 512, "critical evidence remains inside the single total ring bound");
   const retained = snapshot.records.find((item) => item.eventKey === "e".repeat(32));
   assert.equal(retained?.completionReason, "timer_changed");
   assert.equal(retained?.critical, true);
@@ -684,7 +702,14 @@ test("R29 a consumed action key that remains eligible fails loudly", async () =>
   const repeated = nextBot(runtime, { revision: "rev-2", dueAt: runtime.now + 100 });
   runtime.work.get(repeated.decisionId).status = "consumed";
   const result = await runtime.complete(ticket, runToken, { kind: "committed_or_stale", completedDecisionId: done, next: repeated });
-  assert.equal(result.body.status, "failed");
+  assert.equal(result.body.status, "scheduled", "the first same-fence contradiction gets one bounded fresh reconciliation");
+  assert.equal(runtime.values.get(storageKey).successorRecovery.recheckUsed, true);
+  await runtime.durable.alarm();
+  const retryTicket = runtime.sent.at(-1);
+  const retryClaim = await runtime.claim(retryTicket);
+  const repeatedResult = await runtime.complete(retryTicket, retryClaim.body.runToken,
+    { kind: "committed_or_stale", next: repeated });
+  assert.equal(repeatedResult.body.status, "failed");
   assert.equal(runtime.values.get(storageKey).lastError.code, "same_key_still_eligible");
   assert.equal(runtime.alarmAt, null);
 });
@@ -879,11 +904,12 @@ test("D99.3 a timer identity change at the same deadline rechecks the canonical 
     next: { kind: "timer", timerKind: "negation_window", timerIdentity: "window-old", dueAt: deadline },
     successorObligation: { kind: "timer", timerKind: "negation_window", identity: "window-old", dueAt: deadline },
   };
+  oldProposal.successorObservation = await runtime.observe(ticket, oldProposal);
   runtime.room.pending_json = JSON.stringify({ kind: "negation_window", windowId: "window-new", deadline });
   const result = await runtime.complete(ticket, runToken, oldProposal);
   assert.equal(result.body.status, "scheduled",
     "same kind and deadline do not make a different response window the old timer's successor");
-  assert.equal(runtime.values.get(storageKey).successorRecovery.lastReason, "timer_changed");
+  assert.equal(runtime.values.get(storageKey).successorRecovery.lastReason, "room_stamp_changed");
   assert.equal(runtime.values.get(storageKey).successorRecovery.recheckUsed, true);
   assert.equal(runtime.values.get(storageKey).generation, ticket.generation + 1);
   assert.equal(runtime.alarmAt, runtime.now, "exactly one bounded canonical reconciliation wake is armed");
@@ -899,7 +925,7 @@ test("D99.3 a fenced result without its canonical obligation gets one bounded fr
     next: { kind: "timer", timerKind: "response", timerIdentity: "response", dueAt: 8_000 },
   }, { omitObligation: true });
   assert.equal(result.body.status, "scheduled");
-  assert.equal(runtime.values.get(storageKey).successorRecovery.lastReason, "obligation_missing");
+  assert.equal(runtime.values.get(storageKey).successorRecovery.lastReason, "legacy_unfenced");
   assert.equal(runtime.values.get(storageKey).successorRecovery.recheckUsed, true);
   assert.equal(runtime.alarmAt, runtime.now);
 });
@@ -974,7 +1000,7 @@ test("D99 supersession budget stops after three conflicts and resets only on val
   const resetRuntime = setup({ start: 1_000, pending: JSON.stringify({ kind: "response", deadline: 9_000 }) });
   const first = await claimedTicket(resetRuntime);
   await resetRuntime.complete(first.ticket, first.runToken, { kind: "committed_or_stale",
-    next: { kind: "timer", timerKind: "trigger", dueAt: 9_000 } });
+    next: { kind: "timer", timerKind: "response", dueAt: 9_000 } }, { legacyUnfenced: true });
   await resetRuntime.durable.alarm();
   const freshTicket = resetRuntime.sent.at(-1);
   const freshClaim = await resetRuntime.claim(freshTicket);
@@ -1060,7 +1086,7 @@ test("D99.3 mutation guard renews before a later write when its durable intent i
   const clock = { now: 1_000 };
   const recovery = fakeGuardRecovery(clock);
   const { db, committed } = fakeGuardD1(clock, recovery, { writeRun: async ({ sql, at }) => {
-    if (/UPDATE/.test(sql)) clock.now = at + 8_500;
+    if (/UPDATE/.test(sql)) clock.now = at + 9_500;
     return { meta: { changes: 1 } };
   } });
   await withBotMutationGuard({ roomId, roomCode }, recovery, async () => {

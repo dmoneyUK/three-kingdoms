@@ -1,6 +1,6 @@
 export type CanonicalTimerDescriptor = {
   timerKind: string;
-  identity: string;
+  identity: string | null;
   dueAt: number;
 };
 
@@ -30,33 +30,34 @@ export function canonicalPendingTimerDescriptor(pendingJson: string | null, allo
   if (!pending) return null;
 
   if (pending.kind === "shared_response_window" || pending.kind === "negation_window") {
-    const windowId = typeof pending.windowId === "string" ? pending.windowId : null;
+    const windowId = typeof pending.windowId === "string" && pending.windowId.length > 0 ? pending.windowId : null;
     const settlement = record(pending.settlement);
     const dueAt = settlement && settlement.state === "CLAIMED" && validDue(settlement.leaseUntil)
       ? settlement.leaseUntil : pending.deadline;
-    const descriptor = windowId && validDue(dueAt) ? { timerKind: pending.kind, identity: windowId, dueAt } : null;
+    const descriptor = validDue(dueAt) ? { timerKind: pending.kind, identity: windowId, dueAt } : null;
     return descriptor && (!allowedTimerKinds || allowedTimerKinds.includes(descriptor.timerKind)) ? descriptor : null;
   }
   if (pending.kind === "discard_turn_handoff") {
-    const descriptor = typeof pending.eventId === "string" && pending.eventId.length > 0 && validDue(pending.deadline)
-      ? { timerKind: "discard_turn_handoff", identity: pending.eventId, dueAt: pending.deadline } : null;
+    const descriptor = validDue(pending.deadline)
+      ? { timerKind: "discard_turn_handoff", identity: typeof pending.eventId === "string" && pending.eventId.length > 0 ? pending.eventId : null,
+        dueAt: pending.deadline } : null;
     return descriptor && (!allowedTimerKinds || allowedTimerKinds.includes(descriptor.timerKind)) ? descriptor : null;
   }
   if (pending.kind === "harvest" && validDue(pending.completeAt)) {
     const progress = record(pending.participantProgress);
     const identity = stableIdentity(progress?.interactionId, pending.revealEventId,
       pending.sourceId, pending.actorId, progress?.currentParticipantId);
-    const descriptor = identity ? { timerKind: "harvest_settlement", identity, dueAt: pending.completeAt } : null;
-    return descriptor && (!allowedTimerKinds || allowedTimerKinds.includes(descriptor.timerKind)) ? descriptor : null;
+    const descriptor = { timerKind: "harvest_settlement", identity, dueAt: pending.completeAt };
+    return !allowedTimerKinds || allowedTimerKinds.includes(descriptor.timerKind) ? descriptor : null;
   }
   if ((pending.kind === "dying" || pending.kind === "trigger" || pending.kind === "response") && validDue(pending.deadline)) {
     const sharedRescue = record(pending.sharedRescue);
     const identity = stableIdentity(pending.windowId, pending.resolutionId, pending.rootEventId,
-      sharedRescue?.responseEventId, pending.readyAfterEventId, pending.kind,
+      sharedRescue?.responseEventId, pending.readyAfterEventId,
       pending.actorId, pending.sourceId, pending.targetId, pending.resumePlayerId);
     const timerKind = pending.kind === "dying" ? "dying_deadline" : pending.kind;
-    const descriptor = identity ? { timerKind, identity, dueAt: pending.deadline } : null;
-    return descriptor && (!allowedTimerKinds || allowedTimerKinds.includes(descriptor.timerKind)) ? descriptor : null;
+    const descriptor = { timerKind, identity, dueAt: pending.deadline };
+    return !allowedTimerKinds || allowedTimerKinds.includes(descriptor.timerKind) ? descriptor : null;
   }
   return null;
 }

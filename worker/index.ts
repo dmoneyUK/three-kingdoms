@@ -61,28 +61,28 @@ type LocalCompletionSummary = {
   dueAt?: number;
   successorFence?: { mutationVersion: number; generation: number };
   successorObligationKind?: string;
+  successorObservationPresent: boolean;
 };
 type LocalCompletionPause = { expectedResultKind: string; expectedNextKind?: string; expectedAction?: "negation_pass"; entered: boolean;
   released: boolean; summary?: LocalCompletionSummary; timer: ReturnType<typeof setTimeout> };
 const localCompletionPauses = new Map<string, LocalCompletionPause>();
 
 function localCompletionSummary(result: import("./bot-progress").BotProgressCompletion): LocalCompletionSummary {
+  const observation = result.successorObservation;
+  const proofFields = {
+    successorObservationPresent: Boolean(observation),
+    ...(observation ? { successorFence: observation.successorFence, successorObligationKind: observation.obligation.kind } : {}),
+    ...(result.completedDecisionId ? { completedDecisionId: result.completedDecisionId } : {}),
+  };
   if (result.kind === "committed_or_stale") {
     const nextKind = result.next.kind === "idle" ? result.next.reason : result.next.kind;
-    return { resultKind: result.kind, nextKind,
-      ...(result.completedDecisionId ? { completedDecisionId: result.completedDecisionId } : {}),
+    return { resultKind: result.kind, nextKind, ...proofFields,
       ...(result.next.kind === "timer" ? { timerKind: result.next.timerKind ?? "unknown",
-        ...(result.next.timerIdentity ? { timerIdentity: result.next.timerIdentity } : {}), dueAt: result.next.dueAt } : {}),
-      ...(result.successorFence ? { successorFence: result.successorFence } : {}),
-      ...(result.successorObligation ? { successorObligationKind: result.successorObligation.kind } : {}) };
+        ...(result.next.timerIdentity ? { timerIdentity: result.next.timerIdentity } : {}), dueAt: result.next.dueAt } : {}) };
   }
-  if (result.kind === "idle") return { resultKind: result.kind, nextKind: result.reason,
-    ...(result.successorFence ? { successorFence: result.successorFence } : {}),
-    ...(result.successorObligation ? { successorObligationKind: result.successorObligation.kind } : {}) };
-  if (result.kind === "failed") return { resultKind: result.kind, nextKind: "failed",
-    ...(result.successorFence ? { successorFence: result.successorFence } : {}),
-    ...(result.successorObligation ? { successorObligationKind: result.successorObligation.kind } : {}) };
-  return { resultKind: result.kind, nextKind: "retry" };
+  if (result.kind === "idle") return { resultKind: result.kind, nextKind: result.reason, ...proofFields };
+  if (result.kind === "failed") return { resultKind: result.kind, nextKind: "failed", ...proofFields };
+  return { resultKind: result.kind, nextKind: "retry", ...proofFields };
 }
 
 function clearLocalCompletionPause(roomId: string) {
@@ -391,7 +391,7 @@ const worker = {
         if (!["committed_or_stale", "idle", "failed", "deferred", "retryable_error"].includes(String(expectedResultKind))) {
           return Response.json({ error: "A local completion result kind is required." }, { status: 400 });
         }
-        if (expectedNextKind !== undefined && !["bot", "timer", "human", "terminal", "missing", "failed", "retry"].includes(String(expectedNextKind))) {
+        if (expectedNextKind !== undefined && !["bot", "timer", "reconcile", "human", "terminal", "missing", "failed", "retry"].includes(String(expectedNextKind))) {
           return Response.json({ error: "A sanitized local successor kind is required." }, { status: 400 });
         }
         if (expectedAction !== undefined && expectedAction !== "negation_pass") {

@@ -1355,6 +1355,8 @@ test("D99-L07 real timer-only completion is superseded after authenticated timer
     assert.equal(supersession.generation, paused.summary.successorFence.generation + 1);
     assert.equal(supersession.expectedTimerDueAt, Number(canonicalTimer.deadline));
     assert.equal(supersession.observedTimerDueAt, null);
+    assert.equal(supersession.observedTimerPresent, false, "the persisted probe records that the old timer is absent after settlement");
+    assert.equal(supersession.observedTimerKind, null);
     assert.equal(supersession.expectedObligationKind, "timer");
     assert.equal(supersession.timerIdentityMatches, false,
       "the persisted diagnostic distinguishes a missing old handoff from a same-deadline different checkpoint");
@@ -3328,11 +3330,12 @@ test("D99-L01 a Lightning Negation timer supersedes a held Bot Pass and restores
       WHERE negation_window_submissions.room_id=${quote(room.roomId)} AND window_id=${quote(opened.windowId)}`),
   })}`);
   assert.equal(paused.resultKind, "committed_or_stale");
+  assert.equal(paused.successorObservationPresent, true, JSON.stringify(paused));
   assert.ok(["bot", "human", "timer"].includes(paused.nextKind), JSON.stringify(paused));
   assert.ok(paused.successorFence && Number.isSafeInteger(paused.successorFence.mutationVersion)
     && Number.isSafeInteger(paused.successorFence.generation), JSON.stringify(paused));
   const oldWork = JSON.parse(query(`SELECT json_object('decisionId',decision_id,'status',status,'seat',players.seat,
-    'revision',action_revision) FROM bot_work JOIN players ON players.id=bot_work.bot_id
+    'actorId',bot_id,'revision',action_revision) FROM bot_work JOIN players ON players.id=bot_work.bot_id
     WHERE bot_work.room_id=${quote(room.roomId)} AND decision_id=${quote(paused.completedDecisionId)}`));
   assert.equal(oldWork.status, "consumed");
   assert.equal(oldWork.seat, 3, "the held old proposal belongs to Gongsun Zan's real Negation Pass");

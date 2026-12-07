@@ -7,6 +7,7 @@ type Guard = {
   identity: BotRoomIdentity;
   recovery: BotProgressRecovery;
   intents: OwnedMutationIntent[];
+  preparePromise: Promise<OwnedMutationIntent> | null;
   writesStarted: boolean;
   writeMayHaveCompletedAfterExpiry: boolean;
   now: () => number;
@@ -159,29 +160,45 @@ function isWriteQuery(sql: string) {
 }
 
 const MUTATION_INTENT_TTL_MS = 10_000;
-const MUTATION_INTENT_RENEW_BEFORE_MS = 2_000;
+const MUTATION_INTENT_RENEW_BEFORE_MS = 1_000;
 
 async function prepareMutation(): Promise<OwnedMutationIntent | null> {
   const guard = currentGuard.getStore();
   if (!guard) return null;
-  const now = guard.now();
-  const latest = guard.intents.at(-1);
-  if (latest && latest.expiresAt > now + MUTATION_INTENT_RENEW_BEFORE_MS) return latest;
-  const intent = { mutationId: guard.uuid(), expiresAt: now + MUTATION_INTENT_TTL_MS };
-  try { await guard.recovery.prepareMutation(guard.identity, intent.mutationId, intent.expiresAt); }
-  catch { throw new BotMutationPrepareError(); }
-  guard.intents.push(intent);
-  return intent;
+  const reusable = () => {
+    const latest = guard.intents.at(-1);
+    return latest && latest.expiresAt > guard.now() + MUTATION_INTENT_RENEW_BEFORE_MS ? latest : null;
+  };
+  const current = reusable();
+  if (current) return current;
+  if (guard.preparePromise) {
+    try { await guard.preparePromise; }
+    catch { throw new BotMutationPrepareError(); }
+    const shared = reusable();
+    if (shared) return shared;
+  }
+  const intent = { mutationId: guard.uuid(), expiresAt: guard.now() + MUTATION_INTENT_TTL_MS };
+  const acquisition = (async () => {
+    try { await guard.recovery.prepareMutation(guard.identity, intent.mutationId, intent.expiresAt); }
+    catch { throw new BotMutationPrepareError(); }
+    guard.intents.push(intent);
+    return intent;
+  })();
+  guard.preparePromise = acquisition;
+  try { return await acquisition; }
+  finally { if (guard.preparePromise === acquisition) guard.preparePromise = null; }
 }
 
 async function finishMutationGuard(guard: Guard) {
+  const requestEndedAt = guard.now();
+  const intentExpiredAtRequestEnd = guard.intents.some((intent) => intent.expiresAt <= requestEndedAt);
   let finishFailed = false;
   for (const intent of guard.intents) {
     try { await guard.recovery.finishMutation(guard.identity, intent.mutationId); }
     catch { finishFailed = true; }
   }
-  if (!guard.writesStarted || !guard.writeMayHaveCompletedAfterExpiry && !finishFailed) {
-    if (finishFailed) console.warn(JSON.stringify({ event: "bot_mutation_finish_deferred", roomId: guard.identity.roomId }));
+  if (!guard.writesStarted || !guard.writeMayHaveCompletedAfterExpiry && !intentExpiredAtRequestEnd && !finishFailed) {
+    if (finishFailed) console.warn(JSON.stringify({ event: "bot_mutation_finish_deferred", errorCode: "finish_mutation_failed" }));
     return;
   }
 
@@ -193,8 +210,19 @@ async function finishMutationGuard(guard: Guard) {
     await guard.recovery.prepareMutation(guard.identity, wakeIntent.mutationId, wakeIntent.expiresAt);
     await guard.recovery.finishMutation(guard.identity, wakeIntent.mutationId);
   } catch {
-    console.warn(JSON.stringify({ event: "bot_mutation_late_write_wake_deferred", roomId: guard.identity.roomId }));
+    console.warn(JSON.stringify({ event: "bot_mutation_late_write_wake_deferred", errorCode: "recovery_intent_failed" }));
   }
+}
+
+async function prepareLiveWriteIntent(): Promise<OwnedMutationIntent | null> {
+  const guard = currentGuard.getStore();
+  if (!guard) return null;
+  let intent = await prepareMutation();
+  // Time may advance while a concurrent acquisition is shared. Never enter a
+  // D1 write with an intent inside its one-second safety margin.
+  if (!intent || intent.expiresAt <= guard.now() + MUTATION_INTENT_RENEW_BEFORE_MS) intent = await prepareMutation();
+  if (!intent || intent.expiresAt <= guard.now()) throw new BotMutationPrepareError();
+  return intent;
 }
 
 /** Keep one durable intent across all writes in a single authenticated request. */
@@ -215,6 +243,7 @@ export async function withBotMutationGuard<T>(
     identity,
     recovery,
     intents: [],
+    preparePromise: null,
     writesStarted: false,
     writeMayHaveCompletedAfterExpiry: false,
     now: options.now ?? (() => Date.now()),
@@ -241,7 +270,7 @@ function wrapStatement(statement: D1Statement, sql: string): D1Statement {
         return async (...arguments_: unknown[]) => {
           recordD1Access(sql);
           if (!isWriteQuery(sql)) return await Reflect.apply(value, target, arguments_);
-          const intent = await prepareMutation();
+          const intent = await prepareLiveWriteIntent();
           guardStartedWrite();
           try {
             const result = await Reflect.apply(value, target, arguments_);
@@ -273,7 +302,7 @@ export function botMutationGuardedDatabase(database: D1Database): D1Database {
           if (!statements.some((statement) => isWriteQuery(preparedQueries.get(statement) ?? ""))) {
             return await Reflect.apply(value, target, [statements]);
           }
-          const intent = await prepareMutation();
+          const intent = await prepareLiveWriteIntent();
           guardStartedWrite();
           try {
             const result = await Reflect.apply(value, target, [statements]);
@@ -290,7 +319,7 @@ export function botMutationGuardedDatabase(database: D1Database): D1Database {
         return async (sql: string) => {
           recordD1Access(sql);
           if (!isWriteQuery(sql)) return await Reflect.apply(value, target, [sql]);
-          const intent = await prepareMutation();
+          const intent = await prepareLiveWriteIntent();
           guardStartedWrite();
           try {
             const result = await Reflect.apply(value, target, [sql]);

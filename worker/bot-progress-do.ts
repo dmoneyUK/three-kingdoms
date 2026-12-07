@@ -13,9 +13,11 @@ import {
   type BotRoomIdentity,
   type BotSuccessorCompletionReason,
   type BotSuccessorFence,
+  type BotSuccessorObservation,
   type BotCanonicalObligation,
   type BotSuccessorExpectedNextKind,
 } from "./bot-progress";
+import { canonicalRoomStamp, canonicalTimerCheckpointRef } from "./bot-obligation-proof";
 import { canonicalPendingTimerDescriptor } from "./bot-obligation";
 import {
   BOT_TEST_STOP_MAX_AGE_MS,
@@ -68,8 +70,6 @@ type StoredActionKey = BotActionKey & { decisionId: string; dueAt: number };
 type SuccessorRecovery = {
   consecutive: number;
   recheckUsed: boolean;
-  unfencedUsed: boolean;
-  mismatchRetryUsed: boolean;
   lastReason?: BotSuccessorCompletionReason;
 };
 type StoredBotProgress = BotRoomIdentity & {
@@ -94,7 +94,7 @@ type StoredBotProgress = BotRoomIdentity & {
 type StoredIssueDiagnostic = { sequence: number; record: Record<string, unknown> };
 type StoredIssueDiagnostics = { version: 1; nextSequence: number; droppedRecords: number; records: StoredIssueDiagnostic[]; criticalRecords?: StoredIssueDiagnostic[] };
 
-type RoomProbe = { id: string; code: string; status: string; phase: string | null; pending_json: string | null };
+type RoomProbe = { id: string; code: string; status: string; phase: string | null; turn_epoch?: number | null; turn_seat?: number | null; pending_json: string | null };
 type WorkProbe = { decision_id: string; bot_id: string; action_revision: string; status: string; available_at: number; lease_until: number | null; attempts: number };
 type LeaseProbe = { room_lease_until: number | null; work_lease_until: number | null };
 
@@ -132,7 +132,7 @@ function validDue(value: unknown): value is number {
 
 const SUCCESSOR_COMPLETION_REASONS = ["version_advanced", "active_intent", "legacy_unfenced", "timer_missing", "timer_changed",
   "idle_conflict", "next_work_missing", "next_work_status", "next_work_due", "proof_invalid", "reconcile_exhausted",
-  "obligation_missing"] as const;
+  "obligation_missing", "room_stamp_changed"] as const;
 
 function parseSuccessorFence(value: unknown): BotSuccessorFence | null | undefined {
   if (value === undefined) return undefined;
@@ -149,7 +149,7 @@ function parseSuccessorObligation(value: unknown): BotCanonicalObligation | null
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const obligation = value as Record<string, unknown>;
   if (obligation.kind === "bot_action" || obligation.kind === "human_action") {
-    const allowedPacing = ["hero_selection", "response", "discard", "draw", "card", "end_turn"];
+    const allowedPacing = ["hero_selection", "response", "discard", "draw", "card", "skill", "peach_rescue", "end_turn"];
     const expectedKeys = obligation.kind === "bot_action" ? "actionRevision,actorId,kind,pacingKind" : "actionRevision,actorId,kind";
     if (Object.keys(obligation).sort().join(",") !== expectedKeys) return null;
     if (typeof obligation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(obligation.actorId)
@@ -162,15 +162,15 @@ function parseSuccessorObligation(value: unknown): BotCanonicalObligation | null
     return { kind: "human_action", actorId: obligation.actorId, actionRevision: obligation.actionRevision };
   }
   if (obligation.kind === "timer" && typeof obligation.timerKind === "string" && /^[a-z_]{1,64}$/.test(obligation.timerKind)
-    && typeof obligation.identity === "string" && obligation.identity.length > 0 && obligation.identity.length <= 256
-    && validDue(obligation.dueAt) && Object.keys(obligation).sort().join(",") === "dueAt,identity,kind,timerKind") {
-    return { kind: "timer", timerKind: obligation.timerKind, identity: obligation.identity, dueAt: obligation.dueAt };
+    && typeof obligation.checkpointRef === "string" && obligation.checkpointRef.length > 0 && obligation.checkpointRef.length <= 256
+    && validDue(obligation.dueAt) && Object.keys(obligation).sort().join(",") === "checkpointRef,dueAt,kind,timerKind") {
+    return { kind: "timer", timerKind: obligation.timerKind, checkpointRef: obligation.checkpointRef, dueAt: obligation.dueAt };
   }
   if (obligation.kind === "immediate_checkpoint" && typeof obligation.checkpointKind === "string"
-    && /^[a-z_]{1,64}$/.test(obligation.checkpointKind) && typeof obligation.identity === "string"
-    && obligation.identity.length > 0 && obligation.identity.length <= 256
-    && Object.keys(obligation).sort().join(",") === "checkpointKind,identity,kind") {
-    return { kind: "immediate_checkpoint", checkpointKind: obligation.checkpointKind, identity: obligation.identity };
+    && /^[a-z_]{1,64}$/.test(obligation.checkpointKind) && typeof obligation.checkpointRef === "string"
+    && obligation.checkpointRef.length > 0 && obligation.checkpointRef.length <= 256
+    && Object.keys(obligation).sort().join(",") === "checkpointKind,checkpointRef,kind") {
+    return { kind: "immediate_checkpoint", checkpointKind: obligation.checkpointKind, checkpointRef: obligation.checkpointRef };
   }
   if (obligation.kind === "terminal" && Object.keys(obligation).join(",") === "kind") return { kind: "terminal" };
   if (obligation.kind === "missing" && Object.keys(obligation).join(",") === "kind") return { kind: "missing" };
@@ -181,69 +181,98 @@ function parseSuccessorObligation(value: unknown): BotCanonicalObligation | null
   return null;
 }
 
+function parseSuccessorObservation(value: unknown): BotSuccessorObservation | null | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const observation = value as Record<string, unknown>;
+  if (Object.keys(observation).sort().join(",") !== "obligation,roomStamp,successorFence") return null;
+  const successorFence = parseSuccessorFence(observation.successorFence);
+  const obligation = parseSuccessorObligation(observation.obligation);
+  const roomStamp = observation.roomStamp;
+  if (!successorFence || !obligation || roomStamp !== null
+    && (typeof roomStamp !== "string" || !/^[a-f0-9]{64}$/.test(roomStamp))
+    || roomStamp === null && obligation.kind !== "missing"
+    || roomStamp !== null && obligation.kind === "missing") return null;
+  return { successorFence, obligation, roomStamp: roomStamp as string | null };
+}
+
+function parseLegacyObservationFields(value: Record<string, unknown>) {
+  const successorFence = parseSuccessorFence(value.successorFence);
+  const rawObligation = value.successorObligation;
+  let successorObligation = parseSuccessorObligation(rawObligation);
+  if (successorObligation === null && rawObligation && typeof rawObligation === "object" && !Array.isArray(rawObligation)) {
+    const legacy = rawObligation as Record<string, unknown>;
+    if (legacy.kind === "timer" && typeof legacy.identity === "string") {
+      successorObligation = parseSuccessorObligation({ kind: "timer", timerKind: legacy.timerKind,
+        checkpointRef: legacy.identity, dueAt: legacy.dueAt });
+    } else if (legacy.kind === "immediate_checkpoint" && typeof legacy.identity === "string") {
+      successorObligation = parseSuccessorObligation({ kind: "immediate_checkpoint", checkpointKind: legacy.checkpointKind,
+        checkpointRef: legacy.identity });
+    }
+  }
+  if (value.successorFence !== undefined && !successorFence
+    || value.successorObligation !== undefined && !successorObligation) return null;
+  return { ...(successorFence ? { successorFence } : {}), ...(successorObligation ? { successorObligation } : {}) };
+}
+
 function normalizeSuccessorRecovery(value: unknown): SuccessorRecovery {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return { consecutive: 0, recheckUsed: false, unfencedUsed: false, mismatchRetryUsed: false };
+    return { consecutive: 0, recheckUsed: false };
   }
   const recovery = value as Record<string, unknown>;
   const consecutive = typeof recovery.consecutive === "number" && Number.isSafeInteger(recovery.consecutive)
     ? Math.max(0, Math.min(MAX_SUCCESSOR_SUPERSESSIONS, recovery.consecutive)) : 0;
   const reason = typeof recovery.lastReason === "string" && SUCCESSOR_COMPLETION_REASONS.includes(recovery.lastReason as BotSuccessorCompletionReason)
     ? recovery.lastReason as BotSuccessorCompletionReason : undefined;
-  return { consecutive, recheckUsed: recovery.recheckUsed === true, unfencedUsed: recovery.unfencedUsed === true,
-    mismatchRetryUsed: recovery.mismatchRetryUsed === true, ...(reason ? { lastReason: reason } : {}) };
+  return { consecutive, recheckUsed: recovery.recheckUsed === true
+    || recovery.unfencedUsed === true || recovery.mismatchRetryUsed === true, ...(reason ? { lastReason: reason } : {}) };
 }
 
 function parseCompletion(value: unknown): BotProgressCompletion | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const result = value as Record<string, unknown>;
+  const observation = parseSuccessorObservation(result.successorObservation);
+  const legacyObservation = parseLegacyObservationFields(result);
+  const completedDecisionId = result.completedDecisionId === undefined ? undefined
+    : validMutationId(result.completedDecisionId) ? result.completedDecisionId : null;
+  if (observation === null || !legacyObservation || completedDecisionId === null) return null;
+  const shared = { ...(completedDecisionId ? { completedDecisionId } : {}),
+    ...(observation ? { successorObservation: observation } : {}), ...legacyObservation };
   if (result.kind === "committed_or_stale") {
     const next = parseNext(result.next);
-    const successorFence = parseSuccessorFence(result.successorFence);
-    const successorObligation = parseSuccessorObligation(result.successorObligation);
-    if (!next || result.successorFence !== undefined && !successorFence
-      || result.successorObligation !== undefined && !successorObligation
-      || result.completedDecisionId !== undefined && !validMutationId(result.completedDecisionId)) return null;
-    return { kind: "committed_or_stale", ...(typeof result.completedDecisionId === "string" ? { completedDecisionId: result.completedDecisionId } : {}), next,
-      ...(successorFence ? { successorFence } : {}), ...(successorObligation ? { successorObligation } : {}) };
+    if (!next) return null;
+    return { kind: "committed_or_stale", ...shared, next };
   }
   if (result.kind === "deferred" && ["early", "hold", "room_lease", "work_lease", "active_intent"].includes(String(result.reason)) && validDue(result.until)) {
-    return { kind: "deferred", reason: result.reason as Extract<BotProgressCompletion, { kind: "deferred" }>['reason'], until: result.until };
+    return { kind: "deferred", ...shared, reason: result.reason as Extract<BotProgressCompletion, { kind: "deferred" }>['reason'], until: result.until };
   }
   if (result.kind === "retryable_error" && validStage(result.stage) && validErrorCode(result.code) && validDue(result.retryAt)
     && (result.decisionId === undefined || validMutationId(result.decisionId))) {
-    return { kind: "retryable_error", stage: result.stage, code: result.code, retryAt: result.retryAt,
+    return { kind: "retryable_error", ...shared, stage: result.stage, code: result.code, retryAt: result.retryAt,
       ...(typeof result.decisionId === "string" ? { decisionId: result.decisionId } : {}) };
   }
   if (result.kind === "idle" && ["human", "terminal", "missing"].includes(String(result.reason))) {
-    const successorFence = parseSuccessorFence(result.successorFence);
-    const successorObligation = parseSuccessorObligation(result.successorObligation);
-    if (result.successorFence !== undefined && !successorFence
-      || result.successorObligation !== undefined && !successorObligation) return null;
-    return { kind: "idle", reason: result.reason as Extract<BotProgressCompletion, { kind: "idle" }>['reason'],
-      ...(successorFence ? { successorFence } : {}), ...(successorObligation ? { successorObligation } : {}) };
+    return { kind: "idle", ...shared, reason: result.reason as Extract<BotProgressCompletion, { kind: "idle" }>['reason'] };
   }
   if (result.kind === "failed" && validStage(result.stage) && validErrorCode(result.code)) {
     if (result.decisionId !== undefined && !validMutationId(result.decisionId)) return null;
-    const successorFence = parseSuccessorFence(result.successorFence);
-    const successorObligation = parseSuccessorObligation(result.successorObligation);
-    if (result.successorFence !== undefined && !successorFence
-      || result.successorObligation !== undefined && !successorObligation) return null;
-    return { kind: "failed", stage: result.stage, code: result.code,
+    return { kind: "failed", ...shared, stage: result.stage, code: result.code,
       ...(typeof result.decisionId === "string" ? { decisionId: result.decisionId } : {}),
-      ...(successorFence ? { successorFence } : {}), ...(successorObligation ? { successorObligation } : {}) };
+    };
   }
   return null;
 }
 
 function isSnapshotDerivedCompletion(result: BotProgressCompletion): boolean {
   if (result.kind === "committed_or_stale" || result.kind === "idle") return true;
+  if (result.kind === "deferred" || result.kind === "retryable_error") return Boolean(result.successorObservation);
   return result.kind === "failed" && result.stage === "reconcile";
 }
 
 function expectedNextKind(result: BotProgressCompletion): BotSuccessorExpectedNextKind {
   if (result.kind === "committed_or_stale") {
     return result.next.kind === "bot" ? "bot" : result.next.kind === "timer" ? "timer"
+      : result.next.kind === "reconcile" ? "reconcile"
       : result.next.reason === "human" ? "human" : "terminal";
   }
   if (result.kind === "idle") return result.reason === "human" ? "human" : result.reason === "terminal" ? "terminal" : "unknown";
@@ -252,31 +281,50 @@ function expectedNextKind(result: BotProgressCompletion): BotSuccessorExpectedNe
 }
 
 function successorObligationMatches(result: BotProgressCompletion): boolean {
-  if (result.kind !== "committed_or_stale" && result.kind !== "idle" && !(result.kind === "failed" && result.stage === "reconcile")) {
+  if (result.kind !== "committed_or_stale" && result.kind !== "idle"
+    && !(result.kind === "failed" && result.stage === "reconcile")
+    && !(result.kind === "deferred" && result.successorObservation)) {
     return true;
   }
-  const obligation = result.successorObligation;
+  const observation = result.successorObservation;
+  if (!observation) return false;
+  const obligation = observation.obligation;
   if (!obligation) return false;
   if (result.kind === "committed_or_stale") {
     if (result.next.kind === "bot") return obligation.kind === "bot_action"
       && obligation.actorId === result.next.actionKey.actorId
       && obligation.actionRevision === result.next.actionKey.revision;
+    if (result.next.kind === "reconcile") return obligation.kind === "bot_action";
     if (result.next.kind === "timer") {
       if (result.next.timerKind === "immediate_checkpoint") return obligation.kind === "immediate_checkpoint"
-        && obligation.identity === result.next.checkpointIdentity;
+        && obligation.checkpointRef === result.next.checkpointIdentity;
       return obligation.kind === "timer" && obligation.timerKind === result.next.timerKind
-        && obligation.identity === result.next.timerIdentity && obligation.dueAt === result.next.dueAt;
+        && obligation.checkpointRef === result.next.timerIdentity && obligation.dueAt === result.next.dueAt;
     }
     return result.next.reason === "human" ? obligation.kind === "human_action" : obligation.kind === "terminal";
   }
   if (result.kind === "idle") return result.reason === "human" ? obligation.kind === "human_action"
     : result.reason === "terminal" ? obligation.kind === "terminal" : obligation.kind === "missing";
+  if (result.kind === "deferred") return obligation.kind === "bot_action" || obligation.kind === "timer"
+    || obligation.kind === "immediate_checkpoint";
   return obligation.kind === "invalid" && obligation.code === result.code;
+}
+
+function successorMismatchReason(result: BotProgressCompletion): BotSuccessorCompletionReason | null {
+  if (result.kind === "committed_or_stale") {
+    if (result.next.kind === "timer") return "timer_changed";
+    if (result.next.kind === "bot") return "next_work_status";
+    if (result.next.kind === "reconcile") return "next_work_missing";
+    return "idle_conflict";
+  }
+  if (result.kind === "idle" || result.kind === "deferred") return "idle_conflict";
+  return null;
 }
 
 function stableRecheckError(reason: BotSuccessorCompletionReason): BotProgressErrorCode {
   if (reason === "timer_missing" || reason === "timer_changed") return "canonical_timer_no_progress";
   if (reason === "next_work_missing") return "work_missing";
+  if (reason === "next_work_status") return "same_key_still_eligible";
   if (reason === "obligation_missing") return "invalid_completion";
   if (reason === "legacy_unfenced" || reason === "reconcile_exhausted") return "successor_reconcile_exhausted";
   return "invalid_completion";
@@ -308,6 +356,9 @@ function parseNext(value: unknown): BotProgressNext | null {
       ...(typeof next.timerKind === "string" ? { timerKind: next.timerKind } : {}),
       ...(typeof next.timerIdentity === "string" ? { timerIdentity: next.timerIdentity } : {}),
       ...(typeof next.checkpointIdentity === "string" ? { checkpointIdentity: next.checkpointIdentity } : {}) };
+  }
+  if (next.kind === "reconcile" && validDue(next.dueAt) && Object.keys(next).sort().join(",") === "dueAt,kind") {
+    return { kind: "reconcile", dueAt: next.dueAt };
   }
   if (next.kind === "idle" && ["human", "terminal"].includes(String(next.reason))) {
     return { kind: "idle", reason: next.reason as "human" | "terminal" };
@@ -358,15 +409,6 @@ function validErrorCode(value: unknown): value is BotProgressErrorCode {
     "canonical_checkpoint_no_progress", "canonical_timer_no_progress", "successor_reconcile_exhausted"].includes(String(value));
 }
 
-function hasCanonicalImmediateCheckpoint(room: RoomProbe) {
-  if (room.status !== "playing" || room.phase !== "resolving" || !room.pending_json) return false;
-  try {
-    const pending = JSON.parse(room.pending_json) as Record<string, unknown>;
-    return ["defeat_handoff", "recovery_checkpoint", "turn_end_checkpoint"].includes(String(pending.kind))
-      && pending.version === 1 && typeof pending.id === "string" && pending.id.length > 0;
-  } catch { return false; }
-}
-
 function initialState(identity: BotRoomIdentity): StoredBotProgress {
   return { ...identity, version: 2, state: "idle", generation: 0, dueAt: null, ticketId: null, runToken: null, watchdogAt: null,
     attempt: 0, transportAttempts: 0, lastError: null, actionKey: null, mutationVersion: 0, mutationIntents: {},
@@ -394,6 +436,26 @@ function removeExpiredMutationIntents(state: StoredBotProgress, now: number) {
   return removed;
 }
 
+function armExpiredIntentWake(state: StoredBotProgress, now: number) {
+  if (!mayScheduleBotTestWork(state.lifecycle)) return;
+  if (state.state === "idle" || state.state === "failed") {
+    state.state = "scheduled";
+    state.generation += 1;
+    state.dueAt = now;
+    state.ticketId = null;
+    state.runToken = null;
+    state.watchdogAt = null;
+    state.actionKey = null;
+    state.transportAttempts = 0;
+    state.lastError = null;
+  } else if (state.state === "scheduled" || state.state === "retry_scheduled") {
+    state.state = "scheduled";
+    state.dueAt = Math.min(state.dueAt ?? now, now);
+  } else if (state.state === "issued" || state.state === "running") {
+    state.watchdogAt = Math.min(state.watchdogAt ?? now, now);
+  }
+}
+
 function nextAlarmAt(state: StoredBotProgress) {
   const scheduleDue = Object.keys(state.mutationIntents).length || state.state === "issued" || state.state === "running" ? null : state.dueAt;
   const lifecycle = normalizeBotTestLifecycle(state.lifecycle);
@@ -410,18 +472,6 @@ function publicStatus(state: StoredBotProgress): BotProgressStatus {
     transportAttempts: Math.min(MAX_QUEUE_TRANSPORT_ATTEMPTS, state.transportAttempts),
     lastError: state.lastError, hasActionKey: state.actionKey !== null,
     mutationIntentCount: Object.keys(state.mutationIntents).length, mutationVersion: state.mutationVersion, durable: true };
-}
-
-function parseCanonicalTimer(room: RoomProbe) {
-  return canonicalPendingTimerDescriptor(room.pending_json);
-}
-
-function parseCanonicalImmediateIdentity(room: RoomProbe): string | null {
-  if (!hasCanonicalImmediateCheckpoint(room) || !room.pending_json) return null;
-  try {
-    const pending = JSON.parse(room.pending_json) as Record<string, unknown>;
-    return typeof pending.id === "string" && pending.id.length > 0 ? pending.id : null;
-  } catch { return null; }
 }
 
 /**
@@ -553,34 +603,37 @@ export class BotProgressAlarm {
       const existing = previous?.version === 1 && Array.isArray(previous.records) ? previous.records : [];
       const existingCritical = previous?.version === 1 && Array.isArray(previous.criticalRecords) ? previous.criticalRecords : [];
       let droppedRecords = Number.isSafeInteger(previous?.droppedRecords) ? previous!.droppedRecords : 0;
-      const retained = existing.flatMap((item) => {
+      const allExisting = [...existing, ...existingCritical];
+      const byEvent = new Map<string, StoredIssueDiagnostic>();
+      for (const item of allExisting) {
         const safeRecord = item && sanitizePersistedBotIssueDiagnostic(item.record);
-        return safeRecord && Number.isSafeInteger(item.sequence) && Date.parse(String(safeRecord.eventTimeUtc)) >= cutoff
-          ? [{ sequence: item.sequence, record: safeRecord }] : [];
-      }).slice(-ISSUE_DIAGNOSTICS_MAX_RECORDS);
-      const retainedCritical = existingCritical.flatMap((item) => {
-        const safeRecord = item && sanitizePersistedBotIssueDiagnostic(item.record);
-        return safeRecord && Number.isSafeInteger(item.sequence) && Date.parse(String(safeRecord.eventTimeUtc)) >= cutoff
-          ? [{ sequence: item.sequence, record: safeRecord }] : [];
-      }).slice(-4);
-      const eventKey = record.schemaVersion === 2 ? record.eventKey : undefined;
-      if (eventKey && [...retained, ...retainedCritical].some((item) => item.record.schemaVersion === 2 && item.record.eventKey === eventKey)) return;
-      droppedRecords = Math.min(1_000_000_000, droppedRecords + existing.length - retained.length);
-      const nextSequence = Number.isSafeInteger(previous?.nextSequence) && previous!.nextSequence > 0 ? previous!.nextSequence : 1;
-      const storedRecord = { sequence: nextSequence, record };
-      retained.push(storedRecord);
-      if (retained.length > ISSUE_DIAGNOSTICS_MAX_RECORDS) {
-        const overflow = retained.length - ISSUE_DIAGNOSTICS_MAX_RECORDS;
-        retained.splice(0, overflow);
-        droppedRecords = Math.min(1_000_000_000, droppedRecords + overflow);
+        if (!safeRecord || !Number.isSafeInteger(item.sequence) || Date.parse(String(safeRecord.eventTimeUtc)) < cutoff) continue;
+        const key = safeRecord.schemaVersion === 2 && typeof safeRecord.eventKey === "string"
+          ? safeRecord.eventKey : `legacy:${item.sequence}`;
+        const prior = byEvent.get(key);
+        if (!prior || item.sequence > prior.sequence) byEvent.set(key, { sequence: item.sequence, record: safeRecord });
       }
-      const criticalRecords = retainedCritical;
-      if (record.critical === true) {
-        criticalRecords.push(storedRecord);
-        if (criticalRecords.length > 4) criticalRecords.splice(0, criticalRecords.length - 4);
+      let retained = [...byEvent.values()].sort((left, right) => left.sequence - right.sequence);
+      droppedRecords = Math.min(1_000_000_000, droppedRecords + allExisting.length - retained.length);
+      const eventKey = record.schemaVersion === 2 ? record.eventKey : undefined;
+      if (eventKey && retained.some((item) => item.record.schemaVersion === 2 && item.record.eventKey === eventKey)) return;
+      const nextSequence = Number.isSafeInteger(previous?.nextSequence) && previous!.nextSequence > 0 ? previous!.nextSequence : 1;
+      retained.push({ sequence: nextSequence, record });
+      retained.sort((left, right) => left.sequence - right.sequence);
+      const critical = retained.filter((item) => item.record.critical === true);
+      if (critical.length > 16) {
+        const evicted = new Set(critical.slice(0, critical.length - 16));
+        retained = retained.filter((item) => !evicted.has(item));
+        droppedRecords = Math.min(1_000_000_000, droppedRecords + evicted.size);
+      }
+      while (retained.length > ISSUE_DIAGNOSTICS_MAX_RECORDS) {
+        const oldestRoutine = retained.findIndex((item) => item.record.critical !== true);
+        const evictIndex = oldestRoutine >= 0 ? oldestRoutine : 0;
+        retained.splice(evictIndex, 1);
+        droppedRecords = Math.min(1_000_000_000, droppedRecords + 1);
       }
       await this.state.storage.put<StoredIssueDiagnostics>(ISSUE_DIAGNOSTICS_STORAGE_KEY, {
-        version: 1, nextSequence: nextSequence + 1, droppedRecords, records: retained, criticalRecords,
+        version: 1, nextSequence: nextSequence + 1, droppedRecords, records: retained,
       });
     };
     if (alreadySerialized) await append();
@@ -599,24 +652,27 @@ export class BotProgressAlarm {
       const existing = previous?.version === 1 && Array.isArray(previous.records) ? previous.records : [];
       const existingCritical = previous?.version === 1 && Array.isArray(previous.criticalRecords) ? previous.criticalRecords : [];
       let droppedRecords = Number.isSafeInteger(previous?.droppedRecords) ? previous!.droppedRecords : 0;
-      const retained = existing.flatMap((item) => {
-        const record = item && sanitizePersistedBotIssueDiagnostic(item.record);
-        return record && Number.isSafeInteger(item.sequence) && Date.parse(String(record.eventTimeUtc)) >= cutoff
-          ? [{ sequence: item.sequence, record }] : [];
-      }).slice(-ISSUE_DIAGNOSTICS_MAX_RECORDS);
-      const critical = existingCritical.flatMap((item) => {
-        const record = item && sanitizePersistedBotIssueDiagnostic(item.record);
-        return record && Number.isSafeInteger(item.sequence) && Date.parse(String(record.eventTimeUtc)) >= cutoff
-          ? [{ sequence: item.sequence, record }] : [];
-      }).slice(-4);
-      droppedRecords = Math.min(1_000_000_000, droppedRecords + existing.length - retained.length);
+      const storedCandidateCount = existing.length + existingCritical.length;
       const byEvent = new Map<string, StoredIssueDiagnostic>();
-      for (const item of [...retained, ...critical]) {
-        const eventKey = typeof item.record.eventKey === "string" ? item.record.eventKey : `legacy:${item.sequence}`;
+      for (const item of [...existing, ...existingCritical]) {
+        const record = item && sanitizePersistedBotIssueDiagnostic(item.record);
+        if (!record || !Number.isSafeInteger(item.sequence) || Date.parse(String(record.eventTimeUtc)) < cutoff) continue;
+        const eventKey = record.schemaVersion === 2 && typeof record.eventKey === "string" ? record.eventKey : `legacy:${item.sequence}`;
         const prior = byEvent.get(eventKey);
-        if (!prior || item.sequence > prior.sequence) byEvent.set(eventKey, item);
+        if (!prior || item.sequence > prior.sequence) byEvent.set(eventKey, { sequence: item.sequence, record });
       }
-      const visible = [...byEvent.values()].sort((a, b) => a.sequence - b.sequence);
+      let visible = [...byEvent.values()].sort((a, b) => a.sequence - b.sequence);
+      const criticalCandidates = visible.filter((item) => item.record.critical === true);
+      if (criticalCandidates.length > 16) {
+        const evicted = new Set(criticalCandidates.slice(0, criticalCandidates.length - 16));
+        visible = visible.filter((item) => !evicted.has(item));
+      }
+      while (visible.length > ISSUE_DIAGNOSTICS_MAX_RECORDS) {
+        const oldestRoutine = visible.findIndex((item) => item.record.critical !== true);
+        visible.splice(oldestRoutine >= 0 ? oldestRoutine : 0, 1);
+      }
+      const critical = visible.filter((item) => item.record.critical === true);
+      droppedRecords = Math.min(1_000_000_000, droppedRecords + storedCandidateCount - visible.length);
       const stored = runtimeResult.status === "fulfilled" ? runtimeResult.value : undefined;
       if (stored && (stored.roomId !== identity.roomId || stored.roomCode !== identity.roomCode)) {
         throw new Error("bot_issue_diagnostic_room_identity_mismatch");
@@ -998,7 +1054,7 @@ export class BotProgressAlarm {
         const state = await this.serialized(async () => {
           const current = await this.load(identity);
           if (!mayScheduleBotTestWork(current.lifecycle)) return null;
-          removeExpiredMutationIntents(current, now);
+          if (removeExpiredMutationIntents(current, now)) armExpiredIntentWake(current, now);
           if (!current.mutationIntents[body.mutationId as string]) {
             current.mutationIntents[body.mutationId as string] = { expiresAt: body.expiresAt as number };
             current.mutationVersion += 1;
@@ -1036,12 +1092,14 @@ export class BotProgressAlarm {
         let finishedIntent = false;
         const status = await this.serialized(async () => {
           const current = await this.load(identity);
+          const now = this.now();
           const hadIntent = Object.hasOwn(current.mutationIntents, body.mutationId as string);
           if (!hadIntent) return publicStatus(current);
           finishedIntent = true;
+          const expired = current.mutationIntents[body.mutationId as string].expiresAt <= now;
           delete current.mutationIntents[body.mutationId as string];
           current.mutationVersion += 1;
-          const now = this.now();
+          if (expired) armExpiredIntentWake(current, now);
           if (!mayScheduleBotTestWork(current.lifecycle)) {
             if (current.state === "running") current.watchdogAt = Math.min(current.watchdogAt ?? now, now);
             await this.persist(current);
@@ -1090,7 +1148,10 @@ export class BotProgressAlarm {
         const current = await this.load(identity);
         if (!mayScheduleBotTestWork(current.lifecycle)) return { disposition: "stale" as const, dueAt: null, durable: true as const };
         const now = this.now();
-        removeExpiredMutationIntents(current, now);
+        if (removeExpiredMutationIntents(current, now)) {
+          armExpiredIntentWake(current, now);
+          await this.persist(current);
+        }
         if (Object.keys(current.mutationIntents).length > 0) {
           const dueAt = earliestIntentExpiry(current) ?? now + MUTATION_EXECUTION_BOUND_MS;
           if (current.state === "issued" || current.state === "running") current.watchdogAt = Math.max(current.watchdogAt ?? now, dueAt);
@@ -1158,40 +1219,57 @@ export class BotProgressAlarm {
               || Object.keys(current.mutationIntents).length > 0;
             return { stale: true as const, status: current.state, durable };
           }
-          if (removeExpiredMutationIntents(current, this.now())) await this.persist(current);
+          const now = this.now();
+          if (removeExpiredMutationIntents(current, now)) {
+            armExpiredIntentWake(current, now);
+            await this.persist(current);
+          }
           return { duplicate: false as const, mutationVersion: current.mutationVersion };
         });
-        if (admission.duplicate) return Response.json({ status: admission.status, durable: true, duplicate: true });
-        if ("stale" in admission) return Response.json({ status: admission.status, durable: admission.durable });
+        if (admission.duplicate) return Response.json({ status: admission.status, durable: true, duplicate: true,
+          completionDisposition: "duplicate" satisfies BotProgressCompletionDisposition });
+        if ("stale" in admission) return Response.json({ status: admission.status, durable: admission.durable,
+          completionDisposition: "stale" satisfies BotProgressCompletionDisposition });
         completionEntryMutationVersion = admission.mutationVersion;
       } catch {
         return Response.json({ error: "Room identity mismatch." }, { status: 409 });
       }
 
-      let probe: { room: RoomProbe | null; nextWork?: WorkProbe | null; completedWork?: WorkProbe | null; pendingWorkCount?: number };
+      let probe: { room: RoomProbe | null; roomStamp: string | null; nextWork?: WorkProbe | null;
+        completedWork?: WorkProbe | null; decisionWork?: WorkProbe | null; pendingWorkCount?: number };
       try { probe = await this.probeCompletion(identity, result); }
       catch { return Response.json({ error: "Canonical completion read failed." }, { status: 503 }); }
+      const observedTimer = probe.room ? canonicalPendingTimerDescriptor(probe.room.pending_json) : null;
+      const observedTimerIdentity = observedTimer
+        ? observedTimer.identity ?? await canonicalTimerCheckpointRef(probe.room?.pending_json ?? "null", observedTimer.timerKind)
+        : null;
 
       const completion = await this.serialized(async () => {
         const persisted = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
         if (!persisted) return { response: { status: "idle" as BotProgressStateName, durable: false }, evidence: null, final: null };
         const current = await this.load(identity);
         if (current.completedTicketId === ticket.ticketId && current.completedRunToken === runToken) {
-          return { response: { status: current.state, durable: true, duplicate: true }, evidence: null, final: current };
+          return { response: { status: current.state, durable: true, duplicate: true,
+            completionDisposition: "duplicate" satisfies BotProgressCompletionDisposition }, evidence: null, final: current };
         }
         if (current.state !== "running" || current.generation !== ticket.generation
           || current.ticketId !== ticket.ticketId || current.runToken !== runToken) {
           const durable = !mayScheduleBotTestWork(current.lifecycle)
             || ["scheduled", "retry_scheduled", "issued", "running"].includes(current.state)
             || Object.keys(current.mutationIntents).length > 0;
-          return { response: { status: current.state, durable }, evidence: null, final: current };
+          return { response: { status: current.state, durable,
+            completionDisposition: "stale" satisfies BotProgressCompletionDisposition }, evidence: null, final: current };
         }
 
-        const preCompletionFacts = this.progressIssueFacts(current);
+        const preCompletionFacts = { ...this.progressIssueFacts(current),
+          ...(result.completedDecisionId ? { decisionId: result.completedDecisionId } : {}) };
         const proposalKind = expectedNextKind(result);
-        const expectedTimerDueAt = result.kind === "committed_or_stale" && result.next.kind === "timer" ? result.next.dueAt : undefined;
-        const observedTimer = probe.room ? parseCanonicalTimer(probe.room) : null;
+        const observation = result.successorObservation;
+        const obligation = observation?.obligation;
+        const proposedTimer = result.kind === "committed_or_stale" && result.next.kind === "timer" ? result.next : null;
+        const expectedTimerDueAt = proposedTimer?.dueAt;
         const observedTimerDueAt = observedTimer?.dueAt ?? null;
+        const observedTimerKind = observedTimer?.timerKind ?? null;
         const finish = async (disposition: "applied" | "superseded" | "recheck" | "rejected",
           reason?: BotSuccessorCompletionReason) => {
           await this.persist(current);
@@ -1200,8 +1278,18 @@ export class BotProgressAlarm {
           const nextKind = proposalKind;
           const obligation = nextKind === "bot" ? "bot_action" as const : nextKind === "timer" ? "timer" as const
             : nextKind === "human" ? "human_action" as const : nextKind === "terminal" ? "terminal" as const
-              : nextKind === "retry" ? "retry" as const : nextKind === "failed" ? "invalid" as const : "none" as const;
+              : nextKind === "retry" ? "retry" as const : nextKind === "failed" ? "invalid" as const
+                : nextKind === "reconcile" ? "bot_action" as const : "none" as const;
           const failed = final.state === "failed";
+          const responseDisposition: BotProgressCompletionDisposition = failed || disposition === "rejected" ? "rejected"
+            : disposition === "recheck" || disposition === "superseded" ? "reconciled" : "applied";
+          const coverage: NonNullable<import("./bot-diagnostics").BotProgressIssueEvent["coverage"]> = failed ? "genuine_failed"
+            : responseDisposition === "reconciled" ? reason === "next_work_missing" ? "work_missing" : "reconciliation_scheduled"
+              : final.state === "idle" ? obligation?.kind === "human_action" ? "human_wait" : "terminal"
+                : final.state === "retry_scheduled" ? "retry"
+                  : proposalKind === "timer" ? "timer" : proposalKind === "bot" ? "bot_work"
+                    : proposalKind === "reconcile" ? "reconciliation_scheduled"
+                      : proposalKind === "human" ? "human_wait" : proposalKind === "terminal" ? "terminal" : "work_missing";
           const event = {
             stage: failed ? "terminal_failure" as const : "successor_scheduled" as const,
             result: failed ? "failed" as const : final.state === "idle" ? "idle" as const
@@ -1211,17 +1299,19 @@ export class BotProgressAlarm {
             ...(final.watchdogAt === null ? {} : { watchdogAt: final.watchdogAt }),
             alarmAt, attempt: final.attempt,
             ...(final.lastError ? { errorCode: final.lastError.code, blockedReason: final.lastError.code } : {}),
-            completionDisposition: disposition, expectedNextKind: nextKind,
-            expectedObligationKind: result.kind === "committed_or_stale" || result.kind === "idle" || result.kind === "failed"
-              ? result.successorObligation?.kind ?? null : null,
+            completionDisposition: disposition, coverage, expectedNextKind: nextKind,
+            expectedObligationKind: obligation ?? null,
             observedPhase: probe.room?.phase ?? null,
             ...(expectedTimerDueAt === undefined ? {} : { expectedTimerDueAt }),
             observedTimerDueAt,
-            ...(result.kind === "committed_or_stale" && result.next.kind === "timer" && result.next.timerKind !== "immediate_checkpoint"
-              ? { expectedTimerKind: result.next.timerKind, observedTimerKind: observedTimer?.timerKind ?? null,
-                timerIdentityMatches: observedTimer?.identity === result.next.timerIdentity } : {}),
-            ...(result.kind !== "committed_or_stale" && result.kind !== "idle" && result.kind !== "failed"
-              || !result.successorFence ? {} : { snapshotMutationVersion: result.successorFence.mutationVersion }),
+            ...(proposedTimer && proposedTimer.timerKind !== "immediate_checkpoint"
+              ? { expectedTimerKind: proposedTimer.timerKind, observedTimerKind,
+                observedTimerPresent: observedTimer !== null,
+                timerIdentityMatches: observedTimer?.timerKind === proposedTimer.timerKind
+                  && observedTimerIdentity === proposedTimer.timerIdentity
+                  && observedTimer.dueAt === proposedTimer.dueAt } : {}),
+            ...(observation ? { snapshotMutationVersion: observation.successorFence.mutationVersion,
+              roomStampMatched: observation.roomStamp === probe.roomStamp } : {}),
             completionMutationVersion: completionEntryMutationVersion,
             finalMutationVersion: final.mutationVersion,
             intentCount: Object.keys(final.mutationIntents).length,
@@ -1230,7 +1320,7 @@ export class BotProgressAlarm {
             ...((failed || disposition !== "applied") ? { critical: true } : {}),
           };
           return {
-            response: { status: final.state, durable: true },
+            response: { status: final.state, durable: true, completionDisposition: responseDisposition },
             evidence: { facts: preCompletionFacts, event },
             final,
           };
@@ -1275,23 +1365,25 @@ export class BotProgressAlarm {
 
         // Canonical proof has precedence over a stale observation: a bad
         // completed-work claim cannot obtain a fresh reconciliation wake.
-        if (result.kind === "committed_or_stale" && result.completedDecisionId
-          && (!probe.completedWork || probe.completedWork.decision_id !== result.completedDecisionId
-            || !["consumed", "stale", "waiting_for_human"].includes(probe.completedWork.status))) {
-          return fail("invalid_completion");
-        }
+        const completedWork = result.completedDecisionId ? probe.completedWork : null;
+        if (result.completedDecisionId && (!completedWork || completedWork.decision_id !== result.completedDecisionId
+          || !["consumed", "stale", "waiting_for_human"].includes(completedWork.status))) return fail("invalid_completion");
+        const decisionWork = result.kind === "failed" || result.kind === "retryable_error" ? probe.decisionWork : null;
         if (result.kind === "failed" && result.decisionId
-          && (!probe.completedWork || probe.completedWork.decision_id !== result.decisionId
-            || !["failed", "unsupported"].includes(probe.completedWork.status)
-            || result.stage === "dispatch" && probe.completedWork.status === "failed" && probe.completedWork.attempts < 3)) {
+          && (!decisionWork || decisionWork.decision_id !== result.decisionId
+            || !["failed", "unsupported"].includes(decisionWork.status)
+            || result.stage === "dispatch" && decisionWork.status === "failed" && decisionWork.attempts < 3)) {
           return fail("invalid_completion");
         }
+        if (result.kind === "retryable_error" && result.decisionId
+          && (!decisionWork || decisionWork.decision_id !== result.decisionId
+            || !["pending", "claimed"].includes(decisionWork.status))) return fail("invalid_completion");
         if (probe.room && probe.room.id !== identity.roomId || probe.room && probe.room.code !== identity.roomCode) {
           return fail("room_identity_mismatch");
         }
 
         const snapshotDerived = isSnapshotDerivedCompletion(result);
-        const successorFence = snapshotDerived && "successorFence" in result ? result.successorFence : undefined;
+        const successorFence = snapshotDerived ? result.successorObservation?.successorFence : undefined;
         if (snapshotDerived && successorFence
           && (successorFence.generation !== ticket.generation || successorFence.generation !== current.generation
             || successorFence.mutationVersion > completionEntryMutationVersion
@@ -1300,7 +1392,7 @@ export class BotProgressAlarm {
         }
 
         const now = this.now();
-        removeExpiredMutationIntents(current, now);
+        if (removeExpiredMutationIntents(current, now)) armExpiredIntentWake(current, now);
         if (snapshotDerived && Object.keys(current.mutationIntents).length > 0) {
           current.completedTicketId = ticket.ticketId;
           current.completedRunToken = runToken;
@@ -1316,15 +1408,20 @@ export class BotProgressAlarm {
           return finish("recheck", "active_intent");
         }
 
-        if (snapshotDerived && !successorFence) return reconcile("legacy_unfenced", "recheck");
+        if (snapshotDerived && !result.successorObservation) return reconcile("legacy_unfenced", "recheck");
         if (snapshotDerived && successorFence
           && (successorFence.mutationVersion < completionEntryMutationVersion
             || successorFence.mutationVersion < current.mutationVersion
             || current.mutationVersion !== completionEntryMutationVersion)) {
           return reconcile("version_advanced", "superseded");
         }
-        if (snapshotDerived && !result.successorObligation) return reconcile("obligation_missing", "recheck");
-        if (snapshotDerived && !successorObligationMatches(result)) return fail("invalid_completion");
+        if (snapshotDerived && result.successorObservation
+          && result.successorObservation.roomStamp !== probe.roomStamp) return reconcile("room_stamp_changed", "recheck");
+        if (snapshotDerived && !successorObligationMatches(result)) {
+          const mismatch = successorMismatchReason(result);
+          if (mismatch) return reconcile(mismatch, "recheck");
+          return fail("invalid_completion");
+        }
 
         if (!snapshotDerived && current.mutationVersion !== completionEntryMutationVersion) {
           // Preserve the existing mutation-race recovery for transport and
@@ -1362,7 +1459,7 @@ export class BotProgressAlarm {
         if (result.kind === "committed_or_stale") {
           current.attempt = 0;
           current.lastError = null;
-          const conflict = this.applyNext(current, result.next, probe);
+          const conflict = this.applyNext(current, result.next, probe, result.successorObservation!);
           if (conflict?.recheckable) return reconcile(conflict.reason, "recheck");
           if (conflict) return finish("rejected", conflict.reason);
           current.successorRecovery = normalizeSuccessorRecovery(undefined);
@@ -1371,7 +1468,7 @@ export class BotProgressAlarm {
           current.dueAt = Math.max(now, result.until);
           current.lastError = null;
         } else if (result.kind === "retryable_error") {
-          if (result.decisionId && probe.completedWork?.decision_id === result.decisionId && probe.completedWork.status === "consumed") {
+          if (result.decisionId && decisionWork?.decision_id === result.decisionId && decisionWork.status === "consumed") {
             current.state = "scheduled";
             current.dueAt = Math.min(now, earliestIntentExpiry(current) ?? now);
             current.actionKey = null;
@@ -1379,22 +1476,22 @@ export class BotProgressAlarm {
             current.lastError = { stage: result.stage, code: result.code };
             return finish("applied");
           }
-          if (result.decisionId && probe.completedWork?.decision_id === result.decisionId
-            && probe.completedWork.status === "claimed" && (probe.completedWork.lease_until ?? 0) > now) {
+          if (result.decisionId && decisionWork?.decision_id === result.decisionId
+            && decisionWork.status === "claimed" && (decisionWork.lease_until ?? 0) > now) {
             current.state = "scheduled";
-            current.dueAt = probe.completedWork.lease_until;
+            current.dueAt = decisionWork.lease_until;
             current.actionKey = null;
             current.lastError = { stage: result.stage, code: result.code };
             return finish("applied");
           }
-          if (result.decisionId && probe.completedWork?.decision_id === result.decisionId
-            && probe.completedWork.status === "claimed" && (probe.completedWork.lease_until ?? 0) <= now) {
+          if (result.decisionId && decisionWork?.decision_id === result.decisionId
+            && decisionWork.status === "claimed" && (decisionWork.lease_until ?? 0) <= now) {
             current.state = "scheduled";
             current.dueAt = now;
-            current.actionKey = { roomId: identity.roomId, actorId: probe.completedWork.bot_id,
-              revision: probe.completedWork.action_revision, decisionId: probe.completedWork.decision_id,
-              dueAt: Math.max(now, probe.completedWork.available_at),
-              ...(current.actionKey?.revision === probe.completedWork.action_revision && current.actionKey.issueProbe
+            current.actionKey = { roomId: identity.roomId, actorId: decisionWork.bot_id,
+              revision: decisionWork.action_revision, decisionId: decisionWork.decision_id,
+              dueAt: Math.max(now, decisionWork.available_at),
+              ...(current.actionKey?.revision === decisionWork.action_revision && current.actionKey.issueProbe
                 ? { issueProbe: current.actionKey.issueProbe } : {}) };
             current.lastError = { stage: result.stage, code: result.code };
             return finish("applied");
@@ -1409,12 +1506,12 @@ export class BotProgressAlarm {
           }
           current.state = "retry_scheduled";
           current.dueAt = Math.max(now, result.retryAt);
-          if (result.decisionId && probe.completedWork && probe.completedWork.decision_id === result.decisionId
-            && probe.completedWork.status === "pending" && probe.completedWork.available_at === result.retryAt) {
-            current.dueAt = probe.completedWork.available_at;
-            current.actionKey = { roomId: identity.roomId, actorId: probe.completedWork.bot_id,
-              revision: probe.completedWork.action_revision, decisionId: probe.completedWork.decision_id, dueAt: current.dueAt,
-              ...(current.actionKey?.revision === probe.completedWork.action_revision && current.actionKey.issueProbe
+          if (result.decisionId && decisionWork && decisionWork.decision_id === result.decisionId
+            && decisionWork.status === "pending" && decisionWork.available_at === result.retryAt) {
+            current.dueAt = decisionWork.available_at;
+            current.actionKey = { roomId: identity.roomId, actorId: decisionWork.bot_id,
+              revision: decisionWork.action_revision, decisionId: decisionWork.decision_id, dueAt: current.dueAt,
+              ...(current.actionKey?.revision === decisionWork.action_revision && current.actionKey.issueProbe
                 ? { issueProbe: current.actionKey.issueProbe } : {}) };
           } else if (result.decisionId) {
             current.state = "failed";
@@ -1423,9 +1520,10 @@ export class BotProgressAlarm {
             return finish("rejected", "proof_invalid");
           }
         } else if (result.kind === "idle") {
-          const legitimateIdle = result.reason === "missing" ? !probe.room
-            : result.reason === "terminal" ? probe.room.status === "finished"
-              : ["playing", "heroes"].includes(probe.room.status) && (probe.pendingWorkCount ?? 0) === 0;
+          const legitimateIdle = result.reason === "missing" ? !probe.room && obligation?.kind === "missing"
+            : result.reason === "terminal" ? probe.room.status === "finished" && obligation?.kind === "terminal"
+              : ["playing", "heroes"].includes(probe.room.status) && obligation?.kind === "human_action"
+                && (probe.pendingWorkCount ?? 0) === 0;
           if (!legitimateIdle) {
             current.state = "failed";
             current.dueAt = null;
@@ -1469,24 +1567,22 @@ export class BotProgressAlarm {
   }
 
   private async probeCompletion(identity: BotRoomIdentity, result: BotProgressCompletion) {
-    const statements = [this.env.DB.prepare("SELECT id, code, status, phase, pending_json FROM rooms WHERE id = ?")
+    const statements = [this.env.DB.prepare("SELECT id, code, status, phase, turn_epoch, turn_seat, pending_json FROM rooms WHERE id = ?")
       .bind(identity.roomId)];
     let completedWorkIndex: number | undefined;
+    let decisionWorkIndex: number | undefined;
     let nextWorkIndex: number | undefined;
-    if (result.kind === "committed_or_stale" && result.completedDecisionId) {
+    const completedDecisionId = result.completedDecisionId;
+    const decisionId = result.kind === "retryable_error" || result.kind === "failed" ? result.decisionId : undefined;
+    if (completedDecisionId) {
       completedWorkIndex = statements.length;
       statements.push(this.env.DB.prepare("SELECT decision_id, bot_id, action_revision, status, available_at, lease_until, attempts FROM bot_work WHERE decision_id = ? AND room_id = ?")
-        .bind(result.completedDecisionId, identity.roomId));
+        .bind(completedDecisionId, identity.roomId));
     }
-    if (result.kind === "retryable_error" && result.decisionId) {
-      completedWorkIndex = statements.length;
+    if (decisionId && decisionId !== completedDecisionId) {
+      decisionWorkIndex = statements.length;
       statements.push(this.env.DB.prepare("SELECT decision_id, bot_id, action_revision, status, available_at, lease_until, attempts FROM bot_work WHERE decision_id = ? AND room_id = ?")
-        .bind(result.decisionId, identity.roomId));
-    }
-    if (result.kind === "failed" && result.decisionId) {
-      completedWorkIndex = statements.length;
-      statements.push(this.env.DB.prepare("SELECT decision_id, bot_id, action_revision, status, available_at, lease_until, attempts FROM bot_work WHERE decision_id = ? AND room_id = ?")
-        .bind(result.decisionId, identity.roomId));
+        .bind(decisionId, identity.roomId));
     }
     if (result.kind === "committed_or_stale" && result.next.kind === "bot") {
       if (result.next.actionKey.roomId !== identity.roomId) throw new Error("invalid bot action key");
@@ -1500,11 +1596,18 @@ export class BotProgressAlarm {
     const results = await this.env.DB.batch(statements);
     const first = (index: number) => results[index]?.results?.[0] ?? null;
     const room = first(0) as RoomProbe | null;
-    const probe: { room: RoomProbe | null; nextWork?: WorkProbe | null; completedWork?: WorkProbe | null; pendingWorkCount?: number } = {
-      room,
+    const roomStamp = room ? await canonicalRoomStamp(room) : null;
+    const proofWork = completedWorkIndex === undefined ? null : first(completedWorkIndex) as WorkProbe | null;
+    const decisionWork = decisionId ? decisionId === completedDecisionId ? proofWork
+      : decisionWorkIndex === undefined ? null : first(decisionWorkIndex) as WorkProbe | null : null;
+    const probe: { room: RoomProbe | null; roomStamp: string | null; nextWork?: WorkProbe | null;
+      completedWork?: WorkProbe | null; decisionWork?: WorkProbe | null; pendingWorkCount?: number } = {
+      room, roomStamp,
       pendingWorkCount: Number((first(pendingWorkIndex) as { count?: number } | null)?.count ?? 0),
     };
-    if (completedWorkIndex !== undefined) probe.completedWork = first(completedWorkIndex) as WorkProbe | null;
+    if (completedDecisionId) probe.completedWork = proofWork;
+    else if (decisionId) probe.completedWork = decisionWork;
+    if (decisionId) probe.decisionWork = decisionWork;
     if (nextWorkIndex !== undefined) probe.nextWork = first(nextWorkIndex) as WorkProbe | null;
     return probe;
   }
@@ -1513,8 +1616,8 @@ export class BotProgressAlarm {
     reason: BotSuccessorCompletionReason): "scheduled" | "failed" {
     const successorRecovery = normalizeSuccessorRecovery(current.successorRecovery);
     const isRecheck = reason === "legacy_unfenced" || reason === "timer_missing" || reason === "timer_changed"
-      || reason === "idle_conflict" || reason === "next_work_missing" || reason === "next_work_due"
-      || reason === "obligation_missing";
+      || reason === "idle_conflict" || reason === "next_work_missing" || reason === "next_work_status" || reason === "next_work_due"
+      || reason === "obligation_missing" || reason === "room_stamp_changed";
     if (successorRecovery.consecutive >= MAX_SUCCESSOR_SUPERSESSIONS) {
       current.successorRecovery = { ...successorRecovery, lastReason: "reconcile_exhausted" };
       current.completedTicketId = ticket.ticketId;
@@ -1547,8 +1650,7 @@ export class BotProgressAlarm {
     current.successorRecovery = {
       ...successorRecovery,
       consecutive: Math.min(MAX_SUCCESSOR_SUPERSESSIONS, previous + 1),
-      ...(isRecheck ? { recheckUsed: true, mismatchRetryUsed: true,
-        ...(reason === "legacy_unfenced" ? { unfencedUsed: true } : {}) } : {}),
+      ...(isRecheck ? { recheckUsed: true } : {}),
       lastReason: reason,
     };
     current.completedTicketId = ticket.ticketId;
@@ -1566,11 +1668,13 @@ export class BotProgressAlarm {
   }
 
   private applyNext(current: StoredBotProgress, next: BotProgressNext,
-    probe: { room: RoomProbe | null; nextWork?: WorkProbe | null }): { reason: BotSuccessorCompletionReason; recheckable: boolean } | null {
+    probe: { room: RoomProbe | null; nextWork?: WorkProbe | null; pendingWorkCount?: number },
+    observation: BotSuccessorObservation): { reason: BotSuccessorCompletionReason; recheckable: boolean } | null {
+    const obligation = observation.obligation;
     if (next.kind === "idle") {
-      if (next.reason === "terminal" && probe.room?.status !== "finished"
+      if (next.reason === "terminal" && (probe.room?.status !== "finished" || obligation.kind !== "terminal")
         || next.reason === "human" && (!probe.room || !["playing", "heroes"].includes(probe.room.status)
-          || (probe.pendingWorkCount ?? 0) > 0)) {
+          || obligation.kind !== "human_action" || (probe.pendingWorkCount ?? 0) > 0)) {
         current.state = "failed";
         current.dueAt = null;
         current.lastError = { stage: "reconcile", code: "invalid_completion" };
@@ -1584,24 +1688,22 @@ export class BotProgressAlarm {
       return null;
     }
     if (next.kind === "timer") {
-      const canonicalTimer = probe.room ? parseCanonicalTimer(probe.room) : null;
-      const immediateIdentity = probe.room ? parseCanonicalImmediateIdentity(probe.room) : null;
-      if (next.timerKind === "immediate_checkpoint" && immediateIdentity !== null
-        && next.checkpointIdentity === immediateIdentity && next.dueAt <= this.now() + 1_000) {
+      if (next.timerKind === "immediate_checkpoint" && obligation.kind === "immediate_checkpoint"
+        && next.checkpointIdentity === obligation.checkpointRef && next.dueAt <= this.now() + 1_000) {
         current.state = "scheduled";
         current.dueAt = this.now();
         current.lastError = null;
         current.actionKey = null;
         return null;
       }
-      if (next.timerKind === undefined || !next.timerIdentity || !canonicalTimer || canonicalTimer.timerKind !== next.timerKind
-        || canonicalTimer.identity !== next.timerIdentity
-        || canonicalTimer.dueAt !== next.dueAt) {
+      if (obligation.kind !== "timer" || next.timerKind === undefined || !next.timerIdentity
+        || obligation.timerKind !== next.timerKind || obligation.checkpointRef !== next.timerIdentity
+        || obligation.dueAt !== next.dueAt) {
         current.state = "failed";
         current.dueAt = null;
         current.lastError = { stage: "reconcile", code: "invalid_completion" };
         current.actionKey = null;
-        return { reason: !canonicalTimer ? "timer_missing" : "timer_changed", recheckable: true };
+        return { reason: "timer_changed", recheckable: true };
       }
       current.state = "scheduled";
       current.dueAt = next.dueAt;
@@ -1610,7 +1712,30 @@ export class BotProgressAlarm {
       return null;
     }
 
+    if (next.kind === "reconcile") {
+      if (!probe.room || !["playing", "heroes"].includes(probe.room.status) || obligation.kind !== "bot_action") {
+        current.state = "failed";
+        current.dueAt = null;
+        current.lastError = { stage: "reconcile", code: "invalid_completion" };
+        current.actionKey = null;
+        return { reason: "proof_invalid", recheckable: false };
+      }
+      current.state = "scheduled";
+      current.dueAt = Math.max(this.now(), next.dueAt);
+      current.lastError = null;
+      current.actionKey = null;
+      return null;
+    }
+
     const work = probe.nextWork;
+    if (obligation.kind !== "bot_action" || obligation.actorId !== next.actionKey.actorId
+      || obligation.actionRevision !== next.actionKey.revision) {
+      current.state = "failed";
+      current.dueAt = null;
+      current.lastError = { stage: "reconcile", code: "invalid_completion" };
+      current.actionKey = null;
+      return { reason: "proof_invalid", recheckable: false };
+    }
     if (!work || work.decision_id !== next.decisionId || work.bot_id !== next.actionKey.actorId
       || work.action_revision !== next.actionKey.revision) {
       current.state = "failed";
@@ -1624,7 +1749,7 @@ export class BotProgressAlarm {
       current.dueAt = null;
       current.lastError = { stage: "reconcile", code: "same_key_still_eligible" };
       current.actionKey = null;
-      return { reason: "next_work_status", recheckable: false };
+      return { reason: "next_work_status", recheckable: true };
     }
     if (work.status === "claimed") {
       if ((work.lease_until ?? 0) > this.now() && next.dueAt === work.lease_until) {
@@ -1715,7 +1840,7 @@ export class BotProgressAlarm {
         await this.persist({ ...state, lifecycle });
         return null;
       }
-      removeExpiredMutationIntents(state, now);
+      if (removeExpiredMutationIntents(state, now)) armExpiredIntentWake(state, now);
       if (state.state === "idle" || state.state === "failed") {
         if (Object.keys(state.mutationIntents).length === 0) {
           await this.persist(state);

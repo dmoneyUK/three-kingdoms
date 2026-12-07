@@ -65,6 +65,7 @@ import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../../game/private-hand.js";
 import { BotMutationPrepareError, botMutationGuardedDatabase, recordBotD1BatchAccess, withBotMutationGuard } from "../../../worker/bot-mutation-guard";
 import { appendBotIssueDiagnostic, authoritativeBotActor, createBotProgressRecovery, readBotIssueDiagnostics,
   type BotCanonicalObligation, type BotHarvestIssueProbe, type BotProgressNamespace, type BotRoomIdentity } from "../../../worker/bot-progress";
+import { canonicalRoomStamp, canonicalTimerCheckpointRef } from "../../../worker/bot-obligation-proof";
 import { isAuthorizedAllBotTestRoster } from "../../../worker/bot-test-lifecycle";
 
 export const runtime = "edge";
@@ -10158,6 +10159,7 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   allBotMode: boolean;
   humanEligible: boolean;
   canonicalObligationKind: string;
+  roomStamp: string;
   canonicalDueAt?: number;
   harvestIssue?: BotHarvestIssueProbe;
   obligation: BotCanonicalObligation;
@@ -10239,8 +10241,11 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
 
   const pending = parsePersistedPending(room.pending_json);
   const window = botResponseWindow(pending);
-  const timer = canonicalPendingTimerDescriptor(room.pending_json,
+  const timerCandidate = canonicalPendingTimerDescriptor(room.pending_json,
     ["shared_response_window", "negation_window", "discard_turn_handoff", "harvest_settlement", "dying_deadline"]);
+  const timer = timerCandidate ? { ...timerCandidate,
+    identity: timerCandidate.identity ?? await canonicalTimerCheckpointRef(room.pending_json ?? "null", timerCandidate.timerKind) } : null;
+  const roomStamp = await canonicalRoomStamp(room);
   const botActionCheckpoint = resumableBotActionCheckpoint(room, parseBotActionCheckpoint(room.pending_json), players);
   const windowResponses = window ? await unlockedWindowResponses(room, window, players) : [];
   const windowBotActorId = windowResponses.find(({ controllerType }) => controllerType === "bot")?.actorId ?? null;
@@ -10284,14 +10289,14 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   if (invariantError) obligation = { kind: "invalid", code: invariantError };
   else if (room.status === "finished") obligation = { kind: "terminal" };
   else if (checkpointName && parsedImmediateCheckpoint) obligation = {
-    kind: "immediate_checkpoint", checkpointKind: checkpointName, identity: parsedImmediateCheckpoint.id,
+    kind: "immediate_checkpoint", checkpointKind: checkpointName, checkpointRef: parsedImmediateCheckpoint.id,
   };
   else if (botActionCheckpoint) obligation = {
     kind: "bot_action", actorId: botActionCheckpoint.actorId, actionRevision: botActionCheckpoint.actionRevision, pacingKind,
   };
   else if (eligibleBotIds.length && actorId) obligation = { kind: "bot_action", actorId,
     actionRevision: snapshotActionRevision, pacingKind };
-  else if (timer) obligation = { kind: "timer", timerKind: timer.timerKind, identity: timer.identity, dueAt: timer.dueAt };
+  else if (timer) obligation = { kind: "timer", timerKind: timer.timerKind, checkpointRef: timer.identity, dueAt: timer.dueAt };
   else if (humanEligible && actorId) obligation = { kind: "human_action", actorId, actionRevision: snapshotActionRevision };
   else {
     const knownResolvingKinds = new Set(["bot_action_checkpoint", "discard_turn_handoff", "shared_response_window", "negation_window",
@@ -10327,7 +10332,7 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     && players.find((player) => player.seat === actorSeat && player.controller_type === "bot" && !player.is_test_player)
     ? harvestIssueProbeFor(harvestIssuePending, players, actorSeat) ?? undefined
     : undefined;
-  return { roomId: room.id, status: room.status, botIds, eligibleBotIds, actorSeat,
+  return { roomId: room.id, status: room.status, botIds, eligibleBotIds, actorSeat, roomStamp,
     heroFinalizationRequired: completedHeroRoster, pacingKind,
     allBotMode, humanEligible, obligation,
     canonicalObligationKind: obligation.kind === "timer" ? obligation.timerKind
