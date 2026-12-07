@@ -226,7 +226,12 @@ export function PublicDrawJourneyView({
 }: PublicDrawJourneyViewProps) {
   const contextCoordinates = usePublicStageCoordinates();
   const coordinates = coordinateSpaceOverride === undefined ? contextCoordinates : coordinateSpaceOverride;
-  const [visual, setVisual] = useState<{ rect: LocalRect; transform: string; phase: "reveal" | "move" } | null>(null);
+  const [visual, setVisual] = useState<{
+    rect: LocalRect;
+    transform: string;
+    transition: string;
+    phase: "reveal" | "move";
+  } | null>(null);
   const [cancelled, setCancelled] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const cancelledRef = useRef(false);
@@ -371,6 +376,7 @@ export function PublicDrawJourneyView({
       setVisual({
         rect: geometry.stationaryLocalRect,
         transform: "translate3d(0, 0, 0) scale(1)",
+        transition: "none",
         phase: "reveal",
       });
       schedule(() => {
@@ -401,13 +407,26 @@ export function PublicDrawJourneyView({
           const beforeMove = beforeMoveMeasurement.geometry;
           const dx = beforeMove.targetLocalCenter.x - (beforeMove.stationaryLocalRect.left + beforeMove.stationaryLocalRect.right) / 2;
           const dy = beforeMove.targetLocalCenter.y - (beforeMove.stationaryLocalRect.top + beforeMove.stationaryLocalRect.bottom) / 2;
+          const axisAlignmentDurationMs = Math.floor(MOVE_DURATION_MS / 2);
+          const alignmentTransform = Math.abs(dx) >= Math.abs(dy)
+            ? `translate3d(0px, ${dy}px, 0) scale(1)`
+            : `translate3d(${dx}px, 0px, 0) scale(1)`;
           phaseRef.current = "move";
           setVisual({
             rect: beforeMove.stationaryLocalRect,
-            transform: `translate3d(${dx}px, ${dy}px, 0) scale(${beforeMove.targetScale})`,
+            transform: alignmentTransform,
+            transition: `transform ${axisAlignmentDurationMs}ms ease-in-out`,
             phase: "move",
           });
           schedule(checkDuringJourney);
+          scheduleTimer(() => {
+            setVisual({
+              rect: beforeMove.stationaryLocalRect,
+              transform: `translate3d(${dx}px, ${dy}px, 0) scale(${beforeMove.targetScale})`,
+              transition: `transform ${MOVE_DURATION_MS - axisAlignmentDurationMs}ms ease-in-out`,
+              phase: "move",
+            });
+          }, axisAlignmentDurationMs);
           scheduleTimer(() => {
             cancel();
           }, MOVE_DURATION_MS);
@@ -446,7 +465,7 @@ export function PublicDrawJourneyView({
     pointerEvents: "none",
     transformOrigin: "center center",
     transform: visual.transform,
-    transition: visual.phase === "move" ? `transform ${MOVE_DURATION_MS}ms ease-in-out` : "none",
+    transition: visual.transition,
   };
   return <div
     ref={setRoot}

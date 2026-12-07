@@ -411,7 +411,7 @@ function mountedDrawDom(candidate, options = {}) {
   };
   const portrait = element("opponent-hero-portrait", {}, fromLocal({ left: 187, top: 36, right: 213, bottom: 66 }));
   const anchor = element("opponent-player-card", { playerAnchor: candidate.recipientId },
-    fromLocal({ left: 130, top: 30, right: 270, bottom: 100 }), [portrait]);
+    fromLocal(options.seatRect ?? { left: 130, top: 30, right: 270, bottom: 100 }), [portrait]);
   const h4 = element("public-interaction-event-announcement", { publicH4EventId: candidate.eventId },
     fromLocal({ left: 18, top: 112, right: 382, bottom: 154 }));
   h4.style.zIndex = "40";
@@ -566,7 +566,13 @@ test("mounted view renders anonymous backs, converts scaled geometry and removes
     journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
     assert.equal(journey.props["data-public-draw-journey-phase"], "move");
     assert.match(journey.props.style.transform, /scale\(1\)/);
-    assert.match(journey.props.style.transform, /translate3d\(-2\.5px, -188px, 0\)/);
+    assert.match(journey.props.style.transform, /translate3d\(-2\.5px, 0px, 0\) scale\(1\)/,
+      "the route aligns horizontally before entering a top-row recipient seat");
+    assert.equal(journey.props.style.transition, "transform 190ms ease-in-out");
+    await timer(190);
+    journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
+    assert.match(journey.props.style.transform, /translate3d\(-2\.5px, -188px, 0\) scale\(1\)/);
+    assert.equal(journey.props.style.transition, "transform 190ms ease-in-out");
     await timer(380);
     assert.equal(rootNode.root.findAllByProps({ "data-public-draw-journey-event-id": candidate.eventId }).length, 0);
     assert.equal(cleared.length, 1);
@@ -601,6 +607,44 @@ test("mounted view renders anonymous backs, converts scaled geometry and removes
       assert.equal(samePublicDrawJourneyIdentity(scopedClears[0], scaledCandidate), true);
     });
   }
+});
+
+test("mounted side-seat route aligns vertically before entering the measured seat", async () => {
+  const candidate = projection(drawFixture({ amount: 2, eventId: "side-seat-draw" }));
+  const cleared = [];
+  await withMountedView(candidate, { seatRect: { left: 24, top: 250, right: 112, bottom: 360 } }, async ({
+    PublicDrawJourneyView, dom, frame, timer,
+  }) => {
+    let rootNode;
+    await act(async () => {
+      rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, {
+        candidate, onCancel: (value) => cleared.push(value), coordinateSpace: dom.coordinates,
+        stationaryRectForTest: ({ candidate: active }) => dom.stationaryRect(active),
+      }), { createNodeMock: () => dom.rootElement });
+    });
+    await frame(); await frame();
+    await timer(800);
+    let journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
+    const station = publicStageRectToTableLocal(dom.stationaryRect(candidate), dom.coordinates);
+    const seatRect = dom.seat.getBoundingClientRect();
+    const target = publicStageRectToTableLocal({
+      left: seatRect.left, top: seatRect.top, right: seatRect.right, bottom: seatRect.bottom,
+    }, dom.coordinates);
+    const startX = (station.left + station.right) / 2;
+    const startY = (station.top + station.bottom) / 2;
+    const targetX = (target.left + target.right) / 2;
+    const targetY = (target.top + target.bottom) / 2;
+    assert.ok(Math.abs(targetX - startX) > Math.abs(targetY - startY), "the fixture represents a side seat");
+    assert.match(journey.props.style.transform, /translate3d\(0px, 52px, 0\) scale\(1\)/);
+    await timer(190);
+    journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
+    const [, dxText, dyText] = journey.props.style.transform.match(/translate3d\(([-\d.]+)px, ([-\d.]+)px, 0\)/) ?? [];
+    assert.ok(Math.abs(startX + Number(dxText) - targetX) < 0.01);
+    assert.ok(Math.abs(startY + Number(dyText) - targetY) < 0.01);
+    await timer(380);
+    assert.equal(cleared.length, 1);
+    await act(async () => { rootNode.unmount(); });
+  });
 });
 
 test("mounted production lane keeps exact local footprints and recipient-seat endpoints across table scales", async () => {
@@ -654,7 +698,7 @@ test("mounted production lane keeps exact local footprints and recipient-seat en
           right: dom.portrait.getBoundingClientRect().right,
           bottom: dom.portrait.getBoundingClientRect().bottom,
         }, dom.coordinates);
-        const [, dxText, dyText] = journey.props.style.transform.match(/translate3d\(([-\d.]+)px, ([-\d.]+)px, 0\)/) ?? [];
+        const [, alignXText, alignYText] = journey.props.style.transform.match(/translate3d\(([-\d.]+)px, ([-\d.]+)px, 0\)/) ?? [];
         assert.ok(target && portraitTarget);
         assert.ok(Math.abs((target.top + target.bottom - portraitTarget.top - portraitTarget.bottom) / 2) > 12,
           "the mounted fixture distinguishes the recipient seat center from its portrait center");
@@ -662,6 +706,19 @@ test("mounted production lane keeps exact local footprints and recipient-seat en
           x: (placement.tableLocalRect.left + placement.tableLocalRect.right) / 2,
           y: (placement.tableLocalRect.top + placement.tableLocalRect.bottom) / 2,
         };
+        const targetDx = (target.left + target.right) / 2 - localCenter.x;
+        const targetDy = (target.top + target.bottom) / 2 - localCenter.y;
+        if (Math.abs(targetDx) >= Math.abs(targetDy)) {
+          assert.ok(Math.abs(Number(alignXText)) < 0.01, "a side-seat route aligns vertically first");
+          assert.ok(Math.abs(Number(alignYText) - targetDy) < 0.01);
+        } else {
+          assert.ok(Math.abs(Number(alignXText) - targetDx) < 0.01, "a top/bottom-seat route aligns horizontally first");
+          assert.ok(Math.abs(Number(alignYText)) < 0.01);
+        }
+        assert.equal(journey.props.style.transition, "transform 190ms ease-in-out");
+        await timer(190);
+        journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
+        const [, dxText, dyText] = journey.props.style.transform.match(/translate3d\(([-\d.]+)px, ([-\d.]+)px, 0\)/) ?? [];
         assert.ok(Math.abs(localCenter.x + Number(dxText) - (target.left + target.right) / 2) < 0.01);
         assert.ok(Math.abs(localCenter.y + Number(dyText) - (target.top + target.bottom) / 2) < 0.01);
         await act(async () => { rootNode.unmount(); });
