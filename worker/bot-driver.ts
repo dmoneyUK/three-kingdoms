@@ -874,11 +874,22 @@ async function readFencedSnapshot(
   handlers: Awaited<ReturnType<typeof loadRoomRouteHandlers>>,
 ): Promise<{ snapshot: RuntimeSnapshot; observation?: BotSuccessorObservation }> {
   let status: Awaited<ReturnType<BotProgressRecovery["status"]>>;
+  const readTerminalSnapshot = async () => {
+    try {
+      const snapshot = await handlers.botControllerSnapshot(identity.roomCode, false, undefined, identity.roomId);
+      if (snapshot?.roomId === identity.roomId
+        && (snapshot.status === "finished" || snapshot.obligation.kind === "terminal")) return { snapshot };
+    } catch { /* A terminal fallback is only useful when the canonical read itself succeeds. */ }
+    throw new SuccessorObservationUnavailable();
+  };
   try { status = await recovery.status(identity); }
-  catch { throw new SuccessorObservationUnavailable(); }
+  catch { return readTerminalSnapshot(); }
   if (!ticket || status.state !== "running" || status.generation !== ticket.generation
     || status.ticketId !== ticket.ticketId || !Number.isSafeInteger(status.mutationVersion) || status.mutationVersion! < 0) {
-    throw new SuccessorObservationUnavailable();
+    // A lifecycle close retires the running ticket before the late Worker
+    // reaches its successor check. It may safely observe a canonical terminal
+    // room, but it must not use a stale ticket to schedule or execute work.
+    return readTerminalSnapshot();
   }
   // Keep the DO version and generation adjacent to this exact read. A later
   // status sample must never be attached to an earlier canonical snapshot.

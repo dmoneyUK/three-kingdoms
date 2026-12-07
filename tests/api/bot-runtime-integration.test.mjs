@@ -30,6 +30,12 @@ afterEach(async () => {
     await runtimeControl("hold-room", room);
   }
   for (const room of localCompletionRooms.splice(0)) {
+    // These are isolated, locally seeded Normal Mode fixtures. Finish them
+    // after assertions so later tests do not consume the product's real
+    // active-Bot-room admission limit. This is test teardown only; gameplay
+    // assertions above always use the canonical Worker routes.
+    sql(`UPDATE rooms SET status='finished' WHERE id=${quote(room.roomId)} AND code=${quote(room.code)}
+      AND status IN ('heroes','playing')`);
     for (const op of ["resume-before-complete", "resume-turn-boundary-mutation-pause", "hold-room"]) {
       try {
         await fetch(`${baseUrl}/__test/bot-runtime-control`, {
@@ -2615,8 +2621,9 @@ test("T16 closed-room late writer cannot recreate Bot Work after an authorized l
     });
 
     assert.equal(result.claim.disposition, "granted");
-    assert.deepEqual(result.result, { kind: "idle", reason: "terminal" },
-      "the resumed execution rereads the closed room and returns terminal idle");
+    const terminalResult = result.result.kind === "committed_or_stale" ? result.result.next : result.result;
+    assert.deepEqual(terminalResult, { kind: "idle", reason: "terminal" },
+      "the resumed execution rereads the closed room and returns terminal idle without a D1 retry");
     assert.equal(result.completion.durable, true);
     assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "finished");
     assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status IN ('pending','claimed')`), "0");
@@ -2723,8 +2730,9 @@ test("Q02 takeover between work read and claim fences the old owner and lets the
     const reservedBefore = Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`));
     const oldOwner = await runtimeControl("run-ticket", room, { ticket, takeoverBeforeWorkClaim: true });
     assert.equal(oldOwner.claim.disposition, "granted");
-    assert.equal(oldOwner.result.kind, "deferred", JSON.stringify(oldOwner.result));
-    assert.equal(oldOwner.result.reason, "room_lease");
+    assert.equal(oldOwner.result.kind, "committed_or_stale", JSON.stringify(oldOwner.result));
+    assert.equal(oldOwner.result.next.kind, "bot", "the pending canonical Work remains a durable successor after the expired takeover lease");
+    assert.equal(consumedBotActions(room), 0, "the fenced old owner does not dispatch the canonical action");
     assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`)), reservedBefore);
     assert.equal(query(`SELECT json_object('status',status,'budgetReserved',budget_reserved,'attempts',attempts)
       FROM bot_work WHERE room_id=${quote(room.roomId)}`), '{"status":"pending","budgetReserved":0,"attempts":0}',
