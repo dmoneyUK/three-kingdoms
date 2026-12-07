@@ -11,6 +11,7 @@ import {
   createBotProgressTracker,
   selectBotHeadlessProfile,
 } from "../bot-headless-observer.mjs";
+import { createStagingServerDiagnosticsEvidence } from "../../scripts/ai-staging-hosted-evidence.mjs";
 import { botTestLifecycleCleanupDeadline } from "../../worker/bot-test-lifecycle.ts";
 
 const baseUrl = process.env.GAME_TEST_URL ?? process.env.STAGING_URL ?? "http://localhost:3137";
@@ -500,13 +501,16 @@ export function isStableHumanUntimedDecision(view, hostId) {
  * handoff back to the human. It never enables Test Mode or invokes a scheduler.
  */
 export async function runNormalBotGameSmoke({ deadlineMs = NORMAL_GAME_SMOKE_MAX_MS,
-  onRoomCreated, onProgress, onPrivateCheckpoint, postRequest = post, getRequest = normalRoomState, auditRequest = normalRoomAudit } = {}) {
+  onRoomCreated, onProgress, onPrivateCheckpoint, onFailureDiagnostics,
+  postRequest = post, getRequest = normalRoomState, auditRequest = normalRoomAudit } = {}) {
   if (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0 || deadlineMs > NORMAL_GAME_SMOKE_MAX_MS) {
     throw new RangeError(`Normal Staging game smoke cannot exceed ${NORMAL_GAME_SMOKE_MAX_MS}ms.`);
   }
   const startedAt = Date.now();
   const deadlineAt = startedAt + deadlineMs;
   let latest = null;
+  let roomCode = null;
+  let roomToken = null;
   const revisions = new Set();
   let selectedBotHeroes = 0;
   let botGameActions = 0;
@@ -549,6 +553,8 @@ export async function runNormalBotGameSmoke({ deadlineMs = NORMAL_GAME_SMOKE_MAX
     const room = assertResponse(created, 201, "create").room;
     const code = room?.code;
     const token = created.data?.token;
+    roomCode = code;
+    roomToken = token;
     hostId = room?.meId;
     if (!/^[A-Z0-9]{5}$/.test(String(code)) || typeof token !== "string" || !hostId || room?.isTestRoom === true) {
       throw smokeFailure("normal_room_identity_invalid", room, Date.now() - startedAt, counts());
@@ -649,6 +655,17 @@ export async function runNormalBotGameSmoke({ deadlineMs = NORMAL_GAME_SMOKE_MAX
     };
     return result;
   } catch (error) {
+    if (roomCode && roomToken && typeof onFailureDiagnostics === "function") {
+      const privateValues = [roomCode, roomToken, hostId,
+        ...(Array.isArray(latest?.players) ? latest.players.map((player) => player?.id) : []),
+        ...(Array.isArray(latest?.myHand) ? latest.myHand.map((card) => card?.id) : []),
+        ...(Array.isArray(latest?.pendingHarvest?.revealed) ? latest.pendingHarvest.revealed.map((card) => card?.id) : []),
+        ...(Array.isArray(latest?.pendingHarvest?.availableIds) ? latest.pendingHarvest.availableIds : [])];
+      try {
+        await onFailureDiagnostics({ code: roomCode, token: roomToken, failure: error?.normalSmokeFailure ?? null,
+          privateValues: privateValues.filter((value) => typeof value === "string") });
+      } catch { /* A diagnostic download must never mask the gameplay failure. */ }
+    }
     if (error && typeof error === "object") {
       Object.defineProperty(error, "privateCleanupCheckpoint", {
         value: { actionRevision: typeof latest?.actionRevision === "string" ? latest.actionRevision : null },
@@ -677,6 +694,9 @@ if (process.argv.includes("--normal-bot-game")) {
     });
   };
   runNormalBotGameSmoke({
+    // Leave a bounded interval after a failed smoke to capture its read-only
+    // server diagnostics before the parent watchdog terminates this process.
+    deadlineMs: 150_000,
     onRoomCreated: async ({ code, token, hostId }) => {
       const roomCorrelationKey = randomBytes(32).toString("hex");
       const roomCorrelation = createHmac("sha256", Buffer.from(roomCorrelationKey, "hex")).update(code).digest("hex");
@@ -703,6 +723,33 @@ if (process.argv.includes("--normal-bot-game")) {
       }
     },
     onProgress: (progress) => console.log(JSON.stringify({ event: "normal_bot_game_progress", ...progress })),
+    onFailureDiagnostics: async ({ code, token, failure, privateValues }) => {
+      const response = await post("download_server_diagnostics", { code, token }, Date.now() + REQUEST_TIMEOUT_MS);
+      const evidence = createStagingServerDiagnosticsEvidence({
+        sourceSha: process.env.STAGING_SOURCE_SHA,
+        runId: process.env.STAGING_RUN_ID,
+        versionId: process.env.STAGING_VERSION_ID,
+        httpStatus: response.status,
+        diagnostics: response.status === 200 ? response.data : null,
+        failure,
+        privateValues,
+      });
+      const diagnosticsPath = `${process.env.STAGING_EVIDENCE_DIR ?? ".wrangler/ai-staging"}/server-diagnostics-on-failure.json`;
+      await mkdir(dirname(diagnosticsPath), { recursive: true });
+      await writeFile(diagnosticsPath, `${JSON.stringify(evidence, null, 2)}\n`, { mode: 0o600 });
+      const snapshot = evidence.diagnostics?.currentState;
+      console.log(JSON.stringify({ event: "normal_bot_server_diagnostics_captured",
+        readStatus: evidence.readStatus, httpStatus: evidence.httpStatus,
+        recordCount: evidence.diagnostics?.recordCount ?? null,
+        obligation: snapshot?.canonical?.obligation ?? null,
+        actorSeat: snapshot?.canonical?.actorSeat ?? null,
+        effect: snapshot?.canonical?.effect ?? null,
+        workStatus: snapshot?.exactActionWork?.status ?? null,
+        runtimeState: snapshot?.runtime?.state ?? null,
+        runtimeErrorCode: snapshot?.runtime?.lastError?.code ?? null,
+        alarmPresent: snapshot?.runtime?.alarmPresent ?? null,
+      }));
+    },
   })
     .then(async (result) => {
       await saveFinalPrivateContext();

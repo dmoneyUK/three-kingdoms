@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { closeRoom, runCleanup } from "../scripts/close-ai-staging-smoke-room.mjs";
+import { createStagingServerDiagnosticsEvidence } from "../scripts/ai-staging-hosted-evidence.mjs";
 import { humanActionForSmoke, isStableHumanUntimedDecision, runNormalBotGameSmoke, writePrivateRoomContext } from "./api/four-bot-headless-integration.mjs";
 
 const baseUrl = "https://three-kingdoms-ai-staging.dai-jinge.workers.dev";
@@ -342,4 +343,75 @@ test("private room context is mode 0600", async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("Staging failure evidence retains the existing server snapshot only when its privacy boundary is intact", () => {
+  const diagnostics = {
+    schemaVersion: 2,
+    source: "server",
+    generatedAt: "2026-12-07T01:02:03.000Z",
+    captureEnabled: true,
+    scope: "sanitized Bot Bumper Harvest and shared continuation lifecycle diagnostics",
+    retentionDays: 7,
+    maxRecords: 512,
+    recordCount: 1,
+    droppedRecords: 0,
+    recordsReadStatus: "ok",
+    currentState: {
+      canonical: { readStatus: "ok", exists: true, roomStatus: "playing", phase: "response",
+        obligation: "bot_action", actorSeat: 1, effect: "bumper_harvest", participantIndex: 2 },
+      exactActionWork: { readStatus: "ok", exists: true, status: "failed", attempts: 3, leaseActive: false },
+      runtime: { readStatus: "ok", exists: true, state: "failed", generation: 4,
+        lastError: { stage: "dispatch", code: "dispatch_error" }, alarmPresent: false },
+    },
+    records: [{ component: "bot_game_issue", schemaVersion: 2, event: "bot_progress_lifecycle",
+      eventTimeUtc: "2026-12-07T01:02:03.000Z", scriptVersion: "test", gameRef: "a".repeat(32),
+      operationRef: "b".repeat(32), eventKey: "c".repeat(32), effect: "bumper_harvest",
+      stage: "dispatch_started", actorSeat: 1, participantIndex: 2, workStatus: "failed" }],
+  };
+  const input = { sourceSha, runId, versionId, httpStatus: 200, diagnostics,
+    failure: { code: "stable_human_untimed_handoff_deadline", status: "playing", phase: "response", elapsedMs: 150_000 },
+    privateValues: [roomCode, "d".repeat(64), hostId] };
+  const evidence = createStagingServerDiagnosticsEvidence(input);
+  assert.equal(evidence.readStatus, "ok");
+  assert.equal(evidence.failure.code, "stable_human_untimed_handoff_deadline");
+  assert.equal(evidence.diagnostics.currentState.canonical.actorSeat, 1);
+  assert.equal(JSON.stringify(evidence).includes(roomCode), false);
+  assert.equal(JSON.stringify(evidence).includes("d".repeat(64)), false);
+
+  const withLegacyTargetCard = createStagingServerDiagnosticsEvidence({ ...input,
+    diagnostics: { ...diagnostics, records: [...diagnostics.records, { component: "bot_game_issue", schemaVersion: 1,
+      event: "target_card_lifecycle", eventTimeUtc: "2026-12-07T01:02:04.000Z", scriptVersion: "test",
+      gameRef: "d".repeat(32), operationRef: "e".repeat(32), stage: "opened", effect: "burning_bridges",
+      actorSeat: 3, targetSeat: 0, candidateCounts: { hand: 2, equipment: 0, judgement: 0 } }] } });
+  assert.equal(withLegacyTargetCard.readStatus, "ok", "a public candidate count remains compatible with legacy target-card records");
+  assert.equal(withLegacyTargetCard.diagnostics.records.length, 2);
+
+  const leaked = createStagingServerDiagnosticsEvidence({ ...input,
+    diagnostics: { ...diagnostics, currentState: { ...diagnostics.currentState, exactActionWork: { playerId: hostId } } } });
+  assert.equal(leaked.readStatus, "unsafe_or_malformed_payload");
+  assert.equal(Object.hasOwn(leaked, "diagnostics"), false);
+});
+
+test("normal smoke requests a bounded server diagnostic snapshot after failure", async () => {
+  const host = "10000000-0000-4000-8000-000000000009";
+  const bots = [1, 2, 3].map((seat) => ({ id: `20000000-0000-4000-8000-00000000000${seat}`,
+    seat, isBot: true, isTestPlayer: false, handCards: [] }));
+  let captured = null;
+  const view = { status: "heroes", phase: "UNKNOWN", isTestRoom: false, isMyAction: false,
+    players: [{ id: host, seat: 0, isBot: false, isTestPlayer: false }, ...bots], myHeroOptions: [] };
+  const postRequest = async (action) => {
+    if (action === "create") return { status: 201, data: { token: "fixture-token-secret", room: { code: "ABCDE", meId: host } } };
+    if (action === "start") return { status: 200, data: {} };
+    return { status: 201, data: {} };
+  };
+  const getRequest = async () => ({ status: 200, data: view });
+  await assert.rejects(runNormalBotGameSmoke({ deadlineMs: 1, postRequest, getRequest,
+    onFailureDiagnostics: async ({ failure, privateValues }) => { captured = { failure, privateValues }; } }), /hero_selection_deadline/);
+  assert.equal(captured.failure.code, "hero_selection_deadline");
+  assert.ok(captured.privateValues.includes("ABCDE"));
+  assert.ok(captured.privateValues.includes("fixture-token-secret"));
+  assert.ok(captured.privateValues.includes(host));
+  assert.equal(JSON.stringify({ failure: captured.failure }).includes("fixture-token-secret"), false,
+    "the safe failure record does not include the private values used by the in-memory redaction check");
 });

@@ -52,6 +52,48 @@ function safeFailure(source) {
   return Object.keys(failure).length ? failure : null;
 }
 
+const PRIVATE_SERVER_DIAGNOSTIC_KEYS = new Set([
+  "roomCode", "roomId", "playerId", "botId", "hostId", "token", "tokenHash", "cardId", "cardIds",
+  "hand", "handCards", "role", "pendingJson", "raw", "rawError", "exception", "stack", "url", "name",
+  "message", "errorMessage", "secret", "credential",
+]);
+
+function containsUnsafeDiagnosticValue(value, privateValues, depth = 0, parentKey = null) {
+  if (depth > 12) return true;
+  if (typeof value === "string") {
+    return value.length > 4_096
+      || /[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i.test(value)
+      || privateValues.some((secret) => typeof secret === "string" && secret.length >= 5 && value.includes(secret));
+  }
+  if (value === null || typeof value === "number" || typeof value === "boolean") return false;
+  if (Array.isArray(value)) return value.length > 512 || value.some((item) => containsUnsafeDiagnosticValue(item, privateValues, depth + 1));
+  if (typeof value !== "object") return true;
+  return Object.entries(value).some(([key, item]) => {
+    const legacyPublicHandCount = key === "hand" && parentKey === "candidateCounts" && Number.isSafeInteger(item) && item >= 0;
+    return PRIVATE_SERVER_DIAGNOSTIC_KEYS.has(key) && !legacyPublicHandCount
+      || key.length > 80 || containsUnsafeDiagnosticValue(item, privateValues, depth + 1, key);
+  });
+}
+
+/** Keep the existing server export only when its privacy allowlist remains intact. */
+export function createStagingServerDiagnosticsEvidence({ sourceSha, runId, versionId,
+  httpStatus, diagnostics, failure, privateValues = [] }) {
+  const validEnvelope = httpStatus === 200 && diagnostics && typeof diagnostics === "object"
+    && !Array.isArray(diagnostics) && diagnostics.schemaVersion === 2 && diagnostics.source === "server"
+    && Array.isArray(diagnostics.records) && diagnostics.records.length <= 512
+    && diagnostics.currentState && typeof diagnostics.currentState === "object";
+  const safe = validEnvelope && !containsUnsafeDiagnosticValue(diagnostics, privateValues);
+  return {
+    sourceSha: typeof sourceSha === "string" && /^[a-f0-9]{40}$/i.test(sourceSha) ? sourceSha.toLowerCase() : null,
+    runId: typeof runId === "string" && /^\d{1,24}$/.test(runId) ? runId : null,
+    versionId: typeof versionId === "string" && /^[a-f0-9-]{36}$/i.test(versionId) ? versionId.toLowerCase() : null,
+    readStatus: safe ? "ok" : httpStatus === 200 ? "unsafe_or_malformed_payload" : "unavailable",
+    httpStatus: Number.isSafeInteger(httpStatus) && httpStatus >= 0 && httpStatus <= 599 ? httpStatus : null,
+    failure: safeFailure(failure),
+    ...(safe ? { diagnostics } : {}),
+  };
+}
+
 export function createHostedSmokeEvidenceCapture() {
   return { roomCreated: false, roomCorrelation: null, sourceSha: null, runId: null, versionId: null,
     smoke: null, failure: null, closure: null };
