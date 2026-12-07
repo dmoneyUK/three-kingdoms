@@ -6,7 +6,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { closeRoom, runCleanup } from "../scripts/close-ai-staging-smoke-room.mjs";
 import { createStagingServerDiagnosticsEvidence } from "../scripts/ai-staging-hosted-evidence.mjs";
-import { humanActionForSmoke, isStableHumanUntimedDecision, runNormalBotGameSmoke, writePrivateRoomContext } from "./api/four-bot-headless-integration.mjs";
+import { humanActionForSmoke, isStableHumanUntimedDecision, NORMAL_GAME_HOSTED_SMOKE_DEADLINE_MS,
+  runNormalBotGameSmoke, writePrivateRoomContext } from "./api/four-bot-headless-integration.mjs";
 
 const baseUrl = "https://three-kingdoms-ai-staging.dai-jinge.workers.dev";
 const sourceSha = "a".repeat(40);
@@ -74,6 +75,7 @@ function normalView(overrides = {}) {
 
 function normalRequests(gameplayViews) {
   let gameplayIndex = 0;
+  let auditCalls = 0;
   const posts = [];
   const getRequest = async (_code, token) => {
     if (!token) return { status: 200, data: { ...normalView(), myHand: [], players: botPlayers.map((player) => ({
@@ -94,9 +96,17 @@ function normalRequests(gameplayViews) {
     if (action === "start") return { status: 200, data: {} };
     return { status: 200, data: { action, values } };
   };
-  const auditRequest = async () => ({ status: 200, data: { audit: [{ actor_id: "bot-two", action: "play_card" }] } });
-  return { getRequest, postRequest, auditRequest, posts };
+  const auditRequest = async () => {
+    auditCalls += 1;
+    return { status: 200, data: { audit: [{ actor_id: "bot-two", action: "play_card" }] } };
+  };
+  return { getRequest, postRequest, auditRequest, posts, get auditCalls() { return auditCalls; } };
 }
+
+test("Hosted normal mixed-game smoke leaves diagnostic reserve under the 180s parent watchdog", () => {
+  assert.equal(NORMAL_GAME_HOSTED_SMOKE_DEADLINE_MS, 170_000);
+  assert.ok(NORMAL_GAME_HOSTED_SMOKE_DEADLINE_MS < 180_000);
+});
 
 test("a timed response is not a stable human handoff, while an untimed play decision is", () => {
   assert.equal(isStableHumanUntimedDecision({
@@ -144,6 +154,38 @@ test("normal smoke continues through a timed response and succeeds only at a sta
   assert.equal(result.stableHumanDecision, true);
   assert.equal(result.humanActions, 1, "the timed response is answered before the stable human turn is accepted");
   assert.ok(requests.posts.includes("decline_response"));
+});
+
+test("normal smoke reads the full action audit only when the canonical revision changes", async () => {
+  const botPending = normalView({
+    phase: "draw", isMyAction: false, actionRevision: "revision-2",
+    currentAction: { kind: "turn", actorId: "bot-two", deadline: 0, legalActions: ["draw"] },
+  });
+  const stable = normalView({ ...stableTurn({}), actionRevision: "revision-3" });
+  const requests = normalRequests([botPending, botPending, stable]);
+  const result = await runNormalBotGameSmoke({
+    deadlineMs: 5_000,
+    postRequest: requests.postRequest,
+    getRequest: requests.getRequest,
+    auditRequest: requests.auditRequest,
+  });
+  assert.equal(result.stableHumanDecision, true);
+  assert.equal(requests.auditCalls, 2,
+    "the same Bot action revision is not re-read during repeated observations");
+});
+
+test("a gameplay audit transport timeout at the fixed deadline is classified as a handoff deadline", async () => {
+  const requests = normalRequests([normalView()]);
+  const auditRequest = async (_code, _token, deadlineAt) => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return { status: 0, data: null, timedOut: Date.now() >= deadlineAt };
+  };
+  await assert.rejects(runNormalBotGameSmoke({
+    deadlineMs: 80,
+    postRequest: requests.postRequest,
+    getRequest: requests.getRequest,
+    auditRequest,
+  }), (error) => error.normalSmokeFailure?.code === "stable_human_untimed_handoff_deadline");
 });
 
 test("normal smoke fails explicitly when it only reaches timed human responses", async () => {

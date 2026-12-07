@@ -373,6 +373,8 @@ export async function runFourBotHeadless({ fullMatch = false,
 
 const NORMAL_GAME_MODE = "normal-human-plus-three-bots";
 const NORMAL_GAME_SMOKE_MAX_MS = 180_000;
+// The parent Hosted runner has a 180s hard stop; reserve 10s for failure diagnostics.
+export const NORMAL_GAME_HOSTED_SMOKE_DEADLINE_MS = 170_000;
 const NORMAL_GAME_OBSERVE_INTERVAL_MS = 1_000;
 
 async function normalRoomState(code, token, deadlineAt) {
@@ -544,7 +546,11 @@ export async function runNormalBotGameSmoke({ deadlineMs = NORMAL_GAME_SMOKE_MAX
   };
   const counts = () => ({ selectedBotHeroes, botGameActions, revisionCount: revisions.size });
   const assertResponse = (response, expected, operation) => {
-    if (response.status !== expected) throw smokeFailure(`${operation}_${safeError(response.status, response.data)}`, latest, Date.now() - startedAt, counts());
+    if (response.status !== expected) {
+      const deadlineExpired = operation === "observe_gameplay" && response.timedOut === true && Date.now() >= deadlineAt;
+      throw smokeFailure(deadlineExpired ? "stable_human_untimed_handoff_deadline"
+        : `${operation}_${safeError(response.status, response.data)}`, latest, Date.now() - startedAt, counts());
+    }
     return response.data;
   };
 
@@ -607,13 +613,24 @@ export async function runNormalBotGameSmoke({ deadlineMs = NORMAL_GAME_SMOKE_MAX
     privateIsolation = privateProjectionIsolated(latest, anonymous.data, hostId);
     if (!privateIsolation) throw smokeFailure("private_projection_leak", latest, Date.now() - startedAt, counts());
 
+    let lastAuditedActionRevision = null;
+    let lastAuditedBotGameActions = 0;
     while (Date.now() < deadlineAt) {
-      const audit = await auditRequest(code, token, deadlineAt);
-      if (audit.status !== 200 || !Array.isArray(audit.data?.audit)) {
-        throw smokeFailure("game_audit_unavailable", latest, Date.now() - startedAt, counts());
+      const actionRevision = typeof latest?.actionRevision === "string" ? latest.actionRevision : null;
+      // The audit is a full history read. Re-read it only when canonical game
+      // state advances; repeated observations of one revision add no evidence.
+      if (actionRevision === null || actionRevision !== lastAuditedActionRevision) {
+        const audit = await auditRequest(code, token, deadlineAt);
+        if (audit.status !== 200 || !Array.isArray(audit.data?.audit)) {
+          const deadlineExpired = audit.timedOut === true && Date.now() >= deadlineAt;
+          throw smokeFailure(deadlineExpired ? "stable_human_untimed_handoff_deadline" : "game_audit_unavailable",
+            latest, Date.now() - startedAt, counts());
+        }
+        lastAuditedBotGameActions = audit.data.audit.filter((entry) => botIds.has(entry.actor_id)
+          && !["start", "choose_hero"].includes(entry.action)).length;
+        if (actionRevision !== null) lastAuditedActionRevision = actionRevision;
       }
-      botGameActions = audit.data.audit.filter((entry) => botIds.has(entry.actor_id)
-        && !["start", "choose_hero"].includes(entry.action)).length;
+      botGameActions = lastAuditedBotGameActions;
       if (latest.status === "finished") throw smokeFailure("game_ended_before_bot_handoff", latest, Date.now() - startedAt, counts());
       if (botGameActions > 0 && isStableHumanUntimedDecision(latest, hostId)) {
         botTurnHandoff = true;
@@ -696,7 +713,7 @@ if (process.argv.includes("--normal-bot-game")) {
   runNormalBotGameSmoke({
     // Leave a bounded interval after a failed smoke to capture its read-only
     // server diagnostics before the parent watchdog terminates this process.
-    deadlineMs: 150_000,
+    deadlineMs: NORMAL_GAME_HOSTED_SMOKE_DEADLINE_MS,
     onRoomCreated: async ({ code, token, hostId }) => {
       const roomCorrelationKey = randomBytes(32).toString("hex");
       const roomCorrelation = createHmac("sha256", Buffer.from(roomCorrelationKey, "hex")).update(code).digest("hex");
