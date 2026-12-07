@@ -1,6 +1,6 @@
 # WTK AI Player — Durable product roadmap and progression ledger
 
-Branch: feature/smart-bot-player. Roadmap revision R13, 2026-12-07. Manager-owned; Owner controls product direction and material scope.
+Branch: feature/smart-bot-player. Roadmap revision R14, 2026-12-07. Manager-owned; Owner controls product direction and material scope.
 
 **Authority:** this is the durable sequencing and progress authority for AI Player, not an executable task queue, task design, or permission grant. Owner direction and safety/architecture gates prevail. Only docs/AI_PLAYER_DESIGN.md releases concrete executable units. AI_PLAYER_HANDOVER.md is Agent-owned factual evidence. Mandatory startup and review procedures are in docs/AI_PLAYER_PLANNER_REVIEWER_GUIDE.md and docs/AI_PLAYER_AGENT_WORKFLOW.md. The roadmap survives sessions, task completion and design compaction; never delete it as stale task content. Original D89 plan is preserved at [immutable 75fe7679](https://github.com/dmoneyUK/three-kingdoms/blob/75fe7679a522f868aabf0fae4d368a3af0b0f17b/docs/AI_PLAYER_DESIGN.md).
 
@@ -69,7 +69,7 @@ Status vocabulary: PLANNED (not executable), ACTIVE (linked authorized unit), EN
 | H9 | APPROVED — D91 B18 | Machine-checked actual capability/targeted terminal proof; final engineering review before G1. Full match/device/Owner separate. |
 | S4 | CONDITIONALLY APPROVED / GATED — D91 B19–B20 | Detailed mock-only contracts; G1 PLAY-07 Owner/Track G/device prerequisites and D71 remain. No live model. |
 
-Current executable authority: D91 B1–B18 with D92–D99.2 overlays in Design. B4 active stability repair; D97 unrestricted safe incremental delivery. D99.1 version-fenced successor solution remains unimplemented at reviewed AI 67b4d74. D99.2 Owner Steal recurrence on UX3 build 064730f3 (same scheduler/route blobs): canonical target_card opened after successful consumed Negation response, three legal candidates, exact Work missing and DO failed reconcile/invalid_completion. Add deterministic mixed Negation-to-choice race proof to D99.1; no new scheduler or submission gate. Main d8c221b1 ahead2 of reviewed AI; sync per D92. B5 existing acceptance checkpoint unchanged; no affected runtime acceptance inferred.
+Current executable authority: D91 B1–B18 with D92–D99.3 overlays in Design. B4 active stability repair; D97 unrestricted safe incremental delivery. D99.1 version-fenced successor solution remains unimplemented at reviewed AI 67b4d74. D99.2 Owner Steal recurrence on UX3 build 064730f3 (same scheduler/route blobs): canonical target_card opened after successful consumed Negation response, three legal candidates, exact Work missing and DO failed reconcile/invalid_completion. Add deterministic mixed Negation-to-choice race proof to D99.1; no new scheduler or submission gate. Main d8c221b1 ahead2 of reviewed AI; sync per D92. B5 existing acceptance checkpoint unchanged; no affected runtime acceptance inferred.
 
 ## 5. Decision and deviation log
 
@@ -101,3 +101,5 @@ Maintain concise ledger entries, not transcripts. Keep accepted evidence by immu
 - 2026-12-07 09:26 UTC — D99.1 detailed implementation contract: internal snapshot-time mutationVersion/generation fence, exact /complete decision order, bounded fresh-reconciliation state machine, additive protocol/storage, DO persisted diagnostics, deterministic before/after race and mixed-runtime regression matrix. Same D99/B4 scope, D97 unchanged; no submission gate or speculative incident closure.
 
 - 2026-12-07 11:58 UTC — D99.2 real-device Steal recurrence on 064730f3, 140 server records/dropped0, opened choice 11:56:24.001 seat3→0, hand candidates3, no Work, DO failed invalid_completion generation18, no alarm/lease. 27 successful retained polls. Actual runtime blobs unchanged from AI 67b4d74; D99.1 not implemented. Exact build CI 47798732056 Shared Staging job failed; do not infer CD acceptance. D99-L06 controlled mixed Negation-to-choice race plus cross-card proof added to same solution. Main sync required; D97 unchanged.
+
+- 2026-12-07 13:12 UTC — D99.3 architecture review: confirmed snapshot/completion gap and orphaned obligation; two partial obligation interpreters, failed-without-wake and mutation-intent expiry risk. Extend same D99 implementation with shared typed canonical descriptor, invariant-level liveness/fault tests and intent lifetime correction where demonstrated. Durable D1 continuation/outbox is a future design option only, requiring Owner/GPP approval; no new schema/infrastructure authorized. D97 unchanged.
