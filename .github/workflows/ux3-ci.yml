@@ -327,7 +327,7 @@ jobs:
           git fetch --no-tags origin main ux3
           readonly main_material='80d2aed579f57b498736d2d42d435dcc57dcb834'
           git merge-base --is-ancestor "$main_material" "$GITHUB_SHA"
-          readonly main_deploy_blob='0a51c47f3cac5c9d57a9ed804222fa4f0860f8da'
+          readonly main_deploy_blob='1ebf769c9c46e757d9120c681a89298ef9112ec8'
           test "$(git rev-parse "$GITHUB_SHA:.github/workflows/deploy.yml")" = "$main_deploy_blob"
           if git merge-base --is-ancestor origin/main "$GITHUB_SHA"; then
             echo "Source contains the current Main tip."

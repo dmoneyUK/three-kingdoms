@@ -9,20 +9,22 @@ const roomCode = "ABCDE";
 const storageKey = "bot-progress.runtime.v2";
 const id = (n) => `30000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
-function setup({ start = 1_000, roomStatus = "playing", pending = null, send } = {}) {
+function setup({ start = 1_000, roomStatus = "playing", pending = null, send, issueDiagnosticsEnabled = "true" } = {}) {
   let now = start;
   let nextId = 10;
   let alarmAt = null;
+  let storageWrites = 0;
   const values = new Map();
   const sent = [];
   const work = new Map();
   const room = { id: roomId, code: roomCode, status: roomStatus, phase: "play", pending_json: pending };
   const storage = {
     async get(key) { return values.get(key); },
-    async put(key, value) { values.set(key, structuredClone(value)); },
-    async delete(key) { return values.delete(key); },
-    async setAlarm(value) { alarmAt = value; },
-    async deleteAlarm() { alarmAt = null; },
+    async put(key, value) { storageWrites += 1; values.set(key, structuredClone(value)); },
+    async delete(key) { storageWrites += 1; return values.delete(key); },
+    async setAlarm(value) { storageWrites += 1; alarmAt = value; },
+    async deleteAlarm() { storageWrites += 1; alarmAt = null; },
+    async getAlarm() { return alarmAt; },
   };
   const DB = {
     prepare(sql) {
@@ -58,7 +60,7 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send } =
     },
   };
   const state = { storage };
-  const durable = new BotProgressAlarm(state, { DB, BOT_CONTINUATIONS: queue }, {
+  const durable = new BotProgressAlarm(state, { DB, BOT_CONTINUATIONS: queue, BOT_ISSUE_DIAGNOSTICS_ENABLED: issueDiagnosticsEnabled }, {
     now: () => now,
     uuid: () => id(nextId++),
   });
@@ -89,6 +91,8 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send } =
     durable, request, issue, claim, complete, room, work, seedWork, values, sent,
     get now() { return now; }, setNow(value) { now = value; },
     get alarmAt() { return alarmAt; },
+    setAlarmAt(value) { alarmAt = value; },
+    get storageWrites() { return storageWrites; },
     id: () => id(nextId++),
   };
 }
@@ -386,6 +390,121 @@ test("R21 timer-only canonical checkpoint schedules exactly the stored deadline"
   const result = await runtime.complete(ticket, runToken, { kind: "committed_or_stale", next: { kind: "timer", dueAt: deadline } });
   assert.equal(result.body.status, "scheduled");
   assert.equal(runtime.alarmAt, deadline);
+});
+
+test("D98 diagnostics read retains legacy records and runtime state without changing Durable Object storage", async () => {
+  const start = Date.now();
+  const runtime = setup({ start });
+  const legacyRecord = {
+    component: "bot_game_issue", schemaVersion: 1, event: "target_card_lifecycle",
+    eventTimeUtc: new Date(start - 100).toISOString(), scriptVersion: "staging-v1",
+    gameRef: "a".repeat(32), operationRef: "b".repeat(32), stage: "opened",
+    effect: "burning_bridges", actorSeat: 3, targetSeat: 0, token: "must-not-survive",
+  };
+  const harvestRecord = {
+    component: "bot_game_issue", schemaVersion: 2, event: "bot_progress_lifecycle",
+    eventTimeUtc: new Date(start - 50).toISOString(), scriptVersion: "staging-v2",
+    gameRef: "c".repeat(32), operationRef: "d".repeat(32), eventKey: "e".repeat(32),
+    effect: "bumper_harvest", stage: "harvest_choice_opened", actorSeat: 1, sourceSeat: 3,
+    token: "must-not-survive",
+  };
+  runtime.values.set("bot-progress.issue-diagnostics.v1", {
+    version: 1, nextSequence: 3, droppedRecords: 0,
+    records: [{ sequence: 1, record: legacyRecord }, { sequence: 2, record: harvestRecord }],
+  });
+  runtime.values.set(storageKey, {
+    roomId, roomCode, version: 2, state: "scheduled", generation: 7, dueAt: start + 1_000,
+    ticketId: id(40), runToken: null, watchdogAt: null, attempt: 0, transportAttempts: 0,
+    lastError: null, actionKey: { roomId, actorId: actorA, revision: "private-revision", decisionId: id(41), dueAt: start + 1_000 },
+    mutationVersion: 0, mutationIntents: {}, completedTicketId: null, completedRunToken: null,
+  });
+  runtime.setAlarmAt(start + 1_000);
+  const writesBeforeRead = runtime.storageWrites;
+
+  const response = await runtime.request("/diagnostics/read");
+  assert.equal(response.status, 200);
+  const snapshot = await response.json();
+  assert.equal(snapshot.schemaVersion, 2);
+  assert.equal(snapshot.captureEnabled, true);
+  assert.equal(snapshot.recordsReadStatus, "ok");
+  assert.deepEqual(snapshot.records.map(({ schemaVersion }) => schemaVersion), [1, 2], "legacy and Harvest records remain downloadable");
+  assert.equal(snapshot.runtimeSnapshot.state, "scheduled");
+  assert.equal(snapshot.runtimeSnapshot.generation, 7);
+  assert.equal(snapshot.runtimeSnapshot.alarmAt, start + 1_000);
+  assert.equal(runtime.storageWrites, writesBeforeRead, "on-demand diagnostics reads never mutate DO storage or alarms");
+  const serialized = JSON.stringify(snapshot);
+  assert.equal(serialized.includes("must-not-survive"), false);
+  assert.equal(serialized.includes("private-revision"), false);
+  assert.equal(serialized.includes(roomId), false);
+});
+
+test("D98 Durable Object retains each sequential Harvest actor and deduplicates only the exact event key", async () => {
+  const runtime = setup({ start: Date.now() });
+  const opening = (actorSeat, participantIndex, eventKey) => ({
+    component: "bot_game_issue", schemaVersion: 2, event: "bot_progress_lifecycle",
+    eventTimeUtc: new Date(runtime.now).toISOString(), scriptVersion: "local-test",
+    gameRef: "a".repeat(32), operationRef: "b".repeat(32), eventKey,
+    effect: "bumper_harvest", stage: "harvest_choice_opened", actorSeat, sourceSeat: 3,
+    participantIndex, participantCount: 4, availableCount: 3,
+  });
+  const openings = [opening(3, 1, "1".repeat(32)), opening(0, 2, "2".repeat(32)), opening(1, 3, "3".repeat(32))];
+  for (const record of [...openings, openings[2]]) {
+    const response = await runtime.request("/diagnostics/append", { record });
+    assert.equal(response.status, 200);
+  }
+  const read = await runtime.request("/diagnostics/read");
+  assert.equal(read.status, 200);
+  const snapshot = await read.json();
+  assert.equal(snapshot.recordCount, 3);
+  assert.deepEqual(snapshot.records.map(({ actorSeat, participantIndex }) => [actorSeat, participantIndex]), [[3, 1], [0, 2], [1, 3]]);
+});
+
+test("D98 diagnostics feature flag blocks new capture while leaving an explicit read status", async () => {
+  const runtime = setup({ start: Date.now(), issueDiagnosticsEnabled: "false" });
+  const response = await runtime.request("/diagnostics/append", { record: {
+    component: "bot_game_issue", schemaVersion: 2, event: "bot_progress_lifecycle",
+    eventTimeUtc: new Date(runtime.now).toISOString(), scriptVersion: "local-test",
+    gameRef: "a".repeat(32), operationRef: "b".repeat(32), eventKey: "c".repeat(32),
+    effect: "bumper_harvest", stage: "harvest_choice_opened", actorSeat: 1, sourceSeat: 3,
+    participantIndex: 3, participantCount: 4, availableCount: 2,
+  } });
+  assert.equal(response.status, 404);
+  const read = await runtime.request("/diagnostics/read");
+  assert.equal(read.status, 200);
+  const snapshot = await read.json();
+  assert.equal(snapshot.captureEnabled, false);
+  assert.equal(snapshot.recordsReadStatus, "ok");
+  assert.equal(snapshot.recordCount, 0);
+});
+
+test("D98 diagnostics ring enforces the 512 record cap and seven day retention", async () => {
+  const start = Date.now();
+  const runtime = setup({ start });
+  const record = (index, atMs = runtime.now) => ({
+    component: "bot_game_issue", schemaVersion: 2, event: "bot_progress_lifecycle",
+    eventTimeUtc: new Date(atMs).toISOString(), scriptVersion: "local-test",
+    gameRef: "a".repeat(32), operationRef: index.toString(16).padStart(32, "0"),
+    eventKey: index.toString(16).padStart(32, "0"), effect: "bot_progress", stage: "work_created",
+  });
+  for (let index = 1; index <= 514; index += 1) {
+    const response = await runtime.request("/diagnostics/append", { record: record(index) });
+    assert.equal(response.status, 200);
+  }
+  const capped = await runtime.request("/diagnostics/read");
+  assert.equal(capped.status, 200);
+  const cappedSnapshot = await capped.json();
+  assert.equal(cappedSnapshot.recordCount, 512);
+  assert.equal(cappedSnapshot.droppedRecords, 2);
+
+  runtime.setNow(start + 7 * 24 * 60 * 60_000 + 1);
+  const fresh = await runtime.request("/diagnostics/append", { record: record(515) });
+  assert.equal(fresh.status, 200);
+  const retained = await runtime.request("/diagnostics/read");
+  assert.equal(retained.status, 200);
+  const retainedSnapshot = await retained.json();
+  assert.equal(retainedSnapshot.recordCount, 1);
+  assert.equal(retainedSnapshot.droppedRecords, 514);
+  assert.equal(retainedSnapshot.records[0].eventKey, record(515).eventKey);
 });
 
 test("R22 a validated human wait with no pending Bot work becomes idle", async () => {

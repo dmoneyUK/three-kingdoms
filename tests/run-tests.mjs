@@ -19,6 +19,26 @@ const url = localEnv.GAME_TEST_URL ?? `http://localhost:${port}`;
 const botRuntimeMode = profile === "bot-runtime";
 let server = null;
 let output = "";
+
+function targetCardIssueEventsFromLogs(text) {
+  const events = [];
+  const visit = (value, depth = 0) => {
+    if (depth > 4 || value == null) return;
+    if (typeof value === "string") {
+      try { visit(JSON.parse(value), depth + 1); return; } catch { /* Wrangler may prefix the JSON log record. */ }
+      const start = value.indexOf('{"component":"bot_game_issue"');
+      if (start >= 0) {
+        try { visit(JSON.parse(value.slice(start)), depth + 1); } catch { /* Ignore non-JSON server output. */ }
+      }
+      return;
+    }
+    if (typeof value !== "object" || Array.isArray(value)) return;
+    if (value.component === "bot_game_issue" && value.event === "target_card_lifecycle") events.push(value);
+    for (const key of ["message", "log", "payload"]) if (key in value) visit(value[key], depth + 1);
+  };
+  for (const line of text.split(/\r?\n/)) visit(line);
+  return events;
+}
 const discoveredApiTestFiles = readdirSync(new URL("./api/", import.meta.url))
   .filter((file) => file.endsWith(".test.mjs"))
   .sort()
@@ -77,6 +97,27 @@ try {
   const durationMs = performance.now() - startedAt;
   const timings = parseTestTimings(testOutput).sort((a, b) => b.duration - a.duration);
   const summaryValue = (label) => Number(testOutput.match(new RegExp(`^\\s*(?:#|ℹ)\\s+${label}\\s+(\\d+)\\s*$`, "m"))?.[1] ?? 0);
+  if (botRuntimeMode && localEnv.GAME_TEST_EXPECT_TARGET_CARD_ISSUE_LOGS === "true") {
+    const records = targetCardIssueEventsFromLogs(output);
+    const operations = new Map();
+    for (const record of records) {
+      if (record.effect !== "burning_bridges" || typeof record.operationRef !== "string") continue;
+      if (!operations.has(record.operationRef)) operations.set(record.operationRef, new Set());
+      operations.get(record.operationRef).add(record.stage);
+    }
+    const required = ["opened", "work_scheduled", "alarm_fired", "queue_send_started", "queue_published",
+      "queue_claimed", "work_claimed", "dispatch_started", "decision_evaluated", "dispatch_completed",
+      "work_consumed", "settlement_committed", "successor_scheduled"];
+    const complete = [...operations.values()].find((stages) => required.every((stage) => stages.has(stage)));
+    if (!complete) {
+      const observed = [...new Set([...operations.values()].flatMap((stages) => [...stages]))].sort();
+      const missing = required.filter((stage) => !observed.includes(stage));
+      process.stderr.write(`[target-card-issue-log] incomplete lifecycle; missing=${missing.join(",")}; observed=${observed.join(",")}\n`);
+      process.exitCode = 1;
+    } else {
+      console.log(`[target-card-issue-log] complete lifecycle stages=${required.length}; correlation=opaque; private-data=excluded`);
+    }
+  }
   console.log(`[api-test-summary] tests=${summaryValue("tests")} pass=${summaryValue("pass")} fail=${summaryValue("fail")} skipped=${summaryValue("skipped")} todo=${summaryValue("todo")}`);
   console.log(`\nTiming: API tests=${summaryValue("tests")}, duration=${(durationMs / 1000).toFixed(2)}s, files=${apiTestFiles.length}, profile=${profile}`);
   console.log("Top 10 slowest API tests:");

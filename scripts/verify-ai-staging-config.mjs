@@ -39,8 +39,14 @@ export function verifyAiStagingConfig(config, { configPath = resolve("wrangler.j
   if (config?.version_metadata !== undefined) {
     throw new Error("Staging Worker runtime bindings must match Production");
   }
-  if (config?.observability !== undefined) {
-    throw new Error("Staging Worker observability settings must match Production");
+  if (config?.vars?.BOT_ISSUE_DIAGNOSTICS_ENABLED !== "true") {
+    throw new Error("AI Staging must enable sanitized Bot issue diagnostics");
+  }
+  if (config?.observability?.enabled !== true || config?.observability?.head_sampling_rate !== 1
+    || config?.observability?.logs?.enabled !== true || config?.observability?.logs?.persist !== true
+    || config?.observability?.logs?.head_sampling_rate !== 1
+    || config?.observability?.logs?.invocation_logs !== false) {
+    throw new Error("AI Staging must persist unsampled custom issue logs while disabling ordinary invocation logs");
   }
   for (const [key, expectedValue] of Object.entries(productionRuntimeVars)) {
     if (config?.vars?.[key] !== expectedValue) {
@@ -111,7 +117,9 @@ export function verifyAiStagingConfig(config, { configPath = resolve("wrangler.j
     workersDev: true,
     previewUrls: false,
     productionRuntimeVarsMatch: true,
-    productionObservabilityMatch: true,
+    stagingIssueDiagnosticsEnabled: true,
+    stagingWorkersLogsPersisted: true,
+    ordinaryInvocationLogsDisabled: true,
     botProgressQueueName: AI_STAGING_TARGET.queueName,
     botProgressQueueSettingsMatch: true,
     botProgressDurableObjectBound: true,

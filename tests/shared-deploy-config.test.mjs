@@ -34,6 +34,7 @@ function generatedDefaultFixture(root = REPOSITORY_ROOT) {
       BOT_TEST_MODE_ENABLED: "false",
       BOT_DIAGNOSTICS_ENABLED: "false",
       BOT_DIAGNOSTICS_PRIVATE_STAGING: "false",
+      BOT_ISSUE_DIAGNOSTICS_ENABLED: "false",
     },
     durable_objects: { bindings: [{ name: "BOT_PROGRESS_DO", class_name: "BotProgressAlarm" }] },
     workflows: [],
@@ -112,6 +113,7 @@ function assertProductionDefaultGeneratedConfig(config) {
     BOT_TEST_MODE_ENABLED: "false",
     BOT_DIAGNOSTICS_ENABLED: "false",
     BOT_DIAGNOSTICS_PRIVATE_STAGING: "false",
+    BOT_ISSUE_DIAGNOSTICS_ENABLED: "false",
   });
   assert.deepEqual(config.durable_objects, {
     bindings: [{ name: "BOT_PROGRESS_DO", class_name: "BotProgressAlarm" }],
@@ -211,6 +213,7 @@ test("rejects unsafe test, Bot, and AI variables", () => {
   assertRejected((config) => { config.vars.BOT_TEST_MODE_ENABLED = "true"; });
   assertRejected((config) => { config.vars.BOT_DIAGNOSTICS_ENABLED = "true"; });
   assertRejected((config) => { config.vars.BOT_DIAGNOSTICS_PRIVATE_STAGING = "true"; });
+  assertRejected((config) => { config.vars.BOT_ISSUE_DIAGNOSTICS_ENABLED = "true"; });
 });
 
 test("requires isolated Production Bot resources and bounded Queue delivery", () => {

@@ -53,15 +53,17 @@ import { getBotExecutionContext, isBotActionPrincipal, isTrustedNestedBotCanonic
 import type { BotPacingKind } from "../../../worker/bot-continuation-transport";
 import { incrementBotRuntimeCounter } from "../../../worker/bot-runtime-counters";
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
-import { emitBotDiagnostic, emitBotDecisionDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext,
-  type BotDecisionOption, type BotSchedulerDiagnosticContext } from "../../../worker/bot-diagnostics";
-import type { BotActionOutcome, BotCommitKind } from "../../../worker/bot-outcome";
+import { emitBotDiagnostic, emitBotDecisionDiagnostic, emitTargetCardIssueDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext,
+  type TargetCardIssueFacts,
+  emitBotProgressIssueDiagnostic, type BotDecisionOption, type BotProgressIssueFacts, type BotSchedulerDiagnosticContext } from "../../../worker/bot-diagnostics";
+import type { BotActionOutcome, BotCanonicalActionName, BotCommitKind } from "../../../worker/bot-outcome";
 import { appendSequencedLogRecord, decodePublicLog, publicEventSequencesFromLog, publicSequenceWatermarkFromLog, type DecodedPublicLog } from "../../../game/public-log-sequence";
 import { legacyLogMessages, roomLogTimeline } from "../../../game/room-log-decode";
 import { publicPresentationTimelineForTurn } from "../../../game/public-presentation-turn";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../../game/private-hand.js";
 import { BotMutationPrepareError, botMutationGuardedDatabase, recordBotD1BatchAccess, withBotMutationGuard } from "../../../worker/bot-mutation-guard";
-import { authoritativeBotActor, createBotProgressRecovery, type BotProgressNamespace, type BotRoomIdentity } from "../../../worker/bot-progress";
+import { appendBotIssueDiagnostic, authoritativeBotActor, createBotProgressRecovery, readBotIssueDiagnostics,
+  type BotHarvestIssueProbe, type BotProgressNamespace, type BotRoomIdentity } from "../../../worker/bot-progress";
 import { isAuthorizedAllBotTestRoster } from "../../../worker/bot-test-lifecycle";
 
 export const runtime = "edge";
@@ -143,13 +145,13 @@ type CausalCreation<T> = { value: T; createdEnvelope: CausalEnvelope | null };
 const ROLE_SETS: Record<number, string[]> = { 4: ["Lord", "Loyalist", "Rebel", "Renegade"], 5: ["Lord", "Loyalist", "Rebel", "Rebel", "Renegade"], 6: ["Lord", "Loyalist", "Rebel", "Rebel", "Rebel", "Renegade"], 7: ["Lord", "Loyalist", "Loyalist", "Rebel", "Rebel", "Rebel", "Renegade"], 8: ["Lord", "Loyalist", "Loyalist", "Rebel", "Rebel", "Rebel", "Rebel", "Renegade"] };
 const LORD_GENERAL_IDS = new Set(["cao-cao", "liu-bei", "sun-quan"]);
 // The deterministic Staging bot demo offers only this bounded, runtime-covered
-// non-Lord pool. Huang Yueying and Lu Xun are admitted after focused Queue
-// coverage for their canonical skills, target legality and private continuations.
+// non-Lord pool. New Heroes are admitted after focused coverage for their
+// canonical skills, target legality, effect resolution and private continuations.
 // Normal Standard rooms keep the full random pool.
 const BOT_DEMO_SAFE_GENERAL_IDS = new Set([
   "xiahou-dun", "guo-jia", "guan-yu", "zhang-fei", "zhao-yun", "ma-chao",
   "gan-ning", "huang-gai", "sun-shangxiang", "hua-tuo", "lü-bu", "huaxiong",
-  "gongsun-zan", "pan-feng", "huang-yueying", "lu-xun",
+  "gongsun-zan", "pan-feng", "huang-yueying", "lu-xun", "xu-chu", "lü-meng", "zhou-yu", "zhen-ji",
 ]);
 
 const json = (data: unknown, status = 200, extraHeaders: Record<string, string> = {}) => Response.json(data, { status, headers: { "Cache-Control": "no-store", ...extraHeaders } });
@@ -271,9 +273,78 @@ const NEGATION_SETTLEMENT_LEASE_MS = 30_000;
 const ROOM_IDLE_TIMEOUT_MS = 5 * 60_000;
 const MAX_BOT_SEATS_PER_ROOM = 3;
 const MAX_TEST_BOT_SEATS_PER_ROOM = 4;
+const BOT_DIAGNOSTIC_ACTIONS = new Set<BotCanonicalActionName>([
+  "choose_hero", "draw", "play_card", "serpent_spear_attack", "discard_cards", "end_turn",
+  "decline_response", "decline_trigger", "skip_rescue", "respond", "choose_harvest",
+  "choose_target_card", "choose_borrowed_sword_target", "trigger",
+]);
 const MAX_BOT_DEMO_ACTIVE_ROOMS = 8;
 const MAX_BOT_ADDS_PER_HOUR = 12;
 const botDemoEnabled = () => (env as typeof env & { BOT_DEMO_ENABLED?: string }).BOT_DEMO_ENABLED === "true";
+function botIssueDiagnostics(roomId: string, roomCode: string, wakeSource: "postwrite" | "queue" = "postwrite"): BotSchedulerDiagnosticContext | undefined {
+  const runtimeEnv = env as typeof env & {
+    BOT_ISSUE_DIAGNOSTICS_ENABLED?: string;
+    BOT_PROGRESS_DO?: BotProgressNamespace;
+    CF_VERSION_METADATA?: { id?: string };
+  };
+  if (!botDemoEnabled() || runtimeEnv.BOT_ISSUE_DIAGNOSTICS_ENABLED !== "true") return undefined;
+  const identity = { roomId, roomCode };
+  return {
+    enabled: false,
+    issueDiagnosticsEnabled: true,
+    scriptVersion: runtimeEnv.CF_VERSION_METADATA?.id ?? "unavailable",
+    wakeSource,
+    roomId,
+    roomCode,
+    ...(runtimeEnv.BOT_PROGRESS_DO ? {
+      persistIssueDiagnostic: (record) => appendBotIssueDiagnostic(runtimeEnv.BOT_PROGRESS_DO!, identity, record),
+    } : {}),
+    sink: (line) => console.log(line),
+  };
+}
+
+function harvestPendingForDiagnostics(pending: Pending | null): HarvestPending | null {
+  if (pending?.kind === "harvest") return pending;
+  if ((pending?.kind === "negation_window" || pending?.kind === "shared_response_window")
+    && pending.continuation?.effect?.kind === "harvest_target") return pending.continuation.effect.pending;
+  if (pending?.kind === "response" && pending.continuation?.effect?.kind === "harvest_target") return pending.continuation.effect.pending;
+  return null;
+}
+
+function harvestIssueProbeFor(pending: HarvestPending, players: PlayerRow[], actorSeatOverride?: number | null): BotHarvestIssueProbe | null {
+  const participants = pending.participantProgress?.participants ?? [];
+  const participantId = pending.participantProgress?.currentParticipantId ?? pending.actorId;
+  const foundIndex = participants.findIndex(({ playerId }) => playerId === participantId);
+  const actorSeat = actorSeatOverride ?? players.find((player) => player.id === pending.actorId)?.seat ?? null;
+  const sourceSeat = players.find((player) => player.id === pending.sourceId)?.seat ?? null;
+  if (actorSeat === null || sourceSeat === null || actorSeat < 0 || actorSeat > 3 || sourceSeat < 0 || sourceSeat > 3) return null;
+  return {
+    effect: "bumper_harvest",
+    actorSeat,
+    sourceSeat,
+    participantIndex: foundIndex >= 0 ? foundIndex + 1 : 1,
+    participantCount: Math.max(1, Math.min(4, participants.length || pending.remainingIds.length + 1)),
+    availableCount: Math.max(0, Math.min(4, harvestAvailableIds(pending).length)),
+    ...(pending.causal?.interactionId ? { interactionId: pending.causal.interactionId } : {}),
+    ...(Number.isSafeInteger(pending.choiceDeadlineAt) ? { choiceDeadlineAt: pending.choiceDeadlineAt } : {}),
+    ...(Number.isSafeInteger(pending.completeAt) ? { completeAt: pending.completeAt } : {}),
+  };
+}
+
+function harvestIssueFacts(room: RoomRow, pending: HarvestPending, players: PlayerRow[], actorSeat?: number | null,
+  actionRevision?: string, decisionId?: string): BotProgressIssueFacts {
+  const probe = harvestIssueProbeFor(pending, players, actorSeat);
+  return {
+    roomId: room.id,
+    ...(actionRevision ? { actionRevision } : {}),
+    ...(decisionId ? { decisionId } : {}),
+    ...(pending.causal?.interactionId ? { interactionId: pending.causal.interactionId } : {}),
+    effect: "bumper_harvest",
+    ...(actorSeat === null || actorSeat === undefined ? {} : { actorSeat }),
+    ...(probe ? { sourceSeat: probe.sourceSeat, participantIndex: probe.participantIndex,
+      participantCount: probe.participantCount, availableCount: probe.availableCount } : {}),
+  };
+}
 function heroProgressDiagnostics(roomId: string): BotSchedulerDiagnosticContext | undefined {
   const runtimeEnv = env as typeof env & { BOT_DIAGNOSTICS_ENABLED?: string; CF_VERSION_METADATA?: { id?: string } };
   if (!botDemoEnabled() || runtimeEnv.BOT_DIAGNOSTICS_ENABLED !== "true") return undefined;
@@ -6323,7 +6394,17 @@ async function resolveDeferredStratagem(roomId: string, pending: NegationContinu
   if (pending.effect.kind === "harvest_target") {
     const harvest = { ...pending.effect.pending, heldCards: pending.heldCards ?? pending.effect.pending.heldCards, choiceDeadlineAt: Date.now() + HARVEST_CHOICE_DURATION_MS } satisfies HarvestPending;
     const causalEnvelope = harvestChoiceEnvelope(resumedRoom, harvest, harvest.actorId);
-    await causalRoomStateWrite(roomId, { phase: "response", pending: harvest, deck, discard, log, causalEnvelope }).run();
+    const opened = await causalRoomStateWrite(roomId, { phase: "response", pending: harvest, deck, discard, log, causalEnvelope }).run();
+    const actor = players.find((player) => player.id === harvest.actorId);
+    const facts = harvestIssueFacts(room, harvest, players, actor?.seat ?? null);
+    await emitBotProgressIssueDiagnostic(botIssueDiagnostics(room.id, room.code), facts, {
+      stage: "harvest_choice_opened", result: (opened.meta.changes ?? 0) > 0 ? "opened" : "rejected",
+      obligation: actor?.controller_type === "bot" ? "bot_action" : "human_action",
+      deadlineState: "choice", choiceDeadlineAt: harvest.choiceDeadlineAt,
+      candidateCount: facts.availableCount,
+      casOutcome: (opened.meta.changes ?? 0) > 0 ? "committed" : "rejected",
+      ...(actor ? { nextActorSeat: actor.seat } : {}),
+    });
     await advanceHarvest(roomId);
     return [];
   }
@@ -6549,7 +6630,28 @@ async function resolveDeferredStratagem(roomId: string, pending: NegationContinu
           rootCardKind: rootPhysicalCard.kind,
         } : {}),
       };
-      await causalRoomStateWrite(roomId, { phase: "response", pending: next, log, causalEnvelope: targetCardEnvelope }).run();
+      const targetCardWrite = await causalRoomStateWrite(roomId, { phase: "response", pending: next, log, causalEnvelope: targetCardEnvelope }).run();
+      if ((targetCardWrite.meta.changes ?? 0) > 0 && source.controller_type === "bot" && source.is_test_player === 0) {
+        const diagnostics = botIssueDiagnostics(roomId, room.code);
+        const facts: TargetCardIssueFacts = {
+          roomId,
+          actionRevision: await actionRevisionFor({ ...room, phase: "response", pending_json: serializePending(next) }, players, source.id),
+          effect: isDismantle ? "burning_bridges" : "steal",
+          actorSeat: source.seat,
+          targetSeat: target.seat,
+        };
+        await emitTargetCardIssueDiagnostic(diagnostics, facts, {
+          stage: "opened",
+          phase: "response",
+          result: "scheduled",
+          candidateCounts: {
+            hand: parse<Card[]>(target.hand_json, []).length,
+            equipment: equipmentCards(target).length,
+            judgement: parse<Card[]>(target.judgement_json, []).length,
+          },
+          canonicalProofPresent: canProveTargetCardChoice,
+        });
+      }
     }
   } else if (pending.effect.kind === "borrowed_sword") {
     const target = players.find((player) => player.id === pending.effect.targetId && player.alive);
@@ -8504,6 +8606,11 @@ async function beginHarvestTarget(room: RoomRow, pending: HarvestPending, player
   writes.push(db().prepare("DELETE FROM negation_window_submissions WHERE room_id = ?").bind(room.id));
   writes.push(causalRoomStateWrite(room.id, { phase: "response", pending: negationWindow, deck, discard, log, causalEnvelope: negationWindowEnvelope(causalEnvelope, negationContinuation) }));
   if (writes.length) await db().batch(writes);
+  const facts = harvestIssueFacts(room, pending, players, actor.seat);
+  await emitBotProgressIssueDiagnostic(botIssueDiagnostics(room.id, room.code), facts, {
+    stage: "harvest_negation_opened", result: "opened",
+    deadlineState: "negation", candidateCount: facts.availableCount,
+  });
   await advanceNegation(room.id);
 }
 
@@ -10051,6 +10158,7 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   humanEligible: boolean;
   canonicalObligationKind: string;
   canonicalDueAt?: number;
+  harvestIssue?: BotHarvestIssueProbe;
   obligation:
     | { kind: "bot_action"; actorId: string }
     | { kind: "human_action"; actorId: string }
@@ -10216,6 +10324,24 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     publicLordId: players.find((player) => player.role === "Lord" && player.alive)?.id ?? null,
     livingPlayerIds: players.filter((player) => player.alive).map(({ id }) => id),
   } : undefined;
+  const targetCardActor = pending?.kind === "target_card" ? players.find((player) => player.id === pending.actorId) : null;
+  const targetCardTarget = pending?.kind === "target_card" ? players.find((player) => player.id === pending.targetId) : null;
+  const targetCardIssue = pending?.kind === "target_card" && targetCardActor?.controller_type === "bot"
+    && targetCardActor.is_test_player === 0 && targetCardTarget ? {
+      effect: pending.cardKind === "Dismantle" ? "burning_bridges" as const : "steal" as const,
+      actorSeat: targetCardActor.seat,
+      targetSeat: targetCardTarget.seat,
+      candidateCounts: {
+        hand: parse<Card[]>(targetCardTarget.hand_json, []).length,
+        equipment: equipmentCards(targetCardTarget).length,
+        judgement: parse<Card[]>(targetCardTarget.judgement_json, []).length,
+      },
+    } : undefined;
+  const harvestIssuePending = harvestPendingForDiagnostics(pending);
+  const harvestIssue = harvestIssuePending && actorSeat !== null
+    && players.find((player) => player.seat === actorSeat && player.controller_type === "bot" && !player.is_test_player)
+    ? harvestIssueProbeFor(harvestIssuePending, players, actorSeat) ?? undefined
+    : undefined;
   return { roomId: room.id, status: room.status, botIds, eligibleBotIds, actorSeat,
     heroFinalizationRequired: completedHeroRoster, pacingKind,
     allBotMode, humanEligible, obligation,
@@ -10225,6 +10351,8 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     ...(obligation.kind === "timer" ? { canonicalDueAt: obligation.dueAt } : {}),
     ...(obligation.kind === "invalid" ? { invariantError: obligation.code } : {}),
     actionRevision: botActionCheckpoint?.actionRevision ?? await actionRevisionFor(room, players, actorId),
+    ...(targetCardIssue ? { targetCardIssue } : {}),
+    ...(harvestIssue ? { harvestIssue } : {}),
     ...(timer ? { wakeAt: timer.dueAt } : {}),
     ...(rolePolicyContext ? { rolePolicyContext } : {}) };
 }
@@ -10325,6 +10453,100 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     const bot = allRoomPlayers.find((player) => player.id === internalBot.botId && player.controller_type === "bot" && player.is_test_player === 0);
     if (!bot) return json({ error: "The internal bot actor is no longer a bot in this room." }, 403);
     sessionPlayers = [bot];
+  }
+  if (action === "download_server_diagnostics") {
+    if (internalBot || sessionPlayers.length === 0) return json({ error: "An authenticated room player is required to download server diagnostics." }, 403);
+    const diagnosticsNamespace = (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+    if (!diagnosticsNamespace) return json({ error: "Server diagnostics are unavailable in this environment." }, 503);
+    try {
+      const snapshot = await readBotIssueDiagnostics(diagnosticsNamespace, { roomId: room.id, roomCode: room.code });
+      let canonical: Record<string, unknown>;
+      let currentSnapshot: Awaited<ReturnType<typeof botControllerSnapshot>> = null;
+      try {
+        currentSnapshot = await botControllerSnapshot(room.code, false, undefined, room.id);
+        canonical = currentSnapshot ? {
+          readStatus: "ok", exists: true,
+          roomStatus: ["lobby", "heroes", "playing", "finished"].includes(currentSnapshot.status) ? currentSnapshot.status : "unknown",
+          phase: ["heroes", "draw", "play", "discard", "response", "dying", "resolving"].includes(String(room.phase)) ? room.phase : null,
+          obligation: currentSnapshot.canonicalObligationKind,
+          actorSeat: currentSnapshot.actorSeat,
+          revisionRef: (await hash(currentSnapshot.actionRevision)).slice(0, 32),
+          ...(currentSnapshot.harvestIssue ? {
+            effect: "bumper_harvest",
+            sourceSeat: currentSnapshot.harvestIssue.sourceSeat,
+            participantIndex: currentSnapshot.harvestIssue.participantIndex,
+            participantCount: currentSnapshot.harvestIssue.participantCount,
+            availableCount: currentSnapshot.harvestIssue.availableCount,
+            deadlineState: currentSnapshot.harvestIssue.completeAt ? "settlement"
+              : currentSnapshot.harvestIssue.choiceDeadlineAt ? "choice" : "none",
+          } : {}),
+        } : { readStatus: "ok", exists: false };
+      } catch {
+        canonical = { readStatus: "error", errorCode: "canonical_read_failed" };
+      }
+      const currentBotId = currentSnapshot?.obligation.kind === "bot_action" ? currentSnapshot.obligation.actorId : null;
+      const currentRevision = currentSnapshot?.actionRevision ?? null;
+      let exactWork: Record<string, unknown>;
+      if (!currentBotId || !currentRevision) exactWork = { readStatus: "ok", exists: false, status: "not_applicable" };
+      else {
+        try {
+          const work = await db.prepare(`SELECT status, attempts, available_at, lease_until FROM bot_work
+            WHERE room_id = ? AND bot_id = ? AND action_revision = ? ORDER BY created_at DESC LIMIT 1`)
+            .bind(room.id, currentBotId, currentRevision)
+            .first<{ status: string; attempts: number; available_at: number; lease_until: number | null }>();
+          exactWork = work ? {
+            readStatus: "ok", exists: true,
+            status: ["pending", "claimed", "waiting_for_human", "consumed", "unsupported", "stale", "failed"].includes(work.status) ? work.status : "unknown",
+            attempts: Number.isSafeInteger(work.attempts) ? Math.max(0, Math.min(3, work.attempts)) : 0,
+            dueAt: Number.isSafeInteger(work.available_at) ? work.available_at : null,
+            leaseActive: Number.isSafeInteger(work.lease_until) && (work.lease_until ?? 0) > Date.now(),
+          } : { readStatus: "ok", exists: false, status: "missing" };
+        } catch {
+          exactWork = { readStatus: "error", errorCode: "exact_work_read_failed" };
+        }
+      }
+      let roomLease: Record<string, unknown>;
+      try {
+        const lease = await db.prepare("SELECT lease_until FROM bot_room_scheduler WHERE room_id = ?")
+          .bind(room.id).first<{ lease_until: number | null }>();
+        roomLease = { readStatus: "ok", exists: Boolean(lease), active: Boolean(lease && (lease.lease_until ?? 0) > Date.now()) };
+      } catch {
+        roomLease = { readStatus: "error", errorCode: "room_lease_read_failed" };
+      }
+      const payload = {
+        schemaVersion: 2,
+        source: "server",
+        generatedAt: snapshot.generatedAt,
+        captureEnabled: snapshot.captureEnabled,
+        scope: "sanitized Bot Bumper Harvest and shared continuation lifecycle diagnostics; legacy target-card records retained",
+        retentionDays: snapshot.retentionDays,
+        maxRecords: snapshot.maxRecords,
+        recordCount: snapshot.recordCount,
+        droppedRecords: snapshot.droppedRecords,
+        recordsReadStatus: snapshot.recordsReadStatus,
+        currentState: {
+          generatedAt: snapshot.generatedAt,
+          canonical,
+          exactActionWork: exactWork,
+          runtime: snapshot.runtimeSnapshot,
+          roomLease,
+          capture: { enabled: snapshot.captureEnabled, recordCount: snapshot.recordCount, droppedRecords: snapshot.droppedRecords },
+        },
+        records: snapshot.records,
+      };
+      const filename = `wtk-server-diagnostics-${snapshot.generatedAt.replaceAll(":", "-")}.json`;
+      return new Response(JSON.stringify(payload, null, 2), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${filename}"`,
+          "Cache-Control": "no-store, private",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    } catch {
+      return json({ error: "Server diagnostics could not be read. Please try again." }, 503);
+    }
   }
   if (internalBot && action !== "bot_step" && (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO
     && !await renewBotRuntimeLease(room.id, internalBot)) {
@@ -10490,6 +10712,10 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       actionRevision: internalBot.actionRevision,
     } : null;
     const finishDecision = async (response: Response, selectedAction: string | null, cause: string, hintedOutcome?: BotActionOutcome) => {
+      if (botContext) {
+        botContext.canonicalAction = selectedAction && BOT_DIAGNOSTIC_ACTIONS.has(selectedAction as BotCanonicalActionName)
+          ? selectedAction as BotCanonicalActionName : undefined;
+      }
       let responseBody: { state?: unknown; code?: unknown; error?: unknown; stale?: unknown } | null = null;
       if (!compactBot) {
         try { responseBody = await response.clone().json() as typeof responseBody; } catch { /* legacy adapter remains body-safe */ }
@@ -10824,6 +11050,13 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
           const context = trigger ? triggerContextFor(trigger, allRoomPlayers, room) : null;
           const option = trigger ? triggerOptionsFor(trigger, allRoomPlayers, room).find(({ effectId }) => effectId === providerId) : null;
           const execution = context && option ? resolveTriggeredEffect(option.effectId, context, fields) : null;
+          if (execution?.outcome.kind === "judgement" && providerId === "zhen_ji_luoshen"
+            && trigger?.event === "turn_start" && trigger.actorId === actor.id && context?.hero === "zhen-ji") {
+            // Luoshen only judges for and rewards its own Zhen Ji actor. Keep
+            // the canonical trigger resolution, while avoiding the generic
+            // unknown-harm role denial for this proven self-benefit.
+            return { disposition: "helpful", comparisonKey };
+          }
           if (execution) return { ...outcomeIntent(execution.outcome, [...fieldTargets, ...(context?.targetId ? [context.targetId] : []),
             ...(execution.outcome.kind === "judgement" && context?.sourceId ? [context.sourceId] : [])]),
             ...(option?.allowDecline === false ? { forced: true } : {}), comparisonKey };
@@ -10966,6 +11199,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       const { targetId } = pendingForController;
       const target = allRoomPlayers.find(({ id }) => id === targetId);
       const selection = targetCardSelectionFor(pendingForController, target);
+      let blockedCandidates = 0;
       for (const key of selection?.eligibleKeys ?? []) {
         if (!target) break;
         let fields: Record<string, unknown> | null = null;
@@ -10980,6 +11214,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         const intent = roleIntentForDispatch("choose_target_card", fields);
         const assessment = assessRoleAction(rolePolicyContext, intent);
         if (!assessment.allowed) {
+          blockedCandidates += 1;
           blockedRoleReasons.add(assessment.reason ?? "unknown_harm_requires_review");
           continue;
         }
@@ -10990,6 +11225,27 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         }
         if (!mockPolicy) break;
       }
+      if (internalBot && target) await emitTargetCardIssueDiagnostic(internalBot.diagnostics, {
+        roomId: room.id,
+        actionRevision: internalBot.actionRevision,
+        effect: pendingForController.cardKind === "Dismantle" ? "burning_bridges" : "steal",
+        actorSeat: actor.seat,
+        targetSeat: target.seat,
+      }, {
+        stage: "decision_evaluated",
+        phase: "response",
+        result: nextAction === "choose_target_card" ? "selected"
+          : (selection?.eligibleKeys.length ?? 0) === 0 ? "no_candidates" : "all_candidates_blocked",
+        candidateCounts: {
+          hand: parse<Card[]>(target.hand_json, []).length,
+          equipment: equipmentCards(target).length,
+          judgement: parse<Card[]>(target.judgement_json, []).length,
+        },
+        eligibleCandidates: selection?.eligibleKeys.length ?? 0,
+        blockedCandidates,
+        ...(actionFields?.targetCardZone === "hand" || actionFields?.targetCardZone === "equipment" || actionFields?.targetCardZone === "judgement"
+          ? { selectedZone: actionFields.targetCardZone } : {}),
+      });
     } else if (pendingForController?.kind === "borrowed_sword" && legalActions.includes("choose_borrowed_sword_target")) {
       const targetIds = borrowedSwordForcedTargetIds(allRoomPlayers, pendingForController.sourceId, pendingForController.holderId);
       const ranked = rankRoleActions(targetIds.map((id) => ({
@@ -11122,6 +11378,10 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         const options = triggerOptionsFor(trigger, allRoomPlayers, room);
         if (context && legalActions.includes("trigger")) {
           for (const option of options) {
+            if (option.effectId === "xu_chu_bared_bodied"
+              && !ownHand.some((physical) => physical.kind === "Attack" || physical.kind === "Duel")) {
+              continue;
+            }
             for (const choice of triggerChoicesForRole(option)) {
               if (!resolveTriggeredEffect(option.effectId, context, choice)) continue;
               if (!offer("skill", "trigger", choice)) continue;
@@ -14012,11 +14272,45 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     if (!liveRoom || liveRoom.phase !== "response" || pending?.kind !== "harvest" || pending.completeAt || pending.actorId !== me.id) return json({ error: "Wait for your turn to choose from Bumper Harvest." }, 409);
     const availableIds = harvestAvailableIds(pending); const chosen = pending.revealed.find((card) => card.id === String(body.cardId ?? "") && availableIds.includes(card.id));
     if (!chosen) return json({ error: "Choose one of the revealed Bumper Harvest cards." }, 400);
+    const issueRevision = internalBot?.actionRevision
+      ?? (body.context && typeof body.context === "object" && !Array.isArray(body.context)
+        && typeof (body.context as Record<string, unknown>).actionRevision === "string"
+        ? (body.context as Record<string, unknown>).actionRevision as string : undefined);
+    const issueContext = internalBot?.diagnostics ?? botIssueDiagnostics(room.id, room.code);
+    const issueFacts = harvestIssueFacts(liveRoom, pending, allRoomPlayers, me.seat, issueRevision, internalBot?.decisionId);
+    await emitBotProgressIssueDiagnostic(issueContext, issueFacts, {
+      stage: "harvest_choice_received", result: "received", deadlineState: "choice",
+      ...(pending.choiceDeadlineAt ? { choiceDeadlineAt: pending.choiceDeadlineAt } : {}),
+      candidateCount: availableIds.length,
+    });
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
-    if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Bumper Harvest choice has already been resolved." }, 409);
+    if ((claim.meta.changes ?? 0) <= 0) {
+      await emitBotProgressIssueDiagnostic(issueContext, issueFacts, {
+        stage: "cas_rejected", result: "stale", deadlineState: "choice", casOutcome: "rejected",
+        blockedReason: "revision_changed",
+      });
+      return json({ error: "That Bumper Harvest choice has already been resolved." }, 409);
+    }
     recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-    await resolveHarvestChoice(liveRoom, pending, me, rows.results ?? [], chosen);
+    try {
+      await resolveHarvestChoice(liveRoom, pending, me, rows.results ?? [], chosen);
+    } catch (error) {
+      await emitBotProgressIssueDiagnostic(issueContext, issueFacts, {
+        stage: "terminal_failure", result: "failed", deadlineState: "choice",
+        blockedReason: "canonical_rejected",
+      });
+      throw error;
+    }
+    const successor = await botControllerSnapshot(room.code, false, undefined, room.id).catch(() => null);
+    const nextObligation = successor?.obligation.kind ?? "none";
+    await emitBotProgressIssueDiagnostic(issueContext, issueFacts, {
+      stage: "harvest_choice_settled", result: "committed", deadlineState: successor?.harvestIssue?.completeAt ? "settlement" : "none",
+      casOutcome: "committed", obligation: nextObligation,
+      ...(successor?.actorSeat === null || successor?.actorSeat === undefined ? {} : { nextActorSeat: successor.actorSeat }),
+      ...(successor?.harvestIssue?.completeAt ? { completeAt: successor.harvestIssue.completeAt } : {}),
+      candidateCount: successor?.harvestIssue?.availableCount,
+    });
     return json({ room: await roomState(code, token) });
   }
 
@@ -14026,7 +14320,25 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     const pending = parse<Pending | null>(liveRoom?.pending_json ?? null, null);
     if (!liveRoom || liveRoom.phase !== "response" || pending?.kind !== "target_card" || pending.actorId !== me.id) return json({ error: "Wait until the stratagem has finished its Negation responses." }, 409);
     const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, pending.targetId).first<PlayerRow>();
-    if (!target?.alive) return json({ error: "That target is no longer available." }, 409);
+    const targetIssueFacts: TargetCardIssueFacts | null = internalBot && target ? {
+      roomId: room.id,
+      actionRevision: internalBot.actionRevision,
+      effect: pending.cardKind === "Dismantle" ? "burning_bridges" : "steal",
+      actorSeat: me.seat,
+      targetSeat: target.seat,
+    } : null;
+    const targetIssueCounts = target ? {
+      hand: parse<Card[]>(target.hand_json, []).length,
+      equipment: equipmentCards(target).length,
+      judgement: parse<Card[]>(target.judgement_json, []).length,
+    } : undefined;
+    if (!target?.alive) {
+      if (targetIssueFacts) await emitTargetCardIssueDiagnostic(internalBot?.diagnostics, targetIssueFacts, {
+        stage: "settlement_rejected", phase: "response", result: "rejected", candidateCounts: targetIssueCounts,
+        errorCode: "canonical_rejected",
+      });
+      return json({ error: "That target is no longer available." }, 409);
+    }
     const zone = String(body.targetCardZone ?? "") as TargetCardZone;
     let targetHand = parse<Card[]>(target.hand_json, []); const targetHandBefore = [...targetHand]; let targetJudgement = parse<Card[]>(target.judgement_json, []); const targetEquipment = equipmentZone(target);
     let chosen: Card | undefined;
@@ -14034,14 +14346,24 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       const index = Number(body.targetCardIndex); if (Number.isInteger(index) && index >= 0 && index < targetHand.length) chosen = targetHand[index];
     } else if (zone === "equipment") chosen = equipmentCards(target).find((card) => card.id === String(body.targetCardId ?? ""));
     else if (zone === "judgement") chosen = targetJudgement.find((card) => card.id === String(body.targetCardId ?? ""));
-    if (!chosen) return json({ error: "Choose one of the target's current cards." }, 400);
+    if (!chosen) {
+      if (targetIssueFacts) await emitTargetCardIssueDiagnostic(internalBot?.diagnostics, targetIssueFacts, {
+        stage: "settlement_rejected", phase: "response", result: "rejected", candidateCounts: targetIssueCounts,
+        eligibleCandidates: targetableCardCount(target),
+        ...(zone === "hand" || zone === "equipment" || zone === "judgement" ? { affectedZone: zone } : {}),
+        errorCode: "canonical_rejected",
+      });
+      return json({ error: "Choose one of the target's current cards." }, 400);
+    }
     if (zone === "hand") targetHand = targetHand.filter((card) => card.id !== chosen?.id);
     else if (zone === "judgement") targetJudgement = targetJudgement.filter((card) => card.id !== chosen?.id);
     else for (const key of Object.keys(targetEquipment) as (keyof EquipmentZone)[]) if (targetEquipment[key]?.id === chosen.id) delete targetEquipment[key];
     let sourceHand = parse<Card[]>(me.hand_json, []); const discard = parse<Card[]>(liveRoom.discard_json, []); let log = parse<string[]>(liveRoom.log_json, []);
     discard.push(...(pending.heldCards ?? []));
+    let canonicalProofPresent = false;
     if (pending.cardKind === "Dismantle") {
       const settlementProof = dismantleSettlementProofFor(liveRoom, pending, zone, chosen, log);
+      canonicalProofPresent = Boolean(settlementProof);
       discard.push(chosen);
       const settlementEventId = crypto.randomUUID();
       const publicZoneTransitions = publicDiscardTransitions(settlementEventId, target, [chosen], settlementProof?.rootEventId);
@@ -14072,6 +14394,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       log = addHistory(log, `${me.name} uses Burning Bridges to discard one ${zone === "hand" ? "hidden hand" : zone} card from ${target.name}.`);
     } else {
       const settlementProof = stealSettlementProofFor(liveRoom, pending, zone, chosen, log);
+      canonicalProofPresent = Boolean(settlementProof);
       sourceHand = [...sourceHand, chosen];
       const message = `${me.name} uses Steal to obtain one ${zone === "hand" ? "hidden hand" : zone} card from ${target.name}.`;
       if (settlementProof) {
@@ -14124,7 +14447,9 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       phase: pending.resumePhase, turnSeat: liveRoom.turn_seat, pending: null, log,
     });
     const committedLog = JSON.stringify(next?.log ?? log);
-    const [settled] = await db.batch([
+    let settled: D1Result<unknown>;
+    try {
+      [settled] = await db.batch([
       db.prepare(`UPDATE rooms SET phase = ?, pending_json = ?, discard_json = ?, log_json = ?
         WHERE id = ? AND status = 'playing' AND phase = 'response' AND turn_seat IS ? AND turn_epoch IS ?
           AND pending_json IS ? AND log_json IS ? AND discard_json IS ? AND causal_envelope_json IS ? AND skill_state_json IS ?
@@ -14142,9 +14467,32 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       db.prepare(`UPDATE players SET hand_json = ? WHERE id = ? AND room_id = ?
         AND EXISTS (SELECT 1 FROM rooms WHERE id = players.room_id AND log_json = ?)`)
         .bind(JSON.stringify(sourceHand), me.id, room.id, committedLog),
-    ]);
-    if ((settled.meta.changes ?? 0) === 0) return json({ error: "That card choice has already resolved or changed.", stale: true, room: await roomState(code, token) }, 409);
+      ]);
+    } catch {
+      if (targetIssueFacts) await emitTargetCardIssueDiagnostic(internalBot?.diagnostics, targetIssueFacts, {
+        stage: "runtime_failure", phase: "resolving", result: "failed", candidateCounts: targetIssueCounts,
+        selectedZone: zone, errorCode: "d1_unavailable",
+      });
+      throw new Error("canonical_target_card_commit_failed");
+    }
+    if ((settled.meta.changes ?? 0) === 0) {
+      if (targetIssueFacts) await emitTargetCardIssueDiagnostic(internalBot?.diagnostics, targetIssueFacts, {
+        stage: "settlement_rejected", phase: "response", result: "stale", candidateCounts: targetIssueCounts,
+        selectedZone: zone, errorCode: "revision_changed",
+      });
+      return json({ error: "That card choice has already resolved or changed.", stale: true, room: await roomState(code, token) }, 409);
+    }
     recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(next?.log ?? log) ?? "" });
+    if (targetIssueFacts) await emitTargetCardIssueDiagnostic(internalBot?.diagnostics, targetIssueFacts, {
+      stage: "settlement_committed", phase: "response", result: "committed", candidateCounts: targetIssueCounts,
+      eligibleCandidates: targetableCardCount(target), selectedZone: zone, affectedZone: zone,
+      handCountAfter: targetHand.length,
+      equipmentCountAfter: equipmentCards(targetAfterChoice).length,
+      judgementCountAfter: targetJudgement.length,
+      paymentCount: pending.heldCards?.length ?? 0,
+      discardCount: (pending.heldCards?.length ?? 0) + (pending.cardKind === "Dismantle" ? 1 : 0),
+      canonicalProofPresent,
+    });
     return json({ room: await roomState(code, token) });
   }
 
@@ -14906,6 +15254,10 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request, routeContext?: unknown) {
   try {
+    const submittedAction = await request.clone().json().then((body) =>
+      body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>).action : undefined,
+    ).catch(() => undefined);
+    if (submittedAction === "download_server_diagnostics") return await postRoomCore(request, routeContext);
     const identity = await authenticatedBotRoomIdentity(request, routeContext);
     const namespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
     const recovery = namespace ? createBotProgressRecovery(namespace) : null;

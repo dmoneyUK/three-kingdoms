@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { emitBotDecisionDiagnostic, emitBotDiagnostic, runBotSchedulerWake } from "../worker/bot-diagnostics.ts";
+import { emitBotDecisionDiagnostic, emitBotDiagnostic, emitBotProgressIssueDiagnostic, emitTargetCardIssueDiagnostic,
+  sanitizePersistedBotProgressIssueDiagnostic, runBotSchedulerWake } from "../worker/bot-diagnostics.ts";
 
 const decisionId = "d713f8a3-55c2-4b45-8f89-8095bd1557c2";
 
@@ -241,6 +242,187 @@ test("runtime timing diagnostics use Wrangler's searchable console.log channel",
   }
   assert.equal(lines.length, 1);
   assert.equal(JSON.parse(lines[0]).stage, "hero_decision");
+});
+
+test("target-card issue diagnostics correlate the lifecycle without logging room, player, card, or private identities", async () => {
+  const lines = [];
+  const context = { enabled: false, issueDiagnosticsEnabled: true, wakeSource: "queue", scriptVersion: "staging-build-7", sink: (line) => lines.push(line) };
+  const facts = {
+    roomId: "f8c3e228-d77b-41aa-a8d4-ff7c2d74b08e",
+    actionRevision: "playing|response|2|actor-opaque|pending-revision|hand-revision",
+    effect: "burning_bridges",
+    actorSeat: 2,
+    targetSeat: 3,
+  };
+  await emitTargetCardIssueDiagnostic(context, facts, {
+    stage: "opened", phase: "response", result: "scheduled",
+    candidateCounts: { hand: 4, equipment: 1, judgement: 0 }, canonicalProofPresent: true,
+    roomCode: "YCHPA", playerId: "private-player-id", cardId: "secret-card-id", hand: ["hidden-card"], role: "Rebel", token: "secret-token",
+  });
+  await emitTargetCardIssueDiagnostic(context, facts, {
+    stage: "settlement_committed", phase: "response", result: "committed",
+    candidateCounts: { hand: 4, equipment: 1, judgement: 0 }, eligibleCandidates: 5,
+    selectedZone: "hand", affectedZone: "hand", handCountAfter: 3, equipmentCountAfter: 1,
+    judgementCountAfter: 0, paymentCount: 1, discardCount: 2, canonicalProofPresent: true,
+  });
+  for (const event of [
+    { stage: "work_scheduled", workStatus: "pending", result: "scheduled", availableDelayMs: 1000 },
+    { stage: "alarm_fired", generation: 2, attempt: 1 },
+    { stage: "queue_send_started", generation: 2, attempt: 1 },
+    { stage: "queue_published", generation: 2, attempt: 1, result: "scheduled" },
+    { stage: "queue_claimed", generation: 2, attempt: 1 },
+    { stage: "work_claimed", workStatus: "claimed", leaseValid: true, attempt: 1 },
+    { stage: "dispatch_started", phase: "response", workStatus: "claimed" },
+    { stage: "decision_evaluated", phase: "response", result: "selected", selectedZone: "hand" },
+    { stage: "dispatch_completed", phase: "response", result: "committed" },
+    { stage: "work_consumed", workStatus: "consumed", result: "consumed" },
+    { stage: "successor_scheduled", phase: "play", nextObligation: "bot", result: "scheduled" },
+  ]) await emitTargetCardIssueDiagnostic(context, facts, event);
+
+  assert.equal(lines.length, 13);
+  const records = lines.map((line) => JSON.parse(line));
+  const [opened, settled] = records;
+  assert.equal(opened.event, "target_card_lifecycle");
+  assert.equal(opened.stage, "opened");
+  assert.equal(opened.effect, "burning_bridges");
+  assert.equal(opened.actorSeat, 2);
+  assert.equal(opened.targetSeat, 3);
+  assert.deepEqual(opened.candidateCounts, { hand: 4, equipment: 1, judgement: 0 });
+  assert.match(opened.gameRef, /^[0-9a-f]{32}$/);
+  assert.match(opened.operationRef, /^[0-9a-f]{32}$/);
+  assert.equal(settled.gameRef, opened.gameRef);
+  assert.equal(settled.operationRef, opened.operationRef);
+  assert.equal(settled.handCountAfter, 3);
+  assert.equal(settled.discardCount, 2);
+  assert.equal(settled.canonicalProofPresent, true);
+  assert.deepEqual(records.slice(2).map((record) => record.stage), [
+    "work_scheduled", "alarm_fired", "queue_send_started", "queue_published", "queue_claimed",
+    "work_claimed", "dispatch_started", "decision_evaluated", "dispatch_completed", "work_consumed",
+    "successor_scheduled",
+  ]);
+  for (const record of records) {
+    assert.equal(record.gameRef, opened.gameRef);
+    assert.equal(record.operationRef, opened.operationRef);
+  }
+  assert.equal(records.at(-1).nextObligation, "bot");
+  for (const secret of [facts.roomId, facts.actionRevision, "YCHPA", "private-player-id", "secret-card-id", "hidden-card", "secret-token", "Rebel"]) {
+    assert.equal(JSON.stringify(records).includes(secret), false, `diagnostic leaked ${secret}`);
+  }
+});
+
+test("target-card issue probes are disabled by default, bounded, and sink failures are harmless", async () => {
+  const facts = { roomId: "f8c3e228-d77b-41aa-a8d4-ff7c2d74b08e", actionRevision: "revision", effect: "steal", actorSeat: 1, targetSeat: 2 };
+  const disabled = [];
+  await emitTargetCardIssueDiagnostic({ enabled: false, sink: (line) => disabled.push(line) }, facts, { stage: "opened" });
+  assert.equal(disabled.length, 0);
+
+  const lines = [];
+  const context = { issueDiagnosticsEnabled: true, issueDiagnosticEventsLogged: 0, wakeSource: "queue", sink: (line) => lines.push(line) };
+  for (let index = 0; index < 30; index += 1) {
+    await emitTargetCardIssueDiagnostic(context, facts, { stage: "runtime_failure", result: "failed", errorCode: "dispatch_failed" });
+  }
+  assert.equal(lines.length, 24);
+  await assert.doesNotReject(() => emitTargetCardIssueDiagnostic({ issueDiagnosticsEnabled: true, sink: () => { throw new Error("log failure"); } }, facts, { stage: "opened" }));
+});
+
+test("Harvest issue diagnostics expose lifecycle boundaries and redact canonical identifiers", async () => {
+  const lines = [];
+  const context = { enabled: false, issueDiagnosticsEnabled: true, wakeSource: "queue", scriptVersion: "staging-build-8",
+    sink: (line) => lines.push(line) };
+  const facts = {
+    roomId: "f8c3e228-d77b-41aa-a8d4-ff7c2d74b08e",
+    actionRevision: "playing|response|human-player-id|private-pending-revision",
+    interactionId: "private-interaction-id",
+    decisionId: "d713f8a3-55c2-4b45-8f89-8095bd1557c2",
+    ticketId: "5c7c0214-510f-4b52-942f-b2a8e7d7c331",
+    effect: "bumper_harvest",
+    actorSeat: 1,
+    sourceSeat: 3,
+    participantIndex: 3,
+    participantCount: 4,
+    availableCount: 2,
+  };
+  await emitBotProgressIssueDiagnostic(context, facts, {
+    stage: "harvest_choice_opened", result: "opened", obligation: "bot_action", deadlineState: "choice",
+    choiceDeadlineAt: 1_900_000_000_000, candidateCount: 2, nextActorSeat: 1,
+    token: "secret-token", roomCode: "YCHPA", pending_json: "private-pending", hand: ["hidden-card"],
+  });
+
+  assert.equal(lines.length, 1);
+  const record = JSON.parse(lines[0]);
+  assert.equal(record.schemaVersion, 2);
+  assert.equal(record.event, "bot_progress_lifecycle");
+  assert.equal(record.stage, "harvest_choice_opened");
+  assert.equal(record.actorSeat, 1);
+  assert.equal(record.sourceSeat, 3);
+  assert.equal(record.participantIndex, 3);
+  assert.equal(record.participantCount, 4);
+  assert.equal(record.availableCount, 2);
+  for (const reference of ["gameRef", "operationRef", "eventKey", "revisionRef", "interactionRef", "decisionRef", "ticketRef"]) {
+    assert.match(record[reference], /^[0-9a-f]{32}$/);
+  }
+  assert.equal(sanitizePersistedBotProgressIssueDiagnostic({ ...record, rawRoomId: facts.roomId, token: "secret-token" }).token, undefined);
+  for (const secret of [facts.roomId, facts.actionRevision, facts.interactionId, facts.decisionId, facts.ticketId,
+    "YCHPA", "secret-token", "private-pending", "hidden-card", "human-player-id"]) {
+    assert.equal(lines[0].includes(secret), false, `Harvest diagnostic leaked ${secret}`);
+  }
+});
+
+test("D98 canonical dispatch diagnostics preserve the selected action, proof presence, and malformed-result reason", async () => {
+  const lines = [];
+  const context = { issueDiagnosticsEnabled: true, wakeSource: "queue", sink: (line) => lines.push(line) };
+  const facts = {
+    roomId: "f8c3e228-d77b-41aa-a8d4-ff7c2d74b08e",
+    actionRevision: "private-revision", decisionId: "d713f8a3-55c2-4b45-8f89-8095bd1557c2",
+    ticketId: "5c7c0214-510f-4b52-942f-b2a8e7d7c331", effect: "bumper_harvest", actorSeat: 1,
+    sourceSeat: 3, participantIndex: 3, participantCount: 4, availableCount: 2,
+  };
+  await emitBotProgressIssueDiagnostic(context, facts, {
+    stage: "canonical_response", dispatchHttpStatus: 200, dispatchOutcome: "failed",
+    canonicalAction: "choose_harvest", canonicalProofPresent: false, blockedReason: "malformed_result",
+  });
+  assert.equal(lines.length, 1);
+  const record = JSON.parse(lines[0]);
+  assert.equal(record.dispatchHttpStatus, 200);
+  assert.equal(record.dispatchOutcome, "failed");
+  assert.equal(record.canonicalAction, "choose_harvest");
+  assert.equal(record.canonicalProofPresent, false);
+  assert.equal(record.blockedReason, "malformed_result");
+  assert.equal(JSON.stringify(record).includes("private-revision"), false);
+  const unsafe = sanitizePersistedBotProgressIssueDiagnostic({ ...record, canonicalAction: "choose_harvest_secret_card_id" });
+  assert.equal(unsafe.canonicalAction, undefined, "unknown action strings cannot pass through the diagnostic sanitizer");
+});
+
+test("D98 sequential Harvest participants get distinct event keys while retries remain stable", async () => {
+  const lines = [];
+  const context = { issueDiagnosticsEnabled: true, wakeSource: "postwrite", sink: (line) => lines.push(line) };
+  const facts = {
+    roomId: "f8c3e228-d77b-41aa-a8d4-ff7c2d74b08e",
+    interactionId: "same-harvest-interaction",
+    effect: "bumper_harvest",
+    sourceSeat: 3,
+    participantCount: 4,
+    availableCount: 3,
+  };
+  const opening = (actorSeat, participantIndex, choiceDeadlineAt) => emitBotProgressIssueDiagnostic(context, {
+    ...facts, actorSeat, participantIndex,
+  }, {
+    stage: "harvest_choice_opened", result: "opened", obligation: actorSeat === 0 ? "human_action" : "bot_action",
+    deadlineState: "choice", choiceDeadlineAt, nextActorSeat: actorSeat,
+  });
+
+  await opening(3, 1, 1_900_000_000_001);
+  await opening(0, 2, 1_900_000_000_002);
+  await opening(1, 3, 1_900_000_000_003);
+  await opening(1, 3, 1_900_000_000_999); // Same transition after a deadline refresh/retry.
+
+  const records = lines.map((line) => JSON.parse(line));
+  assert.equal(records.length, 4);
+  assert.deepEqual(records.slice(0, 3).map(({ actorSeat, participantIndex }) => [actorSeat, participantIndex]), [[3, 1], [0, 2], [1, 3]]);
+  assert.equal(new Set(records.slice(0, 3).map(({ eventKey }) => eventKey)).size, 3,
+    "one interaction can open sequential choices for several seats without dedupe collisions");
+  assert.equal(records[2].eventKey, records[3].eventKey,
+    "re-emitting the same participant opening retains a stable persistence dedupe key");
 });
 
 test("oversized or malformed private hand capture emits an explicit incomplete marker", () => {
