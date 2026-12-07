@@ -1,8 +1,8 @@
 # UX3 Coding Agent Handover
 
-## UX3-VISUAL-01 R2-A → R2-B — implementation corrected; exact-SHA retry pending
+## UX3-VISUAL-01 R2-A → R2-B — delivered; review pending
 
-**Status:** R2-A/R2-B implementation and local regressions pass after correcting the first Browser Smoke failure. Exact-SHA run `47928972192` for `48cf8e12aa4edd4b2ca2b38fa9b5871c93a21111` failed only in Local Playwright Browser Smoke; Publish and verify Shared Staging was skipped, so this attempt made no Staging write. The follow-up correction is being committed through the existing shared workflow; no CI/CD file is changed.
+**Status:** R2-A/R2-B implementation and local regressions pass. The first attempt (`47928972192`, `48cf8e12`) exposed stale Browser assertions and a miniature badge CSS defect; the evidence-driven correction was committed as `55cb4203` and exact-SHA run `47936701950` passed all five jobs and deployed to Shared Staging. No CI/CD file was changed.
 
 ### R2-A — shared concealed-card back and result sizing
 
@@ -28,15 +28,16 @@
 - Focused local real-gameplay Browser regression: seven cases for Draw, DrawTwo, Duel, Attack/Dodge, Harvest and Equipment arrival — **7 passed**. These use the local Worker, not hosted Staging.
 - Focused Node regressions: `node --import tsx --test --test-concurrency=1 tests/ux3-public-draw-journey.test.mjs tests/target-card-picker.test.mjs tests/ux3-public-journey-runtime.test.mjs tests/ux3-zone-transition-views.test.mjs` — **62 passed, 0 failed**.
 - Targeted ESLint for the changed Browser spec, `node --check`, and `git diff --check` — **passed**.
+- [Exact-SHA Staging CI run 47936701950](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47936701950), source `55cb42038fd2a7263eda16d88ff114e803a221d7`, template `d881bddd3d4f0ee10babc055ffa8b43a20630fcc` — all five jobs **passed**. Sanitized release artifact: `validation=PASS`, `config=PASS`, `migration=NOOP`, `deployment=PASS`, `health=PASS`, `hostedGameTest=NOT_RUN_BY_POLICY`.
 - Main freshness checked: `origin/main` `1226923a3f751387f32e48a586fda8fed4b5e038`; merge base with UX3 `d8c221b15cd800b8b4ab98a9fbd987f3204149d4`. The Main-only delta is three governance/coordination documents; no shared product-source delta was found. No Main or AI branch was modified.
 - Unified CI configuration was not changed. Before submission, GitHub showed no queued or in-progress UX3/AI Staging jobs. The pinned shared workflow uses a common `queue: max` concurrency group; its publish job reads active-room count and the live Worker deployment/version baseline, checks the baseline again before publish, then verifies exact version, 100% traffic, health and final readback. Its Browser suite runs against the local Worker; the workflow does not run hosted gameplay or clean rooms. Local Cloudflare credentials were unavailable, so no separate local live-version read was made; the authenticated job owns those checks. `HOSTED_GAME_TEST=NOT_RUN_BY_POLICY`.
 
 ### Delivery boundary / handoff
 
-D22.58 requires the existing shared safety checks; the Owner's explicit shared-queue instruction resolves the older separate reservation requirement. The baseline below is the last observation from the prior V1/V2 run, not a live read for R2; the shared publish job captures the current live baseline itself:
+D22.58 uses the shared publish job as the live safety check; the Owner's explicit shared-queue instruction resolves the older separate reservation requirement. At `2026-12-07T22:52:02Z`, the authenticated job read active-room count `0` and Staging baseline version `b796377b-cad7-4a23-8fa0-265ade642e41` (tag `wtk-staging-47908788630-2-5cb0ae058dd90e8a09092df8c0a9cc3958c16bee`). D1 prefix was canonical at 16/16; migration was a no-op. It rechecked the baseline before deployment. At `22:52:17Z`, final readback confirmed deployed version `c0711f76-2bd8-480b-b9ad-3410905159ca`, tag `wtk-staging-47936701950-1-55cb42038fd2a7263eda16d88ff114e803a221d7`, source SHA `55cb42038fd2a7263eda16d88ff114e803a221d7`, and `100%` traffic; read-only health returned `ok=true`, `worker=available`. These values record the run's verified readback, not an assertion that the shared environment cannot change afterward.
 
-STAGING_PREDEP_EXPECTED version=f6c27728-e294-46cd-b7b1-87c4e5615ae9 tag=ux3-staging-47884344711-1-cbe7fbd4a153005a53f19f92410986740979fbd0
+At the time of final readback, AI Bot run `47938036850` was still in validation and had no publish job yet. Shared Staging can be updated by its later serialized publish job. `HOSTED_GAME_TEST=NOT_RUN_BY_POLICY`; no online game smoke or room cleanup was run.
 
-**Next:** Submit the corrected task-numbered material commit and observe its exact-SHA CI. Only if all validation jobs pass may the existing shared publish job perform its live Staging checks and deployment. Do not edit CI, run hosted game smoke/cleanup, or resume W1. Record exact deployment evidence afterward, then stop for Manager source review and Owner iPhone visual acceptance; neither is self-accepted.
+**Next:** Stop for Manager independent source review and Owner iPhone visual acceptance. No hosted game smoke/cleanup, CI edit, or W1 resume.
 
 The detailed pre-R2 V1/V2 deployment and historical smoke evidence remains available in the prior handover at base commit `ce5ef3abf97c6780d90d945ff7454277acdca0e9`.
