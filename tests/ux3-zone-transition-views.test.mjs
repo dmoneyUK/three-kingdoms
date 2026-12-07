@@ -11,6 +11,7 @@ import {
 import { PublicDiscardCardTransition } from "../app/components/game/zones/discard-transition-view.tsx";
 import { PublicHandRevealCardTransition } from "../app/components/game/zones/hand-reveal-transition-view.tsx";
 import { CardAcquisitionSettlementResultLayer } from "../app/components/game/zones/card-acquisition-result-view.tsx";
+import { LocalPlayerDock } from "../app/components/game/local-player-dock.tsx";
 import {
   markPrivateStealResultSeen,
   privateStealParticipantScope,
@@ -28,6 +29,8 @@ const judgementViewSource = readFileSync(new URL("../app/components/game/zones/j
 const discardViewSource = readFileSync(new URL("../app/components/game/zones/discard-transition-view.tsx", import.meta.url), "utf8");
 const handRevealViewSource = readFileSync(new URL("../app/components/game/zones/hand-reveal-transition-view.tsx", import.meta.url), "utf8");
 const acquisitionResultViewSource = readFileSync(new URL("../app/components/game/zones/card-acquisition-result-view.tsx", import.meta.url), "utf8");
+const concealedCardBackSource = readFileSync(new URL("../app/concealed-card-back.tsx", import.meta.url), "utf8");
+const sequenceOverrideSource = readFileSync(new URL("../app/sequence-overrides.css", import.meta.url), "utf8");
 const privateAcquisitionSeenSource = readFileSync(new URL("../app/presentation/lifecycle/private-acquisition-seen.ts", import.meta.url), "utf8");
 const acquisitionTypesSource = readFileSync(new URL("../app/presentation/projection/acquisition-types.ts", import.meta.url), "utf8");
 const geometrySource = readFileSync(new URL("../app/components/game/zones/zone-view-geometry.ts", import.meta.url), "utf8");
@@ -663,4 +666,85 @@ test("visible Equipment acquisition keeps its public face independent of private
   assert.equal(renderToStaticMarkup(React.createElement(CardAcquisitionSettlementResultLayer, {
     roomCode, hidden: true, candidate, participant,
   })), "", "the existing hide/revoke input continues to withhold the settlement view");
+});
+
+test("anonymous Steal result mounts the same canonical decorative back as Draw and target selection", () => {
+  const { roomCode, candidate } = acquisitionFixture({ viewerId: "" });
+  let renderer;
+  act(() => {
+    renderer = TestRenderer.create(React.createElement(CardAcquisitionSettlementResultLayer, {
+      roomCode, hidden: false, candidate, participant: null,
+    }));
+  });
+  try {
+    const layer = renderer.root.findByProps({ className: "table-resolution-layer public-result-card-layer" });
+    const result = renderer.root.findByProps({ "data-public-result-face": "anonymous-back" });
+    assert.equal(layer.props.role, "img");
+    assert.equal(layer.props["aria-label"], "A concealed Hand card was obtained from Synthetic Target");
+    assert.equal(result.props["data-public-result-outcome"], "obtained");
+    assert.equal(result.props["data-public-result-card-id"], undefined,
+      "an anonymous Hand result never adds a private physical-card identity to the public view");
+    assert.equal(result.findByProps({ className: "concealed-card-back public-card-result-back" }).props["data-public-result-back"], "true");
+    assert.equal(result.findByProps({ className: "concealed-card-back public-card-result-back" }).props["aria-hidden"], "true");
+  } finally {
+    act(() => renderer.unmount());
+  }
+  assert.match(concealedCardBackSource, /type ConcealedCardBackRole = "target-pool" \| "draw" \| "public-result"/);
+  assert.match(concealedCardBackSource, /data-public-draw-back="true"/);
+  const sharedBackRule = sequenceOverrideSource.match(/\.game-shell \.concealed-card-back\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(sharedBackRule, /background: #e6e7e8 url\("\/assets\/ui\/card-back-bg\.webp"\) center \/ cover no-repeat;/);
+  assert.match(sharedBackRule, /border: 1px solid #d9dce0;/);
+  assert.match(sharedBackRule, /border-radius: 6px;/);
+  assert.match(sharedBackRule, /filter: grayscale\(1\) brightness\(1\.12\) contrast\(\.92\);/);
+  assert.match(sharedBackRule, /box-shadow: 0 4px 12px #0008;/);
+  assert.doesNotMatch(sharedBackRule, /repeating-linear-gradient/);
+  assert.doesNotMatch(sequenceOverrideSource, /\.public-card-result-back\s*\{/,
+    "the result no longer owns a second, independently styled card-back implementation");
+  assert.match(acquisitionResultViewSource, /<ConcealedCardBack backRole="public-result" \/>/);
+});
+
+test("mounted LocalPlayerDock renders real equipment and judgement CardFace miniatures", () => {
+  const equipment = { id: "local-kirin-bow", kind: "KirinBow", suit: "♥", rank: "10" };
+  const judgement = { id: "local-lightning", kind: "Lightning", suit: "♣", rank: "9" };
+  const toggled = [];
+  const inspected = [];
+  let renderer;
+  act(() => {
+    renderer = TestRenderer.create(React.createElement(LocalPlayerDock, {
+      player: { id: "local-player", name: "Local Player", role: "LOYALIST", hp: 3, maxHp: 4,
+        equipmentCards: [equipment], judgementCards: [judgement] },
+      hero: null,
+      interactionRoles: {},
+      guidance: null,
+      selfTargetable: false,
+      selfTargetSelected: false,
+      onSelfTarget() {},
+      onHeroInfo() {},
+      onInfoCard: (card) => inspected.push(card),
+      equipmentSelection: { eligibleIds: [equipment.id], selectedIds: [], max: 1, disabled: false,
+        onToggle: (cardId) => toggled.push(cardId) },
+    }));
+  });
+  try {
+    const faces = renderer.root.findAll((node) => node.props["data-card-face-density"] !== undefined);
+    assert.equal(faces.length, 2);
+    assert.deepEqual(faces.map((face) => face.props["data-card-face-density"]), ["miniature", "miniature"]);
+    assert.deepEqual(faces.map((face) => face.findByProps({ className: "card-name-mark" }).children.join("").replace(/\u00ad/g, "")),
+      ["Lightning", "Kirin Bow"]);
+    assert.ok(faces.every((face) => face.findAllByType("strong").length === 0),
+      "equipment and physical judgement miniatures omit category text");
+    assert.equal(renderer.root.findByProps({ "data-equipment-id": equipment.id }).findByProps({
+      "aria-label": "Select Kirin Bow",
+    }).props.type, "button");
+    const equipmentSelect = renderer.root.findByProps({ "aria-label": "Select Kirin Bow" });
+    act(() => equipmentSelect.props.onClick());
+    assert.deepEqual(toggled, [equipment.id], "the existing legal selection callback remains attached to its outer zone card");
+    const equipmentInspect = renderer.root.findByProps({ className: "local-equipment-inspect-button" });
+    act(() => equipmentInspect.props.onClick({ stopPropagation() {}, currentTarget: {} }));
+    const judgementInfo = renderer.root.findByProps({ className: "zone-info-button" });
+    act(() => judgementInfo.props.onClick({ stopPropagation() {}, currentTarget: {} }));
+    assert.deepEqual(inspected, [equipment, judgement], "Equipment and Judgement inspection still resolve the exact physical cards");
+  } finally {
+    act(() => renderer.unmount());
+  }
 });

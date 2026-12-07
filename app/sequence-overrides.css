@@ -78,16 +78,6 @@
 .public-result-card.public-discard-neutral > .played-card {
   filter: grayscale(1) brightness(1.1) contrast(.92);
 }
-.public-card-result-back {
-  box-sizing: border-box;
-  width: 100%;
-  height: 100%;
-  border: 1px solid #d9dce0;
-  border-radius: 6px;
-  background: #e6e7e8 url("/assets/ui/card-back-bg.webp") center / cover no-repeat;
-  filter: grayscale(1) brightness(1.12) contrast(.92);
-  box-shadow: 0 4px 12px #0008;
-}
 .active-table-reveal.public-hand-transfer {
   animation: revealedCardToHand var(--played-card-display) ease-in-out both !important;
 }
@@ -797,8 +787,6 @@
 .local-zone-card .local-equipment-inspect-button:focus-visible { opacity: 1; border: 1px solid #fff0b4; border-radius: 2px; outline: 2px solid #fff0b4; outline-offset: -2px; background: rgb(12 14 11 / 82%); }
 
 .local-zone-card > .played-card { width: 100%; height: 100%; border: 0; border-radius: 0; box-shadow: none; animation: none; pointer-events: none; }
-.local-zone-card > .played-card .card-name-mark { max-width: 90%; font-size: 6px !important; line-height: .95; }
-.local-zone-card > .played-card > strong { margin-top: 3px; font-size: 3px; letter-spacing: .04em; }
 .local-zone-card.selected-cost { color: inherit; border: 2px solid #ffe28a; box-shadow: 0 0 0 2px #ffe28a, 0 0 10px #ffd15f99, 0 7px 14px #000b; translate: 0 -3px; }
 
 /* The top panels stay below the hand so a raised card can paint over them. */
@@ -4282,17 +4270,27 @@
   user-select: none;
 }
 
-.game-shell .public-draw-journey-back {
+.game-shell .concealed-card-back {
   box-sizing: border-box;
-  flex: 0 0 26px;
-  width: 26px;
-  height: 39px;
-  border: 1px solid #d0b675;
-  border-radius: 4px;
-  background:
-    repeating-linear-gradient(135deg, transparent 0 4px, rgb(208 182 117 / 22%) 4px 5px),
-    linear-gradient(155deg, #26352e 0%, #111a17 48%, #25342d 100%);
-  box-shadow: 0 2px 5px rgb(0 0 0 / 55%), inset 0 0 0 2px rgb(10 14 12 / 82%);
+  display: block;
+  flex: 0 0 var(--concealed-card-back-width, 44px);
+  width: var(--concealed-card-back-width, 44px);
+  height: var(--concealed-card-back-height, 66px);
+  border: 1px solid #d9dce0;
+  border-radius: 6px;
+  background: #e6e7e8 url("/assets/ui/card-back-bg.webp") center / cover no-repeat;
+  filter: grayscale(1) brightness(1.12) contrast(.92);
+  box-shadow: 0 4px 12px #0008;
+}
+.game-shell .public-draw-journey > .concealed-card-back {
+  flex-basis: var(--concealed-card-back-width);
+  width: var(--concealed-card-back-width);
+  height: var(--concealed-card-back-height);
+}
+.game-shell .public-result-card > .concealed-card-back {
+  flex: 0 0 100%;
+  width: 100%;
+  height: 100%;
 }
 
 .game-shell .play-table > .public-activity-chip[data-public-activity-compact="true"][data-public-activity-has-stage="true"] > strong {
@@ -5021,12 +5019,6 @@
   .game-shell .public-card-display-journey .public-card-journey-card[data-public-card-compact-response="true"] > .played-card {
     padding: 3.73px 2.13px;
     border-radius: 3.73px;
-  }
-  .game-shell .public-card-display-journey .public-card-journey-card[data-public-card-compact-response="true"] > .played-card .card-name-mark {
-    font-size: clamp(5.33px, 1.6vw, 6.67px);
-  }
-  .game-shell .public-card-display-journey .public-card-journey-card[data-public-card-compact-response="true"] > .played-card > strong {
-    font-size: 2.67px;
   }
 }
 
@@ -6703,7 +6695,7 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: var(--concealed-card-back-gap, 3px);
   min-height: 54px;
   padding: 0;
 }
@@ -6711,20 +6703,9 @@
 .game-shell .card-pool-panel__target-public-position {
   position: relative;
   display: block;
-  flex: 0 0 44px;
-  width: 44px;
-  height: 66px;
-}
-
-.game-shell .card-pool-panel__target-public-back {
-  box-sizing: border-box;
-  display: block;
-  width: 100%;
-  height: 100%;
-  border: 1px solid #c6a45c;
-  border-radius: 4px;
-  background: repeating-linear-gradient(45deg, #242b21, #242b21 5px, #171b15 5px, #171b15 10px);
-  box-shadow: 0 2px 4px #0009;
+  flex: 0 0 var(--concealed-card-back-width, 44px);
+  width: var(--concealed-card-back-width, 44px);
+  height: var(--concealed-card-back-height, 66px);
 }
 
 .game-shell .card-pool-panel__target-public-position.pending-choice .card-pool-panel__target-public-back,
@@ -8383,9 +8364,7 @@
 /* §10.68: one rank/suit badge, sized by the physical face's display role. */
 :where(
   .local-hand-rail, .harvest-card-choice, .target-card-picker-card,
-  .card-pool-mini-face, .opponent-inspection-card, .discard-card-row, .public-card-effect-frame-material,
-  .local-zone-card, .mini-equipment-card, .player-judgement-card,
-  [data-public-card-journey-size="thumbnail"]
+  .card-pool-mini-face, .opponent-inspection-card, .discard-card-row, .public-card-effect-frame-material
 ) :is(.played-card, .game-card) > .card-rank-suit {
   position: absolute;
   left: 0;
@@ -8410,9 +8389,7 @@
 
 :where(
   .local-hand-rail, .harvest-card-choice, .target-card-picker-card,
-  .card-pool-mini-face, .opponent-inspection-card, .discard-card-row, .public-card-effect-frame-material,
-  .local-zone-card, .mini-equipment-card, .player-judgement-card,
-  [data-public-card-journey-size="thumbnail"]
+  .card-pool-mini-face, .opponent-inspection-card, .discard-card-row, .public-card-effect-frame-material
 ) :is(.played-card, .game-card) > .card-rank-suit > .card-rank-suit-glyph {
   margin: 0;
   color: inherit;
@@ -8436,15 +8413,6 @@
   --card-mark-rank: 9px;
   --card-mark-suit: 8px;
   --card-mark-width: 13px;
-  --card-mark-tail: 3px;
-}
-
-:where(.local-zone-card, .mini-equipment-card, .player-judgement-card) .card-rank-suit {
-  --card-mark-direction: row;
-  --card-mark-gap: 1px;
-  --card-mark-rank: 9px;
-  --card-mark-suit: 8px;
-  --card-mark-width: 0px;
   --card-mark-tail: 3px;
 }
 
@@ -8697,6 +8665,75 @@
   background: #11150f;
   color: #f2c65d;
   pointer-events: none;
+}
+
+/* One shared, physical-width miniature face for parked public cards and the
+   LocalPlayerDock Equipment/Judgement zones. Outer owners keep their borders,
+   hit targets, selection state and arrival geometry. */
+.played-card[data-card-face-density="miniature"] {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 1px;
+  container-type: inline-size;
+}
+.played-card[data-card-face-density="miniature"] > .card-rank-suit {
+  position: static;
+  inset: auto;
+  align-self: center;
+  flex: 0 0 auto;
+  width: max-content;
+  min-width: 0;
+  min-height: 0;
+  padding: 0 1px;
+  border: 0;
+  border-radius: 2px;
+  --card-mark-direction: row;
+  --card-mark-gap: 1px;
+  --card-mark-rank: 6px;
+  --card-mark-suit: 6px;
+  --card-mark-width: 0px;
+  --card-mark-tail: 0px;
+  font-size: var(--card-mark-rank);
+  line-height: 1;
+}
+.played-card[data-card-face-density="miniature"] > .card-rank-suit > .card-rank-suit-glyph {
+  margin: 0;
+  font-size: var(--card-mark-suit);
+  line-height: 1;
+}
+.played-card[data-card-face-density="miniature"] .card-name-mark {
+  display: block;
+  flex: 0 1 auto;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+  font-size: 6px;
+  line-height: 1.02;
+  text-align: center;
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: normal;
+  word-break: normal;
+  text-overflow: clip;
+  hyphens: manual;
+  -webkit-line-clamp: unset;
+}
+@supports (font-size: 1cqi) {
+  .played-card[data-card-face-density="miniature"] > .card-rank-suit {
+    --card-mark-rank: clamp(5px, calc(1.4px + 15cqi), 8px);
+    --card-mark-suit: clamp(5px, calc(1.4px + 15cqi), 8px);
+  }
+  .played-card[data-card-face-density="miniature"] .card-name-mark {
+    font-size: clamp(5px, calc(1.4px + 15cqi), 8px);
+  }
+}
+.played-card[data-card-face-density="miniature"] > strong {
+  display: none;
 }
 
 @media (max-width: 650px) {
