@@ -1047,11 +1047,16 @@ test("D98 real mixed game advances Harvest after concurrent human timer races", 
       && pending.continuation?.effect?.kind === "harvest_target"
       && pending.continuation?.effect?.pending?.actorId === actorId
       && pending.continuation?.effect?.pending?.sourceId === sourceId, label, 22_000);
-    const passHumanHarvestNegation = async (actorId, label, raceTimers = false, failHarvestQueueAtSeat = null) => {
+    const passHumanHarvestNegation = async (actorId, label, raceTimers = false, failHarvestQueueAtSeat = null,
+      failHarvestDispatchAtSeat = null) => {
       await waitForHarvestNegation(actorId, label);
       if (failHarvestQueueAtSeat !== null) {
         await runtimeControl("fail-next-queue-send", { roomId, code: room.code },
           { effect: "bumper_harvest", actorSeat: failHarvestQueueAtSeat });
+      }
+      if (failHarvestDispatchAtSeat !== null) {
+        await runtimeControl("fail-next-harvest-dispatch", { roomId, code: room.code },
+          { effect: "bumper_harvest", actorSeat: failHarvestDispatchAtSeat });
       }
       const humanWindow = await state(room.code, room.token);
       const windowId = humanWindow.data.currentAction?.negationWindowId;
@@ -1090,10 +1095,10 @@ test("D98 real mixed game advances Harvest after concurrent human timer races", 
 
     // Reproduce the reported race at the exact handoff after the human picks:
     // a valid pass and two timer endpoints may arrive together as Bot Lu Xun's
-    // separate Harvest Negation window is being settled. Inject one local
-    // Queue-send failure at this canonical Bot-choice handoff; the normal
-    // Worker/D1/DO/Queue path must retain and recover that same obligation.
-    await passHumanHarvestNegation(botOneId, "Human's legal Negation pass racing Bot Lu Xun's response timer", true, 1);
+    // separate Harvest Negation window is being settled. Inject a Queue-send
+    // failure in this Harvest continuation and a separate dispatch failure
+    // when Lu Xun's mandatory card choice reaches the canonical dispatcher.
+    await passHumanHarvestNegation(botOneId, "Human's legal Negation pass racing Bot Lu Xun's response timer", true, 1, 1);
     const botChoice = await waitFor((_room, pending) => pending?.kind === "harvest" && pending.actorId === botOneId,
       "Bot Lu Xun owns the third participant's real Harvest choice", 12_000);
     assert.equal(botChoice.latest.phase, "response");
@@ -1175,14 +1180,37 @@ test("D98 real mixed game advances Harvest after concurrent human timer races", 
       "the same Harvest Bot obligation was republished once by its automatic alarm retry");
     const recoveredWork = completedDiagnostics.records.filter((record) => record.effect === "bumper_harvest"
       && record.operationRef === failedOperation.operationRef && record.actorSeat === failedOperation.actorSeat
-      && record.generation === failedOperation.generation && record.stage === "work_consumed");
+      && record.stage === "work_consumed");
     assert.equal(recoveredWork.length, 1,
-      "the retried Harvest obligation was consumed exactly once through the canonical Worker action");
+      "the transport- and dispatch-retried Harvest obligation was consumed exactly once through the canonical Worker action");
+    const dispatchFailures = completedDiagnostics.records.filter((record) => record.schemaVersion === 2
+      && record.effect === "bumper_harvest" && record.actorSeat === 1 && record.stage === "dispatch_completed"
+      && record.dispatchOutcome === "failed" && record.blockedReason === "dispatch_error");
+    assert.equal(dispatchFailures.length, 1,
+      `the existing Worker dispatch path records exactly one injected Lu Xun Harvest failure: ${JSON.stringify(dispatchFailures)}`);
+    assert.equal(dispatchFailures[0].participantIndex, 3,
+      "the injected dispatch failure belongs to Lu Xun's third participant position in the Harvest choice order");
+    assert.ok(dispatchFailures[0].candidateCount > 0,
+      "the failed dispatch had a nonempty canonical Harvest candidate pool");
+    const recoveredDispatch = completedDiagnostics.records.filter((record) => record.schemaVersion === 2
+      && record.effect === "bumper_harvest" && record.operationRef === dispatchFailures[0].operationRef
+      && record.actorSeat === 1 && record.stage === "dispatch_completed" && record.dispatchOutcome === "committed");
+    assert.equal(recoveredDispatch.length, 1,
+      "after the dispatch error, the same mandatory choice is dispatched once and committed canonically");
+    const recoveredDispatchWork = completedDiagnostics.records.filter((record) => record.schemaVersion === 2
+      && record.effect === "bumper_harvest" && record.operationRef === dispatchFailures[0].operationRef
+      && record.actorSeat === 1 && record.stage === "work_consumed");
+    assert.equal(recoveredDispatchWork.length, 1,
+      "the retried mandatory Harvest work is consumed exactly once after dispatch failure");
+    const dispatchRetryElapsedMs = Date.parse(recoveredDispatch[0].eventTimeUtc)
+      - Date.parse(dispatchFailures[0].eventTimeUtc);
+    assert.ok(Number.isFinite(dispatchRetryElapsedMs) && dispatchRetryElapsedMs >= 0);
     const retryElapsedMs = Date.parse(automaticRetryPublishes[0].eventTimeUtc)
       - Date.parse(failedOperation.eventTimeUtc);
     assert.ok(Number.isFinite(retryElapsedMs) && retryElapsedMs >= 0);
-    console.log(JSON.stringify({ case: "D98-mixed-harvest-queue-recovery", failedActorSeat: failedOperation.actorSeat,
-      queueRetryElapsedMs: retryElapsedMs, sameGeneration: true, consumedOnce: true }));
+    console.log(JSON.stringify({ case: "D98-mixed-harvest-concurrent-fault-recovery", failedActorSeat: failedOperation.actorSeat,
+      queueRetryElapsedMs: retryElapsedMs, dispatchRetryElapsedMs, sameQueueGeneration: true,
+      queueConsumedOnce: true, dispatchConsumedOnce: true }));
     const finalView = await state(room.code, room.token);
     assert.equal(finalView.status, 200);
     const chosen = finalView.data.timeline?.find((event) => event.publicBumperHarvestSettlement)?.publicBumperHarvestSettlement?.participants;
