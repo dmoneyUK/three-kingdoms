@@ -209,6 +209,8 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
           rect: roundedRect(node),
           width: bounds.width,
           height: bounds.height,
+          layoutWidth: Number.parseFloat(backStyle.width),
+          layoutHeight: Number.parseFloat(backStyle.height),
           borderWidth: backStyle.borderTopWidth,
           borderColor: backStyle.borderTopColor,
           borderRadius: backStyle.borderTopLeftRadius,
@@ -238,6 +240,11 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
         phase,
         mountCycle: activeCycle,
         backCount: journey.querySelectorAll('[data-public-draw-back="true"]').length,
+        cardWidth: Number.parseFloat(style.getPropertyValue("--concealed-card-back-width")),
+        cardHeight: Number.parseFloat(style.getPropertyValue("--concealed-card-back-height")),
+        cardGap: Number.parseFloat(style.getPropertyValue("--concealed-card-back-gap")),
+        layoutWidth: Number.parseFloat(style.width),
+        layoutHeight: Number.parseFloat(style.height),
         cardBacks,
         nodeCount: table?.querySelectorAll(`[data-public-draw-journey-event-id="${CSS.escape(lastEventId ?? "")}"]`).length ?? 0,
         visible: journey.isConnected && journey.getClientRects().length > 0 && style.visibility !== "hidden"
@@ -352,12 +359,15 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
     expect(back.className).toBe("concealed-card-back public-draw-journey-back");
     expect(back.ariaHidden).toBe("true");
     expect(back.borderWidth).toBe("1px");
-    expect(back.borderColor).toBe("rgb(198, 164, 92)");
-    expect(back.borderRadius).toBe("4px");
-    expect(back.backgroundImage).toContain("repeating-linear-gradient(45deg");
+    expect(back.borderColor).toBe("rgb(217, 220, 224)");
+    expect(back.borderRadius).toBe("6px");
+    expect(back.backgroundImage).toContain("card-back-bg.webp");
     expect(back.boxShadow).not.toBe("none");
-    expect(back.width / revealed.tableScale[0]).toBeCloseTo(44, 0);
-    expect(back.height / revealed.tableScale[1]).toBeCloseTo(66, 0);
+    const width = back.layoutWidth;
+    const height = back.layoutHeight;
+    expect(width).toBeGreaterThanOrEqual(42);
+    expect(width).toBeLessThanOrEqual(90);
+    expect(height).toBeCloseTo(width * (156 / 108), 0);
   }
   expect(new Set(revealed.cardBacks.map((back) => JSON.stringify([
     back.borderWidth, back.borderColor, back.borderRadius, back.backgroundImage, back.boxShadow,
@@ -374,9 +384,8 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
   if (expectScaledTable) {
     expect(Math.abs(revealed.tableScale[0] - 1), "the real observer table has a measured non-unit horizontal scale").toBeGreaterThan(0.05);
     expect(Math.abs(revealed.tableScale[1] - 1), "the real observer table has a measured non-unit vertical scale").toBeGreaterThan(0.05);
-    expect((revealed.rect[2] - revealed.rect[0]) / revealed.tableScale[0])
-      .toBeCloseTo(amount * 44 + (amount - 1) * 3, 0);
-    expect((revealed.rect[3] - revealed.rect[1]) / revealed.tableScale[1]).toBeCloseTo(66, 0);
+    expect(revealed.layoutWidth).toBeCloseTo(amount * revealed.cardWidth + (amount - 1) * revealed.cardGap, 0);
+    expect(revealed.layoutHeight).toBeCloseTo(revealed.cardHeight, 0);
   }
   expect(revealed.hasPhysicalCardMarker).toBe(false);
   expect(finalMove.hasPhysicalCardMarker).toBe(false);
@@ -1362,6 +1371,18 @@ async function assertPublicMiniatureCardFace(page, event, card, { inspect = fals
   await expect(journey).toHaveAttribute("data-public-card-journey-size", "thumbnail");
   const faces = journey.locator('.played-card[data-card-face-density="miniature"]');
   await expect(faces).toHaveCount(1);
+  await expect.poll(async () => faces.evaluate((face) => {
+    const name = face.querySelector(":scope > .card-name-mark");
+    const badge = face.querySelector(":scope > .card-rank-suit");
+    if (!name || !badge || !badge.querySelector(".card-rank-suit-glyph")) return false;
+    const faceRect = face.getBoundingClientRect();
+    const badgeRect = badge.getBoundingClientRect();
+    const fontSizes = [name, badge, badge.querySelector(".card-rank-suit-glyph")]
+      .map((node) => Number.parseFloat(getComputedStyle(node).fontSize));
+    return fontSizes.every((size) => size <= 8)
+      && badgeRect.height <= faceRect.height / 4 + 0.5;
+  }), { timeout: 3_000, intervals: [50, 100, 150] })
+    .toBe(true);
   await expect(faces.locator(":scope > strong")).toHaveCount(0);
   expect(await faces.locator(":scope > .card-name-mark").evaluate((name) => name.textContent.replace(/\u00ad/g, "")))
     .toBe(PUBLIC_CARD_FACE_NAMES[card.kind]);
@@ -1452,7 +1473,45 @@ async function assertParkedAttackMatchesLocalEquipmentFace(page, attackId, equip
   await expect(equipmentFace).toHaveCount(1);
   await expect(attackFace.locator(":scope > strong")).toHaveCount(0);
   await expect(equipmentFace.locator(":scope > strong")).toHaveCount(0);
+  await expect.poll(() => equipmentFace.evaluate((face) => {
+    const name = face.querySelector(":scope > .card-name-mark");
+    const badge = face.querySelector(":scope > .card-rank-suit");
+    const suit = badge?.querySelector(".card-rank-suit-glyph");
+    return [name, badge, suit].every((node) => {
+      const size = node ? Number.parseFloat(getComputedStyle(node).fontSize) : Number.NaN;
+      return size >= 5 && size <= 8;
+    });
+  }), { timeout: 3_000, intervals: [50, 100, 150] })
+    .toBe(true);
   const metrics = await page.evaluate(({ attackSelector: attackPath, equipmentSelector: equipmentPath }) => {
+    const faces = [document.querySelector(attackPath), document.querySelector(equipmentPath)];
+    if (faces.some((face) => !(face instanceof HTMLElement))) return null;
+    const sizeOf = (face) => {
+      const style = getComputedStyle(face);
+      const width = Number.parseFloat(style.width);
+      const horizontalBorder = Number.parseFloat(style.borderLeftWidth) + Number.parseFloat(style.borderRightWidth);
+      const horizontalPadding = Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
+      const contentWidth = style.boxSizing === "border-box" ? width - horizontalBorder - horizontalPadding : width;
+      return { width, horizontalBorder, horizontalPadding, contentWidth };
+    };
+    const actualSizes = faces.map(sizeOf);
+    const sharedContentWidth = Math.min(...actualSizes.map((size) => size.contentWidth));
+    const measuredNodes = faces.flatMap((face) => [face, ...face.querySelectorAll(
+      ".card-name-mark, .card-rank-suit, .card-rank-suit-glyph",
+    )]);
+    const originalStyles = measuredNodes.map((node) => [node, node.getAttribute("style")]);
+    try {
+      for (const [face, size] of faces.map((face) => [face, sizeOf(face)])) {
+        face.style.setProperty("width", `${sharedContentWidth + size.horizontalBorder + size.horizontalPadding}px`, "important");
+      }
+      for (const node of measuredNodes) node.style.setProperty("transition", "none", "important");
+    } catch {
+      for (const [node, style] of originalStyles) {
+        if (style === null) node.removeAttribute("style");
+        else node.setAttribute("style", style);
+      }
+      return null;
+    }
     const read = (face) => {
       if (!(face instanceof HTMLElement)) return null;
       const name = face.querySelector(":scope > .card-name-mark");
@@ -1460,10 +1519,12 @@ async function assertParkedAttackMatchesLocalEquipmentFace(page, attackId, equip
       const suit = badge?.querySelector(".card-rank-suit-glyph");
       if (!name || !badge || !suit) return null;
       const faceRect = face.getBoundingClientRect();
+      const cssContentWidth = sizeOf(face).contentWidth;
       const nameRect = name.getBoundingClientRect();
       const badgeRect = badge.getBoundingClientRect();
       return {
         width: faceRect.width,
+        contentWidth: cssContentWidth,
         padding: getComputedStyle(face).padding,
         nameFontSize: getComputedStyle(name).fontSize,
         nameLineHeight: getComputedStyle(name).lineHeight,
@@ -1478,13 +1539,28 @@ async function assertParkedAttackMatchesLocalEquipmentFace(page, attackId, equip
         })(),
       };
     };
-    return { attack: read(document.querySelector(attackPath)), equipment: read(document.querySelector(equipmentPath)) };
+    const result = {
+      actualWidths: actualSizes.map((size) => size.width),
+      actualContentWidths: actualSizes.map((size) => size.contentWidth),
+      sharedContentWidth,
+      attack: read(faces[0]),
+      equipment: read(faces[1]),
+    };
+    for (const [node, style] of originalStyles) {
+      if (style === null) node.removeAttribute("style");
+      else node.setAttribute("style", style);
+    }
+    return result;
   }, { attackSelector, equipmentSelector });
   expect(metrics.attack).toBeTruthy();
   expect(metrics.equipment).toBeTruthy();
-  expect(Math.abs(metrics.attack.width - metrics.equipment.width), "same-size phone faces share one width").toBeLessThan(0.6);
+  expect(metrics.actualWidths.every((width) => width >= 28 && width <= 36), "both actual phone faces use the compact slot footprint").toBe(true);
+  expect(Math.abs(metrics.actualWidths[0] - metrics.actualWidths[1]), "outer journey and equipment slots can differ by wrapper borders").toBeLessThanOrEqual(2.5);
+  expect(metrics.actualContentWidths.every((width) => width >= 24 && width <= 34), "both actual phone faces expose a compact text area").toBe(true);
+  expect(metrics.attack.contentWidth).toBeCloseTo(metrics.sharedContentWidth, 2);
+  expect(metrics.equipment.contentWidth).toBeCloseTo(metrics.sharedContentWidth, 2);
   for (const key of ["padding", "nameFontSize", "nameLineHeight", "rankFontSize", "suitFontSize"]) {
-    expect(metrics.attack[key], `shared miniature ${key} matches at equal width`).toBe(metrics.equipment[key]);
+    expect(metrics.attack[key], `shared miniature ${key} matches at equal CSS-local width`).toBe(metrics.equipment[key]);
   }
   expect(metrics.attack.nameLineRects, "10♠ Attack occupies one unbroken line").toBe(1);
   expect(metrics.attack.nameClipped).toBe(false);

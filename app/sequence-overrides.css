@@ -8689,6 +8689,7 @@
   min-width: 0;
   min-height: 0;
   padding: 0 1px;
+  border: 0;
   border-radius: 2px;
   --card-mark-direction: row;
   --card-mark-gap: 1px;
@@ -8697,9 +8698,12 @@
   --card-mark-width: 0px;
   --card-mark-tail: 0px;
   font-size: var(--card-mark-rank);
+  line-height: 1;
 }
 .played-card[data-card-face-density="miniature"] > .card-rank-suit > .card-rank-suit-glyph {
+  margin: 0;
   font-size: var(--card-mark-suit);
+  line-height: 1;
 }
 .played-card[data-card-face-density="miniature"] .card-name-mark {
   display: block;
