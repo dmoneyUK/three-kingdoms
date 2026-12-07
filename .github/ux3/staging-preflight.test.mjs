@@ -9,6 +9,7 @@ import { parseExpected, verifyBaseline, verifyUnchanged } from "./staging-prefli
 
 const HELPER_PATH = fileURLToPath(new URL("./staging-preflight.mjs", import.meta.url));
 const WORKFLOW_PATH = fileURLToPath(new URL("../workflows/ux3-ci.yml", import.meta.url));
+const HANDOVER_PATH = fileURLToPath(new URL("../../UX3_HANDOVER.md", import.meta.url));
 const BASELINE_TIMESTAMP = "2026-12-06T09:05:44.659553Z";
 const BASELINE_VERSION = "af9530d2-b382-4186-bd91-e989ba61581a";
 const BASELINE_TAG = "aip-staging-47630560068-1-508ab3299cca1d845e1b0ecbf99db564448cb0e2";
@@ -69,6 +70,10 @@ test("parses exactly one plain factual predeployment expectation", () => {
     versionId: BASELINE_VERSION,
     tag: BASELINE_TAG,
   });
+});
+
+test("the repository Handover contains exactly one valid predeployment expectation", () => {
+  assert.doesNotThrow(() => parseExpected(readFileSync(HANDOVER_PATH, "utf8")));
 });
 
 for (const [name, text, pattern] of [
