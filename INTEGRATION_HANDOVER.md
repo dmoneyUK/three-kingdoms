@@ -42,3 +42,28 @@
 - 本次没有 CI 失败、Migration pending 或已观察到的 Production 功能阻塞。两项 API skipped 按原 Main CI 汇总如实保留。
 - Main Workflow 对 `**/*.md` 使用 `paths-ignore`。本交接文档的后续文档提交不会触发另一轮 CI/部署；Production 源码和实际部署仍对应 `80d2aed579f57b498736d2d42d435dcc57dcb834`。
 - 请 GPP 独立核对上述精确 SHA、Actions Run、D1 ledger、Worker 版本和 smoke/关闭证据。本文仅为执行记录，任务等待 GPP 审核。
+
+## 2026-12-07 — AI Bot PR #4 merge and Production CI/CD
+
+**执行状态：合并与原 Main CI/CD 均成功；记录交 GPP 核对。** 本节追加 PR #4 的新发布结果；INT-MERGE-03 记录保持历史事实。
+
+### PR 合并
+
+- PR：[ #4 — Merge AI Player feature branch into main](https://github.com/dmoneyUK/three-kingdoms/pull/4)。目标基线 `ad9ef5466b34de515380b391577e637231b4776c`；合并前 Head `67b4d746c89f675709165e70eb50ba43dbdb3f91`，GitHub 显示 `MERGEABLE / CLEAN`。
+- 按本轮直接用户指令，以 merge commit 合并，保留真实 ancestry。合并 SHA：`e983f62f558f8261319d0cd0c0f188f2b71c52c9`；父提交为 Base `ad9ef5466b34de515380b391577e637231b4776c` 与 AI Head `67b4d746c89f675709165e70eb50ba43dbdb3f91`。合并前 PR Review 列表为空。
+- PR 包含 49 个文件，增量包含 AI Bot Runtime/测试、D98 shared-continuation 修复和 `.github/workflows/deploy.yml` 的 AI Staging 触发/job。PR run 期间两个 deploy job 均按 `pull_request` 条件跳过。Main push 上 AI Staging job 仍跳过，Production job 执行成功。
+
+### 精确 SHA CI 与 Production
+
+- PR CI：[Run 47790485542](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47790485542)，head `67b4d746…`，结论 `success`：Lint/Fast、API 和 Browser 成功；PR 事件没有部署。
+- 合并后 Main CI：[Run 47794143513](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47794143513)，head `e983f62f558f8261319d0cd0c0f188f2b71c52c9`，结论 `success`。
+- 实际结果：Fast `1308/1308`；API `602` total、`598` pass、`0` fail、`4` skipped；Bot Runtime shard `112` total、`110` pass、`0` fail、`2` skipped，另有 D95 normal-paced `2/2`；Browser `17/17`。
+- 原 Main deploy job 中 `npm ci`、`db:generate`、Production D1 Migration、Build、Worker deploy 和 Production health smoke 全部成功。CI 日志明确显示 `No migrations to apply!`。AI Staging deploy job 在 Main push 上 skipped。
+- Production Worker `three-kingdoms` 实际新 Version ID：`7f90d841-89fe-43e3-911f-5b41212cb0ab`，Wrangler 读回为 100% 流量，创建于 `2026-12-07T10:00:26Z`。Actions deploy job 对应源码 SHA 为 `e983f62f558f8261319d0cd0c0f188f2b71c52c9`。
+- 部署后直接读回首页和 `/api/health` 均为 HTTP 200；Health body `{"ok":true,"worker":"available"}`。Production D1 migrations list 显示无待执行项。
+
+### 遗留与范围
+
+- `AI_PLAYER_HANDOVER.md` 在 PR Head 上记载：Owner 报告的具体 Lu Xun Harvest stall 仍未被确定性复现；D99 所述 Lightning/Negation timer 后 orphaned Bot successor 事件的 runtime repair 不在本 PR 中。本次 CI/Production 部署没有关闭这些领域问题。
+- 本次按请求验证 PR CI、Main CI、Production 发布和现有 Health smoke；没有额外创建 Production 游戏房间或运行完整对局专项。CI 的 Browser/API Bot 测试按上述 run 结果记录。
+- PR merge 未改数据库 Migration 历史；本次没有执行数据库 reset。只有 Main CI 的原 Production migration step 运行并回报 no-op。
