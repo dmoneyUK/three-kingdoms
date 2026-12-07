@@ -8,6 +8,7 @@ import type { PrivateStealParticipantResult } from "../../../room-session/room-c
 import type { CardAcquisitionSettlementCandidate } from "../../../presentation/projection/acquisition-types";
 import { markPrivateStealResultSeen, privateStealParticipantScope, privateStealResultWasSeen } from "../../../presentation/lifecycle/private-acquisition-seen";
 import { layoutPublicResultCards } from "../../../public-result-layout";
+import { ConcealedCardBack } from "../../../concealed-card-back";
 import { publicResultNominalCenter } from "./zone-view-geometry";
 
 type PublicSettlementCardResult = {
@@ -128,7 +129,7 @@ export function PublicSettlementCardResult({ result }: { result: PublicSettlemen
       {renderedCard
         ? <CardFace card={renderedCard} settlementCardId={renderedCard.id} />
         : showAnonymousBack
-          ? <div className="public-card-result-back" aria-label="Card back; identity hidden" />
+          ? <ConcealedCardBack backRole="public-result" />
           : null}
     </div>
   </div>;

@@ -8,6 +8,11 @@ function face(name, category = "Stratagem", className = "") {
   return `<div class="played-card ${className}" ${name.length > 20 ? 'data-card-title-fit="long"' : ""}><i>Q<small>♥</small></i><b class="card-name-mark">${name}</b><strong>${category} card</strong></div>`;
 }
 
+function miniatureFace(name, rank, suit, className = "") {
+  const suitColor = suit === "♥" || suit === "♦" ? "red-suit" : "black-suit";
+  return `<div class="played-card ${className} ${suitColor}" data-card-face-density="miniature" style="width:100%;height:100%"><i class="card-rank-suit">${rank}<small class="card-rank-suit-glyph">${suit}</small></i><b class="card-name-mark">${name}</b></div>`;
+}
+
 async function nameMetrics(locator) {
   return locator.evaluate((element) => {
     const rect = element.getBoundingClientRect();
@@ -82,9 +87,12 @@ test("CardFace names and type labels fit their existing phone card sizes", async
             </button>
           </div>
         </div>
-        <div class="mini-equipment-card" style="position:relative;width:34px;height:51px">
-          <button type="button" class="mini-equipment-button"><div class="played-card frost-sword black-suit"><i>J<small>♠</small></i><b class="card-name-mark">Frost Sword</b><strong>Equipment card</strong></div></button>
-        </div>
+        <div class="local-zone-card miniature-size-fixture" data-mini-width="24" style="position:relative;width:24px;height:36px">${miniatureFace("Attack", "10", "♥", "attack")}</div>
+        <div class="local-zone-card miniature-size-fixture" data-mini-width="28" style="position:relative;width:28px;height:42px">${miniatureFace("Dodge", "9", "♣", "dodge")}</div>
+        <div class="local-zone-card miniature-size-fixture" data-mini-width="34" style="position:relative;width:34px;height:51px">${miniatureFace("Peach", "7", "♥", "peach")}</div>
+        <div class="local-zone-card miniature-size-fixture" data-mini-width="48" style="position:relative;width:48px;height:72px">${miniatureFace("Kirin Bow", "A", "♣", "kirinbow")}</div>
+        <div class="local-zone-card miniature-size-fixture" data-mini-width="24" data-mini-case="drawtwo" style="position:relative;width:24px;height:36px">${miniatureFace("Some&#173;thing Out of Nothing", "8", "♦", "drawtwo")}</div>
+        <div class="local-zone-card miniature-size-fixture" data-mini-width="24" data-mini-case="borrowed" style="position:relative;width:24px;height:36px">${miniatureFace("Borrowed Sword", "4", "♠", "borrowedsword")}</div>
       </section>
     </main>
   </body></html>`);
@@ -154,10 +162,57 @@ test("CardFace names and type labels fit their existing phone card sizes", async
   await expect(revealCategory).toHaveCSS("white-space", "nowrap");
   expect(await revealCategory.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 
-  const miniName = await page.locator(".mini-equipment-card .card-name-mark").evaluate((el) => getComputedStyle(el).fontSize);
-  const miniCategory = await page.locator(".mini-equipment-card .played-card > strong").evaluate((el) => getComputedStyle(el).fontSize);
-  expect(miniName).toBe("5px");
-  expect(miniCategory).toBe("3px");
+  for (const width of [24, 28, 34, 48]) {
+    const fixture = page.locator(`.miniature-size-fixture[data-mini-width="${width}"]:not([data-mini-case])`);
+    const cardFace = fixture.locator('.played-card[data-card-face-density="miniature"]');
+    const name = cardFace.locator(".card-name-mark");
+    const badge = cardFace.locator(".card-rank-suit");
+    const metrics = await cardFace.evaluate((face) => {
+      const nameNode = face.querySelector(".card-name-mark");
+      const badgeNode = face.querySelector(".card-rank-suit");
+      const range = document.createRange();
+      range.selectNodeContents(nameNode);
+      const faceRect = face.getBoundingClientRect();
+      const nameRect = nameNode.getBoundingClientRect();
+      const badgeRect = badgeNode.getBoundingClientRect();
+      return {
+        width: faceRect.width,
+        fontSize: Number.parseFloat(getComputedStyle(nameNode).fontSize),
+        rankFontSize: Number.parseFloat(getComputedStyle(badgeNode).fontSize),
+        suitFontSize: Number.parseFloat(getComputedStyle(badgeNode.querySelector(".card-rank-suit-glyph")).fontSize),
+        lineRects: range.getClientRects().length,
+        clipped: nameNode.scrollWidth > nameNode.clientWidth + 1 || nameNode.scrollHeight > nameNode.clientHeight + 1,
+        badgeBelow: nameRect.top >= badgeRect.bottom - 0.5,
+        insideFace: nameRect.left >= faceRect.left - 0.5 && nameRect.right <= faceRect.right + 0.5
+          && nameRect.top >= faceRect.top - 0.5 && nameRect.bottom <= faceRect.bottom + 0.5,
+        categoryCount: face.querySelectorAll(":scope > strong").length,
+      };
+    });
+    expect(metrics.width).toBe(width);
+    expect(metrics.fontSize).toBeGreaterThanOrEqual(width === 24 ? 5 : 5.5);
+    expect(metrics.fontSize).toBeLessThanOrEqual(8);
+    expect(metrics.rankFontSize).toBeGreaterThanOrEqual(5);
+    expect(metrics.rankFontSize).toBeLessThanOrEqual(8);
+    expect(metrics.suitFontSize).toBe(metrics.rankFontSize);
+    expect(metrics.lineRects, `${width}px short-name miniature remains one line`).toBe(1);
+    expect(metrics.clipped).toBe(false);
+    expect(metrics.badgeBelow).toBe(true);
+    expect(metrics.insideFace).toBe(true);
+    expect(metrics.categoryCount).toBe(0);
+    await expect(name).toBeVisible();
+    await expect(badge).toBeVisible();
+  }
+  for (const miniCase of ["drawtwo", "borrowed"]) {
+    const name = page.locator(`.miniature-size-fixture[data-mini-case="${miniCase}"] .card-name-mark`);
+    const metrics = await name.evaluate((element) => ({
+      text: element.textContent.replace(/\u00ad/g, ""),
+      clipped: element.scrollWidth > element.clientWidth + 1 || element.scrollHeight > element.clientHeight + 1,
+      lineCount: (() => { const range = document.createRange(); range.selectNodeContents(element); return range.getClientRects().length; })(),
+    }));
+    expect(metrics.clipped, `${miniCase} miniature wraps instead of clipping`).toBe(false);
+    expect(metrics.lineCount).toBeGreaterThan(1);
+    expect(metrics.text).toBe(miniCase === "drawtwo" ? "Something Out of Nothing" : "Borrowed Sword");
+  }
 
   await page.locator(".local-hand-rail .game-card.overindulgence").evaluate((el) => el.addEventListener("click", () => { el.dataset.clicked = "true"; }, { once: true }));
   await page.locator(".local-hand-rail .game-card.overindulgence").click();
