@@ -1,8 +1,8 @@
 # WTK Shared Staging CI — 统一开发分支验证及部署契约
 
-**版本：STG-CI-01 / 2026-12-07**  
-**Owner 决定：** AI Bot 与 UX3 的 Staging CI 必须一致；CI 不执行浏览器模拟测试；不得影响 Main CI/CD。  
-**权威范围：** 仅覆盖 feature/smart-bot-player、ux3 的 Staging 验证/部署；与 [GPP-04](GAME_PRODUCT_PLANNER_GUIDE.md)、[R6](../INTEGRATION_PLAN.md) 配合使用。对其公共测试契约中开发分支必须自动运行 Browser 的旧要求，本决定仅在 Staging 路径替代；Main PR/push Browser 保持原样。保留 R6 持续交付、Manager 审核、权限、额度和 accepted-scope PR。  
+**版本：STG-CI-01 R2 / 2026-12-07**  
+**Owner 决定：** AI Bot 与 UX3 的 Staging CI 必须一致；禁止自动执行真实线上游戏测试（Hosted Game Smoke）及其配套房间清理；保留本地 Browser Smoke；不得影响 Main CI/CD。Owner 18:09–18:10 澄清截图中红色两步才是移除对象，R2 替代 R1 的错误理解。  
+**权威范围：** 仅覆盖 feature/smart-bot-player、ux3 的 Staging 验证/部署；与 [GPP-04](GAME_PRODUCT_PLANNER_GUIDE.md)、[R6](../INTEGRATION_PLAN.md) 配合使用。仅替代开发分支自动 Hosted Game Smoke/cleanup 的旧要求；原本地 Browser、Fast、API、Runtime 测试不变，Main PR/push 全部不变。保留 R6 持续交付、Manager 审核、权限、额度和 accepted-scope PR。  
 **状态：** Owner 已决定目标；本文件定义统一契约和有界实施建议，尚未实际改变 Workflow、凭证或部署。由 GPP 统一释放一个跨域 CI 实施任务，两个 Manager 在安全任务边界切换。不得自行重开旧任务。
 
 ## 1. 当前差异（仓库事实）
@@ -13,7 +13,7 @@
 - UX3 .github/workflows/ux3-ci.yml blob 377506c6d8814886c126a408c93768deda89f381，独立 staging-config、分区 full-rule lint、API、Browser、Shared Staging deploy；大量内联独立 config/版本/清理断言。
 - 同一 package.json blob b4984c0589ec2da795fd7e4f24a39bb3778463ba；现有公共 npm 入口已统一。Node 22.13.0。AI 整体 lint，UX3 分区 lint；两者必须都覆盖全部同等规则和文件，不得漏 GameRoom。
 - AI 在验证 canonical prefix 后自动 apply 正式迁移；UX3 要求已完成 canonical ledger，不能迁移。UX3 独立从 Handover 读取 baseline marker；重复 marker 曾导致 predeploy fail，尚未创建房间却执行 cleanup。统一后不再从自然语言 Handover 解析部署授权。
-- AI 与 UX3 已共享名为 cloudflare-deploy-refs/heads/feature/smart-bot-player 的锁（AI workflow-level、UX3 deploy job-level）；不能因重构产生不同锁，或在可重入的 caller/callee 同时加同一把锁。锁必须保护 migration 至 cleanup 与 final version readback。
+- AI 与 UX3 已共享名为 cloudflare-deploy-refs/heads/feature/smart-bot-player 的锁（AI workflow-level、UX3 deploy job-level）；不能因重构产生不同锁，或在可重入的 caller/callee 同时加同一把锁。锁必须保护 migration 至 final version readback；旧流程中的 cleanup 必须安全结束后再切换。
 - AI D99 在进行 CI 修复；UX3 D22.56 VISUAL-01 有部署前检查修复。旧任务在安全边界协调，不能靠新 CI 宣称旧失败通过。UX3 Handover 记录 run 47880717208 未写入 Cloudflare；AI run 47877341973 的既有 hosted liveness/closure 失败仍需实际核实和处置。以上是源码及 Handover 证据，当前 live Worker/room/queue 不在本次文档核查范围。
 
 ## 2. 唯一标准流水线
@@ -23,11 +23,12 @@
 | staging-lint-fast | npm ci、全规则 ESLint、默认 Production build（本地测试基准）、npm run test:fast | 两分支 | 否 |
 | staging-api | npm ci、默认 Production build、npm run test:api，保留 legacy-api 与 bot-runtime 真实本地 D1/DO/Queue profiles | 两分支 | 否 |
 | staging-config | ai-staging build、生成目标校验、部署/迁移安全脚本 Node 测试和 dry-run（本地、无凭证） | 两分支 | 否 |
-| staging-publish | 上述 gate 全绿，持有统一环境锁及授权，按 §4 迁移/部署/版本验证/一次有界 HTTP API smoke/清理 | 仅授权开发分支 push 或经明确授权的重跑 | 仅 Shared Staging |
+| staging-browser | 保留现有本地 Chromium/Playwright Browser Smoke，使用统一 local Worker profile | 两分支 | 否 |
+| staging-publish | 上述四个 gate 全绿，持有统一环境锁及授权，按 §4 迁移/部署/版本与只读 Health 检查 | 仅授权开发分支 push 或经明确授权的重跑 | 仅 Shared Staging |
 
 相同源代码、依赖、Node 版本、环境、测试注册、规则、资源 guard、重试策略和 timeouts 使用同一规范。保留当前 API runner 的串行 shard 与注册完整性检查、真正 runtime 测试、已声明 manual-only 性能/完整对局文件。新领域功能可增加正常测试，但不能独立改变 common profile。lint 使用同一 full-rule 分区策略（若 UX3 当前分区确能覆盖完整文件集合，作为共同实现；否则用完整 lint）；证明 GameRoom 和其余文件覆盖等价，不能借资源问题关掉 React Compiler 规则。采用 Node 22.13.0 + npm ci + lockfile，不修改依赖。普通测试失败按现有 Manager 额度和日志处理，不扩大 timeout/删断言/skip 来过关。
 
-**Staging 不运行任何实际浏览器模拟：** 不安装 Chromium/Playwright browsers，不运行 test:browser、test:browser:smoke、Playwright spec、headless browser/DOM 视觉自动化，不上传 Playwright 报告，也没有 browser job 或 browser required needs。保留源码中的 browser tests、现有 npm scripts、Main 的 browser job、Main PR/push 检查。Node 源码/组件/状态/投影测试和不启动浏览器的纯逻辑测试可以继续；文件位于 tests/browser/ 并不自动代表浏览器模拟，必须核查实际 runner/import/调用，不允许间接启动浏览器。用 HTTP fetch/curl/Node 的真实应用 API smoke，不是浏览器测试。真实手机/浏览器人工验收仍由 Owner/UX Manager 负责；需要实机证据的功能不得用绿色 CI 替代。单独授权的本地人工或针对性浏览器诊断不作为 CI 步骤。
+**禁止自动真实线上游戏测试：** 不运行 scripts/run-ai-staging-hosted-smoke.mjs、scripts/initialize-ai-staging-hosted-smoke-evidence.mjs、scripts/close-ai-staging-smoke-room.mjs 或任何等价的线上房间创建、加入、开局、武将选择、出牌、Bot 调度、游戏写操作及对应测试房间清理；删除 Require successful smoke and verified normal room closure 等依赖上述步骤的 gate，不以 no-op 或假 PASS 替代。允许 curl/HTTP GET /api/health、首页及只读 build/version metadata 检查，不允许改用其他脚本间接执行真实游戏。保留本地 Playwright Browser Smoke（必须使用本地 Worker/隔离资源，不得指向远程 URL）、本地 Fast/API/Runtime/组件测试及全部已有测试源码与 npm scripts。真实设备验收规则不变；不自动启动额外真实线上游戏测试，今后如需此类测试须 Owner 新授权。旧 Hosted Smoke 失败或遗留房间不得伪造为通过或自动删除，另由 GPP 协调安全处置。
 
 ## 3. 单一实现，避免 Main 受影响
 
@@ -40,14 +41,13 @@
 
 ## 4. 同一 Staging 部署事务
 
-1. Gate：验证 caller 为授权 feature/smart-bot-player 或 ux3，确切 SHA 的三个 job 成功，最新 main material ancestry、当前分支 material、授权候选未过期。PR/fork/review/任意 ref/main 不进入部署。只允许当前任务授权的候选。文档-only 不触发 material CI。两分支固定同一环境锁，过渡期间兼容现有锁；等待人工保留窗口结束，不能取消正在 mutation/smoke/cleanup 的 run。
+1. Gate：验证 caller 为授权 feature/smart-bot-player 或 ux3，确切 SHA 的四个 job 成功，最新 main material ancestry、当前分支 material、授权候选未过期。PR/fork/review/任意 ref/main 不进入部署。只允许当前任务授权的候选。文档-only 不触发 material CI。两分支固定同一环境锁，过渡期间兼容现有锁；等待人工保留窗口结束，不能取消正在 mutation 或旧版 smoke/cleanup 的 run。
 2. Build：CLOUDFLARE_ENV=ai-staging，dist/server/wrangler.json。固定 Worker three-kingdoms-ai-staging、URL https://three-kingdoms-ai-staging.dai-jinge.workers.dev、DB three-kingdoms-ai-staging-db / 62616495-59ea-4a9c-b669-2d3267a83cab、DB binding、BOT_PROGRESS_DO/BotProgressAlarm（aip-bot-progress-v1）、BOT_CONTINUATIONS、three-kingdoms-ai-staging-bot-progress 与其 DLQ，drizzle/production。校验生成配置实际路径、无额外 binding/route/cron、无 Production ID 3151997a-f69e-4a45-ab51-9e4fd062aeb3、无 external DO/共享资源、无 sentinel；维持当前已批准 flags（live AI false、正常 Bot true、其他测试/诊断按最新批准值），不由 CI 自选。采用两个现有 guard 的强约束并集，统一维护一份配置合同。dry-run。
-3. Baseline：锁内读回当前实际 Worker version/tag/100% traffic、migration ledger，记录机器可读本次 run receipt；部署前重新核对实际 version 与 receipt、candidate SHA/main material。人工保留窗口优先，遇未知/失败上一版本、未闭合 smoke、活动测试房间或资源风险先阻塞并告知 Manager；不得自动覆盖，不用硬编码 Handover 标记作为持续运行授权。未知真实状态不判成功。
+3. Baseline：锁内读回当前实际 Worker version/tag/100% traffic、migration ledger，记录机器可读本次 run receipt；部署前重新核对实际 version 与 receipt、candidate SHA/main material。人工保留窗口优先，遇未处置的历史 smoke 房间/资源安全风险先阻塞并告知 Manager；既往 smoke 功能失败不能自动归类为当前部署失败，也不能自动宣称已修复；不得自动覆盖，不用硬编码 Handover 标记作为持续运行授权。未知真实状态不判成功。
 4. Migration：两个分支采用完全相同的 canonical ledger policy。先 read-only verify-canonical-prefix。完全相等则 NOOP；只有已审查、当前任务明确包含的 append-only canonical migration 且确认现有两个分支兼容、获现有明确 Staging migration 权限时，在锁内对唯一 staging D1 apply 一次并复核 exact ledger；否则 pending/不兼容/未知 prefix 统一 BLOCKED，GPP 协调授权，绝不自动 reset/rebuild/删除表/修改已执行文件或触及 Production。保留原脚本纯验证入口，禁止用重建入口替代。普通无 migration 的任务不得产生远程 schema 写入。
 5. Publish：exact candidate、同一构建来源及 config，统一 tag 格式（branch/run/attempt/SHA）、部署一次。校验 Wrangler deployment/version/100% traffic、HTTP health/root 与可用的 build marker，分别记录 CI/部署/功能状态。不得以 HTTP 200 代替版本证明。
-6. Hosted smoke：复用现有 scripts/run-ai-staging-hosted-smoke.mjs 的 Node HTTP API 普通 1 真人+3 真 Bot 测试；不启浏览器，不用强制测试夹具或手动 scheduler。保留武将选择、真实 Bot/真人操作、稳定交接及私有投影断言；不降低成功阈值、不把 deadline 失败说成通过。现有 180s 外层 smoke cap 和内部更严格 deadline 不扩大；每 material 一次，已有有效同源证据不重复；不运行完整对局、容量、性能 benchmark。保留现行 post-activation ≤20min（活动验证≤14min，至少6min 安全收尾）及任务更严限制。
-7. Cleanup：在创建房间前初始化证据，记录确切房间及创建状态。仅当确已创建或有受控待确认的创建记录时进行正常 idle expiry/认证 readback；若确认未进入创建步骤，标记 NOT_STARTED/NOT_APPLICABLE，不额外制造 missing evidence failure；若创建状态不明，标记 UNKNOWN/BLOCKED，绝不当作未创建。已创建必须验证 finished 与零 active work/lease 等既有清理合同，失败则明确 BLOCKED；不扩大清理范围、不直接删除游戏数据、禁止新的 hosted room 直到安全处理。保留主要失败原因，不被 cleanup 噪声覆盖。最终版本/流量仍一致，上传脱敏 JSON/必要日志，不含 token、私有手牌/身份、不上传私有 context。
-8. 输出各 stage 独立结果：VALIDATION、CONFIG、MIGRATION（NOOP/APPLIED/BLOCKED）、DEPLOY、HOSTED_SMOKE、CLEANUP、FINAL_VERSION；记录 source SHA、Main baseline、template SHA、Actions run/job、version ID、迁移摘要、首次失败点、恢复边界。整体只有必需阶段满足才 GREEN。发布成功但 smoke 失败不能说 CI 通过；旧失败证据保留。单次失败不自动做性能修复/改游戏规则/回滚。
+6. Post-deploy：仅执行无游戏写入的 HTTP GET /api/health、首页、build marker、Wrangler deployment/version/100% traffic 读回；最终版本必须与本次部署一致。上传脱敏 JSON 和必要日志，不含私有状态或凭证。不运行 Hosted Game Smoke、测试房间初始化/创建/关闭/清理、对应验收 gate。取消本次 CI 对 hosted game 的强制依赖，不将其降级为 continue-on-error 或后台运行。旧流程的证据与脚本保留，历史遗留安全处置另行授权。
+7. 输出独立结果：VALIDATION、CONFIG、MIGRATION（NOOP/APPLIED/BLOCKED）、DEPLOY、HEALTH、FINAL_VERSION；记录 source SHA、Main baseline、template SHA、Actions run/job、version ID、迁移摘要及首次失败点。明确 HOSTED_GAME_TEST=NOT_RUN_BY_POLICY（不是 PASS），不再要求 CLEANUP 本次证据。部署/健康成功不等于真实游戏功能已线上验证；不改旧失败结果，不自动做性能修复、游戏规则修改或回滚。
 
 ## 5. 实施分工和验收（待 GPP 释放）
 
@@ -56,9 +56,9 @@
 **STG-CI-01B — 两个 Managers：** 在 D99/VISUAL-01 现有任务安全边界记录真实状态；由各自 Agent 只修改本分支 caller/旧 Staging wiring 与 branch-specific workflow tests。Manager 自行重定义自己的 Design/Agent Workflow/Guide，引用本契约和固定 template SHA；Agent Handover 归自己维护，保留未闭环问题、原修复额度和真实证据，不因 CI 政策更改清零。切换前双向确认无竞争部署。GPP 审核一份公共实现；不让两 Agent 独立重写同样脚本。
 
 **STG-CI-01C — GPP 独立验收：** 
-- 矩阵覆盖 AI/UX3 push、PR、Main push/PR、fork/review、docs-only、过期 SHA、错误目标、无审批 migration、未启动/创建失败/已创建 cleanup、上一 smoke 未闭合、竞争部署。证明 Staging 只运行同一 template/no browser；Main PR/push 原 job/命令/依赖/触发器保持原样；模板本身不自触发；无双 deploy。检查 API runner 不间接启动 Playwright 浏览器。
-- exact source 的两个分支实际 CI 验证成功；先无远程写的 check-only 验证模板与调用，再在现有授权/预约下按顺序分别交付实际 Staging candidate（不得仅为了验证模板重复创建房间或覆盖未经清理的失败版本）。同一模板 SHA、同一 jobs/guards、同一 migration/cleanup policy；允许领域代码和测试数量不同。真实 smoke/closure 失败分别定位 CI wiring vs product defect，不能用模板整改掩盖。保留失败则不宣布完整 cutover PASS。
+- 矩阵覆盖 AI/UX3 push、PR、Main push/PR、fork/review、docs-only、过期 SHA、错误目标、无审批 migration、历史遗留房间安全处置边界、竞争部署。证明 Staging 只运行同一 template、保留本地 Browser、任何路径均不创建/运行/清理真实线上测试游戏；Main PR/push 原 job/命令/依赖/触发器保持原样；模板本身不自触发；无双 deploy。检查本地 API/Browser runner 不指向远程 Cloudflare URL，不间接执行 hosted game。
+- exact source 的两个分支实际 CI 验证成功；先无远程写的 check-only 验证模板与调用，再在现有授权/预约下按顺序分别交付实际 Staging candidate（不得仅为了验证模板重复创建房间或覆盖未经清理的失败版本）。同一模板 SHA、同一 jobs/guards、同一 migration/health/version policy；允许领域代码和测试数量不同。确认两分支无 hosted game/cleanup 步骤、无间接真实游戏调用；历史失败独立记录，不因切换新 CI 伪造功能 PASS。
 - 对 main 当前工作流路径和 blob 做只读前后比对；确认无 Main material push、无 Main release rerun、无 Production 操作。后续 accepted-scope PR 做相同防护。Main 的 Browser 继续由原 CI 执行。
 - 任何真实 Cloudflare 权限/资源、生产变更、性能/完整对局工作均不属于本任务。权限不足、未闭合房间、不可避免 Main CI 变更、需要额外文件/新依赖时暂停并提交具体 blocker。
 
-**完成定义：** 两分支 Staging 共用唯一审核过的 immutable workflow/guards，实际没有自动浏览器模拟，部署和清理安全合同一致，Main 原 CI/CD 不变。Manager 更新自身工作流程并以相同状态字段报告。当前文件仅定义标准，未声称新流水线已经上线。
+**完成定义：** 两分支 Staging 共用唯一审核过的 immutable workflow/guards，保留相同本地 Browser Smoke，实际不执行任何线上真实游戏及配套清理，部署和只读健康验证合同一致，Main 原 CI/CD 不变。Manager 更新自身工作流程并以相同状态字段报告。当前文件仅定义标准，未声称新流水线已经上线。
