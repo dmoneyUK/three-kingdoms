@@ -4,7 +4,8 @@ import {
   createBotActionPrincipal,
   createBotExecutionContext,
 } from "./bot-principal";
-import { emitBotDiagnostic, emitTargetCardIssueDiagnostic, isBotWorkStatus, type BotErrorCode, type BotSchedulerDiagnosticContext, type BotWorkStatus } from "./bot-diagnostics";
+import { emitBotDiagnostic, emitBotProgressIssueDiagnostic, emitTargetCardIssueDiagnostic, isBotWorkStatus,
+  type BotErrorCode, type BotProgressIssueFacts, type BotSchedulerDiagnosticContext, type BotWorkStatus } from "./bot-diagnostics";
 import {
   isBotActionOutcome,
   type BotActionOutcome,
@@ -28,6 +29,8 @@ import {
   type BotProgressErrorCode,
   type BotProgressStage,
   type BotRoomIdentity,
+  type BotActionIssueProbe,
+  type BotHarvestIssueProbe,
   type BotTargetCardIssueProbe,
 } from "./bot-progress";
 
@@ -169,6 +172,15 @@ async function runBotStepInternal(_db: Pick<D1Database, "prepare">, input: BotSt
     actionResponse = await postRoom(actionRequest, principal);
   } finally {
     if (compactResult) endBotCompactProjection(code, context!.projectionToken);
+  }
+  if (compactResult) {
+    const outcome = context!.outcome;
+    await emitBotProgressIssueDiagnostic(input.diagnostics,
+      botProgressIssueFacts({ roomId: room.roomId, roomCode: code }, room, decisionId, input.diagnostics?.ticketId), {
+        stage: "canonical_response", dispatchHttpStatus: actionResponse.status,
+        dispatchOutcome: isBotActionOutcome(outcome) ? outcome.kind : "unknown",
+        ...(outcome && "errorCode" in outcome ? { blockedReason: outcome.errorCode } : {}),
+      });
   }
   if (compactResult) {
     // The live scheduler consumes the private typed value.  A Response is
@@ -767,8 +779,32 @@ function targetCardIssueFacts(identity: BotRoomIdentity, snapshot: RuntimeSnapsh
     : null;
 }
 
-function targetCardIssueActionKey(identity: BotRoomIdentity, snapshot: RuntimeSnapshot, actorId: string, revision: string) {
-  const issueProbe = snapshot?.targetCardIssue as BotTargetCardIssueProbe | undefined;
+function botActionIssueProbe(snapshot: RuntimeSnapshot): BotActionIssueProbe | undefined {
+  return snapshot?.targetCardIssue as BotTargetCardIssueProbe | undefined
+    ?? snapshot?.harvestIssue as BotHarvestIssueProbe | undefined;
+}
+
+function botProgressIssueFacts(identity: BotRoomIdentity, snapshot: RuntimeSnapshot, decisionId?: string, ticketId?: string): BotProgressIssueFacts {
+  const harvest = snapshot?.harvestIssue as BotHarvestIssueProbe | undefined;
+  return {
+    roomId: identity.roomId,
+    actionRevision: snapshot?.actionRevision,
+    decisionId,
+    ticketId,
+    effect: harvest ? "bumper_harvest" : "bot_progress",
+    ...(snapshot?.actorSeat === null || snapshot?.actorSeat === undefined ? {} : { actorSeat: snapshot.actorSeat }),
+    ...(harvest ? {
+      sourceSeat: harvest.sourceSeat,
+      participantIndex: harvest.participantIndex,
+      participantCount: harvest.participantCount,
+      availableCount: harvest.availableCount,
+      ...(harvest.interactionId ? { interactionId: harvest.interactionId } : {}),
+    } : {}),
+  };
+}
+
+function botActionIssueKey(identity: BotRoomIdentity, snapshot: RuntimeSnapshot, actorId: string, revision: string) {
+  const issueProbe = botActionIssueProbe(snapshot);
   return { roomId: identity.roomId, actorId, revision, ...(issueProbe ? { issueProbe } : {}) };
 }
 
@@ -895,13 +931,20 @@ async function reconcileRuntimeNext(
   if (!work) {
     const decisionId = crypto.randomUUID();
     const availableAt = now + (fastTestPacing ? 0 : sampleBotDelayMs(snapshot.pacingKind, random));
-    await db.prepare(`INSERT OR IGNORE INTO bot_work
+    const inserted = await db.prepare(`INSERT OR IGNORE INTO bot_work
       (decision_id, room_id, bot_id, action_revision, status, attempts, available_at, budget_reserved, created_at, updated_at)
       SELECT ?, ?, ?, ?, 'pending', 0, ?, 0, ?, ?
       WHERE EXISTS (SELECT 1 FROM rooms WHERE id = ? AND code = ? AND status IN ('heroes','playing'))
         AND EXISTS (SELECT 1 FROM players WHERE room_id = ? AND id = ? AND controller_type = 'bot' AND is_test_player = 0)`)
       .bind(decisionId, identity.roomId, actorId, snapshot.actionRevision, availableAt, now, now,
         identity.roomId, identity.roomCode, identity.roomId, actorId).run();
+    if ((inserted.meta.changes ?? 0) > 0) await emitBotProgressIssueDiagnostic(diagnostics,
+      botProgressIssueFacts(identity, snapshot, decisionId, diagnostics?.ticketId), {
+        stage: "work_created", result: "scheduled", obligation: "bot_action", workStatus: "pending",
+        attempt: 0, generation: diagnostics?.generation, dueAt: availableAt,
+        availableDelayMs: Math.max(0, availableAt - now), candidateCount: snapshot.harvestIssue?.availableCount,
+        ...(snapshot.actorSeat === null ? {} : { nextActorSeat: snapshot.actorSeat }),
+      });
     work = await db.prepare(`SELECT * FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
       .bind(identity.roomId, actorId, snapshot.actionRevision).first<RuntimeWork>();
   }
@@ -917,7 +960,14 @@ async function reconcileRuntimeNext(
       stage: "work_claimed", result: "scheduled", workStatus: "claimed", attempt: work.attempts,
       availableDelayMs: Math.max(0, work.available_at - now), leaseValid: (work.lease_until ?? 0) > now,
     });
-    return { kind: "committed_or_stale", next: { kind: "bot", actionKey: targetCardIssueActionKey(identity, snapshot, actorId, snapshot.actionRevision), decisionId: work.decision_id, dueAt } };
+    await emitBotProgressIssueDiagnostic(diagnostics, botProgressIssueFacts(identity, snapshot, work.decision_id, diagnostics?.ticketId), {
+      stage: "work_claimed", result: "scheduled", obligation: "bot_action", workStatus: "claimed",
+      attempt: work.attempts, generation: diagnostics?.generation, dueAt,
+      availableDelayMs: Math.max(0, work.available_at - now), leaseValid: (work.lease_until ?? 0) > now,
+      candidateCount: snapshot.harvestIssue?.availableCount,
+      ...(snapshot.actorSeat === null ? {} : { nextActorSeat: snapshot.actorSeat }),
+    });
+    return { kind: "committed_or_stale", next: { kind: "bot", actionKey: botActionIssueKey(identity, snapshot, actorId, snapshot.actionRevision), decisionId: work.decision_id, dueAt } };
   }
   if (work.status !== "pending") return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
   emitBotDiagnostic(diagnostics, { event: "bot_runtime_timing", roomCode: identity.roomCode,
@@ -933,7 +983,13 @@ async function reconcileRuntimeNext(
     stage: "work_scheduled", result: "scheduled", workStatus: "pending", attempt: work.attempts,
     availableDelayMs: Math.max(0, work.available_at - now), leaseValid: false,
   });
-  return { kind: "committed_or_stale", next: { kind: "bot", actionKey: targetCardIssueActionKey(identity, snapshot, actorId, snapshot.actionRevision), decisionId: work.decision_id, dueAt: work.available_at } };
+  await emitBotProgressIssueDiagnostic(diagnostics, botProgressIssueFacts(identity, snapshot, work.decision_id, diagnostics?.ticketId), {
+    stage: "successor_scheduled", result: "scheduled", obligation: "bot_action", workStatus: "pending",
+    attempt: work.attempts, generation: diagnostics?.generation, dueAt: work.available_at,
+    availableDelayMs: Math.max(0, work.available_at - now), candidateCount: snapshot.harvestIssue?.availableCount,
+    ...(snapshot.actorSeat === null ? {} : { nextActorSeat: snapshot.actorSeat }),
+  });
+  return { kind: "committed_or_stale", next: { kind: "bot", actionKey: botActionIssueKey(identity, snapshot, actorId, snapshot.actionRevision), decisionId: work.decision_id, dueAt: work.available_at } };
 }
 
 type ExecuteBotProgressOptions = { clock?: () => number; random?: () => number; dispatch?: typeof runBotStepOutcome; fastTestPacing?: boolean;
@@ -958,7 +1014,31 @@ export async function executeBotProgressOne(
   }
   const trackedDb = botMutationGuardedDatabase(db as D1Database) as Pick<D1Database, "prepare" | "batch">;
   try {
-    return await withBotD1AccessStats(stats, () => executeBotProgressOneImpl(trackedDb, identity, runToken, recovery, options));
+    const completion = await withBotD1AccessStats(stats, () => executeBotProgressOneImpl(trackedDb, identity, runToken, recovery, options));
+    if (completion.kind === "failed" || completion.kind === "idle") {
+      try {
+        const handlers = await loadRoomRouteHandlers();
+        const snapshot = await handlers.botControllerSnapshot(identity.roomCode, false, undefined, identity.roomId);
+        if (completion.kind === "failed") await emitBotProgressIssueDiagnostic(options.diagnostics,
+          snapshot ? botProgressIssueFacts(identity, snapshot, completion.decisionId, options.diagnostics?.ticketId)
+            : { roomId: identity.roomId, decisionId: completion.decisionId, ticketId: options.diagnostics?.ticketId, effect: "bot_progress" }, {
+            stage: "terminal_failure", result: "failed", obligation: !snapshot ? "none"
+              : snapshot.obligation.kind === "immediate_checkpoint" ? "timer" : snapshot.obligation.kind,
+            blockedReason: completion.code, errorCode: completion.code,
+            runtimeState: "failed", workStatus: completion.decisionId ? "failed" : undefined,
+            generation: options.diagnostics?.generation,
+            ...(snapshot?.actorSeat === null || snapshot?.actorSeat === undefined ? {} : { nextActorSeat: snapshot.actorSeat }),
+          });
+        else if (snapshot?.obligation.kind === "bot_action") await emitBotProgressIssueDiagnostic(options.diagnostics,
+          botProgressIssueFacts(identity, snapshot, undefined, options.diagnostics?.ticketId), {
+            stage: "idle_mismatch", result: "failed", obligation: "bot_action", runtimeState: "failed",
+            blockedReason: "invalid_completion", errorCode: "invalid_completion",
+            generation: options.diagnostics?.generation,
+            ...(snapshot.actorSeat === null ? {} : { nextActorSeat: snapshot.actorSeat }),
+          });
+      } catch { /* Diagnosis is best-effort and cannot change Queue acknowledgement. */ }
+    }
+    return completion;
   } finally {
     if (options.diagnostics) options.diagnostics.d1Access = undefined;
   }
@@ -1080,6 +1160,7 @@ async function executeBotProgressOneImpl(
   }
 
   let work: RuntimeWork | null = null;
+  let workCreated = false;
   let workLeaseToken: string | null = null;
   let updateClaimedWork: ((status: BotWorkStatus, errorCode: BotErrorCode | null, availableAt?: number, attempts?: number) => Promise<boolean>) | null = null;
   try {
@@ -1102,8 +1183,16 @@ async function executeBotProgressOneImpl(
         .bind(proposedDecisionId, identity.roomId, actorId, snapshot.actionRevision, availableAt, insertNow, insertNow,
           identity.roomId, identity.roomCode, identity.roomId, actorId, actorSeat,
           identity.roomId, roomLeaseToken, insertNow).run();
+      workCreated = (inserted.meta.changes ?? 0) > 0;
       work = await db.prepare(`SELECT * FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
         .bind(identity.roomId, actorId, snapshot.actionRevision).first<RuntimeWork>();
+      if (workCreated && work) await emitBotProgressIssueDiagnostic(options.diagnostics,
+        botProgressIssueFacts(identity, snapshot, work.decision_id, options.diagnostics?.ticketId), {
+          stage: "work_created", result: "scheduled", obligation: "bot_action", workStatus: "pending",
+          attempt: 0, generation: options.diagnostics?.generation, dueAt: work.available_at,
+          availableDelayMs: Math.max(0, work.available_at - insertNow), candidateCount: snapshot.harvestIssue?.availableCount,
+          ...(snapshot.actorSeat === null ? {} : { nextActorSeat: snapshot.actorSeat }),
+        });
       if ((inserted.meta.changes ?? 0) > 0) emitBotDiagnostic(options.diagnostics, {
         event: "bot_runtime_timing", roomCode: identity.roomCode, decisionId: proposedDecisionId,
         stage: "work_schedule", elapsedMs: Math.max(0, clock() - scheduleStartedAt), atMs: clock(),
@@ -1228,6 +1317,14 @@ async function executeBotProgressOneImpl(
     work = { ...work, attempts: work.attempts + 1, status: "claimed", budget_reserved: 1,
       lease_token: ownedWorkLeaseToken, lease_until: workLeaseUntil };
     const targetCardFacts = targetCardIssueFacts(identity, snapshot);
+    const progressFacts = botProgressIssueFacts(identity, snapshot, work.decision_id, options.diagnostics?.ticketId);
+    await emitBotProgressIssueDiagnostic(options.diagnostics, progressFacts, {
+      stage: "work_claimed", result: "scheduled", obligation: "bot_action", workStatus: "claimed",
+      attempt: work.attempts, generation: options.diagnostics?.generation, dueAt: work.lease_until ?? undefined,
+      availableDelayMs: Math.max(0, work.available_at - claimAt), leaseValid: work.lease_until > claimAt,
+      candidateCount: snapshot.harvestIssue?.availableCount,
+      ...(snapshot.actorSeat === null ? {} : { nextActorSeat: snapshot.actorSeat }),
+    });
     if (targetCardFacts) await emitTargetCardIssueDiagnostic(options.diagnostics, targetCardFacts, {
       stage: "work_claimed", result: "scheduled", workStatus: "claimed", attempt: work.attempts,
       generation: options.diagnostics?.generation, availableDelayMs: Math.max(0, work.available_at - claimAt), leaseValid: work.lease_until > claimAt,
@@ -1258,6 +1355,20 @@ async function executeBotProgressOneImpl(
         leaseValid: false,
         ...(errorCode ? { errorCode } : {}),
       });
+      if (changed) await emitBotProgressIssueDiagnostic(options.diagnostics, progressFacts, {
+        stage: status === "consumed" ? "work_consumed"
+          : status === "stale" ? "cas_rejected"
+            : status === "failed" || status === "unsupported" ? "terminal_failure" : "dispatch_completed",
+        result: status === "consumed" ? "consumed"
+          : status === "pending" ? "retry"
+            : status === "stale" ? "stale"
+              : status === "failed" || status === "unsupported" ? "failed" : "rejected",
+        workStatus: status, attempt: work?.attempts ?? attempts ?? 0, generation: options.diagnostics?.generation,
+        dueAt: status === "pending" ? nextAvailableAt : undefined,
+        availableDelayMs: status === "pending" ? Math.max(0, nextAvailableAt - updateAt) : 0,
+        leaseValid: false, ...(errorCode ? { errorCode, blockedReason: errorCode } : {}),
+        ...(snapshot.harvestIssue ? { candidateCount: snapshot.harvestIssue.availableCount } : {}),
+      });
       return changed;
     };
     updateClaimedWork = updateWork;
@@ -1268,6 +1379,12 @@ async function executeBotProgressOneImpl(
       decisionId: work.decision_id, stage: "dispatch_start", elapsedMs: 0, atMs: dispatchStartedAt,
       ticketId: options.diagnostics?.ticketId, generation: options.diagnostics?.generation,
       actorSeat, heroSelection: snapshot.status === "heroes" && !snapshot.heroFinalizationRequired });
+    await emitBotProgressIssueDiagnostic(options.diagnostics, progressFacts, {
+      stage: "dispatch_started", result: "received", obligation: "bot_action", workStatus: "claimed",
+      attempt: work.attempts, generation: options.diagnostics?.generation, dueAt: work.lease_until ?? undefined,
+      leaseValid: work.lease_until > dispatchStartedAt, candidateCount: snapshot.harvestIssue?.availableCount,
+      ...(snapshot.actorSeat === null ? {} : { nextActorSeat: snapshot.actorSeat }),
+    });
     if (targetCardFacts) await emitTargetCardIssueDiagnostic(options.diagnostics, targetCardFacts, {
       stage: "dispatch_started", phase: "response", workStatus: "claimed", attempt: work.attempts,
       generation: options.diagnostics?.generation, leaseValid: work.lease_until > dispatchStartedAt,
@@ -1292,6 +1409,15 @@ async function executeBotProgressOneImpl(
       decisionId: work.decision_id, stage: "dispatch_end", elapsedMs: dispatchEndedAt - dispatchStartedAt,
       atMs: dispatchEndedAt, ticketId: options.diagnostics?.ticketId, generation: options.diagnostics?.generation,
       actorSeat, heroSelection: snapshot.status === "heroes" && !snapshot.heroFinalizationRequired });
+    await emitBotProgressIssueDiagnostic(options.diagnostics, progressFacts, {
+      stage: "dispatch_completed", result: !isBotActionOutcome(actionOutcome) || actionOutcome.kind === "failed" ? "failed"
+        : actionOutcome.kind === "committed" ? "committed" : actionOutcome.kind === "stale" ? "stale" : "rejected",
+      obligation: "bot_action", workStatus: "claimed", attempt: work.attempts,
+      generation: options.diagnostics?.generation, availableDelayMs: Math.max(0, dispatchEndedAt - dispatchStartedAt),
+      leaseValid: work.lease_until > dispatchEndedAt, candidateCount: snapshot.harvestIssue?.availableCount,
+      dispatchOutcome: isBotActionOutcome(actionOutcome) ? actionOutcome.kind : "unknown",
+      ...(isBotActionOutcome(actionOutcome) && "errorCode" in actionOutcome ? { blockedReason: actionOutcome.errorCode } : {}),
+    });
     if (targetCardFacts) {
       const outcomeKind = isBotActionOutcome(actionOutcome) ? actionOutcome.kind : "failed";
       await emitTargetCardIssueDiagnostic(options.diagnostics, targetCardFacts, {
@@ -1333,6 +1459,11 @@ async function executeBotProgressOneImpl(
         decisionId: work.decision_id, stage: "work_consumed", elapsedMs: Math.max(0, clock() - consumedStartedAt),
         atMs: clock(), ticketId: options.diagnostics?.ticketId, generation: options.diagnostics?.generation,
         actorSeat, heroSelection: options.diagnostics?.heroSelection });
+      await emitBotProgressIssueDiagnostic(options.diagnostics, progressFacts, {
+        stage: "cas_committed", result: "committed", casOutcome: "committed", dispatchOutcome: "committed",
+        workStatus: "consumed", attempt: work.attempts, generation: options.diagnostics?.generation,
+        leaseValid: false, candidateCount: snapshot.harvestIssue?.availableCount,
+      });
       const next = await reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics, work.decision_id);
       if (targetCardFacts) {
         const nextObligation = next.kind === "committed_or_stale"

@@ -1,5 +1,7 @@
 import {
   isBotProgressTicket,
+  type BotActionIssueProbe,
+  type BotHarvestIssueProbe,
   type BotActionKey,
   type BotProgressCompletion,
   type BotProgressErrorCode,
@@ -26,7 +28,7 @@ import {
   type BotTestLifecycleProbe,
   type BotTestLifecycleStopResult,
 } from "./bot-test-lifecycle";
-import { emitBotDiagnostic, emitTargetCardIssueDiagnostic, sanitizePersistedTargetCardIssueDiagnostic,
+import { emitBotDiagnostic, emitBotProgressIssueDiagnostic, emitTargetCardIssueDiagnostic, opaqueReference, sanitizePersistedBotIssueDiagnostic,
   type BotRuntimeTimingStage, type BotSchedulerDiagnosticContext } from "./bot-diagnostics";
 
 type StorageLike = {
@@ -147,7 +149,7 @@ function parseNext(value: unknown): BotProgressNext | null {
       || typeof key.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(key.actorId)
       || typeof key.revision !== "string" || !key.revision.trim() || key.revision.length > 512
       || !validMutationId(next.decisionId) || !validDue(next.dueAt)) return null;
-    const issueProbe = parseTargetCardIssueProbe(key.issueProbe);
+    const issueProbe = parseBotActionIssueProbe(key.issueProbe);
     if (key.issueProbe !== undefined && !issueProbe) return null;
     return { kind: "bot", actionKey: { roomId: key.roomId, actorId: key.actorId, revision: key.revision,
       ...(issueProbe ? { issueProbe } : {}) }, decisionId: next.decisionId, dueAt: next.dueAt };
@@ -159,10 +161,25 @@ function parseNext(value: unknown): BotProgressNext | null {
   return null;
 }
 
-function parseTargetCardIssueProbe(value: unknown) {
+function parseBotActionIssueProbe(value: unknown): BotActionIssueProbe | null | undefined {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const probe = value as Record<string, unknown>;
+  if (probe.effect === "bumper_harvest") {
+    if (!["actorSeat", "sourceSeat"].every((key) => Number.isInteger(probe[key]) && (probe[key] as number) >= 0 && (probe[key] as number) <= 3)
+      || !Number.isInteger(probe.participantIndex) || (probe.participantIndex as number) < 1 || (probe.participantIndex as number) > 4
+      || !Number.isInteger(probe.participantCount) || (probe.participantCount as number) < 1 || (probe.participantCount as number) > 4
+      || !Number.isInteger(probe.availableCount) || (probe.availableCount as number) < 0 || (probe.availableCount as number) > 4
+      || probe.interactionId !== undefined && (typeof probe.interactionId !== "string" || probe.interactionId.length > 128)
+      || probe.choiceDeadlineAt !== undefined && !validDue(probe.choiceDeadlineAt)
+      || probe.completeAt !== undefined && !validDue(probe.completeAt)) return null;
+    return { effect: "bumper_harvest", actorSeat: probe.actorSeat as number, sourceSeat: probe.sourceSeat as number,
+      participantIndex: probe.participantIndex as number, participantCount: probe.participantCount as number,
+      availableCount: probe.availableCount as number,
+      ...(typeof probe.interactionId === "string" ? { interactionId: probe.interactionId } : {}),
+      ...(typeof probe.choiceDeadlineAt === "number" ? { choiceDeadlineAt: probe.choiceDeadlineAt } : {}),
+      ...(typeof probe.completeAt === "number" ? { completeAt: probe.completeAt } : {}) } satisfies BotHarvestIssueProbe;
+  }
   const counts = probe.candidateCounts;
   if (!(probe.effect === "burning_bridges" || probe.effect === "steal")
     || !Number.isInteger(probe.actorSeat) || (probe.actorSeat as number) < 0 || (probe.actorSeat as number) > 3
@@ -278,6 +295,24 @@ export class BotProgressAlarm {
       wakeSource: "queue" };
   }
 
+  private progressIssueFacts(state: StoredBotProgress) {
+    const probe = state.actionKey?.issueProbe;
+    const harvest = probe?.effect === "bumper_harvest" ? probe : null;
+    return {
+      roomId: state.roomId,
+      actionRevision: state.actionKey?.revision,
+      decisionId: state.actionKey?.decisionId,
+      ticketId: state.ticketId ?? undefined,
+      effect: harvest ? "bumper_harvest" as const : "bot_progress" as const,
+      ...(harvest ? {
+        actorSeat: harvest.actorSeat, sourceSeat: harvest.sourceSeat,
+        participantIndex: harvest.participantIndex, participantCount: harvest.participantCount,
+        availableCount: harvest.availableCount,
+        ...(harvest.interactionId ? { interactionId: harvest.interactionId } : {}),
+      } : {}),
+    };
+  }
+
   private async emitRuntimeTiming(context: BotSchedulerDiagnosticContext, state: StoredBotProgress,
     stage: BotRuntimeTimingStage, elapsedMs: number, attempt?: number, atMs = this.now()) {
     const decisionId = state.actionKey?.decisionId ?? state.ticketId;
@@ -299,18 +334,43 @@ export class BotProgressAlarm {
       { roomId: state.roomId, roomCode: state.roomCode }, record,
       stage === "alarm_entry" || stage === "alarm_retry_entry" || stage === "claim",
     );
-    if (issueProbe && issueStage) await emitTargetCardIssueDiagnostic(context, {
-      roomId: state.roomId,
-      actionRevision: state.actionKey!.revision,
-      ...issueProbe,
-    }, {
+    if (!issueStage) return;
+    const commonEvent = {
       stage: issueStage,
-      phase: "response",
-      result: stage === "queue_send_end" ? "scheduled" : stage === "queue_send_failed" ? "retry" : undefined,
+      result: stage === "queue_send_end" ? "scheduled" as const : stage === "queue_send_failed" ? "retry" as const : undefined,
       generation: state.generation,
       attempt: attempt ?? Math.max(1, state.transportAttempts),
-      availableDelayMs: Math.max(0, (state.actionKey.dueAt ?? atMs) - atMs),
-      ...(stage === "queue_send_failed" ? { errorCode: "queue_send_failed" } : {}),
+      availableDelayMs: Math.max(0, ((state.actionKey?.dueAt ?? state.dueAt) ?? atMs) - atMs),
+      runtimeState: state.state,
+      dueAt: state.actionKey?.dueAt ?? state.dueAt ?? undefined,
+      alarmAt: await this.state.storage.getAlarm(),
+      watchdogAt: state.watchdogAt ?? undefined,
+      ...(stage === "queue_send_failed" ? { errorCode: "queue_send_failed" as const } : {}),
+    };
+    if (issueProbe && issueProbe.effect !== "bumper_harvest") {
+      await emitTargetCardIssueDiagnostic(context, {
+        roomId: state.roomId,
+        actionRevision: state.actionKey?.revision ?? "",
+        ...issueProbe,
+      }, {
+        stage: issueStage,
+        phase: "response",
+        result: commonEvent.result,
+        generation: state.generation,
+        attempt: commonEvent.attempt,
+        availableDelayMs: commonEvent.availableDelayMs,
+      });
+      return;
+    }
+    const harvestProbe = issueProbe?.effect === "bumper_harvest" ? issueProbe : null;
+    await emitBotProgressIssueDiagnostic(context, this.progressIssueFacts(state), {
+      ...commonEvent,
+      ...(harvestProbe ? {
+        deadlineState: harvestProbe.completeAt ? "settlement" as const : harvestProbe.choiceDeadlineAt ? "choice" as const : "none" as const,
+        ...(harvestProbe.choiceDeadlineAt ? { choiceDeadlineAt: harvestProbe.choiceDeadlineAt } : {}),
+        ...(harvestProbe.completeAt ? { completeAt: harvestProbe.completeAt } : {}),
+        candidateCount: harvestProbe.availableCount,
+      } : {}),
     });
   }
 
@@ -325,17 +385,19 @@ export class BotProgressAlarm {
   private async appendIssueDiagnostic(identity: BotRoomIdentity, value: Record<string, unknown>, alreadySerialized = false) {
     const append = async () => {
       await this.load(identity);
-      const record = sanitizePersistedTargetCardIssueDiagnostic(value);
+      const record = sanitizePersistedBotIssueDiagnostic(value);
       if (!record) throw new Error("bot_issue_diagnostic_invalid_record");
       const previous = await this.state.storage.get<StoredIssueDiagnostics>(ISSUE_DIAGNOSTICS_STORAGE_KEY);
       const cutoff = this.now() - ISSUE_DIAGNOSTICS_RETENTION_MS;
       const existing = previous?.version === 1 && Array.isArray(previous.records) ? previous.records : [];
       let droppedRecords = Number.isSafeInteger(previous?.droppedRecords) ? previous!.droppedRecords : 0;
       const retained = existing.flatMap((item) => {
-        const safeRecord = item && sanitizePersistedTargetCardIssueDiagnostic(item.record);
+        const safeRecord = item && sanitizePersistedBotIssueDiagnostic(item.record);
         return safeRecord && Number.isSafeInteger(item.sequence) && Date.parse(String(safeRecord.eventTimeUtc)) >= cutoff
           ? [{ sequence: item.sequence, record: safeRecord }] : [];
       }).slice(-ISSUE_DIAGNOSTICS_MAX_RECORDS);
+      const eventKey = record.schemaVersion === 2 ? record.eventKey : undefined;
+      if (eventKey && retained.some((item) => item.record.schemaVersion === 2 && item.record.eventKey === eventKey)) return;
       droppedRecords = Math.min(1_000_000_000, droppedRecords + existing.length - retained.length);
       const nextSequence = Number.isSafeInteger(previous?.nextSequence) && previous!.nextSequence > 0 ? previous!.nextSequence : 1;
       retained.push({ sequence: nextSequence, record });
@@ -354,34 +416,54 @@ export class BotProgressAlarm {
 
   private async readIssueDiagnostics(identity: BotRoomIdentity) {
     return await this.serialized(async () => {
-      await this.load(identity);
-      const previous = await this.state.storage.get<StoredIssueDiagnostics>(ISSUE_DIAGNOSTICS_STORAGE_KEY);
+      const [recordsResult, runtimeResult, alarmResult] = await Promise.allSettled([
+        this.state.storage.get<StoredIssueDiagnostics>(ISSUE_DIAGNOSTICS_STORAGE_KEY),
+        this.state.storage.get<StoredBotProgress>(STORAGE_KEY),
+        this.state.storage.getAlarm(),
+      ]);
+      const previous = recordsResult.status === "fulfilled" ? recordsResult.value : undefined;
       const cutoff = this.now() - ISSUE_DIAGNOSTICS_RETENTION_MS;
       const existing = previous?.version === 1 && Array.isArray(previous.records) ? previous.records : [];
       let droppedRecords = Number.isSafeInteger(previous?.droppedRecords) ? previous!.droppedRecords : 0;
       const retained = existing.flatMap((item) => {
-        const record = item && sanitizePersistedTargetCardIssueDiagnostic(item.record);
+        const record = item && sanitizePersistedBotIssueDiagnostic(item.record);
         return record && Number.isSafeInteger(item.sequence) && Date.parse(String(record.eventTimeUtc)) >= cutoff
           ? [{ sequence: item.sequence, record }] : [];
       }).slice(-ISSUE_DIAGNOSTICS_MAX_RECORDS);
       droppedRecords = Math.min(1_000_000_000, droppedRecords + existing.length - retained.length);
-      const nextSequence = Number.isSafeInteger(previous?.nextSequence) && previous!.nextSequence > 0 ? previous!.nextSequence : 1;
-      const changed = previous?.version !== 1 || existing.length !== retained.length
-        || previous.droppedRecords !== droppedRecords
-        || existing.some((item, index) => item.sequence !== retained[index]?.sequence
-          || JSON.stringify(item.record) !== JSON.stringify(retained[index]?.record));
-      if (changed) await this.state.storage.put<StoredIssueDiagnostics>(ISSUE_DIAGNOSTICS_STORAGE_KEY, {
-        version: 1, nextSequence, droppedRecords, records: retained,
-      });
+      const stored = runtimeResult.status === "fulfilled" ? runtimeResult.value : undefined;
+      if (stored && (stored.roomId !== identity.roomId || stored.roomCode !== identity.roomCode)) {
+        throw new Error("bot_issue_diagnostic_room_identity_mismatch");
+      }
+      const knownError = stored?.lastError && validStage(stored.lastError.stage)
+        && validErrorCode(stored.lastError.code) ? { stage: stored.lastError.stage, code: stored.lastError.code } : null;
       return {
-        schemaVersion: 1 as const,
+        schemaVersion: 2 as const,
         captureEnabled: this.env.BOT_ISSUE_DIAGNOSTICS_ENABLED === "true",
         generatedAt: new Date(this.now()).toISOString(),
         retentionDays: 7,
         maxRecords: ISSUE_DIAGNOSTICS_MAX_RECORDS,
         recordCount: retained.length,
         droppedRecords,
+        recordsReadStatus: recordsResult.status === "fulfilled" ? "ok" as const : "error" as const,
         records: retained.sort((a, b) => a.sequence - b.sequence).map((item) => item.record),
+        runtimeSnapshot: {
+          readStatus: runtimeResult.status === "fulfilled" && alarmResult.status === "fulfilled" ? "ok" : "error",
+          ...(runtimeResult.status === "rejected" || alarmResult.status === "rejected" ? { errorCode: "storage_read_failed" } : {}),
+          exists: Boolean(stored),
+          state: stored?.state ?? "absent",
+          ...(stored ? {
+            generation: Number.isSafeInteger(stored.generation) ? Math.max(0, Math.min(1_000_000, stored.generation)) : 0,
+            dueAt: validDue(stored.dueAt) ? stored.dueAt : null,
+            watchdogAt: validDue(stored.watchdogAt) ? stored.watchdogAt : null,
+            lastError: knownError,
+            ticketRef: stored.ticketId ? await opaqueReference("wtk-ticket", `${identity.roomId}|${stored.ticketId}`) : null,
+            actionKeyPresent: Boolean(stored.actionKey),
+          } : {}),
+          alarmPresent: alarmResult.status === "fulfilled" && alarmResult.value !== null,
+          alarmAt: alarmResult.status === "fulfilled" && alarmResult.value !== null && Number.isSafeInteger(alarmResult.value)
+            ? alarmResult.value : null,
+        },
       };
     });
   }
@@ -1069,6 +1151,32 @@ export class BotProgressAlarm {
         return { status: current.state, durable: true };
       });
       const afterCompletion = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
+      if (afterCompletion) {
+        const nextObligation = result.kind === "committed_or_stale"
+          ? result.next.kind === "bot" ? "bot_action" : result.next.kind === "timer" ? "timer"
+            : result.next.reason === "human" ? "human_action" : "terminal"
+          : result.kind === "idle" ? result.reason === "human" ? "human_action" : "terminal"
+            : result.kind === "deferred" || result.kind === "retryable_error" ? "retry"
+              : result.kind === "failed" ? "invalid" : "none";
+        await emitBotProgressIssueDiagnostic(this.timingContext(), this.progressIssueFacts(afterCompletion), {
+          stage: afterCompletion.state === "failed" ? result.kind === "idle" ? "idle_mismatch" : "terminal_failure" : "successor_scheduled",
+          result: afterCompletion.state === "failed" ? "failed"
+            : afterCompletion.state === "idle" ? "idle" : afterCompletion.state === "retry_scheduled" ? "retry" : "scheduled",
+          obligation: nextObligation, runtimeState: afterCompletion.state,
+          generation: afterCompletion.generation, dueAt: afterCompletion.dueAt ?? undefined,
+          watchdogAt: afterCompletion.watchdogAt ?? undefined, alarmAt: await this.state.storage.getAlarm(),
+          attempt: afterCompletion.attempt, errorCode: afterCompletion.lastError?.code,
+          blockedReason: afterCompletion.lastError?.code,
+          ...(afterCompletion.actionKey?.issueProbe?.effect === "bumper_harvest"
+            ? { candidateCount: afterCompletion.actionKey.issueProbe.availableCount,
+              nextActorSeat: afterCompletion.actionKey.issueProbe.actorSeat,
+              deadlineState: afterCompletion.actionKey.issueProbe.completeAt ? "settlement" as const
+                : afterCompletion.actionKey.issueProbe.choiceDeadlineAt ? "choice" as const : "none" as const,
+              ...(afterCompletion.actionKey.issueProbe.choiceDeadlineAt ? { choiceDeadlineAt: afterCompletion.actionKey.issueProbe.choiceDeadlineAt } : {}),
+              ...(afterCompletion.actionKey.issueProbe.completeAt ? { completeAt: afterCompletion.actionKey.issueProbe.completeAt } : {}) }
+            : {}),
+        });
+      }
       if (afterCompletion && (normalizeBotTestLifecycle(afterCompletion.lifecycle).closure === "draining"
         || normalizeBotTestLifecycle(afterCompletion.lifecycle).smokeExpiresAt !== null && probe.room?.status === "finished")) {
         await this.requestLifecycleStop(identity);
@@ -1361,6 +1469,15 @@ export class BotProgressAlarm {
   }
 
   private async recoverRunning(observed: StoredBotProgress) {
+    const diagnostics = this.timingContext();
+    const alarmAt = await this.state.storage.getAlarm().catch(() => null);
+    const issueFacts = this.progressIssueFacts(observed);
+    await emitBotProgressIssueDiagnostic(diagnostics, issueFacts, {
+      stage: "recovery_started", result: "received", runtimeState: observed.state,
+      generation: observed.generation, dueAt: observed.dueAt ?? undefined,
+      watchdogAt: observed.watchdogAt ?? undefined, alarmAt,
+      attempt: observed.attempt,
+    });
     let room: RoomProbe | null;
     let lease: LeaseProbe | null;
     try {
@@ -1388,6 +1505,13 @@ export class BotProgressAlarm {
       // Preserve the running ticket until the actual D1 lease expiry. No hot
       // queue retry is used for ordinary lease contention.
       await this.deferRecovery(observed, activeLeaseUntil, null, false);
+      const current = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
+      await emitBotProgressIssueDiagnostic(diagnostics, issueFacts, {
+        stage: "recovery_completed", result: "retry", runtimeState: current?.state ?? "absent",
+        generation: current?.generation ?? observed.generation, dueAt: current?.dueAt ?? activeLeaseUntil,
+        watchdogAt: current?.watchdogAt ?? activeLeaseUntil, alarmAt: await this.state.storage.getAlarm(),
+        attempt: observed.attempt, leaseValid: true,
+      });
       return;
     }
     await this.serialized(async () => {
@@ -1419,6 +1543,12 @@ export class BotProgressAlarm {
       await this.persist(current);
     });
     const current = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
+    await emitBotProgressIssueDiagnostic(diagnostics, issueFacts, {
+      stage: "recovery_completed", result: "recovered", runtimeState: current?.state ?? "absent",
+      generation: current?.generation ?? observed.generation, dueAt: current?.dueAt ?? undefined,
+      watchdogAt: current?.watchdogAt ?? undefined, alarmAt: await this.state.storage.getAlarm(),
+      attempt: observed.attempt, leaseValid: false,
+    });
     if (current && normalizeBotTestLifecycle(current.lifecycle).closure === "draining") {
       await this.drainLifecycle(observed);
     }

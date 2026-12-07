@@ -976,6 +976,207 @@ test("D95 screenshot repro: Lord Bot automatically settles Burning Bridges targe
   assert.equal(handedToNextBot.pendingKind, null, JSON.stringify(handedToNextBot));
 });
 
+test("D98 real mixed game advances Harvest after concurrent human timer races", {
+  timeout: 60_000,
+}, async () => {
+  const sourceCard = card("BumperHarvest", "d98-source-harvest");
+  const safeDraws = [
+    card("Dodge", "d98-private-draw-1", "♠"), card("Peach", "d98-private-draw-2", "♣"),
+    card("Dodge", "d98-private-draw-3", "♦"), card("Peach", "d98-private-draw-4", "♥"),
+    card("Dodge", "d98-private-draw-5", "♣"), card("Peach", "d98-private-draw-6", "♠"),
+  ];
+  const revealed = [
+    card("Dodge", "d98-harvest-pool-1", "♠"), card("Peach", "d98-harvest-pool-2", "♥"),
+    card("Negation", "d98-harvest-pool-3", "♦"), card("Peach", "d98-harvest-pool-4", "♣"),
+  ];
+  const fixture = await seedPlayingGame({
+    players: [
+      { name: "Human Zhang Liao", role: "Rebel", hero: "zhang-liao", hand: [] },
+      { name: "Bot Lu Xun", role: "Loyalist", hero: "lu-xun", hand: [] },
+      { name: "Bot Zhao Yun", role: "Renegade", hero: "zhao-yun", hand: [] },
+      { name: "Bot Cao Cao", role: "Lord", hero: "cao-cao", hand: [sourceCard] },
+    ],
+    turnSeat: 0,
+    phase: "play",
+    deck: [...safeDraws, ...revealed],
+  });
+  const roomId = fixture.fixture.roomId;
+  const [humanId, botOneId, botTwoId, sourceId] = fixture.fixture.players.map(({ id }) => id);
+  const room = { code: fixture.code, token: fixture.members[0].token, roomId };
+  try {
+    sql(`UPDATE players SET controller_type='bot',token_hash='bot:no-login:' || id
+      WHERE room_id=${quote(roomId)} AND seat BETWEEN 1 AND 3`);
+    assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)}
+      AND controller_type='human' AND seat=0`)), 1);
+    assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)}
+      AND controller_type='bot' AND is_test_player=0 AND seat BETWEEN 1 AND 3`)), 3);
+    assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(roomId)}`)), 0,
+      "the real Normal-mode fixture is complete before any runtime work starts");
+
+    const initial = await state(room.code, room.token);
+    assert.equal(initial.data.currentAction?.actorId, humanId);
+    assert.equal(initial.data.currentAction?.legalActions?.includes("end_turn"), true);
+    const ended = await requestForViewer("end_turn", room, humanId);
+    assert.equal(ended.status, 200, JSON.stringify(ended.data));
+    const readCanonical = () => JSON.parse(query(`SELECT json_object(
+      'status',status,'phase',phase,'turnSeat',turn_seat,'turnEpoch',turn_epoch,
+      'pending',pending_json) FROM rooms WHERE id=${quote(roomId)}`));
+    const waitFor = async (predicate, label, timeoutMs = 42_000) => {
+      const deadline = Date.now() + timeoutMs;
+      let latest;
+      while (Date.now() < deadline) {
+        latest = readCanonical();
+        const pending = latest.pending ? JSON.parse(latest.pending) : null;
+        if (predicate(latest, pending)) return { latest, pending };
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      const runtime = (await localRuntimeStatus(roomId, room.code)).data;
+      const work = query(`SELECT group_concat(status || ':' || coalesce(error_code,'') || ':' || attempts, ',')
+        FROM bot_work WHERE room_id=${quote(roomId)}`);
+      assert.fail(`${label} timed out; canonical=${JSON.stringify(latest)}; runtime=${JSON.stringify(runtime)}; work=${work}`);
+    };
+
+    const post = async (action, extra = {}) => {
+      const response = await fetch(`${baseUrl}/api/rooms`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action, code: room.code, token: room.token, ...extra }),
+      });
+      return { status: response.status, data: await response.json() };
+    };
+    const waitForHarvestNegation = (actorId, label) => waitFor((_room, pending) => pending?.kind === "negation_window"
+      && pending.continuation?.effect?.kind === "harvest_target"
+      && pending.continuation?.effect?.pending?.actorId === actorId
+      && pending.continuation?.effect?.pending?.sourceId === sourceId, label, 22_000);
+    const passHumanHarvestNegation = async (actorId, label, raceTimers = false) => {
+      await waitForHarvestNegation(actorId, label);
+      const humanWindow = await state(room.code, room.token);
+      const windowId = humanWindow.data.currentAction?.negationWindowId;
+      assert.equal(typeof windowId, "string", JSON.stringify(humanWindow.data.currentAction));
+      assert.equal(humanWindow.data.currentAction?.legalActions?.includes("decline_response"), true,
+        `the authenticated human has a legal Negation pass before actor seat ${actorId === sourceId ? 3 : actorId === humanId ? 0 : actorId === botOneId ? 1 : 2}`);
+      const context = {
+        actionRevision: humanWindow.data.actionRevision,
+        meId: humanId,
+        phase: humanWindow.data.phase,
+        pendingKind: humanWindow.data.pending?.kind ?? null,
+        actorId: humanWindow.data.actionPlayerId,
+        windowId,
+      };
+      const passed = raceTimers
+        ? await Promise.all([
+          post("decline_response", { windowId, context }),
+          post("advance_timers"),
+          post("start_response_timer"),
+        ])
+        : [await post("decline_response", { windowId, context })];
+      for (const response of passed) assert.ok([200, 409].includes(response.status), JSON.stringify(response.data));
+    };
+
+    await passHumanHarvestNegation(sourceId, "Human's legal Negation pass for Bot Cao Cao's first Harvest choice");
+    await passHumanHarvestNegation(humanId, "Human's legal Negation pass for the Human's own Harvest choice");
+
+    const humanChoice = await waitFor((_room, pending) => pending?.kind === "harvest" && pending.actorId === humanId,
+      "the same human receives the next canonical Harvest choice");
+    const humanChoicesBefore = humanChoice.pending.choices ?? [];
+    const publicPool = humanChoice.pending.availableIds ?? [];
+    assert.ok(publicPool.length > 0);
+    assert.equal(humanChoicesBefore.some((choice) => choice.playerId === humanId), false);
+    const selected = await request("choose_harvest", { code: room.code, token: room.token, cardId: publicPool[0] });
+    assert.equal(selected.status, 200, JSON.stringify(selected.data));
+
+    // Reproduce the reported race at the exact handoff after the human picks:
+    // a valid pass and two timer endpoints may arrive together as Bot Lu Xun's
+    // separate Harvest Negation window is being settled.
+    await passHumanHarvestNegation(botOneId, "Human's legal Negation pass racing Bot Lu Xun's response timer", true);
+    const botChoice = await waitFor((_room, pending) => pending?.kind === "harvest" && pending.actorId === botOneId,
+      "Bot Lu Xun owns the third participant's real Harvest choice", 12_000);
+    assert.equal(botChoice.latest.phase, "response");
+    const downloadResponse = await fetch(`${baseUrl}/api/rooms`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "download_server_diagnostics", code: room.code, token: room.token }),
+    });
+    if (downloadResponse.status !== 200) assert.fail(`server diagnostics download: ${await downloadResponse.text()}`);
+    const serverLog = await downloadResponse.json();
+    assert.equal(serverLog.schemaVersion, 2);
+    assert.equal(serverLog.captureEnabled, true);
+    assert.equal(serverLog.currentState.canonical.readStatus, "ok");
+    assert.equal(serverLog.currentState.canonical.obligation, "bot_action");
+    assert.equal(serverLog.currentState.canonical.actorSeat, 1);
+    assert.equal(serverLog.currentState.canonical.effect, "bumper_harvest");
+    assert.equal(serverLog.currentState.exactActionWork.readStatus, "ok");
+    assert.equal(serverLog.currentState.exactActionWork.exists, true);
+    assert.ok(["pending", "claimed"].includes(serverLog.currentState.exactActionWork.status));
+    assert.equal(typeof serverLog.currentState.exactActionWork.leaseActive, "boolean");
+    assert.equal(serverLog.currentState.runtime.readStatus, "ok");
+    assert.equal(serverLog.currentState.roomLease.readStatus, "ok");
+    assert.equal(serverLog.currentState.capture.enabled, true);
+    assert.equal(serverLog.recordsReadStatus, "ok");
+    const serializedDiagnostics = JSON.stringify(serverLog);
+    for (const privateValue of [room.token, room.code, roomId, humanId, botOneId, botTwoId, sourceId,
+      ...safeDraws.map(({ id }) => id)]) assert.equal(serializedDiagnostics.includes(privateValue), false,
+      `server diagnostics leaked ${privateValue}`);
+    const unauthenticated = await post("download_server_diagnostics", { token: "" });
+    assert.equal(unauthenticated.status, 403);
+    const foreignRoom = await request("create", { name: "unrelated diagnostics viewer" });
+    assert.equal(foreignRoom.status, 201);
+    const crossRoom = await post("download_server_diagnostics", { token: foreignRoom.data.token });
+    assert.equal(crossRoom.status, 403, "a valid session from another room cannot read this game's server diagnostics");
+
+    await passHumanHarvestNegation(botTwoId, "Human's legal Negation pass before Bot Zhao Yun's final Harvest choice");
+    const finalBotChoice = await waitFor((_room, pending) => pending?.kind === "harvest" && pending.actorId === botTwoId,
+      "Bot Zhao Yun owns the fourth participant's real Harvest choice", 12_000);
+
+    const observedChoices = new Map();
+    const recordChoices = () => {
+      const pendingJson = query(`SELECT pending_json FROM rooms WHERE id=${quote(roomId)}`);
+      const pending = pendingJson ? JSON.parse(pendingJson) : null;
+      for (const choice of pending?.choices ?? []) observedChoices.set(choice.playerId, choice.cardId);
+    };
+    const completion = await waitFor((canonical, pending) => {
+      recordChoices();
+      if (pending?.kind === "harvest") for (const choice of pending.choices ?? []) observedChoices.set(choice.playerId, choice.cardId);
+      return canonical.status === "playing" && canonical.phase === "play" && canonical.turnSeat === 3 && pending === null
+        && canonical.turnEpoch === finalBotChoice.latest.turnEpoch;
+    }, "automatic Harvest settlement and resumption of Cao Cao's existing turn", 15_000);
+    assert.equal(completion.latest.turnEpoch, finalBotChoice.latest.turnEpoch);
+    const completedDiagnosticsResponse = await fetch(`${baseUrl}/api/rooms`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "download_server_diagnostics", code: room.code, token: room.token }),
+    });
+    assert.equal(completedDiagnosticsResponse.status, 200);
+    const completedDiagnostics = await completedDiagnosticsResponse.json();
+    const openedHarvestChoices = completedDiagnostics.records.filter((record) => record.schemaVersion === 2
+      && record.effect === "bumper_harvest" && record.stage === "harvest_choice_opened");
+    assert.deepEqual(openedHarvestChoices.map(({ actorSeat }) => actorSeat), [3, 0, 1, 2],
+      "the server download retains a separate opening for all four consecutive participants in order");
+    const botOneStages = new Set(completedDiagnostics.records.filter((record) => record.schemaVersion === 2
+      && record.effect === "bumper_harvest" && record.actorSeat === 1).map(({ stage }) => stage));
+    for (const stage of ["work_created", "work_claimed", "dispatch_started", "canonical_response",
+      "dispatch_completed", "work_consumed", "cas_committed", "successor_scheduled"]) {
+      assert.equal(botOneStages.has(stage), true, `the downloadable Bot 1 lifecycle contains ${stage}`);
+    }
+    const finalView = await state(room.code, room.token);
+    assert.equal(finalView.status, 200);
+    const chosen = finalView.data.timeline?.find((event) => event.publicBumperHarvestSettlement)?.publicBumperHarvestSettlement?.participants;
+    assert.ok(chosen, "the completed real game records a canonical public Harvest settlement");
+    assert.equal(chosen.length, 4);
+    assert.equal(observedChoices.size >= 4, true,
+      `all four players chose exactly once before completion; observed=${JSON.stringify([...observedChoices.keys()].map((id) => id === humanId ? 0 : id === sourceId ? 3 : id === botOneId ? 1 : id === botTwoId ? 2 : -1))}`);
+    assert.equal(new Set([...observedChoices.values()]).size, observedChoices.size,
+      "one public Harvest card cannot be granted to two participants");
+    for (const physical of [sourceCard, ...safeDraws, ...revealed]) assert.equal(roomCardCount(room.code, physical.id), 1,
+      `${physical.id} remains in exactly one canonical physical card zone`);
+    const botHandIds = JSON.parse(query(`SELECT json_group_array(json_extract(card.value, '$.id'))
+      FROM players CROSS JOIN json_each(players.hand_json) AS card
+      WHERE room_id=${quote(roomId)} AND controller_type='bot' AND is_test_player=0 AND seat BETWEEN 1 AND 3`));
+    const stillPrivateDraws = safeDraws.filter(({ id }) => botHandIds.includes(id));
+    for (const privateCard of stillPrivateDraws) assert.equal(JSON.stringify(finalView.data).includes(privateCard.id), false,
+      "the authenticated human's final projection still hides cards that remain only in Bot hands");
+  } finally {
+    await runtimeControl("pause-queue");
+  }
+});
+
 test("C08 legal Bot responders own a Negation window instead of leaving it to the deadline timer", { timeout: 10_000 }, async () => {
   await runtimeControl("pause-queue");
   try {

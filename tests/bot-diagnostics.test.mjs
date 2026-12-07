@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { emitBotDecisionDiagnostic, emitBotDiagnostic, emitTargetCardIssueDiagnostic, runBotSchedulerWake } from "../worker/bot-diagnostics.ts";
+import { emitBotDecisionDiagnostic, emitBotDiagnostic, emitBotProgressIssueDiagnostic, emitTargetCardIssueDiagnostic,
+  sanitizePersistedBotProgressIssueDiagnostic, runBotSchedulerWake } from "../worker/bot-diagnostics.ts";
 
 const decisionId = "d713f8a3-55c2-4b45-8f89-8095bd1557c2";
 
@@ -322,6 +323,81 @@ test("target-card issue probes are disabled by default, bounded, and sink failur
   }
   assert.equal(lines.length, 24);
   await assert.doesNotReject(() => emitTargetCardIssueDiagnostic({ issueDiagnosticsEnabled: true, sink: () => { throw new Error("log failure"); } }, facts, { stage: "opened" }));
+});
+
+test("Harvest issue diagnostics expose lifecycle boundaries and redact canonical identifiers", async () => {
+  const lines = [];
+  const context = { enabled: false, issueDiagnosticsEnabled: true, wakeSource: "queue", scriptVersion: "staging-build-8",
+    sink: (line) => lines.push(line) };
+  const facts = {
+    roomId: "f8c3e228-d77b-41aa-a8d4-ff7c2d74b08e",
+    actionRevision: "playing|response|human-player-id|private-pending-revision",
+    interactionId: "private-interaction-id",
+    decisionId: "d713f8a3-55c2-4b45-8f89-8095bd1557c2",
+    ticketId: "5c7c0214-510f-4b52-942f-b2a8e7d7c331",
+    effect: "bumper_harvest",
+    actorSeat: 1,
+    sourceSeat: 3,
+    participantIndex: 3,
+    participantCount: 4,
+    availableCount: 2,
+  };
+  await emitBotProgressIssueDiagnostic(context, facts, {
+    stage: "harvest_choice_opened", result: "opened", obligation: "bot_action", deadlineState: "choice",
+    choiceDeadlineAt: 1_900_000_000_000, candidateCount: 2, nextActorSeat: 1,
+    token: "secret-token", roomCode: "YCHPA", pending_json: "private-pending", hand: ["hidden-card"],
+  });
+
+  assert.equal(lines.length, 1);
+  const record = JSON.parse(lines[0]);
+  assert.equal(record.schemaVersion, 2);
+  assert.equal(record.event, "bot_progress_lifecycle");
+  assert.equal(record.stage, "harvest_choice_opened");
+  assert.equal(record.actorSeat, 1);
+  assert.equal(record.sourceSeat, 3);
+  assert.equal(record.participantIndex, 3);
+  assert.equal(record.participantCount, 4);
+  assert.equal(record.availableCount, 2);
+  for (const reference of ["gameRef", "operationRef", "eventKey", "revisionRef", "interactionRef", "decisionRef", "ticketRef"]) {
+    assert.match(record[reference], /^[0-9a-f]{32}$/);
+  }
+  assert.equal(sanitizePersistedBotProgressIssueDiagnostic({ ...record, rawRoomId: facts.roomId, token: "secret-token" }).token, undefined);
+  for (const secret of [facts.roomId, facts.actionRevision, facts.interactionId, facts.decisionId, facts.ticketId,
+    "YCHPA", "secret-token", "private-pending", "hidden-card", "human-player-id"]) {
+    assert.equal(lines[0].includes(secret), false, `Harvest diagnostic leaked ${secret}`);
+  }
+});
+
+test("D98 sequential Harvest participants get distinct event keys while retries remain stable", async () => {
+  const lines = [];
+  const context = { issueDiagnosticsEnabled: true, wakeSource: "postwrite", sink: (line) => lines.push(line) };
+  const facts = {
+    roomId: "f8c3e228-d77b-41aa-a8d4-ff7c2d74b08e",
+    interactionId: "same-harvest-interaction",
+    effect: "bumper_harvest",
+    sourceSeat: 3,
+    participantCount: 4,
+    availableCount: 3,
+  };
+  const opening = (actorSeat, participantIndex, choiceDeadlineAt) => emitBotProgressIssueDiagnostic(context, {
+    ...facts, actorSeat, participantIndex,
+  }, {
+    stage: "harvest_choice_opened", result: "opened", obligation: actorSeat === 0 ? "human_action" : "bot_action",
+    deadlineState: "choice", choiceDeadlineAt, nextActorSeat: actorSeat,
+  });
+
+  await opening(3, 1, 1_900_000_000_001);
+  await opening(0, 2, 1_900_000_000_002);
+  await opening(1, 3, 1_900_000_000_003);
+  await opening(1, 3, 1_900_000_000_999); // Same transition after a deadline refresh/retry.
+
+  const records = lines.map((line) => JSON.parse(line));
+  assert.equal(records.length, 4);
+  assert.deepEqual(records.slice(0, 3).map(({ actorSeat, participantIndex }) => [actorSeat, participantIndex]), [[3, 1], [0, 2], [1, 3]]);
+  assert.equal(new Set(records.slice(0, 3).map(({ eventKey }) => eventKey)).size, 3,
+    "one interaction can open sequential choices for several seats without dedupe collisions");
+  assert.equal(records[2].eventKey, records[3].eventKey,
+    "re-emitting the same participant opening retains a stable persistence dedupe key");
 });
 
 test("oversized or malformed private hand capture emits an explicit incomplete marker", () => {

@@ -55,7 +55,7 @@ import { incrementBotRuntimeCounter } from "../../../worker/bot-runtime-counters
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
 import { emitBotDiagnostic, emitBotDecisionDiagnostic, emitTargetCardIssueDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext,
   type TargetCardIssueFacts,
-  type BotDecisionOption, type BotSchedulerDiagnosticContext } from "../../../worker/bot-diagnostics";
+  emitBotProgressIssueDiagnostic, type BotDecisionOption, type BotProgressIssueFacts, type BotSchedulerDiagnosticContext } from "../../../worker/bot-diagnostics";
 import type { BotActionOutcome, BotCommitKind } from "../../../worker/bot-outcome";
 import { appendSequencedLogRecord, decodePublicLog, publicEventSequencesFromLog, publicSequenceWatermarkFromLog, type DecodedPublicLog } from "../../../game/public-log-sequence";
 import { legacyLogMessages, roomLogTimeline } from "../../../game/room-log-decode";
@@ -63,7 +63,7 @@ import { publicPresentationTimelineForTurn } from "../../../game/public-presenta
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../../game/private-hand.js";
 import { BotMutationPrepareError, botMutationGuardedDatabase, recordBotD1BatchAccess, withBotMutationGuard } from "../../../worker/bot-mutation-guard";
 import { appendBotIssueDiagnostic, authoritativeBotActor, createBotProgressRecovery, readBotIssueDiagnostics,
-  type BotProgressNamespace, type BotRoomIdentity } from "../../../worker/bot-progress";
+  type BotHarvestIssueProbe, type BotProgressNamespace, type BotRoomIdentity } from "../../../worker/bot-progress";
 import { isAuthorizedAllBotTestRoster } from "../../../worker/bot-test-lifecycle";
 
 export const runtime = "edge";
@@ -295,6 +295,49 @@ function botIssueDiagnostics(roomId: string, roomCode: string, wakeSource: "post
       persistIssueDiagnostic: (record) => appendBotIssueDiagnostic(runtimeEnv.BOT_PROGRESS_DO!, identity, record),
     } : {}),
     sink: (line) => console.log(line),
+  };
+}
+
+function harvestPendingForDiagnostics(pending: Pending | null): HarvestPending | null {
+  if (pending?.kind === "harvest") return pending;
+  if ((pending?.kind === "negation_window" || pending?.kind === "shared_response_window")
+    && pending.continuation?.effect?.kind === "harvest_target") return pending.continuation.effect.pending;
+  if (pending?.kind === "response" && pending.continuation?.effect?.kind === "harvest_target") return pending.continuation.effect.pending;
+  return null;
+}
+
+function harvestIssueProbeFor(pending: HarvestPending, players: PlayerRow[], actorSeatOverride?: number | null): BotHarvestIssueProbe | null {
+  const participants = pending.participantProgress?.participants ?? [];
+  const participantId = pending.participantProgress?.currentParticipantId ?? pending.actorId;
+  const foundIndex = participants.findIndex(({ playerId }) => playerId === participantId);
+  const actorSeat = actorSeatOverride ?? players.find((player) => player.id === pending.actorId)?.seat ?? null;
+  const sourceSeat = players.find((player) => player.id === pending.sourceId)?.seat ?? null;
+  if (actorSeat === null || sourceSeat === null || actorSeat < 0 || actorSeat > 3 || sourceSeat < 0 || sourceSeat > 3) return null;
+  return {
+    effect: "bumper_harvest",
+    actorSeat,
+    sourceSeat,
+    participantIndex: foundIndex >= 0 ? foundIndex + 1 : 1,
+    participantCount: Math.max(1, Math.min(4, participants.length || pending.remainingIds.length + 1)),
+    availableCount: Math.max(0, Math.min(4, harvestAvailableIds(pending).length)),
+    ...(pending.causal?.interactionId ? { interactionId: pending.causal.interactionId } : {}),
+    ...(Number.isSafeInteger(pending.choiceDeadlineAt) ? { choiceDeadlineAt: pending.choiceDeadlineAt } : {}),
+    ...(Number.isSafeInteger(pending.completeAt) ? { completeAt: pending.completeAt } : {}),
+  };
+}
+
+function harvestIssueFacts(room: RoomRow, pending: HarvestPending, players: PlayerRow[], actorSeat?: number | null,
+  actionRevision?: string, decisionId?: string): BotProgressIssueFacts {
+  const probe = harvestIssueProbeFor(pending, players, actorSeat);
+  return {
+    roomId: room.id,
+    ...(actionRevision ? { actionRevision } : {}),
+    ...(decisionId ? { decisionId } : {}),
+    ...(pending.causal?.interactionId ? { interactionId: pending.causal.interactionId } : {}),
+    effect: "bumper_harvest",
+    ...(actorSeat === null || actorSeat === undefined ? {} : { actorSeat }),
+    ...(probe ? { sourceSeat: probe.sourceSeat, participantIndex: probe.participantIndex,
+      participantCount: probe.participantCount, availableCount: probe.availableCount } : {}),
   };
 }
 function heroProgressDiagnostics(roomId: string): BotSchedulerDiagnosticContext | undefined {
@@ -6346,7 +6389,17 @@ async function resolveDeferredStratagem(roomId: string, pending: NegationContinu
   if (pending.effect.kind === "harvest_target") {
     const harvest = { ...pending.effect.pending, heldCards: pending.heldCards ?? pending.effect.pending.heldCards, choiceDeadlineAt: Date.now() + HARVEST_CHOICE_DURATION_MS } satisfies HarvestPending;
     const causalEnvelope = harvestChoiceEnvelope(resumedRoom, harvest, harvest.actorId);
-    await causalRoomStateWrite(roomId, { phase: "response", pending: harvest, deck, discard, log, causalEnvelope }).run();
+    const opened = await causalRoomStateWrite(roomId, { phase: "response", pending: harvest, deck, discard, log, causalEnvelope }).run();
+    const actor = players.find((player) => player.id === harvest.actorId);
+    const facts = harvestIssueFacts(room, harvest, players, actor?.seat ?? null);
+    await emitBotProgressIssueDiagnostic(botIssueDiagnostics(room.id, room.code), facts, {
+      stage: "harvest_choice_opened", result: (opened.meta.changes ?? 0) > 0 ? "opened" : "rejected",
+      obligation: actor?.controller_type === "bot" ? "bot_action" : "human_action",
+      deadlineState: "choice", choiceDeadlineAt: harvest.choiceDeadlineAt,
+      candidateCount: facts.availableCount,
+      casOutcome: (opened.meta.changes ?? 0) > 0 ? "committed" : "rejected",
+      ...(actor ? { nextActorSeat: actor.seat } : {}),
+    });
     await advanceHarvest(roomId);
     return [];
   }
@@ -8548,6 +8601,11 @@ async function beginHarvestTarget(room: RoomRow, pending: HarvestPending, player
   writes.push(db().prepare("DELETE FROM negation_window_submissions WHERE room_id = ?").bind(room.id));
   writes.push(causalRoomStateWrite(room.id, { phase: "response", pending: negationWindow, deck, discard, log, causalEnvelope: negationWindowEnvelope(causalEnvelope, negationContinuation) }));
   if (writes.length) await db().batch(writes);
+  const facts = harvestIssueFacts(room, pending, players, actor.seat);
+  await emitBotProgressIssueDiagnostic(botIssueDiagnostics(room.id, room.code), facts, {
+    stage: "harvest_negation_opened", result: "opened",
+    deadlineState: "negation", candidateCount: facts.availableCount,
+  });
   await advanceNegation(room.id);
 }
 
@@ -10095,6 +10153,7 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   humanEligible: boolean;
   canonicalObligationKind: string;
   canonicalDueAt?: number;
+  harvestIssue?: BotHarvestIssueProbe;
   obligation:
     | { kind: "bot_action"; actorId: string }
     | { kind: "human_action"; actorId: string }
@@ -10273,6 +10332,11 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
         judgement: parse<Card[]>(targetCardTarget.judgement_json, []).length,
       },
     } : undefined;
+  const harvestIssuePending = harvestPendingForDiagnostics(pending);
+  const harvestIssue = harvestIssuePending && actorSeat !== null
+    && players.find((player) => player.seat === actorSeat && player.controller_type === "bot" && !player.is_test_player)
+    ? harvestIssueProbeFor(harvestIssuePending, players, actorSeat) ?? undefined
+    : undefined;
   return { roomId: room.id, status: room.status, botIds, eligibleBotIds, actorSeat,
     heroFinalizationRequired: completedHeroRoster, pacingKind,
     allBotMode, humanEligible, obligation,
@@ -10283,6 +10347,7 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     ...(obligation.kind === "invalid" ? { invariantError: obligation.code } : {}),
     actionRevision: botActionCheckpoint?.actionRevision ?? await actionRevisionFor(room, players, actorId),
     ...(targetCardIssue ? { targetCardIssue } : {}),
+    ...(harvestIssue ? { harvestIssue } : {}),
     ...(timer ? { wakeAt: timer.dueAt } : {}),
     ...(rolePolicyContext ? { rolePolicyContext } : {}) };
 }
@@ -10390,16 +10455,78 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     if (!diagnosticsNamespace) return json({ error: "Server diagnostics are unavailable in this environment." }, 503);
     try {
       const snapshot = await readBotIssueDiagnostics(diagnosticsNamespace, { roomId: room.id, roomCode: room.code });
+      let canonical: Record<string, unknown>;
+      let currentSnapshot: Awaited<ReturnType<typeof botControllerSnapshot>> = null;
+      try {
+        currentSnapshot = await botControllerSnapshot(room.code, false, undefined, room.id);
+        canonical = currentSnapshot ? {
+          readStatus: "ok", exists: true,
+          roomStatus: ["lobby", "heroes", "playing", "finished"].includes(currentSnapshot.status) ? currentSnapshot.status : "unknown",
+          phase: ["heroes", "draw", "play", "discard", "response", "dying", "resolving"].includes(String(room.phase)) ? room.phase : null,
+          obligation: currentSnapshot.canonicalObligationKind,
+          actorSeat: currentSnapshot.actorSeat,
+          revisionRef: (await hash(currentSnapshot.actionRevision)).slice(0, 32),
+          ...(currentSnapshot.harvestIssue ? {
+            effect: "bumper_harvest",
+            sourceSeat: currentSnapshot.harvestIssue.sourceSeat,
+            participantIndex: currentSnapshot.harvestIssue.participantIndex,
+            participantCount: currentSnapshot.harvestIssue.participantCount,
+            availableCount: currentSnapshot.harvestIssue.availableCount,
+            deadlineState: currentSnapshot.harvestIssue.completeAt ? "settlement"
+              : currentSnapshot.harvestIssue.choiceDeadlineAt ? "choice" : "none",
+          } : {}),
+        } : { readStatus: "ok", exists: false };
+      } catch {
+        canonical = { readStatus: "error", errorCode: "canonical_read_failed" };
+      }
+      const currentBotId = currentSnapshot?.obligation.kind === "bot_action" ? currentSnapshot.obligation.actorId : null;
+      const currentRevision = currentSnapshot?.actionRevision ?? null;
+      let exactWork: Record<string, unknown>;
+      if (!currentBotId || !currentRevision) exactWork = { readStatus: "ok", exists: false, status: "not_applicable" };
+      else {
+        try {
+          const work = await db.prepare(`SELECT status, attempts, available_at, lease_until FROM bot_work
+            WHERE room_id = ? AND bot_id = ? AND action_revision = ? ORDER BY created_at DESC LIMIT 1`)
+            .bind(room.id, currentBotId, currentRevision)
+            .first<{ status: string; attempts: number; available_at: number; lease_until: number | null }>();
+          exactWork = work ? {
+            readStatus: "ok", exists: true,
+            status: ["pending", "claimed", "waiting_for_human", "consumed", "unsupported", "stale", "failed"].includes(work.status) ? work.status : "unknown",
+            attempts: Number.isSafeInteger(work.attempts) ? Math.max(0, Math.min(3, work.attempts)) : 0,
+            dueAt: Number.isSafeInteger(work.available_at) ? work.available_at : null,
+            leaseActive: Number.isSafeInteger(work.lease_until) && (work.lease_until ?? 0) > Date.now(),
+          } : { readStatus: "ok", exists: false, status: "missing" };
+        } catch {
+          exactWork = { readStatus: "error", errorCode: "exact_work_read_failed" };
+        }
+      }
+      let roomLease: Record<string, unknown>;
+      try {
+        const lease = await db.prepare("SELECT lease_until FROM bot_room_scheduler WHERE room_id = ?")
+          .bind(room.id).first<{ lease_until: number | null }>();
+        roomLease = { readStatus: "ok", exists: Boolean(lease), active: Boolean(lease && (lease.lease_until ?? 0) > Date.now()) };
+      } catch {
+        roomLease = { readStatus: "error", errorCode: "room_lease_read_failed" };
+      }
       const payload = {
-        schemaVersion: 1,
+        schemaVersion: 2,
         source: "server",
         generatedAt: snapshot.generatedAt,
         captureEnabled: snapshot.captureEnabled,
-        scope: "sanitized Bot Burning Bridges / Steal target-card lifecycle diagnostics",
+        scope: "sanitized Bot Bumper Harvest and shared continuation lifecycle diagnostics; legacy target-card records retained",
         retentionDays: snapshot.retentionDays,
         maxRecords: snapshot.maxRecords,
         recordCount: snapshot.recordCount,
         droppedRecords: snapshot.droppedRecords,
+        recordsReadStatus: snapshot.recordsReadStatus,
+        currentState: {
+          generatedAt: snapshot.generatedAt,
+          canonical,
+          exactActionWork: exactWork,
+          runtime: snapshot.runtimeSnapshot,
+          roomLease,
+          capture: { enabled: snapshot.captureEnabled, recordCount: snapshot.recordCount, droppedRecords: snapshot.droppedRecords },
+        },
         records: snapshot.records,
       };
       const filename = `wtk-server-diagnostics-${snapshot.generatedAt.replaceAll(":", "-")}.json`;
@@ -14136,11 +14263,45 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     if (!liveRoom || liveRoom.phase !== "response" || pending?.kind !== "harvest" || pending.completeAt || pending.actorId !== me.id) return json({ error: "Wait for your turn to choose from Bumper Harvest." }, 409);
     const availableIds = harvestAvailableIds(pending); const chosen = pending.revealed.find((card) => card.id === String(body.cardId ?? "") && availableIds.includes(card.id));
     if (!chosen) return json({ error: "Choose one of the revealed Bumper Harvest cards." }, 400);
+    const issueRevision = internalBot?.actionRevision
+      ?? (body.context && typeof body.context === "object" && !Array.isArray(body.context)
+        && typeof (body.context as Record<string, unknown>).actionRevision === "string"
+        ? (body.context as Record<string, unknown>).actionRevision as string : undefined);
+    const issueContext = internalBot?.diagnostics ?? botIssueDiagnostics(room.id, room.code);
+    const issueFacts = harvestIssueFacts(liveRoom, pending, allRoomPlayers, me.seat, issueRevision, internalBot?.decisionId);
+    await emitBotProgressIssueDiagnostic(issueContext, issueFacts, {
+      stage: "harvest_choice_received", result: "received", deadlineState: "choice",
+      ...(pending.choiceDeadlineAt ? { choiceDeadlineAt: pending.choiceDeadlineAt } : {}),
+      candidateCount: availableIds.length,
+    });
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
-    if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Bumper Harvest choice has already been resolved." }, 409);
+    if ((claim.meta.changes ?? 0) <= 0) {
+      await emitBotProgressIssueDiagnostic(issueContext, issueFacts, {
+        stage: "cas_rejected", result: "stale", deadlineState: "choice", casOutcome: "rejected",
+        blockedReason: "revision_changed",
+      });
+      return json({ error: "That Bumper Harvest choice has already been resolved." }, 409);
+    }
     recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-    await resolveHarvestChoice(liveRoom, pending, me, rows.results ?? [], chosen);
+    try {
+      await resolveHarvestChoice(liveRoom, pending, me, rows.results ?? [], chosen);
+    } catch (error) {
+      await emitBotProgressIssueDiagnostic(issueContext, issueFacts, {
+        stage: "terminal_failure", result: "failed", deadlineState: "choice",
+        blockedReason: "canonical_rejected",
+      });
+      throw error;
+    }
+    const successor = await botControllerSnapshot(room.code, false, undefined, room.id).catch(() => null);
+    const nextObligation = successor?.obligation.kind ?? "none";
+    await emitBotProgressIssueDiagnostic(issueContext, issueFacts, {
+      stage: "harvest_choice_settled", result: "committed", deadlineState: successor?.harvestIssue?.completeAt ? "settlement" : "none",
+      casOutcome: "committed", obligation: nextObligation,
+      ...(successor?.actorSeat === null || successor?.actorSeat === undefined ? {} : { nextActorSeat: successor.actorSeat }),
+      ...(successor?.harvestIssue?.completeAt ? { completeAt: successor.harvestIssue.completeAt } : {}),
+      candidateCount: successor?.harvestIssue?.availableCount,
+    });
     return json({ room: await roomState(code, token) });
   }
 
