@@ -1,3 +1,17 @@
+## D22.60 — R2 squash merged into Main; Production verification pending (2026-12-07 23:21 UTC)
+
+**Current checkpoint:** UX3-VISUAL-01 R2-A/R2-B accepted for this exact Main promotion under Owner's one-time release exception (23:12) and explicit squash merge instruction (23:21). **MERGED**, not yet verified Production. Owner physical iPhone A05-R2/A03-R2 remains NOT VERIFIED, not OWNER_ACCEPTED; historical visual failures retained. No new implementation batch released.
+
+- Actual [PR #5](https://github.com/dmoneyUK/three-kingdoms/pull/5) closed/merged. Source 55cb42038fd2a7263eda16d88ff114e803a221d7, PR base 1226923a3f751387f32e48a586fda8fed4b5e038, head 6b7e08cf47e49074db1b740c456de4408158d2dc. [Exact PR CI 47941806308](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47941806308) completed success; Lint/Fast, API, Browser all success, Production deploy and isolated AI Staging jobs skipped. Actual PR clean/mergeable, unchanged base/head and 15 scoped paths verified before merge. Owner expressly authorized squash; no direct Main push, CI edit or bypass.
+- Actual [squash commit b16ca4ee](https://github.com/dmoneyUK/three-kingdoms/commit/b16ca4ee42240bc81797b70601fd2c7f90a0512b), remote Main HEAD independently read back same, single parent exact prior Main 1226923a; merged tree 046cc61b1862f3b9609d87ba70a2f9bb79f081b4 identical to independently checked PR candidate tree. No branch governance, shared workflow, runtime, migrations or unrelated changes entered Main.
+- [Main push CI/CD 47943648346](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47943648346) actually triggered, in progress at review. **Production publication NOT VERIFIED** until exact run/job and real Worker version/health checked. No direct Production or additional deployment. Retain PR-only branch until release evidence review/provenance cleanup; no new long-lived development branch. Next eligible Agent unit must safely sync latest actually released Main under D22.52 and preserve D22.58 shared CI ownership. No duplicate R2 or PR.
+
+| Unit | Source / PR base / head | PR CI / merge | Production |
+| --- | --- | --- | --- |
+| UX3-VISUAL-01 R2-A/R2-B | 55cb4203 / 1226923a / 6b7e08cf | PR #5, CI 47941806308 PASS; squash b16ca4ee, Owner promotion exception (not device PASS) | Main run 47943648346 in progress; Worker version pending |
+
+D22.59 below is historical preparation evidence, superseded for current promotion/merge status.
+
 ## D22.59 — R2 delivery review and Owner-requested PR preparation (2026-12-07 23:11 UTC)
 
 **Owner promotion decision — 2026-12-07 23:12 UTC:** Owner explicitly replied "可以合并了" to PR #5 and the stated remaining gates. This is an exact-candidate release exception for R2-A/R2-B, not a claim of physical iPhone PASS. Earlier FAIL and R2 device evidence pending remain recorded. Source 55cb42038fd2a7263eda16d88ff114e803a221d7, exact PR head 6b7e08cf47e49074db1b740c456de4408158d2dc and Main base 1226923a3f751387f32e48a586fda8fed4b5e038 only. Accepted for promotion under Owner exception conditional on original Main PR CI 47941806308 PASS, no Production deploy on PR, no scope/base/head drift and applicable GPP coordination. PR #5 marked ready (not draft); merge not yet executed. CI still running at check. No CI bypass or Main direct push. Branch protection read returned 403; do not assume auto-merge enforces all required gates. Actual merge SHA/Main push CI/Production version pending.
@@ -28,7 +42,7 @@
 
 ### 0. Current status / authority
 
-**No current executable implementation batch. UX3-VISUAL-01 R2-A/R2-B delivered; D22.59 is the current PR/acceptance checkpoint. Do not redispatch historical R2 contract.**
+**No current executable implementation batch. UX3-VISUAL-01 R2-A/R2-B merged; D22.60 is the current release verification checkpoint. Do not redispatch historical R2 contract.**
 
 | Scope | Live disposition |
 | --- | --- |
