@@ -92,6 +92,7 @@ const ISSUE_DIAGNOSTICS_RETENTION_MS = 7 * 24 * 60 * 60_000;
 const LEGACY_WAKE_KEY = "wake";
 const TEST_QUEUE_SEND_FAILURES_KEY = "bot-progress.test.queue-send-failures";
 const TEST_HARVEST_QUEUE_SEND_FAILURES_KEY = "bot-progress.test.harvest-queue-send-failures";
+const TEST_HARVEST_QUEUE_SEND_ACTOR_SEAT_KEY = "bot-progress.test.harvest-queue-send-actor-seat";
 const TEST_LIFECYCLE_FAULT_KEY = "bot-progress.test.lifecycle-fault";
 const MUTATION_EXECUTION_BOUND_MS = 10_000;
 const QUEUE_TRANSPORT_RETRY_MS = [2_000, 5_000] as const;
@@ -692,12 +693,20 @@ export class BotProgressAlarm {
     if (this.env.WTK_TEST_CAPABILITIES === "1" && path === "/__test/fail-next-queue-send" && request.method === "POST") {
       const count = body.count;
       const effect = body.effect;
+      const actorSeat = body.actorSeat;
       if (!Number.isInteger(count) || (count as number) < 0 || (count as number) > 1
-        || effect !== undefined && effect !== "bumper_harvest") {
+        || effect !== undefined && effect !== "bumper_harvest"
+        || actorSeat !== undefined && (effect !== "bumper_harvest" || !Number.isInteger(actorSeat)
+          || (actorSeat as number) < 1 || (actorSeat as number) > 3)) {
         return Response.json({ error: "A single local Queue send failure may be injected." }, { status: 400 });
       }
       await this.state.storage.put(effect === "bumper_harvest" ? TEST_HARVEST_QUEUE_SEND_FAILURES_KEY
         : TEST_QUEUE_SEND_FAILURES_KEY, count);
+      if (effect === "bumper_harvest" && actorSeat !== undefined) {
+        await this.state.storage.put(TEST_HARVEST_QUEUE_SEND_ACTOR_SEAT_KEY, actorSeat);
+      } else if (effect === "bumper_harvest") {
+        await this.state.storage.delete(TEST_HARVEST_QUEUE_SEND_ACTOR_SEAT_KEY);
+      }
       return Response.json({ injected: count });
     }
     if (this.env.WTK_TEST_CAPABILITIES === "1" && path === "/__test/expire-watchdog" && request.method === "POST") {
@@ -1433,14 +1442,21 @@ export class BotProgressAlarm {
       const injectedFailures = this.env.WTK_TEST_CAPABILITIES === "1"
         ? await this.state.storage.get<number>(TEST_QUEUE_SEND_FAILURES_KEY) ?? 0
         : 0;
+      const harvestFailureActorSeat = this.env.WTK_TEST_CAPABILITIES === "1"
+        ? await this.state.storage.get<number>(TEST_HARVEST_QUEUE_SEND_ACTOR_SEAT_KEY)
+        : undefined;
       const injectedHarvestFailures = this.env.WTK_TEST_CAPABILITIES === "1"
         && snapshot.state.actionKey?.issueProbe?.effect === "bumper_harvest"
+        && (harvestFailureActorSeat === undefined
+          || snapshot.state.actionKey.issueProbe.actorSeat
+            === harvestFailureActorSeat)
         ? await this.state.storage.get<number>(TEST_HARVEST_QUEUE_SEND_FAILURES_KEY) ?? 0
         : 0;
       if (injectedFailures > 0 || injectedHarvestFailures > 0) {
         const key = injectedFailures > 0 ? TEST_QUEUE_SEND_FAILURES_KEY : TEST_HARVEST_QUEUE_SEND_FAILURES_KEY;
         const remaining = injectedFailures > 0 ? injectedFailures : injectedHarvestFailures;
         await this.state.storage.put(key, remaining - 1);
+        if (key === TEST_HARVEST_QUEUE_SEND_FAILURES_KEY) await this.state.storage.delete(TEST_HARVEST_QUEUE_SEND_ACTOR_SEAT_KEY);
         throw new Error("test-only Queue send failure");
       }
       const sendStartedAt = this.now();

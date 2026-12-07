@@ -261,7 +261,9 @@ const worker = {
       if (op === "fail-next-queue-send") {
         const response = await stub.fetch("https://bot-progress.invalid/__test/fail-next-queue-send", {
           method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ ...identity, count: 1, ...(body.effect !== undefined ? { effect: body.effect } : {}) }),
+          body: JSON.stringify({ ...identity, count: 1,
+            ...(body.effect !== undefined ? { effect: body.effect } : {}),
+            ...(body.actorSeat !== undefined ? { actorSeat: body.actorSeat } : {}) }),
         });
         return new Response(await response.text(), { status: response.status, headers: { "content-type": "application/json" } });
       }

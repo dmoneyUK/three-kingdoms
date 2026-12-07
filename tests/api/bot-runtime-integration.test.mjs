@@ -1047,8 +1047,12 @@ test("D98 real mixed game advances Harvest after concurrent human timer races", 
       && pending.continuation?.effect?.kind === "harvest_target"
       && pending.continuation?.effect?.pending?.actorId === actorId
       && pending.continuation?.effect?.pending?.sourceId === sourceId, label, 22_000);
-    const passHumanHarvestNegation = async (actorId, label, raceTimers = false) => {
+    const passHumanHarvestNegation = async (actorId, label, raceTimers = false, failHarvestQueueAtSeat = null) => {
       await waitForHarvestNegation(actorId, label);
+      if (failHarvestQueueAtSeat !== null) {
+        await runtimeControl("fail-next-queue-send", { roomId, code: room.code },
+          { effect: "bumper_harvest", actorSeat: failHarvestQueueAtSeat });
+      }
       const humanWindow = await state(room.code, room.token);
       const windowId = humanWindow.data.currentAction?.negationWindowId;
       assert.equal(typeof windowId, "string", JSON.stringify(humanWindow.data.currentAction));
@@ -1089,8 +1093,7 @@ test("D98 real mixed game advances Harvest after concurrent human timer races", 
     // separate Harvest Negation window is being settled. Inject one local
     // Queue-send failure at this canonical Bot-choice handoff; the normal
     // Worker/D1/DO/Queue path must retain and recover that same obligation.
-    await runtimeControl("fail-next-queue-send", { roomId, code: room.code }, { effect: "bumper_harvest" });
-    await passHumanHarvestNegation(botOneId, "Human's legal Negation pass racing Bot Lu Xun's response timer", true);
+    await passHumanHarvestNegation(botOneId, "Human's legal Negation pass racing Bot Lu Xun's response timer", true, 1);
     const botChoice = await waitFor((_room, pending) => pending?.kind === "harvest" && pending.actorId === botOneId,
       "Bot Lu Xun owns the third participant's real Harvest choice", 12_000);
     assert.equal(botChoice.latest.phase, "response");
@@ -1163,7 +1166,7 @@ test("D98 real mixed game advances Harvest after concurrent human timer races", 
     assert.equal(harvestQueueFailures.length, 1,
       `the server download retains exactly one injected Harvest Queue failure: ${JSON.stringify(harvestQueueFailures)}`);
     const failedOperation = harvestQueueFailures[0];
-    assert.equal(typeof failedOperation.actorSeat, "number");
+    assert.equal(failedOperation.actorSeat, 1, "the injected failure targets the reported Lu Xun seat");
     const automaticRetryPublishes = completedDiagnostics.records.filter((record) => record.effect === "bumper_harvest"
       && record.operationRef === failedOperation.operationRef && record.actorSeat === failedOperation.actorSeat
       && record.generation === failedOperation.generation && record.stage === "queue_published"
