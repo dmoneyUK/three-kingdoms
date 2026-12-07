@@ -2834,8 +2834,9 @@ test("Q05 old final-Hero owner cannot deal after takeover; successor initializes
     const auditBefore = Number(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)}`));
     const oldOwner = await runtimeControl("run-ticket", room, { ticket, lateTakeoverBeforeInitialDeal: true });
     assert.equal(oldOwner.claim.disposition, "granted");
-    assert.equal(oldOwner.result.kind, "deferred", JSON.stringify(oldOwner.result));
-    assert.equal(oldOwner.result.reason, "room_lease");
+    assert.equal(oldOwner.result.kind, "committed_or_stale", JSON.stringify(oldOwner.result));
+    assert.equal(oldOwner.result.next.kind, "reconcile",
+      "the committed final Hero choice leaves one durable reconcile after the old owner loses its lease");
     assert.equal(Object.hasOwn(oldOwner.result, "commitProof"), false,
       "the zero-row initial-deal CAS cannot fabricate a canonical commit proof");
     assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "heroes");
