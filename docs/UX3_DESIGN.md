@@ -1,3 +1,17 @@
+## D22.59 — R2 delivery review and Owner-requested PR preparation (2026-12-07 23:11 UTC)
+
+**Current state:** no new implementation task. R2-A/R2-B delivered, relevant production source and regression tests independently inspected, scoped promotion candidate prepared. **PENDING_OWNER_IPHONE** for both visual units; no OWNER_ACCEPTED or ACCEPTED_FOR_MAIN. Owner's 23:09 instruction authorizes creating the PR and preparing integration; not interpreted as a device PASS, release waiver or instruction to merge now. Earlier visual FAILs preserved. D22.57 implementation contract is historical after this delivery; no redispatch. Owner device retest or explicit release exception remains required before merge. D22.58 shared CI ownership binding unchanged.
+
+- Material [55cb4203](https://github.com/dmoneyUK/three-kingdoms/commit/55cb42038fd2a7263eda16d88ff114e803a221d7); [Agent Handover b5c51e69](https://github.com/dmoneyUK/three-kingdoms/blob/b5c51e6973a1649b8e7c4bcfd9aba4fbb491175e/UX3_HANDOVER.md). Actual shared leaf and artwork reused in draw/pool/anonymous result; Draw uses actual result layout and measured recipient, retained 800/380ms timing and painted MOVE checks. Real miniature CardFace used by PublicCardDisplay and LocalPlayerDock; category omitted, common width-responsive name/rank/suit. Actual focused mounted and formal Browser regression assertions present. Source review supports implementation; not independent device appearance proof. Agent reports seven local Browser cases run without a separately verified local Browser authorization; record process deviation, do not repeat or infer waiver. Earlier failed run 47928972192 corrected at 55cb4203; no repeat CI requested.
+- Exact [47936701950](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47936701950) 5/5 jobs PASS; actual Browser log 18/18. Shared deploy job 147044805493 authentic final readback 22:52:19 UTC, Worker c0711f76-2bd8-480b-b9ad-3410905159ca, source/tag 55cb4203, 100% traffic, read-only health PASS per job, migration NOOP, HOSTED_GAME_TEST=NOT_RUN_BY_POLICY. Current active Stage version not independently established; another AI run may publish. Do not use this historical version as current device test identity. No new hosted game or cleanup.
+- PR-only branch `pr/ux3-visual-01-r2` created from latest Main 1226923a3f751387f32e48a586fda8fed4b5e038; candidate 6b7e08cf47e49074db1b740c456de4408158d2dc. Exact full recursive tree comparison against Main verified only nine app + six test paths, each candidate blob matches 55cb4203; no concurrent Main product changes to these paths since common ancestor d8c221b1. Exclude AGENTS, UX3/other governance/Handover, .github/ux3, shared staging caller, tests/ai-staging-workflow.test.mjs and performance script. No workflow, migration, API/runtime, dependency or Main change.
+- [Draft PR #5](https://github.com/dmoneyUK/three-kingdoms/pull/5), base 1226923a / head 6b7e08cf, 15 files, +1111/-171; actual PR metadata read back open/draft/unmerged, mergeable true, GitHub synthetic test merge 8a5d87185c372454de5f6747d47ad7e874f9c3e2 (not actual merge). [Main PR run 47941806308](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47941806308) in progress at review. Verify exact PR candidate/base, all Main PR validations and Production skipped, GPP coordination, and Owner device gate before marking ready or merging. No direct Main push or change to original Main CI. Recheck actual latest Main/head/scope before authorized merge, then actual Main push CI/CD and Worker version. No new Agent task or release triggered by documentation.
+
+| Unit | Source / PR base / head | Engineering / device | Promotion |
+| --- | --- | --- | --- |
+| UX3-VISUAL-01 R2-A + R2-B | 55cb4203 / 1226923a / 6b7e08cf | source/CI reviewed; Owner A05-R2/A03-R2 pending | PR #5 draft, Main PR CI 47941806308 in progress, NOT ACCEPTED_FOR_MAIN, merge and Production pending |
+
+
 # WTK UX3 — Architecture & Product Design
 
 ## D22.58 — Owner binding instruction: shared CI/CD ownership (2026-12-07 21:07 UTC)
@@ -12,7 +26,7 @@
 
 ### 0. Current status / authority
 
-**Only released executable batch: UX3-VISUAL-01 R2-A→R2-B (D22.57 below), local preparation allowed; shared caller cutover confirmed by Owner and remote source; normal delivery subject to D22.58 safety gates; no CI edits.**
+**No current executable implementation batch. UX3-VISUAL-01 R2-A/R2-B delivered; D22.59 is the current PR/acceptance checkpoint. Do not redispatch historical R2 contract.**
 
 | Scope | Live disposition |
 | --- | --- |
