@@ -303,6 +303,140 @@ function publicCardDisplayProps(action, renderViewerId = viewerId) {
   };
 }
 
+test("mounted PublicCardDisplay keeps full CardFace copy and uses name-first density for direct and grouped Duel miniatures", async () => {
+  const environment = installLayoutEnvironment();
+  window.matchMedia = (query) => ({ matches: query.includes("(max-width: 700px)") });
+  const groupActorId = "duel-density-group-actor";
+  const directActorId = "duel-density-direct-actor";
+  environment.addDelayedAnchor(groupActorId).setRect(fakeRect(28, 120, 74, 90));
+  environment.addDelayedAnchor(directActorId).setRect(fakeRect(338, 120, 74, 90));
+  const groupedCards = [
+    { id: "duel-density-dodge", kind: "Dodge", rank: "8", suit: "♥" },
+    { id: "duel-density-negation", kind: "Negation", rank: "2", suit: "♣" },
+  ];
+  const directCard = { id: "duel-density-draw-two", kind: "DrawTwo", rank: "10", suit: "♦" };
+  const action = actionFor({ type: "duel", scopeKey: "duel-density-scope", freshEventIds: [rootEventId] });
+  action.cardFace = { id: "duel-density-root", kind: "Duel", rank: "A", suit: "♠" };
+  action.cardKind = "Duel";
+  action.responses = [
+    { eventId: "duel-density-group-event", ordinal: 1, actorId: groupActorId, actorName: "Group actor",
+      cardFaces: groupedCards, ariaLabel: "Group actor answered with a two-card Duel response." },
+    { eventId: "duel-density-direct-event", ordinal: 2, actorId: directActorId, actorName: "Direct actor",
+      cardFace: directCard, ariaLabel: "Direct actor answered with DrawTwo." },
+  ];
+  const inspected = [];
+  let renderer;
+  try {
+    await act(async () => {
+      renderer = TestRenderer.create(React.createElement(PublicCardDisplay, {
+        ...publicCardDisplayProps(action),
+        onInspectCard: (card) => inspected.push(card),
+      }));
+    });
+
+    const rootJourney = renderer.root.findByProps({ "data-public-card-journey-event-id": rootEventId });
+    assert.equal(rootJourney.props["data-public-card-journey-size"], "duel-reveal");
+    const fullFace = rootJourney.findByProps({ className: "played-card duel black-suit" });
+    assert.equal(fullFace.props["data-card-face-density"], "full");
+    assert.match(fullFace.findByType("strong").children.join(""), / card$/, "full-size CardFace retains its category text");
+
+    const groupJourney = renderer.root.findByProps({ "data-public-card-journey-event-id": "duel-density-group-event" });
+    assert.equal(groupJourney.props["data-public-card-journey-size"], "thumbnail");
+    const groupedFaces = groupJourney.findAll((node) => node.props["data-card-face-density"] === "public-thumbnail");
+    assert.equal(groupedFaces.length, 2, "both physical members of a grouped public response receive compact density");
+    const groupedWrappers = groupJourney.findAll((node) => node.props.className === "public-card-duel-physical-face");
+    assert.deepEqual(groupedWrappers.map((face) => face.props["data-public-card-effect-frame-card-id"]), groupedCards.map((face) => face.id));
+    for (const [index, face] of groupedFaces.entries()) {
+      assert.equal(face.findAllByType("strong").length, 0, "thumbnail cards omit category text entirely");
+      assert.equal(face.findByProps({ className: "card-name-mark" }).children.join(""),
+        index === 0 ? "Dodge" : "Negation");
+      const badge = face.findByProps({ className: "card-rank-suit" });
+      assert.ok(badge.props.children.length > 0, "rank and suit remain present");
+    }
+
+    const directJourney = renderer.root.findByProps({ "data-public-card-journey-event-id": "duel-density-direct-event" });
+    const directFace = directJourney.findByProps({ "data-card-face-density": "public-thumbnail" });
+    assert.equal(directFace.findAllByType("strong").length, 0, "the direct physical response also omits category text");
+    assert.equal(directFace.findByProps({ className: "card-name-mark" }).children.join(""), "Something Out of Nothing");
+    assert.equal(directJourney.props["data-public-card-journey-card-id"], directCard.id);
+
+    const groupClick = groupJourney.props.onClick;
+    assert.equal(typeof groupClick, "function", "parked grouped cards retain their existing inspection callback");
+    groupClick({
+      target: { closest: () => ({ dataset: { publicCardEffectFrameCardId: groupedCards[1].id } }) },
+      currentTarget: {},
+    });
+    assert.deepEqual(inspected, [groupedCards[1]], "group inspection still resolves the clicked physical face by its committed ID");
+
+    const faceSource = readFileSync(new URL("../app/card-face.tsx", import.meta.url), "utf8");
+    const displaySource = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
+    const sequenceCss = readFileSync(new URL("../app/sequence-overrides.css", import.meta.url), "utf8");
+    assert.match(faceSource, /density\?: "full" \| "public-thumbnail"/);
+    assert.match(faceSource, /data-card-face-density=\{density\}/);
+    assert.match(displaySource, /<CardFace card=\{face\} density=\{size === "thumbnail" \? "public-thumbnail" : "full"\} \/>/);
+    assert.match(sequenceCss, /\.played-card\[data-card-face-density="public-thumbnail"\] > \.card-rank-suit[\s\S]*?--card-mark-rank: 7px;[\s\S]*?--card-mark-suit: 6px;/);
+    assert.match(sequenceCss, /data-public-card-compact-response="true"[\s\S]*?--card-mark-rank: 6px;[\s\S]*?--card-mark-suit: 6px;/);
+    assert.doesNotMatch(sequenceCss, /data-public-card-compact-response="true"\] > \.played-card > strong/);
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    environment.restore();
+  }
+});
+
+test("mounted Bumper Harvest compact response keeps its physical card identity, name and inspection callback", async () => {
+  const environment = installLayoutEnvironment();
+  window.innerWidth = 440;
+  window.matchMedia = (query) => ({ matches: query.includes("(max-width: 700px)") || query.includes("(max-width: 520px)") });
+  const responseActorId = "harvest-density-response-actor";
+  const responseAnchor = environment.addDelayedAnchor(responseActorId);
+  responseAnchor.setRect(fakeRect(338, 120, 74, 90));
+  const responseHero = environment.createNode("opponent-hero-card", fakeRect(350, 128, 50, 56));
+  responseAnchor.element.querySelector = (selector) => selector === ".opponent-hero-card" ? responseHero : null;
+  const harvest = { id: "harvest-density-root", kind: "BumperHarvest", rank: "3", suit: "♣" };
+  const response = { id: "harvest-density-response", kind: "BorrowedSword", rank: "10", suit: "♥" };
+  const action = actionFor({ type: "single-target", scopeKey: "harvest-density-scope", freshEventIds: [rootEventId] });
+  action.cardFace = harvest;
+  action.cardKind = harvest.kind;
+  action.responses = [{ eventId: "harvest-density-response-event", ordinal: 1, actorId: responseActorId,
+    actorName: "Harvest responder", cardFace: response, ariaLabel: "Harvest responder negated Bumper Harvest." }];
+  const inspected = [];
+  let renderer;
+  try {
+    await act(async () => {
+      renderer = TestRenderer.create(React.createElement(PublicCardDisplay, {
+        ...publicCardDisplayProps(action),
+        onInspectCard: (card) => inspected.push(card),
+      }));
+    });
+    const journey = renderer.root.findByProps({ "data-public-card-journey-event-id": "harvest-density-response-event" });
+    assert.equal(journey.props["data-public-card-journey-role"], "response");
+    assert.equal(journey.props["data-public-card-journey-size"], "thumbnail");
+    assert.equal(journey.props["data-public-card-compact-response"], "true",
+      "the actual mounted Harvest response uses its narrower mobile history footprint");
+    assert.equal(journey.props["data-public-card-journey-card-id"], response.id);
+    const face = journey.findByProps({ "data-card-face-density": "public-thumbnail" });
+    assert.equal(face.findAllByType("strong").length, 0);
+    assert.equal(face.findByProps({ className: "card-name-mark" }).children.join(""), "Borrowed Sword");
+    assert.equal(face.findByProps({ className: "card-rank-suit" }).props.children.length > 0, true,
+      "the compact red 10 rank and suit remain mounted");
+    assert.equal(typeof journey.props.onClick, "function", `the actual compact response remains inspectable: ${JSON.stringify({
+      phase: journey.props["data-public-card-journey-phase"],
+      layoutPending: journey.props["data-public-card-journey-layout-pending"],
+      inspectable: journey.props["data-public-card-inspectable"],
+      left: journey.props["data-public-card-journey-target-left"],
+      top: journey.props["data-public-card-journey-target-top"],
+      width: journey.props["data-public-card-journey-target-width"],
+      height: journey.props["data-public-card-journey-target-height"],
+      className: journey.props.className,
+    })}`);
+    journey.props.onClick({ target: { closest: () => null }, currentTarget: {} });
+    assert.deepEqual(inspected, [response], "inspection still resolves to the exact physical Borrowed Sword");
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    environment.restore();
+  }
+});
+
 async function renderJourney(action, renderViewerId = viewerId) {
   let renderer;
   await act(async () => {
@@ -1088,6 +1222,14 @@ test("real Kirin material parking uses the fixed PAC reserve and fails closed wi
     assert.equal(root.props["data-public-card-journey-card-id"], material.id);
     assert.equal(root.props["data-public-card-journey-actor-id"], sourceId);
     assert.equal(root.props["data-public-card-journey-effect-parking-placement"], "above-pac");
+    const frameMaterial = root.findByProps({ className: "public-card-effect-frame-material" });
+    const frameMaterialFace = frameMaterial.findByProps({ className: "played-card kirinbow red-suit" });
+    assert.equal(frameMaterialFace.props["data-public-card-effect-frame-card-id"], material.id);
+    assert.equal(frameMaterialFace.props["data-card-face-density"], "full");
+    assert.equal(frameMaterialFace.findAllByType("strong").length, 1, "effect-frame CardFace retains full category text");
+    const frameBadge = frameMaterialFace.findByProps({ className: "card-rank-suit" });
+    assert.equal(frameBadge.children[0], "5");
+    assert.equal(frameBadge.findByProps({ className: "card-rank-suit-glyph" }).children.join(""), "♥");
     assert.ok(available.pacBandReads() > 0, "the production Kirin branch measured the fixed PAC reserve");
     const size = parkedCardSize();
     assert.equal(Number(root.props["data-public-card-journey-target-left"]) + size.width / 2, 220,

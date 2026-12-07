@@ -4282,17 +4282,16 @@
   user-select: none;
 }
 
-.game-shell .public-draw-journey-back {
+.game-shell .concealed-card-back {
   box-sizing: border-box;
-  flex: 0 0 26px;
-  width: 26px;
-  height: 39px;
-  border: 1px solid #d0b675;
+  display: block;
+  flex: 0 0 var(--concealed-card-back-width, 44px);
+  width: var(--concealed-card-back-width, 44px);
+  height: var(--concealed-card-back-height, 66px);
+  border: 1px solid #c6a45c;
   border-radius: 4px;
-  background:
-    repeating-linear-gradient(135deg, transparent 0 4px, rgb(208 182 117 / 22%) 4px 5px),
-    linear-gradient(155deg, #26352e 0%, #111a17 48%, #25342d 100%);
-  box-shadow: 0 2px 5px rgb(0 0 0 / 55%), inset 0 0 0 2px rgb(10 14 12 / 82%);
+  background: repeating-linear-gradient(45deg, #242b21, #242b21 5px, #171b15 5px, #171b15 10px);
+  box-shadow: 0 2px 4px #0009;
 }
 
 .game-shell .play-table > .public-activity-chip[data-public-activity-compact="true"][data-public-activity-has-stage="true"] > strong {
@@ -5021,12 +5020,6 @@
   .game-shell .public-card-display-journey .public-card-journey-card[data-public-card-compact-response="true"] > .played-card {
     padding: 3.73px 2.13px;
     border-radius: 3.73px;
-  }
-  .game-shell .public-card-display-journey .public-card-journey-card[data-public-card-compact-response="true"] > .played-card .card-name-mark {
-    font-size: clamp(5.33px, 1.6vw, 6.67px);
-  }
-  .game-shell .public-card-display-journey .public-card-journey-card[data-public-card-compact-response="true"] > .played-card > strong {
-    font-size: 2.67px;
   }
 }
 
@@ -6703,7 +6696,7 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: var(--concealed-card-back-gap, 3px);
   min-height: 54px;
   padding: 0;
 }
@@ -6711,20 +6704,9 @@
 .game-shell .card-pool-panel__target-public-position {
   position: relative;
   display: block;
-  flex: 0 0 44px;
-  width: 44px;
-  height: 66px;
-}
-
-.game-shell .card-pool-panel__target-public-back {
-  box-sizing: border-box;
-  display: block;
-  width: 100%;
-  height: 100%;
-  border: 1px solid #c6a45c;
-  border-radius: 4px;
-  background: repeating-linear-gradient(45deg, #242b21, #242b21 5px, #171b15 5px, #171b15 10px);
-  box-shadow: 0 2px 4px #0009;
+  flex: 0 0 var(--concealed-card-back-width, 44px);
+  width: var(--concealed-card-back-width, 44px);
+  height: var(--concealed-card-back-height, 66px);
 }
 
 .game-shell .card-pool-panel__target-public-position.pending-choice .card-pool-panel__target-public-back,
@@ -8697,6 +8679,35 @@
   background: #11150f;
   color: #f2c65d;
   pointer-events: none;
+}
+
+/* Public Journey miniatures prioritize each physical card's printed name.
+   These rules attach to CardFace itself so other card zones retain full density. */
+.played-card[data-card-face-density="public-thumbnail"] .card-name-mark {
+  max-width: 92%;
+  font-size: clamp(8px, 2.4vw, 10px);
+  line-height: 1.02;
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  hyphens: manual;
+}
+.played-card[data-card-face-density="public-thumbnail"] > .card-rank-suit {
+  --card-mark-direction: row;
+  --card-mark-gap: 1px;
+  --card-mark-rank: 7px;
+  --card-mark-suit: 6px;
+  --card-mark-width: 0px;
+  --card-mark-tail: 1px;
+  min-width: 0;
+  padding: 0 1px;
+}
+.public-card-journey-card[data-public-card-compact-response="true"]
+  .played-card[data-card-face-density="public-thumbnail"] > .card-rank-suit {
+  --card-mark-rank: 6px;
+  --card-mark-suit: 6px;
+  padding: 0 1px;
 }
 
 @media (max-width: 650px) {

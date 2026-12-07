@@ -7,6 +7,7 @@ import { publicStageCoordinateSpaceForTable, usePublicStageCoordinates } from ".
 import { publicStationaryCardPlacement } from "../../public-upper-anchor";
 import { MOVE_DURATION_MS } from "./journey-utils";
 import type { PublicDrawJourney } from "../projection/public-draw-journey";
+import { CONCEALED_CARD_BACK_METRICS, ConcealedCardBack, concealedCardBackStyleVariables } from "../../concealed-card-back";
 
 type LocalRect = { left: number; top: number; right: number; bottom: number };
 type DrawJourneyGeometry = {
@@ -23,9 +24,6 @@ type DrawJourneyGeometry = {
 };
 export type TestStationaryRect = (input: { candidate: PublicDrawJourney; table: HTMLElement; coordinates: PublicStageTableCoordinateSpace }) => PublicStageRect | null;
 
-const CARD_WIDTH = 26;
-const CARD_HEIGHT = 39;
-const CARD_GAP = 4;
 const REVEAL_HOLD_MS = 800;
 const MAX_MEASURE_FRAMES = 3;
 const PROTECTED_STAGE_SELECTOR = [
@@ -126,7 +124,8 @@ function drawJourneyGeometry(
   const targetLocalRect = publicStageRectToTableLocal(targetClientRect, coordinates);
   if (!validRect(targetLocalRect)) return null;
 
-  const width = candidate.amount * CARD_WIDTH + (candidate.amount - 1) * CARD_GAP;
+  const width = candidate.amount * CONCEALED_CARD_BACK_METRICS.width
+    + (candidate.amount - 1) * CONCEALED_CARD_BACK_METRICS.gap;
   let stationaryClientRect: PublicStageRect | null;
   let stationaryLocalRect: PublicStageRect | null;
   if (stationaryRectForTest) {
@@ -137,7 +136,7 @@ function drawJourneyGeometry(
   } else {
     const placement = publicStationaryCardPlacement(table, {
       width: width * coordinates.scaleX,
-      height: CARD_HEIGHT * coordinates.scaleY,
+      height: CONCEALED_CARD_BACK_METRICS.height * coordinates.scaleY,
     }, coordinates);
     stationaryClientRect = placement?.clientRect ?? null;
     stationaryLocalRect = placement?.tableLocalRect ?? null;
@@ -145,7 +144,7 @@ function drawJourneyGeometry(
   if (!validRect(stationaryClientRect)) return null;
   if (!validRect(stationaryLocalRect)) return null;
   if (Math.abs((stationaryLocalRect.right - stationaryLocalRect.left) - width) >= 1
-    || Math.abs((stationaryLocalRect.bottom - stationaryLocalRect.top) - CARD_HEIGHT) >= 1) return null;
+    || Math.abs((stationaryLocalRect.bottom - stationaryLocalRect.top) - CONCEALED_CARD_BACK_METRICS.height) >= 1) return null;
 
   const h4Rect = rectOf(h4);
   if (overlaps(stationaryClientRect, h4Rect)) return null;
@@ -163,7 +162,7 @@ function drawJourneyGeometry(
 
   const targetWidth = targetLocalRect.right - targetLocalRect.left;
   const targetHeight = targetLocalRect.bottom - targetLocalRect.top;
-  const targetScale = Math.min(1, targetWidth / width, targetHeight / CARD_HEIGHT);
+  const targetScale = Math.min(1, targetWidth / width, targetHeight / CONCEALED_CARD_BACK_METRICS.height);
   if (!Number.isFinite(targetScale) || targetScale <= 0) return null;
   return {
     table,
@@ -432,15 +431,17 @@ export function PublicDrawJourneyView({
       "data-public-draw-journey-recipient-id": candidate.recipientId,
     } : {})}
   />;
-  const width = candidate.amount * CARD_WIDTH + (candidate.amount - 1) * CARD_GAP;
+  const width = candidate.amount * CONCEALED_CARD_BACK_METRICS.width
+    + (candidate.amount - 1) * CONCEALED_CARD_BACK_METRICS.gap;
   const style: CSSProperties = {
+    ...concealedCardBackStyleVariables,
     position: "absolute",
     left: visual.rect.left,
     top: visual.rect.top,
     width,
-    height: CARD_HEIGHT,
+    height: CONCEALED_CARD_BACK_METRICS.height,
     display: "flex",
-    gap: CARD_GAP,
+    gap: CONCEALED_CARD_BACK_METRICS.gap,
     zIndex: 12,
     pointerEvents: "none",
     transformOrigin: "center center",
@@ -456,11 +457,6 @@ export function PublicDrawJourneyView({
     data-public-draw-journey-phase={visual.phase}
     style={style}
   >
-    {Array.from({ length: candidate.amount }, (_, index) => <span
-      key={index}
-      className="public-draw-journey-back"
-      data-public-draw-back="true"
-      aria-hidden="true"
-    />)}
+    {Array.from({ length: candidate.amount }, (_, index) => <ConcealedCardBack key={index} backRole="draw" />)}
   </div>;
 }

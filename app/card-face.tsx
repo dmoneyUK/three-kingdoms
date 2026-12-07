@@ -11,7 +11,13 @@ export function CardRankSuit({ card, hand = false }: { card: Pick<Card, "rank" |
     : <i className="card-rank-suit">{card.rank}<small className="card-rank-suit-glyph">{card.suit}</small></i>;
 }
 
-export function CardFace({ card, settlementCardId, harvestChoice = false, publicEffectFrameCardId }: { card: Card; settlementCardId?: string; harvestChoice?: boolean; publicEffectFrameCardId?: string }) {
+export function CardFace({ card, settlementCardId, harvestChoice = false, publicEffectFrameCardId, density = "full" }: {
+  card: Card;
+  settlementCardId?: string;
+  harvestChoice?: boolean;
+  publicEffectFrameCardId?: string;
+  density?: "full" | "public-thumbnail";
+}) {
   const definition = cardDefinition(card.kind);
   // This single long word cannot fit a phone Harvest card face at the
   // established readable type size. Add a discretionary hyphen at a natural
@@ -20,9 +26,9 @@ export function CardFace({ card, settlementCardId, harvestChoice = false, public
   const displayName = harvestChoice && card.kind === "Overindulgence"
     ? "Overindul\u00adgence"
     : definition.name;
-  return <div className={`played-card ${card.kind.toLowerCase()} ${suitColorClass(card.suit)}`} data-card-title-fit={definition.name.length > 20 ? "long" : undefined} data-settlement-card-id={settlementCardId} data-public-card-effect-frame-card-id={publicEffectFrameCardId}>
+  return <div className={`played-card ${card.kind.toLowerCase()} ${suitColorClass(card.suit)}`} data-card-face-density={density} data-card-title-fit={definition.name.length > 20 ? "long" : undefined} data-settlement-card-id={settlementCardId} data-public-card-effect-frame-card-id={publicEffectFrameCardId}>
     <CardRankSuit card={card} />
     <b className="card-name-mark">{displayName}</b>
-    <strong>{definition.category} card</strong>
+    {density === "public-thumbnail" ? null : <strong>{definition.category} card</strong>}
   </div>;
 }

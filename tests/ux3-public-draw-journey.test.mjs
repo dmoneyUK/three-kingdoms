@@ -4,6 +4,7 @@ import React from "react";
 import TestRenderer, { act } from "react-test-renderer";
 import { publicStationaryCardPlacement } from "../app/public-upper-anchor.ts";
 import { publicStageRectToTableLocal } from "../game/public-stage-layout.ts";
+import { CONCEALED_CARD_BACK_METRICS, concealedCardBackStyleVariables } from "../app/concealed-card-back.tsx";
 import {
   projectPublicDrawJourney,
   samePublicDrawJourneyIdentity,
@@ -17,6 +18,15 @@ const identity = {
   checkpointId: "draw-checkpoint",
   presentationRevision: 4,
 };
+
+test("draw backs share the independently pinned target-pool footprint", () => {
+  assert.deepEqual(CONCEALED_CARD_BACK_METRICS, { width: 44, height: 66, gap: 3 });
+  assert.deepEqual({
+    width: concealedCardBackStyleVariables["--concealed-card-back-width"],
+    height: concealedCardBackStyleVariables["--concealed-card-back-height"],
+    gap: concealedCardBackStyleVariables["--concealed-card-back-gap"],
+  }, { width: "44px", height: "66px", gap: "3px" });
+});
 
 function outcomeChange(actorId, amount = 2, overrides = {}) {
   return { kind: "CARD_DRAWN", playerId: actorId, amount, fromZone: "DECK", toZone: "HAND", ...overrides };
@@ -338,6 +348,7 @@ test("GameRoom composition has one fresh ingress and never imports private Hand 
   const source = await readFile(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
   const projectionSource = await readFile(new URL("../app/presentation/projection/public-draw-journey.ts", import.meta.url), "utf8");
   const view = await readFile(new URL("../app/presentation/journeys/public-draw-journey-view.tsx", import.meta.url), "utf8");
+  const backLeaf = await readFile(new URL("../app/concealed-card-back.tsx", import.meta.url), "utf8");
   const stage = await readFile(new URL("../app/components/game/public-stage-view.tsx", import.meta.url), "utf8");
   const fastRunner = await readFile(new URL("../tests/run-fast-tests.mjs", import.meta.url), "utf8");
   assert.equal((source.match(/projectPublicDrawJourney\(/g) ?? []).length, 1);
@@ -348,7 +359,8 @@ test("GameRoom composition has one fresh ingress and never imports private Hand 
   assert.doesNotMatch(projectionSource, /PrivateHandTransfer|privateHandEvents|myHand|GameplayAction|onAction|completePublic|PACE/i);
   assert.doesNotMatch(projectionSource, /card\.id|cardId|suit|rank|CardFace/i);
   assert.doesNotMatch(view, /\bmyHand\b|\bcardId\b|\bCardFace\b|\bonAction\b|\bPACE\b|\bsuit\b|\brank\b/i);
-  assert.match(view, /data-public-draw-back/);
+  assert.match(view, /ConcealedCardBack key=\{index\} backRole="draw"/);
+  assert.match(backLeaf, /data-public-draw-back/);
   assert.match(view, /publicStageCoordinateSpaceForTable/);
   assert.match(view, /publicStageRectToTableLocal/);
   assert.match(view, /publicStationaryCardPlacement/);
@@ -434,8 +446,8 @@ function mountedDrawDom(candidate, options = {}) {
     },
   };
   const stationaryRect = (drawCandidate) => {
-    const width = drawCandidate.amount * 26 + (drawCandidate.amount - 1) * 4;
-    return rect(328, 466, 328 + width * scaleX, 466 + 39 * scaleY);
+    const width = drawCandidate.amount * 44 + (drawCandidate.amount - 1) * 3;
+    return rect(328, 466, 328 + width * scaleX, 466 + 66 * scaleY);
   };
   let rootRect = null;
   const rootElement = {
@@ -554,7 +566,7 @@ test("mounted view renders anonymous backs, converts scaled geometry and removes
     journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
     assert.equal(journey.props["data-public-draw-journey-phase"], "move");
     assert.match(journey.props.style.transform, /scale\(1\)/);
-    assert.match(journey.props.style.transform, /translate3d\(15px, -174\.5px, 0\)/);
+    assert.match(journey.props.style.transform, /translate3d\(-2\.5px, -188px, 0\)/);
     await timer(380);
     assert.equal(rootNode.root.findAllByProps({ "data-public-draw-journey-event-id": candidate.eventId }).length, 0);
     assert.equal(cleared.length, 1);
@@ -576,7 +588,13 @@ test("mounted view renders anonymous backs, converts scaled geometry and removes
         }), { createNodeMock: () => dom.rootElement });
       });
       await frame();
-      assert.equal(rootNode.root.findAll((node) => node.props["data-public-draw-back"] === "true").length, amount);
+      const backs = rootNode.root.findAll((node) => node.props["data-public-draw-back"] === "true");
+      assert.equal(backs.length, amount);
+      for (const back of backs) {
+        assert.equal(back.type, "span");
+        assert.equal(back.props.className, "concealed-card-back public-draw-journey-back");
+        assert.equal(back.props["aria-hidden"], "true");
+      }
       await frame();
       await act(async () => { rootNode.unmount(); });
       assert.equal(scopedClears.length, 1);
@@ -592,9 +610,9 @@ test("mounted production lane keeps exact local footprints and recipient-seat en
       const cleared = [];
       const fallbackCoordinates = scaleX === 2 && scaleY === 2 && amount === 3;
       await withMountedView(candidate, { scaleX, scaleY }, async ({ PublicDrawJourneyView, dom, frame, timer, frames }) => {
-        const width = amount * 26 + (amount - 1) * 4;
+        const width = amount * 44 + (amount - 1) * 3;
         const placement = publicStationaryCardPlacement(dom.table, {
-          width: width * scaleX, height: 39 * scaleY,
+          width: width * scaleX, height: 66 * scaleY,
         }, dom.coordinates);
         assert.ok(placement, `real lane solver placement at scale ${scaleX}x${scaleY}, amount ${amount}`);
         const props = {
@@ -611,11 +629,11 @@ test("mounted production lane keeps exact local footprints and recipient-seat en
         await frame();
         let journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
         assert.equal(journey.props.style.width, width);
-        assert.equal(journey.props.style.height, 39);
+        assert.equal(journey.props.style.height, 66);
         assert.ok(Math.abs(journey.props.style.left - placement.tableLocalRect.left) < 0.01);
         assert.ok(Math.abs(journey.props.style.top - placement.tableLocalRect.top) < 0.01);
         assert.ok(Math.abs(placement.tableLocalRect.right - placement.tableLocalRect.left - width) < 0.01);
-        assert.ok(Math.abs(placement.tableLocalRect.bottom - placement.tableLocalRect.top - 39) < 0.01);
+        assert.ok(Math.abs(placement.tableLocalRect.bottom - placement.tableLocalRect.top - 66) < 0.01);
         const convertedClient = publicStageRectToTableLocal(placement.clientRect, dom.coordinates);
         for (const key of ["left", "top", "right", "bottom"]) {
           assert.ok(Math.abs(convertedClient[key] - placement.tableLocalRect[key]) < 0.01, `${key} client/local pair`);
@@ -744,7 +762,7 @@ test("mounted view checks the painted move rect, permits recipient-seat arrival,
     });
     await frame(); await frame();
     await timer(800);
-    dom.setRootRect({ left: 250, top: 350, right: 294, bottom: 389, width: 44, height: 39 });
+    dom.setRootRect({ left: 250, top: 350, right: 294, bottom: 416, width: 44, height: 66 });
     await frame();
     assert.equal(rootNode.root.findAll((node) => node.props["data-public-draw-back"] === "true").length, 0,
       "the actual painted group intersecting a protected control cancels the move");
@@ -767,7 +785,7 @@ test("mounted view checks the painted move rect, permits recipient-seat arrival,
     });
     await frame(); await frame();
     await timer(800);
-    dom.setRootRect({ left: 250, top: 350, right: 294, bottom: 389, width: 44, height: 39 });
+    dom.setRootRect({ left: 250, top: 350, right: 294, bottom: 416, width: 44, height: 66 });
     await frame();
     assert.equal(rootNode.root.findAll((node) => node.props["data-public-draw-back"] === "true").length, 0,
       "moving backs remain blocked by a non-recipient opponent seat");
@@ -808,8 +826,13 @@ test("mounted view checks the painted move rect, permits recipient-seat arrival,
     const target = dom.seat.getBoundingClientRect();
     const centerX = (target.left + target.right) / 2;
     const centerY = (target.top + target.bottom) / 2;
-    dom.setRootRect({ left: centerX - 13, top: centerY - 9, right: centerX + 13, bottom: centerY + 9,
-      width: 26, height: 18 });
+    const localWidth = candidate.amount * 44 + (candidate.amount - 1) * 3;
+    const targetScale = Math.min(1, (target.right - target.left) / localWidth, (target.bottom - target.top) / 66);
+    const paintedWidth = localWidth * targetScale;
+    const paintedHeight = 66 * targetScale;
+    dom.setRootRect({ left: centerX - paintedWidth / 2, top: centerY - paintedHeight / 2,
+      right: centerX + paintedWidth / 2, bottom: centerY + paintedHeight / 2,
+      width: paintedWidth, height: paintedHeight });
     await frame();
     const journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
     assert.equal(journey.props["data-public-draw-journey-phase"], "move");

@@ -25,8 +25,23 @@ const PUBLIC_H4_CARD_NAMES = Object.freeze({
   Dodge: "Dodge",
   DrawTwo: "Something Out of Nothing",
   Duel: "Duel",
+  BumperHarvest: "Bumper Harvest",
   Negation: "Negation",
   ZhugeCrossbow: "Zhuge Crossbow",
+});
+const PUBLIC_CARD_CATEGORIES = Object.freeze({
+  Attack: "basic",
+  Dodge: "basic",
+  DrawTwo: "stratagem",
+  Duel: "stratagem",
+  BumperHarvest: "stratagem",
+  Negation: "stratagem",
+  ZhugeCrossbow: "equipment",
+});
+const PUBLIC_CARD_FACE_NAMES = Object.freeze({
+  ...PUBLIC_H4_CARD_NAMES,
+  DrawTwo: "Something Out of Nothing",
+  BumperHarvest: "Bumper Harvest",
 });
 
 async function beginRenderWindowObservation(page) {
@@ -185,6 +200,22 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
       const tableRect = table?.getBoundingClientRect();
       const style = getComputedStyle(journey);
       const phase = journey.getAttribute("data-public-draw-journey-phase");
+      const cardBacks = [...journey.querySelectorAll('[data-public-draw-back="true"]')].map((node) => {
+        const backStyle = getComputedStyle(node);
+        const bounds = node.getBoundingClientRect();
+        return {
+          className: node.className,
+          ariaHidden: node.getAttribute("aria-hidden"),
+          rect: roundedRect(node),
+          width: bounds.width,
+          height: bounds.height,
+          borderWidth: backStyle.borderTopWidth,
+          borderColor: backStyle.borderTopColor,
+          borderRadius: backStyle.borderTopLeftRadius,
+          backgroundImage: backStyle.backgroundImage,
+          boxShadow: backStyle.boxShadow,
+        };
+      });
       const protectedRects = phase === "move"
         ? [...new Set([
           ...(table?.querySelectorAll(protectedGeometrySelector) ?? []),
@@ -207,6 +238,7 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
         phase,
         mountCycle: activeCycle,
         backCount: journey.querySelectorAll('[data-public-draw-back="true"]').length,
+        cardBacks,
         nodeCount: table?.querySelectorAll(`[data-public-draw-journey-event-id="${CSS.escape(lastEventId ?? "")}"]`).length ?? 0,
         visible: journey.isConnected && journey.getClientRects().length > 0 && style.visibility !== "hidden"
           && style.display !== "none" && Number(style.opacity) > 0,
@@ -314,6 +346,22 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
   expect(new Set(samples.filter((sample) => sample.phase !== "absent").map((sample) => sample.mountCycle)).size)
     .toBe(1);
   expect(revealed.backCount).toBe(amount);
+  expect(revealed.tableScale).toBeTruthy();
+  expect(revealed.cardBacks).toHaveLength(amount);
+  for (const back of revealed.cardBacks) {
+    expect(back.className).toBe("concealed-card-back public-draw-journey-back");
+    expect(back.ariaHidden).toBe("true");
+    expect(back.borderWidth).toBe("1px");
+    expect(back.borderColor).toBe("rgb(198, 164, 92)");
+    expect(back.borderRadius).toBe("4px");
+    expect(back.backgroundImage).toContain("repeating-linear-gradient(45deg");
+    expect(back.boxShadow).not.toBe("none");
+    expect(back.width / revealed.tableScale[0]).toBeCloseTo(44, 0);
+    expect(back.height / revealed.tableScale[1]).toBeCloseTo(66, 0);
+  }
+  expect(new Set(revealed.cardBacks.map((back) => JSON.stringify([
+    back.borderWidth, back.borderColor, back.borderRadius, back.backgroundImage, back.boxShadow,
+  ]))).size).toBe(1);
   expect(revealed.nodeCount).toBe(1);
   expect(revealed.visible).toBe(true);
   expect(revealed.ariaHidden).toBe(true);
@@ -323,13 +371,12 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
   expect(revealed.targetRect).toBeTruthy();
   expect(revealed.rect).toBeTruthy();
   expect(revealed.h4Rect).toBeTruthy();
-  expect(revealed.tableScale).toBeTruthy();
   if (expectScaledTable) {
     expect(Math.abs(revealed.tableScale[0] - 1), "the real observer table has a measured non-unit horizontal scale").toBeGreaterThan(0.05);
     expect(Math.abs(revealed.tableScale[1] - 1), "the real observer table has a measured non-unit vertical scale").toBeGreaterThan(0.05);
     expect((revealed.rect[2] - revealed.rect[0]) / revealed.tableScale[0])
-      .toBeCloseTo(amount * 26 + (amount - 1) * 4, 0);
-    expect((revealed.rect[3] - revealed.rect[1]) / revealed.tableScale[1]).toBeCloseTo(39, 0);
+      .toBeCloseTo(amount * 44 + (amount - 1) * 3, 0);
+    expect((revealed.rect[3] - revealed.rect[1]) / revealed.tableScale[1]).toBeCloseTo(66, 0);
   }
   expect(revealed.hasPhysicalCardMarker).toBe(false);
   expect(finalMove.hasPhysicalCardMarker).toBe(false);
@@ -1300,6 +1347,84 @@ async function assertExactPlayedCardH4Face(page, event, physicalCard, actorName)
   }
 }
 
+async function assertFullPublicJourneyCardFace(page, eventId, card) {
+  const face = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${eventId}"] > .played-card`);
+  await expect(face).toHaveAttribute("data-card-face-density", "full");
+  await expect(face.locator(":scope > strong")).toHaveCount(1);
+  await expect(face.locator(":scope > strong")).toHaveText(`${PUBLIC_CARD_CATEGORIES[card.kind]} card`);
+  await expect(face.locator(":scope > .card-rank-suit")).toContainText(`${card.rank}${card.suit}`);
+  await expect(face.locator(":scope > .card-name-mark")).toContainText(PUBLIC_CARD_FACE_NAMES[card.kind]);
+}
+
+async function assertPublicThumbnailCardFace(page, event, card, { inspect = false } = {}) {
+  const journey = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${event.id}"][data-public-card-journey-card-id="${card.id}"]`);
+  await expect(journey).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+  await expect(journey).toHaveAttribute("data-public-card-journey-size", "thumbnail");
+  const faces = journey.locator('.played-card[data-card-face-density="public-thumbnail"]');
+  await expect(faces).toHaveCount(1);
+  await expect(faces.locator(":scope > strong")).toHaveCount(0);
+  await expect(faces.locator(":scope > .card-name-mark")).toHaveText(PUBLIC_CARD_FACE_NAMES[card.kind]);
+  await expect(faces.locator(":scope > .card-rank-suit")).toContainText(`${card.rank}${card.suit}`);
+  const geometry = await faces.evaluate((face) => {
+    const rect = (node) => {
+      const value = node.getBoundingClientRect();
+      return { left: value.left, top: value.top, right: value.right, bottom: value.bottom, width: value.width, height: value.height };
+    };
+    const name = face.querySelector(":scope > .card-name-mark");
+    const badge = face.querySelector(":scope > .card-rank-suit");
+    const suit = badge?.querySelector(".card-rank-suit-glyph");
+    if (!name || !badge || !suit) return null;
+    const faceRect = rect(face);
+    const nameRect = rect(name);
+    const badgeRect = rect(badge);
+    return {
+      faceRect, nameRect, badgeRect,
+      nameFontSize: Number.parseFloat(getComputedStyle(name).fontSize),
+      rankFontSize: Number.parseFloat(getComputedStyle(badge).fontSize),
+      suitFontSize: Number.parseFloat(getComputedStyle(suit).fontSize),
+      compactResponse: face.closest("[data-public-card-compact-response='true']") !== null,
+      badgeText: badge.textContent.replace(/\s+/g, "").trim(),
+      nameText: name.textContent.replace(/\u00ad/g, "").replace(/\s+/g, " ").trim(),
+    };
+  });
+  expect(geometry, "the real thumbnail exposes measurable title and rank/suit geometry").toBeTruthy();
+  expect(geometry.badgeRect.width).toBeGreaterThan(0);
+  expect(geometry.nameRect.width).toBeGreaterThan(0);
+  expect(geometry.badgeText).toBe(`${card.rank}${card.suit}`);
+  expect(geometry.nameText).toBe(PUBLIC_CARD_FACE_NAMES[card.kind]);
+  expect(geometry.nameFontSize).toBeGreaterThan(geometry.rankFontSize);
+  expect(geometry.nameFontSize).toBeGreaterThan(geometry.suitFontSize);
+  expect(geometry.rankFontSize).toBe(geometry.compactResponse ? 6 : 7);
+  expect(geometry.suitFontSize).toBe(6);
+  if (card.rank.length <= 2) {
+    expect(geometry.badgeRect.width).toBeLessThanOrEqual(geometry.faceRect.width / 2 + 0.5);
+    expect(geometry.badgeRect.height).toBeLessThanOrEqual(geometry.faceRect.height / 4 + 0.5);
+  }
+  expect(geometry.nameRect.left).toBeGreaterThanOrEqual(geometry.faceRect.left - 0.5);
+  expect(geometry.nameRect.right).toBeLessThanOrEqual(geometry.faceRect.right + 0.5);
+  const badgesOverlapName = geometry.nameRect.left < geometry.badgeRect.right
+    && geometry.nameRect.right > geometry.badgeRect.left
+    && geometry.nameRect.top < geometry.badgeRect.bottom
+    && geometry.nameRect.bottom > geometry.badgeRect.top;
+  expect(badgesOverlapName, "the name and rank/suit badge occupy separate painted regions").toBe(false);
+
+  const h4 = page.locator(`[data-public-card-announcement-event-id="${event.id}"]`);
+  await expect(h4).toHaveAttribute("data-public-card-announcement-delivery", "VISIBLE");
+  await expect(h4).toHaveAttribute("data-public-h4-owner", "PublicCardDisplay");
+  await expect(page.locator(`[data-public-h4-event-id="${event.id}"]`)).toBeVisible();
+  if (inspect) {
+    await expect(journey).toHaveAttribute("data-public-card-inspectable", "true");
+    await journey.click();
+    const details = page.locator(`.card-details-panel[data-card-details-card-id="${card.id}"]`);
+    await expect(details).toBeVisible();
+    await page.getByRole("button", { name: "Close card details" }).click();
+    await expect(details).toHaveCount(0);
+    await expect(h4).toHaveAttribute("data-public-card-announcement-event-id", event.id);
+    await expect(h4).toHaveAttribute("data-public-card-announcement-delivery", "VISIBLE");
+    await expect(page.locator(`[data-public-h4-event-id="${event.id}"]`)).toBeVisible();
+  }
+}
+
 async function postAcceptedAction(request, room, player, action) {
   const response = await request.post(`${API}/api/rooms`, {
     data: { ...action, code: room.code, token: player.token },
@@ -1599,6 +1724,8 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
       assertExactPlayedCardH4Face(observerPage, event, duel, owner.name),
     ]);
     expect(new Set(duelOpeningCopies).size, "actor and observer hear the same opening Duel face before a response").toBe(1);
+    await Promise.all([assertFullPublicJourneyCardFace(page, event.id, duel),
+      assertFullPublicJourneyCardFace(observerPage, event.id, duel)]);
     const committedAction = played.room.currentAction;
     const committedActorSeat = room.players.findIndex((player) => player.id === committedAction?.actorId);
     expect(committedAction?.kind).toBe("response");
@@ -1621,6 +1748,8 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
       eventId: event.id, publicCardId: duel.id, viewerId: observer.id, expectTrace: false,
     });
     expect(observerReflow.trace).toBeNull();
+    await assertPublicThumbnailCardFace(page, event, duel, { inspect: true });
+    await assertPublicThumbnailCardFace(observerPage, event, duel);
     await assertCommittedPhysicalJourney(page, event, duel, owner.name);
     await assertCommittedPhysicalJourney(observerPage, event, duel, owner.name);
     ownerCallsiteObservation = await beginCaughtRenderCallsiteObservation(page, ownerFailures);
@@ -1643,6 +1772,8 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
       assertExactPlayedCardH4Face(observerPage, attackEvent, targetAttack, room.players[1].name),
     ]);
     expect(new Set(duelAttackCopies).size, "Duel actors and observer hear the same exact response Attack face").toBe(1);
+    await Promise.all([assertFullPublicJourneyCardFace(page, attackEvent.id, targetAttack),
+      assertFullPublicJourneyCardFace(observerPage, attackEvent.id, targetAttack)]);
     await assertCommittedPhysicalJourney(page, attackEvent, targetAttack, room.players[1].name);
     await assertCommittedPhysicalJourney(observerPage, attackEvent, targetAttack, room.players[1].name);
     const ownerResponse = await stateFor(request, room, owner);
@@ -1809,6 +1940,8 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
     expect(rootEvent).toBeTruthy();
     await Promise.all([assertFirstFullSizeAttackReveal(page, rootEvent.id),
       assertFirstFullSizeAttackReveal(defenderPage, rootEvent.id)]);
+    await Promise.all([assertFullPublicJourneyCardFace(page, rootEvent.id, attack),
+      assertFullPublicJourneyCardFace(defenderPage, rootEvent.id, attack)]);
     const attackOpeningCopies = await Promise.all([
       assertExactPlayedCardH4Face(page, rootEvent, attack, attacker.name),
       assertExactPlayedCardH4Face(defenderPage, rootEvent, attack, attacker.name),
@@ -1827,6 +1960,7 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
       expect(await pac.getAttribute("data-public-activity-kind")).not.toBe("turn");
       await assertCurrentPacGeneration(viewer, { eventId: rootEvent.id, cardId: attack.id, phase: "parked",
         viewerId: viewer === page ? attacker.id : defender.id });
+      await assertPublicThumbnailCardFace(viewer, rootEvent, attack, { inspect: true });
     }
     const defenderState = await stateFor(request, room, defender);
     expect(defenderState.currentAction.legalActions).toContain("respond");
@@ -1835,6 +1969,8 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
     expect(responseEvent).toBeTruthy();
     await Promise.all([assertFirstFullSizeAttackReveal(page, responseEvent.id),
       assertFirstFullSizeAttackReveal(defenderPage, responseEvent.id)]);
+    await Promise.all([assertFullPublicJourneyCardFace(page, responseEvent.id, dodge),
+      assertFullPublicJourneyCardFace(defenderPage, responseEvent.id, dodge)]);
     const dodgeOpeningCopies = await Promise.all([
       assertExactPlayedCardH4Face(page, responseEvent, dodge, defender.name),
       assertExactPlayedCardH4Face(defenderPage, responseEvent, dodge, defender.name),
@@ -1844,6 +1980,8 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
       const responseJourney = viewer.locator(`.public-card-journey-card[data-public-card-journey-event-id="${responseEvent.id}"][data-public-card-journey-card-id="${dodge.id}"]`);
       await expect(responseJourney).toHaveCount(1, { timeout: 20_000 });
       await expect(responseJourney.locator(".played-card")).toBeVisible();
+      await expect(responseJourney).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+      await assertPublicThumbnailCardFace(viewer, responseEvent, dodge, { inspect: viewer === page });
       await assertNoRendererFailure(viewer, viewer === page ? attackerFailures : defenderFailures);
     }
     const afterDodge = await stateFor(request, room, attacker);
@@ -1857,6 +1995,30 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
       defenderPage.evaluate(() => window.__ux3AttackRevealProof?.stop?.()).catch(() => {})]);
     await defenderPage.close();
   }
+});
+
+test("real phone Bumper Harvest parks a compact history thumbnail with readable name and exact inspection", async ({ page, request }) => {
+  const harvest = card("BumperHarvest", "ux3-visual-v2-harvest", "♥", "10");
+  const room = await seedNormalPlayRoom(request, [
+    { name: "VISUAL HARVEST OWNER", hand: [harvest] },
+    { name: "VISUAL HARVEST TARGET", hand: [card("Attack", "ux3-visual-v2-harvest-target", "♠", "9")] },
+    { name: "VISUAL HARVEST THIRD", hand: [card("Dodge", "ux3-visual-v2-harvest-third", "♦", "8")] },
+    { name: "VISUAL HARVEST FOURTH", hand: [card("Peach", "ux3-visual-v2-harvest-fourth", "♣", "6")] },
+  ], [
+    card("Attack", "ux3-visual-v2-harvest-deck-1", "♣", "A"),
+    card("Dodge", "ux3-visual-v2-harvest-deck-2", "♦", "K"),
+    card("Peach", "ux3-visual-v2-harvest-deck-3", "♥", "Q"),
+    card("Negation", "ux3-visual-v2-harvest-deck-4", "♠", "J"),
+  ]);
+  const owner = await openPlayer(page, room, 0);
+  const result = await postAcceptedAction(request, room, owner, { action: "play_card", cardId: harvest.id });
+  const event = result.room.timeline.find((entry) => entry.type === "card" && entry.card?.id === harvest.id);
+  expect(event).toBeTruthy();
+  await assertExactPlayedCardH4Face(page, event, harvest, owner.name);
+  const journey = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${event.id}"][data-public-card-journey-card-id="${harvest.id}"]`);
+  await expect(journey).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+  await expect(journey).toHaveAttribute("data-public-card-compact-response", "true");
+  await assertPublicThumbnailCardFace(page, event, harvest, { inspect: true });
 });
 
 test("Attack response stays usable during reveal while the next Play and End wait for resolution", async ({ page, browser, request }) => {
@@ -2009,12 +2171,15 @@ test("real DrawTwo and Negation keep the public physical Journey and H4 through 
       assertExactPlayedCardH4Face(observerPage, rootEvent, drawTwo, source.name),
     ]);
     expect(new Set(drawTwoOpeningCopies).size, "actor and observer hear the exact public DrawTwo face before the effect resolves").toBe(1);
+    await Promise.all([assertFullPublicJourneyCardFace(page, rootEvent.id, drawTwo),
+      assertFullPublicJourneyCardFace(observerPage, rootEvent.id, drawTwo)]);
     const heldRootWindow = await request.post(`${API}/__test/negation-window-clock`, {
       data: { code: room.code, windowId: rootWindowId, mode: "hold" },
     });
     expect(heldRootWindow.ok()).toBeTruthy();
     const rootJourney = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${rootEvent.id}"][data-public-card-journey-card-id="${drawTwo.id}"]`);
     await expect(rootJourney).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+    await assertPublicThumbnailCardFace(page, rootEvent, drawTwo, { inspect: true });
     await expect(page.locator(".public-draw-journey")).toHaveCount(0);
     await expect(observerPage.locator(".public-draw-journey")).toHaveCount(0);
     await assertNoRendererFailure(observerPage, observerFailures);
