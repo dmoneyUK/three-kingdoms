@@ -69,9 +69,13 @@ export type BotSuccessorObservation = {
   obligation: BotCanonicalObligation;
   roomStamp: string | null;
 };
+export type BotPriorCheckpointEvidence =
+  | { kind: "timer"; timerKind: string; checkpointRef: string; dueAt: number }
+  | { kind: "immediate_checkpoint"; checkpointRef: string };
 export type BotSuccessorCompletionReason = "version_advanced" | "active_intent" | "legacy_unfenced"
   | "timer_missing" | "timer_changed" | "idle_conflict" | "next_work_missing" | "next_work_status"
-  | "next_work_due" | "proof_invalid" | "reconcile_exhausted" | "obligation_missing" | "room_stamp_changed";
+  | "next_work_due" | "proof_invalid" | "reconcile_exhausted" | "obligation_missing" | "room_stamp_changed"
+  | "prior_work_terminal" | "timer_no_progress" | "checkpoint_no_progress" | "same_key_still_eligible";
 export type BotSuccessorExpectedNextKind = "bot" | "timer" | "reconcile" | "human" | "terminal" | "failed" | "retry" | "unknown";
 
 export type BotProgressCompletion =
@@ -85,7 +89,8 @@ export type BotProgressCompletion =
   | { kind: "idle"; reason: "human" | "terminal" | "missing"; completedDecisionId?: string; successorObservation?: BotSuccessorObservation;
       successorFence?: BotSuccessorFence; successorObligation?: BotCanonicalObligation }
   | { kind: "failed"; stage: BotProgressStage; code: BotProgressErrorCode; decisionId?: string; completedDecisionId?: string;
-      successorObservation?: BotSuccessorObservation; successorFence?: BotSuccessorFence; successorObligation?: BotCanonicalObligation };
+      successorObservation?: BotSuccessorObservation; successorFence?: BotSuccessorFence; successorObligation?: BotCanonicalObligation;
+      priorCheckpoint?: BotPriorCheckpointEvidence };
 
 export type BotProgressCompletionDisposition = "applied" | "reconciled" | "rejected" | "stale" | "duplicate";
 

@@ -572,7 +572,8 @@ export function sanitizePersistedBotProgressIssueDiagnostic(value: unknown): Rec
   }
   if (["version_advanced", "active_intent", "legacy_unfenced", "timer_missing", "timer_changed", "idle_conflict",
     "next_work_missing", "next_work_status", "next_work_due", "proof_invalid", "reconcile_exhausted", "obligation_missing",
-    "room_stamp_changed"].includes(String(record.completionReason))) {
+    "room_stamp_changed", "prior_work_terminal", "timer_no_progress", "checkpoint_no_progress", "same_key_still_eligible"]
+    .includes(String(record.completionReason))) {
     output.completionReason = record.completionReason;
   }
   if (["result_shape", "successor_observation", "legacy_successor_observation", "completed_decision_id", "next_obligation",

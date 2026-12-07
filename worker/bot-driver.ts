@@ -961,6 +961,7 @@ async function resolveRuntimeLeaseFence(
   clock: () => number,
   recovery: BotProgressRecovery,
   grantedTicket: BotProgressTicket | undefined,
+  failedProtectedAttempt?: { actorId: string; actionRevision: string; completedDecisionId?: string },
 ): Promise<BotProgressCompletion> {
   let snapshot: RuntimeSnapshot;
   let observation: BotSuccessorObservation | undefined;
@@ -970,9 +971,11 @@ async function resolveRuntimeLeaseFence(
     snapshot = read.snapshot;
     observation = read.observation;
   } catch {
-    return { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000 };
+    return { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000,
+      ...(failedProtectedAttempt?.completedDecisionId ? { completedDecisionId: failedProtectedAttempt.completedDecisionId } : {}) };
   }
-  const fenced = (result: BotProgressCompletion) => withSuccessorObservation(result, observation);
+  const fenced = (result: BotProgressCompletion) => withSuccessorObservation(result, observation,
+    failedProtectedAttempt?.completedDecisionId);
   if (!snapshot) return fenced({ kind: "idle", reason: "missing" });
   if (snapshot.roomId !== identity.roomId) return fenced({ kind: "failed", stage: "reconcile", code: "room_identity_mismatch" });
   if (snapshot.status === "finished" || snapshot.obligation.kind === "terminal") {
@@ -1007,7 +1010,7 @@ async function resolveRuntimeLeaseFence(
         .bind(identity.roomId, actorId, snapshot.actionRevision),
     ]);
   } catch {
-    return { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000 };
+    return fenced({ kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000 });
   }
   const lease = (leaseRow?.results?.[0] ?? null) as { lease_token: string | null; lease_until: number | null } | null;
   const currentWork = (work?.results?.[0] ?? null) as RuntimeWork | null;
@@ -1015,11 +1018,18 @@ async function resolveRuntimeLeaseFence(
   if (lease?.lease_token !== roomLeaseToken && (lease?.lease_until ?? 0) > now) {
     return fenced({ kind: "deferred", reason: "room_lease", until: lease!.lease_until! });
   }
-  if (!currentWork) return fenced({ kind: "committed_or_stale", next: { kind: "reconcile", dueAt: now } });
+  if (!currentWork) {
+    if (failedProtectedAttempt && snapshot.obligation.actorId === failedProtectedAttempt.actorId
+      && snapshot.actionRevision === failedProtectedAttempt.actionRevision) {
+      return fenced({ kind: "retryable_error", stage: "reconcile", code: "work_missing", retryAt: now + 1_000 });
+    }
+    return fenced({ kind: "committed_or_stale", next: { kind: "reconcile", dueAt: now } });
+  }
   if (currentWork.status === "claimed" && (currentWork.lease_until ?? 0) > now) {
     return fenced({ kind: "deferred", reason: "work_lease", until: currentWork.lease_until! });
   }
-  if (currentWork.status === "consumed") return fenced({ kind: "failed", stage: "reconcile", code: "same_key_still_eligible" });
+  if (currentWork.status === "consumed") return fenced({ kind: "failed", stage: "reconcile", code: "same_key_still_eligible",
+    decisionId: currentWork.decision_id });
   if (["unsupported", "failed", "stale", "waiting_for_human"].includes(currentWork.status)) {
     return fenced({ kind: "failed", stage: "reconcile", code: currentWork.status === "stale" ? "invalid_completion" : "dispatch_failed" });
   }
@@ -1080,7 +1090,10 @@ async function reconcileRuntimeNext(
       && snapshot.obligation.dueAt === priorCheckpoint.dueAt
     : snapshot.obligation.kind === "immediate_checkpoint" && snapshot.obligation.checkpointRef === priorCheckpoint.identity)) {
     return fenced({ kind: "failed", stage: "reconcile", code: priorCheckpoint.kind === "timer"
-      ? "canonical_timer_no_progress" : "canonical_checkpoint_no_progress" });
+      ? "canonical_timer_no_progress" : "canonical_checkpoint_no_progress",
+    priorCheckpoint: priorCheckpoint.kind === "timer"
+      ? { kind: "timer", timerKind: priorCheckpoint.timerKind, checkpointRef: priorCheckpoint.identity, dueAt: priorCheckpoint.dueAt }
+      : { kind: "immediate_checkpoint", checkpointRef: priorCheckpoint.identity } });
   }
   if (snapshot.obligation.kind === "terminal") {
     return fenced({ kind: "committed_or_stale", next: { kind: "idle", reason: "terminal" } });
@@ -1136,8 +1149,13 @@ async function reconcileRuntimeNext(
     work = await db.prepare(`SELECT * FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
       .bind(identity.roomId, actorId, snapshot.actionRevision).first<RuntimeWork>();
   }
+  if (!work && heldRoomLeaseToken && recovery) {
+    return resolveRuntimeLeaseFence(db, identity, heldRoomLeaseToken, () => Date.now(), recovery, grantedTicket,
+      { actorId, actionRevision: snapshot.actionRevision, ...(completedDecisionId ? { completedDecisionId } : {}) });
+  }
   if (!work) return fenced({ kind: "committed_or_stale", next: { kind: "reconcile", dueAt: Date.now() } });
-  if (work.status === "consumed") return fenced({ kind: "failed", stage: "reconcile", code: "same_key_still_eligible" });
+  if (work.status === "consumed") return fenced({ kind: "failed", stage: "reconcile", code: "same_key_still_eligible",
+    decisionId: work.decision_id });
   if (["unsupported", "failed", "stale", "waiting_for_human"].includes(work.status)) {
     return fenced({ kind: "failed", stage: "reconcile", code: work.status === "stale" ? "invalid_completion" : "dispatch_failed" });
   }
@@ -1186,7 +1204,9 @@ type ExecuteBotProgressOptions = { clock?: () => number; random?: () => number; 
   /** Local boundary injection, supplied only by the WTK_TEST_CAPABILITIES harness. */
   beforeInitialWorkInsert?: (fence: { roomLeaseToken: string }) => Promise<void>;
   /** Local-only boundary for claim, takeover and lifecycle regressions. */
-  beforeWorkClaim?: (fence: { roomLeaseToken: string; decisionId: string }) => Promise<void> };
+  beforeWorkClaim?: (fence: { roomLeaseToken: string; decisionId: string }) => Promise<void>;
+  /** Local-only fault point after canonical state and consumed Work are durable, before successor probing. */
+  afterCanonicalCommitBeforeSuccessor?: (fence: { decisionId: string; actorId: string; actionRevision: string }) => Promise<void> };
 
 /** Execute one D74 Queue ticket. This path never publishes or arms its successor. */
 export async function executeBotProgressOne(
@@ -1319,13 +1339,15 @@ async function executeBotProgressOneImpl(
     });
     return fencedInitial({ kind: "failed", stage: "reconcile", code: "invalid_completion" });
   }
+  const actionRevision = snapshot.actionRevision;
   const roomLeaseToken = crypto.randomUUID();
   const actorSeat = snapshot.actorSeat;
   try {
     stage = "claim";
     if (actorSeat === null) return resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket);
     if (!await acquireRuntimeRoomLease(db, identity, actorId, actorSeat, clock, roomLeaseToken)) {
-      return resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket);
+      return resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket,
+        { actorId, actionRevision });
     }
   } catch {
     return { kind: "retryable_error", stage: "claim", code: "d1_unavailable", retryAt: clock() + 1_000 };
@@ -1367,9 +1389,11 @@ async function executeBotProgressOneImpl(
         stage: "work_schedule", elapsedMs: Math.max(0, clock() - scheduleStartedAt), atMs: clock(),
         createdAtMs: insertNow, availableAtMs: inserted.availableAt, actorSeat, heroSelection: snapshot.status === "heroes" && !snapshot.heroFinalizationRequired,
       });
-      if (!work && (inserted?.changes ?? 0) <= 0) return resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket);
+      if (!work && (inserted?.changes ?? 0) <= 0) return resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket,
+        { actorId, actionRevision: snapshot.actionRevision });
     }
-    if (!work) return resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket);
+    if (!work) return resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket,
+      { actorId, actionRevision: snapshot.actionRevision });
     const workNow = clock();
     if (work.status === "consumed") return fencedInitial({ kind: "failed", stage: "reconcile", code: "same_key_still_eligible" });
     if (["unsupported", "failed", "stale", "waiting_for_human"].includes(work.status)) {
@@ -1633,6 +1657,9 @@ async function executeBotProgressOneImpl(
         workStatus: "consumed", attempt: work.attempts, generation: options.diagnostics?.generation,
         leaseValid: false, candidateCount: snapshot.harvestIssue?.availableCount,
       });
+      await options.afterCanonicalCommitBeforeSuccessor?.({
+        decisionId: work.decision_id, actorId, actionRevision: snapshot.actionRevision,
+      });
       const next = await reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics, work.decision_id,
         recovery, options.grantedTicket, undefined, roomLeaseToken);
       if (targetCardFacts) {
@@ -1712,7 +1739,8 @@ async function executeBotProgressOneImpl(
   } catch {
     if (work && workLeaseToken && updateClaimedWork) {
       if (["consumed", "stale", "waiting_for_human"].includes(work.status)) {
-        return { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000, decisionId: work.decision_id };
+        return { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000,
+          completedDecisionId: work.decision_id };
       }
       if (work.status === "claimed") {
         try {
@@ -1740,7 +1768,8 @@ async function executeBotProgressOneImpl(
           if (current?.status === "pending") return { kind: "retryable_error", stage, code: "dispatch_failed", retryAt: current.available_at, decisionId: work.decision_id };
           if (current?.status === "claimed") return fencedInitial({ kind: "deferred", reason: "work_lease", until: Math.max(clock(), current.lease_until ?? clock() + RUN_LEASE_MS) });
           if (current && ["consumed", "stale", "waiting_for_human"].includes(current.status)) {
-            return { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000, decisionId: work.decision_id };
+            return { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000,
+              completedDecisionId: work.decision_id };
           }
           return fencedInitial({ kind: "failed", stage: "complete", code: "invalid_completion" });
         } catch {

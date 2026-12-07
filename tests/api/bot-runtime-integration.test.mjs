@@ -116,7 +116,7 @@ async function createSeededRuntimeRoom(label, { runtimeTest = {}, players, deck,
   return room;
 }
 
-async function createMixedTurnBoundaryRoom(label) {
+async function createMixedTurnBoundaryRoom(label, { deck } = {}) {
   const fixture = await seedPlayingGame({
     players: [
       { name: `${label} human Lord`, role: "Lord", hero: "cao-cao", hand: [] },
@@ -126,6 +126,7 @@ async function createMixedTurnBoundaryRoom(label) {
     ],
     turnSeat: 0,
     phase: "play",
+    ...(deck ? { deck } : {}),
   });
   const room = { code: fixture.code, token: fixture.members[0].token, roomId: fixture.fixture.roomId };
   localCompletionRooms.push(room);
@@ -1671,6 +1672,168 @@ test("D99-L12 a superseded Harvest response resumes its mandatory Bot choice", {
     ...safeDraws.map(({ id }) => id), ...revealed.map(({ id }) => id)]) {
     assert.equal(serialized.includes(privateValue), false, `Harvest diagnostics do not expose ${privateValue}`);
   }
+});
+
+test("D99-L13 one real canonical Bot commit survives a post-consumption successor-read failure", {
+  timeout: 45_000,
+}, async () => {
+  const deck = Array.from({ length: 24 }, (_, index) =>
+    card(index % 2 ? "Dodge" : "Peach", "d99-l13-deck-" + (index + 1), index % 2 ? "♠" : "♥"));
+  const fixture = await seedPlayingGame({
+    players: [
+      { name: "Human Lord", role: "Lord", hero: "cao-cao", hand: [] },
+      { name: "Loyalist Bot", role: "Loyalist", hero: "lu-xun", hand: [] },
+      { name: "Rebel Bot", role: "Rebel", hero: "xu-chu", hand: [] },
+      { name: "Renegade Bot", role: "Renegade", hero: "gongsun-zan", hand: [] },
+    ],
+    turnSeat: 0,
+    phase: "play",
+    deck,
+  });
+  const room = { code: fixture.code, token: fixture.members[0].token, roomId: fixture.fixture.roomId };
+  localCompletionRooms.push(room);
+  const [humanId, firstBotId] = fixture.fixture.players.map(({ id }) => id);
+  sql("UPDATE players SET controller_type='bot',token_hash='bot:no-login:' || id WHERE room_id="
+    + quote(room.roomId) + " AND seat BETWEEN 1 AND 3");
+  assert.equal(Number(query("SELECT COUNT(*) FROM players WHERE room_id=" + quote(room.roomId)
+    + " AND controller_type='human' AND is_test_player=0 AND seat=0")), 1);
+  assert.equal(Number(query("SELECT COUNT(*) FROM players WHERE room_id=" + quote(room.roomId)
+    + " AND controller_type='bot' AND is_test_player=0 AND seat BETWEEN 1 AND 3")), 3);
+  assert.equal(query("SELECT json_array_length(hand_json) FROM players WHERE id=" + quote(firstBotId)), "0");
+  assert.equal(Number(query("SELECT COUNT(*) FROM bot_work WHERE room_id=" + quote(room.roomId))), 0,
+    "the mixed fixture starts with no fabricated Bot Work");
+  const physicalCardsBefore = physicalCardIds(room.roomId).sort();
+
+  await runtimeControl("fail-next-successor-read-after-commit", room);
+  const endTurn = await request("end_turn", room);
+  assert.equal(endTurn.status, 200, JSON.stringify(endTurn.data));
+
+  const firstCommitDeadline = Date.now() + 10_000;
+  let firstWork = null;
+  while (Date.now() < firstCommitDeadline) {
+    const row = query("SELECT json_object('decisionId',w.decision_id,'actorId',w.bot_id,"
+      + "'revision',w.action_revision,'status',w.status,'seat',p.seat) "
+      + "FROM bot_work w JOIN players p ON p.id=w.bot_id WHERE w.room_id=" + quote(room.roomId)
+      + " AND w.status='consumed' ORDER BY w.rowid ASC LIMIT 1");
+    firstWork = row ? JSON.parse(row) : null;
+    if (firstWork) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(firstWork, "the real Queue commits one Bot action before the injected successor read failure");
+  assert.equal(firstWork.actorId, firstBotId);
+  assert.equal(firstWork.seat, 1);
+  assert.equal(firstWork.status, "consumed");
+
+  const handoff = await waitForSeededRoom(room,
+    (value) => value.status === "playing" && value.turnSeat === 0 && value.phase.startsWith("draw") && value.pendingKind === null,
+    "the Queue/DO successor retries and all three Bots hand the turn back to the human", 28_000);
+  assert.equal(handoff.turnSeat, 0);
+  const firstWorkRows = Number(query("SELECT COUNT(*) FROM bot_work WHERE room_id=" + quote(room.roomId)
+    + " AND decision_id=" + quote(firstWork.decisionId) + " AND bot_id=" + quote(firstBotId)
+    + " AND action_revision=" + quote(firstWork.revision) + " AND status='consumed'"));
+  assert.equal(firstWorkRows, 1, "the canonical action's exact consumed Work identity occurs once");
+  const nextConsumed = query("SELECT json_object('revision',action_revision,'status',status) FROM bot_work WHERE room_id="
+    + quote(room.roomId) + " AND bot_id=" + quote(firstBotId) + " AND status='consumed' AND action_revision != "
+    + quote(firstWork.revision) + " ORDER BY rowid ASC LIMIT 1");
+  assert.ok(nextConsumed, "a fresh exact Work revision for the same real Bot is consumed through Queue");
+  assert.deepEqual(physicalCardIds(room.roomId).sort(), physicalCardsBefore,
+    "the canonical draw/play sequence neither loses nor duplicates a physical card");
+
+  const diagnostics = await request("download_server_diagnostics", room);
+  assert.equal(diagnostics.status, 200, JSON.stringify(diagnostics.data));
+  const recoveries = diagnostics.data.records.filter((record) => record.event === "bot_progress_lifecycle"
+    && record.completionReason === "prior_work_terminal");
+  assert.ok(recoveries.length >= 1, "server diagnostics record typed successor-only recovery after terminal Work");
+  assert.ok(recoveries.some((record) => record.completionDisposition === "recheck"
+    && record.result === "scheduled" && record.alarmAt !== null));
+  assert.equal(diagnostics.data.records.some((record) => record.event === "bot_progress_lifecycle"
+    && record.errorCode === "invalid_completion"), false, "the completed Bot action is not rejected as an invalid action retry");
+  const serialized = JSON.stringify(diagnostics.data);
+  for (const privateValue of [room.token, room.code, room.roomId, humanId, firstBotId,
+    ...deck.map(({ id }) => id)]) {
+    assert.equal(serialized.includes(privateValue), false, "server diagnostics do not expose " + privateValue);
+  }
+});
+
+test("D99-L14 the real Queue retries a fenced missing-Work insert and exhausts without reserving or mutating", {
+  timeout: 55_000,
+}, async () => {
+  const safeDeck = (prefix) => Array.from({ length: 24 }, (_, index) =>
+    card(index % 2 ? "Dodge" : "Peach", `${prefix}-${index + 1}`, index % 2 ? "♠" : "♥"));
+  const transient = await createMixedTurnBoundaryRoom("D99-L14 transient protected insert",
+    { deck: safeDeck("d99-l14-transient") });
+  await runtimeControl("fail-protected-work-insert", transient.room, { count: 1 });
+  const initialReserved = Number(query(`SELECT COALESCE((SELECT actions_reserved FROM bot_room_scheduler
+    WHERE room_id=${quote(transient.room.roomId)}),0)`));
+  const ended = await requestForViewer("end_turn", transient.room, transient.humanId);
+  assert.equal(ended.status, 200, JSON.stringify(ended.data));
+
+  const firstWorkDeadline = Date.now() + 18_000;
+  let firstWork = null;
+  while (Date.now() < firstWorkDeadline) {
+    const row = query(`SELECT json_object('decisionId',decision_id,'actorId',bot_id,'revision',action_revision,'status',status)
+      FROM bot_work WHERE room_id=${quote(transient.room.roomId)} ORDER BY rowid LIMIT 1`);
+    firstWork = row ? JSON.parse(row) : null;
+    if (firstWork?.status === "consumed") break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(firstWork?.status === "consumed", "a later genuine Queue grant obtains a fresh lease, inserts and consumes Work");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(transient.room.roomId)}
+    AND decision_id=${quote(firstWork.decisionId)} AND bot_id=${quote(firstWork.actorId)}
+    AND action_revision=${quote(firstWork.revision)} AND status='consumed'`)), 1,
+  "the recovered canonical Work identity is inserted and consumed once");
+  assert.ok(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(transient.room.roomId)}`))
+    > initialReserved, "the fresh valid lease reserves budget only when it inserts real Work");
+  const transientHandoff = await waitForSeededRoom(transient.room,
+    (value) => value.status === "playing" && value.turnSeat === 0 && value.phase.startsWith("draw") && value.pendingKind === null,
+    "the three real Bots complete their ordinary turns and return to the human", 25_000);
+  assert.equal(transientHandoff.turnSeat, 0);
+
+  const transientDiagnostics = await request("download_server_diagnostics", transient.room);
+  assert.equal(transientDiagnostics.status, 200, JSON.stringify(transientDiagnostics.data));
+  const transientRecords = transientDiagnostics.data.records.filter((record) => record.event === "bot_progress_lifecycle");
+  assert.ok(transientRecords.some((record) => record.errorCode === "work_missing" && record.result === "retry"
+    && record.runtimeState === "retry_scheduled" && record.attempt === 1),
+  "the protected insert rejection is recorded as one bounded typed retry");
+  assert.ok(transientRecords.filter((record) => record.stage === "alarm_fired").length >= 2,
+    "the persisted trace proves separate real Durable Object Alarm deliveries");
+  assert.ok(transientRecords.filter((record) => record.stage === "queue_claimed").length >= 2,
+    "the persisted trace proves separate real Queue grants, including the successful fresh lease");
+
+  const exhausted = await createMixedTurnBoundaryRoom("D99-L14 bounded protected insert",
+    { deck: safeDeck("d99-l14-bounded") });
+  await runtimeControl("fail-protected-work-insert", exhausted.room, { count: 3 });
+  const exhaustedTurn = await requestForViewer("end_turn", exhausted.room, exhausted.humanId);
+  assert.equal(exhaustedTurn.status, 200, JSON.stringify(exhaustedTurn.data));
+  const canonicalAfterTurn = JSON.parse(query(`SELECT json_object('status',status,'phase',phase,'turnSeat',turn_seat,
+    'turnEpoch',turn_epoch,'pendingKind',json_extract(pending_json,'$.kind')) FROM rooms WHERE id=${quote(exhausted.room.roomId)}`));
+  const failedRuntime = await waitForRuntime(exhausted.room,
+    (value) => value.state === "failed" && value.lastError?.code === "work_missing",
+    "three unchanged protected insert failures reach the existing bounded terminal state", 26_000);
+  assert.equal(failedRuntime.attempt, 3);
+  assert.equal(failedRuntime.durable, true);
+  assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(exhausted.room.roomId)}`), "0",
+    "rejected protected inserts cannot leave phantom Work");
+  assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(exhausted.room.roomId)}`)), 0,
+    "no protected insert failure reserves Bot action budget");
+  assert.deepEqual(seededRoomProgress(exhausted.room), canonicalAfterTurn,
+    "all retry failures leave canonical game state at the same obligation after the human turn boundary");
+  const exhaustedDiagnostics = await request("download_server_diagnostics", exhausted.room);
+  assert.equal(exhaustedDiagnostics.status, 200, JSON.stringify(exhaustedDiagnostics.data));
+  const exhaustedRecords = exhaustedDiagnostics.data.records.filter((record) => record.event === "bot_progress_lifecycle");
+  const retries = exhaustedRecords.filter((record) => record.errorCode === "work_missing");
+  assert.equal(retries.length, 3, `all three bounded failure attempts remain diagnosable: ${JSON.stringify(exhaustedRecords)}`);
+  assert.deepEqual(retries.map(({ attempt }) => attempt).sort(), [1, 2, 3]);
+  const grants = exhaustedRecords.filter((record) => record.stage === "queue_claimed");
+  const alarms = exhaustedRecords.filter((record) => record.stage === "alarm_fired");
+  assert.equal(grants.length, 3, "exactly three genuine Queue tickets were granted");
+  assert.equal(new Set(grants.map(({ generation }) => generation)).size, 3);
+  assert.equal(alarms.length, 3, "exactly three real Alarm deliveries drove the bounded retry chain");
+  assert.equal(new Set(alarms.map(({ generation }) => generation)).size, 3);
+  assert.equal(exhaustedDiagnostics.data.currentState.runtime.state, "failed");
+  assert.equal(exhaustedDiagnostics.data.currentState.runtime.alarmPresent, false);
+  assert.equal(exhaustedDiagnostics.data.currentState.runtime.alarmAt, null,
+    "the final durable diagnostic confirms the exhausted retry has no hot Alarm");
 });
 
 test("D99-L08 a genuinely negated Steal never opens a target_card obligation", {

@@ -53,6 +53,8 @@ const localBotQueueHeldRooms = new Set<string>();
 const localBotQueueDeliveryBudgets = new Map<string, number>();
 const localHarvestChoiceDispatchFailureSeats = new Map<string, number>();
 const localHarvestCommittedAckDropSeats = new Map<string, number>();
+const localSuccessorReadFailures = new Set<string>();
+const localProtectedInsertFailures = new Map<string, number>();
 type LocalCompletionSummary = {
   resultKind: string;
   nextKind: string;
@@ -260,6 +262,22 @@ const worker = {
           fastTestPacing: env.WTK_TEST_CAPABILITIES === "1" && env.BOT_TEST_FAST_PACING === "true",
           diagnostics,
           ...(injectedDispatch ? { dispatch: injectedDispatch } : {}),
+          ...(env.WTK_TEST_CAPABILITIES === "1" ? { afterCanonicalCommitBeforeSuccessor: async () => {
+            if (localSuccessorReadFailures.delete(ticket.roomId)) throw new Error("injected_successor_probe_unavailable");
+          } } : {}),
+          ...(env.WTK_TEST_CAPABILITIES === "1" ? { beforeInitialWorkInsert: async ({ roomLeaseToken }) => {
+            const remaining = localProtectedInsertFailures.get(ticket.roomId) ?? 0;
+            if (remaining <= 0) return;
+            if (remaining === 1) localProtectedInsertFailures.delete(ticket.roomId);
+            else localProtectedInsertFailures.set(ticket.roomId, remaining - 1);
+            const now = Date.now();
+            const expired = await env.DB.prepare(`UPDATE bot_room_scheduler SET lease_until = ?, updated_at = ?
+              WHERE room_id = ? AND lease_token = ? AND lease_until > ?`)
+              .bind(now - 1, now, ticket.roomId, roomLeaseToken, now).run();
+            if ((expired.meta.changes ?? 0) !== 1) throw new Error("protected_insert_fixture_lease_expiry_failed");
+            // Expiring the acquired D1 lease before the guarded INSERT makes
+            // the real production fence reject exactly this local Queue attempt.
+          } } : {}),
           grantedTicket: ticket,
         });
       } catch {
@@ -306,6 +324,8 @@ const worker = {
       localBotQueueDeliveryBudgets.clear();
       localHarvestChoiceDispatchFailureSeats.clear();
       localHarvestCommittedAckDropSeats.clear();
+      localSuccessorReadFailures.clear();
+      localProtectedInsertFailures.clear();
       for (const roomId of localCompletionPauses.keys()) clearLocalCompletionPause(roomId);
       clearLocalTurnBoundaryMutationPauses();
       return new Response("ok");
@@ -313,7 +333,7 @@ const worker = {
     if (url.pathname === "/__test/bot-runtime-control" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "POST") {
       const body = await request.json<{
         op?: unknown; roomId?: unknown; roomCode?: unknown; ticket?: unknown; mutationId?: unknown;
-        actorSeat?: unknown;
+        actorSeat?: unknown; count?: unknown;
         dropComplete?: unknown; raceMutation?: unknown; steps?: unknown;
         operation?: unknown; runToken?: unknown; closeRoomBeforeWorkInsert?: unknown;
         effect?: unknown;
@@ -348,6 +368,8 @@ const worker = {
       // other runtime control remains restricted to all-Bot Test Mode.
       const mixedGameQueueFaultRoom = op === "fail-next-queue-send" || op === "fail-next-harvest-dispatch"
         || op === "drop-next-harvest-commit-ack" || op === "pause-before-complete"
+        || op === "fail-next-successor-read-after-commit"
+        || op === "fail-protected-work-insert"
         || op === "completion-pause-status" || op === "resume-before-complete"
         || op === "limit-queue-messages" || op === "pause-after-turn-boundary-commit"
         || op === "turn-boundary-mutation-pause-status" || op === "resume-turn-boundary-mutation-pause"
@@ -379,6 +401,8 @@ const worker = {
         releaseLocalTurnBoundaryMutationPause(identity.roomId);
         localHarvestChoiceDispatchFailureSeats.delete(identity.roomId);
         localHarvestCommittedAckDropSeats.delete(identity.roomId);
+        localSuccessorReadFailures.delete(identity.roomId);
+        localProtectedInsertFailures.delete(identity.roomId);
         return Response.json({ held: true });
       }
       if (op === "pause-after-turn-boundary-commit") {
@@ -463,6 +487,18 @@ const worker = {
         }
         localHarvestCommittedAckDropSeats.set(identity.roomId, body.actorSeat);
         return Response.json({ armed: true, actorSeat: body.actorSeat });
+      }
+      if (op === "fail-next-successor-read-after-commit") {
+        localSuccessorReadFailures.add(identity.roomId);
+        return Response.json({ armed: true });
+      }
+      if (op === "fail-protected-work-insert") {
+        if (!mixedGameQueueFaultRoom || typeof body.count !== "number" || !Number.isSafeInteger(body.count)
+          || body.count < 1 || body.count > 3) {
+          return Response.json({ error: "A local mixed-game protected insert failure count from 1 to 3 is required." }, { status: 400 });
+        }
+        localProtectedInsertFailures.set(identity.roomId, body.count);
+        return Response.json({ armed: true, failures: body.count });
       }
       const namespace = env.BOT_PROGRESS_DO;
       if (!namespace) return Response.json({ error: "The local Durable Object binding is unavailable." }, { status: 503 });

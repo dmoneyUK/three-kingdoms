@@ -434,6 +434,102 @@ test("R18 third actual failure is explicit FAILED with no further alarm", async 
   assert.equal(runtime.alarmAt, null);
 });
 
+test("D99.5 R1 terminal prior Work is proof for successor-only recovery, never an action retry", async () => {
+  for (const status of ["consumed", "stale", "waiting_for_human"]) {
+    const runtime = setup();
+    const { ticket, runToken } = await claimedTicket(runtime);
+    const decisionId = runtime.id();
+    const row = { decision_id: decisionId, room_id: roomId, bot_id: actorA, action_revision: "prior-" + status,
+      status, attempts: 1, available_at: runtime.now };
+    runtime.seedWork(row);
+    runtime.values.get(storageKey).actionKey = { roomId, actorId: actorA, revision: row.action_revision, decisionId, dueAt: runtime.now };
+
+    const recovered = await runtime.complete(ticket, runToken, { kind: "retryable_error", stage: "reconcile",
+      code: "d1_unavailable", retryAt: runtime.now + 1_000, decisionId, completedDecisionId: decisionId });
+    assert.equal(recovered.body.status, "scheduled", status + ": " + JSON.stringify(recovered.body));
+    assert.equal(runtime.values.get(storageKey).actionKey, null, status + ": old action identity is retired");
+    assert.equal(runtime.values.get(storageKey).successorRecovery.lastReason, "prior_work_terminal");
+    assert.equal(runtime.alarmAt, runtime.now + 1_000);
+    assert.deepEqual(runtime.work.get(decisionId), { lease_until: null, ...row }, status + ": predecessor Work is immutable");
+
+    const writesBeforeDuplicate = runtime.storageWrites;
+    const duplicate = await runtime.complete(ticket, runToken, { kind: "retryable_error", stage: "reconcile",
+      code: "d1_unavailable", retryAt: runtime.now + 1_000, decisionId, completedDecisionId: decisionId });
+    assert.equal(duplicate.body.duplicate, true);
+    assert.equal(runtime.storageWrites, writesBeforeDuplicate, status + ": duplicate completion cannot create a second wake");
+    assert.equal(runtime.alarmAt, runtime.now + 1_000);
+  }
+});
+
+test("D99.5 R1 requires exact terminal Work proof or matching current action identity", async () => {
+  const explicitProof = setup();
+  const { ticket, runToken } = await claimedTicket(explicitProof);
+  const consumedId = explicitProof.id();
+  explicitProof.seedWork({ decision_id: consumedId, room_id: roomId, bot_id: actorA,
+    action_revision: "explicit-prior", status: "consumed", available_at: explicitProof.now });
+  const accepted = await explicitProof.complete(ticket, runToken, { kind: "retryable_error", stage: "reconcile",
+    code: "d1_unavailable", retryAt: explicitProof.now + 1_000, completedDecisionId: consumedId });
+  assert.equal(accepted.body.status, "scheduled", "explicit proof permits recovery when no action key remains");
+
+  const mismatchedExplicitProof = setup();
+  const mismatchedExplicitGrant = await claimedTicket(mismatchedExplicitProof);
+  const unrelatedConsumedId = mismatchedExplicitProof.id();
+  mismatchedExplicitProof.seedWork({ decision_id: unrelatedConsumedId, room_id: roomId, bot_id: actorA,
+    action_revision: "completed-revision", status: "consumed", available_at: mismatchedExplicitProof.now });
+  mismatchedExplicitProof.values.get(storageKey).actionKey = { roomId, actorId: actorA, revision: "different-revision",
+    decisionId: unrelatedConsumedId, dueAt: mismatchedExplicitProof.now };
+  const mismatchedExplicitResult = await mismatchedExplicitProof.complete(mismatchedExplicitGrant.ticket,
+    mismatchedExplicitGrant.runToken, { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable",
+      retryAt: mismatchedExplicitProof.now + 1_000, completedDecisionId: unrelatedConsumedId });
+  assert.equal(mismatchedExplicitResult.body.status, "failed",
+    "explicit terminal proof must still match the active action key actor, revision and decision");
+  assert.equal(mismatchedExplicitProof.alarmAt, null);
+
+  const uncorrelated = setup();
+  const other = await claimedTicket(uncorrelated);
+  const terminalId = uncorrelated.id();
+  uncorrelated.seedWork({ decision_id: terminalId, room_id: roomId, bot_id: actorA,
+    action_revision: "terminal-but-unrelated", status: "consumed", available_at: uncorrelated.now });
+  const rejected = await uncorrelated.complete(other.ticket, other.runToken, { kind: "retryable_error",
+    stage: "reconcile", code: "d1_unavailable", retryAt: uncorrelated.now + 1_000, decisionId: terminalId });
+  assert.equal(rejected.body.status, "failed", "an unrelated historical row cannot wake the room");
+  assert.equal(uncorrelated.values.get(storageKey).lastError.code, "invalid_completion");
+  assert.equal(uncorrelated.alarmAt, null);
+
+  const mismatched = setup();
+  const mismatch = await claimedTicket(mismatched);
+  const mismatchId = mismatched.id();
+  mismatched.seedWork({ decision_id: mismatchId, room_id: roomId, bot_id: actorA,
+    action_revision: "actual-revision", status: "stale", available_at: mismatched.now });
+  mismatched.values.get(storageKey).actionKey = { roomId, actorId: actorA, revision: "other-revision",
+    decisionId: mismatchId, dueAt: mismatched.now };
+  const mismatchResult = await mismatched.complete(mismatch.ticket, mismatch.runToken, { kind: "retryable_error",
+    stage: "reconcile", code: "d1_unavailable", retryAt: mismatched.now + 1_000, decisionId: mismatchId });
+  assert.equal(mismatchResult.body.status, "failed", "the room action key must match exact actor and revision");
+
+  for (const status of ["failed", "unsupported"]) {
+    const failedProof = setup();
+    const failedGrant = await claimedTicket(failedProof);
+    const failedId = failedProof.id();
+    failedProof.seedWork({ decision_id: failedId, room_id: roomId, bot_id: actorA,
+      action_revision: "failed-prior-" + status, status, attempts: 3, available_at: failedProof.now });
+    const failedResult = await failedProof.complete(failedGrant.ticket, failedGrant.runToken, { kind: "retryable_error",
+      stage: "reconcile", code: "d1_unavailable", retryAt: failedProof.now + 1_000, completedDecisionId: failedId });
+    assert.equal(failedResult.body.status, "failed", status + " Work is never valid completion proof");
+  }
+
+  const otherRoomProof = setup();
+  const otherRoomGrant = await claimedTicket(otherRoomProof);
+  const foreignId = otherRoomProof.id();
+  otherRoomProof.seedWork({ decision_id: foreignId, room_id: "10000000-0000-4000-8000-000000000099", bot_id: actorA,
+    action_revision: "foreign-prior", status: "consumed", available_at: otherRoomProof.now });
+  const foreignResult = await otherRoomProof.complete(otherRoomGrant.ticket, otherRoomGrant.runToken, {
+    kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: otherRoomProof.now + 1_000,
+    completedDecisionId: foreignId,
+  });
+  assert.equal(foreignResult.body.status, "failed", "a terminal Work row from another room cannot authorize a recovery wake");
+});
+
 test("R19 Queue transport exhaustion records a typed failure and stops retrying", async () => {
   const runtime = setup({ send: async () => { throw new Error("queue unavailable"); } });
   const mutationId = runtime.id();
@@ -886,6 +982,201 @@ test("D99 a same-fence timer contradiction rechecks once and preserves its preci
   assert.equal(failure?.completionDisposition, "rejected");
   assert.equal(failure?.expectedTimerDueAt, 9_000);
   assert.equal(failure?.observedTimerDueAt, 9_000);
+});
+
+test("D99.5 R3 preserves typed timer, checkpoint, and consumed-work terminal diagnostics", async () => {
+  const timerRuntime = setup({ start: 1_000, pending: JSON.stringify({ kind: "response", windowId: "timer-identity", deadline: 9_000 }) });
+  const timerGrant = await claimedTicket(timerRuntime);
+  const timer = canonicalPendingTimerDescriptor(timerRuntime.room.pending_json);
+  assert.ok(timer);
+  const timerRef = timer.identity ?? await canonicalTimerCheckpointRef(timerRuntime.room.pending_json, timer.timerKind);
+  const timerObservation = await timerRuntime.observe(timerGrant.ticket, { kind: "committed_or_stale",
+    next: { kind: "timer", timerKind: timer.timerKind, timerIdentity: timerRef, dueAt: timer.dueAt } });
+  const timerFailure = await timerRuntime.complete(timerGrant.ticket, timerGrant.runToken, {
+    kind: "failed", stage: "reconcile", code: "canonical_timer_no_progress",
+    priorCheckpoint: { kind: "timer", timerKind: timer.timerKind, checkpointRef: timerRef, dueAt: timer.dueAt },
+    successorObservation: timerObservation,
+  });
+  assert.equal(timerFailure.body.status, "failed");
+  assert.equal(timerRuntime.values.get(storageKey).lastError.code, "canonical_timer_no_progress");
+  assert.equal(timerRuntime.values.get(storageKey).successorRecovery.lastReason, "timer_no_progress");
+  assert.equal(timerRuntime.alarmAt, null);
+  const timerDiagnostics = await (await timerRuntime.request("/diagnostics/read")).json();
+  const typedTimerFailure = timerDiagnostics.records.find((record) => record.completionReason === "timer_no_progress"
+    && record.result === "failed");
+  assert.equal(typedTimerFailure?.completionDisposition, "rejected");
+  assert.equal(typedTimerFailure?.alarmAt, null, "the persisted terminal diagnostic records that no Alarm remains");
+
+  const checkpointRuntime = setup({ start: 1_000, pending: JSON.stringify({ kind: "defeat_handoff", checkpointId: "checkpoint-1" }) });
+  const checkpointGrant = await claimedTicket(checkpointRuntime);
+  const checkpointStatus = await (await checkpointRuntime.request("/status")).json();
+  const checkpointRef = "checkpoint-1";
+  const checkpointFailure = await checkpointRuntime.complete(checkpointGrant.ticket, checkpointGrant.runToken, {
+    kind: "failed", stage: "reconcile", code: "canonical_checkpoint_no_progress",
+    priorCheckpoint: { kind: "immediate_checkpoint", checkpointRef },
+    successorObservation: { successorFence: { mutationVersion: checkpointStatus.mutationVersion,
+      generation: checkpointGrant.ticket.generation },
+    obligation: { kind: "immediate_checkpoint", checkpointKind: "defeat_handoff", checkpointRef },
+    roomStamp: await canonicalRoomStamp(checkpointRuntime.room) },
+  });
+  assert.equal(checkpointFailure.body.status, "failed");
+  assert.equal(checkpointRuntime.values.get(storageKey).lastError.code, "canonical_checkpoint_no_progress");
+  assert.equal(checkpointRuntime.values.get(storageKey).successorRecovery.lastReason, "checkpoint_no_progress");
+  assert.equal(checkpointRuntime.alarmAt, null);
+
+  const missingCheckpointProofRuntime = setup({ start: 1_000, pending: JSON.stringify({ kind: "defeat_handoff", checkpointId: "checkpoint-1" }) });
+  const missingCheckpointProofGrant = await claimedTicket(missingCheckpointProofRuntime);
+  const missingCheckpointStatus = await (await missingCheckpointProofRuntime.request("/status")).json();
+  const missingCheckpointProof = await missingCheckpointProofRuntime.complete(missingCheckpointProofGrant.ticket,
+    missingCheckpointProofGrant.runToken, { kind: "failed", stage: "reconcile", code: "canonical_checkpoint_no_progress",
+      successorObservation: { successorFence: { mutationVersion: missingCheckpointStatus.mutationVersion,
+        generation: missingCheckpointProofGrant.ticket.generation },
+      obligation: { kind: "invalid", code: "canonical_checkpoint_no_progress" },
+      roomStamp: await canonicalRoomStamp(missingCheckpointProofRuntime.room) } });
+  assert.equal(missingCheckpointProof.body.status, "failed");
+  assert.equal(missingCheckpointProofRuntime.values.get(storageKey).lastError.code, "invalid_completion",
+    "checkpoint no-progress requires the exact prior checkpoint descriptor");
+  assert.equal(missingCheckpointProofRuntime.alarmAt, null);
+
+  const consumedRuntime = setup();
+  const consumedGrant = await claimedTicket(consumedRuntime);
+  const consumedId = consumedRuntime.id();
+  consumedRuntime.seedWork({ decision_id: consumedId, room_id: roomId, bot_id: actorA, action_revision: "consumed-rev",
+    status: "consumed", attempts: 1, available_at: consumedRuntime.now });
+  const consumedStatus = await (await consumedRuntime.request("/status")).json();
+  const consumedFailure = await consumedRuntime.complete(consumedGrant.ticket, consumedGrant.runToken, {
+    kind: "failed", stage: "reconcile", code: "same_key_still_eligible", decisionId: consumedId,
+    successorObservation: { successorFence: { mutationVersion: consumedStatus.mutationVersion,
+      generation: consumedGrant.ticket.generation },
+    obligation: { kind: "bot_action", actorId: actorA, actionRevision: "consumed-rev", pacingKind: "card" },
+    roomStamp: await canonicalRoomStamp(consumedRuntime.room) },
+  });
+  assert.equal(consumedFailure.body.status, "failed");
+  assert.equal(consumedRuntime.values.get(storageKey).lastError.code, "same_key_still_eligible");
+  assert.equal(consumedRuntime.values.get(storageKey).successorRecovery.lastReason, "same_key_still_eligible");
+  assert.equal(consumedRuntime.alarmAt, null);
+
+  const mismatchedConsumedRuntime = setup();
+  const mismatchedConsumedGrant = await claimedTicket(mismatchedConsumedRuntime);
+  const mismatchedConsumedId = mismatchedConsumedRuntime.id();
+  mismatchedConsumedRuntime.seedWork({ decision_id: mismatchedConsumedId, room_id: roomId, bot_id: actorA,
+    action_revision: "consumed-rev", status: "consumed", attempts: 1, available_at: mismatchedConsumedRuntime.now });
+  const mismatchedConsumedStatus = await (await mismatchedConsumedRuntime.request("/status")).json();
+  const mismatchedConsumed = await mismatchedConsumedRuntime.complete(mismatchedConsumedGrant.ticket,
+    mismatchedConsumedGrant.runToken, { kind: "failed", stage: "reconcile", code: "same_key_still_eligible",
+      decisionId: mismatchedConsumedId,
+      successorObservation: { successorFence: { mutationVersion: mismatchedConsumedStatus.mutationVersion,
+        generation: mismatchedConsumedGrant.ticket.generation },
+      obligation: { kind: "bot_action", actorId: actorA, actionRevision: "different-revision", pacingKind: "card" },
+      roomStamp: await canonicalRoomStamp(mismatchedConsumedRuntime.room) } });
+  assert.equal(mismatchedConsumed.body.status, "failed");
+  assert.equal(mismatchedConsumedRuntime.values.get(storageKey).lastError.code, "invalid_completion",
+    "the terminal Work actor and exact revision must match the canonical successor obligation");
+  assert.equal(mismatchedConsumedRuntime.alarmAt, null);
+
+  const mismatchedRuntime = setup({ start: 1_000, pending: JSON.stringify({ kind: "response", windowId: "timer-identity", deadline: 9_000 }) });
+  const mismatchedGrant = await claimedTicket(mismatchedRuntime);
+  const mismatchedStatus = await (await mismatchedRuntime.request("/status")).json();
+  const mismatchedFailure = await mismatchedRuntime.complete(mismatchedGrant.ticket, mismatchedGrant.runToken, {
+    kind: "failed", stage: "reconcile", code: "canonical_timer_no_progress",
+    priorCheckpoint: { kind: "timer", timerKind: "response", checkpointRef: "different-window", dueAt: 9_000 },
+    successorObservation: { successorFence: { mutationVersion: mismatchedStatus.mutationVersion,
+      generation: mismatchedGrant.ticket.generation },
+    obligation: { kind: "timer", timerKind: "response", checkpointRef: "timer-identity", dueAt: 9_000 },
+    roomStamp: await canonicalRoomStamp(mismatchedRuntime.room) },
+  });
+  assert.equal(mismatchedFailure.body.status, "failed");
+  assert.equal(mismatchedRuntime.values.get(storageKey).lastError.code, "invalid_completion");
+  assert.equal(mismatchedRuntime.values.get(storageKey).successorRecovery.lastReason, "proof_invalid");
+  assert.equal(mismatchedRuntime.alarmAt, null);
+
+  const missingTimerProofRuntime = setup({ start: 1_000, pending: JSON.stringify({ kind: "response", windowId: "timer-identity", deadline: 9_000 }) });
+  const missingTimerProofGrant = await claimedTicket(missingTimerProofRuntime);
+  const missingTimerProofStatus = await (await missingTimerProofRuntime.request("/status")).json();
+  const missingTimerProof = await missingTimerProofRuntime.complete(missingTimerProofGrant.ticket, missingTimerProofGrant.runToken, {
+    kind: "failed", stage: "reconcile", code: "canonical_timer_no_progress",
+    successorObservation: { successorFence: { mutationVersion: missingTimerProofStatus.mutationVersion,
+      generation: missingTimerProofGrant.ticket.generation },
+    obligation: { kind: "invalid", code: "canonical_timer_no_progress" },
+    roomStamp: await canonicalRoomStamp(missingTimerProofRuntime.room) },
+  });
+  assert.equal(missingTimerProof.body.status, "failed");
+  assert.equal(missingTimerProofRuntime.values.get(storageKey).lastError.code, "invalid_completion",
+    "timer no-progress cannot be inferred from a generic invalid classifier without the prior checkpoint descriptor");
+  assert.equal(missingTimerProofRuntime.alarmAt, null);
+});
+
+test("D99.5 R2 ordinary handoff stays immediate while rejected missing-Work retries are bounded", async () => {
+  const runtime = setup();
+  const first = await claimedTicket(runtime);
+  const ordinary = await runtime.complete(first.ticket, first.runToken, {
+    kind: "committed_or_stale", next: { kind: "reconcile", dueAt: runtime.now },
+  });
+  assert.equal(ordinary.body.status, "scheduled", "the first no-lease successor handoff remains ordinary reconciliation");
+  assert.equal(runtime.values.get(storageKey).attempt, 0);
+  assert.equal(runtime.alarmAt, runtime.now);
+
+  const changedRevisionRuntime = setup();
+  const changedRevisionGrant = await claimedTicket(changedRevisionRuntime);
+  const changedRevisionStatus = await (await changedRevisionRuntime.request("/status")).json();
+  const changedRevision = await changedRevisionRuntime.complete(changedRevisionGrant.ticket, changedRevisionGrant.runToken, {
+    kind: "committed_or_stale", next: { kind: "reconcile", dueAt: changedRevisionRuntime.now },
+    successorObservation: { successorFence: { mutationVersion: changedRevisionStatus.mutationVersion,
+      generation: changedRevisionGrant.ticket.generation },
+    obligation: { kind: "bot_action", actorId: actorB, actionRevision: "new-canonical-revision", pacingKind: "card" },
+    roomStamp: await canonicalRoomStamp(changedRevisionRuntime.room) },
+  });
+  assert.equal(changedRevision.body.status, "scheduled", "a changed exact actor/revision takes the normal fresh continuation path");
+  assert.equal(changedRevisionRuntime.values.get(storageKey).attempt, 0, "a changed obligation does not consume the no-progress retry cap");
+  assert.equal(changedRevisionRuntime.values.get(storageKey).actionKey, null);
+  assert.equal(changedRevisionRuntime.alarmAt, changedRevisionRuntime.now);
+
+  const missingEvidenceRuntime = setup();
+  const missingEvidenceGrant = await claimedTicket(missingEvidenceRuntime);
+  const missingEvidence = await missingEvidenceRuntime.complete(missingEvidenceGrant.ticket, missingEvidenceGrant.runToken, {
+    kind: "retryable_error", stage: "reconcile", code: "work_missing", retryAt: missingEvidenceRuntime.now + 1_000,
+  });
+  assert.equal(missingEvidence.response.status, 400, "work_missing without the exact fenced Bot obligation is malformed");
+  assert.equal(missingEvidenceRuntime.alarmAt, missingEvidenceRuntime.now + 60_000,
+    "invalid evidence cannot replace the already-running ticket watchdog with a retry wake");
+
+  const missingWorkFailure = async (ticket, runToken, delayMs) => {
+    const status = await (await runtime.request("/status")).json();
+    const successorObservation = {
+      successorFence: { mutationVersion: status.mutationVersion, generation: ticket.generation },
+      obligation: { kind: "bot_action", actorId: actorA, actionRevision: "stable-revision", pacingKind: "card" },
+      roomStamp: await canonicalRoomStamp(runtime.room),
+    };
+    return runtime.complete(ticket, runToken, { kind: "retryable_error", stage: "reconcile", code: "work_missing",
+      retryAt: runtime.now + delayMs, successorObservation });
+  };
+
+  const second = await claimedTicket(runtime);
+  const transient = await missingWorkFailure(second.ticket, second.runToken, 1_000);
+  assert.equal(transient.body.status, "retry_scheduled");
+  assert.equal(runtime.values.get(storageKey).attempt, 1);
+  assert.equal(runtime.values.get(storageKey).actionKey, null);
+  assert.equal(runtime.alarmAt, runtime.now + 1_000);
+  assert.equal(runtime.work.size, 0, "a missing Work retry cannot reserve budget or create a phantom action");
+
+  runtime.setNow(runtime.alarmAt);
+  await runtime.durable.alarm();
+  const third = await runtime.claim(runtime.sent.at(-1));
+  const repeated = await missingWorkFailure(runtime.sent.at(-1), third.body.runToken, 1_000);
+  assert.equal(repeated.body.status, "retry_scheduled");
+  assert.equal(runtime.values.get(storageKey).attempt, 2);
+  assert.equal(runtime.alarmAt, runtime.now + 5_000, "the existing bounded second retry delay is retained");
+  assert.equal(runtime.work.size, 0);
+
+  runtime.setNow(runtime.alarmAt);
+  await runtime.durable.alarm();
+  const fourth = await runtime.claim(runtime.sent.at(-1));
+  const exhausted = await missingWorkFailure(runtime.sent.at(-1), fourth.body.runToken, 1_000);
+  assert.equal(exhausted.body.status, "failed");
+  assert.equal(runtime.values.get(storageKey).lastError.code, "work_missing");
+  assert.equal(runtime.values.get(storageKey).attempt, 3);
+  assert.equal(runtime.alarmAt, null, "repeated unchanged rejection ends without a hot Queue/Alarm loop");
+  assert.equal(runtime.work.size, 0, "the bounded failure does not create or reserve Work");
 });
 
 test("D99.3 a timer identity change at the same deadline rechecks the canonical obligation", async () => {
