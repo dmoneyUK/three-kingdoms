@@ -63,6 +63,7 @@ jobs:
             ["BOT_DEMO_ENABLED", "true"],
             ["BOT_DIAGNOSTICS_ENABLED", "false"],
             ["BOT_DIAGNOSTICS_PRIVATE_STAGING", "false"],
+            ["BOT_ISSUE_DIAGNOSTICS_ENABLED", "true"],
             ["BOT_TEST_MODE_ENABLED", "false"],
           ].sort());
           assert.equal(config.routes?.length ?? 0, 0);
@@ -91,6 +92,7 @@ jobs:
             ["BOT_DEMO_ENABLED", "true"],
             ["BOT_DIAGNOSTICS_ENABLED", "false"],
             ["BOT_DIAGNOSTICS_PRIVATE_STAGING", "false"],
+            ["BOT_ISSUE_DIAGNOSTICS_ENABLED", "true"],
             ["BOT_TEST_MODE_ENABLED", "false"],
           ].sort());
           for (const key of ["kv_namespaces", "r2_buckets", "hyperdrive", "services", "analytics_engine_datasets", "dispatch_namespaces", "send_email", "pipelines", "vectorize", "workflows", "tail_consumers", "mtls_certificates", "ai_search_namespaces", "ai_search", "agent_memory", "connect", "secrets_store_secrets", "artifacts", "unsafe_hello_world", "flagship", "worker_loaders", "ratelimits", "vpc_services", "vpc_networks"]) {
@@ -259,6 +261,7 @@ jobs:
             ["BOT_DEMO_ENABLED", "true"],
             ["BOT_DIAGNOSTICS_ENABLED", "false"],
             ["BOT_DIAGNOSTICS_PRIVATE_STAGING", "false"],
+            ["BOT_ISSUE_DIAGNOSTICS_ENABLED", "true"],
             ["BOT_TEST_MODE_ENABLED", "false"],
           ].sort());
           assert.equal(config.routes?.length ?? 0, 0);
