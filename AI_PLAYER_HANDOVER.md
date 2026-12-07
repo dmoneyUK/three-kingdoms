@@ -1,19 +1,26 @@
 # AI Player — Current Handover
 
-Branch: `feature/smart-bot-player` | Main sync commit: `b7099522912442b3042e2f1a1c039ac92795197a` (docs-only) | D99 material SHA: `9bc05dae06f2c5f1d415205857c8848a25dcf25d` (runtime implementation rooted at `de7b039b`) | Main baseline: `1226923a3f751387f32e48a586fda8fed4b5e038` | Design: D99–D99.4 / workflow: D97 + STG-CI-01 R3.
+Branch: `feature/smart-bot-player` | Corrective source SHA: `85852c6e1b650386aaaa61a25bd8c3a8ea007f0e` | Main baseline: `1226923a3f751387f32e48a586fda8fed4b5e038` | Design: AIP-D99.5 corrective contract; implementation index: D99.4 WP1–WP5.
 
-**Status: PENDING_REVIEW.** D99 successor fencing, durable completion diagnostics, protected Work reconciliation, mutation-intent lifetime handling, and deterministic mixed-game concurrency regressions are delivered. Do not self-accept or start B5 before the independent stability review.
+**Status: PENDING_REVIEW.** D99.5 R1–R3 corrections are pushed. Do not self-accept or start B5 before independent Manager review. Owner device/product acceptance remains separate.
 
-## Evidence
+## WP1–WP5 evidence
 
-- Latest Main is an ancestor of the AI branch. Merge commit `b7099522` contains only Main documentation updates; shared AI/UX3 staging caller/template remains intact.
-- Exact-SHA [Actions #47908788372](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47908788372), source `9bc05dae`, attempt 2: Lint/build/Fast, API/Bot Runtime, local Browser Smoke, Staging config/safety, and Shared Staging publish/read-only health/version all passed. API log confirms D99-L06 through L12 passed, including the real Steal→Negation→`target_card` race, timer-only supersession, Burning Bridges, Harvest, expiry fencing and lost-finish recovery.
-- Earlier material attempts under the retired workflow remain failures: `a377c2eb` / [#478652](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47865246068), `c150dd57` / [#478720](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47872046928), `a5db0153` / [#478745](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47874543558), `5621a732` / [#478759](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47875931049), and `de7b039b` / #1837. They are not relabeled as passes. AUTO-9 history is retained; D97 has no submission cap, and this successful delivery is now handed to independent review.
-- Sanitized release evidence: template `d881bddd3d4f0ee10babc055ffa8b43a20630fcc`; migration `NOOP` (canonical ledger); active-room preflight `CLEAR` (0); deployment/health `PASS`; Worker version `40765f24-8618-4444-ab3e-c584a9199d9e`, 100% traffic, final readback verified. `HOSTED_GAME_TEST=NOT_RUN_BY_POLICY`, not PASS. No Production operation.
-- Historical [Actions #1837](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47877341973) remains failed: the old Hosted Smoke timed out and authenticated closure was not verified. R3 removes that online test/cleanup from the current gate; the historical result is preserved, not relabeled. The original uploaded incident's exact losing interleaving remains unproven; D99-L06 deterministically verifies the same successor-loss class.
-- Residual risk from D99.3: process death after a late canonical commit and before the authenticated recovery callback is not made absolutely live without an atomic continuation/outbox marker; that schema change was explicitly excluded. Existing tests cover late-writer expiry and lost finish acknowledgement, not process death at that boundary.
-- Five local-only, uncommitted edits remain in legacy Hosted smoke/evidence/cleanup helpers and `tests/api/four-bot-headless-integration.mjs`; they are excluded from the delivered SHA and current R3 pipeline. Do not use them as D99 runtime evidence.
+| Package | Result |
+| --- | --- |
+| WP1 — deterministic failure and completion evidence | Delivered. D99-L13 injects a real post-commit successor-read failure after canonical Work is consumed; the Queue/DO path records `prior_work_terminal` and automatically advances to a fresh legal Bot action. Diagnostics remain sanitized. |
+| WP2 — fenced snapshot-derived results | Delivered and retained. R1 requires exact room/decision/actor/revision evidence for terminal prior Work; stale action identity is retired and recovery is successor-only. Positive and negative correlation cases are covered. |
+| WP3 — canonical classifier and protected Work insertion | Delivered. R2 makes rejected/missing protected Work a typed retry with bounded 1s/5s backoff and terminal failure at the existing cap. D99-L14 verifies one transient recovery and three repeated real protected-insert failures through local Worker/D1/DO/Queue, with no phantom Work, budget reservation, game mutation or final hot alarm. |
+| WP4 — mutation-intent lifetime | Existing D99 implementation retained. Exact turn-boundary renewal, late-writer fencing and mutation races remain covered by the full API/runtime suite, including D99-L09 and R24/T16/T17. |
+| WP5 — regressions and delivery | Exact-SHA Actions #47938036850 passed all jobs. API suite: 612 tests, 608 pass, 4 skipped, 0 fail; Bot Runtime: 122 tests, 120 pass, 2 skipped, 0 fail; D99-L13/L14 passed; normal-paced D95 regressions: 2/2. Lint, build, fast tests, local Browser Smoke and Staging safety checks passed. |
+
+## Staging and boundaries
+
+- Shared Staging release artifact for run #47938036850: source `85852c6e`; Worker version `ceb1ba9a-ecd2-40f9-88fd-1de32988fbc9`, tag `wtk-staging-47938036850-1-85852c6e1b650386aaaa61a25bd8c3a8ea007f0e`, 100% traffic, final readback confirmed. Health and homepage checks passed. Migration was `NOOP` (`canonical-ledger-current`); active-room preflight found 0 rooms.
+- `HOSTED_GAME_TEST=NOT_RUN_BY_POLICY`. No hosted game or cleanup was run. Production was untouched. No workflow, schema, infrastructure, game-rule or outbox changes were made.
+- Residual D99.3 risk remains: process death after a late canonical D1 commit and before the recovery callback is not made absolutely live without a separately authorized atomic continuation/outbox design. The uploaded incident's exact interleaving remains unconfirmed; L13/L14 prove the code-level failure classes and their corrections.
+- No unrelated legacy hosted-helper edits are included in this source SHA. The separate primary WTK worktree was left untouched.
 
 ## Current checkpoint
 
-Independent Manager review of D99 source, tests and exact CI/Staging evidence. Owner device/product acceptance remains separate. Keep Production untouched; no Hosted game or room cleanup under R3; do not start B5 until stability review clears the checkpoint.
+Independent Manager review of D99.5 source, regression tests and exact-SHA CI/Staging evidence. Keep B5 held until review clears the checkpoint; no Production work.
