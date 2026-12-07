@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { closeRoom, runCleanup } from "../scripts/close-ai-staging-smoke-room.mjs";
-import { isStableHumanUntimedDecision, runNormalBotGameSmoke, writePrivateRoomContext } from "./api/four-bot-headless-integration.mjs";
+import { humanActionForSmoke, isStableHumanUntimedDecision, runNormalBotGameSmoke, writePrivateRoomContext } from "./api/four-bot-headless-integration.mjs";
 
 const baseUrl = "https://three-kingdoms-ai-staging.dai-jinge.workers.dev";
 const sourceSha = "a".repeat(40);
@@ -104,6 +104,25 @@ test("a timed response is not a stable human handoff, while an untimed play deci
   }, hostId), false);
   assert.equal(isStableHumanUntimedDecision(stableTurn(), hostId), true);
   assert.equal(isStableHumanUntimedDecision(stableTurn({ currentAction: { ...stableTurn().currentAction, actorId: "bot-two" } }), hostId), false);
+});
+
+test("normal-game smoke chooses an unclaimed revealed Harvest card instead of a prior player's choice", () => {
+  const view = normalView({
+    phase: "response",
+    pendingHarvest: {
+      actorId: hostId,
+      revealed: [{ id: "harvest-card-already-taken" }, { id: "harvest-card-still-available" }],
+      availableIds: ["harvest-card-still-available"],
+      choices: [{ cardId: "harvest-card-already-taken", playerId: "bot-source", playerName: "Bot" }],
+    },
+    currentAction: {
+      kind: "harvest_choice", actorId: hostId, deadline: 0,
+      legalActions: ["choose_harvest"],
+    },
+  });
+  assert.deepEqual(humanActionForSmoke(view, hostId), {
+    action: "choose_harvest", values: { cardId: "harvest-card-still-available" },
+  });
 });
 
 test("normal smoke continues through a timed response and succeeds only at a stable untimed human turn", async () => {

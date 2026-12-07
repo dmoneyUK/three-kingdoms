@@ -404,7 +404,7 @@ function privateProjectionIsolated(view, anonymousView, hostId) {
     && anonymousHasNoPrivateProjection;
 }
 
-function humanActionForSmoke(view, hostId) {
+export function humanActionForSmoke(view, hostId) {
   const current = view?.currentAction;
   if (!current || !Array.isArray(current.legalActions) || current.actorId !== hostId) return null;
   const legal = new Set(current.legalActions);
@@ -453,8 +453,9 @@ function humanActionForSmoke(view, hostId) {
     return { unsupported: true };
   }
   if (legal.has("choose_harvest")) {
-    const choice = view.pendingHarvest?.choices?.[0];
-    return choice ? { action: "choose_harvest", values: { cardId: choice.id ?? choice.cardId } } : { unsupported: true };
+    const availableIds = new Set(view.pendingHarvest?.availableIds ?? []);
+    const choice = view.pendingHarvest?.revealed?.find((card) => availableIds.has(card.id));
+    return choice ? { action: "choose_harvest", values: { cardId: choice.id } } : { unsupported: true };
   }
   if (legal.has("end_turn")) return { action: "end_turn" };
   return { unsupported: true };
