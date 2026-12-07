@@ -185,7 +185,7 @@ jobs:
           main_base="$(git merge-base origin/main "$STAGING_SOURCE_SHA")"
           git diff --name-only "$main_base" origin/main > "$RUNNER_TEMP/staging-main-delta.txt"
           node .shared-staging-template/scripts/verify-shared-staging-contract.mjs verify-main-delta "$RUNNER_TEMP/staging-main-delta.txt"
-          node .shared-staging-template/scripts/verify-shared-staging-contract.mjs check-source . --template .shared-staging-template
+          node .shared-staging-template/scripts/verify-shared-staging-contract.mjs check-source . --template .shared-staging-template --workflow-sha "${{ job.workflow_sha }}"
       - run: npm ci
       - name: Build the exact candidate for Shared Staging
         run: npm run build

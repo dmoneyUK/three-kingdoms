@@ -71,6 +71,7 @@ function verifyWorkflowText(source) {
   assert.match(publish, /verify-room-safety/);
   assert.match(publish, /git merge-base origin\/main/);
   assert.match(publish, /verify-main-delta/);
+  assert.match(publish, /check-source \. --template \.shared-staging-template --workflow-sha "\$\{\{ job\.workflow_sha \}\}"/);
   assert.match(source, /node-version: "22\.13\.0"/);
   assert.match(source, /npm ci/);
   assert.match(source, /npm run lint/);
