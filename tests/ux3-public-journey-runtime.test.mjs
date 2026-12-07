@@ -342,7 +342,7 @@ test("mounted PublicCardDisplay keeps full CardFace copy and uses name-first den
 
     const groupJourney = renderer.root.findByProps({ "data-public-card-journey-event-id": "duel-density-group-event" });
     assert.equal(groupJourney.props["data-public-card-journey-size"], "thumbnail");
-    const groupedFaces = groupJourney.findAll((node) => node.props["data-card-face-density"] === "public-thumbnail");
+    const groupedFaces = groupJourney.findAll((node) => node.props["data-card-face-density"] === "miniature");
     assert.equal(groupedFaces.length, 2, "both physical members of a grouped public response receive compact density");
     const groupedWrappers = groupJourney.findAll((node) => node.props.className === "public-card-duel-physical-face");
     assert.deepEqual(groupedWrappers.map((face) => face.props["data-public-card-effect-frame-card-id"]), groupedCards.map((face) => face.id));
@@ -355,9 +355,9 @@ test("mounted PublicCardDisplay keeps full CardFace copy and uses name-first den
     }
 
     const directJourney = renderer.root.findByProps({ "data-public-card-journey-event-id": "duel-density-direct-event" });
-    const directFace = directJourney.findByProps({ "data-card-face-density": "public-thumbnail" });
+    const directFace = directJourney.findByProps({ "data-card-face-density": "miniature" });
     assert.equal(directFace.findAllByType("strong").length, 0, "the direct physical response also omits category text");
-    assert.equal(directFace.findByProps({ className: "card-name-mark" }).children.join(""), "Something Out of Nothing");
+    assert.equal(directFace.findByProps({ className: "card-name-mark" }).children.join("").replace(/\u00ad/g, ""), "Something Out of Nothing");
     assert.equal(directJourney.props["data-public-card-journey-card-id"], directCard.id);
 
     const groupClick = groupJourney.props.onClick;
@@ -371,12 +371,14 @@ test("mounted PublicCardDisplay keeps full CardFace copy and uses name-first den
     const faceSource = readFileSync(new URL("../app/card-face.tsx", import.meta.url), "utf8");
     const displaySource = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
     const sequenceCss = readFileSync(new URL("../app/sequence-overrides.css", import.meta.url), "utf8");
-    assert.match(faceSource, /density\?: "full" \| "public-thumbnail"/);
+    assert.match(faceSource, /density\?: "full" \| "miniature"/);
     assert.match(faceSource, /data-card-face-density=\{density\}/);
-    assert.match(displaySource, /<CardFace card=\{face\} density=\{size === "thumbnail" \? "public-thumbnail" : "full"\} \/>/);
-    assert.match(sequenceCss, /\.played-card\[data-card-face-density="public-thumbnail"\] > \.card-rank-suit[\s\S]*?--card-mark-rank: 7px;[\s\S]*?--card-mark-suit: 6px;/);
-    assert.match(sequenceCss, /data-public-card-compact-response="true"[\s\S]*?--card-mark-rank: 6px;[\s\S]*?--card-mark-suit: 6px;/);
-    assert.doesNotMatch(sequenceCss, /data-public-card-compact-response="true"\] > \.played-card > strong/);
+    assert.match(displaySource, /<CardFace card=\{face\} density=\{size === "thumbnail" \? "miniature" : "full"\} \/>/);
+    assert.match(sequenceCss, /\.played-card\[data-card-face-density="miniature"\] > \.card-rank-suit[\s\S]*?--card-mark-rank: 6px;[\s\S]*?--card-mark-suit: 6px;/);
+    assert.match(sequenceCss, /\.played-card\[data-card-face-density="miniature"\] \.card-name-mark[\s\S]*?overflow-wrap: normal;[\s\S]*?word-break: normal;/);
+    assert.doesNotMatch(sequenceCss, /public-thumbnail/);
+    assert.doesNotMatch(sequenceCss, /data-public-card-compact-response="true"\][\s\S]{0,120}\.played-card\[data-card-face-density="miniature"\] > \.card-rank-suit/);
+    assert.doesNotMatch(sequenceCss, /\.local-zone-card > \.played-card \.card-name-mark|\.local-zone-card > \.played-card > strong/);
   } finally {
     if (renderer) await act(async () => renderer.unmount());
     environment.restore();
@@ -414,7 +416,7 @@ test("mounted Bumper Harvest compact response keeps its physical card identity, 
     assert.equal(journey.props["data-public-card-compact-response"], "true",
       "the actual mounted Harvest response uses its narrower mobile history footprint");
     assert.equal(journey.props["data-public-card-journey-card-id"], response.id);
-    const face = journey.findByProps({ "data-card-face-density": "public-thumbnail" });
+    const face = journey.findByProps({ "data-card-face-density": "miniature" });
     assert.equal(face.findAllByType("strong").length, 0);
     assert.equal(face.findByProps({ className: "card-name-mark" }).children.join(""), "Borrowed Sword");
     assert.equal(face.findByProps({ className: "card-rank-suit" }).props.children.length > 0, true,

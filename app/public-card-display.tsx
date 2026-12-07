@@ -478,10 +478,10 @@ function PublicJourneyCard({
           key={face.id}
           data-public-card-effect-frame-card-id={face.id}
           style={{ left: `calc(50% + ${(index - (card.cardFaces!.length - 1) / 2) * 6}px)`, zIndex: index + 1 }}
-        ><CardFace card={face} density={size === "thumbnail" ? "public-thumbnail" : "full"} /></span>)}
+        ><CardFace card={face} density={size === "thumbnail" ? "miniature" : "full"} /></span>)}
       </span>
       : <CardFace card={card.cardFace} publicEffectFrameCardId={publicCardEffectFrame ? card.cardFace.id : undefined}
-        density={size === "thumbnail" ? "public-thumbnail" : "full"} />}
+        density={size === "thumbnail" ? "miniature" : "full"} />}
     {(publicCardEffectFrame?.title ?? parkedEffectLabel) && card.phase === "parked" && <small className="public-card-lust-cost-parked">{publicCardEffectFrame?.title ?? parkedEffectLabel}</small>}
     {card.semanticLabel && <small className="public-card-journey-semantic">{card.semanticLabel}</small>}
     {showOrdinal && card.globalOrdinal !== undefined && <small className="public-card-journey-ordinal" aria-hidden="true">#{card.globalOrdinal}</small>}

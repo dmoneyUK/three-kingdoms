@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 
-export type ConcealedCardBackRole = "target-pool" | "draw";
+export type ConcealedCardBackRole = "target-pool" | "draw" | "public-result";
 
 export const CONCEALED_CARD_BACK_METRICS = Object.freeze({
   width: 44,
@@ -24,6 +24,13 @@ export const concealedCardBackStyleVariables: ConcealedCardBackStyle = Object.fr
 export function ConcealedCardBack({ backRole }: { backRole: ConcealedCardBackRole }) {
   if (backRole === "target-pool") {
     return <i className="concealed-card-back card-pool-panel__target-public-back" aria-hidden="true" />;
+  }
+  if (backRole === "public-result") {
+    return <span
+      className="concealed-card-back public-card-result-back"
+      data-public-result-back="true"
+      aria-hidden="true"
+    />;
   }
   return <span
     className="concealed-card-back public-draw-journey-back"

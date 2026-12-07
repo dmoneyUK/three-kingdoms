@@ -1135,9 +1135,7 @@ input{font:inherit}.landing-shell,.lobby-shell{min-height:100vh;position:relativ
 .player-hp { margin-top: 4px; color: #e1c77f; font: 8px Arial; }
 .player-hearts { margin-top: 2px; color: #f0d28c; font: 9px Arial; }
 .mini-equipment-card .mini-equipment-button { display: block; width: 100%; height: 100%; padding: 0; overflow: hidden; }
-.mini-equipment-card .mini-equipment-button > .played-card { width: 100%; height: 100%; padding: 2px 1px; border: 0; border-radius: 0; box-shadow: none; animation: none; pointer-events: none; }
-.mini-equipment-card .played-card .card-name-mark { max-width: 92%; font-size: 5px !important; line-height: .95; }
-.mini-equipment-card .played-card > strong { margin-top: 2px; font-size: 3px !important; letter-spacing: .03em; }
+.mini-equipment-card .mini-equipment-button > .played-card { width: 100%; height: 100%; border: 0; border-radius: 0; box-shadow: none; animation: none; pointer-events: none; }
 .player-square-target .player-square-portrait { width: 100%; aspect-ratio: 4 / 3; height: auto; flex: 0 0 auto; min-height: 0; margin: 0 0 2px; overflow: hidden; background: #24251f; border: 1px solid #9b8050; }
 .player-square-target .player-square-portrait .hero-art-image { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center top; }
 .player-square-target .player-square-portrait .hero-art-fallback { color: #e0c98e; font: 700 17px Georgia, serif; }
@@ -1280,7 +1278,6 @@ input{font:inherit}.landing-shell,.lobby-shell{min-height:100vh;position:relativ
 .public-card-journey-card[data-public-card-journey-size="duel-reveal"] .public-card-duel-physical-face>.played-card>i small{font-size:9px}
 .public-card-journey-card[data-public-card-journey-size="duel-reveal"] .public-card-duel-physical-face>.played-card .card-name-mark{font-size:clamp(18px,4.5vw,20px)}
 .public-card-journey-card[data-public-card-journey-size="duel-reveal"] .public-card-duel-physical-face>.played-card>strong{font-size:7.5px}
-.public-card-journey-card[data-public-card-journey-size="thumbnail"] .public-card-duel-physical-face>.played-card{padding:5.6px 3.2px;border-radius:5.6px}
 .public-card-lust-cost-frame-panel{position:absolute;z-index:0;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;padding:8px 8px;overflow:hidden;border:1px solid #c6a45c;background:#10130ff5;box-shadow:0 5px 16px #000b,inset 0 0 0 1px #d7bd7840;color:#ead7a5;text-align:center;pointer-events:none;transition:transform .38s cubic-bezier(.2,.7,.2,1)}
 .public-card-effect-frame-panel{display:block}
 .public-card-lust-cost-frame-panel.is-moving{opacity:0;transition:none}
@@ -1308,7 +1305,6 @@ input{font:inherit}.landing-shell,.lobby-shell{min-height:100vh;position:relativ
 .public-card-journey-card[data-public-card-journey-size="reveal"]>.played-card .card-name-mark{font-size:clamp(18px,4.5vw,20px)}
 .public-card-journey-card[data-public-card-journey-size="reveal"]>.played-card>strong{font-size:7.5px}
 .public-card-journey-card .card-name-mark,.public-card-journey-card>.played-card>strong{transition:font-size .38s ease}
-.public-card-journey-card[data-public-card-journey-size="thumbnail"]>.played-card{padding:5.6px 3.2px;border-radius:5.6px}
 .public-card-duel-parked-card>.played-card{transition:padding .38s ease,border-radius .38s ease}
 .public-card-duel-parked-card .card-name-mark,.public-card-duel-parked-card>.played-card>strong{transition:font-size .38s ease}
 .public-card-duel-parked-card[data-public-card-journey-size="duel-reveal"]>.played-card{padding:10.5px 6px;border-radius:7px}

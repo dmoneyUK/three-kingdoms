@@ -1356,14 +1356,15 @@ async function assertFullPublicJourneyCardFace(page, eventId, card) {
   await expect(face.locator(":scope > .card-name-mark")).toContainText(PUBLIC_CARD_FACE_NAMES[card.kind]);
 }
 
-async function assertPublicThumbnailCardFace(page, event, card, { inspect = false } = {}) {
+async function assertPublicMiniatureCardFace(page, event, card, { inspect = false } = {}) {
   const journey = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${event.id}"][data-public-card-journey-card-id="${card.id}"]`);
   await expect(journey).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
   await expect(journey).toHaveAttribute("data-public-card-journey-size", "thumbnail");
-  const faces = journey.locator('.played-card[data-card-face-density="public-thumbnail"]');
+  const faces = journey.locator('.played-card[data-card-face-density="miniature"]');
   await expect(faces).toHaveCount(1);
   await expect(faces.locator(":scope > strong")).toHaveCount(0);
-  await expect(faces.locator(":scope > .card-name-mark")).toHaveText(PUBLIC_CARD_FACE_NAMES[card.kind]);
+  expect(await faces.locator(":scope > .card-name-mark").evaluate((name) => name.textContent.replace(/\u00ad/g, "")))
+    .toBe(PUBLIC_CARD_FACE_NAMES[card.kind]);
   await expect(faces.locator(":scope > .card-rank-suit")).toContainText(`${card.rank}${card.suit}`);
   const geometry = await faces.evaluate((face) => {
     const rect = (node) => {
@@ -1382,6 +1383,15 @@ async function assertPublicThumbnailCardFace(page, event, card, { inspect = fals
       nameFontSize: Number.parseFloat(getComputedStyle(name).fontSize),
       rankFontSize: Number.parseFloat(getComputedStyle(badge).fontSize),
       suitFontSize: Number.parseFloat(getComputedStyle(suit).fontSize),
+      nameLineRects: (() => {
+        const range = document.createRange();
+        range.selectNodeContents(name);
+        return range.getClientRects().length;
+      })(),
+      nameClipped: name.scrollWidth > name.clientWidth + 1 || name.scrollHeight > name.clientHeight + 1,
+      nameBelowBadge: nameRect.top >= badgeRect.bottom - 0.5,
+      nameInsideFace: nameRect.left >= faceRect.left - 0.5 && nameRect.right <= faceRect.right + 0.5
+        && nameRect.top >= faceRect.top - 0.5 && nameRect.bottom <= faceRect.bottom + 0.5,
       compactResponse: face.closest("[data-public-card-compact-response='true']") !== null,
       badgeText: badge.textContent.replace(/\s+/g, "").trim(),
       nameText: name.textContent.replace(/\u00ad/g, "").replace(/\s+/g, " ").trim(),
@@ -1392,10 +1402,18 @@ async function assertPublicThumbnailCardFace(page, event, card, { inspect = fals
   expect(geometry.nameRect.width).toBeGreaterThan(0);
   expect(geometry.badgeText).toBe(`${card.rank}${card.suit}`);
   expect(geometry.nameText).toBe(PUBLIC_CARD_FACE_NAMES[card.kind]);
-  expect(geometry.nameFontSize).toBeGreaterThan(geometry.rankFontSize);
-  expect(geometry.nameFontSize).toBeGreaterThan(geometry.suitFontSize);
-  expect(geometry.rankFontSize).toBe(geometry.compactResponse ? 6 : 7);
-  expect(geometry.suitFontSize).toBe(6);
+  expect(geometry.nameFontSize).toBeGreaterThanOrEqual(5);
+  expect(geometry.nameFontSize).toBeLessThanOrEqual(8);
+  expect(geometry.rankFontSize).toBeGreaterThanOrEqual(5);
+  expect(geometry.rankFontSize).toBeLessThanOrEqual(8);
+  expect(geometry.suitFontSize).toBeGreaterThanOrEqual(5);
+  expect(geometry.suitFontSize).toBeLessThanOrEqual(8);
+  expect(geometry.nameClipped, `${card.kind} miniature name is not clipped`).toBe(false);
+  expect(geometry.nameBelowBadge, `${card.kind} miniature name sits below the badge`).toBe(true);
+  expect(geometry.nameInsideFace, `${card.kind} miniature name stays inside the card`).toBe(true);
+  if (["Attack", "Dodge", "Peach"].includes(card.kind)) {
+    expect(geometry.nameLineRects, `${card.kind} stays on one line rather than splitting its word`).toBe(1);
+  }
   if (card.rank.length <= 2) {
     expect(geometry.badgeRect.width).toBeLessThanOrEqual(geometry.faceRect.width / 2 + 0.5);
     expect(geometry.badgeRect.height).toBeLessThanOrEqual(geometry.faceRect.height / 4 + 0.5);
@@ -1423,6 +1441,56 @@ async function assertPublicThumbnailCardFace(page, event, card, { inspect = fals
     await expect(h4).toHaveAttribute("data-public-card-announcement-delivery", "VISIBLE");
     await expect(page.locator(`[data-public-h4-event-id="${event.id}"]`)).toBeVisible();
   }
+}
+
+async function assertParkedAttackMatchesLocalEquipmentFace(page, attackId, equipmentId) {
+  const attackSelector = `.public-card-journey-card[data-public-card-journey-card-id="${attackId}"][data-public-card-journey-phase="parked"] > .played-card`;
+  const equipmentSelector = `[data-equipment-id="${equipmentId}"] > .played-card`;
+  const attackFace = page.locator(`${attackSelector}[data-card-face-density="miniature"]`);
+  const equipmentFace = page.locator(`${equipmentSelector}[data-card-face-density="miniature"]`);
+  await expect(attackFace).toHaveCount(1, { timeout: 20_000 });
+  await expect(equipmentFace).toHaveCount(1);
+  await expect(attackFace.locator(":scope > strong")).toHaveCount(0);
+  await expect(equipmentFace.locator(":scope > strong")).toHaveCount(0);
+  const metrics = await page.evaluate(({ attackSelector: attackPath, equipmentSelector: equipmentPath }) => {
+    const read = (face) => {
+      if (!(face instanceof HTMLElement)) return null;
+      const name = face.querySelector(":scope > .card-name-mark");
+      const badge = face.querySelector(":scope > .card-rank-suit");
+      const suit = badge?.querySelector(".card-rank-suit-glyph");
+      if (!name || !badge || !suit) return null;
+      const faceRect = face.getBoundingClientRect();
+      const nameRect = name.getBoundingClientRect();
+      const badgeRect = badge.getBoundingClientRect();
+      return {
+        width: faceRect.width,
+        padding: getComputedStyle(face).padding,
+        nameFontSize: getComputedStyle(name).fontSize,
+        nameLineHeight: getComputedStyle(name).lineHeight,
+        rankFontSize: getComputedStyle(badge).fontSize,
+        suitFontSize: getComputedStyle(suit).fontSize,
+        nameBelowBadge: nameRect.top >= badgeRect.bottom - 0.5,
+        nameClipped: name.scrollWidth > name.clientWidth + 1 || name.scrollHeight > name.clientHeight + 1,
+        nameLineRects: (() => {
+          const range = document.createRange();
+          range.selectNodeContents(name);
+          return range.getClientRects().length;
+        })(),
+      };
+    };
+    return { attack: read(document.querySelector(attackPath)), equipment: read(document.querySelector(equipmentPath)) };
+  }, { attackSelector, equipmentSelector });
+  expect(metrics.attack).toBeTruthy();
+  expect(metrics.equipment).toBeTruthy();
+  expect(Math.abs(metrics.attack.width - metrics.equipment.width), "same-size phone faces share one width").toBeLessThan(0.6);
+  for (const key of ["padding", "nameFontSize", "nameLineHeight", "rankFontSize", "suitFontSize"]) {
+    expect(metrics.attack[key], `shared miniature ${key} matches at equal width`).toBe(metrics.equipment[key]);
+  }
+  expect(metrics.attack.nameLineRects, "10♠ Attack occupies one unbroken line").toBe(1);
+  expect(metrics.attack.nameClipped).toBe(false);
+  expect(metrics.equipment.nameClipped).toBe(false);
+  expect(metrics.attack.nameBelowBadge).toBe(true);
+  expect(metrics.equipment.nameBelowBadge).toBe(true);
 }
 
 async function postAcceptedAction(request, room, player, action) {
@@ -1748,8 +1816,8 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
       eventId: event.id, publicCardId: duel.id, viewerId: observer.id, expectTrace: false,
     });
     expect(observerReflow.trace).toBeNull();
-    await assertPublicThumbnailCardFace(page, event, duel, { inspect: true });
-    await assertPublicThumbnailCardFace(observerPage, event, duel);
+    await assertPublicMiniatureCardFace(page, event, duel, { inspect: true });
+    await assertPublicMiniatureCardFace(observerPage, event, duel);
     await assertCommittedPhysicalJourney(page, event, duel, owner.name);
     await assertCommittedPhysicalJourney(observerPage, event, duel, owner.name);
     ownerCallsiteObservation = await beginCaughtRenderCallsiteObservation(page, ownerFailures);
@@ -1960,7 +2028,7 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
       expect(await pac.getAttribute("data-public-activity-kind")).not.toBe("turn");
       await assertCurrentPacGeneration(viewer, { eventId: rootEvent.id, cardId: attack.id, phase: "parked",
         viewerId: viewer === page ? attacker.id : defender.id });
-      await assertPublicThumbnailCardFace(viewer, rootEvent, attack, { inspect: true });
+      await assertPublicMiniatureCardFace(viewer, rootEvent, attack, { inspect: true });
     }
     const defenderState = await stateFor(request, room, defender);
     expect(defenderState.currentAction.legalActions).toContain("respond");
@@ -1981,7 +2049,7 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
       await expect(responseJourney).toHaveCount(1, { timeout: 20_000 });
       await expect(responseJourney.locator(".played-card")).toBeVisible();
       await expect(responseJourney).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
-      await assertPublicThumbnailCardFace(viewer, responseEvent, dodge, { inspect: viewer === page });
+      await assertPublicMiniatureCardFace(viewer, responseEvent, dodge, { inspect: viewer === page });
       await assertNoRendererFailure(viewer, viewer === page ? attackerFailures : defenderFailures);
     }
     const afterDodge = await stateFor(request, room, attacker);
@@ -2018,7 +2086,7 @@ test("real phone Bumper Harvest parks a compact history thumbnail with readable 
   const journey = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${event.id}"][data-public-card-journey-card-id="${harvest.id}"]`);
   await expect(journey).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
   await expect(journey).toHaveAttribute("data-public-card-compact-response", "true");
-  await assertPublicThumbnailCardFace(page, event, harvest, { inspect: true });
+  await assertPublicMiniatureCardFace(page, event, harvest, { inspect: true });
 });
 
 test("Attack response stays usable during reveal while the next Play and End wait for resolution", async ({ page, browser, request }) => {
@@ -2179,7 +2247,7 @@ test("real DrawTwo and Negation keep the public physical Journey and H4 through 
     expect(heldRootWindow.ok()).toBeTruthy();
     const rootJourney = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${rootEvent.id}"][data-public-card-journey-card-id="${drawTwo.id}"]`);
     await expect(rootJourney).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
-    await assertPublicThumbnailCardFace(page, rootEvent, drawTwo, { inspect: true });
+    await assertPublicMiniatureCardFace(page, rootEvent, drawTwo, { inspect: true });
     await expect(page.locator(".public-draw-journey")).toHaveCount(0);
     await expect(observerPage.locator(".public-draw-journey")).toHaveCount(0);
     await assertNoRendererFailure(observerPage, observerFailures);
@@ -2299,6 +2367,7 @@ test("real Equipment play renders its exact public claim, physical CardFace, H4,
 
 test("next legal card stays prepared during real Equipment arrival and commits once after completion", async ({ page, request }) => {
   test.setTimeout(75_000);
+  await page.setViewportSize({ width: 390, height: 844 });
   const weapon = card("ZhugeCrossbow", "ux3-pace-equipment", "♣", "A");
   const attack = card("Attack", "ux3-pace-follow-up-attack", "♠", "7");
   const room = await seedNormalPlayRoom(request, [
@@ -2432,6 +2501,10 @@ test("next legal card stays prepared during real Equipment arrival and commits o
   expect(roomActionPosts.map((payload) => payload.cardId)).toEqual([weapon.id, attack.id]);
   const attackResult = await attackResponse.json();
   expect(attackResult.room.currentAction.kind).toBe("response");
+  const attackEvent = attackResult.room.timeline.find((event) => event.type === "card" && event.card?.id === attack.id);
+  expect(attackEvent).toBeTruthy();
+  await assertPublicMiniatureCardFace(page, attackEvent, attack);
+  await assertParkedAttackMatchesLocalEquipmentFace(page, attack.id, weapon.id);
   await assertNoRendererFailure(page, failures);
 });
 
