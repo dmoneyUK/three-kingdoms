@@ -169,6 +169,7 @@ test("Queue runtime failures emit a typed privacy-safe lifecycle diagnostic", ()
   const lines = [];
   emitBotDiagnostic({ enabled: true, wakeSource: "queue", sink: (line) => lines.push(line) }, {
     event: "bot_progress_failure", roomCode: "c4474", stage: "canonical_commit", code: "canonical_rejected",
+    httpStatus: 503,
     token: "must-not-log", hand: ["private-card"], role: "Lord",
   });
   assert.equal(lines.length, 1);
@@ -176,6 +177,7 @@ test("Queue runtime failures emit a typed privacy-safe lifecycle diagnostic", ()
   assert.equal(event.roomCode, "C4474");
   assert.equal(event.stage, "canonical_commit");
   assert.equal(event.errorCode, "canonical_rejected");
+  assert.equal(event.httpStatus, 503);
   assert.equal(event.token, undefined);
   assert.equal(event.hand, undefined);
   assert.equal(event.role, undefined);
@@ -431,6 +433,57 @@ test("D99 completion diagnostics retain bounded fence evidence and reject unsafe
   assert.equal(safe.rawRoomId, undefined);
   assert.equal(safe.role, undefined);
   assert.equal(JSON.stringify(safe).includes("secret"), false);
+});
+
+test("D99 a failed canonical completion probe records a safe retry disposition", async () => {
+  const lines = [];
+  const context = { issueDiagnosticsEnabled: true, wakeSource: "queue", sink: (line) => lines.push(line) };
+  await emitBotProgressIssueDiagnostic(context, {
+    roomId: "f8c3e228-d77b-41aa-a8d4-ff7c2d74b08e",
+    decisionId: "d713f8a3-55c2-4b45-8f89-8095bd1557c2",
+    ticketId: "5c7c0214-510f-4b52-942f-b2a8e7d7c331", effect: "bot_progress",
+  }, {
+    stage: "completion_probe_failed", result: "retry", obligation: "none", runtimeState: "running",
+    generation: 2, errorCode: "d1_unavailable", blockedReason: "d1_unavailable", coverage: "retry", critical: true,
+    token: "private-token", pending_json: "private-pending",
+  });
+  assert.equal(lines.length, 1);
+  const record = JSON.parse(lines[0]);
+  assert.equal(record.stage, "completion_probe_failed");
+  assert.equal(record.result, "retry");
+  assert.equal(record.runtimeState, "running");
+  assert.equal(record.coverage, "retry");
+  assert.equal(record.errorCode, "d1_unavailable");
+  assert.equal(record.critical, true);
+  const sanitized = sanitizePersistedBotProgressIssueDiagnostic({ ...record, token: "private-token", pending_json: "private-pending" });
+  assert.equal(sanitized.token, undefined);
+  assert.equal(sanitized.pending_json, undefined);
+  assert.equal(JSON.stringify(sanitized).includes("private-"), false);
+});
+
+test("D99 malformed completion evidence records a bounded parser rejection reason", async () => {
+  const lines = [];
+  const context = { issueDiagnosticsEnabled: true, wakeSource: "queue", sink: (line) => lines.push(line) };
+  await emitBotProgressIssueDiagnostic(context, {
+    roomId: "f8c3e228-d77b-41aa-a8d4-ff7c2d74b08e",
+    decisionId: "d713f8a3-55c2-4b45-8f89-8095bd1557c2",
+    ticketId: "5c7c0214-510f-4b52-942f-b2a8e7d7c331", effect: "bot_progress",
+  }, {
+    stage: "completion_rejected", result: "rejected", obligation: "invalid", runtimeState: "running",
+    generation: 2, errorCode: "invalid_completion", blockedReason: "invalid_completion", coverage: "retry",
+    completionDisposition: "rejected", completionValidationCode: "successor_obligation_revision", critical: true,
+    rawPending: "private-pending", runToken: "private-token",
+  });
+  assert.equal(lines.length, 1);
+  const record = JSON.parse(lines[0]);
+  assert.equal(record.stage, "completion_rejected");
+  assert.equal(record.completionDisposition, "rejected");
+  assert.equal(record.completionValidationCode, "successor_obligation_revision");
+  assert.equal(record.errorCode, "invalid_completion");
+  assert.equal(record.rawPending, undefined);
+  assert.equal(record.runToken, undefined);
+  assert.equal(JSON.stringify(record).includes("private-"), false);
+  assert.ok(sanitizePersistedBotProgressIssueDiagnostic(record));
 });
 
 test("D98 sequential Harvest participants get distinct event keys while retries remain stable", async () => {

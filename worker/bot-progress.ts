@@ -157,6 +157,13 @@ export interface BotProgressNamespace {
   get(id: unknown): BotProgressStub;
 }
 
+export class BotProgressHttpError extends Error {
+  constructor(readonly operation: string, readonly status: number) {
+    super(`bot_progress_${operation}_http_${status}`);
+    this.name = "BotProgressHttpError";
+  }
+}
+
 export type BotIssueDiagnosticsSnapshot = {
   schemaVersion: 2;
   captureEnabled: boolean;
@@ -253,7 +260,7 @@ export function createBotProgressRecovery(namespace: BotProgressNamespace): BotP
     if (!validIdentity(identity)) throw new Error("bot_progress_invalid_room_identity");
     const response = await namespace.get(namespace.idFromName(identity.roomId))
       .fetch(internalRequest(path, { roomId: identity.roomId, roomCode: identity.roomCode, ...body }));
-    if (!response.ok) throw new Error(`bot_progress_${path.slice(1)}_failed`);
+    if (!response.ok) throw new BotProgressHttpError(path.slice(1), response.status);
     return await response.json() as T;
   }
 

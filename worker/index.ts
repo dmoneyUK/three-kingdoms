@@ -10,6 +10,7 @@ import { armLocalTurnBoundaryMutationPause, clearLocalTurnBoundaryMutationPauses
 import { emitBotDiagnostic, runBotSchedulerWake, type BotSchedulerDiagnosticContext, type BotWakeSource } from "./bot-diagnostics";
 import {
   appendBotIssueDiagnostic,
+  BotProgressHttpError,
   createBotProgressRecovery,
   isBotProgressTicket,
   type BotRoomIdentity,
@@ -278,7 +279,13 @@ const worker = {
           atMs: Date.now(), ticketId: ticket.ticketId, generation: ticket.generation,
           heroSelection: diagnostics.heroSelection });
         if (completed.durable) ack(); else retry(2);
-      } catch {
+      } catch (error) {
+        if (error instanceof BotProgressHttpError && error.operation === "complete") {
+          const code = error.status === 503 ? "d1_unavailable" as const
+            : error.status === 409 ? "room_identity_mismatch" as const : "invalid_completion" as const;
+          emitBotDiagnostic(diagnostics, { event: "bot_progress_failure", roomCode: ticket.roomCode,
+            stage: "complete", code, httpStatus: error.status });
+        }
         // The DO running watchdog remains the independent obligation. Queue
         // redelivery is only a transport retry, never a second owner.
         retry(2);

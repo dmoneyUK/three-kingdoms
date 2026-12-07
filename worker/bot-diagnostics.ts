@@ -82,6 +82,7 @@ export type BotProgressIssueStage = "harvest_negation_opened" | "harvest_choice_
   | "harvest_choice_settled"
   | "work_created" | "work_claimed" | "dispatch_started" | "dispatch_completed" | "cas_committed"
   | "canonical_response" | "cas_rejected" | "work_consumed" | "successor_scheduled" | "terminal_failure" | "idle_mismatch"
+  | "completion_probe_failed" | "completion_rejected"
   | "alarm_fired" | "queue_send_started" | "queue_published" | "queue_send_failed" | "queue_claimed"
   | "recovery_started" | "recovery_completed";
 
@@ -142,6 +143,10 @@ export type BotProgressIssueEvent = {
   intentCount?: number;
   reconcileCount?: number;
   completionReason?: BotSuccessorCompletionReason;
+  completionValidationCode?: "result_shape" | "successor_observation" | "legacy_successor_observation"
+    | "completed_decision_id" | "next_obligation" | "deferred_result" | "retry_result" | "idle_result"
+    | "failed_result" | "unknown_result_kind" | "successor_fence" | "successor_obligation" | "successor_room_stamp"
+    | "successor_obligation_keys" | "successor_obligation_identity" | "successor_obligation_revision" | "successor_obligation_pacing";
   /** Important one-off completion evidence uses a separate small cap. */
   critical?: boolean;
 };
@@ -150,7 +155,7 @@ const BOT_PROGRESS_ISSUE_STAGES = new Set<BotProgressIssueStage>([
   "harvest_negation_opened", "harvest_choice_opened", "harvest_choice_received", "harvest_choice_settled", "work_created", "work_claimed",
   "dispatch_started", "dispatch_completed", "canonical_response", "cas_committed", "cas_rejected", "work_consumed", "successor_scheduled",
   "terminal_failure", "idle_mismatch", "alarm_fired", "queue_send_started", "queue_published", "queue_send_failed",
-  "queue_claimed", "recovery_started", "recovery_completed",
+  "queue_claimed", "recovery_started", "recovery_completed", "completion_probe_failed", "completion_rejected",
 ]);
 
 const TARGET_CARD_ISSUE_STAGES = new Set<TargetCardIssueEvent["stage"]>([
@@ -225,6 +230,7 @@ type BotProgressFailureEvent = {
   roomCode: string;
   stage: BotProgressStage;
   code: BotProgressErrorCode;
+  httpStatus?: number;
 };
 
 export type BotDiagnosticEvent = BotWorkTransitionEvent | BotSchedulerErrorEvent | BotHandoffFailureEvent | BotSchedulerSummaryEvent | BotProgressFailureEvent | BotRuntimeTimingEvent;
@@ -569,6 +575,11 @@ export function sanitizePersistedBotProgressIssueDiagnostic(value: unknown): Rec
     "room_stamp_changed"].includes(String(record.completionReason))) {
     output.completionReason = record.completionReason;
   }
+  if (["result_shape", "successor_observation", "legacy_successor_observation", "completed_decision_id", "next_obligation",
+    "deferred_result", "retry_result", "idle_result", "failed_result", "unknown_result_kind", "successor_fence",
+    "successor_obligation", "successor_room_stamp", "successor_obligation_keys", "successor_obligation_identity",
+    "successor_obligation_revision", "successor_obligation_pacing"]
+    .includes(String(record.completionValidationCode))) output.completionValidationCode = record.completionValidationCode;
   if (record.critical === true) output.critical = true;
   return JSON.stringify(output).length <= 4096 ? output : null;
 }
@@ -710,13 +721,14 @@ export async function emitBotProgressIssueDiagnostic(
       event.expectedTimerKind ?? "", event.observedTimerKind ?? "", event.observedTimerPresent ?? "",
       event.timerIdentityMatches ?? "", event.completionReason ?? "",
       event.snapshotMutationVersion ?? "", event.completionMutationVersion ?? "", event.finalMutationVersion ?? "",
-      event.expectedTimerDueAt ?? "", event.observedTimerDueAt ?? "", event.coverage ?? "", event.roomStampMatched ?? ""].join("|");
+      event.expectedTimerDueAt ?? "", event.observedTimerDueAt ?? "", event.coverage ?? "", event.roomStampMatched ?? "",
+      event.completionValidationCode ?? ""].join("|");
     const hasCompletionEvidence = event.completionDisposition !== undefined || event.expectedNextKind !== undefined
       || event.expectedObligationKind !== undefined || event.timerIdentityMatches !== undefined
       || event.observedTimerPresent !== undefined
       || event.completionReason !== undefined || event.snapshotMutationVersion !== undefined
       || event.completionMutationVersion !== undefined || event.finalMutationVersion !== undefined
-      || event.coverage !== undefined || event.roomStampMatched !== undefined;
+      || event.coverage !== undefined || event.roomStampMatched !== undefined || event.completionValidationCode !== undefined;
     const completionEventKey = event.completionDisposition
       ? await opaqueReference("wtk-bot-completion-event", `${gameRef}|${facts.ticketId ?? facts.decisionId ?? event.stage}|${event.completionDisposition}`)
       : !hasCompletionEvidence ? eventKey
@@ -774,6 +786,7 @@ export async function emitBotProgressIssueDiagnostic(
       ...(event.intentCount === undefined ? {} : { intentCount: event.intentCount }),
       ...(event.reconcileCount === undefined ? {} : { reconcileCount: event.reconcileCount }),
       ...(event.completionReason ? { completionReason: event.completionReason } : {}),
+      ...(event.completionValidationCode ? { completionValidationCode: event.completionValidationCode } : {}),
       ...(event.critical ? { critical: true } : {}),
     };
     const sanitizedRecord = sanitizePersistedBotProgressIssueDiagnostic(record);
@@ -838,7 +851,9 @@ export function emitBotDiagnostic(context: BotSchedulerDiagnosticContext | undef
         "d1_unavailable", "work_missing", "same_key_still_eligible", "dispatch_failed", "canonical_rejected", "queue_send_failed",
         "transport_exhausted", "lease_fence_rejected", "invalid_completion"]);
       if (!stages.has(event.stage) || !codes.has(event.code)) return;
-      const record = { ...common, level: "error", roomCode, stage: event.stage, errorCode: event.code };
+      const record = { ...common, level: "error", roomCode, stage: event.stage, errorCode: event.code,
+        ...(event.httpStatus !== undefined && Number.isInteger(event.httpStatus) && event.httpStatus >= 400 && event.httpStatus <= 599
+          ? { httpStatus: event.httpStatus } : {}) };
       writeLine(context, JSON.stringify(record), "error");
       return;
     }

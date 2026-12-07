@@ -153,7 +153,7 @@ function parseSuccessorObligation(value: unknown): BotCanonicalObligation | null
     const expectedKeys = obligation.kind === "bot_action" ? "actionRevision,actorId,kind,pacingKind" : "actionRevision,actorId,kind";
     if (Object.keys(obligation).sort().join(",") !== expectedKeys) return null;
     if (typeof obligation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(obligation.actorId)
-      || typeof obligation.actionRevision !== "string" || obligation.actionRevision.length < 1 || obligation.actionRevision.length > 256) return null;
+      || typeof obligation.actionRevision !== "string" || obligation.actionRevision.length < 1 || obligation.actionRevision.length > 512) return null;
     if (obligation.kind === "bot_action") {
       if (!allowedPacing.includes(String(obligation.pacingKind))) return null;
       return { kind: "bot_action", actorId: obligation.actorId, actionRevision: obligation.actionRevision,
@@ -228,39 +228,82 @@ function normalizeSuccessorRecovery(value: unknown): SuccessorRecovery {
     || recovery.unfencedUsed === true || recovery.mismatchRetryUsed === true, ...(reason ? { lastReason: reason } : {}) };
 }
 
-function parseCompletion(value: unknown): BotProgressCompletion | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+type BotCompletionValidationCode = "result_shape" | "successor_observation" | "legacy_successor_observation"
+  | "completed_decision_id" | "next_obligation" | "deferred_result" | "retry_result" | "idle_result"
+  | "failed_result" | "unknown_result_kind" | "successor_fence" | "successor_obligation"
+  | "successor_obligation_keys" | "successor_obligation_identity" | "successor_obligation_revision"
+  | "successor_obligation_pacing" | "successor_room_stamp";
+
+function invalidSuccessorObligationCode(value: unknown): BotCompletionValidationCode {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "successor_obligation";
+  const obligation = value as Record<string, unknown>;
+  if (obligation.kind === "bot_action" || obligation.kind === "human_action") {
+    const expectedKeys = obligation.kind === "bot_action" ? "actionRevision,actorId,kind,pacingKind" : "actionRevision,actorId,kind";
+    if (Object.keys(obligation).sort().join(",") !== expectedKeys) return "successor_obligation_keys";
+    if (typeof obligation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(obligation.actorId)) return "successor_obligation_identity";
+    if (typeof obligation.actionRevision !== "string" || obligation.actionRevision.length < 1
+      || obligation.actionRevision.length > 512) return "successor_obligation_revision";
+    if (obligation.kind === "bot_action"
+      && !["hero_selection", "response", "discard", "draw", "card", "skill", "peach_rescue", "end_turn"]
+        .includes(String(obligation.pacingKind))) return "successor_obligation_pacing";
+  }
+  return "successor_obligation";
+}
+
+function parseCompletion(value: unknown): { result: BotProgressCompletion | null; validationCode?: BotCompletionValidationCode } {
+  const reject = (validationCode: BotCompletionValidationCode) => ({ result: null, validationCode });
+  if (!value || typeof value !== "object" || Array.isArray(value)) return reject("result_shape");
   const result = value as Record<string, unknown>;
   const observation = parseSuccessorObservation(result.successorObservation);
   const legacyObservation = parseLegacyObservationFields(result);
   const completedDecisionId = result.completedDecisionId === undefined ? undefined
     : validMutationId(result.completedDecisionId) ? result.completedDecisionId : null;
-  if (observation === null || !legacyObservation || completedDecisionId === null) return null;
+  if (observation === null) {
+    const rawObservation = result.successorObservation;
+    if (rawObservation && typeof rawObservation === "object" && !Array.isArray(rawObservation)) {
+      const raw = rawObservation as Record<string, unknown>;
+      const fence = parseSuccessorFence(raw.successorFence);
+      const obligation = parseSuccessorObligation(raw.obligation);
+      const roomStamp = raw.roomStamp;
+      if (!fence) return reject("successor_fence");
+      if (!obligation) return reject(invalidSuccessorObligationCode(raw.obligation));
+      if (roomStamp !== null && (typeof roomStamp !== "string" || !/^[a-f0-9]{64}$/.test(roomStamp))
+        || roomStamp === null && obligation.kind !== "missing"
+        || roomStamp !== null && obligation.kind === "missing") return reject("successor_room_stamp");
+    }
+    return reject("successor_observation");
+  }
+  if (!legacyObservation) return reject("legacy_successor_observation");
+  if (completedDecisionId === null) return reject("completed_decision_id");
   const shared = { ...(completedDecisionId ? { completedDecisionId } : {}),
     ...(observation ? { successorObservation: observation } : {}), ...legacyObservation };
   if (result.kind === "committed_or_stale") {
     const next = parseNext(result.next);
-    if (!next) return null;
-    return { kind: "committed_or_stale", ...shared, next };
+    if (!next) return reject("next_obligation");
+    return { result: { kind: "committed_or_stale", ...shared, next } };
   }
   if (result.kind === "deferred" && ["early", "hold", "room_lease", "work_lease", "active_intent"].includes(String(result.reason)) && validDue(result.until)) {
-    return { kind: "deferred", ...shared, reason: result.reason as Extract<BotProgressCompletion, { kind: "deferred" }>['reason'], until: result.until };
+    return { result: { kind: "deferred", ...shared, reason: result.reason as Extract<BotProgressCompletion, { kind: "deferred" }>['reason'], until: result.until } };
   }
   if (result.kind === "retryable_error" && validStage(result.stage) && validErrorCode(result.code) && validDue(result.retryAt)
     && (result.decisionId === undefined || validMutationId(result.decisionId))) {
-    return { kind: "retryable_error", ...shared, stage: result.stage, code: result.code, retryAt: result.retryAt,
-      ...(typeof result.decisionId === "string" ? { decisionId: result.decisionId } : {}) };
+    return { result: { kind: "retryable_error", ...shared, stage: result.stage, code: result.code, retryAt: result.retryAt,
+      ...(typeof result.decisionId === "string" ? { decisionId: result.decisionId } : {}) } };
   }
   if (result.kind === "idle" && ["human", "terminal", "missing"].includes(String(result.reason))) {
-    return { kind: "idle", ...shared, reason: result.reason as Extract<BotProgressCompletion, { kind: "idle" }>['reason'] };
+    return { result: { kind: "idle", ...shared, reason: result.reason as Extract<BotProgressCompletion, { kind: "idle" }>['reason'] } };
   }
   if (result.kind === "failed" && validStage(result.stage) && validErrorCode(result.code)) {
-    if (result.decisionId !== undefined && !validMutationId(result.decisionId)) return null;
-    return { kind: "failed", ...shared, stage: result.stage, code: result.code,
+    if (result.decisionId !== undefined && !validMutationId(result.decisionId)) return reject("failed_result");
+    return { result: { kind: "failed", ...shared, stage: result.stage, code: result.code,
       ...(typeof result.decisionId === "string" ? { decisionId: result.decisionId } : {}),
-    };
+    } };
   }
-  return null;
+  if (result.kind === "deferred") return reject("deferred_result");
+  if (result.kind === "retryable_error") return reject("retry_result");
+  if (result.kind === "idle") return reject("idle_result");
+  if (result.kind === "failed") return reject("failed_result");
+  return reject(typeof result.kind === "string" ? "unknown_result_kind" : "result_shape");
 }
 
 function isSnapshotDerivedCompletion(result: BotProgressCompletion): boolean {
@@ -1198,10 +1241,26 @@ export class BotProgressAlarm {
         generation: body.generation,
         ticketId: body.ticketId,
       } as unknown as BotProgressTicket;
-      const result = parseCompletion(body.result);
+      const parsedCompletion = parseCompletion(body.result);
+      const result = parsedCompletion.result;
       const runToken = body.runToken;
       if (!isBotProgressTicket(ticket) || ticket.roomId !== identity.roomId || ticket.roomCode !== identity.roomCode
         || typeof runToken !== "string" || !/^[0-9a-f-]{36}$/i.test(runToken) || !result) {
+        if (parsedCompletion.validationCode && this.env.BOT_ISSUE_DIAGNOSTICS_ENABLED === "true") {
+          await emitBotProgressIssueDiagnostic(this.completionDiagnosticContext(identity), {
+            roomId: identity.roomId,
+            ...(isBotProgressTicket(ticket) ? { ticketId: ticket.ticketId } : {}),
+            ...(body.result && typeof body.result === "object" && !Array.isArray(body.result)
+              && validMutationId((body.result as Record<string, unknown>).completedDecisionId)
+              ? { decisionId: (body.result as Record<string, string>).completedDecisionId } : {}),
+            effect: "bot_progress",
+          }, {
+            stage: "completion_rejected", result: "rejected", obligation: "invalid", runtimeState: "running",
+            ...(isBotProgressTicket(ticket) ? { generation: ticket.generation } : {}),
+            errorCode: "invalid_completion", blockedReason: "invalid_completion", coverage: "retry",
+            completionDisposition: "rejected", completionValidationCode: parsedCompletion.validationCode, critical: true,
+          });
+        }
         return Response.json({ error: "Invalid Bot completion." }, { status: 400 });
       }
 
@@ -1238,7 +1297,23 @@ export class BotProgressAlarm {
       let probe: { room: RoomProbe | null; roomStamp: string | null; nextWork?: WorkProbe | null;
         completedWork?: WorkProbe | null; decisionWork?: WorkProbe | null; pendingWorkCount?: number };
       try { probe = await this.probeCompletion(identity, result); }
-      catch { return Response.json({ error: "Canonical completion read failed." }, { status: 503 }); }
+      catch (error) {
+        if (this.env.BOT_ISSUE_DIAGNOSTICS_ENABLED === "true") {
+          await emitBotProgressIssueDiagnostic(this.completionDiagnosticContext(identity), {
+            roomId: identity.roomId, decisionId: result.completedDecisionId,
+            ticketId: ticket.ticketId, effect: "bot_progress",
+          }, {
+            stage: "completion_probe_failed", result: "retry", obligation: "none", runtimeState: "running",
+            generation: ticket.generation, errorCode: "d1_unavailable", blockedReason: "d1_unavailable",
+            coverage: "retry", critical: true,
+          });
+          const errorName = error instanceof Error && ["Error", "TypeError", "RangeError"].includes(error.name)
+            ? error.name : "UnknownError";
+          console.error(JSON.stringify({ component: "bot_progress_do", event: "completion_probe_failed",
+            errorCode: "d1_unavailable", errorName }));
+        }
+        return Response.json({ error: "Canonical completion read failed." }, { status: 503 });
+      }
       const observedTimer = probe.room ? canonicalPendingTimerDescriptor(probe.room.pending_json) : null;
       const observedTimerIdentity = observedTimer
         ? observedTimer.identity ?? await canonicalTimerCheckpointRef(probe.room?.pending_json ?? "null", observedTimer.timerKind)
