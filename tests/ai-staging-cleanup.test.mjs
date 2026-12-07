@@ -188,6 +188,31 @@ test("a gameplay audit transport timeout at the fixed deadline is classified as 
   }), (error) => error.normalSmokeFailure?.code === "stable_human_untimed_handoff_deadline");
 });
 
+test("a human action transport timeout at the fixed deadline is classified as a handoff deadline", async () => {
+  const timed = normalView({
+    phase: "response", responseCountdownVisibleAt: Date.now() + 10_000,
+    pending: { kind: "response" },
+    currentAction: { kind: "response", actorId: hostId, deadline: Date.now() + 10_000, legalActions: ["decline_response"] },
+  });
+  const requests = normalRequests([timed]);
+  let timedHumanAction = false;
+  const postRequest = async (action, values, deadlineAt) => {
+    if (action === "decline_response") {
+      timedHumanAction = true;
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      return { status: 0, data: null, timedOut: Date.now() >= deadlineAt };
+    }
+    return requests.postRequest(action, values, deadlineAt);
+  };
+  await assert.rejects(runNormalBotGameSmoke({
+    deadlineMs: 1_000,
+    postRequest,
+    getRequest: requests.getRequest,
+    auditRequest: requests.auditRequest,
+  }), (error) => error.normalSmokeFailure?.code === "stable_human_untimed_handoff_deadline");
+  assert.equal(timedHumanAction, true, "the failure came from the in-flight human action request");
+});
+
 test("normal smoke fails explicitly when it only reaches timed human responses", async () => {
   const timed = normalView({
     phase: "response", actionRevision: "revision-2", responseCountdownVisibleAt: Date.now() + 4_000,
@@ -290,7 +315,23 @@ test("cleanup after a failed smoke persists failure and closure before deleting 
     [evidencePath, JSON.stringify(stagingEvidence(true, { code: "stable_human_untimed_handoff_deadline" }))],
     [deploymentEvidencePath, JSON.stringify({ sourceSha, versionId, workerName: "three-kingdoms-ai-staging" })],
   ]);
-  const responses = [http(200, state()), http(200, state()), http(200), http(200, state("finished", "finished", "rev-2"))];
+  const serverDiagnostics = {
+    schemaVersion: 2, source: "server", generatedAt: "2026-12-07T00:00:00.000Z", captureEnabled: true,
+    scope: "sanitized Bot Bumper Harvest and shared continuation lifecycle diagnostics",
+    retentionDays: 7, maxRecords: 512, recordCount: 1, droppedRecords: 0, recordsReadStatus: "ok",
+    currentState: {
+      canonical: { readStatus: "ok", obligation: "bot_action", actorSeat: 1, effect: "bumper_harvest" },
+      exactActionWork: { readStatus: "ok", exists: true, status: "pending", leaseActive: false },
+      runtime: { readStatus: "ok", state: "scheduled", alarmPresent: true, lastError: null },
+      roomLease: { readStatus: "ok", exists: true, active: false },
+      capture: { enabled: true, recordCount: 1, droppedRecords: 0 },
+    },
+    records: [{ component: "bot_game_issue", schemaVersion: 2, event: "bot_progress_lifecycle",
+      eventTimeUtc: "2026-12-07T00:00:00.000Z", scriptVersion: "test", gameRef: "a".repeat(32),
+      operationRef: "b".repeat(32), eventKey: "c".repeat(32), effect: "bumper_harvest", stage: "work_created", actorSeat: 1 }],
+  };
+  const responses = [http(200, state()), http(200, state()), http(200), http(200, state("finished", "finished", "rev-2")),
+    http(200, serverDiagnostics)];
   const sequence = [];
   await runCleanup({
     baseUrl, contextPath, evidencePath, deploymentEvidencePath,
@@ -299,7 +340,10 @@ test("cleanup after a failed smoke persists failure and closure before deleting 
       if (!files.has(path)) { const error = new Error("missing"); error.code = "ENOENT"; throw error; }
       return files.get(path);
     },
-    writeFileImpl: async (path, content) => { sequence.push("persist"); files.set(path, content); },
+    writeFileImpl: async (path, content) => {
+      sequence.push(path === evidencePath ? "closure-persist" : "diagnostics-persist");
+      files.set(path, content);
+    },
     mkdirImpl: async () => {},
     rmImpl: async (path) => { sequence.push("delete"); files.delete(path); },
     fetchImpl: async () => responses.shift(),
@@ -309,12 +353,84 @@ test("cleanup after a failed smoke persists failure and closure before deleting 
   assert.equal(evidence.failure.code, "stable_human_untimed_handoff_deadline");
   assert.equal(evidence.closure, "closed");
   assert.equal(evidence.cleanup.reason, "authenticated_idle_expiry_verified");
-  assert.deepEqual(sequence, ["persist", "delete"]);
+  assert.deepEqual(sequence, ["diagnostics-persist", "closure-persist", "delete"]);
+  const finalDiagnostics = JSON.parse(files.get(".wrangler/ai-staging/server-diagnostics-after-cleanup.json"));
+  assert.equal(finalDiagnostics.readStatus, "ok");
+  assert.equal(finalDiagnostics.diagnostics.currentState.canonical.actorSeat, 1);
+  assert.equal(finalDiagnostics.diagnostics.records[0].stage, "work_created");
+  const serializedDiagnostics = JSON.stringify(finalDiagnostics);
+  for (const privateValue of [roomCode, "d".repeat(64), hostId, correlationKey]) {
+    assert.equal(serializedDiagnostics.includes(privateValue), false);
+  }
   const serialized = JSON.stringify(evidence);
   assert.equal(serialized.includes(roomCode), false);
   assert.equal(serialized.includes("d".repeat(64)), false);
   assert.equal(serialized.includes(hostId), false);
   assert.equal(serialized.includes(correlationKey), false);
+  assert.equal(files.has(contextPath), false);
+});
+
+test("an unverified cleanup saves a final authenticated diagnostics snapshot before deleting credentials", async () => {
+  const contextPath = "/runner-temp/private-room.json";
+  const evidencePath = "/evidence/normal-bot-game-smoke.json";
+  const diagnosticsPath = ".wrangler/ai-staging/server-diagnostics-after-cleanup.json";
+  const files = new Map([
+    [contextPath, JSON.stringify(context({ idleSince: 1_000 }))],
+    [evidencePath, JSON.stringify(stagingEvidence(true, { code: "stable_human_untimed_handoff_deadline" }))],
+    ["/evidence/deployment-evidence.json", JSON.stringify({ versionId, workerName: "three-kingdoms-ai-staging" })],
+  ]);
+  const diagnostics = {
+    schemaVersion: 2, source: "server", generatedAt: "2026-12-07T00:00:00.000Z", captureEnabled: true,
+    scope: "sanitized Bot Bumper Harvest and shared continuation lifecycle diagnostics",
+    retentionDays: 7, maxRecords: 512, recordCount: 1, droppedRecords: 0, recordsReadStatus: "ok",
+    currentState: {
+      canonical: { readStatus: "ok", obligation: "bot_action", actorSeat: 1, effect: "bumper_harvest" },
+      exactActionWork: { readStatus: "ok", exists: true, status: "pending", leaseActive: false },
+      runtime: { readStatus: "ok", state: "scheduled", alarmPresent: true, lastError: null },
+      roomLease: { readStatus: "ok", exists: true, active: false },
+      capture: { enabled: true, recordCount: 1, droppedRecords: 0 },
+    },
+    records: [{ component: "bot_game_issue", schemaVersion: 2, event: "bot_progress_lifecycle",
+      eventTimeUtc: "2026-12-07T00:00:00.000Z", scriptVersion: "test", gameRef: "a".repeat(32),
+      operationRef: "b".repeat(32), eventKey: "c".repeat(32), effect: "bumper_harvest", stage: "work_created", actorSeat: 1 }],
+  };
+  const sequence = [];
+  let roomReads = 0;
+  await assert.rejects(runCleanup({
+    baseUrl, contextPath, evidencePath, deploymentEvidencePath: "/evidence/deployment-evidence.json",
+    sourceSha, runId, now: () => 400_000, sleep: async () => {},
+    readFileImpl: async (path) => {
+      if (!files.has(path)) { const error = new Error("missing"); error.code = "ENOENT"; throw error; }
+      return files.get(path);
+    },
+    writeFileImpl: async (path, content, options) => {
+      sequence.push(path === evidencePath ? "closure-persist" : "diagnostics-persist");
+      if (path === diagnosticsPath) assert.equal(options.mode, 0o600);
+      files.set(path, content);
+    },
+    mkdirImpl: async () => {},
+    rmImpl: async (path) => { sequence.push("private-context-delete"); files.delete(path); },
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") {
+        const { action } = JSON.parse(init.body);
+        if (action === "expire_inactive_room") return http(200, {});
+        if (action === "download_server_diagnostics") return http(200, diagnostics);
+        assert.fail(`unexpected staging action ${action}`);
+      }
+      roomReads += 1;
+      return roomReads < 3 ? http(200, state("playing", "play", "rev-1"))
+        : http(200, state("playing", "response", "rev-2"));
+    },
+    log: () => {}, logError: () => {},
+  }), (error) => error.cleanupReason === "activity_during_cleanup");
+  assert.deepEqual(sequence, ["diagnostics-persist", "closure-persist", "private-context-delete"]);
+  const diagnosticEvidence = JSON.parse(files.get(diagnosticsPath));
+  assert.equal(diagnosticEvidence.readStatus, "ok");
+  assert.equal(diagnosticEvidence.failure.code, "stable_human_untimed_handoff_deadline");
+  assert.equal(diagnosticEvidence.diagnostics.currentState.canonical.actorSeat, 1);
+  assert.equal(diagnosticEvidence.diagnostics.currentState.canonical.effect, "bumper_harvest");
+  assert.equal(JSON.stringify(diagnosticEvidence).includes(roomCode), false);
+  assert.equal(JSON.stringify(diagnosticEvidence).includes("d".repeat(64)), false);
   assert.equal(files.has(contextPath), false);
 });
 

@@ -641,7 +641,11 @@ export async function runNormalBotGameSmoke({ deadlineMs = NORMAL_GAME_SMOKE_MAX
         const action = humanActionForSmoke(latest, hostId);
         if (!action || action.unsupported) throw smokeFailure("unsupported_human_progress_action", latest, Date.now() - startedAt, counts());
         const result = await postRequest(action.action, { code, token, ...(action.values ?? {}) }, deadlineAt);
-        if (result.status < 200 || result.status >= 300) throw smokeFailure(`human_${safeError(result.status, result.data)}`, latest, Date.now() - startedAt, counts());
+        if (result.status < 200 || result.status >= 300) {
+          const deadlineExpired = result.timedOut === true && Date.now() >= deadlineAt;
+          throw smokeFailure(deadlineExpired ? "stable_human_untimed_handoff_deadline"
+            : `human_${safeError(result.status, result.data)}`, latest, Date.now() - startedAt, counts());
+        }
         humanActions += 1;
       } else {
         await new Promise((resolve) => setTimeout(resolve, Math.min(NORMAL_GAME_OBSERVE_INTERVAL_MS, Math.max(0, deadlineAt - Date.now()))));

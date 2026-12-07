@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
-import { recordStagingRoomClosure } from "./ai-staging-hosted-evidence.mjs";
+import { createStagingServerDiagnosticsEvidence, recordStagingRoomClosure } from "./ai-staging-hosted-evidence.mjs";
 
 const idleExpiryMs = 5 * 60_000;
 const safetyMarginMs = 10_000;
@@ -12,6 +12,7 @@ const roomCodePattern = /^[A-Z0-9]{5}$/;
 const tokenPattern = /^[a-f0-9]{48,128}$/i;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const digestPattern = /^[a-f0-9]{64}$/i;
+const isolatedStagingUrl = "https://three-kingdoms-ai-staging.dai-jinge.workers.dev";
 
 function safeStatus(value) {
   return ["lobby", "playing", "finished"].includes(value) ? value : "unknown";
@@ -62,6 +63,43 @@ function roomStateEvidence(response) {
 async function authenticatedRead(context, baseUrl, fetchImpl) {
   const query = new URLSearchParams({ code: context.code, token: context.token });
   return jsonFetch(`${baseUrl}/api/rooms?${query.toString()}`, {}, fetchImpl);
+}
+
+async function persistFinalServerDiagnostics({ context, baseUrl, evidence, failure, expectedSourceSha,
+  expectedRunId, expectedVersionId, fetchImpl, mkdirImpl, writeFileImpl, log }) {
+  if (baseUrl !== isolatedStagingUrl || !roomCodePattern.test(context?.code ?? "")
+    || !tokenPattern.test(context?.token ?? "") || !uuidPattern.test(context?.hostId ?? "")
+    || !validateRoomCorrelation(context, evidence?.roomCorrelation)) return;
+
+  const response = await jsonFetch(`${baseUrl}/api/rooms`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "download_server_diagnostics", code: context.code, token: context.token }),
+  }, fetchImpl);
+  const diagnosticsEvidence = createStagingServerDiagnosticsEvidence({
+    sourceSha: expectedSourceSha,
+    runId: expectedRunId,
+    versionId: expectedVersionId,
+    httpStatus: response.status,
+    diagnostics: response.status === 200 ? response.data : null,
+    failure: failure ?? { code: "staging_cleanup_unverified" },
+    privateValues: [context.code, context.token, context.hostId, context.roomCorrelationKey, context.roomCorrelation],
+  });
+  const diagnosticsPath = `${process.env.STAGING_EVIDENCE_DIR ?? ".wrangler/ai-staging"}/server-diagnostics-after-cleanup.json`;
+  await mkdirImpl(dirname(diagnosticsPath), { recursive: true });
+  await writeFileImpl(diagnosticsPath, `${JSON.stringify(diagnosticsEvidence, null, 2)}\n`, { mode: 0o600 });
+  const snapshot = diagnosticsEvidence.diagnostics?.currentState;
+  log({ event: "normal_bot_server_diagnostics_after_cleanup_captured",
+    readStatus: diagnosticsEvidence.readStatus, httpStatus: diagnosticsEvidence.httpStatus,
+    recordCount: diagnosticsEvidence.diagnostics?.recordCount ?? null,
+    obligation: snapshot?.canonical?.obligation ?? null,
+    actorSeat: snapshot?.canonical?.actorSeat ?? null,
+    effect: snapshot?.canonical?.effect ?? null,
+    workStatus: snapshot?.exactActionWork?.status ?? null,
+    runtimeState: snapshot?.runtime?.state ?? null,
+    runtimeErrorCode: snapshot?.runtime?.lastError?.code ?? null,
+    alarmPresent: snapshot?.runtime?.alarmPresent ?? null,
+  });
 }
 
 export async function closeRoom(context, {
@@ -274,6 +312,16 @@ export async function runCleanup({
       diagnostics: error?.cleanupDiagnostics ?? { reason: "cleanup_failed", attempts: 0, elapsedMs: 0,
         idleReset: false, revisionChangedDuringWait: false, status: "unknown", phase: "unknown", httpStatuses: [] } };
     if (!evidence.failure) evidence.failure = { code: `cleanup_${outcome.diagnostics.reason}` };
+  }
+
+  if (evidence.failure || primaryError) {
+    try {
+      await persistFinalServerDiagnostics({ context, baseUrl, evidence, failure: evidence.failure,
+        expectedSourceSha, expectedRunId, expectedVersionId, fetchImpl, mkdirImpl, writeFileImpl, log });
+    } catch {
+      // Final read-only diagnostics add evidence but never change cleanup or smoke outcomes.
+      logError("Final sanitized Staging server diagnostics could not be persisted.");
+    }
   }
 
   let evidencePersisted = false;
