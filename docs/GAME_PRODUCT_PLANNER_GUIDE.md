@@ -46,6 +46,8 @@ AI/UX3 Manager 协调现有同一 Staging lock，覆盖 migration、publish、sm
 
 三分支使用同一 npm 入口（lint/build/test:fast/test:api/test:browser:smoke 及既有 runtime 子入口）、Node/lockfile、公共测试代码/断言/注册、tests/local-worker-config.mjs、Runner、Playwright 与正式 drizzle/production。三个固定用途 profiles（legacy-api、bot-runtime、browser）从默认 Production build 派生隔离本地资源；同一 profile 不因分支、GITHUB_REF 或部署目标变化。真实本地 DO/Queue/lease 验证不能用 legacy 代替。新功能自带必要测试，随同 accepted-scope PR 进入 Main；之后另一分支同步。相同材料基线的 common test 集合与执行结果应一致；不同正在开发的功能可以有额外领域测试。仅部署目标 wiring guard、真实资源 guard、hosted smoke 属于目标特定 CD；可移植脚本/配置测试纳入公共集合，不将游戏功能测试隐藏到部署 job。性能/完整对局不自动执行。发现公共层缺陷由对应领域或 Main integration actor 修一次，随 accepted 修复 PR 进入 Main 后双方继承。不能在 Main 专设 skip、删除测试或改断言来合并。Main 原 deploy.yml 保持不变；已有 PR 事件执行 Lint/Fast/API/Browser，PR 不部署 Production；merge 后 push 才由原 workflow 自动迁移/build/deploy/health。
 
+**2026-12-07 Owner 决定 — Shared Staging CI（R2 澄清）：** [STG-CI-01 R2](WTK_SHARED_STAGING_CI.md) 定义 AI/UX3 唯一共享 Staging CI/CD 实现。保留本地 Browser Smoke、Lint/Build/Fast/API、真实本地 Bot Runtime、安全 guard；移除自动 Hosted Game Smoke、线上测试房间创建/清理及相关 gate，部署后仅做只读 Health、版本检查。此决定仅替代开发分支自动真实线上游戏测试与清理的旧要求，历史失败/遗留房间另行安全处置，不自动执行新的真实游戏测试。Main 原 PR/push CI、Browser、Production CD、测试入口及保护完全不变。切换由 GPP 协调，实际生效待独立验证；不得自行重复分派或将旧失败改记为通过。
+
 ## 2. 角色、文件与权威
 
 Owner 最新决定 > 最新授权 Design/任务 > 本规范与各角色兼容永久流程 > 历史。技术事实由源码、实际 CI/CD、真实环境证据确认。
