@@ -31,6 +31,8 @@ export type SeedPlayingGameInput = {
     queueSendFailures?: number;
     /** Local integration-only Queue delivery fence; does not change scheduler limits. */
     testDeliveryBudget?: number;
+    /** Local-only pre-complete barrier installed before the fixture's first automatic Queue wake. */
+    completionPause?: { expectedResultKind: "committed_or_stale"; expectedNextKind: "timer" };
   };
 };
 
@@ -172,6 +174,11 @@ export async function seedPlayingGame(db: D1Database, input: SeedPlayingGameInpu
   if (runtimeTest?.testDeliveryBudget !== undefined
     && (!Number.isSafeInteger(runtimeTest.testDeliveryBudget) || runtimeTest.testDeliveryBudget < 1 || runtimeTest.testDeliveryBudget > 64)) {
     fixtureError("runtimeTest.testDeliveryBudget must be between 1 and 64 local Queue deliveries.");
+  }
+  if (runtimeTest?.completionPause !== undefined
+    && (runtimeTest.completionPause.expectedResultKind !== "committed_or_stale"
+      || runtimeTest.completionPause.expectedNextKind !== "timer")) {
+    fixtureError("runtimeTest.completionPause supports only the deterministic committed timer-successor boundary.");
   }
   const phase = checkpointKind === "negation_window" ? "response"
     : timerHandoffMs === undefined && !checkpointKind ? input.phase ?? "play" : "resolving";

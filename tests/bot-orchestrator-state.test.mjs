@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BotProgressAlarm } from "../worker/bot-progress-do.ts";
+import { canonicalPendingTimerDescriptor } from "../worker/bot-obligation.ts";
+import { withBotMutationGuard, botMutationGuardedDatabase } from "../worker/bot-mutation-guard.ts";
 
 const roomId = "10000000-0000-4000-8000-000000000001";
 const actorA = "20000000-0000-4000-8000-000000000001";
@@ -17,10 +19,17 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
   const values = new Map();
   const sent = [];
   const work = new Map();
+  let beforeProbe = null;
+  let runtimeRef = null;
+  let failNextStatePut = false;
   const room = { id: roomId, code: roomCode, status: roomStatus, phase: "play", pending_json: pending };
   const storage = {
     async get(key) { return values.get(key); },
-    async put(key, value) { storageWrites += 1; values.set(key, structuredClone(value)); },
+    async put(key, value) {
+      storageWrites += 1;
+      if (key === storageKey && failNextStatePut) { failNextStatePut = false; throw new Error("injected_state_persist_failure"); }
+      values.set(key, structuredClone(value));
+    },
     async delete(key) { storageWrites += 1; return values.delete(key); },
     async setAlarm(value) { storageWrites += 1; alarmAt = value; },
     async deleteAlarm() { storageWrites += 1; alarmAt = null; },
@@ -32,7 +41,11 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
       return {
         bind(...values_) { params = values_; return this; },
         async first() {
-          if (/SELECT id, code, status, phase, pending_json FROM rooms WHERE id/.test(sql)) return room.id === params[0] ? structuredClone(room) : null;
+          if (/SELECT id, code, status, phase, pending_json FROM rooms WHERE id/.test(sql)) {
+            const result = room.id === params[0] ? structuredClone(room) : null;
+            if (beforeProbe) { const hook = beforeProbe; beforeProbe = null; await hook(runtimeRef); }
+            return result;
+          }
           if (/SELECT id, code, status FROM rooms WHERE id/.test(sql)) return room.id === params[0] ? { id: room.id, code: room.code, status: room.status } : null;
           if (/SELECT\s+\(SELECT lease_until FROM bot_room_scheduler/.test(sql)) return { room_lease_until: 0, work_lease_until: 0 };
           if (/SELECT COUNT\(\*\) AS count FROM bot_work/.test(sql)) {
@@ -51,6 +64,14 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
           return null;
         },
       };
+    },
+    async batch(statements) {
+      const results = [];
+      for (const statement of statements) {
+        const row = await statement.first();
+        results.push({ results: row === null || row === undefined ? [] : [row] });
+      }
+      return results;
     },
   };
   const queue = {
@@ -82,19 +103,59 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
     const response = await request("/claim", ticket);
     return { response, body: await response.json() };
   };
-  const complete = async (ticket, runToken, result) => {
-    const response = await request("/complete", { ...ticket, runToken, result });
-    return { response, body: await response.json() };
+  const complete = async (ticket, runToken, result, { legacyUnfenced = false, omitObligation = false } = {}) => {
+    let proposal = result;
+    if (!legacyUnfenced && (result.kind === "committed_or_stale" || result.kind === "idle"
+      || result.kind === "failed" && result.stage === "reconcile") && !result.successorFence) {
+      const current = await request("/status");
+      const status = await current.json();
+      proposal = { ...result, successorFence: { mutationVersion: status.mutationVersion, generation: ticket.generation } };
+    }
+    if (!legacyUnfenced && !omitObligation && (proposal.kind === "committed_or_stale" || proposal.kind === "idle"
+      || proposal.kind === "failed" && proposal.stage === "reconcile") && !proposal.successorObligation) {
+      let successorObligation;
+      if (proposal.kind === "committed_or_stale" && proposal.next.kind === "bot") {
+        successorObligation = { kind: "bot_action", actorId: proposal.next.actionKey.actorId,
+          actionRevision: proposal.next.actionKey.revision, pacingKind: "card" };
+      } else if (proposal.kind === "committed_or_stale" && proposal.next.kind === "timer"
+        && proposal.next.timerKind === "immediate_checkpoint") {
+        successorObligation = { kind: "immediate_checkpoint", checkpointKind: "turn_end_checkpoint",
+          identity: proposal.next.checkpointIdentity };
+      } else if (proposal.kind === "committed_or_stale" && proposal.next.kind === "timer") {
+        const observed = canonicalPendingTimerDescriptor(room.pending_json);
+        const timerIdentity = proposal.next.timerIdentity ?? (observed?.timerKind === proposal.next.timerKind
+          ? observed.identity : "test-" + (proposal.next.timerKind ?? "timer"));
+        proposal = { ...proposal, next: { ...proposal.next, timerIdentity } };
+        successorObligation = { kind: "timer", timerKind: proposal.next.timerKind ?? "response",
+          identity: timerIdentity, dueAt: proposal.next.dueAt };
+      } else if (proposal.kind === "committed_or_stale" && proposal.next.kind === "idle") {
+        successorObligation = proposal.next.reason === "human" ? { kind: "human_action", actorId: actorA,
+          actionRevision: "test-human-revision" } : { kind: "terminal" };
+      } else if (proposal.kind === "idle") {
+        successorObligation = proposal.reason === "human" ? { kind: "human_action", actorId: actorA,
+          actionRevision: "test-human-revision" } : proposal.reason === "terminal" ? { kind: "terminal" } : { kind: "missing" };
+      } else {
+        successorObligation = { kind: "invalid", code: proposal.code };
+      }
+      proposal = { ...proposal, successorObligation };
+    }
+    const response = await request("/complete", { ...ticket, runToken, result: proposal });
+    const body = await response.json();
+    return { response, body };
   };
   const seedWork = (row) => work.set(row.decision_id, { attempts: 0, lease_until: null, ...row });
-  return {
+  const runtime = {
     durable, request, issue, claim, complete, room, work, seedWork, values, sent,
     get now() { return now; }, setNow(value) { now = value; },
     get alarmAt() { return alarmAt; },
     setAlarmAt(value) { alarmAt = value; },
     get storageWrites() { return storageWrites; },
     id: () => id(nextId++),
+    setBeforeProbe(hook) { beforeProbe = hook; },
+    failNextStatePut() { failNextStatePut = true; },
   };
+  runtimeRef = runtime;
+  return runtime;
 }
 
 function nextBot(runtime, { actor = actorA, revision = "rev-2", dueAt = runtime.now + 500 } = {}) {
@@ -387,7 +448,7 @@ test("R21 timer-only canonical checkpoint schedules exactly the stored deadline"
   const deadline = 8_000;
   const runtime = setup({ pending: JSON.stringify({ kind: "response", deadline }) });
   const { ticket, runToken } = await claimedTicket(runtime);
-  const result = await runtime.complete(ticket, runToken, { kind: "committed_or_stale", next: { kind: "timer", dueAt: deadline } });
+  const result = await runtime.complete(ticket, runToken, { kind: "committed_or_stale", next: { kind: "timer", timerKind: "response", dueAt: deadline } });
   assert.equal(result.body.status, "scheduled");
   assert.equal(runtime.alarmAt, deadline);
 });
@@ -507,6 +568,30 @@ test("D98 diagnostics ring enforces the 512 record cap and seven day retention",
   assert.equal(retainedSnapshot.records[0].eventKey, record(515).eventKey);
 });
 
+test("D99 critical completion evidence survives routine diagnostic ring turnover", async () => {
+  const runtime = setup({ start: Date.now() });
+  const record = (index, critical = false) => ({
+    component: "bot_game_issue", schemaVersion: 2, event: "bot_progress_lifecycle",
+    eventTimeUtc: new Date(runtime.now).toISOString(), scriptVersion: "local-test",
+    gameRef: "a".repeat(32), operationRef: index.toString(16).padStart(32, "0"),
+    eventKey: index.toString(16).padStart(32, "0"), effect: "bot_progress", stage: "work_created", ...(critical ? { critical: true } : {}),
+  });
+  for (let index = 1; index <= 512; index += 1) await runtime.request("/diagnostics/append", { record: record(index) });
+  const critical = { ...record(10_000, true), operationRef: "f".repeat(32), eventKey: "e".repeat(32),
+    completionDisposition: "rejected", expectedNextKind: "timer", completionReason: "timer_changed",
+    snapshotMutationVersion: 1, completionMutationVersion: 2, finalMutationVersion: 2,
+    expectedTimerDueAt: 8_000, observedTimerDueAt: 9_000, intentCount: 0, reconcileCount: 1 };
+  await runtime.request("/diagnostics/append", { record: critical });
+  for (let index = 10_001; index <= 10_512; index += 1) await runtime.request("/diagnostics/append", { record: record(index) });
+  const snapshot = await (await runtime.request("/diagnostics/read")).json();
+  assert.equal(snapshot.criticalRecordCount, 1);
+  assert.equal(snapshot.records.length, 513, "512 routine records and one bounded critical record are downloadable");
+  const retained = snapshot.records.find((item) => item.eventKey === "e".repeat(32));
+  assert.equal(retained?.completionReason, "timer_changed");
+  assert.equal(retained?.critical, true);
+  assert.equal(snapshot.droppedRecords > 0, true);
+});
+
 test("R22 a validated human wait with no pending Bot work becomes idle", async () => {
   const runtime = setup();
   const { ticket, runToken } = await claimedTicket(runtime);
@@ -531,6 +616,7 @@ test("R24 mutation racing completion remains a durable successor", async () => {
   const result = await runtime.complete(ticket, runToken, { kind: "committed_or_stale", next: nextBot(runtime) });
   assert.equal(result.body.status, "scheduled");
   assert.equal(runtime.values.get(storageKey).mutationIntents[mutationId].expiresAt, runtime.now + 10_000);
+  assert.equal(runtime.values.get(storageKey).successorRecovery.consecutive, 0, "an active intent does not spend the supersession budget");
   assert.equal(runtime.alarmAt, runtime.now + 10_000);
 });
 
@@ -559,7 +645,7 @@ test("R26 immutable room identity rejects a reused room code", async () => {
 test("R27 status observation does not alter revision, work or timer state", async () => {
   const runtime = setup({ pending: JSON.stringify({ kind: "response", deadline: 7_000 }) });
   const { ticket, runToken } = await claimedTicket(runtime);
-  await runtime.complete(ticket, runToken, { kind: "committed_or_stale", next: { kind: "timer", dueAt: 7_000 } });
+  await runtime.complete(ticket, runToken, { kind: "committed_or_stale", next: { kind: "timer", timerKind: "response", dueAt: 7_000 } });
   const before = structuredClone(runtime.values.get(storageKey));
   const alarmBefore = runtime.alarmAt;
   for (let sample = 0; sample < 20; sample += 1) {
@@ -609,6 +695,432 @@ test("R30 status and Queue ticket contain no player-private data", async () => {
   const response = await runtime.request("/status");
   const status = await response.json();
   assert.deepEqual(Object.keys(ticket).sort(), ["generation", "roomCode", "roomId", "ticketId", "version"]);
-  assert.deepEqual(Object.keys(status).sort(), ["attempt", "durable", "dueAt", "generation", "hasActionKey", "lastError", "mutationIntentCount", "roomCode", "roomId", "state", "ticketId", "transportAttempts", "watchdogAt"].sort());
+  assert.deepEqual(Object.keys(status).sort(), ["attempt", "durable", "dueAt", "generation", "hasActionKey", "lastError", "mutationIntentCount", "mutationVersion", "roomCode", "roomId", "state", "ticketId", "transportAttempts", "watchdogAt"].sort());
   assert.doesNotMatch(JSON.stringify({ ticket, status }), /hand|role|token|private|cardId/i);
+});
+
+test("D99 old fenced timer proposal after a completed canonical mutation schedules one fresh generation", async () => {
+  const oldDeadline = 8_000;
+  const runtime = setup({ start: 1_000, pending: JSON.stringify({ kind: "response", deadline: oldDeadline }) });
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const completedDecisionId = runtime.id();
+  runtime.seedWork({ decision_id: completedDecisionId, room_id: roomId, bot_id: actorA,
+    action_revision: "decline-revision", status: "consumed", available_at: runtime.now });
+  const status = await runtime.request("/status");
+  const beforeMutation = await status.json();
+  const obsoleteTimerResult = { kind: "committed_or_stale", completedDecisionId,
+    successorFence: { mutationVersion: beforeMutation.mutationVersion, generation: ticket.generation },
+    next: { kind: "timer", timerKind: "response", dueAt: oldDeadline } };
+
+  // This is a legal canonical transition after the Bot result was computed:
+  // bracket the room mutation with the same durable intent protocol as an API
+  // action, then let /complete observe the already-advanced canonical timer.
+  const mutationId = runtime.id();
+  await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 10_000 });
+  runtime.room.pending_json = JSON.stringify({ kind: "response", deadline: oldDeadline + 1_000 });
+  await runtime.request("/finish-mutation", { mutationId });
+
+  const completed = await runtime.complete(ticket, runToken, obsoleteTimerResult, { legacyUnfenced: false });
+  assert.equal(completed.body.status, "scheduled");
+  assert.equal(runtime.values.get(storageKey).generation, ticket.generation + 1);
+  assert.equal(runtime.values.get(storageKey).completedTicketId, ticket.ticketId);
+  assert.equal(runtime.alarmAt, runtime.now, "the fresh observation uses the ordinary immediate DO alarm");
+  await runtime.durable.alarm();
+  assert.equal(runtime.sent.length, 2, "a replacement ticket is published through the existing DO Queue path");
+  const diagnostics = await runtime.request("/diagnostics/read");
+  const snapshot = await diagnostics.json();
+  const completion = snapshot.records.find((record) => record.completionReason === "version_advanced");
+  assert.equal(completion?.completionDisposition, "superseded");
+  assert.equal(completion?.expectedTimerDueAt, oldDeadline);
+  assert.equal(completion?.observedTimerDueAt, oldDeadline + 1_000);
+  assert.equal(completion?.snapshotMutationVersion, beforeMutation.mutationVersion);
+  assert.equal(completion?.finalMutationVersion, beforeMutation.mutationVersion + 2);
+  assert.equal(completion?.critical, true);
+});
+
+test("D99 an unchanged fenced canonical timer keeps its exact deadline without a redundant generation", async () => {
+  const deadline = 8_000;
+  const runtime = setup({ start: 1_000, pending: JSON.stringify({ kind: "response", deadline }) });
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const completedDecisionId = runtime.id();
+  runtime.seedWork({ decision_id: completedDecisionId, room_id: roomId, bot_id: actorA,
+    action_revision: "unchanged-timer-decision", status: "consumed", available_at: runtime.now });
+  const status = await (await runtime.request("/status")).json();
+  const result = await runtime.complete(ticket, runToken, { kind: "committed_or_stale", completedDecisionId,
+    successorFence: { mutationVersion: status.mutationVersion, generation: ticket.generation },
+    next: { kind: "timer", timerKind: "response", dueAt: deadline } });
+
+  assert.equal(result.body.status, "scheduled");
+  assert.equal(runtime.values.get(storageKey).generation, ticket.generation);
+  assert.equal(runtime.values.get(storageKey).dueAt, deadline);
+  assert.equal(runtime.alarmAt, deadline);
+  assert.equal(runtime.values.get(storageKey).successorRecovery.consecutive, 0);
+});
+
+test("D99 a stale timer fence rebases once to the canonical human, Bot, changed timer, or terminal state", async () => {
+  const transitions = [
+    { name: "human", apply(room) { room.phase = "play"; room.pending_json = null; },
+      complete: () => ({ kind: "committed_or_stale", next: { kind: "idle", reason: "human" } }),
+      assert(runtime) { assert.equal(runtime.values.get(storageKey).state, "idle"); assert.equal(runtime.alarmAt, null); } },
+    { name: "bot", apply(room) { room.phase = "response"; room.pending_json = JSON.stringify({ kind: "target_card", actorId: actorA }); },
+      complete: (runtime) => ({ kind: "committed_or_stale", next: nextBot(runtime, { revision: "fresh-target-card", dueAt: runtime.now + 100 }) }),
+      assert(runtime) { assert.equal(runtime.values.get(storageKey).state, "scheduled"); assert.equal(runtime.alarmAt, runtime.now + 100); } },
+    { name: "changed_timer", apply(room) { room.pending_json = JSON.stringify({ kind: "response", deadline: 9_000 }); },
+      complete: () => ({ kind: "committed_or_stale", next: { kind: "timer", timerKind: "response", dueAt: 9_000 } }),
+      assert(runtime) { assert.equal(runtime.values.get(storageKey).state, "scheduled"); assert.equal(runtime.alarmAt, 9_000); } },
+    { name: "terminal", apply(room) { room.status = "finished"; room.phase = "finished"; room.pending_json = null; },
+      complete: () => ({ kind: "committed_or_stale", next: { kind: "idle", reason: "terminal" } }),
+      assert(runtime) { assert.equal(runtime.values.get(storageKey).state, "idle"); assert.equal(runtime.alarmAt, null); } },
+  ];
+
+  for (const transition of transitions) {
+    const runtime = setup({ start: 1_000, pending: JSON.stringify({ kind: "response", deadline: 8_000 }) });
+    const { ticket, runToken } = await claimedTicket(runtime);
+    const completedDecisionId = runtime.id();
+    runtime.seedWork({ decision_id: completedDecisionId, room_id: roomId, bot_id: actorA,
+      action_revision: `old-timer-${transition.name}`, status: "consumed", available_at: runtime.now });
+    const before = await (await runtime.request("/status")).json();
+    const mutationId = runtime.id();
+    await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 10_000 });
+    transition.apply(runtime.room);
+    await runtime.request("/finish-mutation", { mutationId });
+
+    const stale = await runtime.complete(ticket, runToken, { kind: "committed_or_stale", completedDecisionId,
+      successorFence: { mutationVersion: before.mutationVersion, generation: ticket.generation },
+      next: { kind: "timer", timerKind: "response", dueAt: 8_000 } });
+    assert.equal(stale.body.status, "scheduled", `${transition.name} starts one fresh canonical read`);
+    assert.equal(runtime.values.get(storageKey).generation, ticket.generation + 1);
+    assert.equal(runtime.values.get(storageKey).successorRecovery.lastReason, "version_advanced");
+
+    await runtime.durable.alarm();
+    const freshTicket = runtime.sent.at(-1);
+    const freshClaim = await runtime.claim(freshTicket);
+    assert.equal(freshClaim.body.disposition, "granted");
+    const freshStatus = await (await runtime.request("/status")).json();
+    const fresh = await runtime.complete(freshTicket, freshClaim.body.runToken,
+      transition.complete(runtime), { legacyUnfenced: false });
+    assert.equal(fresh.body.durable, true, `${transition.name} canonical successor persists`);
+    assert.equal(runtime.values.get(storageKey).successorRecovery.consecutive, 0,
+      `${transition.name} successful fresh authority resets only the supersession chain`);
+    assert.ok(freshStatus.mutationVersion >= before.mutationVersion);
+    transition.assert(runtime);
+  }
+});
+
+test("D99 mutation during the D1 probe supersedes the older snapshot fence", async () => {
+  const runtime = setup({ start: 1_000, pending: JSON.stringify({ kind: "response", deadline: 8_000 }) });
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const before = await (await runtime.request("/status")).json();
+  runtime.setBeforeProbe(async (active) => {
+    const mutationId = active.id();
+    await active.request("/prepare-mutation", { mutationId, expiresAt: active.now + 10_000 });
+    active.room.pending_json = JSON.stringify({ kind: "response", deadline: 9_000 });
+    await active.request("/finish-mutation", { mutationId });
+  });
+  const result = await runtime.complete(ticket, runToken, { kind: "committed_or_stale",
+    successorFence: { mutationVersion: before.mutationVersion, generation: ticket.generation },
+    next: { kind: "timer", timerKind: "response", dueAt: 8_000 } });
+  assert.equal(result.body.status, "scheduled");
+  assert.equal(runtime.values.get(storageKey).successorRecovery.lastReason, "version_advanced");
+  assert.equal(runtime.values.get(storageKey).dueAt, runtime.now);
+});
+
+test("D99 a legacy unfenced result gets one fresh ticket, then fails closed", async () => {
+  const runtime = setup({ start: 1_000, pending: JSON.stringify({ kind: "response", deadline: 8_000 }) });
+  const first = await claimedTicket(runtime);
+  const legacy = { kind: "committed_or_stale", next: { kind: "timer", timerKind: "response", dueAt: 8_000 } };
+  const firstResult = await runtime.complete(first.ticket, first.runToken, legacy, { legacyUnfenced: true });
+  assert.equal(firstResult.body.status, "scheduled", JSON.stringify(firstResult.body));
+  assert.equal(runtime.values.get(storageKey).successorRecovery.lastReason, "legacy_unfenced");
+  assert.equal(runtime.values.get(storageKey).successorRecovery.consecutive, 1);
+  await runtime.durable.alarm();
+  const replacementTicket = runtime.sent.at(-1);
+  const replacementClaim = await runtime.claim(replacementTicket);
+  const secondResult = await runtime.complete(replacementTicket, replacementClaim.body.runToken, legacy, { legacyUnfenced: true });
+  assert.equal(secondResult.body.status, "failed");
+  assert.equal(runtime.values.get(storageKey).lastError.code, "successor_reconcile_exhausted");
+  assert.equal(runtime.alarmAt, null);
+});
+
+test("D99 a same-fence timer contradiction rechecks once and preserves its precise failure", async () => {
+  const runtime = setup({ start: 1_000, pending: JSON.stringify({ kind: "response", deadline: 9_000 }) });
+  const first = await claimedTicket(runtime);
+  const firstResult = await runtime.complete(first.ticket, first.runToken, { kind: "committed_or_stale",
+    next: { kind: "timer", timerKind: "trigger", dueAt: 9_000 } });
+  assert.equal(firstResult.body.status, "scheduled");
+  await runtime.durable.alarm();
+  const freshTicket = runtime.sent.at(-1);
+  const freshClaim = await runtime.claim(freshTicket);
+  const secondResult = await runtime.complete(freshTicket, freshClaim.body.runToken, { kind: "committed_or_stale",
+    next: { kind: "timer", timerKind: "trigger", dueAt: 9_000 } });
+  assert.equal(secondResult.body.status, "failed");
+  assert.equal(runtime.values.get(storageKey).lastError.code, "canonical_timer_no_progress");
+  assert.equal(runtime.values.get(storageKey).successorRecovery.lastReason, "timer_changed");
+  const diagnostics = await (await runtime.request("/diagnostics/read")).json();
+  const failure = diagnostics.records.find((record) => record.completionReason === "timer_changed" && record.result === "failed");
+  assert.equal(failure?.completionDisposition, "rejected");
+  assert.equal(failure?.expectedTimerDueAt, 9_000);
+  assert.equal(failure?.observedTimerDueAt, 9_000);
+});
+
+test("D99.3 a timer identity change at the same deadline rechecks the canonical obligation", async () => {
+  const deadline = 8_000;
+  const runtime = setup({ start: 1_000, pending: JSON.stringify({
+    kind: "negation_window", windowId: "window-old", deadline,
+  }) });
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const completedDecisionId = runtime.id();
+  runtime.seedWork({ decision_id: completedDecisionId, room_id: roomId, bot_id: actorA,
+    action_revision: "timer-identity-old", status: "consumed", available_at: runtime.now });
+  const status = await (await runtime.request("/status")).json();
+  const oldProposal = {
+    kind: "committed_or_stale", completedDecisionId,
+    successorFence: { mutationVersion: status.mutationVersion, generation: ticket.generation },
+    next: { kind: "timer", timerKind: "negation_window", timerIdentity: "window-old", dueAt: deadline },
+    successorObligation: { kind: "timer", timerKind: "negation_window", identity: "window-old", dueAt: deadline },
+  };
+  runtime.room.pending_json = JSON.stringify({ kind: "negation_window", windowId: "window-new", deadline });
+  const result = await runtime.complete(ticket, runToken, oldProposal);
+  assert.equal(result.body.status, "scheduled",
+    "same kind and deadline do not make a different response window the old timer's successor");
+  assert.equal(runtime.values.get(storageKey).successorRecovery.lastReason, "timer_changed");
+  assert.equal(runtime.values.get(storageKey).successorRecovery.recheckUsed, true);
+  assert.equal(runtime.values.get(storageKey).generation, ticket.generation + 1);
+  assert.equal(runtime.alarmAt, runtime.now, "exactly one bounded canonical reconciliation wake is armed");
+});
+
+test("D99.3 a fenced result without its canonical obligation gets one bounded fresh read", async () => {
+  const runtime = setup({ start: 1_000, pending: JSON.stringify({ kind: "response", deadline: 8_000 }) });
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const current = await (await runtime.request("/status")).json();
+  const result = await runtime.complete(ticket, runToken, {
+    kind: "committed_or_stale",
+    successorFence: { mutationVersion: current.mutationVersion, generation: ticket.generation },
+    next: { kind: "timer", timerKind: "response", timerIdentity: "response", dueAt: 8_000 },
+  }, { omitObligation: true });
+  assert.equal(result.body.status, "scheduled");
+  assert.equal(runtime.values.get(storageKey).successorRecovery.lastReason, "obligation_missing");
+  assert.equal(runtime.values.get(storageKey).successorRecovery.recheckUsed, true);
+  assert.equal(runtime.alarmAt, runtime.now);
+});
+
+test("D99 future or wrong-generation fences and malformed fences are rejected", async () => {
+  const runtime = setup({ start: 1_000, pending: JSON.stringify({ kind: "response", deadline: 8_000 }) });
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const status = await (await runtime.request("/status")).json();
+  const proposal = { kind: "committed_or_stale", next: { kind: "timer", timerKind: "response", dueAt: 8_000 } };
+  for (const [index, successorFence] of [
+    { mutationVersion: status.mutationVersion + 1, generation: ticket.generation },
+    { mutationVersion: status.mutationVersion, generation: ticket.generation + 1 },
+  ].entries()) {
+    const isolated = index === 0 ? runtime : setup({ start: 1_000, pending: JSON.stringify({ kind: "response", deadline: 8_000 }) });
+    const isolatedGrant = index === 0 ? { ticket, runToken } : await claimedTicket(isolated);
+    const isolatedStatus = index === 0 ? status : await (async () => await (await isolated.request("/status")).json())();
+    const invalidFence = index === 0 ? successorFence : { mutationVersion: isolatedStatus.mutationVersion, generation: isolatedGrant.ticket.generation + 1 };
+    const result = await isolated.complete(isolatedGrant.ticket, isolatedGrant.runToken, { ...proposal, successorFence: invalidFence });
+    assert.equal(result.body.status, "failed");
+    assert.equal(isolated.values.get(storageKey).lastError.code, "invalid_completion");
+  }
+  const malformed = await runtime.request("/complete", { ...ticket, runToken, result: { ...proposal,
+    successorFence: { mutationVersion: "bad", generation: ticket.generation } } });
+  assert.equal(malformed.status, 400);
+});
+
+test("D99 invalid completed-work proof is rejected before stale-fence recovery", async () => {
+  const runtime = setup({ start: 1_000, pending: JSON.stringify({ kind: "response", deadline: 8_000 }) });
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const old = await (await runtime.request("/status")).json();
+  const mutationId = runtime.id();
+  await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 10_000 });
+  await runtime.request("/finish-mutation", { mutationId });
+  const result = await runtime.complete(ticket, runToken, { kind: "committed_or_stale", completedDecisionId: runtime.id(),
+    successorFence: { mutationVersion: old.mutationVersion, generation: ticket.generation },
+    next: { kind: "timer", timerKind: "response", dueAt: 8_000 } });
+  assert.equal(result.body.status, "failed");
+  assert.equal(runtime.values.get(storageKey).lastError.code, "invalid_completion");
+  assert.equal(runtime.values.get(storageKey).successorRecovery.consecutive, 0);
+});
+
+test("D99 supersession budget stops after three conflicts and resets only on valid fenced progress", async () => {
+  const runtime = setup({ start: 1_000, pending: JSON.stringify({ kind: "response", deadline: 8_000 }) });
+  let ticket = await runtime.issue();
+  let claim = await runtime.claim(ticket);
+  for (let conflict = 0; conflict < 3; conflict += 1) {
+    const snapshot = await (await runtime.request("/status")).json();
+    const mutationId = runtime.id();
+    await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 10_000 });
+    await runtime.request("/finish-mutation", { mutationId });
+    const result = await runtime.complete(ticket, claim.body.runToken, { kind: "committed_or_stale",
+      successorFence: { mutationVersion: snapshot.mutationVersion, generation: ticket.generation },
+      next: { kind: "timer", timerKind: "response", dueAt: 8_000 } });
+    assert.equal(result.body.status, "scheduled");
+    assert.equal(runtime.values.get(storageKey).successorRecovery.consecutive, conflict + 1);
+    runtime.setNow(runtime.values.get(storageKey).dueAt);
+    await runtime.durable.alarm();
+    ticket = runtime.sent.at(-1);
+    claim = await runtime.claim(ticket);
+  }
+  const snapshot = await (await runtime.request("/status")).json();
+  const mutationId = runtime.id();
+  await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 10_000 });
+  await runtime.request("/finish-mutation", { mutationId });
+  const capped = await runtime.complete(ticket, claim.body.runToken, { kind: "committed_or_stale",
+    successorFence: { mutationVersion: snapshot.mutationVersion, generation: ticket.generation },
+    next: { kind: "timer", timerKind: "response", dueAt: 8_000 } });
+  assert.equal(capped.body.status, "failed");
+  assert.equal(runtime.values.get(storageKey).lastError.code, "successor_reconcile_exhausted");
+  assert.equal(runtime.alarmAt, null);
+
+  const resetRuntime = setup({ start: 1_000, pending: JSON.stringify({ kind: "response", deadline: 9_000 }) });
+  const first = await claimedTicket(resetRuntime);
+  await resetRuntime.complete(first.ticket, first.runToken, { kind: "committed_or_stale",
+    next: { kind: "timer", timerKind: "trigger", dueAt: 9_000 } });
+  await resetRuntime.durable.alarm();
+  const freshTicket = resetRuntime.sent.at(-1);
+  const freshClaim = await resetRuntime.claim(freshTicket);
+  const fresh = await (await resetRuntime.request("/status")).json();
+  const valid = await resetRuntime.complete(freshTicket, freshClaim.body.runToken, { kind: "committed_or_stale",
+    successorFence: { mutationVersion: fresh.mutationVersion, generation: freshTicket.generation },
+    next: { kind: "timer", timerKind: "response", dueAt: 9_000 } });
+  assert.equal(valid.body.status, "scheduled");
+  assert.equal(resetRuntime.values.get(storageKey).successorRecovery.consecutive, 0);
+  assert.equal(resetRuntime.values.get(storageKey).successorRecovery.recheckUsed, false);
+});
+
+test("D99 duplicate completion does not create a second wake or diagnostic", async () => {
+  const runtime = setup();
+  const { ticket, runToken } = await claimedTicket(runtime);
+  const next = nextBot(runtime);
+  const proposal = { kind: "committed_or_stale", next };
+  const first = await runtime.complete(ticket, runToken, proposal);
+  const before = await (await runtime.request("/diagnostics/read")).json();
+  const generation = runtime.values.get(storageKey).generation;
+  const alarm = runtime.alarmAt;
+  const duplicate = await runtime.complete(ticket, runToken, proposal);
+  const after = await (await runtime.request("/diagnostics/read")).json();
+  assert.equal(first.body.status, "scheduled");
+  assert.equal(duplicate.body.duplicate, true);
+  assert.equal(runtime.values.get(storageKey).generation, generation);
+  assert.equal(runtime.alarmAt, alarm);
+  assert.equal(after.recordCount, before.recordCount);
+});
+
+function fakeGuardD1(clock, recovery, { writeRun, readFirst } = {}) {
+  const committed = [];
+  const database = {
+    prepare(sql) {
+      let parameters = [];
+      const statement = {
+        bind(...values) { parameters = values; return this; },
+        async run() {
+          committed.push({ sql, at: clock.now, parameters });
+          return writeRun ? writeRun({ sql, at: clock.now, parameters, recovery, clock }) : { meta: { changes: 1 } };
+        },
+        async first() { return readFirst ? readFirst(sql, parameters) : null; },
+        async all() { return { results: [] }; },
+        async raw() { return []; },
+      };
+      return statement;
+    },
+    async batch(statements) {
+      return Promise.all(statements.map(async (statement) => ({ results: (await statement.all()).results ?? [] })));
+    },
+    async exec(sql) { committed.push({ sql, at: clock.now }); return { count: 1 }; },
+  };
+  return { db: botMutationGuardedDatabase(database), committed };
+}
+
+function fakeGuardRecovery(clock, { loseFinishAckAfterCommitOnce = false } = {}) {
+  const intents = new Map();
+  const events = [];
+  let scheduledWakes = 0;
+  let lostFinishAck = false;
+  return {
+    intents, events,
+    get scheduledWakes() { return scheduledWakes; },
+    async prepareMutation(identity, mutationId, expiresAt) {
+      events.push({ type: "prepare", mutationId, at: clock.now, expiresAt });
+      intents.set(mutationId, expiresAt);
+    },
+    async finishMutation(identity, mutationId) {
+      events.push({ type: "finish", mutationId, at: clock.now });
+      if (intents.delete(mutationId)) {
+        scheduledWakes += 1;
+        events.push({ type: "wake", mutationId, at: clock.now });
+        if (loseFinishAckAfterCommitOnce && !lostFinishAck) {
+          lostFinishAck = true;
+          throw new Error("lost_finish_ack_after_commit");
+        }
+      }
+    },
+  };
+}
+
+test("D99.3 mutation guard renews before a later write when its durable intent is near expiry", async () => {
+  const clock = { now: 1_000 };
+  const recovery = fakeGuardRecovery(clock);
+  const { db, committed } = fakeGuardD1(clock, recovery, { writeRun: async ({ sql, at }) => {
+    if (/UPDATE/.test(sql)) clock.now = at + 8_500;
+    return { meta: { changes: 1 } };
+  } });
+  await withBotMutationGuard({ roomId, roomCode }, recovery, async () => {
+    await db.prepare("UPDATE rooms SET phase = ? WHERE id = ?").bind("response", roomId).run();
+    await db.prepare("INSERT INTO bot_work (room_id) VALUES (?)").bind(roomId).run();
+  }, { now: () => clock.now, uuid: (() => { let n = 100; return () => id(n++); })() });
+  assert.equal(committed.length, 2);
+  assert.equal(recovery.events.filter(({ type }) => type === "prepare").length, 2,
+    "the second write gets a renewed durable intent before it starts");
+  assert.equal(recovery.events.filter(({ type }) => type === "finish").length, 2,
+    "the authenticated request finishes every intent it owns");
+  assert.equal(recovery.intents.size, 0);
+});
+
+test("D99.3 late authenticated commit after intent expiry records a fresh reconciliation wake", async () => {
+  const clock = { now: 1_000 };
+  const recovery = fakeGuardRecovery(clock);
+  const { db, committed } = fakeGuardD1(clock, recovery, { writeRun: async ({ at, recovery: active, clock: fakeClock }) => {
+    fakeClock.now = at + 10_001;
+    for (const [mutationId, expiresAt] of active.intents) {
+      if (expiresAt <= fakeClock.now) active.intents.delete(mutationId);
+    }
+    return { meta: { changes: 1 } };
+  } });
+  await withBotMutationGuard({ roomId, roomCode }, recovery, async () => {
+    await db.prepare("UPDATE rooms SET phase = ? WHERE id = ?").bind("target_card", roomId).run();
+  }, { now: () => clock.now, uuid: (() => { let n = 200; return () => id(n++); })() });
+  assert.equal(committed.length, 1, "the authentic canonical write commits once");
+  assert.deepEqual([...recovery.events.filter(({ type }) => ["prepare", "wake"].includes(type)).map(({ type }) => type)],
+    ["prepare", "prepare", "wake"],
+    "after the original intent expires, the request creates and finishes one fresh post-commit wake intent");
+  assert.equal(recovery.intents.size, 0);
+  assert.equal(recovery.scheduledWakes, 1);
+});
+
+test("D99.3 no-op reads create no mutation intent and a post-commit lost finish acknowledgement still rearms coverage", async () => {
+  const readClock = { now: 1_000 };
+  const readRecovery = fakeGuardRecovery(readClock);
+  const readDb = fakeGuardD1(readClock, readRecovery).db;
+  await withBotMutationGuard({ roomId, roomCode }, readRecovery,
+    () => readDb.prepare("SELECT id FROM rooms WHERE id = ?").bind(roomId).first(),
+    { now: () => readClock.now, uuid: () => id(300) });
+  assert.equal(readRecovery.events.length, 0, "read-only polling does not create an intent or wake");
+
+  const writeClock = { now: 1_000 };
+  const writeRecovery = fakeGuardRecovery(writeClock, { loseFinishAckAfterCommitOnce: true });
+  const writeDb = fakeGuardD1(writeClock, writeRecovery).db;
+  await withBotMutationGuard({ roomId, roomCode }, writeRecovery,
+    () => writeDb.prepare("UPDATE rooms SET phase = ? WHERE id = ?").bind("play", roomId).run(),
+    { now: () => writeClock.now, uuid: (() => { let n = 400; return () => id(n++); })() });
+  assert.equal(writeRecovery.events.filter(({ type }) => type === "wake").length, 2,
+    "the first intent committed before its acknowledgement was lost; the replacement intent is then durably finished");
+  assert.equal(writeRecovery.events.filter(({ type }) => type === "prepare").length, 2);
+  assert.equal(writeRecovery.intents.size, 0, "neither the lost-ack original nor its replacement is left pending");
+});
+
+test("D99 failed state persistence cannot acknowledge a durable completion", async () => {
+  const runtime = setup();
+  const { ticket, runToken } = await claimedTicket(runtime);
+  runtime.failNextStatePut();
+  await assert.rejects(() => runtime.complete(ticket, runToken, { kind: "committed_or_stale", next: nextBot(runtime) }));
+  assert.equal(runtime.values.get(storageKey).state, "running");
 });

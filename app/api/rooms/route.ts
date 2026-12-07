@@ -52,6 +52,7 @@ import { advanceCausalSemanticCheckpoint } from "../causal-envelope";
 import { getBotExecutionContext, isBotActionPrincipal, isTrustedNestedBotCanonicalAction, recordBotCommit, recordBotOutcome, withNestedCanonicalBotAction, type BotActionPrincipal, type BotExecutionContext } from "../../../worker/bot-principal";
 import type { BotPacingKind } from "../../../worker/bot-continuation-transport";
 import { incrementBotRuntimeCounter } from "../../../worker/bot-runtime-counters";
+import { canonicalPendingTimerDescriptor } from "../../../worker/bot-obligation";
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
 import { emitBotDiagnostic, emitBotDecisionDiagnostic, emitTargetCardIssueDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext,
   type TargetCardIssueFacts,
@@ -63,7 +64,7 @@ import { publicPresentationTimelineForTurn } from "../../../game/public-presenta
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../../game/private-hand.js";
 import { BotMutationPrepareError, botMutationGuardedDatabase, recordBotD1BatchAccess, withBotMutationGuard } from "../../../worker/bot-mutation-guard";
 import { appendBotIssueDiagnostic, authoritativeBotActor, createBotProgressRecovery, readBotIssueDiagnostics,
-  type BotHarvestIssueProbe, type BotProgressNamespace, type BotRoomIdentity } from "../../../worker/bot-progress";
+  type BotCanonicalObligation, type BotHarvestIssueProbe, type BotProgressNamespace, type BotRoomIdentity } from "../../../worker/bot-progress";
 import { isAuthorizedAllBotTestRoster } from "../../../worker/bot-test-lifecycle";
 
 export const runtime = "edge";
@@ -6643,7 +6644,7 @@ async function resolveDeferredStratagem(roomId: string, pending: NegationContinu
         await emitTargetCardIssueDiagnostic(diagnostics, facts, {
           stage: "opened",
           phase: "response",
-          result: "scheduled",
+          result: "opened",
           candidateCounts: {
             hand: parse<Card[]>(target.hand_json, []).length,
             equipment: equipmentCards(target).length,
@@ -10159,13 +10160,7 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   canonicalObligationKind: string;
   canonicalDueAt?: number;
   harvestIssue?: BotHarvestIssueProbe;
-  obligation:
-    | { kind: "bot_action"; actorId: string }
-    | { kind: "human_action"; actorId: string }
-    | { kind: "timer"; timerKind: string; dueAt: number }
-    | { kind: "immediate_checkpoint"; checkpointKind: string; identity: string }
-    | { kind: "terminal" }
-    | { kind: "invalid"; code: string };
+  obligation: BotCanonicalObligation;
   invariantError?: string;
   /** Next canonical timer checkpoint that can advance without a Bot actor. */
   wakeAt?: number;
@@ -10243,15 +10238,9 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   }
 
   const pending = parsePersistedPending(room.pending_json);
-  const handoff = parseDiscardTurnHandoff(room.pending_json);
   const window = botResponseWindow(pending);
-  const timer = window
-    ? { kind: window.kind, dueAt: window.settlement?.leaseUntil ?? window.deadline }
-    : handoff ? { kind: "discard_turn_handoff", dueAt: handoff.deadline }
-      : pending?.kind === "harvest" && Number.isSafeInteger(pending.completeAt)
-        ? { kind: "harvest_settlement", dueAt: pending.completeAt! }
-        : pending?.kind === "dying" && Number.isSafeInteger(pending.deadline)
-          ? { kind: "dying_deadline", dueAt: pending.deadline } : null;
+  const timer = canonicalPendingTimerDescriptor(room.pending_json,
+    ["shared_response_window", "negation_window", "discard_turn_handoff", "harvest_settlement", "dying_deadline"]);
   const botActionCheckpoint = resumableBotActionCheckpoint(room, parseBotActionCheckpoint(room.pending_json), players);
   const windowResponses = window ? await unlockedWindowResponses(room, window, players) : [];
   const windowBotActorId = windowResponses.find(({ controllerType }) => controllerType === "bot")?.actorId ?? null;
@@ -10278,6 +10267,12 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     ? windowResponses.some(({ controllerType }) => controllerType === "human")
     : Boolean(actor && actor.controller_type === "human"
       && (room.status === "heroes" || activePhase || room.phase === "resolving"));
+  const pacingKind: BotPacingKind = room.status === "heroes" ? "hero_selection"
+    : window || room.phase === "response" || room.phase === "dying" ? "response"
+      : room.phase === "discard" ? "discard"
+        : room.phase?.startsWith("draw") ? "draw"
+          : room.phase?.startsWith("play") ? "card" : "end_turn";
+  const snapshotActionRevision = botActionCheckpoint?.actionRevision ?? await actionRevisionFor(room, players, actorId);
   const rawPending = parse<Record<string, unknown> | null>(room.pending_json, null);
   const rawCheckpointKind = room.phase === "resolving" && typeof rawPending?.kind === "string" ? rawPending.kind : null;
   const parsedImmediateCheckpoint = room.phase === "resolving" && room.pending_json
@@ -10285,24 +10280,19 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     : null;
   const checkpointName = parsedImmediateCheckpoint?.kind ?? null;
   const allBotMode = room.test_room === 1 && allBotTestRoom(room, players);
-  let obligation:
-    | { kind: "bot_action"; actorId: string }
-    | { kind: "human_action"; actorId: string }
-    | { kind: "timer"; timerKind: string; dueAt: number }
-    | { kind: "immediate_checkpoint"; checkpointKind: string; identity: string }
-    | { kind: "terminal" }
-    | { kind: "invalid"; code: string };
+  let obligation: BotCanonicalObligation;
   if (invariantError) obligation = { kind: "invalid", code: invariantError };
   else if (room.status === "finished") obligation = { kind: "terminal" };
   else if (checkpointName && parsedImmediateCheckpoint) obligation = {
     kind: "immediate_checkpoint", checkpointKind: checkpointName, identity: parsedImmediateCheckpoint.id,
   };
   else if (botActionCheckpoint) obligation = {
-    kind: "bot_action", actorId: botActionCheckpoint.actorId,
+    kind: "bot_action", actorId: botActionCheckpoint.actorId, actionRevision: botActionCheckpoint.actionRevision, pacingKind,
   };
-  else if (eligibleBotIds.length && actorId) obligation = { kind: "bot_action", actorId };
-  else if (timer) obligation = { kind: "timer", timerKind: timer.kind, dueAt: timer.dueAt };
-  else if (humanEligible && actorId) obligation = { kind: "human_action", actorId };
+  else if (eligibleBotIds.length && actorId) obligation = { kind: "bot_action", actorId,
+    actionRevision: snapshotActionRevision, pacingKind };
+  else if (timer) obligation = { kind: "timer", timerKind: timer.timerKind, identity: timer.identity, dueAt: timer.dueAt };
+  else if (humanEligible && actorId) obligation = { kind: "human_action", actorId, actionRevision: snapshotActionRevision };
   else {
     const knownResolvingKinds = new Set(["bot_action_checkpoint", "discard_turn_handoff", "shared_response_window", "negation_window",
       "trigger", "response", "harvest", "dying"]);
@@ -10312,11 +10302,6 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
       : room.status === "playing" || room.status === "heroes" ? "unowned_active_state" : "invalid_room_state";
     obligation = { kind: "invalid", code: invalidCode };
   }
-  const pacingKind: BotPacingKind = room.status === "heroes" ? "hero_selection"
-    : window || room.phase === "response" || room.phase === "dying" ? "response"
-      : room.phase === "discard" ? "discard"
-        : room.phase?.startsWith("draw") ? "draw"
-          : room.phase?.startsWith("play") ? "card" : "end_turn";
   const roleActor = roleBotId ? players.find((player) => player.id === roleBotId && player.controller_type === "bot" && !player.is_test_player) : null;
   const rolePolicyContext = roleActor ? {
     actorId: roleActor.id,
@@ -10350,7 +10335,7 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
         : obligation.kind,
     ...(obligation.kind === "timer" ? { canonicalDueAt: obligation.dueAt } : {}),
     ...(obligation.kind === "invalid" ? { invariantError: obligation.code } : {}),
-    actionRevision: botActionCheckpoint?.actionRevision ?? await actionRevisionFor(room, players, actorId),
+    actionRevision: snapshotActionRevision,
     ...(targetCardIssue ? { targetCardIssue } : {}),
     ...(harvestIssue ? { harvestIssue } : {}),
     ...(timer ? { wakeAt: timer.dueAt } : {}),
@@ -11685,6 +11670,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
   if (GAMEPLAY_ACTION_SET.has(action) && sessionPlayers.length && parseDiscardTurnHandoff(room.pending_json)) {
     await advanceDiscardTurnHandoff(room.id);
     const refreshed = await roomState(code, token, false, typeof body.testViewerId === "string" ? body.testViewerId : undefined);
+    if (action === "advance_timers") return json({ room: refreshed });
     return json({ error: "The committed discard is still being handed off. Refresh for the current legal action.", stale: true, room: refreshed }, 409);
   }
   if (action === "heartbeat") {

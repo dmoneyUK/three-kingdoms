@@ -1,4 +1,4 @@
-import type { BotProgressErrorCode, BotProgressStage } from "./bot-progress";
+import type { BotProgressErrorCode, BotProgressStage, BotSuccessorCompletionReason, BotSuccessorExpectedNextKind } from "./bot-progress";
 import type { BotCanonicalActionName } from "./bot-outcome";
 
 export type BotWakeSource = "postwrite" | "cron" | "queue";
@@ -24,6 +24,7 @@ export type BotSchedulerDiagnosticContext = {
   successfulTransitionsLogged?: number;
   runtimeTimingEventsLogged?: number;
   runtimeTimingKeys?: Set<string>;
+  criticalIssueDiagnosticEventsLogged?: number;
   /** Immutable room UUID used to isolate overlapping Staging smoke rooms. */
   roomId?: string;
   /** Private routing context used only to persist sanitized diagnostics in this room's DO. */
@@ -50,12 +51,12 @@ export type TargetCardIssueFacts = {
 };
 
 export type TargetCardIssueEvent = {
-  stage: "opened" | "no_target_cards" | "work_scheduled" | "work_claimed" | "dispatch_started"
+  stage: "opened" | "no_target_cards" | "work_created" | "work_scheduled" | "work_claimed" | "dispatch_started"
     | "decision_evaluated" | "dispatch_completed" | "work_consumed" | "settlement_committed"
     | "settlement_rejected" | "successor_scheduled" | "runtime_failure" | "queue_send_started"
     | "queue_published" | "queue_send_failed" | "alarm_fired" | "queue_claimed";
   phase?: "response" | "resolving" | "play";
-  result?: "selected" | "no_candidates" | "all_candidates_blocked" | "committed" | "stale"
+  result?: "opened" | "selected" | "no_candidates" | "all_candidates_blocked" | "committed" | "stale"
     | "rejected" | "failed" | "scheduled" | "consumed" | "retry" | "no_target_cards";
   nextObligation?: "bot" | "timer" | "human" | "terminal" | "retry" | "failed";
   workStatus?: BotWorkStatus;
@@ -123,6 +124,23 @@ export type BotProgressIssueEvent = {
   dispatchOutcome?: "committed" | "stale" | "waiting_for_human" | "unsupported" | "failed" | "unknown";
   casOutcome?: "committed" | "rejected" | "not_attempted";
   errorCode?: BotErrorCode | BotProgressErrorCode;
+  completionDisposition?: "applied" | "superseded" | "recheck" | "rejected";
+  expectedNextKind?: BotSuccessorExpectedNextKind;
+  expectedObligationKind?: "bot_action" | "human_action" | "timer" | "immediate_checkpoint" | "terminal" | "invalid" | "missing" | null;
+  observedPhase?: string | null;
+  expectedTimerKind?: string;
+  observedTimerKind?: string | null;
+  timerIdentityMatches?: boolean;
+  expectedTimerDueAt?: number | null;
+  observedTimerDueAt?: number | null;
+  snapshotMutationVersion?: number;
+  completionMutationVersion?: number;
+  finalMutationVersion?: number;
+  intentCount?: number;
+  reconcileCount?: number;
+  completionReason?: BotSuccessorCompletionReason;
+  /** Important one-off completion evidence uses a separate small cap. */
+  critical?: boolean;
 };
 
 const BOT_PROGRESS_ISSUE_STAGES = new Set<BotProgressIssueStage>([
@@ -133,7 +151,7 @@ const BOT_PROGRESS_ISSUE_STAGES = new Set<BotProgressIssueStage>([
 ]);
 
 const TARGET_CARD_ISSUE_STAGES = new Set<TargetCardIssueEvent["stage"]>([
-  "opened", "no_target_cards", "work_scheduled", "work_claimed", "dispatch_started",
+  "opened", "no_target_cards", "work_created", "work_scheduled", "work_claimed", "dispatch_started",
   "decision_evaluated", "dispatch_completed", "work_consumed", "settlement_committed",
   "settlement_rejected", "successor_scheduled", "runtime_failure", "queue_send_started",
   "queue_published", "queue_send_failed", "alarm_fired", "queue_claimed",
@@ -342,8 +360,8 @@ const SAFE_PROGRESS_ERRORS = new Set<string>([
   "mutation_prepare_failed", "mutation_expired", "room_missing", "room_identity_mismatch", "d1_unavailable",
   "work_missing", "same_key_still_eligible", "dispatch_failed", "canonical_rejected", "queue_send_failed",
   "transport_exhausted", "lease_fence_rejected", "invalid_completion", "unknown_resolving_checkpoint",
-  "malformed_result",
-  "unowned_active_state", "canonical_checkpoint_no_progress", "canonical_timer_no_progress",
+  "malformed_result", "successor_reconcile_exhausted",
+  "unowned_active_state", "canonical_checkpoint_no_progress", "canonical_timer_no_progress", "obligation_missing",
 ]);
 const SAFE_CANONICAL_ACTIONS = new Set<BotCanonicalActionName>([
   "choose_hero", "draw", "play_card", "serpent_spear_attack", "discard_cards", "end_turn",
@@ -432,7 +450,7 @@ export function sanitizePersistedTargetCardIssueDiagnostic(value: unknown): Reco
   };
   if (record.wakeSource === "postwrite" || record.wakeSource === "queue" || record.wakeSource === "cron") output.wakeSource = record.wakeSource;
   if (record.phase === "response" || record.phase === "resolving" || record.phase === "play") output.phase = record.phase;
-  if (["selected", "no_candidates", "all_candidates_blocked", "committed", "stale", "rejected", "failed", "scheduled", "consumed", "retry", "no_target_cards"].includes(String(record.result))) output.result = record.result;
+  if (["opened", "selected", "no_candidates", "all_candidates_blocked", "committed", "stale", "rejected", "failed", "scheduled", "consumed", "retry", "no_target_cards"].includes(String(record.result))) output.result = record.result;
   if (["bot", "timer", "human", "terminal", "retry", "failed"].includes(String(record.nextObligation))) output.nextObligation = record.nextObligation;
   if (typeof record.workStatus === "string" && STATUSES.has(record.workStatus as BotWorkStatus)) output.workStatus = record.workStatus;
   const boundedIntegerFields: Record<string, number> = {
@@ -511,6 +529,39 @@ export function sanitizePersistedBotProgressIssueDiagnostic(value: unknown): Rec
   if (["committed", "rejected", "not_attempted"].includes(String(record.casOutcome))) output.casOutcome = record.casOutcome;
   if (typeof record.blockedReason === "string" && SAFE_PROGRESS_ERRORS.has(record.blockedReason)) output.blockedReason = record.blockedReason;
   if (typeof record.errorCode === "string" && SAFE_PROGRESS_ERRORS.has(record.errorCode)) output.errorCode = record.errorCode;
+  if (["applied", "superseded", "recheck", "rejected"].includes(String(record.completionDisposition))) {
+    output.completionDisposition = record.completionDisposition;
+  }
+  if (["bot", "timer", "human", "terminal", "failed", "retry", "unknown"].includes(String(record.expectedNextKind))) {
+    output.expectedNextKind = record.expectedNextKind;
+  }
+  if (record.expectedObligationKind === null || ["bot_action", "human_action", "timer", "immediate_checkpoint", "terminal", "invalid", "missing"]
+    .includes(String(record.expectedObligationKind))) output.expectedObligationKind = record.expectedObligationKind;
+  const safePhases = new Set(["lobby", "heroes", "turn_start", "judgement", "draw", "play", "discard", "response", "resolving", "finished"]);
+  if (record.observedPhase === null) output.observedPhase = null;
+  else if (typeof record.observedPhase === "string" && safePhases.has(record.observedPhase)) output.observedPhase = record.observedPhase;
+  for (const field of ["expectedTimerDueAt", "observedTimerDueAt"] as const) {
+    if (record[field] === null) output[field] = null;
+    else if (typeof record[field] === "number" && Number.isSafeInteger(record[field]) && record[field] >= 0) output[field] = record[field];
+  }
+  const timerKinds = new Set(["negation_window", "shared_response_window", "discard_turn_handoff", "harvest_settlement",
+    "dying_deadline", "trigger", "response", "immediate_checkpoint"]);
+  for (const field of ["expectedTimerKind", "observedTimerKind"] as const) {
+    if (record[field] === null && field === "observedTimerKind") output[field] = null;
+    else if (typeof record[field] === "string" && timerKinds.has(record[field] as string)) output[field] = record[field];
+  }
+  if (typeof record.timerIdentityMatches === "boolean") output.timerIdentityMatches = record.timerIdentityMatches;
+  for (const [field, maximum] of Object.entries({ snapshotMutationVersion: Number.MAX_SAFE_INTEGER,
+    completionMutationVersion: Number.MAX_SAFE_INTEGER, finalMutationVersion: Number.MAX_SAFE_INTEGER,
+    intentCount: 32, reconcileCount: 3 })) {
+    const candidate = record[field];
+    if (typeof candidate === "number" && Number.isSafeInteger(candidate) && candidate >= 0 && candidate <= maximum) output[field] = candidate;
+  }
+  if (["version_advanced", "active_intent", "legacy_unfenced", "timer_missing", "timer_changed", "idle_conflict",
+    "next_work_missing", "next_work_status", "next_work_due", "proof_invalid", "reconcile_exhausted", "obligation_missing"].includes(String(record.completionReason))) {
+    output.completionReason = record.completionReason;
+  }
+  if (record.critical === true) output.critical = true;
   return JSON.stringify(output).length <= 4096 ? output : null;
 }
 
@@ -550,7 +601,7 @@ export async function emitTargetCardIssueDiagnostic(
     if (!TARGET_CARD_ISSUE_STAGES.has(event.stage)) return;
     const phase = event.phase && ["response", "resolving", "play"].includes(event.phase) ? event.phase : undefined;
     const resultValues = new Set<TargetCardIssueEvent["result"]>([
-      "selected", "no_candidates", "all_candidates_blocked", "committed", "stale", "rejected",
+      "opened", "selected", "no_candidates", "all_candidates_blocked", "committed", "stale", "rejected",
       "failed", "scheduled", "consumed", "retry", "no_target_cards",
     ]);
     const errorCodes = new Set<string>([
@@ -558,7 +609,7 @@ export async function emitTargetCardIssueDiagnostic(
       "mutation_prepare_failed", "mutation_expired", "room_missing", "room_identity_mismatch", "d1_unavailable",
       "work_missing", "same_key_still_eligible", "dispatch_failed", "canonical_rejected", "queue_send_failed",
       "transport_exhausted", "lease_fence_rejected", "invalid_completion", "unknown_resolving_checkpoint",
-      "unowned_active_state", "canonical_checkpoint_no_progress", "canonical_timer_no_progress",
+      "unowned_active_state", "canonical_checkpoint_no_progress", "canonical_timer_no_progress", "successor_reconcile_exhausted",
     ]);
     const counts = event.candidateCounts ? {
       hand: boundedCount(event.candidateCounts.hand, 108),
@@ -620,9 +671,15 @@ export async function emitBotProgressIssueDiagnostic(
     if (!/^[0-9a-f-]{8}-[0-9a-f-]{27}$/i.test(facts.roomId)
       || !BOT_PROGRESS_ISSUE_STAGES.has(event.stage)
       || facts.effect !== "bumper_harvest" && facts.effect !== "bot_progress") return;
-    const logged = context.issueDiagnosticEventsLogged ?? 0;
-    if (logged >= 32) return;
-    context.issueDiagnosticEventsLogged = logged + 1;
+    if (event.critical) {
+      const criticalLogged = context.criticalIssueDiagnosticEventsLogged ?? 0;
+      if (criticalLogged >= 4) return;
+      context.criticalIssueDiagnosticEventsLogged = criticalLogged + 1;
+    } else {
+      const logged = context.issueDiagnosticEventsLogged ?? 0;
+      if (logged >= 32) return;
+      context.issueDiagnosticEventsLogged = logged + 1;
+    }
     const safeRevision = facts.actionRevision && safeReferenceInput(facts.actionRevision, /^[\w|:-]+$/) ? facts.actionRevision : undefined;
     const identityValue = safeRevision ?? facts.interactionId ?? facts.decisionId ?? facts.ticketId ?? event.stage;
     const [gameRef, operationRef, revisionRef, interactionRef, decisionRef, ticketRef] = await Promise.all([
@@ -641,11 +698,21 @@ export async function emitBotProgressIssueDiagnostic(
       facts.actorSeat ?? "", facts.sourceSeat ?? "", facts.participantIndex ?? "", event.nextActorSeat ?? "",
       event.generation ?? "", event.attempt ?? "", event.workStatus ?? "", event.result ?? "",
       event.dispatchOutcome ?? "", event.dueAt ?? ""].join("|"));
+    const completionKey = [event.completionDisposition ?? "", event.expectedNextKind ?? "", event.expectedObligationKind ?? "",
+      event.expectedTimerKind ?? "", event.observedTimerKind ?? "", event.timerIdentityMatches ?? "", event.completionReason ?? "",
+      event.snapshotMutationVersion ?? "", event.completionMutationVersion ?? "", event.finalMutationVersion ?? "",
+      event.expectedTimerDueAt ?? "", event.observedTimerDueAt ?? ""].join("|");
+    const hasCompletionEvidence = event.completionDisposition !== undefined || event.expectedNextKind !== undefined
+      || event.expectedObligationKind !== undefined || event.timerIdentityMatches !== undefined
+      || event.completionReason !== undefined || event.snapshotMutationVersion !== undefined
+      || event.completionMutationVersion !== undefined || event.finalMutationVersion !== undefined;
+    const completionEventKey = !hasCompletionEvidence ? eventKey
+      : await opaqueReference("wtk-bot-completion-event", `${eventKey}|${completionKey}`);
     const record = {
       component: "bot_game_issue", schemaVersion: 2, event: "bot_progress_lifecycle",
       eventTimeUtc: new Date().toISOString(),
       scriptVersion: safePrivateId(context.scriptVersion) ?? "unavailable",
-      gameRef, operationRef, eventKey, effect: facts.effect, stage: event.stage,
+      gameRef, operationRef, eventKey: completionEventKey, effect: facts.effect, stage: event.stage,
       ...(revisionRef ? { revisionRef } : {}), ...(interactionRef ? { interactionRef } : {}),
       ...(decisionRef ? { decisionRef } : {}), ...(ticketRef ? { ticketRef } : {}),
       ...(isSeat(facts.actorSeat ?? -1) ? { actorSeat: facts.actorSeat } : {}),
@@ -674,10 +741,28 @@ export async function emitBotProgressIssueDiagnostic(
       ...(event.dispatchOutcome ? { dispatchOutcome: event.dispatchOutcome } : {}),
       ...(event.casOutcome ? { casOutcome: event.casOutcome } : {}),
       ...(event.errorCode && SAFE_PROGRESS_ERRORS.has(event.errorCode) ? { errorCode: event.errorCode } : {}),
+      ...(event.completionDisposition ? { completionDisposition: event.completionDisposition } : {}),
+      ...(event.expectedNextKind ? { expectedNextKind: event.expectedNextKind } : {}),
+      ...(event.expectedObligationKind === null ? { expectedObligationKind: null }
+        : event.expectedObligationKind ? { expectedObligationKind: event.expectedObligationKind } : {}),
+      ...(event.observedPhase === null ? { observedPhase: null } : event.observedPhase ? { observedPhase: event.observedPhase } : {}),
+      ...(event.expectedTimerKind ? { expectedTimerKind: event.expectedTimerKind } : {}),
+      ...(event.observedTimerKind === null ? { observedTimerKind: null }
+        : event.observedTimerKind ? { observedTimerKind: event.observedTimerKind } : {}),
+      ...(typeof event.timerIdentityMatches === "boolean" ? { timerIdentityMatches: event.timerIdentityMatches } : {}),
+      ...(event.expectedTimerDueAt === null ? { expectedTimerDueAt: null } : event.expectedTimerDueAt === undefined ? {} : { expectedTimerDueAt: event.expectedTimerDueAt }),
+      ...(event.observedTimerDueAt === null ? { observedTimerDueAt: null } : event.observedTimerDueAt === undefined ? {} : { observedTimerDueAt: event.observedTimerDueAt }),
+      ...(event.snapshotMutationVersion === undefined ? {} : { snapshotMutationVersion: event.snapshotMutationVersion }),
+      ...(event.completionMutationVersion === undefined ? {} : { completionMutationVersion: event.completionMutationVersion }),
+      ...(event.finalMutationVersion === undefined ? {} : { finalMutationVersion: event.finalMutationVersion }),
+      ...(event.intentCount === undefined ? {} : { intentCount: event.intentCount }),
+      ...(event.reconcileCount === undefined ? {} : { reconcileCount: event.reconcileCount }),
+      ...(event.completionReason ? { completionReason: event.completionReason } : {}),
+      ...(event.critical ? { critical: true } : {}),
     };
     const sanitizedRecord = sanitizePersistedBotProgressIssueDiagnostic(record);
     if (!sanitizedRecord) return;
-    writeLine(context, JSON.stringify(sanitizedRecord), event.errorCode || event.blockedReason ? "warn" : "info");
+    writeLine(context, JSON.stringify(sanitizedRecord), event.critical || event.errorCode || event.blockedReason ? "warn" : "info");
     try { await context.persistIssueDiagnostic?.(sanitizedRecord); }
     catch { /* Persisted diagnostics never block canonical game actions. */ }
   } catch {

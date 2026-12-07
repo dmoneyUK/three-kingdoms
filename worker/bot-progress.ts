@@ -47,22 +47,39 @@ export type BotProgressNext =
     decisionId: string;
     dueAt: number;
   }
-  | { kind: "timer"; dueAt: number }
+  | { kind: "timer"; dueAt: number; timerKind?: string; timerIdentity?: string; checkpointIdentity?: string }
   | { kind: "idle"; reason: "human" | "terminal" };
 
+/** Internal description of the canonical obligation read alongside a successor fence. */
+export type BotCanonicalObligation =
+  | { kind: "bot_action"; actorId: string; actionRevision: string; pacingKind: "hero_selection" | "response" | "discard" | "draw" | "card" | "end_turn" }
+  | { kind: "human_action"; actorId: string; actionRevision: string }
+  | { kind: "timer"; timerKind: string; identity: string; dueAt: number }
+  | { kind: "immediate_checkpoint"; checkpointKind: string; identity: string }
+  | { kind: "terminal" }
+  | { kind: "invalid"; code: string }
+  | { kind: "missing" };
+
+export type BotSuccessorFence = { mutationVersion: number; generation: number };
+export type BotSuccessorCompletionReason = "version_advanced" | "active_intent" | "legacy_unfenced"
+  | "timer_missing" | "timer_changed" | "idle_conflict" | "next_work_missing" | "next_work_status"
+  | "next_work_due" | "proof_invalid" | "reconcile_exhausted" | "obligation_missing";
+export type BotSuccessorExpectedNextKind = "bot" | "timer" | "human" | "terminal" | "failed" | "retry" | "unknown";
+
 export type BotProgressCompletion =
-  | { kind: "committed_or_stale"; completedDecisionId?: string; next: BotProgressNext }
+  | { kind: "committed_or_stale"; completedDecisionId?: string; next: BotProgressNext; successorFence?: BotSuccessorFence; successorObligation?: BotCanonicalObligation }
   | { kind: "deferred"; reason: "early" | "hold" | "room_lease" | "work_lease" | "active_intent"; until: number }
   | { kind: "retryable_error"; stage: BotProgressStage; code: BotProgressErrorCode; retryAt: number; decisionId?: string }
-  | { kind: "idle"; reason: "human" | "terminal" | "missing" }
-  | { kind: "failed"; stage: BotProgressStage; code: BotProgressErrorCode; decisionId?: string };
+  | { kind: "idle"; reason: "human" | "terminal" | "missing"; successorFence?: BotSuccessorFence; successorObligation?: BotCanonicalObligation }
+  | { kind: "failed"; stage: BotProgressStage; code: BotProgressErrorCode; decisionId?: string; successorFence?: BotSuccessorFence; successorObligation?: BotCanonicalObligation };
 
 export type BotProgressStage = "prepare" | "claim" | "reconcile" | "dispatch" | "canonical_commit" | "alarm_set" | "queue_send" | "complete" | "d1_read";
 
 export type BotProgressErrorCode = "mutation_prepare_failed" | "mutation_expired" | "room_missing" | "room_identity_mismatch"
   | "d1_unavailable" | "work_missing" | "same_key_still_eligible" | "dispatch_failed" | "canonical_rejected"
   | "queue_send_failed" | "transport_exhausted" | "lease_fence_rejected" | "invalid_completion"
-  | "unknown_resolving_checkpoint" | "unowned_active_state" | "canonical_checkpoint_no_progress" | "canonical_timer_no_progress";
+  | "unknown_resolving_checkpoint" | "unowned_active_state" | "canonical_checkpoint_no_progress" | "canonical_timer_no_progress"
+  | "successor_reconcile_exhausted";
 
 export type BotProgressStateName = "idle" | "scheduled" | "issued" | "running" | "retry_scheduled" | "failed";
 
@@ -77,6 +94,8 @@ export type BotProgressStatus = BotRoomIdentity & {
   lastError: { stage: BotProgressStage; code: BotProgressErrorCode } | null;
   hasActionKey: boolean;
   mutationIntentCount: number;
+  /** Binding-only optimistic fence for snapshot-derived completion proposals. */
+  mutationVersion?: number;
   durable: true;
 };
 
@@ -129,6 +148,7 @@ export type BotIssueDiagnosticsSnapshot = {
   retentionDays: number;
   maxRecords: number;
   recordCount: number;
+  criticalRecordCount?: number;
   droppedRecords: number;
   recordsReadStatus: "ok" | "error";
   records: Record<string, unknown>[];
@@ -188,6 +208,7 @@ export async function readBotIssueDiagnostics(
     || typeof value.generatedAt !== "string" || !Number.isSafeInteger(value.retentionDays)
     || !Number.isSafeInteger(value.maxRecords) || !Number.isSafeInteger(value.recordCount)
     || !Number.isSafeInteger(value.droppedRecords) || !Array.isArray(value.records)
+    || value.criticalRecordCount !== undefined && !Number.isSafeInteger(value.criticalRecordCount)
     || value.records.length !== value.recordCount || value.records.some((record) => !record || typeof record !== "object" || Array.isArray(record))
     || !["ok", "error"].includes(String(value.recordsReadStatus))
     || !value.runtimeSnapshot || typeof value.runtimeSnapshot !== "object" || Array.isArray(value.runtimeSnapshot)) {
@@ -273,7 +294,16 @@ export function createBotProgressRecovery(namespace: BotProgressNamespace): BotP
       return result as BotTestLifecycleResult;
     },
     async status(identity) {
-      return await call(identity, "/status", {}) as BotProgressStatus;
+      const value = await call<unknown>(identity, "/status", {});
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("bot_progress_invalid_status_result");
+      const status = value as Record<string, unknown>;
+      if (status.roomId !== identity.roomId || status.roomCode !== identity.roomCode
+        || !["idle", "scheduled", "issued", "running", "retry_scheduled", "failed"].includes(String(status.state))
+        || typeof status.generation !== "number" || !Number.isSafeInteger(status.generation) || status.generation < 0
+        || status.mutationVersion !== undefined && (typeof status.mutationVersion !== "number"
+          || !Number.isSafeInteger(status.mutationVersion) || status.mutationVersion < 0)
+        || status.durable !== true) throw new Error("bot_progress_invalid_status_result");
+      return status as unknown as BotProgressStatus;
     },
   };
 }

@@ -255,7 +255,7 @@ test("target-card issue diagnostics correlate the lifecycle without logging room
     targetSeat: 3,
   };
   await emitTargetCardIssueDiagnostic(context, facts, {
-    stage: "opened", phase: "response", result: "scheduled",
+    stage: "opened", phase: "response", result: "opened",
     candidateCounts: { hand: 4, equipment: 1, judgement: 0 }, canonicalProofPresent: true,
     roomCode: "YCHPA", playerId: "private-player-id", cardId: "secret-card-id", hand: ["hidden-card"], role: "Rebel", token: "secret-token",
   });
@@ -266,6 +266,7 @@ test("target-card issue diagnostics correlate the lifecycle without logging room
     judgementCountAfter: 0, paymentCount: 1, discardCount: 2, canonicalProofPresent: true,
   });
   for (const event of [
+    { stage: "work_created", phase: "response", workStatus: "pending", result: "scheduled", nextObligation: "bot" },
     { stage: "work_scheduled", workStatus: "pending", result: "scheduled", availableDelayMs: 1000 },
     { stage: "alarm_fired", generation: 2, attempt: 1 },
     { stage: "queue_send_started", generation: 2, attempt: 1 },
@@ -279,10 +280,11 @@ test("target-card issue diagnostics correlate the lifecycle without logging room
     { stage: "successor_scheduled", phase: "play", nextObligation: "bot", result: "scheduled" },
   ]) await emitTargetCardIssueDiagnostic(context, facts, event);
 
-  assert.equal(lines.length, 13);
+  assert.equal(lines.length, 14);
   const records = lines.map((line) => JSON.parse(line));
   const [opened, settled] = records;
   assert.equal(opened.event, "target_card_lifecycle");
+  assert.equal(opened.result, "opened", "opening the canonical mandatory choice is not proof that Bot Work exists");
   assert.equal(opened.stage, "opened");
   assert.equal(opened.effect, "burning_bridges");
   assert.equal(opened.actorSeat, 2);
@@ -296,7 +298,7 @@ test("target-card issue diagnostics correlate the lifecycle without logging room
   assert.equal(settled.discardCount, 2);
   assert.equal(settled.canonicalProofPresent, true);
   assert.deepEqual(records.slice(2).map((record) => record.stage), [
-    "work_scheduled", "alarm_fired", "queue_send_started", "queue_published", "queue_claimed",
+    "work_created", "work_scheduled", "alarm_fired", "queue_send_started", "queue_published", "queue_claimed",
     "work_claimed", "dispatch_started", "decision_evaluated", "dispatch_completed", "work_consumed",
     "successor_scheduled",
   ]);
@@ -391,6 +393,43 @@ test("D98 canonical dispatch diagnostics preserve the selected action, proof pre
   assert.equal(JSON.stringify(record).includes("private-revision"), false);
   const unsafe = sanitizePersistedBotProgressIssueDiagnostic({ ...record, canonicalAction: "choose_harvest_secret_card_id" });
   assert.equal(unsafe.canonicalAction, undefined, "unknown action strings cannot pass through the diagnostic sanitizer");
+});
+
+test("D99 completion diagnostics retain bounded fence evidence and reject unsafe fields", async () => {
+  const lines = [];
+  const context = { issueDiagnosticsEnabled: true, wakeSource: "queue", sink: (line) => lines.push(line) };
+  const facts = { roomId: "f8c3e228-d77b-41aa-a8d4-ff7c2d74b08e", actionRevision: "private-revision",
+    decisionId: "d713f8a3-55c2-4b45-8f89-8095bd1557c2", ticketId: "5c7c0214-510f-4b52-942f-b2a8e7d7c331",
+    effect: "bot_progress" };
+  await emitBotProgressIssueDiagnostic(context, facts, {
+    stage: "terminal_failure", result: "failed", obligation: "timer", runtimeState: "failed",
+    completionDisposition: "rejected", expectedNextKind: "timer", observedPhase: "play",
+    expectedObligationKind: "timer", expectedTimerKind: "negation_window",
+    observedTimerKind: "shared_response_window", timerIdentityMatches: false,
+    expectedTimerDueAt: 8_000, observedTimerDueAt: 9_000, snapshotMutationVersion: 2,
+    completionMutationVersion: 3, finalMutationVersion: 3, intentCount: 0, reconcileCount: 1,
+    completionReason: "timer_changed", errorCode: "canonical_timer_no_progress", critical: true,
+    roomId: facts.roomId, role: "Rebel", token: "private-token", pending_json: "private-pending",
+  });
+  assert.equal(lines.length, 1);
+  const record = JSON.parse(lines[0]);
+  assert.equal(record.completionDisposition, "rejected");
+  assert.equal(record.expectedObligationKind, "timer");
+  assert.equal(record.expectedTimerKind, "negation_window");
+  assert.equal(record.observedTimerKind, "shared_response_window");
+  assert.equal(record.timerIdentityMatches, false);
+  assert.equal(record.expectedTimerDueAt, 8_000);
+  assert.equal(record.observedTimerDueAt, 9_000);
+  assert.equal(record.snapshotMutationVersion, 2);
+  assert.equal(record.completionReason, "timer_changed");
+  assert.equal(record.critical, true);
+  const safe = sanitizePersistedBotProgressIssueDiagnostic({ ...record, observedPhase: "secret_phase",
+    finalMutationVersion: Number.MAX_SAFE_INTEGER + 1, rawRoomId: facts.roomId, role: "Rebel", token: "secret" });
+  assert.equal(safe.observedPhase, undefined);
+  assert.equal(safe.finalMutationVersion, undefined);
+  assert.equal(safe.rawRoomId, undefined);
+  assert.equal(safe.role, undefined);
+  assert.equal(JSON.stringify(safe).includes("secret"), false);
 });
 
 test("D98 sequential Harvest participants get distinct event keys while retries remain stable", async () => {

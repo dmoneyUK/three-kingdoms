@@ -2,16 +2,72 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { BotProgressRecovery, BotRoomIdentity } from "./bot-progress";
 
 type D1Statement = D1PreparedStatement;
+type OwnedMutationIntent = { mutationId: string; expiresAt: number };
 type Guard = {
   identity: BotRoomIdentity;
   recovery: BotProgressRecovery;
-  mutationId: string;
-  expiresAt: number;
-  prepared: Promise<void> | null;
+  intents: OwnedMutationIntent[];
+  writesStarted: boolean;
+  writeMayHaveCompletedAfterExpiry: boolean;
+  now: () => number;
+  uuid: () => string;
+};
+
+type LocalMutationWritePause = {
+  entered: boolean;
+  released: boolean;
+  timer: ReturnType<typeof setTimeout>;
 };
 
 const currentGuard = new AsyncLocalStorage<Guard>();
 const preparedQueries = new WeakMap<object, string>();
+const localTurnBoundaryPauses = new Map<string, LocalMutationWritePause>();
+
+const TURN_BOUNDARY_WRITE_PREFIX = "UPDATE rooms SET phase = ?, pending_json = ?, log_json = ?, discard_json = ?, deck_json = ?";
+
+/** Capability-gated Worker tests may pause after this canonical write commits. */
+export function armLocalTurnBoundaryMutationPause(roomId: string) {
+  if (localTurnBoundaryPauses.has(roomId)) return false;
+  localTurnBoundaryPauses.set(roomId, {
+    entered: false,
+    released: false,
+    timer: setTimeout(() => releaseLocalTurnBoundaryMutationPause(roomId), 25_000),
+  });
+  return true;
+}
+
+export function localTurnBoundaryMutationPauseStatus(roomId: string) {
+  const pause = localTurnBoundaryPauses.get(roomId);
+  return pause ? { armed: true, entered: pause.entered, released: pause.released } : { armed: false, entered: false, released: false };
+}
+
+export function releaseLocalTurnBoundaryMutationPause(roomId: string) {
+  const pause = localTurnBoundaryPauses.get(roomId);
+  if (!pause) return false;
+  pause.released = true;
+  clearTimeout(pause.timer);
+  if (!pause.entered) localTurnBoundaryPauses.delete(roomId);
+  return true;
+}
+
+export function clearLocalTurnBoundaryMutationPauses() {
+  for (const roomId of localTurnBoundaryPauses.keys()) releaseLocalTurnBoundaryMutationPause(roomId);
+}
+
+async function waitAtLocalTurnBoundaryMutationPause(sql: string) {
+  const guard = currentGuard.getStore();
+  if (!guard || !sql.trimStart().startsWith(TURN_BOUNDARY_WRITE_PREFIX)) return;
+  const pause = localTurnBoundaryPauses.get(guard.identity.roomId);
+  if (!pause || pause.entered) return;
+  pause.entered = true;
+  // Use a local flag rather than resolving a promise from another Worker
+  // request: Miniflare may cancel that request context when one resolves it.
+  try {
+    while (!pause.released) await new Promise<void>((resolve) => setTimeout(resolve, 5));
+  } finally {
+    if (localTurnBoundaryPauses.get(guard.identity.roomId) === pause) localTurnBoundaryPauses.delete(guard.identity.roomId);
+  }
+}
 
 export type BotD1AccessStats = {
   roundTrips: number;
@@ -102,12 +158,43 @@ function isWriteQuery(sql: string) {
   return /^WITH\b[\s\S]*\b(?:INSERT|UPDATE|DELETE|REPLACE)\b/i.test(normalized);
 }
 
-async function prepareMutation() {
+const MUTATION_INTENT_TTL_MS = 10_000;
+const MUTATION_INTENT_RENEW_BEFORE_MS = 2_000;
+
+async function prepareMutation(): Promise<OwnedMutationIntent | null> {
   const guard = currentGuard.getStore();
-  if (!guard) return;
-  guard.prepared ??= guard.recovery.prepareMutation(guard.identity, guard.mutationId, guard.expiresAt)
-    .catch(() => { throw new BotMutationPrepareError(); });
-  await guard.prepared;
+  if (!guard) return null;
+  const now = guard.now();
+  const latest = guard.intents.at(-1);
+  if (latest && latest.expiresAt > now + MUTATION_INTENT_RENEW_BEFORE_MS) return latest;
+  const intent = { mutationId: guard.uuid(), expiresAt: now + MUTATION_INTENT_TTL_MS };
+  try { await guard.recovery.prepareMutation(guard.identity, intent.mutationId, intent.expiresAt); }
+  catch { throw new BotMutationPrepareError(); }
+  guard.intents.push(intent);
+  return intent;
+}
+
+async function finishMutationGuard(guard: Guard) {
+  let finishFailed = false;
+  for (const intent of guard.intents) {
+    try { await guard.recovery.finishMutation(guard.identity, intent.mutationId); }
+    catch { finishFailed = true; }
+  }
+  if (!guard.writesStarted || !guard.writeMayHaveCompletedAfterExpiry && !finishFailed) {
+    if (finishFailed) console.warn(JSON.stringify({ event: "bot_mutation_finish_deferred", roomId: guard.identity.roomId }));
+    return;
+  }
+
+  // A write may have committed after DO expiry cleanup removed its original
+  // intent. A new prepare/finish pair records a final fenced reconciliation
+  // wake for this known authenticated request.
+  const wakeIntent = { mutationId: guard.uuid(), expiresAt: guard.now() + MUTATION_INTENT_TTL_MS };
+  try {
+    await guard.recovery.prepareMutation(guard.identity, wakeIntent.mutationId, wakeIntent.expiresAt);
+    await guard.recovery.finishMutation(guard.identity, wakeIntent.mutationId);
+  } catch {
+    console.warn(JSON.stringify({ event: "bot_mutation_late_write_wake_deferred", roomId: guard.identity.roomId }));
+  }
 }
 
 /** Keep one durable intent across all writes in a single authenticated request. */
@@ -115,6 +202,7 @@ export async function withBotMutationGuard<T>(
   identity: BotRoomIdentity | null,
   recovery: BotProgressRecovery | null,
   work: () => Promise<T>,
+  options: { now?: () => number; uuid?: () => string } = {},
 ): Promise<T> {
   if (!identity || !recovery) return work();
   const active = currentGuard.getStore();
@@ -126,25 +214,17 @@ export async function withBotMutationGuard<T>(
   const guard: Guard = {
     identity,
     recovery,
-    mutationId: crypto.randomUUID(),
-    expiresAt: Date.now() + 10_000,
-    prepared: null,
+    intents: [],
+    writesStarted: false,
+    writeMayHaveCompletedAfterExpiry: false,
+    now: options.now ?? (() => Date.now()),
+    uuid: options.uuid ?? (() => crypto.randomUUID()),
   };
   return currentGuard.run(guard, async () => {
     try {
       return await work();
     } finally {
-      if (guard.prepared) {
-        try {
-          await guard.prepared;
-          await recovery.finishMutation(identity, guard.mutationId);
-        } catch {
-          // The prepare alarm remains the recovery obligation if a post-commit
-          // finish call fails. Do not turn a committed user action into a
-          // misleading retry response.
-          console.warn(JSON.stringify({ event: "bot_mutation_finish_deferred", roomId: identity.roomId }));
-        }
-      }
+      await finishMutationGuard(guard);
     }
   });
 }
@@ -160,8 +240,18 @@ function wrapStatement(statement: D1Statement, sql: string): D1Statement {
       if (["run", "all", "first", "raw"].includes(String(property)) && typeof value === "function") {
         return async (...arguments_: unknown[]) => {
           recordD1Access(sql);
-          if (isWriteQuery(sql)) await prepareMutation();
-          return await Reflect.apply(value, target, arguments_);
+          if (!isWriteQuery(sql)) return await Reflect.apply(value, target, arguments_);
+          const intent = await prepareMutation();
+          guardStartedWrite();
+          try {
+            const result = await Reflect.apply(value, target, arguments_);
+            await waitAtLocalTurnBoundaryMutationPause(sql);
+            guardFinishedWrite(intent);
+            return result;
+          } catch (error) {
+            guardFinishedWrite(intent);
+            throw error;
+          }
         };
       }
       return typeof value === "function" ? value.bind(target) : value;
@@ -180,18 +270,50 @@ export function botMutationGuardedDatabase(database: D1Database): D1Database {
       if (property === "batch" && typeof value === "function") {
         return async (statements: D1Statement[]) => {
           recordD1BatchAccess(statements);
-          if (statements.some((statement) => isWriteQuery(preparedQueries.get(statement) ?? ""))) await prepareMutation();
-          return await Reflect.apply(value, target, [statements]);
+          if (!statements.some((statement) => isWriteQuery(preparedQueries.get(statement) ?? ""))) {
+            return await Reflect.apply(value, target, [statements]);
+          }
+          const intent = await prepareMutation();
+          guardStartedWrite();
+          try {
+            const result = await Reflect.apply(value, target, [statements]);
+            await waitAtLocalTurnBoundaryMutationPause(statements.map((statement) => preparedQueries.get(statement) ?? "").join("\n"));
+            guardFinishedWrite(intent);
+            return result;
+          } catch (error) {
+            guardFinishedWrite(intent);
+            throw error;
+          }
         };
       }
       if (property === "exec" && typeof value === "function") {
         return async (sql: string) => {
           recordD1Access(sql);
-          if (isWriteQuery(sql)) await prepareMutation();
-          return await Reflect.apply(value, target, [sql]);
+          if (!isWriteQuery(sql)) return await Reflect.apply(value, target, [sql]);
+          const intent = await prepareMutation();
+          guardStartedWrite();
+          try {
+            const result = await Reflect.apply(value, target, [sql]);
+            await waitAtLocalTurnBoundaryMutationPause(sql);
+            guardFinishedWrite(intent);
+            return result;
+          } catch (error) {
+            guardFinishedWrite(intent);
+            throw error;
+          }
         };
       }
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
+}
+
+function guardStartedWrite() {
+  const guard = currentGuard.getStore();
+  if (guard) guard.writesStarted = true;
+}
+
+function guardFinishedWrite(intent: OwnedMutationIntent | null) {
+  const guard = currentGuard.getStore();
+  if (guard && intent && guard.now() >= intent.expiresAt) guard.writeMayHaveCompletedAfterExpiry = true;
 }
