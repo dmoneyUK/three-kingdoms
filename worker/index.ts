@@ -205,7 +205,24 @@ const worker = {
       const testRoom = await env.DB.prepare(`SELECT 1 FROM rooms WHERE id = ? AND code = ? AND test_room = 1
         AND EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND controller_type = 'test' AND is_test_player = 1)`)
         .bind(identity.roomId, identity.roomCode).first();
-      if (!testRoom) return Response.json({ error: "Only a local all-Bot Test Mode fixture is available." }, { status: 404 });
+      // The mixed-game regression uses a normal-mode room so that the human
+      // owns a real authenticated seat. Permit only this one local fault
+      // injection for that exact one-human/three-Bot fixture shape; every
+      // other runtime control remains restricted to all-Bot Test Mode.
+      const mixedGameQueueFaultRoom = op === "fail-next-queue-send"
+        ? await env.DB.prepare(`SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status = 'playing'
+          AND r.test_room = 0
+          AND (SELECT COUNT(*) FROM players p WHERE p.room_id = r.id AND p.seat BETWEEN 0 AND 3) = 4
+          AND (SELECT COUNT(*) FROM players p WHERE p.room_id = r.id AND p.controller_type = 'human'
+            AND p.is_test_player = 0 AND p.seat BETWEEN 0 AND 3) = 1
+          AND (SELECT COUNT(*) FROM players p WHERE p.room_id = r.id AND p.controller_type = 'bot'
+            AND p.is_test_player = 0 AND p.seat BETWEEN 0 AND 3) = 3
+          AND NOT EXISTS (SELECT 1 FROM players p WHERE p.room_id = r.id AND p.controller_type = 'test')`)
+          .bind(identity.roomId, identity.roomCode).first()
+        : null;
+      if (!testRoom && !mixedGameQueueFaultRoom) {
+        return Response.json({ error: "Only a local runtime test fixture is available." }, { status: 404 });
+      }
       if (op === "limit-queue-messages") {
         if (typeof body.steps !== "number" || !Number.isSafeInteger(body.steps) || body.steps < 1 || body.steps > 64) {
           return Response.json({ error: "A local Queue delivery budget between 1 and 64 is required." }, { status: 400 });
@@ -244,7 +261,7 @@ const worker = {
       if (op === "fail-next-queue-send") {
         const response = await stub.fetch("https://bot-progress.invalid/__test/fail-next-queue-send", {
           method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ ...identity, count: 1 }),
+          body: JSON.stringify({ ...identity, count: 1, ...(body.effect !== undefined ? { effect: body.effect } : {}) }),
         });
         return new Response(await response.text(), { status: response.status, headers: { "content-type": "application/json" } });
       }

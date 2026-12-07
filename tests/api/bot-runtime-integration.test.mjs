@@ -1086,7 +1086,10 @@ test("D98 real mixed game advances Harvest after concurrent human timer races", 
 
     // Reproduce the reported race at the exact handoff after the human picks:
     // a valid pass and two timer endpoints may arrive together as Bot Lu Xun's
-    // separate Harvest Negation window is being settled.
+    // separate Harvest Negation window is being settled. Inject one local
+    // Queue-send failure at this canonical Bot-choice handoff; the normal
+    // Worker/D1/DO/Queue path must retain and recover that same obligation.
+    await runtimeControl("fail-next-queue-send", { roomId, code: room.code }, { effect: "bumper_harvest" });
     await passHumanHarvestNegation(botOneId, "Human's legal Negation pass racing Bot Lu Xun's response timer", true);
     const botChoice = await waitFor((_room, pending) => pending?.kind === "harvest" && pending.actorId === botOneId,
       "Bot Lu Xun owns the third participant's real Harvest choice", 12_000);
@@ -1155,6 +1158,28 @@ test("D98 real mixed game advances Harvest after concurrent human timer races", 
       "dispatch_completed", "work_consumed", "cas_committed", "successor_scheduled"]) {
       assert.equal(botOneStages.has(stage), true, `the downloadable Bot 1 lifecycle contains ${stage}`);
     }
+    const harvestQueueFailures = completedDiagnostics.records.filter((record) => record.schemaVersion === 2
+      && record.effect === "bumper_harvest" && record.stage === "queue_send_failed" && record.result === "retry");
+    assert.equal(harvestQueueFailures.length, 1,
+      `the server download retains exactly one injected Harvest Queue failure: ${JSON.stringify(harvestQueueFailures)}`);
+    const failedOperation = harvestQueueFailures[0];
+    assert.equal(typeof failedOperation.actorSeat, "number");
+    const automaticRetryPublishes = completedDiagnostics.records.filter((record) => record.effect === "bumper_harvest"
+      && record.operationRef === failedOperation.operationRef && record.actorSeat === failedOperation.actorSeat
+      && record.generation === failedOperation.generation && record.stage === "queue_published"
+      && record.attempt >= 2);
+    assert.equal(automaticRetryPublishes.length, 1,
+      "the same Harvest Bot obligation was republished once by its automatic alarm retry");
+    const recoveredWork = completedDiagnostics.records.filter((record) => record.effect === "bumper_harvest"
+      && record.operationRef === failedOperation.operationRef && record.actorSeat === failedOperation.actorSeat
+      && record.generation === failedOperation.generation && record.stage === "work_consumed");
+    assert.equal(recoveredWork.length, 1,
+      "the retried Harvest obligation was consumed exactly once through the canonical Worker action");
+    const retryElapsedMs = Date.parse(automaticRetryPublishes[0].eventTimeUtc)
+      - Date.parse(failedOperation.eventTimeUtc);
+    assert.ok(Number.isFinite(retryElapsedMs) && retryElapsedMs >= 0);
+    console.log(JSON.stringify({ case: "D98-mixed-harvest-queue-recovery", failedActorSeat: failedOperation.actorSeat,
+      queueRetryElapsedMs: retryElapsedMs, sameGeneration: true, consumedOnce: true }));
     const finalView = await state(room.code, room.token);
     assert.equal(finalView.status, 200);
     const chosen = finalView.data.timeline?.find((event) => event.publicBumperHarvestSettlement)?.publicBumperHarvestSettlement?.participants;
