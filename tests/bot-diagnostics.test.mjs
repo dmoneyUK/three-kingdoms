@@ -368,6 +368,31 @@ test("Harvest issue diagnostics expose lifecycle boundaries and redact canonical
   }
 });
 
+test("D98 canonical dispatch diagnostics preserve the selected action, proof presence, and malformed-result reason", async () => {
+  const lines = [];
+  const context = { issueDiagnosticsEnabled: true, wakeSource: "queue", sink: (line) => lines.push(line) };
+  const facts = {
+    roomId: "f8c3e228-d77b-41aa-a8d4-ff7c2d74b08e",
+    actionRevision: "private-revision", decisionId: "d713f8a3-55c2-4b45-8f89-8095bd1557c2",
+    ticketId: "5c7c0214-510f-4b52-942f-b2a8e7d7c331", effect: "bumper_harvest", actorSeat: 1,
+    sourceSeat: 3, participantIndex: 3, participantCount: 4, availableCount: 2,
+  };
+  await emitBotProgressIssueDiagnostic(context, facts, {
+    stage: "canonical_response", dispatchHttpStatus: 200, dispatchOutcome: "failed",
+    canonicalAction: "choose_harvest", canonicalProofPresent: false, blockedReason: "malformed_result",
+  });
+  assert.equal(lines.length, 1);
+  const record = JSON.parse(lines[0]);
+  assert.equal(record.dispatchHttpStatus, 200);
+  assert.equal(record.dispatchOutcome, "failed");
+  assert.equal(record.canonicalAction, "choose_harvest");
+  assert.equal(record.canonicalProofPresent, false);
+  assert.equal(record.blockedReason, "malformed_result");
+  assert.equal(JSON.stringify(record).includes("private-revision"), false);
+  const unsafe = sanitizePersistedBotProgressIssueDiagnostic({ ...record, canonicalAction: "choose_harvest_secret_card_id" });
+  assert.equal(unsafe.canonicalAction, undefined, "unknown action strings cannot pass through the diagnostic sanitizer");
+});
+
 test("D98 sequential Harvest participants get distinct event keys while retries remain stable", async () => {
   const lines = [];
   const context = { issueDiagnosticsEnabled: true, wakeSource: "postwrite", sink: (line) => lines.push(line) };

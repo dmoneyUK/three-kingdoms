@@ -1133,6 +1133,8 @@ test("D98 real mixed game advances Harvest after concurrent human timer races", 
     const crossRoom = await post("download_server_diagnostics", { token: foreignRoom.data.token });
     assert.equal(crossRoom.status, 403, "a valid session from another room cannot read this game's server diagnostics");
 
+    await runtimeControl("drop-next-harvest-commit-ack", { roomId, code: room.code },
+      { effect: "bumper_harvest", actorSeat: 2 });
     await passHumanHarvestNegation(botTwoId, "Human's legal Negation pass before Bot Zhao Yun's final Harvest choice");
     const finalBotChoice = await waitFor((_room, pending) => pending?.kind === "harvest" && pending.actorId === botTwoId,
       "Bot Zhao Yun owns the fourth participant's real Harvest choice", 12_000);
@@ -1202,6 +1204,25 @@ test("D98 real mixed game advances Harvest after concurrent human timer races", 
       && record.actorSeat === 1 && record.stage === "work_consumed");
     assert.equal(recoveredDispatchWork.length, 1,
       "the retried mandatory Harvest work is consumed exactly once after dispatch failure");
+    const droppedCommitAck = completedDiagnostics.records.find((record) => record.schemaVersion === 2
+      && record.effect === "bumper_harvest" && record.actorSeat === 2 && record.stage === "dispatch_completed"
+      && record.dispatchOutcome === "failed" && record.blockedReason === "dispatch_error");
+    assert.ok(droppedCommitAck, "the second injected boundary loses the Bot's result after the real canonical choice commits");
+    const committedBeforeDroppedAck = completedDiagnostics.records.filter((record) => record.schemaVersion === 2
+      && record.effect === "bumper_harvest" && record.operationRef === droppedCommitAck.operationRef
+      && record.stage === "canonical_response" && record.dispatchOutcome === "committed"
+      && record.canonicalAction === "choose_harvest" && record.canonicalProofPresent === true);
+    assert.equal(committedBeforeDroppedAck.length, 1,
+      "the server trace proves the canonical card choice committed before its dispatch acknowledgement was lost");
+    const staleAfterDroppedAck = completedDiagnostics.records.filter((record) => record.schemaVersion === 2
+      && record.effect === "bumper_harvest" && record.operationRef === droppedCommitAck.operationRef
+      && record.stage === "cas_rejected" && record.result === "stale" && record.workStatus === "stale");
+    assert.equal(staleAfterDroppedAck.length, 1,
+      "a fresh canonical actor/revision check stales the old leased work instead of replaying the committed Harvest choice");
+    const consumedAfterDroppedAck = completedDiagnostics.records.filter((record) => record.schemaVersion === 2
+      && record.effect === "bumper_harvest" && record.operationRef === droppedCommitAck.operationRef
+      && record.stage === "work_consumed");
+    assert.equal(consumedAfterDroppedAck.length, 0, "lost-ack work is not falsely reported consumed or executed twice");
     const dispatchRetryElapsedMs = Date.parse(recoveredDispatch[0].eventTimeUtc)
       - Date.parse(dispatchFailures[0].eventTimeUtc);
     assert.ok(Number.isFinite(dispatchRetryElapsedMs) && dispatchRetryElapsedMs >= 0);

@@ -179,6 +179,8 @@ async function runBotStepInternal(_db: Pick<D1Database, "prepare">, input: BotSt
       botProgressIssueFacts({ roomId: room.roomId, roomCode: code }, room, decisionId, input.diagnostics?.ticketId), {
         stage: "canonical_response", dispatchHttpStatus: actionResponse.status,
         dispatchOutcome: isBotActionOutcome(outcome) ? outcome.kind : "unknown",
+        canonicalAction: context!.canonicalAction,
+        canonicalProofPresent: Boolean(context!.commit),
         ...(outcome && "errorCode" in outcome ? { blockedReason: outcome.errorCode } : {}),
       });
   }
@@ -1502,6 +1504,27 @@ async function executeBotProgressOneImpl(
         : { kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS };
     }
     if (actionOutcome.kind === "failed" && actionOutcome.retryable) {
+      // The canonical write can succeed even when its typed result is lost or
+      // malformed on the way back to the scheduler. Before retrying that
+      // action, re-read the canonical actor/revision. If authority has moved,
+      // stale this exact leased work item and continue from the new canonical
+      // obligation instead of retrying a choice that already settled.
+      let postDispatchSnapshot: RuntimeSnapshot = null;
+      try {
+        postDispatchSnapshot = await handlers.botControllerSnapshot(identity.roomCode, false, undefined, identity.roomId);
+      } catch { /* A failed canonical read keeps the existing bounded retry path. */ }
+      const stillCanonicalActor = postDispatchSnapshot?.roomId === identity.roomId
+        && postDispatchSnapshot.obligation.kind === "bot_action"
+        && postDispatchSnapshot.obligation.actorId === actorId
+        && postDispatchSnapshot.actionRevision === snapshot.actionRevision
+        && postDispatchSnapshot.eligibleBotIds.includes(actorId);
+      if (postDispatchSnapshot?.roomId === identity.roomId && !stillCanonicalActor) {
+        if (!await updateWork("stale", "revision_changed", clock(), Math.max(0, work.attempts - 1))) {
+          return await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
+        }
+        const next = await reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics, work.decision_id);
+        return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
+      }
       const attempts = work.attempts;
       if (attempts >= MAX_ATTEMPTS) {
         const failed = await updateWork("failed", "dispatch_error");

@@ -1,4 +1,5 @@
 import type { BotProgressErrorCode, BotProgressStage } from "./bot-progress";
+import type { BotCanonicalActionName } from "./bot-outcome";
 
 export type BotWakeSource = "postwrite" | "cron" | "queue";
 export type BotWorkStatus = "pending" | "claimed" | "waiting_for_human" | "consumed" | "unsupported" | "stale" | "failed";
@@ -115,6 +116,8 @@ export type BotProgressIssueEvent = {
   watchdogAt?: number;
   leaseValid?: boolean;
   candidateCount?: number;
+  canonicalAction?: BotCanonicalActionName;
+  canonicalProofPresent?: boolean;
   blockedReason?: string;
   dispatchHttpStatus?: number;
   dispatchOutcome?: "committed" | "stale" | "waiting_for_human" | "unsupported" | "failed" | "unknown";
@@ -339,7 +342,13 @@ const SAFE_PROGRESS_ERRORS = new Set<string>([
   "mutation_prepare_failed", "mutation_expired", "room_missing", "room_identity_mismatch", "d1_unavailable",
   "work_missing", "same_key_still_eligible", "dispatch_failed", "canonical_rejected", "queue_send_failed",
   "transport_exhausted", "lease_fence_rejected", "invalid_completion", "unknown_resolving_checkpoint",
+  "malformed_result",
   "unowned_active_state", "canonical_checkpoint_no_progress", "canonical_timer_no_progress",
+]);
+const SAFE_CANONICAL_ACTIONS = new Set<BotCanonicalActionName>([
+  "choose_hero", "draw", "play_card", "serpent_spear_attack", "discard_cards", "end_turn",
+  "decline_response", "decline_trigger", "skip_rescue", "respond", "choose_harvest",
+  "choose_target_card", "choose_borrowed_sword_target", "trigger",
 ]);
 const RUNTIME_TIMING_STAGES = new Set<BotRuntimeTimingStage>([
   "work_schedule", "alarm_entry", "alarm_retry_entry", "queue_send_start", "queue_send_end", "queue_send_failed", "queue_receive", "claim",
@@ -492,6 +501,10 @@ export function sanitizePersistedBotProgressIssueDiagnostic(value: unknown): Rec
   if (["idle", "scheduled", "issued", "running", "retry_scheduled", "failed", "absent"].includes(String(record.runtimeState))) output.runtimeState = record.runtimeState;
   if (typeof record.workStatus === "string" && STATUSES.has(record.workStatus as BotWorkStatus)) output.workStatus = record.workStatus;
   if (typeof record.leaseValid === "boolean") output.leaseValid = record.leaseValid;
+  if (typeof record.canonicalAction === "string" && SAFE_CANONICAL_ACTIONS.has(record.canonicalAction as BotCanonicalActionName)) {
+    output.canonicalAction = record.canonicalAction;
+  }
+  if (typeof record.canonicalProofPresent === "boolean") output.canonicalProofPresent = record.canonicalProofPresent;
   if (typeof record.dispatchHttpStatus === "number" && Number.isInteger(record.dispatchHttpStatus)
     && record.dispatchHttpStatus >= 100 && record.dispatchHttpStatus <= 599) output.dispatchHttpStatus = record.dispatchHttpStatus;
   if (["committed", "stale", "waiting_for_human", "unsupported", "failed", "unknown"].includes(String(record.dispatchOutcome))) output.dispatchOutcome = record.dispatchOutcome;
@@ -654,6 +667,8 @@ export async function emitBotProgressIssueDiagnostic(
       ...(event.watchdogAt === undefined ? {} : { watchdogAt: boundedTimestamp(event.watchdogAt) }),
       ...(typeof event.leaseValid === "boolean" ? { leaseValid: event.leaseValid } : {}),
       ...(event.candidateCount === undefined ? {} : { candidateCount: boundedCount(event.candidateCount, 132) }),
+      ...(event.canonicalAction && SAFE_CANONICAL_ACTIONS.has(event.canonicalAction) ? { canonicalAction: event.canonicalAction } : {}),
+      ...(typeof event.canonicalProofPresent === "boolean" ? { canonicalProofPresent: event.canonicalProofPresent } : {}),
       ...(event.blockedReason && SAFE_PROGRESS_ERRORS.has(event.blockedReason) ? { blockedReason: event.blockedReason } : {}),
       ...(event.dispatchHttpStatus === undefined ? {} : { dispatchHttpStatus: boundedCount(event.dispatchHttpStatus, 599) }),
       ...(event.dispatchOutcome ? { dispatchOutcome: event.dispatchOutcome } : {}),

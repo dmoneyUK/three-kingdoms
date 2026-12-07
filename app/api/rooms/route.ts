@@ -56,7 +56,7 @@ import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
 import { emitBotDiagnostic, emitBotDecisionDiagnostic, emitTargetCardIssueDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext,
   type TargetCardIssueFacts,
   emitBotProgressIssueDiagnostic, type BotDecisionOption, type BotProgressIssueFacts, type BotSchedulerDiagnosticContext } from "../../../worker/bot-diagnostics";
-import type { BotActionOutcome, BotCommitKind } from "../../../worker/bot-outcome";
+import type { BotActionOutcome, BotCanonicalActionName, BotCommitKind } from "../../../worker/bot-outcome";
 import { appendSequencedLogRecord, decodePublicLog, publicEventSequencesFromLog, publicSequenceWatermarkFromLog, type DecodedPublicLog } from "../../../game/public-log-sequence";
 import { legacyLogMessages, roomLogTimeline } from "../../../game/room-log-decode";
 import { publicPresentationTimelineForTurn } from "../../../game/public-presentation-turn";
@@ -273,6 +273,11 @@ const NEGATION_SETTLEMENT_LEASE_MS = 30_000;
 const ROOM_IDLE_TIMEOUT_MS = 5 * 60_000;
 const MAX_BOT_SEATS_PER_ROOM = 3;
 const MAX_TEST_BOT_SEATS_PER_ROOM = 4;
+const BOT_DIAGNOSTIC_ACTIONS = new Set<BotCanonicalActionName>([
+  "choose_hero", "draw", "play_card", "serpent_spear_attack", "discard_cards", "end_turn",
+  "decline_response", "decline_trigger", "skip_rescue", "respond", "choose_harvest",
+  "choose_target_card", "choose_borrowed_sword_target", "trigger",
+]);
 const MAX_BOT_DEMO_ACTIVE_ROOMS = 8;
 const MAX_BOT_ADDS_PER_HOUR = 12;
 const botDemoEnabled = () => (env as typeof env & { BOT_DEMO_ENABLED?: string }).BOT_DEMO_ENABLED === "true";
@@ -10707,6 +10712,10 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       actionRevision: internalBot.actionRevision,
     } : null;
     const finishDecision = async (response: Response, selectedAction: string | null, cause: string, hintedOutcome?: BotActionOutcome) => {
+      if (botContext) {
+        botContext.canonicalAction = selectedAction && BOT_DIAGNOSTIC_ACTIONS.has(selectedAction as BotCanonicalActionName)
+          ? selectedAction as BotCanonicalActionName : undefined;
+      }
       let responseBody: { state?: unknown; code?: unknown; error?: unknown; stale?: unknown } | null = null;
       if (!compactBot) {
         try { responseBody = await response.clone().json() as typeof responseBody; } catch { /* legacy adapter remains body-safe */ }

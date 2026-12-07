@@ -49,6 +49,7 @@ const localBotQueueTickets = new Map<string, import("./bot-progress").BotProgres
 const localBotQueueHeldRooms = new Set<string>();
 const localBotQueueDeliveryBudgets = new Map<string, number>();
 const localHarvestChoiceDispatchFailureSeats = new Map<string, number>();
+const localHarvestCommittedAckDropSeats = new Map<string, number>();
 
 async function setupTestCapabilities(env: Env) {
   if (env.WTK_TEST_CAPABILITIES !== "1" || testCapabilityCleanup) return;
@@ -139,17 +140,21 @@ const worker = {
       try {
         let injectedDispatch: typeof runBotStepOutcome | undefined;
         const failureSeat = env.WTK_TEST_CAPABILITIES === "1" ? localHarvestChoiceDispatchFailureSeats.get(ticket.roomId) : undefined;
-        if (failureSeat !== undefined) {
+        const dropAckSeat = env.WTK_TEST_CAPABILITIES === "1" ? localHarvestCommittedAckDropSeats.get(ticket.roomId) : undefined;
+        if (failureSeat !== undefined || dropAckSeat !== undefined) {
           injectedDispatch = async (database, input) => {
-            // Inspect the canonical action at the dispatcher boundary and only
-            // fail the mandatory choice itself. Earlier Negation response work
-            // for the same Harvest participant must pass through normally.
+            // Inspect the canonical action at the dispatcher boundary. Earlier
+            // Negation response work for the same Harvest participant passes
+            // through normally; the second mode drops only a real successful
+            // canonical choice result to model a lost dispatch acknowledgement.
             const { botControllerSnapshot } = await import("../app/api/rooms/route");
             const snapshot = await botControllerSnapshot(ticket.roomCode, false, undefined, ticket.roomId);
             const pending = await database.prepare("SELECT json_extract(pending_json, '$.kind') AS kind FROM rooms WHERE id = ?")
               .bind(ticket.roomId).first<{ kind: string | null }>();
-            if (snapshot?.obligation.kind === "bot_action" && snapshot.actorSeat === failureSeat
-              && snapshot.harvestIssue?.actorSeat === failureSeat && pending?.kind === "harvest") {
+            const actorSeat = snapshot?.actorSeat;
+            const harvestChoice = snapshot?.obligation.kind === "bot_action" && snapshot.harvestIssue
+              && snapshot.harvestIssue.actorSeat === actorSeat && pending?.kind === "harvest";
+            if (failureSeat !== undefined && harvestChoice && actorSeat === failureSeat) {
               localHarvestChoiceDispatchFailureSeats.delete(ticket.roomId);
               return {
                 decisionId: input.decisionId ?? "missing",
@@ -160,7 +165,19 @@ const worker = {
                 retryable: true,
               };
             }
-            return runBotStepOutcome(database, input);
+            const outcome = await runBotStepOutcome(database, input);
+            if (dropAckSeat !== undefined && harvestChoice && actorSeat === dropAckSeat && outcome.kind === "committed") {
+              localHarvestCommittedAckDropSeats.delete(ticket.roomId);
+              return {
+                decisionId: input.decisionId ?? "missing",
+                actorId: input.botId,
+                actionRevision: input.actionRevision ?? "missing",
+                kind: "failed",
+                errorCode: "dispatch_error",
+                retryable: true,
+              };
+            }
+            return outcome;
           };
         }
         result = await executeBotProgressOne(env.DB, { roomId: ticket.roomId, roomCode: ticket.roomCode }, claim.runToken, recovery, {
@@ -204,6 +221,7 @@ const worker = {
       localBotQueueHeldRooms.clear();
       localBotQueueDeliveryBudgets.clear();
       localHarvestChoiceDispatchFailureSeats.clear();
+      localHarvestCommittedAckDropSeats.clear();
       return new Response("ok");
     }
     if (url.pathname === "/__test/bot-runtime-control" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "POST") {
@@ -241,6 +259,7 @@ const worker = {
       // injection for that exact one-human/three-Bot fixture shape; every
       // other runtime control remains restricted to all-Bot Test Mode.
       const mixedGameQueueFaultRoom = op === "fail-next-queue-send" || op === "fail-next-harvest-dispatch"
+        || op === "drop-next-harvest-commit-ack"
         ? await env.DB.prepare(`SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status = 'playing'
           AND r.test_room = 0
           AND (SELECT COUNT(*) FROM players p WHERE p.room_id = r.id AND p.seat BETWEEN 0 AND 3) = 4
@@ -265,6 +284,7 @@ const worker = {
         localBotQueueHeldRooms.add(identity.roomId);
         localBotQueueTickets.delete(identity.roomId);
         localHarvestChoiceDispatchFailureSeats.delete(identity.roomId);
+        localHarvestCommittedAckDropSeats.delete(identity.roomId);
         return Response.json({ held: true });
       }
       if (op === "captured-ticket") {
@@ -293,6 +313,15 @@ const worker = {
           return Response.json({ error: "A local mixed-game Harvest Bot seat is required." }, { status: 400 });
         }
         localHarvestChoiceDispatchFailureSeats.set(identity.roomId, body.actorSeat);
+        return Response.json({ armed: true, actorSeat: body.actorSeat });
+      }
+      if (op === "drop-next-harvest-commit-ack") {
+        if (!mixedGameQueueFaultRoom || body.effect !== "bumper_harvest"
+          || typeof body.actorSeat !== "number" || !Number.isSafeInteger(body.actorSeat)
+          || body.actorSeat < 1 || body.actorSeat > 3) {
+          return Response.json({ error: "A local mixed-game Harvest Bot seat is required." }, { status: 400 });
+        }
+        localHarvestCommittedAckDropSeats.set(identity.roomId, body.actorSeat);
         return Response.json({ armed: true, actorSeat: body.actorSeat });
       }
       const namespace = env.BOT_PROGRESS_DO;

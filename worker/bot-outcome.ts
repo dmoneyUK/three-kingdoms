@@ -25,6 +25,11 @@ export type BotActionOutcomeBase = {
   actionRevision: string;
 };
 
+/** Action names safe to include in bounded server-side issue diagnostics. */
+export type BotCanonicalActionName = "choose_hero" | "draw" | "play_card" | "serpent_spear_attack"
+  | "discard_cards" | "end_turn" | "decline_response" | "decline_trigger" | "skip_rescue"
+  | "respond" | "choose_harvest" | "choose_target_card" | "choose_borrowed_sword_target" | "trigger";
+
 export type BotActionOutcome = BotActionOutcomeBase & (
   | {
     kind: "committed";
