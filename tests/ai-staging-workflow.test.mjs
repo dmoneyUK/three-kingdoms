@@ -14,7 +14,8 @@ test("both development branches use the same Staging CI caller and immutable reu
   assert.match(caller, /pull_request:[\s\S]*branches: \[main\]/);
   assert.match(caller, /uses: dmoneyUK\/three-kingdoms\/\.github\/workflows\/staging-ci-reusable\.yml@703cf4c8432633865f28226733c033b229578fc0/);
   assert.equal((caller.match(/^\s+uses:/gm) ?? []).length, 1);
-  assert.doesNotMatch(caller, /^\s+(?:run|with|secrets):|CLOUDFLARE|WRANGLER|STAGING_URL|hosted|smoke|room|cleanup|migration/im);
+  assert.match(caller, /^\s+secrets:\s+inherit\s*$/m);
+  assert.doesNotMatch(caller, /^\s+(?:run|with):|CLOUDFLARE|WRANGLER|STAGING_URL|hosted|smoke|room|cleanup|migration/im);
 });
 
 test("the inherited Main workflow keeps its existing required checks and Production migration gate", () => {

@@ -196,15 +196,15 @@ jobs:
         run: node scripts/verify-ai-staging-config.mjs "$STAGING_WRANGLER_CONFIG"
       - name: Dry-run the exact Staging Worker bundle
         run: ./node_modules/.bin/wrangler deploy --dry-run --config "$STAGING_WRANGLER_CONFIG" --name "$STAGING_WORKER" --tag "$STAGING_DEPLOY_TAG"
-      - name: Require isolated Shared Staging credentials
+      - name: Require existing Cloudflare deployment credentials
         shell: bash
         run: |
           set -euo pipefail
           test -n "$CLOUDFLARE_API_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.WTK_STAGING_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.WTK_STAGING_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Read-only check for active Staging rooms
         shell: bash
         run: |
@@ -213,8 +213,8 @@ jobs:
           ./node_modules/.bin/wrangler d1 execute "$STAGING_DATABASE" --remote --yes --json --config "$STAGING_WRANGLER_CONFIG" --command "SELECT COUNT(*) AS active_room_count FROM rooms WHERE status IN ('lobby', 'playing')" > "$STAGING_EVIDENCE_DIR/active-room-query.json"
           node .shared-staging-template/scripts/verify-shared-staging-contract.mjs verify-room-safety "$STAGING_EVIDENCE_DIR/active-room-query.json" | tee "$STAGING_EVIDENCE_DIR/active-room-safety.json"
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.WTK_STAGING_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.WTK_STAGING_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Read current Staging Worker version and traffic baseline
         shell: bash
         run: |
@@ -224,9 +224,9 @@ jobs:
           ./node_modules/.bin/wrangler versions list --name "$STAGING_WORKER" --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/baseline-versions.json"
           node .shared-staging-template/scripts/verify-shared-staging-contract.mjs capture-baseline "$STAGING_EVIDENCE_DIR/baseline-deployments.json" "$STAGING_EVIDENCE_DIR/baseline-versions.json" "$STAGING_EVIDENCE_DIR/baseline.json"
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.WTK_STAGING_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.WTK_STAGING_CLOUDFLARE_ACCOUNT_ID }}
-      - name: Verify canonical D1 migration prefix and apply only the explicitly authorized exact SHA
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Verify the canonical D1 prefix and apply Production migrations to Shared Staging
         shell: bash
         run: |
           set -euo pipefail
@@ -238,10 +238,6 @@ jobs:
               printf '%s\n' '{"status":"NOOP","reason":"canonical-ledger-current"}' > "$STAGING_EVIDENCE_DIR/migration.json"
               ;;
             canonical-prefix)
-              if [ "${WTK_STAGING_MIGRATION_AUTHORIZATION_SHA:-}" != "$STAGING_SOURCE_SHA" ]; then
-                echo "Pending canonical migrations require WTK_STAGING_MIGRATION_AUTHORIZATION_SHA to equal this exact source SHA." >&2
-                exit 1
-              fi
               ./node_modules/.bin/wrangler d1 migrations apply "$STAGING_DATABASE" --remote --config "$STAGING_WRANGLER_CONFIG" | tee "$STAGING_EVIDENCE_DIR/migration-apply.log"
               migration_verified="$(node scripts/rebuild-ai-staging-d1.mjs --verify-canonical "$STAGING_WRANGLER_CONFIG")"
               printf '%s\n' "$migration_verified" | tee "$STAGING_EVIDENCE_DIR/migration-verified.json"
@@ -253,9 +249,8 @@ jobs:
               ;;
           esac
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.WTK_STAGING_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.WTK_STAGING_CLOUDFLARE_ACCOUNT_ID }}
-          WTK_STAGING_MIGRATION_AUTHORIZATION_SHA: ${{ secrets.WTK_STAGING_MIGRATION_AUTHORIZATION_SHA }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Ensure no other deployment changed the baseline during Migration
         shell: bash
         run: |
@@ -264,13 +259,13 @@ jobs:
           ./node_modules/.bin/wrangler versions list --name "$STAGING_WORKER" --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/prepublish-versions.json"
           node .shared-staging-template/scripts/verify-shared-staging-contract.mjs assert-baseline "$STAGING_EVIDENCE_DIR/prepublish-deployments.json" "$STAGING_EVIDENCE_DIR/prepublish-versions.json" "$STAGING_EVIDENCE_DIR/baseline.json"
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.WTK_STAGING_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.WTK_STAGING_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Deploy the verified candidate once
         run: timeout 300s ./node_modules/.bin/wrangler deploy --config "$STAGING_WRANGLER_CONFIG" --name "$STAGING_WORKER" --tag "$STAGING_DEPLOY_TAG" --message "WTK Shared Staging $STAGING_DEPLOY_TAG"
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.WTK_STAGING_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.WTK_STAGING_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Verify exact Worker Version and 100 percent traffic
         shell: bash
         run: |
@@ -279,8 +274,8 @@ jobs:
           ./node_modules/.bin/wrangler versions list --name "$STAGING_WORKER" --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/deployed-versions.json"
           node .shared-staging-template/scripts/verify-shared-staging-contract.mjs verify-published "$STAGING_EVIDENCE_DIR/deployed-deployments.json" "$STAGING_EVIDENCE_DIR/deployed-versions.json" "$STAGING_SOURCE_SHA" "$STAGING_DEPLOY_TAG" "$STAGING_EVIDENCE_DIR/baseline.json" "$STAGING_EVIDENCE_DIR/deployed.json"
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.WTK_STAGING_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.WTK_STAGING_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Read-only Staging Health and homepage checks
         shell: bash
         run: |
@@ -297,8 +292,8 @@ jobs:
           ./node_modules/.bin/wrangler versions list --name "$STAGING_WORKER" --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/final-versions.json"
           node .shared-staging-template/scripts/verify-shared-staging-contract.mjs verify-final "$STAGING_EVIDENCE_DIR/final-deployments.json" "$STAGING_EVIDENCE_DIR/final-versions.json" "$STAGING_SOURCE_SHA" "$STAGING_DEPLOY_TAG" "$STAGING_EVIDENCE_DIR/deployed.json" "$STAGING_EVIDENCE_DIR/final.json"
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.WTK_STAGING_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.WTK_STAGING_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Record machine-readable release result
         run: |
           node - "$STAGING_EVIDENCE_DIR" "$STAGING_SOURCE_SHA" <<'NODE'

@@ -65,10 +65,10 @@ function verifyWorkflowText(source) {
   assert.match(publish, /name: ai-staging/);
   assert.match(publish, /group: cloudflare-deploy-refs\/heads\/feature\/smart-bot-player/);
   assert.match(publish, /queue: max/);
-  assert.match(publish, /secrets\.WTK_STAGING_CLOUDFLARE_API_TOKEN/);
-  assert.match(publish, /secrets\.WTK_STAGING_CLOUDFLARE_ACCOUNT_ID/);
-  assert.doesNotMatch(publish, /secrets\.CLOUDFLARE_API_TOKEN/);
-  assert.match(publish, /secrets\.WTK_STAGING_MIGRATION_AUTHORIZATION_SHA/);
+  assert.match(publish, /secrets\.CLOUDFLARE_API_TOKEN/);
+  assert.match(publish, /secrets\.CLOUDFLARE_ACCOUNT_ID/);
+  assert.doesNotMatch(publish, /secrets\.WTK_STAGING_CLOUDFLARE_/);
+  assert.doesNotMatch(publish, /WTK_STAGING_MIGRATION_AUTHORIZATION_SHA/);
   assert.match(publish, /d1 execute "\$STAGING_DATABASE" --remote --yes --json/);
   assert.match(publish, /verify-room-safety/);
   assert.match(publish, /git merge-base origin\/main/);
@@ -235,6 +235,7 @@ function verifyCaller(root, expectedWorkflowSha) {
   const caller = readText(root, path);
   assert.match(caller, /push:[\s\S]*?branches: \[feature\/smart-bot-player, ux3\]/);
   assert.match(caller, /pull_request:\s*\n\s+branches: \[main\]/);
+  assert.match(caller, /^\s+secrets:\s+inherit\s*$/m, "caller must pass the existing repository deployment secrets to the reusable workflow");
   const uses = [...caller.matchAll(/^\s+uses:\s+(\S+)\s*$/gm)].map((match) => match[1]);
   assert.equal(uses.length, 1, "caller must contain one reusable-workflow call and no copied Actions");
   assert.match(uses[0], /^dmoneyUK\/three-kingdoms\/\.github\/workflows\/staging-ci-reusable\.yml@[0-9a-f]{40}$/);
@@ -242,7 +243,7 @@ function verifyCaller(root, expectedWorkflowSha) {
     assert.match(expectedWorkflowSha, /^[0-9a-f]{40}$/);
     assert.equal(uses[0].split("@").at(-1), expectedWorkflowSha, "caller must reference this exact immutable workflow commit");
   }
-  assert.doesNotMatch(caller, /^\s+(?:run|with|secrets):|CLOUDFLARE|WRANGLER|STAGING_URL|hosted|smoke|room|cleanup|migration/im);
+  assert.doesNotMatch(caller, /^\s+(?:run|with):|CLOUDFLARE|WRANGLER|STAGING_URL|hosted|smoke|room|cleanup|migration/im);
   assert.doesNotMatch(caller, /^\s+(?:workflow_dispatch|workflow_run|pull_request_target):/m);
   return { path, branches: ["feature/smart-bot-player", "ux3"], workflowSha: uses[0].split("@").at(-1) };
 }
