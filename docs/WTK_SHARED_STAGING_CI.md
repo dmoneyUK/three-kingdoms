@@ -1,9 +1,9 @@
 # WTK Shared Staging CI — 统一开发分支验证及部署契约
 
-**版本：STG-CI-01 R2 / 2026-12-07**  
+**版本：STG-CI-01 R3 / 2026-12-07 18:35 UTC**  
 **Owner 决定：** AI Bot 与 UX3 的 Staging CI 必须一致；禁止自动执行真实线上游戏测试（Hosted Game Smoke）及其配套房间清理；保留本地 Browser Smoke；不得影响 Main CI/CD。Owner 18:09–18:10 澄清截图中红色两步才是移除对象，R2 替代 R1 的错误理解。  
 **权威范围：** 仅覆盖 feature/smart-bot-player、ux3 的 Staging 验证/部署；与 [GPP-04](GAME_PRODUCT_PLANNER_GUIDE.md)、[R6](../INTEGRATION_PLAN.md) 配合使用。仅替代开发分支自动 Hosted Game Smoke/cleanup 的旧要求；原本地 Browser、Fast、API、Runtime 测试不变，Main PR/push 全部不变。保留 R6 持续交付、Manager 审核、权限、额度和 accepted-scope PR。  
-**状态：** Owner 已决定目标；本文件定义统一契约和有界实施建议，尚未实际改变 Workflow、凭证或部署。由 GPP 统一释放一个跨域 CI 实施任务，两个 Manager 在安全任务边界切换。不得自行重开旧任务。
+**状态：RELEASED — 立即实施。** Owner 18:35 指定 Integration Agent 一人负责两个开发分支的全部 CI 改造、实际推送和 Actions 验证，取消 R2 的 A/B 分段交接及等待 Manager 实施的要求。§5 是当前可执行任务，覆盖其他文件的旧 CI 授权和等待条件；不是仅供评估的设计稿。Main CI/CD 保持不变。
 
 ## 1. 当前差异（仓库事实）
 
@@ -37,28 +37,42 @@
 - 由独立 Integration Agent 与 AI/UX Managers 协调实现，放在现有一个开发分支的独立授权提交（建议 ux3 中 .github/workflows/shared-staging-reusable.yml，引用完整不可变 commit SHA；也可由 GPP 审核选择 AI 分支作为宿主）。无需增加长期分支，不依赖移动 main/ux3/AI HEAD。两个 caller 使用完全相同的 owner/repo/.github/workflows/shared-staging-reusable.yml@40位SHA。该 ref 上共同实现受 GPP 审核；修改需新版本、共同切换。调用时 checkout caller 的准确 source SHA，不是模板宿主的源码。验证 caller/ref/event/SHA，不接受自由输入覆盖 Worker、D1、Queue、路径、命令或环境。公共的可执行 guard/脚本也必须来自同一审核版本或验证 blob 等价，不能 YAML 一致而执行各自漂移的 guard。游戏源码、测试与 migration 从 caller candidate checkout。不可直接信任任意未验收代码作为有凭证 guard；资源验证和部署 orchestration 来自审核过的固定实现，凭证仅有界部署步骤可用。
 - AI 分支现有 deploy.yml 同时承载 Main 路径。切换时仅在 AI 自己分支停用旧 AI push/目标为 AI 的 PR 触发及旧 Staging deploy 路径；保留 Main PR 的既有 job、名称、命令、依赖。新 caller 只针对本分支；UX3 以新 caller 替代原 ux3-ci.yml 独立实现。杜绝同一 push 两套 CI/两次部署。若测试断言绑定旧 workflow 路径，调整分支专用 wiring 测试使其检验新同等/更强的真实安全合同，不改共同游戏/API测试和 Main 专用 guard。需要 Main 共享测试变更才能通过时停止，提交独立影响分析，不擅自改 Main。
 - Main 仍使用当前原 deploy.yml，生产流程、现有 required checks、PR/push Browser、依赖、Production migration/build/deploy/health、资源、权限均不变。Main 不运行新 Staging caller；不因本任务推送 material 文件到 main，不改变 Main 的 branch protection、repository secrets、Production token/Worker/DB/DO/Queue。Main PR 仍使用原完整 Main workflow；尤其不能因 PR head 的 AI trigger 修改而减少 Main 验证。采用现行 accepted-scope PR-only head（从最新 main 准备已接受功能及完整共同测试/依赖），剔除 staging caller、模板、分支 CI overlay、专用 guard 差异；合并前验证 PR head 上原 Main deploy.yml blob 与当时 main 完全一致，且无新增/删除 Main workflow 或影响其测试入口的变更。若整个开发 HEAD 含这些差异则不得直接 whole-head merge。每次同步 main 保留分支的 Staging overlay，检查未复活旧 AI/UX3 deploy trigger。禁止改变 GitHub Actions 主分支保护来解决 Staging 问题。
-- 在两个 Manager 安全边界协调共同切换；先验证模板调用/本地事件矩阵，确认旧 workflow 不会同时部署；切换不得引起非预期 Cloudflare 写入。保留现有 staging-only 权限，如无法证明与 Production 凭证隔离则暂停远程 deploy，报告 GPP/Owner；不能为建立新 Staging token 修改 Main 现有授权。无权限绕过、无远程变更测试、无新付费资源。文档提交不自动启动 Agent。
+- Integration Agent 直接负责共同切换；先验证模板调用/本地事件矩阵，确认旧 workflow 不会同时部署。通知两个 Manager 不再编辑 CI；无需等待 Manager 另行设计、批准或实现。切换不得引起非预期 Cloudflare 写入。保留现有 staging-only 权限，如无法证明与 Production 凭证隔离则暂停远程 deploy，报告 GPP/Owner；不能为建立新 Staging token 修改 Main 现有授权。无权限绕过、无远程变更测试、无新付费资源。文档提交不自动启动 Agent。
 
 ## 4. 同一 Staging 部署事务
 
 1. Gate：验证 caller 为授权 feature/smart-bot-player 或 ux3，确切 SHA 的四个 job 成功，最新 main material ancestry、当前分支 material、授权候选未过期。PR/fork/review/任意 ref/main 不进入部署。只允许当前任务授权的候选。文档-only 不触发 material CI。两分支固定同一环境锁，过渡期间兼容现有锁；等待人工保留窗口结束，不能取消正在 mutation 或旧版 smoke/cleanup 的 run。
 2. Build：CLOUDFLARE_ENV=ai-staging，dist/server/wrangler.json。固定 Worker three-kingdoms-ai-staging、URL https://three-kingdoms-ai-staging.dai-jinge.workers.dev、DB three-kingdoms-ai-staging-db / 62616495-59ea-4a9c-b669-2d3267a83cab、DB binding、BOT_PROGRESS_DO/BotProgressAlarm（aip-bot-progress-v1）、BOT_CONTINUATIONS、three-kingdoms-ai-staging-bot-progress 与其 DLQ，drizzle/production。校验生成配置实际路径、无额外 binding/route/cron、无 Production ID 3151997a-f69e-4a45-ab51-9e4fd062aeb3、无 external DO/共享资源、无 sentinel；维持当前已批准 flags（live AI false、正常 Bot true、其他测试/诊断按最新批准值），不由 CI 自选。采用两个现有 guard 的强约束并集，统一维护一份配置合同。dry-run。
-3. Baseline：锁内读回当前实际 Worker version/tag/100% traffic、migration ledger，记录机器可读本次 run receipt；部署前重新核对实际 version 与 receipt、candidate SHA/main material。人工保留窗口优先，遇未处置的历史 smoke 房间/资源安全风险先阻塞并告知 Manager；既往 smoke 功能失败不能自动归类为当前部署失败，也不能自动宣称已修复；不得自动覆盖，不用硬编码 Handover 标记作为持续运行授权。未知真实状态不判成功。
+3. Baseline：锁内读回当前实际 Worker version/tag/100% traffic、migration ledger，记录机器可读本次 run receipt；部署前重新核对实际 version 与 receipt、candidate SHA/main material。人工保留窗口优先，若只存在历史 smoke 失败/closure 未验证记录，不阻塞代码改造、push 或本地/Actions CI；在实际 publish 前读回可用的安全状态，若有明确正在使用的预约或真实活动房间/资源风险，仅阻塞该次 publish 并报告证据。既往 smoke 功能失败不能自动归类为当前部署失败，也不能自动宣称已修复；不得盲目覆盖，不用硬编码 Handover 标记作为持续运行授权。未知真实状态不判成功。
 4. Migration：两个分支采用完全相同的 canonical ledger policy。先 read-only verify-canonical-prefix。完全相等则 NOOP；只有已审查、当前任务明确包含的 append-only canonical migration 且确认现有两个分支兼容、获现有明确 Staging migration 权限时，在锁内对唯一 staging D1 apply 一次并复核 exact ledger；否则 pending/不兼容/未知 prefix 统一 BLOCKED，GPP 协调授权，绝不自动 reset/rebuild/删除表/修改已执行文件或触及 Production。保留原脚本纯验证入口，禁止用重建入口替代。普通无 migration 的任务不得产生远程 schema 写入。
 5. Publish：exact candidate、同一构建来源及 config，统一 tag 格式（branch/run/attempt/SHA）、部署一次。校验 Wrangler deployment/version/100% traffic、HTTP health/root 与可用的 build marker，分别记录 CI/部署/功能状态。不得以 HTTP 200 代替版本证明。
 6. Post-deploy：仅执行无游戏写入的 HTTP GET /api/health、首页、build marker、Wrangler deployment/version/100% traffic 读回；最终版本必须与本次部署一致。上传脱敏 JSON 和必要日志，不含私有状态或凭证。不运行 Hosted Game Smoke、测试房间初始化/创建/关闭/清理、对应验收 gate。取消本次 CI 对 hosted game 的强制依赖，不将其降级为 continue-on-error 或后台运行。旧流程的证据与脚本保留，历史遗留安全处置另行授权。
 7. 输出独立结果：VALIDATION、CONFIG、MIGRATION（NOOP/APPLIED/BLOCKED）、DEPLOY、HEALTH、FINAL_VERSION；记录 source SHA、Main baseline、template SHA、Actions run/job、version ID、迁移摘要及首次失败点。明确 HOSTED_GAME_TEST=NOT_RUN_BY_POLICY（不是 PASS），不再要求 CLEANUP 本次证据。部署/健康成功不等于真实游戏功能已线上验证；不改旧失败结果，不自动做性能修复、游戏规则修改或回滚。
 
-## 5. 实施分工和验收（待 GPP 释放）
+## 5. 当前唯一执行任务 — STG-CI-01 R3 / RELEASED
 
-**STG-CI-01A — Integration Agent：** 从精确当前 main/AI/UX3 读源码和现有 tests，提交公共 reusable workflow、共用 guard 与离线矩阵测试的有界方案；用独立 worktree/授权宿主 ref，禁止写 main material，禁止 Cloudflare 实际部署作为模板开发验证。列出 exact allowlist、caller/source/template mapping、旧路径关闭和迁移权限差异。先离线和 CI-only 验证，远程 push/切换由 GPP 与 Managers 协调。每步保持原 Main CI。不可自行修改 game/runtime/UX、公共 Main runner、migration SQL、资源或依赖。
+**Executor：Integration Agent；Reviewer：GPP。立即执行并交付两个真实远程分支，不再拆 A/B/C 等待或让其他 Agent 执行。** 允许在 feature/smart-bot-player、ux3 上提交并 push 本任务 CI 专用修改，执行正常 GitHub Actions 并在既有授权、现有资源及安全 guard 下正常 Shared Staging 部署/只读健康检查。无需再申请 push gate、第二分支授权或中间设计审批。不得改 main、Production 或游戏代码。两个领域 Manager 后续维护自己的工作说明，不承担此次 CI 改造，也不是完成本任务的前置条件。
 
-**STG-CI-01B — 两个 Managers：** 在 D99/VISUAL-01 现有任务安全边界记录真实状态；由各自 Agent 只修改本分支 caller/旧 Staging wiring 与 branch-specific workflow tests。Manager 自行重定义自己的 Design/Agent Workflow/Guide，引用本契约和固定 template SHA；Agent Handover 归自己维护，保留未闭环问题、原修复额度和真实证据，不因 CI 政策更改清零。切换前双向确认无竞争部署。GPP 审核一份公共实现；不让两 Agent 独立重写同样脚本。
+### 5.1 最新起点（刷新而非强制回退）
 
-**STG-CI-01C — GPP 独立验收：** 
-- 矩阵覆盖 AI/UX3 push、PR、Main push/PR、fork/review、docs-only、过期 SHA、错误目标、无审批 migration、历史遗留房间安全处置边界、竞争部署。证明 Staging 只运行同一 template、保留本地 Browser、任何路径均不创建/运行/清理真实线上测试游戏；Main PR/push 原 job/命令/依赖/触发器保持原样；模板本身不自触发；无双 deploy。检查本地 API/Browser runner 不指向远程 Cloudflare URL，不间接执行 hosted game。
-- exact source 的两个分支实际 CI 验证成功；先无远程写的 check-only 验证模板与调用，再在现有授权/预约下按顺序分别交付实际 Staging candidate（不得仅为了验证模板重复创建房间或覆盖未经清理的失败版本）。同一模板 SHA、同一 jobs/guards、同一 migration/health/version policy；允许领域代码和测试数量不同。确认两分支无 hosted game/cleanup 步骤、无间接真实游戏调用；历史失败独立记录，不因切换新 CI 伪造功能 PASS。
-- 对 main 当前工作流路径和 blob 做只读前后比对；确认无 Main material push、无 Main release rerun、无 Production 操作。后续 accepted-scope PR 做相同防护。Main 的 Browser 继续由原 CI 执行。
-- 任何真实 Cloudflare 权限/资源、生产变更、性能/完整对局工作均不属于本任务。权限不足、未闭合房间、不可避免 Main CI 变更、需要额外文件/新依赖时暂停并提交具体 blocker。
+- main 5ab7d278fe31dc9b602667753f4742543044f224（R2 文档）；AI 31857aef8fcd1636e71ae38eae2cde3554274c83；UX3 58f4527681e8ec262227b8e6f296026c089a4b7c。
+- AI D99 因旧 CI 仍执行禁止的 hosted smoke/cleanup，明确暂停 material push；其五个本地未提交文件必须保留，禁止访问/覆盖/暂存/提交到本次 CI 任务。UX3 正在推进 VISUAL-01，保留其全部源码与未提交工作。使用独立 worktree，基于各自最新远程 tip；不 reset/force push，不把两分支功能代码相互合并。
+- Main deploy.yml 当前 blob 1ebf769c9c46e757d9120c681a89298ef9112ec8，package.json b4984c0589ec2da795fd7e4f24a39bb3778463ba。记录开始/结束实际 blob；本任务不得改变。主分支可能正常接受其他任务，不能将他人合法发布归为本任务变更。
 
-**完成定义：** 两分支 Staging 共用唯一审核过的 immutable workflow/guards，保留相同本地 Browser Smoke，实际不执行任何线上真实游戏及配套清理，部署和只读健康验证合同一致，Main 原 CI/CD 不变。Manager 更新自身工作流程并以相同状态字段报告。当前文件仅定义标准，未声称新流水线已经上线。
+### 5.2 具体执行步骤（连续完成）
+
+1. **先解决可执行路径，不做新架构研究。** 读取实际两分支 YAML、相关 workflow assertion、公共 runner。以已有 AI deploy.yml 和 UX3 更严格的 staging config/部署 guard 为基础，提取一个 reusable workflow（workflow_call）和必要公共 CI helper。仅复用现有脚本/检查、统一 full-rule lint、Build/Fast/API/本地 Browser、config/ledger/version/health、现有环境锁。不要增加新发布平台、新资源、依赖、环境或长期分支。优先采用现有一分支中无自动触发的模板 + 固定完整 SHA，或短期 CI-only ref 存放模板；选择后直接实施，不要求 GPP 预审。确保发布模板的首次提交不会触发旧 Hosted Smoke：可先在无部署触发的短期 ref 发布模板，再安全切换两分支。模板需被两分支以同一 immutable SHA 调用。无远程调用的本地检查先完成。
+2. **实际修改 AI 分支。** 停用旧 deploy.yml 的 AI push/AI-target PR 自动 Staging 入口及旧 deploy-staging 执行路径，保留 Main PR 路径原行为；新增薄 caller，调用共同模板。移除自动 Hosted Game Smoke、初始化、房间 cleanup、closure gate 与仅为其服务的 artifact 步骤；不得 continue-on-error 或转后台。保持原 Main workflow 内容不被 promotion 带入（§3 PR-only guard）。同步必要 branch-only wiring tests；不得动 D99 功能代码或其五个本地修复。commit 并正常 push。
+3. **实际修改 UX3 分支。** 将 .github/workflows/ux3-ci.yml 改为同一模板 caller，禁用重复的内联 CI/部署。移除相同 hosted/cleanup 步骤、Handover baseline marker 强制依赖。保留已有 UX3 gameplay、局部测试及真实设备验收。同步必要 branch-only wiring tests；commit 并正常 push。两 caller 除合法触发分支标识外使用相同模板、inputs、jobs、guard、migration、lock 和 deploy/health policy。
+4. **验证真实 Actions。** 分别观察准确 AI 和 UX3 CI commit 的实际 runs/jobs 至终态。两个分支都执行相同 Lint/Fast、API/Runtime、local Browser、Staging config；没有 Chromium 指向线上游戏、没有真实 hosted 游戏、没有清理步骤；Main/Production job 不执行。正常在同一锁内串行部署到现有 Shared Staging，GET health/root，验证准确版本，不创建游戏房间。为避免竞争按顺序切换/执行；不要取消已进入云写入的旧 run。若实际 publish 存在明确安全/权限阻塞，不得绕过；仍须完成两分支 workflow 修改、push 和所有无云写入 CI 验证，记录精确失败日志及剩余最小操作。历史 smoke failure 或仅缺 closure 证据不是整个 CI 任务停工理由；不能因此要求用户重新批准 CI 改造。禁止为验证而修理/执行历史线上游戏或清理。允许既有权限下的只读安全检查，不新建任何房间。
+5. **修复并交付。** CI wiring、共用 guard、workflow assertion 等本任务内失败直接修复并重跑，允许每分支初始提交 + 最多4次有证据修复；不等中间审批、不改 gameplay/test expectation 来过关。普通源码/test 失败保留日志交领域 Manager，不阻塞另一分支的 CI 统一；不能伪造 PASS。发现公共测试对旧 YAML 有硬编码时，优先在开发分支限定的 CI 测试/fixture 适配同等安全断言，禁止改 Main 的 runner、已接受功能断言、npm scripts。若必须改 Main、权限或实际资源才能解决，只停止该受影响操作，其余可交付部分继续。
+6. **证明两分支一致和 Main 未变。** 从远程读取实际 caller/共同 template SHA、有效 trigger、job commands/needs、config/guard blob、固定锁、迁移策略；执行事件矩阵（AI/UX3 push/PR、Main push/PR、fork/review、docs-only、过期 SHA、错误目标、未授权 migration）。检查没有旧路径重复 CI/部署、没有生产资源引用作为部署目标、没有远程游戏测试间接调用。记录 Main deploy.yml/package.json 前后 blob 及无本任务 Main material push/Production 操作。以后 accepted-scope PR 必须剔除 branch-only CI 差异。
+7. **结果交接，解除领域阻塞。** 把两个远程 commits、模板 SHA、Actions run 链接、每个 job 的真实结果、Staging version/health（或明确 blocked 原因）、Main 不变证据写入独立 INTEGRATION_HANDOVER.md（不覆盖领域 Handover；若写 main 的历史记录须保留历史结果且仅 Markdown，或使用独立任务交付文档）。通知 AI、UX3 Manager 新 CI 已可用的准确状态：新 material push 不再触发 hosted/cleanup；继续各自原授权任务和原修复额度，不再等待另一次 CI 设计任务。若领域源码未通过，不宣称其功能验收。GPP 在两个分支实际交付后独立审核，不是实现或 push 的前置门槛。
+
+### 5.3 修改范围
+
+允许两个开发分支 .github/workflows 下 Staging 相关 YAML、为共享 CI 专用的 .github 下 helper/test 或必要 scripts 中 CI-only guard、对应 branch-only workflow assertions、独立 Integration Handover/交付说明。模板和 helper 必须同版本审核/引用，执行实际 caller 源码测试；只给已核实安全步骤现有 Staging 权限。禁止修改 Main CI/CD、游戏/API/Runtime/UX 源码、公共 gameplay test、依赖、schema/migration SQL、Cloudflare 资源/凭证、其他 Agent 的未提交文件和 Handover。不得进行真实性能、全局重构、完整对局或线上 hosted 游戏。任何超出范围的问题记录为后续项，不作为本任务停止理由；真正外部权限/安全阻塞只暂停受影响操作。禁止使用旧任务报告作为替代交付。
+
+### 5.4 完成定义
+
+两个远程开发分支已经使用同一公共 Workflow（同一 immutable ref）和同等 CI/CD jobs/guards；全部旧 Hosted Game Smoke / room cleanup / closure gate 自动调用已移除；本地 Browser 保留；两分支实际 CI 结果可查，安全允许时完成正常 Staging 发布及只读 health/version；Main CI/CD 完全不变。仅写方案、仅本地实现、仅修改一个分支、只报告问题、等待两个 Manager 自己修改，均不算完成。若真实外部阻塞使部分验收无法完成，精确区分已推送实现与未通过的具体验收，不能宣称完整 PASS。当前任务已释放，立即开始，无需等待下一条指令。
