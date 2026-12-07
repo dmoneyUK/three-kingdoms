@@ -17,7 +17,7 @@ const smokeScript = await readFile(new URL("../scripts/run-ai-staging-hosted-smo
 test("the development branch delegates the same CI and Staging policy to one immutable reusable workflow", () => {
   assert.match(caller, new RegExp(`push:[\\s\\S]*branches: \\[${branch}\\]`));
   assert.match(caller, /pull_request:[\s\S]*branches: \[main\]/);
-  assert.match(caller, /uses: dmoneyUK\/three-kingdoms\/\.github\/workflows\/shared-staging-reusable\.yml@5bb65e79da875ee24129fefc240cd0e7b762a107/);
+  assert.match(caller, /uses: dmoneyUK\/three-kingdoms\/\.github\/workflows\/shared-staging-reusable\.yml@8f759fc3b0b684c2c55759840bc41f3d9750207a/);
   assert.equal((caller.match(/^\s+uses:/gm) ?? []).length, 1);
   assert.doesNotMatch(caller, /^\s+(?:run|with|secrets):|CLOUDFLARE|WRANGLER|STAGING_URL|hosted|smoke|room|cleanup|migration/im);
 });
