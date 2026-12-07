@@ -10,7 +10,8 @@ test("both development branches use the same Staging CI caller", () => {
   assert.match(workflow, /^name: Staging CI$/m);
   assert.match(workflow, /push:[\s\S]*branches: \[feature\/smart-bot-player, ux3\]/);
   assert.match(workflow, /pull_request:[\s\S]*branches: \[main\]/);
-  assert.match(workflow, /uses: dmoneyUK\/three-kingdoms\/\.github\/workflows\/staging-ci-reusable\.yml@703cf4c8432633865f28226733c033b229578fc0/);
+  assert.match(workflow, /uses: dmoneyUK\/three-kingdoms\/\.github\/workflows\/staging-ci-reusable\.yml@d881bddd3d4f0ee10babc055ffa8b43a20630fcc/);
+  assert.match(workflow, /^\s+secrets:\s+inherit\s*$/m);
   assert.equal((workflow.match(/^\s+uses:/gm) ?? []).length, 1);
-  assert.doesNotMatch(workflow, /^\s+(?:run|with|secrets):|CLOUDFLARE|WRANGLER|STAGING_URL|hosted|smoke|room|cleanup|migration|baseline/im);
+  assert.doesNotMatch(workflow, /^\s+(?:run|with):|CLOUDFLARE|WRANGLER|STAGING_URL|hosted|smoke|room|cleanup|migration|baseline/im);
 });
