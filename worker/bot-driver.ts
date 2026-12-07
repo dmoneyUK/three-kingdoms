@@ -12,7 +12,8 @@ import {
   type BotActionOutcomeBase,
 } from "./bot-outcome";
 import { createBotRuntimeCounters, type BotRuntimeCounters } from "./bot-runtime-counters";
-import { botMutationGuardedDatabase, createBotD1AccessStats, withBotD1AccessStats } from "./bot-mutation-guard";
+import { BotMutationPrepareError, botMutationGuardedDatabase, createBotD1AccessStats,
+  withBotD1AccessStats, withBotMutationGuard } from "./bot-mutation-guard";
 import {
   createBotContinuationEvent,
   persistAndPublishBotContinuation,
@@ -29,6 +30,8 @@ import {
   type BotProgressErrorCode,
   type BotProgressStage,
   type BotRoomIdentity,
+  type BotProgressTicket,
+  type BotSuccessorObservation,
   type BotActionIssueProbe,
   type BotHarvestIssueProbe,
   type BotTargetCardIssueProbe,
@@ -774,6 +777,38 @@ export async function runBotScheduler(
 type RuntimeWork = BotWorkRow;
 type RuntimeSnapshot = Awaited<ReturnType<Awaited<ReturnType<typeof loadRoomRouteHandlers>>["botControllerSnapshot"]>>;
 
+type GuardedWorkInsert = { decisionId: string; availableAt: number; changes: number };
+
+/** The only path that may create Work for a canonical Bot obligation. */
+async function insertGuardedBotWork(
+  db: Pick<D1Database, "prepare">,
+  identity: BotRoomIdentity,
+  snapshot: Exclude<RuntimeSnapshot, null>,
+  roomLeaseToken: string,
+  insertedAt: number,
+  random: () => number,
+  fastTestPacing: boolean,
+): Promise<GuardedWorkInsert | null> {
+  const obligation = snapshot.obligation;
+  if (snapshot.roomId !== identity.roomId || snapshot.status !== "playing" && snapshot.status !== "heroes"
+    || obligation.kind !== "bot_action" || !snapshot.actionRevision
+    || snapshot.actionRevision !== obligation.actionRevision || snapshot.actorSeat === null
+    || !snapshot.eligibleBotIds.includes(obligation.actorId)) return null;
+  const decisionId = crypto.randomUUID();
+  const availableAt = insertedAt + (fastTestPacing ? 0 : sampleBotDelayMs(obligation.pacingKind, random));
+  const result = await db.prepare(`INSERT OR IGNORE INTO bot_work
+    (decision_id, room_id, bot_id, action_revision, status, attempts, available_at, budget_reserved, created_at, updated_at)
+    SELECT ?, ?, ?, ?, 'pending', 0, ?, 0, ?, ?
+    WHERE EXISTS (SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status IN ('heroes','playing'))
+      AND EXISTS (SELECT 1 FROM players p WHERE p.room_id = ? AND p.id = ? AND p.seat = ?
+        AND p.controller_type = 'bot' AND p.is_test_player = 0)
+      AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = ? AND s.lease_token = ? AND s.lease_until > ?)`)
+    .bind(decisionId, identity.roomId, obligation.actorId, obligation.actionRevision, availableAt, insertedAt, insertedAt,
+      identity.roomId, identity.roomCode, identity.roomId, obligation.actorId, snapshot.actorSeat,
+      identity.roomId, roomLeaseToken, insertedAt).run();
+  return { decisionId, availableAt, changes: result.meta.changes ?? 0 };
+}
+
 function targetCardIssueFacts(identity: BotRoomIdentity, snapshot: RuntimeSnapshot) {
   const issueProbe = snapshot?.targetCardIssue as BotTargetCardIssueProbe | undefined;
   return snapshot?.actionRevision && issueProbe
@@ -811,6 +846,69 @@ function botActionIssueKey(identity: BotRoomIdentity, snapshot: RuntimeSnapshot,
 }
 
 const RUN_LEASE_MS = 60_000;
+
+function withSuccessorObservation(result: BotProgressCompletion, observation?: BotSuccessorObservation,
+  completedDecisionId?: string): BotProgressCompletion {
+  const proof = completedDecisionId ?? result.completedDecisionId;
+  const withProof = { ...result, ...(proof ? { completedDecisionId: proof } : {}) };
+  if (!observation) return withProof;
+  if (result.kind === "retryable_error") return { ...withProof, successorObservation: observation };
+  if (result.kind === "deferred" || result.kind === "idle") return { ...withProof, successorObservation: observation,
+    successorFence: observation.successorFence, successorObligation: observation.obligation };
+  if (result.kind === "failed" && result.stage === "reconcile") return { ...withProof, successorObservation: observation,
+    successorFence: observation.successorFence, successorObligation: observation.obligation };
+  if (result.kind === "committed_or_stale") return { ...withProof, successorObservation: observation,
+    successorFence: observation.successorFence, successorObligation: observation.obligation };
+  return withProof;
+}
+
+class SuccessorObservationUnavailable extends Error {
+  constructor() { super("successor_observation_unavailable"); }
+}
+
+async function readFencedSnapshot(
+  identity: BotRoomIdentity,
+  recovery: BotProgressRecovery,
+  ticket: BotProgressTicket | undefined,
+  db: Pick<D1Database, "prepare">,
+  handlers: Awaited<ReturnType<typeof loadRoomRouteHandlers>>,
+): Promise<{ snapshot: RuntimeSnapshot; observation?: BotSuccessorObservation }> {
+  let status: Awaited<ReturnType<BotProgressRecovery["status"]>>;
+  const readTerminalSnapshot = async () => {
+    try {
+      const snapshot = await handlers.botControllerSnapshot(identity.roomCode, false, undefined, identity.roomId);
+      if (snapshot?.roomId === identity.roomId
+        && (snapshot.status === "finished" || snapshot.obligation.kind === "terminal")) return { snapshot };
+    } catch { /* A terminal fallback is only useful when the canonical read itself succeeds. */ }
+    throw new SuccessorObservationUnavailable();
+  };
+  try { status = await recovery.status(identity); }
+  catch { return readTerminalSnapshot(); }
+  if (!ticket || status.state !== "running" || status.generation !== ticket.generation
+    || status.ticketId !== ticket.ticketId || !Number.isSafeInteger(status.mutationVersion) || status.mutationVersion! < 0) {
+    // A lifecycle close retires the running ticket before the late Worker
+    // reaches its successor check. It may safely observe a canonical terminal
+    // room, but it must not use a stale ticket to schedule or execute work.
+    return readTerminalSnapshot();
+  }
+  // Keep the DO version and generation adjacent to this exact read. A later
+  // status sample must never be attached to an earlier canonical snapshot.
+  const snapshot = await handlers.botControllerSnapshot(identity.roomCode, false, undefined, identity.roomId);
+  if (!snapshot) {
+    let room: { id: string; code: string; status: string; phase: string | null; turn_epoch: number | null;
+      turn_seat: number | null; pending_json: string | null } | null;
+    try {
+      room = await db.prepare("SELECT id, code, status, phase, turn_epoch, turn_seat, pending_json FROM rooms WHERE id = ?")
+        .bind(identity.roomId).first();
+    } catch { throw new SuccessorObservationUnavailable(); }
+    if (room) throw new SuccessorObservationUnavailable();
+    return { snapshot, observation: { successorFence: { mutationVersion: status.mutationVersion!, generation: status.generation },
+      obligation: { kind: "missing" }, roomStamp: null } };
+  }
+  const observation = { successorFence: { mutationVersion: status.mutationVersion!, generation: status.generation },
+    obligation: snapshot.obligation, roomStamp: snapshot.roomStamp };
+  return { snapshot, observation };
+}
 
 function canonicalSnapshotFailure(snapshot: RuntimeSnapshot): BotProgressCompletion | null {
   if (!snapshot || snapshot.obligation.kind !== "invalid") return null;
@@ -861,20 +959,87 @@ async function resolveRuntimeLeaseFence(
   identity: BotRoomIdentity,
   roomLeaseToken: string,
   clock: () => number,
+  recovery: BotProgressRecovery,
+  grantedTicket: BotProgressTicket | undefined,
+  failedProtectedAttempt?: { actorId: string; actionRevision: string; completedDecisionId?: string },
 ): Promise<BotProgressCompletion> {
-  const room = await db.prepare("SELECT id, code, status FROM rooms WHERE id = ?")
-    .bind(identity.roomId).first<{ id: string; code: string; status: string }>();
-  if (!room || room.code !== identity.roomCode) return { kind: "idle", reason: "missing" };
-  if (room.status === "finished") return { kind: "idle", reason: "terminal" };
-  if (room.status !== "playing" && room.status !== "heroes") return { kind: "idle", reason: "missing" };
-  const lease = await db.prepare("SELECT lease_token, lease_until FROM bot_room_scheduler WHERE room_id = ?")
-    .bind(identity.roomId).first<{ lease_token: string | null; lease_until: number | null }>();
+  let snapshot: RuntimeSnapshot;
+  let observation: BotSuccessorObservation | undefined;
+  try {
+    const handlers = await loadRoomRouteHandlers();
+    const read = await readFencedSnapshot(identity, recovery, grantedTicket, db, handlers);
+    snapshot = read.snapshot;
+    observation = read.observation;
+  } catch {
+    return { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000,
+      ...(failedProtectedAttempt?.completedDecisionId ? { completedDecisionId: failedProtectedAttempt.completedDecisionId } : {}) };
+  }
+  const fenced = (result: BotProgressCompletion) => withSuccessorObservation(result, observation,
+    failedProtectedAttempt?.completedDecisionId);
+  if (!snapshot) return fenced({ kind: "idle", reason: "missing" });
+  if (snapshot.roomId !== identity.roomId) return fenced({ kind: "failed", stage: "reconcile", code: "room_identity_mismatch" });
+  if (snapshot.status === "finished" || snapshot.obligation.kind === "terminal") {
+    return fenced({ kind: "committed_or_stale", next: { kind: "idle", reason: "terminal" } });
+  }
+  if (snapshot.status !== "playing" && snapshot.status !== "heroes") return fenced({ kind: "idle", reason: "missing" });
+  const failed = canonicalSnapshotFailure(snapshot);
+  if (failed) return fenced(failed);
+  if (snapshot.obligation.kind === "human_action") {
+    return fenced({ kind: "committed_or_stale", next: { kind: "idle", reason: "human" } });
+  }
+  if (snapshot.obligation.kind === "timer") {
+    return fenced({ kind: "committed_or_stale", next: { kind: "timer", timerKind: snapshot.obligation.timerKind,
+      timerIdentity: snapshot.obligation.checkpointRef, dueAt: snapshot.obligation.dueAt } });
+  }
+  if (snapshot.obligation.kind === "immediate_checkpoint") {
+    return fenced({ kind: "committed_or_stale", next: { kind: "timer", timerKind: "immediate_checkpoint",
+      checkpointIdentity: snapshot.obligation.checkpointRef, dueAt: clock() } });
+  }
+  if (snapshot.obligation.kind !== "bot_action" || snapshot.actorSeat === null
+    || !snapshot.actionRevision || snapshot.actionRevision !== snapshot.obligation.actionRevision
+    || !snapshot.eligibleBotIds.includes(snapshot.obligation.actorId)) {
+    return fenced({ kind: "failed", stage: "reconcile", code: "unowned_active_state" });
+  }
+  const actorId = snapshot.obligation.actorId;
+  let leaseRow: D1Result<unknown>;
+  let work: D1Result<unknown>;
+  try {
+    [leaseRow, work] = await db.batch([
+      db.prepare("SELECT lease_token, lease_until FROM bot_room_scheduler WHERE room_id = ?").bind(identity.roomId),
+      db.prepare("SELECT * FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?")
+        .bind(identity.roomId, actorId, snapshot.actionRevision),
+    ]);
+  } catch {
+    return fenced({ kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000 });
+  }
+  const lease = (leaseRow?.results?.[0] ?? null) as { lease_token: string | null; lease_until: number | null } | null;
+  const currentWork = (work?.results?.[0] ?? null) as RuntimeWork | null;
   const now = clock();
-  const retryAt = lease?.lease_until && lease.lease_until > now ? lease.lease_until : now + 100;
-  // An active room with a lost lease is a deferred fence outcome. A still-owned
-  // lease plus an INSERT conflict also gets a short reread; it is never reported
-  // as a missing-work failure or retried in a hot loop.
-  return { kind: "deferred", reason: "room_lease", until: retryAt };
+  if (lease?.lease_token !== roomLeaseToken && (lease?.lease_until ?? 0) > now) {
+    return fenced({ kind: "deferred", reason: "room_lease", until: lease!.lease_until! });
+  }
+  if (!currentWork) {
+    if (failedProtectedAttempt && snapshot.obligation.actorId === failedProtectedAttempt.actorId
+      && snapshot.actionRevision === failedProtectedAttempt.actionRevision) {
+      return fenced({ kind: "retryable_error", stage: "reconcile", code: "work_missing", retryAt: now + 1_000 });
+    }
+    return fenced({ kind: "committed_or_stale", next: { kind: "reconcile", dueAt: now } });
+  }
+  if (currentWork.status === "claimed" && (currentWork.lease_until ?? 0) > now) {
+    return fenced({ kind: "deferred", reason: "work_lease", until: currentWork.lease_until! });
+  }
+  if (currentWork.status === "consumed") return fenced({ kind: "failed", stage: "reconcile", code: "same_key_still_eligible",
+    decisionId: currentWork.decision_id });
+  if (["unsupported", "failed", "stale", "waiting_for_human"].includes(currentWork.status)) {
+    return fenced({ kind: "failed", stage: "reconcile", code: currentWork.status === "stale" ? "invalid_completion" : "dispatch_failed" });
+  }
+  if (currentWork.status !== "pending" && currentWork.status !== "claimed") {
+    return fenced({ kind: "failed", stage: "reconcile", code: "invalid_completion" });
+  }
+  const dueAt = currentWork.status === "claimed" ? Math.max(now, currentWork.available_at) : currentWork.available_at;
+  return fenced({ kind: "committed_or_stale", next: { kind: "bot",
+    actionKey: botActionIssueKey(identity, snapshot, actorId, snapshot.actionRevision),
+    decisionId: currentWork.decision_id, dueAt } });
 }
 
 async function reconcileRuntimeNext(
@@ -884,31 +1049,65 @@ async function reconcileRuntimeNext(
   fastTestPacing = false,
   diagnostics?: BotSchedulerDiagnosticContext,
   completedDecisionId?: string,
+  recovery?: BotProgressRecovery,
+  grantedTicket?: BotProgressTicket,
+  priorCheckpoint?: { kind: "timer"; timerKind: string; identity: string; dueAt: number } | { kind: "immediate"; identity: string },
+  heldRoomLeaseToken?: string,
 ): Promise<BotProgressCompletion> {
   const { botControllerSnapshot } = await loadRoomRouteHandlers();
-  const snapshot = await botControllerSnapshot(identity.roomCode, false, undefined, identity.roomId);
-  if (!snapshot || snapshot.roomId !== identity.roomId) return { kind: "idle", reason: "missing" };
-  if (snapshot.status === "finished") return { kind: "committed_or_stale", next: { kind: "idle", reason: "terminal" } };
-  if (snapshot.status !== "playing" && snapshot.status !== "heroes") return { kind: "idle", reason: "missing" };
+  let snapshot: RuntimeSnapshot;
+  let observation: BotSuccessorObservation | undefined;
+  if (recovery) {
+    try {
+      const read = await readFencedSnapshot(identity, recovery, grantedTicket,
+        db,
+        { botControllerSnapshot } as Awaited<ReturnType<typeof loadRoomRouteHandlers>>);
+      snapshot = read.snapshot;
+      observation = read.observation;
+    } catch {
+      return withSuccessorObservation({ kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: Date.now() + 1_000 },
+        undefined, completedDecisionId);
+    }
+  } else {
+    snapshot = await botControllerSnapshot(identity.roomCode, false, undefined, identity.roomId);
+  }
+  const fenced = (result: BotProgressCompletion) => withSuccessorObservation(result, observation, completedDecisionId);
+  if (!snapshot) return fenced({ kind: "idle", reason: "missing" });
+  if (snapshot.roomId !== identity.roomId) return fenced({ kind: "failed", stage: "reconcile", code: "room_identity_mismatch" });
+  if (snapshot.status === "finished") return fenced({ kind: "committed_or_stale", next: { kind: "idle", reason: "terminal" } });
   const failed = canonicalSnapshotFailure(snapshot);
   if (failed) {
     const issueFacts = targetCardIssueFacts(identity, snapshot);
     if (issueFacts) await emitTargetCardIssueDiagnostic(diagnostics, issueFacts, {
       stage: "runtime_failure", phase: "response", result: "failed", errorCode: failed.code,
     });
-    return failed;
+    return fenced(failed);
+  }
+  if (snapshot.status !== "playing" && snapshot.status !== "heroes") return fenced({ kind: "idle", reason: "missing" });
+  if (priorCheckpoint && (priorCheckpoint.kind === "timer"
+    ? snapshot.obligation.kind === "timer" && snapshot.obligation.timerKind === priorCheckpoint.timerKind
+      && snapshot.obligation.checkpointRef === priorCheckpoint.identity
+      && snapshot.obligation.dueAt === priorCheckpoint.dueAt
+    : snapshot.obligation.kind === "immediate_checkpoint" && snapshot.obligation.checkpointRef === priorCheckpoint.identity)) {
+    return fenced({ kind: "failed", stage: "reconcile", code: priorCheckpoint.kind === "timer"
+      ? "canonical_timer_no_progress" : "canonical_checkpoint_no_progress",
+    priorCheckpoint: priorCheckpoint.kind === "timer"
+      ? { kind: "timer", timerKind: priorCheckpoint.timerKind, checkpointRef: priorCheckpoint.identity, dueAt: priorCheckpoint.dueAt }
+      : { kind: "immediate_checkpoint", checkpointRef: priorCheckpoint.identity } });
   }
   if (snapshot.obligation.kind === "terminal") {
-    return { kind: "committed_or_stale", next: { kind: "idle", reason: "terminal" } };
+    return fenced({ kind: "committed_or_stale", next: { kind: "idle", reason: "terminal" } });
   }
   if (snapshot.obligation.kind === "human_action") {
-    return { kind: "committed_or_stale", next: { kind: "idle", reason: "human" } };
+    return fenced({ kind: "committed_or_stale", next: { kind: "idle", reason: "human" } });
   }
   if (snapshot.obligation.kind === "timer") {
-    return { kind: "committed_or_stale", next: { kind: "timer", dueAt: snapshot.obligation.dueAt } };
+    return fenced({ kind: "committed_or_stale", next: { kind: "timer", timerKind: snapshot.obligation.timerKind,
+      timerIdentity: snapshot.obligation.checkpointRef, dueAt: snapshot.obligation.dueAt } });
   }
   if (snapshot.obligation.kind === "immediate_checkpoint") {
-    return { kind: "committed_or_stale", next: { kind: "timer", dueAt: Date.now() } };
+    return fenced({ kind: "committed_or_stale", next: { kind: "timer", timerKind: "immediate_checkpoint",
+      checkpointIdentity: snapshot.obligation.checkpointRef, dueAt: Date.now() } });
   }
   const actorId = snapshot.obligation.kind === "bot_action" ? snapshot.obligation.actorId : null;
   if (!actorId || !snapshot.eligibleBotIds.includes(actorId)) {
@@ -916,44 +1115,49 @@ async function reconcileRuntimeNext(
     if (issueFacts) await emitTargetCardIssueDiagnostic(diagnostics, issueFacts, {
       stage: "runtime_failure", phase: "response", result: "failed", errorCode: "unowned_active_state",
     });
-    return { kind: "failed", stage: "reconcile", code: "unowned_active_state" };
+    return fenced({ kind: "failed", stage: "reconcile", code: "unowned_active_state" });
   }
   if (!snapshot.actionRevision) {
     const issueFacts = targetCardIssueFacts(identity, snapshot);
     if (issueFacts) await emitTargetCardIssueDiagnostic(diagnostics, issueFacts, {
       stage: "runtime_failure", phase: "response", result: "failed", errorCode: "invalid_completion",
     });
-    return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
+    return fenced({ kind: "failed", stage: "reconcile", code: "invalid_completion" });
   }
 
   const scheduleStartedAt = Date.now();
   const now = Date.now();
   let work = await db.prepare(`SELECT * FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
     .bind(identity.roomId, actorId, snapshot.actionRevision).first<RuntimeWork>();
-  if (!work) {
-    const decisionId = crypto.randomUUID();
-    const availableAt = now + (fastTestPacing ? 0 : sampleBotDelayMs(snapshot.pacingKind, random));
-    const inserted = await db.prepare(`INSERT OR IGNORE INTO bot_work
-      (decision_id, room_id, bot_id, action_revision, status, attempts, available_at, budget_reserved, created_at, updated_at)
-      SELECT ?, ?, ?, ?, 'pending', 0, ?, 0, ?, ?
-      WHERE EXISTS (SELECT 1 FROM rooms WHERE id = ? AND code = ? AND status IN ('heroes','playing'))
-        AND EXISTS (SELECT 1 FROM players WHERE room_id = ? AND id = ? AND controller_type = 'bot' AND is_test_player = 0)`)
-      .bind(decisionId, identity.roomId, actorId, snapshot.actionRevision, availableAt, now, now,
-        identity.roomId, identity.roomCode, identity.roomId, actorId).run();
-    if ((inserted.meta.changes ?? 0) > 0) await emitBotProgressIssueDiagnostic(diagnostics,
-      botProgressIssueFacts(identity, snapshot, decisionId, diagnostics?.ticketId), {
+  if (!work && heldRoomLeaseToken) {
+    const inserted = await insertGuardedBotWork(db, identity, snapshot, heldRoomLeaseToken, now, random, fastTestPacing);
+    if (inserted && inserted.changes > 0) {
+      await emitBotProgressIssueDiagnostic(diagnostics,
+        botProgressIssueFacts(identity, snapshot, inserted.decisionId, diagnostics?.ticketId), {
         stage: "work_created", result: "scheduled", obligation: "bot_action", workStatus: "pending",
-        attempt: 0, generation: diagnostics?.generation, dueAt: availableAt,
-        availableDelayMs: Math.max(0, availableAt - now), candidateCount: snapshot.harvestIssue?.availableCount,
+        attempt: 0, generation: diagnostics?.generation, dueAt: inserted.availableAt,
+        availableDelayMs: Math.max(0, inserted.availableAt - now), candidateCount: snapshot.harvestIssue?.availableCount,
         ...(snapshot.actorSeat === null ? {} : { nextActorSeat: snapshot.actorSeat }),
       });
+      const targetCardFacts = targetCardIssueFacts(identity, snapshot);
+      if (targetCardFacts) await emitTargetCardIssueDiagnostic(diagnostics, targetCardFacts, {
+        stage: "work_created", phase: "response", result: "scheduled", nextObligation: "bot",
+        workStatus: "pending", attempt: 0, generation: diagnostics?.generation,
+        availableDelayMs: Math.max(0, inserted.availableAt - now), leaseValid: false,
+      });
+    }
     work = await db.prepare(`SELECT * FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
       .bind(identity.roomId, actorId, snapshot.actionRevision).first<RuntimeWork>();
   }
-  if (!work) return { kind: "failed", stage: "reconcile", code: "work_missing" };
-  if (work.status === "consumed") return { kind: "failed", stage: "reconcile", code: "same_key_still_eligible" };
+  if (!work && heldRoomLeaseToken && recovery) {
+    return resolveRuntimeLeaseFence(db, identity, heldRoomLeaseToken, () => Date.now(), recovery, grantedTicket,
+      { actorId, actionRevision: snapshot.actionRevision, ...(completedDecisionId ? { completedDecisionId } : {}) });
+  }
+  if (!work) return fenced({ kind: "committed_or_stale", next: { kind: "reconcile", dueAt: Date.now() } });
+  if (work.status === "consumed") return fenced({ kind: "failed", stage: "reconcile", code: "same_key_still_eligible",
+    decisionId: work.decision_id });
   if (["unsupported", "failed", "stale", "waiting_for_human"].includes(work.status)) {
-    return { kind: "failed", stage: "reconcile", code: work.status === "stale" ? "invalid_completion" : "dispatch_failed" };
+    return fenced({ kind: "failed", stage: "reconcile", code: work.status === "stale" ? "invalid_completion" : "dispatch_failed" });
   }
   if (work.status === "claimed") {
     const dueAt = (work.lease_until ?? 0) > now ? work.lease_until! : Math.max(now, work.available_at);
@@ -969,9 +1173,9 @@ async function reconcileRuntimeNext(
       candidateCount: snapshot.harvestIssue?.availableCount,
       ...(snapshot.actorSeat === null ? {} : { nextActorSeat: snapshot.actorSeat }),
     });
-    return { kind: "committed_or_stale", next: { kind: "bot", actionKey: botActionIssueKey(identity, snapshot, actorId, snapshot.actionRevision), decisionId: work.decision_id, dueAt } };
+    return fenced({ kind: "committed_or_stale", next: { kind: "bot", actionKey: botActionIssueKey(identity, snapshot, actorId, snapshot.actionRevision), decisionId: work.decision_id, dueAt } });
   }
-  if (work.status !== "pending") return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
+  if (work.status !== "pending") return fenced({ kind: "failed", stage: "reconcile", code: "invalid_completion" });
   emitBotDiagnostic(diagnostics, { event: "bot_runtime_timing", roomCode: identity.roomCode,
     decisionId: work.decision_id, stage: "next_schedule", elapsedMs: Date.now() - scheduleStartedAt,
     atMs: Date.now(), createdAtMs: work.created_at, availableAtMs: work.available_at, dueAtMs: work.available_at,
@@ -991,15 +1195,18 @@ async function reconcileRuntimeNext(
     availableDelayMs: Math.max(0, work.available_at - now), candidateCount: snapshot.harvestIssue?.availableCount,
     ...(snapshot.actorSeat === null ? {} : { nextActorSeat: snapshot.actorSeat }),
   });
-  return { kind: "committed_or_stale", next: { kind: "bot", actionKey: botActionIssueKey(identity, snapshot, actorId, snapshot.actionRevision), decisionId: work.decision_id, dueAt: work.available_at } };
+  return fenced({ kind: "committed_or_stale", next: { kind: "bot", actionKey: botActionIssueKey(identity, snapshot, actorId, snapshot.actionRevision), decisionId: work.decision_id, dueAt: work.available_at } });
 }
 
 type ExecuteBotProgressOptions = { clock?: () => number; random?: () => number; dispatch?: typeof runBotStepOutcome; fastTestPacing?: boolean;
   diagnostics?: BotSchedulerDiagnosticContext;
+  grantedTicket?: BotProgressTicket;
   /** Local boundary injection, supplied only by the WTK_TEST_CAPABILITIES harness. */
   beforeInitialWorkInsert?: (fence: { roomLeaseToken: string }) => Promise<void>;
   /** Local-only boundary for claim, takeover and lifecycle regressions. */
-  beforeWorkClaim?: (fence: { roomLeaseToken: string; decisionId: string }) => Promise<void> };
+  beforeWorkClaim?: (fence: { roomLeaseToken: string; decisionId: string }) => Promise<void>;
+  /** Local-only fault point after canonical state and consumed Work are durable, before successor probing. */
+  afterCanonicalCommitBeforeSuccessor?: (fence: { decisionId: string; actorId: string; actionRevision: string }) => Promise<void> };
 
 /** Execute one D74 Queue ticket. This path never publishes or arms its successor. */
 export async function executeBotProgressOne(
@@ -1059,17 +1266,21 @@ async function executeBotProgressOneImpl(
   let stage: BotProgressStage = "d1_read";
   let handlers: Awaited<ReturnType<typeof loadRoomRouteHandlers>>;
   let snapshot: RuntimeSnapshot;
+  let initialObservation: BotSuccessorObservation | undefined;
   try {
     stage = "reconcile";
     handlers = await loadRoomRouteHandlers();
-    snapshot = await handlers.botControllerSnapshot(identity.roomCode, false, undefined, identity.roomId);
+    const read = await readFencedSnapshot(identity, recovery, options.grantedTicket, db, handlers);
+    snapshot = read.snapshot;
+    initialObservation = read.observation;
   } catch {
     return { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000 };
   }
-  if (!snapshot || snapshot.roomId !== identity.roomId) return { kind: "idle", reason: "missing" };
+  const fencedInitial = (result: BotProgressCompletion, completedDecisionId?: string) =>
+    withSuccessorObservation(result, initialObservation, completedDecisionId);
+  if (!snapshot || snapshot.roomId !== identity.roomId) return fencedInitial({ kind: "idle", reason: "missing" });
   if (options.diagnostics) options.diagnostics.heroSelection = snapshot.status === "heroes" && !snapshot.heroFinalizationRequired;
-  if (snapshot.status === "finished") return { kind: "idle", reason: "terminal" };
-  if (snapshot.status !== "playing" && snapshot.status !== "heroes") return { kind: "idle", reason: "human" };
+  if (snapshot.status === "finished") return fencedInitial({ kind: "idle", reason: "terminal" });
   const initialSnapshotFailure = canonicalSnapshotFailure(snapshot);
   if (initialSnapshotFailure) {
     const issueFacts = targetCardIssueFacts(identity, snapshot);
@@ -1077,61 +1288,40 @@ async function executeBotProgressOneImpl(
       stage: "runtime_failure", phase: "response", result: "failed", errorCode: initialSnapshotFailure.code,
       generation: options.diagnostics?.generation,
     });
-    return initialSnapshotFailure;
+    return fencedInitial(initialSnapshotFailure);
   }
+  if (snapshot.status !== "playing" && snapshot.status !== "heroes") return fencedInitial({ kind: "idle", reason: "missing" });
   const immediateCheckpoint = snapshot.obligation.kind === "immediate_checkpoint" ? snapshot.obligation : null;
   const dueTimer = snapshot.obligation.kind === "timer" && snapshot.obligation.dueAt <= clock()
     ? snapshot.obligation : null;
   if (immediateCheckpoint || dueTimer) {
-    const mutationId = crypto.randomUUID();
-    const expiresAt = clock() + 10_000;
-    stage = "prepare";
-    try {
-      await recovery.prepareMutation(identity, mutationId, expiresAt);
-    } catch {
-      emitBotDiagnostic(options.diagnostics, { event: "bot_progress_failure", roomCode: identity.roomCode,
-        stage: "prepare", code: "mutation_prepare_failed" });
-      return { kind: "retryable_error", stage: "prepare", code: "mutation_prepare_failed", retryAt: clock() + 1_000 };
-    }
-    let checkpointFailure = false;
+    let checkpointFailure: unknown;
     try {
       stage = "canonical_commit";
-      snapshot = await handlers.botControllerSnapshot(identity.roomCode, true, undefined, identity.roomId);
-    } catch {
-      checkpointFailure = true;
-    }
-    try {
-      stage = "complete";
-      await recovery.finishMutation(identity, mutationId);
-    } catch {
-      emitBotDiagnostic(options.diagnostics, { event: "bot_progress_failure", roomCode: identity.roomCode,
-        stage: "complete", code: "d1_unavailable" });
-      return { kind: "retryable_error", stage: "complete", code: "d1_unavailable", retryAt: clock() + 1_000 };
+      snapshot = await withBotMutationGuard(identity, recovery,
+        () => handlers.botControllerSnapshot(identity.roomCode, true, undefined, identity.roomId), { now: clock });
+    } catch (error) {
+      checkpointFailure = error;
     }
     if (checkpointFailure) {
       emitBotDiagnostic(options.diagnostics, { event: "bot_progress_failure", roomCode: identity.roomCode,
-        stage: "canonical_commit", code: "canonical_rejected" });
-      return { kind: "retryable_error", stage: "canonical_commit", code: "canonical_rejected", retryAt: clock() + 1_000 };
+        stage: checkpointFailure instanceof BotMutationPrepareError ? "prepare" : "canonical_commit",
+        code: checkpointFailure instanceof BotMutationPrepareError ? "mutation_prepare_failed" : "canonical_rejected" });
+      return checkpointFailure instanceof BotMutationPrepareError
+        ? { kind: "retryable_error", stage: "prepare", code: "mutation_prepare_failed", retryAt: clock() + 1_000 }
+        : { kind: "retryable_error", stage: "canonical_commit", code: "canonical_rejected", retryAt: clock() + 1_000 };
     }
-    if (!snapshot || snapshot.roomId !== identity.roomId) return { kind: "idle", reason: "missing" };
-    const advancedFailure = canonicalSnapshotFailure(snapshot);
-    if (advancedFailure) return advancedFailure;
-    if (immediateCheckpoint && snapshot.obligation.kind === "immediate_checkpoint"
-      && snapshot.obligation.identity === immediateCheckpoint.identity) {
-      return { kind: "failed", stage: "reconcile", code: "canonical_checkpoint_no_progress" };
-    }
-    if (dueTimer && snapshot.obligation.kind === "timer" && snapshot.obligation.timerKind === dueTimer.timerKind
-      && snapshot.obligation.dueAt === dueTimer.dueAt) {
-      return { kind: "failed", stage: "reconcile", code: "canonical_timer_no_progress" };
-    }
-    return reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics);
+    return reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics, undefined, recovery, options.grantedTicket,
+      immediateCheckpoint ? { kind: "immediate", identity: immediateCheckpoint.checkpointRef }
+        : dueTimer ? { kind: "timer", timerKind: dueTimer.timerKind, identity: dueTimer.checkpointRef, dueAt: dueTimer.dueAt } : undefined);
   }
 
   if (snapshot.obligation.kind === "timer") {
-    return { kind: "committed_or_stale", next: { kind: "timer", dueAt: snapshot.obligation.dueAt } };
+    return fencedInitial({ kind: "committed_or_stale", next: { kind: "timer", timerKind: snapshot.obligation.timerKind,
+      timerIdentity: snapshot.obligation.checkpointRef, dueAt: snapshot.obligation.dueAt } });
   }
-  if (snapshot.obligation.kind === "human_action") return { kind: "idle", reason: "human" };
-  if (snapshot.obligation.kind === "terminal") return { kind: "idle", reason: "terminal" };
+  if (snapshot.obligation.kind === "human_action") return fencedInitial({ kind: "idle", reason: "human" });
+  if (snapshot.obligation.kind === "terminal") return fencedInitial({ kind: "idle", reason: "terminal" });
   const actorId = snapshot.obligation.kind === "bot_action" ? snapshot.obligation.actorId : null;
   if (!actorId || !snapshot.eligibleBotIds.includes(actorId)) {
     const issueFacts = targetCardIssueFacts(identity, snapshot);
@@ -1139,7 +1329,7 @@ async function executeBotProgressOneImpl(
       stage: "runtime_failure", phase: "response", result: "failed", errorCode: "unowned_active_state",
       generation: options.diagnostics?.generation,
     });
-    return { kind: "failed", stage: "reconcile", code: "unowned_active_state" };
+    return fencedInitial({ kind: "failed", stage: "reconcile", code: "unowned_active_state" });
   }
   if (!snapshot.actionRevision) {
     const issueFacts = targetCardIssueFacts(identity, snapshot);
@@ -1147,15 +1337,17 @@ async function executeBotProgressOneImpl(
       stage: "runtime_failure", phase: "response", result: "failed", errorCode: "invalid_completion",
       generation: options.diagnostics?.generation,
     });
-    return { kind: "failed", stage: "reconcile", code: "invalid_completion" };
+    return fencedInitial({ kind: "failed", stage: "reconcile", code: "invalid_completion" });
   }
+  const actionRevision = snapshot.actionRevision;
   const roomLeaseToken = crypto.randomUUID();
   const actorSeat = snapshot.actorSeat;
   try {
     stage = "claim";
-    if (actorSeat === null) return await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
+    if (actorSeat === null) return resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket);
     if (!await acquireRuntimeRoomLease(db, identity, actorId, actorSeat, clock, roomLeaseToken)) {
-      return await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
+      return resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket,
+        { actorId, actionRevision });
     }
   } catch {
     return { kind: "retryable_error", stage: "claim", code: "d1_unavailable", retryAt: clock() + 1_000 };
@@ -1170,48 +1362,47 @@ async function executeBotProgressOneImpl(
     work = await db.prepare(`SELECT * FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
       .bind(identity.roomId, actorId, snapshot.actionRevision).first<RuntimeWork>();
     if (!work) {
-      const proposedDecisionId = crypto.randomUUID();
       await options.beforeInitialWorkInsert?.({ roomLeaseToken });
       const insertNow = clock();
-      const availableAt = insertNow + (fastTestPacing ? 0 : sampleBotDelayMs(snapshot.pacingKind, random));
       const scheduleStartedAt = clock();
-      const inserted = await db.prepare(`INSERT OR IGNORE INTO bot_work
-        (decision_id, room_id, bot_id, action_revision, status, attempts, available_at, budget_reserved, created_at, updated_at)
-        SELECT ?, ?, ?, ?, 'pending', 0, ?, 0, ?, ?
-        WHERE EXISTS (SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status IN ('heroes','playing'))
-          AND EXISTS (SELECT 1 FROM players p WHERE p.room_id = ? AND p.id = ? AND p.seat = ?
-            AND p.controller_type = 'bot' AND p.is_test_player = 0)
-          AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = ? AND s.lease_token = ? AND s.lease_until > ?)`)
-        .bind(proposedDecisionId, identity.roomId, actorId, snapshot.actionRevision, availableAt, insertNow, insertNow,
-          identity.roomId, identity.roomCode, identity.roomId, actorId, actorSeat,
-          identity.roomId, roomLeaseToken, insertNow).run();
-      workCreated = (inserted.meta.changes ?? 0) > 0;
+      const inserted = await insertGuardedBotWork(db, identity, snapshot, roomLeaseToken, insertNow, random, fastTestPacing);
+      workCreated = (inserted?.changes ?? 0) > 0;
       work = await db.prepare(`SELECT * FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
         .bind(identity.roomId, actorId, snapshot.actionRevision).first<RuntimeWork>();
-      if (workCreated && work) await emitBotProgressIssueDiagnostic(options.diagnostics,
-        botProgressIssueFacts(identity, snapshot, work.decision_id, options.diagnostics?.ticketId), {
+      if (workCreated && work) {
+        await emitBotProgressIssueDiagnostic(options.diagnostics,
+          botProgressIssueFacts(identity, snapshot, work.decision_id, options.diagnostics?.ticketId), {
           stage: "work_created", result: "scheduled", obligation: "bot_action", workStatus: "pending",
           attempt: 0, generation: options.diagnostics?.generation, dueAt: work.available_at,
           availableDelayMs: Math.max(0, work.available_at - insertNow), candidateCount: snapshot.harvestIssue?.availableCount,
           ...(snapshot.actorSeat === null ? {} : { nextActorSeat: snapshot.actorSeat }),
         });
-      if ((inserted.meta.changes ?? 0) > 0) emitBotDiagnostic(options.diagnostics, {
-        event: "bot_runtime_timing", roomCode: identity.roomCode, decisionId: proposedDecisionId,
+        const targetCardFacts = targetCardIssueFacts(identity, snapshot);
+        if (targetCardFacts) await emitTargetCardIssueDiagnostic(options.diagnostics, targetCardFacts, {
+          stage: "work_created", phase: "response", result: "scheduled", nextObligation: "bot",
+          workStatus: "pending", attempt: 0, generation: options.diagnostics?.generation,
+          availableDelayMs: Math.max(0, work.available_at - insertNow), leaseValid: false,
+        });
+      }
+      if (inserted?.changes) emitBotDiagnostic(options.diagnostics, {
+        event: "bot_runtime_timing", roomCode: identity.roomCode, decisionId: inserted.decisionId,
         stage: "work_schedule", elapsedMs: Math.max(0, clock() - scheduleStartedAt), atMs: clock(),
-        createdAtMs: insertNow, availableAtMs: availableAt, actorSeat, heroSelection: snapshot.status === "heroes" && !snapshot.heroFinalizationRequired,
+        createdAtMs: insertNow, availableAtMs: inserted.availableAt, actorSeat, heroSelection: snapshot.status === "heroes" && !snapshot.heroFinalizationRequired,
       });
-      if (!work && (inserted.meta.changes ?? 0) <= 0) return await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
+      if (!work && (inserted?.changes ?? 0) <= 0) return resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket,
+        { actorId, actionRevision: snapshot.actionRevision });
     }
-    if (!work) return await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
+    if (!work) return resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket,
+      { actorId, actionRevision: snapshot.actionRevision });
     const workNow = clock();
-    if (work.status === "consumed") return { kind: "failed", stage: "reconcile", code: "same_key_still_eligible" };
+    if (work.status === "consumed") return fencedInitial({ kind: "failed", stage: "reconcile", code: "same_key_still_eligible" });
     if (["unsupported", "failed", "stale", "waiting_for_human"].includes(work.status)) {
-      return { kind: "failed", stage: "reconcile", code: "dispatch_failed" };
+      return fencedInitial({ kind: "failed", stage: "reconcile", code: "dispatch_failed" });
     }
     if (work.status === "claimed" && (work.lease_until ?? 0) > workNow) {
-      return { kind: "deferred", reason: "work_lease", until: work.lease_until! };
+      return fencedInitial({ kind: "deferred", reason: "work_lease", until: work.lease_until! });
     }
-    if (work.available_at > workNow) return { kind: "deferred", reason: "early", until: work.available_at };
+    if (work.available_at > workNow) return fencedInitial({ kind: "deferred", reason: "early", until: work.available_at });
     if (work.attempts >= MAX_ATTEMPTS) {
       const failedAt = clock();
       const failed = await db.prepare(`UPDATE bot_work SET status = 'failed', error_code = 'dispatch_error', lease_token = NULL,
@@ -1225,8 +1416,8 @@ async function executeBotProgressOneImpl(
           identity.roomId, identity.roomCode, identity.roomId, actorId, actorSeat,
           identity.roomId, roomLeaseToken, failedAt).run();
       return (failed.meta.changes ?? 0) > 0
-        ? { kind: "failed", stage: "dispatch", code: "dispatch_failed", decisionId: work.decision_id }
-        : await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
+        ? fencedInitial({ kind: "failed", stage: "dispatch", code: "dispatch_failed", decisionId: work.decision_id })
+        : await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket);
     }
 
     const staleAt = clock();
@@ -1297,7 +1488,7 @@ async function executeBotProgressOneImpl(
       if (claimChanges !== reservationChanges || claimChanges > 1 || reservationChanges > 1) {
         emitBotDiagnostic(options.diagnostics, { event: "bot_progress_failure", roomCode: identity.roomCode,
           stage: "claim", code: "invalid_completion" });
-        return { kind: "failed", stage: "claim", code: "invalid_completion", decisionId: work.decision_id };
+        return fencedInitial({ kind: "failed", stage: "claim", code: "invalid_completion", decisionId: work.decision_id });
       }
     }
     if (claimChanges <= 0) {
@@ -1309,12 +1500,12 @@ async function executeBotProgressOneImpl(
       const budget = (currentBudget?.results?.[0] ?? null) as { actions_reserved: number; lease_token: string | null; lease_until: number | null } | null;
       const checkedAt = clock();
       if (liveWork?.status === "claimed" && (liveWork.lease_until ?? 0) > checkedAt) {
-        return { kind: "deferred", reason: "work_lease", until: liveWork.lease_until! };
+        return fencedInitial({ kind: "deferred", reason: "work_lease", until: liveWork.lease_until! });
       }
       if (!work.budget_reserved && budget?.lease_token === roomLeaseToken && (budget.lease_until ?? 0) > checkedAt
         && budget.actions_reserved >= MAX_ROOM_ACTIONS && liveWork?.budget_reserved === 0
-        && liveWork.status === "pending") return { kind: "failed", stage: "claim", code: "dispatch_failed", decisionId: work.decision_id };
-      return await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
+        && liveWork.status === "pending") return fencedInitial({ kind: "failed", stage: "claim", code: "dispatch_failed", decisionId: work.decision_id });
+      return resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket);
     }
     work = { ...work, attempts: work.attempts + 1, status: "claimed", budget_reserved: 1,
       lease_token: ownedWorkLeaseToken, lease_until: workLeaseUntil };
@@ -1440,22 +1631,22 @@ async function executeBotProgressOneImpl(
       && actionOutcome.actionRevision === snapshot.actionRevision;
     if (!correlated) {
       const failed = await updateWork("failed", "dispatch_rejected");
-      return failed ? { kind: "failed", stage: "dispatch", code: "invalid_completion", decisionId: work.decision_id }
-        : { kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS };
+      return failed ? fencedInitial({ kind: "failed", stage: "dispatch", code: "invalid_completion", decisionId: work.decision_id })
+        : fencedInitial({ kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS });
     }
     if (actionOutcome.kind === "committed") {
       const proof = actionOutcome.commitProof;
       if (proof.roomId !== identity.roomId || proof.decisionId !== work.decision_id || proof.actorId !== actorId
         || proof.actionRevision !== snapshot.actionRevision) {
         const failed = await updateWork("failed", "dispatch_rejected");
-        return failed ? { kind: "failed", stage: "canonical_commit", code: "invalid_completion", decisionId: work.decision_id }
-          : { kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS };
+        return failed ? fencedInitial({ kind: "failed", stage: "canonical_commit", code: "invalid_completion", decisionId: work.decision_id })
+          : fencedInitial({ kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS });
       }
       const consumedStartedAt = clock();
       if (!await updateWork("consumed", null)) {
         const current = await db.prepare("SELECT lease_until FROM bot_work WHERE decision_id = ? AND room_id = ?")
           .bind(work.decision_id, identity.roomId).first<{ lease_until: number | null }>();
-        return { kind: "deferred", reason: "work_lease", until: Math.max(clock(), current?.lease_until ?? clock() + RUN_LEASE_MS) };
+        return fencedInitial({ kind: "deferred", reason: "work_lease", until: Math.max(clock(), current?.lease_until ?? clock() + RUN_LEASE_MS) });
       }
       emitBotDiagnostic(options.diagnostics, { event: "bot_runtime_timing", roomCode: identity.roomCode,
         decisionId: work.decision_id, stage: "work_consumed", elapsedMs: Math.max(0, clock() - consumedStartedAt),
@@ -1466,7 +1657,11 @@ async function executeBotProgressOneImpl(
         workStatus: "consumed", attempt: work.attempts, generation: options.diagnostics?.generation,
         leaseValid: false, candidateCount: snapshot.harvestIssue?.availableCount,
       });
-      const next = await reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics, work.decision_id);
+      await options.afterCanonicalCommitBeforeSuccessor?.({
+        decisionId: work.decision_id, actorId, actionRevision: snapshot.actionRevision,
+      });
+      const next = await reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics, work.decision_id,
+        recovery, options.grantedTicket, undefined, roomLeaseToken);
       if (targetCardFacts) {
         const nextObligation = next.kind === "committed_or_stale"
           ? next.next.kind === "idle" ? next.next.reason : next.next.kind
@@ -1482,26 +1677,28 @@ async function executeBotProgressOneImpl(
           generation: options.diagnostics?.generation,
         });
       }
-      return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
+      return next;
     }
     if (actionOutcome.kind === "stale") {
       if (!await updateWork("stale", "revision_changed", undefined, Math.max(0, work.attempts - 1))) {
-        return await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
+        return resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket);
       }
-      const next = await reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics);
-      return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
+      const next = await reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics, work.decision_id,
+        recovery, options.grantedTicket, undefined, roomLeaseToken);
+      return next;
     }
     if (actionOutcome.kind === "waiting_for_human") {
       if (!await updateWork("waiting_for_human", null, undefined, Math.max(0, work.attempts - 1))) {
-        return await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
+        return resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket);
       }
-      const next = await reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics);
-      return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
+      const next = await reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics, work.decision_id,
+        recovery, options.grantedTicket, undefined, roomLeaseToken);
+      return next;
     }
     if (actionOutcome.kind === "unsupported") {
       const failed = await updateWork("unsupported", "unsupported_bot_decision");
-      return failed ? { kind: "failed", stage: "dispatch", code: "canonical_rejected", decisionId: work.decision_id }
-        : { kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS };
+      return failed ? fencedInitial({ kind: "failed", stage: "dispatch", code: "canonical_rejected", decisionId: work.decision_id })
+        : fencedInitial({ kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS });
     }
     if (actionOutcome.kind === "failed" && actionOutcome.retryable) {
       // The canonical write can succeed even when its typed result is lost or
@@ -1520,28 +1717,30 @@ async function executeBotProgressOneImpl(
         && postDispatchSnapshot.eligibleBotIds.includes(actorId);
       if (postDispatchSnapshot?.roomId === identity.roomId && !stillCanonicalActor) {
         if (!await updateWork("stale", "revision_changed", clock(), Math.max(0, work.attempts - 1))) {
-          return await resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock);
+          return resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket);
         }
-        const next = await reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics, work.decision_id);
-        return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
+        const next = await reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics, work.decision_id,
+          recovery, options.grantedTicket, undefined, roomLeaseToken);
+        return next;
       }
       const attempts = work.attempts;
       if (attempts >= MAX_ATTEMPTS) {
         const failed = await updateWork("failed", "dispatch_error");
-        return failed ? { kind: "failed", stage: "dispatch", code: "dispatch_failed", decisionId: work.decision_id }
-          : { kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS };
+        return failed ? fencedInitial({ kind: "failed", stage: "dispatch", code: "dispatch_failed", decisionId: work.decision_id })
+          : fencedInitial({ kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS });
       }
       const retryAt = clock() + (attempts === 1 ? 1_000 : 5_000);
       if (!await updateWork("pending", "dispatch_error", retryAt)) return { kind: "retryable_error", stage: "dispatch", code: "lease_fence_rejected", retryAt, decisionId: work.decision_id };
       return { kind: "retryable_error", stage: "dispatch", code: "dispatch_failed", retryAt, decisionId: work.decision_id };
     }
     const failed = await updateWork("failed", "dispatch_rejected");
-    return failed ? { kind: "failed", stage: "dispatch", code: "canonical_rejected", decisionId: work.decision_id }
-      : { kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS };
+    return failed ? fencedInitial({ kind: "failed", stage: "dispatch", code: "canonical_rejected", decisionId: work.decision_id })
+      : fencedInitial({ kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS });
   } catch {
     if (work && workLeaseToken && updateClaimedWork) {
       if (["consumed", "stale", "waiting_for_human"].includes(work.status)) {
-        return { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000, decisionId: work.decision_id };
+        return { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000,
+          completedDecisionId: work.decision_id };
       }
       if (work.status === "claimed") {
         try {
@@ -1550,13 +1749,14 @@ async function executeBotProgressOneImpl(
           if (!latest || latest.roomId !== identity.roomId || latest.actionRevision !== work.action_revision
             || !latest.eligibleBotIds.includes(work.bot_id)) {
             if (await updateClaimedWork("stale", "revision_changed", clock(), Math.max(0, work.attempts - 1))) {
-              const next = await reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics);
-              return next.kind === "committed_or_stale" ? { ...next, completedDecisionId: work.decision_id } : next;
+              const next = await reconcileRuntimeNext(db, identity, random, fastTestPacing, options.diagnostics, work.decision_id,
+                recovery, options.grantedTicket, undefined, roomLeaseToken);
+              return next;
             }
           } else if (work.attempts >= MAX_ATTEMPTS) {
             const failed = await updateClaimedWork("failed", "dispatch_error");
-            return failed ? { kind: "failed", stage, code: "dispatch_failed", decisionId: work.decision_id }
-              : { kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS };
+            return failed ? fencedInitial({ kind: "failed", stage, code: "dispatch_failed", decisionId: work.decision_id })
+              : fencedInitial({ kind: "deferred", reason: "work_lease", until: work.lease_until ?? clock() + RUN_LEASE_MS });
           } else {
             const retryAt = clock() + (work.attempts === 1 ? 1_000 : 5_000);
             if (await updateClaimedWork("pending", "dispatch_error", retryAt)) {
@@ -1566,13 +1766,14 @@ async function executeBotProgressOneImpl(
           const current = await db.prepare("SELECT status, lease_until, available_at FROM bot_work WHERE decision_id = ? AND room_id = ?")
             .bind(work.decision_id, identity.roomId).first<{ status: string; lease_until: number | null; available_at: number }>();
           if (current?.status === "pending") return { kind: "retryable_error", stage, code: "dispatch_failed", retryAt: current.available_at, decisionId: work.decision_id };
-          if (current?.status === "claimed") return { kind: "deferred", reason: "work_lease", until: Math.max(clock(), current.lease_until ?? clock() + RUN_LEASE_MS) };
+          if (current?.status === "claimed") return fencedInitial({ kind: "deferred", reason: "work_lease", until: Math.max(clock(), current.lease_until ?? clock() + RUN_LEASE_MS) });
           if (current && ["consumed", "stale", "waiting_for_human"].includes(current.status)) {
-            return { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000, decisionId: work.decision_id };
+            return { kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000,
+              completedDecisionId: work.decision_id };
           }
-          return { kind: "failed", stage: "complete", code: "invalid_completion" };
+          return fencedInitial({ kind: "failed", stage: "complete", code: "invalid_completion" });
         } catch {
-          return { kind: "deferred", reason: "work_lease", until: Math.max(clock(), work.lease_until ?? clock() + RUN_LEASE_MS) };
+          return fencedInitial({ kind: "deferred", reason: "work_lease", until: Math.max(clock(), work.lease_until ?? clock() + RUN_LEASE_MS) });
         }
       }
     }

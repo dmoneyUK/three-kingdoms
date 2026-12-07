@@ -7,6 +7,7 @@ import { baseUrl, card, query, request, requestForViewer, quote, roomCardCount, 
 const ACTIVE_RUNTIME_STATES = new Set(["scheduled", "issued", "running", "retry_scheduled"]);
 const roomsCreatedInTest = [];
 let queuePaused = false;
+const localCompletionRooms = [];
 
 afterEach(async () => {
   for (const room of roomsCreatedInTest.splice(0)) {
@@ -27,6 +28,23 @@ afterEach(async () => {
       assert.equal(stopped.status, 200, `Test Mode lifecycle did not close before cleanup deadline: ${JSON.stringify(stopped.data)}`);
     }
     await runtimeControl("hold-room", room);
+  }
+  for (const room of localCompletionRooms.splice(0)) {
+    // These are isolated, locally seeded Normal Mode fixtures. Finish them
+    // after assertions so later tests do not consume the product's real
+    // active-Bot-room admission limit. This is test teardown only; gameplay
+    // assertions above always use the canonical Worker routes.
+    sql(`UPDATE rooms SET status='finished' WHERE id=${quote(room.roomId)} AND code=${quote(room.code)}
+      AND status IN ('heroes','playing')`);
+    for (const op of ["resume-before-complete", "resume-turn-boundary-mutation-pause", "hold-room"]) {
+      try {
+        await fetch(`${baseUrl}/__test/bot-runtime-control`, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ op, roomId: room.roomId, roomCode: room.code }),
+          signal: AbortSignal.timeout(2_000),
+        });
+      } catch { /* local fixture teardown is best-effort after assertion failures */ }
+    }
   }
   await resumeQueue();
 });
@@ -96,6 +114,32 @@ async function createSeededRuntimeRoom(label, { runtimeTest = {}, players, deck,
   const room = { ...fixture, roomId: fixture.roomId, code: fixture.code };
   roomsCreatedInTest.push(room);
   return room;
+}
+
+async function createMixedTurnBoundaryRoom(label, { deck } = {}) {
+  const fixture = await seedPlayingGame({
+    players: [
+      { name: `${label} human Lord`, role: "Lord", hero: "cao-cao", hand: [] },
+      { name: `${label} loyalist Bot`, role: "Loyalist", hero: "lu-xun", hand: [] },
+      { name: `${label} rebel Bot`, role: "Rebel", hero: "xu-chu", hand: [] },
+      { name: `${label} renegade Bot`, role: "Renegade", hero: "gongsun-zan", hand: [] },
+    ],
+    turnSeat: 0,
+    phase: "play",
+    ...(deck ? { deck } : {}),
+  });
+  const room = { code: fixture.code, token: fixture.members[0].token, roomId: fixture.fixture.roomId };
+  localCompletionRooms.push(room);
+  sql(`UPDATE players SET controller_type='bot',token_hash='bot:no-login:' || id
+    WHERE room_id=${quote(room.roomId)} AND seat BETWEEN 1 AND 3`);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND alive=1 AND seat BETWEEN 0 AND 3`)), 4);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)}
+    AND controller_type='human' AND is_test_player=0 AND seat=0`)), 1);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)}
+    AND controller_type='bot' AND is_test_player=0 AND seat BETWEEN 1 AND 3`)), 3);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)}`)), 0,
+    "the genuine mixed room is complete before scheduler work exists");
+  return { room, humanId: fixture.fixture.players[0].id };
 }
 
 async function runtimeControl(op, room = null, extra = {}) {
@@ -852,7 +896,7 @@ test("D95 screenshot repro: Lord Bot automatically settles Burning Bridges targe
     'status',status,'phase',phase,'turnSeat',turn_seat,'turnEpoch',turn_epoch,
     'pendingKind',json_extract(pending_json,'$.kind'),'pendingActorId',json_extract(pending_json,'$.actorId'),
     'pendingTargetId',json_extract(pending_json,'$.targetId'),
-    'sourceId',json_extract(pending_json,'$.continuation.sourceId'),
+    'sourceId',COALESCE(json_extract(pending_json,'$.sourceId'),json_extract(pending_json,'$.continuation.sourceId')),
     'effectKind',json_extract(pending_json,'$.continuation.effect.kind'),
     'effectTargetId',json_extract(pending_json,'$.continuation.effect.targetId')) FROM rooms WHERE id=${quote(roomId)}`));
 
@@ -974,6 +1018,1021 @@ test("D95 screenshot repro: Lord Bot automatically settles Burning Bridges targe
   assert.equal(handedToNextBot.phase, "play", JSON.stringify(handedToNextBot));
   assert.equal(handedToNextBot.turnSeat, 3, "BOT 4 automatically receives the next turn");
   assert.equal(handedToNextBot.pendingKind, null, JSON.stringify(handedToNextBot));
+});
+
+test("D99-L06 real mixed Steal Negation pass resumes target_card after the canonical timer wins", {
+  timeout: 45_000,
+}, async () => {
+  const steal = card("Steal", "d99-l06-source-steal");
+  const hiddenTargetCards = [
+    card("Peach", "d99-l06-target-1", "♥"), card("Dodge", "d99-l06-target-2", "♦"),
+    card("Attack", "d99-l06-target-3", "♣"),
+  ];
+  const publicTargetEquipment = card("EightTrigrams", "d99-l06-public-armor", "♦");
+  const publicTargetJudgement = card("Overindulgence", "d99-l06-public-judgement", "♠");
+  const fixture = await seedPlayingGame({
+    players: [
+      { name: "Human Rebel", role: "Rebel", hero: "guo-jia", hand: hiddenTargetCards,
+        equipment: { armor: publicTargetEquipment }, judgement: [publicTargetJudgement] },
+      { name: "Bot Lord", role: "Lord", hero: "cao-cao", hand: [card("Negation", "d99-l06-negation-1", "♠")] },
+      { name: "Bot Renegade", role: "Renegade", hero: "lu-xun", hand: [card("Negation", "d99-l06-negation-2", "♦")] },
+      // Use a non-conversion hero so the deterministic red Steal fixture card
+      // cannot become an Attack before it opens the target-card obligation.
+      { name: "Bot Loyalist", role: "Loyalist", hero: "xu-chu", hand: [steal] },
+    ],
+    turnSeat: 0,
+    phase: "play",
+    deck: [
+      card("Peach", "d99-l06-safe-draw-1", "♥"), card("Dodge", "d99-l06-safe-draw-2", "♠"),
+      card("Peach", "d99-l06-safe-draw-3", "♦"), card("Dodge", "d99-l06-safe-draw-4", "♣"),
+      card("Peach", "d99-l06-safe-draw-5", "♣"), card("Dodge", "d99-l06-safe-draw-6", "♥"),
+      card("Peach", "d99-l06-safe-draw-7", "♠"), card("Dodge", "d99-l06-safe-draw-8", "♦"),
+    ],
+  });
+  const room = { code: fixture.code, token: fixture.members[0].token, roomId: fixture.fixture.roomId };
+  localCompletionRooms.push(room);
+  const [humanId, lordBotId, renegadeId, sourceId] = fixture.fixture.players.map(({ id }) => id);
+  sql(`UPDATE players SET controller_type='bot',token_hash='bot:no-login:' || id
+    WHERE room_id=${quote(room.roomId)} AND seat BETWEEN 1 AND 3`);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND alive=1 AND seat BETWEEN 0 AND 3`)), 4);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)}
+    AND controller_type='human' AND is_test_player=0 AND seat=0`)), 1);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)}
+    AND controller_type='bot' AND is_test_player=0 AND seat BETWEEN 1 AND 3`)), 3);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)}`)), 0,
+    "the real Normal-mode fixture is complete before any scheduler work exists");
+
+  const roomSnapshot = () => JSON.parse(query(`SELECT json_object(
+    'status',status,'phase',phase,'turnSeat',turn_seat,'pendingKind',json_extract(pending_json,'$.kind'),
+    'windowId',json_extract(pending_json,'$.windowId'),'deadline',json_extract(pending_json,'$.deadline'),
+    'sourceId',COALESCE(json_extract(pending_json,'$.sourceId'),json_extract(pending_json,'$.continuation.sourceId')),
+    'effectKind',json_extract(pending_json,'$.continuation.effect.kind'),
+    'targetId',COALESCE(json_extract(pending_json,'$.targetId'),json_extract(pending_json,'$.continuation.effectTargetId'),json_extract(pending_json,'$.continuation.effect.targetId')),
+    'continuationKind',json_extract(pending_json,'$.continuation.kind'),
+    'actorId',json_extract(pending_json,'$.actorId')) FROM rooms WHERE id=${quote(room.roomId)}`));
+  const deadline = Date.now() + 28_000;
+  let window = null;
+  let latest = null;
+  const ended = await requestForViewer("end_turn", room, humanId);
+  assert.equal(ended.status, 200, JSON.stringify(ended.data));
+  while (Date.now() < deadline) {
+    latest = roomSnapshot();
+    if ((latest.pendingKind === "negation_window" || latest.pendingKind === "response" && latest.continuationKind === "negation") && latest.sourceId === sourceId
+      && latest.effectKind === "steal" && latest.targetId === humanId) {
+      window = latest;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(window, `the genuine Bot did not open Negation for its legal Steal: ${JSON.stringify(latest)}`);
+  const targetProjection = await state(room.code, room.token);
+  assert.equal(targetProjection.status, 200, JSON.stringify(targetProjection.data));
+  assert.ok(targetProjection.data.currentAction?.legalActions?.includes("decline_response"),
+    "the authenticated human target receives the canonical Negation Pass");
+  if (window.windowId) assert.equal(targetProjection.data.currentAction?.negationWindowId, window.windowId);
+  await runtimeControl("pause-before-complete", room, { expectedResultKind: "committed_or_stale" });
+  const humanPass = await request("decline_response", { code: room.code, token: room.token,
+    ...(window.windowId ? { windowId: window.windowId } : {}) });
+  assert.equal(humanPass.status, 200, JSON.stringify(humanPass.data));
+  if (window.windowId) {
+    assert.equal(Number(query(`SELECT COUNT(*) FROM negation_window_submissions WHERE room_id=${quote(room.roomId)}
+      AND window_id=${quote(window.windowId)} AND player_id=${quote(humanId)}
+      AND json_extract(submission_json,'$.kind')='pass'`)), 1,
+    "the human's authenticated Pass is committed before the timer race");
+  }
+
+  // This local-only barrier observes the actual post-dispatch result after its
+  // canonical Bot Work is consumed. It never fabricates Queue work or writes
+  // game state. The result may propose another Bot response before the timer
+  // settles the shared Negation window.
+  let paused = null;
+  const pauseDeadline = Math.min(Date.now() + 7_000, Number(window.deadline) + 1_000);
+  while (Date.now() < pauseDeadline) {
+    const status = await runtimeControl("completion-pause-status", room);
+    if (status.entered) { paused = status; break; }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(paused, "a real Queue Bot response reached the one-shot pre-complete barrier");
+  const oldProposal = paused.summary;
+  assert.equal(oldProposal.resultKind, "committed_or_stale");
+  assert.equal(typeof oldProposal.completedDecisionId, "string");
+  assert.ok(oldProposal.successorFence && Number.isSafeInteger(oldProposal.successorFence.mutationVersion)
+    && Number.isSafeInteger(oldProposal.successorFence.generation), JSON.stringify(oldProposal));
+  const oldWork = JSON.parse(query(`SELECT json_object('status',w.status,'seat',p.seat,'actorId',w.bot_id,
+    'revision',w.action_revision,'decisionId',w.decision_id) FROM bot_work w JOIN players p ON p.id=w.bot_id
+    WHERE w.room_id=${quote(room.roomId)} AND w.decision_id=${quote(oldProposal.completedDecisionId)}`));
+  assert.equal(oldWork.status, "consumed", "the paused result follows a canonical committed/pass response");
+  assert.ok([1, 2, 3].includes(oldWork.seat),
+    `the old completion belongs to a real Bot responder, not the human: ${JSON.stringify({ seat: oldWork.seat, status: oldWork.status })}`);
+  if (window.windowId) {
+    assert.equal(Number(query(`SELECT COUNT(*) FROM negation_window_submissions WHERE room_id=${quote(room.roomId)}
+      AND window_id=${quote(window.windowId)} AND player_id=${quote(oldWork.actorId)}
+      AND json_extract(submission_json,'$.kind')='pass'`)), 1,
+    "the paused real Bot action is the canonical Negation Pass");
+  } else {
+    const nextResponse = roomSnapshot();
+    assert.equal(nextResponse.pendingKind, "response", JSON.stringify(nextResponse));
+    assert.equal(nextResponse.continuationKind, "negation");
+    assert.ok([lordBotId, renegadeId, sourceId].includes(nextResponse.actorId),
+      "the real Bot Pass hands the still-open Negation response to another Bot");
+  }
+  const oldRuntime = await localRuntimeStatus(room.roomId, room.code);
+  assert.equal(oldRuntime.status, 200);
+  assert.equal(oldRuntime.data.state, "running");
+  assert.equal(oldRuntime.data.generation, oldProposal.successorFence.generation);
+
+  assert.equal(oldProposal.nextKind, "bot",
+    `the actual Bot Pass successor in this fixture is another Bot, which is then crossed by the real timer: ${JSON.stringify(oldProposal)}`);
+  const latestWindow = roomSnapshot();
+  assert.ok(latestWindow.pendingKind === "negation_window"
+    || latestWindow.pendingKind === "response" && latestWindow.continuationKind === "negation", JSON.stringify(latestWindow));
+  if (window.windowId) assert.equal(latestWindow.windowId, window.windowId);
+  const waitMs = Math.max(0, Number(latestWindow.deadline) - Date.now() + 10);
+  if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
+  const priorWorkCreatedAt = Number(query(`SELECT COALESCE(MAX(created_at),0) FROM bot_work
+    WHERE room_id=${quote(room.roomId)} AND bot_id=${quote(sourceId)}`));
+  const timerSettlement = await request("advance_timers", { code: room.code, token: room.token });
+  assert.equal(timerSettlement.status, 200, JSON.stringify(timerSettlement.data));
+  const opened = roomSnapshot();
+  assert.equal(opened.pendingKind, "target_card", JSON.stringify(opened));
+  assert.equal(opened.sourceId, sourceId);
+  assert.equal(opened.targetId, humanId);
+  const targetZonesBefore = JSON.parse(query(`SELECT json_object('hand',hand_json,'equipment',equipment_json,'judgement',judgement_json)
+    FROM players WHERE id=${quote(humanId)}`));
+  assert.equal(JSON.parse(targetZonesBefore.hand).length, 3);
+  assert.equal(Object.values(JSON.parse(targetZonesBefore.equipment)).filter(Boolean).length, 1);
+  assert.equal(JSON.parse(targetZonesBefore.judgement).length, 1);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE id=${quote(humanId)} AND alive=1
+    AND json_array_length(hand_json)=3 AND json_array_length(judgement_json)=1
+    AND (SELECT COUNT(*) FROM json_each(equipment_json) WHERE value IS NOT NULL)=1`)), 1,
+  "the mandatory choice exposes exactly three hand, one equipment and one judgement candidate to the canonical actor");
+
+  // No public client GET is used after the canonical timer settlement. Resume
+  // only the old held /complete; its version fence must yield one ordinary DO
+  // Alarm -> Queue reconciliation for the exact target_card revision.
+  await runtimeControl("resume-before-complete", room);
+  const openedRevisionWorkDeadline = Date.now() + 12_000;
+  let targetWork = null;
+  while (Date.now() < openedRevisionWorkDeadline) {
+    const workRows = query(`SELECT json_object('decisionId',w.decision_id,'revision',w.action_revision,
+      'status',w.status,'seat',p.seat,'availableAt',w.available_at,'createdAt',w.created_at)
+      FROM bot_work w JOIN players p ON p.id=w.bot_id WHERE w.room_id=${quote(room.roomId)}
+      AND w.bot_id=${quote(sourceId)} AND w.created_at > ${priorWorkCreatedAt} ORDER BY w.created_at ASC LIMIT 1`);
+    targetWork = workRows ? JSON.parse(workRows) : null;
+    if (targetWork) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  const postRaceRuntime = await localRuntimeStatus(room.roomId, room.code);
+  assert.ok(targetWork, `fresh Alarm -> Queue reconciliation creates a new exact target_card Work revision: ${JSON.stringify({
+    runtime: Object.fromEntries(Object.entries(postRaceRuntime.data ?? {}).filter(([key]) =>
+      ["state", "generation", "dueAt", "watchdogAt", "lastError", "hasActionKey", "mutationVersion", "mutationIntentCount"].includes(key))),
+    room: { status: opened.status, phase: opened.phase, turnSeat: opened.turnSeat, pendingKind: opened.pendingKind },
+    sourceWork: JSON.parse(query(`SELECT COALESCE(json_group_array(json_object('seat',p.seat,'status',w.status)),json('[]'))
+      FROM bot_work w JOIN players p ON p.id=w.bot_id WHERE w.room_id=${quote(room.roomId)} AND w.bot_id=${quote(sourceId)}`)),
+  })}`);
+  assert.equal(targetWork.seat, 3);
+  assert.notEqual(targetWork.revision, oldWork.revision);
+  const targetProgress = await waitForSeededRoom(room,
+    (value) => value.pendingKind === null && ["draw", "play"].includes(value.phase) && value.turnSeat === 0,
+    "the target_card Queue action commits once and the real turn later hands back to the human", 20_000);
+  assert.equal(targetProgress.status, "playing");
+  assert.ok(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)}
+    AND bot_id=${quote(sourceId)} AND action_revision=${quote(targetWork.revision)}
+    AND status='consumed'`)), 1, "the exact target_card work is consumed once through Queue");
+  const targetZonesAfter = JSON.parse(query(`SELECT json_object('hand',hand_json,'equipment',equipment_json,'judgement',judgement_json)
+    FROM players WHERE id=${quote(humanId)}`));
+  const targetAfterCount = JSON.parse(targetZonesAfter.hand).length
+    + Object.values(JSON.parse(targetZonesAfter.equipment)).filter(Boolean).length
+    + JSON.parse(targetZonesAfter.judgement).length;
+  assert.equal(targetAfterCount, 4, "exactly one target card transfers from hand, equipment or judgement");
+  const sourceHand = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(sourceId)}`));
+  const allTargetCandidates = [...hiddenTargetCards, publicTargetEquipment, publicTargetJudgement];
+  const acquiredTargetCards = sourceHand.filter(({ id }) => allTargetCandidates.some((candidate) => candidate.id === id));
+  assert.equal(acquiredTargetCards.length, 1, "exactly one card from the private hand or public zones transfers to the Steal source");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM rooms,json_each(discard_json) WHERE rooms.id=${quote(room.roomId)}
+    AND json_extract(value,'$.id')=${quote(steal.id)}`)), 1, "the root Steal is discarded once");
+  for (const physical of [steal, ...allTargetCandidates]) assert.equal(physicalCardCount(room.roomId, physical.id), 1,
+    `${physical.id} remains in exactly one physical card zone`);
+  assert.equal(query(`SELECT status FROM bot_work WHERE room_id=${quote(room.roomId)} AND decision_id=${quote(oldWork.decisionId)}`),
+    "consumed", "the old Bot Pass Work remains immutable after successor reconciliation");
+
+  const diagnosticsResult = await request("download_server_diagnostics", room);
+  assert.equal(diagnosticsResult.status, 200, JSON.stringify(diagnosticsResult.data));
+  const records = diagnosticsResult.data.records;
+  const targetOpened = records.find((record) => record.event === "target_card_lifecycle"
+    && record.effect === "steal" && record.stage === "opened");
+  assert.ok(targetOpened, "the server trace records target_card opened separately from durable Work");
+  assert.equal(targetOpened.result, "opened");
+  assert.deepEqual(targetOpened.candidateCounts, { hand: 3, equipment: 1, judgement: 1 },
+    "public equipment and judgement candidates are counted without exposing card identities");
+  assert.equal(targetOpened.candidateCount, 5);
+  const targetWorkCreated = records.find((record) => record.event === "target_card_lifecycle"
+    && record.effect === "steal" && record.stage === "work_created"
+    && record.operationRef === targetOpened.operationRef);
+  assert.ok(targetWorkCreated, "the diagnostic records the actual persisted target-card Work separately");
+  assert.equal(targetWorkCreated.result, "scheduled");
+  assert.equal(targetWorkCreated.workStatus, "pending");
+  assert.equal(targetWorkCreated.nextObligation, "bot");
+  assert.equal(targetWorkCreated.operationRef, targetOpened.operationRef,
+    "opened and persisted Work correlate by the sanitized target-card revision");
+  const supersession = records.find((record) => record.event === "bot_progress_lifecycle"
+    && record.completionDisposition === "superseded" && record.completionReason === "version_advanced"
+    && record.snapshotMutationVersion === oldProposal.successorFence.mutationVersion);
+  assert.ok(supersession, `the persisted DO completion records the pre-complete fence and timer race: ${JSON.stringify(records)}`);
+  assert.equal(supersession.generation, oldProposal.successorFence.generation + 1,
+    "the old ticket advances exactly one generation before fresh Queue reconciliation");
+  assert.equal(supersession.expectedNextKind, oldProposal.nextKind,
+    "the DO records the actual successor proposed by the consumed Bot Pass");
+  assert.equal(supersession.expectedObligationKind, "bot_action",
+    "the transition record keeps the typed canonical actor/revision obligation class");
+  const safeDiagnostics = JSON.stringify(diagnosticsResult.data);
+  for (const privateValue of [room.token, room.code, room.roomId, humanId, lordBotId, renegadeId, sourceId,
+    ...allTargetCandidates.map(({ id }) => id), steal.id]) {
+    assert.equal(safeDiagnostics.includes(privateValue), false, `server diagnostics exposed private value ${privateValue}`);
+  }
+});
+
+test("D99-L07 real timer-only completion is superseded after authenticated timer settlement", {
+  timeout: 30_000,
+}, async () => {
+  // The capability-gated seed hook installs the one-shot completion boundary
+  // before its normal mutation-finish wake. The fixture starts with a real
+  // future discard-turn timer; no ticket is fabricated or manually run.
+  const priorDiscard = card("Dodge", "d99-l07-timer-handoff-discard");
+  const room = await createSeededRuntimeRoom("D99-L07 timer-only successor", {
+    runtimeTest: { timerHandoffMs: 8_000,
+      completionPause: { expectedResultKind: "committed_or_stale", expectedNextKind: "timer" } },
+    discard: [priorDiscard],
+    turnSeat: 1,
+  });
+  localCompletionRooms.push(room);
+  try {
+    const canonicalTimer = JSON.parse(query(`SELECT json_object('phase',phase,'kind',json_extract(pending_json,'$.kind'),
+      'deadline',json_extract(pending_json,'$.deadline'),'turnSeat',turn_seat,'epoch',turn_epoch)
+      FROM rooms WHERE id=${quote(room.roomId)}`));
+    assert.equal(canonicalTimer.phase, "resolving");
+    assert.equal(canonicalTimer.kind, "discard_turn_handoff");
+    assert.ok(Number(canonicalTimer.deadline) > Date.now());
+
+    let paused = null;
+    const barrierDeadline = Date.now() + 4_000;
+    while (Date.now() < barrierDeadline) {
+      const status = await runtimeControl("completion-pause-status", room);
+      if (status.entered) { paused = status; break; }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(paused, "the actual Worker produced the canonical timer successor and paused before /complete");
+    assert.equal(paused.summary.resultKind, "committed_or_stale");
+    assert.equal(paused.summary.nextKind, "timer");
+    assert.equal(paused.summary.timerKind, "discard_turn_handoff");
+    assert.equal(paused.summary.successorObligationKind, "timer");
+    assert.ok(typeof paused.summary.timerIdentity === "string" && paused.summary.timerIdentity.length > 0);
+    assert.equal(paused.summary.dueAt, Number(canonicalTimer.deadline));
+    assert.ok(Number.isSafeInteger(paused.summary.successorFence?.mutationVersion));
+    assert.ok(Number.isSafeInteger(paused.summary.successorFence?.generation));
+
+    const heldRuntime = await localRuntimeStatus(room.roomId, room.code);
+    assert.equal(heldRuntime.status, 200);
+    assert.equal(heldRuntime.data.state, "running");
+    assert.equal(heldRuntime.data.generation, paused.summary.successorFence.generation);
+    const waitMs = Math.max(0, Number(canonicalTimer.deadline) - Date.now() + 5);
+    if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
+
+    // This is the ordinary authenticated game timer action. Its canonical
+    // write completes the durable mutation intent before the paused old
+    // successor reaches Durable Object /complete.
+    const timerSettledAt = Date.now();
+    const timerSettlement = await request("advance_timers", room);
+    assert.equal(timerSettlement.status, 200, JSON.stringify(timerSettlement.data));
+    const settled = JSON.parse(query(`SELECT json_object('status',status,'phase',phase,'pending',pending_json,
+      'turnSeat',turn_seat,'epoch',turn_epoch) FROM rooms WHERE id=${quote(room.roomId)}`));
+    assert.equal(settled.status, "playing");
+    assert.equal(settled.phase, "draw");
+    assert.equal(settled.pending, null, "the canonical turn-start checkpoint settles exactly once");
+    const afterTimerMutation = await localRuntimeStatus(room.roomId, room.code);
+    assert.ok(afterTimerMutation.data.mutationVersion > paused.summary.successorFence.mutationVersion,
+      "the authenticated timer mutation advances the DO fence while the old timer result is still held");
+
+    await runtimeControl("resume-before-complete", room);
+    const freshDeadline = Date.now() + 8_000;
+    let freshRuntime = null;
+    while (Date.now() < freshDeadline) {
+      freshRuntime = await localRuntimeStatus(room.roomId, room.code);
+      if (freshRuntime.data.generation > paused.summary.successorFence.generation
+        && ["scheduled", "issued", "running", "idle"].includes(freshRuntime.data.state)) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(freshRuntime.data.generation > paused.summary.successorFence.generation,
+      `the old timer completion is retired by exactly a fresh generation: ${JSON.stringify(freshRuntime.data)}`);
+    assert.notEqual(freshRuntime.data.state, "failed", JSON.stringify(freshRuntime.data));
+    assert.equal(freshRuntime.data.lastError, null, "canonical supersession is not reported as an invalid completion");
+
+    // Read-only SQLite/DO observations do not wake the game. Let the ordinary
+    // Alarm -> Queue path assign the current real Bot obligation without
+    // polling the public room endpoint.
+    const turnDeadline = Date.now() + 8_000;
+    let progressed = null;
+    while (Date.now() < turnDeadline) {
+      progressed = JSON.parse(query(`SELECT json_object('phase',phase,'turnSeat',turn_seat,'epoch',turn_epoch,
+        'pendingKind',json_extract(pending_json,'$.kind')) FROM rooms WHERE id=${quote(room.roomId)}`));
+      if (Number(progressed.epoch) >= 1 && progressed.pendingKind !== "discard_turn_handoff") break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(Number(progressed.epoch) >= 1, `the timer and turn boundary advance once through canonical code: ${JSON.stringify(progressed)}`);
+    assert.notEqual(progressed.pendingKind, "discard_turn_handoff");
+    const nextBotId = query(`SELECT id FROM players WHERE room_id=${quote(room.roomId)} AND seat=1`);
+    const workDeadline = Date.now() + 6_000;
+    let nextBotWorkCount = 0;
+    while (Date.now() < workDeadline) {
+      nextBotWorkCount = Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)}
+        AND bot_id=${quote(nextBotId)} AND created_at >= ${timerSettledAt}
+        AND status IN ('pending','claimed','consumed')`));
+      if (nextBotWorkCount > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(nextBotWorkCount >= 1,
+      "the ordinary Alarm -> Queue path creates and consumes real Work for the next Bot obligation");
+    const diagnostics = await request("download_server_diagnostics", room);
+    assert.equal(diagnostics.status, 200, JSON.stringify(diagnostics.data));
+    const supersession = diagnostics.data.records.find((record) => record.event === "bot_progress_lifecycle"
+      && record.completionDisposition === "superseded" && record.completionReason === "version_advanced"
+      && record.expectedNextKind === "timer"
+      && record.snapshotMutationVersion === paused.summary.successorFence.mutationVersion);
+    assert.ok(supersession, "the authenticated export records the old timer proposal and durable supersession");
+    assert.equal(supersession.generation, paused.summary.successorFence.generation + 1);
+    assert.equal(supersession.expectedTimerDueAt, Number(canonicalTimer.deadline));
+    assert.equal(supersession.observedTimerDueAt, null);
+    assert.equal(supersession.observedTimerPresent, false, "the persisted probe records that the old timer is absent after settlement");
+    assert.equal(supersession.observedTimerKind, null);
+    assert.equal(supersession.expectedObligationKind, "timer");
+    assert.equal(supersession.timerIdentityMatches, false,
+      "the persisted diagnostic distinguishes a missing old handoff from a same-deadline different checkpoint");
+    for (const privateValue of [room.token, room.code, room.roomId, priorDiscard.id]) {
+      assert.equal(JSON.stringify(diagnostics.data).includes(privateValue), false,
+        `timer-only completion diagnostics exclude private or identifying value ${privateValue}`);
+    }
+  } finally {
+    await runtimeControl("resume-before-complete", room);
+  }
+});
+
+test("D99-L11 a superseded Negation successor also recovers Burning Bridges target_card", {
+  timeout: 40_000,
+}, async () => {
+  const root = card("Dismantle", "d99-l11-burning-bridges-root");
+  const targetHand = [card("Peach", "d99-l11-hidden-1", "♥"), card("Dodge", "d99-l11-hidden-2", "♦"),
+    card("Attack", "d99-l11-hidden-3", "♣")];
+  const fixture = await seedPlayingGame({
+    players: [
+      { name: "Human Rebel", role: "Rebel", hero: "guo-jia", hand: targetHand },
+      { name: "Bot Lord", role: "Lord", hero: "cao-cao", hand: [] },
+      { name: "Bot Renegade", role: "Renegade", hero: "lu-xun", hand: [] },
+      { name: "Bot Loyalist", role: "Loyalist", hero: "xu-chu", hand: [root] },
+    ],
+    turnSeat: 0,
+    phase: "play",
+    // Bots 1 and 2 must not acquire alternate targetable cards before the
+    // source takes its turn; with an empty deck, the seeded human is the only
+    // legal Burning Bridges target and the interleaving stays deterministic.
+    deck: [],
+  });
+  const room = { code: fixture.code, token: fixture.members[0].token, roomId: fixture.fixture.roomId };
+  localCompletionRooms.push(room);
+  const [humanId, , , sourceId] = fixture.fixture.players.map(({ id }) => id);
+  sql(`UPDATE players SET controller_type='bot',token_hash='bot:no-login:' || id
+    WHERE room_id=${quote(room.roomId)} AND seat BETWEEN 1 AND 3`);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND alive=1 AND seat BETWEEN 0 AND 3`)), 4);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)}`)), 0,
+    "the genuine mixed room is fully seeded before its first scheduler wake");
+
+  const snapshot = () => JSON.parse(query(`SELECT json_object('status',status,'phase',phase,'turnSeat',turn_seat,
+    'pendingKind',json_extract(pending_json,'$.kind'),'windowId',json_extract(pending_json,'$.windowId'),
+    'deadline',json_extract(pending_json,'$.deadline'),
+    'sourceId',COALESCE(json_extract(pending_json,'$.sourceId'),json_extract(pending_json,'$.continuation.sourceId')),
+    'targetId',COALESCE(json_extract(pending_json,'$.targetId'),json_extract(pending_json,'$.continuation.effectTargetId'),
+      json_extract(pending_json,'$.continuation.effect.targetId')),
+    'effect',json_extract(pending_json,'$.continuation.effect.kind')) FROM rooms WHERE id=${quote(room.roomId)}`));
+  const ended = await requestForViewer("end_turn", room, humanId);
+  assert.equal(ended.status, 200, JSON.stringify(ended.data));
+  const windowDeadline = Date.now() + 25_000;
+  let window = null;
+  let latest = null;
+  while (Date.now() < windowDeadline) {
+    latest = snapshot();
+    if ((latest.pendingKind === "negation_window" || latest.pendingKind === "response")
+      && latest.sourceId === sourceId && latest.targetId === humanId && latest.effect === "dismantle") {
+      window = latest;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(window, `the real Bot opens Burning Bridges against the human: ${JSON.stringify({
+    latest, sourceHand: query(`SELECT hand_json FROM players WHERE id=${quote(sourceId)}`),
+    runtime: (await localRuntimeStatus(room.roomId, room.code)).data,
+    work: query(`SELECT json_group_array(json_object('seat',players.seat,'revision',action_revision,'status',status))
+      FROM bot_work JOIN players ON players.id=bot_work.bot_id WHERE bot_work.room_id=${quote(room.roomId)}`),
+    recentLog: JSON.parse(query(`SELECT log_json FROM rooms WHERE id=${quote(room.roomId)}`)).slice(-8),
+  })}`);
+  const humanView = await state(room.code, room.token);
+  assert.equal(humanView.status, 200, JSON.stringify(humanView.data));
+  assert.ok(humanView.data.currentAction?.legalActions?.includes("decline_response"));
+
+  await runtimeControl("pause-before-complete", room, { expectedResultKind: "committed_or_stale" });
+  const humanPass = await request("decline_response", { code: room.code, token: room.token,
+    ...(window.windowId ? { windowId: window.windowId } : {}) });
+  assert.equal(humanPass.status, 200, JSON.stringify(humanPass.data));
+  let paused = null;
+  const pauseDeadline = Math.min(Date.now() + 7_000, Number(window.deadline) + 1_000);
+  while (Date.now() < pauseDeadline) {
+    const status = await runtimeControl("completion-pause-status", room);
+    if (status.entered) { paused = status.summary; break; }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(paused, "a real Bot response reaches the post-commit completion barrier");
+  assert.equal(paused.resultKind, "committed_or_stale");
+  assert.equal(paused.nextKind, "bot");
+  const oldWork = JSON.parse(query(`SELECT json_object('status',status,'decisionId',decision_id,'revision',action_revision)
+    FROM bot_work WHERE room_id=${quote(room.roomId)} AND decision_id=${quote(paused.completedDecisionId)}`));
+  assert.equal(oldWork.status, "consumed", "the held successor follows a committed Bot response, not an uncommitted proposal");
+
+  const stillOpen = snapshot();
+  const remaining = Math.max(0, Number(stillOpen.deadline) - Date.now() + 10);
+  if (remaining) await new Promise((resolve) => setTimeout(resolve, remaining));
+  const timerSettledAt = Date.now();
+  const settled = await request("advance_timers", room);
+  assert.equal(settled.status, 200, JSON.stringify(settled.data));
+  const opened = snapshot();
+  assert.equal(opened.pendingKind, "target_card", JSON.stringify(opened));
+  assert.equal(opened.sourceId, sourceId);
+  assert.equal(opened.targetId, humanId);
+  assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(humanId)}`)), 3);
+
+  await runtimeControl("resume-before-complete", room);
+  const workDeadline = Date.now() + 10_000;
+  let newWork = null;
+  while (Date.now() < workDeadline) {
+    const row = query(`SELECT json_object('status',status,'decisionId',decision_id,'revision',action_revision)
+      FROM bot_work WHERE room_id=${quote(room.roomId)} AND bot_id=${quote(sourceId)}
+        AND created_at >= ${timerSettledAt} AND decision_id != ${quote(paused.completedDecisionId)}
+      ORDER BY created_at DESC LIMIT 1`);
+    newWork = row ? JSON.parse(row) : null;
+    if (newWork) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(newWork, "the ordinary DO Alarm and Queue create exact current-revision Bot Work");
+  assert.notEqual(newWork.revision, oldWork.revision);
+  const finished = await waitForSeededRoom(room,
+    (value) => value.status === "playing" && value.phase === "play" && value.turnSeat === 3 && value.pendingKind === null,
+    "the mandatory Burning Bridges choice settles and the source Bot resumes its turn", 15_000);
+  assert.equal(finished.pendingKind, null);
+  assert.equal(query(`SELECT status FROM bot_work WHERE room_id=${quote(room.roomId)} AND decision_id=${quote(oldWork.decisionId)}`),
+    "consumed", "the original Negation response remains immutable");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM rooms,json_each(discard_json) WHERE rooms.id=${quote(room.roomId)}
+    AND json_extract(value,'$.id')=${quote(root.id)}`)), 1, "the paid Burning Bridges card is discarded once");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM rooms,json_each(discard_json) WHERE rooms.id=${quote(room.roomId)}
+    AND json_extract(value,'$.id') IN (${targetHand.map(({ id }) => quote(id)).join(",")})`)), 1,
+  "the canonical target_card choice discards one and only one protected hand card");
+  for (const physical of [root, ...targetHand]) assert.equal(physicalCardCount(room.roomId, physical.id), 1,
+    `${physical.id} remains in exactly one physical zone`);
+
+  const diagnostics = await request("download_server_diagnostics", room);
+  assert.equal(diagnostics.status, 200, JSON.stringify(diagnostics.data));
+  assert.ok(diagnostics.data.records.some((record) => record.event === "bot_progress_lifecycle"
+    && record.completionDisposition === "superseded" && record.completionReason === "version_advanced"
+    && record.expectedNextKind === "bot"), "the authenticated diagnostics preserve the old result and recovery disposition");
+  const serialized = JSON.stringify(diagnostics.data);
+  for (const privateValue of [room.token, room.code, room.roomId, humanId, sourceId, root.id,
+    ...targetHand.map(({ id }) => id)]) {
+    assert.equal(serialized.includes(privateValue), false, `diagnostics do not expose ${privateValue}`);
+  }
+});
+
+test("D99-L12 a superseded Harvest response resumes its mandatory Bot choice", {
+  timeout: 45_000,
+}, async () => {
+  const rootHarvest = card("BumperHarvest", "d99-l12-harvest-root");
+  const safeDraws = Array.from({ length: 8 }, (_, index) => card(index % 2 ? "Peach" : "Dodge", `d99-l12-safe-${index}`));
+  const revealed = [card("Dodge", "d99-l12-pool-1", "♠"), card("Peach", "d99-l12-pool-2", "♥"),
+    card("Attack", "d99-l12-pool-3", "♦"), card("Peach", "d99-l12-pool-4", "♣")];
+  const fixture = await seedPlayingGame({
+    players: [
+      { name: "Human Rebel", role: "Rebel", hero: "guo-jia", hand: [] },
+      { name: "Bot Lu Xun", role: "Loyalist", hero: "lu-xun", hand: [] },
+      { name: "Bot Zhao Yun", role: "Renegade", hero: "zhao-yun", hand: [] },
+      { name: "Bot Cao Cao", role: "Lord", hero: "cao-cao", hand: [rootHarvest] },
+    ],
+    turnSeat: 0,
+    phase: "play",
+    deck: [...safeDraws, ...revealed],
+  });
+  const room = { code: fixture.code, token: fixture.members[0].token, roomId: fixture.fixture.roomId };
+  localCompletionRooms.push(room);
+  const [humanId, , , sourceId] = fixture.fixture.players.map(({ id }) => id);
+  sql(`UPDATE players SET controller_type='bot',token_hash='bot:no-login:' || id
+    WHERE room_id=${quote(room.roomId)} AND seat BETWEEN 1 AND 3`);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND alive=1 AND seat BETWEEN 0 AND 3`)), 4);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)}`)), 0,
+    "the mixed Harvest room is fully seeded before scheduler work starts");
+
+  const canonical = () => {
+    const row = query(`SELECT json_object('status',status,'phase',phase,'turnSeat',turn_seat,'turnEpoch',turn_epoch,
+      'pending',pending_json) FROM rooms WHERE id=${quote(room.roomId)}`);
+    const roomState = JSON.parse(row);
+    return { ...roomState, pending: roomState.pending ? JSON.parse(roomState.pending) : null };
+  };
+  const waitFor = async (predicate, label, timeoutMs = 18_000) => {
+    const deadline = Date.now() + timeoutMs;
+    let latest;
+    while (Date.now() < deadline) {
+      latest = canonical();
+      if (predicate(latest, latest.pending)) return latest;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.fail(`${label}; canonical=${JSON.stringify(latest)}; runtime=${JSON.stringify((await localRuntimeStatus(room.roomId, room.code)).data)}`);
+  };
+  const waitForHarvestWindow = (actorId, label) => waitFor((_state, pending) => pending?.kind === "negation_window"
+    && pending.continuation?.effect?.kind === "harvest_target"
+    && pending.continuation?.effect?.pending?.actorId === actorId
+    && pending.continuation?.effect?.pending?.sourceId === sourceId, label);
+  const passHumanHarvestWindow = async (actorId, label, raceTimer = true) => {
+    const windowState = await waitForHarvestWindow(actorId, label);
+    const humanView = await state(room.code, room.token);
+    assert.equal(humanView.status, 200, JSON.stringify(humanView.data));
+    assert.ok(humanView.data.currentAction?.legalActions?.includes("decline_response"),
+      `the authenticated human has the canonical pass for ${label}`);
+    const windowId = humanView.data.currentAction.negationWindowId;
+    const post = async (action) => {
+      const result = await request(action, { code: room.code, token: room.token, windowId });
+      assert.ok([200, 409].includes(result.status), JSON.stringify(result.data));
+      return result;
+    };
+    const replies = raceTimer
+      ? await Promise.all([post("decline_response"), post("advance_timers"), post("start_response_timer")])
+      : [await post("decline_response")];
+    assert.ok(replies.some((reply) => reply.status === 200), `${label}: at least one authenticated settlement request committed`);
+    return windowState;
+  };
+
+  const ended = await requestForViewer("end_turn", room, humanId);
+  assert.equal(ended.status, 200, JSON.stringify(ended.data));
+  await waitForHarvestWindow(sourceId, "the real Lord Bot opens its first Harvest participant window");
+  await runtimeControl("pause-before-complete", room, { expectedResultKind: "committed_or_stale" });
+  await passHumanHarvestWindow(sourceId, "Bot source's first Harvest choice", false);
+
+  let paused = null;
+  const pauseDeadline = Date.now() + 8_000;
+  while (Date.now() < pauseDeadline) {
+    const status = await runtimeControl("completion-pause-status", room);
+    if (status.entered) { paused = status.summary; break; }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(paused, "the actual Bot Harvest choice reaches the post-commit barrier before its successor completion");
+  assert.equal(paused.resultKind, "committed_or_stale");
+  assert.ok(["bot", "human", "timer"].includes(paused.nextKind), JSON.stringify(paused));
+  assert.ok(Number.isSafeInteger(paused.successorFence?.mutationVersion));
+  const oldWork = JSON.parse(query(`SELECT json_object('decisionId',w.decision_id,'status',w.status,'seat',p.seat,
+      'revision',w.action_revision) FROM bot_work w JOIN players p ON p.id=w.bot_id
+      WHERE w.room_id=${quote(room.roomId)} AND w.decision_id=${quote(paused.completedDecisionId)}`));
+  assert.equal(oldWork.status, "consumed");
+  assert.equal(oldWork.seat, 3, "the held completion is a genuine Bot response in the Harvest continuation");
+
+  // Let the actual Negation deadline settle while the old Bot result remains
+  // held. The canonical game now has a legal Harvest choice, so the old
+  // response-completion proposal cannot silently replace that obligation.
+  const beforeTimer = canonical();
+  assert.equal(beforeTimer.pending?.kind, "negation_window", JSON.stringify(beforeTimer.pending));
+  const waitMs = Math.max(0, Number(beforeTimer.pending.deadline) - Date.now() + 10);
+  if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
+  const timerSettledAt = Date.now();
+  const timerSettlement = await request("advance_timers", room);
+  assert.equal(timerSettlement.status, 200, JSON.stringify(timerSettlement.data));
+  const harvestChoice = await waitFor((_state, pending) => pending?.kind === "harvest" && pending.actorId === sourceId,
+    "the actual Negation timer opens the source Bot's mandatory Harvest choice");
+  const poolIds = harvestChoice.pending.availableIds ?? [];
+  assert.ok(poolIds.length >= 2, "the canonical Harvest pool remains available after timer settlement");
+  await runtimeControl("resume-before-complete", room);
+
+  const runtimeDeadline = Date.now() + 8_000;
+  let runtime = null;
+  while (Date.now() < runtimeDeadline) {
+    runtime = await localRuntimeStatus(room.roomId, room.code);
+    if (runtime.data.generation > paused.successorFence.generation
+      && ["scheduled", "issued", "running", "idle"].includes(runtime.data.state)) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(runtime.data.generation > paused.successorFence.generation, JSON.stringify(runtime.data));
+  assert.notEqual(runtime.data.state, "failed", JSON.stringify(runtime.data));
+
+  const botWorkDeadline = Date.now() + 8_000;
+  let botWork = null;
+  while (Date.now() < botWorkDeadline) {
+    const row = query(`SELECT json_object('decisionId',w.decision_id,'status',w.status,'revision',w.action_revision,
+        'seat',p.seat) FROM bot_work w JOIN players p ON p.id=w.bot_id
+        WHERE w.room_id=${quote(room.roomId)} AND w.bot_id=${quote(sourceId)} AND w.created_at >= ${timerSettledAt}
+          AND w.decision_id != ${quote(oldWork.decisionId)}
+        ORDER BY w.created_at DESC LIMIT 1`);
+    botWork = row ? JSON.parse(row) : null;
+    if (botWork?.status === "consumed") break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(botWork, `the current Harvest choice receives exact Bot Work: ${JSON.stringify(harvestChoice.pending)}`);
+  assert.equal(botWork.status, "consumed", JSON.stringify(botWork));
+  assert.equal(botWork.seat, 3);
+  assert.notEqual(botWork.revision, oldWork.revision);
+  assert.equal(query(`SELECT status FROM bot_work WHERE room_id=${quote(room.roomId)} AND decision_id=${quote(oldWork.decisionId)}`),
+    "consumed", "the original Bot Harvest Work stays immutable after reconciliation");
+  const sourceHand = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(sourceId)}`));
+  const chosenPoolCards = sourceHand.filter(({ id }) => poolIds.includes(id));
+  assert.equal(chosenPoolCards.length, 1,
+    "the exact fresh Harvest Work takes one revealed physical card for its Bot actor");
+  const pendingAfterBotPick = canonical().pending;
+  const harvestEffectPending = pendingAfterBotPick?.kind === "negation_window"
+    ? pendingAfterBotPick.continuation?.effect?.pending : pendingAfterBotPick;
+  assert.equal(harvestEffectPending?.heldCards?.filter(({ id }) => id === rootHarvest.id).length, 1,
+    "the paid Harvest root remains in the canonical held-card continuation until all participants settle");
+  assert.equal(physicalCardCount(room.roomId, rootHarvest.id), 0,
+    "the held root is not duplicated in deck, discard, hand, equipment, or judgement zones");
+  const harvestPool = new Set(poolIds);
+  for (const physical of [...safeDraws, ...revealed]) {
+    const physicalZones = physicalCardCount(room.roomId, physical.id);
+    assert.ok(physicalZones <= 1, `${physical.id} is never duplicated across physical card zones`);
+    if (!harvestPool.has(physical.id)) assert.equal(physicalZones, 1,
+      `${physical.id} remains exactly once in an authoritative physical zone`);
+    if (physical.id === chosenPoolCards[0]?.id) assert.equal(physicalZones, 1,
+      "the selected revealed card is present exactly once in a physical zone");
+  }
+
+  const diagnostics = await request("download_server_diagnostics", room);
+  assert.equal(diagnostics.status, 200, JSON.stringify(diagnostics.data));
+  assert.ok(diagnostics.data.records.some((record) => record.event === "bot_progress_lifecycle"
+    && record.completionDisposition === "superseded" && record.completionReason === "version_advanced"
+    && record.expectedNextKind === paused.nextKind), "the server export records the exact old successor and fresh canonical reconciliation");
+  const serialized = JSON.stringify(diagnostics.data);
+  for (const privateValue of [room.token, room.code, room.roomId, humanId, sourceId,
+    ...safeDraws.map(({ id }) => id), ...revealed.map(({ id }) => id)]) {
+    assert.equal(serialized.includes(privateValue), false, `Harvest diagnostics do not expose ${privateValue}`);
+  }
+});
+
+test("D99-L13 one real canonical Bot commit survives a post-consumption successor-read failure", {
+  timeout: 45_000,
+}, async () => {
+  const deck = Array.from({ length: 24 }, (_, index) =>
+    card(index % 2 ? "Dodge" : "Peach", "d99-l13-deck-" + (index + 1), index % 2 ? "♠" : "♥"));
+  const fixture = await seedPlayingGame({
+    players: [
+      { name: "Human Lord", role: "Lord", hero: "cao-cao", hand: [] },
+      { name: "Loyalist Bot", role: "Loyalist", hero: "lu-xun", hand: [] },
+      { name: "Rebel Bot", role: "Rebel", hero: "xu-chu", hand: [] },
+      { name: "Renegade Bot", role: "Renegade", hero: "gongsun-zan", hand: [] },
+    ],
+    turnSeat: 0,
+    phase: "play",
+    deck,
+  });
+  const room = { code: fixture.code, token: fixture.members[0].token, roomId: fixture.fixture.roomId };
+  localCompletionRooms.push(room);
+  const [humanId, firstBotId] = fixture.fixture.players.map(({ id }) => id);
+  sql("UPDATE players SET controller_type='bot',token_hash='bot:no-login:' || id WHERE room_id="
+    + quote(room.roomId) + " AND seat BETWEEN 1 AND 3");
+  assert.equal(Number(query("SELECT COUNT(*) FROM players WHERE room_id=" + quote(room.roomId)
+    + " AND controller_type='human' AND is_test_player=0 AND seat=0")), 1);
+  assert.equal(Number(query("SELECT COUNT(*) FROM players WHERE room_id=" + quote(room.roomId)
+    + " AND controller_type='bot' AND is_test_player=0 AND seat BETWEEN 1 AND 3")), 3);
+  assert.equal(query("SELECT json_array_length(hand_json) FROM players WHERE id=" + quote(firstBotId)), "0");
+  assert.equal(Number(query("SELECT COUNT(*) FROM bot_work WHERE room_id=" + quote(room.roomId))), 0,
+    "the mixed fixture starts with no fabricated Bot Work");
+  const physicalCardsBefore = physicalCardIds(room.roomId).sort();
+
+  await runtimeControl("fail-next-successor-read-after-commit", room);
+  const endTurn = await request("end_turn", room);
+  assert.equal(endTurn.status, 200, JSON.stringify(endTurn.data));
+
+  const firstCommitDeadline = Date.now() + 10_000;
+  let firstWork = null;
+  while (Date.now() < firstCommitDeadline) {
+    const row = query("SELECT json_object('decisionId',w.decision_id,'actorId',w.bot_id,"
+      + "'revision',w.action_revision,'status',w.status,'seat',p.seat) "
+      + "FROM bot_work w JOIN players p ON p.id=w.bot_id WHERE w.room_id=" + quote(room.roomId)
+      + " AND w.status='consumed' ORDER BY w.rowid ASC LIMIT 1");
+    firstWork = row ? JSON.parse(row) : null;
+    if (firstWork) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(firstWork, "the real Queue commits one Bot action before the injected successor read failure");
+  assert.equal(firstWork.actorId, firstBotId);
+  assert.equal(firstWork.seat, 1);
+  assert.equal(firstWork.status, "consumed");
+
+  const handoff = await waitForSeededRoom(room,
+    (value) => value.status === "playing" && value.turnSeat === 0 && value.phase.startsWith("draw") && value.pendingKind === null,
+    "the Queue/DO successor retries and all three Bots hand the turn back to the human", 28_000);
+  assert.equal(handoff.turnSeat, 0);
+  const firstWorkRows = Number(query("SELECT COUNT(*) FROM bot_work WHERE room_id=" + quote(room.roomId)
+    + " AND decision_id=" + quote(firstWork.decisionId) + " AND bot_id=" + quote(firstBotId)
+    + " AND action_revision=" + quote(firstWork.revision) + " AND status='consumed'"));
+  assert.equal(firstWorkRows, 1, "the canonical action's exact consumed Work identity occurs once");
+  const nextConsumed = query("SELECT json_object('revision',action_revision,'status',status) FROM bot_work WHERE room_id="
+    + quote(room.roomId) + " AND bot_id=" + quote(firstBotId) + " AND status='consumed' AND action_revision != "
+    + quote(firstWork.revision) + " ORDER BY rowid ASC LIMIT 1");
+  assert.ok(nextConsumed, "a fresh exact Work revision for the same real Bot is consumed through Queue");
+  assert.deepEqual(physicalCardIds(room.roomId).sort(), physicalCardsBefore,
+    "the canonical draw/play sequence neither loses nor duplicates a physical card");
+
+  const diagnostics = await request("download_server_diagnostics", room);
+  assert.equal(diagnostics.status, 200, JSON.stringify(diagnostics.data));
+  const recoveries = diagnostics.data.records.filter((record) => record.event === "bot_progress_lifecycle"
+    && record.completionReason === "prior_work_terminal");
+  assert.ok(recoveries.length >= 1, "server diagnostics record typed successor-only recovery after terminal Work");
+  assert.ok(recoveries.some((record) => record.completionDisposition === "recheck"
+    && record.result === "scheduled" && record.alarmAt !== null));
+  assert.equal(diagnostics.data.records.some((record) => record.event === "bot_progress_lifecycle"
+    && record.errorCode === "invalid_completion"), false, "the completed Bot action is not rejected as an invalid action retry");
+  const serialized = JSON.stringify(diagnostics.data);
+  for (const privateValue of [room.token, room.code, room.roomId, humanId, firstBotId,
+    ...deck.map(({ id }) => id)]) {
+    assert.equal(serialized.includes(privateValue), false, "server diagnostics do not expose " + privateValue);
+  }
+});
+
+test("D99-L14 the real Queue retries a fenced missing-Work insert and exhausts without reserving or mutating", {
+  timeout: 55_000,
+}, async () => {
+  const safeDeck = (prefix) => Array.from({ length: 24 }, (_, index) =>
+    card(index % 2 ? "Dodge" : "Peach", `${prefix}-${index + 1}`, index % 2 ? "♠" : "♥"));
+  const transient = await createMixedTurnBoundaryRoom("D99-L14 transient protected insert",
+    { deck: safeDeck("d99-l14-transient") });
+  await runtimeControl("fail-protected-work-insert", transient.room, { count: 1 });
+  const initialReserved = Number(query(`SELECT COALESCE((SELECT actions_reserved FROM bot_room_scheduler
+    WHERE room_id=${quote(transient.room.roomId)}),0)`));
+  const ended = await requestForViewer("end_turn", transient.room, transient.humanId);
+  assert.equal(ended.status, 200, JSON.stringify(ended.data));
+
+  const firstWorkDeadline = Date.now() + 18_000;
+  let firstWork = null;
+  while (Date.now() < firstWorkDeadline) {
+    const row = query(`SELECT json_object('decisionId',decision_id,'actorId',bot_id,'revision',action_revision,'status',status)
+      FROM bot_work WHERE room_id=${quote(transient.room.roomId)} ORDER BY rowid LIMIT 1`);
+    firstWork = row ? JSON.parse(row) : null;
+    if (firstWork?.status === "consumed") break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(firstWork?.status === "consumed", "a later genuine Queue grant obtains a fresh lease, inserts and consumes Work");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(transient.room.roomId)}
+    AND decision_id=${quote(firstWork.decisionId)} AND bot_id=${quote(firstWork.actorId)}
+    AND action_revision=${quote(firstWork.revision)} AND status='consumed'`)), 1,
+  "the recovered canonical Work identity is inserted and consumed once");
+  assert.ok(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(transient.room.roomId)}`))
+    > initialReserved, "the fresh valid lease reserves budget only when it inserts real Work");
+  const transientHandoff = await waitForSeededRoom(transient.room,
+    (value) => value.status === "playing" && value.turnSeat === 0 && value.phase.startsWith("draw") && value.pendingKind === null,
+    "the three real Bots complete their ordinary turns and return to the human", 25_000);
+  assert.equal(transientHandoff.turnSeat, 0);
+
+  const transientDiagnostics = await request("download_server_diagnostics", transient.room);
+  assert.equal(transientDiagnostics.status, 200, JSON.stringify(transientDiagnostics.data));
+  const transientRecords = transientDiagnostics.data.records.filter((record) => record.event === "bot_progress_lifecycle");
+  assert.ok(transientRecords.some((record) => record.errorCode === "work_missing" && record.result === "retry"
+    && record.runtimeState === "retry_scheduled" && record.attempt === 1),
+  "the protected insert rejection is recorded as one bounded typed retry");
+  assert.ok(transientRecords.filter((record) => record.stage === "alarm_fired").length >= 2,
+    "the persisted trace proves separate real Durable Object Alarm deliveries");
+  assert.ok(transientRecords.filter((record) => record.stage === "queue_claimed").length >= 2,
+    "the persisted trace proves separate real Queue grants, including the successful fresh lease");
+
+  const exhausted = await createMixedTurnBoundaryRoom("D99-L14 bounded protected insert",
+    { deck: safeDeck("d99-l14-bounded") });
+  await runtimeControl("fail-protected-work-insert", exhausted.room, { count: 3 });
+  const exhaustedTurn = await requestForViewer("end_turn", exhausted.room, exhausted.humanId);
+  assert.equal(exhaustedTurn.status, 200, JSON.stringify(exhaustedTurn.data));
+  const canonicalAfterTurn = JSON.parse(query(`SELECT json_object('status',status,'phase',phase,'turnSeat',turn_seat,
+    'turnEpoch',turn_epoch,'pendingKind',json_extract(pending_json,'$.kind')) FROM rooms WHERE id=${quote(exhausted.room.roomId)}`));
+  const failedRuntime = await waitForRuntime(exhausted.room,
+    (value) => value.state === "failed" && value.lastError?.code === "work_missing",
+    "three unchanged protected insert failures reach the existing bounded terminal state", 26_000);
+  assert.equal(failedRuntime.attempt, 3);
+  assert.equal(failedRuntime.durable, true);
+  assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(exhausted.room.roomId)}`), "0",
+    "rejected protected inserts cannot leave phantom Work");
+  assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(exhausted.room.roomId)}`)), 0,
+    "no protected insert failure reserves Bot action budget");
+  assert.deepEqual(seededRoomProgress(exhausted.room), canonicalAfterTurn,
+    "all retry failures leave canonical game state at the same obligation after the human turn boundary");
+  const exhaustedDiagnostics = await request("download_server_diagnostics", exhausted.room);
+  assert.equal(exhaustedDiagnostics.status, 200, JSON.stringify(exhaustedDiagnostics.data));
+  const exhaustedRecords = exhaustedDiagnostics.data.records.filter((record) => record.event === "bot_progress_lifecycle");
+  const retries = exhaustedRecords.filter((record) => record.errorCode === "work_missing");
+  assert.equal(retries.length, 3, `all three bounded failure attempts remain diagnosable: ${JSON.stringify(exhaustedRecords)}`);
+  assert.deepEqual(retries.map(({ attempt }) => attempt).sort(), [1, 2, 3]);
+  const grants = exhaustedRecords.filter((record) => record.stage === "queue_claimed");
+  const alarms = exhaustedRecords.filter((record) => record.stage === "alarm_fired");
+  assert.equal(grants.length, 3, "exactly three genuine Queue tickets were granted");
+  assert.equal(new Set(grants.map(({ generation }) => generation)).size, 3);
+  assert.equal(alarms.length, 3, "exactly three real Alarm deliveries drove the bounded retry chain");
+  assert.equal(new Set(alarms.map(({ generation }) => generation)).size, 3);
+  assert.equal(exhaustedDiagnostics.data.currentState.runtime.state, "failed");
+  assert.equal(exhaustedDiagnostics.data.currentState.runtime.alarmPresent, false);
+  assert.equal(exhaustedDiagnostics.data.currentState.runtime.alarmAt, null,
+    "the final durable diagnostic confirms the exhausted retry has no hot Alarm");
+});
+
+test("D99-L08 a genuinely negated Steal never opens a target_card obligation", {
+  timeout: 35_000,
+}, async () => {
+  const rootSteal = card("Steal", "d99-l08-negated-root");
+  const humanNegation = card("Negation", "d99-l08-human-negation", "♣");
+  const humanCards = [card("Peach", "d99-l08-human-hidden-1", "♥"),
+    card("Dodge", "d99-l08-human-hidden-2", "♦"), card("Attack", "d99-l08-human-hidden-3", "♠")];
+  const safeDeck = Array.from({ length: 24 }, (_, index) => card(index % 2 ? "Peach" : "Dodge", `d99-l08-safe-${index}`));
+  const fixture = await seedPlayingGame({
+    players: [
+      { name: "Human Lord", role: "Lord", hero: "cao-cao", hand: [humanNegation, ...humanCards] },
+      { name: "Bot Loyalist", role: "Loyalist", hero: "lu-xun", hand: [] },
+      { name: "Bot Renegade", role: "Renegade", hero: "guo-jia", hand: [] },
+      { name: "Bot Rebel", role: "Rebel", hero: "xu-chu", hand: [rootSteal] },
+    ],
+    turnSeat: 0,
+    phase: "play",
+    deck: safeDeck,
+  });
+  const room = { code: fixture.code, token: fixture.members[0].token, roomId: fixture.fixture.roomId };
+  localCompletionRooms.push(room);
+  const [humanId, , , sourceId] = fixture.fixture.players.map(({ id }) => id);
+  sql(`UPDATE players SET controller_type='bot',token_hash='bot:no-login:' || id
+    WHERE room_id=${quote(room.roomId)} AND seat BETWEEN 1 AND 3`);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND alive=1 AND seat BETWEEN 0 AND 3`)), 4);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND controller_type='bot'
+    AND is_test_player=0 AND seat BETWEEN 1 AND 3`)), 3);
+  const ended = await requestForViewer("end_turn", room, humanId);
+  assert.equal(ended.status, 200, JSON.stringify(ended.data));
+
+  const readPending = () => JSON.parse(query(`SELECT json_object('status',status,'phase',phase,'turnSeat',turn_seat,
+    'pendingKind',json_extract(pending_json,'$.kind'),'sourceId',COALESCE(json_extract(pending_json,'$.sourceId'),
+      json_extract(pending_json,'$.continuation.sourceId')),'targetId',COALESCE(json_extract(pending_json,'$.targetId'),
+      json_extract(pending_json,'$.continuation.effectTargetId'),json_extract(pending_json,'$.continuation.effect.targetId')),
+      'effect',json_extract(pending_json,'$.continuation.effect.kind'),'deadline',json_extract(pending_json,'$.deadline'))
+      FROM rooms WHERE id=${quote(room.roomId)}`));
+  const openDeadline = Date.now() + 25_000;
+  let opened = null;
+  let latest = null;
+  while (Date.now() < openDeadline) {
+    latest = readPending();
+    if (latest.pendingKind === "negation_window" && latest.sourceId === sourceId
+      && latest.effect === "steal" && latest.targetId === humanId) { opened = latest; break; }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(opened, `the genuine Rebel Bot opened a legal Steal Negation window: ${JSON.stringify(latest)}`);
+  const humanView = await state(room.code, room.token);
+  assert.equal(humanView.status, 200, JSON.stringify(humanView.data));
+  assert.ok(humanView.data.currentAction?.legalActions?.includes("respond"), "the human Lord has an actual Negation response");
+  assert.ok(humanView.data.currentAction?.options?.some((option) => option.providerId === "negation_card"),
+    "canonical CurrentAction offers the human's physical Negation card");
+  const negated = await request("respond", { code: room.code, token: room.token,
+    providerId: "negation_card", cardId: humanNegation.id });
+  assert.equal(negated.status, 200, JSON.stringify(negated.data));
+
+  // Bots submit their real shared-window passes. The ordinary authenticated
+  // timer endpoint settles the window; no direct D1 game-state writes follow
+  // the Bot scheduler's first action.
+  const finishDeadline = Date.now() + 20_000;
+  let after = null;
+  while (Date.now() < finishDeadline) {
+    after = readPending();
+    if (after.pendingKind !== "negation_window" && after.pendingKind !== "response") break;
+    if (Number(after.deadline) > 0 && Number(after.deadline) <= Date.now()) {
+      const advanced = await request("advance_timers", room);
+      assert.equal(advanced.status, 200, JSON.stringify(advanced.data));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  after = readPending();
+  assert.notEqual(after.pendingKind, "target_card", "the canceled root never creates the mandatory follow-up choice");
+  assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(humanId)}`)), 3,
+    "the human's three protected cards remain untouched after the Negation is paid");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE id=${quote(sourceId)}
+    AND EXISTS (SELECT 1 FROM json_each(hand_json) WHERE json_extract(value,'$.id') IN
+      (${humanCards.map(({ id }) => quote(id)).join(",")}))`)), 0,
+  "a genuinely negated Steal does not transfer any target card");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM rooms,json_each(discard_json) WHERE rooms.id=${quote(room.roomId)}
+    AND json_extract(value,'$.id')=${quote(rootSteal.id)}`)), 1, "the canceled root card enters discard exactly once");
+  for (const physical of [rootSteal, humanNegation, ...humanCards, ...safeDeck]) {
+    assert.equal(physicalCardCount(room.roomId, physical.id), 1, `${physical.id} remains in exactly one physical zone`);
+  }
+  const diagnostics = await request("download_server_diagnostics", room);
+  assert.equal(diagnostics.status, 200, JSON.stringify(diagnostics.data));
+  assert.equal(diagnostics.data.records.some((record) => record.event === "target_card_lifecycle"
+    && record.effect === "steal" && record.stage === "opened"), false,
+  "the authoritative server log has no target_card-opened record for the negated root");
+  for (const privateValue of [room.token, room.code, room.roomId, humanId, sourceId,
+    humanNegation.id, ...humanCards.map(({ id }) => id)]) {
+    assert.equal(JSON.stringify(diagnostics.data).includes(privateValue), false,
+      `the authenticated server diagnostics do not expose ${privateValue}`);
+  }
+});
+
+test("D99-L09 a real authenticated turn-boundary write crossing mutation expiry renews and retains Bot coverage", {
+  timeout: 40_000,
+}, async () => {
+  const { room, humanId } = await createMixedTurnBoundaryRoom("D99-L09 expiry barrier");
+  await pauseQueue();
+  await runtimeControl("limit-queue-messages", room, { steps: 1 });
+  await runtimeControl("pause-after-turn-boundary-commit", room);
+  const before = await localRuntimeStatus(room.roomId, room.code);
+  assert.equal(before.status, 200, JSON.stringify(before.data));
+
+  let endTurn;
+  try {
+    // This is a real authenticated action. The local-only D1 wrapper pauses
+    // after commitTurnBoundary's canonical SQL has committed, while the
+    // Worker request still owns its normal mutation intent.
+    endTurn = requestForViewer("end_turn", room, humanId);
+    const enteredDeadline = Date.now() + 5_000;
+    let paused = null;
+    while (Date.now() < enteredDeadline) {
+      const status = await runtimeControl("turn-boundary-mutation-pause-status", room);
+      if (status.entered) { paused = status; break; }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(paused, "the real Worker reached the post-commit, pre-return D1 barrier");
+    const during = await localRuntimeStatus(room.roomId, room.code);
+    assert.equal(during.status, 200, JSON.stringify(during.data));
+    assert.equal(during.data.mutationIntentCount, 1, "the request has a durable intent while its write result is held");
+    const checkpoint = JSON.parse(query(`SELECT json_object('phase',phase,'pendingKind',json_extract(pending_json,'$.kind'))
+      FROM rooms WHERE id=${quote(room.roomId)}`));
+    assert.equal(checkpoint.phase, "resolving");
+    assert.equal(checkpoint.pendingKind, "turn_end_checkpoint", "the held statement is the actual canonical boundary commit");
+
+    const durableBeforeExpiry = await runtimeControl("lifecycle-status", room);
+    assert.equal(durableBeforeExpiry.pendingIntentCount, 1);
+    assert.ok(Number.isSafeInteger(durableBeforeExpiry.alarmAt), JSON.stringify(durableBeforeExpiry));
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, durableBeforeExpiry.alarmAt - Date.now()) + 100));
+
+    const expiryDeadline = Date.now() + 2_000;
+    let expired = null;
+    while (Date.now() < expiryDeadline) {
+      const status = await localRuntimeStatus(room.roomId, room.code);
+      const lifecycle = await runtimeControl("lifecycle-status", room);
+      if (status.data.mutationIntentCount === 0 && status.data.mutationVersion > during.data.mutationVersion
+        && lifecycle.pendingIntentCount === 0) {
+        expired = { status: status.data, lifecycle };
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(expired, "the normal DO Alarm expired the original intent with a monotonic fence increment");
+    assert.notEqual(expired.status.state, "failed", "intent expiry cannot discard an admissible runtime obligation");
+
+    await runtimeControl("resume-turn-boundary-mutation-pause", room);
+    const response = await endTurn;
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    const canonical = JSON.parse(query(`SELECT json_object('status',r.status,'phase',r.phase,'turnSeat',r.turn_seat,
+      'controller',p.controller_type,'alive',p.alive) FROM rooms r JOIN players p ON p.room_id=r.id AND p.seat=r.turn_seat
+      WHERE r.id=${quote(room.roomId)}`));
+    assert.equal(canonical.status, "playing");
+    assert.equal(canonical.controller, "bot", JSON.stringify(canonical));
+    assert.equal(canonical.alive, 1);
+    const recovered = await localRuntimeStatus(room.roomId, room.code);
+    assert.equal(recovered.status, 200, JSON.stringify(recovered.data));
+    assert.equal(recovered.data.mutationIntentCount, 0, "all request-owned intents are finalized");
+    assert.ok(["scheduled", "issued", "running"].includes(recovered.data.state), JSON.stringify(recovered.data));
+    const covered = await runtimeControl("lifecycle-status", room);
+    assert.ok(Number.isSafeInteger(covered.alarmAt), "the late authenticated request leaves a durable DO wake");
+  } finally {
+    await fetch(`${baseUrl}/__test/bot-runtime-control`, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ op: "resume-turn-boundary-mutation-pause", roomId: room.roomId, roomCode: room.code }),
+      signal: AbortSignal.timeout(2_000) }).catch(() => undefined);
+    if (endTurn) await Promise.race([endTurn.catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 2_000))]);
+  }
+});
+
+test("D99-L10 a real post-commit finish ACK loss is covered by a fresh mutation wake", {
+  timeout: 25_000,
+}, async () => {
+  const { room, humanId } = await createMixedTurnBoundaryRoom("D99-L10 lost finish ACK");
+  await pauseQueue();
+  await runtimeControl("limit-queue-messages", room, { steps: 1 });
+  const before = await localRuntimeStatus(room.roomId, room.code);
+  assert.equal(before.status, 200, JSON.stringify(before.data));
+  await runtimeControl("fail-next-mutation-finish-ack-after-commit", room);
+
+  const ended = await requestForViewer("end_turn", room, humanId);
+  assert.equal(ended.status, 200, JSON.stringify(ended.data));
+  const canonical = JSON.parse(query(`SELECT json_object('status',r.status,'phase',r.phase,'turnSeat',r.turn_seat,
+    'controller',p.controller_type,'alive',p.alive) FROM rooms r JOIN players p ON p.room_id=r.id AND p.seat=r.turn_seat
+    WHERE r.id=${quote(room.roomId)}`));
+  assert.equal(canonical.status, "playing");
+  assert.equal(canonical.controller, "bot", JSON.stringify(canonical));
+  assert.equal(canonical.alive, 1);
+  const recovered = await localRuntimeStatus(room.roomId, room.code);
+  assert.equal(recovered.status, 200, JSON.stringify(recovered.data));
+  assert.equal(recovered.data.mutationIntentCount, 0, "the lost-ACK original and replacement intents are both retired");
+  assert.ok(recovered.data.mutationVersion >= before.data.mutationVersion + 4,
+    "prepare+commit and replacement prepare+commit are all durably reflected after the simulated lost ACK");
+  assert.ok(["scheduled", "issued", "running"].includes(recovered.data.state), JSON.stringify(recovered.data));
+  const covered = await runtimeControl("lifecycle-status", room);
+  assert.ok(Number.isSafeInteger(covered.alarmAt), "the real DO keeps a durable wake after the committed finish response is lost");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status='consumed'`)), 0,
+    "the queue is held locally so no gameplay action is replayed or conflated with finish-ACK recovery");
 });
 
 test("D98 real mixed game advances Harvest after concurrent human timer races", {
@@ -1725,8 +2784,9 @@ test("T16 closed-room late writer cannot recreate Bot Work after an authorized l
     });
 
     assert.equal(result.claim.disposition, "granted");
-    assert.deepEqual(result.result, { kind: "idle", reason: "terminal" },
-      "the resumed execution rereads the closed room and returns terminal idle");
+    const terminalResult = result.result.kind === "committed_or_stale" ? result.result.next : result.result;
+    assert.deepEqual(terminalResult, { kind: "idle", reason: "terminal" },
+      "the resumed execution rereads the closed room and returns terminal idle without a D1 retry");
     assert.equal(result.completion.durable, true);
     assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "finished");
     assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status IN ('pending','claimed')`), "0");
@@ -1833,8 +2893,9 @@ test("Q02 takeover between work read and claim fences the old owner and lets the
     const reservedBefore = Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`));
     const oldOwner = await runtimeControl("run-ticket", room, { ticket, takeoverBeforeWorkClaim: true });
     assert.equal(oldOwner.claim.disposition, "granted");
-    assert.equal(oldOwner.result.kind, "deferred", JSON.stringify(oldOwner.result));
-    assert.equal(oldOwner.result.reason, "room_lease");
+    assert.equal(oldOwner.result.kind, "committed_or_stale", JSON.stringify(oldOwner.result));
+    assert.equal(oldOwner.result.next.kind, "bot", "the pending canonical Work remains a durable successor after the expired takeover lease");
+    assert.equal(consumedBotActions(room), 0, "the fenced old owner does not dispatch the canonical action");
     assert.equal(Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`)), reservedBefore);
     assert.equal(query(`SELECT json_object('status',status,'budgetReserved',budget_reserved,'attempts',attempts)
       FROM bot_work WHERE room_id=${quote(room.roomId)}`), '{"status":"pending","budgetReserved":0,"attempts":0}',
@@ -1936,8 +2997,9 @@ test("Q05 old final-Hero owner cannot deal after takeover; successor initializes
     const auditBefore = Number(query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(room.roomId)}`));
     const oldOwner = await runtimeControl("run-ticket", room, { ticket, lateTakeoverBeforeInitialDeal: true });
     assert.equal(oldOwner.claim.disposition, "granted");
-    assert.equal(oldOwner.result.kind, "deferred", JSON.stringify(oldOwner.result));
-    assert.equal(oldOwner.result.reason, "room_lease");
+    assert.equal(oldOwner.result.kind, "committed_or_stale", JSON.stringify(oldOwner.result));
+    assert.equal(oldOwner.result.next.kind, "reconcile",
+      "the committed final Hero choice leaves one durable reconcile after the old owner loses its lease");
     assert.equal(Object.hasOwn(oldOwner.result, "commitProof"), false,
       "the zero-row initial-deal CAS cannot fabricate a canonical commit proof");
     assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(room.roomId)}`), "heroes");
@@ -2356,4 +3418,211 @@ test("L15 Normal Mode retains human-plus-three Bot admission and refuses Test Mo
   const denied = await request("stop_all_bot_test", { ...room, roomId });
   assert.equal(denied.status, 403);
   assert.equal(query(`SELECT status FROM rooms WHERE id=${quote(roomId)}`), "lobby");
+});
+
+test("D99-L01 a Lightning Negation timer supersedes a held Bot Pass and restores the exact play obligation", {
+  timeout: 45_000,
+}, async () => {
+  const sourceLightning = card("Lightning", "d99-l01-seat3-lightning", "♠");
+  const humanLightning = card("Lightning", "d99-l01-seat0-lightning", "♠");
+  const safeJudgement = { ...card("Attack", "d99-l01-safe-judgement", "♣"), rank: "9" };
+  const botDraws = [card("Peach", "d99-l01-bot1-draw-1", "♥"), card("Dodge", "d99-l01-bot1-draw-2", "♠"),
+    card("Peach", "d99-l01-bot2-draw-1", "♦"), card("Dodge", "d99-l01-bot2-draw-2", "♣")];
+  const sourceDraws = [card("Peach", "d99-l01-source-draw-1", "♥"), card("Dodge", "d99-l01-source-draw-2", "♦")];
+  const deck = [...botDraws, safeJudgement, ...sourceDraws,
+    ...Array.from({ length: 8 }, (_, index) => card(index % 2 ? "Peach" : "Dodge", `d99-l01-spare-${index}`))];
+  const fixture = await seedPlayingGame({
+    players: [
+      { name: "Human Guo Jia", role: "Rebel", hero: "guo-jia", hand: [], judgement: [humanLightning] },
+      { name: "Bot Lu Xun", role: "Loyalist", hero: "lu-xun", hand: [] },
+      { name: "Bot Cao Cao", role: "Lord", hero: "cao-cao", hand: [] },
+      { name: "Bot Gongsun Zan", role: "Renegade", hero: "gongsun-zan", hand: [], judgement: [sourceLightning] },
+    ],
+    turnSeat: 0,
+    phase: "play",
+    deck,
+  });
+  const room = { code: fixture.code, token: fixture.members[0].token, roomId: fixture.fixture.roomId };
+  localCompletionRooms.push(room);
+  const [humanId, , , sourceId] = fixture.fixture.players.map(({ id }) => id);
+  sql(`UPDATE players SET controller_type='bot',token_hash='bot:no-login:' || id
+    WHERE room_id=${quote(room.roomId)} AND seat BETWEEN 1 AND 3`);
+  const allPhysicalCards = physicalCardIds(room.roomId);
+  assert.equal(allPhysicalCards.length, new Set(allPhysicalCards).size, "the deterministic mixed fixture starts with unique physical cards");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND alive=1 AND seat BETWEEN 0 AND 3`)), 4);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)}
+    AND controller_type='human' AND is_test_player=0 AND seat=0`)), 1);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)}
+    AND controller_type='bot' AND is_test_player=0 AND seat BETWEEN 1 AND 3`)), 3);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)}`)), 0,
+    "the real mixed game is seeded before any Bot scheduler work exists");
+
+  const canonical = () => JSON.parse(query(`SELECT json_object('status',r.status,'phase',r.phase,'turnSeat',r.turn_seat,
+    'turnEpoch',r.turn_epoch,'pending',r.pending_json,'deck',r.deck_json,'discard',r.discard_json,'log',r.log_json,
+    'sourceHand',source.hand_json,'sourceJudgement',source.judgement_json,'seat0Judgement',human.judgement_json,
+    'seat1Judgement',seat1.judgement_json)
+    FROM rooms r JOIN players source ON source.room_id=r.id AND source.seat=3
+    JOIN players human ON human.room_id=r.id AND human.seat=0
+    JOIN players seat1 ON seat1.room_id=r.id AND seat1.seat=1 WHERE r.id=${quote(room.roomId)}`));
+  await runtimeControl("pause-before-complete", room, {
+    expectedResultKind: "committed_or_stale", expectedAction: "negation_pass",
+  });
+  const endTurn = await requestForViewer("end_turn", room, humanId);
+  assert.equal(endTurn.status, 200, JSON.stringify(endTurn.data));
+
+  const windowDeadline = Date.now() + 25_000;
+  let current = null;
+  while (Date.now() < windowDeadline) {
+    current = canonical();
+    const pending = current.pending ? JSON.parse(current.pending) : null;
+    if (current.phase === "response" && pending?.kind === "negation_window"
+      && pending.continuation?.effect?.kind === "judgement"
+      && pending.continuation.effect.cardId === sourceLightning.id) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  current = canonical();
+  const opened = current.pending ? JSON.parse(current.pending) : null;
+  assert.equal(opened?.kind, "negation_window", `the genuine Bot draw enters Lightning Negation: ${JSON.stringify(opened)}`);
+  assert.equal(opened.continuation.effect.cardId, sourceLightning.id);
+  assert.equal(opened.startSeat, 3);
+
+  const pauseDeadline = Date.now() + 8_000;
+  let paused = null;
+  while (Date.now() < pauseDeadline) {
+    const status = await runtimeControl("completion-pause-status", room);
+    if (status.entered) { paused = status.summary; break; }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(paused, `the actual Queue Bot Pass pauses after its canonical commit and consumed Work: ${JSON.stringify({
+    room: canonical(), runtime: (await localRuntimeStatus(room.roomId, room.code)).data,
+    works: query(`SELECT json_group_array(json_object('seat',players.seat,'decision',decision_id,'revision',action_revision,'status',status))
+      FROM bot_work JOIN players ON players.id=bot_work.bot_id WHERE bot_work.room_id=${quote(room.roomId)}`),
+    submissions: query(`SELECT json_group_array(json_object('seat',players.seat,'choice',submission_json))
+      FROM negation_window_submissions JOIN players ON players.id=negation_window_submissions.player_id
+      WHERE negation_window_submissions.room_id=${quote(room.roomId)} AND window_id=${quote(opened.windowId)}`),
+  })}`);
+  assert.equal(paused.resultKind, "committed_or_stale");
+  assert.equal(paused.successorObservationPresent, true, JSON.stringify(paused));
+  assert.ok(["bot", "human", "timer"].includes(paused.nextKind), JSON.stringify(paused));
+  assert.ok(paused.successorFence && Number.isSafeInteger(paused.successorFence.mutationVersion)
+    && Number.isSafeInteger(paused.successorFence.generation), JSON.stringify(paused));
+  const oldWork = JSON.parse(query(`SELECT json_object('decisionId',decision_id,'status',status,'seat',players.seat,
+    'actorId',bot_id,'revision',action_revision) FROM bot_work JOIN players ON players.id=bot_work.bot_id
+    WHERE bot_work.room_id=${quote(room.roomId)} AND decision_id=${quote(paused.completedDecisionId)}`));
+  assert.equal(oldWork.status, "consumed");
+  assert.equal(oldWork.seat, 3, "the held old proposal belongs to Gongsun Zan's real Negation Pass");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM negation_window_submissions WHERE room_id=${quote(room.roomId)}
+    AND window_id=${quote(opened.windowId)} AND player_id=${quote(sourceId)}
+    AND json_extract(submission_json,'$.kind')='pass'`)), 1, "the Bot's actual canonical action is Pass");
+
+  const humanView = await state(room.code, room.token);
+  assert.equal(humanView.status, 200, JSON.stringify(humanView.data));
+  assert.ok(humanView.data.currentAction?.legalActions?.includes("decline_response"),
+    "the authenticated human receives the canonical Lightning Negation Pass");
+  assert.equal(humanView.data.currentAction.negationWindowId, opened.windowId);
+  const privateProjection = JSON.stringify(humanView.data);
+  for (const privateCard of [...botDraws, ...sourceDraws]) {
+    assert.equal(privateProjection.includes(privateCard.id), false, "the human projection does not expose private Bot draw identities");
+  }
+  const humanPass = await request("decline_response", { code: room.code, token: room.token, windowId: opened.windowId });
+  assert.equal(humanPass.status, 200, JSON.stringify(humanPass.data));
+  assert.equal(Number(query(`SELECT COUNT(*) FROM negation_window_submissions WHERE room_id=${quote(room.roomId)}
+    AND window_id=${quote(opened.windowId)} AND player_id=${quote(humanId)}
+    AND json_extract(submission_json,'$.kind')='pass'`)), 1, "the authenticated human Pass is recorded once");
+  assert.equal(JSON.parse(canonical().pending).kind, "negation_window",
+    "unsubmitted genuine Bot seats keep the shared Negation window open past the human Pass");
+
+  current = canonical();
+  const oldWindow = JSON.parse(current.pending);
+  assert.equal(oldWindow.windowId, opened.windowId);
+  const timerWait = Math.max(0, Number(oldWindow.deadline) - Date.now() + 10);
+  if (timerWait) await new Promise((resolve) => setTimeout(resolve, timerWait));
+  const timerSettledAt = Date.now();
+  const timerResult = await request("advance_timers", room);
+  assert.equal(timerResult.status, 200, JSON.stringify(timerResult.data));
+
+  // From this point onward only SQLite/DO read-only test observations are
+  // used until the held completion is released; no public client poll wakes the game.
+  current = canonical();
+  assert.equal(current.phase, "play", JSON.stringify({ phase: current.phase, pending: current.pending }));
+  assert.equal(current.turnSeat, 3);
+  assert.equal(current.pending, null);
+  assert.deepEqual(JSON.parse(current.sourceJudgement), []);
+  assert.deepEqual(JSON.parse(current.seat0Judgement), [humanLightning]);
+  assert.deepEqual(JSON.parse(current.seat1Judgement), [sourceLightning],
+    "the harmless Lightning miss transfers exactly once to the next eligible Judgement Zone");
+  assert.equal(JSON.parse(current.sourceHand).length, 2, "the Bot receives exactly its two ordinary draw cards");
+  for (const draw of sourceDraws) assert.equal(JSON.parse(current.sourceHand).filter(({ id }) => id === draw.id).length, 1);
+  const timelineRecords = JSON.parse(current.log).flatMap((entry) => {
+    try {
+      if (entry.startsWith("@event:")) return [JSON.parse(entry.slice(7))];
+      if (entry.startsWith("@card:")) return [JSON.parse(entry.slice(6))];
+      if (entry.startsWith("@history:")) return [JSON.parse(entry.slice(9))];
+    } catch { /* Invalid legacy history rows are ignored by the game timeline too. */ }
+    return [];
+  });
+  assert.equal(timelineRecords.filter((entry) => entry.card?.id === safeJudgement.id && entry.action === "reveal").length, 1,
+    "the fixed harmless judgement card is revealed exactly once");
+  assert.equal(timelineRecords.filter((entry) => entry.publicZoneTransition?.physicalCardId === sourceLightning.id
+    && entry.publicZoneTransition.to?.zone === "JUDGEMENT" && entry.publicZoneTransition.to?.ownerId === fixture.fixture.players[1].id).length, 1,
+  "the original Lightning has one proven transfer to the next eligible seat");
+  assert.equal(physicalCardCount(room.roomId, sourceLightning.id), 1);
+  assert.equal(physicalCardCount(room.roomId, humanLightning.id), 1);
+  const timerRuntime = await localRuntimeStatus(room.roomId, room.code);
+  assert.equal(timerRuntime.status, 200);
+  assert.ok(timerRuntime.data.mutationVersion > paused.successorFence.mutationVersion,
+    "authenticated Lightning settlement finishes a durable mutation after the old proposal snapshot");
+  assert.equal(timerRuntime.data.mutationIntentCount, 0, "the timer intent is completed before the old /complete resumes");
+
+  await runtimeControl("resume-before-complete", room);
+  const freshRuntimeDeadline = Date.now() + 8_000;
+  let freshRuntime = null;
+  while (Date.now() < freshRuntimeDeadline) {
+    freshRuntime = await localRuntimeStatus(room.roomId, room.code);
+    if (freshRuntime.data.generation > paused.successorFence.generation
+      && ["scheduled", "issued", "running", "idle"].includes(freshRuntime.data.state)) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(freshRuntime.data.generation > paused.successorFence.generation, JSON.stringify(freshRuntime.data));
+  assert.notEqual(freshRuntime.data.state, "failed", "the old Bot Pass successor is reconciled, not rejected as invalid_completion");
+  assert.equal(freshRuntime.data.lastError, null);
+
+  const nextWorkDeadline = Date.now() + 12_000;
+  let freshWork = null;
+  while (Date.now() < nextWorkDeadline) {
+    const row = query(`SELECT json_object('decisionId',decision_id,'revision',action_revision,'status',status,
+        'seat',players.seat,'createdAt',created_at) FROM bot_work JOIN players ON players.id=bot_work.bot_id
+      WHERE bot_work.room_id=${quote(room.roomId)} AND bot_work.bot_id=${quote(sourceId)} AND created_at >= ${timerSettledAt}
+      ORDER BY created_at ASC LIMIT 1`);
+    freshWork = row ? JSON.parse(row) : null;
+    if (freshWork?.status === "consumed") break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(freshWork, `the normal DO Alarm -> Queue path creates exact post-Lightning Bot Work: ${JSON.stringify(freshWork)}`);
+  assert.equal(freshWork.seat, 3);
+  assert.notEqual(freshWork.revision, oldWork.revision);
+  assert.equal(freshWork.status, "consumed", JSON.stringify(freshWork));
+  const humanHandoff = await waitForSeededRoom(room,
+    (value) => value.status === "playing" && value.turnSeat === 0 && value.phase.startsWith("draw") && value.pendingKind === null,
+    "the Bot legally finishes its turn and hands play back to the human", 18_000);
+  assert.equal(humanHandoff.turnSeat, 0);
+  assert.equal(humanHandoff.pendingKind, null);
+  assert.deepEqual(physicalCardIds(room.roomId), allPhysicalCards, "all seeded physical cards remain conserved exactly once");
+  assert.equal(query(`SELECT status FROM bot_work WHERE room_id=${quote(room.roomId)} AND decision_id=${quote(oldWork.decisionId)}`),
+    "consumed", "the committed Negation Pass is immutable and never replayed");
+
+  const diagnostics = await request("download_server_diagnostics", room);
+  assert.equal(diagnostics.status, 200, JSON.stringify(diagnostics.data));
+  const supersession = diagnostics.data.records.find((record) => record.event === "bot_progress_lifecycle"
+    && record.completionDisposition === "superseded" && record.completionReason === "version_advanced"
+    && record.snapshotMutationVersion === paused.successorFence.mutationVersion
+    && record.expectedNextKind === paused.nextKind);
+  assert.ok(supersession, `the durable DO trace records the old proposal and actual reconciliation: ${JSON.stringify(diagnostics.data.records)}`);
+  assert.equal(supersession.completionMutationVersion, timerRuntime.data.mutationVersion,
+    "the durable completion diagnostic reflects the timer mutation that won before /complete entry");
+  const serializedDiagnostics = JSON.stringify(diagnostics.data);
+  for (const privateValue of [room.token, room.code, room.roomId, humanId, sourceId,
+    ...botDraws.map(({ id }) => id), ...sourceDraws.map(({ id }) => id), safeJudgement.id]) {
+    assert.equal(serializedDiagnostics.includes(privateValue), false, `server diagnostics exclude private/identifying value ${privateValue}`);
+  }
 });
