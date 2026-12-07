@@ -4,6 +4,7 @@ import { useEffect, useState, type HTMLAttributes, type KeyboardEvent, type Reac
 import type { Card } from "../game/model";
 import { cardDefinition } from "../game/cards";
 import { CardFace } from "./card-face";
+import { ConcealedCardBack, concealedCardBackStyleVariables } from "./concealed-card-back";
 
 /** A card face whose identity is already proven public by the caller's projection. */
 export type PublicCardPoolChoice = {
@@ -401,13 +402,13 @@ export function CardPoolPanel(props: CardPoolPanelProps) {
         {(!actorTargetProps || !showActorTargetZoneTabs) && <b className="card-pool-panel__target-public-zone-title">{actorTargetProps?.handCountHeading ?? `HAND · ${targetPublicHandCount}`}</b>}
         {actorTargetProps?.scrollHint && targetZoneOverflowing && <small className="card-pool-panel__scroll-hint" aria-hidden="true">{actorTargetProps.scrollHint}</small>}
         {targetPublicHandCount > 0
-          ? <span ref={actorTargetProps ? targetZoneOverflowRef : undefined} className={`card-pool-panel__target-public-backs${randomHandSelected ? " pending-choice" : ""}`} data-hand-scrollable={targetPublicHandCount > 4 ? "true" : undefined}>
+          ? <span ref={actorTargetProps ? targetZoneOverflowRef : undefined} className={`card-pool-panel__target-public-backs${randomHandSelected ? " pending-choice" : ""}`} data-hand-scrollable={targetPublicHandCount > 4 ? "true" : undefined} style={concealedCardBackStyleVariables}>
             {Array.from({ length: targetPublicHandCount }, (_, index) => {
               const choice = handChoicesByPosition.get(index);
               const selected = choice?.state === "selected";
               const choiceKey = choice?.type === "concealed-position" ? choice.opaqueKey : null;
               return <span className={`card-pool-panel__target-public-position${selected ? " pending-choice" : ""}`} key={index}>
-                <i className="card-pool-panel__target-public-back" aria-hidden="true" />
+                <ConcealedCardBack backRole="target-pool" />
                 {actorTargetProps && choice && choiceKey && <button
                   type="button"
                   className="card-pool-panel__target-select card-pool-panel__target-public-select harvest-card-select"

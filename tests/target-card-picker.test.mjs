@@ -77,7 +77,6 @@ test("the real picker keeps hand choices opaque and preserves public-card select
     assert.ok(handButton);
     assert.ok(equipmentButton);
     assert.ok(judgementButton);
-
     act(() => handButton.props.onClick());
     act(() => equipmentButton.props.onClick());
     act(() => judgementButton.props.onClick());
@@ -96,6 +95,31 @@ test("the real picker keeps hand choices opaque and preserves public-card select
     assert.equal(calls.cancels, 1);
     assert.equal(calls.declines, 1);
     assert.deepEqual(calls.uses, [[equipment.id]], "confirm submits only current eligible public identities");
+  } finally {
+    act(() => renderer.unmount());
+  }
+});
+
+test("Retaliation's real target pool uses the shared anonymous card-back leaf", () => {
+  let renderer;
+  const props = pickerProps({
+    option: { effectId: "sima_yi_fankui", label: "Retaliation" },
+    compact: true,
+    selection: { targetId: "p2", min: 1, max: 1, eligibleKeys: ["hand:0"] },
+    selectedKeys: [],
+  });
+  act(() => { renderer = TestRenderer.create(React.createElement(TargetCardPicker, props)); });
+  try {
+    const concealedBacks = renderer.root.findAll((node) => node.props.className === "concealed-card-back card-pool-panel__target-public-back");
+    assert.equal(concealedBacks.length, 1);
+    assert.equal(concealedBacks[0].type, "i");
+    assert.equal(concealedBacks[0].props["aria-hidden"], "true");
+    const handRail = renderer.root.findByProps({ className: "card-pool-panel__target-public-backs" });
+    assert.deepEqual({
+      width: handRail.props.style["--concealed-card-back-width"],
+      height: handRail.props.style["--concealed-card-back-height"],
+      gap: handRail.props.style["--concealed-card-back-gap"],
+    }, { width: "44px", height: "66px", gap: "3px" });
   } finally {
     act(() => renderer.unmount());
   }
