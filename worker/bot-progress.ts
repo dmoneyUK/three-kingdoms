@@ -3,6 +3,8 @@
  * ticket; the Durable Object owns the durable wake lifecycle.
  */
 
+import type { BotPacingKind } from "./bot-continuation-transport";
+
 export type BotRoomIdentity = { roomId: string; roomCode: string };
 
 export type BotProgressTicket = BotRoomIdentity & {
@@ -47,22 +49,58 @@ export type BotProgressNext =
     decisionId: string;
     dueAt: number;
   }
-  | { kind: "timer"; dueAt: number }
+  | { kind: "timer"; dueAt: number; timerKind?: string; timerIdentity?: string; checkpointIdentity?: string }
+  | { kind: "reconcile"; dueAt: number }
   | { kind: "idle"; reason: "human" | "terminal" };
 
+/** Internal description of the canonical obligation read alongside a successor fence. */
+export type BotCanonicalObligation =
+  | { kind: "bot_action"; actorId: string; actionRevision: string; pacingKind: BotPacingKind }
+  | { kind: "human_action"; actorId: string; actionRevision: string }
+  | { kind: "timer"; timerKind: string; checkpointRef: string; dueAt: number }
+  | { kind: "immediate_checkpoint"; checkpointKind: string; checkpointRef: string }
+  | { kind: "terminal" }
+  | { kind: "invalid"; code: string }
+  | { kind: "missing" };
+
+export type BotSuccessorFence = { mutationVersion: number; generation: number };
+export type BotSuccessorObservation = {
+  successorFence: BotSuccessorFence;
+  obligation: BotCanonicalObligation;
+  roomStamp: string | null;
+};
+export type BotPriorCheckpointEvidence =
+  | { kind: "timer"; timerKind: string; checkpointRef: string; dueAt: number }
+  | { kind: "immediate_checkpoint"; checkpointRef: string };
+export type BotSuccessorCompletionReason = "version_advanced" | "active_intent" | "legacy_unfenced"
+  | "timer_missing" | "timer_changed" | "idle_conflict" | "next_work_missing" | "next_work_status"
+  | "next_work_due" | "proof_invalid" | "reconcile_exhausted" | "obligation_missing" | "room_stamp_changed"
+  | "prior_work_terminal" | "timer_no_progress" | "checkpoint_no_progress" | "same_key_still_eligible";
+export type BotSuccessorExpectedNextKind = "bot" | "timer" | "reconcile" | "human" | "terminal" | "failed" | "retry" | "unknown";
+
 export type BotProgressCompletion =
-  | { kind: "committed_or_stale"; completedDecisionId?: string; next: BotProgressNext }
-  | { kind: "deferred"; reason: "early" | "hold" | "room_lease" | "work_lease" | "active_intent"; until: number }
-  | { kind: "retryable_error"; stage: BotProgressStage; code: BotProgressErrorCode; retryAt: number; decisionId?: string }
-  | { kind: "idle"; reason: "human" | "terminal" | "missing" }
-  | { kind: "failed"; stage: BotProgressStage; code: BotProgressErrorCode; decisionId?: string };
+  | { kind: "committed_or_stale"; completedDecisionId?: string; next: BotProgressNext; successorObservation?: BotSuccessorObservation;
+      /** Compatibility for old local/rolling Worker messages; never accepted as current proof. */
+      successorFence?: BotSuccessorFence; successorObligation?: BotCanonicalObligation }
+  | { kind: "deferred"; reason: "early" | "hold" | "room_lease" | "work_lease" | "active_intent"; until: number;
+      completedDecisionId?: string; successorObservation?: BotSuccessorObservation }
+  | { kind: "retryable_error"; stage: BotProgressStage; code: BotProgressErrorCode; retryAt: number; decisionId?: string;
+      completedDecisionId?: string; successorObservation?: BotSuccessorObservation }
+  | { kind: "idle"; reason: "human" | "terminal" | "missing"; completedDecisionId?: string; successorObservation?: BotSuccessorObservation;
+      successorFence?: BotSuccessorFence; successorObligation?: BotCanonicalObligation }
+  | { kind: "failed"; stage: BotProgressStage; code: BotProgressErrorCode; decisionId?: string; completedDecisionId?: string;
+      successorObservation?: BotSuccessorObservation; successorFence?: BotSuccessorFence; successorObligation?: BotCanonicalObligation;
+      priorCheckpoint?: BotPriorCheckpointEvidence };
+
+export type BotProgressCompletionDisposition = "applied" | "reconciled" | "rejected" | "stale" | "duplicate";
 
 export type BotProgressStage = "prepare" | "claim" | "reconcile" | "dispatch" | "canonical_commit" | "alarm_set" | "queue_send" | "complete" | "d1_read";
 
 export type BotProgressErrorCode = "mutation_prepare_failed" | "mutation_expired" | "room_missing" | "room_identity_mismatch"
   | "d1_unavailable" | "work_missing" | "same_key_still_eligible" | "dispatch_failed" | "canonical_rejected"
   | "queue_send_failed" | "transport_exhausted" | "lease_fence_rejected" | "invalid_completion"
-  | "unknown_resolving_checkpoint" | "unowned_active_state" | "canonical_checkpoint_no_progress" | "canonical_timer_no_progress";
+  | "unknown_resolving_checkpoint" | "unowned_active_state" | "canonical_checkpoint_no_progress" | "canonical_timer_no_progress"
+  | "successor_reconcile_exhausted";
 
 export type BotProgressStateName = "idle" | "scheduled" | "issued" | "running" | "retry_scheduled" | "failed";
 
@@ -77,6 +115,8 @@ export type BotProgressStatus = BotRoomIdentity & {
   lastError: { stage: BotProgressStage; code: BotProgressErrorCode } | null;
   hasActionKey: boolean;
   mutationIntentCount: number;
+  /** Binding-only optimistic fence for snapshot-derived completion proposals. */
+  mutationVersion?: number;
   durable: true;
 };
 
@@ -122,6 +162,13 @@ export interface BotProgressNamespace {
   get(id: unknown): BotProgressStub;
 }
 
+export class BotProgressHttpError extends Error {
+  constructor(readonly operation: string, readonly status: number) {
+    super(`bot_progress_${operation}_http_${status}`);
+    this.name = "BotProgressHttpError";
+  }
+}
+
 export type BotIssueDiagnosticsSnapshot = {
   schemaVersion: 2;
   captureEnabled: boolean;
@@ -129,6 +176,7 @@ export type BotIssueDiagnosticsSnapshot = {
   retentionDays: number;
   maxRecords: number;
   recordCount: number;
+  criticalRecordCount?: number;
   droppedRecords: number;
   recordsReadStatus: "ok" | "error";
   records: Record<string, unknown>[];
@@ -139,7 +187,9 @@ export type BotProgressRecovery = {
   prepareMutation(identity: BotRoomIdentity, mutationId: string, expiresAt: number): Promise<void>;
   finishMutation(identity: BotRoomIdentity, mutationId: string): Promise<void>;
   claim(ticket: BotProgressTicket): Promise<BotClaimResult>;
-  complete(ticket: BotProgressTicket, runToken: string, result: BotProgressCompletion): Promise<{ durable: boolean; status: BotProgressStateName }>;
+  complete(ticket: BotProgressTicket, runToken: string, result: BotProgressCompletion): Promise<{
+    durable: boolean; status: BotProgressStateName; completionDisposition?: BotProgressCompletionDisposition;
+  }>;
   armSmokeLifecycle(identity: BotRoomIdentity): Promise<{ smokeExpiresAt: number }>;
   requestTestLifecycleStop(identity: BotRoomIdentity): Promise<BotTestLifecycleResult>;
   status(identity: BotRoomIdentity): Promise<BotProgressStatus>;
@@ -188,6 +238,7 @@ export async function readBotIssueDiagnostics(
     || typeof value.generatedAt !== "string" || !Number.isSafeInteger(value.retentionDays)
     || !Number.isSafeInteger(value.maxRecords) || !Number.isSafeInteger(value.recordCount)
     || !Number.isSafeInteger(value.droppedRecords) || !Array.isArray(value.records)
+    || value.criticalRecordCount !== undefined && !Number.isSafeInteger(value.criticalRecordCount)
     || value.records.length !== value.recordCount || value.records.some((record) => !record || typeof record !== "object" || Array.isArray(record))
     || !["ok", "error"].includes(String(value.recordsReadStatus))
     || !value.runtimeSnapshot || typeof value.runtimeSnapshot !== "object" || Array.isArray(value.runtimeSnapshot)) {
@@ -214,7 +265,7 @@ export function createBotProgressRecovery(namespace: BotProgressNamespace): BotP
     if (!validIdentity(identity)) throw new Error("bot_progress_invalid_room_identity");
     const response = await namespace.get(namespace.idFromName(identity.roomId))
       .fetch(internalRequest(path, { roomId: identity.roomId, roomCode: identity.roomCode, ...body }));
-    if (!response.ok) throw new Error(`bot_progress_${path.slice(1)}_failed`);
+    if (!response.ok) throw new BotProgressHttpError(path.slice(1), response.status);
     return await response.json() as T;
   }
 
@@ -249,7 +300,9 @@ export function createBotProgressRecovery(namespace: BotProgressNamespace): BotP
       if (typeof value.durable !== "boolean" || !["idle", "scheduled", "issued", "running", "retry_scheduled", "failed"].includes(String(value.status))) {
         throw new Error("bot_progress_invalid_completion_result");
       }
-      return { durable: value.durable, status: value.status as BotProgressStateName };
+      const completionDisposition = ["applied", "reconciled", "rejected", "stale", "duplicate"].includes(String(value.completionDisposition))
+        ? value.completionDisposition as BotProgressCompletionDisposition : undefined;
+      return { durable: value.durable, status: value.status as BotProgressStateName, ...(completionDisposition ? { completionDisposition } : {}) };
     },
     async armSmokeLifecycle(identity) {
       const value = await call<unknown>(identity, "/arm-smoke-lifecycle", {});
@@ -273,7 +326,16 @@ export function createBotProgressRecovery(namespace: BotProgressNamespace): BotP
       return result as BotTestLifecycleResult;
     },
     async status(identity) {
-      return await call(identity, "/status", {}) as BotProgressStatus;
+      const value = await call<unknown>(identity, "/status", {});
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("bot_progress_invalid_status_result");
+      const status = value as Record<string, unknown>;
+      if (status.roomId !== identity.roomId || status.roomCode !== identity.roomCode
+        || !["idle", "scheduled", "issued", "running", "retry_scheduled", "failed"].includes(String(status.state))
+        || typeof status.generation !== "number" || !Number.isSafeInteger(status.generation) || status.generation < 0
+        || status.mutationVersion !== undefined && (typeof status.mutationVersion !== "number"
+          || !Number.isSafeInteger(status.mutationVersion) || status.mutationVersion < 0)
+        || status.durable !== true) throw new Error("bot_progress_invalid_status_result");
+      return status as unknown as BotProgressStatus;
     },
   };
 }
