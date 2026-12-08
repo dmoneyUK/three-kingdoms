@@ -2,19 +2,31 @@
 
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import type { PublicStageTableCoordinateSpace, PublicStageRect } from "../../../game/public-stage-layout";
-import { publicStageRectToTableLocal } from "../../../game/public-stage-layout";
+import { publicStageRectFromTableLocal, publicStageRectToTableLocal } from "../../../game/public-stage-layout";
 import { publicStageCoordinateSpaceForTable, usePublicStageCoordinates } from "../../public-stage-layout-context";
 import { publicStationaryCardPlacement } from "../../public-upper-anchor";
-import { MOVE_DURATION_MS } from "./journey-utils";
+import {
+  MOVE_DURATION_MS,
+  PUBLIC_CARD_RECT_MOTION_CLASS,
+  publicCardRectMotionStyle,
+} from "./journey-utils";
+import type { CardRect } from "./contracts";
 import type { PublicDrawJourney } from "../projection/public-draw-journey";
 import { ConcealedCardBack, concealedCardBackStyleVariables } from "../../concealed-card-back";
 import { layoutPublicResultCards, type PublicResultLayout } from "../../public-result-layout";
 
 type LocalRect = { left: number; top: number; right: number; bottom: number };
+type DrawVisual = {
+  rect: CardRect;
+  backWidth: string;
+  backHeight: string;
+  backGap: string;
+  phase: "reveal" | "move";
+};
 type DrawJourneyGeometry = {
   table: HTMLElement;
+  coordinates: PublicStageTableCoordinateSpace;
   h4: HTMLElement;
-  activityChips: readonly HTMLElement[];
   recipientAnchor: HTMLElement;
   cardWidth: number;
   cardHeight: number;
@@ -32,16 +44,6 @@ export type TestStationaryRect = (input: { candidate: PublicDrawJourney; table: 
 
 const REVEAL_HOLD_MS = 800;
 const MAX_MEASURE_FRAMES = 3;
-const PROTECTED_STAGE_SELECTOR = [
-  ".opponent-player-card[data-player-anchor]", ".player-square", ".player-board-status",
-  ".visible-countdown", ".stage-system-cluster", ".hero-focus", ".opponent-inspection-floating-shell",
-  ".card-details-panel", ".hero-details-panel", ".interaction-stage-dying", ".dying-handoff-compact",
-  ".card-pool-target-stage", ".battlefield-choice-stage", ".end-turn-confirmation-stage",
-  ".local-hand-rail", ".local-hand", ".private-draw-stage", "[data-private-hand-arrival-stage='true']",
-  ".private-card-distribution-dialog", ".private-deck-reorder-dialog", ".mandatory-choice-dialog",
-  ".harvest-choice-stage", ".console-guidance", "[data-end-turn-confirmation='true']",
-  "[data-public-activity-chip='true']",
-].join(",");
 const ACTIVE_PHYSICAL_JOURNEY_SELECTOR = [
   ".public-card-journey-card[data-public-card-primary-card='true'][data-public-card-journey-phase='reveal']",
   ".public-card-journey-card[data-public-card-primary-card='true'][data-public-card-journey-phase='move']",
@@ -81,22 +83,6 @@ function validRect(rect: PublicStageRect | null): rect is PublicStageRect {
     && rect.right > rect.left && rect.bottom > rect.top);
 }
 
-function overlaps(left: PublicStageRect, right: PublicStageRect): boolean {
-  return left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top;
-}
-
-function overlapsOnlyWithin(left: PublicStageRect, outer: PublicStageRect, allowed: PublicStageRect): boolean {
-  const intersection = {
-    left: Math.max(left.left, outer.left),
-    top: Math.max(left.top, outer.top),
-    right: Math.min(left.right, outer.right),
-    bottom: Math.min(left.bottom, outer.bottom),
-  };
-  return intersection.right <= intersection.left || intersection.bottom <= intersection.top
-    || intersection.left >= allowed.left - 0.5 && intersection.top >= allowed.top - 0.5
-      && intersection.right <= allowed.right + 0.5 && intersection.bottom <= allowed.bottom + 0.5;
-}
-
 function resultGroupRect(layout: PublicResultLayout): LocalRect {
   return {
     left: Math.min(...layout.placements.map(({ centerX }) => centerX - layout.cardWidth / 2)),
@@ -109,6 +95,64 @@ function resultGroupRect(layout: PublicResultLayout): LocalRect {
 function resultGroupGap(layout: PublicResultLayout): number {
   if (layout.columns < 2) return 0;
   return layout.placements[1].centerX - layout.placements[0].centerX - layout.cardWidth;
+}
+
+function localRectToCardRect(rect: LocalRect): CardRect {
+  return { left: rect.left, top: rect.top, width: rect.right - rect.left, height: rect.bottom - rect.top };
+}
+
+function destinationCardRect(geometry: DrawJourneyGeometry): CardRect | null {
+  const width = geometry.groupWidth * geometry.targetScale;
+  const height = geometry.groupHeight * geometry.targetScale;
+  const rect = {
+    left: geometry.targetLocalCenter.x - width / 2,
+    top: geometry.targetLocalCenter.y - height / 2,
+    width,
+    height,
+  };
+  const epsilon = 0.5;
+  return [rect.left, rect.top, rect.width, rect.height].every(Number.isFinite)
+    && rect.width > 0 && rect.height > 0
+    && rect.left >= geometry.targetLocalRect.left - epsilon
+    && rect.top >= geometry.targetLocalRect.top - epsilon
+    && rect.left + rect.width <= geometry.targetLocalRect.right + epsilon
+    && rect.top + rect.height <= geometry.targetLocalRect.bottom + epsilon
+    ? rect : null;
+}
+
+function proportionPercent(value: number, total: number): string | null {
+  if (!Number.isFinite(value) || !Number.isFinite(total) || value < 0 || total <= 0) return null;
+  return `${Number((value / total * 100).toFixed(6))}%`;
+}
+
+function drawInterrupted(root: HTMLElement, geometry: DrawJourneyGeometry): boolean {
+  if (!root.isConnected || !geometry.table.isConnected || !geometry.recipientAnchor.isConnected || !geometry.h4.isConnected) return true;
+  const activePriorityStage = [...geometry.table.querySelectorAll<HTMLElement>(ACTIVE_DRAW_PRIORITY_SELECTOR)]
+    .some(visibleElement);
+  const floatingDetails = [...document.querySelectorAll<HTMLElement>(".card-details-panel, .hero-details-panel")]
+    .some(visibleElement);
+  return activePriorityStage || floatingDetails;
+}
+
+function drawEndpointIsValid(root: HTMLElement, geometry: DrawJourneyGeometry): boolean {
+  const expectedLocal = destinationCardRect(geometry);
+  if (!expectedLocal) return false;
+  const expectedClient = publicStageRectFromTableLocal({
+    left: expectedLocal.left,
+    top: expectedLocal.top,
+    right: expectedLocal.left + expectedLocal.width,
+    bottom: expectedLocal.top + expectedLocal.height,
+  }, geometry.coordinates);
+  const actual = rectOf(root);
+  if (!expectedClient || !validRect(actual)) return false;
+  const epsilon = 2;
+  const target = geometry.targetClientRect;
+  return Math.abs(actual.left - expectedClient.left) <= epsilon
+    && Math.abs(actual.top - expectedClient.top) <= epsilon
+    && Math.abs(actual.right - expectedClient.right) <= epsilon
+    && Math.abs(actual.bottom - expectedClient.bottom) <= epsilon
+    && actual.left >= target.left - epsilon && actual.top >= target.top - epsilon
+    && actual.right <= target.right + epsilon && actual.bottom <= target.bottom + epsilon;
 }
 
 function layoutForDraw(
@@ -200,19 +244,16 @@ function drawJourneyGeometry(
   if (!resultLayout) return null;
   const stationaryClientRect = resultLayout.clientRect;
   const stationaryLocalRect = resultLayout.localRect;
-  const activityChips = [...table.querySelectorAll<HTMLElement>("[data-public-activity-chip='true']")]
-    .filter(visibleElement);
-
   const targetWidth = targetLocalRect.right - targetLocalRect.left;
   const targetHeight = targetLocalRect.bottom - targetLocalRect.top;
   const groupWidth = stationaryLocalRect.right - stationaryLocalRect.left;
   const groupHeight = stationaryLocalRect.bottom - stationaryLocalRect.top;
   const targetScale = Math.min(1, targetWidth / groupWidth, targetHeight / groupHeight);
   if (!Number.isFinite(targetScale) || targetScale <= 0) return null;
-  return {
+  const geometry: DrawJourneyGeometry = {
     table,
+    coordinates,
     h4,
-    activityChips,
     recipientAnchor,
     cardWidth: resultLayout.layout.cardWidth,
     cardHeight: resultLayout.layout.cardHeight,
@@ -229,42 +270,14 @@ function drawJourneyGeometry(
     },
     targetScale,
   };
-}
-
-function paintedDrawRectIsSafe(
-  root: HTMLElement,
-  geometry: DrawJourneyGeometry,
-  phase: "reveal" | "move",
-): boolean {
-  const activePriorityStage = [...geometry.table.querySelectorAll<HTMLElement>(ACTIVE_DRAW_PRIORITY_SELECTOR)]
-    .filter(visibleElement);
-  const floatingDetails = [...document.querySelectorAll<HTMLElement>(".card-details-panel, .hero-details-panel")]
-    .filter(visibleElement);
-  if (activePriorityStage.length > 0 || floatingDetails.length > 0) return false;
-  if (phase === "reveal") return true;
-
-  const paintedRect = rectOf(root);
-  if (!validRect(paintedRect)) return false;
-
-  const protectedElements = [...geometry.table.querySelectorAll<HTMLElement>(PROTECTED_STAGE_SELECTOR)]
-    .filter((element) => element !== geometry.h4 && !geometry.activityChips.includes(element) && visibleElement(element));
-  for (const element of protectedElements) {
-    const elementRect = rectOf(element);
-    if (element === geometry.recipientAnchor) {
-      if (phase === "move" && overlapsOnlyWithin(paintedRect, elementRect, geometry.targetClientRect)) continue;
-      if (overlaps(paintedRect, elementRect)) return false;
-      continue;
-    }
-    if (overlaps(paintedRect, elementRect)) return false;
-  }
-
-  // H4 and PAC keep their existing foreground ownership above these passive backs.
-  const dock = document.querySelector<HTMLElement>(".local-player-dock");
-  return !dock || !visibleElement(dock) || !overlaps(paintedRect, rectOf(dock));
+  if (!destinationCardRect(geometry)) return null;
+  return geometry;
 }
 
 function sameGeometry(left: DrawJourneyGeometry, right: DrawJourneyGeometry): boolean {
   return left.table === right.table
+    && left.h4 === right.h4
+    && left.recipientAnchor === right.recipientAnchor
     && sameRect(left.stationaryClientRect, right.stationaryClientRect)
     && sameRect(left.stationaryLocalRect, right.stationaryLocalRect)
     && sameRect(left.targetClientRect, right.targetClientRect)
@@ -280,15 +293,7 @@ export function PublicDrawJourneyView({
 }: PublicDrawJourneyViewProps) {
   const contextCoordinates = usePublicStageCoordinates();
   const coordinates = coordinateSpaceOverride === undefined ? contextCoordinates : coordinateSpaceOverride;
-  const [visual, setVisual] = useState<{
-    rect: LocalRect;
-    cardWidth: number;
-    cardHeight: number;
-    cardGap: number;
-    transform: string;
-    transition: string;
-    phase: "reveal" | "move";
-  } | null>(null);
+  const [visual, setVisual] = useState<DrawVisual | null>(null);
   const [cancelled, setCancelled] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const cancelledRef = useRef(false);
@@ -296,7 +301,6 @@ export function PublicDrawJourneyView({
   const coordinatesRef = useRef(coordinates);
   const frameIdRef = useRef<number | null>(null);
   const disposeAttemptRef = useRef<(() => void) | null>(null);
-  const phaseRef = useRef<"reveal" | "move" | null>(null);
   const candidateRef = useRef(candidate);
   const cancelCallbackRef = useRef(onCancel);
   useLayoutEffect(() => {
@@ -308,7 +312,6 @@ export function PublicDrawJourneyView({
   const cancel = useCallback(() => {
     if (cancelledRef.current) return;
     cancelledRef.current = true;
-    phaseRef.current = null;
     disposeAttemptRef.current?.();
     disposeAttemptRef.current = null;
     if (mountedRef.current) {
@@ -377,7 +380,6 @@ export function PublicDrawJourneyView({
     const cleanup = () => {
       if (disposed) return;
       disposed = true;
-      phaseRef.current = null;
       if (frameIdRef.current !== null) {
         window.cancelAnimationFrame(frameIdRef.current);
         frameIdRef.current = null;
@@ -411,7 +413,7 @@ export function PublicDrawJourneyView({
       if (!measurement || !initialGeometry
         || !sameGeometry(initialGeometry, measurement.geometry)
         || measurement.coordinateSignature !== initialCoordinateSignature
-        || !paintedDrawRectIsSafe(root, measurement.geometry, phaseRef.current ?? "reveal")) {
+        || drawInterrupted(root, measurement.geometry)) {
         cancel();
         return;
       }
@@ -429,14 +431,18 @@ export function PublicDrawJourneyView({
       const geometry = measurement.geometry;
       initialGeometry = geometry;
       initialCoordinateSignature = measurement.coordinateSignature;
-      phaseRef.current = "reveal";
+      const backWidth = proportionPercent(geometry.cardWidth, geometry.groupWidth);
+      const backHeight = proportionPercent(geometry.cardHeight, geometry.groupHeight);
+      const backGap = proportionPercent(geometry.cardGap, geometry.groupWidth);
+      if (backWidth === null || backHeight === null || backGap === null || drawInterrupted(root, geometry)) {
+        cancel();
+        return;
+      }
       setVisual({
-        rect: geometry.stationaryLocalRect,
-        cardWidth: geometry.cardWidth,
-        cardHeight: geometry.cardHeight,
-        cardGap: geometry.cardGap,
-        transform: "translate3d(0, 0, 0) scale(1)",
-        transition: "none",
+        rect: localRectToCardRect(geometry.stationaryLocalRect),
+        backWidth,
+        backHeight,
+        backGap,
         phase: "reveal",
       });
       schedule(() => {
@@ -447,7 +453,7 @@ export function PublicDrawJourneyView({
         const firstPaintMeasurement = measure();
         if (!firstPaintMeasurement || !sameGeometry(geometry, firstPaintMeasurement.geometry)
           || initialCoordinateSignature !== firstPaintMeasurement.coordinateSignature
-          || !paintedDrawRectIsSafe(root, firstPaintMeasurement.geometry, "reveal")) {
+          || drawInterrupted(root, firstPaintMeasurement.geometry)) {
           cancel();
           return;
         }
@@ -460,40 +466,40 @@ export function PublicDrawJourneyView({
           const beforeMoveMeasurement = measure();
           if (!beforeMoveMeasurement || !sameGeometry(geometry, beforeMoveMeasurement.geometry)
             || initialCoordinateSignature !== beforeMoveMeasurement.coordinateSignature
-            || !paintedDrawRectIsSafe(root, beforeMoveMeasurement.geometry, "reveal")) {
+            || drawInterrupted(root, beforeMoveMeasurement.geometry)) {
             cancel();
             return;
           }
           const beforeMove = beforeMoveMeasurement.geometry;
-          const dx = beforeMove.targetLocalCenter.x - (beforeMove.stationaryLocalRect.left + beforeMove.stationaryLocalRect.right) / 2;
-          const dy = beforeMove.targetLocalCenter.y - (beforeMove.stationaryLocalRect.top + beforeMove.stationaryLocalRect.bottom) / 2;
-          const axisAlignmentDurationMs = Math.floor(MOVE_DURATION_MS / 2);
-          const alignmentTransform = Math.abs(dx) >= Math.abs(dy)
-            ? `translate3d(0px, ${dy}px, 0) scale(${beforeMove.targetScale})`
-            : `translate3d(${dx}px, 0px, 0) scale(${beforeMove.targetScale})`;
-          phaseRef.current = "move";
+          const destination = destinationCardRect(beforeMove);
+          if (!destination) {
+            cancel();
+            return;
+          }
+          const backWidth = proportionPercent(beforeMove.cardWidth * beforeMove.targetScale, destination.width);
+          const backHeight = proportionPercent(beforeMove.cardHeight * beforeMove.targetScale, destination.height);
+          const backGap = proportionPercent(beforeMove.cardGap * beforeMove.targetScale, destination.width);
+          if (backWidth === null || backHeight === null || backGap === null) {
+            cancel();
+            return;
+          }
           setVisual({
-            rect: beforeMove.stationaryLocalRect,
-            cardWidth: beforeMove.cardWidth,
-            cardHeight: beforeMove.cardHeight,
-            cardGap: beforeMove.cardGap,
-            transform: alignmentTransform,
-            transition: `transform ${axisAlignmentDurationMs}ms ease-in-out`,
+            rect: destination,
+            backWidth,
+            backHeight,
+            backGap,
             phase: "move",
           });
           schedule(checkDuringJourney);
           scheduleTimer(() => {
-            setVisual({
-              rect: beforeMove.stationaryLocalRect,
-              cardWidth: beforeMove.cardWidth,
-              cardHeight: beforeMove.cardHeight,
-              cardGap: beforeMove.cardGap,
-              transform: `translate3d(${dx}px, ${dy}px, 0) scale(${beforeMove.targetScale})`,
-              transition: `transform ${MOVE_DURATION_MS - axisAlignmentDurationMs}ms ease-in-out`,
-              phase: "move",
-            });
-          }, axisAlignmentDurationMs);
-          scheduleTimer(() => {
+            const completedMeasurement = measure();
+            if (!completedMeasurement || !sameGeometry(geometry, completedMeasurement.geometry)
+              || initialCoordinateSignature !== completedMeasurement.coordinateSignature
+              || drawInterrupted(root, completedMeasurement.geometry)
+              || !drawEndpointIsValid(root, completedMeasurement.geometry)) {
+              cancel();
+              return;
+            }
             cancel();
           }, MOVE_DURATION_MS);
         }, REVEAL_HOLD_MS);
@@ -508,7 +514,7 @@ export function PublicDrawJourneyView({
 
   if (!visual) return <div
     ref={setRoot}
-    className="public-draw-journey"
+    className={`public-draw-journey ${PUBLIC_CARD_RECT_MOTION_CLASS}`}
     hidden
     aria-hidden="true"
     {...(!cancelled ? {
@@ -516,29 +522,21 @@ export function PublicDrawJourneyView({
       "data-public-draw-journey-recipient-id": candidate.recipientId,
     } : {})}
   />;
-  const width = visual.rect.right - visual.rect.left;
-  const height = visual.rect.bottom - visual.rect.top;
   const style: CSSProperties = {
     ...concealedCardBackStyleVariables,
-    "--concealed-card-back-width": `${visual.cardWidth}px`,
-    "--concealed-card-back-height": `${visual.cardHeight}px`,
-    "--concealed-card-back-gap": `${visual.cardGap}px`,
+    ...publicCardRectMotionStyle(visual.rect, visual.phase === "move" ? MOVE_DURATION_MS : 0),
+    "--concealed-card-back-width": visual.backWidth,
+    "--concealed-card-back-height": visual.backHeight,
+    "--concealed-card-back-gap": visual.backGap,
     position: "absolute",
-    left: visual.rect.left,
-    top: visual.rect.top,
-    width,
-    height,
     display: "flex",
-    gap: visual.cardGap,
+    gap: "var(--concealed-card-back-gap)",
     zIndex: 12,
     pointerEvents: "none",
-    transformOrigin: "center center",
-    transform: visual.transform,
-    transition: visual.transition,
   };
   return <div
     ref={setRoot}
-    className="public-draw-journey"
+    className={`public-draw-journey ${PUBLIC_CARD_RECT_MOTION_CLASS}`}
     aria-hidden="true"
     data-public-draw-journey-event-id={candidate.eventId}
     data-public-draw-journey-recipient-id={candidate.recipientId}

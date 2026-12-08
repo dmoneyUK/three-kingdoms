@@ -5,7 +5,7 @@ const globalsCss = new URL("../../app/globals.css", import.meta.url);
 const sequenceCss = new URL("../../app/sequence-overrides.css", import.meta.url);
 
 function face(name, category = "Stratagem", className = "") {
-  return `<div class="played-card ${className}" ${name.length > 20 ? 'data-card-title-fit="long"' : ""}><i>Q<small>♥</small></i><b class="card-name-mark">${name}</b><strong>${category} card</strong></div>`;
+  return `<div class="played-card ${className}" ${name.length > 20 ? 'data-card-title-fit="long"' : ""}><i class="card-rank-suit">Q<small class="card-rank-suit-glyph">♥</small></i><b class="card-name-mark">${name}</b><strong>${category} card</strong></div>`;
 }
 
 function miniatureFace(name, rank, suit, className = "") {
@@ -52,6 +52,46 @@ async function nameMetrics(locator) {
   });
 }
 
+async function expectCanonicalCardMarkAnchor(cardFace, label) {
+  const geometry = await cardFace.evaluate((face) => {
+    const badge = face.querySelector(":scope > .card-rank-suit");
+    if (!(badge instanceof HTMLElement)) return null;
+    const faceStyle = getComputedStyle(face);
+    const badgeStyle = getComputedStyle(badge);
+    const faceRect = face.getBoundingClientRect();
+    const badgeRect = badge.getBoundingClientRect();
+    const scaleX = face.offsetWidth > 0 ? faceRect.width / face.offsetWidth : 1;
+    const scaleY = face.offsetHeight > 0 ? faceRect.height / face.offsetHeight : 1;
+    return {
+      facePosition: faceStyle.position,
+      badgePosition: badgeStyle.position,
+      left: badgeStyle.left,
+      top: badgeStyle.top,
+      right: badgeStyle.right,
+      bottom: badgeStyle.bottom,
+      margin: badgeStyle.margin,
+      transform: badgeStyle.transform,
+      translate: badgeStyle.translate,
+      containingBlockIsFace: badge.offsetParent === face,
+      localLeft: (badgeRect.left - faceRect.left) / scaleX - Number.parseFloat(faceStyle.borderLeftWidth || "0"),
+      localTop: (badgeRect.top - faceRect.top) / scaleY - Number.parseFloat(faceStyle.borderTopWidth || "0"),
+    };
+  });
+  expect(geometry, `${label} renders the shared direct-child badge`).toBeTruthy();
+  expect(geometry.facePosition).not.toBe("static");
+  expect(geometry.badgePosition).toBe("absolute");
+  expect(geometry.left).toBe("0px");
+  expect(geometry.top).toBe("0px");
+  expect(geometry.right).toBe("auto");
+  expect(geometry.bottom).toBe("auto");
+  expect(geometry.margin).toBe("0px");
+  expect(geometry.transform).toBe("none");
+  expect(geometry.translate).toBe("none");
+  expect(geometry.containingBlockIsFace).toBe(true);
+  expect(Math.abs(geometry.localLeft), `${label} aligns to the inner left border`).toBeLessThanOrEqual(1);
+  expect(Math.abs(geometry.localTop), `${label} aligns to the inner top border`).toBeLessThanOrEqual(1);
+}
+
 test("CardFace names and type labels fit their existing phone card sizes", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.setContent(`<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>
@@ -73,17 +113,17 @@ test("CardFace names and type labels fit their existing phone card sizes", async
         <div class="local-hand-rail" style="position:relative;top:auto;left:auto;right:auto;width:390px;height:130px;overflow:visible">
           <div class="card-slot" style="width:68px;height:102px;flex-basis:68px">
             <button type="button" class="game-card overindulgence red-suit" aria-pressed="false" style="position:relative;width:100%;height:102px">
-              <span class="corner">Q<i>♥</i></span><span class="card-name-mark">Overindulgence</span><strong>Stratagem card</strong>
+              <span class="corner card-rank-suit">Q<i class="card-rank-suit-glyph">♥</i></span><span class="card-name-mark">Overindulgence</span><strong>Stratagem card</strong>
             </button>
           </div>
           <div class="card-slot" style="width:68px;height:102px;flex-basis:68px">
             <button type="button" class="game-card borrowedsword black-suit" aria-pressed="false" style="position:relative;width:100%;height:102px">
-              <span class="corner">K<i>♠</i></span><span class="card-name-mark">Borrowed Sword</span><strong>Stratagem card</strong>
+              <span class="corner card-rank-suit">K<i class="card-rank-suit-glyph">♠</i></span><span class="card-name-mark">Borrowed Sword</span><strong>Stratagem card</strong>
             </button>
           </div>
           <div class="card-slot" style="width:68px;height:102px;flex-basis:68px">
             <button type="button" class="game-card yellowhoofed black-suit" aria-pressed="false" style="position:relative;width:100%;height:102px">
-              <span class="corner">K<i>♠</i></span><span class="card-name-mark">Yellow-Hoofed Flying-Lightning</span><strong>Equipment card</strong>
+              <span class="corner card-rank-suit">K<i class="card-rank-suit-glyph">♠</i></span><span class="card-name-mark">Yellow-Hoofed Flying-Lightning</span><strong>Equipment card</strong>
             </button>
           </div>
         </div>
@@ -106,6 +146,7 @@ test("CardFace names and type labels fit their existing phone card sizes", async
   const faces = ["result-medium", "result-compact"];
   for (const faceCase of faces) {
     const card = page.locator(`[data-case="${faceCase}"] > .played-card`);
+    await expectCanonicalCardMarkAnchor(card, `${faceCase} full face`);
     const name = card.locator(".card-name-mark");
     const category = card.locator("strong");
     const metrics = await nameMetrics(name);
@@ -116,6 +157,7 @@ test("CardFace names and type labels fit their existing phone card sizes", async
   }
 
   const handName = await nameMetrics(page.locator(".local-hand-rail .game-card.overindulgence .card-name-mark"));
+  await expectCanonicalCardMarkAnchor(page.locator(".local-hand-rail .game-card.overindulgence"), "Hand face");
   expect(handName.fontSize).toBeGreaterThanOrEqual(11);
   expect(handName.fontSize).toBeLessThanOrEqual(12);
   expect(handName.lines).toBeLessThanOrEqual(2);
@@ -167,6 +209,7 @@ test("CardFace names and type labels fit their existing phone card sizes", async
     const cardFace = fixture.locator('.played-card[data-card-face-density="miniature"]');
     const name = cardFace.locator(".card-name-mark");
     const badge = cardFace.locator(".card-rank-suit");
+    await expectCanonicalCardMarkAnchor(cardFace, `${width}px miniature`);
     const metrics = await cardFace.evaluate((face) => {
       const nameNode = face.querySelector(".card-name-mark");
       const badgeNode = face.querySelector(".card-rank-suit");

@@ -111,6 +111,7 @@ export function derivePublicStageInteractionNarration(input: {
   snapshot: PublicStagePresentationSnapshot | null;
   players: readonly PublicActivityPlayer[];
   currentFact: Pick<PublicStageFact, "eventId" | "rootEventId" | "identity"> | null;
+  duelCursorNarration?: PublicInteractionNarration | null;
   liveKirinBowEffectEventId?: string;
   retaliationSettlementOwnsCurrentFact: boolean;
   committedPublicFacts: readonly PublicStageFact[];
@@ -123,6 +124,11 @@ export function derivePublicStageInteractionNarration(input: {
 }): PublicInteractionNarration | null {
   const currentFact = input.currentFact;
   if (!currentFact?.rootEventId || input.retaliationSettlementOwnsCurrentFact) return null;
+  const duelCursorNarration = input.duelCursorNarration;
+  if (duelCursorNarration?.eventId === currentFact.eventId
+    && duelCursorNarration.rootEventId === currentFact.rootEventId
+    && duelCursorNarration.interactionId === currentFact.identity.interactionId
+    && duelCursorNarration.rootFrameId === currentFact.identity.rootFrameId) return duelCursorNarration;
   return derivePublicInteractionNarration({
     snapshot: narrationSnapshot(input.snapshot),
     players: input.players,

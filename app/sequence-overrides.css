@@ -1273,85 +1273,50 @@
   .opponent-hero-overlay .player-hearts { margin-top: 2px; font-size: 12px; }
 }
 
-/* Match the reference card-corner shield: rank and suit share one pointed mark. */
-.game-card .corner,
-.played-card > i {
-  z-index: 2;
-  display: grid;
-  grid-template-rows: auto auto;
-  justify-items: center;
-  width: 34px;
-  min-height: 48px;
-  padding: 3px 4px 10px;
-  border: 2px solid currentColor;
-  border-radius: 0 0 11px 0;
-  clip-path: polygon(0 0, 100% 0, 100% 78%, 50% 100%, 0 78%);
-  background: #080a0dcc;
-  box-shadow: none;
-  line-height: .95;
+/* Shared CardRankSuit geometry consumes role-size tokens; it never owns its
+   position. One anchor rule below handles every physical face. */
+.game-card {
+  --card-mark-box-width: 27px;
+  --card-mark-min-height: 38px;
+  --card-mark-padding: 2px 3px 8px;
+  --card-mark-border-width: 2px;
+  --card-mark-border-radius: 0 0 9px 0;
+  --card-mark-clip-path: polygon(0 0, 100% 0, 100% 78%, 50% 100%, 0 78%);
+  --card-mark-background: #080a0dcc;
+  --card-mark-rank: 12px;
+  --card-mark-suit: 14px;
+  --card-mark-line-height: .95;
 }
 
-.game-card .corner {
-  left: -1px;
-  top: -1px;
-  width: 27px;
-  min-height: 38px;
-  padding: 2px 3px 8px;
-  border-width: 2px;
-  border-radius: 0 0 9px 0;
-  font-size: 12px;
-  line-height: .95;
-}
-
-.game-card .corner i {
-  margin-top: 0;
-  font-size: 14px;
-  line-height: 1;
-}
-
-.played-card > i {
-  left: -1px;
-  top: -1px;
-  width: 34px;
-  min-height: 46px;
-  padding: 3px 4px 9px;
-  border-width: 2px;
-  border-radius: 0 0 9px 0;
-  font-size: 18px;
-  line-height: .95;
-}
-
-.played-card > i small {
-  margin-top: 1px;
-  font-size: 15px;
-  line-height: 1;
+.played-card {
+  --card-mark-box-width: 34px;
+  --card-mark-min-height: 46px;
+  --card-mark-padding: 3px 4px 9px;
+  --card-mark-border-width: 2px;
+  --card-mark-border-radius: 0 0 9px 0;
+  --card-mark-clip-path: polygon(0 0, 100% 0, 100% 78%, 50% 100%, 0 78%);
+  --card-mark-background: #080a0dcc;
+  --card-mark-rank: 18px;
+  --card-mark-suit: 15px;
+  --card-mark-line-height: .95;
 }
 
 @media (max-width: 650px) {
-  .played-card > i {
-    font-size: 16px;
-  }
-
-  .played-card > i small {
-    font-size: 13px;
-  }
+  .played-card > .card-rank-suit { --card-mark-rank: 16px; --card-mark-suit: 13px; }
 }
 
-.game-card.red-suit .corner,
-.played-card.red-suit > i {
-  color: #ff5a6d;
-  border-color: transparent;
-  background: #210910e6;
-  background-clip: border-box;
-  box-shadow: none;
+.game-card.red-suit > .card-rank-suit,
+.played-card.red-suit > .card-rank-suit {
+  --card-mark-color: #ff5a6d;
+  --card-mark-border-color: transparent;
+  --card-mark-background: #210910e6;
 }
 
-.game-card.black-suit .corner,
-.played-card.black-suit > i {
-  color: #16181c;
-  border-color: #f7f9ff;
-  background: #eef1f4ed;
-  text-shadow: none;
+.game-card.black-suit > .card-rank-suit,
+.played-card.black-suit > .card-rank-suit {
+  --card-mark-color: #16181c;
+  --card-mark-border-color: #f7f9ff;
+  --card-mark-background: #eef1f4ed;
 }
 
 /* Keep the full-area layer as backdrop; anchor its content above the lower controls. */
@@ -1421,20 +1386,14 @@
   margin-left: 0;
 }
 
-.private-draw-row .played-card > i {
-  left: -1px;
-  top: -1px;
-  width: 27px;
-  min-height: 38px;
-  padding: 2px 3px 8px;
-  border-width: 2px;
-  border-radius: 0 0 9px 0;
-  font-size: 13px;
-}
-
-.private-draw-row .played-card > i small {
-  font-size: 11px;
-  line-height: 1;
+.private-draw-row .played-card > .card-rank-suit {
+  --card-mark-box-width: 27px;
+  --card-mark-min-height: 38px;
+  --card-mark-padding: 2px 3px 8px;
+  --card-mark-border-width: 2px;
+  --card-mark-border-radius: 0 0 9px 0;
+  --card-mark-rank: 13px;
+  --card-mark-suit: 11px;
 }
 
 .private-draw-row .played-card .card-name-mark {
@@ -1463,15 +1422,10 @@
   }
 }
 
-/* CardFace variants must size the whole shield, not only its typography. */
-.player-equipment-card > i {
-  left: 3px;
-  top: 2px;
-  font-size: 7px;
-}
-
-.player-equipment-card > i small {
-  font-size: 6px;
+/* Equipment CardFace changes its size through the same shared tokens. */
+.player-equipment-card > .card-rank-suit {
+  --card-mark-rank: 7px;
+  --card-mark-suit: 6px;
 }
 
 .mini-zone-card small {
@@ -1479,14 +1433,9 @@
 }
 
 @media (max-width: 520px) {
-  .player-equipment-card > i {
-    left: 2px;
-    top: 2px;
-    font-size: 6px;
-  }
-
-  .player-equipment-card > i small {
-    font-size: 5px;
+  .player-equipment-card > .card-rank-suit {
+    --card-mark-rank: 6px;
+    --card-mark-suit: 5px;
   }
 
   .mini-zone-card small {
@@ -3840,8 +3789,7 @@
 .card-details-body{display:grid;grid-template-columns:minmax(76px,32%) minmax(0,1fr);align-items:stretch;gap:10px;flex:0 1 auto;min-height:0;overflow:hidden}
 .card-details-illustration{display:grid;place-items:center;min-width:0;min-height:0}
 .card-details-illustration>.played-card{width:auto;height:min(132px,20dvh);max-width:100%;aspect-ratio:2/3;box-sizing:border-box;margin:0;padding:7px 4px;animation:none;border-radius:6px;box-shadow:0 4px 12px #0009}
-.card-details-illustration>.played-card>i{left:6px;top:5px;font-size:12px}
-.card-details-illustration>.played-card>i small{font-size:10px}
+.card-details-illustration>.played-card>.card-rank-suit{--card-mark-rank:12px;--card-mark-suit:10px}
 .card-details-illustration>.played-card .card-name-mark{max-width:92%;font-size:clamp(12px,3.8vw,18px);line-height:1.02}
 .card-details-illustration>.played-card>strong{margin-top:5px;font-size:6px;letter-spacing:.07em}
 .card-details-copy{display:flex;flex-direction:column;min-width:0;min-height:0;box-sizing:border-box;padding:42px 1px 0 0}
@@ -8361,43 +8309,56 @@
   white-space: nowrap;
 }
 
-/* §10.68: one rank/suit badge, sized by the physical face's display role. */
-:where(
-  .local-hand-rail, .harvest-card-choice, .target-card-picker-card,
-  .card-pool-mini-face, .opponent-inspection-card, .discard-card-row, .public-card-effect-frame-material
-) :is(.played-card, .game-card) > .card-rank-suit {
+/* One physical CardRankSuit anchor for full, miniature, reveal, grouped,
+   Effect Frame, Details, choice-pool and Hand faces. Size changes flow through
+   the shared --card-mark-* tokens above and at the actual role owners. */
+:is(.played-card, .game-card) > .card-rank-suit {
   position: absolute;
   left: 0;
   top: 0;
+  right: auto;
+  bottom: auto;
+  margin: 0;
+  transform: none;
+  translate: none;
+  align-self: auto;
   box-sizing: border-box;
   display: inline-flex;
   flex-direction: var(--card-mark-direction, column);
   align-items: center;
   justify-content: center;
   gap: var(--card-mark-gap, 0);
-  width: max-content;
+  z-index: 2;
+  width: var(--card-mark-box-width, max-content);
   min-width: var(--card-mark-width, 17px);
-  min-height: 0;
-  padding: 1px 2px var(--card-mark-tail, 4px);
-  border-width: 0;
-  font: 700 var(--card-mark-rank, 11px)/1 Arial, sans-serif;
+  min-height: var(--card-mark-min-height, 0);
+  padding: var(--card-mark-padding, 1px 2px var(--card-mark-tail, 4px));
+  border: var(--card-mark-border-width, 0px) solid var(--card-mark-border-color, currentColor);
+  border-radius: var(--card-mark-border-radius, 0);
+  clip-path: var(--card-mark-clip-path, none);
+  background: var(--card-mark-background, transparent);
+  background-clip: border-box;
+  box-shadow: none;
+  color: var(--card-mark-color, currentColor);
+  font: 700 var(--card-mark-rank, 11px)/var(--card-mark-line-height, 1) Arial, sans-serif;
+  font-style: normal;
   letter-spacing: normal;
   white-space: nowrap;
   text-shadow: none;
+  transition: var(--card-mark-transition, none);
   pointer-events: none;
 }
 
-:where(
-  .local-hand-rail, .harvest-card-choice, .target-card-picker-card,
-  .card-pool-mini-face, .opponent-inspection-card, .discard-card-row, .public-card-effect-frame-material
-) :is(.played-card, .game-card) > .card-rank-suit > .card-rank-suit-glyph {
+:is(.played-card, .game-card) > .card-rank-suit > .card-rank-suit-glyph {
   margin: 0;
   color: inherit;
   font: inherit;
   font-size: var(--card-mark-suit, 9px);
+  line-height: 1;
+  transition: var(--card-mark-glyph-transition, none);
 }
 
-:where(.local-hand-rail, .harvest-card-choice) .card-rank-suit {
+:where(.local-hand-rail, .harvest-card-choice) :is(.played-card, .game-card) > .card-rank-suit {
   --card-mark-rank: 15px;
   --card-mark-suit: 12px;
   --card-mark-width: 21px;
@@ -8417,13 +8378,15 @@
 }
 
 :is(.played-card, .game-card).red-suit > .card-rank-suit {
-  background: #210910;
-  color: #ff6d7d;
+  --card-mark-background: #210910;
+  --card-mark-color: #ff6d7d;
+  --card-mark-border-color: transparent;
 }
 
 :is(.played-card, .game-card).black-suit > .card-rank-suit {
-  background: #f4f5f7;
-  color: #16181c;
+  --card-mark-background: #f4f5f7;
+  --card-mark-color: #16181c;
+  --card-mark-border-color: #f7f9ff;
 }
 
 /* §10.70 — opt-in compact density for Kirin Bow's shared target pool.
@@ -8679,31 +8642,19 @@
   gap: 2px;
   padding: 1px;
   container-type: inline-size;
-}
-.played-card[data-card-face-density="miniature"] > .card-rank-suit {
-  position: static;
-  inset: auto;
-  align-self: center;
-  flex: 0 0 auto;
-  width: max-content;
-  min-width: 0;
-  min-height: 0;
-  padding: 0 1px;
-  border: 0;
-  border-radius: 2px;
   --card-mark-direction: row;
   --card-mark-gap: 1px;
   --card-mark-rank: 6px;
   --card-mark-suit: 6px;
+  --card-mark-line-height: 1;
   --card-mark-width: 0px;
   --card-mark-tail: 0px;
-  font-size: var(--card-mark-rank);
-  line-height: 1;
-}
-.played-card[data-card-face-density="miniature"] > .card-rank-suit > .card-rank-suit-glyph {
-  margin: 0;
-  font-size: var(--card-mark-suit);
-  line-height: 1;
+  --card-mark-box-width: max-content;
+  --card-mark-min-height: 0px;
+  --card-mark-padding: 0 1px;
+  --card-mark-border-width: 0px;
+  --card-mark-border-radius: 2px;
+  --card-mark-clearance: calc(var(--card-mark-rank) + 2px);
 }
 .played-card[data-card-face-density="miniature"] .card-name-mark {
   display: block;
@@ -8711,7 +8662,7 @@
   width: 100%;
   max-width: 100%;
   min-width: 0;
-  margin: 0;
+  margin: var(--card-mark-clearance) 0 0;
   font-size: 6px;
   line-height: 1.02;
   text-align: center;
@@ -8724,9 +8675,10 @@
   -webkit-line-clamp: unset;
 }
 @supports (font-size: 1cqi) {
-  .played-card[data-card-face-density="miniature"] > .card-rank-suit {
+  .played-card[data-card-face-density="miniature"] {
     --card-mark-rank: clamp(5px, calc(1.4px + 15cqi), 8px);
     --card-mark-suit: clamp(5px, calc(1.4px + 15cqi), 8px);
+    --card-mark-clearance: calc(clamp(5px, calc(1.4px + 15cqi), 8px) + 2px);
   }
   .played-card[data-card-face-density="miniature"] .card-name-mark {
     font-size: clamp(5px, calc(1.4px + 15cqi), 8px);

@@ -160,6 +160,43 @@ test("FE-18D6 public narration uses current actor and exact public card-face ref
   assert.equal(narration?.headline, "Zhao Yun played [Attack · A♥].");
 });
 
+test("Duel cursor copy takes priority only for the exact committed fact", () => {
+  const root = fact("duel-root", 1, {
+    category: "CARD_PLAYED",
+    label: "Duel",
+    effect: { kind: "card_play", label: "Duel" },
+    rootEventId: "duel-root",
+    resolutionId: "duel-resolution",
+    frameId: "frame-1",
+    actorId: "actor-1",
+    affectedPlayerIds: ["actor-1", "target-1"],
+  });
+  const duelCopy = {
+    eventId: "duel-root",
+    rootEventId: "duel-root",
+    interactionId: "interaction-1",
+    rootFrameId: "frame-1",
+    actorId: "actor-1",
+    headline: "Zhao Yun played [A♠ Duel] targeting Cao Cao.",
+    headlineSegments: [{ kind: "text", text: "Zhao Yun played [A♠ Duel] targeting Cao Cao." }],
+    compactHeadline: "Zhao Yun played [A♠ Duel] targeting Cao Cao.",
+    accessibleLabel: "Zhao Yun played [A♠ Duel] targeting Cao Cao.",
+  };
+  const common = {
+    snapshot: null,
+    players: [{ id: "actor-1", name: "Zhao Yun" }],
+    retaliationSettlementOwnsCurrentFact: false,
+    committedPublicFacts: [],
+    faceReferencesByEventId: { "duel-root": "[A♠ Duel]" },
+    duelCursorNarration: duelCopy,
+  };
+  assert.equal(derivePublicStageInteractionNarration({ ...common, currentFact: root }), duelCopy);
+  assert.notEqual(derivePublicStageInteractionNarration({
+    ...common,
+    currentFact: { ...root, eventId: "later-event", rootEventId: "duel-root" },
+  }), duelCopy, "a stale Duel copy cannot replace a different cursor event");
+});
+
 test("FE-18D6 dedicated-zone and discard candidates preserve exact public ownership", () => {
   assert.equal(hasDedicatedPublicCardZoneOwner({
     cardId: "equipment-1",

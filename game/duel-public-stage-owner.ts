@@ -1,4 +1,6 @@
-import { publicH4CardKindReference } from "./public-h4-copy";
+import { publicH4CardFaceReference, publicH4CardKindReference, publicH4Copy } from "./public-h4-copy";
+import type { PublicInteractionNarration } from "./public-activity";
+import type { Card } from "./model";
 
 type SnapshotIdentity = {
   interactionId: string;
@@ -104,7 +106,10 @@ export type DuelExchangeAttackNarrationInput = {
       interactionId: string;
       rootFrameId: string;
       rootEventId: string;
+      rootResolutionId: string;
       responseEventId: string;
+      responseResolutionId: string;
+      ordinal: number;
       sourceId: string;
       targetId: string;
       decisionActorId: string;
@@ -118,9 +123,175 @@ export type DuelExchangeAttackNarrationInput = {
 export type DuelExchangeAttackNarration = {
   eventId: string;
   actorId: string;
+  decisionActorId: string;
+  targetId: string;
+  ordinal: number;
   message: string;
   compactMessage: string;
 };
+
+type DuelCursorFact = {
+  semantics: "PROVEN";
+  visibility: "PUBLIC";
+  eventId: string;
+  resolutionId?: string;
+  order: number;
+  frameId?: string;
+  rootEventId?: string;
+  category: string;
+  actorId?: string;
+  label?: string;
+  effect?: { kind: string; label?: string };
+  identity: { interactionId: string; rootFrameId: string; checkpointId: string; presentationRevision: number };
+};
+
+type DuelCursorResponse = {
+  semantics: "PROVEN";
+  relation: "DUEL_EXCHANGE";
+  interactionId: string;
+  rootFrameId: string;
+  rootEventId: string;
+  rootResolutionId: string;
+  responseEventId: string;
+  responseResolutionId: string;
+  ordinal: number;
+  sourceId: string;
+  targetId: string;
+  decisionActorId: string;
+  responseActorId: string;
+  responseCardKind: "Attack";
+  cardFaces: readonly Card[];
+  playedAs?: string;
+  serpentSpearFrame: boolean;
+};
+
+/**
+ * Creates the single public Duel H4 for the exact committed card event under
+ * the presentation cursor. The input proof/event cards are already produced
+ * by projectDuelExchangeDisplayCandidate; this boundary rechecks their cursor,
+ * resolution, actor, target and ordinal bindings before constructing copy.
+ */
+export function duelPublicCursorNarration(input: {
+  stageOwner: DuelPublicStageOwner["stageOwner"];
+  identity: SnapshotIdentity;
+  interaction: SnapshotInteraction;
+  cursorEventId: string | null;
+  fact: DuelCursorFact | null;
+  factCount: number;
+  exchange: {
+    semantics: "PROVEN";
+    interactionId: string;
+    rootFrameId: string;
+    checkpointId: string;
+    presentationRevision: number;
+    root: { eventId: string; resolutionId: string; sourceId: string; targetId: string };
+    responses: readonly DuelCursorResponse[];
+    responseCount: number;
+  } | null;
+  rootCard: Card | null;
+  players: readonly { id: string; name: string }[];
+}): PublicInteractionNarration | null {
+  const { identity, interaction, exchange, fact, cursorEventId } = input;
+  if (input.stageOwner !== "DUEL_EXCHANGE" || !identity || !interaction || !exchange || !fact
+    || !isId(cursorEventId) || fact.eventId !== cursorEventId || input.factCount !== 1
+    || fact.semantics !== "PROVEN" || fact.visibility !== "PUBLIC" || fact.category !== "CARD_PLAYED"
+    || fact.rootEventId !== exchange.root.eventId || fact.frameId !== exchange.rootFrameId
+    || fact.identity.interactionId !== identity.interactionId
+    || fact.identity.rootFrameId !== exchange.rootFrameId
+    || fact.identity.checkpointId !== exchange.checkpointId
+    || fact.identity.presentationRevision !== exchange.presentationRevision
+    || identity.interactionId !== exchange.interactionId || identity.checkpointId !== exchange.checkpointId
+    || identity.presentationRevision !== exchange.presentationRevision
+    || interaction.semantics !== "PROVEN" || interaction.stage !== "DUEL_EXCHANGE"
+    || interaction.interactionId !== exchange.interactionId || interaction.rootFrameId !== exchange.rootFrameId
+    || interaction.sourceId !== exchange.root.sourceId || interaction.targetIds.length !== 2
+    || !interaction.targetIds.includes(exchange.root.sourceId) || !interaction.targetIds.includes(exchange.root.targetId)
+    || exchange.root.sourceId === exchange.root.targetId || exchange.responseCount !== exchange.responses.length
+    || exchange.responses.some((response, index) => response.semantics !== "PROVEN"
+      || response.relation !== "DUEL_EXCHANGE" || response.interactionId !== exchange.interactionId
+      || response.rootFrameId !== exchange.rootFrameId || response.rootEventId !== exchange.root.eventId
+      || response.rootResolutionId !== exchange.root.resolutionId || response.responseResolutionId !== exchange.root.resolutionId
+      || response.ordinal !== index + 1 || !isId(response.responseEventId)
+      || !isId(response.sourceId) || response.sourceId !== response.decisionActorId
+      || !isId(response.targetId) || response.sourceId === response.targetId
+      || ![exchange.root.sourceId, exchange.root.targetId].includes(response.sourceId)
+      || ![exchange.root.sourceId, exchange.root.targetId].includes(response.targetId)
+      || !isId(response.responseActorId) || response.responseCardKind !== "Attack")
+    || new Set(exchange.responses.map((response) => response.responseEventId)).size !== exchange.responses.length) return null;
+
+  const eventBase = {
+    eventId: cursorEventId,
+    publicSequence: fact.order,
+    rootEventId: exchange.root.eventId,
+    interactionId: exchange.interactionId,
+    rootFrameId: exchange.rootFrameId,
+  };
+  const narration = (copy: ReturnType<typeof publicH4Copy>, actorId?: string): PublicInteractionNarration => ({
+    ...eventBase,
+    ...(actorId ? { actorId } : {}),
+    headline: copy.message,
+    headlineSegments: copy.segments,
+    compactHeadline: copy.message,
+    accessibleLabel: copy.message,
+  });
+  const safeCopy = () => narration(publicH4Copy(["A public card was played."]));
+
+  if (cursorEventId === exchange.root.eventId) {
+    const source = input.players.find((player) => player.id === exchange.root.sourceId);
+    const target = input.players.find((player) => player.id === exchange.root.targetId);
+    const face = input.rootCard;
+    if (fact.resolutionId !== exchange.root.resolutionId || fact.actorId !== exchange.root.sourceId
+      || fact.label !== "Duel" || fact.effect?.kind !== "card_play" || fact.effect.label !== "Duel"
+      || !source?.name.trim() || !target?.name.trim() || !face?.id || face.kind !== "Duel") return safeCopy();
+    const faceReference = publicH4CardFaceReference(face);
+    if (!faceReference) return safeCopy();
+    return narration(publicH4Copy([
+      { id: source.id, name: source.name.trim() }, " played ", faceReference, " targeting ",
+      { id: target.id, name: target.name.trim() }, ".",
+    ]), source.id);
+  }
+
+  const matchingResponses = exchange.responses.filter((response) => response.responseEventId === cursorEventId);
+  if (matchingResponses.length !== 1) return safeCopy();
+  const response = matchingResponses[0]!;
+  const provider = input.players.find((player) => player.id === response.responseActorId);
+  const decisionActor = input.players.find((player) => player.id === response.decisionActorId);
+  const target = input.players.find((player) => player.id === response.targetId);
+  if (fact.resolutionId !== response.responseResolutionId || fact.actorId !== response.responseActorId
+    || fact.label !== "Attack" || fact.effect?.kind !== "card_play" || fact.effect.label !== "Attack"
+    || !provider?.name.trim() || !decisionActor?.name.trim() || !target?.name.trim()) return safeCopy();
+
+  const faces = response.cardFaces.map((face) => publicH4CardFaceReference(face));
+  if (!faces.length || faces.some((face) => !face)) return safeCopy();
+  const attack = publicH4CardKindReference("Attack");
+  const delegated = response.responseActorId !== response.decisionActorId;
+  const converted = response.playedAs?.toLowerCase() === "attack"
+    && (response.cardFaces.length !== 1 || response.cardFaces[0]?.kind !== "Attack");
+  const effectiveAttack = converted ? [" as ", attack] : [];
+  const actor = { id: provider.id, name: provider.name.trim() };
+  const semanticActor = { id: decisionActor.id, name: decisionActor.name.trim() };
+  const duelTarget = { id: target.id, name: target.name.trim() };
+  const faceParts: (string | { id: string; name: string })[] = [];
+  faces.forEach((face, index) => {
+    if (index) faceParts.push(index === faces.length - 1 ? " and " : ", ");
+    faceParts.push(face!);
+  });
+  const copy = response.serpentSpearFrame
+    ? publicH4Copy([
+      actor, " used ", publicH4CardKindReference("SerpentSpear"), delegated ? " to provide " : " to play ", attack,
+      ...(delegated ? [" for ", semanticActor] : []), " in the Duel against ", duelTarget,
+      " with ", ...faceParts, ".",
+    ])
+    : delegated
+      ? publicH4Copy([
+        actor, " provided ", ...faceParts, ...effectiveAttack, " for ", semanticActor,
+        " in the Duel against ", duelTarget, ".",
+      ])
+      : publicH4Copy([
+        actor, " played ", ...faceParts, ...effectiveAttack, " in the Duel against ", duelTarget, ".",
+      ]);
+  return narration(copy, provider.id);
+}
 
 const none: DuelPublicStageOwner = { stageOwner: null, announcement: null, semanticCopyIdentity: null };
 const isId = (value: unknown): value is string => typeof value === "string" && value.length > 0;
@@ -257,17 +428,28 @@ export function duelExchangeAttackNarration(
   const response = exchange.responses.at(-1);
   if (!response || response.semantics !== "PROVEN" || response.relation !== "DUEL_EXCHANGE"
     || response.interactionId !== exchange.interactionId || response.rootFrameId !== exchange.rootFrameId
-    || response.rootEventId !== exchange.rootEventId || !isId(response.responseEventId)
+    || response.rootEventId !== exchange.rootEventId || response.rootResolutionId !== exchange.rootResolutionId
+    || response.responseResolutionId !== exchange.rootResolutionId || response.ordinal !== exchange.responseCount
+    || !isId(response.responseEventId)
     || response.sourceId !== response.decisionActorId || response.targetId !== exchange.currentParticipantId
     || !participants.has(response.sourceId) || !participants.has(response.targetId)
-    || !participants.has(response.responseActorId) || response.responseCardKind !== "Attack") return null;
+    || response.responseCardKind !== "Attack") return null;
 
   const responder = input.players.find((player) => player.id === response.responseActorId)?.name.trim();
-  if (!responder) return null;
+  const decisionActor = input.players.find((player) => player.id === response.decisionActorId)?.name.trim();
+  const target = input.players.find((player) => player.id === response.targetId)?.name.trim();
+  if (!responder || !decisionActor || !target) return null;
+  const copy = response.responseActorId === response.decisionActorId
+    ? publicH4Copy([{ id: response.responseActorId, name: responder }, " played ", publicH4CardKindReference("Attack"), " in the Duel against ", { id: response.targetId, name: target }, "."])
+    : publicH4Copy([{ id: response.responseActorId, name: responder }, " provided ", publicH4CardKindReference("Attack"), " for ",
+      { id: response.decisionActorId, name: decisionActor }, " in the Duel against ", { id: response.targetId, name: target }, "."]);
   return {
     eventId: response.responseEventId,
     actorId: response.responseActorId,
-    message: `${responder} played ${publicH4CardKindReference("Attack")} in the Duel.`,
-    compactMessage: `${responder} played ${publicH4CardKindReference("Attack")} in the Duel.`,
+    decisionActorId: response.decisionActorId,
+    targetId: response.targetId,
+    ordinal: response.ordinal,
+    message: copy.message,
+    compactMessage: copy.message,
   };
 }
