@@ -343,6 +343,7 @@ const worker = {
         raceInitialDealAttempts?: unknown;
         expectedResultKind?: unknown;
         expectedAction?: unknown;
+        initialConsumedDecisionId?: unknown;
       }>().catch(() => ({}));
       const op = body.op;
       if (op === "pause-queue") {
@@ -566,11 +567,18 @@ const worker = {
         if (!isBotProgressTicket(body.ticket) || body.ticket.roomId !== identity.roomId || body.ticket.roomCode !== identity.roomCode) {
           return Response.json({ error: "The local ticket does not match its room." }, { status: 400 });
         }
+        if (body.initialConsumedDecisionId !== undefined && (typeof body.initialConsumedDecisionId !== "string"
+          || !/^[0-9a-f-]{36}$/i.test(body.initialConsumedDecisionId))) {
+          return Response.json({ error: "A local consumed-Work decision ID is invalid." }, { status: 400 });
+        }
+        const initialConsumedDecisionId = typeof body.initialConsumedDecisionId === "string"
+          ? body.initialConsumedDecisionId : null;
         const closeAtBoundary = body.closeRoomBeforeWorkInsert === true || body.closeRoomBeforeWorkClaim === true
           || body.closeRoomBeforeInitialDeal === true;
         const incompatibleBoundaries = [body.closeRoomBeforeWorkInsert, body.takeoverBeforeWorkInsert,
           body.interruptBeforeWorkClaim, body.takeoverBeforeWorkClaim, body.closeRoomBeforeWorkClaim,
-          body.lateTakeoverBeforeInitialDeal, body.closeRoomBeforeInitialDeal, body.raceInitialDealAttempts]
+          body.lateTakeoverBeforeInitialDeal, body.closeRoomBeforeInitialDeal, body.raceInitialDealAttempts,
+          initialConsumedDecisionId !== null]
           .filter((enabled) => enabled === true).length > 1;
         if ((closeAtBoundary && typeof body.controllerToken !== "string") || incompatibleBoundaries) {
           return Response.json({ error: "The local late-writer boundary options are invalid." }, { status: 400 });
@@ -686,6 +694,40 @@ const worker = {
                 || finalResult.pendingWorkCount !== 0 || finalResult.claimedWorkCount !== 0 || finalResult.leaseActive !== false
                 || finalResult.alarmCleared !== true) throw new Error("claim_fixture_close_not_verified");
               void decisionId;
+            },
+          } : {}),
+          ...(initialConsumedDecisionId !== null ? {
+            beforeInitialWorkRead: async ({ roomLeaseToken, actorId, actorSeat, actionRevision }) => {
+              const seededAt = Date.now();
+              const existing = await env.DB.prepare(`SELECT decision_id FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
+                .bind(identity.roomId, actorId, actionRevision).first<{ decision_id: string }>();
+              if (existing) {
+                const seeded = await env.DB.prepare(`UPDATE bot_work SET status='consumed',attempts=MAX(attempts,1),
+                  available_at=?,lease_token=NULL,lease_until=NULL,budget_reserved=1,error_code=NULL,updated_at=?
+                  WHERE decision_id=? AND room_id=? AND bot_id=? AND action_revision=?
+                    AND EXISTS (SELECT 1 FROM rooms r WHERE r.id=? AND r.code=? AND r.status IN ('heroes','playing'))
+                    AND EXISTS (SELECT 1 FROM players p WHERE p.room_id=? AND p.id=? AND p.seat=?
+                      AND p.controller_type='bot' AND p.is_test_player=0)
+                    AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id=? AND s.lease_token=? AND s.lease_until>?)`)
+                  .bind(seededAt, seededAt, existing.decision_id, identity.roomId, actorId, actionRevision,
+                    identity.roomId, identity.roomCode, identity.roomId, actorId, actorSeat,
+                    identity.roomId, roomLeaseToken, seededAt).run();
+                if ((seeded.meta.changes ?? 0) !== 1) throw new Error("initial_consumed_work_fixture_update_failed");
+                return;
+              }
+              const seeded = await env.DB.prepare(`INSERT INTO bot_work
+                (decision_id,room_id,bot_id,action_revision,status,attempts,available_at,lease_token,lease_until,
+                  budget_reserved,error_code,created_at,updated_at)
+                SELECT ?, ?, ?, ?, 'consumed', 1, ?, NULL, NULL, 1, NULL, ?, ?
+                WHERE EXISTS (SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status IN ('heroes','playing'))
+                  AND EXISTS (SELECT 1 FROM players p WHERE p.room_id = ? AND p.id = ? AND p.seat = ?
+                    AND p.controller_type = 'bot' AND p.is_test_player = 0)
+                  AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = ?
+                    AND s.lease_token = ? AND s.lease_until > ?)`)
+                .bind(initialConsumedDecisionId, identity.roomId, actorId, actionRevision, seededAt, seededAt, seededAt,
+                  identity.roomId, identity.roomCode, identity.roomId, actorId, actorSeat,
+                  identity.roomId, roomLeaseToken, seededAt).run();
+              if ((seeded.meta.changes ?? 0) !== 1) throw new Error("initial_consumed_work_fixture_insert_failed");
             },
           } : {}),
           ...(body.closeRoomBeforeWorkInsert === true || body.takeoverBeforeWorkInsert === true ? {
