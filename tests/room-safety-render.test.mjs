@@ -1141,7 +1141,8 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.match(sequenceStyleSource, /\.local-hand-rail \.hand-card-details-action\s*\{[^}]*top: calc\(var\(--hand-card-height\) - 44px\)/, "the DETAILS hit target starts at the CardFace's lower interior edge");
   assert.match(sequenceStyleSource, /\.card-slot\.details-selected \.hand-card-details-action\s*\{\s*transform: translateY\(calc\(0px - var\(--selected-face-rise\)\)\)/, "DETAILS follows the selected card's face movement");
   assert.match(sequenceStyleSource, /:where\(\.local-hand-rail, \.harvest-card-choice\) :is\(\.played-card, \.game-card\) > \.card-rank-suit\s*\{[^}]*--card-mark-rank: 15px;[^}]*--card-mark-suit: 12px;/);
-  assert.match(sequenceStyleSource, /:is\(\.played-card, \.game-card\) > \.card-rank-suit\s*\{[^}]*position: absolute;[^}]*left: 0;[^}]*top: 0;[^}]*right: auto;[^}]*bottom: auto;/, "every physical CardFace uses one upper-left rank and suit anchor");
+  assert.match(sequenceStyleSource, /:is\(\.played-card, \.game-card\) > \.card-rank-suit\s*\{[^}]*position: absolute;[^}]*left: 0;[^}]*top: 0;[^}]*right: auto;[^}]*bottom: auto;[^}]*transform: none;[^}]*translate: none;/, "every physical CardFace uses one untransformed upper-left rank and suit anchor");
+  assert.match(sequenceStyleSource, /\.played-card\[data-card-face-density="miniature"\] > \.card-rank-suit\s*\{[^}]*--card-mark-rank: 6px;[^}]*--card-mark-suit: 6px;[^}]*--card-mark-width: 0px;/, "miniature CardRankSuit sizes are owned by the rendered badge despite role-specific root variables");
   assert.match(sequenceStyleSource, /\.local-hand-section\s*\{[\s\S]*z-index: 50/);
   assert.match(sequenceStyleSource, /\.local-player-dock \.turn-controls\s*\{[\s\S]*z-index: 100/);
   assert.match(globalStyleSource, /\.player-square\{[\s\S]*aspect-ratio:2 \/ 3[\s\S]*width:100%[\s\S]*@media\(max-width:700px\)[\s\S]*\.player-square\{width:clamp\(92px,26vw,112px\)/);

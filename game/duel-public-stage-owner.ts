@@ -166,6 +166,73 @@ type DuelCursorResponse = {
 };
 
 /**
+ * Keeps the committed Duel root's target in its first public H4 while the
+ * server-owned Negation window is still open. That initial snapshot has a
+ * proven Negation root but intentionally does not expose a Duel exchange yet.
+ */
+export function duelNegationRootCursorNarration(input: {
+  identity: SnapshotIdentity;
+  interaction: SnapshotInteraction;
+  cursorEventId: string | null;
+  fact: DuelCursorFact | null;
+  factCount: number;
+  root: {
+    semantics: "PROVEN";
+    interactionId: string;
+    rootFrameId: string;
+    checkpointId: string;
+    presentationRevision: number;
+    eventId: string;
+    resolutionId: string;
+    sourceId: string;
+    targetId: string;
+    card: Card;
+  } | null;
+  players: readonly { id: string; name: string }[];
+}): PublicInteractionNarration | null {
+  const { identity, interaction, cursorEventId, fact, root } = input;
+  if (!identity || !interaction || !root || !fact || input.factCount !== 1
+    || !isId(cursorEventId) || cursorEventId !== root.eventId || fact.eventId !== root.eventId
+    || fact.rootEventId !== root.eventId || fact.semantics !== "PROVEN" || fact.visibility !== "PUBLIC"
+    || fact.category !== "CARD_PLAYED" || fact.resolutionId !== root.resolutionId
+    || fact.actorId !== root.sourceId || fact.label !== "Duel"
+    || fact.effect?.kind !== "card_play" || fact.effect.label !== "Duel"
+    || fact.identity.interactionId !== identity.interactionId
+    || fact.identity.rootFrameId !== root.rootFrameId
+    || fact.identity.checkpointId !== root.checkpointId
+    || fact.identity.presentationRevision !== root.presentationRevision
+    || identity.interactionId !== root.interactionId || identity.checkpointId !== root.checkpointId
+    || identity.presentationRevision !== root.presentationRevision
+    || interaction.semantics !== "PROVEN" || interaction.stage !== "NEGATION"
+    || interaction.interactionId !== root.interactionId || interaction.rootFrameId !== root.rootFrameId
+    || interaction.sourceId !== root.sourceId || interaction.currentParticipantId !== root.targetId
+    || interaction.targetIds.length !== 2 || !interaction.targetIds.includes(root.sourceId)
+    || !interaction.targetIds.includes(root.targetId) || root.sourceId === root.targetId
+    || root.card.kind !== "Duel" || !root.card.id) return null;
+
+  const source = input.players.find((player) => player.id === root.sourceId);
+  const target = input.players.find((player) => player.id === root.targetId);
+  const face = publicH4CardFaceReference(root.card);
+  if (!source?.name.trim() || !target?.name.trim() || !face) return null;
+  const copy = publicH4Copy([
+    { id: source.id, name: source.name.trim() }, " played ", face, " targeting ",
+    { id: target.id, name: target.name.trim() }, ".",
+  ]);
+  return {
+    eventId: root.eventId,
+    publicSequence: fact.order,
+    rootEventId: root.eventId,
+    interactionId: root.interactionId,
+    rootFrameId: root.rootFrameId,
+    actorId: source.id,
+    headline: copy.message,
+    headlineSegments: copy.segments,
+    compactHeadline: copy.message,
+    accessibleLabel: copy.message,
+  };
+}
+
+/**
  * Creates the single public Duel H4 for the exact committed card event under
  * the presentation cursor. The input proof/event cards are already produced
  * by projectDuelExchangeDisplayCandidate; this boundary rechecks their cursor,

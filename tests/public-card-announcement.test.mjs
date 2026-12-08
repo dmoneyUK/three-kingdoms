@@ -19,7 +19,7 @@ import {
   selectPublicAnnouncementCandidate,
   transitionPublicAnnouncementCopyLifecycle,
 } from "../game/public-announcement.ts";
-import { duelExchangeAttackNarration, duelPublicCursorNarration, selectDuelPublicStageOwner } from "../game/duel-public-stage-owner.ts";
+import { duelExchangeAttackNarration, duelNegationRootCursorNarration, duelPublicCursorNarration, selectDuelPublicStageOwner } from "../game/duel-public-stage-owner.ts";
 import {
   compactLustDuelAttackMessage,
   compactLustDuelOrderMessage,
@@ -808,6 +808,39 @@ test("Duel H4 is selected from the exact committed root or response cursor", () 
     cursorEventId: "attack-1", fact: fact("attack-1", "p2", "Attack"),
   });
   assert.equal(wrongOrdinal, null);
+});
+
+test("opening Duel H4 keeps its proven target while the Negation window is open", () => {
+  const identity = { interactionId: "duel-negation-i1", checkpointId: "duel-negation-3", presentationRevision: 3 };
+  const interaction = {
+    semantics: "PROVEN", interactionId: "duel-negation-i1", rootFrameId: "duel-negation-frame",
+    activeFrameId: "duel-negation-frame", checkpointId: "duel-negation-3", presentationRevision: 3,
+    stage: "NEGATION", sourceId: "owner", currentParticipantId: "target",
+    targetIds: ["target", "owner"], participantIds: ["owner", "target"],
+  };
+  const root = {
+    semantics: "PROVEN", interactionId: "duel-negation-i1", rootFrameId: "duel-negation-frame",
+    checkpointId: "duel-negation-3", presentationRevision: 3, eventId: "committed-duel-root",
+    resolutionId: "duel-negation-resolution", sourceId: "owner", targetId: "target",
+    card: { id: "public-duel-face", kind: "Duel", rank: "A", suit: "♣" },
+  };
+  const fact = {
+    semantics: "PROVEN", visibility: "PUBLIC", eventId: root.eventId, rootEventId: root.eventId,
+    resolutionId: root.resolutionId, order: 12, frameId: root.rootFrameId, category: "CARD_PLAYED",
+    actorId: "owner", label: "Duel", effect: { kind: "card_play", label: "Duel" },
+    identity: { interactionId: root.interactionId, rootFrameId: root.rootFrameId,
+      checkpointId: root.checkpointId, presentationRevision: root.presentationRevision },
+  };
+  const input = {
+    identity, interaction, cursorEventId: root.eventId, fact, factCount: 1, root,
+    players: [{ id: "owner", name: "PAC DUEL OWNER" }, { id: "target", name: "PAC DUEL TARGET" }],
+  };
+
+  const narration = duelNegationRootCursorNarration(input);
+  assert.equal(narration?.headline, "PAC DUEL OWNER played [A♣ Duel] targeting PAC DUEL TARGET.");
+  assert.deepEqual(narration?.headlineSegments.filter((segment) => segment.kind === "player").map((segment) => segment.playerId), ["owner", "target"]);
+  assert.equal(duelNegationRootCursorNarration({ ...input, cursorEventId: "another-event" }), null);
+  assert.equal(duelNegationRootCursorNarration({ ...input, interaction: { ...interaction, sourceId: "other" } }), null);
 });
 
 test("public announcement arbitration uses unique committed checkpoints and retires older Hero copy", () => {

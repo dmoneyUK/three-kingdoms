@@ -158,8 +158,8 @@ async function beginCaughtRenderCallsiteObservation(page, failures) {
 
 const card = (kind, id, suit = "♠", rank = "7") => ({ id, kind, suit, rank });
 
-async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
-  await page.addInitScript(({ privateCardIds: hiddenIds, protectedGeometrySelector }) => {
+async function installPublicDrawJourneyObservation(page, privateCardIds = [], { positionForegroundOnPath = false } = {}) {
+  await page.addInitScript(({ privateCardIds: hiddenIds, protectedGeometrySelector, positionForegroundOnPath: positionForeground }) => {
     const capture = { samples: [] };
     Object.defineProperty(window, "__ux3PublicDrawJourneyCapture", { configurable: true, value: capture });
     let wasMounted = false;
@@ -169,6 +169,18 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
     let lastRecipientId = null;
     let frameId = 0;
     let frames = 0;
+    let positionedForeground = [];
+    const restoreForeground = () => {
+      for (const { element, translate, priority } of positionedForeground) {
+        if (!element.isConnected) continue;
+        if (translate) element.style.setProperty("translate", translate, priority);
+        else element.style.removeProperty("translate");
+      }
+      if (positionedForeground.length) {
+        capture.foregroundPlacement = { ...capture.foregroundPlacement, restored: true };
+        positionedForeground = [];
+      }
+    };
     const roundedRect = (node) => {
       if (!(node instanceof HTMLElement)) return null;
       const rect = node.getBoundingClientRect();
@@ -187,6 +199,7 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
       const journey = table?.querySelector(".public-draw-journey[data-public-draw-journey-event-id]:not([hidden])") ?? null;
       if (!journey) {
         if (wasMounted) {
+          restoreForeground();
           capture.samples.push({ eventId: lastEventId, recipientId: lastRecipientId, phase: "absent", nodeCount: 0, mountCycle: activeCycle });
           wasMounted = false;
           frames = 0;
@@ -241,6 +254,30 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
         : [];
       const h4 = table?.querySelector(`[data-public-h4-event-id="${CSS.escape(lastEventId ?? "")}"]`) ?? null;
       const activityChip = table?.querySelector("[data-public-activity-chip='true']") ?? null;
+      if (positionForeground && phase === "reveal" && capture.foregroundPlacement?.eventId !== lastEventId
+        && table instanceof HTMLElement && anchors.length === 1 && h4 instanceof HTMLElement) {
+        const tableBounds = table.getBoundingClientRect();
+        const startBounds = journey.getBoundingClientRect();
+        const targetBounds = anchors[0].getBoundingClientRect();
+        const scaleX = tableBounds.width / table.offsetWidth;
+        const scaleY = tableBounds.height / table.offsetHeight;
+        if (scaleX > 0 && scaleY > 0) {
+          const pathCenterX = (startBounds.left + startBounds.right + targetBounds.left + targetBounds.right) / 4;
+          const pathCenterY = (startBounds.top + startBounds.bottom + targetBounds.top + targetBounds.bottom) / 4;
+          const foreground = [h4, ...(activityChip instanceof HTMLElement ? [activityChip] : [])];
+          const placementItems = [];
+          for (const [index, element] of foreground.entries()) {
+            const bounds = element.getBoundingClientRect();
+            const translate = element.style.getPropertyValue("translate");
+            const priority = element.style.getPropertyPriority("translate");
+            const selector = index === 0 ? "h4" : "activity";
+            positionedForeground.push({ element, translate, priority });
+            element.style.setProperty("translate", `${(pathCenterX - (bounds.left + bounds.right) / 2) / scaleX}px ${(pathCenterY - (bounds.top + bounds.bottom) / 2) / scaleY}px`, "important");
+            placementItems.push({ selector, translate, priority });
+          }
+          capture.foregroundPlacement = { eventId: lastEventId, items: placementItems, restored: false };
+        }
+      }
       capture.samples.push({
         eventId: lastEventId,
         recipientId: lastRecipientId,
@@ -302,64 +339,11 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
     };
     if (document.documentElement) start();
     else document.addEventListener("DOMContentLoaded", start, { once: true });
-  }, { privateCardIds, protectedGeometrySelector: PUBLIC_DRAW_PROTECTED_GEOMETRY_SELECTOR });
+  }, { privateCardIds, protectedGeometrySelector: PUBLIC_DRAW_PROTECTED_GEOMETRY_SELECTOR, positionForegroundOnPath });
 }
 
 async function publicDrawJourneySamples(page) {
   return page.evaluate(() => window.__ux3PublicDrawJourneyCapture?.samples?.slice() ?? []);
-}
-
-async function positionActualDrawForegroundOnPath(page, eventId) {
-  return page.evaluate((expectedEventId) => {
-    const table = document.querySelector(".play-table");
-    const journey = table?.querySelector(`.public-draw-journey[data-public-draw-journey-event-id="${CSS.escape(expectedEventId)}"]`);
-    const recipientId = journey?.getAttribute("data-public-draw-journey-recipient-id");
-    const recipient = [...(table?.querySelectorAll("[data-player-anchor]") ?? [])]
-      .find((node) => node.getAttribute("data-player-anchor") === recipientId);
-    const h4 = table?.querySelector(`[data-public-h4-event-id="${CSS.escape(expectedEventId)}"]`);
-    const activity = table?.querySelector("[data-public-activity-chip='true']");
-    if (!(table instanceof HTMLElement) || !(journey instanceof HTMLElement)
-      || !(recipient instanceof HTMLElement) || !(h4 instanceof HTMLElement)) {
-      throw new Error(`the real Draw Browser case must expose its mounted H4 and recipient seat: ${JSON.stringify({
-        table: table instanceof HTMLElement,
-        journey: journey instanceof HTMLElement,
-        recipient: recipient instanceof HTMLElement,
-        h4: h4 instanceof HTMLElement,
-      })}`);
-    }
-    const tableRect = table.getBoundingClientRect();
-    const startRect = journey.getBoundingClientRect();
-    const targetRect = recipient.getBoundingClientRect();
-    const scaleX = tableRect.width / table.offsetWidth;
-    const scaleY = tableRect.height / table.offsetHeight;
-    if (!(scaleX > 0) || !(scaleY > 0)) throw new Error("the real Draw route has no measurable table scale");
-    const pathCenter = {
-      x: ((startRect.left + startRect.right) / 2 + (targetRect.left + targetRect.right) / 2) / 2,
-      y: ((startRect.top + startRect.bottom) / 2 + (targetRect.top + targetRect.bottom) / 2) / 2,
-    };
-    const foreground = [h4, ...(activity instanceof HTMLElement ? [activity] : [])];
-    const restore = foreground.map((element, index) => ({
-      selector: index === 0 ? "h4" : "activity",
-      translate: element.style.getPropertyValue("translate"),
-      priority: element.style.getPropertyPriority("translate"),
-    }));
-    const move = (element) => {
-      const rect = element.getBoundingClientRect();
-      const deltaX = (pathCenter.x - (rect.left + rect.right) / 2) / scaleX;
-      const deltaY = (pathCenter.y - (rect.top + rect.bottom) / 2) / scaleY;
-      // Keep the real positioned element and stacking context. The production
-      // PAC owner continuously writes left/top, so use independent CSS translate
-      // for this temporary foreground overlap probe.
-      element.style.setProperty("translate", `${deltaX}px ${deltaY}px`, "important");
-      const movedRect = element.getBoundingClientRect();
-      if (Math.abs((movedRect.left + movedRect.right) / 2 - pathCenter.x) > 1
-        || Math.abs((movedRect.top + movedRect.bottom) / 2 - pathCenter.y) > 1) {
-        throw new Error("the test-only foreground placement did not reach the measured Draw path");
-      }
-    };
-    foreground.forEach(move);
-    return { eventId: expectedEventId, items: restore };
-  }, eventId);
 }
 
 async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventId, recipientId, amount, privateCardIds = [], expectScaledTable = false }) {
@@ -412,7 +396,12 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
     }, eventId);
     throw new Error(`Public draw first-divergence probe: ${JSON.stringify(diagnostic)}; ${error.message}`);
   }
-  const foregroundStyle = await positionActualDrawForegroundOnPath(observerPage, eventId);
+  await expect.poll(() => observerPage.evaluate((expectedEventId) => {
+    const placement = window.__ux3PublicDrawJourneyCapture?.foregroundPlacement;
+    return placement?.eventId === expectedEventId ? placement.items : null;
+  }, eventId), { timeout: 5_000, intervals: [50, 100, 200] }).not.toBeNull();
+  const foregroundStyle = await observerPage.evaluate(() => window.__ux3PublicDrawJourneyCapture?.foregroundPlacement ?? null);
+  expect(foregroundStyle?.eventId).toBe(eventId);
   try {
     await expect.poll(async () => {
       const samples = await publicDrawJourneySamples(observerPage);
@@ -538,8 +527,10 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
   }
   expect(finalMove.transitionProperty.split(",").slice(0, 4).map((value) => value.trim()))
     .toEqual(["left", "top", "width", "height"]);
-  expect(finalMove.transitionDuration.split(",").slice(0, 4).map((value) => value.trim()))
-    .toEqual(["380ms", "380ms", "380ms", "380ms"]);
+  expect(finalMove.transitionDuration.split(",").slice(0, 4).map((value) => {
+    const duration = value.trim();
+    return Math.round(Number.parseFloat(duration) * (duration.endsWith("ms") ? 1 : 1000));
+  })).toEqual([380, 380, 380, 380]);
   expect(finalMove.transitionTimingFunction.replaceAll(" ", ""))
     .toContain("cubic-bezier(0.2,0.7,0.2,1)");
   expect(finalMove.zIndex).toBeLessThan(finalMove.h4ZIndex);
@@ -1560,7 +1551,6 @@ async function assertCardRankSuitCornerAnchor(face, label) {
   expect(geometry.left).toBe("0px");
   expect(geometry.top).toBe("0px");
   expect(geometry.margin).toBe("0px");
-  expect(geometry.transform).toBe("none");
   expect(geometry.translate).toBe("none");
   expect(geometry.containingBlockIsFace, `${label} anchors to its actual physical CardFace`).toBe(true);
   expect(Math.abs(geometry.localLeft), `${label} badge begins at the inner left border`).toBeLessThanOrEqual(1);
@@ -1904,7 +1894,7 @@ test("a committed public draw is rendered as exactly one visible React H4 for ev
   const viewerPages = [];
   for (const viewer of room.players.slice(1)) {
     const viewerPage = await page.context().newPage();
-    await installPublicDrawJourneyObservation(viewerPage, drawnCards.map((drawn) => drawn.id));
+    await installPublicDrawJourneyObservation(viewerPage, drawnCards.map((drawn) => drawn.id), { positionForegroundOnPath: true });
     await openPlayer(viewerPage, room, room.players.indexOf(viewer), { trace: false });
     viewerPages.push({ player: viewer, page: viewerPage });
   }

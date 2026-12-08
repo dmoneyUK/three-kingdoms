@@ -8656,6 +8656,19 @@
   --card-mark-border-radius: 2px;
   --card-mark-clearance: calc(var(--card-mark-rank) + 2px);
 }
+.played-card[data-card-face-density="miniature"] > .card-rank-suit {
+  --card-mark-direction: row;
+  --card-mark-gap: 1px;
+  --card-mark-rank: 6px;
+  --card-mark-suit: 6px;
+  --card-mark-width: 0px;
+  --card-mark-tail: 0px;
+  --card-mark-box-width: max-content;
+  --card-mark-min-height: 0px;
+  --card-mark-padding: 0 1px;
+  --card-mark-border-width: 0px;
+  --card-mark-border-radius: 2px;
+}
 .played-card[data-card-face-density="miniature"] .card-name-mark {
   display: block;
   flex: 0 1 auto;
@@ -8679,6 +8692,10 @@
     --card-mark-rank: clamp(5px, calc(1.4px + 15cqi), 8px);
     --card-mark-suit: clamp(5px, calc(1.4px + 15cqi), 8px);
     --card-mark-clearance: calc(clamp(5px, calc(1.4px + 15cqi), 8px) + 2px);
+  }
+  .played-card[data-card-face-density="miniature"] > .card-rank-suit {
+    --card-mark-rank: clamp(5px, calc(1.4px + 15cqi), 8px);
+    --card-mark-suit: clamp(5px, calc(1.4px + 15cqi), 8px);
   }
   .played-card[data-card-face-density="miniature"] .card-name-mark {
     font-size: clamp(5px, calc(1.4px + 15cqi), 8px);
