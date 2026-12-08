@@ -1140,7 +1140,10 @@ test("the local player dock replaces the self battlefield square and follows Qui
   assert.match(sequenceStyleSource, /\.local-hand-rail \.hand-card-details-action\s*\{[^}]*width: 44px; min-width: 44px; height: 44px; min-height: 44px;/, "the attached Details hit area remains at least 44 by 44 CSS pixels");
   assert.match(sequenceStyleSource, /\.local-hand-rail \.hand-card-details-action\s*\{[^}]*top: calc\(var\(--hand-card-height\) - 44px\)/, "the DETAILS hit target starts at the CardFace's lower interior edge");
   assert.match(sequenceStyleSource, /\.card-slot\.details-selected \.hand-card-details-action\s*\{\s*transform: translateY\(calc\(0px - var\(--selected-face-rise\)\)\)/, "DETAILS follows the selected card's face movement");
-  assert.match(sequenceStyleSource, /:where\(\.local-hand-rail, \.harvest-card-choice\) \.card-rank-suit\s*\{[^}]*--card-mark-rank: 15px;[^}]*--card-mark-suit: 12px;/);
+  assert.match(sequenceStyleSource, /:is\(\.played-card, \.game-card\)\s*\{[^}]*container-type: inline-size;/, "every physical card owns a width-relative sizing container");
+  assert.match(sequenceStyleSource, /:is\(\.played-card, \.game-card\) > \.card-rank-suit\s*\{[^}]*flex-direction: column;[^}]*width: 25cqi;[^}]*height: 33\.333cqi;[^}]*font: 700 11\.667cqi\/\.95 Arial, sans-serif;/, "Hand, Harvest and other physical faces share the central reveal's proportional vertical badge");
+  assert.match(sequenceStyleSource, /:is\(\.played-card, \.game-card\) > \.card-rank-suit\s*\{[^}]*position: absolute;[^}]*left: 0;[^}]*top: 0;[^}]*right: auto;[^}]*bottom: auto;[^}]*transform: none;[^}]*translate: none;/, "every physical CardFace uses one untransformed upper-left rank and suit anchor");
+  assert.doesNotMatch(sequenceStyleSource, /\.played-card\[data-card-face-density="miniature"\]\s*>\s*\.card-rank-suit\s*\{[^}]*--card-mark-(?:rank|suit|width):/, "miniature faces do not override the shared proportional badge geometry");
   assert.match(sequenceStyleSource, /\.local-hand-section\s*\{[\s\S]*z-index: 50/);
   assert.match(sequenceStyleSource, /\.local-player-dock \.turn-controls\s*\{[\s\S]*z-index: 100/);
   assert.match(globalStyleSource, /\.player-square\{[\s\S]*aspect-ratio:2 \/ 3[\s\S]*width:100%[\s\S]*@media\(max-width:700px\)[\s\S]*\.player-square\{width:clamp\(92px,26vw,112px\)/);

@@ -27,8 +27,14 @@ const PUBLIC_H4_CARD_NAMES = Object.freeze({
   Duel: "Duel",
   BumperHarvest: "Bumper Harvest",
   Negation: "Negation",
+  KirinBow: "Kirin Bow",
   ZhugeCrossbow: "Zhuge Crossbow",
 });
+
+function rectsIntersect(left, right) {
+  return Boolean(left && right && left[0] < right[2] && left[2] > right[0]
+    && left[1] < right[3] && left[3] > right[1]);
+}
 const PUBLIC_CARD_CATEGORIES = Object.freeze({
   Attack: "basic",
   Dodge: "basic",
@@ -153,8 +159,8 @@ async function beginCaughtRenderCallsiteObservation(page, failures) {
 
 const card = (kind, id, suit = "♠", rank = "7") => ({ id, kind, suit, rank });
 
-async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
-  await page.addInitScript(({ privateCardIds: hiddenIds, protectedGeometrySelector }) => {
+async function installPublicDrawJourneyObservation(page, privateCardIds = [], { positionForegroundOnPath = false } = {}) {
+  await page.addInitScript(({ privateCardIds: hiddenIds, protectedGeometrySelector, positionForegroundOnPath: positionForeground }) => {
     const capture = { samples: [] };
     Object.defineProperty(window, "__ux3PublicDrawJourneyCapture", { configurable: true, value: capture });
     let wasMounted = false;
@@ -164,6 +170,18 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
     let lastRecipientId = null;
     let frameId = 0;
     let frames = 0;
+    let positionedForeground = [];
+    const restoreForeground = () => {
+      for (const { element, translate, priority } of positionedForeground) {
+        if (!element.isConnected) continue;
+        if (translate) element.style.setProperty("translate", translate, priority);
+        else element.style.removeProperty("translate");
+      }
+      if (positionedForeground.length) {
+        capture.foregroundPlacement = { ...capture.foregroundPlacement, restored: true };
+        positionedForeground = [];
+      }
+    };
     const roundedRect = (node) => {
       if (!(node instanceof HTMLElement)) return null;
       const rect = node.getBoundingClientRect();
@@ -182,6 +200,7 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
       const journey = table?.querySelector(".public-draw-journey[data-public-draw-journey-event-id]:not([hidden])") ?? null;
       if (!journey) {
         if (wasMounted) {
+          restoreForeground();
           capture.samples.push({ eventId: lastEventId, recipientId: lastRecipientId, phase: "absent", nodeCount: 0, mountCycle: activeCycle });
           wasMounted = false;
           frames = 0;
@@ -199,6 +218,9 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
       const portraits = anchors.length === 1 ? [...anchors[0].querySelectorAll(".opponent-hero-portrait")] : [];
       const tableRect = table?.getBoundingClientRect();
       const style = getComputedStyle(journey);
+      const gapToken = style.columnGap || style.gap;
+      const gapValue = Number.parseFloat(gapToken);
+      const layoutWidth = Number.parseFloat(style.width);
       const phase = journey.getAttribute("data-public-draw-journey-phase");
       const cardBacks = [...journey.querySelectorAll('[data-public-draw-back="true"]')].map((node) => {
         const backStyle = getComputedStyle(node);
@@ -234,17 +256,53 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
             rect: roundedRect(node),
           }))
         : [];
+      const h4 = table?.querySelector(`[data-public-h4-event-id="${CSS.escape(lastEventId ?? "")}"]`) ?? null;
+      const activityChip = table?.querySelector("[data-public-activity-chip='true']") ?? null;
+      if (positionForeground && phase === "reveal" && capture.foregroundPlacement?.eventId !== lastEventId
+        && table instanceof HTMLElement && anchors.length === 1 && h4 instanceof HTMLElement) {
+        const tableBounds = table.getBoundingClientRect();
+        const startBounds = journey.getBoundingClientRect();
+        const targetBounds = anchors[0].getBoundingClientRect();
+        const scaleX = tableBounds.width / table.offsetWidth;
+        const scaleY = tableBounds.height / table.offsetHeight;
+        if (scaleX > 0 && scaleY > 0) {
+          const pathCenterX = (startBounds.left + startBounds.right + targetBounds.left + targetBounds.right) / 4;
+          const pathCenterY = (startBounds.top + startBounds.bottom + targetBounds.top + targetBounds.bottom) / 4;
+          const foreground = [h4, ...(activityChip instanceof HTMLElement ? [activityChip] : [])];
+          const placementItems = [];
+          for (const [index, element] of foreground.entries()) {
+            const bounds = element.getBoundingClientRect();
+            const translate = element.style.getPropertyValue("translate");
+            const priority = element.style.getPropertyPriority("translate");
+            const selector = index === 0 ? "h4" : "activity";
+            positionedForeground.push({ element, translate, priority });
+            element.style.setProperty("translate", `${(pathCenterX - (bounds.left + bounds.right) / 2) / scaleX}px ${(pathCenterY - (bounds.top + bounds.bottom) / 2) / scaleY}px`, "important");
+            placementItems.push({ selector, translate, priority });
+          }
+          capture.foregroundPlacement = { eventId: lastEventId, items: placementItems, restored: false };
+        }
+      }
       capture.samples.push({
         eventId: lastEventId,
         recipientId: lastRecipientId,
         phase,
         mountCycle: activeCycle,
         backCount: journey.querySelectorAll('[data-public-draw-back="true"]').length,
-        cardWidth: Number.parseFloat(style.getPropertyValue("--concealed-card-back-width")),
-        cardHeight: Number.parseFloat(style.getPropertyValue("--concealed-card-back-height")),
-        cardGap: Number.parseFloat(style.getPropertyValue("--concealed-card-back-gap")),
-        layoutWidth: Number.parseFloat(style.width),
+        cardWidthToken: style.getPropertyValue("--concealed-card-back-width").trim(),
+        cardHeightToken: style.getPropertyValue("--concealed-card-back-height").trim(),
+        cardGapToken: style.getPropertyValue("--concealed-card-back-gap").trim(),
+        cardWidth: cardBacks[0]?.layoutWidth ?? 0,
+        cardHeight: cardBacks[0]?.layoutHeight ?? 0,
+        cardGap: gapToken.endsWith("%") ? gapValue * layoutWidth / 100 : gapValue,
+        layoutWidth,
         layoutHeight: Number.parseFloat(style.height),
+        transitionProperty: style.transitionProperty,
+        transitionDuration: style.transitionDuration,
+        transitionTimingFunction: style.transitionTimingFunction,
+        zIndex: Number.parseInt(style.zIndex, 10),
+        h4ZIndex: h4 ? Number.parseInt(getComputedStyle(h4).zIndex, 10) : null,
+        activityRect: roundedRect(activityChip),
+        activityZIndex: activityChip ? Number.parseInt(getComputedStyle(activityChip).zIndex, 10) : null,
         cardBacks,
         nodeCount: table?.querySelectorAll(`[data-public-draw-journey-event-id="${CSS.escape(lastEventId ?? "")}"]`).length ?? 0,
         visible: journey.isConnected && journey.getClientRects().length > 0 && style.visibility !== "hidden"
@@ -257,7 +315,7 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
         rect: roundedRect(journey),
         targetRect: anchors.length === 1 ? roundedRect(anchors[0]) : null,
         portraitRect: portraits.length === 1 ? roundedRect(portraits[0]) : null,
-        h4Rect: roundedRect(table?.querySelector(`[data-public-h4-event-id="${CSS.escape(lastEventId ?? "")}"]`)),
+        h4Rect: roundedRect(h4),
         protectedRects,
         anchorCount: anchors.length,
         portraitCount: portraits.length,
@@ -285,7 +343,7 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = []) {
     };
     if (document.documentElement) start();
     else document.addEventListener("DOMContentLoaded", start, { once: true });
-  }, { privateCardIds, protectedGeometrySelector: PUBLIC_DRAW_PROTECTED_GEOMETRY_SELECTOR });
+  }, { privateCardIds, protectedGeometrySelector: PUBLIC_DRAW_PROTECTED_GEOMETRY_SELECTOR, positionForegroundOnPath });
 }
 
 async function publicDrawJourneySamples(page) {
@@ -297,9 +355,8 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
     await expect.poll(async () => {
       const samples = await publicDrawJourneySamples(observerPage);
       const matching = samples.filter((sample) => sample.eventId === eventId);
-      return [matching.some((sample) => sample.phase === "reveal"), matching.some((sample) => sample.phase === "move"),
-        matching.some((sample) => sample.phase === "absent")];
-    }, { timeout: 15_000, intervals: [100, 200, 400] }).toEqual([true, true, true]);
+      return matching.some((sample) => sample.phase === "reveal");
+    }, { timeout: 15_000, intervals: [100, 200, 400] }).toBe(true);
   } catch (error) {
     const diagnostic = await observerPage.evaluate((expectedEventId) => {
       const rect = (node) => {
@@ -343,6 +400,31 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
     }, eventId);
     throw new Error(`Public draw first-divergence probe: ${JSON.stringify(diagnostic)}; ${error.message}`);
   }
+  await expect.poll(() => observerPage.evaluate((expectedEventId) => {
+    const placement = window.__ux3PublicDrawJourneyCapture?.foregroundPlacement;
+    return placement?.eventId === expectedEventId ? placement.items : null;
+  }, eventId), { timeout: 5_000, intervals: [50, 100, 200] }).not.toBeNull();
+  const foregroundStyle = await observerPage.evaluate(() => window.__ux3PublicDrawJourneyCapture?.foregroundPlacement ?? null);
+  expect(foregroundStyle?.eventId).toBe(eventId);
+  try {
+    await expect.poll(async () => {
+      const samples = await publicDrawJourneySamples(observerPage);
+      const matching = samples.filter((sample) => sample.eventId === eventId);
+      return [matching.some((sample) => sample.phase === "reveal"), matching.some((sample) => sample.phase === "move"),
+        matching.some((sample) => sample.phase === "absent")];
+    }, { timeout: 15_000, intervals: [100, 200, 400] }).toEqual([true, true, true]);
+  } catch (error) {
+    const diagnostic = await observerPage.evaluate((expectedEventId) => {
+      const table = document.querySelector(".play-table");
+      return {
+        matchingSamples: window.__ux3PublicDrawJourneyCapture?.samples?.filter((sample) => sample.eventId === expectedEventId).slice(-30) ?? [],
+        draw: table?.querySelector(`.public-draw-journey[data-public-draw-journey-event-id="${CSS.escape(expectedEventId)}"]`)?.outerHTML.slice(0, 500) ?? null,
+        h4: table?.querySelector(`[data-public-h4-event-id="${CSS.escape(expectedEventId)}"]`)?.getAttribute("style") ?? null,
+        activity: table?.querySelector("[data-public-activity-chip='true']")?.getAttribute("style") ?? null,
+      };
+    }, eventId);
+    throw new Error(`Public draw move/absence first-divergence probe: ${JSON.stringify(diagnostic)}; ${error.message}`);
+  }
   const samples = (await publicDrawJourneySamples(observerPage)).filter((sample) => sample.eventId === eventId);
   const revealed = samples.find((sample) => sample.phase === "reveal");
   const moveSamples = samples.filter((sample) => sample.phase === "move");
@@ -354,6 +436,9 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
     .toBe(1);
   expect(revealed.backCount).toBe(amount);
   expect(revealed.tableScale).toBeTruthy();
+  expect(revealed.cardWidthToken.endsWith("%")).toBe(true);
+  expect(revealed.cardHeightToken.endsWith("%")).toBe(true);
+  expect(revealed.cardGapToken.endsWith("%")).toBe(true);
   expect(revealed.cardBacks).toHaveLength(amount);
   for (const back of revealed.cardBacks) {
     expect(back.className).toBe("concealed-card-back public-draw-journey-back");
@@ -390,14 +475,75 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
   expect(revealed.hasPhysicalCardMarker).toBe(false);
   expect(finalMove.hasPhysicalCardMarker).toBe(false);
   expect(finalMove.containsPrivateCardId).toBe(false);
-  const [left, top, right, bottom] = finalMove.rect;
-  const [targetLeft, targetTop, targetRight, targetBottom] = finalMove.targetRect;
-  const delta = Math.hypot((left + right - targetLeft - targetRight) / 2, (top + bottom - targetTop - targetBottom) / 2);
+  const [startLeft, startTop, startRight, startBottom] = revealed.rect;
+  const [targetLeft, targetTop, targetRight, targetBottom] = revealed.targetRect;
+  const startCenter = { x: (startLeft + startRight) / 2, y: (startTop + startBottom) / 2 };
+  const targetCenter = { x: (targetLeft + targetRight) / 2, y: (targetTop + targetBottom) / 2 };
+  const route = { x: targetCenter.x - startCenter.x, y: targetCenter.y - startCenter.y };
+  const routeLengthSquared = route.x * route.x + route.y * route.y;
+  const projected = moveSamples.map((sample) => {
+    const [left, top, right, bottom] = sample.rect;
+    const center = { x: (left + right) / 2, y: (top + bottom) / 2 };
+    const t = ((center.x - startCenter.x) * route.x + (center.y - startCenter.y) * route.y) / routeLengthSquared;
+    const nearest = { x: startCenter.x + route.x * t, y: startCenter.y + route.y * t };
+    const perpendicular = Math.hypot(center.x - nearest.x, center.y - nearest.y);
+    return { sample, t, perpendicular, width: right - left, height: bottom - top };
+  });
   const movementEvidence = moveSamples.slice(-24).map((sample) => ({
-    rect: sample.rect, targetRect: sample.targetRect, protectedRects: sample.protectedRects, tableScale: sample.tableScale,
+    rect: sample.rect, targetRect: sample.targetRect, h4Rect: sample.h4Rect,
+    activityRect: sample.activityRect, protectedRects: sample.protectedRects, tableScale: sample.tableScale,
   }));
-  expect(delta, `the anonymous group lands on the measured recipient seat; first-divergence geometry=${JSON.stringify({ delta, movementEvidence })}`)
-    .toBeLessThan(12);
+  expect(moveSamples.length, `the real Draw path must be sampled throughout its MOVE; ${JSON.stringify(movementEvidence)}`).toBeGreaterThan(5);
+  expect(projected.every(({ t, perpendicular }) => t >= -0.03 && t <= 1.03 && perpendicular <= 3),
+    `the group follows the straight start-to-seat segment; ${JSON.stringify(movementEvidence)}`).toBe(true);
+  expect(projected.every((point, index) => index === 0 || point.t + 0.03 >= projected[index - 1].t),
+    "the path advances monotonically toward the measured recipient").toBe(true);
+  expect(projected.every((point, index) => index === 0
+    || point.width <= projected[index - 1].width + 2 && point.height <= projected[index - 1].height + 2),
+  "the anonymous group shrinks monotonically while moving").toBe(true);
+  expect(moveSamples.some((sample) => sample.h4Rect && rectsIntersect(sample.rect, sample.h4Rect)),
+    `the real Draw path passes under its H4 copy; ${JSON.stringify(movementEvidence)}`).toBe(true);
+  if (foregroundStyle.items.some(({ selector }) => selector === "activity")) {
+    expect(moveSamples.some((sample) => sample.activityRect && rectsIntersect(sample.rect, sample.activityRect)),
+      `the real Draw path passes under its public activity chip; ${JSON.stringify(movementEvidence)}`).toBe(true);
+  }
+  const revealWidth = startRight - startLeft;
+  const revealHeight = startBottom - startTop;
+  const [left, top, right, bottom] = finalMove.rect;
+  const finalWidth = right - left;
+  const finalHeight = bottom - top;
+  const scaleX = finalWidth / revealWidth;
+  const scaleY = finalHeight / revealHeight;
+  expect(scaleX).toBeGreaterThan(0);
+  expect(scaleX).toBeLessThan(1);
+  expect(Math.abs(scaleX - scaleY), "both table-local axes shrink by one uniform positive scale").toBeLessThan(0.02);
+  const targetWidth = targetRight - targetLeft;
+  const targetHeight = targetBottom - targetTop;
+  const expectedUniformScale = Math.min(1, targetWidth / revealWidth, targetHeight / revealHeight);
+  expect(finalWidth).toBeCloseTo(revealWidth * expectedUniformScale, 0);
+  expect(finalHeight).toBeCloseTo(revealHeight * expectedUniformScale, 0);
+  const h4Crossings = moveSamples.filter((sample) => sample.h4Rect && rectsIntersect(sample.rect, sample.h4Rect));
+  expect(h4Crossings.every((sample) => sample.zIndex < sample.h4ZIndex), "H4 keeps its foreground stacking above the backs").toBe(true);
+  if (foregroundStyle.items.some(({ selector }) => selector === "activity")) {
+    const activityCrossings = moveSamples.filter((sample) => sample.activityRect && rectsIntersect(sample.rect, sample.activityRect));
+    expect(activityCrossings.length).toBeGreaterThan(0);
+    expect(activityCrossings.every((sample) => sample.zIndex < sample.activityZIndex), "PAC keeps its foreground stacking above the backs").toBe(true);
+  }
+  expect(finalMove.transitionProperty.split(",").slice(0, 4).map((value) => value.trim()))
+    .toEqual(["left", "top", "width", "height"]);
+  expect(finalMove.transitionDuration.split(",").slice(0, 4).map((value) => {
+    const duration = value.trim();
+    return Math.round(Number.parseFloat(duration) * (duration.endsWith("ms") ? 1 : 1000));
+  })).toEqual([380, 380, 380, 380]);
+  expect(finalMove.transitionTimingFunction.replaceAll(" ", ""))
+    .toContain("cubic-bezier(0.2,0.7,0.2,1)");
+  expect(finalMove.zIndex).toBeLessThan(finalMove.h4ZIndex);
+  if (foregroundStyle.items.some(({ selector }) => selector === "activity")) {
+    expect(finalMove.zIndex).toBeLessThan(finalMove.activityZIndex);
+  }
+  const delta = Math.hypot((left + right - targetLeft - targetRight) / 2, (top + bottom - targetTop - targetBottom) / 2);
+  expect(delta, `the anonymous group reaches the measured recipient seat; first-divergence geometry=${JSON.stringify({ delta, movementEvidence })}`)
+    .toBeLessThan(2);
   expect(right - left).toBeLessThanOrEqual(targetRight - targetLeft + 1);
   expect(bottom - top).toBeLessThanOrEqual(targetBottom - targetTop + 1);
   const stationary = revealed.rect;
@@ -410,6 +556,17 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
   await expect(actorPage.locator(`[data-public-draw-journey-event-id="${eventId}"]`)).toHaveCount(0);
   const actorSamples = await publicDrawJourneySamples(actorPage);
   expect(actorSamples.some((sample) => sample.eventId === eventId)).toBe(false);
+  await observerPage.evaluate(({ items, eventId: expectedEventId }) => {
+    const table = document.querySelector(".play-table");
+    for (const { selector, translate, priority } of items) {
+      const element = selector === "h4"
+        ? table?.querySelector(`[data-public-h4-event-id="${CSS.escape(expectedEventId)}"]`)
+        : table?.querySelector("[data-public-activity-chip='true']");
+      if (!(element instanceof HTMLElement)) continue;
+      if (translate) element.style.setProperty("translate", translate, priority);
+      else element.style.removeProperty("translate");
+    }
+  }, foregroundStyle);
 }
 
 async function seedNormalPlayRoom(request, playerHands, deck = []) {
@@ -432,10 +589,10 @@ async function seedNormalPlayRoom(request, playerHands, deck = []) {
   return seeded.json();
 }
 
-async function openPlayer(page, room, index, { trace = true } = {}) {
+async function openPlayer(page, room, index, { trace = true, viewport = { width: 440, height: 894 } } = {}) {
   const player = room.players[index];
-  await page.setViewportSize({ width: 440, height: 894 });
-  await page.addInitScript(({ code, token, name, trace }) => {
+  await page.setViewportSize(viewport);
+  await page.addInitScript(({ code, token, name, trace, viewport }) => {
     localStorage.setItem("three-realms-session", JSON.stringify({ code, token, name }));
     if (!trace) {
       sessionStorage.removeItem("wtk.game-ux-trace.active.v2");
@@ -447,10 +604,10 @@ async function openPlayer(page, room, index, { trace = true } = {}) {
       schema: "wtk-game-ux-trace", version: 2, startedAt: new Date().toISOString(),
       traceId: "ux3-hotfix-public-journey", environment: {
         buildSha: "browser-smoke", userAgent: navigator.userAgent,
-        viewport: { width: 440, height: 894, devicePixelRatio: 1 }, visualViewport: null, reducedMotion: false,
+        viewport: { ...viewport, devicePixelRatio: 1 }, visualViewport: null, reducedMotion: false,
       }, activeSession: null, droppedEntryCount: 0, entries: [], lifecycleEntries: [],
     }));
-  }, { code: room.code, token: player.token, name: player.name, trace });
+  }, { code: room.code, token: player.token, name: player.name, trace, viewport });
   await page.goto(`${API}/`);
   await expect(page.locator(".game-shell")).toBeVisible();
   await expect(page.locator(".game-shell")).toHaveAttribute("data-current-action-actor-id", room.players[0].id);
@@ -1124,6 +1281,30 @@ function countRoomGetPolls(page, roomCode) {
   };
 }
 
+async function beginPublicH4OwnerSampler(page) {
+  await page.evaluate(() => {
+    const samples = [];
+    const read = () => [...document.querySelectorAll(".play-table [data-public-h4-event-id]")]
+      .filter((node) => node.getClientRects().length > 0
+        && getComputedStyle(node).visibility !== "hidden"
+        && getComputedStyle(node).display !== "none"
+        && Number(getComputedStyle(node).opacity) > 0)
+      .map((node) => ({
+        eventId: node.getAttribute("data-public-h4-event-id"),
+        owner: node.getAttribute("data-public-h4-owner"),
+        text: (node.innerText ?? "").trim(),
+      }));
+    const timer = setInterval(() => {
+      samples.push({ atMs: Math.round(performance.now()), owners: read() });
+      if (samples.length > 500) samples.shift();
+    }, 100);
+    window.__ux3T5PublicH4Sampler = {
+      read: () => samples.slice(),
+      stop: () => clearInterval(timer),
+    };
+  });
+}
+
 async function privateArrivalSurface(page, cardIds) {
   const stage = page.locator('[data-private-hand-arrival-stage="true"]');
   if (await stage.isVisible()) return "stage";
@@ -1222,10 +1403,12 @@ async function assertCommittedPhysicalJourney(page, event, physicalCard, actorNa
     const framedPhysicalFace = effectFrame.locator(`.public-card-effect-frame-material [data-public-card-effect-frame-card-id="${physicalCard.id}"]`);
     await expect(framedPhysicalFace).toHaveCount(1);
     await expect(framedPhysicalFace).toBeVisible();
+    await assertCardRankSuitCornerAnchor(framedPhysicalFace, `Effect Frame material ${physicalCard.kind}`);
   } else {
     const journeyFace = journey.locator(":scope > .played-card, :scope > .public-card-duel-physical-group > .public-card-duel-physical-face > .played-card");
     await expect(journeyFace).toHaveCount(1);
     await expect(journeyFace).toBeVisible();
+    await assertCardRankSuitCornerAnchor(journeyFace, `committed ${physicalCard.kind} face`);
   }
   const h4 = page.locator(`[data-public-card-announcement-event-id="${event.id}"]`);
   await expect(h4).toHaveCount(1, { timeout: 20_000 });
@@ -1356,6 +1539,194 @@ async function assertExactPlayedCardH4Face(page, event, physicalCard, actorName)
   }
 }
 
+async function assertCommittedH4PlayerSegments(page, eventId, expectedPlayerIds) {
+  const h4 = page.locator(`[data-public-card-announcement-event-id="${eventId}"]`);
+  await expect(h4).toHaveCount(1);
+  expect(await h4.locator(".public-h4-player").evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute("data-public-player-id"))),
+  `the visible H4 for ${eventId} keeps its exact committed actor/target player spans`)
+    .toEqual(expectedPlayerIds);
+}
+
+async function assertCardRankSuitCornerAnchor(face, label) {
+  const geometry = await face.evaluate((cardFace) => {
+    const badge = cardFace.querySelector(":scope > .card-rank-suit");
+    if (!(badge instanceof HTMLElement)) return null;
+    const faceStyle = getComputedStyle(cardFace);
+    const badgeStyle = getComputedStyle(badge);
+    const faceRect = cardFace.getBoundingClientRect();
+    const badgeRect = badge.getBoundingClientRect();
+    const scaleX = cardFace.offsetWidth > 0 ? faceRect.width / cardFace.offsetWidth : 1;
+    const scaleY = cardFace.offsetHeight > 0 ? faceRect.height / cardFace.offsetHeight : 1;
+    return {
+      rootPosition: faceStyle.position,
+      badgePosition: badgeStyle.position,
+      left: badgeStyle.left,
+      top: badgeStyle.top,
+      right: badgeStyle.right,
+      bottom: badgeStyle.bottom,
+      margin: badgeStyle.margin,
+      transform: badgeStyle.transform,
+      translate: badgeStyle.translate,
+      containingBlockIsFace: badge.offsetParent === cardFace,
+      localLeft: (badgeRect.left - faceRect.left) / scaleX - Number.parseFloat(faceStyle.borderLeftWidth || "0"),
+      localTop: (badgeRect.top - faceRect.top) / scaleY - Number.parseFloat(faceStyle.borderTopWidth || "0"),
+    };
+  });
+  expect(geometry, `${label} mounts the shared CardRankSuit leaf`).toBeTruthy();
+  expect(geometry.rootPosition, `${label} is the badge containing block`).not.toBe("static");
+  expect(geometry.badgePosition, `${label} uses the shared absolute anchor`).toBe("absolute");
+  expect(geometry.left).toBe("0px");
+  expect(geometry.top).toBe("0px");
+  expect(geometry.margin).toBe("0px");
+  expect(geometry.translate).toBe("none");
+  expect(geometry.containingBlockIsFace, `${label} anchors to its actual physical CardFace`).toBe(true);
+  expect(Math.abs(geometry.localLeft), `${label} badge begins at the inner left border`).toBeLessThanOrEqual(1);
+  expect(Math.abs(geometry.localTop), `${label} badge begins at the inner top border`).toBeLessThanOrEqual(1);
+}
+
+async function assertCanonicalCardMarkGeometry(face, label) {
+  const geometry = await face.evaluate((cardFace) => {
+    const badge = cardFace.querySelector(":scope > .card-rank-suit");
+    const name = cardFace.querySelector(":scope > .card-name-mark");
+    if (!(badge instanceof HTMLElement) || !(name instanceof HTMLElement)) return null;
+    const faceRect = cardFace.getBoundingClientRect();
+    const faceStyle = getComputedStyle(cardFace);
+    const badgeRect = badge.getBoundingClientRect();
+    const badgeStyle = getComputedStyle(badge);
+    const scaleX = cardFace.offsetWidth > 0 ? faceRect.width / cardFace.offsetWidth : 1;
+    const scaleY = cardFace.offsetHeight > 0 ? faceRect.height / cardFace.offsetHeight : 1;
+    const suit = badge.querySelector(".card-rank-suit-glyph");
+    const rankRange = document.createRange();
+    rankRange.selectNodeContents(badge.firstChild);
+    const rankRect = rankRange.getBoundingClientRect();
+    const nameRange = document.createRange();
+    nameRange.selectNodeContents(name);
+    const nameRects = [...nameRange.getClientRects()].map((rect) => ({
+      left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom,
+    }));
+    return {
+      contentWidth: cardFace.clientWidth
+        - Number.parseFloat(faceStyle.paddingLeft) - Number.parseFloat(faceStyle.paddingRight),
+      badgeWidth: badgeRect.width / scaleX,
+      badgeHeight: badgeRect.height / scaleY,
+      rankFontSize: Number.parseFloat(badgeStyle.fontSize),
+      suitFontSize: suit ? Number.parseFloat(getComputedStyle(suit).fontSize) : null,
+      rankBelowSuit: Boolean(suit) && rankRect.bottom <= suit.getBoundingClientRect().top + 1,
+      direction: badgeStyle.flexDirection,
+      clipPath: badgeStyle.clipPath.replace(/\s+/g, ""),
+      borderWidth: Number.parseFloat(badgeStyle.borderTopWidth),
+      borderRadius: Number.parseFloat(badgeStyle.borderBottomRightRadius),
+      padding: [badgeStyle.paddingTop, badgeStyle.paddingRight, badgeStyle.paddingBottom].map(Number.parseFloat),
+      background: badgeStyle.backgroundColor,
+      color: badgeStyle.color,
+      borderColor: badgeStyle.borderTopColor,
+      rankText: badge.firstChild?.textContent?.trim() ?? "",
+      nameRects,
+      badgeRect: { left: badgeRect.left, top: badgeRect.top, right: badgeRect.right, bottom: badgeRect.bottom },
+      nameClipped: name.scrollWidth > name.clientWidth + 1 || name.scrollHeight > name.clientHeight + 1,
+    };
+  });
+  expect(geometry, `${label} has a real rank/suit badge and name`).toBeTruthy();
+  expect(Math.abs(geometry.badgeWidth - geometry.contentWidth * .25), `${label} badge width is 25% of its face content`).toBeLessThanOrEqual(1);
+  expect(Math.abs(geometry.badgeHeight - geometry.contentWidth / 3), `${label} badge height is one third of its face content`).toBeLessThanOrEqual(1);
+  expect(Math.abs(geometry.rankFontSize - geometry.contentWidth * 10.5 / 90), `${label} rank scales with the face`).toBeLessThanOrEqual(.5);
+  expect(Math.abs(geometry.suitFontSize - geometry.contentWidth * 9 / 90), `${label} suit scales with the face`).toBeLessThanOrEqual(.5);
+  expect(geometry.direction, `${label} uses the canonical vertical rank/suit order`).toBe("column");
+  expect(geometry.rankBelowSuit, `${label} places the suit below the full rank`).toBe(true);
+  expect(geometry.clipPath, `${label} keeps the central shield shape`).toBe("polygon(0px0px,100%0px,100%78%,50%100%,0px78%)");
+  expect(Math.abs(geometry.borderWidth - geometry.contentWidth * 1.5 / 90), `${label} border scales with the face within local CSS-pixel rounding`).toBeLessThanOrEqual(1);
+  expect(Math.abs(geometry.borderRadius - geometry.contentWidth * 7.5 / 90), `${label} corner radius scales with the face`).toBeLessThanOrEqual(.5);
+  expect(Math.abs(geometry.padding[0] - geometry.contentWidth * 1.5 / 90), `${label} top padding scales with the face`).toBeLessThanOrEqual(.5);
+  expect(Math.abs(geometry.padding[1] - geometry.contentWidth * 1.5 / 90), `${label} side padding scales with the face`).toBeLessThanOrEqual(.5);
+  expect(Math.abs(geometry.padding[2] - geometry.contentWidth * 4.5 / 90), `${label} tail padding scales with the face`).toBeLessThanOrEqual(.5);
+  expect(geometry.nameClipped, `${label} keeps its genuine card name visible`).toBe(false);
+  expect(geometry.nameRects.some((rect) => rect.left < geometry.badgeRect.right
+    && rect.right > geometry.badgeRect.left
+    && rect.top < geometry.badgeRect.bottom
+    && rect.bottom > geometry.badgeRect.top), `${label} title text does not intersect the badge`).toBe(false);
+  if (await face.evaluate((node) => node.classList.contains("red-suit"))) {
+    const redBackground = geometry.background.match(/^rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)$/);
+    expect(redBackground, `${label} keeps the canonical translucent red shield`).toBeTruthy();
+    expect(redBackground.slice(1, 4).map(Number)).toEqual([33, 9, 16]);
+    expect(Math.abs(Number(redBackground[4]) - 230 / 255), `${label} red alpha matches #e6 within computed-style serialization rounding`).toBeLessThanOrEqual(1 / 255);
+    expect(geometry.color).toBe("rgb(255, 109, 125)");
+    expect(geometry.borderColor).toBe("rgba(0, 0, 0, 0)");
+  } else {
+    expect(geometry.background).toBe("rgb(244, 245, 247)");
+    expect(geometry.color).toBe("rgb(22, 24, 28)");
+    expect(geometry.borderColor).toBe("rgb(247, 249, 255)");
+  }
+  return geometry;
+}
+
+async function installCardRankSuitMoveProbe(page, cardId) {
+  await page.evaluate((observedCardId) => {
+    const samples = [];
+    let frame = 0;
+    let stopped = false;
+    const sample = () => {
+      const journey = [...document.querySelectorAll(".public-card-journey-card")]
+        .find((node) => node.getAttribute("data-public-card-journey-card-id") === observedCardId);
+      if (journey?.getAttribute("data-public-card-journey-phase") === "move") {
+        const face = journey.querySelector(":scope > .played-card, :scope > .public-card-duel-physical-group > .public-card-duel-physical-face > .played-card");
+        const badge = face?.querySelector(":scope > .card-rank-suit");
+        if (face instanceof HTMLElement && badge instanceof HTMLElement) {
+          const faceStyle = getComputedStyle(face);
+          const badgeStyle = getComputedStyle(badge);
+          const faceRect = face.getBoundingClientRect();
+          const badgeRect = badge.getBoundingClientRect();
+          const scaleX = face.offsetWidth > 0 ? faceRect.width / face.offsetWidth : 1;
+          const scaleY = face.offsetHeight > 0 ? faceRect.height / face.offsetHeight : 1;
+          const contentWidth = face.clientWidth
+            - Number.parseFloat(faceStyle.paddingLeft) - Number.parseFloat(faceStyle.paddingRight);
+          samples.push({
+            eventId: journey.getAttribute("data-public-card-journey-event-id"),
+            cardId: journey.getAttribute("data-public-card-journey-card-id"),
+            phase: journey.getAttribute("data-public-card-journey-phase"),
+            facePosition: faceStyle.position,
+            badgePosition: badgeStyle.position,
+            left: badgeStyle.left,
+            top: badgeStyle.top,
+            containingBlockIsFace: badge.offsetParent === face,
+            localLeft: (badgeRect.left - faceRect.left) / scaleX - Number.parseFloat(faceStyle.borderLeftWidth || "0"),
+            localTop: (badgeRect.top - faceRect.top) / scaleY - Number.parseFloat(faceStyle.borderTopWidth || "0"),
+            contentWidth,
+            badgeWidth: badgeRect.width / scaleX,
+            badgeHeight: badgeRect.height / scaleY,
+            direction: badgeStyle.flexDirection,
+          });
+          if (samples.length > 256) samples.shift();
+        }
+      }
+      if (!stopped) frame = requestAnimationFrame(sample);
+    };
+    window.__ux3CardRankSuitMoveProbe = {
+      read: () => samples.slice(),
+      stop: () => { stopped = true; cancelAnimationFrame(frame); },
+    };
+    frame = requestAnimationFrame(sample);
+  }, cardId);
+}
+
+async function assertCardRankSuitMoveProbe(page, eventId, cardId, label) {
+  const samples = await page.evaluate(() => {
+    const probe = window.__ux3CardRankSuitMoveProbe;
+    probe?.stop?.();
+    return probe?.read?.() ?? [];
+  });
+  const moveSamples = samples.filter((sample) => sample.phase === "move");
+  expect(moveSamples.length, `${label} is measured while the committed Journey moves`).toBeGreaterThan(0);
+  expect(moveSamples.every((sample) => sample.eventId === eventId && sample.cardId === cardId
+    && sample.facePosition !== "static" && sample.badgePosition === "absolute"
+    && sample.left === "0px" && sample.top === "0px" && sample.containingBlockIsFace
+    && Math.abs(sample.localLeft) <= 1 && Math.abs(sample.localTop) <= 1
+    && Math.abs(sample.badgeWidth - sample.contentWidth * .25) <= 1
+    && Math.abs(sample.badgeHeight - sample.contentWidth / 3) <= 1
+    && sample.direction === "column"),
+  `${label} keeps the same proportional badge, vertical order and anchor throughout MOVE`).toBe(true);
+}
+
 async function assertFullPublicJourneyCardFace(page, eventId, card) {
   const face = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${eventId}"] > .played-card`);
   await expect(face).toHaveAttribute("data-card-face-density", "full");
@@ -1363,6 +1734,8 @@ async function assertFullPublicJourneyCardFace(page, eventId, card) {
   await expect(face.locator(":scope > strong")).toHaveText(`${PUBLIC_CARD_CATEGORIES[card.kind]} card`);
   await expect(face.locator(":scope > .card-rank-suit")).toContainText(`${card.rank}${card.suit}`);
   await expect(face.locator(":scope > .card-name-mark")).toContainText(PUBLIC_CARD_FACE_NAMES[card.kind]);
+  await assertCardRankSuitCornerAnchor(face, `full ${card.kind} reveal`);
+  await assertCanonicalCardMarkGeometry(face, `full ${card.kind} reveal`);
 }
 
 async function assertPublicMiniatureCardFace(page, event, card, { inspect = false } = {}) {
@@ -1371,18 +1744,36 @@ async function assertPublicMiniatureCardFace(page, event, card, { inspect = fals
   await expect(journey).toHaveAttribute("data-public-card-journey-size", "thumbnail");
   const faces = journey.locator('.played-card[data-card-face-density="miniature"]');
   await expect(faces).toHaveCount(1);
-  await expect.poll(async () => faces.evaluate((face) => {
-    const name = face.querySelector(":scope > .card-name-mark");
-    const badge = face.querySelector(":scope > .card-rank-suit");
-    if (!name || !badge || !badge.querySelector(".card-rank-suit-glyph")) return false;
-    const faceRect = face.getBoundingClientRect();
-    const badgeRect = badge.getBoundingClientRect();
-    const fontSizes = [name, badge, badge.querySelector(".card-rank-suit-glyph")]
-      .map((node) => Number.parseFloat(getComputedStyle(node).fontSize));
-    return fontSizes.every((size) => size <= 8)
-      && badgeRect.height <= faceRect.height / 4 + 0.5;
-  }), { timeout: 3_000, intervals: [50, 100, 150] })
-    .toBe(true);
+  let latestTypographyMetrics = null;
+  try {
+    await expect.poll(async () => {
+      latestTypographyMetrics = await faces.evaluate((face) => {
+        const name = face.querySelector(":scope > .card-name-mark");
+        const badge = face.querySelector(":scope > .card-rank-suit");
+        const glyph = badge?.querySelector(".card-rank-suit-glyph");
+        if (!name || !badge || !glyph) return { compact: false, reason: "missing-name-or-shared-badge" };
+        const faceRect = face.getBoundingClientRect();
+        const badgeRect = badge.getBoundingClientRect();
+        const fontSizes = [name].map((node) => Number.parseFloat(getComputedStyle(node).fontSize));
+        return {
+          compact: fontSizes.every((size) => size <= 8)
+            && badgeRect.height <= faceRect.height / 4 + 0.5,
+          fontSizes,
+          face: { width: faceRect.width, height: faceRect.height },
+          badge: {
+            width: badgeRect.width,
+            height: badgeRect.height,
+            direction: getComputedStyle(badge).flexDirection,
+            padding: getComputedStyle(badge).padding,
+            minHeight: getComputedStyle(badge).minHeight,
+          },
+        };
+      });
+      return latestTypographyMetrics;
+    }, { timeout: 3_000, intervals: [50, 100, 150] }).toEqual(expect.objectContaining({ compact: true }));
+  } catch (error) {
+    throw new Error(`Miniature card typography did not settle to the compact contract: ${JSON.stringify(latestTypographyMetrics)}; ${error.message}`);
+  }
   await expect(faces.locator(":scope > strong")).toHaveCount(0);
   expect(await faces.locator(":scope > .card-name-mark").evaluate((name) => name.textContent.replace(/\u00ad/g, "")))
     .toBe(PUBLIC_CARD_FACE_NAMES[card.kind]);
@@ -1413,6 +1804,7 @@ async function assertPublicMiniatureCardFace(page, event, card, { inspect = fals
       nameBelowBadge: nameRect.top >= badgeRect.bottom - 0.5,
       nameInsideFace: nameRect.left >= faceRect.left - 0.5 && nameRect.right <= faceRect.right + 0.5
         && nameRect.top >= faceRect.top - 0.5 && nameRect.bottom <= faceRect.bottom + 0.5,
+      anchorPosition: getComputedStyle(badge).position,
       compactResponse: face.closest("[data-public-card-compact-response='true']") !== null,
       badgeText: badge.textContent.replace(/\s+/g, "").trim(),
       nameText: name.textContent.replace(/\u00ad/g, "").replace(/\s+/g, " ").trim(),
@@ -1425,20 +1817,14 @@ async function assertPublicMiniatureCardFace(page, event, card, { inspect = fals
   expect(geometry.nameText).toBe(PUBLIC_CARD_FACE_NAMES[card.kind]);
   expect(geometry.nameFontSize).toBeGreaterThanOrEqual(5);
   expect(geometry.nameFontSize).toBeLessThanOrEqual(8);
-  expect(geometry.rankFontSize).toBeGreaterThanOrEqual(5);
-  expect(geometry.rankFontSize).toBeLessThanOrEqual(8);
-  expect(geometry.suitFontSize).toBeGreaterThanOrEqual(5);
-  expect(geometry.suitFontSize).toBeLessThanOrEqual(8);
   expect(geometry.nameClipped, `${card.kind} miniature name is not clipped`).toBe(false);
   expect(geometry.nameBelowBadge, `${card.kind} miniature name sits below the badge`).toBe(true);
   expect(geometry.nameInsideFace, `${card.kind} miniature name stays inside the card`).toBe(true);
+  await assertCardRankSuitCornerAnchor(faces, `parked ${card.kind} miniature`);
   if (["Attack", "Dodge", "Peach"].includes(card.kind)) {
     expect(geometry.nameLineRects, `${card.kind} stays on one line rather than splitting its word`).toBe(1);
   }
-  if (card.rank.length <= 2) {
-    expect(geometry.badgeRect.width).toBeLessThanOrEqual(geometry.faceRect.width / 2 + 0.5);
-    expect(geometry.badgeRect.height).toBeLessThanOrEqual(geometry.faceRect.height / 4 + 0.5);
-  }
+  await assertCanonicalCardMarkGeometry(faces, `parked ${card.kind} miniature`);
   expect(geometry.nameRect.left).toBeGreaterThanOrEqual(geometry.faceRect.left - 0.5);
   expect(geometry.nameRect.right).toBeLessThanOrEqual(geometry.faceRect.right + 0.5);
   const badgesOverlapName = geometry.nameRect.left < geometry.badgeRect.right
@@ -1477,10 +1863,17 @@ async function assertParkedAttackMatchesLocalEquipmentFace(page, attackId, equip
     const name = face.querySelector(":scope > .card-name-mark");
     const badge = face.querySelector(":scope > .card-rank-suit");
     const suit = badge?.querySelector(".card-rank-suit-glyph");
-    return [name, badge, suit].every((node) => {
-      const size = node ? Number.parseFloat(getComputedStyle(node).fontSize) : Number.NaN;
-      return size >= 5 && size <= 8;
-    });
+    if (!name || !badge || !suit) return false;
+    const faceStyle = getComputedStyle(face);
+    const contentWidth = face.clientWidth
+      - Number.parseFloat(faceStyle.paddingLeft || "0")
+      - Number.parseFloat(faceStyle.paddingRight || "0");
+    const nameSize = Number.parseFloat(getComputedStyle(name).fontSize);
+    const rankSize = Number.parseFloat(getComputedStyle(badge).fontSize);
+    const suitSize = Number.parseFloat(getComputedStyle(suit).fontSize);
+    return nameSize >= 5 && nameSize <= 8
+      && Math.abs(rankSize - contentWidth * 10.5 / 90) <= 1
+      && Math.abs(suitSize - contentWidth * 9 / 90) <= 1;
   }), { timeout: 3_000, intervals: [50, 100, 150] })
     .toBe(true);
   const metrics = await page.evaluate(({ attackSelector: attackPath, equipmentSelector: equipmentPath }) => {
@@ -1614,7 +2007,7 @@ test("a committed public draw is rendered as exactly one visible React H4 for ev
   const viewerPages = [];
   for (const viewer of room.players.slice(1)) {
     const viewerPage = await page.context().newPage();
-    await installPublicDrawJourneyObservation(viewerPage, drawnCards.map((drawn) => drawn.id));
+    await installPublicDrawJourneyObservation(viewerPage, drawnCards.map((drawn) => drawn.id), { positionForegroundOnPath: true });
     await openPlayer(viewerPage, room, room.players.indexOf(viewer), { trace: false });
     viewerPages.push({ player: viewer, page: viewerPage });
   }
@@ -1751,7 +2144,7 @@ test("real DrawTwo gain renders both exact private receipts and returns them to 
   ], gained);
   const observerPage = await browser.newPage();
   await installPublicDrawJourneyObservation(page);
-  await installPublicDrawJourneyObservation(observerPage, gained.map((drawn) => drawn.id));
+  await installPublicDrawJourneyObservation(observerPage, gained.map((drawn) => drawn.id), { positionForegroundOnPath: true });
   const actorPolls = countRoomGetPolls(page, room.code);
   try {
     const actor = await openPlayer(page, room, 0);
@@ -1841,12 +2234,14 @@ test("real DrawTwo gain renders both exact private receipts and returns them to 
 });
 
 test("real Duel response keeps PAC safe through scaled same-scene reflow", async ({ page, browser, request }) => {
-  test.setTimeout(75_000);
+  test.setTimeout(100_000);
   const duel = card("Duel", "ux3-hotfix-pac-duel", "♣", "A");
   const targetAttack = card("Attack", "ux3-hotfix-pac-target-attack", "♥", "8");
+  const ownerAttack = card("Attack", "ux3-postmerge-duel-owner-attack", "♦", "10");
+  const targetAttackAgain = card("Attack", "ux3-postmerge-duel-target-attack-again", "♣", "6");
   const room = await seedNormalPlayRoom(request, [
-    { name: "PAC DUEL OWNER", hand: [duel] },
-    { name: "PAC DUEL TARGET", hand: [targetAttack] },
+    { name: "PAC DUEL OWNER", hand: [duel, ownerAttack] },
+    { name: "PAC DUEL TARGET", hand: [targetAttack, targetAttackAgain] },
     { name: "PAC DUEL THIRD", hand: [] },
     { name: "PAC DUEL OBSERVER", hand: [] },
   ]);
@@ -1868,6 +2263,13 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
       assertExactPlayedCardH4Face(observerPage, event, duel, owner.name),
     ]);
     expect(new Set(duelOpeningCopies).size, "actor and observer hear the same opening Duel face before a response").toBe(1);
+    for (const copy of duelOpeningCopies) {
+      expect(copy).toContain(`targeting ${room.players[1].name}.`);
+    }
+    await Promise.all([
+      assertCommittedH4PlayerSegments(page, event.id, [owner.id, room.players[1].id]),
+      assertCommittedH4PlayerSegments(observerPage, event.id, [owner.id, room.players[1].id]),
+    ]);
     await Promise.all([assertFullPublicJourneyCardFace(page, event.id, duel),
       assertFullPublicJourneyCardFace(observerPage, event.id, duel)]);
     const committedAction = played.room.currentAction;
@@ -1877,6 +2279,24 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
     if (committedAction.negationWindowId) {
       await settleNegationWindow(request, room, owner, committedAction.negationWindowId);
     }
+    // The opening play first passes through its real Negation window. Read the
+    // exact committed Duel cursor after that window has closed, before either
+    // Duel participant submits a response, so this is the genuine zero-response
+    // root projection rather than an unavailable pre-exchange snapshot.
+    const zeroResponseState = await stateFor(request, room, owner);
+    const openingExchange = zeroResponseState.presentationSnapshot?.duelExchange;
+    expect(openingExchange).toMatchObject({
+      semantics: "PROVEN",
+      root: {
+        eventId: event.id,
+        resolutionId: event.resolutionId,
+        sourceId: owner.id,
+        targetId: room.players[1].id,
+        cardKind: "Duel",
+      },
+      responseCount: 0,
+      responses: [],
+    });
     const targetResponse = await stateFor(request, room, room.players[1]);
     expect(targetResponse.currentAction).toMatchObject({ kind: "response", actorId: room.players[1].id });
     expect(targetResponse.currentAction.legalActions).toContain("respond");
@@ -1907,6 +2327,15 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
     expect(attackResponseProof).toMatchObject({
       responseEventId: attackEvent.id,
       responseResolutionId: attackEvent.resolutionId,
+      rootEventId: event.id,
+      rootResolutionId: event.resolutionId,
+      interactionId: openingExchange.interactionId,
+      rootFrameId: openingExchange.rootFrameId,
+      responseActorId: room.players[1].id,
+      decisionActorId: room.players[1].id,
+      sourceId: room.players[1].id,
+      targetId: owner.id,
+      ordinal: 1,
       responseCardKind: "Attack",
     });
     expect(attackResponseProof).not.toHaveProperty("responseCardIds");
@@ -1916,6 +2345,13 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
       assertExactPlayedCardH4Face(observerPage, attackEvent, targetAttack, room.players[1].name),
     ]);
     expect(new Set(duelAttackCopies).size, "Duel actors and observer hear the same exact response Attack face").toBe(1);
+    for (const copy of duelAttackCopies) {
+      expect(copy).toContain(`in the Duel against ${owner.name}.`);
+    }
+    await Promise.all([
+      assertCommittedH4PlayerSegments(page, attackEvent.id, [room.players[1].id, owner.id]),
+      assertCommittedH4PlayerSegments(observerPage, attackEvent.id, [room.players[1].id, owner.id]),
+    ]);
     await Promise.all([assertFullPublicJourneyCardFace(page, attackEvent.id, targetAttack),
       assertFullPublicJourneyCardFace(observerPage, attackEvent.id, targetAttack)]);
     await assertCommittedPhysicalJourney(page, attackEvent, targetAttack, room.players[1].name);
@@ -1923,6 +2359,87 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
     const ownerResponse = await stateFor(request, room, owner);
     expect(ownerResponse.currentAction).toMatchObject({ kind: "response", actorId: owner.id, requirement: "attack" });
     expect(ownerResponse.currentAction.legalActions).toContain("decline_response");
+
+    const ownerAnswered = await postAcceptedAction(request, room, owner, {
+      action: "respond", providerId: "card", cardId: ownerAttack.id,
+    });
+    const ownerAttackEvent = ownerAnswered.room.timeline.find((entry) => entry.type === "card" && entry.card?.id === ownerAttack.id);
+    expect(ownerAttackEvent).toBeTruthy();
+    const secondResponseProof = ownerAnswered.room.presentationSnapshot?.duelExchange?.responses
+      .find((response) => response.responseEventId === ownerAttackEvent.id);
+    expect(secondResponseProof).toMatchObject({
+      responseEventId: ownerAttackEvent.id,
+      responseResolutionId: ownerAttackEvent.resolutionId,
+      rootEventId: event.id,
+      rootResolutionId: event.resolutionId,
+      interactionId: openingExchange.interactionId,
+      rootFrameId: openingExchange.rootFrameId,
+      responseActorId: owner.id,
+      decisionActorId: owner.id,
+      sourceId: owner.id,
+      targetId: room.players[1].id,
+      ordinal: 2,
+      responseCardKind: "Attack",
+    });
+    const ownerAttackCopies = await Promise.all([
+      assertExactPlayedCardH4Face(page, ownerAttackEvent, ownerAttack, owner.name),
+      assertExactPlayedCardH4Face(observerPage, ownerAttackEvent, ownerAttack, owner.name),
+    ]);
+    expect(new Set(ownerAttackCopies).size, "the second committed response stays identical for both viewers").toBe(1);
+    for (const copy of ownerAttackCopies) {
+      expect(copy).toContain(`in the Duel against ${room.players[1].name}.`);
+    }
+    await Promise.all([
+      assertCommittedH4PlayerSegments(page, ownerAttackEvent.id, [owner.id, room.players[1].id]),
+      assertCommittedH4PlayerSegments(observerPage, ownerAttackEvent.id, [owner.id, room.players[1].id]),
+    ]);
+    await Promise.all([assertFullPublicJourneyCardFace(page, ownerAttackEvent.id, ownerAttack),
+      assertFullPublicJourneyCardFace(observerPage, ownerAttackEvent.id, ownerAttack)]);
+    await assertCommittedPhysicalJourney(page, ownerAttackEvent, ownerAttack, owner.name);
+    await assertCommittedPhysicalJourney(observerPage, ownerAttackEvent, ownerAttack, owner.name);
+
+    const targetResponseAgain = await stateFor(request, room, room.players[1]);
+    expect(targetResponseAgain.currentAction).toMatchObject({ kind: "response", actorId: room.players[1].id, requirement: "attack" });
+    expect(targetResponseAgain.currentAction.options.find((option) => option.providerId === "card")?.selection?.eligibleCardIds)
+      .toContain(targetAttackAgain.id);
+    const targetAnsweredAgain = await postAcceptedAction(request, room, room.players[1], {
+      action: "respond", providerId: "card", cardId: targetAttackAgain.id,
+    });
+    const targetAttackAgainEvent = targetAnsweredAgain.room.timeline.find((entry) => entry.type === "card" && entry.card?.id === targetAttackAgain.id);
+    expect(targetAttackAgainEvent).toBeTruthy();
+    const thirdResponseProof = targetAnsweredAgain.room.presentationSnapshot?.duelExchange?.responses
+      .find((response) => response.responseEventId === targetAttackAgainEvent.id);
+    expect(thirdResponseProof).toMatchObject({
+      responseEventId: targetAttackAgainEvent.id,
+      responseResolutionId: targetAttackAgainEvent.resolutionId,
+      rootEventId: event.id,
+      rootResolutionId: event.resolutionId,
+      interactionId: openingExchange.interactionId,
+      rootFrameId: openingExchange.rootFrameId,
+      responseActorId: room.players[1].id,
+      decisionActorId: room.players[1].id,
+      sourceId: room.players[1].id,
+      targetId: owner.id,
+      ordinal: 3,
+      responseCardKind: "Attack",
+    });
+    const targetAttackAgainCopies = await Promise.all([
+      assertExactPlayedCardH4Face(page, targetAttackAgainEvent, targetAttackAgain, room.players[1].name),
+      assertExactPlayedCardH4Face(observerPage, targetAttackAgainEvent, targetAttackAgain, room.players[1].name),
+    ]);
+    expect(new Set(targetAttackAgainCopies).size, "the third committed response stays identical for both viewers").toBe(1);
+    for (const copy of targetAttackAgainCopies) {
+      expect(copy).toContain(`in the Duel against ${owner.name}.`);
+    }
+    await Promise.all([
+      assertCommittedH4PlayerSegments(page, targetAttackAgainEvent.id, [room.players[1].id, owner.id]),
+      assertCommittedH4PlayerSegments(observerPage, targetAttackAgainEvent.id, [room.players[1].id, owner.id]),
+    ]);
+    await Promise.all([assertFullPublicJourneyCardFace(page, targetAttackAgainEvent.id, targetAttackAgain),
+      assertFullPublicJourneyCardFace(observerPage, targetAttackAgainEvent.id, targetAttackAgain)]);
+    await assertCommittedPhysicalJourney(page, targetAttackAgainEvent, targetAttackAgain, room.players[1].name);
+    await assertCommittedPhysicalJourney(observerPage, targetAttackAgainEvent, targetAttackAgain, room.players[1].name);
+
     await postAcceptedAction(request, room, owner, { action: "decline_response" });
     const damageTrigger = await stateFor(request, room, owner);
     expect(damageTrigger.currentAction).toMatchObject({
@@ -2045,6 +2562,54 @@ test("a committed non-damage Hero HP loss is rendered as exactly one visible Rea
   }
 });
 
+test("real four, five and six-card Hands use the same proportional rank and suit mark", async ({ page, browser, request }) => {
+  test.setTimeout(60_000);
+  const expectedNames = {
+    DrawTwo: "Something Out of Nothing",
+    Overindulgence: "Overindulgence",
+    RockCleavingAxe: "Rock Cleaving Axe",
+    Attack: "Attack",
+    Dodge: "Dodge",
+    Peach: "Peach",
+  };
+  const cardKinds = ["DrawTwo", "Overindulgence", "RockCleavingAxe", "Attack", "Dodge", "Peach"];
+  const createHand = (size, seat) => cardKinds.slice(0, size).map((kind, index) =>
+    card(kind, `ux3-t4-hand-${seat}-${index}`, ["♦", "♣", "♠", "♥", "♣", "♦"][index], ["8", "J", "5", "7", "9", "3"][index]));
+  const hands = [createHand(6, 0), createHand(5, 1), createHand(4, 2)];
+  const room = await seedNormalPlayRoom(request, [
+    { name: "T4 SIX CARD HAND", hand: hands[0] },
+    { name: "T4 FIVE CARD HAND", hand: hands[1] },
+    { name: "T4 FOUR CARD HAND", hand: hands[2] },
+    { name: "T4 HAND OBSERVER", hand: [] },
+  ]);
+  const handPages = [page, await browser.newPage(), await browser.newPage()];
+  const rendererFailures = handPages.map(watchRendererFailures);
+  try {
+    for (const [seat, handPage] of handPages.entries()) {
+      const player = await openPlayer(handPage, room, seat, { viewport: { width: 390, height: 844 } });
+      const dock = handPage.locator(`.local-player-dock[data-player-anchor="${player.id}"]`);
+      const physicalHand = dock.locator(".local-hand-rail .game-card");
+      await expect(physicalHand).toHaveCount(hands[seat].length);
+      for (const [index, heldCard] of hands[seat].entries()) {
+        const face = dock.locator(`[data-hand-card-id="${heldCard.id}"] .game-card`);
+        await expect(face.locator(":scope > .card-name-mark")).toHaveText(expectedNames[heldCard.kind]);
+        await expect(face.locator(":scope > .card-rank-suit")).toContainText(`${heldCard.rank}${heldCard.suit}`);
+        await assertCardRankSuitCornerAnchor(face, `real ${hands[seat].length}-card Hand ${heldCard.kind}`);
+        await assertCanonicalCardMarkGeometry(face, `real ${hands[seat].length}-card Hand ${heldCard.kind}`);
+        if (seat === 0 && index === 2) {
+          await expect(face).toBeEnabled();
+          await face.click();
+          await expect(dock.locator(`[data-hand-card-id="${heldCard.id}"]`)).toHaveAttribute("data-card-selected", "true");
+          await assertCanonicalCardMarkGeometry(face, "selected real six-card Hand Rock Cleaving Axe");
+        }
+      }
+      await assertNoRendererFailure(handPage, rendererFailures[seat]);
+    }
+  } finally {
+    await Promise.all(handPages.slice(1).map((handPage) => handPage.close()));
+  }
+});
+
 test("real Attack and Dodge keep the committed physical Journey rendered for actor and responder", async ({ page, browser, request }) => {
   test.setTimeout(75_000);
   const attack = card("Attack", "ux3-hotfix-attack", "♠", "7");
@@ -2059,11 +2624,22 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
   const attackerFailures = watchRendererFailures(page);
   const defenderFailures = watchRendererFailures(defenderPage);
   try {
-    const attacker = await openPlayer(page, room, 0);
-    const defender = await openPlayer(defenderPage, room, 1, { trace: false });
+    const moveViewport = { width: 521, height: 894 };
+    const attacker = await openPlayer(page, room, 0, { viewport: moveViewport });
+    const defender = await openPlayer(defenderPage, room, 1, { trace: false, viewport: moveViewport });
     await Promise.all([installAttackRevealProofProbe(page), installAttackRevealProofProbe(defenderPage)]);
     const attackerDock = page.locator(`.local-player-dock[data-player-anchor="${attacker.id}"]`);
+    const defenderDock = defenderPage.locator(`.local-player-dock[data-player-anchor="${defender.id}"]`);
     const attackCard = attackerDock.locator(`[data-hand-card-id="${attack.id}"] .game-card`);
+    const dodgeHandCard = defenderDock.locator(`[data-hand-card-id="${dodge.id}"] .game-card`);
+    await Promise.all([
+      assertCardRankSuitCornerAnchor(attackCard, "real Hand Attack"),
+      assertCardRankSuitCornerAnchor(dodgeHandCard, "real Hand Dodge"),
+      assertCanonicalCardMarkGeometry(attackCard, "real Hand Attack"),
+      assertCanonicalCardMarkGeometry(dodgeHandCard, "real Hand Dodge"),
+      installCardRankSuitMoveProbe(page, attack.id),
+      installCardRankSuitMoveProbe(defenderPage, attack.id),
+    ]);
     await expect(attackCard).toBeEnabled();
     await attackCard.click();
     await page.getByRole("button", { name: `Select ${defender.name}`, exact: true }).click({ position: { x: 8, y: 8 } });
@@ -2099,6 +2675,7 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
     for (const viewer of [page, defenderPage]) {
       const journey = viewer.locator(`.public-card-journey-card[data-public-card-journey-event-id="${rootEvent.id}"][data-public-card-journey-card-id="${attack.id}"]`);
       await expect(journey).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+      await assertCardRankSuitMoveProbe(viewer, rootEvent.id, attack.id, `Attack ${viewer === page ? "actor" : "responder"} face`);
       const pac = viewer.locator(".play-table [data-public-activity-chip='true']");
       await expect(pac).toBeVisible();
       expect(await pac.getAttribute("data-public-activity-kind")).not.toBe("turn");
@@ -2108,6 +2685,10 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
     }
     const defenderState = await stateFor(request, room, defender);
     expect(defenderState.currentAction.legalActions).toContain("respond");
+    await Promise.all([
+      installCardRankSuitMoveProbe(page, dodge.id),
+      installCardRankSuitMoveProbe(defenderPage, dodge.id),
+    ]);
     const answered = await postAcceptedAction(request, room, defender, { action: "respond", providerId: "card", cardId: dodge.id });
     const responseEvent = answered.room.timeline.find((event) => event.type === "card" && event.card?.id === dodge.id);
     expect(responseEvent).toBeTruthy();
@@ -2125,6 +2706,7 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
       await expect(responseJourney).toHaveCount(1, { timeout: 20_000 });
       await expect(responseJourney.locator(".played-card")).toBeVisible();
       await expect(responseJourney).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
+      await assertCardRankSuitMoveProbe(viewer, responseEvent.id, dodge.id, `Dodge ${viewer === page ? "actor" : "responder"} face`);
       await assertPublicMiniatureCardFace(viewer, responseEvent, dodge, { inspect: viewer === page });
       await assertNoRendererFailure(viewer, viewer === page ? attackerFailures : defenderFailures);
     }
@@ -2138,6 +2720,103 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
     await Promise.all([page.evaluate(() => window.__ux3AttackRevealProof?.stop?.()).catch(() => {}),
       defenderPage.evaluate(() => window.__ux3AttackRevealProof?.stop?.()).catch(() => {})]);
     await defenderPage.close();
+  }
+});
+
+test("T5 same-turn Judgement H4 never returns over later Equipment and Attack/Dodge", async ({ page, browser, request }) => {
+  test.setTimeout(90_000);
+  const firstAttack = card("Attack", "ux3-t5-stale-judgement-root", "♠", "A");
+  const secondAttack = card("Attack", "ux3-t5-stale-judgement-followup", "♣", "8");
+  const kirinBow = card("KirinBow", "ux3-t5-stale-judgement-equipment", "♦", "K");
+  const dodge = card("Dodge", "ux3-t5-stale-judgement-response", "♥", "7");
+  const judgementCard = card("Dodge", "ux3-t5-stale-judgement-result", "♦", "9");
+  const room = await seedNormalPlayRoom(request, [
+    { name: "T5 TURN OWNER", hero: "zhang-fei", hand: [firstAttack, kirinBow, secondAttack] },
+    { name: "T5 STAUCHNESS", hero: "xiahou-dun", hp: 3, maxHp: 3, hand: [] },
+    { name: "T5 DODGE TARGET", hero: "simayi", hand: [] },
+    { name: "T5 DODGE PLAYER", hero: "zhao-yun", hand: [dodge] },
+  ], [judgementCard]);
+  const judgeOwnerPage = await browser.newPage();
+  try {
+    const actor = await openPlayer(page, room, 0, { viewport: { width: 440, height: 894 } });
+    const stauchnessOwner = await openPlayer(judgeOwnerPage, room, 1, { trace: false, viewport: { width: 440, height: 894 } });
+    await beginPublicH4OwnerSampler(page);
+
+    const firstPlay = await postAcceptedAction(request, room, actor, {
+      action: "play_card", cardId: firstAttack.id, targetId: stauchnessOwner.id,
+    });
+    expect(firstPlay.room.turnSeat).toBe(actor.seat);
+    const responseWindow = await stateFor(request, room, stauchnessOwner);
+    expect(responseWindow.currentAction.legalActions).toContain("decline_response");
+    await postAcceptedAction(request, room, stauchnessOwner, { action: "decline_response" });
+
+    const stauchnessWindow = await stateFor(request, room, stauchnessOwner);
+    expect(stauchnessWindow.currentAction.kind).toBe("trigger");
+    expect(stauchnessWindow.currentAction.triggerOptions.map((option) => option.effectId)).toContain("xiahou_dun_ganglie");
+    const judged = await postAcceptedAction(request, room, stauchnessOwner, {
+      action: "trigger", providerId: "xiahou_dun_ganglie",
+    });
+    const judgement = judged.room.presentationSnapshot.publicJudgementPresentations.find((entry) => entry.purpose === "ganglie");
+    expect(judgement, "the actual Stauchness action produces a canonical Judgement presentation").toBeTruthy();
+    const judgementH4 = page.locator(`[data-public-h4-event-id="${judgement.eventId}"]`);
+    await expect(judgementH4).toBeVisible({ timeout: 15_000 });
+    await expect(judgementH4).toContainText("9♦");
+    await expect(judgementH4).toContainText("Match.");
+    await expect(page.locator(".play-table [data-public-card-announcement='true']:visible")).toHaveCount(1);
+
+    const sourceDecision = await stateFor(request, room, actor);
+    expect(sourceDecision.currentAction.kind).toBe("trigger");
+    await postAcceptedAction(request, room, actor, {
+      action: "trigger", providerId: "xiahou_dun_ganglie", choice: "take_damage",
+    });
+
+    const equipped = await postAcceptedAction(request, room, actor, { action: "play_card", cardId: kirinBow.id });
+    const equipmentEvent = equipped.room.timeline.find((event) => event.type === "card" && event.card?.id === kirinBow.id);
+    expect(equipmentEvent, "the same actor turn commits the later Equipment event").toBeTruthy();
+    expect(equipmentEvent.publicSequence).toBeGreaterThan(judgement.order);
+    const equipmentH4 = page.locator(`[data-public-h4-event-id="${equipmentEvent.id}"]`);
+    await expect(equipmentH4).toBeVisible({ timeout: 15_000 });
+    await expect(equipmentH4).toContainText("Kirin Bow");
+    const equipmentVisibleAt = await page.evaluate(() => Math.round(performance.now()));
+    await expect(page.locator(`[data-public-h4-event-id="${judgement.eventId}"]:visible`)).toHaveCount(0);
+    await expect(page.locator(".play-table [data-public-card-announcement='true']:visible")).toHaveCount(1);
+
+    const playedFollowup = await postAcceptedAction(request, room, actor, {
+      action: "play_card", cardId: secondAttack.id, targetId: room.players[3].id,
+    });
+    const dodgeWindow = await stateFor(request, room, room.players[3]);
+    expect(dodgeWindow.currentAction.legalActions).toContain("respond");
+    const answered = await postAcceptedAction(request, room, room.players[3], {
+      action: "respond", providerId: "card", cardId: dodge.id,
+    });
+    const dodgeEvent = answered.room.timeline.find((event) => event.type === "card" && event.card?.id === dodge.id);
+    expect(dodgeEvent, "the later same-turn Dodge has its own committed public event").toBeTruthy();
+    expect(dodgeEvent.publicSequence).toBeGreaterThan(equipmentEvent.publicSequence);
+    const dodgeH4 = page.locator(`[data-public-h4-event-id="${dodgeEvent.id}"]`);
+    await expect(dodgeH4).toBeVisible({ timeout: 15_000 });
+    await expect(dodgeH4).toContainText("7♥ Dodge");
+    await expect(page.locator(`[data-public-h4-event-id="${judgement.eventId}"]:visible`)).toHaveCount(0);
+    await expect(page.locator(".play-table [data-public-card-announcement='true']:visible")).toHaveCount(1);
+
+    const afterDodge = await stateFor(request, room, actor);
+    expect(afterDodge.currentAction.actorId).toBe(actor.id);
+    expect(afterDodge.currentAction.legalActions).toContain("end_turn");
+    await page.waitForTimeout(7_000);
+    const samples = await page.evaluate(() => {
+      window.__ux3T5PublicH4Sampler?.stop?.();
+      return window.__ux3T5PublicH4Sampler?.read?.() ?? [];
+    });
+    expect(samples.length).toBeGreaterThan(20, "the test samples H4 after the queue and visible-event dwell settle");
+    expect(samples.every((sample) => sample.owners.length <= 1), "at most one public H4 owner is visible at every sampled frame").toBe(true);
+    expect(samples.some((sample) => sample.owners.some((entry) => entry.eventId === dodgeEvent.id && entry.text.includes("7♥ Dodge"))),
+      "the real response event ID and copy reach the existing Browser renderer").toBe(true);
+    expect(samples.filter((sample) => sample.atMs >= equipmentVisibleAt)
+      .every((sample) => sample.owners.every((entry) => entry.eventId !== judgement.eventId)),
+      "the old Judgement event never reappears after later same-turn semantic events").toBe(true);
+    expect(playedFollowup.room.turnSeat).toBe(actor.seat, "the Attack remains inside the original actor turn");
+  } finally {
+    await page.evaluate(() => window.__ux3T5PublicH4Sampler?.stop?.()).catch(() => {});
+    await judgeOwnerPage.close();
   }
 });
 
@@ -2162,6 +2841,10 @@ test("real phone Bumper Harvest parks a compact history thumbnail with readable 
   const journey = page.locator(`.public-card-journey-card[data-public-card-journey-event-id="${event.id}"][data-public-card-journey-card-id="${harvest.id}"]`);
   await expect(journey).toHaveAttribute("data-public-card-journey-phase", "parked", { timeout: 20_000 });
   await expect(journey).toHaveAttribute("data-public-card-compact-response", "true");
+  const harvestChoices = page.locator(".harvest-card-choice");
+  await expect.poll(async () => await harvestChoices.count(), { timeout: 5_000 }).toBeGreaterThan(0);
+  await assertCanonicalCardMarkGeometry(harvestChoices.first().locator(":scope > .played-card"), "real Harvest choice face");
+  await expect(harvestChoices.first().locator(".harvest-card-info")).toHaveAccessibleName(/^Details for /);
   await assertPublicMiniatureCardFace(page, event, harvest, { inspect: true });
 });
 
@@ -2389,11 +3072,12 @@ test("real DrawTwo and Negation keep the public physical Journey and H4 through 
   }
 });
 
-test("real Equipment play renders its exact public claim, physical CardFace, H4, and slot arrival", async ({ page, browser, request }) => {
+test("real Equipment play renders its exact public claim, physical CardFace, H4, slot arrival, and Judgement miniature", async ({ page, browser, request }) => {
   test.setTimeout(75_000);
   const weapon = card("ZhugeCrossbow", "ux3-hotfix-weapon", "♣", "A");
+  const judgement = card("Lightning", "ux3-hotfix-judgement", "♦", "Q");
   const room = await seedNormalPlayRoom(request, [
-    { name: "HOTFIX EQUIPPER", hand: [weapon] },
+    { name: "HOTFIX EQUIPPER", hand: [weapon], judgement: [judgement] },
     { name: "HOTFIX EQUIPMENT TARGET", hand: [] },
     { name: "HOTFIX EQUIPMENT THIRD", hand: [] },
     { name: "HOTFIX EQUIPMENT OBSERVER", hand: [] },
@@ -2409,6 +3093,7 @@ test("real Equipment play renders its exact public claim, physical CardFace, H4,
     expect(equipEvent).toBeTruthy();
     const ownerState = await stateFor(request, room, actor);
     expect(ownerState.players.find((player) => player.id === actor.id).equipmentCards.map((item) => item.id)).toContain(weapon.id);
+    expect(ownerState.players.find((player) => player.id === actor.id).judgementCards.map((item) => item.id)).toContain(judgement.id);
     const equipmentOpeningCopies = await Promise.all([
       assertExactPlayedCardH4Face(page, equipEvent, weapon, actor.name),
       assertExactPlayedCardH4Face(observerPage, equipEvent, weapon, actor.name),
@@ -2433,6 +3118,34 @@ test("real Equipment play renders its exact public claim, physical CardFace, H4,
     }
     const weaponSlot = page.locator(`[data-player-equipment-slot-owner="${actor.id}"][data-slot="weapon"]`);
     await expect(weaponSlot.locator(`[data-equipment-id="${weapon.id}"]`)).toHaveCount(1);
+    const judgementFace = page.locator(`.local-player-dock[data-player-anchor="${actor.id}"] [data-judgement-id="${judgement.id}"] > .played-card`);
+    await expect(judgementFace).toHaveCount(1);
+    await expect(judgementFace).toHaveAttribute("data-card-face-density", "miniature");
+    await expect(judgementFace.locator(":scope > strong")).toHaveCount(0);
+    await expect(judgementFace.locator(":scope > .card-rank-suit")).toContainText(`${judgement.rank}${judgement.suit}`);
+    await assertCardRankSuitCornerAnchor(judgementFace, "real Judgement miniature");
+    await assertCanonicalCardMarkGeometry(judgementFace, "real Judgement miniature");
+    const equipmentFace = weaponSlot.locator(`[data-equipment-id="${weapon.id}"] > .played-card`);
+    await assertCardRankSuitCornerAnchor(equipmentFace, "real Equipment miniature");
+    await assertCanonicalCardMarkGeometry(equipmentFace, "real Equipment miniature");
+
+    const inspectedPlayerOpener = observerPage.locator(`[data-player-anchor="${actor.id}"] .opponent-hero-target`);
+    await inspectedPlayerOpener.click();
+    const inspector = observerPage.locator(`.interaction-stage[data-local-ui-mode="INSPECT"] .hero-focus-inspect[data-inspect-player-id="${actor.id}"]`);
+    await expect(inspector).toBeVisible();
+    const inspectedWeapon = inspector.locator('[aria-label="Equipment"] .opponent-inspection-equipment-card');
+    const inspectedJudgement = inspector.locator('[aria-label="Judgement Zone"] .opponent-inspection-card');
+    await expect(inspectedWeapon).toHaveAttribute("aria-label", "Explain Zhuge Crossbow");
+    await expect(inspectedJudgement).toHaveAttribute("aria-label", "Explain Lightning");
+    for (const [button, label] of [[inspectedWeapon, "Inspector equipment"], [inspectedJudgement, "Inspector judgement"]]) {
+      const miniatureFace = button.locator(":scope > .played-card");
+      await expect(miniatureFace).toHaveAttribute("data-card-face-density", "miniature");
+      await expect(miniatureFace.locator(":scope > strong")).toHaveCount(0);
+      await assertCardRankSuitCornerAnchor(miniatureFace, label);
+      await assertCanonicalCardMarkGeometry(miniatureFace, label);
+    }
+    await inspectedWeapon.click();
+    await expect(inspector.locator("[data-inspector-card-detail='true'] .hero-focus-inspect-card-name")).toHaveText("Zhuge Crossbow");
     expect(ownerState.currentAction.legalActions).toContain("end_turn");
     const ended = await postAcceptedAction(request, room, actor, { action: "end_turn" });
     expect(ended.room.turnSeat).toBe(1);
@@ -3006,6 +3719,7 @@ test("real Green Dragon Blade Effect Frame renders and advances both legal playe
     const frameMaterial = ownerFrame.locator(`.public-card-effect-frame-material [data-public-card-effect-frame-card-id="${followUpAttack.id}"]`);
     await expect(frameMaterial).toHaveCount(1);
     await expect(frameMaterial).toBeVisible();
+    await assertCardRankSuitCornerAnchor(frameMaterial, "real Effect Frame physical material");
     await expect(ownerJourney).toHaveAttribute("data-public-card-journey-phase", "reveal");
     await expectRevealClockStarted(page, ownerJourney, event.id);
     await assertCommittedPhysicalJourney(page, event, followUpAttack, owner.name);

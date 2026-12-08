@@ -663,7 +663,9 @@ function buildDuelExchangeAction(input: PostAcquisitionPublicActionSelectionInpu
     cardFace: candidate.rootEvent.card,
     cardLabel: "DUEL",
     ariaLabel: `${candidate.source.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Duel} targeting ${candidate.target.name}`,
-    suppressAnnouncement: !attackCopy,
+    // The exact cursor H4 is selected by the shared Duel semantic owner. A
+    // zero-response exchange still needs its committed root announcement.
+    suppressAnnouncement: false,
     ...(attackCopy ? {
       publicNotice: faceCopy?.message ?? attackCopy.message,
       publicNoticeCompact: faceCopy?.message ?? attackCopy.compactMessage,
@@ -689,7 +691,7 @@ function buildDuelExchangeAction(input: PostAcquisitionPublicActionSelectionInpu
           cardFace: responseEvent.card,
           ariaLabel: `${responseActor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Negation} during ${candidate.source.name}'s ${PUBLIC_H4_CARD_KIND_REFERENCES.Duel}.`,
         })),
-        ...candidate.responses.map(({ response, responseEvent, responseActor, responseTarget, cardFaces, serpentFrame }) => ({
+        ...candidate.responses.map(({ response, responseEvent, responseActor, decisionActor, responseTarget, cardFaces, serpentFrame }) => ({
           eventId: response.responseEventId,
           ordinal: candidate.negationResponses.length + response.ordinal,
           actorId: response.responseActorId,
@@ -705,8 +707,11 @@ function buildDuelExchangeAction(input: PostAcquisitionPublicActionSelectionInpu
           ...(cardFaces.some((card) => card.kind !== "Attack") && responseEvent.playedAs?.toLowerCase() === "attack"
             ? { semanticLabel: "AS ATTACK" }
             : {}),
+          targetName: responseTarget.name,
           ariaLabel: serpentFrame?.accessibleLabel
-            ?? `${responseActor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} targeting ${responseTarget.name}`,
+            ?? (response.responseActorId !== decisionActor.id
+              ? `${responseActor.name} provided ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} for ${decisionActor.name} in the Duel against ${responseTarget.name}`
+              : `${responseActor.name} played ${PUBLIC_H4_CARD_KIND_REFERENCES.Attack} in the Duel against ${responseTarget.name}`),
         })),
       ],
     } : {}),

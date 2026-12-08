@@ -4,7 +4,7 @@ import React from "react";
 import TestRenderer, { act } from "react-test-renderer";
 import { publicStationaryCardPlacement } from "../app/public-upper-anchor.ts";
 import { layoutPublicResultCards } from "../app/public-result-layout.ts";
-import { publicStageRectToTableLocal } from "../game/public-stage-layout.ts";
+import { publicStageRectFromTableLocal, publicStageRectToTableLocal } from "../game/public-stage-layout.ts";
 import { CONCEALED_CARD_BACK_METRICS, concealedCardBackStyleVariables } from "../app/concealed-card-back.tsx";
 import {
   projectPublicDrawJourney,
@@ -47,8 +47,26 @@ function resultGroupRect(layout) {
   };
 }
 
+function resultGroupGap(layout) {
+  return layout.columns < 2 ? 0 : layout.placements[1].centerX - layout.placements[0].centerX - layout.cardWidth;
+}
+
 function testResultLayout(amount, center = { centerX: 200, centerY: 350 }, bounds = { width: 400, height: 700 }) {
   return layoutPublicResultCards(amount, bounds, center, { maxCardWidth: 90, minCardWidth: 42 });
+}
+
+function destinationRectFor(groupRect, targetRect) {
+  const width = groupRect.right - groupRect.left;
+  const height = groupRect.bottom - groupRect.top;
+  const targetWidth = targetRect.right - targetRect.left;
+  const targetHeight = targetRect.bottom - targetRect.top;
+  const scale = Math.min(1, targetWidth / width, targetHeight / height);
+  const scaledWidth = width * scale;
+  const scaledHeight = height * scale;
+  const centerX = (targetRect.left + targetRect.right) / 2;
+  const centerY = (targetRect.top + targetRect.bottom) / 2;
+  return { left: centerX - scaledWidth / 2, top: centerY - scaledHeight / 2,
+    width: scaledWidth, height: scaledHeight, scale };
 }
 
 function outcomeChange(actorId, amount = 2, overrides = {}) {
@@ -562,7 +580,7 @@ async function withMountedView(candidate, options, run) {
   }
 }
 
-test("mounted view renders anonymous backs, converts scaled geometry and removes after reveal/move", async () => {
+test("mounted view uses the shared rect transition for a straight, proportional Draw move", async () => {
   const candidate = projection(drawFixture({ amount: 2 }));
   const cleared = [];
   await withMountedView(candidate, {}, async ({ PublicDrawJourneyView, dom, frames, timers, frame, timer }) => {
@@ -582,35 +600,47 @@ test("mounted view renders anonymous backs, converts scaled geometry and removes
     await frame();
     let journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
     assert.equal(journey.props["data-public-draw-journey-phase"], "reveal");
+    assert.ok(journey.props.className.split(" ").includes("public-card-rect-motion"));
     const expectedLayout = testResultLayout(candidate.amount);
     const expectedRect = resultGroupRect(expectedLayout);
+    const revealWidth = expectedRect.right - expectedRect.left;
+    const revealHeight = expectedRect.bottom - expectedRect.top;
     assert.equal(journey.props.style.left, expectedRect.left);
     assert.equal(journey.props.style.top, expectedRect.top);
-    assert.equal(journey.props.style.width, expectedRect.right - expectedRect.left);
-    assert.equal(journey.props.style.height, expectedRect.bottom - expectedRect.top);
-    assert.equal(journey.props.style["--concealed-card-back-width"], "90px");
-    assert.equal(journey.props.style["--concealed-card-back-height"], "130px");
-    assert.equal(journey.props.style["--concealed-card-back-gap"], "6px");
+    assert.equal(journey.props.style.width, revealWidth);
+    assert.equal(journey.props.style.height, revealHeight);
+    assert.equal(journey.props.style["--concealed-card-back-width"], "48.387097%");
+    assert.equal(journey.props.style["--concealed-card-back-height"], "100%");
+    assert.equal(journey.props.style["--concealed-card-back-gap"], "3.225806%");
+    assert.equal(journey.props.style["--public-card-journey-move-duration"], "0ms");
+    assert.equal("transform" in journey.props.style, false);
+    assert.equal("transition" in journey.props.style, false);
     assert.ok(!("data-public-card-journey-phase" in journey.props));
     assert.ok(timers.size > 0);
     await timer(800);
     journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
     assert.equal(journey.props["data-public-draw-journey-phase"], "move");
-    const stationCenterX = (expectedRect.left + expectedRect.right) / 2;
-    const stationCenterY = (expectedRect.top + expectedRect.bottom) / 2;
-    const targetRect = { left: 130, top: 30, right: 270, bottom: 100 };
-    const targetScale = Math.min(1, (targetRect.right - targetRect.left) / (expectedRect.right - expectedRect.left),
-      (targetRect.bottom - targetRect.top) / (expectedRect.bottom - expectedRect.top));
-    assert.match(journey.props.style.transform, new RegExp(`scale\\(${targetScale}\\)`));
-    const dx = (targetRect.left + targetRect.right) / 2 - stationCenterX;
-    const dy = (targetRect.top + targetRect.bottom) / 2 - stationCenterY;
-    const alignment = Math.abs(dx) >= Math.abs(dy) ? `translate3d(0px, ${dy}px, 0)` : `translate3d(${dx}px, 0px, 0)`;
-    assert.ok(journey.props.style.transform.includes(alignment), "the route keeps the existing shorter-axis-first alignment");
-    assert.equal(journey.props.style.transition, "transform 190ms ease-in-out");
-    await timer(190);
-    journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
-    assert.ok(journey.props.style.transform.includes(`translate3d(${dx}px, ${dy}px, 0) scale(${targetScale})`));
-    assert.equal(journey.props.style.transition, "transform 190ms ease-in-out");
+    const target = publicStageRectToTableLocal({
+      left: dom.seat.getBoundingClientRect().left, top: dom.seat.getBoundingClientRect().top,
+      right: dom.seat.getBoundingClientRect().right, bottom: dom.seat.getBoundingClientRect().bottom,
+    }, dom.coordinates);
+    const destination = destinationRectFor(expectedRect, target);
+    assert.ok(destination.scale > 0 && destination.scale < 1, "the result group shrinks uniformly into the measured seat");
+    assert.deepEqual({ left: journey.props.style.left, top: journey.props.style.top,
+      width: journey.props.style.width, height: journey.props.style.height }, {
+      left: destination.left, top: destination.top, width: destination.width, height: destination.height,
+    });
+    assert.equal(journey.props.style["--concealed-card-back-width"], "48.387097%");
+    assert.equal(journey.props.style["--concealed-card-back-height"], "100%");
+    assert.equal(journey.props.style["--concealed-card-back-gap"], "3.225806%");
+    assert.equal(journey.props.style["--public-card-journey-move-duration"], "380ms");
+    assert.equal("transform" in journey.props.style, false);
+    assert.equal("transition" in journey.props.style, false);
+    const endpoint = publicStageRectFromTableLocal({
+      left: destination.left, top: destination.top,
+      right: destination.left + destination.width, bottom: destination.top + destination.height,
+    }, dom.coordinates);
+    dom.setRootRect(endpoint);
     await timer(380);
     assert.equal(rootNode.root.findAllByProps({ "data-public-draw-journey-event-id": candidate.eventId }).length, 0);
     assert.equal(cleared.length, 1);
@@ -647,7 +677,7 @@ test("mounted view renders anonymous backs, converts scaled geometry and removes
   }
 });
 
-test("mounted side-seat route aligns vertically before entering the measured seat", async () => {
+test("mounted side-seat route moves directly to its measured endpoint", async () => {
   const candidate = projection(drawFixture({ amount: 2, eventId: "side-seat-draw" }));
   const cleared = [];
   await withMountedView(candidate, { seatRect: { left: 24, top: 250, right: 112, bottom: 360 } }, async ({
@@ -672,26 +702,51 @@ test("mounted side-seat route aligns vertically before entering the measured sea
     const startY = (station.top + station.bottom) / 2;
     const targetX = (target.left + target.right) / 2;
     const targetY = (target.top + target.bottom) / 2;
-    const dy = targetY - startY;
     const group = testResultLayout(candidate.amount);
     const groupRect = resultGroupRect(group);
-    const targetScale = Math.min(1, (target.right - target.left) / (groupRect.right - groupRect.left),
-      (target.bottom - target.top) / (groupRect.bottom - groupRect.top));
     assert.ok(Math.abs(targetX - startX) > Math.abs(targetY - startY), "the fixture represents a side seat");
-    assert.ok(journey.props.style.transform.includes(`translate3d(0px, ${dy}px, 0) scale(${targetScale})`),
-      "the route aligns vertically while shrinking the result-sized group");
-    await timer(190);
-    journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
-    const [, dxText, dyText] = journey.props.style.transform.match(/translate3d\(([-\d.]+)px, ([-\d.]+)px, 0\)/) ?? [];
-    assert.ok(Math.abs(startX + Number(dxText) - targetX) < 0.01);
-    assert.ok(Math.abs(startY + Number(dyText) - targetY) < 0.01);
+    const destination = destinationRectFor(groupRect, target);
+    assert.ok(destination.left !== groupRect.left && destination.top !== groupRect.top,
+      "both table-local axes reach the same measured seat center in one transition");
+    assert.deepEqual({ left: journey.props.style.left, top: journey.props.style.top,
+      width: journey.props.style.width, height: journey.props.style.height }, {
+      left: destination.left, top: destination.top, width: destination.width, height: destination.height,
+    });
+    assert.equal(journey.props.style["--public-card-journey-move-duration"], "380ms");
+    assert.equal("transform" in journey.props.style, false);
+    assert.ok(Math.abs(destination.left + destination.width / 2 - targetX) < 0.01);
+    assert.ok(Math.abs(destination.top + destination.height / 2 - targetY) < 0.01);
+    dom.setRootRect(publicStageRectFromTableLocal({ left: destination.left, top: destination.top,
+      right: destination.left + destination.width, bottom: destination.top + destination.height }, dom.coordinates));
     await timer(380);
     assert.equal(cleared.length, 1);
     await act(async () => { rootNode.unmount(); });
   });
 });
 
-test("mounted production lane keeps exact local footprints and recipient-seat endpoints across table scales", async () => {
+test("mounted Draw retires when its final painted rectangle misses the measured recipient", async () => {
+  const candidate = projection(drawFixture({ amount: 2, eventId: "wrong-draw-endpoint" }));
+  const interrupted = [];
+  await withMountedView(candidate, {}, async ({ PublicDrawJourneyView, dom, frame, timer }) => {
+    let rootNode;
+    await act(async () => {
+      rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, {
+        candidate, onCancel: (value) => interrupted.push(value), coordinateSpace: dom.coordinates,
+        stationaryRectForTest: ({ candidate: active }) => dom.stationaryRect(active),
+      }), { createNodeMock: () => dom.rootElement });
+    });
+    await frame(); await frame();
+    await timer(800);
+    dom.setRootRect({ left: 50, top: 50, right: 80, bottom: 90, width: 30, height: 40 });
+    await timer(380);
+    assert.equal(rootNode.root.findAll((node) => node.props["data-public-draw-back"] === "true").length, 0);
+    assert.equal(interrupted.length, 1, "an invalid painted endpoint consumes the one-shot candidate");
+    await act(async () => { rootNode.unmount(); });
+    assert.equal(interrupted.length, 1);
+  });
+});
+
+test("mounted production lane preserves one rect and proportional backs across table scales", async () => {
   for (const [scaleX, scaleY] of [[1, 1], [0.5, 0.5], [2, 2], [0.65, 1.35]]) {
     for (const amount of [1, 2, 3]) {
       const candidate = projection(drawFixture({ amount, eventId: `draw-${scaleX}-${scaleY}-${amount}` }));
@@ -721,8 +776,12 @@ test("mounted production lane keeps exact local footprints and recipient-seat en
         let journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
         assert.equal(journey.props.style.width, width);
         assert.equal(journey.props.style.height, height);
-        assert.equal(journey.props.style["--concealed-card-back-width"], `${provisionalLayout.cardWidth}px`);
-        assert.equal(journey.props.style["--concealed-card-back-height"], `${provisionalLayout.cardHeight}px`);
+        assert.equal(journey.props.style["--concealed-card-back-width"],
+          `${Number((provisionalLayout.cardWidth / width * 100).toFixed(6))}%`);
+        assert.equal(journey.props.style["--concealed-card-back-height"],
+          `${Number((provisionalLayout.cardHeight / height * 100).toFixed(6))}%`);
+        assert.equal(journey.props.style["--concealed-card-back-gap"],
+          `${Number((resultGroupGap(provisionalLayout) / width * 100).toFixed(6))}%`);
         assert.ok(Math.abs(journey.props.style.left - placement.tableLocalRect.left) < 0.01);
         assert.ok(Math.abs(journey.props.style.top - placement.tableLocalRect.top) < 0.01);
         assert.ok(Math.abs(placement.tableLocalRect.right - placement.tableLocalRect.left - width) < 0.01);
@@ -747,32 +806,26 @@ test("mounted production lane keeps exact local footprints and recipient-seat en
           right: dom.portrait.getBoundingClientRect().right,
           bottom: dom.portrait.getBoundingClientRect().bottom,
         }, dom.coordinates);
-        const [, alignXText, alignYText] = journey.props.style.transform.match(/translate3d\(([-\d.]+)px, ([-\d.]+)px, 0\)/) ?? [];
         assert.ok(target && portraitTarget);
         assert.ok(Math.abs((target.top + target.bottom - portraitTarget.top - portraitTarget.bottom) / 2) > 12,
           "the mounted fixture distinguishes the recipient seat center from its portrait center");
-        const localCenter = {
-          x: (placement.tableLocalRect.left + placement.tableLocalRect.right) / 2,
-          y: (placement.tableLocalRect.top + placement.tableLocalRect.bottom) / 2,
-        };
-        const targetDx = (target.left + target.right) / 2 - localCenter.x;
-        const targetDy = (target.top + target.bottom) / 2 - localCenter.y;
-        const targetScale = Math.min(1, (target.right - target.left) / width, (target.bottom - target.top) / height);
-        if (Math.abs(targetDx) >= Math.abs(targetDy)) {
-          assert.ok(Math.abs(Number(alignXText)) < 0.01, "a side-seat route aligns vertically first");
-          assert.ok(Math.abs(Number(alignYText) - targetDy) < 0.01);
-        } else {
-          assert.ok(Math.abs(Number(alignXText) - targetDx) < 0.01, "a top/bottom-seat route aligns horizontally first");
-          assert.ok(Math.abs(Number(alignYText)) < 0.01);
-        }
-        assert.ok(Math.abs(Number(journey.props.style.transform.match(/scale\(([-\d.]+)\)/)?.[1]) - targetScale) < 0.001,
-          "the first route leg shrinks the public-result group toward the measured recipient seat scale");
-        assert.equal(journey.props.style.transition, "transform 190ms ease-in-out");
-        await timer(190);
-        journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
-        const [, dxText, dyText] = journey.props.style.transform.match(/translate3d\(([-\d.]+)px, ([-\d.]+)px, 0\)/) ?? [];
-        assert.ok(Math.abs(localCenter.x + Number(dxText) - (target.left + target.right) / 2) < 0.01);
-        assert.ok(Math.abs(localCenter.y + Number(dyText) - (target.top + target.bottom) / 2) < 0.01);
+        const destination = destinationRectFor(placement.tableLocalRect, target);
+        assert.deepEqual({ left: journey.props.style.left, top: journey.props.style.top,
+          width: journey.props.style.width, height: journey.props.style.height }, {
+          left: destination.left, top: destination.top, width: destination.width, height: destination.height,
+        });
+        assert.equal(journey.props.style["--public-card-journey-move-duration"], "380ms");
+        assert.equal(journey.props.style["--concealed-card-back-width"],
+          `${Number((provisionalLayout.cardWidth / width * 100).toFixed(6))}%`);
+        assert.equal(journey.props.style["--concealed-card-back-height"],
+          `${Number((provisionalLayout.cardHeight / height * 100).toFixed(6))}%`);
+        assert.equal("transform" in journey.props.style, false);
+        assert.equal("transition" in journey.props.style, false);
+        assert.ok(Math.abs(destination.left + destination.width / 2 - (target.left + target.right) / 2) < 0.01);
+        assert.ok(Math.abs(destination.top + destination.height / 2 - (target.top + target.bottom) / 2) < 0.01);
+        dom.setRootRect(publicStageRectFromTableLocal({ left: destination.left, top: destination.top,
+          right: destination.left + destination.width, bottom: destination.top + destination.height }, dom.coordinates));
+        await timer(380);
         await act(async () => { rootNode.unmount(); });
         assert.equal(cleared.length, 1);
         assert.equal(frames.size, 0);
@@ -855,11 +908,11 @@ test("mounted view cancels for missing anchor, reduced motion, and an arriving f
   });
 });
 
-test("mounted view checks the painted move rect, permits recipient-seat arrival, and keeps H4/PAC foreground", async () => {
+test("mounted view allows passive transit overlap while H4/PAC remain foreground", async () => {
   const candidate = projection(drawFixture({ kind: "draw-two", eventId: "moving-collision-draw" }));
   const movingBlocker = { left: 240, top: 345, right: 300, bottom: 405, width: 60, height: 60 };
   const interrupted = [];
-  await withMountedView(candidate, { blockers: [movingBlocker] }, async ({
+  await withMountedView(candidate, { blockers: [movingBlocker], otherSeats: [movingBlocker] }, async ({
     PublicDrawJourneyView, dom, frame, timer, frames, timers,
   }) => {
     let rootNode;
@@ -871,37 +924,20 @@ test("mounted view checks the painted move rect, permits recipient-seat arrival,
     });
     await frame(); await frame();
     await timer(800);
-    dom.setRootRect({ left: 250, top: 350, right: 294, bottom: 416, width: 44, height: 66 });
+    dom.setRootRect(movingBlocker);
     await frame();
-    assert.equal(rootNode.root.findAll((node) => node.props["data-public-draw-back"] === "true").length, 0,
-      "the actual painted group intersecting a protected control cancels the move");
+    const journey = rootNode.root.findByProps({ "data-public-draw-journey-event-id": candidate.eventId });
+    assert.equal(journey.props["data-public-draw-journey-phase"], "move");
+    assert.equal(rootNode.root.findAll((node) => node.props["data-public-draw-back"] === "true").length, candidate.amount,
+      "passive control and non-recipient seat overlap does not veto the straight cosmetic path");
+    assert.equal(journey.props.style.zIndex, 12);
+    assert.equal(dom.h4.style.zIndex, "40");
+    assert.equal(dom.activityChip, null);
+    assert.equal(interrupted.length, 0);
+    assert.ok(frames.size > 0);
+    assert.ok(timers.size > 0);
+    await act(async () => { rootNode.unmount(); });
     assert.equal(interrupted.length, 1);
-    assert.equal(frames.size, 0);
-    assert.equal(timers.size, 0);
-    await act(async () => { rootNode.unmount(); });
-  });
-
-  const otherSeatOverlap = [];
-  await withMountedView(candidate, {
-    otherSeats: [{ left: 240, top: 345, right: 300, bottom: 405, width: 60, height: 60 }],
-  }, async ({ PublicDrawJourneyView, dom, frame, timer, frames, timers }) => {
-    let rootNode;
-    await act(async () => {
-      rootNode = TestRenderer.create(React.createElement(PublicDrawJourneyView, {
-        candidate, onCancel: (value) => otherSeatOverlap.push(value), coordinateSpace: dom.coordinates,
-        stationaryRectForTest: ({ candidate: active }) => dom.stationaryRect(active),
-      }), { createNodeMock: () => dom.rootElement });
-    });
-    await frame(); await frame();
-    await timer(800);
-    dom.setRootRect({ left: 250, top: 350, right: 294, bottom: 416, width: 44, height: 66 });
-    await frame();
-    assert.equal(rootNode.root.findAll((node) => node.props["data-public-draw-back"] === "true").length, 0,
-      "moving backs remain blocked by a non-recipient opponent seat");
-    assert.equal(otherSeatOverlap.length, 1);
-    assert.equal(frames.size, 0);
-    assert.equal(timers.size, 0);
-    await act(async () => { rootNode.unmount(); });
   });
 
   const stationaryOverlap = [];
