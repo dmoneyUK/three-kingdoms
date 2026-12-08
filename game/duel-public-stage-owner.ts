@@ -1,5 +1,5 @@
 import { publicH4CardFaceReference, publicH4CardKindReference, publicH4Copy } from "./public-h4-copy";
-import type { PublicInteractionNarration } from "./public-activity";
+import type { PublicInteractionNarration, PublicNegationNarration } from "./public-activity";
 import type { Card } from "./model";
 
 type SnapshotIdentity = {
@@ -229,6 +229,42 @@ export function duelNegationRootCursorNarration(input: {
     headlineSegments: copy.segments,
     compactHeadline: copy.message,
     accessibleLabel: copy.message,
+  };
+}
+
+/**
+ * Routes the exact committed Duel root copy through the existing open-negation
+ * H4 owner. Generic negation narration remains the fallback unless every
+ * cursor, stage and identity binding still names this exact root.
+ */
+export function duelNegationRootH4Narration(input: {
+  stageOwner: DuelPublicStageOwner["stageOwner"];
+  identity: SnapshotIdentity;
+  interaction: SnapshotInteraction;
+  rootEventId: string | null;
+  rootNarration: PublicInteractionNarration | null;
+  negationNarration: PublicNegationNarration | null;
+}): PublicNegationNarration | null {
+  const fallback = input.negationNarration;
+  const { identity, interaction, rootNarration, rootEventId } = input;
+  if (!fallback) return null;
+  if (input.stageOwner !== "NEGATION" || !identity || !interaction || !rootNarration || !isId(rootEventId)
+    || fallback.phase !== "WINDOW_OPEN" || fallback.rootEffectState !== "ACTIVE"
+    || fallback.eventId !== rootEventId || fallback.latestCommittedEventId !== rootEventId
+    || fallback.checkpointId !== identity.checkpointId
+    || interaction.semantics !== "PROVEN" || interaction.stage !== "NEGATION"
+    || interaction.interactionId !== identity.interactionId || interaction.checkpointId !== identity.checkpointId
+    || interaction.presentationRevision !== identity.presentationRevision
+    || rootNarration.eventId !== rootEventId || rootNarration.rootEventId !== rootEventId
+    || rootNarration.interactionId !== identity.interactionId || rootNarration.rootFrameId !== interaction.rootFrameId
+    || rootNarration.publicSequence !== undefined && fallback.publicSequence !== undefined
+      && rootNarration.publicSequence !== fallback.publicSequence) return fallback;
+  return {
+    ...fallback,
+    headline: rootNarration.headline,
+    headlineSegments: rootNarration.headlineSegments,
+    compactHeadline: rootNarration.compactHeadline,
+    accessibleLabel: rootNarration.accessibleLabel,
   };
 }
 

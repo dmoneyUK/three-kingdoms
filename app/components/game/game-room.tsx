@@ -96,7 +96,7 @@ import { PublicStageLayoutProvider } from "../../public-stage-layout-context";
 import { getAttackDodgeUxTraceServerSnapshot, isAttackDodgeUxTraceActive, recordAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "../../attack-dodge-ux-trace";
 import { publicHeroCostAnnouncementLifecycle } from "../../../game/public-hero-cost-lifecycle";
 import { canClearPublicJourneyOwnership, selectPublicCardActionForCursor } from "../../../game/public-announcement";
-import { duelExchangeAttackNarration, duelNegationRootCursorNarration, duelPublicCursorNarration, selectDuelPublicStageOwner } from "../../../game/duel-public-stage-owner";
+import { duelExchangeAttackNarration, duelNegationRootCursorNarration, duelNegationRootH4Narration, duelPublicCursorNarration, selectDuelPublicStageOwner } from "../../../game/duel-public-stage-owner";
 import { isCommittedPublicEquipmentPlay, publicEquipmentArrivalCompletionMatches, publicEquipmentCardDisplayAction, routePublicEquipmentTransition } from "../../public-equipment-transition";
 import { isM3JudgementTransitionEvent, publicJudgementTransitionMatches, publicJudgementTransitionSourceEventId, publicJudgementTransitionUsesCompletedPriorReveal, routePublicJudgementReveal, routePublicJudgementTransition, type PublicCardRevealCompletion } from "../../public-judgement-transition";
 import { completePublicCardRevealAndRetireReplacement } from "../../presentation/lifecycle/complete-judgement-replacement";
@@ -4250,6 +4250,14 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     isNegationPresentation: selectedActionIsNegationPresentation,
     faceReferencesByEventId: publicStageCardFaceReferencesByEventId,
   });
+  const duelAwarePublicNegationNarration = duelNegationRootH4Narration({
+    stageOwner: duelPublicStageOwner.stageOwner,
+    identity: room.presentationSnapshot?.identity ?? null,
+    interaction: room.presentationSnapshot?.interaction ?? null,
+    rootEventId: duelNegationProofCandidate?.rootEvent.id ?? null,
+    rootNarration: duelCursorPublicNarration,
+    negationNarration: genericPublicFactNarration,
+  });
   const activeEventSupersedesDiscard = publicStageDiscardIsSuperseded({
     cursorEventId: activeEvent?.id,
     cursorPublicSequence: activeEvent ? (activeEvent as GameEvent & { publicSequence?: number }).publicSequence : undefined,
@@ -4434,7 +4442,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       narration: publicInteractionNarration,
       effectFrameOwnsInteractionRoot: publicEffectFrameOwnsRoot,
     }),
-    ...(genericPublicFactNarration ? { publicNegationNarration: genericPublicFactNarration, suppressAnnouncement: false } : {}),
+    ...(duelAwarePublicNegationNarration ? { publicNegationNarration: duelAwarePublicNegationNarration, suppressAnnouncement: false } : {}),
     ...(attackConversionFrameCandidate ? {
       cardLabel: attackConversionFrameCandidate.spec.title,
       ariaLabel: attackConversionFrameCandidate.accessibleLabel,

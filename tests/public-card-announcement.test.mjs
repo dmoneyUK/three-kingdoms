@@ -19,7 +19,7 @@ import {
   selectPublicAnnouncementCandidate,
   transitionPublicAnnouncementCopyLifecycle,
 } from "../game/public-announcement.ts";
-import { duelExchangeAttackNarration, duelNegationRootCursorNarration, duelPublicCursorNarration, selectDuelPublicStageOwner } from "../game/duel-public-stage-owner.ts";
+import { duelExchangeAttackNarration, duelNegationRootCursorNarration, duelNegationRootH4Narration, duelPublicCursorNarration, selectDuelPublicStageOwner } from "../game/duel-public-stage-owner.ts";
 import {
   compactLustDuelAttackMessage,
   compactLustDuelOrderMessage,
@@ -841,6 +841,35 @@ test("opening Duel H4 keeps its proven target while the Negation window is open"
   assert.deepEqual(narration?.headlineSegments.filter((segment) => segment.kind === "player").map((segment) => segment.playerId), ["owner", "target"]);
   assert.equal(duelNegationRootCursorNarration({ ...input, cursorEventId: "another-event" }), null);
   assert.equal(duelNegationRootCursorNarration({ ...input, interaction: { ...interaction, sourceId: "other" } }), null);
+
+  const genericNegationNarration = {
+    rootLabel: "[A♣ Duel]", eventId: root.eventId, publicSequence: fact.order,
+    latestCommittedEventId: root.eventId, checkpointId: identity.checkpointId,
+    phase: "WINDOW_OPEN", rootEffectState: "ACTIVE",
+    headline: "PAC DUEL OWNER played [A♣ Duel].", compactHeadline: "PAC DUEL OWNER played [A♣ Duel].",
+    supportingMessage: "Negation can cancel this Duel.", compactSupportingMessage: "Negation can cancel this Duel.",
+    accessibleLabel: "PAC DUEL OWNER played [A♣ Duel].",
+  };
+  const routedNegationNarration = duelNegationRootH4Narration({
+    stageOwner: "NEGATION", identity, interaction, rootEventId: root.eventId,
+    rootNarration: narration, negationNarration: genericNegationNarration,
+  });
+  assert.equal(routedNegationNarration?.headline, narration.headline,
+    "the verified root copy replaces only the generic NEGATION headline in the same H4 owner");
+  assert.equal(routedNegationNarration?.supportingMessage, genericNegationNarration.supportingMessage,
+    "the existing open-window support remains attached to the same H4");
+  assert.equal(resolvePublicCardAnnouncementRenderCopy({
+    eventId: root.eventId, message: genericNegationNarration.headline,
+    negationNarration: routedNegationNarration,
+  }).message, narration.headline, "the production NEGATION renderer selects the proof-bound root copy");
+  assert.equal(duelNegationRootH4Narration({
+    stageOwner: "DUEL_EXCHANGE", identity, interaction, rootEventId: root.eventId,
+    rootNarration: narration, negationNarration: genericNegationNarration,
+  }), genericNegationNarration, "a later stage cannot reuse the opening root override");
+  assert.equal(duelNegationRootH4Narration({
+    stageOwner: "NEGATION", identity, interaction, rootEventId: root.eventId,
+    rootNarration: { ...narration, rootFrameId: "stale-frame" }, negationNarration: genericNegationNarration,
+  }), genericNegationNarration, "a mismatched frame preserves the safe generic fallback");
 });
 
 test("public announcement arbitration uses unique committed checkpoints and retires older Hero copy", () => {

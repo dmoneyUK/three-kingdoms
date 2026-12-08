@@ -588,10 +588,10 @@ async function seedNormalPlayRoom(request, playerHands, deck = []) {
   return seeded.json();
 }
 
-async function openPlayer(page, room, index, { trace = true } = {}) {
+async function openPlayer(page, room, index, { trace = true, viewport = { width: 440, height: 894 } } = {}) {
   const player = room.players[index];
-  await page.setViewportSize({ width: 440, height: 894 });
-  await page.addInitScript(({ code, token, name, trace }) => {
+  await page.setViewportSize(viewport);
+  await page.addInitScript(({ code, token, name, trace, viewport }) => {
     localStorage.setItem("three-realms-session", JSON.stringify({ code, token, name }));
     if (!trace) {
       sessionStorage.removeItem("wtk.game-ux-trace.active.v2");
@@ -603,10 +603,10 @@ async function openPlayer(page, room, index, { trace = true } = {}) {
       schema: "wtk-game-ux-trace", version: 2, startedAt: new Date().toISOString(),
       traceId: "ux3-hotfix-public-journey", environment: {
         buildSha: "browser-smoke", userAgent: navigator.userAgent,
-        viewport: { width: 440, height: 894, devicePixelRatio: 1 }, visualViewport: null, reducedMotion: false,
+        viewport: { ...viewport, devicePixelRatio: 1 }, visualViewport: null, reducedMotion: false,
       }, activeSession: null, droppedEntryCount: 0, entries: [], lifecycleEntries: [],
     }));
-  }, { code: room.code, token: player.token, name: player.name, trace });
+  }, { code: room.code, token: player.token, name: player.name, trace, viewport });
   await page.goto(`${API}/`);
   await expect(page.locator(".game-shell")).toBeVisible();
   await expect(page.locator(".game-shell")).toHaveAttribute("data-current-action-actor-id", room.players[0].id);
@@ -2463,15 +2463,12 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
     { name: "HOTFIX FOURTH", hand: [] },
   ]);
   const defenderPage = await browser.newPage();
-  await Promise.all([
-    page.setViewportSize({ width: 521, height: 894 }),
-    defenderPage.setViewportSize({ width: 521, height: 894 }),
-  ]);
   const attackerFailures = watchRendererFailures(page);
   const defenderFailures = watchRendererFailures(defenderPage);
   try {
-    const attacker = await openPlayer(page, room, 0);
-    const defender = await openPlayer(defenderPage, room, 1, { trace: false });
+    const moveViewport = { width: 521, height: 894 };
+    const attacker = await openPlayer(page, room, 0, { viewport: moveViewport });
+    const defender = await openPlayer(defenderPage, room, 1, { trace: false, viewport: moveViewport });
     await Promise.all([installAttackRevealProofProbe(page), installAttackRevealProofProbe(defenderPage)]);
     const attackerDock = page.locator(`.local-player-dock[data-player-anchor="${attacker.id}"]`);
     const defenderDock = defenderPage.locator(`.local-player-dock[data-player-anchor="${defender.id}"]`);
