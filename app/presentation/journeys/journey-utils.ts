@@ -29,6 +29,21 @@ export const DUEL_REVEAL_HOLD_MS = 4000;
 
 export const MOVE_DURATION_MS = 380;
 
+export const PUBLIC_CARD_RECT_MOTION_CLASS = "public-card-rect-motion";
+
+export type PublicCardRectMotionStyle = CardRect & { "--public-card-journey-move-duration": string };
+
+/** One CSS rendering contract for table-local public card journey rectangles. */
+export function publicCardRectMotionStyle(rect: CardRect, durationMs = MOVE_DURATION_MS): PublicCardRectMotionStyle {
+  return {
+    left: rect.left,
+    top: rect.top,
+    width: rect.width,
+    height: rect.height,
+    "--public-card-journey-move-duration": `${Math.max(0, Math.round(durationMs))}ms`,
+  };
+}
+
 
 export function rectsOverlap(a: CardRect, b: CardRect | DOMRect, gap = 0) {
   return a.left < b.left + b.width + gap && a.left + a.width > b.left - gap

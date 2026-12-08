@@ -1273,87 +1273,6 @@
   .opponent-hero-overlay .player-hearts { margin-top: 2px; font-size: 12px; }
 }
 
-/* Match the reference card-corner shield: rank and suit share one pointed mark. */
-.game-card .corner,
-.played-card > i {
-  z-index: 2;
-  display: grid;
-  grid-template-rows: auto auto;
-  justify-items: center;
-  width: 34px;
-  min-height: 48px;
-  padding: 3px 4px 10px;
-  border: 2px solid currentColor;
-  border-radius: 0 0 11px 0;
-  clip-path: polygon(0 0, 100% 0, 100% 78%, 50% 100%, 0 78%);
-  background: #080a0dcc;
-  box-shadow: none;
-  line-height: .95;
-}
-
-.game-card .corner {
-  left: -1px;
-  top: -1px;
-  width: 27px;
-  min-height: 38px;
-  padding: 2px 3px 8px;
-  border-width: 2px;
-  border-radius: 0 0 9px 0;
-  font-size: 12px;
-  line-height: .95;
-}
-
-.game-card .corner i {
-  margin-top: 0;
-  font-size: 14px;
-  line-height: 1;
-}
-
-.played-card > i {
-  left: -1px;
-  top: -1px;
-  width: 34px;
-  min-height: 46px;
-  padding: 3px 4px 9px;
-  border-width: 2px;
-  border-radius: 0 0 9px 0;
-  font-size: 18px;
-  line-height: .95;
-}
-
-.played-card > i small {
-  margin-top: 1px;
-  font-size: 15px;
-  line-height: 1;
-}
-
-@media (max-width: 650px) {
-  .played-card > i {
-    font-size: 16px;
-  }
-
-  .played-card > i small {
-    font-size: 13px;
-  }
-}
-
-.game-card.red-suit .corner,
-.played-card.red-suit > i {
-  color: #ff5a6d;
-  border-color: transparent;
-  background: #210910e6;
-  background-clip: border-box;
-  box-shadow: none;
-}
-
-.game-card.black-suit .corner,
-.played-card.black-suit > i {
-  color: #16181c;
-  border-color: #f7f9ff;
-  background: #eef1f4ed;
-  text-shadow: none;
-}
-
 /* Keep the full-area layer as backdrop; anchor its content above the lower controls. */
 .game-shell .private-draw-stage {
   display: block;
@@ -1421,22 +1340,6 @@
   margin-left: 0;
 }
 
-.private-draw-row .played-card > i {
-  left: -1px;
-  top: -1px;
-  width: 27px;
-  min-height: 38px;
-  padding: 2px 3px 8px;
-  border-width: 2px;
-  border-radius: 0 0 9px 0;
-  font-size: 13px;
-}
-
-.private-draw-row .played-card > i small {
-  font-size: 11px;
-  line-height: 1;
-}
-
 .private-draw-row .played-card .card-name-mark {
   max-width: 100%;
   font-size: clamp(17px, 1.6vw, 24px);
@@ -1463,32 +1366,11 @@
   }
 }
 
-/* CardFace variants must size the whole shield, not only its typography. */
-.player-equipment-card > i {
-  left: 3px;
-  top: 2px;
-  font-size: 7px;
-}
-
-.player-equipment-card > i small {
-  font-size: 6px;
-}
-
 .mini-zone-card small {
   font-size: 6px;
 }
 
 @media (max-width: 520px) {
-  .player-equipment-card > i {
-    left: 2px;
-    top: 2px;
-    font-size: 6px;
-  }
-
-  .player-equipment-card > i small {
-    font-size: 5px;
-  }
-
   .mini-zone-card small {
     font-size: 5px;
   }
@@ -2107,35 +1989,16 @@
 
 }
 
-/* UX2 §10.32 — Judgement and Equipment share one compact public-zone face.
-   Keep a short, clamped card name and real suit/rank inside the thumbnail;
-   the full card explanation remains available through the real button. */
+/* The Inspector button owns the outer outline and hit target. Its nested
+   CardFace uses the same miniature name and badge presentation as other faces. */
 .opponent-inspection-floating-shell .opponent-inspection-card .played-card {
   box-sizing: border-box;
-  justify-content: flex-end;
-  padding: 0 1px 5px;
   overflow: hidden;
-}
-
-.opponent-inspection-floating-shell .opponent-inspection-card .played-card .card-name-mark {
-  display: -webkit-box;
-  box-sizing: border-box;
-  width: 100%;
-  max-width: 100%;
-  max-height: 2.1em;
-  padding: 0 1px;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  font-size: clamp(5px, 1.3vw, 7px);
-  line-height: 1.05;
-  letter-spacing: 0;
-  text-align: center;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.opponent-inspection-floating-shell .opponent-inspection-card .played-card > strong {
-  display: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  animation: none;
+  pointer-events: none;
 }
 
 .opponent-inspection-card:focus-visible {
@@ -3840,8 +3703,6 @@
 .card-details-body{display:grid;grid-template-columns:minmax(76px,32%) minmax(0,1fr);align-items:stretch;gap:10px;flex:0 1 auto;min-height:0;overflow:hidden}
 .card-details-illustration{display:grid;place-items:center;min-width:0;min-height:0}
 .card-details-illustration>.played-card{width:auto;height:min(132px,20dvh);max-width:100%;aspect-ratio:2/3;box-sizing:border-box;margin:0;padding:7px 4px;animation:none;border-radius:6px;box-shadow:0 4px 12px #0009}
-.card-details-illustration>.played-card>i{left:6px;top:5px;font-size:12px}
-.card-details-illustration>.played-card>i small{font-size:10px}
 .card-details-illustration>.played-card .card-name-mark{max-width:92%;font-size:clamp(12px,3.8vw,18px);line-height:1.02}
 .card-details-illustration>.played-card>strong{margin-top:5px;font-size:6px;letter-spacing:.07em}
 .card-details-copy{display:flex;flex-direction:column;min-width:0;min-height:0;box-sizing:border-box;padding:42px 1px 0 0}
@@ -7691,38 +7552,27 @@
 /* Container-query sizing follows the measured card face in modern browsers;
    the viewport-based declarations above remain a compatible fallback. */
 @supports (font-size: 1cqi) {
-  .public-result-card > .played-card .card-name-mark,
   .active-table-reveal .played-card .card-name-mark,
   .active-table-reveal.direct-discard .played-card .card-name-mark,
   .active-table-reveal.public-judgement-original-reveal .played-card .card-name-mark,
   .private-draw-row .played-card .card-name-mark,
   .private-draw-row .played-card.drawtwo .card-name-mark,
   .private-draw-row .played-card.dismantle .card-name-mark,
-  .public-card-journey-card[data-public-card-journey-size="reveal"] > .played-card .card-name-mark,
-  .public-card-journey-card[data-public-card-journey-size="duel-reveal"] .public-card-duel-physical-face > .played-card .card-name-mark,
-  .public-card-effect-frame-material > .played-card .card-name-mark,
-  .target-card-picker-card .played-card .card-name-mark,
-  .target-card-picker-panel--zones .target-card-picker-card[data-target-card-zone="equipment"] .played-card .card-name-mark,
-  .target-card-picker-panel--zones .target-card-picker-card[data-target-card-zone="judgement"] .played-card .card-name-mark,
-  .card-details-illustration > .played-card .card-name-mark,
   .discard-card-row .played-card .card-name-mark {
     font-size: clamp(6px, calc(var(--card-title-cqi, 13) * 1cqi), 22px);
   }
-  .public-result-card > .played-card > strong,
   .active-table-reveal .played-card > strong,
   .private-draw-row .played-card > strong,
-  .public-card-journey-card[data-public-card-journey-size="reveal"] > .played-card > strong,
-  .public-card-journey-card[data-public-card-journey-size="duel-reveal"] .public-card-duel-physical-face > .played-card > strong,
-  .public-card-effect-frame-material > .played-card > strong,
-  .target-card-picker-card .played-card > strong,
-  .target-card-picker-panel--zones .target-card-picker-card[data-target-card-zone="equipment"] .played-card > strong,
-  .target-card-picker-panel--zones .target-card-picker-card[data-target-card-zone="judgement"] .played-card > strong,
-  .card-details-illustration > .played-card > strong,
   .discard-card-row .played-card > strong {
     font-size: clamp(4px, 7.5cqi, 10px);
   }
+  /* cqi on the face root still resolves to the pre-existing measured parent;
+     its children then inherit the exact old Hand title size. */
+  .local-hand-rail .card-slot .game-card {
+    font-size: 17cqi;
+  }
   .local-hand-rail .card-slot .game-card .card-name-mark {
-    font-size: clamp(10px, 17cqi, 13px) !important;
+    font-size: clamp(10px, 1em, 13px) !important;
   }
   .private-draw-row .played-card .card-name-mark {
     font-size: clamp(10px, 18cqi, 18px);
@@ -7736,8 +7586,43 @@
     letter-spacing: normal;
   }
   .local-hand-rail .card-slot .game-card > strong {
-    font-size: clamp(6px, 9.2cqi, 7.5px);
+    font-size: clamp(6px, .541176em, 7.5px);
     letter-spacing: -.03em;
+  }
+
+  /* These full-face names/categories previously queried their measured
+     wrapper. Preserve those computed values while their marks query the face. */
+  .public-result-card > .played-card,
+  .public-card-journey-card[data-public-card-journey-size="reveal"] > .played-card,
+  .public-card-journey-card[data-public-card-journey-size="duel-reveal"] .public-card-duel-physical-face > .played-card,
+  .public-card-effect-frame-material > .played-card,
+  .target-card-picker-card .played-card,
+  .card-details-illustration > .played-card {
+    font-size: calc(var(--card-title-cqi, 13) * 1cqi);
+  }
+  .public-result-card > .played-card .card-name-mark,
+  .public-card-journey-card[data-public-card-journey-size="reveal"] > .played-card .card-name-mark,
+  .public-card-journey-card[data-public-card-journey-size="duel-reveal"] .public-card-duel-physical-face > .played-card .card-name-mark,
+  .public-card-effect-frame-material > .played-card .card-name-mark,
+  .target-card-picker-card .played-card .card-name-mark,
+  .card-details-illustration > .played-card .card-name-mark {
+    font-size: clamp(6px, 1em, 22px);
+  }
+  .public-result-card > .played-card > strong,
+  .public-card-journey-card[data-public-card-journey-size="reveal"] > .played-card > strong,
+  .public-card-journey-card[data-public-card-journey-size="duel-reveal"] .public-card-duel-physical-face > .played-card > strong,
+  .public-card-effect-frame-material > .played-card > strong,
+  .target-card-picker-card .played-card > strong,
+  .card-details-illustration > .played-card > strong {
+    font-size: clamp(4px, .576923em, 10px);
+  }
+  .public-result-card > .played-card[data-card-title-fit="long"] > strong,
+  .public-card-journey-card[data-public-card-journey-size="reveal"] > .played-card[data-card-title-fit="long"] > strong,
+  .public-card-journey-card[data-public-card-journey-size="duel-reveal"] .public-card-duel-physical-face > .played-card[data-card-title-fit="long"] > strong,
+  .public-card-effect-frame-material > .played-card[data-card-title-fit="long"] > strong,
+  .target-card-picker-card .played-card[data-card-title-fit="long"] > strong,
+  .card-details-illustration > .played-card[data-card-title-fit="long"] > strong {
+    font-size: clamp(4px, .714286em, 10px);
   }
 }
 
@@ -8361,67 +8246,67 @@
   white-space: nowrap;
 }
 
-/* §10.68: one rank/suit badge, sized by the physical face's display role. */
-:where(
-  .local-hand-rail, .harvest-card-choice, .target-card-picker-card,
-  .card-pool-mini-face, .opponent-inspection-card, .discard-card-row, .public-card-effect-frame-material
-) :is(.played-card, .game-card) > .card-rank-suit {
+/* One CardRankSuit sizing owner. Every physical face is its own inline-size
+   container, so the badge scales from that face's local content width. */
+:is(.played-card, .game-card) {
+  container-type: inline-size;
+}
+
+:is(.played-card, .game-card) > .card-rank-suit {
   position: absolute;
   left: 0;
   top: 0;
+  right: auto;
+  bottom: auto;
+  margin: 0;
+  transform: none;
+  translate: none;
+  align-self: auto;
   box-sizing: border-box;
   display: inline-flex;
-  flex-direction: var(--card-mark-direction, column);
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--card-mark-gap, 0);
-  width: max-content;
-  min-width: var(--card-mark-width, 17px);
+  gap: 0;
+  z-index: 2;
+  width: 25cqi;
+  height: 33.333cqi;
+  min-width: 0;
   min-height: 0;
-  padding: 1px 2px var(--card-mark-tail, 4px);
-  border-width: 0;
-  font: 700 var(--card-mark-rank, 11px)/1 Arial, sans-serif;
+  padding: 1.667cqi 1.667cqi 5cqi;
+  border: 1.667cqi solid currentColor;
+  border-radius: 0 0 8.333cqi 0;
+  clip-path: polygon(0 0, 100% 0, 100% 78%, 50% 100%, 0 78%);
+  background: #080a0dcc;
+  background-clip: border-box;
+  box-shadow: none;
+  color: currentColor;
+  font: 700 11.667cqi/.95 Arial, sans-serif;
+  font-style: normal;
   letter-spacing: normal;
   white-space: nowrap;
   text-shadow: none;
+  transition: none;
   pointer-events: none;
 }
 
-:where(
-  .local-hand-rail, .harvest-card-choice, .target-card-picker-card,
-  .card-pool-mini-face, .opponent-inspection-card, .discard-card-row, .public-card-effect-frame-material
-) :is(.played-card, .game-card) > .card-rank-suit > .card-rank-suit-glyph {
+:is(.played-card, .game-card) > .card-rank-suit > .card-rank-suit-glyph {
   margin: 0;
   color: inherit;
   font: inherit;
-  font-size: var(--card-mark-suit, 9px);
-}
-
-:where(.local-hand-rail, .harvest-card-choice) .card-rank-suit {
-  --card-mark-rank: 15px;
-  --card-mark-suit: 12px;
-  --card-mark-width: 21px;
-}
-
-.harvest-card-choice .card-rank-suit {
-  --card-mark-direction: row;
-  --card-mark-gap: 1px;
-  --card-mark-tail: 3px;
-}
-
-[data-public-card-compact-response="true"] .card-rank-suit {
-  --card-mark-rank: 9px;
-  --card-mark-suit: 8px;
-  --card-mark-width: 13px;
-  --card-mark-tail: 3px;
+  font-size: 10cqi;
+  line-height: 1;
+  transition: none;
 }
 
 :is(.played-card, .game-card).red-suit > .card-rank-suit {
-  background: #210910;
+  border-color: transparent;
+  background: #210910e6;
   color: #ff6d7d;
 }
 
 :is(.played-card, .game-card).black-suit > .card-rank-suit {
+  border-color: #f7f9ff;
   background: #f4f5f7;
   color: #16181c;
 }
@@ -8678,32 +8563,6 @@
   justify-content: center;
   gap: 2px;
   padding: 1px;
-  container-type: inline-size;
-}
-.played-card[data-card-face-density="miniature"] > .card-rank-suit {
-  position: static;
-  inset: auto;
-  align-self: center;
-  flex: 0 0 auto;
-  width: max-content;
-  min-width: 0;
-  min-height: 0;
-  padding: 0 1px;
-  border: 0;
-  border-radius: 2px;
-  --card-mark-direction: row;
-  --card-mark-gap: 1px;
-  --card-mark-rank: 6px;
-  --card-mark-suit: 6px;
-  --card-mark-width: 0px;
-  --card-mark-tail: 0px;
-  font-size: var(--card-mark-rank);
-  line-height: 1;
-}
-.played-card[data-card-face-density="miniature"] > .card-rank-suit > .card-rank-suit-glyph {
-  margin: 0;
-  font-size: var(--card-mark-suit);
-  line-height: 1;
 }
 .played-card[data-card-face-density="miniature"] .card-name-mark {
   display: block;
@@ -8711,7 +8570,7 @@
   width: 100%;
   max-width: 100%;
   min-width: 0;
-  margin: 0;
+  margin: 33.333cqi 0 0;
   font-size: 6px;
   line-height: 1.02;
   text-align: center;
@@ -8724,10 +8583,6 @@
   -webkit-line-clamp: unset;
 }
 @supports (font-size: 1cqi) {
-  .played-card[data-card-face-density="miniature"] > .card-rank-suit {
-    --card-mark-rank: clamp(5px, calc(1.4px + 15cqi), 8px);
-    --card-mark-suit: clamp(5px, calc(1.4px + 15cqi), 8px);
-  }
   .played-card[data-card-face-density="miniature"] .card-name-mark {
     font-size: clamp(5px, calc(1.4px + 15cqi), 8px);
   }

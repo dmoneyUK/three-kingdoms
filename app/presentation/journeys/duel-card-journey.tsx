@@ -773,7 +773,8 @@ export function DuelCardJourney({
   const activeEventId = activeEvent?.eventId ?? action.rootEventId;
   const activePublicEffectFrame = activeEvent?.publicCardEffectFrame
     ?? (activeEventId === action.publicCardEffectFrame?.eventId ? action.publicCardEffectFrame : undefined);
-  const announcementEventId = activePublicEffectFrame ? activeEventId : action.publicNoticeEventId ?? activeEventId;
+  const announcementEventId = activePublicEffectFrame ? activeEventId
+    : action.publicInteractionNarration?.eventId ?? action.publicNoticeEventId ?? activeEventId;
   const currentPublicCard = activeEvent?.cardFace ?? latestResponse?.cardFace ?? action.cardFace ?? null;
   const activeActorId = activeEvent?.actorId ?? latestResponse?.actorId ?? action.sourceId;
   const activeMessage = activeEvent?.publicNotice ?? activeEvent?.ariaLabel ?? latestResponse?.publicNotice ?? latestResponse?.ariaLabel ?? action.publicNotice ?? action.ariaLabel;

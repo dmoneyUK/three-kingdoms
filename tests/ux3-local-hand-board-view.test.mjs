@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import React from "react";
 import TestRenderer, { act } from "react-test-renderer";
+import { CardFace } from "../app/card-face.tsx";
 import { LocalHandView } from "../app/components/game/local-hand-view.tsx";
 import { PlayerBoardView } from "../app/components/game/player-board-view.tsx";
 import { EMPTY_MOBILE_SEAT_RING_METRICS } from "../app/layout/mobile-seat-ring.ts";
@@ -23,6 +24,17 @@ const roles = {
   isViewerDecisionActor: false,
 };
 const sequenceStyleSource = readFileSync(new URL("../app/sequence-overrides.css", import.meta.url), "utf8");
+
+function findHostAncestorWithClass(node, classToken) {
+  let ancestor = node.parent;
+  while (ancestor) {
+    if (typeof ancestor.type === "string"
+      && typeof ancestor.props.className === "string"
+      && ancestor.props.className.split(/\s+/).includes(classToken)) return ancestor;
+    ancestor = ancestor.parent;
+  }
+  return null;
+}
 
 function installBrowserMeasurementMocks({ currentOrder = () => [], selectedHandCardId = () => "" } = {}) {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -305,6 +317,11 @@ test("LocalHandView renders only supplied viewer cards and preserves selection, 
   assert.match(htmlTree, /viewer-dodge/);
   assert.doesNotMatch(htmlTree, /other-viewer-secret/);
   assert.equal(renderer.root.findAll((node) => typeof node.props.className === "string" && node.props.className.startsWith("card-slot ")).length, 2);
+  const handRankSuitBadges = renderer.root.findAll((node) =>
+    typeof node.props.className === "string" && node.props.className.split(/\s+/).includes("card-rank-suit"));
+  assert.equal(handRankSuitBadges.length, 2, "each actual Hand face keeps exactly one CardRankSuit leaf");
+  assert.ok(handRankSuitBadges.every((badge) => badge.props.className === "corner card-rank-suit"));
+  assert.ok(handRankSuitBadges.every((badge) => findHostAncestorWithClass(badge, "game-card")));
   assert.equal(renderer.root.findByProps({ className: "local-hand-section" }).props["data-raining-arrows-dodge-providers"], "available");
   assert.equal(renderer.root.findByProps({ className: "local-hand-rail" }).props.tabIndex, 0);
   assert.equal(renderer.root.findAllByProps({ className: "hand-card-retap-extension" }).length, 1);
@@ -320,6 +337,31 @@ test("LocalHandView renders only supplied viewer cards and preserves selection, 
   assert.deepEqual(calls, ["select-attack", "inspect-dodge", ["details-dodge", trigger]]);
   assert.equal(scrolledRail, rail);
   act(() => renderer.unmount());
+});
+
+test("full and miniature CardFace mount the same unique physical CardRankSuit leaf", () => {
+  const physicalCards = [
+    { ...card("physical-face-10-red", "Attack"), rank: "10", suit: "♥" },
+    { ...card("physical-face-A-black", "Dodge"), rank: "A", suit: "♠" },
+  ];
+  for (const physicalCard of physicalCards) {
+    for (const density of ["full", "miniature"]) {
+      let renderer;
+      act(() => {
+        renderer = TestRenderer.create(React.createElement(CardFace, { card: physicalCard, density }));
+      });
+      const badges = renderer.root.findAll((node) =>
+        typeof node.props.className === "string" && node.props.className.split(/\s+/).includes("card-rank-suit"));
+      assert.equal(badges.length, 1, `${density} renders one physical rank/suit badge`);
+      assert.equal(badges[0].props.className, "card-rank-suit");
+      assert.ok(findHostAncestorWithClass(badges[0], "played-card"));
+      assert.equal(badges[0].children[0], physicalCard.rank);
+      assert.equal(badges[0].findByProps({ className: "card-rank-suit-glyph" }).children[0], physicalCard.suit);
+      assert.equal(renderer.root.findAll((node) => node.type === "strong").length, density === "full" ? 1 : 0,
+        "only the miniature omits category text");
+      act(() => renderer.unmount());
+    }
+  }
 });
 
 test("disabled Hand actions remain inspectable without making inspection actionable", () => {

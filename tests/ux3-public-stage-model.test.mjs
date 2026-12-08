@@ -11,6 +11,7 @@ import {
   publicDisplayOwnedResponseHistory,
   publicEffectFrameOwnership,
   publicStageDiscardCandidate,
+  selectLivePublicJudgementH4,
   selectPublicStageCurrentFact,
   selectPublicStageH4Owner,
 } from "../app/presentation/projection/public-stage-model.ts";
@@ -34,6 +35,62 @@ const fact = (eventId, order, overrides = {}) => ({
     presentationRevision: order,
   },
   ...overrides,
+});
+
+const publicJudgement = (eventId, order, overrides = {}) => ({
+  semantics: "PROVEN", visibility: "PUBLIC", judgementId: eventId, eventId, order,
+  phase: "ORIGINAL", status: "FINAL", judgingPlayerId: "judge",
+  copy: { message: "The Judgement is not a Heart.", segments: [] }, ...overrides,
+});
+
+test("T5 live Judgement H4 follows only the latest already-presented semantic frontier", () => {
+  const judgement = publicJudgement("judgement-event", 10);
+  const draw = fact("draw-result", 20, { category: "CARD_DRAWN" });
+  const timeline = [
+    { id: judgement.eventId, type: "card", action: "reveal", publicSequence: 10 },
+    { id: draw.eventId, type: "message", publicSequence: 20 },
+    { id: "future-equip", type: "card", action: "equip", publicSequence: 30 },
+  ];
+
+  assert.equal(selectLivePublicJudgementH4({
+    candidate: judgement, timeline, cursor: null,
+    presentedEventIds: new Set(["judgement-event", "draw-result"]), semanticFacts: [draw],
+  }), null, "a real later committed public Draw retires the old passive Judgement H4");
+  assert.equal(selectLivePublicJudgementH4({
+    candidate: judgement, timeline, cursor: { id: "judgement-event", publicSequence: 10 }, cursorIsActive: true,
+    presentedEventIds: new Set(), semanticFacts: [draw],
+  }), judgement, "an exact active original reveal can paint before a newer server fact is presented");
+  assert.equal(selectLivePublicJudgementH4({
+    candidate: judgement, timeline, cursor: { id: "future-equip", publicSequence: 30 }, cursorIsActive: true,
+    presentedEventIds: new Set(["judgement-event"]), semanticFacts: [draw],
+  }), null, "a newer active semantic card event blocks the stale Judgement even if its narration is temporarily null");
+  assert.equal(selectLivePublicJudgementH4({
+    candidate: judgement, timeline, cursor: null,
+    presentedEventIds: new Set(["judgement-event", "future-equip"]), semanticFacts: [],
+  }), null, "consuming a newer Equipment event cannot let the old Judgement return after the cursor clears");
+});
+
+test("T5 ignores unrelated heartbeat/private draw rows and fails closed on ambiguous public order", () => {
+  const judgement = publicJudgement("judgement-event", 10);
+  const timeline = [
+    { id: judgement.eventId, type: "card", action: "reveal", publicSequence: 10 },
+    { id: "heartbeat", type: "message", publicSequence: 20 },
+    { id: "private-draw", type: "card", action: "draw", publicSequence: 30, privateToPlayerId: "viewer" },
+  ];
+  assert.equal(selectLivePublicJudgementH4({
+    candidate: judgement, timeline, cursor: null,
+    presentedEventIds: new Set(timeline.map((event) => event.id)), semanticFacts: [],
+  }), judgement, "a non-semantic heartbeat and private physical draw do not supersede the proven public H4");
+
+  const conflicting = [...timeline, { id: "conflicting-public-event", type: "card", action: "play", publicSequence: 10 }];
+  assert.equal(selectLivePublicJudgementH4({
+    candidate: judgement, timeline: conflicting, cursor: null,
+    presentedEventIds: new Set(conflicting.map((event) => event.id)), semanticFacts: [],
+  }), null, "conflicting public sequence order fails closed instead of guessing a frontier");
+  assert.equal(selectLivePublicJudgementH4({
+    candidate: judgement, timeline, cursor: { id: "judgement-event", publicSequence: 11 }, cursorIsActive: true,
+    presentedEventIds: new Set(["judgement-event"]), semanticFacts: [],
+  }), null, "a cursor sequence conflicting with the actual Judgement event fails closed");
 });
 
 const publicCardAction = {
@@ -160,6 +217,94 @@ test("FE-18D6 public narration uses current actor and exact public card-face ref
   assert.equal(narration?.headline, "Zhao Yun played [Attack · A♥].");
 });
 
+test("Duel cursor copy takes priority only for the exact committed fact", () => {
+  const root = fact("duel-root", 1, {
+    category: "CARD_PLAYED",
+    label: "Duel",
+    effect: { kind: "card_play", label: "Duel" },
+    rootEventId: "duel-root",
+    resolutionId: "duel-resolution",
+    frameId: "frame-1",
+    actorId: "actor-1",
+    affectedPlayerIds: ["actor-1", "target-1"],
+  });
+  const duelCopy = {
+    eventId: "duel-root",
+    rootEventId: "duel-root",
+    interactionId: "interaction-1",
+    rootFrameId: "frame-1",
+    actorId: "actor-1",
+    headline: "Zhao Yun played [A♠ Duel] targeting Cao Cao.",
+    headlineSegments: [{ kind: "text", text: "Zhao Yun played [A♠ Duel] targeting Cao Cao." }],
+    compactHeadline: "Zhao Yun played [A♠ Duel] targeting Cao Cao.",
+    accessibleLabel: "Zhao Yun played [A♠ Duel] targeting Cao Cao.",
+  };
+  const common = {
+    snapshot: null,
+    players: [{ id: "actor-1", name: "Zhao Yun" }],
+    retaliationSettlementOwnsCurrentFact: false,
+    committedPublicFacts: [],
+    faceReferencesByEventId: { "duel-root": "[A♠ Duel]" },
+    duelCursorNarration: duelCopy,
+  };
+  assert.equal(derivePublicStageInteractionNarration({ ...common, currentFact: root }), duelCopy);
+  assert.notEqual(derivePublicStageInteractionNarration({
+    ...common,
+    currentFact: { ...root, eventId: "later-event", rootEventId: "duel-root" },
+  }), duelCopy, "a stale Duel copy cannot replace a different cursor event");
+});
+
+test("the proven Duel root can supply its exact H4 while NEGATION suppresses generic stage narration", () => {
+  const root = fact("duel-root", 1, {
+    category: "CARD_PLAYED",
+    label: "Duel",
+    effect: { kind: "card_play", label: "Duel" },
+    rootEventId: "duel-root",
+    resolutionId: "duel-resolution",
+    actorId: "actor-1",
+  });
+  const duelCopy = {
+    eventId: "duel-root",
+    rootEventId: "duel-root",
+    interactionId: "interaction-1",
+    rootFrameId: "frame-1",
+    actorId: "actor-1",
+    headline: "Zhao Yun played [A♠ Duel] targeting Cao Cao.",
+    headlineSegments: [{ kind: "text", text: "Zhao Yun played [A♠ Duel] targeting Cao Cao." }],
+    compactHeadline: "Zhao Yun played [A♠ Duel] targeting Cao Cao.",
+    accessibleLabel: "Zhao Yun played [A♠ Duel] targeting Cao Cao.",
+  };
+  const selected = selectPublicStageCurrentFact({
+    facts: [root],
+    cursor: { id: root.eventId, publicSequence: root.order },
+    interactionStage: "NEGATION",
+    timelineEventIds: [root.eventId],
+    laterPublicPlayEventIds: [],
+  });
+  assert.equal(selected.currentInteractionFact, null, "generic Negation-stage narration stays suppressed");
+  assert.equal(selected.factAtCursor, root, "the exact committed fact remains available to its proof-bound owner");
+
+  const narration = derivePublicStageInteractionNarration({
+    snapshot: null,
+    players: [{ id: "actor-1", name: "Zhao Yun" }],
+    currentFact: selected.factAtCursor,
+    duelCursorNarration: duelCopy,
+    retaliationSettlementOwnsCurrentFact: false,
+    committedPublicFacts: [],
+    faceReferencesByEventId: {},
+  });
+  assert.equal(narration, duelCopy);
+  assert.notEqual(derivePublicStageInteractionNarration({
+    snapshot: null,
+    players: [{ id: "actor-1", name: "Zhao Yun" }],
+    currentFact: { ...root, eventId: "stale-event" },
+    duelCursorNarration: duelCopy,
+    retaliationSettlementOwnsCurrentFact: false,
+    committedPublicFacts: [],
+    faceReferencesByEventId: {},
+  }), duelCopy, "a different Negation cursor cannot consume the Duel root copy");
+});
+
 test("FE-18D6 dedicated-zone and discard candidates preserve exact public ownership", () => {
   assert.equal(hasDedicatedPublicCardZoneOwner({
     cardId: "equipment-1",
@@ -208,7 +353,6 @@ test("FE-18D6 display readiness and canonical H4 owner keep blocked/ready priori
     fact: current,
     factIsActive: true,
     cardDisplay: { enabled: ready.enabled, rootEventId: "root-event", interactionId: "interaction-1", rootFrameId: "frame-1" },
-    interactionEventId: "result-event",
   });
   assert.deepEqual(displayOwner, {
     owner: { eventId: "result-event", owner: "PublicCardDisplay" },
@@ -219,12 +363,21 @@ test("FE-18D6 display readiness and canonical H4 owner keep blocked/ready priori
     fact: current,
     factIsActive: true,
     cardDisplay: { enabled: blocked.enabled, rootEventId: "root-event", interactionId: "interaction-1", rootFrameId: "frame-1" },
-    interactionEventId: "result-event",
   });
   assert.deepEqual(announcementOwner, {
     owner: { eventId: "result-event", owner: "PublicInteractionAnnouncementLayer" },
     suppressDuplicatePublicCardAnnouncement: true,
+  }, "the canonical interaction H4 suppresses the competing card announcement even when their event IDs differ");
+
+  const staleJudgementOwner = selectPublicStageH4Owner({
+    judgement: { presentation: publicJudgement("old-judgement", 1), isActive: false, replacementFrameMatches: false },
+    cardDisplay: { enabled: true, rootEventId: "new-dodge-root", interactionId: "new-interaction", rootFrameId: "new-frame" },
+    interactionEventId: "new-dodge-response",
   });
+  assert.deepEqual(staleJudgementOwner, {
+    owner: { eventId: "old-judgement", owner: "PublicInteractionAnnouncementLayer" },
+    suppressDuplicatePublicCardAnnouncement: true,
+  }, "a retained Judgement owner cannot leave a distinct current CardDisplay H4 visible beside it");
 });
 
 test("FE-18D6 public Beauty notice strips viewer and private-console data", () => {

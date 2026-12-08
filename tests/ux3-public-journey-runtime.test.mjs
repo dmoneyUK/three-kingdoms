@@ -9,7 +9,8 @@ import { createPublicStageVisibleHoldPolicy, publicStageEffectFrameRevealTargetM
 import { createPublicCardEffectFrameView, PublicCardDisplay, stationaryBattlefieldCardRect } from "../app/public-card-display.tsx";
 import { canPlaceRetainedPublicActivity, canRetainPublicStageLayout, committedPublicStageLayout, PublicStageLayoutProvider, publicStageCoordinateSpaceForTable, sharedPublicStageMatchesElement } from "../app/public-stage-layout-context.tsx";
 import { PublicActivityChip } from "../app/public-activity-chip.tsx";
-import { hasExactZoneTransitionClaim } from "../app/presentation/journeys/journey-utils.ts";
+import { hasExactZoneTransitionClaim, MOVE_DURATION_MS, PUBLIC_CARD_RECT_MOTION_CLASS,
+  publicCardRectMotionStyle } from "../app/presentation/journeys/journey-utils.ts";
 import { fixedPublicH4Band, parkedCardSize } from "../app/public-upper-anchor.ts";
 import { publicStageCoordinateToTableLocal } from "../game/public-stage-layout.ts";
 import { publicH4CardKindReference, publicH4Copy } from "../game/public-h4-copy.ts";
@@ -35,6 +36,19 @@ const claim = {
   slot: "weapon",
   h4EventId: rootEventId,
 };
+
+test("public physical journeys share one table-local rect style and 380ms motion owner", async () => {
+  assert.deepEqual(publicCardRectMotionStyle({ left: 12, top: 18, width: 90, height: 130 }), {
+    left: 12, top: 18, width: 90, height: 130,
+    "--public-card-journey-move-duration": `${MOVE_DURATION_MS}ms`,
+  });
+  assert.deepEqual(publicCardRectMotionStyle({ left: 1, top: 2, width: 3, height: 4 }, 0), {
+    left: 1, top: 2, width: 3, height: 4, "--public-card-journey-move-duration": "0ms",
+  });
+  const renderer = await readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+  assert.match(renderer, new RegExp(`\\.${PUBLIC_CARD_RECT_MOTION_CLASS}\\{[^}]*transition:left[^}]*top[^}]*width[^}]*height[^}]*cubic-bezier\\(\\.2,\\.7,\\.2,1\\)`));
+  assert.doesNotMatch(renderer, /\.public-card-journey-card\{[^}]*transition:left/);
+});
 
 test("Attack/Dodge presentation narration follows committed copy and yields to Negation", () => {
   const narration = { eventId: "response-1", headline: "Exact committed response." };
@@ -336,6 +350,7 @@ test("mounted PublicCardDisplay keeps full CardFace copy and uses name-first den
 
     const rootJourney = renderer.root.findByProps({ "data-public-card-journey-event-id": rootEventId });
     assert.equal(rootJourney.props["data-public-card-journey-size"], "duel-reveal");
+    assert.ok(rootJourney.props.className.split(" ").includes(PUBLIC_CARD_RECT_MOTION_CLASS));
     const fullFace = rootJourney.findByProps({ className: "played-card duel black-suit" });
     assert.equal(fullFace.props["data-card-face-density"], "full");
     assert.match(fullFace.findByType("strong").children.join(""), / card$/, "full-size CardFace retains its category text");
@@ -371,13 +386,17 @@ test("mounted PublicCardDisplay keeps full CardFace copy and uses name-first den
     const faceSource = readFileSync(new URL("../app/card-face.tsx", import.meta.url), "utf8");
     const displaySource = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
     const sequenceCss = readFileSync(new URL("../app/sequence-overrides.css", import.meta.url), "utf8");
+    const globalsCss = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
     assert.match(faceSource, /density\?: "full" \| "miniature"/);
     assert.match(faceSource, /data-card-face-density=\{density\}/);
     assert.match(displaySource, /<CardFace card=\{face\} density=\{size === "thumbnail" \? "miniature" : "full"\} \/>/);
-    assert.match(sequenceCss, /\.played-card\[data-card-face-density="miniature"\] > \.card-rank-suit[\s\S]*?--card-mark-rank: 6px;[\s\S]*?--card-mark-suit: 6px;/);
+    assert.match(sequenceCss, /:is\(\.played-card, \.game-card\)\s*\{\s*container-type: inline-size;/);
+    assert.match(sequenceCss, /:is\(\.played-card, \.game-card\) > \.card-rank-suit\s*\{[\s\S]*?flex-direction: column;[\s\S]*?width: 25cqi;[\s\S]*?height: 33\.333cqi;[\s\S]*?padding: 1\.667cqi 1\.667cqi 5cqi;[\s\S]*?border: 1\.667cqi solid currentColor;[\s\S]*?clip-path: polygon\(0 0, 100% 0, 100% 78%, 50% 100%, 0 78%\);/);
+    assert.match(sequenceCss, /\.card-rank-suit > \.card-rank-suit-glyph\s*\{[\s\S]*?font-size: 10cqi;/);
+    assert.doesNotMatch(`${sequenceCss}\n${globalsCss}`, /--card-mark-/);
     assert.match(sequenceCss, /\.played-card\[data-card-face-density="miniature"\] \.card-name-mark[\s\S]*?overflow-wrap: normal;[\s\S]*?word-break: normal;/);
     assert.doesNotMatch(sequenceCss, /public-thumbnail/);
-    assert.doesNotMatch(sequenceCss, /data-public-card-compact-response="true"\][\s\S]{0,120}\.played-card\[data-card-face-density="miniature"\] > \.card-rank-suit/);
+    assert.doesNotMatch(sequenceCss, /\.harvest-card-choice \.card-rank-suit\s*\{\s*--card-mark-direction/);
     assert.doesNotMatch(sequenceCss, /\.local-zone-card > \.played-card \.card-name-mark|\.local-zone-card > \.played-card > strong/);
   } finally {
     if (renderer) await act(async () => renderer.unmount());
@@ -450,6 +469,14 @@ async function renderJourney(action, renderViewerId = viewerId) {
 
 function zoneValues(node) {
   return transitionAttributes.map((attribute) => node.props[attribute]);
+}
+
+function assertCommonPublicRectMotion(node, context) {
+  assert.ok(node.props.className.split(" ").includes(PUBLIC_CARD_RECT_MOTION_CLASS), `${context} uses the shared rect-motion CSS owner`);
+  for (const key of ["left", "top", "width", "height"]) {
+    assert.ok(Number.isFinite(Number.parseFloat(node.props.style[key])), `${context} exposes shared ${key} geometry`);
+  }
+  assert.match(node.props.style["--public-card-journey-move-duration"], /^\d+ms$/, `${context} carries the shared motion duration`);
 }
 
 function mountableStageNodeMatches(node, selector) {
@@ -594,6 +621,7 @@ test("real PublicCardDisplay binds equipment claims only to the exact physical J
     renderers.push(ordinary.renderer);
     const ordinaryRoot = ordinary.cards.find((node) => node.props["data-public-card-journey-event-id"] === rootEventId);
     assert.ok(ordinaryRoot, "an ordinary Attack uses the production Attack/Dodge Journey renderer");
+    assertCommonPublicRectMotion(ordinaryRoot, "ordinary Attack");
     assert.deepEqual(zoneValues(ordinaryRoot), [undefined, undefined, undefined, undefined, undefined]);
 
     const exactAction = actionFor({ type: "zone-transition", scopeKey: claim.claimId, freshEventIds: [rootEventId] });
@@ -618,6 +646,7 @@ test("real PublicCardDisplay binds equipment claims only to the exact physical J
     renderers.push(exact.renderer);
     const exactRoot = exact.cards.find((node) => node.props["data-public-card-journey-event-id"] === rootEventId);
     assert.ok(exactRoot, "the exact equipment action uses the production Journey renderer");
+    assertCommonPublicRectMotion(exactRoot, "Equipment zone arrival");
     assert.deepEqual(zoneValues(exactRoot), [rootEventId, physicalCard.id, "EQUIPMENT", sourceId, "weapon"]);
 
     const responseCard = { id: "unrelated-response-card", kind: "Negation", rank: "2", suit: "♣" };

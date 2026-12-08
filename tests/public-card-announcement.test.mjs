@@ -19,7 +19,7 @@ import {
   selectPublicAnnouncementCandidate,
   transitionPublicAnnouncementCopyLifecycle,
 } from "../game/public-announcement.ts";
-import { duelExchangeAttackNarration, selectDuelPublicStageOwner } from "../game/duel-public-stage-owner.ts";
+import { duelExchangeAttackNarration, duelNegationRootCursorNarration, duelNegationRootH4Narration, duelPublicCursorNarration, selectDuelPublicStageOwner } from "../game/duel-public-stage-owner.ts";
 import {
   compactLustDuelAttackMessage,
   compactLustDuelOrderMessage,
@@ -649,7 +649,8 @@ test("Duel Attack narration requires the latest response and next actor on the s
   };
   const response = {
     semantics: "PROVEN", relation: "DUEL_EXCHANGE", interactionId: "duel-i1", rootFrameId: "duel-frame",
-    rootEventId: "duel-root", responseEventId: "attack-1", sourceId: "p2", targetId: "p1",
+    rootEventId: "duel-root", rootResolutionId: "resolution-1", responseEventId: "attack-1",
+    responseResolutionId: "resolution-1", ordinal: 1, sourceId: "p2", targetId: "p1",
     decisionActorId: "p2", responseActorId: "p2", responseCardKind: "Attack",
   };
   const exchange = {
@@ -663,9 +664,9 @@ test("Duel Attack narration requires the latest response and next actor on the s
   };
 
   assert.deepEqual(duelExchangeAttackNarration(input), {
-    eventId: "attack-1", actorId: "p2",
-    message: "Test Player 2 played [Attack] in the Duel.",
-    compactMessage: "Test Player 2 played [Attack] in the Duel.",
+    eventId: "attack-1", actorId: "p2", decisionActorId: "p2", targetId: "p1", ordinal: 1,
+    message: "Test Player 2 played [Attack] in the Duel against Test Player 1.",
+    compactMessage: "Test Player 2 played [Attack] in the Duel against Test Player 1.",
   });
   assert.equal(duelExchangeAttackNarration({
     ...input,
@@ -686,6 +687,189 @@ test("Duel Attack narration requires the latest response and next actor on the s
     ...input,
     players: [{ id: "p1", name: "Test Player 1" }],
   }), null);
+});
+
+test("Duel H4 is selected from the exact committed root or response cursor", () => {
+  const identity = { interactionId: "duel-i1", checkpointId: "exchange-8", presentationRevision: 8 };
+  const interaction = {
+    semantics: "PROVEN", interactionId: "duel-i1", rootFrameId: "duel-frame", activeFrameId: "duel-frame",
+    checkpointId: "exchange-8", presentationRevision: 8, stage: "DUEL_EXCHANGE", sourceId: "p1",
+    currentParticipantId: "p2", decisionActorId: "p2", targetIds: ["p1", "p2"], participantIds: [],
+  };
+  const root = { eventId: "duel-root", resolutionId: "duel-resolution", sourceId: "p1", targetId: "p2" };
+  const responses = [
+    {
+      semantics: "PROVEN", relation: "DUEL_EXCHANGE", interactionId: "duel-i1", rootFrameId: "duel-frame",
+      rootEventId: "duel-root", rootResolutionId: "duel-resolution", responseEventId: "attack-1",
+      responseResolutionId: "duel-resolution", ordinal: 1, sourceId: "p2", targetId: "p1",
+      decisionActorId: "p2", responseActorId: "p2", responseCardKind: "Attack",
+      cardFaces: [{ id: "attack-eight", kind: "Attack", rank: "8", suit: "♣" }], serpentSpearFrame: false,
+    },
+    {
+      semantics: "PROVEN", relation: "DUEL_EXCHANGE", interactionId: "duel-i1", rootFrameId: "duel-frame",
+      rootEventId: "duel-root", rootResolutionId: "duel-resolution", responseEventId: "attack-2",
+      responseResolutionId: "duel-resolution", ordinal: 2, sourceId: "p1", targetId: "p2",
+      decisionActorId: "p1", responseActorId: "p1", responseCardKind: "Attack",
+      cardFaces: [{ id: "attack-ten", kind: "Attack", rank: "10", suit: "♦" }], serpentSpearFrame: false,
+    },
+  ];
+  const exchange = {
+    semantics: "PROVEN", interactionId: "duel-i1", rootFrameId: "duel-frame", checkpointId: "exchange-8",
+    presentationRevision: 8, root, responses, responseCount: responses.length,
+  };
+  const fact = (eventId, actorId, label) => ({
+    semantics: "PROVEN", visibility: "PUBLIC", eventId, resolutionId: "duel-resolution", order: eventId === "duel-root" ? 1 : eventId === "attack-1" ? 2 : 3,
+    frameId: "duel-frame", rootEventId: "duel-root", category: "CARD_PLAYED", actorId, label,
+    effect: { kind: "card_play", label }, identity: { ...identity, rootFrameId: "duel-frame" },
+  });
+  const base = {
+    stageOwner: "DUEL_EXCHANGE", identity, interaction, factCount: 1, exchange,
+    rootCard: { id: "duel-face", kind: "Duel", rank: "A", suit: "♠" },
+    players: [
+      { id: "p1", name: "BOT 2" }, { id: "p2", name: "BOT 4" }, { id: "provider", name: "BOT 8" },
+    ],
+  };
+
+  const zeroResponseCopy = duelPublicCursorNarration({
+    ...base,
+    exchange: { ...exchange, responses: [], responseCount: 0 },
+    cursorEventId: "duel-root",
+    fact: fact("duel-root", "p1", "Duel"),
+  });
+  assert.equal(zeroResponseCopy?.headline, "BOT 2 played [A♠ Duel] targeting BOT 4.",
+    "the committed Duel root remains announced before any response exists");
+
+  const rootCopy = duelPublicCursorNarration({
+    ...base, cursorEventId: "duel-root", fact: fact("duel-root", "p1", "Duel"),
+  });
+  assert.equal(rootCopy?.headline, "BOT 2 played [A♠ Duel] targeting BOT 4.");
+  assert.deepEqual(rootCopy?.headlineSegments.filter((segment) => segment.kind === "player").map((segment) => segment.playerId), ["p1", "p2"]);
+
+  const firstResponseCopy = duelPublicCursorNarration({
+    ...base, cursorEventId: "attack-1", fact: fact("attack-1", "p2", "Attack"),
+  });
+  assert.equal(firstResponseCopy?.headline, "BOT 4 played [8♣ Attack] in the Duel against BOT 2.");
+  assert.deepEqual(firstResponseCopy?.headlineSegments.filter((segment) => segment.kind === "player").map((segment) => segment.playerId), ["p2", "p1"]);
+
+  const olderRootAfterResponses = duelPublicCursorNarration({
+    ...base, cursorEventId: "duel-root", fact: fact("duel-root", "p1", "Duel"),
+  });
+  assert.equal(olderRootAfterResponses?.headline, "BOT 2 played [A♠ Duel] targeting BOT 4.",
+    "a queued root keeps its own physical face and proven target after later responses commit");
+  const secondResponseCopy = duelPublicCursorNarration({
+    ...base, cursorEventId: "attack-2", fact: fact("attack-2", "p1", "Attack"),
+  });
+  assert.equal(secondResponseCopy?.headline, "BOT 2 played [10♦ Attack] in the Duel against BOT 4.");
+
+  const convertedContributionCopy = duelPublicCursorNarration({
+    ...base,
+    exchange: {
+      ...exchange,
+      responses: [{
+        ...responses[0], responseActorId: "provider", playedAs: "attack", serpentSpearFrame: true,
+        cardFaces: [
+          { id: "serpent-peach", kind: "Peach", rank: "Q", suit: "♥" },
+          { id: "serpent-dodge", kind: "Dodge", rank: "J", suit: "♣" },
+        ],
+      }],
+      responseCount: 1,
+    },
+    cursorEventId: "attack-1",
+    fact: fact("attack-1", "provider", "Attack"),
+  });
+  assert.equal(convertedContributionCopy?.headline,
+    "BOT 8 used [Serpent Spear] to provide [Attack] for BOT 4 in the Duel against BOT 2 with [Q♥ Peach] and [J♣ Dodge].",
+    "a proved delegated conversion identifies its actual provider, decision actor, target, and material faces");
+
+  const stale = duelPublicCursorNarration({ ...base, cursorEventId: "stale-event", fact: fact("attack-2", "p1", "Attack") });
+  assert.equal(stale, null);
+  const wrongActor = duelPublicCursorNarration({
+    ...base, cursorEventId: "attack-1", fact: fact("attack-1", "p1", "Attack"),
+  });
+  assert.equal(wrongActor?.headline, "A public card was played.");
+  assert.doesNotMatch(wrongActor?.headline ?? "", /Duel|BOT 2|BOT 4|8♣/);
+  const wrongResolution = duelPublicCursorNarration({
+    ...base,
+    cursorEventId: "attack-1",
+    fact: { ...fact("attack-1", "p2", "Attack"), resolutionId: "different-resolution" },
+  });
+  assert.equal(wrongResolution?.headline, "A public card was played.",
+    "a mismatched committed resolution cannot borrow the Duel target or response face");
+  const wrongCheckpoint = duelPublicCursorNarration({
+    ...base,
+    cursorEventId: "attack-1",
+    fact: { ...fact("attack-1", "p2", "Attack"), identity: { ...identity, checkpointId: "old-checkpoint", rootFrameId: "duel-frame" } },
+  });
+  assert.equal(wrongCheckpoint, null,
+    "a stale committed checkpoint cannot enter the current exchange copy owner");
+  const wrongOrdinal = duelPublicCursorNarration({
+    ...base,
+    exchange: { ...exchange, responses: responses.map((response, index) => index === 0 ? { ...response, ordinal: 2 } : response) },
+    cursorEventId: "attack-1", fact: fact("attack-1", "p2", "Attack"),
+  });
+  assert.equal(wrongOrdinal, null);
+});
+
+test("opening Duel H4 keeps its proven target while the Negation window is open", () => {
+  const identity = { interactionId: "duel-negation-i1", checkpointId: "duel-negation-3", presentationRevision: 3 };
+  const interaction = {
+    semantics: "PROVEN", interactionId: "duel-negation-i1", rootFrameId: "duel-negation-frame",
+    activeFrameId: "duel-negation-frame", checkpointId: "duel-negation-3", presentationRevision: 3,
+    stage: "NEGATION", sourceId: "owner", currentParticipantId: "target",
+    targetIds: ["target", "owner"], participantIds: ["owner", "target"],
+  };
+  const root = {
+    semantics: "PROVEN", interactionId: "duel-negation-i1", rootFrameId: "duel-negation-frame",
+    checkpointId: "duel-negation-3", presentationRevision: 3, eventId: "committed-duel-root",
+    resolutionId: "duel-negation-resolution", sourceId: "owner", targetId: "target",
+    card: { id: "public-duel-face", kind: "Duel", rank: "A", suit: "♣" },
+  };
+  const fact = {
+    semantics: "PROVEN", visibility: "PUBLIC", eventId: root.eventId, rootEventId: root.eventId,
+    resolutionId: root.resolutionId, order: 12, frameId: root.rootFrameId, category: "CARD_PLAYED",
+    actorId: "owner", label: "Duel", effect: { kind: "card_play", label: "Duel" },
+    identity: { interactionId: root.interactionId, rootFrameId: root.rootFrameId,
+      checkpointId: root.checkpointId, presentationRevision: root.presentationRevision },
+  };
+  const input = {
+    identity, interaction, cursorEventId: root.eventId, fact, factCount: 1, root,
+    players: [{ id: "owner", name: "PAC DUEL OWNER" }, { id: "target", name: "PAC DUEL TARGET" }],
+  };
+
+  const narration = duelNegationRootCursorNarration(input);
+  assert.equal(narration?.headline, "PAC DUEL OWNER played [A♣ Duel] targeting PAC DUEL TARGET.");
+  assert.deepEqual(narration?.headlineSegments.filter((segment) => segment.kind === "player").map((segment) => segment.playerId), ["owner", "target"]);
+  assert.equal(duelNegationRootCursorNarration({ ...input, cursorEventId: "another-event" }), null);
+  assert.equal(duelNegationRootCursorNarration({ ...input, interaction: { ...interaction, sourceId: "other" } }), null);
+
+  const genericNegationNarration = {
+    rootLabel: "[A♣ Duel]", eventId: root.eventId, publicSequence: fact.order,
+    latestCommittedEventId: root.eventId, checkpointId: identity.checkpointId,
+    phase: "WINDOW_OPEN", rootEffectState: "ACTIVE",
+    headline: "PAC DUEL OWNER played [A♣ Duel].", compactHeadline: "PAC DUEL OWNER played [A♣ Duel].",
+    supportingMessage: "Negation can cancel this Duel.", compactSupportingMessage: "Negation can cancel this Duel.",
+    accessibleLabel: "PAC DUEL OWNER played [A♣ Duel].",
+  };
+  const routedNegationNarration = duelNegationRootH4Narration({
+    stageOwner: "NEGATION", identity, interaction, rootEventId: root.eventId,
+    rootNarration: narration, negationNarration: genericNegationNarration,
+  });
+  assert.equal(routedNegationNarration?.headline, narration.headline,
+    "the verified root copy replaces only the generic NEGATION headline in the same H4 owner");
+  assert.equal(routedNegationNarration?.supportingMessage, genericNegationNarration.supportingMessage,
+    "the existing open-window support remains attached to the same H4");
+  assert.equal(resolvePublicCardAnnouncementRenderCopy({
+    eventId: root.eventId, message: genericNegationNarration.headline,
+    negationNarration: routedNegationNarration,
+  }).message, narration.headline, "the production NEGATION renderer selects the proof-bound root copy");
+  assert.equal(duelNegationRootH4Narration({
+    stageOwner: "DUEL_EXCHANGE", identity, interaction, rootEventId: root.eventId,
+    rootNarration: narration, negationNarration: genericNegationNarration,
+  }), genericNegationNarration, "a later stage cannot reuse the opening root override");
+  assert.equal(duelNegationRootH4Narration({
+    stageOwner: "NEGATION", identity, interaction, rootEventId: root.eventId,
+    rootNarration: { ...narration, rootFrameId: "stale-frame" }, negationNarration: genericNegationNarration,
+  }), genericNegationNarration, "a mismatched frame preserves the safe generic fallback");
 });
 
 test("public announcement arbitration uses unique committed checkpoints and retires older Hero copy", () => {
