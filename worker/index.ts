@@ -5,9 +5,12 @@ import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } fr
 import handler from "vinext/server/app-router-entry";
 import { seedPlayingGame, type SeedPlayingGameInput } from "./test-playing-game";
 import { BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP, executeBotProgressOne, runBotScheduler, runBotStep, runBotStepOutcome } from "./bot-driver";
+import { armLocalTurnBoundaryMutationPause, clearLocalTurnBoundaryMutationPauses,
+  localTurnBoundaryMutationPauseStatus, releaseLocalTurnBoundaryMutationPause } from "./bot-mutation-guard";
 import { emitBotDiagnostic, runBotSchedulerWake, type BotSchedulerDiagnosticContext, type BotWakeSource } from "./bot-diagnostics";
 import {
   appendBotIssueDiagnostic,
+  BotProgressHttpError,
   createBotProgressRecovery,
   isBotProgressTicket,
   type BotRoomIdentity,
@@ -50,6 +53,81 @@ const localBotQueueHeldRooms = new Set<string>();
 const localBotQueueDeliveryBudgets = new Map<string, number>();
 const localHarvestChoiceDispatchFailureSeats = new Map<string, number>();
 const localHarvestCommittedAckDropSeats = new Map<string, number>();
+const localSuccessorReadFailures = new Set<string>();
+const localProtectedInsertFailures = new Map<string, number>();
+type LocalCompletionSummary = {
+  resultKind: string;
+  nextKind: string;
+  completedDecisionId?: string;
+  timerKind?: string;
+  timerIdentity?: string;
+  dueAt?: number;
+  successorFence?: { mutationVersion: number; generation: number };
+  successorObligationKind?: string;
+  successorObservationPresent: boolean;
+};
+type LocalCompletionPause = { expectedResultKind: string; expectedNextKind?: string; expectedAction?: "negation_pass"; entered: boolean;
+  released: boolean; summary?: LocalCompletionSummary; timer: ReturnType<typeof setTimeout> };
+const localCompletionPauses = new Map<string, LocalCompletionPause>();
+
+function localCompletionSummary(result: import("./bot-progress").BotProgressCompletion): LocalCompletionSummary {
+  const observation = result.successorObservation;
+  const proofFields = {
+    successorObservationPresent: Boolean(observation),
+    ...(observation ? { successorFence: observation.successorFence, successorObligationKind: observation.obligation.kind } : {}),
+    ...(result.completedDecisionId ? { completedDecisionId: result.completedDecisionId } : {}),
+  };
+  if (result.kind === "committed_or_stale") {
+    const nextKind = result.next.kind === "idle" ? result.next.reason : result.next.kind;
+    return { resultKind: result.kind, nextKind, ...proofFields,
+      ...(result.next.kind === "timer" ? { timerKind: result.next.timerKind ?? "unknown",
+        ...(result.next.timerIdentity ? { timerIdentity: result.next.timerIdentity } : {}), dueAt: result.next.dueAt } : {}) };
+  }
+  if (result.kind === "idle") return { resultKind: result.kind, nextKind: result.reason, ...proofFields };
+  if (result.kind === "failed") return { resultKind: result.kind, nextKind: "failed", ...proofFields };
+  return { resultKind: result.kind, nextKind: "retry", ...proofFields };
+}
+
+function clearLocalCompletionPause(roomId: string) {
+  const pause = localCompletionPauses.get(roomId);
+  if (!pause) return false;
+  clearTimeout(pause.timer);
+  // Do not resolve a Promise from another Worker request context: Miniflare
+  // cancels the Queue continuation in that case. The waiting Queue request
+  // observes this local-only flag and resumes its own continuation.
+  pause.released = true;
+  if (!pause.entered && localCompletionPauses.get(roomId) === pause) localCompletionPauses.delete(roomId);
+  return true;
+}
+
+async function waitAtLocalCompletionBoundary(env: Env, roomId: string, result: import("./bot-progress").BotProgressCompletion) {
+  if (env.WTK_TEST_CAPABILITIES !== "1") return;
+  const pause = localCompletionPauses.get(roomId);
+  const summary = localCompletionSummary(result);
+  if (!pause || pause.expectedResultKind !== summary.resultKind
+    || pause.expectedNextKind && pause.expectedNextKind !== summary.nextKind) return;
+  if (pause.expectedAction === "negation_pass") {
+    if (result.kind !== "committed_or_stale" || !result.completedDecisionId) return;
+    const pass = await env.DB.prepare(`SELECT 1 FROM bot_work w
+      JOIN negation_window_submissions s ON s.room_id = w.room_id AND s.player_id = w.bot_id
+      JOIN rooms r ON r.id = w.room_id
+      WHERE w.room_id = ? AND w.decision_id = ? AND w.status = 'consumed'
+        AND json_extract(s.submission_json, '$.kind') = 'pass'
+        AND json_extract(r.pending_json, '$.kind') = 'negation_window'
+        AND json_extract(r.pending_json, '$.windowId') = s.window_id
+      LIMIT 1`).bind(roomId, result.completedDecisionId).first();
+    if (!pass) return;
+  }
+  pause.entered = true;
+  pause.summary = summary;
+  try {
+    while (!pause.released) await new Promise<void>((resolve) => setTimeout(resolve, 5));
+  }
+  finally {
+    clearTimeout(pause.timer);
+    if (localCompletionPauses.get(roomId) === pause) localCompletionPauses.delete(roomId);
+  }
+}
 
 async function setupTestCapabilities(env: Env) {
   if (env.WTK_TEST_CAPABILITIES !== "1" || testCapabilityCleanup) return;
@@ -184,6 +262,23 @@ const worker = {
           fastTestPacing: env.WTK_TEST_CAPABILITIES === "1" && env.BOT_TEST_FAST_PACING === "true",
           diagnostics,
           ...(injectedDispatch ? { dispatch: injectedDispatch } : {}),
+          ...(env.WTK_TEST_CAPABILITIES === "1" ? { afterCanonicalCommitBeforeSuccessor: async () => {
+            if (localSuccessorReadFailures.delete(ticket.roomId)) throw new Error("injected_successor_probe_unavailable");
+          } } : {}),
+          ...(env.WTK_TEST_CAPABILITIES === "1" ? { beforeInitialWorkInsert: async ({ roomLeaseToken }) => {
+            const remaining = localProtectedInsertFailures.get(ticket.roomId) ?? 0;
+            if (remaining <= 0) return;
+            if (remaining === 1) localProtectedInsertFailures.delete(ticket.roomId);
+            else localProtectedInsertFailures.set(ticket.roomId, remaining - 1);
+            const now = Date.now();
+            const expired = await env.DB.prepare(`UPDATE bot_room_scheduler SET lease_until = ?, updated_at = ?
+              WHERE room_id = ? AND lease_token = ? AND lease_until > ?`)
+              .bind(now - 1, now, ticket.roomId, roomLeaseToken, now).run();
+            if ((expired.meta.changes ?? 0) !== 1) throw new Error("protected_insert_fixture_lease_expiry_failed");
+            // Expiring the acquired D1 lease before the guarded INSERT makes
+            // the real production fence reject exactly this local Queue attempt.
+          } } : {}),
+          grantedTicket: ticket,
         });
       } catch {
         emitBotDiagnostic(diagnostics, { event: "bot_progress_failure", roomCode: ticket.roomCode,
@@ -191,6 +286,7 @@ const worker = {
         result = { kind: "retryable_error" as const, stage: "dispatch" as const, code: "dispatch_failed" as const, retryAt: Date.now() + 1_000 };
       }
       try {
+        await waitAtLocalCompletionBoundary(env, ticket.roomId, result);
         const completionStartedAt = Date.now();
         const completed = await recovery.complete(ticket, claim.runToken, result);
         const completionDecisionId = result.kind === "committed_or_stale"
@@ -201,7 +297,13 @@ const worker = {
           atMs: Date.now(), ticketId: ticket.ticketId, generation: ticket.generation,
           heroSelection: diagnostics.heroSelection });
         if (completed.durable) ack(); else retry(2);
-      } catch {
+      } catch (error) {
+        if (error instanceof BotProgressHttpError && error.operation === "complete") {
+          const code = error.status === 503 ? "d1_unavailable" as const
+            : error.status === 409 ? "room_identity_mismatch" as const : "invalid_completion" as const;
+          emitBotDiagnostic(diagnostics, { event: "bot_progress_failure", roomCode: ticket.roomCode,
+            stage: "complete", code, httpStatus: error.status });
+        }
         // The DO running watchdog remains the independent obligation. Queue
         // redelivery is only a transport retry, never a second owner.
         retry(2);
@@ -222,12 +324,16 @@ const worker = {
       localBotQueueDeliveryBudgets.clear();
       localHarvestChoiceDispatchFailureSeats.clear();
       localHarvestCommittedAckDropSeats.clear();
+      localSuccessorReadFailures.clear();
+      localProtectedInsertFailures.clear();
+      for (const roomId of localCompletionPauses.keys()) clearLocalCompletionPause(roomId);
+      clearLocalTurnBoundaryMutationPauses();
       return new Response("ok");
     }
     if (url.pathname === "/__test/bot-runtime-control" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "POST") {
       const body = await request.json<{
         op?: unknown; roomId?: unknown; roomCode?: unknown; ticket?: unknown; mutationId?: unknown;
-        actorSeat?: unknown;
+        actorSeat?: unknown; count?: unknown;
         dropComplete?: unknown; raceMutation?: unknown; steps?: unknown;
         operation?: unknown; runToken?: unknown; closeRoomBeforeWorkInsert?: unknown;
         effect?: unknown;
@@ -235,6 +341,9 @@ const worker = {
         interruptBeforeWorkClaim?: unknown; takeoverBeforeWorkClaim?: unknown; closeRoomBeforeWorkClaim?: unknown;
         lateTakeoverBeforeInitialDeal?: unknown; closeRoomBeforeInitialDeal?: unknown;
         raceInitialDealAttempts?: unknown;
+        expectedResultKind?: unknown;
+        expectedAction?: unknown;
+        initialConsumedDecisionId?: unknown;
       }>().catch(() => ({}));
       const op = body.op;
       if (op === "pause-queue") {
@@ -259,7 +368,13 @@ const worker = {
       // injection for that exact one-human/three-Bot fixture shape; every
       // other runtime control remains restricted to all-Bot Test Mode.
       const mixedGameQueueFaultRoom = op === "fail-next-queue-send" || op === "fail-next-harvest-dispatch"
-        || op === "drop-next-harvest-commit-ack"
+        || op === "drop-next-harvest-commit-ack" || op === "pause-before-complete"
+        || op === "fail-next-successor-read-after-commit"
+        || op === "fail-protected-work-insert"
+        || op === "completion-pause-status" || op === "resume-before-complete"
+        || op === "limit-queue-messages" || op === "pause-after-turn-boundary-commit"
+        || op === "turn-boundary-mutation-pause-status" || op === "resume-turn-boundary-mutation-pause"
+        || op === "fail-next-mutation-finish-ack-after-commit" || op === "lifecycle-status"
         ? await env.DB.prepare(`SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status = 'playing'
           AND r.test_room = 0
           AND (SELECT COUNT(*) FROM players p WHERE p.room_id = r.id AND p.seat BETWEEN 0 AND 3) = 4
@@ -283,9 +398,59 @@ const worker = {
       if (op === "hold-room") {
         localBotQueueHeldRooms.add(identity.roomId);
         localBotQueueTickets.delete(identity.roomId);
+        clearLocalCompletionPause(identity.roomId);
+        releaseLocalTurnBoundaryMutationPause(identity.roomId);
         localHarvestChoiceDispatchFailureSeats.delete(identity.roomId);
         localHarvestCommittedAckDropSeats.delete(identity.roomId);
+        localSuccessorReadFailures.delete(identity.roomId);
+        localProtectedInsertFailures.delete(identity.roomId);
         return Response.json({ held: true });
+      }
+      if (op === "pause-after-turn-boundary-commit") {
+        const armed = armLocalTurnBoundaryMutationPause(identity.roomId);
+        return Response.json({ armed }, { status: armed ? 200 : 409 });
+      }
+      if (op === "turn-boundary-mutation-pause-status") {
+        return Response.json(localTurnBoundaryMutationPauseStatus(identity.roomId));
+      }
+      if (op === "resume-turn-boundary-mutation-pause") {
+        return Response.json({ resumed: releaseLocalTurnBoundaryMutationPause(identity.roomId) });
+      }
+      if (op === "pause-before-complete") {
+        const expectedResultKind = body.expectedResultKind;
+        const expectedNextKind = body.expectedNextKind;
+        const expectedAction = body.expectedAction;
+        if (!["committed_or_stale", "idle", "failed", "deferred", "retryable_error"].includes(String(expectedResultKind))) {
+          return Response.json({ error: "A local completion result kind is required." }, { status: 400 });
+        }
+        if (expectedNextKind !== undefined && !["bot", "timer", "reconcile", "human", "terminal", "missing", "failed", "retry"].includes(String(expectedNextKind))) {
+          return Response.json({ error: "A sanitized local successor kind is required." }, { status: 400 });
+        }
+        if (expectedAction !== undefined && expectedAction !== "negation_pass") {
+          return Response.json({ error: "A supported local canonical action filter is required." }, { status: 400 });
+        }
+        if (localCompletionPauses.has(identity.roomId)) return Response.json({ error: "A local completion pause is already armed." }, { status: 409 });
+        const pause: LocalCompletionPause = { expectedResultKind: String(expectedResultKind),
+          ...(typeof expectedNextKind === "string" ? { expectedNextKind } : {}),
+          ...(expectedAction === "negation_pass" ? { expectedAction } : {}), entered: false, released: false,
+          timer: setTimeout(() => clearLocalCompletionPause(identity.roomId), 10_000) };
+        localCompletionPauses.set(identity.roomId, pause);
+        return Response.json({ armed: true, entered: false, expectedResultKind,
+          ...(typeof expectedNextKind === "string" ? { expectedNextKind } : {}),
+          ...(expectedAction === "negation_pass" ? { expectedAction } : {}) });
+      }
+      if (op === "completion-pause-status") {
+        const pause = localCompletionPauses.get(identity.roomId);
+        return Response.json(pause ? { armed: true, entered: pause.entered, expectedResultKind: pause.expectedResultKind,
+          ...(pause.expectedNextKind ? { expectedNextKind: pause.expectedNextKind } : {}),
+          ...(pause.expectedAction ? { expectedAction: pause.expectedAction } : {}), ...(pause.summary ? { summary: pause.summary } : {}) }
+          : { armed: false, entered: false });
+      }
+      if (op === "resume-before-complete") {
+        const pause = localCompletionPauses.get(identity.roomId);
+        const entered = pause?.entered ?? false;
+        const resumed = clearLocalCompletionPause(identity.roomId);
+        return Response.json({ resumed, entered });
       }
       if (op === "captured-ticket") {
         const ticket = localBotQueueTickets.get(identity.roomId);
@@ -324,6 +489,18 @@ const worker = {
         localHarvestCommittedAckDropSeats.set(identity.roomId, body.actorSeat);
         return Response.json({ armed: true, actorSeat: body.actorSeat });
       }
+      if (op === "fail-next-successor-read-after-commit") {
+        localSuccessorReadFailures.add(identity.roomId);
+        return Response.json({ armed: true });
+      }
+      if (op === "fail-protected-work-insert") {
+        if (!mixedGameQueueFaultRoom || typeof body.count !== "number" || !Number.isSafeInteger(body.count)
+          || body.count < 1 || body.count > 3) {
+          return Response.json({ error: "A local mixed-game protected insert failure count from 1 to 3 is required." }, { status: 400 });
+        }
+        localProtectedInsertFailures.set(identity.roomId, body.count);
+        return Response.json({ armed: true, failures: body.count });
+      }
       const namespace = env.BOT_PROGRESS_DO;
       if (!namespace) return Response.json({ error: "The local Durable Object binding is unavailable." }, { status: 503 });
       const stub = namespace.get(namespace.idFromName(identity.roomId));
@@ -339,6 +516,12 @@ const worker = {
       }
       if (op === "expire-watchdog") {
         const response = await stub.fetch("https://bot-progress.invalid/__test/expire-watchdog", {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(identity),
+        });
+        return new Response(await response.text(), { status: response.status, headers: { "content-type": "application/json" } });
+      }
+      if (op === "fail-next-mutation-finish-ack-after-commit") {
+        const response = await stub.fetch("https://bot-progress.invalid/__test/fail-next-mutation-finish-ack-after-commit", {
           method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(identity),
         });
         return new Response(await response.text(), { status: response.status, headers: { "content-type": "application/json" } });
@@ -384,11 +567,18 @@ const worker = {
         if (!isBotProgressTicket(body.ticket) || body.ticket.roomId !== identity.roomId || body.ticket.roomCode !== identity.roomCode) {
           return Response.json({ error: "The local ticket does not match its room." }, { status: 400 });
         }
+        if (body.initialConsumedDecisionId !== undefined && (typeof body.initialConsumedDecisionId !== "string"
+          || !/^[0-9a-f-]{36}$/i.test(body.initialConsumedDecisionId))) {
+          return Response.json({ error: "A local consumed-Work decision ID is invalid." }, { status: 400 });
+        }
+        const initialConsumedDecisionId = typeof body.initialConsumedDecisionId === "string"
+          ? body.initialConsumedDecisionId : null;
         const closeAtBoundary = body.closeRoomBeforeWorkInsert === true || body.closeRoomBeforeWorkClaim === true
           || body.closeRoomBeforeInitialDeal === true;
         const incompatibleBoundaries = [body.closeRoomBeforeWorkInsert, body.takeoverBeforeWorkInsert,
           body.interruptBeforeWorkClaim, body.takeoverBeforeWorkClaim, body.closeRoomBeforeWorkClaim,
-          body.lateTakeoverBeforeInitialDeal, body.closeRoomBeforeInitialDeal, body.raceInitialDealAttempts]
+          body.lateTakeoverBeforeInitialDeal, body.closeRoomBeforeInitialDeal, body.raceInitialDealAttempts,
+          initialConsumedDecisionId !== null]
           .filter((enabled) => enabled === true).length > 1;
         if ((closeAtBoundary && typeof body.controllerToken !== "string") || incompatibleBoundaries) {
           return Response.json({ error: "The local late-writer boundary options are invalid." }, { status: 400 });
@@ -464,6 +654,7 @@ const worker = {
         const result = await executeBotProgressOne(env.DB, identity, claim.runToken, recovery, {
           fastTestPacing: env.BOT_TEST_FAST_PACING === "true" || env.WTK_TEST_CAPABILITIES === "1",
           diagnostics: botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line), identity),
+          grantedTicket: body.ticket,
           ...(body.interruptBeforeWorkClaim === true || body.takeoverBeforeWorkClaim === true || body.closeRoomBeforeWorkClaim === true ? {
             beforeWorkClaim: async ({ roomLeaseToken, decisionId }) => {
               if (body.interruptBeforeWorkClaim === true) throw new Error("injected_process_interruption_before_work_claim");
@@ -503,6 +694,40 @@ const worker = {
                 || finalResult.pendingWorkCount !== 0 || finalResult.claimedWorkCount !== 0 || finalResult.leaseActive !== false
                 || finalResult.alarmCleared !== true) throw new Error("claim_fixture_close_not_verified");
               void decisionId;
+            },
+          } : {}),
+          ...(initialConsumedDecisionId !== null ? {
+            beforeInitialWorkRead: async ({ roomLeaseToken, actorId, actorSeat, actionRevision }) => {
+              const seededAt = Date.now();
+              const existing = await env.DB.prepare(`SELECT decision_id FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
+                .bind(identity.roomId, actorId, actionRevision).first<{ decision_id: string }>();
+              if (existing) {
+                const seeded = await env.DB.prepare(`UPDATE bot_work SET status='consumed',attempts=MAX(attempts,1),
+                  available_at=?,lease_token=NULL,lease_until=NULL,budget_reserved=1,error_code=NULL,updated_at=?
+                  WHERE decision_id=? AND room_id=? AND bot_id=? AND action_revision=?
+                    AND EXISTS (SELECT 1 FROM rooms r WHERE r.id=? AND r.code=? AND r.status IN ('heroes','playing'))
+                    AND EXISTS (SELECT 1 FROM players p WHERE p.room_id=? AND p.id=? AND p.seat=?
+                      AND p.controller_type='bot' AND p.is_test_player=0)
+                    AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id=? AND s.lease_token=? AND s.lease_until>?)`)
+                  .bind(seededAt, seededAt, existing.decision_id, identity.roomId, actorId, actionRevision,
+                    identity.roomId, identity.roomCode, identity.roomId, actorId, actorSeat,
+                    identity.roomId, roomLeaseToken, seededAt).run();
+                if ((seeded.meta.changes ?? 0) !== 1) throw new Error("initial_consumed_work_fixture_update_failed");
+                return;
+              }
+              const seeded = await env.DB.prepare(`INSERT INTO bot_work
+                (decision_id,room_id,bot_id,action_revision,status,attempts,available_at,lease_token,lease_until,
+                  budget_reserved,error_code,created_at,updated_at)
+                SELECT ?, ?, ?, ?, 'consumed', 1, ?, NULL, NULL, 1, NULL, ?, ?
+                WHERE EXISTS (SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status IN ('heroes','playing'))
+                  AND EXISTS (SELECT 1 FROM players p WHERE p.room_id = ? AND p.id = ? AND p.seat = ?
+                    AND p.controller_type = 'bot' AND p.is_test_player = 0)
+                  AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = ?
+                    AND s.lease_token = ? AND s.lease_until > ?)`)
+                .bind(initialConsumedDecisionId, identity.roomId, actorId, actionRevision, seededAt, seededAt, seededAt,
+                  identity.roomId, identity.roomCode, identity.roomId, actorId, actorSeat,
+                  identity.roomId, roomLeaseToken, seededAt).run();
+              if ((seeded.meta.changes ?? 0) !== 1) throw new Error("initial_consumed_work_fixture_insert_failed");
             },
           } : {}),
           ...(body.closeRoomBeforeWorkInsert === true || body.takeoverBeforeWorkInsert === true ? {
@@ -550,6 +775,7 @@ const worker = {
         if (body.dropComplete === true) {
           return Response.json({ claim, result, completion: null, syntheticBoundary: "canonical_commit_before_do_complete" });
         }
+        await waitAtLocalCompletionBoundary(env, identity.roomId, result);
         let mutationId: string | null = null;
         if (body.raceMutation === true) {
           mutationId = crypto.randomUUID();
@@ -589,6 +815,20 @@ const worker = {
         if (body.botRuntime === true) {
           if (!env.BOT_PROGRESS_DO || !fixture.token) return Response.json({ error: "Local Bot runtime fixture bindings are unavailable." }, { status: 503 });
           const identity = { roomId: fixture.roomId, roomCode: fixture.code };
+          if (body.runtimeTest?.completionPause) {
+            const pause = body.runtimeTest.completionPause;
+            if (pause.expectedResultKind !== "committed_or_stale" || pause.expectedNextKind !== "timer"
+              || localCompletionPauses.has(identity.roomId)) {
+              return Response.json({ error: "The local timer-successor completion barrier is invalid or already armed." }, { status: 400 });
+            }
+            localCompletionPauses.set(identity.roomId, {
+              expectedResultKind: pause.expectedResultKind,
+              expectedNextKind: pause.expectedNextKind,
+              entered: false,
+              released: false,
+              timer: setTimeout(() => clearLocalCompletionPause(identity.roomId), 20_000),
+            });
+          }
           if (body.runtimeTest?.testDeliveryBudget !== undefined) {
             localBotQueueDeliveryBudgets.set(identity.roomId, body.runtimeTest.testDeliveryBudget);
           }

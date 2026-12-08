@@ -1,3 +1,13 @@
+# Integration Agent — 当前授权任务：STG-CI-01 R3
+
+**状态：RELEASED / 立即执行（GPP 指令，Owner 2026-12-07 18:35 UTC）。**
+
+唯一当前任务：[统一 AI 和 UX3 Shared Staging CI/CD，完整执行合同 §5](docs/WTK_SHARED_STAGING_CI.md#5-当前唯一执行任务--stg-ci-01-r3--released)。
+
+Integration Agent 直接完成两个远程开发分支的 Workflow 实现、切换、commit、push、实际 Actions 验证与允许范围内的 Staging 发布/只读 health/version。禁止仅输出设计或问题清单，禁止等待两个 Manager 自行实施；不需中间审批或额外 push 授权。保留本地 Browser/Fast/API/Runtime；移除真实线上 Hosted Game Smoke、配套房间清理及 closure gate。Main CI/CD、Production、游戏源码和其他 Agent 工作保持不变。真实安全/权限阻塞只暂停对应操作，其余继续交付。完成后由 GPP 独立审核。历史发布记录保留如下，不是当前任务或重新执行授权。
+
+---
+
 # Main Integration Handover — INT-MERGE-03
 
 **执行状态：已完成，等待 Game Product Planner 独立审核。** 本文记录源码同步、Production D1 重置、Main CI/部署和实际 Production 功能验证的读回结果。未合并 PR，也未修改 AI Bot、UX3 或 Staging 资源。

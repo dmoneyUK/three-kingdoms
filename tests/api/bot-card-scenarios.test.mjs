@@ -768,8 +768,18 @@ test("B4 ZJ02 real turn-start Luoshen takes black-black, stops on red, and resum
   assert.equal(atDraw.phase, "draw");
   assert.equal(playerHp(room.roomId, lordId), lordHpBefore, "the beneficial Luoshen trigger does not harm the living Lord");
   assert.equal(judgements.length, 3, "the real Bot activates exactly three consecutive canonical Luoshen judgements");
-  assert.ok(judgements.every(({ pending, botId }) => pending?.kind === "trigger" && pending.event === "turn_start"
-    && pending.actorId === zhenJiId && botId === zhenJiId), "each repeat is decided by the same genuine Zhen Ji Bot");
+  const luoshenRepeatOwners = judgements.map(({ pending, botId, ticket }) => ({
+    pendingKind: pending?.kind ?? null,
+    pendingEvent: pending?.event ?? null,
+    pendingActorSeat: room.botIds.indexOf(pending?.actorId),
+    preexistingWorkBotSeat: room.botIds.indexOf(botId),
+    generation: ticket.generation,
+  }));
+  assert.ok(judgements.every(({ pending }) => pending?.kind === "trigger" && pending.event === "turn_start"
+    && pending.actorId === zhenJiId),
+  `each repeat is decided by the same genuine Zhen Ji Bot: ${JSON.stringify(luoshenRepeatOwners)}`);
+  assert.equal(workRows(room.roomId).filter(({ botId, status }) => botId === zhenJiId && status === "consumed").length, 3,
+    "the real Zhen Ji actor owns and consumes one distinct Bot Work item for each Luoshen decision");
   assert.equal(playerCards(room.roomId, zhenJiId, "hand_json").some(({ id }) => id === drawOne.id || id === drawTwo.id), false,
     "the red result settles before ordinary draw begins");
   const revealed = roomCards(room.roomId, "log_json").flatMap((entry) => {
