@@ -1863,10 +1863,17 @@ async function assertParkedAttackMatchesLocalEquipmentFace(page, attackId, equip
     const name = face.querySelector(":scope > .card-name-mark");
     const badge = face.querySelector(":scope > .card-rank-suit");
     const suit = badge?.querySelector(".card-rank-suit-glyph");
-    return [name, badge, suit].every((node) => {
-      const size = node ? Number.parseFloat(getComputedStyle(node).fontSize) : Number.NaN;
-      return size >= 5 && size <= 8;
-    });
+    if (!name || !badge || !suit) return false;
+    const faceStyle = getComputedStyle(face);
+    const contentWidth = face.clientWidth
+      - Number.parseFloat(faceStyle.paddingLeft || "0")
+      - Number.parseFloat(faceStyle.paddingRight || "0");
+    const nameSize = Number.parseFloat(getComputedStyle(name).fontSize);
+    const rankSize = Number.parseFloat(getComputedStyle(badge).fontSize);
+    const suitSize = Number.parseFloat(getComputedStyle(suit).fontSize);
+    return nameSize >= 5 && nameSize <= 8
+      && Math.abs(rankSize - contentWidth * 10.5 / 90) <= 1
+      && Math.abs(suitSize - contentWidth * 9 / 90) <= 1;
   }), { timeout: 3_000, intervals: [50, 100, 150] })
     .toBe(true);
   const metrics = await page.evaluate(({ attackSelector: attackPath, equipmentSelector: equipmentPath }) => {
@@ -2724,7 +2731,7 @@ test("T5 same-turn Judgement H4 never returns over later Equipment and Attack/Do
   const dodge = card("Dodge", "ux3-t5-stale-judgement-response", "♥", "7");
   const judgementCard = card("Dodge", "ux3-t5-stale-judgement-result", "♦", "9");
   const room = await seedNormalPlayRoom(request, [
-    { name: "T5 TURN OWNER", hero: "cao-cao", hand: [firstAttack, kirinBow, secondAttack] },
+    { name: "T5 TURN OWNER", hero: "zhang-fei", hand: [firstAttack, kirinBow, secondAttack] },
     { name: "T5 STAUCHNESS", hero: "xiahou-dun", hp: 3, maxHp: 3, hand: [] },
     { name: "T5 DODGE TARGET", hero: "simayi", hand: [] },
     { name: "T5 DODGE PLAYER", hero: "zhao-yun", hand: [dodge] },

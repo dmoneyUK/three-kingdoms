@@ -1989,35 +1989,16 @@
 
 }
 
-/* UX2 §10.32 — Judgement and Equipment share one compact public-zone face.
-   Keep a short, clamped card name and real suit/rank inside the thumbnail;
-   the full card explanation remains available through the real button. */
+/* The Inspector button owns the outer outline and hit target. Its nested
+   CardFace uses the same miniature name and badge presentation as other faces. */
 .opponent-inspection-floating-shell .opponent-inspection-card .played-card {
   box-sizing: border-box;
-  justify-content: flex-end;
-  padding: 0 1px 5px;
   overflow: hidden;
-}
-
-.opponent-inspection-floating-shell .opponent-inspection-card .played-card .card-name-mark {
-  display: -webkit-box;
-  box-sizing: border-box;
-  width: 100%;
-  max-width: 100%;
-  max-height: 2.1em;
-  padding: 0 1px;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  font-size: clamp(5px, 1.3vw, 7px);
-  line-height: 1.05;
-  letter-spacing: 0;
-  text-align: center;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.opponent-inspection-floating-shell .opponent-inspection-card .played-card > strong {
-  display: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  animation: none;
+  pointer-events: none;
 }
 
 .opponent-inspection-card:focus-visible {
