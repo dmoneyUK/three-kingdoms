@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { FOUR_BOT_SMOKE_HANDS_BY_SEAT, runFourBotHeadless } from "./four-bot-headless-integration.mjs";
 import { advanceBotProgressTracker, createBotProgressTracker } from "../bot-headless-observer.mjs";
-import { baseUrl, card, query, request, requestForViewer, quote, roomCardCount, seedPlayingGame, sql, state } from "./harness.mjs";
+import { advanceNegationWindow, baseUrl, card, query, request, requestForViewer, quote, roomCardCount, seedPlayingGame, sql, state } from "./harness.mjs";
 
 const ACTIVE_RUNTIME_STATES = new Set(["scheduled", "issued", "running", "retry_scheduled"]);
 const roomsCreatedInTest = [];
@@ -153,6 +153,12 @@ async function runtimeControl(op, room = null, extra = {}) {
   const data = await response.json();
   assert.equal(response.status, 200, `${op}: ${JSON.stringify(data)}`);
   return data;
+}
+
+async function wakeMixedRuntime(room) {
+  const result = await runtimeControl("wake-mixed-runtime", room);
+  assert.equal(result.durable, true, JSON.stringify(result));
+  return result;
 }
 
 async function pauseQueue() {
@@ -3314,7 +3320,7 @@ test("Q01 a failed reservation statement rolls back the Work claim and successor
     const firstTicket = await capturedTicket(room);
     const interrupted = await runtimeControl("run-ticket", room, { ticket: firstTicket, interruptBeforeWorkClaim: true });
     assert.equal(interrupted.claim.disposition, "granted");
-    assert.equal(interrupted.result.kind, "retryable_error");
+    assert.equal(interrupted.result.kind, "retryable_error", JSON.stringify(interrupted));
     const workId = query(`SELECT decision_id FROM bot_work WHERE room_id=${quote(room.roomId)} ORDER BY created_at LIMIT 1`);
     const retryTicket = await capturedTicket(room, firstTicket.generation);
     const reservedBefore = Number(query(`SELECT actions_reserved FROM bot_room_scheduler WHERE room_id=${quote(room.roomId)}`));
@@ -4086,5 +4092,131 @@ test("D99-L01 a Lightning Negation timer supersedes a held Bot Pass and restores
   for (const privateValue of [room.token, room.code, room.roomId, humanId, sourceId,
     ...botDraws.map(({ id }) => id), ...sourceDraws.map(({ id }) => id), safeJudgement.id]) {
     assert.equal(serializedDiagnostics.includes(privateValue), false, `server diagnostics exclude private/identifying value ${privateValue}`);
+  }
+});
+
+test("D101-A retires an obsolete Bot Work before accepting a human post-Judgment wait", { timeout: 35_000 }, async () => {
+  await runtimeControl("pause-queue");
+  const lightning = card("Lightning", "d101-a-human-lightning", "♠");
+  const revealed = { ...card("Dodge", "d101-a-lightning-judgement", "♦"), rank: "8" };
+  try {
+    const { room, humanId } = await createMixedTurnBoundaryRoom("D101-A stale work before human wait", {
+      turnSeat: 1,
+      players: [
+        { name: "Human Guo Jia", role: "Rebel", hero: "guo-jia", hand: [], judgement: [lightning] },
+        { name: "Bot Cao Cao", role: "Lord", hero: "cao-cao", hand: [] },
+        { name: "Defeated Loyalist", role: "Loyalist", hero: "xu-chu", hp: 0, maxHp: 4, alive: false },
+        { name: "Defeated Renegade", role: "Renegade", hero: "gongsun-zan", hp: 0, maxHp: 4, alive: false },
+      ],
+      deck: [revealed, card("Peach", "d101-a-human-draw-a", "♥"), card("Dodge", "d101-a-human-draw-b", "♣"),
+        ...Array.from({ length: 8 }, (_, index) => card(index % 2 ? "Peach" : "Dodge", `d101-a-spare-${index}`))],
+    });
+    assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)} AND alive=1`)), 2);
+
+    await wakeMixedRuntime(room);
+    const firstTicket = await capturedTicket(room);
+    const interrupted = await runtimeControl("run-ticket", room, { ticket: firstTicket, expireWorkLeaseAfterCanonicalCommit: true });
+    assert.equal(interrupted.claim.disposition, "granted");
+    assert.equal(interrupted.result.kind, "deferred", JSON.stringify(interrupted));
+    const orphan = JSON.parse(query(`SELECT json_object('decisionId',w.decision_id,'botId',w.bot_id,
+      'revision',w.action_revision,'status',w.status,'attempts',w.attempts,'seat',p.seat,'leaseUntil',w.lease_until)
+      FROM bot_work w JOIN players p ON p.id=w.bot_id WHERE w.room_id=${quote(room.roomId)} ORDER BY w.created_at LIMIT 1`));
+    assert.deepEqual({ status: orphan.status, attempts: orphan.attempts, seat: orphan.seat },
+      { status: "claimed", attempts: 1, seat: 1 }, "the real Queue driver claimed the exact Work before its canonical action");
+    assert.ok(orphan.leaseUntil <= Date.now(), "the deterministic fault expires the post-commit Work lease");
+
+    const afterBotTurn = await state(room.code, room.token);
+    assert.equal(afterBotTurn.status, 200, JSON.stringify(afterBotTurn.data));
+    assert.equal(afterBotTurn.data.turnSeat, 0, JSON.stringify({
+      phase: afterBotTurn.data.phase, turnSeat: afterBotTurn.data.turnSeat,
+      action: afterBotTurn.data.currentAction, runtime: (await localRuntimeStatus(room.roomId, room.code)).data,
+    }));
+    assert.match(afterBotTurn.data.phase, /^draw/);
+    const humanDraw = await request("draw", { code: room.code, token: room.token });
+    assert.equal(humanDraw.status, 200, JSON.stringify(humanDraw.data));
+    const negation = await state(room.code, room.token);
+    assert.equal(negation.data.currentAction?.kind, "response", JSON.stringify(negation.data.currentAction));
+    assert.equal(typeof negation.data.currentAction?.negationWindowId, "string");
+    await advanceNegationWindow(room.code, room.token, negation.data.currentAction.negationWindowId);
+    const humanView = await state(room.code, room.token);
+    assert.equal(humanView.status, 200, JSON.stringify(humanView.data));
+    assert.equal(humanView.data.currentAction?.kind, "trigger", JSON.stringify(humanView.data.currentAction));
+    assert.equal(humanView.data.currentAction?.triggerEvent, "judgement_effective");
+    assert.equal(humanView.data.currentAction?.actorId, humanId);
+
+    const latestTicket = await capturedTicket(room, firstTicket.generation);
+    const foreignRoomLeaseUntil = Date.now() + 750;
+    sql(`UPDATE bot_room_scheduler SET lease_token='fixture-active-other-owner', lease_until=${foreignRoomLeaseUntil},
+      updated_at=${Date.now()} WHERE room_id=${quote(room.roomId)}`);
+    const roomLeaseDeferral = await runtimeControl("run-ticket", room, { ticket: latestTicket });
+    assert.equal(roomLeaseDeferral.claim.disposition, "granted");
+    assert.equal(roomLeaseDeferral.result.kind, "deferred", JSON.stringify(roomLeaseDeferral.result));
+    assert.equal(roomLeaseDeferral.result.reason, "room_lease", JSON.stringify(roomLeaseDeferral.result));
+    assert.equal(query(`SELECT status FROM bot_work WHERE decision_id=${quote(orphan.decisionId)}`), "claimed",
+      "a valid lease held by another room worker leaves the exact Work row untouched");
+
+    sql(`UPDATE bot_room_scheduler SET lease_until=${Date.now() - 1}, updated_at=${Date.now()}
+      WHERE room_id=${quote(room.roomId)} AND lease_token='fixture-active-other-owner' AND lease_until=${foreignRoomLeaseUntil}`);
+    await wakeMixedRuntime(room);
+    const workLeaseTicket = await capturedTicket(room, latestTicket.generation);
+    const activeLeaseUntil = Date.now() + 750;
+    sql(`UPDATE bot_work SET lease_until=${activeLeaseUntil}, updated_at=${Date.now()}
+      WHERE decision_id=${quote(orphan.decisionId)} AND room_id=${quote(room.roomId)} AND status='claimed'
+        AND lease_until<=${Date.now()}`);
+    assert.equal(Number(query(`SELECT lease_until>${Date.now()} FROM bot_work WHERE decision_id=${quote(orphan.decisionId)}`)), 1,
+      "the control fixture makes the exact abandoned claim live without changing its canonical game action");
+    const activeClaim = await runtimeControl("run-ticket", room, { ticket: workLeaseTicket });
+    assert.equal(activeClaim.claim.disposition, "granted");
+    assert.equal(activeClaim.result.kind, "deferred", JSON.stringify(activeClaim.result));
+    assert.equal(activeClaim.result.reason, "work_lease", JSON.stringify(activeClaim.result));
+    assert.equal(query(`SELECT status FROM bot_work WHERE decision_id=${quote(orphan.decisionId)}`), "claimed",
+      "a stale-work sweep must not rewrite a still-live claim");
+
+    sql(`UPDATE bot_work SET lease_until=${Date.now() - 1}, updated_at=${Date.now()}
+      WHERE decision_id=${quote(orphan.decisionId)} AND room_id=${quote(room.roomId)} AND status='claimed'
+        AND lease_until=${activeLeaseUntil}`);
+    await wakeMixedRuntime(room);
+    const expiredClaimTicket = await capturedTicket(room, workLeaseTicket.generation);
+    const leaseRace = await runtimeControl("run-ticket", room,
+      { ticket: expiredClaimTicket, changeLeaseDuringTransitionCleanup: true });
+    assert.equal(leaseRace.result.kind, "deferred", JSON.stringify(leaseRace.result));
+    assert.equal(leaseRace.result.reason, "room_lease", JSON.stringify(leaseRace.result));
+    assert.equal(query(`SELECT status FROM bot_work WHERE decision_id=${quote(orphan.decisionId)}`), "claimed",
+      "a room-lease change during cleanup prevents the stale Work CAS");
+    sql(`UPDATE bot_room_scheduler SET lease_until=${Date.now() - 1}, updated_at=${Date.now()}
+      WHERE room_id=${quote(room.roomId)} AND lease_token='fixture-late-room-owner'`);
+    await wakeMixedRuntime(room);
+    const finalTicket = await capturedTicket(room, expiredClaimTicket.generation);
+    const reconciled = await runtimeControl("run-ticket", room, { ticket: finalTicket });
+    assert.equal(reconciled.claim.disposition, "granted");
+    assert.equal(reconciled.result.kind, "idle", JSON.stringify(reconciled.result));
+    assert.equal(reconciled.result.reason, "human");
+    assert.equal(reconciled.completion.status, "idle", JSON.stringify(reconciled));
+    assert.equal(query(`SELECT status FROM bot_work WHERE decision_id=${quote(orphan.decisionId)}`), "stale");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status IN ('pending','claimed')`)), 0);
+    const runtime = await localRuntimeStatus(room.roomId, room.code);
+    assert.equal(runtime.data.state, "idle", JSON.stringify(runtime.data));
+    const lifecycle = await runtimeControl("lifecycle-status", room);
+    assert.equal(lifecycle.alarmAt, null, "a genuine human trigger wait does not retain an unnecessary Bot alarm");
+    const stillHuman = await state(room.code, room.token);
+    assert.equal(stillHuman.data.currentAction?.triggerEvent, "judgement_effective",
+      "Bot reconciliation leaves the canonical human trigger untouched");
+    const diagnostics = await request("download_server_diagnostics", room);
+    assert.equal(diagnostics.status, 200, JSON.stringify(diagnostics.data));
+    const reconciledWork = diagnostics.data.records.find((record) => record.stage === "transition_work_reconciled"
+      && record.transitionWorkReason === "stale_work_retired");
+    assert.ok(reconciledWork, JSON.stringify(diagnostics.data.records));
+    assert.equal(reconciledWork.transitionClaimedCount, 1);
+    assert.equal(reconciledWork.transitionExpiredClaimedCount, 1);
+    assert.equal(reconciledWork.transitionRetiredCount, 1);
+    const deferralReasons = diagnostics.data.records.filter((record) => record.stage === "transition_work_reconciled"
+      && record.result === "deferred").map((record) => record.transitionWorkReason);
+    assert.ok(deferralReasons.includes("room_lease_active"), JSON.stringify(diagnostics.data.records));
+    assert.ok(deferralReasons.includes("work_lease_active"), JSON.stringify(diagnostics.data.records));
+    assert.equal(diagnostics.data.records.some((record) => record.completionReason === "idle_conflict"), false,
+      "corrected reconciliation avoids spending the bounded idle-conflict recheck budget");
+    assert.notEqual(runtime.data.state, "failed", JSON.stringify(runtime.data));
+  } finally {
+    await runtimeControl("resume-queue");
   }
 });

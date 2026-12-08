@@ -385,8 +385,13 @@ function successorObligationMatches(result: BotProgressCompletion): boolean {
   }
   if (result.kind === "idle") return result.reason === "human" ? obligation.kind === "human_action"
     : result.reason === "terminal" ? obligation.kind === "terminal" : obligation.kind === "missing";
-  if (result.kind === "deferred") return obligation.kind === "bot_action" || obligation.kind === "timer"
-    || obligation.kind === "immediate_checkpoint";
+  if (result.kind === "deferred") {
+    if (obligation.kind === "bot_action" || obligation.kind === "timer" || obligation.kind === "immediate_checkpoint") return true;
+    // A valid room/work lease can temporarily prevent stale-Work cleanup at
+    // an otherwise stable human boundary. That is a real deferral until the
+    // lease expiry, not an idle contradiction that should spend recheck budget.
+    return (result.reason === "room_lease" || result.reason === "work_lease") && obligation.kind === "human_action";
+  }
   if (result.kind !== "failed") return true;
   if (result.code === "canonical_timer_no_progress") {
     return result.priorCheckpoint?.kind === "timer" && obligation.kind === "timer"

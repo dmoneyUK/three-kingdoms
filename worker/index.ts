@@ -373,6 +373,7 @@ const worker = {
         effect?: unknown;
         takeoverBeforeWorkInsert?: unknown; controllerToken?: unknown;
         interruptBeforeWorkClaim?: unknown; takeoverBeforeWorkClaim?: unknown; closeRoomBeforeWorkClaim?: unknown;
+        expireWorkLeaseAfterCanonicalCommit?: unknown; changeLeaseDuringTransitionCleanup?: unknown;
         lateTakeoverBeforeInitialDeal?: unknown; closeRoomBeforeInitialDeal?: unknown;
         raceInitialDealAttempts?: unknown;
         expectedResultKind?: unknown;
@@ -403,6 +404,7 @@ const worker = {
       // other runtime control remains restricted to all-Bot Test Mode.
       const mixedGameQueueFaultRoom = op === "fail-next-queue-send" || op === "fail-next-harvest-dispatch"
         || op === "drop-next-harvest-commit-ack" || op === "pause-before-complete"
+        || op === "wake-mixed-runtime" || op === "run-ticket"
         || op === "fail-next-successor-read-after-commit"
         || op === "fail-protected-work-insert"
         || op === "completion-pause-status" || op === "resume-before-complete"
@@ -430,6 +432,16 @@ const worker = {
         }
         localBotQueueDeliveryBudgets.set(identity.roomId, body.steps);
         return Response.json({ remainingDeliveries: body.steps });
+      }
+      if (op === "wake-mixed-runtime") {
+        const namespace = env.BOT_PROGRESS_DO;
+        if (!namespace) return Response.json({ error: "The local Durable Object binding is unavailable." }, { status: 503 });
+        const recovery = createBotProgressRecovery(namespace);
+        const mutationId = crypto.randomUUID();
+        await recovery.prepareMutation(identity, mutationId, Date.now() + 10_000);
+        await recovery.finishMutation(identity, mutationId);
+        const status = await recovery.status(identity);
+        return Response.json({ durable: status.durable, state: status.state, generation: status.generation });
       }
       if (op === "hold-room") {
         localBotQueueHeldRooms.add(identity.roomId);
@@ -654,7 +666,8 @@ const worker = {
         const closeAtBoundary = body.closeRoomBeforeWorkInsert === true || body.closeRoomBeforeWorkClaim === true
           || body.closeRoomBeforeInitialDeal === true;
         const incompatibleBoundaries = [body.closeRoomBeforeWorkInsert, body.takeoverBeforeWorkInsert,
-          body.interruptBeforeWorkClaim, body.takeoverBeforeWorkClaim, body.closeRoomBeforeWorkClaim,
+          body.interruptBeforeWorkClaim, body.expireWorkLeaseAfterCanonicalCommit, body.changeLeaseDuringTransitionCleanup,
+          body.takeoverBeforeWorkClaim, body.closeRoomBeforeWorkClaim,
           body.lateTakeoverBeforeInitialDeal, body.closeRoomBeforeInitialDeal, body.raceInitialDealAttempts,
           initialConsumedDecisionId !== null]
           .filter((enabled) => enabled === true).length > 1;
@@ -772,6 +785,37 @@ const worker = {
                 || finalResult.pendingWorkCount !== 0 || finalResult.claimedWorkCount !== 0 || finalResult.leaseActive !== false
                 || finalResult.alarmCleared !== true) throw new Error("claim_fixture_close_not_verified");
               void decisionId;
+            },
+          } : {}),
+          ...(body.expireWorkLeaseAfterCanonicalCommit === true ? {
+            afterCanonicalCommitBeforeWorkSettlement: async ({ roomLeaseToken, workLeaseToken, decisionId, actorId, actionRevision }) => {
+              const now = Date.now();
+              const [work, roomLease] = await env.DB.batch([
+                env.DB.prepare(`UPDATE bot_work SET lease_until = ?, updated_at = ?
+                  WHERE room_id = ? AND decision_id = ? AND bot_id = ? AND action_revision = ? AND status = 'claimed'
+                    AND lease_token = ? AND lease_until > ?
+                    AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = ? AND lease_token = ? AND lease_until > ?)`)
+                  .bind(now - 1, now, identity.roomId, decisionId, actorId, actionRevision,
+                    workLeaseToken, now, identity.roomId, roomLeaseToken, now),
+                env.DB.prepare(`UPDATE bot_room_scheduler SET lease_until = ?, updated_at = ?
+                  WHERE room_id = ? AND lease_token = ? AND lease_until > ?
+                    AND EXISTS (SELECT 1 FROM bot_work WHERE room_id = ? AND decision_id = ? AND bot_id = ?
+                      AND action_revision = ? AND status = 'claimed' AND lease_token = ? AND lease_until <= ?)`)
+                  .bind(now - 1, now, identity.roomId, roomLeaseToken, now,
+                    identity.roomId, decisionId, actorId, actionRevision, workLeaseToken, now),
+              ]);
+              if ((work?.meta.changes ?? 0) !== 1 || (roomLease?.meta.changes ?? 0) !== 1) {
+                throw new Error("post_commit_work_lease_expiry_fixture_failed");
+              }
+            },
+          } : {}),
+          ...(body.changeLeaseDuringTransitionCleanup === true ? {
+            beforeTransitionWorkCleanup: async () => {
+              const now = Date.now();
+              const changed = await env.DB.prepare(`UPDATE bot_room_scheduler SET lease_token = ?, lease_until = ?, updated_at = ?
+                WHERE room_id = ? AND lease_until > ?`)
+                .bind("fixture-late-room-owner", now + 750, now, identity.roomId, now).run();
+              if ((changed.meta.changes ?? 0) !== 1) throw new Error("transition_cleanup_lease_change_fixture_failed");
             },
           } : {}),
           ...(initialConsumedDecisionId !== null ? {

@@ -2,6 +2,7 @@
 import test from "node:test";
 import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
 import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
+import { baseUrl } from "./harness.mjs";
 import {
   restoreSequentialDyingFixture, advanceNegationWindow, assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, roomCardCount, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
@@ -21,6 +22,65 @@ test("unknown semantic Dodge and Negate providers cross the real API and D1 boun
   assert.equal(opened.status, 200); assert.equal(opened.data.room.actionPlayerId, null); const negateView = await state(game.code, alice.token); assert.ok(negateView.data.currentAction.options.some((option) => option.providerId === "test_semantic_negate"));
   const negated = await requestAndSettle("respond", { code: game.code, token: alice.token, providerId: "test_semantic_negate" });
   assert.equal(negated.status, 200); assert.equal(negated.data.room.phase, "response"); assert.equal(negated.data.room.pendingNegation.chainDepth, 1); assert.equal(negated.data.room.pendingNegation.negated, true);
+});
+
+// D101-B is a local-only failing proof until GPP confirms ownership of the
+// shared canonical checkpoint contract. Enable with WTK_D101B_REPRO=1 or the
+// exact test-name filter; it intentionally expects post-claim recovery which
+// the current route does not yet provide. Ordinary CI skips this local proof.
+const d101BReproEnabled = process.env.WTK_D101B_REPRO === "1"
+  || process.env.GAME_TEST_NAME_PATTERN === "D101-B recovers a Guo Jia post-Judgment choice interrupted after claim";
+test("D101-B recovers a Guo Jia post-Judgment choice interrupted after claim", {
+  timeout: 30_000,
+  skip: !d101BReproEnabled,
+}, async () => {
+  const lightning = card("Lightning", "d101-b-lightning", "♠");
+  const finalJudgement = { ...card("Dodge", "d101-b-final-judgement", "♣"), rank: "7" };
+  const prepared = await prepareGuoJudgement({
+    original: finalJudgement,
+    purposeCard: lightning,
+  });
+  const { game, guoMember, guo } = prepared;
+  const draw = await request("draw", { code: game.code, token: guoMember.token, preserveResponse: true });
+  assert.equal(draw.status, 200, JSON.stringify(draw.data));
+  await passNegationWindows(game.code, game.members);
+  const choice = await waitForState(game.code, guoMember.token,
+    (room) => room.currentAction?.kind === "trigger" && room.currentAction.triggerEvent === "judgement_effective");
+  assert.ok(choice.currentAction.triggerOptions.some((option) => option.effectId === "guo_jia_jealousy_of_god"));
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(game.code)}`);
+  const handBefore = Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`));
+  const finalCardId = query(`SELECT json_extract(pending_json,'$.continuation.finalCard.id') FROM rooms WHERE id=${quote(roomId)}`);
+  assert.equal(finalCardId, finalJudgement.id, "the fixture pins the exact public final Judgment card before interruption");
+  assert.equal(query(`SELECT phase FROM rooms WHERE id=${quote(roomId)}`), "response",
+    "the public trigger is initially offered from the canonical response phase");
+
+  sql(`CREATE TRIGGER d101b_interrupt_post_judgement_gain BEFORE UPDATE OF hand_json ON players
+    WHEN OLD.id=${quote(guo.id)}
+    BEGIN SELECT RAISE(ABORT, 'd101b_injected_after_checkpoint_claim'); END`);
+  try {
+    const interrupted = await fetch(`${baseUrl}/api/rooms`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "trigger", code: game.code, token: guoMember.token,
+        providerId: "guo_jia_jealousy_of_god" }),
+    });
+    assert.equal(interrupted.status, 500, await interrupted.text());
+  } finally {
+    sql("DROP TRIGGER IF EXISTS d101b_interrupt_post_judgement_gain");
+  }
+
+  const stranded = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json) FROM rooms WHERE id=${quote(roomId)}`));
+  assert.equal(stranded.phase, "resolving");
+  assert.equal(JSON.parse(stranded.pending).continuation.finalCard.id, finalCardId);
+  assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`)), handBefore,
+    "the injected exception occurs after the old trigger is claimed and before hand gain");
+
+  const recovered = await request("trigger", {
+    code: game.code, token: guoMember.token, providerId: "guo_jia_jealousy_of_god",
+  });
+  assert.equal(recovered.status, 200, `checkpoint replay returned ${recovered.status}: ${recovered.data?.error ?? "no error body"}`);
+  assert.equal(roomCardCount(game.code, finalCardId), 1, "checkpoint recovery places the physical Judgment card exactly once");
+  const finalHand = Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`));
+  assert.equal(finalHand, handBefore + 1);
 });
 
 test("attack_dodged trigger continuation reopens every synthetic provider through Worker/D1", { timeout: 30_000 }, async () => {

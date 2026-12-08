@@ -484,6 +484,28 @@ test("R15 work lease contention does not consume a dispatch attempt", async () =
   assert.equal(runtime.alarmAt, until);
 });
 
+test("D101-A valid room/work lease deferrals at a human boundary do not spend idle-conflict recovery", async () => {
+  for (const reason of ["room_lease", "work_lease"]) {
+    const runtime = setup();
+    const { ticket, runToken } = await claimedTicket(runtime);
+    const until = runtime.now + 12_000;
+    const deferred = { kind: "deferred", reason, until };
+    const observation = await runtime.observe(ticket, deferred);
+    const result = await runtime.complete(ticket, runToken, {
+      ...deferred,
+      successorObservation: { ...observation, obligation: {
+        kind: "human_action", actorId: actorA, actionRevision: "human-boundary-rev",
+      } },
+    });
+    assert.equal(result.body.durable, true, `${reason}: ${JSON.stringify(result.body)}`);
+    assert.equal(result.body.status, "scheduled");
+    const state = runtime.values.get(storageKey);
+    assert.equal(state.attempt, 0);
+    assert.deepEqual(state.successorRecovery, { consecutive: 0, recheckUsed: false });
+    assert.equal(runtime.alarmAt, until);
+  }
+});
+
 test("R16 an expired run token cannot claim a fresh run or erase its successor", async () => {
   const runtime = setup();
   const ticket = await runtime.issue();

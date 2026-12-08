@@ -86,7 +86,7 @@ export type BotProgressIssueStage = "harvest_negation_opened" | "harvest_choice_
   | "alarm_fired" | "queue_send_started" | "queue_published" | "queue_send_failed" | "queue_send_unknown" | "queue_claimed"
   | "queue_received" | "queue_claim_deferred" | "queue_claim_covered" | "queue_claim_stale"
   | "queue_claim_retry" | "queue_claim_error" | "queue_acknowledged" | "queue_retry_requested"
-  | "final_claim_grace"
+  | "final_claim_grace" | "transition_work_reconciled"
   | "recovery_started" | "recovery_completed";
 
 export type BotProgressIssueFacts = {
@@ -105,7 +105,7 @@ export type BotProgressIssueFacts = {
 
 export type BotProgressIssueEvent = {
   stage: BotProgressIssueStage;
-  result?: "opened" | "received" | "committed" | "rejected" | "stale" | "failed" | "scheduled" | "retry" | "consumed" | "idle" | "recovered";
+  result?: "opened" | "received" | "committed" | "rejected" | "stale" | "failed" | "scheduled" | "retry" | "consumed" | "idle" | "recovered" | "deferred";
   obligation?: "bot_action" | "human_action" | "timer" | "terminal" | "retry" | "invalid" | "none";
   nextActorSeat?: number;
   deadlineState?: "none" | "negation" | "choice" | "settlement" | "expired";
@@ -157,6 +157,15 @@ export type BotProgressIssueEvent = {
   intentCount?: number;
   reconcileCount?: number;
   completionReason?: BotSuccessorCompletionReason;
+  transitionWorkReason?: "human_wait" | "timer_wait" | "room_lease_active" | "work_lease_active"
+    | "stale_work_retired" | "canonical_changed" | "unresolved_work";
+  transitionPendingCount?: number;
+  transitionClaimedCount?: number;
+  transitionActiveClaimedCount?: number;
+  transitionExpiredClaimedCount?: number;
+  transitionRetiredCount?: number;
+  priorObligationRef?: string;
+  nextObligationRef?: string;
   completionValidationCode?: "result_shape" | "successor_observation" | "legacy_successor_observation"
     | "completed_decision_id" | "next_obligation" | "deferred_result" | "retry_result" | "idle_result"
     | "failed_result" | "unknown_result_kind" | "successor_fence" | "successor_obligation" | "successor_room_stamp"
@@ -171,7 +180,7 @@ const BOT_PROGRESS_ISSUE_STAGES = new Set<BotProgressIssueStage>([
   "terminal_failure", "idle_mismatch", "alarm_fired", "queue_send_started", "queue_published", "queue_send_failed",
   "queue_claimed", "queue_send_unknown", "recovery_started", "recovery_completed", "completion_probe_failed", "completion_rejected",
   "queue_received", "queue_claim_deferred", "queue_claim_covered", "queue_claim_stale", "queue_claim_retry",
-  "queue_claim_error", "queue_acknowledged", "queue_retry_requested", "final_claim_grace",
+  "queue_claim_error", "queue_acknowledged", "queue_retry_requested", "final_claim_grace", "transition_work_reconciled",
 ]);
 
 const TARGET_CARD_ISSUE_STAGES = new Set<TargetCardIssueEvent["stage"]>([
@@ -554,7 +563,7 @@ export function sanitizePersistedBotProgressIssueDiagnostic(value: unknown): Rec
     "send_rejected", "send_unknown", "terminal", "none"].includes(String(record.watchdogReason))) output.watchdogReason = record.watchdogReason;
   if (["none", "negation", "choice", "settlement", "expired"].includes(String(record.deadlineState))) output.deadlineState = record.deadlineState;
   if (["bot_action", "human_action", "timer", "terminal", "retry", "invalid", "none"].includes(String(record.obligation))) output.obligation = record.obligation;
-  if (["opened", "received", "committed", "rejected", "stale", "failed", "scheduled", "retry", "consumed", "idle", "recovered"].includes(String(record.result))) output.result = record.result;
+  if (["opened", "received", "committed", "rejected", "stale", "failed", "scheduled", "retry", "consumed", "idle", "recovered", "deferred"].includes(String(record.result))) output.result = record.result;
   if (["idle", "scheduled", "issued", "running", "retry_scheduled", "failed", "absent"].includes(String(record.runtimeState))) output.runtimeState = record.runtimeState;
   if (typeof record.workStatus === "string" && STATUSES.has(record.workStatus as BotWorkStatus)) output.workStatus = record.workStatus;
   if (typeof record.leaseValid === "boolean") output.leaseValid = record.leaseValid;
@@ -611,6 +620,17 @@ export function sanitizePersistedBotProgressIssueDiagnostic(value: unknown): Rec
     "successor_obligation", "successor_room_stamp", "successor_obligation_keys", "successor_obligation_identity",
     "successor_obligation_revision", "successor_obligation_pacing"]
     .includes(String(record.completionValidationCode))) output.completionValidationCode = record.completionValidationCode;
+  if (["human_wait", "timer_wait", "room_lease_active", "work_lease_active", "stale_work_retired", "canonical_changed", "unresolved_work"]
+    .includes(String(record.transitionWorkReason))) output.transitionWorkReason = record.transitionWorkReason;
+  for (const field of ["transitionPendingCount", "transitionClaimedCount", "transitionActiveClaimedCount",
+    "transitionExpiredClaimedCount", "transitionRetiredCount"] as const) {
+    const candidate = record[field];
+    if (typeof candidate === "number" && Number.isSafeInteger(candidate) && candidate >= 0 && candidate <= 512) output[field] = candidate;
+  }
+  for (const field of ["priorObligationRef", "nextObligationRef"] as const) {
+    const candidate = record[field];
+    if (typeof candidate === "string" && /^[0-9a-f]{32}$/.test(candidate)) output[field] = candidate;
+  }
   if (record.critical === true) output.critical = true;
   return JSON.stringify(output).length <= 4096 ? output : null;
 }
@@ -754,13 +774,19 @@ export async function emitBotProgressIssueDiagnostic(
       event.timerIdentityMatches ?? "", event.completionReason ?? "",
       event.snapshotMutationVersion ?? "", event.completionMutationVersion ?? "", event.finalMutationVersion ?? "",
       event.expectedTimerDueAt ?? "", event.observedTimerDueAt ?? "", event.coverage ?? "", event.roomStampMatched ?? "",
-      event.completionValidationCode ?? ""].join("|");
+      event.completionValidationCode ?? "", event.transitionWorkReason ?? "", event.transitionPendingCount ?? "",
+      event.transitionClaimedCount ?? "", event.transitionActiveClaimedCount ?? "", event.transitionExpiredClaimedCount ?? "",
+      event.transitionRetiredCount ?? "", event.priorObligationRef ?? "", event.nextObligationRef ?? ""].join("|");
     const hasCompletionEvidence = event.completionDisposition !== undefined || event.expectedNextKind !== undefined
       || event.expectedObligationKind !== undefined || event.timerIdentityMatches !== undefined
       || event.observedTimerPresent !== undefined
       || event.completionReason !== undefined || event.snapshotMutationVersion !== undefined
       || event.completionMutationVersion !== undefined || event.finalMutationVersion !== undefined
-      || event.coverage !== undefined || event.roomStampMatched !== undefined || event.completionValidationCode !== undefined;
+      || event.coverage !== undefined || event.roomStampMatched !== undefined || event.completionValidationCode !== undefined
+      || event.transitionWorkReason !== undefined || event.transitionPendingCount !== undefined
+      || event.transitionClaimedCount !== undefined || event.transitionActiveClaimedCount !== undefined
+      || event.transitionExpiredClaimedCount !== undefined || event.transitionRetiredCount !== undefined
+      || event.priorObligationRef !== undefined || event.nextObligationRef !== undefined;
     const completionEventKey = event.completionDisposition
       ? await opaqueReference("wtk-bot-completion-event", `${gameRef}|${facts.ticketId ?? facts.decisionId ?? event.stage}|${event.completionDisposition}`)
       : !hasCompletionEvidence ? eventKey
@@ -831,6 +857,14 @@ export async function emitBotProgressIssueDiagnostic(
       ...(event.intentCount === undefined ? {} : { intentCount: event.intentCount }),
       ...(event.reconcileCount === undefined ? {} : { reconcileCount: event.reconcileCount }),
       ...(event.completionReason ? { completionReason: event.completionReason } : {}),
+      ...(event.transitionWorkReason ? { transitionWorkReason: event.transitionWorkReason } : {}),
+      ...(event.transitionPendingCount === undefined ? {} : { transitionPendingCount: boundedCount(event.transitionPendingCount, 512) }),
+      ...(event.transitionClaimedCount === undefined ? {} : { transitionClaimedCount: boundedCount(event.transitionClaimedCount, 512) }),
+      ...(event.transitionActiveClaimedCount === undefined ? {} : { transitionActiveClaimedCount: boundedCount(event.transitionActiveClaimedCount, 512) }),
+      ...(event.transitionExpiredClaimedCount === undefined ? {} : { transitionExpiredClaimedCount: boundedCount(event.transitionExpiredClaimedCount, 512) }),
+      ...(event.transitionRetiredCount === undefined ? {} : { transitionRetiredCount: boundedCount(event.transitionRetiredCount, 512) }),
+      ...(event.priorObligationRef ? { priorObligationRef: event.priorObligationRef } : {}),
+      ...(event.nextObligationRef ? { nextObligationRef: event.nextObligationRef } : {}),
       ...(event.completionValidationCode ? { completionValidationCode: event.completionValidationCode } : {}),
       ...(event.critical ? { critical: true } : {}),
     };
