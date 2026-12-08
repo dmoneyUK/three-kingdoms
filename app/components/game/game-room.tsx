@@ -89,7 +89,7 @@ import { PublicHandRevealCardTransition } from "./zones/hand-reveal-transition-v
 import { CardAcquisitionSettlementResultLayer, PublicSettlementCardResult } from "./zones/card-acquisition-result-view";
 import { privateStealParticipantScope } from "../../presentation/lifecycle/private-acquisition-seen";
 import { publicPlayCardFaceReferenceForFact } from "../../presentation/projection/public-play-card-reference";
-import { derivePublicStageInteractionNarration, derivePublicStageNegationNarration, hasDedicatedPublicCardZoneOwner, isPublicStageNegationPresentation, narratablePublicStageFacts, publicBeautyNotice, publicBeautyNoticeEligible, publicCardDisplayOwnsStage, publicCardDisplayReadiness, publicDisplayOwnedResponseHistory as selectPublicDisplayOwnedResponseHistory, publicEffectFrameOwnership, publicStageDiscardCandidate, publicStageDiscardH4Context, publicStageDiscardIsSuperseded, selectPublicStageCurrentFact, selectPublicStageH4Owner, type PublicBeautyNoticeInput, type PublicCardFaceReferencesByEventId, type PublicStagePresentationSnapshot } from "../../presentation/projection/public-stage-model";
+import { derivePublicStageInteractionNarration, derivePublicStageNegationNarration, hasDedicatedPublicCardZoneOwner, isPublicStageNegationPresentation, narratablePublicStageFacts, publicBeautyNotice, publicBeautyNoticeEligible, publicCardDisplayOwnsStage, publicCardDisplayReadiness, publicDisplayOwnedResponseHistory as selectPublicDisplayOwnedResponseHistory, publicEffectFrameOwnership, publicStageDiscardCandidate, publicStageDiscardH4Context, publicStageDiscardIsSuperseded, selectLivePublicJudgementH4, selectPublicStageCurrentFact, selectPublicStageH4Owner, type PublicBeautyNoticeInput, type PublicCardFaceReferencesByEventId, type PublicStagePresentationSnapshot } from "../../presentation/projection/public-stage-model";
 import { freshKirinBowEffectEventId, projectPublicEffectFrameActions, projectPublicEffectFrameCandidates, projectRootSerpentSpearFrames, projectSelectedActionEffectFrames, projectSerpentSpearGroupResponseDisplayAction } from "../../presentation/projection/effect-frames";
 import { buildPreAcquisitionPublicAction, lustDuelEffectAccessibleMessage, selectPostAcquisitionPublicAction, selectPreAcquisitionPublicAction, singleTargetNegationOwnsRoot as projectSingleTargetNegationOwnsRoot } from "../../presentation/projection/public-action";
 import { PublicStageLayoutProvider } from "../../public-stage-layout-context";
@@ -4155,7 +4155,17 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     retainedFacts: publicStagePresentationSnapshot?.retainedPublicEventFacts ?? [],
     queuedFacts: [...queuedPublicH4Facts.values()],
   });
-  const currentPublicJudgementNarration = publicJudgementNarrationForPresentation(currentPublicJudgementPresentation);
+  const livePublicJudgementPresentation = selectLivePublicJudgementH4({
+    candidate: currentPublicJudgementPresentation,
+    timeline: room.timeline,
+    cursor: publicH4PresentationCursor
+      ? { id: publicH4PresentationCursor.id, publicSequence: publicH4PresentationCursor.publicSequence }
+      : null,
+    cursorIsActive: Boolean(activeEvent && publicH4PresentationCursor?.id === activeEvent.id),
+    presentedEventIds,
+    semanticFacts: narratableInteractionFacts,
+  });
+  const currentPublicJudgementNarration = publicJudgementNarrationForPresentation(livePublicJudgementPresentation);
   const { factAtCursor: currentFactAtPresentationCursor, isExactCursorFact: cursorPublicH4Fact, currentInteractionFact } = selectPublicStageCurrentFact({
     facts: narratableInteractionFacts,
     cursor: publicH4PresentationCursor ? { id: publicH4PresentationCursor.id, publicSequence: publicH4PresentationCursor.publicSequence } : null,
@@ -4307,7 +4317,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     currentPublicJudgementNarration,
   );
   const judgementNarrationBelongsToAction = publicJudgementNarrationBelongsToAction({
-    presentation: currentPublicJudgementPresentation,
+    presentation: livePublicJudgementPresentation,
     narration: publicInteractionNarration,
     action: selectedPublicCardAction,
   });
@@ -4824,7 +4834,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     fact: publicInteractionNarration ? currentInteractionFact : null,
     factIsActive: Boolean(publicH4PresentationCursor && cursorPublicH4Fact),
     judgement: publicJudgementH4OwnerInput({
-      presentation: currentPublicJudgementPresentation,
+      presentation: livePublicJudgementPresentation,
       narration: publicInteractionNarration,
       cursor: publicH4PresentationCursor,
       displayEnabled: publicCardDisplayEnabled,

@@ -3,7 +3,9 @@ import test from "node:test";
 import { normalizePublicDiscardSettlements, publicDiscardSettlementCopyForFacts } from "../../app/public-discard-settlement.ts";
 import { cardDefinition } from "../../game/cards.ts";
 import { derivePublicActivityStatus, derivePublicInteractionNarration } from "../../game/public-activity.ts";
-import { publicJudgementNarrationForPresentation } from "../../game/public-judgement-presentation.ts";
+import { publicInteractionNarrationWithJudgement, publicJudgementNarrationForPresentation } from "../../game/public-judgement-presentation.ts";
+import { publicJudgementPresentationForCursor } from "../../app/presentation/projection/judgement-runtime.ts";
+import { selectLivePublicJudgementH4 } from "../../app/presentation/projection/public-stage-model.ts";
 import {
   assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, roomCardCount, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
@@ -35,6 +37,78 @@ function stauchnessNarration(room) {
     }),
   };
 }
+
+test("T5 actual API sequence keeps same-turn Judgement history but retires its live H4 after a public Draw", { timeout: 30_000 }, async () => {
+  const followupEquipment = card("KirinBow", "ux3-t5-api-kirin-bow");
+  const game = await openGanglieAttack({
+    judge: { ...card("Dodge", "ux3-t5-api-nonmatch"), suit: "♦", rank: "9" },
+    sourceCards: [card("Attack", "ux3-t5-api-root"), followupEquipment],
+  });
+  const judged = await requestAndSettle("trigger", {
+    code: game.code, token: game.targetMember.token, providerId: "xiahou_dun_ganglie",
+  });
+  assert.equal(judged.status, 200, JSON.stringify(judged.data));
+  const sourceDecision = (await state(game.code, game.sourceMember.token)).data;
+  assert.equal(sourceDecision.currentAction.kind, "trigger");
+  const resolved = await requestAndSettle("trigger", {
+    code: game.code, token: game.sourceMember.token, providerId: "xiahou_dun_ganglie", choice: "take_damage",
+  });
+  assert.equal(resolved.status, 200, JSON.stringify(resolved.data));
+
+  const judgementRoom = resolved.data.room;
+  const judgement = judgementRoom.presentationSnapshot.publicJudgementPresentations.find((entry) => entry.purpose === "ganglie");
+  assert.ok(judgement, "the real API publishes the final Stauchness Judgement");
+  assert.equal(judgement.effectiveCard.id, "dodge-ux3-t5-api-nonmatch");
+  assert.equal(judgement.effectiveCard.suit, "♦");
+
+  const equipped = await requestAndSettle("play_card", {
+    code: game.code, token: game.sourceMember.token, cardId: followupEquipment.id,
+  });
+  assert.equal(equipped.status, 200, JSON.stringify(equipped.data));
+  const equipmentEvent = equipped.data.room.timeline.find((event) => event.type === "card" && event.card?.id === followupEquipment.id);
+  assert.ok(equipmentEvent, "the same actor turn commits the later Equipment through the production API");
+  assert.ok(equipmentEvent.publicSequence > judgement.order);
+
+  // Continue the same actor turn through a real API Draw Phase action. This
+  // fixture transition changes only the test room phase; the Equipment and
+  // Draw events, their sequence values, and viewer projections are production.
+  setTurn(game.code, game.source.seat, "draw");
+  setDeck(game.code, [card("Dodge", "ux3-t5-api-draw-a"), card("Peach", "ux3-t5-api-draw-b")]);
+  const drawn = await requestAndSettle("draw", { code: game.code, token: game.sourceMember.token });
+  assert.equal(drawn.status, 200, JSON.stringify(drawn.data));
+  const drawFact = [
+    ...(drawn.data.room.presentationSnapshot.publicEventFacts ?? []),
+    ...(drawn.data.room.presentationSnapshot.retainedPublicEventFacts ?? []),
+  ].find((fact) => fact.committedOutcome?.changes?.some((change) => change.kind === "CARD_DRAWN"));
+  assert.ok(drawFact, "the actual API projection exposes the committed public Draw result");
+  assert.ok(drawFact.order > judgement.order, "the committed Draw is later than the real Judgement in server publicSequence order");
+  assert.equal(drawn.data.room.presentationSnapshot.publicJudgementPresentations.some((entry) => entry.eventId === judgement.eventId), true,
+    "the API retains the same-turn Judgement history alongside the newer Draw");
+
+  const historyCandidate = publicJudgementPresentationForCursor({
+    timeline: drawn.data.room.timeline,
+    presentations: drawn.data.room.presentationSnapshot.publicJudgementPresentations,
+  });
+  assert.equal(historyCandidate?.eventId, judgement.eventId,
+    "the existing null-cursor lookup correctly remains a history lookup and still finds the old Judgement");
+  const semanticFacts = [
+    ...(drawn.data.room.presentationSnapshot.publicEventFacts ?? []),
+    ...(drawn.data.room.presentationSnapshot.retainedPublicEventFacts ?? []),
+  ];
+  const liveCandidate = selectLivePublicJudgementH4({
+    candidate: historyCandidate,
+    timeline: drawn.data.room.timeline,
+    cursor: null,
+    presentedEventIds: new Set(drawn.data.room.timeline.map((event) => event.id)),
+    semanticFacts,
+  });
+  assert.equal(liveCandidate, null,
+    "the actual later public Draw frontier prevents the retained Judgement from returning as the idle live H4");
+  const liveNarration = publicInteractionNarrationWithJudgement(
+    null, publicJudgementNarrationForPresentation(liveCandidate),
+  );
+  assert.equal(liveNarration, null, "a drained queue with no newer narration hides the stale Judgement instead of resurrecting it");
+});
 
 test("Xiahou Dun Stauchness declines or resolves a non-Heart Judgement through the generic source choice", { timeout: 30_000 }, async () => {
   const declined = await openGanglieAttack({ judge: { ...card("Dodge", "ganglie-decline-judge"), suit: "♠", rank: "7" } });

@@ -11,6 +11,7 @@ import {
   publicDisplayOwnedResponseHistory,
   publicEffectFrameOwnership,
   publicStageDiscardCandidate,
+  selectLivePublicJudgementH4,
   selectPublicStageCurrentFact,
   selectPublicStageH4Owner,
 } from "../app/presentation/projection/public-stage-model.ts";
@@ -34,6 +35,62 @@ const fact = (eventId, order, overrides = {}) => ({
     presentationRevision: order,
   },
   ...overrides,
+});
+
+const publicJudgement = (eventId, order, overrides = {}) => ({
+  semantics: "PROVEN", visibility: "PUBLIC", judgementId: eventId, eventId, order,
+  phase: "ORIGINAL", status: "FINAL", judgingPlayerId: "judge",
+  copy: { message: "The Judgement is not a Heart.", segments: [] }, ...overrides,
+});
+
+test("T5 live Judgement H4 follows only the latest already-presented semantic frontier", () => {
+  const judgement = publicJudgement("judgement-event", 10);
+  const draw = fact("draw-result", 20, { category: "CARD_DRAWN" });
+  const timeline = [
+    { id: judgement.eventId, type: "card", action: "reveal", publicSequence: 10 },
+    { id: draw.eventId, type: "message", publicSequence: 20 },
+    { id: "future-equip", type: "card", action: "equip", publicSequence: 30 },
+  ];
+
+  assert.equal(selectLivePublicJudgementH4({
+    candidate: judgement, timeline, cursor: null,
+    presentedEventIds: new Set(["judgement-event", "draw-result"]), semanticFacts: [draw],
+  }), null, "a real later committed public Draw retires the old passive Judgement H4");
+  assert.equal(selectLivePublicJudgementH4({
+    candidate: judgement, timeline, cursor: { id: "judgement-event", publicSequence: 10 }, cursorIsActive: true,
+    presentedEventIds: new Set(), semanticFacts: [draw],
+  }), judgement, "an exact active original reveal can paint before a newer server fact is presented");
+  assert.equal(selectLivePublicJudgementH4({
+    candidate: judgement, timeline, cursor: { id: "future-equip", publicSequence: 30 }, cursorIsActive: true,
+    presentedEventIds: new Set(["judgement-event"]), semanticFacts: [draw],
+  }), null, "a newer active semantic card event blocks the stale Judgement even if its narration is temporarily null");
+  assert.equal(selectLivePublicJudgementH4({
+    candidate: judgement, timeline, cursor: null,
+    presentedEventIds: new Set(["judgement-event", "future-equip"]), semanticFacts: [],
+  }), null, "consuming a newer Equipment event cannot let the old Judgement return after the cursor clears");
+});
+
+test("T5 ignores unrelated heartbeat/private draw rows and fails closed on ambiguous public order", () => {
+  const judgement = publicJudgement("judgement-event", 10);
+  const timeline = [
+    { id: judgement.eventId, type: "card", action: "reveal", publicSequence: 10 },
+    { id: "heartbeat", type: "message", publicSequence: 20 },
+    { id: "private-draw", type: "card", action: "draw", publicSequence: 30, privateToPlayerId: "viewer" },
+  ];
+  assert.equal(selectLivePublicJudgementH4({
+    candidate: judgement, timeline, cursor: null,
+    presentedEventIds: new Set(timeline.map((event) => event.id)), semanticFacts: [],
+  }), judgement, "a non-semantic heartbeat and private physical draw do not supersede the proven public H4");
+
+  const conflicting = [...timeline, { id: "conflicting-public-event", type: "card", action: "play", publicSequence: 10 }];
+  assert.equal(selectLivePublicJudgementH4({
+    candidate: judgement, timeline: conflicting, cursor: null,
+    presentedEventIds: new Set(conflicting.map((event) => event.id)), semanticFacts: [],
+  }), null, "conflicting public sequence order fails closed instead of guessing a frontier");
+  assert.equal(selectLivePublicJudgementH4({
+    candidate: judgement, timeline, cursor: { id: "judgement-event", publicSequence: 11 }, cursorIsActive: true,
+    presentedEventIds: new Set(["judgement-event"]), semanticFacts: [],
+  }), null, "a cursor sequence conflicting with the actual Judgement event fails closed");
 });
 
 const publicCardAction = {
@@ -296,7 +353,6 @@ test("FE-18D6 display readiness and canonical H4 owner keep blocked/ready priori
     fact: current,
     factIsActive: true,
     cardDisplay: { enabled: ready.enabled, rootEventId: "root-event", interactionId: "interaction-1", rootFrameId: "frame-1" },
-    interactionEventId: "result-event",
   });
   assert.deepEqual(displayOwner, {
     owner: { eventId: "result-event", owner: "PublicCardDisplay" },
@@ -307,12 +363,21 @@ test("FE-18D6 display readiness and canonical H4 owner keep blocked/ready priori
     fact: current,
     factIsActive: true,
     cardDisplay: { enabled: blocked.enabled, rootEventId: "root-event", interactionId: "interaction-1", rootFrameId: "frame-1" },
-    interactionEventId: "result-event",
   });
   assert.deepEqual(announcementOwner, {
     owner: { eventId: "result-event", owner: "PublicInteractionAnnouncementLayer" },
     suppressDuplicatePublicCardAnnouncement: true,
+  }, "the canonical interaction H4 suppresses the competing card announcement even when their event IDs differ");
+
+  const staleJudgementOwner = selectPublicStageH4Owner({
+    judgement: { presentation: publicJudgement("old-judgement", 1), isActive: false, replacementFrameMatches: false },
+    cardDisplay: { enabled: true, rootEventId: "new-dodge-root", interactionId: "new-interaction", rootFrameId: "new-frame" },
+    interactionEventId: "new-dodge-response",
   });
+  assert.deepEqual(staleJudgementOwner, {
+    owner: { eventId: "old-judgement", owner: "PublicInteractionAnnouncementLayer" },
+    suppressDuplicatePublicCardAnnouncement: true,
+  }, "a retained Judgement owner cannot leave a distinct current CardDisplay H4 visible beside it");
 });
 
 test("FE-18D6 public Beauty notice strips viewer and private-console data", () => {

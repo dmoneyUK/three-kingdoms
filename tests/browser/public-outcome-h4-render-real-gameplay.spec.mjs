@@ -27,6 +27,7 @@ const PUBLIC_H4_CARD_NAMES = Object.freeze({
   Duel: "Duel",
   BumperHarvest: "Bumper Harvest",
   Negation: "Negation",
+  KirinBow: "Kirin Bow",
   ZhugeCrossbow: "Zhuge Crossbow",
 });
 
@@ -1278,6 +1279,30 @@ function countRoomGetPolls(page, roomCode) {
     get count() { return count; },
     stop() { page.off("request", listener); },
   };
+}
+
+async function beginPublicH4OwnerSampler(page) {
+  await page.evaluate(() => {
+    const samples = [];
+    const read = () => [...document.querySelectorAll(".play-table [data-public-h4-event-id]")]
+      .filter((node) => node.getClientRects().length > 0
+        && getComputedStyle(node).visibility !== "hidden"
+        && getComputedStyle(node).display !== "none"
+        && Number(getComputedStyle(node).opacity) > 0)
+      .map((node) => ({
+        eventId: node.getAttribute("data-public-h4-event-id"),
+        owner: node.getAttribute("data-public-h4-owner"),
+        text: (node.innerText ?? "").trim(),
+      }));
+    const timer = setInterval(() => {
+      samples.push({ atMs: Math.round(performance.now()), owners: read() });
+      if (samples.length > 500) samples.shift();
+    }, 100);
+    window.__ux3T5PublicH4Sampler = {
+      read: () => samples.slice(),
+      stop: () => clearInterval(timer),
+    };
+  });
 }
 
 async function privateArrivalSurface(page, cardIds) {
@@ -2685,6 +2710,103 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
     await Promise.all([page.evaluate(() => window.__ux3AttackRevealProof?.stop?.()).catch(() => {}),
       defenderPage.evaluate(() => window.__ux3AttackRevealProof?.stop?.()).catch(() => {})]);
     await defenderPage.close();
+  }
+});
+
+test("T5 same-turn Judgement H4 never returns over later Equipment and Attack/Dodge", async ({ page, browser, request }) => {
+  test.setTimeout(90_000);
+  const firstAttack = card("Attack", "ux3-t5-stale-judgement-root", "♠", "A");
+  const secondAttack = card("Attack", "ux3-t5-stale-judgement-followup", "♣", "8");
+  const kirinBow = card("KirinBow", "ux3-t5-stale-judgement-equipment", "♦", "K");
+  const dodge = card("Dodge", "ux3-t5-stale-judgement-response", "♥", "7");
+  const judgementCard = card("Dodge", "ux3-t5-stale-judgement-result", "♦", "9");
+  const room = await seedNormalPlayRoom(request, [
+    { name: "T5 TURN OWNER", hero: "cao-cao", hand: [firstAttack, kirinBow, secondAttack] },
+    { name: "T5 STAUCHNESS", hero: "xiahou-dun", hp: 3, maxHp: 3, hand: [] },
+    { name: "T5 DODGE TARGET", hero: "simayi", hand: [] },
+    { name: "T5 DODGE PLAYER", hero: "zhao-yun", hand: [dodge] },
+  ], [judgementCard]);
+  const judgeOwnerPage = await browser.newPage();
+  try {
+    const actor = await openPlayer(page, room, 0, { viewport: { width: 440, height: 894 } });
+    const stauchnessOwner = await openPlayer(judgeOwnerPage, room, 1, { trace: false, viewport: { width: 440, height: 894 } });
+    await beginPublicH4OwnerSampler(page);
+
+    const firstPlay = await postAcceptedAction(request, room, actor, {
+      action: "play_card", cardId: firstAttack.id, targetId: stauchnessOwner.id,
+    });
+    expect(firstPlay.room.turnSeat).toBe(actor.seat);
+    const responseWindow = await stateFor(request, room, stauchnessOwner);
+    expect(responseWindow.currentAction.legalActions).toContain("decline_response");
+    await postAcceptedAction(request, room, stauchnessOwner, { action: "decline_response" });
+
+    const stauchnessWindow = await stateFor(request, room, stauchnessOwner);
+    expect(stauchnessWindow.currentAction.kind).toBe("trigger");
+    expect(stauchnessWindow.currentAction.triggerOptions.map((option) => option.effectId)).toContain("xiahou_dun_ganglie");
+    const judged = await postAcceptedAction(request, room, stauchnessOwner, {
+      action: "trigger", providerId: "xiahou_dun_ganglie",
+    });
+    const judgement = judged.room.presentationSnapshot.publicJudgementPresentations.find((entry) => entry.purpose === "ganglie");
+    expect(judgement, "the actual Stauchness action produces a canonical Judgement presentation").toBeTruthy();
+    const judgementH4 = page.locator(`[data-public-h4-event-id="${judgement.eventId}"]`);
+    await expect(judgementH4).toBeVisible({ timeout: 15_000 });
+    await expect(judgementH4).toContainText("9♦");
+    await expect(judgementH4).toContainText("Not Match");
+    await expect(page.locator(".play-table [data-public-card-announcement='true']:visible")).toHaveCount(1);
+
+    const sourceDecision = await stateFor(request, room, actor);
+    expect(sourceDecision.currentAction.kind).toBe("trigger");
+    await postAcceptedAction(request, room, actor, {
+      action: "trigger", providerId: "xiahou_dun_ganglie", choice: "take_damage",
+    });
+
+    const equipped = await postAcceptedAction(request, room, actor, { action: "play_card", cardId: kirinBow.id });
+    const equipmentEvent = equipped.room.timeline.find((event) => event.type === "card" && event.card?.id === kirinBow.id);
+    expect(equipmentEvent, "the same actor turn commits the later Equipment event").toBeTruthy();
+    expect(equipmentEvent.publicSequence).toBeGreaterThan(judgement.order);
+    const equipmentH4 = page.locator(`[data-public-h4-event-id="${equipmentEvent.id}"]`);
+    await expect(equipmentH4).toBeVisible({ timeout: 15_000 });
+    await expect(equipmentH4).toContainText("Kirin Bow");
+    const equipmentVisibleAt = await page.evaluate(() => Math.round(performance.now()));
+    await expect(page.locator(`[data-public-h4-event-id="${judgement.eventId}"]:visible`)).toHaveCount(0);
+    await expect(page.locator(".play-table [data-public-card-announcement='true']:visible")).toHaveCount(1);
+
+    const playedFollowup = await postAcceptedAction(request, room, actor, {
+      action: "play_card", cardId: secondAttack.id, targetId: room.players[3].id,
+    });
+    const dodgeWindow = await stateFor(request, room, room.players[3]);
+    expect(dodgeWindow.currentAction.legalActions).toContain("respond");
+    const answered = await postAcceptedAction(request, room, room.players[3], {
+      action: "respond", providerId: "card", cardId: dodge.id,
+    });
+    const dodgeEvent = answered.room.timeline.find((event) => event.type === "card" && event.card?.id === dodge.id);
+    expect(dodgeEvent, "the later same-turn Dodge has its own committed public event").toBeTruthy();
+    expect(dodgeEvent.publicSequence).toBeGreaterThan(equipmentEvent.publicSequence);
+    const dodgeH4 = page.locator(`[data-public-h4-event-id="${dodgeEvent.id}"]`);
+    await expect(dodgeH4).toBeVisible({ timeout: 15_000 });
+    await expect(dodgeH4).toContainText("7♥ Dodge");
+    await expect(page.locator(`[data-public-h4-event-id="${judgement.eventId}"]:visible`)).toHaveCount(0);
+    await expect(page.locator(".play-table [data-public-card-announcement='true']:visible")).toHaveCount(1);
+
+    const afterDodge = await stateFor(request, room, actor);
+    expect(afterDodge.currentAction.actorId).toBe(actor.id);
+    expect(afterDodge.currentAction.legalActions).toContain("end_turn");
+    await page.waitForTimeout(7_000);
+    const samples = await page.evaluate(() => {
+      window.__ux3T5PublicH4Sampler?.stop?.();
+      return window.__ux3T5PublicH4Sampler?.read?.() ?? [];
+    });
+    expect(samples.length).toBeGreaterThan(20, "the test samples H4 after the queue and visible-event dwell settle");
+    expect(samples.every((sample) => sample.owners.length <= 1), "at most one public H4 owner is visible at every sampled frame").toBe(true);
+    expect(samples.some((sample) => sample.owners.some((entry) => entry.eventId === dodgeEvent.id && entry.text.includes("7♥ Dodge"))),
+      "the real response event ID and copy reach the existing Browser renderer").toBe(true);
+    expect(samples.filter((sample) => sample.atMs >= equipmentVisibleAt)
+      .every((sample) => sample.owners.every((entry) => entry.eventId !== judgement.eventId)),
+      "the old Judgement event never reappears after later same-turn semantic events").toBe(true);
+    expect(playedFollowup.room.turnSeat).toBe(actor.seat, "the Attack remains inside the original actor turn");
+  } finally {
+    await page.evaluate(() => window.__ux3T5PublicH4Sampler?.stop?.()).catch(() => {});
+    await judgeOwnerPage.close();
   }
 });
 
