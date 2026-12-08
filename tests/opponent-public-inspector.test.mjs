@@ -96,6 +96,10 @@ test("the actual Inspector renders public details while omitting private hand an
   assert.match(html, /Public Skill/);
   assert.match(html, /data-inspector-slot="weapon"/);
   assert.match(html, /data-inspector-slot="judgement-1"/);
+  assert.equal((html.match(/data-card-face-density="miniature"/g) ?? []).length, 2,
+    "actual Inspector equipment and judgement CardFaces use the shared miniature density");
+  assert.doesNotMatch(html, /data-card-face-density="full"/,
+    "Inspector slots do not render full-size rank/suit marks inside miniature cards");
   assert.match(html, /data-equipment-arrival-pending="true"/);
   assert.match(html, /visibility:hidden/);
   for (const sentinel of privateSentinels) assert.doesNotMatch(html, new RegExp(sentinel));

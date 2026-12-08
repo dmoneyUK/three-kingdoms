@@ -386,13 +386,17 @@ test("mounted PublicCardDisplay keeps full CardFace copy and uses name-first den
     const faceSource = readFileSync(new URL("../app/card-face.tsx", import.meta.url), "utf8");
     const displaySource = readFileSync(new URL("../app/public-card-display.tsx", import.meta.url), "utf8");
     const sequenceCss = readFileSync(new URL("../app/sequence-overrides.css", import.meta.url), "utf8");
+    const globalsCss = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
     assert.match(faceSource, /density\?: "full" \| "miniature"/);
     assert.match(faceSource, /data-card-face-density=\{density\}/);
     assert.match(displaySource, /<CardFace card=\{face\} density=\{size === "thumbnail" \? "miniature" : "full"\} \/>/);
-    assert.match(sequenceCss, /\.played-card\[data-card-face-density="miniature"\]\s*\{[\s\S]*?--card-mark-rank: 6px;[\s\S]*?--card-mark-suit: 6px;/);
+    assert.match(sequenceCss, /:is\(\.played-card, \.game-card\)\s*\{\s*container-type: inline-size;/);
+    assert.match(sequenceCss, /:is\(\.played-card, \.game-card\) > \.card-rank-suit\s*\{[\s\S]*?flex-direction: column;[\s\S]*?width: 25cqi;[\s\S]*?height: 33\.333cqi;[\s\S]*?padding: 1\.667cqi 1\.667cqi 5cqi;[\s\S]*?border: 1\.667cqi solid currentColor;[\s\S]*?clip-path: polygon\(0 0, 100% 0, 100% 78%, 50% 100%, 0 78%\);/);
+    assert.match(sequenceCss, /\.card-rank-suit > \.card-rank-suit-glyph\s*\{[\s\S]*?font-size: 10cqi;/);
+    assert.doesNotMatch(`${sequenceCss}\n${globalsCss}`, /--card-mark-/);
     assert.match(sequenceCss, /\.played-card\[data-card-face-density="miniature"\] \.card-name-mark[\s\S]*?overflow-wrap: normal;[\s\S]*?word-break: normal;/);
     assert.doesNotMatch(sequenceCss, /public-thumbnail/);
-    assert.doesNotMatch(sequenceCss, /data-public-card-compact-response="true"\][\s\S]{0,120}\.played-card\[data-card-face-density="miniature"\] > \.card-rank-suit/);
+    assert.doesNotMatch(sequenceCss, /\.harvest-card-choice \.card-rank-suit\s*\{\s*--card-mark-direction/);
     assert.doesNotMatch(sequenceCss, /\.local-zone-card > \.played-card \.card-name-mark|\.local-zone-card > \.played-card > strong/);
   } finally {
     if (renderer) await act(async () => renderer.unmount());

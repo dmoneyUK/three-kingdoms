@@ -131,6 +131,8 @@ test("CardFace names and type labels fit their existing phone card sizes", async
         <div class="local-zone-card miniature-size-fixture" data-mini-width="28" style="position:relative;width:28px;height:42px">${miniatureFace("Dodge", "9", "♣", "dodge")}</div>
         <div class="local-zone-card miniature-size-fixture" data-mini-width="34" style="position:relative;width:34px;height:51px">${miniatureFace("Peach", "7", "♥", "peach")}</div>
         <div class="local-zone-card miniature-size-fixture" data-mini-width="48" style="position:relative;width:48px;height:72px">${miniatureFace("Kirin Bow", "A", "♣", "kirinbow")}</div>
+        <div class="local-zone-card miniature-size-fixture" data-mini-width="68" style="position:relative;width:68px;height:102px">${miniatureFace("Eight Trigrams", "10", "♠", "eighttrigrams")}</div>
+        <div class="local-zone-card miniature-size-fixture" data-mini-width="90" style="position:relative;width:90px;height:135px">${miniatureFace("Attack", "10", "♥", "attack")}</div>
         <div class="local-zone-card miniature-size-fixture" data-mini-width="24" data-mini-case="drawtwo" style="position:relative;width:24px;height:36px">${miniatureFace("Some&#173;thing Out of Nothing", "8", "♦", "drawtwo")}</div>
         <div class="local-zone-card miniature-size-fixture" data-mini-width="24" data-mini-case="borrowed" style="position:relative;width:24px;height:36px">${miniatureFace("Borrowed Sword", "4", "♠", "borrowedsword")}</div>
       </section>
@@ -204,7 +206,7 @@ test("CardFace names and type labels fit their existing phone card sizes", async
   await expect(revealCategory).toHaveCSS("white-space", "nowrap");
   expect(await revealCategory.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 
-  for (const width of [24, 28, 34, 48]) {
+  for (const width of [24, 28, 34, 48, 68, 90]) {
     const fixture = page.locator(`.miniature-size-fixture[data-mini-width="${width}"]:not([data-mini-case])`);
     const cardFace = fixture.locator('.played-card[data-card-face-density="miniature"]');
     const name = cardFace.locator(".card-name-mark");
@@ -213,16 +215,32 @@ test("CardFace names and type labels fit their existing phone card sizes", async
     const metrics = await cardFace.evaluate((face) => {
       const nameNode = face.querySelector(".card-name-mark");
       const badgeNode = face.querySelector(".card-rank-suit");
+      const suitNode = badgeNode.querySelector(".card-rank-suit-glyph");
       const range = document.createRange();
       range.selectNodeContents(nameNode);
+      const rankRange = document.createRange();
+      rankRange.selectNodeContents(badgeNode.firstChild);
       const faceRect = face.getBoundingClientRect();
       const nameRect = nameNode.getBoundingClientRect();
       const badgeRect = badgeNode.getBoundingClientRect();
+      const rankRect = rankRange.getBoundingClientRect();
+      const suitRect = suitNode.getBoundingClientRect();
+      const faceStyle = getComputedStyle(face);
+      const badgeStyle = getComputedStyle(badgeNode);
+      const contentWidth = face.clientWidth
+        - Number.parseFloat(faceStyle.paddingLeft) - Number.parseFloat(faceStyle.paddingRight);
       return {
         width: faceRect.width,
+        contentWidth,
+        badgeWidth: badgeRect.width,
+        badgeHeight: badgeRect.height,
+        badgeDirection: badgeStyle.flexDirection,
+        rankBelowSuit: rankRect.bottom <= suitRect.top + 1,
         fontSize: Number.parseFloat(getComputedStyle(nameNode).fontSize),
         rankFontSize: Number.parseFloat(getComputedStyle(badgeNode).fontSize),
-        suitFontSize: Number.parseFloat(getComputedStyle(badgeNode.querySelector(".card-rank-suit-glyph")).fontSize),
+        suitFontSize: Number.parseFloat(getComputedStyle(suitNode).fontSize),
+        badgeText: badgeNode.textContent.replace(/\s+/g, "").trim(),
+        rankClipped: badgeNode.scrollWidth > badgeNode.clientWidth + 1,
         lineRects: range.getClientRects().length,
         clipped: nameNode.scrollWidth > nameNode.clientWidth + 1 || nameNode.scrollHeight > nameNode.clientHeight + 1,
         badgeBelow: nameRect.top >= badgeRect.bottom - 0.5,
@@ -234,13 +252,19 @@ test("CardFace names and type labels fit their existing phone card sizes", async
     expect(metrics.width).toBe(width);
     expect(metrics.fontSize).toBeGreaterThanOrEqual(width === 24 ? 5 : 5.5);
     expect(metrics.fontSize).toBeLessThanOrEqual(8);
-    expect(metrics.rankFontSize).toBeGreaterThanOrEqual(5);
-    expect(metrics.rankFontSize).toBeLessThanOrEqual(8);
-    expect(metrics.suitFontSize).toBe(metrics.rankFontSize);
+    expect(Math.abs(metrics.badgeWidth - metrics.contentWidth * 0.25), `${width}px badge width follows its face content width`).toBeLessThanOrEqual(1);
+    expect(Math.abs(metrics.badgeHeight - metrics.contentWidth / 3), `${width}px badge height follows its face content width`).toBeLessThanOrEqual(1);
+    expect(Math.abs(metrics.rankFontSize - metrics.contentWidth * 10.5 / 90), `${width}px rank follows the reference ratio`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(metrics.suitFontSize - metrics.contentWidth * 9 / 90), `${width}px suit follows the reference ratio`).toBeLessThanOrEqual(0.5);
+    expect(metrics.badgeDirection).toBe("column");
+    expect(metrics.rankBelowSuit).toBe(true);
     expect(metrics.lineRects, `${width}px short-name miniature remains one line`).toBe(1);
     expect(metrics.clipped).toBe(false);
     expect(metrics.badgeBelow).toBe(true);
     expect(metrics.insideFace).toBe(true);
+    expect(metrics.rankClipped).toBe(false);
+    const expectedMarks = { 24: "10♥", 28: "9♣", 34: "7♥", 48: "A♣", 68: "10♠", 90: "10♥" };
+    expect(metrics.badgeText).toBe(expectedMarks[width]);
     expect(metrics.categoryCount).toBe(0);
     await expect(name).toBeVisible();
     await expect(badge).toBeVisible();
