@@ -197,6 +197,57 @@ test("Duel cursor copy takes priority only for the exact committed fact", () => 
   }), duelCopy, "a stale Duel copy cannot replace a different cursor event");
 });
 
+test("the proven Duel root can supply its exact H4 while NEGATION suppresses generic stage narration", () => {
+  const root = fact("duel-root", 1, {
+    category: "CARD_PLAYED",
+    label: "Duel",
+    effect: { kind: "card_play", label: "Duel" },
+    rootEventId: "duel-root",
+    resolutionId: "duel-resolution",
+    actorId: "actor-1",
+  });
+  const duelCopy = {
+    eventId: "duel-root",
+    rootEventId: "duel-root",
+    interactionId: "interaction-1",
+    rootFrameId: "frame-1",
+    actorId: "actor-1",
+    headline: "Zhao Yun played [A♠ Duel] targeting Cao Cao.",
+    headlineSegments: [{ kind: "text", text: "Zhao Yun played [A♠ Duel] targeting Cao Cao." }],
+    compactHeadline: "Zhao Yun played [A♠ Duel] targeting Cao Cao.",
+    accessibleLabel: "Zhao Yun played [A♠ Duel] targeting Cao Cao.",
+  };
+  const selected = selectPublicStageCurrentFact({
+    facts: [root],
+    cursor: { id: root.eventId, publicSequence: root.order },
+    interactionStage: "NEGATION",
+    timelineEventIds: [root.eventId],
+    laterPublicPlayEventIds: [],
+  });
+  assert.equal(selected.currentInteractionFact, null, "generic Negation-stage narration stays suppressed");
+  assert.equal(selected.factAtCursor, root, "the exact committed fact remains available to its proof-bound owner");
+
+  const narration = derivePublicStageInteractionNarration({
+    snapshot: null,
+    players: [{ id: "actor-1", name: "Zhao Yun" }],
+    currentFact: selected.factAtCursor,
+    duelCursorNarration: duelCopy,
+    retaliationSettlementOwnsCurrentFact: false,
+    committedPublicFacts: [],
+    faceReferencesByEventId: {},
+  });
+  assert.equal(narration, duelCopy);
+  assert.notEqual(derivePublicStageInteractionNarration({
+    snapshot: null,
+    players: [{ id: "actor-1", name: "Zhao Yun" }],
+    currentFact: { ...root, eventId: "stale-event" },
+    duelCursorNarration: duelCopy,
+    retaliationSettlementOwnsCurrentFact: false,
+    committedPublicFacts: [],
+    faceReferencesByEventId: {},
+  }), duelCopy, "a different Negation cursor cannot consume the Duel root copy");
+});
+
 test("FE-18D6 dedicated-zone and discard candidates preserve exact public ownership", () => {
   assert.equal(hasDedicatedPublicCardZoneOwner({
     cardId: "equipment-1",

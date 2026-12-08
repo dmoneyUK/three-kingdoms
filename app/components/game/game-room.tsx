@@ -4164,16 +4164,23 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     timelineEventIds: publicAnnouncementTimelineEventIds,
     laterPublicPlayEventIds: laterPublicCardPlayEventIds,
   });
-  const duelCursorPublicNarration = duelNegationProofCandidate
+  // NEGATION normally suppresses generic stage narration. The exact committed
+  // Duel root is the one exception: its already-proven root fact must still
+  // supply the first H4 while the response window is open.
+  const duelNegationRootFactAtCursor = duelNegationProofCandidate
     && duelPublicStageOwner.stageOwner === "NEGATION"
-    && publicH4PresentationCursor && cursorPublicH4Fact
-    && currentInteractionFact?.eventId === publicH4PresentationCursor.id
+    && publicH4PresentationCursor?.id === duelNegationProofCandidate.rootEvent.id
+    && cursorPublicH4Fact
+    && currentFactAtPresentationCursor?.eventId === duelNegationProofCandidate.rootEvent.id
+    ? currentFactAtPresentationCursor
+    : null;
+  const duelCursorPublicNarration = duelNegationRootFactAtCursor
     ? duelNegationRootCursorNarration({
       identity: room.presentationSnapshot?.identity ?? null,
       interaction: room.presentationSnapshot?.interaction ?? null,
-      cursorEventId: publicH4PresentationCursor.id,
-      fact: currentInteractionFact,
-      factCount: narratableInteractionFacts.filter((fact) => fact.eventId === publicH4PresentationCursor.id).length,
+      cursorEventId: duelNegationProofCandidate.rootEvent.id,
+      fact: duelNegationRootFactAtCursor,
+      factCount: narratableInteractionFacts.filter((fact) => fact.eventId === duelNegationProofCandidate.rootEvent.id).length,
       root: {
         semantics: "PROVEN",
         interactionId: duelNegationProofCandidate.chain.interactionId!,
@@ -4273,7 +4280,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     : derivePublicStageInteractionNarration({
     snapshot: publicStagePresentationSnapshot,
     players: publicStagePlayers,
-    currentFact: currentInteractionFact,
+    currentFact: currentInteractionFact ?? (duelCursorPublicNarration ? duelNegationRootFactAtCursor : null),
     duelCursorNarration: duelCursorPublicNarration,
     liveKirinBowEffectEventId: freshKirinBowEffectEventId(selectedPublicCardAction),
     retaliationSettlementOwnsCurrentFact: publicRetaliationSettlementOwnsEvent(currentInteractionFact?.eventId, cardAcquisitionSettlements),

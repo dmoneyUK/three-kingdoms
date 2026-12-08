@@ -217,6 +217,9 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = [], { 
       const portraits = anchors.length === 1 ? [...anchors[0].querySelectorAll(".opponent-hero-portrait")] : [];
       const tableRect = table?.getBoundingClientRect();
       const style = getComputedStyle(journey);
+      const gapToken = style.columnGap || style.gap;
+      const gapValue = Number.parseFloat(gapToken);
+      const layoutWidth = Number.parseFloat(style.width);
       const phase = journey.getAttribute("data-public-draw-journey-phase");
       const cardBacks = [...journey.querySelectorAll('[data-public-draw-back="true"]')].map((node) => {
         const backStyle = getComputedStyle(node);
@@ -289,8 +292,8 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = [], { 
         cardGapToken: style.getPropertyValue("--concealed-card-back-gap").trim(),
         cardWidth: cardBacks[0]?.layoutWidth ?? 0,
         cardHeight: cardBacks[0]?.layoutHeight ?? 0,
-        cardGap: Number.parseFloat(style.gap),
-        layoutWidth: Number.parseFloat(style.width),
+        cardGap: gapToken.endsWith("%") ? gapValue * layoutWidth / 100 : gapValue,
+        layoutWidth,
         layoutHeight: Number.parseFloat(style.height),
         transitionProperty: style.transitionProperty,
         transitionDuration: style.transitionDuration,
@@ -2031,7 +2034,7 @@ test("real DrawTwo gain renders both exact private receipts and returns them to 
   ], gained);
   const observerPage = await browser.newPage();
   await installPublicDrawJourneyObservation(page);
-  await installPublicDrawJourneyObservation(observerPage, gained.map((drawn) => drawn.id));
+  await installPublicDrawJourneyObservation(observerPage, gained.map((drawn) => drawn.id), { positionForegroundOnPath: true });
   const actorPolls = countRoomGetPolls(page, room.code);
   try {
     const actor = await openPlayer(page, room, 0);
@@ -2460,6 +2463,10 @@ test("real Attack and Dodge keep the committed physical Journey rendered for act
     { name: "HOTFIX FOURTH", hand: [] },
   ]);
   const defenderPage = await browser.newPage();
+  await Promise.all([
+    page.setViewportSize({ width: 521, height: 894 }),
+    defenderPage.setViewportSize({ width: 521, height: 894 }),
+  ]);
   const attackerFailures = watchRendererFailures(page);
   const defenderFailures = watchRendererFailures(defenderPage);
   try {
