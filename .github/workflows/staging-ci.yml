@@ -16,5 +16,5 @@ permissions:
 jobs:
   shared-staging:
     name: Staging CI
-    uses: dmoneyUK/three-kingdoms/.github/workflows/staging-ci-reusable.yml@d881bddd3d4f0ee10babc055ffa8b43a20630fcc
+    uses: dmoneyUK/three-kingdoms/.github/workflows/staging-ci-reusable.yml@e42139d250572a1c28540a31e7e8a7472954afaf
     secrets: inherit

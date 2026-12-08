@@ -5,17 +5,29 @@ import test from "node:test";
 
 const callerPath = fileURLToPath(new URL("../.github/workflows/staging-ci.yml", import.meta.url));
 const caller = await readFile(callerPath, "utf8");
+const reusableWorkflow = await readFile(new URL("../.github/workflows/staging-ci-reusable.yml", import.meta.url), "utf8");
 const mainWorkflow = await readFile(new URL("../.github/workflows/deploy.yml", import.meta.url), "utf8");
 const smokeScript = await readFile(new URL("../scripts/run-ai-staging-hosted-smoke.mjs", import.meta.url), "utf8");
 
-test("both development branches use the same Staging CI caller and immutable reusable workflow", () => {
+test("UX3 Staging CI caller pins one immutable reusable workflow without inline deploy steps", () => {
   assert.match(caller, /^name: Staging CI$/m);
   assert.match(caller, /push:[\s\S]*branches: \[feature\/smart-bot-player, ux3\]/);
   assert.match(caller, /pull_request:[\s\S]*branches: \[main\]/);
-  assert.match(caller, /uses: dmoneyUK\/three-kingdoms\/\.github\/workflows\/staging-ci-reusable\.yml@d881bddd3d4f0ee10babc055ffa8b43a20630fcc/);
+  assert.match(caller, /uses: dmoneyUK\/three-kingdoms\/\.github\/workflows\/staging-ci-reusable\.yml@e42139d250572a1c28540a31e7e8a7472954afaf/);
   assert.equal((caller.match(/^\s+uses:/gm) ?? []).length, 1);
   assert.match(caller, /^\s+secrets:\s+inherit\s*$/m);
   assert.doesNotMatch(caller, /^\s+(?:run|with):|CLOUDFLARE|WRANGLER|STAGING_URL|hosted|smoke|room|cleanup|migration/im);
+});
+
+test("UX3 Shared Staging keeps the deployment lock and version checks without reading room state", () => {
+  assert.match(reusableWorkflow, /group: cloudflare-deploy-refs\/heads\/feature\/smart-bot-player/);
+  assert.match(reusableWorkflow, /queue: max/);
+  assert.match(reusableWorkflow, /capture-baseline/);
+  assert.match(reusableWorkflow, /assert-baseline/);
+  assert.match(reusableWorkflow, /verify-published/);
+  assert.match(reusableWorkflow, /verify-final/);
+  assert.match(reusableWorkflow, /\/api\/health/);
+  assert.doesNotMatch(reusableWorkflow, /active-room|active_room_count|verify-room-safety|SELECT[^\n]*FROM rooms/i);
 });
 
 test("the inherited Main workflow keeps its existing required checks and Production migration gate", () => {
