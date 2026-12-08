@@ -5,7 +5,7 @@ Delivery branch: `feature/smart-bot-player`
 Main baseline: `2bedbc8acbb859cd48eb331800a6110ff1e662ff` (verified ancestor through sync commit `e09d23c7b21db1c360c2d236618fa44609c32cf5`)
 Design/Roadmap/Workflow reviewed: D100 / R20 / AUTO-9
 
-**Status: IN_PROGRESS.** D100-A/B/C implementation and focused local validation are complete. Source is not yet committed or pushed; exact-SHA GitHub CI/CD and read-only Staging version/health verification remain. Production, automated Hosted gameplay, and room cleanup have not been run.
+**Status: BLOCKED — Shared Staging safety preflight.** D100-A/B/C source and focused local validation are complete at `39e990b8633487697d6e12fb3a4cc43fef45798a`, pushed to this branch. Exact-SHA Actions run [47976474801](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47976474801): lint/build/fast, API/Bot Runtime, browser smoke, and release-safety checks passed. The publish job stopped before migration/deployment because its read-only preflight found **1 active lobby/playing room**. The check read only the count and did not inspect or alter room data. Staging version/health was not checked for this SHA; no deployment occurred. Production, automated Hosted gameplay, and room cleanup have not been run.
 
 ## D100 delivery scope
 
@@ -20,6 +20,6 @@ Design/Roadmap/Workflow reviewed: D100 / R20 / AUTO-9
 - Existing Borrowed Sword stale/replaced Weapon and no-provider canonical fallback regression: **1/1 passed** (0.73 s). D98 Harvest, D99-L06 Steal, and existing D90/holder Borrowed Sword cases also passed during focused validation.
 - Targeted ESLint, `node --check`, and `git diff --check`: passed.
 
-## Remaining task
+## Current task / resume point
 
-Commit and push the validated D100 source/tests to `feature/smart-bot-player`; inspect all Jobs for the exact source SHA, let the existing AI Staging workflow deploy if its safety gates pass, and verify only the read-only Staging version/health evidence. Production must remain untouched; do not run Hosted gameplay or cleanup. Record exact CI/deployment evidence here and set **PENDING_REVIEW** for Manager review and Owner device acceptance. B5–B20 order remains unchanged; do not begin B5 before those D100 acceptance gates.
+After the active Shared Staging room is closed through the normal authorized game flow, rerun only the failed publish job for source SHA `39e990b8633487697d6e12fb3a4cc43fef45798a`. If its safety gates pass, verify the read-only deployed version and health. Do not identify, close, or clean rooms from this Agent task; do not run Hosted gameplay or touch Production. Then update this handoff with exact Staging evidence and submit D100 for Manager review and Owner affected-path device acceptance. D100 is not accepted yet. Keep B5–B20 order unchanged and do not begin B5 before those gates.
