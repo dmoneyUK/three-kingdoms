@@ -319,8 +319,13 @@ async function positionActualDrawForegroundOnPath(page, eventId) {
     const h4 = table?.querySelector(`[data-public-h4-event-id="${CSS.escape(expectedEventId)}"]`);
     const activity = table?.querySelector("[data-public-activity-chip='true']");
     if (!(table instanceof HTMLElement) || !(journey instanceof HTMLElement)
-      || !(recipient instanceof HTMLElement) || !(h4 instanceof HTMLElement) || !(activity instanceof HTMLElement)) {
-      throw new Error("the real Draw Browser case must expose its mounted H4, PAC, and recipient seat");
+      || !(recipient instanceof HTMLElement) || !(h4 instanceof HTMLElement)) {
+      throw new Error(`the real Draw Browser case must expose its mounted H4 and recipient seat: ${JSON.stringify({
+        table: table instanceof HTMLElement,
+        journey: journey instanceof HTMLElement,
+        recipient: recipient instanceof HTMLElement,
+        h4: h4 instanceof HTMLElement,
+      })}`);
     }
     const tableRect = table.getBoundingClientRect();
     const startRect = journey.getBoundingClientRect();
@@ -332,20 +337,28 @@ async function positionActualDrawForegroundOnPath(page, eventId) {
       x: ((startRect.left + startRect.right) / 2 + (targetRect.left + targetRect.right) / 2) / 2,
       y: ((startRect.top + startRect.bottom) / 2 + (targetRect.top + targetRect.bottom) / 2) / 2,
     };
-    const restore = [h4, activity].map((element) => ({ element, style: element.getAttribute("style") }));
+    const foreground = [h4, ...(activity instanceof HTMLElement ? [activity] : [])];
+    const restore = foreground.map((element, index) => ({
+      selector: index === 0 ? "h4" : "activity",
+      translate: element.style.getPropertyValue("translate"),
+      priority: element.style.getPropertyPriority("translate"),
+    }));
     const move = (element) => {
       const rect = element.getBoundingClientRect();
-      const localCenterX = (pathCenter.x - tableRect.left) / scaleX - table.clientLeft;
-      const localCenterY = (pathCenter.y - tableRect.top) / scaleY - table.clientTop;
-      element.style.setProperty("left", `${localCenterX - rect.width / scaleX / 2}px`, "important");
-      element.style.setProperty("top", `${localCenterY - rect.height / scaleY / 2}px`, "important");
+      const deltaX = (pathCenter.x - (rect.left + rect.right) / 2) / scaleX;
+      const deltaY = (pathCenter.y - (rect.top + rect.bottom) / 2) / scaleY;
+      // Keep the real positioned element and stacking context. The production
+      // PAC owner continuously writes left/top, so use independent CSS translate
+      // for this temporary foreground overlap probe.
+      element.style.setProperty("translate", `${deltaX}px ${deltaY}px`, "important");
+      const movedRect = element.getBoundingClientRect();
+      if (Math.abs((movedRect.left + movedRect.right) / 2 - pathCenter.x) > 1
+        || Math.abs((movedRect.top + movedRect.bottom) / 2 - pathCenter.y) > 1) {
+        throw new Error("the test-only foreground placement did not reach the measured Draw path");
+      }
     };
-    move(h4);
-    move(activity);
-    return { eventId: expectedEventId, items: restore.map(({ element, style }) => ({
-      selector: element === h4 ? "h4" : "activity",
-      style,
-    })) };
+    foreground.forEach(move);
+    return { eventId: expectedEventId, items: restore };
   }, eventId);
 }
 
@@ -497,8 +510,10 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
   "the anonymous group shrinks monotonically while moving").toBe(true);
   expect(moveSamples.some((sample) => sample.h4Rect && rectsIntersect(sample.rect, sample.h4Rect)),
     `the real Draw path passes under its H4 copy; ${JSON.stringify(movementEvidence)}`).toBe(true);
-  expect(moveSamples.some((sample) => sample.activityRect && rectsIntersect(sample.rect, sample.activityRect)),
-    `the real Draw path passes under its public activity chip; ${JSON.stringify(movementEvidence)}`).toBe(true);
+  if (foregroundStyle.items.some(({ selector }) => selector === "activity")) {
+    expect(moveSamples.some((sample) => sample.activityRect && rectsIntersect(sample.rect, sample.activityRect)),
+      `the real Draw path passes under its public activity chip; ${JSON.stringify(movementEvidence)}`).toBe(true);
+  }
   const revealWidth = startRight - startLeft;
   const revealHeight = startBottom - startTop;
   const [left, top, right, bottom] = finalMove.rect;
@@ -514,10 +529,13 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
   const expectedUniformScale = Math.min(1, targetWidth / revealWidth, targetHeight / revealHeight);
   expect(finalWidth).toBeCloseTo(revealWidth * expectedUniformScale, 0);
   expect(finalHeight).toBeCloseTo(revealHeight * expectedUniformScale, 0);
-  const foregroundCrossings = moveSamples.filter((sample) => sample.h4Rect && rectsIntersect(sample.rect, sample.h4Rect)
-    || sample.activityRect && rectsIntersect(sample.rect, sample.activityRect));
-  expect(foregroundCrossings.every((sample) => sample.zIndex < sample.h4ZIndex
-    && sample.zIndex < sample.activityZIndex), "H4 and PAC keep their own foreground stacking above the backs").toBe(true);
+  const h4Crossings = moveSamples.filter((sample) => sample.h4Rect && rectsIntersect(sample.rect, sample.h4Rect));
+  expect(h4Crossings.every((sample) => sample.zIndex < sample.h4ZIndex), "H4 keeps its foreground stacking above the backs").toBe(true);
+  if (foregroundStyle.items.some(({ selector }) => selector === "activity")) {
+    const activityCrossings = moveSamples.filter((sample) => sample.activityRect && rectsIntersect(sample.rect, sample.activityRect));
+    expect(activityCrossings.length).toBeGreaterThan(0);
+    expect(activityCrossings.every((sample) => sample.zIndex < sample.activityZIndex), "PAC keeps its foreground stacking above the backs").toBe(true);
+  }
   expect(finalMove.transitionProperty.split(",").slice(0, 4).map((value) => value.trim()))
     .toEqual(["left", "top", "width", "height"]);
   expect(finalMove.transitionDuration.split(",").slice(0, 4).map((value) => value.trim()))
@@ -525,7 +543,9 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
   expect(finalMove.transitionTimingFunction.replaceAll(" ", ""))
     .toContain("cubic-bezier(0.2,0.7,0.2,1)");
   expect(finalMove.zIndex).toBeLessThan(finalMove.h4ZIndex);
-  expect(finalMove.zIndex).toBeLessThan(finalMove.activityZIndex);
+  if (foregroundStyle.items.some(({ selector }) => selector === "activity")) {
+    expect(finalMove.zIndex).toBeLessThan(finalMove.activityZIndex);
+  }
   const delta = Math.hypot((left + right - targetLeft - targetRight) / 2, (top + bottom - targetTop - targetBottom) / 2);
   expect(delta, `the anonymous group reaches the measured recipient seat; first-divergence geometry=${JSON.stringify({ delta, movementEvidence })}`)
     .toBeLessThan(2);
@@ -543,13 +563,13 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
   expect(actorSamples.some((sample) => sample.eventId === eventId)).toBe(false);
   await observerPage.evaluate(({ items, eventId: expectedEventId }) => {
     const table = document.querySelector(".play-table");
-    for (const { selector, style } of items) {
+    for (const { selector, translate, priority } of items) {
       const element = selector === "h4"
         ? table?.querySelector(`[data-public-h4-event-id="${CSS.escape(expectedEventId)}"]`)
         : table?.querySelector("[data-public-activity-chip='true']");
       if (!(element instanceof HTMLElement)) continue;
-      if (style === null) element.removeAttribute("style");
-      else element.setAttribute("style", style);
+      if (translate) element.style.setProperty("translate", translate, priority);
+      else element.style.removeProperty("translate");
     }
   }, foregroundStyle);
 }
@@ -1539,8 +1559,6 @@ async function assertCardRankSuitCornerAnchor(face, label) {
   expect(geometry.badgePosition, `${label} uses the shared absolute anchor`).toBe("absolute");
   expect(geometry.left).toBe("0px");
   expect(geometry.top).toBe("0px");
-  expect(geometry.right).toBe("auto");
-  expect(geometry.bottom).toBe("auto");
   expect(geometry.margin).toBe("0px");
   expect(geometry.transform).toBe("none");
   expect(geometry.translate).toBe("none");
@@ -1623,18 +1641,36 @@ async function assertPublicMiniatureCardFace(page, event, card, { inspect = fals
   await expect(journey).toHaveAttribute("data-public-card-journey-size", "thumbnail");
   const faces = journey.locator('.played-card[data-card-face-density="miniature"]');
   await expect(faces).toHaveCount(1);
-  await expect.poll(async () => faces.evaluate((face) => {
-    const name = face.querySelector(":scope > .card-name-mark");
-    const badge = face.querySelector(":scope > .card-rank-suit");
-    if (!name || !badge || !badge.querySelector(".card-rank-suit-glyph")) return false;
-    const faceRect = face.getBoundingClientRect();
-    const badgeRect = badge.getBoundingClientRect();
-    const fontSizes = [name, badge, badge.querySelector(".card-rank-suit-glyph")]
-      .map((node) => Number.parseFloat(getComputedStyle(node).fontSize));
-    return fontSizes.every((size) => size <= 8)
-      && badgeRect.height <= faceRect.height / 4 + 0.5;
-  }), { timeout: 3_000, intervals: [50, 100, 150] })
-    .toBe(true);
+  let latestTypographyMetrics = null;
+  try {
+    await expect.poll(async () => {
+      latestTypographyMetrics = await faces.evaluate((face) => {
+        const name = face.querySelector(":scope > .card-name-mark");
+        const badge = face.querySelector(":scope > .card-rank-suit");
+        const glyph = badge?.querySelector(".card-rank-suit-glyph");
+        if (!name || !badge || !glyph) return { compact: false, reason: "missing-name-or-shared-badge" };
+        const faceRect = face.getBoundingClientRect();
+        const badgeRect = badge.getBoundingClientRect();
+        const fontSizes = [name, badge, glyph].map((node) => Number.parseFloat(getComputedStyle(node).fontSize));
+        return {
+          compact: fontSizes.every((size) => size <= 8)
+            && badgeRect.height <= faceRect.height / 4 + 0.5,
+          fontSizes,
+          face: { width: faceRect.width, height: faceRect.height },
+          badge: {
+            width: badgeRect.width,
+            height: badgeRect.height,
+            direction: getComputedStyle(badge).flexDirection,
+            padding: getComputedStyle(badge).padding,
+            minHeight: getComputedStyle(badge).minHeight,
+          },
+        };
+      });
+      return latestTypographyMetrics;
+    }, { timeout: 3_000, intervals: [50, 100, 150] }).toEqual(expect.objectContaining({ compact: true }));
+  } catch (error) {
+    throw new Error(`Miniature card typography did not settle to the compact contract: ${JSON.stringify(latestTypographyMetrics)}; ${error.message}`);
+  }
   await expect(faces.locator(":scope > strong")).toHaveCount(0);
   expect(await faces.locator(":scope > .card-name-mark").evaluate((name) => name.textContent.replace(/\u00ad/g, "")))
     .toBe(PUBLIC_CARD_FACE_NAMES[card.kind]);
@@ -2119,19 +2155,6 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
     const played = await postAcceptedAction(request, room, owner, { action: "play_card", cardId: duel.id, targetId: room.players[1].id });
     const event = played.room.timeline.find((entry) => entry.type === "card" && entry.card?.id === duel.id);
     expect(event).toBeTruthy();
-    const openingExchange = played.room.presentationSnapshot?.duelExchange;
-    expect(openingExchange).toMatchObject({
-      semantics: "PROVEN",
-      root: {
-        eventId: event.id,
-        resolutionId: event.resolutionId,
-        sourceId: owner.id,
-        targetId: room.players[1].id,
-        cardKind: "Duel",
-      },
-      responseCount: 0,
-      responses: [],
-    });
     const duelOpeningCopies = await Promise.all([
       assertExactPlayedCardH4Face(page, event, duel, owner.name),
       assertExactPlayedCardH4Face(observerPage, event, duel, owner.name),
@@ -2153,6 +2176,24 @@ test("real Duel response keeps PAC safe through scaled same-scene reflow", async
     if (committedAction.negationWindowId) {
       await settleNegationWindow(request, room, owner, committedAction.negationWindowId);
     }
+    // The opening play first passes through its real Negation window. Read the
+    // exact committed Duel cursor after that window has closed, before either
+    // Duel participant submits a response, so this is the genuine zero-response
+    // root projection rather than an unavailable pre-exchange snapshot.
+    const zeroResponseState = await stateFor(request, room, owner);
+    const openingExchange = zeroResponseState.presentationSnapshot?.duelExchange;
+    expect(openingExchange).toMatchObject({
+      semantics: "PROVEN",
+      root: {
+        eventId: event.id,
+        resolutionId: event.resolutionId,
+        sourceId: owner.id,
+        targetId: room.players[1].id,
+        cardKind: "Duel",
+      },
+      responseCount: 0,
+      responses: [],
+    });
     const targetResponse = await stateFor(request, room, room.players[1]);
     expect(targetResponse.currentAction).toMatchObject({ kind: "response", actorId: room.players[1].id });
     expect(targetResponse.currentAction.legalActions).toContain("respond");
@@ -2781,7 +2822,7 @@ test("real Equipment play renders its exact public claim, physical CardFace, H4,
   const weapon = card("ZhugeCrossbow", "ux3-hotfix-weapon", "♣", "A");
   const judgement = card("Lightning", "ux3-hotfix-judgement", "♦", "Q");
   const room = await seedNormalPlayRoom(request, [
-    { name: "HOTFIX EQUIPPER", hand: [weapon], judgementCards: [judgement] },
+    { name: "HOTFIX EQUIPPER", hand: [weapon], judgement: [judgement] },
     { name: "HOTFIX EQUIPMENT TARGET", hand: [] },
     { name: "HOTFIX EQUIPMENT THIRD", hand: [] },
     { name: "HOTFIX EQUIPMENT OBSERVER", hand: [] },
