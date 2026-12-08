@@ -10872,6 +10872,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     let nextAction: string | null = null;
     let actionFields: Record<string, unknown> = {};
     let decisionCause = "no_supported_action";
+    let borrowedSwordForcedFallback = false;
     const authority = { decisionId: internalBot.decisionId, actorId: actor.id,
       actionRevision: internalBot.actionRevision, decisionConsumed: false };
     const workerFlags = env as { BOT_AI_ENABLED?: string; WTK_TEST_CAPABILITIES?: string };
@@ -11238,15 +11239,30 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       });
     } else if (pendingForController?.kind === "borrowed_sword" && legalActions.includes("choose_borrowed_sword_target")) {
       const targetIds = borrowedSwordForcedTargetIds(allRoomPlayers, pendingForController.sourceId, pendingForController.holderId);
+      const stableTargetIds = allRoomPlayers.filter((player) => targetIds.includes(player.id))
+        .sort((left, right) => left.seat - right.seat).map((player) => player.id);
       const ranked = rankRoleActions(targetIds.map((id) => ({
         value: id, intent: roleIntentForDispatch("choose_borrowed_sword_target", { targetId: id }),
       })));
       for (const rejected of ranked.rejected) blockedRoleReasons.add(rejected.reason);
-      const targetId = ranked.allowed[0];
+      const rankedTargetId = ranked.allowed[0];
+      const targetId = rankedTargetId ?? stableTargetIds[0];
       for (const id of ranked.allowed) offer("choose_target", "choose_borrowed_sword_target", { targetId: id });
-      if (targetId) nextAction = "choose_borrowed_sword_target";
-      // The canonical handler also owns settlement if no target remains.
+      // This is a committed mandatory continuation. Always enter the shared
+      // canonical handler so it can settle a changed Weapon or empty target
+      // set; never turn that obligation into an unsupported Bot step.
+      nextAction = "choose_borrowed_sword_target";
       actionFields = targetId ? { targetId } : {};
+      if (!rankedTargetId) {
+        borrowedSwordForcedFallback = true;
+        decisionCause = "borrowed_sword_mandatory_fallback";
+      }
+      if (mockPolicy && !rankedTargetId) {
+        // The mock decision adapter still sees the exact canonical mandatory
+        // action as its sole fallback plan. The handler revalidates the live
+        // list and ignores a target if that public authority has changed.
+        alternatives.push({ kind: "choose_target", payload: { action: "choose_borrowed_sword_target", fields: actionFields } });
+      }
     } else if (pendingForController?.kind === "card_distribution" && legalActions.includes("trigger")) {
       const { cards, eligibleRecipientIds } = pendingForController;
       const recipients = allRoomPlayers.filter((player) => player.alive && eligibleRecipientIds.includes(player.id));
@@ -11437,6 +11453,12 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       })));
       for (const rejected of roleFilteredPlans.rejected) blockedRoleReasons.add(rejected.reason);
       let safePlans = roleFilteredPlans.allowed;
+      if (!safePlans.length && borrowedSwordForcedFallback) {
+        const mandatory = plans.find(({ payload }) => payload.action === "choose_borrowed_sword_target"
+          && (typeof payload.fields.targetId === "string" ? payload.fields.targetId === actionFields.targetId
+            : Object.keys(payload.fields).length === 0));
+        if (mandatory) safePlans = [mandatory];
+      }
       if (!safePlans.length) {
         const fallback = legalRoleFallback();
         if (!fallback) {
@@ -11494,7 +11516,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         return finishDecision(json({ error: "The Bot decision is stale.", stale: true }, 409), null, "stale_action_revision");
       }
       let resolvedAction = resolved;
-      if (needsRoleRevalidation) {
+      if (needsRoleRevalidation && !borrowedSwordForcedFallback) {
         const latestPolicyContext = latest?.rolePolicyContext;
         if (!latestPolicyContext || latestPolicyContext.actorRole !== actor.role) {
           emitEvaluation(null, "stale_action_revision");

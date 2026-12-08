@@ -329,6 +329,14 @@ test("target-card issue probes are disabled by default, bounded, and sink failur
   await assert.doesNotReject(() => emitTargetCardIssueDiagnostic({ issueDiagnosticsEnabled: true, sink: () => { throw new Error("log failure"); } }, facts, { stage: "opened" }));
 });
 
+test("target-card diagnostics retain the typed Queue claim timeout code", async () => {
+  const lines = [];
+  await emitTargetCardIssueDiagnostic({ issueDiagnosticsEnabled: true, sink: (line) => lines.push(line) },
+    { roomId: "f8c3e228-d77b-41aa-a8d4-ff7c2d74b08e", actionRevision: "revision", effect: "steal", actorSeat: 1, targetSeat: 2 },
+    { stage: "runtime_failure", result: "failed", errorCode: "claim_timeout" });
+  assert.equal(JSON.parse(lines[0]).errorCode, "claim_timeout");
+});
+
 test("Harvest issue diagnostics expose lifecycle boundaries and redact canonical identifiers", async () => {
   const lines = [];
   const context = { enabled: false, issueDiagnosticsEnabled: true, wakeSource: "queue", scriptVersion: "staging-build-8",

@@ -1,23 +1,25 @@
 # AI Player — Current Handover
 
-Branch: `feature/smart-bot-player` | Source SHA: `a7cd183fc6cae687d8392ce382e98a2f533bd45e`
-Main baseline: `b16ca4ee42240bc81797b70601fd2c7f90a0512b` (verified ancestor)
-Design/Roadmap reviewed: D99.6 / R18
+Delivery branch: `feature/smart-bot-player`
 
-**Status: PENDING_REVIEW.** D99.5 R1–R3 remain in place. D99.6 R3a is implemented and delivered; exact-SHA CI/CD and Shared Staging verification passed. Manager should refresh PR #6 and organize final review. Do not self-accept, merge Main, or start B5.
+Main baseline: `2bedbc8acbb859cd48eb331800a6110ff1e662ff` (verified ancestor through sync commit `e09d23c7b21db1c360c2d236618fa44609c32cf5`)
+Design/Roadmap/Workflow reviewed: D100 / R20 / AUTO-9
 
-## D99.6 R3a — initial consumed Work proof
+**Status: IN_PROGRESS.** D100-A/B/C implementation and focused local validation are complete. Source is not yet committed or pushed; exact-SHA GitHub CI/CD and read-only Staging version/health verification remain. Production, automated Hosted gameplay, and room cleanup have not been run.
 
-When the first protected Work read finds the canonical decision already consumed, the fenced `same_key_still_eligible` observation now carries that Work's `decision_id`. Work state, dispatch, retry policy, and gameplay authority are unchanged. The regression verifies exact actor/revision correlation, no action replay or card mutation, a durable typed failure diagnostic, and no Durable Object Alarm. A missing decision-reference negative case is also covered.
+## D100 delivery scope
 
-- Focused local validation: real Worker/D1/DO/Queue integration regression 1/1 passed; Durable Object state tests 55/55 passed; targeted ESLint and `git diff --check` passed.
-- Exact-SHA GitHub Actions [run #47950631438](https://github.com/dmoneyUK/three-kingdoms/actions/runs/47950631438): source `a7cd183fc6cae687d8392ce382e98a2f533bd45e`; all five Jobs passed. API/runtime suites: 613 tests, 609 passed, 4 skipped, 0 failed; Fast, full lint/build, Browser Smoke, and release safety checks passed.
-- Shared Staging deployment passed. Active-room preflight was clear (0 rooms); Migration was `NOOP` (`canonical-ledger-current`, 16/16 canonical migrations); Worker version `cabcc5b7-89ed-4226-8dec-36a53e40c60b`, tag `wtk-staging-47950631438-1-a7cd183fc6cae687d8392ce382e98a2f533bd45e`, 100% traffic. Read-only health passed and final version readback matched. Production was untouched. Hosted game test was `NOT_RUN_BY_POLICY`.
+- D100-A keeps one v2 ticket through at most three actual send attempts, distinguishes accepted/rejected/unknown, preserves the issued watchdog across mutation completion/expiry, retains a same-ticket 60-second final claim grace, and then emits typed `queue_claim/claim_timeout` evidence. Queue receipt, claim disposition, ACK/retry, and timeout diagnostics are sanitized and bounded.
+- D100-B always sends an owned mandatory Borrowed Sword `choose_target` continuation through the canonical handler. It uses `{}` for an empty target list and stable legal-seat fallback only when role policy excludes every forced target. Normal permitted targets retain latest role-policy revalidation; voluntary role policy is unchanged.
+- D100-C exercises real local Worker/D1/DO/Queue flow in 1-human/3-Bot games: Negation pass and timer expiry, held post-Negation ticket, bounded same-ticket republish/final grace, exact ticket claim, canonical target choice, holder Attack and decline, replay/idempotency, source handoff, card conservation, and a normal-paced profile. The broker cause from the historical device trace remains unknown.
 
-## Remaining boundaries and handoff
+## Focused validation
 
-- The separate D99.3 risk remains: process death after a late canonical D1 commit but before the recovery callback is not proven eliminated; do not imply this R3a fix resolves it.
-- Roadmap R18 and the existing B5–B20 plan/order are unchanged. Keep B5 held pending Manager review. PR #6 is for Manager to refresh; this delivery did not edit PR metadata or merge Main.
-- No hosted game or room cleanup was run. The primary UX2 worktree, shared CI/CD, schema, design, Roadmap, and Production were not modified.
+- Durable Object state, diagnostics and runtime-timing tests: **90/90 passed**; includes 59 state cases and D100 typed `claim_timeout` / `queue_send_unknown` reader coverage.
+- D100 mixed game, fast profile: **1/1 passed** (9.29 s); normal-paced profile: **1/1 passed** (33.59 s). Both include human Negation pass and expiry; one holder Attack followed by human response, and one holder decline/weapon transfer.
+- Existing Borrowed Sword stale/replaced Weapon and no-provider canonical fallback regression: **1/1 passed** (0.73 s). D98 Harvest, D99-L06 Steal, and existing D90/holder Borrowed Sword cases also passed during focused validation.
+- Targeted ESLint, `node --check`, and `git diff --check`: passed.
 
-**Next task:** Manager reviews R3a and updates PR #6, then coordinates final acceptance. No additional coding task is active.
+## Remaining task
+
+Commit and push the validated D100 source/tests to `feature/smart-bot-player`; inspect all Jobs for the exact source SHA, let the existing AI Staging workflow deploy if its safety gates pass, and verify only the read-only Staging version/health evidence. Production must remain untouched; do not run Hosted gameplay or cleanup. Record exact CI/deployment evidence here and set **PENDING_REVIEW** for Manager review and Owner device acceptance. B5–B20 order remains unchanged; do not begin B5 before those D100 acceptance gates.

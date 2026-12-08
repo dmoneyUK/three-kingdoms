@@ -1,7 +1,7 @@
 const TIMING_EVENT_NAME = "bot_runtime_timing";
 const MAX_TAIL_JSON_RECORD_CHARACTERS = 1_000_000;
 const ALLOWED_STAGES = new Set([
-  "work_schedule", "alarm_entry", "alarm_retry_entry", "queue_send_start", "queue_send_end", "queue_send_failed",
+  "work_schedule", "alarm_entry", "alarm_retry_entry", "queue_send_start", "queue_send_end", "queue_send_failed", "queue_send_unknown",
   "queue_receive", "claim", "dispatch_start", "dispatch_end", "hero_auth", "hero_auth_nested", "hero_auth_cache",
   "hero_selection_started", "hero_human_commit", "hero_route_reads", "hero_lease_renewal", "hero_decision",
   "hero_canonical_write", "begin_match", "work_consumed", "successor_schedule", "do_completion", "next_schedule",

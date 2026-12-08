@@ -11,6 +11,7 @@ const actorB = "20000000-0000-4000-8000-000000000002";
 const roomCode = "ABCDE";
 const storageKey = "bot-progress.runtime.v2";
 const id = (n) => `30000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const rejectedSend = (message = "Queue rejected") => Object.assign(new Error(message), { code: "QUEUE_SEND_REJECTED" });
 
 function setup({ start = 1_000, roomStatus = "playing", pending = null, send, issueDiagnosticsEnabled = "true" } = {}) {
   let now = start;
@@ -286,11 +287,15 @@ test("R08 a successful Queue send retains the same issued ticket and watchdog", 
   assert.equal(stored.state, "issued");
   assert.equal(stored.ticketId, ticket.ticketId);
   assert.equal(runtime.alarmAt, stored.watchdogAt);
+  assert.equal(stored.lastSendOutcome, "accepted");
+  assert.equal(stored.issuedAt, runtime.now);
+  assert.equal(stored.lastPublishAcceptedAt, runtime.now);
+  assert.equal(stored.finalClaimDeadline, null);
 });
 
 test("R09 a rejected Queue send preserves its ticket for bounded watchdog retry", async () => {
   let rejectFirst = true;
-  const runtime = setup({ send: async () => { if (rejectFirst) { rejectFirst = false; throw new Error("queue send rejected"); } } });
+  const runtime = setup({ send: async () => { if (rejectFirst) { rejectFirst = false; throw rejectedSend("queue send rejected"); } } });
   const mutationId = runtime.id();
   await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 10_000 });
   await runtime.request("/finish-mutation", { mutationId });
@@ -305,6 +310,102 @@ test("R09 a rejected Queue send preserves its ticket for bounded watchdog retry"
   assert.equal(runtime.sent.length, 2);
   assert.equal(runtime.sent[0].ticketId, runtime.sent[1].ticketId);
   assert.equal(runtime.values.get(storageKey).state, "issued");
+});
+
+test("D100-A mutation completion and expiry never accelerate an issued ticket", async () => {
+  const runtime = setup();
+  const ticket = await runtime.issue();
+  const first = runtime.values.get(storageKey);
+  const originalWatchdog = first.watchdogAt;
+  const mutationId = runtime.id();
+  await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 5_000 });
+  await runtime.request("/finish-mutation", { mutationId });
+  assert.equal(runtime.values.get(storageKey).watchdogAt, originalWatchdog);
+  assert.equal(runtime.alarmAt, originalWatchdog);
+  assert.equal(runtime.values.get(storageKey).transportAttempts, 1);
+
+  const expiringMutation = runtime.id();
+  await runtime.request("/prepare-mutation", { mutationId: expiringMutation, expiresAt: runtime.now + 5_000 });
+  runtime.setNow(runtime.now + 5_000);
+  await runtime.durable.alarm();
+  const afterExpiry = runtime.values.get(storageKey);
+  assert.equal(afterExpiry.state, "issued");
+  assert.equal(afterExpiry.ticketId, ticket.ticketId);
+  assert.equal(afterExpiry.transportAttempts, 1, "an intent expiry wake does not spend a Queue send attempt");
+  assert.equal(afterExpiry.watchdogAt, originalWatchdog);
+  assert.equal(runtime.sent.length, 1);
+});
+
+test("D100-A third accepted publish keeps one ticket claimable for the final 60-second grace", async () => {
+  const runtime = setup();
+  const ticket = await runtime.issue();
+  for (let send = 2; send <= 3; send += 1) {
+    runtime.setNow(runtime.alarmAt);
+    await runtime.durable.alarm();
+    assert.equal(runtime.sent.length, send);
+  }
+  const waiting = runtime.values.get(storageKey);
+  assert.equal(waiting.state, "issued");
+  assert.equal(waiting.ticketId, ticket.ticketId);
+  assert.equal(waiting.transportAttempts, 3);
+  assert.equal(waiting.finalClaimDeadline, runtime.now + 60_000);
+  assert.equal(runtime.alarmAt, waiting.finalClaimDeadline);
+  const eventRecords = runtime.values.get("bot-progress.issue-diagnostics.v1")?.records.map(({ record }) => record) ?? [];
+  assert.ok(eventRecords.some((record) => record.stage === "queue_published" && record.sendOutcome === "accepted"));
+  assert.ok(eventRecords.some((record) => record.stage === "final_claim_grace" && record.critical === true));
+  assert.equal(JSON.stringify(eventRecords).includes(roomId), false, "persisted delivery diagnostics contain no raw room UUID");
+  assert.equal(JSON.stringify(eventRecords).includes(ticket.ticketId), false, "persisted delivery diagnostics contain no raw ticket UUID");
+
+  runtime.setNow(waiting.finalClaimDeadline - 1);
+  const lateClaim = await runtime.claim(ticket);
+  assert.equal(lateClaim.body.disposition, "granted", "the exact current ticket remains claimable throughout final grace");
+  const running = runtime.values.get(storageKey);
+  assert.equal(running.state, "running");
+  assert.equal(running.issuedAt, null);
+  assert.equal(running.finalClaimDeadline, null);
+});
+
+test("D100-A three unknown sends time out as queue_claim and keep a critical diagnostic", async () => {
+  const runtime = setup({ send: async () => { throw new Error("ambiguous send outcome"); } });
+  const ticket = await runtime.issue();
+  for (let send = 2; send <= 3; send += 1) {
+    runtime.setNow(runtime.alarmAt);
+    await runtime.durable.alarm();
+    assert.equal(runtime.sent.length, send);
+  }
+  const waiting = runtime.values.get(storageKey);
+  assert.equal(waiting.state, "issued");
+  assert.equal(waiting.lastSendOutcome, "unknown");
+  assert.equal(waiting.lastPublishAcceptedAt, null);
+  assert.equal(waiting.finalClaimDeadline, runtime.now + 60_000);
+  runtime.setNow(waiting.finalClaimDeadline);
+  await runtime.durable.alarm();
+  const failed = runtime.values.get(storageKey);
+  assert.equal(failed.state, "failed");
+  assert.deepEqual(failed.lastError, { stage: "queue_claim", code: "claim_timeout" });
+  assert.equal(failed.ticketId, null);
+  const eventRecords = runtime.values.get("bot-progress.issue-diagnostics.v1")?.records.map(({ record }) => record) ?? [];
+  assert.ok(eventRecords.some((record) => record.errorCode === "claim_timeout" && record.critical === true));
+  assert.equal(failed.generation, ticket.generation);
+});
+
+test("D100-A a later send rejection preserves an earlier accepted publish grace", async () => {
+  let sends = 0;
+  const runtime = setup({ send: async () => { sends += 1; if (sends > 1) throw rejectedSend(); } });
+  const ticket = await runtime.issue();
+  const acceptedAt = runtime.values.get(storageKey).lastPublishAcceptedAt;
+  runtime.setNow(runtime.alarmAt);
+  await runtime.durable.alarm();
+  runtime.setNow(runtime.alarmAt);
+  await runtime.durable.alarm();
+  const waiting = runtime.values.get(storageKey);
+  assert.equal(waiting.state, "issued");
+  assert.equal(waiting.ticketId, ticket.ticketId);
+  assert.equal(waiting.lastSendOutcome, "rejected");
+  assert.equal(waiting.lastPublishAcceptedAt, acceptedAt);
+  assert.equal(waiting.finalClaimDeadline, acceptedAt + 60_000);
+  runtime.setNow(waiting.finalClaimDeadline - 1);
+  assert.equal((await runtime.claim(ticket)).body.disposition, "granted");
 });
 
 test("R10 accepted send with lost response reuses one idempotent ticket", async () => {
@@ -531,7 +632,7 @@ test("D99.5 R1 requires exact terminal Work proof or matching current action ide
 });
 
 test("R19 Queue transport exhaustion records a typed failure and stops retrying", async () => {
-  const runtime = setup({ send: async () => { throw new Error("queue unavailable"); } });
+  const runtime = setup({ send: async () => { throw rejectedSend("queue unavailable"); } });
   const mutationId = runtime.id();
   await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 10_000 });
   await runtime.request("/finish-mutation", { mutationId });
