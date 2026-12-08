@@ -553,6 +553,7 @@ test("FE-18D5 Attack Hit and Duel builders keep physical CardFaces, committed or
     response: { responseEventId: "attack-event", ordinal: 1, responseActorId: "b" },
     responseEvent: { type: "card", playedAs: "attack", card: responseFace },
     responseActor: { id: "b", name: "B" },
+    decisionActor: { id: "b", name: "B" },
     responseTarget: { id: "a", name: "A" },
     cardFaces: [responseFace],
   }];
@@ -575,6 +576,8 @@ test("FE-18D5 Attack Hit and Duel builders keep physical CardFaces, committed or
   assert.equal(duelAction.responses[1].cardFace, responseFace);
   assert.equal(duelAction.responses[1].ordinal, 2);
   assert.equal(duelAction.responses[1].semanticLabel, "AS ATTACK");
+  assert.equal(duelAction.responses[1].targetName, "A");
+  assert.equal(duelAction.responses[1].ariaLabel, "B played [Attack] in the Duel against A");
 });
 
 test("FE-18D5 Attack/Dodge action binds the proven source face and real response card", () => {

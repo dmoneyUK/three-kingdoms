@@ -47,6 +47,8 @@ import type {
 import {
   hasExactZoneTransitionClaim,
   MOVE_DURATION_MS,
+  PUBLIC_CARD_RECT_MOTION_CLASS,
+  publicCardRectMotionStyle,
   REVEAL_CARD,
   rectsOverlap,
 } from "./presentation/journeys/journey-utils";
@@ -364,7 +366,7 @@ function PublicJourneyCard({
   return <button
     type="button"
     role={publicFrameAccessible && !inspectable ? "group" : undefined}
-    className={`public-card-journey-card ${card.phase === "reveal" ? "is-revealing" : ""} ${card.phase === "move" ? "is-moving" : ""} ${card.phase === "parked" ? "is-parked" : ""} ${card.layoutPending ? "is-layout-pending" : ""} ${harvestHistory && card.phase === "parked" ? "is-harvest-history-parked" : ""} ${passive ? "is-harvest-history-passive" : ""} ${className} ${lustCostFrame ? "is-lust-cost" : ""} ${publicCardEffectFrame ? "is-public-effect-frame" : ""} ${inspectable ? "is-inspectable" : ""}`}
+    className={`public-card-journey-card ${PUBLIC_CARD_RECT_MOTION_CLASS} ${card.phase === "reveal" ? "is-revealing" : ""} ${card.phase === "move" ? "is-moving" : ""} ${card.phase === "parked" ? "is-parked" : ""} ${card.layoutPending ? "is-layout-pending" : ""} ${harvestHistory && card.phase === "parked" ? "is-harvest-history-parked" : ""} ${passive ? "is-harvest-history-passive" : ""} ${className} ${lustCostFrame ? "is-lust-cost" : ""} ${publicCardEffectFrame ? "is-public-effect-frame" : ""} ${inspectable ? "is-inspectable" : ""}`}
     disabled={!inspectable && !publicFrameAccessible}
     tabIndex={inspectable ? 0 : -1}
     aria-hidden={positionUnavailable ? true : inspectable || publicFrameAccessible ? undefined : true}
@@ -414,11 +416,12 @@ function PublicJourneyCard({
     data-public-card-inspectable={inspectable ? "true" : "false"}
     data-public-card-copy-anchor-event-id={card.eventId}
     style={{
-      left: localCardRect?.left ?? journeyLeft,
-      top: localCardRect?.top ?? journeyTop,
-      width: localCardRect ? localCardRect.right - localCardRect.left : card.rect.width,
-      height: localCardRect ? localCardRect.bottom - localCardRect.top : card.rect.height,
-      ["--public-card-journey-move-duration"]: `${Math.max(0, Math.round(card.moveRemainingMs ?? MOVE_DURATION_MS))}ms`,
+      ...publicCardRectMotionStyle({
+        left: localCardRect?.left ?? journeyLeft,
+        top: localCardRect?.top ?? journeyTop,
+        width: localCardRect ? localCardRect.right - localCardRect.left : card.rect.width,
+        height: localCardRect ? localCardRect.bottom - localCardRect.top : card.rect.height,
+      }, card.moveRemainingMs ?? MOVE_DURATION_MS),
       ...(positionUnavailable ? { visibility: "hidden", pointerEvents: "none" } : {}),
     } as CSSProperties}
   >

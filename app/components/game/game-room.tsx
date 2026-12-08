@@ -89,14 +89,14 @@ import { PublicHandRevealCardTransition } from "./zones/hand-reveal-transition-v
 import { CardAcquisitionSettlementResultLayer, PublicSettlementCardResult } from "./zones/card-acquisition-result-view";
 import { privateStealParticipantScope } from "../../presentation/lifecycle/private-acquisition-seen";
 import { publicPlayCardFaceReferenceForFact } from "../../presentation/projection/public-play-card-reference";
-import { derivePublicStageInteractionNarration, derivePublicStageNegationNarration, hasDedicatedPublicCardZoneOwner, isPublicStageNegationPresentation, narratablePublicStageFacts, publicBeautyNotice, publicBeautyNoticeEligible, publicCardDisplayOwnsStage, publicCardDisplayReadiness, publicDisplayOwnedResponseHistory as selectPublicDisplayOwnedResponseHistory, publicEffectFrameOwnership, publicStageDiscardCandidate, publicStageDiscardH4Context, publicStageDiscardIsSuperseded, selectPublicStageCurrentFact, selectPublicStageH4Owner, type PublicBeautyNoticeInput, type PublicCardFaceReferencesByEventId, type PublicStagePresentationSnapshot } from "../../presentation/projection/public-stage-model";
+import { derivePublicStageInteractionNarration, derivePublicStageNegationNarration, hasDedicatedPublicCardZoneOwner, isPublicStageNegationPresentation, narratablePublicStageFacts, publicBeautyNotice, publicBeautyNoticeEligible, publicCardDisplayOwnsStage, publicCardDisplayReadiness, publicDisplayOwnedResponseHistory as selectPublicDisplayOwnedResponseHistory, publicEffectFrameOwnership, publicStageDiscardCandidate, publicStageDiscardH4Context, publicStageDiscardIsSuperseded, selectLivePublicJudgementH4, selectPublicStageCurrentFact, selectPublicStageH4Owner, type PublicBeautyNoticeInput, type PublicCardFaceReferencesByEventId, type PublicStagePresentationSnapshot } from "../../presentation/projection/public-stage-model";
 import { freshKirinBowEffectEventId, projectPublicEffectFrameActions, projectPublicEffectFrameCandidates, projectRootSerpentSpearFrames, projectSelectedActionEffectFrames, projectSerpentSpearGroupResponseDisplayAction } from "../../presentation/projection/effect-frames";
 import { buildPreAcquisitionPublicAction, lustDuelEffectAccessibleMessage, selectPostAcquisitionPublicAction, selectPreAcquisitionPublicAction, singleTargetNegationOwnsRoot as projectSingleTargetNegationOwnsRoot } from "../../presentation/projection/public-action";
 import { PublicStageLayoutProvider } from "../../public-stage-layout-context";
 import { getAttackDodgeUxTraceServerSnapshot, isAttackDodgeUxTraceActive, recordAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "../../attack-dodge-ux-trace";
 import { publicHeroCostAnnouncementLifecycle } from "../../../game/public-hero-cost-lifecycle";
 import { canClearPublicJourneyOwnership, selectPublicCardActionForCursor } from "../../../game/public-announcement";
-import { duelExchangeAttackNarration, selectDuelPublicStageOwner } from "../../../game/duel-public-stage-owner";
+import { duelExchangeAttackNarration, duelNegationRootCursorNarration, duelNegationRootH4Narration, duelPublicCursorNarration, selectDuelPublicStageOwner } from "../../../game/duel-public-stage-owner";
 import { isCommittedPublicEquipmentPlay, publicEquipmentArrivalCompletionMatches, publicEquipmentCardDisplayAction, routePublicEquipmentTransition } from "../../public-equipment-transition";
 import { isM3JudgementTransitionEvent, publicJudgementTransitionMatches, publicJudgementTransitionSourceEventId, publicJudgementTransitionUsesCompletedPriorReveal, routePublicJudgementReveal, routePublicJudgementTransition, type PublicCardRevealCompletion } from "../../public-judgement-transition";
 import { completePublicCardRevealAndRetireReplacement } from "../../presentation/lifecycle/complete-judgement-replacement";
@@ -3705,16 +3705,43 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     : null;
   const duelExchangeAttackFaceCopy = (() => {
     if (!duelExchangeAttackCopy) return null;
+    const matchingResponses = duelExchangeDisplayCandidate?.responses.filter((response) =>
+      response.response.responseEventId === duelExchangeAttackCopy.eventId) ?? [];
+    if (matchingResponses.length !== 1) return null;
+    const candidate = matchingResponses[0]!;
+    if (candidate.cardFaces.length !== 1 || candidate.response.ordinal !== duelExchangeAttackCopy.ordinal
+      || candidate.response.responseActorId !== duelExchangeAttackCopy.actorId
+      || candidate.response.decisionActorId !== duelExchangeAttackCopy.decisionActorId
+      || candidate.response.targetId !== duelExchangeAttackCopy.targetId
+      || candidate.response.rootResolutionId !== duelExchangeDisplayCandidate?.exchange.root.resolutionId
+      || candidate.response.responseResolutionId !== duelExchangeDisplayCandidate?.exchange.root.resolutionId) return null;
     const matchingFacts = room.presentationSnapshot?.publicEventFacts.filter((fact) =>
       fact.eventId === duelExchangeAttackCopy.eventId) ?? [];
     if (matchingFacts.length !== 1) return null;
     const fact = matchingFacts[0]!;
     if (fact.category !== "CARD_PLAYED" || fact.label !== "Attack"
-      || fact.actorId !== duelExchangeAttackCopy.actorId) return null;
-    const face = publicPlayCardFaceReferenceForFact(fact, room.timeline);
+      || fact.actorId !== duelExchangeAttackCopy.actorId
+      || fact.rootEventId !== duelExchangeDisplayCandidate?.exchange.root.eventId
+      || fact.resolutionId !== candidate.response.responseResolutionId
+      || fact.frameId !== candidate.response.rootFrameId
+      || fact.identity.interactionId !== candidate.response.interactionId
+      || fact.identity.rootFrameId !== candidate.response.rootFrameId
+      || fact.effect?.kind !== "card_play" || fact.effect.label !== "Attack") return null;
+    const face = publicH4CardFaceReference(candidate.cardFaces[0]);
     const actor = room.players.find((player) => player.id === duelExchangeAttackCopy.actorId);
-    if (!face || !actor?.name.trim()) return null;
-    return verifiedPlayerCopy([{ id: actor.id, name: actor.name.trim() }, " played ", face, " in the Duel."]);
+    const decisionActor = room.players.find((player) => player.id === duelExchangeAttackCopy.decisionActorId);
+    const target = room.players.find((player) => player.id === duelExchangeAttackCopy.targetId);
+    if (!face || !actor?.name.trim() || !decisionActor?.name.trim() || !target?.name.trim()) return null;
+    const converted = candidate.responseEvent.type === "card"
+      && candidate.responseEvent.playedAs?.toLowerCase() === "attack"
+      && candidate.cardFaces[0]?.kind !== "Attack";
+    const attackLabel = converted ? [" as ", PUBLIC_H4_CARD_KIND_REFERENCES.Attack] : [];
+    return actor.id === decisionActor.id
+      ? verifiedPlayerCopy([{ id: actor.id, name: actor.name.trim() }, " played ", face, ...attackLabel,
+        " in the Duel against ", { id: target.id, name: target.name.trim() }, "."])
+      : verifiedPlayerCopy([{ id: actor.id, name: actor.name.trim() }, " provided ", face, ...attackLabel,
+        " for ", { id: decisionActor.id, name: decisionActor.name.trim() }, " in the Duel against ",
+        { id: target.id, name: target.name.trim() }, "."]);
   })();
   const activeDuelReadIdentityMatches = Boolean(activePublicNegationRead
     && (duelPublicStageOwner.announcement === "NEGATION_OPEN"
@@ -4128,7 +4155,17 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     retainedFacts: publicStagePresentationSnapshot?.retainedPublicEventFacts ?? [],
     queuedFacts: [...queuedPublicH4Facts.values()],
   });
-  const currentPublicJudgementNarration = publicJudgementNarrationForPresentation(currentPublicJudgementPresentation);
+  const livePublicJudgementPresentation = selectLivePublicJudgementH4({
+    candidate: currentPublicJudgementPresentation,
+    timeline: room.timeline,
+    cursor: publicH4PresentationCursor
+      ? { id: publicH4PresentationCursor.id, publicSequence: publicH4PresentationCursor.publicSequence }
+      : null,
+    cursorIsActive: Boolean(activeEvent && publicH4PresentationCursor?.id === activeEvent.id),
+    presentedEventIds,
+    semanticFacts: narratableInteractionFacts,
+  });
+  const currentPublicJudgementNarration = publicJudgementNarrationForPresentation(livePublicJudgementPresentation);
   const { factAtCursor: currentFactAtPresentationCursor, isExactCursorFact: cursorPublicH4Fact, currentInteractionFact } = selectPublicStageCurrentFact({
     facts: narratableInteractionFacts,
     cursor: publicH4PresentationCursor ? { id: publicH4PresentationCursor.id, publicSequence: publicH4PresentationCursor.publicSequence } : null,
@@ -4137,6 +4174,72 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     timelineEventIds: publicAnnouncementTimelineEventIds,
     laterPublicPlayEventIds: laterPublicCardPlayEventIds,
   });
+  // NEGATION normally suppresses generic stage narration. The exact committed
+  // Duel root is the one exception: its already-proven root fact must still
+  // supply the first H4 while the response window is open.
+  const duelNegationRootFactAtCursor = duelNegationProofCandidate
+    && duelPublicStageOwner.stageOwner === "NEGATION"
+    && publicH4PresentationCursor?.id === duelNegationProofCandidate.rootEvent.id
+    && cursorPublicH4Fact
+    && currentFactAtPresentationCursor?.eventId === duelNegationProofCandidate.rootEvent.id
+    ? currentFactAtPresentationCursor
+    : null;
+  const duelCursorPublicNarration = duelNegationRootFactAtCursor
+    ? duelNegationRootCursorNarration({
+      identity: room.presentationSnapshot?.identity ?? null,
+      interaction: room.presentationSnapshot?.interaction ?? null,
+      cursorEventId: duelNegationProofCandidate.rootEvent.id,
+      fact: duelNegationRootFactAtCursor,
+      factCount: narratableInteractionFacts.filter((fact) => fact.eventId === duelNegationProofCandidate.rootEvent.id).length,
+      root: {
+        semantics: "PROVEN",
+        interactionId: duelNegationProofCandidate.chain.interactionId!,
+        rootFrameId: clientPresentation.rootFrameId!,
+        checkpointId: clientPresentation.checkpointId!,
+        presentationRevision: clientPresentation.presentationRevision!,
+        eventId: duelNegationProofCandidate.rootEvent.id,
+        resolutionId: duelNegationProofCandidate.rootEvent.resolutionId,
+        sourceId: duelNegationProofCandidate.root.source.id!,
+        targetId: duelNegationProofCandidate.root.targets[0]!.id!,
+        card: duelNegationProofCandidate.rootEvent.card,
+      },
+      players: room.players.map(({ id, name }) => ({ id, name })),
+    })
+    : duelExchangeDisplayCandidate
+    && duelPublicStageOwner.stageOwner === "DUEL_EXCHANGE"
+    && publicH4PresentationCursor && cursorPublicH4Fact
+    && currentInteractionFact?.eventId === publicH4PresentationCursor.id
+    ? duelPublicCursorNarration({
+      stageOwner: duelPublicStageOwner.stageOwner,
+      identity: room.presentationSnapshot?.identity ?? null,
+      interaction: room.presentationSnapshot?.interaction ?? null,
+      cursorEventId: publicH4PresentationCursor.id,
+      fact: currentInteractionFact,
+      factCount: narratableInteractionFacts.filter((fact) => fact.eventId === publicH4PresentationCursor.id).length,
+      exchange: {
+        semantics: "PROVEN",
+        interactionId: duelExchangeDisplayCandidate.exchange.interactionId,
+        rootFrameId: duelExchangeDisplayCandidate.exchange.rootFrameId,
+        checkpointId: duelExchangeDisplayCandidate.exchange.checkpointId,
+        presentationRevision: duelExchangeDisplayCandidate.exchange.presentationRevision,
+        root: {
+          eventId: duelExchangeDisplayCandidate.exchange.root.eventId,
+          resolutionId: duelExchangeDisplayCandidate.exchange.root.resolutionId,
+          sourceId: duelExchangeDisplayCandidate.exchange.root.sourceId,
+          targetId: duelExchangeDisplayCandidate.exchange.root.targetId,
+        },
+        responses: duelExchangeDisplayCandidate.responses.map((response) => ({
+          ...response.response,
+          cardFaces: response.cardFaces,
+          playedAs: "playedAs" in response.responseEvent ? response.responseEvent.playedAs : undefined,
+          serpentSpearFrame: Boolean(response.serpentFrame),
+        })),
+        responseCount: duelExchangeDisplayCandidate.exchange.responseCount,
+      },
+      rootCard: duelExchangeDisplayCandidate.rootEvent.card,
+      players: room.players.map(({ id, name }) => ({ id, name })),
+    })
+    : null;
   const publicStageFaceReferenceRootIds = new Set([
     selectedPublicCardAction?.rootEventId,
     currentInteractionFact?.rootEventId,
@@ -4156,6 +4259,14 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     action: selectedPublicCardAction,
     isNegationPresentation: selectedActionIsNegationPresentation,
     faceReferencesByEventId: publicStageCardFaceReferencesByEventId,
+  });
+  const duelAwarePublicNegationNarration = duelNegationRootH4Narration({
+    stageOwner: duelPublicStageOwner.stageOwner,
+    identity: room.presentationSnapshot?.identity ?? null,
+    interaction: room.presentationSnapshot?.interaction ?? null,
+    rootEventId: duelNegationProofCandidate?.rootEvent.id ?? null,
+    rootNarration: duelCursorPublicNarration,
+    negationNarration: genericPublicFactNarration,
   });
   const activeEventSupersedesDiscard = publicStageDiscardIsSuperseded({
     cursorEventId: activeEvent?.id,
@@ -4187,7 +4298,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     : derivePublicStageInteractionNarration({
     snapshot: publicStagePresentationSnapshot,
     players: publicStagePlayers,
-    currentFact: currentInteractionFact,
+    currentFact: currentInteractionFact ?? (duelCursorPublicNarration ? duelNegationRootFactAtCursor : null),
+    duelCursorNarration: duelCursorPublicNarration,
     liveKirinBowEffectEventId: freshKirinBowEffectEventId(selectedPublicCardAction),
     retaliationSettlementOwnsCurrentFact: publicRetaliationSettlementOwnsEvent(currentInteractionFact?.eventId, cardAcquisitionSettlements),
     committedPublicFacts: [...queuedPublicH4Facts.values()],
@@ -4205,7 +4317,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     currentPublicJudgementNarration,
   );
   const judgementNarrationBelongsToAction = publicJudgementNarrationBelongsToAction({
-    presentation: currentPublicJudgementPresentation,
+    presentation: livePublicJudgementPresentation,
     narration: publicInteractionNarration,
     action: selectedPublicCardAction,
   });
@@ -4340,7 +4452,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       narration: publicInteractionNarration,
       effectFrameOwnsInteractionRoot: publicEffectFrameOwnsRoot,
     }),
-    ...(genericPublicFactNarration ? { publicNegationNarration: genericPublicFactNarration, suppressAnnouncement: false } : {}),
+    ...(duelAwarePublicNegationNarration ? { publicNegationNarration: duelAwarePublicNegationNarration, suppressAnnouncement: false } : {}),
     ...(attackConversionFrameCandidate ? {
       cardLabel: attackConversionFrameCandidate.spec.title,
       ariaLabel: attackConversionFrameCandidate.accessibleLabel,
@@ -4722,7 +4834,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     fact: publicInteractionNarration ? currentInteractionFact : null,
     factIsActive: Boolean(publicH4PresentationCursor && cursorPublicH4Fact),
     judgement: publicJudgementH4OwnerInput({
-      presentation: currentPublicJudgementPresentation,
+      presentation: livePublicJudgementPresentation,
       narration: publicInteractionNarration,
       cursor: publicH4PresentationCursor,
       displayEnabled: publicCardDisplayEnabled,

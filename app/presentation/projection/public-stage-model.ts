@@ -12,6 +12,109 @@ export type PublicStagePresentationSnapshot = Omit<PresentationSnapshot, "localC
 
 type PublicStageFact = PublicPresentationEvent;
 type PublicCursor = { id: string; publicSequence?: number } | null;
+type PublicH4FrontierEvent = {
+  id: string;
+  type?: string;
+  action?: string;
+  publicSequence?: number;
+  presentation?: boolean;
+  privateToPlayerId?: unknown;
+  privateHandTransfer?: unknown;
+};
+const PUBLIC_H4_VISIBLE_CARD_ACTIONS = new Set(["play", "equip", "activate", "discard", "reveal", "draw", "gain"]);
+const PUBLIC_H4_VISIBLE_GROUP_ACTIONS = new Set(["play", "discard", "reveal"]);
+
+/**
+ * Keeps history lookup separate from live H4 ownership. Only a proven Judgement
+ * at the newest already-presented semantic event may remain as the passive H4;
+ * an exact active cursor may paint first while newer server events are still
+ * unseen. The caller supplies one room/viewer/session-scoped timeline and its
+ * existing consumed IDs, so no cross-room state or second queue is introduced.
+ */
+export function selectLivePublicJudgementH4(input: {
+  candidate: PublicJudgementPresentation | null;
+  timeline: readonly PublicH4FrontierEvent[];
+  cursor: PublicCursor;
+  cursorIsActive?: boolean;
+  presentedEventIds: ReadonlySet<string>;
+  semanticFacts: readonly Pick<PublicStageFact, "eventId" | "order">[];
+}): PublicJudgementPresentation | null {
+  const candidate = input.candidate;
+  if (!candidate || candidate.semantics !== "PROVEN" || candidate.visibility !== "PUBLIC"
+    || !candidate.eventId || !Number.isSafeInteger(candidate.order) || candidate.order < 0) return null;
+
+  const timelineById = new Map<string, PublicH4FrontierEvent[]>();
+  for (const event of input.timeline) {
+    if (!event.id) continue;
+    const rows = timelineById.get(event.id) ?? [];
+    rows.push(event);
+    timelineById.set(event.id, rows);
+  }
+  const rowsForId = (eventId: string) => timelineById.get(eventId) ?? [];
+  const publicTimelineRow = (eventId: string) => {
+    const rows = rowsForId(eventId);
+    if (rows.length !== 1) return null;
+    const event = rows[0];
+    if (event.privateToPlayerId !== undefined || event.privateHandTransfer !== undefined
+      || !Number.isSafeInteger(event.publicSequence) || (event.publicSequence as number) < 0) return null;
+    return event;
+  };
+
+  const candidateEvent = publicTimelineRow(candidate.eventId);
+  if (!candidateEvent || candidateEvent.publicSequence !== candidate.order) return null;
+  const cursorEvent = input.cursor ? publicTimelineRow(input.cursor.id) : null;
+  if (input.cursor && cursorEvent && Number.isSafeInteger(input.cursor.publicSequence)
+    && cursorEvent.publicSequence !== input.cursor.publicSequence) return null;
+
+  const semanticFactOrders = new Map<string, number>();
+  for (const fact of input.semanticFacts) {
+    if (!fact.eventId) continue;
+    const isPresented = input.presentedEventIds.has(fact.eventId)
+      || input.cursorIsActive === true && input.cursor?.id === fact.eventId;
+    if (!Number.isSafeInteger(fact.order) || fact.order < 0) {
+      if (isPresented) return null;
+      continue;
+    }
+    const previous = semanticFactOrders.get(fact.eventId);
+    if (previous !== undefined && previous !== fact.order) return null;
+    semanticFactOrders.set(fact.eventId, fact.order);
+  }
+
+  const frontier = new Map<string, number>();
+  const addFrontier = (eventId: string, order: number | undefined) => {
+    if (!Number.isSafeInteger(order) || (order as number) < 0) return false;
+    const event = publicTimelineRow(eventId);
+    if (!event || event.publicSequence !== order) return false;
+    frontier.set(eventId, order as number);
+    return true;
+  };
+  for (const [eventId, order] of semanticFactOrders) {
+    if (!input.presentedEventIds.has(eventId)
+      && !(input.cursorIsActive === true && input.cursor?.id === eventId)) continue;
+    if (!addFrontier(eventId, order)) return null;
+  }
+
+  for (const event of input.timeline) {
+    if (event.privateToPlayerId !== undefined || event.privateHandTransfer !== undefined) continue;
+    const semanticAction = event.type === "card" && PUBLIC_H4_VISIBLE_CARD_ACTIONS.has(event.action ?? "")
+      || event.type === "cards" && PUBLIC_H4_VISIBLE_GROUP_ACTIONS.has(event.action ?? "");
+    const currentActiveCursor = input.cursorIsActive === true && input.cursor?.id === event.id;
+    if (!semanticAction || !input.presentedEventIds.has(event.id) && !currentActiveCursor) continue;
+    if (!addFrontier(event.id, event.publicSequence)) return null;
+  }
+
+  // A valid Judgement is itself a semantic event, including a settled reveal
+  // whose physical zone owner marked the source row presentation:false.
+  if (input.presentedEventIds.has(candidate.eventId) || input.cursor?.id === candidate.eventId) {
+    if (!addFrontier(candidate.eventId, candidate.order)) return null;
+  }
+  const candidateAtFrontier = frontier.get(candidate.eventId);
+  if (candidateAtFrontier === undefined) return null;
+  if (new Set(frontier.values()).size !== frontier.size) return null;
+  const newestOrder = [...frontier.values()].reduce((latest, order) => Math.max(latest, order), -1);
+  const newest = [...frontier].filter(([, order]) => order === newestOrder);
+  return newest.length === 1 && newest[0][0] === candidate.eventId ? candidate : null;
+}
 
 export function hasDedicatedPublicCardZoneOwner(input: {
   cardId?: string;
@@ -111,6 +214,7 @@ export function derivePublicStageInteractionNarration(input: {
   snapshot: PublicStagePresentationSnapshot | null;
   players: readonly PublicActivityPlayer[];
   currentFact: Pick<PublicStageFact, "eventId" | "rootEventId" | "identity"> | null;
+  duelCursorNarration?: PublicInteractionNarration | null;
   liveKirinBowEffectEventId?: string;
   retaliationSettlementOwnsCurrentFact: boolean;
   committedPublicFacts: readonly PublicStageFact[];
@@ -123,6 +227,11 @@ export function derivePublicStageInteractionNarration(input: {
 }): PublicInteractionNarration | null {
   const currentFact = input.currentFact;
   if (!currentFact?.rootEventId || input.retaliationSettlementOwnsCurrentFact) return null;
+  const duelCursorNarration = input.duelCursorNarration;
+  if (duelCursorNarration?.eventId === currentFact.eventId
+    && duelCursorNarration.rootEventId === currentFact.rootEventId
+    && duelCursorNarration.interactionId === currentFact.identity.interactionId
+    && duelCursorNarration.rootFrameId === currentFact.identity.rootFrameId) return duelCursorNarration;
   return derivePublicInteractionNarration({
     snapshot: narrationSnapshot(input.snapshot),
     players: input.players,
@@ -288,8 +397,11 @@ export function selectPublicStageH4Owner(input: {
   });
   return {
     owner,
+    // The owner arbitration chooses one existing H4 surface for the current
+    // semantic checkpoint. CardDisplay still renders its physical card, but
+    // its separate announcement must not race a different canonical owner.
     suppressDuplicatePublicCardAnnouncement: Boolean(owner
-      && owner.owner !== "PublicCardDisplay" && owner.eventId === input.interactionEventId),
+      && owner.owner !== "PublicCardDisplay" && input.cardDisplay),
   };
 }
 
