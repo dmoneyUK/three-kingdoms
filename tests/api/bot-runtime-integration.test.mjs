@@ -1836,6 +1836,54 @@ test("D99-L14 the real Queue retries a fenced missing-Work insert and exhausts w
     "the final durable diagnostic confirms the exhausted retry has no hot Alarm");
 });
 
+test("D99.6 R3a initial consumed Work returns its exact proof and fails closed without replay", {
+  timeout: 22_000,
+}, async () => {
+  const room = await createSeededRuntimeRoom("D99.6 R3a initial consumed Work", {
+    runtimeTest: { testDeliveryBudget: 1 },
+    turnSeat: 0,
+  });
+  const ticket = await capturedTicket(room);
+  await pauseQueue();
+  const requestedDecisionId = crypto.randomUUID();
+  const roomBefore = seededRoomProgress(room);
+  const cardsBefore = physicalCardIds(room.roomId);
+  const execution = await runtimeControl("run-ticket", room, { ticket, initialConsumedDecisionId: requestedDecisionId });
+  assert.equal(execution.claim.disposition, "granted", JSON.stringify(execution));
+  assert.equal(execution.result.kind, "failed");
+  assert.equal(execution.result.stage, "reconcile");
+  assert.equal(execution.result.code, "same_key_still_eligible");
+  assert.equal(typeof execution.result.decisionId, "string",
+    "the initial consumed-Work branch carries its exact typed proof reference to the DO");
+  const decisionId = execution.result.decisionId;
+  assert.ok(execution.result.successorObservation, "the canonical fenced observation accompanies the consumed proof");
+  const obligation = execution.result.successorObservation.obligation;
+  assert.equal(obligation.kind, "bot_action");
+  const consumedWork = JSON.parse(query(`SELECT json_object('decisionId',decision_id,'actorId',bot_id,
+    'revision',action_revision,'status',status,'attempts',attempts,'budgetReserved',budget_reserved,
+    'leaseToken',lease_token,'leaseUntil',lease_until) FROM bot_work WHERE decision_id=${quote(decisionId)}`));
+  assert.equal(consumedWork.decisionId, decisionId);
+  assert.equal(consumedWork.actorId, obligation.actorId, "the test seed uses the actual canonical actor");
+  assert.equal(consumedWork.revision, obligation.actionRevision, "the test seed uses the actual canonical revision");
+  assert.deepEqual({ status: consumedWork.status, attempts: consumedWork.attempts, budgetReserved: consumedWork.budgetReserved,
+    leaseToken: consumedWork.leaseToken, leaseUntil: consumedWork.leaseUntil },
+  { status: "consumed", attempts: 1, budgetReserved: 1, leaseToken: null, leaseUntil: null },
+  "the consumed row remains immutable and is not claimed or replayed");
+  assert.deepEqual(seededRoomProgress(room), roomBefore, "the consumed-key failure does not mutate canonical game state");
+  assert.deepEqual(physicalCardIds(room.roomId), cardsBefore, "the failed decision does not replay or move a card");
+
+  const durable = await waitForRuntime(room, (runtime) => runtime.state === "failed"
+    && runtime.lastError?.code === "same_key_still_eligible", "exact consumed-Work proof is durably classified");
+  assert.equal(durable.lastError.stage, "reconcile");
+  const lifecycle = await localLifecycleStatus(room);
+  assert.equal(lifecycle.alarmAt, null, "a terminal invariant failure leaves no retry Alarm");
+  const diagnostics = await request("download_server_diagnostics", room);
+  assert.equal(diagnostics.status, 200, JSON.stringify(diagnostics.data));
+  assert.ok(diagnostics.data.records.some((record) => record.event === "bot_progress_lifecycle"
+    && record.completionDisposition === "rejected" && record.completionReason === "same_key_still_eligible"
+    && record.result === "failed"), "the durable diagnostic preserves the specific consumed-Work invariant reason");
+});
+
 test("D99-L08 a genuinely negated Steal never opens a target_card obligation", {
   timeout: 35_000,
 }, async () => {

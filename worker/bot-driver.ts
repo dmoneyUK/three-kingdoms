@@ -1202,6 +1202,7 @@ type ExecuteBotProgressOptions = { clock?: () => number; random?: () => number; 
   diagnostics?: BotSchedulerDiagnosticContext;
   grantedTicket?: BotProgressTicket;
   /** Local boundary injection, supplied only by the WTK_TEST_CAPABILITIES harness. */
+  beforeInitialWorkRead?: (fence: { roomLeaseToken: string; actorId: string; actorSeat: number; actionRevision: string }) => Promise<void>;
   beforeInitialWorkInsert?: (fence: { roomLeaseToken: string }) => Promise<void>;
   /** Local-only boundary for claim, takeover and lifecycle regressions. */
   beforeWorkClaim?: (fence: { roomLeaseToken: string; decisionId: string }) => Promise<void>;
@@ -1359,6 +1360,7 @@ async function executeBotProgressOneImpl(
   let updateClaimedWork: ((status: BotWorkStatus, errorCode: BotErrorCode | null, availableAt?: number, attempts?: number) => Promise<boolean>) | null = null;
   try {
     stage = "reconcile";
+    await options.beforeInitialWorkRead?.({ roomLeaseToken, actorId, actorSeat, actionRevision: snapshot.actionRevision });
     work = await db.prepare(`SELECT * FROM bot_work WHERE room_id = ? AND bot_id = ? AND action_revision = ?`)
       .bind(identity.roomId, actorId, snapshot.actionRevision).first<RuntimeWork>();
     if (!work) {
@@ -1395,7 +1397,8 @@ async function executeBotProgressOneImpl(
     if (!work) return resolveRuntimeLeaseFence(db, identity, roomLeaseToken, clock, recovery, options.grantedTicket,
       { actorId, actionRevision: snapshot.actionRevision });
     const workNow = clock();
-    if (work.status === "consumed") return fencedInitial({ kind: "failed", stage: "reconcile", code: "same_key_still_eligible" });
+    if (work.status === "consumed") return fencedInitial({ kind: "failed", stage: "reconcile", code: "same_key_still_eligible",
+      decisionId: work.decision_id });
     if (["unsupported", "failed", "stale", "waiting_for_human"].includes(work.status)) {
       return fencedInitial({ kind: "failed", stage: "reconcile", code: "dispatch_failed" });
     }

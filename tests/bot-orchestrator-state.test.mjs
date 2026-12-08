@@ -1056,6 +1056,25 @@ test("D99.5 R3 preserves typed timer, checkpoint, and consumed-work terminal dia
   assert.equal(consumedRuntime.values.get(storageKey).successorRecovery.lastReason, "same_key_still_eligible");
   assert.equal(consumedRuntime.alarmAt, null);
 
+  const missingDecisionReferenceRuntime = setup();
+  const missingDecisionReferenceGrant = await claimedTicket(missingDecisionReferenceRuntime);
+  const missingDecisionReferenceId = missingDecisionReferenceRuntime.id();
+  missingDecisionReferenceRuntime.seedWork({ decision_id: missingDecisionReferenceId, room_id: roomId, bot_id: actorA,
+    action_revision: "consumed-rev", status: "consumed", attempts: 1, available_at: missingDecisionReferenceRuntime.now });
+  const missingDecisionReferenceStatus = await (await missingDecisionReferenceRuntime.request("/status")).json();
+  const missingDecisionReference = await missingDecisionReferenceRuntime.complete(missingDecisionReferenceGrant.ticket,
+    missingDecisionReferenceGrant.runToken, {
+      kind: "failed", stage: "reconcile", code: "same_key_still_eligible",
+      successorObservation: { successorFence: { mutationVersion: missingDecisionReferenceStatus.mutationVersion,
+        generation: missingDecisionReferenceGrant.ticket.generation },
+      obligation: { kind: "bot_action", actorId: actorA, actionRevision: "consumed-rev", pacingKind: "card" },
+      roomStamp: await canonicalRoomStamp(missingDecisionReferenceRuntime.room) },
+    });
+  assert.equal(missingDecisionReference.body.status, "failed");
+  assert.equal(missingDecisionReferenceRuntime.values.get(storageKey).lastError.code, "invalid_completion",
+    "a matching successor observation without the consumed Work decision reference is not proof");
+  assert.equal(missingDecisionReferenceRuntime.alarmAt, null);
+
   const mismatchedConsumedRuntime = setup();
   const mismatchedConsumedGrant = await claimedTicket(mismatchedConsumedRuntime);
   const mismatchedConsumedId = mismatchedConsumedRuntime.id();
