@@ -69,8 +69,8 @@ function verifyWorkflowText(source) {
   assert.match(publish, /secrets\.CLOUDFLARE_ACCOUNT_ID/);
   assert.doesNotMatch(publish, /secrets\.WTK_STAGING_CLOUDFLARE_/);
   assert.doesNotMatch(publish, /WTK_STAGING_MIGRATION_AUTHORIZATION_SHA/);
-  assert.match(publish, /d1 execute "\$STAGING_DATABASE" --remote --yes --json/);
-  assert.match(publish, /verify-room-safety/);
+  assert.doesNotMatch(publish, /active-room|active_room_count|verify-room-safety|SELECT[^\n]*FROM rooms/i,
+    "Staging deployment must not query active room state");
   assert.match(publish, /git merge-base origin\/main/);
   assert.match(publish, /verify-main-delta/);
   assert.match(source, /node-version: "22\.13\.0"/);
@@ -114,29 +114,11 @@ function migrationAction({ state, sourceSha, authorizedSha }) {
   return "BLOCK";
 }
 
-function activeRoomSummary(payload) {
-  assert.ok(Array.isArray(payload) && payload.length === 1 && payload[0]?.success === true
-    && Array.isArray(payload[0].results) && payload[0].results.length === 1,
-  "Cloudflare returned an incomplete active-room safety query");
-  const countValue = payload[0].results[0]?.active_room_count;
-  const count = typeof countValue === "number" ? countValue : Number(countValue);
-  assert.ok(Number.isSafeInteger(count) && count >= 0, "active-room query returned an invalid aggregate count");
-  return { status: count === 0 ? "CLEAR" : "BLOCKED", activeRoomCount: count };
-}
-
 function assertDocsOnlyMainDelta(paths) {
   const materialPaths = paths.filter((path) => path && !/\.md$/i.test(path));
   assert.equal(materialPaths.length, 0,
     `Main has newer material changes than this candidate: ${materialPaths.join(", ") || "unknown path"}`);
   return { status: "PASS", mainDeltaPaths: paths.filter(Boolean), newerMaterial: false };
-}
-
-function verifyActiveRoomSafety(path) {
-  const summary = activeRoomSummary(JSON.parse(readFileSync(path, "utf8")));
-  if (summary.status !== "CLEAR") {
-    throw new Error(`Shared Staging has ${summary.activeRoomCount} active lobby/playing room(s); publish blocked. No room data was read or changed.`);
-  }
-  return summary;
 }
 
 function verifyOfflinePolicyMatrix() {
@@ -162,9 +144,6 @@ function verifyOfflinePolicyMatrix() {
   assert.equal(migrationAction({ state: "canonical-prefix", sourceSha: sha, authorizedSha: "" }), "BLOCK");
   assert.equal(migrationAction({ state: "canonical-prefix", sourceSha: sha, authorizedSha: "b".repeat(40) }), "BLOCK");
   assert.equal(migrationAction({ state: "unknown", sourceSha: sha, authorizedSha: sha }), "BLOCK");
-  assert.deepEqual(activeRoomSummary([{ success: true, results: [{ active_room_count: 0 }] }]), { status: "CLEAR", activeRoomCount: 0 });
-  assert.deepEqual(activeRoomSummary([{ success: true, results: [{ active_room_count: "2" }] }]), { status: "BLOCKED", activeRoomCount: 2 });
-  assert.throws(() => activeRoomSummary([{ success: false, results: [] }]), /incomplete active-room safety query/);
   assert.deepEqual(assertDocsOnlyMainDelta(["docs/WTK_SHARED_STAGING_CI.md", "INTEGRATION_HANDOVER.md"]), {
     status: "PASS", mainDeltaPaths: ["docs/WTK_SHARED_STAGING_CI.md", "INTEGRATION_HANDOVER.md"], newerMaterial: false,
   });
@@ -443,11 +422,6 @@ function main(args) {
     console.log(JSON.stringify(verifyConfig(values[0], values[1])));
     return;
   }
-  if (mode === "verify-room-safety") {
-    assert.equal(values.length, 1);
-    console.log(JSON.stringify(verifyActiveRoomSafety(values[0])));
-    return;
-  }
   if (mode === "verify-main-delta") {
     assert.equal(values.length, 1);
     const paths = readText(templateRoot, values[0]).split(/\r?\n/);
@@ -474,7 +448,7 @@ function main(args) {
     console.log(JSON.stringify(verifyFinal(...values)));
     return;
   }
-  throw new Error("usage: verify-shared-staging-contract.mjs <check-template|check-source|verify-config|verify-room-safety|verify-main-delta|capture-baseline|assert-baseline|verify-published|verify-final> ...");
+  throw new Error("usage: verify-shared-staging-contract.mjs <check-template|check-source|verify-config|verify-main-delta|capture-baseline|assert-baseline|verify-published|verify-final> ...");
 }
 
 try {
