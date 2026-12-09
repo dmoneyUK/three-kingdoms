@@ -12,7 +12,7 @@ test("both development branches use the same Staging CI caller and immutable reu
   assert.match(caller, /^name: Staging CI$/m);
   assert.match(caller, /push:[\s\S]*branches: \[feature\/smart-bot-player, ux3\]/);
   assert.match(caller, /pull_request:[\s\S]*branches: \[main\]/);
-  assert.match(caller, /uses: dmoneyUK\/three-kingdoms\/\.github\/workflows\/staging-ci-reusable\.yml@d881bddd3d4f0ee10babc055ffa8b43a20630fcc/);
+  assert.match(caller, /uses: dmoneyUK\/three-kingdoms\/\.github\/workflows\/staging-ci-reusable\.yml@88f2cc0ebf74fa60392976f97cdb2d86b2d8694f/);
   assert.equal((caller.match(/^\s+uses:/gm) ?? []).length, 1);
   assert.match(caller, /^\s+secrets:\s+inherit\s*$/m);
   assert.doesNotMatch(caller, /^\s+(?:run|with):|CLOUDFLARE|WRANGLER|STAGING_URL|hosted|smoke|room|cleanup|migration/im);
