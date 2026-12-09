@@ -21,7 +21,7 @@ const STAGING = Object.freeze({
 const TRUSTED_SOURCE_BLOBS = Object.freeze({
   "package.json": "b4984c0589ec2da795fd7e4f24a39bb3778463ba",
   "package-lock.json": "9c877132fae69e25cf9e38c7493dac4b8538efdc",
-  "scripts/verify-ai-staging-config.mjs": "854b4ce91954186a9b7a6b026a95f2c88181ba88",
+  "scripts/verify-ai-staging-config.mjs": "27544d2863006a562ddd25fea3a868bb2e3fa7dd",
   "scripts/rebuild-ai-staging-d1.mjs": "7c72a9b3ffb30870fc0e1f5bef5986d00168cfd7",
   "scripts/verify-ai-staging-deployment.mjs": "8a9933856b2e1c437aee7525c095ebff36faac2f",
 });
