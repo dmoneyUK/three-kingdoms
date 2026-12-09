@@ -23,3 +23,7 @@ Synced baseline: `origin/main` `55c249f8c2891216681b2caf83add23a9da0d024` and `o
 - Existing D99-L14 protected missing-Work exhaustion regression: **1/1 passed**. Existing D100-C mixed real Worker/D1/DO/Queue Borrowed Sword recovery: **1/1 passed**.
 - D101-B opt-in reproduction: intentionally red at replay 409 after observing injected 500 and persisted `resolving` state. Targeted ESLint and `git diff --check`: passed.
 - Next: commit and push this D101 increment to `feature/smart-bot-player`, inspect exact-SHA unified GitHub Actions/CD, then continue D101-A repairs as needed. Staging gameplay/room creation and Production deployment are prohibited; read-only Staging version/health only. Do not implement D101-B shared recovery before GPP coordination; do not start B5.
+
+## Manager review-only handoff — D102 (Owner explicit request, 2026-12-09)
+
+See [Design D102](docs/AI_PLAYER_DESIGN.md), Roadmap R22. New mixed Human/Bot gen129 lost wakeup, PLAN_FOR_REVIEW, not executable. Confirmed parser/coverage mismatch and structural late-commit crash gap, exact historical cause unverified. D100/D101 Agent evidence above unchanged. No D102 source/test execution, CI trigger, deploy, hosted smoke/cleanup, CPU/config change or Agent launch. Await plan review/release and GPP/Owner shared timeout/atomic D1 decisions. Manager planning metadata only, not Agent result or new D97 submission gate.
