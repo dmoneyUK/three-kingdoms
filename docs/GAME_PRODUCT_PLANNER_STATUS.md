@@ -4,6 +4,27 @@
 **常设规范：** [GAME_PRODUCT_PLANNER_GUIDE.md](GAME_PRODUCT_PLANNER_GUIDE.md) GPP-04 · [INTEGRATION_PLAN.md](../INTEGRATION_PLAN.md) R6。  
 本状态不是任务授权。旧 [GPP 状态](https://github.com/dmoneyUK/three-kingdoms/blob/43ae8f6ca088048259224d93a37c54373e6f6073/docs/GAME_PRODUCT_PLANNER_STATUS.md) 及 [2026-11-26 记录](https://github.com/dmoneyUK/three-kingdoms/blob/317f21a097d55c572f82f6350fecb6befd57754c/docs/GAME_PRODUCT_PLANNER_STATUS.md) 保留历史证据。
 
+## 2026-12-10 — 最新跨域架构决定（优先于下方 12-06 历史快照）
+
+- [GPP-ADR-007](GPP_READ_WRITE_ARCHITECTURE.md)：已核查 UX3 D22.65 (91304004695a8b76512eff19522511f2227ab189)、AI D102.2 (899bf11486bd17ba91e61bd0603dbb097dd8e3e0)、Main 8ac424c5138b22b8a4d05e1c24d445c988044bcb 及相关 GET/POST、projection/revision、Gateway、continuation 实际源码。两设计互补，职责/方向批准，不代表实现验收。
+- UX3-READ-01 接收 GET-02/NET-01，WP1-A/B GPP 许可已给，Manager 可在现有额度下正式释放有界 read separation；不改 schema、wire、cache、canonical mutation、POST trusted path 或既有 server/client recovery。UX3 Manager Design 已记录 PR7 Owner/技术接受与 Production 发布；旧 UX3 Agent Handover 不等于最新 Manager 状态。
+- AI 保留 D102 scheduler/timer/continuation/commit recovery；D102/1/2 仍 PLAN_FOR_REVIEW，未释放全部或启动 Agent。D101-A/D100 原状态保持，D101-B issue #8 canonical checkpoint 仍独立协调。不要求历史事故复现或 baseline red run。AI 为后续经批准共享 atomic writer/revisions/schema/migration 唯一实施 owner；GPP 统一契约、UX 提供 projection dependencies/共同测试。WP1 优先合入 Main 后 AI 同步再处理重叠 route symbols；独立已授权安全修复不被阻塞。
+- Projection/Scheduling Revision 同一 canonical transaction，Action Revision 保留；Viewer ETag/time overlay/private scope 方向批准；纯 Human 的已提交 autonomous continuation 必须由服务器负责，非自动替玩家做决定。D102 当前 mixed-only 设计不足，具体纯真人准入、atomic batch/permit/seal、schema/migration/wire、旧 writer cutover 仍待精确契约。UX WP5 按模式及具体 continuation 的实际替代证据切换。
+- D1 persistent Read Model 不实施，等待 L1 bounded 工程证据和成本评估；CPU 1102 根因独立、性能/容量/完整对局 HOLD；统一 Staging CI 仅只读 health/version，无 hosted games/cleanup，Main CI 不变。此次仅 GPP Markdown 决策，不改领域 Handover、不派发未授权批次、不触发部署。下次刷新实际 HEAD、Manager release、CI 与共享设计证据。
+
+### 09:00 UTC 复核 — 双方 Manager 已对齐 ADR-007
+
+- UX3 最新 [faeea348](https://github.com/dmoneyUK/three-kingdoms/blob/faeea348fe9fedccd70ae22d9de625aea55d928e/docs/UX3_DESIGN.md) D22.66：WP1-A → WP1-B 已正式 RELEASED；遵守 ADR-007 §3，已提供 Projection Dependency Inventory §5 v0.1。无需再释放同一批次或等待 AI；按实际 CI gate 自动推进 A/B，Manager 独立验收后优先 accepted-scope Main PR。当前远程最新提交仅修改 Design，Agent Handover 仍为旧 T4/T5 证据，尚无 WP1 源码交付或验收证据。
+- AI 最新 [52c75fbb](https://github.com/dmoneyUK/three-kingdoms/blob/52c75fbb3e14485935505e44c9998347f8476ac6/docs/AI_PLAYER_DESIGN.md) D102.3：已同步 GET-02 移交、全模式服务器 continuation（Pure Human、Mixed、普通 Test Game、All-Bot）、无虚假 Bot Work、统一 atomic writer/dual revisions 与 WP1 合并顺序；已提供 CWI01–18 对 PD01–16 的 grouped crosswalk draft，并补充 M01–M06 local regression 设计。D102 全部 material WP 仍 PLAN_FOR_REVIEW / NOT RELEASED；D101/D100 原有状态不变。最新提交仅 Design/Roadmap；不将设计当作实现或 CI PASS。
+- GPP 下一共享工作是将上述两份 inventory 合为唯一 authoritative per-callsite matrix，并确认 pure-human admission/bootstrap、permit/seal 与 D1 batch rollback、schema/migration/rollout 精确合同；不得把 grouped draft 当作全部 writer 已覆盖。WP1 不等待此工作。既有 ADR-007 决定不变，D1 persistent Read Model HOLD。
+- UX D22.66 还报告两分支 reusable CI pin 不同而 YAML blob 相同，verifier digest 有差异；这是待独立核验的 CI 治理观察，不是本次架构决定的新增阻塞或 workflow 修改授权。遵循最新 Shared Staging 规则，不查询/关闭旧房间，不执行 hosted game；Main CI 不变。
+
+### 09:07 后 — GPP 统一依赖矩阵 v0.3
+
+[唯一共享矩阵](GPP_WRITER_PROJECTION_MATRIX.md) 已创建（160135b0）。AI D102.4 最新 8018c2ac、UX D22.66 faeea348 与 Issue #9 合并；PD01–16、W01–21、A01–09、首轮实际 SQL 调用点及 R01–10 验收设计。GPP baseline / DRAFT_FOR_JOINT_SIGNOFF，未达到 writer-complete。AI Manager 补齐 per-operation atomic group/CAS/required effects/permit/schema proposal，UX Manager 核对 WP1 后实际 read dependencies，GPP 在唯一矩阵协调签定；不派发 Agent 研究、不释放 D102 或迁移、不阻塞已授权 WP1。Main CI、性能 HOLD、D1 persistent HOLD 及无 hosted gameplay 保持不变。
+
+以下保留 2026-12-06 状态历史，不能作为最新任务执行或部署证据。
+
 ## 1. Owner 当前决定
 
 - 07:41 最新：AI D92 与 GPP/UX3 一致的永久循环：每个新任务前同步最新 main → 已授权自主有限批次实施 → exact CI/CD/Staging → Agent Handover → 下一已授权任务（不等逐项审批）；Manager 独立审核已交付单元并以 accepted scope PR 合入 main，原 CI 自动部署 Production。不等全部 Roadmap，不合并未验收 HEAD。普通 Manager 工程验收足够，GPP 只协调跨域/实际 release 问题；Owner 实机/产品 gate 独立。仅必要短期 PR-only ref，不增加长期 integration/release branch。覆盖旧直接 push Main 的首次集成规则。
