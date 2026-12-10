@@ -70,3 +70,9 @@ UX WP2 版本读取、current grant/UUID/protocol/P fence，legacy uncached；WP
 
 Production 与 Shared Staging 独立资源/凭证/D1/DO/Queue/DLQ；现有正式 drizzle/production，首次 reset 授权已使用；不批准新资源、reset、未授权 Migration、线上真实游戏测试/房间清理、自动性能/容量/full-match、D1 persistent read model、live OpenAI。1102 已知 CPU 超限日志不证明 Bot 无限循环；独立 HOLD。普通本地测试保留；只读 health/version 不是游戏功能验收。
 本轮 GPP 仅管理 Markdown 更新，未改实际 Workflow、游戏源码、领域 Handover 或 Cloudflare。历史 CI/部署证据按实际 SHA，不把 docs-only HEAD 当部署。每次恢复先刷新 remote，按 §5 直接推进当前未完成工作，不重复询问 Owner 已明确决定，不宣称后台完成。
+
+
+## Latest resume delta — v0.7 / INT-COMMON-01 Main accepted
+
+GPP v0.7 [SQL appendix](GPP_CANONICAL_WRITE_SQL.md) and [Matrix §11](GPP_WRITER_PROJECTION_MATRIX.md) now published bdbdfb09/f2521225. Read these before next GPP step; older v0.5/0.6 candidates superseded where conflicting. GPP next owns literal expanded I/U/D trigger SQL including cross-room unique collisions, exact operation registry/recursive passed-write closure and release-ready local D1/DO acceptance; no new Agent work until a bounded implementation release. Simplified SQLite reference proof only, not actual D1. D100/D101 continue, no D102/B5/WP2–6 material release.
+INT-COMMON-01 PR11 merged 5bf6c1b3; Main push run48635017768 all four jobs success, migration NOOP, version ec4c7501-5c43-4abc-9130-0124f078f8ef. Main phase PASS, branch sync/final Stage proof outstanding. AI 12ae6538 and UX3 753d16ec still pre-common merge at check. Integration Agent coordinates both Managers normal sync at safe boundaries, shared CI-only conflicts resolve to accepted Main, domain changes preserved, verify exact actual Actions and common baseline parity; no fake triggers or old rerun. Owner asks for copyable branch instructions only when an actual branch action/check is needed; GPP continues own design directly, no repeated approval.
