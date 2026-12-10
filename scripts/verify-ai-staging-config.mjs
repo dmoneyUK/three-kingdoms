@@ -45,8 +45,8 @@ export function verifyAiStagingConfig(config, { configPath = resolve("wrangler.j
   if (config?.observability?.enabled !== true || config?.observability?.head_sampling_rate !== 1
     || config?.observability?.logs?.enabled !== true || config?.observability?.logs?.persist !== true
     || config?.observability?.logs?.head_sampling_rate !== 1
-    || config?.observability?.logs?.invocation_logs !== false) {
-    throw new Error("AI Staging must persist unsampled custom issue logs while disabling ordinary invocation logs");
+    || config?.observability?.logs?.invocation_logs !== true) {
+    throw new Error("AI Staging must persist unsampled custom issue logs and enable ordinary invocation logs");
   }
   for (const [key, expectedValue] of Object.entries(productionRuntimeVars)) {
     if (config?.vars?.[key] !== expectedValue) {
@@ -119,7 +119,7 @@ export function verifyAiStagingConfig(config, { configPath = resolve("wrangler.j
     productionRuntimeVarsMatch: true,
     stagingIssueDiagnosticsEnabled: true,
     stagingWorkersLogsPersisted: true,
-    ordinaryInvocationLogsDisabled: true,
+    ordinaryInvocationLogsEnabled: true,
     botProgressQueueName: AI_STAGING_TARGET.queueName,
     botProgressQueueSettingsMatch: true,
     botProgressDurableObjectBound: true,

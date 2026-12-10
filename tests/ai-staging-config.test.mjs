@@ -41,7 +41,7 @@ function validConfig() {
     durable_objects: { bindings: [{ name: "BOT_PROGRESS_DO", class_name: "BotProgressAlarm" }] },
     migrations: [{ tag: "aip-bot-progress-v1", new_sqlite_classes: ["BotProgressAlarm"] }],
     observability: { enabled: true, head_sampling_rate: 1,
-      logs: { enabled: true, persist: true, head_sampling_rate: 1, invocation_logs: false } },
+      logs: { enabled: true, persist: true, head_sampling_rate: 1, invocation_logs: true } },
   };
 }
 
@@ -57,7 +57,7 @@ test("accepts isolated Staging targets with bounded sanitized issue logging", ()
     productionRuntimeVarsMatch: true,
     stagingIssueDiagnosticsEnabled: true,
     stagingWorkersLogsPersisted: true,
-    ordinaryInvocationLogsDisabled: true,
+    ordinaryInvocationLogsEnabled: true,
     botProgressQueueName: AI_STAGING_TARGET.queueName,
     botProgressQueueSettingsMatch: true,
     botProgressDurableObjectBound: true,
@@ -74,7 +74,7 @@ test("AI Staging mirrors Production runtime except isolated diagnostics and reta
   assert.equal(staging?.triggers, undefined, "Staging has no Cron trigger");
   assert.equal(config.observability, undefined);
   assert.deepEqual(staging?.observability, { enabled: true, head_sampling_rate: 1,
-    logs: { enabled: true, persist: true, head_sampling_rate: 1, invocation_logs: false } });
+    logs: { enabled: true, persist: true, head_sampling_rate: 1, invocation_logs: true } });
   assert.equal(config.version_metadata, undefined);
   assert.equal(staging?.version_metadata, undefined);
   assert.equal(config.vars?.BOT_ISSUE_DIAGNOSTICS_ENABLED, "false", "Production keeps the issue logger disabled");
@@ -120,9 +120,9 @@ test("rejects unsafe runtime, missing issue logs, migration, or observability dr
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), vars: { ...validConfig().vars, BOT_DIAGNOSTICS_ENABLED: "true" } }), /BOT_DIAGNOSTICS_ENABLED/);
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), vars: { ...validConfig().vars, BOT_ISSUE_DIAGNOSTICS_ENABLED: "false" } }), /enable sanitized Bot issue diagnostics/);
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), observability: { enabled: true } }), /persist unsampled custom issue logs/);
-  const invocationLogsEnabled = validConfig();
-  invocationLogsEnabled.observability.logs.invocation_logs = true;
-  assert.throws(() => verifyAiStagingConfig(invocationLogsEnabled), /disabling ordinary invocation logs/);
+  const invocationLogsDisabled = validConfig();
+  invocationLogsDisabled.observability.logs.invocation_logs = false;
+  assert.throws(() => verifyAiStagingConfig(invocationLogsDisabled), /enable ordinary invocation logs/);
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), version_metadata: { binding: "CF_VERSION_METADATA" } }), /runtime bindings must match Production/);
   assert.throws(() => verifyAiStagingConfig({ ...validConfig(), d1_databases: [{ ...validConfig().d1_databases[0], migrations_dir: "drizzle" }] }), /canonical Production migration/);
   const config = validConfig();
