@@ -20,7 +20,7 @@ Reviewed latest `docs/AI_PLAYER_DESIGN.md` through D102.7, operative D101.2, `do
 - Focused local regression: `GAME_TEST_NAME_PATTERN='D101-B a genuine mixed-game Bot obtains Guo Jia' npm run test:bot:runtime` — 1/1 passed (0.82s total); targeted ESLint and `git diff --check` passed.
 - Exact-SHA GitHub Actions [run 48651013846](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48651013846), head `23775345b38787b8ddc810cbaa5decaf9004ce26`: lint/build/fast, API and Bot Runtime, existing Browser Smoke, Staging config/release safety, and Publish/verify Shared Staging all succeeded.
 - Shared Staging deployed the exact SHA after safety checks and migrations. Worker version `79d5fd41-0156-49e2-a289-d1883c1e83bf`, tag `wtk-staging-48651013846-1-23775345b38787b8ddc810cbaa5decaf9004ce26`, 100% traffic, final version readback true, read-only Health/homepage checks passed. Evidence artifact: `shared-staging-release-48651013846-1` (ID `16459427999`).
-- No Production deployment or Production job. Hosted game was `NOT_RUN_BY_POLICY`; no test room was created or cleaned up. Historical incident root cause and Cloudflare CPU/account usage remain unverified; this delivery did not claim otherwise.
+- No Production deployment or Production job. Hosted game was `NOT_RUN_BY_POLICY`; no Staging room was created or cleaned up. Historical incident root cause and Cloudflare CPU/account usage remain unverified; this delivery did not claim otherwise.
 
 ## Next checkpoint
 
