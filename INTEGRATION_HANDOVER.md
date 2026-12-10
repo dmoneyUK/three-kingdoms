@@ -24,6 +24,37 @@
 
 AI latest run passed all five jobs; UX3 synchronized and no new CI due docs-only; outstanding UX3 exact candidate publish validation is carried into INT-COMMON-01, not a separate duplicate assignment. Prior task authority archived at [previous handover](https://github.com/dmoneyUK/three-kingdoms/blob/2138d1bbc5e14fac805ab5f10ad27bdc60c3233f/INTEGRATION_HANDOVER.md). Integration Agent's local report has not been read directly; remote Actions/refs independently checked. Historical Main Integration Handover follows.
 
+## 2026-12-10 — INT-COMMON-01 branch synchronization and verification
+
+**执行状态：集成工作完成，等待 GPP 独立审核。** 本节记录 Main PR #11 验收后的 AI Bot、UX3 分支同步、公共 CI 基线对齐及 Shared Staging 实际读回。未修改 Main Workflow、游戏源码、AI/UX3 Design 或领域 Handover。
+
+### 分支基线与合并
+
+- Main 最新 HEAD：`48af25821c1fb89c50e9fe2358c34da64efa7bfd`。PR #11 的 Production Actions [48635017768](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48635017768) 已成功，Migration 为 NOOP，Production Worker Version `ec4c7501-5c43-4abc-9130-0124f078f8ef`。Main 在该发布后只增加 GPP 文档提交。
+- AI Bot 当前远端 HEAD：`5253c63f79b7891ad50b374b941aac10c7e5cc62`。Main merge commit `ca415d8166dc353778419172c838163dbfaac662` 保留真实双亲 ancestry，父提交为 AI `7f7a311287def330d8275ecad218a3bd4321923f` 和 Main `48af25821c1fb89c50e9fe2358c34da64efa7bfd`。随后 AI Agent 在安全边界完成并推送 D100/D101 Handover 更新；Integration 仅修改公共测试夹具并提交 `5253c63f`。
+- UX3 当前远端 HEAD：`be065f9a3fe648f754e8a904d4776469c6b1a911`。Main merge commit 保留真实双亲 ancestry，父提交为 UX3 `c9f8ddcfb8f25be9d540bf6f5f84982108173df2` 和 Main `48af25821c1fb89c50e9fe2358c34da64efa7bfd`。Manager 已确认 `SAFE_TO_SYNC — APPROVED`；UX3 领域 Design、Handover 和代码均予保留。文档同步没有制造额外触发提交。
+
+### 公共 CI 基线与 Main 保护
+
+- Integration 修改的唯一源码文件：`tests/ai-staging-deployment.test.mjs`，将 AI 分支的 `"a".repeat(40)` fixture 对齐 Main 的 `eeeeb641a2574c517948648c89ecaa53532a88f1`。定向 Node 测试 2/2 通过，`git diff --check` 通过。该文件现在在 Main、AI Bot 和 UX3 的 Blob SHA 都是 `8028de8c3b8f5e35eac555cffbbab03ae2d4be13`。
+- 三分支公共配置 Blob SHA 一致：`deploy.yml` `256c9cc9e3d35931bf8e606fb45d3fa5378366dc`；`staging-ci.yml` `18d9f96ef6cdebe3af84313830a9af6c105630bc`；`staging-ci-reusable.yml` `fe271a9f3d319f456d49b6b93a4f403e24782feb`；共享 Guard `d7f717f8afeefdd98f4ffc4d444f7e965da5431b`；`wrangler.jsonc` `5f3887cb3c5794c6802e7d16266951583e71ebc0`。相关公共路径对比无差异；UX3 不再包含 `.github/ux3` 旧 CI Overlay。
+- Main `deploy.yml` Blob SHA 与两个开发分支相同，Production Workflow 未被修改。该 Workflow 对 Markdown 使用 `paths-ignore`；本交接文档提交不会触发 Main CI 或 Production 部署。
+
+### Actions 与实际 Shared Staging 读回
+
+- UX3 Actions [48645208485](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48645208485)，源码 SHA `c9f8ddcfb8f25be9d540bf6f5f84982108173df2`，五个 Job 成功。发布时 Worker Version `05dec74b-f277-49f2-a149-771feeb2cd3e`、100% 流量、最终读回通过。之后的 `be065f9a` 是 Main 文档同步合并，没有改动该候选的源码或 Staging Workflow，故未人为制造新 Run。
+- AI Actions [48651013846](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48651013846)，源码 SHA `23775345b38787b8ddc810cbaa5decaf9004ce26`，五个 Job 成功；Worker Version `79d5fd41-0156-49e2-a289-d1883c1e83bf`，100% 流量。随后 AI Agent 的 Handover 文档更新没有触发额外 Run。
+- 公共测试夹具对齐后的 AI Actions [48655051668](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48655051668)，head/source SHA `5253c63f79b7891ad50b374b941aac10c7e5cc62`，五个 Job 全部成功：Lint/Build/Fast、API/Bot Runtime、Local Playwright Browser Smoke、Staging Config/Release Safety、Publish/Verify。
+- Run `48655051668` 的 resolved reusable template SHA 为 Main `48af25821c1fb89c50e9fe2358c34da64efa7bfd`。Staging D1 UUID `62616495-59ea-4a9c-b669-2d3267a83cab` 的实际 CI 读回为 canonical Migration `16/16`、`NOOP`，无待执行项。Worker `three-kingdoms-ai-staging` Version `268c4355-c2de-4220-9232-03456d76b0bf`，source SHA 匹配 `5253c63f`、tag 精确匹配、100% 流量且 `finalReadback=true`。
+- 发布后直接只读请求首页 HTTP 200、`/api/health` HTTP 200，body `{"ok":true,"worker":"available"}`；Wrangler deployment list 再次读回相同 Worker Version 和 100% 流量。该统一 Staging 流程未执行 Hosted Gameplay、创建房间或房间清理。
+- 本地曾用 Main 默认 `wrangler.jsonc` 直接查询 AI Staging D1 Migration；因 Main 配置没有 Staging D1 binding，Wrangler 无法按该配置解析该资源，命令未产生远程写入。实际 Staging ledger 证据来自成功 Actions 中使用生成的 Staging 配置执行的真实远程只读检查。
+
+### 交接
+
+- 当前三分支 HEAD 已于交付前重新 Fetch 核实：Main `48af2582…`、AI Bot `5253c63f…`、UX3 `be065f9a…`。Main/AI/UX3 工作区均无未提交源码修改；AI Integration Worktree 的单文件提交已推送并由精确 SHA Actions 验证。
+- AI Bot Manager 此前已获知需等 D100/D101 安全边界并保留 Agent 工作；D100/D101 Agent 现已完成并将领域 Handover 置为 `PENDING_REVIEW`。本轮尝试向 Manager 补发最终状态时，Codex App 对话工具返回目标不可用，因此未确认该条新消息送达。该限制不影响分支同步和实际 Actions 证据。
+- 无未解决的 CI、Worker、Health 或 Migration 阻塞。请 GPP 独立核对上述 SHA、分支 ancestry、Actions 与 Cloudflare 只读证据；任务到此交由 GPP 审核。
+
 ---
 
 # Main Integration Handover — INT-MERGE-03
