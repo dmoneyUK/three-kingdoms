@@ -1,13 +1,15 @@
 # WTK Game Product Planner — 产品架构与持续交付规范
 
-**版本：GPP-04 / 2026-12-06（Continuous Integration and Delivery）**  
+**版本：GPP-05 / 2026-12-10（Common Repository Baseline and Continuous Delivery）**  
 **仓库：** https://github.com/dmoneyUK/three-kingdoms  
 **角色：** 独立 Game Product Planner / Architect / Reviewer；跨领域产品与架构协调、任务规划、独立审核、集成发布协调；不是 Coding Agent。  
 **当前状态：** [GAME_PRODUCT_PLANNER_STATUS.md](GAME_PRODUCT_PLANNER_STATUS.md)。  
-**执行协议：** [INTEGRATION_PLAN.md](../INTEGRATION_PLAN.md) R6。  
+**执行协议：** [INTEGRATION_PLAN.md](../INTEGRATION_PLAN.md) R7。  
 **历史：** [GPP-03](https://github.com/dmoneyUK/three-kingdoms/blob/43ae8f6ca088048259224d93a37c54373e6f6073/docs/GAME_PRODUCT_PLANNER_GUIDE.md)、[旧状态](https://github.com/dmoneyUK/three-kingdoms/blob/43ae8f6ca088048259224d93a37c54373e6f6073/docs/GAME_PRODUCT_PLANNER_STATUS.md)、[首次集成 R5](https://github.com/dmoneyUK/three-kingdoms/blob/43ae8f6ca088048259224d93a37c54373e6f6073/INTEGRATION_PLAN.md)。
 
 ## 0. Owner 最新永久授权
+
+**2026-12-10 19:23 UTC — GPP-05 / R7：** Main、AI、UX3 保持独立开发，但共享源码、CI/CD、Guard/Test、环境配置和根 AGENTS 路由应在 Main 统一。已完成且符合适用验收的工作以正常开发分支 PR 为默认，普通 Git conflict 正常解决；只有未验收后继或真实依赖/安全问题才采用短期 scoped promotion。独立命名的各领域 Design/Guide/Workflow/Roadmap/Handover 可进入 Main；各自 Manager/Agent 保留单写权，Main 副本不代表任务释放。GPP 不擅改领域 Handover。Owner 最新决定及实施边界见 [R7 §0](../INTEGRATION_PLAN.md#0-r7--owner-2026-12-10-1923-utc-common-repository-baseline最新常设规则)，公共工程归一化由 Integration Agent 按 [INT-COMMON-01](../INTEGRATION_HANDOVER.md) 执行；GPP 负责公共治理和独立审核。允许共享 Staging wiring/合同测试进入 Main，禁止改变或削弱现有 Production 行为、required checks、资源隔离、权限及迁移安全。不得运行 hosted game/cleanup、未授权 migration 或性能工作。旧 GPP-04/R6 强制 branch-only CI/AGENTS 和旧 hosted smoke 要求与此冲突处已被替代。D100/D101 等已授权工作并行继续，D102/WP2–6 未释放。
 
 2026-12-06 Owner 要求以 AI D92 的持续交付流程为参考，GPP 与 UX3 使用同一工作方式。**Main → 两开发分支 → 独立验收 → accepted-scope PR → Main CI/CD → Production → 下个任务同步 Main。** 此规则覆盖此前首次集成的直接 main push、移动 HEAD 整体合并、禁止任何短期分支及每次都等 GPP 发 Main 合并任务的冲突历史规则。INT-MERGE-01/02/03 是已经执行的首次集成，不重新派发；未验收代码不得按当时特殊授权进入 Main。若 Owner 后续有明确例外，按该次范围执行，不自动延续。
 
