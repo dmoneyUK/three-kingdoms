@@ -163,15 +163,10 @@ test("unknown semantic Dodge and Negate providers cross the real API and D1 boun
   assert.equal(negated.status, 200); assert.equal(negated.data.room.phase, "response"); assert.equal(negated.data.room.pendingNegation.chainDepth, 1); assert.equal(negated.data.room.pendingNegation.negated, true);
 });
 
-// D101-B is a local-only failing proof until GPP confirms ownership of the
-// shared canonical checkpoint contract. Enable with WTK_D101B_REPRO=1 or the
-// exact test-name filter; it intentionally expects post-claim recovery which
-// the current route does not yet provide. Ordinary CI skips this local proof.
-const d101BReproEnabled = process.env.WTK_D101B_REPRO === "1"
-  || process.env.GAME_TEST_NAME_PATTERN === "D101-B recovers a Guo Jia post-Judgment choice interrupted after claim";
+// D101-B fault injection covers the real private checkpoint path after the
+// public choice claim and before its atomic card-destination commit.
 test("D101-B recovers a Guo Jia post-Judgment choice interrupted after claim", {
   timeout: 30_000,
-  skip: !d101BReproEnabled,
 }, async () => {
   const lightning = card("Lightning", "d101-b-lightning", "♠");
   const finalJudgement = { ...card("Dodge", "d101-b-final-judgement", "♣"), rank: "7" };
@@ -209,17 +204,351 @@ test("D101-B recovers a Guo Jia post-Judgment choice interrupted after claim", {
 
   const stranded = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json) FROM rooms WHERE id=${quote(roomId)}`));
   assert.equal(stranded.phase, "resolving");
+  assert.equal(JSON.parse(stranded.pending).kind, "judgement_effective_checkpoint");
+  assert.equal(JSON.parse(stranded.pending).stage, "choice_recorded");
   assert.equal(JSON.parse(stranded.pending).continuation.finalCard.id, finalCardId);
   assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`)), handBefore,
     "the injected exception occurs after the old trigger is claimed and before hand gain");
+  assert.equal(roomCardCount(game.code, finalCardId), 0,
+    "the private checkpoint exclusively holds the final card before its destination batch commits");
 
-  const recovered = await request("trigger", {
-    code: game.code, token: guoMember.token, providerId: "guo_jia_jealousy_of_god",
-  });
-  assert.equal(recovered.status, 200, `checkpoint replay returned ${recovered.status}: ${recovered.data?.error ?? "no error body"}`);
+  const [recoveredOwner, recoveredObserver] = await Promise.all([
+    state(game.code, guoMember.token),
+    state(game.code, game.members[3].token),
+  ]);
+  assert.equal(recoveredOwner.status, 200);
+  assert.equal(recoveredObserver.status, 200);
   assert.equal(roomCardCount(game.code, finalCardId), 1, "checkpoint recovery places the physical Judgment card exactly once");
   const finalHand = Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`));
-  assert.equal(finalHand, handBefore + 1);
+  assert.equal(finalHand, handBefore + 3, "the owner receives the chosen Judgment card and exactly one normal two-card draw");
+  assert.ok(recoveredOwner.data.myHand.some((held) => held.id === finalCardId));
+  assert.equal(recoveredOwner.data.timeline.filter((event) => event.type === "card" && event.privateHandTransfer?.cardId === finalCardId).length, 1,
+    "the private arrival receipt is committed once");
+  assert.equal(recoveredObserver.data.timeline.some((event) => event.privateHandTransfer), false,
+    "the non-owner receives no private hand-arrival receipt");
+  assert.doesNotMatch(JSON.stringify(recoveredObserver.data), /judgement_effective_checkpoint|destination_committed|choice_recorded/,
+    "internal checkpoint details remain private");
+});
+
+test("D101-B recovers a declined final Judgment card with one public discard transition", {
+  timeout: 30_000,
+}, async () => {
+  const lightning = card("Lightning", "d101-b-decline-lightning", "♠");
+  const finalJudgement = { ...card("Dodge", "d101-b-decline-final", "♣"), rank: "7" };
+  const prepared = await prepareGuoJudgement({ original: finalJudgement, purposeCard: lightning });
+  const { game, guoMember, guo } = prepared;
+  const observer = game.members[3];
+  const draw = await request("draw", { code: game.code, token: guoMember.token, preserveResponse: true });
+  assert.equal(draw.status, 200, JSON.stringify(draw.data));
+  await passNegationWindows(game.code, game.members);
+  const choice = await waitForState(game.code, guoMember.token,
+    (room) => room.currentAction?.kind === "trigger" && room.currentAction.triggerEvent === "judgement_effective");
+  assert.ok(choice.currentAction.triggerOptions.some((option) => option.effectId === "guo_jia_jealousy_of_god"));
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(game.code)}`);
+  const handBefore = Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`));
+  const finalCardId = query(`SELECT json_extract(pending_json,'$.continuation.finalCard.id') FROM rooms WHERE id=${quote(roomId)}`);
+  const finalEventId = query(`SELECT json_extract(pending_json,'$.readyAfterEventId') FROM rooms WHERE id=${quote(roomId)}`);
+  const lightningRootEventId = choice.timeline.find((event) => event.type === "card" && event.card?.id === lightning.id && event.action === "activate")?.id;
+  assert.equal(finalCardId, finalJudgement.id);
+  assert.ok(lightningRootEventId);
+
+  sql(`CREATE TRIGGER d101b_interrupt_declined_judgement_destination BEFORE UPDATE OF discard_json ON rooms
+    WHEN OLD.id=${quote(roomId)}
+    BEGIN SELECT RAISE(ABORT, 'd101b_injected_after_decline_claim'); END`);
+  try {
+    const interrupted = await fetch(`${baseUrl}/api/rooms`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "decline_trigger", code: game.code, token: guoMember.token }),
+    });
+    assert.equal(interrupted.status, 500, await interrupted.text());
+  } finally {
+    sql("DROP TRIGGER IF EXISTS d101b_interrupt_declined_judgement_destination");
+  }
+
+  const stranded = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json) FROM rooms WHERE id=${quote(roomId)}`));
+  assert.equal(stranded.phase, "resolving");
+  assert.equal(JSON.parse(stranded.pending).stage, "choice_recorded");
+  assert.equal(roomCardCount(game.code, finalCardId), 0,
+    "a failed destination transaction leaves the held final card in the checkpoint only");
+
+  const [recoveredOwner, recoveredObserver] = await Promise.all([
+    state(game.code, guoMember.token), state(game.code, observer.token),
+  ]);
+  assert.equal(recoveredOwner.status, 200);
+  assert.equal(recoveredObserver.status, 200);
+  assert.equal(roomCardCount(game.code, finalCardId), 1);
+  const finalHand = Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`));
+  assert.equal(finalHand, handBefore + 2, "declining does not add the final Judgment card to hand or draw twice");
+  assert.equal(recoveredOwner.data.myHand.some((held) => held.id === finalCardId), false);
+  const transitions = recoveredOwner.data.timeline.filter((event) => event.publicZoneTransition?.physicalCardId === finalCardId);
+  assert.equal(transitions.length, 1, "the final card has one public delayed-Judgment-to-Discard transition");
+  assert.equal(transitions[0].publicZoneTransition.from.zone, "JUDGEMENT");
+  assert.equal(transitions[0].publicZoneTransition.to.zone, "DISCARD");
+  assert.equal(transitions[0].publicZoneTransition.sourceEventId, finalEventId);
+  assert.equal(transitions[0].publicZoneTransition.rootEventId, lightningRootEventId,
+    "the transition keeps the original delayed-card causal root");
+  assert.equal(recoveredObserver.data.timeline.some((event) => event.privateHandTransfer), false,
+    "the observer receives no private hand-arrival receipt");
+  assert.equal(recoveredObserver.data.timeline.filter((event) => event.publicZoneTransition?.physicalCardId === finalCardId).length, 1,
+    "the discard transition is public exactly once for observers too");
+  assert.doesNotMatch(JSON.stringify(recoveredObserver.data), /judgement_effective_checkpoint|destination_committed|choice_recorded/);
+});
+
+test("D101-B resumes failed Overindulgence and Rations after an interrupted delayed-card commit", {
+  timeout: 30_000,
+}, async () => {
+  const cases = [
+    { name: "overindulgence", delayed: card("Overindulgence", "d101-b-overindulgence", "♠"), suit: "♣", phase: "discard", draws: 2 },
+    { name: "rations", delayed: card("RationsDepleted", "d101-b-rations", "♠"), suit: "♠", phase: "play", draws: 0 },
+  ];
+  for (const scenario of cases) {
+    const finalJudgement = { ...card("Dodge", `d101-b-${scenario.name}-final`, scenario.suit), rank: "7" };
+    const prepared = await prepareGuoJudgement({ original: finalJudgement, purposeCard: scenario.delayed });
+    const { game, guoMember, guo } = prepared;
+    const roomId = query(`SELECT id FROM rooms WHERE code=${quote(game.code)}`);
+    const beforeHand = Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`));
+    const opened = await request("draw", { code: game.code, token: guoMember.token, preserveResponse: true });
+    assert.equal(opened.status, 200, JSON.stringify(opened.data));
+    await passNegationWindows(game.code, game.members);
+    const choice = await waitForState(game.code, guoMember.token,
+      (room) => room.currentAction?.kind === "trigger" && room.currentAction.triggerEvent === "judgement_effective");
+    assert.ok(choice.currentAction.triggerOptions.some((option) => option.effectId === "guo_jia_jealousy_of_god"));
+
+    const triggerName = `d101b_interrupt_${scenario.name}_resume`;
+    sql(`CREATE TRIGGER ${triggerName} BEFORE UPDATE OF discard_json ON rooms
+      WHEN OLD.id=${quote(roomId)} AND json_extract(NEW.pending_json,'$.stage')='resume_draw'
+      BEGIN SELECT RAISE(ABORT, 'd101b_injected_after_destination_before_delayed_commit'); END`);
+    try {
+      const interrupted = await fetch(`${baseUrl}/api/rooms`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "trigger", code: game.code, token: guoMember.token,
+          providerId: "guo_jia_jealousy_of_god" }),
+      });
+      assert.equal(interrupted.status, 500, await interrupted.text());
+    } finally {
+      sql(`DROP TRIGGER IF EXISTS ${triggerName}`);
+    }
+
+    const stranded = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json) FROM rooms WHERE id=${quote(roomId)}`));
+    assert.equal(stranded.phase, "resolving");
+    assert.equal(JSON.parse(stranded.pending).stage, "destination_committed",
+      `${scenario.name} choice and held final card are committed before delayed resolution retries`);
+    assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`)), beforeHand + 1);
+    assert.equal(roomCardCount(game.code, scenario.delayed.id), 0,
+      `${scenario.name} remains logically owned by the typed continuation during the failed batch`);
+
+    const [recoveredOwner, recoveredObserver] = await Promise.all([
+      state(game.code, guoMember.token), state(game.code, game.members[3].token),
+    ]);
+    assert.equal(recoveredOwner.status, 200);
+    assert.equal(recoveredObserver.status, 200);
+    assert.equal(recoveredOwner.data.phase, scenario.phase);
+    assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`)), beforeHand + 1 + scenario.draws,
+      `${scenario.name} resumes its exact normal draw/skip policy once`);
+    assert.equal(roomCardCount(game.code, finalJudgement.id), 1);
+    assert.equal(roomCardCount(game.code, scenario.delayed.id), 1);
+    assert.equal(discardIds(game.code).includes(scenario.delayed.id), true);
+    assert.equal(recoveredOwner.data.timeline.filter((event) => event.publicZoneTransition?.physicalCardId === scenario.delayed.id).length, 1);
+    assert.equal(recoveredObserver.data.timeline.filter((event) => event.publicZoneTransition?.physicalCardId === scenario.delayed.id).length, 1);
+    assert.equal(recoveredObserver.data.timeline.some((event) => event.privateHandTransfer), false);
+    assert.doesNotMatch(JSON.stringify(recoveredObserver.data), /judgement_effective_checkpoint|destination_committed|choice_recorded/);
+  }
+});
+
+test("D101-B recovers Lightning transfer and hit into its exact next owner or Legacy reaction", {
+  timeout: 30_000,
+}, async () => {
+  const missFinal = { ...card("Dodge", "d101-b-lightning-miss-final", "♦"), rank: "8" };
+  const missed = await prepareGuoJudgement({ original: missFinal, purposeCard: card("Lightning", "d101-b-lightning-miss", "♠") });
+  const missRoomId = query(`SELECT id FROM rooms WHERE code=${quote(missed.game.code)}`);
+  const recipient = missed.game.room.players.find((player) => player.seat === missed.guo.seat + 1);
+  assert.ok(recipient);
+  const missBeforeHand = Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(missed.guo.id)}`));
+  assert.equal((await request("draw", { code: missed.game.code, token: missed.guoMember.token, preserveResponse: true })).status, 200);
+  await passNegationWindows(missed.game.code, missed.game.members);
+  await waitForState(missed.game.code, missed.guoMember.token,
+    (room) => room.currentAction?.kind === "trigger" && room.currentAction.triggerEvent === "judgement_effective");
+  sql(`CREATE TRIGGER d101b_interrupt_lightning_transfer BEFORE UPDATE OF judgement_json ON players
+    WHEN OLD.id=${quote(recipient.id)}
+    BEGIN SELECT RAISE(ABORT, 'd101b_injected_before_lightning_transfer'); END`);
+  try {
+    const interrupted = await fetch(`${baseUrl}/api/rooms`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "trigger", code: missed.game.code, token: missed.guoMember.token,
+        providerId: "guo_jia_jealousy_of_god" }),
+    });
+    assert.equal(interrupted.status, 500, await interrupted.text());
+  } finally {
+    sql("DROP TRIGGER IF EXISTS d101b_interrupt_lightning_transfer");
+  }
+  const missCheckpoint = JSON.parse(query(`SELECT json_object('pending', pending_json) FROM rooms WHERE id=${quote(missRoomId)}`)).pending;
+  const missContinuation = JSON.parse(missCheckpoint);
+  assert.equal(missContinuation.stage, "destination_committed");
+  assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(missed.guo.id)}`)), missBeforeHand + 1);
+  assert.equal(roomCardCount(missed.game.code, missFinal.id), 1);
+  assert.equal(roomCardCount(missed.game.code, missContinuation.continuation.judgement.resume.delayedCard.id), 0);
+  const [missOwner, missObserver] = await Promise.all([
+    state(missed.game.code, missed.guoMember.token), state(missed.game.code, missed.game.members[3].token),
+  ]);
+  const transferredLightning = missContinuation.continuation.judgement.resume.delayedCard;
+  assert.equal(missOwner.status, 200); assert.equal(missObserver.status, 200);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players,json_each(players.judgement_json)
+    WHERE players.room_id=${quote(missRoomId)} AND json_extract(json_each.value,'$.id')=${quote(transferredLightning.id)}`)), 1,
+  "missed Lightning is transferred to exactly one real Judgement Zone");
+  assert.ok(JSON.parse(query(`SELECT judgement_json FROM players WHERE id=${quote(recipient.id)}`)).some(({ id }) => id === transferredLightning.id));
+  assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(missed.guo.id)}`)), missBeforeHand + 3,
+    "a missed Lightning transfers once before the ordinary two-card draw resumes");
+  assert.equal(missOwner.data.timeline.filter((event) => event.publicZoneTransition?.physicalCardId === transferredLightning.id).length, 1);
+  assert.equal(missObserver.data.timeline.some((event) => event.privateHandTransfer), false);
+
+  const hitFinal = { ...card("Dodge", "d101-b-lightning-hit-final", "♠"), rank: "7" };
+  const hit = await prepareGuoJudgement({ original: hitFinal, purposeCard: card("Lightning", "d101-b-lightning-hit", "♠") });
+  sql(`UPDATE players SET hp=4,max_hp=4 WHERE id=${quote(hit.guo.id)}`);
+  const hitRoomId = query(`SELECT id FROM rooms WHERE code=${quote(hit.game.code)}`);
+  const hitBeforeHand = Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(hit.guo.id)}`));
+  assert.equal((await request("draw", { code: hit.game.code, token: hit.guoMember.token, preserveResponse: true })).status, 200);
+  await passNegationWindows(hit.game.code, hit.game.members);
+  await waitForState(hit.game.code, hit.guoMember.token,
+    (room) => room.currentAction?.kind === "trigger" && room.currentAction.triggerEvent === "judgement_effective");
+  sql(`CREATE TRIGGER d101b_interrupt_lightning_hit BEFORE UPDATE OF hp ON players
+    WHEN OLD.id=${quote(hit.guo.id)}
+    BEGIN SELECT RAISE(ABORT, 'd101b_injected_before_lightning_damage_commit'); END`);
+  try {
+    const interrupted = await fetch(`${baseUrl}/api/rooms`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "trigger", code: hit.game.code, token: hit.guoMember.token,
+        providerId: "guo_jia_jealousy_of_god" }),
+    });
+    assert.equal(interrupted.status, 500, await interrupted.text());
+  } finally {
+    sql("DROP TRIGGER IF EXISTS d101b_interrupt_lightning_hit");
+  }
+  const hitCheckpoint = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(hitRoomId)}`));
+  assert.equal(hitCheckpoint.stage, "destination_committed");
+  assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(hit.guo.id)}`)), 4,
+    "the aborted D1 batch leaves HP and delayed-card ownership unchanged");
+  const [hitOwner, hitObserver] = await Promise.all([
+    state(hit.game.code, hit.guoMember.token), state(hit.game.code, hit.game.members[3].token),
+  ]);
+  assert.equal(hitOwner.status, 200); assert.equal(hitObserver.status, 200);
+  assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(hit.guo.id)}`)), 1);
+  assert.equal(hitOwner.data.currentAction?.kind, "trigger", JSON.stringify(hitOwner.data.currentAction));
+  assert.equal(hitOwner.data.currentAction.triggerEvent, "damage_suffered");
+  assert.equal(hitOwner.data.currentAction.actorId, hit.guo.id);
+  assert.ok(hitOwner.data.currentAction.triggerOptions.some((option) => option.effectId === "guo_jia_legacy"));
+  assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(hit.guo.id)}`)), hitBeforeHand + 1,
+    "normal draw waits until the exact Legacy damage reaction is resolved");
+  const hitLightning = hitCheckpoint.continuation.judgement.resume.delayedCard;
+  assert.equal(roomCardCount(hit.game.code, hitLightning.id), 1);
+  assert.equal(discardIds(hit.game.code).filter((id) => id === hitLightning.id).length, 1);
+  assert.equal(hitOwner.data.timeline.filter((event) => event.publicZoneTransition?.physicalCardId === hitLightning.id).length, 1);
+  assert.equal(hitObserver.data.timeline.some((event) => event.privateHandTransfer), false);
+});
+
+test("D101-B atomically discards untransferable Lightning and resumes lethal hit through rescue", {
+  timeout: 60_000,
+}, async () => {
+  const missFinal = { ...card("Dodge", "d101-b-lightning-no-recipient-final", "♦"), rank: "8" };
+  const missed = await prepareGuoJudgement({ original: missFinal, purposeCard: card("Lightning", "d101-b-lightning-no-recipient", "♠") });
+  const unavailableLightning = new Map();
+  for (const player of missed.game.room.players) {
+    if (player.id === missed.guo.id) continue;
+    const alreadyHeld = card("Lightning", `d101-b-existing-lightning-${player.seat}`, "♠");
+    unavailableLightning.set(player.id, alreadyHeld);
+    setJudgement(player.id, [alreadyHeld]);
+  }
+  const beforeHand = Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(missed.guo.id)}`));
+  assert.equal((await request("draw", { code: missed.game.code, token: missed.guoMember.token, preserveResponse: true })).status, 200);
+  await passNegationWindows(missed.game.code, missed.game.members);
+  await waitForState(missed.game.code, missed.guoMember.token,
+    (room) => room.currentAction?.kind === "trigger" && room.currentAction.triggerEvent === "judgement_effective");
+  const missSettled = await requestAndSettle("trigger", {
+    code: missed.game.code, token: missed.guoMember.token, providerId: "guo_jia_jealousy_of_god",
+  });
+  assert.equal(missSettled.status, 200, JSON.stringify(missSettled.data));
+  assert.equal(missSettled.data.room.phase, "play");
+  assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(missed.guo.id)}`)), beforeHand + 3,
+    "a no-recipient Lightning miss completes one normal draw after the obtained final card");
+  const untransferable = card("Lightning", "d101-b-lightning-no-recipient", "♠");
+  assert.equal(discardIds(missed.game.code).filter((id) => id === untransferable.id).length, 1);
+  assert.equal(roomCardCount(missed.game.code, missFinal.id), 1);
+  for (const [playerId, held] of unavailableLightning) {
+    assert.ok(JSON.parse(query(`SELECT judgement_json FROM players WHERE id=${quote(playerId)}`)).some(({ id }) => id === held.id));
+  }
+  const missObserver = (await state(missed.game.code, missed.game.members[3].token)).data;
+  assert.equal(missObserver.timeline.some((event) => event.privateHandTransfer), false);
+  assert.doesNotMatch(JSON.stringify(missObserver), /judgement_effective_checkpoint|destination_committed|choice_recorded/);
+
+  const lethalFinal = { ...card("Dodge", "d101-b-lightning-lethal-final", "♠"), rank: "7" };
+  const lethal = await prepareGuoJudgement({ original: lethalFinal, purposeCard: card("Lightning", "d101-b-lightning-lethal", "♠") });
+  sql(`UPDATE players SET hero='zhao-yun' WHERE id=${quote(lethal.sima.id)}`);
+  const rescuers = lethal.game.room.players.filter((player) => player.id !== lethal.guo.id);
+  for (const player of rescuers) {
+    setHand(player.id, [card("Peach", `d101-b-lightning-rescue-${player.seat}`, "♥")], 4, 4);
+  }
+  const lethalRoomId = query(`SELECT id FROM rooms WHERE code=${quote(lethal.game.code)}`);
+  const lethalBeforeHand = Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(lethal.guo.id)}`));
+  assert.equal((await request("draw", { code: lethal.game.code, token: lethal.guoMember.token, preserveResponse: true })).status, 200);
+  await passNegationWindows(lethal.game.code, lethal.game.members);
+  await waitForState(lethal.game.code, lethal.guoMember.token,
+    (room) => room.currentAction?.kind === "trigger" && room.currentAction.triggerEvent === "judgement_effective");
+  sql(`CREATE TRIGGER d101b_interrupt_lethal_lightning BEFORE UPDATE OF hp ON players
+    WHEN OLD.id=${quote(lethal.guo.id)}
+    BEGIN SELECT RAISE(ABORT, 'd101b_injected_before_lethal_lightning_commit'); END`);
+  try {
+    const interrupted = await fetch(`${baseUrl}/api/rooms`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "trigger", code: lethal.game.code, token: lethal.guoMember.token,
+        providerId: "guo_jia_jealousy_of_god" }),
+    });
+    assert.equal(interrupted.status, 500, await interrupted.text());
+  } finally {
+    sql("DROP TRIGGER IF EXISTS d101b_interrupt_lethal_lightning");
+  }
+  assert.equal(JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(lethalRoomId)}`)).stage, "destination_committed");
+  assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(lethal.guo.id)}`)), 3,
+    "the injected batch abort leaves the target alive and the delayed card in its checkpoint");
+  const [lethalOwner, lethalObserver] = await Promise.all([
+    state(lethal.game.code, lethal.guoMember.token), state(lethal.game.code, lethal.game.members[3].token),
+  ]);
+  assert.equal(lethalOwner.status, 200); assert.equal(lethalObserver.status, 200);
+  assert.equal(lethalOwner.data.phase, "dying");
+  assert.equal(lethalOwner.data.currentAction?.kind, "dying");
+  assert.equal(lethalOwner.data.pendingDying?.targetId, lethal.guo.id);
+  assert.equal(lethalOwner.data.pendingDying?.recoveryNeeded, 1);
+  assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(lethal.guo.id)}`)), 0);
+  assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(lethal.guo.id)}`)), lethalBeforeHand + 1,
+    "the normal Draw Phase remains paused at the canonical rescue boundary");
+  const lethalCard = card("Lightning", "d101-b-lightning-lethal", "♠");
+  assert.equal(discardIds(lethal.game.code).filter((id) => id === lethalCard.id).length, 1);
+  assert.equal(roomCardCount(lethal.game.code, lethalFinal.id), 1);
+  assert.equal(lethalObserver.data.timeline.some((event) => event.privateHandTransfer), false);
+  assert.doesNotMatch(JSON.stringify(lethalObserver.data), /judgement_effective_checkpoint|destination_committed|choice_recorded/);
+
+  const rescueOptions = await Promise.all(lethal.game.members.map(async (member) => ({
+    member, view: await state(lethal.game.code, member.token),
+  })));
+  const rescuer = rescueOptions.find(({ view }) => view.data.isMyAction && view.data.currentAction?.kind === "dying");
+  assert.ok(rescuer, JSON.stringify(rescueOptions.map(({ member, view }) => ({ name: member.name, phase: view.data.phase,
+    currentAction: view.data.currentAction?.kind, isMyAction: view.data.isMyAction }))));
+  const peach = rescuer.view.data.myHand.find((held) => held.kind === "Peach");
+  assert.ok(peach, `the actual Dying responder ${rescuer.member.name} has a legal rescue card`);
+  const saved = await requestAndSettle("give_peach", {
+    code: lethal.game.code, token: rescuer.member.token, cardId: peach.id,
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  assert.equal(saved.data.room.players.find((player) => player.id === lethal.guo.id).hp, 1);
+  assert.equal(saved.data.room.players.find((player) => player.id === lethal.guo.id).alive, true);
+  assert.equal(saved.data.room.pendingDying, null);
+  assert.equal(saved.data.room.currentAction?.triggerOptions?.length, 0,
+    "the rescue player's view does not receive Guo Jia's private Legacy option");
+  const guoAfterRescue = (await state(lethal.game.code, lethal.guoMember.token)).data;
+  assert.equal(guoAfterRescue.currentAction?.kind, "trigger");
+  assert.equal(guoAfterRescue.currentAction.triggerEvent, "damage_suffered");
+  assert.equal(guoAfterRescue.currentAction.actorId, lethal.guo.id);
+  assert.ok(guoAfterRescue.currentAction.triggerOptions.some((option) => option.effectId === "guo_jia_legacy"));
+  assert.equal(discardIds(lethal.game.code).filter((id) => id === lethalCard.id).length, 1,
+    "rescue and Legacy continuation do not repeat the Lightning discard");
 });
 
 test("attack_dodged trigger continuation reopens every synthetic provider through Worker/D1", { timeout: 30_000 }, async () => {
