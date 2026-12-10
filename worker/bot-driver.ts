@@ -969,6 +969,7 @@ type TransitionRoomRow = {
   turn_epoch: number | null;
   turn_seat: number | null;
   pending_json: string | null;
+  skill_state_json: string | null;
 };
 type TransitionLeaseRow = { lease_token: string | null; lease_until: number | null };
 
@@ -977,7 +978,38 @@ function sameTransitionDescriptor(left: RuntimeSnapshot, right: RuntimeSnapshot)
   return left.roomId === right.roomId && left.status === right.status
     && left.roomStamp === right.roomStamp && left.actionRevision === right.actionRevision
     && JSON.stringify(left.obligation) === JSON.stringify(right.obligation)
-    && [...left.eligibleBotIds].sort().join("|") === [...right.eligibleBotIds].sort().join("|");
+    && [...left.eligibleBotIds].sort().join("|") === [...right.eligibleBotIds].sort().join("|")
+    && JSON.stringify(left.transitionDependencies ?? null) === JSON.stringify(right.transitionDependencies ?? null);
+}
+
+function transitionDependencyPredicate(snapshot: RuntimeSnapshot) {
+  const dependencies = snapshot?.transitionDependencies;
+  if (!dependencies || !Array.isArray(dependencies.players) || dependencies.players.length > 8) return null;
+  const clauses = [
+    "r.skill_state_json IS ?",
+    "(SELECT COUNT(*) FROM players p WHERE p.room_id = r.id) = ?",
+    ...dependencies.players.map(() => `EXISTS (SELECT 1 FROM players p WHERE p.room_id = r.id AND p.id = ?
+      AND json_array(p.id,p.seat,p.role,p.ready,p.hero,p.hp,p.max_hp,p.hero_options_json,p.hand_json,p.judgement_json,
+        p.equipment_json,p.alive,p.is_test_player,p.controller_type) = ?)`),
+  ];
+  const binds: unknown[] = [dependencies.skillStateJson, dependencies.players.length];
+  for (const player of dependencies.players) {
+    binds.push(player.id, JSON.stringify([player.id, player.seat, player.role, player.ready, player.hero, player.hp,
+      player.maxHp, player.heroOptionsJson, player.handJson, player.judgementJson, player.equipmentJson,
+      player.alive, player.isTestPlayer, player.controllerType]));
+  }
+  const responseWindow = dependencies.responseWindow;
+  if (responseWindow) {
+    if (responseWindow.table !== "negation_window_submissions" && responseWindow.table !== "shared_response_window_submissions") return null;
+    clauses.push(`(SELECT COUNT(*) FROM ${responseWindow.table} s WHERE s.room_id = w.room_id AND s.window_id = ?) = ?`);
+    binds.push(responseWindow.windowId, responseWindow.rows.length);
+    for (const row of responseWindow.rows) {
+      clauses.push(`EXISTS (SELECT 1 FROM ${responseWindow.table} s WHERE s.room_id = w.room_id AND s.window_id = ?
+        AND json_array(s.player_id,s.submission_json,s.created_at) = ?)`);
+      binds.push(responseWindow.windowId, JSON.stringify([row.playerId, row.submissionJson, row.createdAt]));
+    }
+  }
+  return { sql: clauses.join(" AND "), binds };
 }
 
 async function readTransitionSnapshot(identity: BotRoomIdentity, recovery: BotProgressRecovery | undefined,
@@ -1003,7 +1035,7 @@ async function reconcileTransitionWorkBeforeIdle(
   diagnostics: BotSchedulerDiagnosticContext | undefined,
   heldRoomLeaseToken: string | undefined,
   clock: () => number,
-  beforeCleanup?: () => Promise<void>,
+  beforeCleanup?: (input: { snapshot: RuntimeSnapshot; roomLeaseToken: string }) => Promise<void>,
 ): Promise<BotProgressCompletion | null> {
   if (!snapshot || snapshot.roomId !== identity.roomId
     || snapshot.status !== "playing" && snapshot.status !== "heroes"
@@ -1033,8 +1065,9 @@ async function reconcileTransitionWorkBeforeIdle(
   const claimedRows = workRows.filter((row) => row.status === "claimed");
   const genuineBotWork = (row: TransitionWorkRow) => row.controller_type === "bot" && row.is_test_player === 0
     && Number.isInteger(row.seat) && row.seat! >= 0 && row.seat! <= 3;
-  const activeClaimed = claimedRows.filter((row) => (row.lease_until ?? 0) > now);
-  const expiredClaimed = claimedRows.filter((row) => (row.lease_until ?? 0) <= now);
+  const activeClaimed = claimedRows.filter((row) => row.lease_until !== null && row.lease_until > now);
+  const unknownClaimed = claimedRows.filter((row) => row.lease_until === null);
+  const expiredClaimed = claimedRows.filter((row) => row.lease_until !== null && row.lease_until <= now);
   const currentObligationRef = await opaqueReference("wtk-transition-obligation",
     `${identity.roomId}|${snapshot.roomStamp}|${snapshot.actionRevision}|${JSON.stringify(snapshot.obligation)}`);
   const emitTransition = async (reason: NonNullable<Parameters<typeof emitBotProgressIssueDiagnostic>[2]["transitionWorkReason"]>,
@@ -1074,8 +1107,8 @@ async function reconcileTransitionWorkBeforeIdle(
     await emitTransition("room_lease_active", 0);
     return withSuccessorObservation({ kind: "deferred", reason: "room_lease", until: liveRoomLeaseUntil }, observation);
   }
-  if (activeClaimed.length) {
-    const until = Math.max(...activeClaimed.map((row) => row.lease_until ?? now + WORK_LEASE_MS));
+  if (activeClaimed.length || unknownClaimed.length) {
+    const until = Math.max(now + (unknownClaimed.length ? WORK_LEASE_MS : 0), ...activeClaimed.map((row) => row.lease_until!));
     await emitTransition("work_lease_active", 0);
     return withSuccessorObservation({ kind: "deferred", reason: "work_lease", until }, observation);
   }
@@ -1127,7 +1160,7 @@ async function reconcileTransitionWorkBeforeIdle(
     }
     let roomRow: TransitionRoomRow | null;
     try {
-      roomRow = await db.prepare(`SELECT id, code, status, phase, turn_epoch, turn_seat, pending_json FROM rooms
+      roomRow = await db.prepare(`SELECT id, code, status, phase, turn_epoch, turn_seat, pending_json, skill_state_json FROM rooms
         WHERE id = ? AND code = ?`).bind(identity.roomId, identity.roomCode).first<TransitionRoomRow>();
     } catch {
       return withSuccessorObservation({ kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000 },
@@ -1155,9 +1188,11 @@ async function reconcileTransitionWorkBeforeIdle(
       .bind(identity.roomId).all<TransitionWorkRow>();
     const currentRows = rows.results ?? [];
     const currentClaimed = currentRows.filter((row) => row.status === "claimed");
-    const currentActiveClaimed = currentClaimed.filter((row) => (row.lease_until ?? 0) > clock());
-    if (currentActiveClaimed.length) {
-      const until = Math.max(...currentActiveClaimed.map((row) => row.lease_until ?? clock() + WORK_LEASE_MS));
+    const currentActiveClaimed = currentClaimed.filter((row) => row.lease_until !== null && row.lease_until > clock());
+    const currentUnknownClaimed = currentClaimed.filter((row) => row.lease_until === null);
+    if (currentActiveClaimed.length || currentUnknownClaimed.length) {
+      const until = Math.max(clock() + (currentUnknownClaimed.length ? WORK_LEASE_MS : 0),
+        ...currentActiveClaimed.map((row) => row.lease_until!));
       await emitTransition("work_lease_active", 0, fresh.snapshot);
       return withSuccessorObservation({ kind: "deferred", reason: "work_lease", until }, fresh.observation);
     }
@@ -1165,13 +1200,29 @@ async function reconcileTransitionWorkBeforeIdle(
     const obsolete = (row: TransitionWorkRow) => genuineBotWork(row) && !eligible.has(row.bot_id)
       && (humanWait || row.action_revision !== fresh.snapshot.actionRevision);
     const staleCandidates = currentRows.filter((row) => obsolete(row)
-      && (row.status === "pending" || row.status === "claimed" && (row.lease_until ?? 0) <= clock()));
+      && (row.status === "pending" || row.status === "claimed" && row.lease_until !== null && row.lease_until <= clock()));
     if (staleCandidates.length) {
-      await beforeCleanup?.();
+      await beforeCleanup?.({ snapshot: fresh.snapshot, roomLeaseToken });
+      let preCleanupRead: Awaited<ReturnType<typeof readTransitionSnapshot>>;
+      try { preCleanupRead = await readTransitionSnapshot(identity, recovery, ticket, db); }
+      catch {
+        return withSuccessorObservation({ kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000 },
+          fresh.observation);
+      }
+      if (!sameTransitionDescriptor(fresh.snapshot, preCleanupRead.snapshot)) {
+        await emitTransition("canonical_changed", 0, preCleanupRead.snapshot);
+        return withSuccessorObservation({ kind: "committed_or_stale", next: { kind: "reconcile", dueAt: clock() } },
+          preCleanupRead.observation);
+      }
+      const dependencyFence = transitionDependencyPredicate(fresh.snapshot);
+      if (!dependencyFence) {
+        await emitTransition("canonical_changed", 0, fresh.snapshot);
+        return withSuccessorObservation({ kind: "committed_or_stale", next: { kind: "reconcile", dueAt: clock() } }, fresh.observation);
+      }
       const updates = staleCandidates.map((row) => {
         const statusPredicate = row.status === "pending"
           ? "w.status = 'pending' AND w.lease_token IS ? AND w.lease_until IS ?"
-          : "w.status = 'claimed' AND w.lease_token IS ? AND w.lease_until IS ? AND COALESCE(w.lease_until, 0) <= ?";
+          : "w.status = 'claimed' AND w.lease_token IS ? AND w.lease_until IS ? AND w.lease_until IS NOT NULL AND w.lease_until <= ?";
         const claimFenceValues = row.status === "pending" ? [row.lease_token, row.lease_until]
           : [row.lease_token, row.lease_until, clock()];
         return db.prepare(`UPDATE bot_work AS w SET status = 'stale', error_code = 'revision_changed',
@@ -1180,7 +1231,8 @@ async function reconcileTransitionWorkBeforeIdle(
             AND w.status = ? AND w.attempts = ? AND w.available_at = ? AND w.budget_reserved = ?
             AND ${statusPredicate}
             AND EXISTS (SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status IS ?
-              AND r.phase IS ? AND r.turn_epoch IS ? AND r.turn_seat IS ? AND r.pending_json IS ?)
+              AND r.phase IS ? AND r.turn_epoch IS ? AND r.turn_seat IS ? AND r.pending_json IS ?
+              AND ${dependencyFence.sql})
             AND EXISTS (SELECT 1 FROM players p WHERE p.room_id = w.room_id AND p.id = w.bot_id
               AND p.seat = ? AND p.controller_type = 'bot' AND p.is_test_player = 0)
             AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = w.room_id
@@ -1188,7 +1240,7 @@ async function reconcileTransitionWorkBeforeIdle(
           .bind(clock(), row.decision_id, identity.roomId, row.bot_id, row.action_revision, row.status,
             row.attempts, row.available_at, row.budget_reserved, ...claimFenceValues,
             identity.roomId, identity.roomCode, roomRow!.status, roomRow!.phase, roomRow!.turn_epoch,
-            roomRow!.turn_seat, roomRow!.pending_json, row.seat, roomLeaseToken, clock());
+            roomRow!.turn_seat, roomRow!.pending_json, ...dependencyFence.binds, row.seat, roomLeaseToken, clock());
       });
       try { await db.batch(updates); }
       catch {
@@ -1218,7 +1270,7 @@ async function reconcileTransitionWorkBeforeIdle(
     }
     let afterRoom: TransitionRoomRow | null;
     try {
-      afterRoom = await db.prepare(`SELECT id, code, status, phase, turn_epoch, turn_seat, pending_json FROM rooms
+      afterRoom = await db.prepare(`SELECT id, code, status, phase, turn_epoch, turn_seat, pending_json, skill_state_json FROM rooms
         WHERE id = ? AND code = ?`).bind(identity.roomId, identity.roomCode).first<TransitionRoomRow>();
     } catch {
       return withSuccessorObservation({ kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000 },
@@ -1249,9 +1301,11 @@ async function reconcileTransitionWorkBeforeIdle(
       return withSuccessorObservation({ kind: "deferred", reason: "early", until: leaseCheckedAt + 1_000 },
         afterRead.observation);
     }
-    const remainingActive = afterRows.filter((row) => row.status === "claimed" && (row.lease_until ?? 0) > clock());
-    if (remainingActive.length) {
-      const until = Math.max(...remainingActive.map((row) => row.lease_until ?? clock() + WORK_LEASE_MS));
+    const remainingActive = afterRows.filter((row) => row.status === "claimed" && row.lease_until !== null && row.lease_until > clock());
+    const remainingUnknown = afterRows.filter((row) => row.status === "claimed" && row.lease_until === null);
+    if (remainingActive.length || remainingUnknown.length) {
+      const until = Math.max(clock() + (remainingUnknown.length ? WORK_LEASE_MS : 0),
+        ...remainingActive.map((row) => row.lease_until!));
       await emitTransition("work_lease_active", retiredCount, afterRead.snapshot);
       return withSuccessorObservation({ kind: "deferred", reason: "work_lease", until }, afterRead.observation);
     }
@@ -1543,7 +1597,7 @@ type ExecuteBotProgressOptions = { clock?: () => number; random?: () => number; 
   /** Local-only boundary for claim, takeover and lifecycle regressions. */
   beforeWorkClaim?: (fence: { roomLeaseToken: string; decisionId: string }) => Promise<void>;
   /** Local-only fence change immediately before stale transition Work CAS. */
-  beforeTransitionWorkCleanup?: () => Promise<void>;
+  beforeTransitionWorkCleanup?: (input: { snapshot: RuntimeSnapshot; roomLeaseToken: string }) => Promise<void>;
   /** Local-only failure point after a real canonical commit but before Work settlement. */
   afterCanonicalCommitBeforeWorkSettlement?: (fence: { roomLeaseToken: string; workLeaseToken: string;
     decisionId: string; actorId: string; actionRevision: string }) => Promise<void>;

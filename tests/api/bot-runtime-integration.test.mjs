@@ -150,7 +150,10 @@ async function runtimeControl(op, room = null, extra = {}) {
     body: JSON.stringify({ op, ...(room ? { roomId: room.roomId, roomCode: room.code } : {}), ...extra }),
     signal: AbortSignal.timeout(10_000),
   });
-  const data = await response.json();
+  const text = await response.text();
+  let data;
+  try { data = JSON.parse(text); }
+  catch { assert.fail(`${op} returned non-JSON ${response.status}: ${text.slice(0, 300)}`); }
   assert.equal(response.status, 200, `${op}: ${JSON.stringify(data)}`);
   return data;
 }
@@ -4172,11 +4175,21 @@ test("D101-A retires an obsolete Bot Work before accepting a human post-Judgment
     assert.equal(query(`SELECT status FROM bot_work WHERE decision_id=${quote(orphan.decisionId)}`), "claimed",
       "a stale-work sweep must not rewrite a still-live claim");
 
-    sql(`UPDATE bot_work SET lease_until=${Date.now() - 1}, updated_at=${Date.now()}
+    sql(`UPDATE bot_work SET lease_until=NULL, updated_at=${Date.now()}
       WHERE decision_id=${quote(orphan.decisionId)} AND room_id=${quote(room.roomId)} AND status='claimed'
         AND lease_until=${activeLeaseUntil}`);
+    const nullLeaseTicket = await capturedTicket(room, workLeaseTicket.generation);
+    const nullLease = await runtimeControl("run-ticket", room, { ticket: nullLeaseTicket });
+    assert.equal(nullLease.result.kind, "deferred", JSON.stringify(nullLease.result));
+    assert.equal(nullLease.result.reason, "work_lease", JSON.stringify(nullLease.result));
+    assert.equal(query(`SELECT status FROM bot_work WHERE decision_id=${quote(orphan.decisionId)}`), "claimed",
+      "a NULL lease is unknown ownership and is preserved rather than assumed expired");
+
+    sql(`UPDATE bot_work SET lease_until=${Date.now() - 1}, updated_at=${Date.now()}
+      WHERE decision_id=${quote(orphan.decisionId)} AND room_id=${quote(room.roomId)} AND status='claimed'
+        AND lease_until IS NULL`);
     await wakeMixedRuntime(room);
-    const expiredClaimTicket = await capturedTicket(room, workLeaseTicket.generation);
+    const expiredClaimTicket = await capturedTicket(room, nullLeaseTicket.generation);
     const leaseRace = await runtimeControl("run-ticket", room,
       { ticket: expiredClaimTicket, changeLeaseDuringTransitionCleanup: true });
     assert.equal(leaseRace.result.kind, "deferred", JSON.stringify(leaseRace.result));
@@ -4186,7 +4199,22 @@ test("D101-A retires an obsolete Bot Work before accepting a human post-Judgment
     sql(`UPDATE bot_room_scheduler SET lease_until=${Date.now() - 1}, updated_at=${Date.now()}
       WHERE room_id=${quote(room.roomId)} AND lease_token='fixture-late-room-owner'`);
     await wakeMixedRuntime(room);
-    const finalTicket = await capturedTicket(room, expiredClaimTicket.generation);
+    const dependencyTicket = await capturedTicket(room, expiredClaimTicket.generation);
+    const playerDependencyRace = await runtimeControl("run-ticket", room,
+      { ticket: dependencyTicket, makeBotEligibleDuringTransitionCleanup: true });
+    assert.equal(playerDependencyRace.result.kind, "committed_or_stale", JSON.stringify(playerDependencyRace.result));
+    assert.equal(query(`SELECT status FROM bot_work WHERE decision_id=${quote(orphan.decisionId)}`), "claimed",
+      "a changed Player controller with unchanged Room stamp cannot stale-delete the old candidate");
+    const newHumanBotWork = JSON.parse(query(`SELECT json_object('decisionId',decision_id,'status',status,'revision',action_revision)
+      FROM bot_work WHERE room_id=${quote(room.roomId)} AND bot_id=${quote(humanId)} AND status='pending'
+      ORDER BY created_at DESC LIMIT 1`));
+    assert.equal(newHumanBotWork.status, "pending", "the newly eligible current Bot Work survives same-stamp Player change");
+    assert.equal(query(`SELECT controller_type FROM players WHERE id=${quote(humanId)}`), "bot");
+    sql(`UPDATE players SET controller_type='human' WHERE room_id=${quote(room.roomId)} AND id=${quote(humanId)}
+      AND controller_type='bot'`);
+    sql(`DELETE FROM bot_work WHERE room_id=${quote(room.roomId)} AND decision_id=${quote(newHumanBotWork.decisionId)} AND status='pending'`);
+    await wakeMixedRuntime(room);
+    const finalTicket = await capturedTicket(room, dependencyTicket.generation);
     const reconciled = await runtimeControl("run-ticket", room, { ticket: finalTicket });
     assert.equal(reconciled.claim.disposition, "granted");
     assert.equal(reconciled.result.kind, "idle", JSON.stringify(reconciled.result));
@@ -4219,4 +4247,90 @@ test("D101-A retires an obsolete Bot Work before accepting a human post-Judgment
   } finally {
     await runtimeControl("resume-queue");
   }
+});
+
+test("D101-A preserves current Bot Work when a Negation submission changes under the same Room stamp", { timeout: 35_000 }, async () => {
+  await pauseQueue();
+  const steal = card("Steal", "d101-a-submission-race-steal");
+  const fixture = await seedPlayingGame({
+    players: [
+      { name: "Human Rebel", role: "Rebel", hero: "guo-jia", hand: [steal] },
+      { name: "Bot Lord", role: "Lord", hero: "cao-cao", hand: [card("Negation", "d101-a-submission-negation-1")] },
+      { name: "Bot Renegade", role: "Renegade", hero: "lu-xun", hand: [card("Negation", "d101-a-submission-negation-2", "♦")] },
+      { name: "Bot Loyalist", role: "Loyalist", hero: "xu-chu", hand: [card("Negation", "d101-a-submission-negation-3", "♣")] },
+    ],
+    turnSeat: 0,
+    phase: "play",
+    deck: [card("Peach", "d101-a-submission-deck-1", "♥"), card("Dodge", "d101-a-submission-deck-2", "♣")],
+  });
+  const room = { code: fixture.code, token: fixture.members[0].token, roomId: fixture.fixture.roomId };
+  localCompletionRooms.push(room);
+  const [humanId, ...botIds] = fixture.fixture.players.map(({ id }) => id);
+  sql(`UPDATE players SET controller_type='bot',token_hash='bot:no-login:' || id
+    WHERE room_id=${quote(room.roomId)} AND seat BETWEEN 1 AND 3`);
+
+  const opened = await request("play_card", { code: room.code, token: room.token, cardId: steal.id, targetId: botIds[0] });
+  assert.equal(opened.status, 200, JSON.stringify(opened.data));
+  const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(room.roomId)}`));
+  assert.equal(pending.kind, "negation_window", JSON.stringify(pending));
+  assert.equal(pending.continuation?.effect?.kind, "steal");
+  assert.equal(pending.continuation?.sourceId, humanId);
+  assert.ok(pending.seatOrderPlayerIds.includes(humanId));
+  const ticket = await capturedTicket(room);
+
+  const botResponders = pending.seatOrderPlayerIds.filter((playerId) => botIds.includes(playerId));
+  assert.equal(botResponders.length, 3, JSON.stringify(pending.seatOrderPlayerIds));
+  const passCreatedAt = Date.now();
+  for (const playerId of botResponders) {
+    sql(`INSERT OR IGNORE INTO negation_window_submissions (room_id,window_id,player_id,submission_json,created_at)
+      VALUES (${quote(room.roomId)},${quote(pending.windowId)},${quote(playerId)},'{"kind":"pass"}',${passCreatedAt})`);
+  }
+  const humanWait = await state(room.code, room.token);
+  assert.equal(humanWait.status, 200, JSON.stringify(humanWait.data));
+  assert.equal(humanWait.data.currentAction?.kind, "response", JSON.stringify(humanWait.data.currentAction));
+  const humanSnapshot = await runtimeControl("read-transition-snapshot", room);
+  assert.deepEqual(humanSnapshot.eligibleBotIds, []);
+  assert.equal(humanSnapshot.responseWindowOpen, true);
+  assert.ok(["human_action", "timer"].includes(humanSnapshot.obligationKind), JSON.stringify(humanSnapshot));
+
+  const workOwnerId = botResponders[0];
+  const exactPass = query(`SELECT submission_json FROM negation_window_submissions WHERE room_id=${quote(room.roomId)}
+    AND window_id=${quote(pending.windowId)} AND player_id=${quote(workOwnerId)}`);
+  assert.equal(exactPass, '{"kind":"pass"}');
+  sql(`DELETE FROM negation_window_submissions WHERE room_id=${quote(room.roomId)} AND window_id=${quote(pending.windowId)}
+    AND player_id=${quote(workOwnerId)} AND submission_json=${quote(exactPass)}`);
+  const newlyEligible = await runtimeControl("read-transition-snapshot", room);
+  assert.ok(newlyEligible.eligibleBotIds.includes(workOwnerId), JSON.stringify(newlyEligible));
+  const botActionRevision = newlyEligible.actionRevision;
+  sql(`INSERT INTO negation_window_submissions (room_id,window_id,player_id,submission_json,created_at)
+    VALUES (${quote(room.roomId)},${quote(pending.windowId)},${quote(workOwnerId)},${quote(exactPass)},${passCreatedAt})`);
+  const humanWaitAgain = await runtimeControl("read-transition-snapshot", room);
+  assert.deepEqual(humanWaitAgain.eligibleBotIds, []);
+  assert.equal(humanWaitAgain.actionRevision, humanSnapshot.actionRevision);
+  assert.equal(humanWaitAgain.roomStamp, humanSnapshot.roomStamp,
+    "the submission dependency changes while the canonical Room row stamp stays fixed");
+
+  const workDecisionId = crypto.randomUUID();
+  const workCreatedAt = Date.now();
+  sql(`INSERT INTO bot_work (decision_id,room_id,bot_id,action_revision,status,attempts,available_at,lease_token,lease_until,
+      budget_reserved,error_code,created_at,updated_at)
+    VALUES (${quote(workDecisionId)},${quote(room.roomId)},${quote(workOwnerId)},${quote(botActionRevision)},
+      'pending',0,${workCreatedAt},NULL,NULL,0,NULL,${workCreatedAt},${workCreatedAt})`);
+  const roomStampFields = query(`SELECT json_array(status,phase,turn_epoch,turn_seat,pending_json) FROM rooms WHERE id=${quote(room.roomId)}`);
+  const roomStamp = humanSnapshot.roomStamp;
+  const reconciled = await runtimeControl("run-ticket", room, {
+    ticket, deleteBotSubmissionDuringTransitionCleanup: true, submissionPlayerId: workOwnerId,
+  });
+  assert.equal(reconciled.result.kind, "committed_or_stale", JSON.stringify(reconciled.result));
+  const afterRace = await runtimeControl("read-transition-snapshot", room);
+  assert.equal(afterRace.roomStamp, roomStamp, "the public Room stamp remains unchanged across the submission race");
+  assert.ok(afterRace.eligibleBotIds.includes(workOwnerId), JSON.stringify(afterRace));
+  assert.equal(afterRace.actionRevision, botActionRevision);
+  assert.equal(query(`SELECT json_array(status,phase,turn_epoch,turn_seat,pending_json) FROM rooms WHERE id=${quote(room.roomId)}`),
+    roomStampFields, "the controlled Player/Submission transition leaves the canonical Room row unchanged");
+  assert.equal(query(`SELECT status FROM bot_work WHERE room_id=${quote(room.roomId)} AND decision_id=${quote(workDecisionId)}`),
+    "pending", "the matching Work row is preserved when its Bot becomes eligible again");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM negation_window_submissions WHERE room_id=${quote(room.roomId)}
+    AND window_id=${quote(pending.windowId)} AND player_id=${quote(workOwnerId)}`)), 0,
+    "the pre-cleanup race removes exactly the Bot response that had made it ineligible");
 });

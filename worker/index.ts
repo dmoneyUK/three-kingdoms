@@ -376,6 +376,9 @@ const worker = {
         expireWorkLeaseAfterCanonicalCommit?: unknown; changeLeaseDuringTransitionCleanup?: unknown;
         lateTakeoverBeforeInitialDeal?: unknown; closeRoomBeforeInitialDeal?: unknown;
         raceInitialDealAttempts?: unknown;
+        makeBotEligibleDuringTransitionCleanup?: unknown;
+        deleteBotSubmissionDuringTransitionCleanup?: unknown;
+        submissionPlayerId?: unknown;
         expectedResultKind?: unknown;
         expectedAction?: unknown;
         initialConsumedDecisionId?: unknown;
@@ -407,6 +410,7 @@ const worker = {
         || op === "wake-mixed-runtime" || op === "run-ticket"
         || op === "fail-next-successor-read-after-commit"
         || op === "fail-protected-work-insert"
+        || op === "read-transition-snapshot"
         || op === "completion-pause-status" || op === "resume-before-complete"
         || op === "limit-queue-messages" || op === "pause-after-turn-boundary-commit"
         || op === "turn-boundary-mutation-pause-status" || op === "resume-turn-boundary-mutation-pause"
@@ -442,6 +446,14 @@ const worker = {
         await recovery.finishMutation(identity, mutationId);
         const status = await recovery.status(identity);
         return Response.json({ durable: status.durable, state: status.state, generation: status.generation });
+      }
+      if (op === "read-transition-snapshot") {
+        const { botControllerSnapshot } = await import("../app/api/rooms/route");
+        const snapshot = await botControllerSnapshot(identity.roomCode, false, undefined, identity.roomId);
+        if (!snapshot) return Response.json({ error: "The local canonical snapshot is unavailable." }, { status: 404 });
+        return Response.json({ actionRevision: snapshot.actionRevision, roomStamp: snapshot.roomStamp,
+          obligationKind: snapshot.obligation.kind, eligibleBotIds: snapshot.eligibleBotIds,
+          responseWindowOpen: Boolean(snapshot.transitionDependencies.responseWindow) });
       }
       if (op === "hold-room") {
         localBotQueueHeldRooms.add(identity.roomId);
@@ -667,6 +679,7 @@ const worker = {
           || body.closeRoomBeforeInitialDeal === true;
         const incompatibleBoundaries = [body.closeRoomBeforeWorkInsert, body.takeoverBeforeWorkInsert,
           body.interruptBeforeWorkClaim, body.expireWorkLeaseAfterCanonicalCommit, body.changeLeaseDuringTransitionCleanup,
+          body.makeBotEligibleDuringTransitionCleanup, body.deleteBotSubmissionDuringTransitionCleanup,
           body.takeoverBeforeWorkClaim, body.closeRoomBeforeWorkClaim,
           body.lateTakeoverBeforeInitialDeal, body.closeRoomBeforeInitialDeal, body.raceInitialDealAttempts,
           initialConsumedDecisionId !== null]
@@ -809,13 +822,58 @@ const worker = {
               }
             },
           } : {}),
-          ...(body.changeLeaseDuringTransitionCleanup === true ? {
-            beforeTransitionWorkCleanup: async () => {
-              const now = Date.now();
+          ...(body.changeLeaseDuringTransitionCleanup === true || body.makeBotEligibleDuringTransitionCleanup === true
+            || body.deleteBotSubmissionDuringTransitionCleanup === true ? {
+            beforeTransitionWorkCleanup: async ({ snapshot, roomLeaseToken }) => {
+              if (body.changeLeaseDuringTransitionCleanup === true) {
+                const now = Date.now();
               const changed = await env.DB.prepare(`UPDATE bot_room_scheduler SET lease_token = ?, lease_until = ?, updated_at = ?
                 WHERE room_id = ? AND lease_until > ?`)
                 .bind("fixture-late-room-owner", now + 750, now, identity.roomId, now).run();
               if ((changed.meta.changes ?? 0) !== 1) throw new Error("transition_cleanup_lease_change_fixture_failed");
+                return;
+              }
+              if (body.deleteBotSubmissionDuringTransitionCleanup === true) {
+                const window = snapshot.transitionDependencies.responseWindow;
+                const waitingWithoutBot = snapshot.obligation.kind === "human_action" || snapshot.obligation.kind === "timer";
+                if (!waitingWithoutBot || snapshot.eligibleBotIds.length !== 0 || !window) {
+                  throw new Error("transition_dependency_fixture_requires_human_or_timer_response_wait");
+                }
+                if (typeof body.submissionPlayerId !== "string" || !/^[0-9a-f-]{36}$/i.test(body.submissionPlayerId)) {
+                  throw new Error("transition_dependency_fixture_requires_bot_id");
+                }
+                const submittedBot = window.rows.find((row) => row.playerId === body.submissionPlayerId
+                  && snapshot.transitionDependencies.players.some((player) => player.id === row.playerId
+                    && player.controllerType === "bot" && player.isTestPlayer === 0));
+                if (!submittedBot) throw new Error("transition_dependency_fixture_requires_bot_submission");
+                const removed = await env.DB.prepare(`DELETE FROM ${window.table}
+                  WHERE room_id = ? AND window_id = ? AND player_id = ? AND submission_json = ?`)
+                  .bind(identity.roomId, window.windowId, submittedBot.playerId, submittedBot.submissionJson).run();
+                if ((removed.meta.changes ?? 0) !== 1) throw new Error("transition_dependency_fixture_submission_delete_failed");
+                return;
+              }
+              if (snapshot.obligation.kind !== "human_action" || snapshot.eligibleBotIds.length !== 0
+                || !snapshot.actionRevision) throw new Error("transition_dependency_fixture_requires_human_wait");
+              const actorId = snapshot.obligation.actorId;
+              const now = Date.now();
+              const decisionId = crypto.randomUUID();
+              const [controller, work] = await env.DB.batch([
+                env.DB.prepare(`UPDATE players SET controller_type = 'bot' WHERE room_id = ? AND id = ?
+                  AND controller_type = 'human' AND is_test_player = 0 AND seat BETWEEN 0 AND 3`)
+                  .bind(identity.roomId, actorId),
+                env.DB.prepare(`INSERT INTO bot_work
+                  (decision_id, room_id, bot_id, action_revision, status, attempts, available_at, lease_token, lease_until,
+                    budget_reserved, error_code, created_at, updated_at)
+                  SELECT ?, ?, ?, ?, 'pending', 0, ?, NULL, NULL, 0, NULL, ?, ?
+                  WHERE EXISTS (SELECT 1 FROM players p WHERE p.room_id = ? AND p.id = ?
+                    AND p.controller_type = 'bot' AND p.is_test_player = 0 AND p.seat BETWEEN 0 AND 3)
+                    AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = ? AND s.lease_token = ? AND s.lease_until > ?)`)
+                  .bind(decisionId, identity.roomId, actorId, snapshot.actionRevision, now, now, now,
+                    identity.roomId, actorId, identity.roomId, roomLeaseToken, now),
+              ]);
+              if ((controller?.meta.changes ?? 0) !== 1 || (work?.meta.changes ?? 0) !== 1) {
+                throw new Error("transition_dependency_fixture_bot_work_insert_failed");
+              }
             },
           } : {}),
           ...(initialConsumedDecisionId !== null ? {

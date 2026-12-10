@@ -2,7 +2,7 @@ import type { SharedResponseContribution } from "../../../game/shared-response-c
 import { sharedResponseDatabase, withSharedResponseCommit, currentSharedResponseCommit } from "../shared-response-commit";
 import { createSharedResponseWindow, sharedResponseForPlayer } from "../../../game/shared-response-strategies";
 import type { SharedResponseWindowPending } from "../../../game/pending";
-import { responseWindowRows, insertResponseWindowChoice } from "../private-response-window-store";
+import { responseWindowRows, insertResponseWindowChoice, type ResponseSubmissionTable } from "../private-response-window-store";
 import { loadRoomReadSnapshot, resolveRoomStateViewer, viewerActiveWindowSubmission, type RoomReadSnapshot } from "./read-snapshot";
 import { parsePrivateWindowSubmission, allWindowParticipantsSubmitted, selectFirstValidIntent, SHARED_RESPONSE_SETTLEMENT_LEASE_MS, type PrivateWindowSubmission } from "../../../game/shared-response-window";
 import { provenEntourageDecision, type EntourageInvocation, type EntourageHelper } from "../../../game/entourage-presentation";
@@ -10240,14 +10240,28 @@ function pendingForDomainResolution(room: RoomRow | null | undefined): Pending |
 }
 type BotResponseWindow = Extract<Pending, { kind: "shared_response_window" | "negation_window" }>;
 
+type BotControllerTransitionDependencies = {
+  skillStateJson: string | null;
+  players: Array<{
+    id: string; seat: number; role: string | null; ready: number; hero: string | null; hp: number | null; maxHp: number | null;
+    heroOptionsJson: string | null; handJson: string | null; judgementJson: string | null; equipmentJson: string | null;
+    alive: number; isTestPlayer: number; controllerType: string;
+  }>;
+  responseWindow: null | {
+    table: ResponseSubmissionTable; windowId: string;
+    rows: Array<{ playerId: string; submissionJson: string; createdAt: number }>;
+  };
+};
+
 function botResponseWindow(pending: Pending | null): BotResponseWindow | null {
   return pending?.kind === "shared_response_window" || pending?.kind === "negation_window" ? pending : null;
 }
 
-async function unlockedWindowResponses(room: RoomRow, pending: BotResponseWindow, players: PlayerRow[]) {
+async function unlockedWindowResponses(room: RoomRow, pending: BotResponseWindow, players: PlayerRow[],
+  knownRows?: Awaited<ReturnType<typeof responseWindowRows>>) {
   if (pending.settlement || Date.now() >= pending.deadline
     || (pending.kind === "negation_window" ? room.phase !== "response" : !["response", "dying"].includes(room.phase ?? ""))) return [];
-  const rows = await responseWindowRows(db(), pending.kind === "negation_window" ? "negation_window_submissions" : "shared_response_window_submissions",
+  const rows = knownRows ?? await responseWindowRows(db(), pending.kind === "negation_window" ? "negation_window_submissions" : "shared_response_window_submissions",
     room.id, pending.windowId);
   const locked = new Set(rows.map(({ player_id }) => player_id));
   const order = pending.kind === "negation_window" ? pending.seatOrderPlayerIds : pending.priorityPlayerIds;
@@ -10286,6 +10300,8 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   canonicalDueAt?: number;
   harvestIssue?: BotHarvestIssueProbe;
   obligation: BotCanonicalObligation;
+  /** Private Worker-only CAS inputs; never include in projections or diagnostics. */
+  transitionDependencies: BotControllerTransitionDependencies;
   invariantError?: string;
   /** Next canonical timer checkpoint that can advance without a Bot actor. */
   wakeAt?: number;
@@ -10364,13 +10380,36 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
 
   const pending = parsePersistedPending(room.pending_json);
   const window = botResponseWindow(pending);
+  const responseWindowTable: ResponseSubmissionTable | null = window
+    ? window.kind === "negation_window" ? "negation_window_submissions" : "shared_response_window_submissions"
+    : null;
+  const responseWindowIsOpen = Boolean(window && !window.settlement && Date.now() < window.deadline
+    && (window.kind === "negation_window" ? room.phase === "response" : ["response", "dying"].includes(room.phase ?? "")));
+  const responseSubmissionRows = responseWindowIsOpen && window && responseWindowTable
+    ? await responseWindowRows(db(), responseWindowTable, room.id, window.windowId)
+    : [];
+  const transitionDependencies: BotControllerTransitionDependencies = {
+    skillStateJson: room.skill_state_json ?? null,
+    players: players.map((player) => ({
+      id: player.id, seat: player.seat, role: player.role ?? null, ready: player.ready, hero: player.hero ?? null,
+      hp: player.hp ?? null, maxHp: player.max_hp ?? null, heroOptionsJson: player.hero_options_json ?? null,
+      handJson: player.hand_json ?? null, judgementJson: player.judgement_json ?? null,
+      equipmentJson: player.equipment_json ?? null, alive: player.alive, isTestPlayer: player.is_test_player,
+      controllerType: player.controller_type,
+    })),
+    responseWindow: responseWindowIsOpen && window && responseWindowTable ? {
+      table: responseWindowTable, windowId: window.windowId,
+      rows: responseSubmissionRows.map((row) => ({ playerId: row.player_id, submissionJson: row.submission_json,
+        createdAt: row.created_at })).sort((left, right) => left.playerId.localeCompare(right.playerId)),
+    } : null,
+  };
   const timerCandidate = canonicalPendingTimerDescriptor(room.pending_json,
     ["shared_response_window", "negation_window", "discard_turn_handoff", "harvest_settlement", "dying_deadline"]);
   const timer = timerCandidate ? { ...timerCandidate,
     identity: timerCandidate.identity ?? await canonicalTimerCheckpointRef(room.pending_json ?? "null", timerCandidate.timerKind) } : null;
   const roomStamp = await canonicalRoomStamp(room);
   const botActionCheckpoint = resumableBotActionCheckpoint(room, parseBotActionCheckpoint(room.pending_json), players);
-  const windowResponses = window ? await unlockedWindowResponses(room, window, players) : [];
+  const windowResponses = window ? await unlockedWindowResponses(room, window, players, responseSubmissionRows) : [];
   const windowBotActorId = windowResponses.find(({ controllerType }) => controllerType === "bot")?.actorId ?? null;
   const windowHumanActorId = windowResponses.find(({ controllerType }) => controllerType === "human")?.actorId ?? null;
   const completedHeroRoster = room.status === "heroes" && seatedPlayers(players).length > 0
@@ -10466,6 +10505,7 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     actionRevision: snapshotActionRevision,
     ...(targetCardIssue ? { targetCardIssue } : {}),
     ...(harvestIssue ? { harvestIssue } : {}),
+    transitionDependencies,
     ...(timer ? { wakeAt: timer.dueAt } : {}),
     ...(rolePolicyContext ? { rolePolicyContext } : {}) };
 }
