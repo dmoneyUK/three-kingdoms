@@ -39,6 +39,10 @@ Reader 与 projector 分离：同一真实 D1 batch 读取 room/players/有效 s
 
 ## 4. 一个原子协议，三个不同 revision
 
+**唯一共享依赖矩阵：** [GPP_WRITER_PROJECTION_MATRIX.md](GPP_WRITER_PROJECTION_MATRIX.md) v0.3（GPP baseline / DRAFT_FOR_JOINT_SIGNOFF）。已合并 UX PD01–16 与 AI CWI01–18，补充 W19–21、A01–09 原子边界及首轮实际调用点。以该文件维护字段/写入映射；Issue #9 仅审查讨论。未完成逐调用点覆盖和具体 SQL/schema/rollout 签定，不释放 D102；UX WP1 独立推进。
+
+
+
 1. Action Revision：保留现有 command legality/CAS/idempotency 语义和 wire compatibility；不改作 cache 版本，不用 ETag 替代 command fence。
 2. Scheduling Revision：internal monotonic room UUID-scoped；涵盖所有影响下一合法 actor、eligibility、server timer/checkpoint/closure 的 canonical dependencies；DO 用于 covered revision/唤醒 proof。
 3. Projection Revision：internal monotonic room UUID-scoped；涵盖全部实际 viewer-core representation dependencies（room, players, hero/role, hand, deck/discard/HP/equipment/skill, pending/causal/log, member/controller grant, both independent submission tables, lifecycle）。Scheduling 与 Projection 可在同一 transaction 同时变化，也可只变化其受影响者；不是两个独立 commit，也不要求 counter 相等。可保守多失效，不可漏 invalidation；失败 CAS/rollback 不递增；明确 no-op 的处理及真实 progress 不由递增次数推断。Presence/Runtime overlays 独立，只要不影响 canonical legality 或 core 字段；不能以表名 blanket 排除。
