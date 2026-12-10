@@ -48,6 +48,8 @@ AI/UX3 Manager 协调现有同一 Staging lock，覆盖 migration、publish、sm
 
 **2026-12-07 Owner 决定 — Shared Staging CI（R3，18:35，RELEASED）：** [STG-CI-01 R3](WTK_SHARED_STAGING_CI.md) 是当前直接授权执行任务。Integration Agent 一人负责修改并正常 push AI 与 UX3 两个远程分支的 CI、共用同一模板、关闭旧 hosted/cleanup 路径、实际 Actions 验证及允许范围内 Shared Staging 发布/只读 health/version，完成后由 GPP 审核。取消先实现模板再等 Manager 切换的旧分工及中间审批；不以历史 smoke failure、领域源码修复或 Manager 等待作为整个 CI 改造停工理由。保留本地 Browser/Lint/Fast/API/Runtime，禁止真实线上游戏及对应清理；实际权限/安全阻塞只停止受影响操作，不停止其他可完成工作。两个 Manager 不再分别实施 CI，后续同步自己的工作说明。Main 原 PR/push CI、Browser、Production CD、测试入口及保护完全不变；本次授权不包括 game 源码、资源/凭证、schema 或 Main material 修改。
 
+**2026-12-10 GPP 共同架构决定 — [GPP-ADR-007](GPP_READ_WRITE_ARCHITECTURE.md)：** UX3 D22.65 / AI D102 已协调。GET-02 与 NET-01 归 UX3（UX3-READ-01）；AI 保留 canonical mutation/recovery、scheduler/timer/continuation。UX3 WP1-A/B 获准由 Manager 直接释放，精确 GET/roomState read 边界先行，保留 legacy checkpoint 和 POST trust；AI 独立已授权工作继续。GPP 管理唯一 writer/dependency matrix、共享 atomic write/revisions/schema/migration/HTTP/privacy/rollout；AI 是后续经批准共享写入协议唯一实施 owner，禁止两套 wrapper。服务器负责所有模式的已提交 autonomous continuation，普通 Human choice 不自动 pass；纯 Human 实施与 WP5 切换须有实际证明。Viewer-specific ETag/时间 overlay/隐私方向批准，wire/具体原子协议与后续批次仍需释放；D1 persistent Read Model HOLD，待 L1 证据及成本评估。保留 Action Revision/CAS、原 CI/CD、无 hosted gameplay/cleanup、无性能专项或事故复现。D102 仍 PLAN_FOR_REVIEW，本决定不启动 Agent 或额外预算。
+
 ## 2. 角色、文件与权威
 
 Owner 最新决定 > 最新授权 Design/任务 > 本规范与各角色兼容永久流程 > 历史。技术事实由源码、实际 CI/CD、真实环境证据确认。
@@ -91,7 +93,7 @@ Main actor/GPP 监看 exact merge SHA 的实际 push CI、正式 migration、bui
 
 - G / GAME：Normal human-only、human+deterministic Bots 的真实玩法，按 AI Roadmap 完成 Hero/skill/card 覆盖及安全策略；单次 smoke 不等于完整对局或所有武将支持。GAP-01 为 AI Manager 维护，GPP 做跨域复核。
 - UX：保留已验收 FE-19、H4/PAC/Console、Draw Journey 等实际完成范围；未验收的 iPhone、UX2 残余（普通回合权威 §10.90、实机 §10.83、A/B discard owner §10.82 等）按当前 UX3 Manager crosswalk 和真实最新状态处理，不重复派发旧任务。
-- M / MULTI-ROOM 和性能资源专项全部 HOLD，待 Owner 人工监督单独批准；GET-02、SCALE、GP-* 历史提案不自动生效。安全/隐私/环境隔离不暂停。保留历史 G/M/S 目标作为未来证据标准，不当作首次集成前置。
+- M / MULTI-ROOM 和性能资源专项全部 HOLD，待 Owner 人工监督单独批准；SCALE、GP-* 历史提案不自动生效。GET-02 read architecture 已移交 UX3 并合并 NET-01 / UX3-READ-01，按 GPP-ADR-007 的有界架构/正确性范围执行，不恢复性能专项。安全/隐私/环境隔离不暂停。保留历史 G/M/S 目标作为未来证据标准，不当作首次集成前置。
 - 规则参考：仓库 docs/OFFICIAL_CARD_REFERENCE.md、docs/STANDARD_HERO_REFERENCE.md、docs/STANDARD_108_DECK_MANIFEST.md，必要时查 https://wtkgames.com/generalCard/ 。不擅自改规则或使用未经授权官方卡图。
 
 
