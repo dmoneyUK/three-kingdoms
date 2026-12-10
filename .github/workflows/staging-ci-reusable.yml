@@ -209,6 +209,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p "$STAGING_EVIDENCE_DIR"
           migration_result="$(node scripts/rebuild-ai-staging-d1.mjs --verify-canonical-prefix "$STAGING_WRANGLER_CONFIG")"
           printf '%s\n' "$migration_result" | tee "$STAGING_EVIDENCE_DIR/migration-prefix.json"
           migration_state="$(node -e 'const value=JSON.parse(process.argv[1]); process.stdout.write(value.state)' "$migration_result")"
