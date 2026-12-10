@@ -4249,6 +4249,111 @@ test("D101-A retires an obsolete Bot Work before accepting a human post-Judgment
   }
 });
 
+test("D101-B a genuine mixed-game Bot obtains Guo Jia's effective Judgment and resumes once", { timeout: 35_000 }, async () => {
+  const lightning = card("Lightning", "d101-b-bot-lightning", "♠");
+  const finalJudgement = { ...card("Dodge", "d101-b-bot-final-judgement", "♦"), rank: "8" };
+  const drawCards = [card("Dodge", "d101-b-bot-draw-a", "♣"), card("Peach", "d101-b-bot-draw-b", "♥")];
+  const fixture = await seedPlayingGame({
+    players: [
+      { name: "Bot Guo Jia", role: "Rebel", hero: "guo-jia", hand: [], judgement: [lightning] },
+      { name: "Human Lord", role: "Lord", hero: "cao-cao", hand: [] },
+      { name: "Bot Loyalist", role: "Loyalist", hero: "lu-xun", hand: [] },
+      { name: "Bot Renegade", role: "Renegade", hero: "gongsun-zan", hand: [] },
+    ],
+    turnSeat: 0,
+    phase: "draw",
+    deck: [finalJudgement, ...drawCards, ...Array.from({ length: 8 }, (_, index) => card(index % 2 ? "Dodge" : "Peach", `d101-b-bot-spare-${index}`))],
+  });
+  const [botId, humanId] = fixture.fixture.players.map(({ id }) => id);
+  const room = { code: fixture.code, token: fixture.members[1].token, roomId: fixture.fixture.roomId };
+  localCompletionRooms.push(room);
+  sql(`UPDATE players SET controller_type='bot',token_hash='bot:no-login:' || id
+    WHERE room_id=${quote(room.roomId)} AND seat IN (0,2,3)`);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)
+    } AND controller_type='human' AND is_test_player=0`)), 1,
+  "the fixture has one authenticated human and three genuine Normal Mode Bot seats");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(room.roomId)
+    } AND controller_type='bot' AND is_test_player=0`)), 3);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)}`)), 0,
+    "the deterministic game state is complete before Worker scheduling starts");
+  const cardIdsBefore = physicalCardIds(room.roomId);
+  assert.equal(cardIdsBefore.length, new Set(cardIdsBefore).size);
+
+  await wakeMixedRuntime(room);
+  const windowDeadline = Date.now() + 8_000;
+  let judgementWindow = null;
+  while (Date.now() < windowDeadline) {
+    const pendingJson = query(`SELECT pending_json FROM rooms WHERE id=${quote(room.roomId)}`);
+    const pending = pendingJson ? JSON.parse(pendingJson) : null;
+    if (pending?.kind === "negation_window" && pending.continuation?.effect?.kind === "judgement"
+      && pending.continuation.effect.cardId === lightning.id) {
+      judgementWindow = pending;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(judgementWindow, "the real Bot turn opens the canonical Lightning Negation window");
+  const humanWindow = await state(room.code, room.token);
+  assert.equal(humanWindow.status, 200, JSON.stringify(humanWindow.data));
+  assert.equal(humanWindow.data.currentAction?.negationWindowId, judgementWindow.windowId);
+  assert.ok(humanWindow.data.currentAction?.legalActions?.includes("decline_response"),
+    "the human resolves the ordinary legal Negation Pass before Bot judgement continues");
+  const humanPass = await requestForViewer("decline_response", room, humanId);
+  assert.equal(humanPass.status, 200, JSON.stringify(humanPass.data));
+
+  const settledDeadline = Date.now() + 22_000;
+  let completed = null;
+  while (Date.now() < settledDeadline) {
+    completed = JSON.parse(query(`SELECT json_object('status',r.status,'phase',r.phase,'turnSeat',r.turn_seat,
+      'pending',r.pending_json,'botHand',bot.hand_json,'humanJudgement',human.judgement_json,
+      'discard',r.discard_json,'log',r.log_json)
+      FROM rooms r JOIN players bot ON bot.room_id=r.id AND bot.id=${quote(botId)}
+      JOIN players human ON human.room_id=r.id AND human.id=${quote(humanId)} WHERE r.id=${quote(room.roomId)}`));
+    const currentPending = completed.pending ? JSON.parse(completed.pending) : null;
+    if (completed.status === "playing" && completed.turnSeat === 1 && completed.phase.startsWith("draw")
+      && currentPending === null) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(completed && completed.status === "playing" && completed.turnSeat === 1
+    && completed.phase.startsWith("draw") && completed.pending === null,
+  `the genuine Bot finishes only its turn and hands control to the human: ${JSON.stringify(completed)}`);
+  const botHand = JSON.parse(completed.botHand);
+  assert.equal(botHand.filter(({ id }) => id === finalJudgement.id).length, 1,
+    "the canonical Bot trigger obtains the effective physical Judgment card once");
+  for (const draw of drawCards) assert.equal(botHand.filter(({ id }) => id === draw.id).length, 1,
+    "the resumed Lightning miss performs the normal two-card draw once");
+  const humanJudgement = JSON.parse(completed.humanJudgement);
+  assert.equal(humanJudgement.filter(({ id }) => id === lightning.id).length, 1,
+    "the missed Lightning transfers to the next eligible Judgement Zone once");
+  assert.equal(physicalCardCount(room.roomId, finalJudgement.id), 1);
+  assert.equal(physicalCardCount(room.roomId, lightning.id), 1);
+  assert.deepEqual(physicalCardIds(room.roomId), cardIdsBefore,
+    "the Bot checkpoint and resumed effect preserve the complete physical-card set");
+  assert.ok(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)}
+    AND bot_id=${quote(botId)} AND status='consumed'`)) >= 2,
+  "the real Queue runtime consumed Bot decisions for the canonical turn and trigger");
+
+  const timelineRecords = JSON.parse(completed.log).flatMap((entry) => {
+    try {
+      if (entry.startsWith("@event:")) return [JSON.parse(entry.slice(7))];
+      if (entry.startsWith("@card:")) return [JSON.parse(entry.slice(6))];
+      if (entry.startsWith("@history:")) return [JSON.parse(entry.slice(9))];
+    } catch { /* Malformed legacy events are ignored by the game timeline. */ }
+    return [];
+  });
+  assert.equal(timelineRecords.filter((entry) => entry.privateHandTransfer?.cardId === finalJudgement.id).length, 1,
+    "the private hand arrival is committed once alongside the Bot's obtain choice");
+  const humanView = await state(room.code, room.token);
+  assert.equal(humanView.status, 200, JSON.stringify(humanView.data));
+  assert.equal(humanView.data.currentAction?.actorId, humanId,
+    "the public game view identifies the human's next legal turn owner");
+  assert.equal(humanView.data.myHand.some(({ id }) => finalJudgement.id === id
+    || drawCards.some((draw) => draw.id === id)), false,
+  "the Bot's private Judgment gain and ordinary draw are not exposed in the human hand");
+  assert.equal(humanView.data.timeline.some((event) => event.privateHandTransfer), false,
+    "the human projection omits the Bot's private hand-arrival receipt");
+});
+
 test("D101-A preserves current Bot Work when a Negation submission changes under the same Room stamp", { timeout: 35_000 }, async () => {
   await pauseQueue();
   const steal = card("Steal", "d101-a-submission-race-steal");
