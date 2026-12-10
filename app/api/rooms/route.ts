@@ -156,7 +156,8 @@ type GetRoomAuthorizationEvidence = Readonly<{
 type GetRoomRequestContext = {
   credentialHash: string | null;
   evidence: GetRoomAuthorizationEvidence | null;
-  readEvidence?: RoomReadEvidence | null;
+  readEvidence?: GetRoomReadEvidence | null;
+  readEvidenceHeaderEligible?: boolean;
 };
 type GetRoomReadEvidenceOperation = { roundTrips: number; statements: number };
 type GetRoomReadEvidence = {
@@ -9434,6 +9435,7 @@ async function getRoomCore(request: Request, readContext?: GetRoomRequestContext
       expectedRoomId = membership?.room_id;
     }
     if (membership?.handoff_pending_json) {
+      if (readContext) readContext.readEvidenceHeaderEligible = false;
       let recoveryAdvanced = false;
       try {
         recoveryAdvanced = await advanceDefeatHandoffCheckpoint(membership.room_id, membership.handoff_pending_json);
@@ -15384,15 +15386,36 @@ async function authenticatedBotRoomIdentity(
 
 export async function GET(request: Request) {
   try {
+    const url = new URL(request.url);
     const localTestCapabilities = (env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES === "1";
+    const excludedReadEvidenceView = url.searchParams.get("audit") === "1"
+      || url.searchParams.get("botRuntimeObserver") === "1"
+      || url.searchParams.has("uxTraceId");
     const readEvidence = localTestCapabilities && request.headers.get("x-wtk-test-room-read-evidence") === "1"
+      && !excludedReadEvidenceView
       ? createGetRoomReadEvidence() : null;
-    const readContext: GetRoomRequestContext = { credentialHash: null, evidence: null, readEvidence };
+    const readContext: GetRoomRequestContext = {
+      credentialHash: null,
+      evidence: null,
+      readEvidence,
+      readEvidenceHeaderEligible: Boolean(readEvidence),
+    };
     const identity = await authenticatedBotRoomIdentity(request, undefined, readContext);
     const namespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
     const recovery = namespace ? createBotProgressRecovery(namespace) : null;
     const response = await withBotMutationGuard(identity, recovery, () => getRoomCore(request, readContext));
-    return withLocalGetRoomReadEvidence(response, readEvidence);
+    const code = (url.searchParams.get("code") ?? "").trim().toUpperCase();
+    const requestedViewerId = url.searchParams.get("testViewerId");
+    const authorizationEvidence = readContext.evidence;
+    const supportsReadEvidenceHeader = response.status === 200
+      && Boolean(readEvidence)
+      && readContext.readEvidenceHeaderEligible === true
+      && Boolean(readContext.credentialHash)
+      && authorizationEvidence?.code === code
+      && Boolean(authorizationEvidence.roomId)
+      && authorizationEvidence.memberIds.length > 0
+      && (!requestedViewerId || authorizationEvidence.memberIds.includes(requestedViewerId));
+    return withLocalGetRoomReadEvidence(response, supportsReadEvidenceHeader ? readEvidence : null);
   } catch (error) {
     if (error instanceof BotMutationPrepareError) return json({ error: "Bot progression could not be durably prepared. Retry the request." }, 503);
     throw error;

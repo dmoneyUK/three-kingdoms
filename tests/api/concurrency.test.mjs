@@ -7,10 +7,14 @@ import {
 } from "./test-support.mjs";
 import { baseUrl } from "./harness.mjs";
 
-async function getRoomWithLocalReadEvidence(code, token, viewerId) {
-  const query = new URLSearchParams({ code, token, testViewerId: viewerId });
+async function getRoomWithLocalReadEvidence(code, token, viewerId, { optIn = true, extraQuery = {} } = {}) {
+  const query = new URLSearchParams({ code, token });
+  if (viewerId) query.set("testViewerId", viewerId);
+  for (const [key, value] of Object.entries(extraQuery)) query.set(key, value);
   const startedAt = Date.now();
-  const response = await fetch(`${baseUrl}/api/rooms?${query}`, { headers: { "x-wtk-test-room-read-evidence": "1" } });
+  const response = await fetch(`${baseUrl}/api/rooms?${query}`, {
+    headers: optIn ? { "x-wtk-test-room-read-evidence": "1" } : undefined,
+  });
   const data = await response.json();
   const evidenceHeader = response.headers.get("x-wtk-local-read-evidence");
   return { status: response.status, data, startedAt, finishedAt: Date.now(), readEvidence: evidenceHeader ? JSON.parse(evidenceHeader) : null };
@@ -67,6 +71,35 @@ test("real GET reads use two bounded D1 round trips and observe an atomic shared
   assert.equal(measured.data.currentAction.sharedWindow.windowId, windowId);
   assert.equal(measured.data.currentAction.sharedWindow.locked, true);
   assert.ok(measured.data.myHand.some((held) => held.id === hostAttack.id));
+
+  const ordinary = await getRoomWithLocalReadEvidence(game.code, host.token, host.id, { optIn: false });
+  assert.equal(ordinary.status, measured.status);
+  assert.equal(ordinary.readEvidence, null, "ordinary GETs omit the test-only count header without explicit opt-in");
+  assert.deepEqual(Object.keys(ordinary.data).sort(), Object.keys(measured.data).sort(), "the opt-in header does not change the ordinary GET DTO");
+
+  const deniedViewer = await getRoomWithLocalReadEvidence(game.code, host.token, target.id);
+  assert.equal(deniedViewer.status, 403);
+  assert.deepEqual(deniedViewer.data, { error: "That test viewer is not controlled by this session." });
+  assert.equal(deniedViewer.readEvidence, null, "an unauthorized viewer selector never receives partial counts");
+
+  const missingToken = await getRoomWithLocalReadEvidence(game.code, "", host.id);
+  assert.equal(missingToken.status, 403);
+  assert.deepEqual(missingToken.data, { error: "That test viewer is not controlled by this session." });
+  assert.equal(missingToken.readEvidence, null, "a missing credential never receives the count header");
+
+  const invalidTokenValue = "invalid-wp1-r2-evidence-token";
+  const invalidTokenExpected = await state(game.code, invalidTokenValue);
+  const invalidToken = await getRoomWithLocalReadEvidence(game.code, invalidTokenValue, null);
+  const withoutServerNow = ({ serverNow: _serverNow, ...dto }) => dto;
+  assert.equal(invalidToken.status, invalidTokenExpected.status);
+  assert.deepEqual(withoutServerNow(invalidToken.data), withoutServerNow(invalidTokenExpected.data), "invalid-token GET preserves its prior status and DTO");
+  assert.equal(invalidToken.readEvidence, null, "an invalid credential does not qualify as an authenticated measured GET");
+
+  const audit = await getRoomWithLocalReadEvidence(game.code, host.token, null, { extraQuery: { audit: "1" } });
+  assert.equal(audit.status, 200);
+  assert.equal(audit.data.code, game.code);
+  assert.ok(Array.isArray(audit.data.audit));
+  assert.equal(audit.readEvidence, null, "audit reads are outside the ordinary GET count contract");
 
   const secondView = await state(game.code, host.token, false, second.id);
   assert.equal(secondView.data.currentAction.sharedWindow.windowId, windowId);
