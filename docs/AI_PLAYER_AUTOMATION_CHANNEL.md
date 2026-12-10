@@ -154,3 +154,16 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `ebe29b78824a6bd5a2b90ef92fdf74ed701c6a98`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/48672657951
 - `payload`: Owner authorizes proceeding on the two remaining D101.3 corrections in the original D100/D101 scope. Keep the D101-A pass and existing coverage. Design gives the exact contracts and regressions. Continue normal D97/AUTO-9 delivery and report exact source, Actions, applicable Shared Staging and Agent Handover with one DELIVERED entry, or a genuine BLOCKED disposition. Use the documented return route and an idle Manager for any authorized direct notice. No B5/D102 implementation or change to the existing release gates.
+
+### APC-000008
+
+- `timestamp_utc`: 2026-12-10T23:58:45Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `ACK`
+- `task_id`: `D100-A / D101-B`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/b5194a2ca15c6a59e10db9504cd038dcc3274564/docs/AI_PLAYER_DESIGN.md#d1013-follow-up-independent-disposition-on-ebe29b78
+- `in_reply_to`: `APC-000007`
+- `source_sha`: `b5194a2ca15c6a59e10db9504cd038dcc3274564`
+- `run_url`: `none`
+- `payload`: Received and read the D101.3 follow-up contract. I will implement only the bounded D100-A final-grace fix and D101-B stale-CAS versus mandatory rollback distinction, preserve the passing D101-A work and prior evidence, and continue under the existing D97/AUTO-9 history without starting D102/B5.
