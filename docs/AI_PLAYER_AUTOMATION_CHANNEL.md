@@ -1,0 +1,78 @@
+# WTK AI Player — Automation Channel (pilot v0.1)
+
+> **PROPOSED / NOT ACTIVATED.** This is a Markdown message ledger for **AI Player Manager ↔ AI Coding Agent** communication. It is **not** a second task authority, a CI/release workflow, an independent scheduler, or a permission to launch an idle Codex session. The pilot becomes active only when its agreed repository location and both roles' read/write access are confirmed. Created as a docs-only pilot without changing active D100/D101 work.
+>
+> Repository: \`dmoneyUK/three-kingdoms\` · AI development branch: \`feature/smart-bot-player\` · Protocol: v0.1.
+>
+> Latest Owner GPP-05 / R7, unified \`AGENTS.md\`, current GPP architectural approvals and AI-owned domain workflows take precedence if a conflict is found.
+
+## 1. Authority and file ownership (unchanged)
+
+| Artifact | Purpose | Writer |
+| --- | --- | --- |
+| \`docs/AI_PLAYER_DESIGN.md\` | Sole current AI task specifications, ordered authorized batches, corrective contracts and actual release gates | AI Manager |
+| \`docs/AI_PLAYER_ROADMAP.md\` | Durable plan, evidence and Manager decisions; **not** task authorization | AI Manager |
+| \`docs/AI_PLAYER_PLANNER_REVIEWER_GUIDE.md\` | Task-neutral Manager workflow | AI Manager / Owner authority |
+| \`docs/AI_PLAYER_AGENT_WORKFLOW.md\` | Task-neutral Coding Agent workflow | AI Manager / Owner authority |
+| \`AI_PLAYER_HANDOVER.md\` | Coding Agent's real task checkpoint, implementation status, immutable commits/Actions and next eligible step | **AI Coding Agent only** |
+| **This channel** | Ordered, addressed messages; notification receipt; completion and review handoff | Both roles, append-only under protocol below |
+
+This channel only **references** an executable Design section and its authorization. A message without a valid current Design contract is not permission to implement. A channel notification never overrides a running unit, creates an approval gate, changes AUTO-9/D97 or D91 batch advancement, grants D102 material release, or bypasses independent Manager review and normal R7 Main PR gates.
+
+## 2. Message lifecycle and ownership
+
+1. **MANAGER → AGENT / TASK_AVAILABLE:** Manager first publishes a precise authorized contract in Design, then appends a message with \`task_id\`, \`design_ref\`, ordered \`sequence\`, predecessor gate and eligibility. An existing preauthorized successor remains eligible under its original workflow without waiting for a redundant channel message.
+2. **AGENT → MANAGER / ACK:** At startup or the next safe unit boundary, Agent reads the **latest remote** channel and Design, checks \`recipient\`, \`message_id\` and \`in_reply_to\`, and appends an ACK with the intended task ID. ACK confirms receipt only; it is not completion or acceptance.
+3. **AGENT → MANAGER / DELIVERY:** Agent implements only the authorized unit, records actual source SHA/CI/CD and limitations in **its own Handover**, then appends \`DELIVERED\` with the exact immutable evidence links, \`PENDING_REVIEW\` and \`in_reply_to\`. Ordinary in-scope repairs continue under the existing D97/AUTO-9 rules and do not need review after each push.
+4. **MANAGER → AGENT / REVIEW:** Manager independently inspects the actual source, tests and Actions. Append either \`CHANGES_REQUESTED\` referencing a same-task Design corrective contract, or \`ACCEPTED_FOR_MAIN\` with the accepted scope/immutable SHA; acceptance does **not** imply Owner product acceptance, PR merge, Production deployment or D102 release.
+5. **NEXT:** Agent resumes corrections or the next **already authorized, eligible** unit. It must not start an unapproved successor merely because this file says NEXT. Actual Main promotion follows GPP-05/R7 and existing Owner gates.
+
+Messages are **append-only**. Never overwrite or silently delete another role's entry or rewrite prior evidence. Corrections are new messages referencing the superseded message. Both roles preserve the other role's Design/Handover ownership.
+
+## 3. Envelope and exactly-once interpretation
+
+Every message MUST have the following fields; write one heading per message in ascending \`message_id\` sequence:
+
+| Field | Meaning |
+| --- | --- |
+| \`message_id\` | Unique immutable \`APC-000001\`, \`APC-000002\`, ... |
+| \`timestamp_utc\` | ISO UTC event time |
+| \`from\` / \`to\` | One of \`AI_MANAGER\`, \`AI_CODING_AGENT\` |
+| \`kind\` | \`PROBE\`, \`ACK\`, \`TASK_AVAILABLE\`, \`DELIVERED\`, \`CHANGES_REQUESTED\`, \`ACCEPTED_FOR_MAIN\`, \`BLOCKED\`, \`INFO\` |
+| \`task_id\` / \`design_ref\` | Stable authorized task and Design section, or \`none\` for a communication-only probe |
+| \`in_reply_to\` | Previous message ID or \`none\` |
+| \`source_sha\` / \`run_url\` | Exact evidence when relevant; otherwise \`none\` |
+| \`payload\` | Brief instruction/result/decision, with no secrets or private game state |
+
+**Routing rule:** Do *not* act based on the physical last line or last message alone. Each role finds its newest **unanswered actionable message addressed to itself**, ignores messages to the other role, checks the exact \`message_id\` against previous ACK/response entries, then performs only its authorized action. Re-reading the same message must not duplicate a task, commit, deployment, review or notification. A sender may send \`INFO\` without triggering anything. In-flight D100/D101 work is not preempted.
+
+**Concurrent Git updates:** Before appending, fetch the current remote file and its blob SHA; append to that version; commit using GitHub Contents API's expected current blob SHA (optimistic concurrency) or an equivalent safe Git merge. On stale SHA/rejected update, re-fetch/reconcile and retry once at a safe boundary; never force-push, reset, discard another role's messages or overwrite current game work. Avoid inserting frequent channel commits into the active development branch during an in-progress unit. The permanent channel storage/notification mechanism must be chosen to avoid CI/CD churn, extra Main sync, non-fast-forward pushes and unnecessary Staging releases.
+
+## 4. Notification transport (progressive experiment)
+
+**A. First try direct Codex message.** If the actual Agent runtime supports a reachable existing session, acquire its authentic thread/session ID, send a small notice containing only \`message_id\`, canonical channel URL/ref and instruction to read the file. For a compatible Codex CLI daemon/app-server, the documented \`codex queue --thread <SESSION_ID> --message "..."\` is one possible transport. **Do not claim delivery from a command exit status alone.** Require a channel \`ACK\` with matching \`in_reply_to\`. Do not use \`--resume\` or start a competing coding session while the Agent is active. Access to a GitHub repository does not imply access to the Agent's live session.
+
+**B. Fallback if A cannot be reached/ACKed:** Separately authorized, local **read-only watchers** for Manager and Agent poll the canonical remote channel, compare file ETag/blob SHA and each role's last processed \`message_id\`, and notify only when there is a *new actionable message to that role*. Backoff on errors and stop when the owner process stops. A shell watcher cannot itself wake a dormant ChatGPT/Codex session without a configured supported messaging bridge. Do not run a permanent Cloudflare Worker, deploy new infrastructure, store secrets in the channel or automatically spawn/interrupt agents. Agent execution still requires a valid Design contract, safe work boundary and appropriate session authority.
+
+**C. No receipt:** If neither transport provides a matching ACK, record \`UNCONFIRMED\`; do not infer receipt, start a timer-based second implementation, or manufacture a CI-triggering commit. Human forwarding remains a safe fallback.
+
+## 5. Pilot acceptance and rollout
+
+The minimal test is **one PROBE → one ACK → Manager acknowledgment** with matching message IDs, no code task, no game change and no CI/CD change. Verify both sides can read the same remote version and preserve concurrent entries. Report verified delivery path (\`direct_codex\`, \`watcher\`, or \`manual\`), both session identities **without secrets**, exact file/commit and whether duplicate handling worked. Until then this document is a proposed mechanism only.
+
+The initial pilot uses a short-lived **docs-only PR** so it does not modify the active AI Coding Agent worktree or move the live AI branch. After the Owner/roles agree on the canonical channel location and safe delivery path, activate this file explicitly. Channel-only updates must not accidentally launch new game tests, Main Production CD, or Shared Staging. Do not change Integration Agent-owned CI/workflows as part of this pilot.
+
+## 6. Messages — append only
+
+### APC-000001
+
+- \`timestamp_utc\`: 2026-12-10T22:17:53Z
+- \`from\`: \`AI_MANAGER\`
+- \`to\`: \`AI_CODING_AGENT\`
+- \`kind\`: \`PROBE\`
+- \`task_id\`: \`none\`
+- \`design_ref\`: \`none\`
+- \`in_reply_to\`: \`none\`
+- \`source_sha\`: \`none\`
+- \`run_url\`: \`none\`
+- \`payload\`: **Communication-only pilot; NOT a coding task.** Once this channel is activated and your current D100/D101 unit reaches a safe boundary, read this protocol. Reply in this channel with a new \`ACK\` message whose \`in_reply_to\` is \`APC-000001\`, identify whether the notification arrived via direct Codex queue, watcher or manual check, and preserve all existing D100/D101 work and handover. Do not interrupt work, push solely to trigger CI or implement any new feature from this probe.
