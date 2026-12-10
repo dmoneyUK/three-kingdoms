@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { baseUrl, request, requestAndSettle, state, sql, query, quote, discardIds } from "./harness.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { loadRoomReadSnapshot, resolveRoomStateViewer, viewerActiveWindowSubmission } from "../../app/api/rooms/read-snapshot.ts";
+import { baseUrl, databasePath, request, requestAndSettle, requestForViewer, state, sql, query, quote, discardIds } from "./harness.mjs";
 const card = (kind, id, suit = "♠") => ({ kind, id, suit, rank: "7" });
 async function seed(players, turnSeat = 3) {
   const response = await fetch(`${baseUrl}/__test/seed-playing-game`, { method: "POST", headers: { "Content-Type": "application/json" },
@@ -20,6 +22,47 @@ function staleSharedContext(view) {
   return { actionRevision: "old-shared-window-revision", meId: view.meId, phase: view.phase,
     pendingKind: view.currentAction.kind, actorId: view.actionPlayerId, windowId: view.currentAction.sharedWindow.windowId };
 }
+function localD1ReadAdapter() {
+  const database = new DatabaseSync(databasePath());
+  return {
+    prepare(statementSql) {
+      let bindings = [];
+      return {
+        bind(...nextBindings) { bindings = nextBindings; return this; },
+        all() { return { results: database.prepare(statementSql).all(...bindings) }; },
+      };
+    },
+    async batch(statements) {
+      database.exec("BEGIN");
+      try {
+        const results = statements.map((statement) => statement.all());
+        database.exec("COMMIT");
+        return results;
+      } catch (error) {
+        database.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    close() { database.close(); },
+  };
+}
+async function readLocalSnapshot(game, token, staleRequestedViewerId = "stale-requested-viewer") {
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(game.code)}`);
+  const credentialHash = query(`SELECT token_hash FROM players WHERE id=${quote(game.players[0].id)}`);
+  const database = localD1ReadAdapter();
+  try {
+    // Deliberately retain the legacy extra field in this JS call: the reader
+    // must scope by the hashed credential, then let projection choose `me`.
+    return await loadRoomReadSnapshot(database, {
+      code: game.code,
+      expectedRoomId: roomId,
+      credentialHash,
+      requestedViewerId: staleRequestedViewerId,
+    });
+  } finally {
+    database.close();
+  }
+}
 async function submit(game, viewer, choice = null) {
   const windowId = stored(game).windowId;
   return request(choice ? "respond" : "decline_response", { code: game.code, token: viewer.token,
@@ -29,6 +72,148 @@ async function openAttack(game, source, target) {
   const result = await requestAndSettle("play_card", { code: game.code, token: source.token, cardId: "attack", targetId: target.id, preserveResponse: true });
   assert.equal(result.status, 200, JSON.stringify(result.data));
 }
+
+test("room GET snapshot scopes current submissions by credential, not a requested viewer hint", async () => {
+  let batchCalls = 0;
+  let batchedStatements = [];
+  const database = {
+    prepare(statementSql) {
+      return {
+        sql: statementSql,
+        bindings: [],
+        bind(...bindings) { this.bindings = bindings; return this; },
+      };
+    },
+    async batch(statements) {
+      batchCalls += 1;
+      batchedStatements = statements;
+      return [
+        { results: [{ id: "room-id", code: "ABCDE" }] },
+        { results: [{ id: "host-id", seat: 0 }, { id: "controlled-seat-id", seat: 1 }] },
+        { results: [
+          { kind: "shared_response_window", player_id: "host-id", submission_json: '{"kind":"intent"}' },
+          { kind: "shared_response_window", player_id: "controlled-seat-id", submission_json: '{"kind":"pass"}' },
+        ] },
+      ];
+    },
+  };
+  const snapshot = await loadRoomReadSnapshot(database, {
+    code: "ABCDE", expectedRoomId: "room-id", credentialHash: "hashed-session-credential", requestedViewerId: "stale-viewer-id",
+  });
+  assert.equal(batchCalls, 1);
+  assert.equal(batchedStatements.length, 3, "room, players and current-window submissions use three statements in one round trip");
+  assert.match(batchedStatements[2].sql, /json_valid\(rooms\.pending_json\)/);
+  assert.deepEqual(batchedStatements[2].bindings, [
+    "ABCDE", "room-id", "room-id", "hashed-session-credential",
+    "ABCDE", "room-id", "room-id", "hashed-session-credential",
+  ]);
+  assert.doesNotMatch(batchedStatements[2].sql, /controller\.id\s*=\s*\?/);
+  assert.equal(JSON.stringify(batchedStatements).includes("raw-session-token"), false);
+  assert.equal(snapshot.room.id, "room-id");
+  assert.equal(snapshot.players[0].id, "host-id");
+  assert.deepEqual(snapshot.activeWindowSubmissions.map((row) => row.player_id), ["host-id", "controlled-seat-id"]);
+});
+
+test("stale requested-viewer fallback retains the controller's real shared-window submission", { timeout: 60_000 }, async () => {
+  const hostAttack = card("Attack", "r1-shared-host");
+  const secondAttack = card("Attack", "r1-shared-second");
+  const game = await seed([
+    player("HOST HELPER", "guan-yu", "Loyalist", [hostAttack]),
+    player("SECOND HELPER", "zhao-yun", "Rebel", [secondAttack]),
+    player("LIU BEI", "liu-bei", "Lord", []),
+    player("TARGET", "simayi", "Rebel", []),
+    player("SOURCE", "sun-quan", "Renegade", []),
+  ], 2);
+  const [host, second, liu, target] = game.players;
+  assert.equal(query(`SELECT host_player_id FROM rooms WHERE code=${quote(game.code)}`), host.id);
+  const credentialHash = query(`SELECT token_hash FROM players WHERE id=${quote(host.id)}`);
+  sql(`UPDATE players SET token_hash=${quote(credentialHash)} WHERE id=${quote(second.id)}`);
+
+  const opened = await requestAndSettle("trigger", {
+    code: game.code, token: liu.token, providerId: "liu_bei_jijiang", targetId: target.id, preserveResponse: true,
+  });
+  assert.equal(opened.status, 200, JSON.stringify(opened.data));
+  assert.equal(stored(game).kind, "shared_response_window");
+  const submitted = await requestForViewer("respond", {
+    code: game.code, token: host.token, providerId: "card", cardIds: [hostAttack.id],
+  }, host.id);
+  assert.equal(submitted.status, 200, JSON.stringify(submitted.data));
+
+  const snapshot = await readLocalSnapshot(game, host.token);
+  assert.deepEqual(snapshot.activeWindowSubmissions.map((row) => row.player_id), [host.id]);
+  const fallback = resolveRoomStateViewer({
+    allPlayers: snapshot.players,
+    projectionPlayers: snapshot.players,
+    credentialHash,
+    hostPlayerId: snapshot.room.host_player_id,
+    controllerOnly: false,
+    requestedViewerId: "stale-requested-viewer",
+    projectedActionPlayerId: null,
+  });
+  assert.equal(fallback.isTestController, true);
+  assert.equal(fallback.me?.id, host.id, "the legacy stale-viewer fallback is the actual controller host");
+  assert.equal(viewerActiveWindowSubmission(snapshot, "shared_response_window", fallback.me?.id)?.player_id, host.id);
+  assert.equal(viewerActiveWindowSubmission(snapshot, "shared_response_window", second.id), null);
+
+  const hostView = (await state(game.code, host.token, false, host.id)).data;
+  const secondView = (await state(game.code, host.token, false, second.id)).data;
+  assert.equal(hostView.currentAction.sharedWindow.locked, true);
+  assert.equal(secondView.currentAction.sharedWindow.locked, false);
+  assert.ok(hostView.myHand.some((held) => held.id === hostAttack.id));
+  assert.equal(JSON.stringify(secondView).includes(hostAttack.id), false, "the other controlled seat's uncommitted card stays private");
+});
+
+test("stale requested-viewer fallback selects only its own real Negation row", { timeout: 60_000 }, async () => {
+  const hostNegation = card("Negation", "r1-negation-host", "♣");
+  const secondNegation = card("Negation", "r1-negation-second", "♠");
+  const drawTwo = card("DrawTwo", "r1-negation-root");
+  const game = await seed([
+    player("HOST", "guan-yu", "Loyalist", [hostNegation]),
+    player("SECOND", "zhao-yun", "Rebel", [secondNegation]),
+    player("LORD", "cao-cao", "Lord", []),
+    player("OTHER", "simayi", "Rebel", []),
+    player("SOURCE", "sun-quan", "Renegade", [drawTwo]),
+  ], 4);
+  const [host, second, , , source] = game.players;
+  assert.equal(query(`SELECT host_player_id FROM rooms WHERE code=${quote(game.code)}`), host.id);
+  const credentialHash = query(`SELECT token_hash FROM players WHERE id=${quote(host.id)}`);
+  sql(`UPDATE players SET token_hash=${quote(credentialHash)} WHERE id=${quote(second.id)}`);
+
+  const opened = await request("play_card", { code: game.code, token: source.token, cardId: drawTwo.id, preserveResponse: true });
+  assert.equal(opened.status, 200, JSON.stringify(opened.data));
+  assert.equal(stored(game).kind, "negation_window");
+  const hostIntent = await requestForViewer("respond", {
+    code: game.code, token: host.token, providerId: "negation_card", cardIds: [hostNegation.id],
+  }, host.id);
+  assert.equal(hostIntent.status, 200, JSON.stringify(hostIntent.data));
+  const secondPass = await requestForViewer("decline_response", { code: game.code, token: host.token }, second.id);
+  assert.equal(secondPass.status, 200, JSON.stringify(secondPass.data));
+
+  const snapshot = await readLocalSnapshot(game, host.token);
+  const controlledRows = snapshot.activeWindowSubmissions.map((row) => row.player_id).sort();
+  assert.deepEqual(controlledRows, [host.id, second.id].sort());
+  const fallback = resolveRoomStateViewer({
+    allPlayers: snapshot.players,
+    projectionPlayers: snapshot.players,
+    credentialHash,
+    hostPlayerId: snapshot.room.host_player_id,
+    controllerOnly: false,
+    requestedViewerId: "stale-requested-viewer",
+    projectedActionPlayerId: null,
+  });
+  assert.equal(fallback.me?.id, host.id);
+  assert.equal(viewerActiveWindowSubmission(snapshot, "negation_window", fallback.me?.id)?.player_id, host.id);
+  assert.equal(viewerActiveWindowSubmission(snapshot, "negation_window", second.id)?.player_id, second.id);
+
+  const hostView = (await state(game.code, host.token, false, host.id)).data;
+  const secondView = (await state(game.code, host.token, false, second.id)).data;
+  assert.equal(hostView.pendingNegation.submitted, true);
+  assert.equal(secondView.pendingNegation.submitted, true);
+  assert.ok(hostView.myHand.some((held) => held.id === hostNegation.id));
+  assert.ok(secondView.myHand.some((held) => held.id === secondNegation.id));
+  assert.equal(JSON.stringify(hostView).includes(secondNegation.id), false);
+  assert.equal(JSON.stringify(secondView).includes(hostNegation.id), false);
+});
 
 test("shared Entourage waits for all helpers and chooses forward tie, with zero cost for the losing intent", async () => {
   const a = card("Dodge", "near-dodge"), b = card("Dodge", "other-dodge");
@@ -226,6 +411,31 @@ test("all Pass returns Cao Cao without damage and disables repeated Entourage in
   assert.equal(own.players.find((p) => p.id === cao.id).hp, 4);
   assert.equal(own.currentAction.options.some((option) => option.providerId === "cao_cao_hujia"), false);
   assert.ok(own.currentAction.options.some((option) => option.selection?.eligibleCardIds.includes("own")));
+});
+
+test("GET reads only the active response window and safely ignores malformed pending JSON", async () => {
+  const game = await seed([player("CAO", "cao-cao", "Lord", []), player("ONE", "simayi", "Loyalist", [card("Dodge", "stale-one")]),
+    player("TWO", "zhen-ji", "Rebel", [card("Dodge", "stale-two")]), player("SOURCE", "sun-quan", "Renegade", [card("Attack", "attack")])]);
+  const [cao, one, two, source] = game.players;
+  await openAttack(game, source, cao);
+  await requestAndSettle("respond", { code: game.code, token: cao.token, providerId: "cao_cao_hujia", preserveResponse: true });
+  const originalWindow = stored(game);
+  assert.equal((await submit(game, one, { cardIds: ["stale-one"] })).status, 200);
+  assert.equal((await state(game.code, one.token)).data.currentAction.sharedWindow.locked, true);
+
+  const nextWindow = { ...originalWindow, windowId: `next-${originalWindow.windowId}` };
+  sql(`UPDATE rooms SET pending_json=${quote(JSON.stringify(nextWindow))} WHERE code=${quote(game.code)}`);
+  const nextViewer = (await state(game.code, one.token)).data;
+  assert.equal(nextViewer.currentAction.sharedWindow.windowId, nextWindow.windowId);
+  assert.equal(nextViewer.currentAction.sharedWindow.locked, false, "a historical row cannot lock a new window");
+  assert.ok(nextViewer.myHand.some((held) => held.id === "stale-one"), "reading a stale intent does not consume its card");
+  assert.equal((await state(game.code, two.token)).data.currentAction.sharedWindow.locked, false, "another viewer cannot see the stale private row");
+
+  sql(`UPDATE rooms SET pending_json='not-json' WHERE code=${quote(game.code)}`);
+  const malformed = await state(game.code, source.token);
+  assert.equal(malformed.status, 200);
+  assert.equal(malformed.data.pending, null);
+  assert.equal(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`), "not-json", "GET remains read-only for malformed legacy state");
 });
 
 test("a selected Peach completes Prudence and hand-loss triggers before any fresh dying round", async () => {

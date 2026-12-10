@@ -94,6 +94,38 @@ test("room public presentation is viewer-identical while private card events sta
   assert.equal(views[0].data.timeline.some((event) => event.card?.id === secondSecret.id), false, "other viewers do not receive the second private card event");
 });
 
+test("GET rejects an unauthorized test viewer before advancing or projecting a private checkpoint", async () => {
+  const game = await createHumanGame();
+  const [requestingMember] = game.members;
+  const deniedViewer = game.room.players[1];
+  const roomBefore = JSON.parse(query(`SELECT json_object('status',status,'phase',phase,'turn_seat',turn_seat,'turn_epoch',turn_epoch,'pending_json',pending_json) FROM rooms WHERE code=${quote(game.code)}`));
+  const playerBefore = JSON.parse(query(`SELECT json_object('hp',hp,'alive',alive) FROM players WHERE id=${quote(deniedViewer.id)}`));
+  const checkpoint = {
+    kind: "defeat_handoff", version: 1, id: crypto.randomUUID(), targetId: deniedViewer.id,
+    resumePlayerId: deniedViewer.id, expectedTurnSeat: deniedViewer.seat, expectedTurnEpoch: roomBefore.turn_epoch,
+    expectedPhase: "resolving", expectedPendingJson: "test-checkpoint-source", nextTurnSeat: game.room.players[2].seat,
+  };
+  sql(`UPDATE players SET hp=0,alive=0 WHERE id=${quote(deniedViewer.id)}`);
+  sql(`UPDATE rooms SET status='playing',phase='resolving',turn_seat=${deniedViewer.seat},pending_json=${quote(JSON.stringify(checkpoint))} WHERE code=${quote(game.code)}`);
+  const checkpointState = query(`SELECT json_object('status',status,'phase',phase,'turn_seat',turn_seat,'turn_epoch',turn_epoch,'pending_json',pending_json) FROM rooms WHERE code=${quote(game.code)}`);
+  const deadPlayerState = query(`SELECT json_object('hp',hp,'alive',alive) FROM players WHERE id=${quote(deniedViewer.id)}`);
+  try {
+    const denied = await state(game.code, requestingMember.token, false, deniedViewer.id);
+    assert.equal(denied.status, 403);
+    assert.deepEqual(denied.data, { error: "That test viewer is not controlled by this session." });
+    assert.equal(query(`SELECT json_object('status',status,'phase',phase,'turn_seat',turn_seat,'turn_epoch',turn_epoch,'pending_json',pending_json) FROM rooms WHERE code=${quote(game.code)}`), checkpointState,
+      "an unauthorized viewer cannot trigger a recovery write");
+    assert.equal(query(`SELECT json_object('hp',hp,'alive',alive) FROM players WHERE id=${quote(deniedViewer.id)}`), deadPlayerState);
+
+    assert.equal((await state(game.code, "", false, deniedViewer.id)).status, 403, "a missing credential cannot select a private viewer");
+    assert.equal((await state("ZZZZZ", "", false, deniedViewer.id)).status, 404, "missing-room status remains distinct");
+  } finally {
+    const pending = roomBefore.pending_json === null ? "NULL" : quote(roomBefore.pending_json);
+    sql(`UPDATE rooms SET status=${quote(roomBefore.status)},phase=${quote(roomBefore.phase)},turn_seat=${roomBefore.turn_seat ?? "NULL"},turn_epoch=${roomBefore.turn_epoch},pending_json=${pending} WHERE code=${quote(game.code)}`);
+    sql(`UPDATE players SET hp=${playerBefore.hp},alive=${playerBefore.alive} WHERE id=${quote(deniedViewer.id)}`);
+  }
+});
+
 test("shared Negation windows keep submissions private and expose only each viewer's legal response", { timeout: 60_000 }, async () => {
   const nobody = await createHumanGame(); const [nobodySourceMember] = nobody.members; const [nobodySource, ...nobodyOthers] = nobody.room.players; const drawTwo = card("DrawTwo", "privacy-negation");
   setHand(nobodySource.id, [drawTwo], 4, 4); for (const player of nobodyOthers) setHand(player.id, [], 4, 4); setTurn(nobody.code, nobodySource.seat);
