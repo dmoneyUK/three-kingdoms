@@ -4,6 +4,12 @@
 **常设规范：** [GAME_PRODUCT_PLANNER_GUIDE.md](GAME_PRODUCT_PLANNER_GUIDE.md) GPP-05 · [INTEGRATION_PLAN.md](../INTEGRATION_PLAN.md) R7。  
 本状态不是任务授权。旧 [GPP 状态](https://github.com/dmoneyUK/three-kingdoms/blob/43ae8f6ca088048259224d93a37c54373e6f6073/docs/GAME_PRODUCT_PLANNER_STATUS.md) 及 [2026-11-26 记录](https://github.com/dmoneyUK/three-kingdoms/blob/317f21a097d55c572f82f6350fecb6befd57754c/docs/GAME_PRODUCT_PLANNER_STATUS.md) 保留历史证据。
 
+## 2026-12-10 — Post-closeout ADR-007 v0.6 design increment
+
+- [Matrix v0.6 §10](GPP_WRITER_PROJECTION_MATRIX.md) published in 572adf6d: source-pinned operation groups, F01–07 disposition, typed principal/fence/result, control/permit/scratch DDL proposal, registration/commit/seal/coverage/ack, dual 32-slot bound, bootstrap/fleet fence/rollback, all-mode continuation classification, UX v1 clock/instance/denial and dependency-ordered future batches. Source Main 84b15ab7, AI 12ae6538 route e60a6bb3 (WP1 included), UX3 753d16ec. Actual development journal idx17 (18 entries), production idx15 (16); append separately, no historical rename.
+- NOT WRITER_COMPLETE / NOT MATERIAL_RELEASE: complete exact per-operation/recursive/bypass coverage, literal register/seal/ack/bootstrap/trigger SQL, real local D1/DO transaction/Alarm proof, tombstone/creation replay and fleet activation gate still needed. No repeat general AI or UX inventory, no new domain task/allowance or schema/migration execution. D100/D101 proceed; D102/B5/WP2–6 not released; persistent D1/performance/hosted game/cleanup HOLD.
+- INT-COMMON-01 [PR #11](https://github.com/dmoneyUK/three-kingdoms/pull/11) actual candidate ab288f88, [PR CI 48628961853](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48628961853) Lint/Fast, API, Browser success, Production skipped; PR still open at check. Existing Integration Agent execution and independent acceptance retained, no self-merge, no repeat old task. Need recheck current base/head, then normal authorized merge, exact Main push/CD and safe dev sync + actual Staging evidence. No workflow/source/cloud change in this GPP design increment.
+ 
 ## 2026-12-10 19:36 — Stage closeout and next work
 
 [Updated GPP session handover](GPP_SESSION_HANDOVER.md) is the current recovery and execution-order index. Prior 09:33 handover is historical.
