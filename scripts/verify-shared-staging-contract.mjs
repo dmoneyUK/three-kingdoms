@@ -53,7 +53,8 @@ function verifyWorkflowText(source) {
   assert.match(publish, /secrets\.CLOUDFLARE_API_TOKEN/);
   assert.match(publish, /secrets\.CLOUDFLARE_ACCOUNT_ID/);
   assert.doesNotMatch(publish, /secrets\.WTK_STAGING_CLOUDFLARE_/);
-  assert.doesNotMatch(publish, /WTK_STAGING_MIGRATION_AUTHORIZATION_SHA/);
+  assert.match(publish, /STAGING_MIGRATION_AUTHORIZATION_SHA: \$\{\{ vars\.WTK_STAGING_MIGRATION_AUTHORIZATION_SHA \}\}/);
+  assert.match(publish, /canonical-prefix\)[\s\S]*?if \[ "\$\{STAGING_MIGRATION_AUTHORIZATION_SHA:-\}" != "\$STAGING_SOURCE_SHA" \]; then[\s\S]*?pending-migration-not-authorized[\s\S]*?exit 1[\s\S]*?fi[\s\S]*?d1 migrations apply "\$STAGING_DATABASE"/);
   assert.doesNotMatch(publish, /active-room|active_room_count|verify-room-safety|SELECT[^\n]*FROM rooms/i,
     "Staging deployment must not query active room state");
   assert.match(publish, /git merge-base origin\/main/);
@@ -186,11 +187,11 @@ function verifyCaller(root) {
     "branch-specific UX3 callers must be removed");
   const caller = readText(root, path);
   assert.match(caller, /push:[\s\S]*?branches: \[feature\/smart-bot-player, ux3\]/);
-  assert.match(caller, /pull_request:\s*\n\s+branches: \[main\]/);
+  assert.doesNotMatch(caller, /^\s+pull_request:/m, "Main PRs use only the original required validation workflow");
   assert.match(caller, /^\s+secrets:\s+inherit\s*$/m, "caller must pass the existing repository deployment secrets to the reusable workflow");
   const uses = [...caller.matchAll(/^\s+uses:\s+(\S+)\s*$/gm)].map((match) => match[1]);
   assert.equal(uses.length, 1, "caller must contain one reusable-workflow call and no copied Actions");
-  assert.match(uses[0], /^dmoneyUK\/three-kingdoms\/\.github\/workflows\/staging-ci-reusable\.yml@feature\/smart-bot-player$/);
+  assert.match(uses[0], /^dmoneyUK\/three-kingdoms\/\.github\/workflows\/staging-ci-reusable\.yml@main$/);
   assert.doesNotMatch(caller, /^\s+(?:run|with):|CLOUDFLARE|WRANGLER|STAGING_URL|hosted|smoke|room|cleanup|migration/im);
   assert.doesNotMatch(caller, /^\s+(?:workflow_dispatch|workflow_run|pull_request_target):/m);
   return { path, branches: ["feature/smart-bot-player", "ux3"], workflowRef: uses[0].split("@").at(-1) };

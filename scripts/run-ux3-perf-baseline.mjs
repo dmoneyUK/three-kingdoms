@@ -27,7 +27,7 @@ const A_FILES = new Set([
   "tests/perf-baseline-metrics.test.mjs",
   "scripts/run-ux3-perf-baseline.mjs",
   "tests/run-fast-tests.mjs",
-  ".github/workflows/staging-ci.yml",
+  ".github/workflows/ux3-ci.yml",
   CHECKPOINT_PATH,
   "UX3_HANDOVER.md",
 ]);
