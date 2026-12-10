@@ -4,6 +4,16 @@
 **常设规范：** [GAME_PRODUCT_PLANNER_GUIDE.md](GAME_PRODUCT_PLANNER_GUIDE.md) GPP-04 · [INTEGRATION_PLAN.md](../INTEGRATION_PLAN.md) R6。  
 本状态不是任务授权。旧 [GPP 状态](https://github.com/dmoneyUK/three-kingdoms/blob/43ae8f6ca088048259224d93a37c54373e6f6073/docs/GAME_PRODUCT_PLANNER_STATUS.md) 及 [2026-11-26 记录](https://github.com/dmoneyUK/three-kingdoms/blob/317f21a097d55c572f82f6350fecb6befd57754c/docs/GAME_PRODUCT_PLANNER_STATUS.md) 保留历史证据。
 
+## 2026-12-10 — 最新跨域架构决定（优先于下方 12-06 历史快照）
+
+- [GPP-ADR-007](GPP_READ_WRITE_ARCHITECTURE.md)：已核查 UX3 D22.65 (91304004695a8b76512eff19522511f2227ab189)、AI D102.2 (899bf11486bd17ba91e61bd0603dbb097dd8e3e0)、Main 8ac424c5138b22b8a4d05e1c24d445c988044bcb 及相关 GET/POST、projection/revision、Gateway、continuation 实际源码。两设计互补，职责/方向批准，不代表实现验收。
+- UX3-READ-01 接收 GET-02/NET-01，WP1-A/B GPP 许可已给，Manager 可在现有额度下正式释放有界 read separation；不改 schema、wire、cache、canonical mutation、POST trusted path 或既有 server/client recovery。UX3 Manager Design 已记录 PR7 Owner/技术接受与 Production 发布；旧 UX3 Agent Handover 不等于最新 Manager 状态。
+- AI 保留 D102 scheduler/timer/continuation/commit recovery；D102/1/2 仍 PLAN_FOR_REVIEW，未释放全部或启动 Agent。D101-A/D100 原状态保持，D101-B issue #8 canonical checkpoint 仍独立协调。不要求历史事故复现或 baseline red run。AI 为后续经批准共享 atomic writer/revisions/schema/migration 唯一实施 owner；GPP 统一契约、UX 提供 projection dependencies/共同测试。WP1 优先合入 Main 后 AI 同步再处理重叠 route symbols；独立已授权安全修复不被阻塞。
+- Projection/Scheduling Revision 同一 canonical transaction，Action Revision 保留；Viewer ETag/time overlay/private scope 方向批准；纯 Human 的已提交 autonomous continuation 必须由服务器负责，非自动替玩家做决定。D102 当前 mixed-only 设计不足，具体纯真人准入、atomic batch/permit/seal、schema/migration/wire、旧 writer cutover 仍待精确契约。UX WP5 按模式及具体 continuation 的实际替代证据切换。
+- D1 persistent Read Model 不实施，等待 L1 bounded 工程证据和成本评估；CPU 1102 根因独立、性能/容量/完整对局 HOLD；统一 Staging CI 仅只读 health/version，无 hosted games/cleanup，Main CI 不变。此次仅 GPP Markdown 决策，不改领域 Handover、不派发未授权批次、不触发部署。下次刷新实际 HEAD、Manager release、CI 与共享设计证据。
+
+以下保留 2026-12-06 状态历史，不能作为最新任务执行或部署证据。
+
 ## 1. Owner 当前决定
 
 - 07:41 最新：AI D92 与 GPP/UX3 一致的永久循环：每个新任务前同步最新 main → 已授权自主有限批次实施 → exact CI/CD/Staging → Agent Handover → 下一已授权任务（不等逐项审批）；Manager 独立审核已交付单元并以 accepted scope PR 合入 main，原 CI 自动部署 Production。不等全部 Roadmap，不合并未验收 HEAD。普通 Manager 工程验收足够，GPP 只协调跨域/实际 release 问题；Owner 实机/产品 gate 独立。仅必要短期 PR-only ref，不增加长期 integration/release branch。覆盖旧直接 push Main 的首次集成规则。
