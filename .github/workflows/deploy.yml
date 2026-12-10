@@ -38,6 +38,10 @@ jobs:
       - name: Build for rendered HTML coverage
         run: npm run build
       - run: npm run test:fast
+      - name: Verify common Staging deployment and workflow contract offline
+        run: |
+          node --test tests/ai-staging-deployment.test.mjs
+          node scripts/verify-shared-staging-contract.mjs check-template
 
   api:
     name: API tests

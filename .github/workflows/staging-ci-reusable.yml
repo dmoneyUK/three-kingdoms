@@ -218,6 +218,11 @@ jobs:
               printf '%s\n' '{"status":"NOOP","reason":"canonical-ledger-current"}' > "$STAGING_EVIDENCE_DIR/migration.json"
               ;;
             canonical-prefix)
+              if [ "${STAGING_MIGRATION_AUTHORIZATION_SHA:-}" != "$STAGING_SOURCE_SHA" ]; then
+                printf '%s\n' '{"status":"BLOCKED","reason":"pending-migration-not-authorized"}' > "$STAGING_EVIDENCE_DIR/migration.json"
+                echo "Pending Staging migration requires explicit authority for this source; deployment blocked." >&2
+                exit 1
+              fi
               ./node_modules/.bin/wrangler d1 migrations apply "$STAGING_DATABASE" --remote --config "$STAGING_WRANGLER_CONFIG" | tee "$STAGING_EVIDENCE_DIR/migration-apply.log"
               migration_verified="$(node scripts/rebuild-ai-staging-d1.mjs --verify-canonical "$STAGING_WRANGLER_CONFIG")"
               printf '%s\n' "$migration_verified" | tee "$STAGING_EVIDENCE_DIR/migration-verified.json"
@@ -231,6 +236,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          STAGING_MIGRATION_AUTHORIZATION_SHA: ${{ vars.WTK_STAGING_MIGRATION_AUTHORIZATION_SHA }}
       - name: Deploy the verified candidate once
         run: timeout 300s ./node_modules/.bin/wrangler deploy --config "$STAGING_WRANGLER_CONFIG" --name "$STAGING_WORKER" --tag "$STAGING_DEPLOY_TAG" --message "WTK Shared Staging $STAGING_DEPLOY_TAG"
         env:
