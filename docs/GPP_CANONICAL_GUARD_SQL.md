@@ -1,5 +1,8 @@
 # ADR-007 v0.8 — Protected writer literal trigger contract
 
+> **2026-12-10 20:48 UTC — GPP role/evidence correction:** [Current session handover](GPP_SESSION_HANDOVER.md) controls. Concrete SQL, guard, parameter and per-operation sections introduced in v0.6–v0.8 are draft review inputs only, not approved implementation contracts or GPP task queue. Domain Managers own detailed operation/SQL/implementation design and tests. Earlier SQLite reference-model PASS claims are withdrawn (UNVERIFIED; no verifiable execution record). No WTK Worker D1/DO proof or material release; do not start D102/B5/WP2–6. Approved ADR-007 shared invariants and existing authorizations remain.
+
+
 **DESIGN / NOT MATERIAL_RELEASE / NOT WRITER_COMPLETE.** Normative continuation of sole [Matrix §12](GPP_WRITER_PROJECTION_MATRIX.md) and [v0.7 SQL appendix](GPP_CANONICAL_WRITE_SQL.md), supersedes conflicting scope/trigger/W07/delete clauses. Pinned Main game schema 43e3a348; production migration unique keys/trigger inventory verified from journal 0000–0015. AI post-sync head 598f1a4c at observation, not final inventory acceptance. No executable migration or game file changed.
 
 ## 1. Fixed design changes
@@ -12,7 +15,7 @@
 
 ## 2. Literal reference SQL
 
-Append after v0.6 control/permit/scratch DDL, rooms.write_protocol and v0.7 scheduler_initialized latch, not a second copy of old v0.7 views/index. Every CREATE statement separate migration statement (Drizzle statement breakpoints; do not split trigger body at internal semicolon). Formal migration generation remains AI Agent work only after release. This literal block is the same guard design tested in SQLite reference harness; actual D1 implementation proof required.
+Append after v0.6 control/permit/scratch DDL, rooms.write_protocol and v0.7 scheduler_initialized latch, not a second copy of old v0.7 views/index. Every CREATE statement separate migration statement (Drizzle statement breakpoints; do not split trigger body at internal semicolon). Formal migration generation remains AI Agent work only after release. This literal block is an unverified guard design candidate; actual implementation proof required.
 
 ```sql
 CREATE UNIQUE INDEX canonical_one_scope ON canonical_tx_step(room_uuid) WHERE step_id=0;
@@ -60,6 +63,6 @@ BEGIN SELECT RAISE(ABORT,'canonical_shared_response_window_submissions_delete_bl
 
 ## 3. Acceptance details and limits
 
-Local reference evidence 2026-12-10, Python SQLite 3.46.1, foreign_keys=ON, two independent runs recursive_triggers=0 and =1. Both printed PASS for 14 raw negative statements (protected room UPDATE/UPDATE OR IGNORE/DELETE, legacy UPDATE OR REPLACE room code, INSERT OR REPLACE room code, raw heartbeat, cross-room player PK UPDATE/INSERT OR REPLACE, player DELETE, cross-room submission INSERT both tables, Negation REPLACE/update, shared DELETE), bootstrap, late assertion rollback including nested activity/audit, successful changes()=1 with nested trigger, scoped heartbeat rejects HP change, committed receipt/seal/ack S/P unchanged, stale scope after retirement rejected, legitimate legacy update. This is a simplified schema and manual transactional harness, not the actual WTK migration chain, D1.batch, DO, Queue or full rule fixture. Earlier v0.7 reference-test statement lacked a separately captured execution receipt; this v0.8 run is the verified evidence, not retrospective certification of v0.7. Reference SQL local SHA256 a00c2da07125c3a9d55ec0b9a360ef407011f46ae93ace9507ec91a613a29473 (LF + final newline).
+Reference-model PASS and negative-test counts previously reported are withdrawn: UNVERIFIED, no verifiable execution record. No acceptance credit. Actual authorized local tests required.
 
 Remaining tests on real local Worker D1 before FND acceptance: apply both actual migration chains, exact PRAGMA table_info and unique indexes incl all player fields, verify every guard/legacy behavior incl protected in-scope duplicate and conditional INSERT 0/1, malformed/cross-room submission rows, explicit protected deletion order, old room code/identity mutation, unsupported/missing control, orphan scope detection, all mandatory failure rollback and actual bind shape/statement limits. Check EXPLAIN QUERY PLAN for guard lookup boundedness and D1 statement/bind/CPU costs; this SQL prioritizes correctness, not a performance measurement. If unbounded scan or platform limit is found, optimize equivalent indexed predicate before activation, never relax guard. Check control/permit invariants via sole private API and negative calls, generation and alarm crash matrix unchanged. Scope creation authorization/commit receipt/typed plan assertions remain necessary: triggers alone do not prove game effect correctness. Audit runtime dependencies and entire W01–21 registry still pending. Protected admission, D102 and WP2–6 remain not released.
