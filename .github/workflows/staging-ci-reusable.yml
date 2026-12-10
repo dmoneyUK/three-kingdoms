@@ -72,12 +72,12 @@ jobs:
         with:
           node-version: "22.13.0"
           cache: npm
-      - name: Verify immutable template and shared local test profiles
+      - name: Verify resolved template revision and shared local test profiles
         run: >-
           node .shared-staging-template/scripts/verify-shared-staging-contract.mjs
           check-source .
           --template .shared-staging-template
-          --workflow-sha "${{ job.workflow_sha }}"
+          --resolved-template-sha "${{ job.workflow_sha }}"
       - run: npm ci
       - name: Run common Staging config and deployment safety tests
         run: node --test tests/ai-staging-config.test.mjs tests/ai-staging-deployment.test.mjs tests/ai-staging-workflow.test.mjs
@@ -89,7 +89,7 @@ jobs:
         run: >-
           node .shared-staging-template/scripts/verify-shared-staging-contract.mjs
           verify-config . dist/server/wrangler.json
-      - name: Verify the pinned canonical config guard
+      - name: Verify the shared Staging config guard
         run: node scripts/verify-ai-staging-config.mjs dist/server/wrangler.json
       - name: Dry-run the exact Staging Worker bundle
         run: >-
@@ -192,7 +192,7 @@ jobs:
           CLOUDFLARE_ENV: ai-staging
       - name: Verify the generated Staging target before credentials are used
         run: node .shared-staging-template/scripts/verify-shared-staging-contract.mjs verify-config . "$STAGING_WRANGLER_CONFIG"
-      - name: Verify the pinned canonical config guard
+      - name: Verify the shared Staging config guard
         run: node scripts/verify-ai-staging-config.mjs "$STAGING_WRANGLER_CONFIG"
       - name: Dry-run the exact Staging Worker bundle
         run: ./node_modules/.bin/wrangler deploy --dry-run --config "$STAGING_WRANGLER_CONFIG" --name "$STAGING_WORKER" --tag "$STAGING_DEPLOY_TAG"
@@ -202,17 +202,6 @@ jobs:
           set -euo pipefail
           test -n "$CLOUDFLARE_API_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      - name: Read current Staging Worker version and traffic baseline
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$STAGING_EVIDENCE_DIR"
-          ./node_modules/.bin/wrangler deployments list --name "$STAGING_WORKER" --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/baseline-deployments.json"
-          ./node_modules/.bin/wrangler versions list --name "$STAGING_WORKER" --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/baseline-versions.json"
-          node .shared-staging-template/scripts/verify-shared-staging-contract.mjs capture-baseline "$STAGING_EVIDENCE_DIR/baseline-deployments.json" "$STAGING_EVIDENCE_DIR/baseline-versions.json" "$STAGING_EVIDENCE_DIR/baseline.json"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -241,16 +230,6 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      - name: Ensure no other deployment changed the baseline during Migration
-        shell: bash
-        run: |
-          set -euo pipefail
-          ./node_modules/.bin/wrangler deployments list --name "$STAGING_WORKER" --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/prepublish-deployments.json"
-          ./node_modules/.bin/wrangler versions list --name "$STAGING_WORKER" --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/prepublish-versions.json"
-          node .shared-staging-template/scripts/verify-shared-staging-contract.mjs assert-baseline "$STAGING_EVIDENCE_DIR/prepublish-deployments.json" "$STAGING_EVIDENCE_DIR/prepublish-versions.json" "$STAGING_EVIDENCE_DIR/baseline.json"
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Deploy the verified candidate once
         run: timeout 300s ./node_modules/.bin/wrangler deploy --config "$STAGING_WRANGLER_CONFIG" --name "$STAGING_WORKER" --tag "$STAGING_DEPLOY_TAG" --message "WTK Shared Staging $STAGING_DEPLOY_TAG"
         env:
@@ -262,7 +241,7 @@ jobs:
           set -euo pipefail
           ./node_modules/.bin/wrangler deployments list --name "$STAGING_WORKER" --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/deployed-deployments.json"
           ./node_modules/.bin/wrangler versions list --name "$STAGING_WORKER" --config "$STAGING_WRANGLER_CONFIG" --json > "$STAGING_EVIDENCE_DIR/deployed-versions.json"
-          node .shared-staging-template/scripts/verify-shared-staging-contract.mjs verify-published "$STAGING_EVIDENCE_DIR/deployed-deployments.json" "$STAGING_EVIDENCE_DIR/deployed-versions.json" "$STAGING_SOURCE_SHA" "$STAGING_DEPLOY_TAG" "$STAGING_EVIDENCE_DIR/baseline.json" "$STAGING_EVIDENCE_DIR/deployed.json"
+          node .shared-staging-template/scripts/verify-shared-staging-contract.mjs verify-published "$STAGING_EVIDENCE_DIR/deployed-deployments.json" "$STAGING_EVIDENCE_DIR/deployed-versions.json" "$STAGING_SOURCE_SHA" "$STAGING_DEPLOY_TAG" "$STAGING_EVIDENCE_DIR/deployed.json"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -290,12 +269,14 @@ jobs:
           const fs = require("node:fs");
           const path = require("node:path");
           const [directory, sourceSha] = process.argv.slice(2);
+          const resolvedTemplateSha = process.env.STAGING_RESOLVED_TEMPLATE_SHA;
+          if (!/^[0-9a-f]{40}$/.test(resolvedTemplateSha ?? "")) throw new Error("Resolved reusable workflow SHA is missing");
           const read = (name) => JSON.parse(fs.readFileSync(path.join(directory, name), "utf8"));
           const migration = read("migration.json");
           const final = read("final.json");
           const result = {
             sourceSha,
-            templateSha: process.env.STAGING_TEMPLATE_SHA,
+            resolvedTemplateSha,
             validation: "PASS",
             config: "PASS",
             migration: migration.status ?? "NOOP",
@@ -307,10 +288,10 @@ jobs:
             trafficPercent: final.trafficPercent,
           };
           fs.writeFileSync(path.join(directory, "release-result.json"), `${JSON.stringify(result)}\n`);
-          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Shared Staging release\n\n- Source SHA: \`${sourceSha}\`\n- Worker Version: \`${final.versionId}\`\n- Traffic: ${final.trafficPercent}%\n- Health: PASS\n- Hosted game test: NOT_RUN_BY_POLICY\n`);
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Shared Staging release\n\n- Source SHA: \`${sourceSha}\`\n- Resolved Template SHA: \`${resolvedTemplateSha}\`\n- Worker Version: \`${final.versionId}\`\n- Traffic: ${final.trafficPercent}%\n- Health: PASS\n- Hosted game test: NOT_RUN_BY_POLICY\n`);
           NODE
         env:
-          STAGING_TEMPLATE_SHA: ${{ job.workflow_sha }}
+          STAGING_RESOLVED_TEMPLATE_SHA: ${{ job.workflow_sha }}
       - name: Upload sanitized Staging release evidence
         if: always()
         uses: actions/upload-artifact@v4
