@@ -3,8 +3,149 @@ import test from "node:test";
 import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
 import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
 import {
-  restoreSequentialDyingFixture, advanceNegationWindow, assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, roomCardCount, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
+  restoreSequentialDyingFixture, advanceNegationWindow, assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, requestForViewer, roomCardCount, seedPlayingGame, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
+import { baseUrl } from "./harness.mjs";
+
+async function getRoomWithLocalReadEvidence(code, token, viewerId, { optIn = true, extraQuery = {} } = {}) {
+  const query = new URLSearchParams({ code, token });
+  if (viewerId) query.set("testViewerId", viewerId);
+  for (const [key, value] of Object.entries(extraQuery)) query.set(key, value);
+  const startedAt = Date.now();
+  const response = await fetch(`${baseUrl}/api/rooms?${query}`, {
+    headers: optIn ? { "x-wtk-test-room-read-evidence": "1" } : undefined,
+  });
+  const data = await response.json();
+  const evidenceHeader = response.headers.get("x-wtk-local-read-evidence");
+  return { status: response.status, data, startedAt, finishedAt: Date.now(), readEvidence: evidenceHeader ? JSON.parse(evidenceHeader) : null };
+}
+
+function shareHostTokenWith(game, controlledPlayer) {
+  const host = (game.fixture?.players ?? game.players)[0];
+  const hostTokenHash = query(`SELECT token_hash FROM players WHERE id=${quote(host.id)}`);
+  sql(`UPDATE players SET token_hash=${quote(hostTokenHash)} WHERE id=${quote(controlledPlayer.id)}`);
+  return { host, hostTokenHash };
+}
+
+test("real GET reads use two bounded D1 round trips and observe an atomic shared-window transition", { timeout: 60_000 }, async () => {
+  const hostAttack = card("Attack", "r1-get-count-host");
+  const secondAttack = card("Attack", "r1-get-count-second");
+  const game = await seedPlayingGame({
+    phase: "play",
+    turnSeat: 2,
+    players: [
+      { name: "HOST HELPER", role: "Loyalist", hero: "guan-yu", hp: 4, maxHp: 4, hand: [hostAttack] },
+      { name: "SECOND HELPER", role: "Rebel", hero: "zhao-yun", hp: 4, maxHp: 4, hand: [secondAttack] },
+      { name: "LIU BEI", role: "Lord", hero: "liu-bei", hp: 4, maxHp: 4, hand: [] },
+      { name: "TARGET", role: "Rebel", hero: "simayi", hp: 4, maxHp: 4, hand: [] },
+      { name: "SOURCE", role: "Renegade", hero: "sun-quan", hp: 4, maxHp: 4, hand: [] },
+    ],
+  });
+  const [host, second, liu, target] = game.fixture.players;
+  const { hostTokenHash } = shareHostTokenWith(game, second);
+  assert.equal(query(`SELECT host_player_id FROM rooms WHERE code=${quote(game.code)}`), host.id);
+
+  const opened = await requestAndSettle("trigger", {
+    code: game.code, token: liu.token, providerId: "liu_bei_jijiang", targetId: target.id, preserveResponse: true,
+  });
+  assert.equal(opened.status, 200, JSON.stringify(opened.data));
+  const windowId = opened.data.room.currentAction.sharedWindow.windowId;
+  const firstIntent = await requestForViewer("respond", {
+    code: game.code, token: host.token, providerId: "card", cardIds: [hostAttack.id],
+  }, host.id);
+  assert.equal(firstIntent.status, 200, JSON.stringify(firstIntent.data));
+
+  const measured = await getRoomWithLocalReadEvidence(game.code, host.token, host.id);
+  assert.equal(measured.status, 200, JSON.stringify(measured.data));
+  assert.deepEqual(measured.readEvidence, {
+    version: 1,
+    roundTrips: 2,
+    statements: 6,
+    operations: {
+      identity: { roundTrips: 1, statements: 3 },
+      membership: { roundTrips: 0, statements: 0 },
+      snapshot: { roundTrips: 1, statements: 3 },
+      botWork: { roundTrips: 0, statements: 0 },
+    },
+  }, "the real Worker GET records its identity batch and canonical snapshot batch separately");
+  assert.equal(measured.data.currentAction.sharedWindow.windowId, windowId);
+  assert.equal(measured.data.currentAction.sharedWindow.locked, true);
+  assert.ok(measured.data.myHand.some((held) => held.id === hostAttack.id));
+
+  const ordinary = await getRoomWithLocalReadEvidence(game.code, host.token, host.id, { optIn: false });
+  assert.equal(ordinary.status, measured.status);
+  assert.equal(ordinary.readEvidence, null, "ordinary GETs omit the test-only count header without explicit opt-in");
+  assert.deepEqual(Object.keys(ordinary.data).sort(), Object.keys(measured.data).sort(), "the opt-in header does not change the ordinary GET DTO");
+
+  const deniedViewer = await getRoomWithLocalReadEvidence(game.code, host.token, target.id);
+  assert.equal(deniedViewer.status, 403);
+  assert.deepEqual(deniedViewer.data, { error: "That test viewer is not controlled by this session." });
+  assert.equal(deniedViewer.readEvidence, null, "an unauthorized viewer selector never receives partial counts");
+
+  const missingToken = await getRoomWithLocalReadEvidence(game.code, "", host.id);
+  assert.equal(missingToken.status, 403);
+  assert.deepEqual(missingToken.data, { error: "That test viewer is not controlled by this session." });
+  assert.equal(missingToken.readEvidence, null, "a missing credential never receives the count header");
+
+  const invalidTokenValue = "invalid-wp1-r2-evidence-token";
+  const invalidTokenExpected = await state(game.code, invalidTokenValue);
+  const invalidToken = await getRoomWithLocalReadEvidence(game.code, invalidTokenValue, null);
+  const withoutServerNow = ({ serverNow: _serverNow, ...dto }) => dto;
+  assert.equal(invalidToken.status, invalidTokenExpected.status);
+  assert.deepEqual(withoutServerNow(invalidToken.data), withoutServerNow(invalidTokenExpected.data), "invalid-token GET preserves its prior status and DTO");
+  assert.equal(invalidToken.readEvidence, null, "an invalid credential does not qualify as an authenticated measured GET");
+
+  const audit = await getRoomWithLocalReadEvidence(game.code, host.token, null, { extraQuery: { audit: "1" } });
+  assert.equal(audit.status, 200);
+  assert.equal(audit.data.code, game.code);
+  assert.ok(Array.isArray(audit.data.audit));
+  assert.equal(audit.readEvidence, null, "audit reads are outside the ordinary GET count contract");
+
+  const secondView = await state(game.code, host.token, false, second.id);
+  assert.equal(secondView.data.currentAction.sharedWindow.windowId, windowId);
+  const context = {
+    actionRevision: secondView.data.actionRevision,
+    meId: second.id,
+    phase: secondView.data.phase,
+    pendingKind: secondView.data.pending?.kind ?? null,
+    actorId: secondView.data.actionPlayerId,
+    windowId,
+  };
+  const [concurrentGet, completedPass] = await Promise.all([
+    getRoomWithLocalReadEvidence(game.code, host.token, host.id),
+    (async () => {
+      const startedAt = Date.now();
+      const response = await fetch(`${baseUrl}/api/rooms`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "decline_response", code: game.code, token: host.token, windowId, context }),
+      });
+      return { status: response.status, data: await response.json(), startedAt, finishedAt: Date.now() };
+    })(),
+  ]);
+  assert.equal(completedPass.status, 200, JSON.stringify(completedPass.data));
+  assert.ok(concurrentGet.startedAt <= completedPass.finishedAt && completedPass.startedAt <= concurrentGet.finishedAt,
+    "the GET and real POST transition overlapped in the Worker API harness");
+  assert.equal(concurrentGet.status, 200, JSON.stringify(concurrentGet.data));
+  assert.equal(concurrentGet.readEvidence?.roundTrips, 2);
+  assert.equal(concurrentGet.readEvidence?.statements, 6);
+
+  const observed = {
+    windowId: concurrentGet.data.currentAction.sharedWindow?.windowId ?? null,
+    locked: concurrentGet.data.currentAction.sharedWindow?.locked ?? null,
+    hasHostAttack: concurrentGet.data.myHand.some((held) => held.id === hostAttack.id),
+  };
+  const allowedSnapshots = [
+    { windowId, locked: true, hasHostAttack: true },
+    { windowId: null, locked: null, hasHostAttack: false },
+  ];
+  assert.ok(allowedSnapshots.some((snapshot) => JSON.stringify(snapshot) === JSON.stringify(observed)),
+    `concurrent D1 GET must be wholly pre-commit or post-commit, got ${JSON.stringify(observed)}`);
+  const settled = (await state(game.code, host.token, false, host.id)).data;
+  assert.equal(settled.currentAction.sharedWindow, undefined);
+  assert.equal(settled.myHand.some((held) => held.id === hostAttack.id), false);
+  assert.equal(query(`SELECT token_hash FROM players WHERE id=${quote(second.id)}`), hostTokenHash);
+});
 
 test("unknown semantic Dodge and Negate providers cross the real API and D1 boundary", { timeout: 30_000 }, async () => {
   const game = await createHumanGame(); const [host, alice] = game.members; const [hostPlayer, alicePlayer] = game.room.players;
