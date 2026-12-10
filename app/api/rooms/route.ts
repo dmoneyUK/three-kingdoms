@@ -5236,7 +5236,10 @@ async function commitJudgementResumeDraw(room: RoomRow, players: PlayerRow[], ac
   }
   const roomWrite = judgementCheckpointRoomWrite(room, players, observedPendingJson, {
     phase, pendingJson, deck: nextDeck, discard: nextDiscard, log,
-    causalEnvelope: parseCausalEnvelope(room.causal_envelope_json),
+    // A delayed Judgement has fully completed before this normal Draw Phase
+    // resumes. Do not leave its interaction envelope attached to the next
+    // turn-phase state.
+    causalEnvelope: null,
   });
   const writes = [roomWrite];
   if (updateHand) writes.push(judgementCheckpointPlayerWrite(room.id, actor,
@@ -14977,7 +14980,13 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That response has already been resolved.", stale: true, room: await roomState(code, token) }, 409);
     recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
-    await applyResponseOutcome(liveRoom, pending, me, source, players, parse<Card[]>(liveRoom.discard_json, []), parse<string[]>(liveRoom.log_json, []), responseExecution.providerId, responseExecution.resolution);
+    // The claim above is the canonical response -> resolving transition.
+    // Continuation helpers use the supplied phase/pending snapshot as their
+    // CAS baseline, so pass the state that now exists in D1 rather than the
+    // pre-claim response snapshot.
+    await applyResponseOutcome({ ...liveRoom, phase: "resolving" }, pending, me, source, players,
+      parse<Card[]>(liveRoom.discard_json, []), parse<string[]>(liveRoom.log_json, []),
+      responseExecution.providerId, responseExecution.resolution);
     return json({ room: await roomState(code, token) });
   }
 

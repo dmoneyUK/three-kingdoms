@@ -1480,6 +1480,8 @@ test("Lü Bu Wushuang reopens after a successful Eight Trigrams Dodge", async ()
   sql(`UPDATE players SET hero='lü-bu' WHERE id=${quote(source.id)}`); setEquipment(target.id, { armor: card("EightTrigrams", "wushuang-trigrams-armor") }); setHand(source.id, [attack], 4, 4); setHand(target.id, [dodge], 4, 4); setDeck(game.code, [{ ...card("Peach", "wushuang-trigrams-judgement"), suit: "♥", rank: "7" }]); setTurn(game.code, source.seat);
   const opened = await requestAndSettle("play_card", { code: game.code, token: game.members[0].token, cardId: attack.id, targetId: target.id }); assert.equal(opened.status, 200, JSON.stringify(opened.data));
   const judged = await requestAndSettle("respond", { code: game.code, token: game.members[1].token, providerId: "eight_trigrams_dodge", preserveResponse: true }); assert.equal(judged.status, 200, JSON.stringify(judged.data));
-  const persisted = JSON.parse(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`)); assert.equal(persisted.requirement.count, 1); assert.equal(persisted.actorId, target.id);
+  const persistedState = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json) FROM rooms WHERE code=${quote(game.code)}`));
+  assert.equal(persistedState.phase, "response", JSON.stringify(persistedState));
+  const persisted = JSON.parse(persistedState.pending); assert.equal(persisted.requirement.count, 1, JSON.stringify(persistedState)); assert.equal(persisted.actorId, target.id);
   const finished = await requestAndSettle("respond", { code: game.code, token: game.members[1].token, providerId: "card", cardId: dodge.id }); assert.equal(finished.status, 200, JSON.stringify(finished.data)); assert.equal(finished.data.room.players.find((player) => player.id === target.id).hp, 4);
 });

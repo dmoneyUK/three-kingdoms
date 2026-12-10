@@ -337,18 +337,25 @@ test("D101-B resumes failed Overindulgence and Rations after an interrupted dela
     assert.equal(roomCardCount(game.code, scenario.delayed.id), 0,
       `${scenario.name} remains logically owned by the typed continuation during the failed batch`);
 
-    const [recoveredOwner, recoveredObserver] = await Promise.all([
+    const [concurrentOwner, concurrentObserver] = await Promise.all([
       state(game.code, guoMember.token), state(game.code, game.members[3].token),
     ]);
-    assert.equal(recoveredOwner.status, 200);
+    assert.equal(concurrentOwner.status, 200);
+    assert.equal(concurrentObserver.status, 200);
+    assert.ok(["resolving", scenario.phase].includes(concurrentOwner.data.phase), JSON.stringify(concurrentOwner.data));
+    assert.ok(["resolving", scenario.phase].includes(concurrentObserver.data.phase), JSON.stringify(concurrentObserver.data));
+    // One concurrent reader may have projected the pre-CAS resolving snapshot.
+    // A subsequent ordinary read must observe or complete the same durable
+    // checkpoint without duplicating the physical effects.
+    const recoveredOwner = await waitForState(game.code, guoMember.token, (room) => room.phase === scenario.phase);
+    const recoveredObserver = await state(game.code, game.members[3].token);
     assert.equal(recoveredObserver.status, 200);
-    assert.equal(recoveredOwner.data.phase, scenario.phase);
     assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`)), beforeHand + 1 + scenario.draws,
       `${scenario.name} resumes its exact normal draw/skip policy once`);
     assert.equal(roomCardCount(game.code, finalJudgement.id), 1);
     assert.equal(roomCardCount(game.code, scenario.delayed.id), 1);
     assert.equal(discardIds(game.code).includes(scenario.delayed.id), true);
-    assert.equal(recoveredOwner.data.timeline.filter((event) => event.publicZoneTransition?.physicalCardId === scenario.delayed.id).length, 1);
+    assert.equal(recoveredOwner.timeline.filter((event) => event.publicZoneTransition?.physicalCardId === scenario.delayed.id).length, 1);
     assert.equal(recoveredObserver.data.timeline.filter((event) => event.publicZoneTransition?.physicalCardId === scenario.delayed.id).length, 1);
     assert.equal(recoveredObserver.data.timeline.some((event) => event.privateHandTransfer), false);
     assert.doesNotMatch(JSON.stringify(recoveredObserver.data), /judgement_effective_checkpoint|destination_committed|choice_recorded/);
