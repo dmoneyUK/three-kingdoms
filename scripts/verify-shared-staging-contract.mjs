@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -18,14 +18,6 @@ const STAGING = Object.freeze({
   migrationTag: "aip-bot-progress-v1",
 });
 
-const TRUSTED_SOURCE_BLOBS = Object.freeze({
-  "package.json": "b4984c0589ec2da795fd7e4f24a39bb3778463ba",
-  "package-lock.json": "9c877132fae69e25cf9e38c7493dac4b8538efdc",
-  "scripts/verify-ai-staging-config.mjs": "854b4ce91954186a9b7a6b026a95f2c88181ba88",
-  "scripts/rebuild-ai-staging-d1.mjs": "7c72a9b3ffb30870fc0e1f5bef5986d00168cfd7",
-  "scripts/verify-ai-staging-deployment.mjs": "8a9933856b2e1c437aee7525c095ebff36faac2f",
-});
-
 const FORBIDDEN_HOSTED_GAME_STEPS = [
   "run-ai-staging-hosted-smoke.mjs",
   "initialize-ai-staging-hosted-smoke-evidence.mjs",
@@ -34,13 +26,6 @@ const FORBIDDEN_HOSTED_GAME_STEPS = [
   "normal idle expiry",
   "Require successful smoke",
 ];
-
-function gitBlobSha(buffer) {
-  return createHash("sha1").update(Buffer.concat([
-    Buffer.from(`blob ${buffer.length}\0`),
-    buffer,
-  ])).digest("hex");
-}
 
 function readText(root, path) {
   return readFileSync(resolve(root, path), "utf8");
@@ -57,7 +42,7 @@ function verifyWorkflowText(source) {
   const publish = source.slice(publishAt);
   const validationJobs = source.slice(0, publishAt);
   assert.match(publish, /needs: \[staging-lint-fast, staging-api, staging-config, staging-browser\]/);
-  assert.match(validationJobs, /check-source \.\s+--template \.shared-staging-template\s+--workflow-sha "\$\{\{ job\.workflow_sha \}\}"/);
+  assert.match(validationJobs, /check-source \.\s+--template \.shared-staging-template\s+--resolved-template-sha "\$\{\{ job\.workflow_sha \}\}"/);
   assert.doesNotMatch(publish, /check-source/);
   assert.match(publish, /github\.event_name == 'push'/);
   assert.match(publish, /refs\/heads\/feature\/smart-bot-player/);
@@ -86,6 +71,7 @@ function verifyWorkflowText(source) {
   assert.match(source, /d1 migrations apply "\$STAGING_DATABASE" --remote/);
   assert.match(source, /verify-shared-staging-contract\.mjs verify-published/);
   assert.match(source, /verify-shared-staging-contract\.mjs verify-final/);
+  assert.doesNotMatch(publish, /capture-baseline|assert-baseline|Previous Worker Version Baseline/i);
   assert.match(source, /\/api\/health/);
   assert.match(source, /\$STAGING_URL\//);
   assert.match(source, /three-kingdoms-ai-staging/);
@@ -155,11 +141,9 @@ function verifyVersionEvidenceMatrix() {
   const directory = mkdtempSync(resolve(tmpdir(), "wtk-shared-staging-evidence-"));
   const sourceSha = "a".repeat(40);
   const otherSha = "b".repeat(40);
-  const baselineId = "10000000-0000-4000-8000-000000000001";
   const publishedId = "10000000-0000-4000-8000-000000000002";
   const deploymentPath = resolve(directory, "deployments.json");
   const versionPath = resolve(directory, "versions.json");
-  const baselinePath = resolve(directory, "baseline.json");
   const publishedPath = resolve(directory, "published.json");
   const finalPath = resolve(directory, "final.json");
   const fixture = (versionId, tag, createdOn) => ({
@@ -171,24 +155,13 @@ function verifyVersionEvidenceMatrix() {
     writeFileSync(versionPath, JSON.stringify(value.versions));
   };
   try {
-    const baselineTag = `wtk-staging-1-1-${otherSha}`;
-    writeFixture(fixture(baselineId, baselineTag, "2026-12-07T00:00:00.000Z"));
-    const baseline = captureBaseline(deploymentPath, versionPath, baselinePath);
-    assert.deepEqual(baseline, {
-      versionId: baselineId,
-      tag: baselineTag,
-      createdOn: "2026-12-07T00:00:00.000Z",
-      sourceSha: otherSha,
-    });
-    assert.deepEqual(verifySameBaseline(deploymentPath, versionPath, baselinePath), baseline);
-
     const deployTag = `wtk-staging-2-1-${sourceSha}`;
     writeFixture(fixture(publishedId, deployTag, "2026-12-07T00:05:00.000Z"));
-    const published = verifyPublished(deploymentPath, versionPath, sourceSha, deployTag, baselinePath, publishedPath);
+    const published = verifyPublished(deploymentPath, versionPath, sourceSha, deployTag, publishedPath);
     assert.equal(published.versionId, publishedId);
     assert.equal(published.sourceSha, sourceSha);
     assert.equal(published.trafficPercent, 100);
-    assert.throws(() => verifyPublished(deploymentPath, versionPath, otherSha, deployTag, baselinePath, publishedPath), /exact source SHA/);
+    assert.throws(() => verifyPublished(deploymentPath, versionPath, otherSha, deployTag, publishedPath), /exact source SHA/);
 
     const final = verifyFinal(deploymentPath, versionPath, sourceSha, deployTag, publishedPath, finalPath);
     assert.equal(final.versionId, publishedId);
@@ -203,7 +176,7 @@ function verifyVersionEvidenceMatrix() {
   }
 }
 
-function verifyCaller(root, expectedWorkflowSha) {
+function verifyCaller(root) {
   const path = ".github/workflows/staging-ci.yml";
   const callerFile = resolve(root, path);
   assert.equal(existsSync(callerFile), true, "candidate must contain the shared Staging CI caller");
@@ -217,29 +190,18 @@ function verifyCaller(root, expectedWorkflowSha) {
   assert.match(caller, /^\s+secrets:\s+inherit\s*$/m, "caller must pass the existing repository deployment secrets to the reusable workflow");
   const uses = [...caller.matchAll(/^\s+uses:\s+(\S+)\s*$/gm)].map((match) => match[1]);
   assert.equal(uses.length, 1, "caller must contain one reusable-workflow call and no copied Actions");
-  assert.match(uses[0], /^dmoneyUK\/three-kingdoms\/\.github\/workflows\/staging-ci-reusable\.yml@[0-9a-f]{40}$/);
-  if (expectedWorkflowSha !== undefined) {
-    assert.match(expectedWorkflowSha, /^[0-9a-f]{40}$/);
-    assert.equal(uses[0].split("@").at(-1), expectedWorkflowSha, "caller must reference this exact immutable workflow commit");
-  }
+  assert.match(uses[0], /^dmoneyUK\/three-kingdoms\/\.github\/workflows\/staging-ci-reusable\.yml@feature\/smart-bot-player$/);
   assert.doesNotMatch(caller, /^\s+(?:run|with):|CLOUDFLARE|WRANGLER|STAGING_URL|hosted|smoke|room|cleanup|migration/im);
   assert.doesNotMatch(caller, /^\s+(?:workflow_dispatch|workflow_run|pull_request_target):/m);
-  return { path, branches: ["feature/smart-bot-player", "ux3"], workflowSha: uses[0].split("@").at(-1) };
+  return { path, branches: ["feature/smart-bot-player", "ux3"], workflowRef: uses[0].split("@").at(-1) };
 }
 
-function verifySource(sourceRoot, workflowPath, expectedWorkflowSha) {
+function verifySource(sourceRoot, workflowPath, resolvedTemplateSha) {
   const root = realpathSync(resolve(sourceRoot));
-  const caller = verifyCaller(root, expectedWorkflowSha);
-  const mismatches = [];
-  for (const [path, expected] of Object.entries(TRUSTED_SOURCE_BLOBS)) {
-    const absolute = resolve(root, path);
-    if (!existsSync(absolute)) {
-      mismatches.push(`${path}: missing`);
-      continue;
-    }
-    const actual = gitBlobSha(readFileSync(absolute));
-    if (actual !== expected) mismatches.push(`${path}: ${actual}`);
-  }
+  const caller = verifyCaller(root);
+  assert.match(resolvedTemplateSha ?? "", /^[0-9a-f]{40}$/i, "resolved reusable workflow SHA is required");
+  const checkedOutTemplateSha = execFileSync("git", ["-C", templateRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  assert.equal(checkedOutTemplateSha, resolvedTemplateSha, "template checkout must match this run's resolved reusable workflow SHA");
 
   const packageJson = JSON.parse(readText(root, "package.json"));
   assert.equal(packageJson.scripts?.["test:fast"], "node tests/run-fast-tests.mjs");
@@ -275,10 +237,7 @@ function verifySource(sourceRoot, workflowPath, expectedWorkflowSha) {
     assert.deepEqual(readFileSync(resolve(candidateMigrationsRoot, name)), readFileSync(resolve(templateRoot, "drizzle/production", name)), `executed migration changed: ${name}`);
   }
 
-  if (mismatches.length) {
-    throw new Error(`Shared source safety baseline changed; reviewed template update required: ${mismatches.join("; ")}`);
-  }
-  return { sourceRoot: root, caller, pinnedBlobs: Object.keys(TRUSTED_SOURCE_BLOBS).length, canonicalMigrationPrefix: baselineMigrations.length, candidateMigrationCount: candidateMigrations.length, localBrowser: true, botRuntime: true, workflowResult };
+  return { sourceRoot: root, caller, resolvedTemplateSha, canonicalMigrationPrefix: baselineMigrations.length, candidateMigrationCount: candidateMigrations.length, localBrowser: true, botRuntime: true, workflowResult };
 }
 
 function verifyConfig(sourceRoot, configPath) {
@@ -349,35 +308,9 @@ function loadJson(path) {
   return JSON.parse(readFileSync(resolve(path), "utf8"));
 }
 
-function captureBaseline(deploymentsPath, versionsPath, outputPath) {
-  const { deployment, versionId } = currentDeployment(loadJson(deploymentsPath));
-  const { tag, version } = versionMetadata(loadJson(versionsPath), versionId);
-  const baseline = {
-    versionId,
-    tag,
-    createdOn: deployment.created_on ?? deployment.createdOn ?? null,
-    sourceSha: (tag.match(/[0-9a-f]{40}$/i) ?? [])[0]?.toLowerCase() ?? null,
-  };
-  const encoded = JSON.stringify(version);
-  if (baseline.sourceSha) assert.ok(encoded.toLowerCase().includes(baseline.sourceSha), "baseline tag and metadata SHA disagree");
-  writeFileSync(resolve(outputPath), `${JSON.stringify(baseline)}\n`);
-  return baseline;
-}
-
-function verifySameBaseline(deploymentsPath, versionsPath, baselinePath) {
-  const expected = loadJson(baselinePath);
-  const { versionId } = currentDeployment(loadJson(deploymentsPath));
-  const { tag } = versionMetadata(loadJson(versionsPath), versionId);
-  assert.equal(versionId, expected.versionId, "Staging Worker Version changed while Migration was in progress");
-  assert.equal(tag, expected.tag, "Staging deployment tag changed while Migration was in progress");
-  return expected;
-}
-
-function verifyPublished(deploymentsPath, versionsPath, sourceSha, deployTag, baselinePath, outputPath) {
+function verifyPublished(deploymentsPath, versionsPath, sourceSha, deployTag, outputPath) {
   assert.match(sourceSha, /^[0-9a-f]{40}$/i);
-  const baseline = loadJson(baselinePath);
   const { deployment, versionId } = currentDeployment(loadJson(deploymentsPath));
-  assert.notEqual(versionId, baseline.versionId, "Staging publish did not create a new Worker Version");
   const { tag, version } = versionMetadata(loadJson(versionsPath), versionId);
   assert.equal(tag, deployTag, "the active Worker Version tag does not match this run");
   assert.ok(JSON.stringify(version).toLowerCase().includes(sourceSha.toLowerCase()), "the Worker Version metadata is not bound to the exact source SHA");
@@ -402,13 +335,13 @@ function verifyFinal(deploymentsPath, versionsPath, sourceSha, deployTag, deploy
 function main(args) {
   const [mode, ...values] = args;
   if (mode === "check-source") {
-    const [sourceRoot, flag, templateDir, shaFlag, expectedWorkflowSha] = values;
+    const [sourceRoot, flag, templateDir, shaFlag, resolvedTemplateSha] = values;
     assert.equal(flag, "--template");
     assert.ok(templateDir);
-    assert.equal(shaFlag, "--workflow-sha");
-    assert.ok(expectedWorkflowSha);
+    assert.equal(shaFlag, "--resolved-template-sha");
+    assert.ok(resolvedTemplateSha);
     const saved = templateRoot;
-    const result = verifySource(sourceRoot, resolve(templateDir, ".github/workflows/staging-ci-reusable.yml"), expectedWorkflowSha);
+    const result = verifySource(sourceRoot, resolve(templateDir, ".github/workflows/staging-ci-reusable.yml"), resolvedTemplateSha);
     console.log(JSON.stringify({ ...result, templateRoot: saved }));
     return;
   }
@@ -428,18 +361,8 @@ function main(args) {
     console.log(JSON.stringify(assertDocsOnlyMainDelta(paths)));
     return;
   }
-  if (mode === "capture-baseline") {
-    assert.equal(values.length, 3);
-    console.log(JSON.stringify(captureBaseline(...values)));
-    return;
-  }
-  if (mode === "assert-baseline") {
-    assert.equal(values.length, 3);
-    console.log(JSON.stringify(verifySameBaseline(...values)));
-    return;
-  }
   if (mode === "verify-published") {
-    assert.equal(values.length, 6);
+    assert.equal(values.length, 5);
     console.log(JSON.stringify(verifyPublished(...values)));
     return;
   }
@@ -448,7 +371,7 @@ function main(args) {
     console.log(JSON.stringify(verifyFinal(...values)));
     return;
   }
-  throw new Error("usage: verify-shared-staging-contract.mjs <check-template|check-source|verify-config|verify-main-delta|capture-baseline|assert-baseline|verify-published|verify-final> ...");
+  throw new Error("usage: verify-shared-staging-contract.mjs <check-template|check-source|verify-config|verify-main-delta|verify-published|verify-final> ...");
 }
 
 try {

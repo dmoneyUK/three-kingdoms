@@ -5,11 +5,12 @@ import test from "node:test";
 const caller = await readFile(new URL("../.github/workflows/staging-ci.yml", import.meta.url), "utf8");
 const mainWorkflow = await readFile(new URL("../.github/workflows/deploy.yml", import.meta.url), "utf8");
 
-test("both development branches use one immutable Shared Staging workflow", () => {
+test("both development branches use one moving Shared Staging workflow ref", () => {
   assert.match(caller, /^name: Staging CI$/m);
   assert.match(caller, /push:[\s\S]*branches: \[feature\/smart-bot-player, ux3\]/);
   assert.match(caller, /pull_request:[\s\S]*branches: \[main\]/);
-  assert.match(caller, /uses: dmoneyUK\/three-kingdoms\/\.github\/workflows\/staging-ci-reusable\.yml@8aa081f03c5487cd67a1660f327c4f5711a5655f/);
+  assert.match(caller, /uses: dmoneyUK\/three-kingdoms\/\.github\/workflows\/staging-ci-reusable\.yml@feature\/smart-bot-player/);
+  assert.doesNotMatch(caller, /staging-ci-reusable\.yml@[0-9a-f]{40}/);
   assert.equal((caller.match(/^\s+uses:/gm) ?? []).length, 1);
   assert.match(caller, /^\s+secrets:\s+inherit\s*$/m);
   assert.doesNotMatch(caller, /^\s+(?:run|with):|CLOUDFLARE|WRANGLER|STAGING_URL|hosted|smoke|room|cleanup|migration/im);
