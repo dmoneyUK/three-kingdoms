@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { loadRoomReadSnapshot } from "../../app/api/rooms/read-snapshot.ts";
 import { baseUrl, request, requestAndSettle, state, sql, query, quote, discardIds } from "./harness.mjs";
 const card = (kind, id, suit = "♠") => ({ kind, id, suit, rank: "7" });
 async function seed(players, turnSeat = 3) {
@@ -29,6 +30,44 @@ async function openAttack(game, source, target) {
   const result = await requestAndSettle("play_card", { code: game.code, token: source.token, cardId: "attack", targetId: target.id, preserveResponse: true });
   assert.equal(result.status, 200, JSON.stringify(result.data));
 }
+
+test("room GET snapshot groups canonical and current private rows into one D1 batch", async () => {
+  let batchCalls = 0;
+  let batchedStatements = [];
+  const database = {
+    prepare(statementSql) {
+      return {
+        sql: statementSql,
+        bindings: [],
+        bind(...bindings) { this.bindings = bindings; return this; },
+      };
+    },
+    async batch(statements) {
+      batchCalls += 1;
+      batchedStatements = statements;
+      return [
+        { results: [{ id: "room-id", code: "ABCDE" }] },
+        { results: [{ id: "viewer-id", seat: 0 }] },
+        { results: [{ kind: "shared_response_window", player_id: "viewer-id", submission_json: '{"kind":"pass"}' }] },
+      ];
+    },
+  };
+  const snapshot = await loadRoomReadSnapshot(database, {
+    code: "ABCDE", expectedRoomId: "room-id", credentialHash: "hashed-session-credential", requestedViewerId: "viewer-id",
+  });
+  assert.equal(batchCalls, 1);
+  assert.equal(batchedStatements.length, 3, "room, players and current-window submissions use three statements in one round trip");
+  assert.match(batchedStatements[2].sql, /json_valid\(rooms\.pending_json\)/);
+  assert.deepEqual(batchedStatements[2].bindings.slice(0, 6), [
+    "ABCDE", "room-id", "room-id", "hashed-session-credential", "viewer-id", "viewer-id",
+  ]);
+  assert.equal(JSON.stringify(batchedStatements).includes("raw-session-token"), false);
+  assert.equal(snapshot.room.id, "room-id");
+  assert.equal(snapshot.players[0].id, "viewer-id");
+  assert.deepEqual(snapshot.activeWindowSubmissions, [{
+    kind: "shared_response_window", player_id: "viewer-id", submission_json: '{"kind":"pass"}',
+  }]);
+});
 
 test("shared Entourage waits for all helpers and chooses forward tie, with zero cost for the losing intent", async () => {
   const a = card("Dodge", "near-dodge"), b = card("Dodge", "other-dodge");
@@ -226,6 +265,31 @@ test("all Pass returns Cao Cao without damage and disables repeated Entourage in
   assert.equal(own.players.find((p) => p.id === cao.id).hp, 4);
   assert.equal(own.currentAction.options.some((option) => option.providerId === "cao_cao_hujia"), false);
   assert.ok(own.currentAction.options.some((option) => option.selection?.eligibleCardIds.includes("own")));
+});
+
+test("GET reads only the active response window and safely ignores malformed pending JSON", async () => {
+  const game = await seed([player("CAO", "cao-cao", "Lord", []), player("ONE", "simayi", "Loyalist", [card("Dodge", "stale-one")]),
+    player("TWO", "zhen-ji", "Rebel", [card("Dodge", "stale-two")]), player("SOURCE", "sun-quan", "Renegade", [card("Attack", "attack")])]);
+  const [cao, one, two, source] = game.players;
+  await openAttack(game, source, cao);
+  await requestAndSettle("respond", { code: game.code, token: cao.token, providerId: "cao_cao_hujia", preserveResponse: true });
+  const originalWindow = stored(game);
+  assert.equal((await submit(game, one, { cardIds: ["stale-one"] })).status, 200);
+  assert.equal((await state(game.code, one.token)).data.currentAction.sharedWindow.locked, true);
+
+  const nextWindow = { ...originalWindow, windowId: `next-${originalWindow.windowId}` };
+  sql(`UPDATE rooms SET pending_json=${quote(JSON.stringify(nextWindow))} WHERE code=${quote(game.code)}`);
+  const nextViewer = (await state(game.code, one.token)).data;
+  assert.equal(nextViewer.currentAction.sharedWindow.windowId, nextWindow.windowId);
+  assert.equal(nextViewer.currentAction.sharedWindow.locked, false, "a historical row cannot lock a new window");
+  assert.ok(nextViewer.myHand.some((held) => held.id === "stale-one"), "reading a stale intent does not consume its card");
+  assert.equal((await state(game.code, two.token)).data.currentAction.sharedWindow.locked, false, "another viewer cannot see the stale private row");
+
+  sql(`UPDATE rooms SET pending_json='not-json' WHERE code=${quote(game.code)}`);
+  const malformed = await state(game.code, source.token);
+  assert.equal(malformed.status, 200);
+  assert.equal(malformed.data.pending, null);
+  assert.equal(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`), "not-json", "GET remains read-only for malformed legacy state");
 });
 
 test("a selected Peach completes Prudence and hand-loss triggers before any fresh dying round", async () => {

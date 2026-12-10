@@ -2,7 +2,8 @@ import type { SharedResponseContribution } from "../../../game/shared-response-c
 import { sharedResponseDatabase, withSharedResponseCommit, currentSharedResponseCommit } from "../shared-response-commit";
 import { createSharedResponseWindow, sharedResponseForPlayer } from "../../../game/shared-response-strategies";
 import type { SharedResponseWindowPending } from "../../../game/pending";
-import { responseWindowRows, ownResponseWindowChoice, insertResponseWindowChoice } from "../private-response-window-store";
+import { responseWindowRows, insertResponseWindowChoice } from "../private-response-window-store";
+import { loadRoomReadSnapshot, type RoomReadSnapshot } from "./read-snapshot";
 import { parsePrivateWindowSubmission, allWindowParticipantsSubmitted, selectFirstValidIntent, SHARED_RESPONSE_SETTLEMENT_LEASE_MS, type PrivateWindowSubmission } from "../../../game/shared-response-window";
 import { provenEntourageDecision, type EntourageInvocation, type EntourageHelper } from "../../../game/entourage-presentation";
 import { env } from "cloudflare:workers";
@@ -142,6 +143,25 @@ type DefeatHandoffCheckpoint = {
 };
 type Hero = HeroDefinition;
 type PlayerRow = { id: string; room_id: string; name: string; token_hash: string; seat: number; role: string | null; ready: number; hero: string | null; hp: number | null; max_hp: number | null; hero_options_json: string | null; hand_json: string | null; judgement_json: string | null; equipment_json: string | null; alive: number; is_test_player: number; controller_type: "human" | "bot" | "test"; controller_request_id: string | null; connected_at: number };
+type GetRoomAuthorizationEvidence = Readonly<{
+  code: string;
+  roomId: string | null;
+  status: string | null;
+  phase: string | null;
+  pendingJson: string | null;
+  memberIds: readonly string[];
+  genuineBotCount: number;
+  requestedViewerGrant: "not_requested" | "granted" | "denied";
+}>;
+type GetRoomRequestContext = {
+  credentialHash: string | null;
+  evidence: GetRoomAuthorizationEvidence | null;
+};
+type RoomStateProjectionContext = Readonly<{
+  credentialHash: string;
+  requestedViewerId?: string | null;
+  latestBotWorkStatus: ReadonlyMap<string, string>;
+}>;
 type CausalCreation<T> = { value: T; createdEnvelope: CausalEnvelope | null };
 
 const ROLE_SETS: Record<number, string[]> = { 4: ["Lord", "Loyalist", "Rebel", "Renegade"], 5: ["Lord", "Loyalist", "Rebel", "Rebel", "Renegade"], 6: ["Lord", "Loyalist", "Rebel", "Rebel", "Rebel", "Renegade"], 7: ["Lord", "Loyalist", "Loyalist", "Rebel", "Rebel", "Rebel", "Renegade"], 8: ["Lord", "Loyalist", "Loyalist", "Rebel", "Rebel", "Rebel", "Rebel", "Renegade"] };
@@ -8867,26 +8887,32 @@ function publicHarvestPoolDuringNegation(
   };
 }
 
-async function roomState(code: string, token?: string, includeAttackDodgeDiagnostics = false, requestedViewerId?: string | null) {
+async function roomState(
+  code: string,
+  token?: string,
+  includeAttackDodgeDiagnostics = false,
+  requestedViewerId?: string | null,
+  readContext?: { credentialHash: string; expectedRoomId?: string | null },
+) {
   const projectionContext = compactProjectionContext(code, token);
   incrementBotRuntimeCounter(projectionContext?.runtimeCounters, "roomStateCalls");
   if (projectionContext) {
     incrementBotRuntimeCounter(projectionContext.runtimeCounters, "compactProjectionShortCircuits");
     return null;
   }
-  const db = env.DB;
-  const room = await db.prepare("SELECT * FROM rooms WHERE code = ?").bind(code).first<RoomRow>();
-  if (!room) return null;
-  const result = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-  const allPlayers = result.results ?? [];
-  // An all-Bot Test Mode room keeps its authenticated controller as a
-  // non-seated identity. It may observe the public room, but it must never be
-  // projected as a fifth participant or receive a player-private hand.
-  const controllerOnly = Boolean(room.test_room && isTestControllerPlayer(allPlayers.find((player) => player.id === room.host_player_id)));
-  const players = controllerOnly ? seatedPlayers(allPlayers) : allPlayers;
+  const credentialHash = readContext?.credentialHash ?? (token ? await hash(token) : "");
+  const snapshot = await loadRoomReadSnapshot<RoomRow, PlayerRow>(env.DB, {
+    code,
+    expectedRoomId: readContext?.expectedRoomId,
+    credentialHash,
+    requestedViewerId: requestedViewerId || null,
+  });
+  if (!snapshot) return null;
+  const room = snapshot.room;
+  const allPlayers = snapshot.players;
   const latestBotWorkStatus = new Map<string, string>();
-  if (players.some((player) => player.controller_type === "bot")) {
-    const botWork = await db.prepare(`SELECT bot_id, status FROM (
+  if (allPlayers.some((player) => player.controller_type === "bot")) {
+    const botWork = await env.DB.prepare(`SELECT bot_id, status FROM (
       SELECT bot_id, status, ROW_NUMBER() OVER (
         PARTITION BY bot_id ORDER BY updated_at DESC, created_at DESC, decision_id DESC
       ) AS work_rank
@@ -8894,9 +8920,26 @@ async function roomState(code: string, token?: string, includeAttackDodgeDiagnos
     ) WHERE work_rank = 1`).bind(room.id).all<{ bot_id: string; status: string }>();
     for (const work of botWork.results ?? []) latestBotWorkStatus.set(work.bot_id, work.status);
   }
+  const serverNow = Date.now();
+  return buildRoomProjection(snapshot, { credentialHash, requestedViewerId, latestBotWorkStatus }, serverNow, includeAttackDodgeDiagnostics);
+}
+
+async function buildRoomProjection(
+  snapshot: RoomReadSnapshot<RoomRow, PlayerRow>,
+  viewerContext: RoomStateProjectionContext,
+  serverNow: number,
+  includeAttackDodgeDiagnostics = false,
+) {
+  const { credentialHash: tokenHash, requestedViewerId, latestBotWorkStatus } = viewerContext;
+  const room = snapshot.room;
+  const allPlayers = snapshot.players;
+  // An all-Bot Test Mode room keeps its authenticated controller as a
+  // non-seated identity. It may observe the public room, but it must never be
+  // projected as a fifth participant or receive a player-private hand.
+  const controllerOnly = Boolean(room.test_room && isTestControllerPlayer(allPlayers.find((player) => player.id === room.host_player_id)));
+  const players = controllerOnly ? seatedPlayers(allPlayers) : allPlayers;
   const rawLog = parse<string[]>(room.log_json, []);
   const decodedLog = decodePublicLog(rawLog);
-  const serverNow = Date.now();
   const causalEnvelope = parseCausalEnvelope(room.causal_envelope_json);
   const discardTurnHandoff = parseDiscardTurnHandoff(room.pending_json);
   const persistedPending = discardTurnHandoff ? null : parsePersistedPending(room.pending_json);
@@ -8924,7 +8967,6 @@ async function roomState(code: string, token?: string, includeAttackDodgeDiagnos
   const pendingNegationBase = responseContinuation?.kind === "negation"
     ? { kind: "negation" as const, sourceId: responseContinuation.sourceId, actorId: null, effectTargetId: responseContinuation.effectTargetId, cardName: responseContinuation.cardName, responseTarget: responseContinuation.responseTarget ?? responseContinuation.cardName, latestNegationPlayerId: responseContinuation.latestNegationPlayerId ?? null, latestNegationCardId: responseContinuation.latestNegationCardId ?? null, chainDepth: responseContinuation.chainDepth ?? 0, negated: responseContinuation.negated, deadline: projectedResponsePending.deadline ?? 0 }
     : null;
-  const tokenHash = token ? await hash(token) : "";
   const turnEndInProgress = room.phase === "resolving" && Boolean(parseTurnEndCheckpoint(room.pending_json));
   const recoveryInProgress = room.phase === "resolving" && Boolean(parseRecoveryCheckpoint(room.pending_json));
   const defeatHandoffInProgress = room.phase === "resolving" && Boolean(parseDefeatHandoffCheckpoint(room.pending_json));
@@ -8945,8 +8987,9 @@ async function roomState(code: string, token?: string, includeAttackDodgeDiagnos
     ? requestedViewerId ? requestedViewer ?? controllerFallback
       : projectedActionPlayerId && controlledPlayerIds.has(projectedActionPlayerId) ? players.find((player) => player.id === projectedActionPlayerId) ?? controllerFallback : controllerFallback
     : sessionPlayers[0];
-  const ownSharedChoice = sharedWindow && me
-    ? await ownResponseWindowChoice(db, "shared_response_window_submissions", room.id, sharedWindow.windowId, me.id) : null;
+  const ownSharedSubmission = sharedWindow && me
+    ? snapshot.activeWindowSubmissions.find((row) => row.kind === "shared_response_window" && row.player_id === me.id) : null;
+  const ownSharedChoice = ownSharedSubmission ? parsePrivateWindowSubmission(ownSharedSubmission.submission_json) : null;
   const sharedPendingForViewer = sharedWindow && me && !sharedWindow.settlement && !ownSharedChoice
     ? sharedResponseForPlayer(sharedWindow, me) : null;
   const sharedDecisionForViewer = sharedPendingForViewer && me
@@ -8962,7 +9005,7 @@ async function roomState(code: string, token?: string, includeAttackDodgeDiagnos
         : `${sharedRequesterName} needs Peach. Choose a legal Peach or First Aid card and Confirm, or Skip.`
       : "No action needed.";
   const ownWindowSubmission = negationWindow && me
-    ? await db.prepare("SELECT submission_json FROM negation_window_submissions WHERE room_id = ? AND window_id = ? AND player_id = ?").bind(room.id, negationWindow.windowId, me.id).first<{ submission_json: string }>()
+    ? snapshot.activeWindowSubmissions.find((row) => row.kind === "negation_window" && row.player_id === me.id) ?? null
     : null;
   const ownWindowChoice = ownWindowSubmission ? parseNegationWindowSubmission(ownWindowSubmission.submission_json) : null;
   const negationWindowSubmitted = Boolean(ownWindowSubmission);
@@ -9230,7 +9273,7 @@ async function roomState(code: string, token?: string, includeAttackDodgeDiagnos
           : latestStatus === "failed" ? "error"
             : latestStatus === "pending" || latestStatus === "claimed" || actionPlayerId === player.id ? "thinking"
               : "waiting_for_human";
-      return { id: player.id, name: player.name, seat: player.seat, hero: room.status === "heroes" && !(room.test_room && isTestController) && player.role !== "Lord" && player.id !== me?.id ? null : player.hero, generalReady: Boolean(player.hero), ready: Boolean(player.ready), hp: room.status === "heroes" ? null : player.hp, maxHp: room.status === "heroes" ? null : player.max_hp, alive: Boolean(player.alive), connected: viewerPlayerIds.has(player.id) || Date.now() - player.connected_at < 90_000, handCount: parse<Card[]>(player.hand_json, []).length, handCards: [], judgementCards: parse<Card[]>(player.judgement_json, []), equipmentCards: equipmentCards(player), attackRange: attackRangeFor(player), distance: me ? attackDistance(players, me.id, player.id) : null, isHost: player.id === room.host_player_id, isTestPlayer: Boolean(player.is_test_player), isBot: player.controller_type === "bot", botStatus, role: player.role === "Lord" || !player.alive || room.status === "finished" || player.id === me?.id ? publicRoleName(player.role) : null };
+      return { id: player.id, name: player.name, seat: player.seat, hero: room.status === "heroes" && !(room.test_room && isTestController) && player.role !== "Lord" && player.id !== me?.id ? null : player.hero, generalReady: Boolean(player.hero), ready: Boolean(player.ready), hp: room.status === "heroes" ? null : player.hp, maxHp: room.status === "heroes" ? null : player.max_hp, alive: Boolean(player.alive), connected: viewerPlayerIds.has(player.id) || serverNow - player.connected_at < 90_000, handCount: parse<Card[]>(player.hand_json, []).length, handCards: [], judgementCards: parse<Card[]>(player.judgement_json, []), equipmentCards: equipmentCards(player), attackRange: attackRangeFor(player), distance: me ? attackDistance(players, me.id, player.id) : null, isHost: player.id === room.host_player_id, isTestPlayer: Boolean(player.is_test_player), isBot: player.controller_type === "bot", botStatus, role: player.role === "Lord" || !player.alive || room.status === "finished" || player.id === me?.id ? publicRoleName(player.role) : null };
     }),
   };
 }
@@ -9284,7 +9327,7 @@ async function playCardRoomResponse(code: string, token: string, traceId: string
   return json({ room });
 }
 
-async function getRoomCore(request: Request) {
+async function getRoomCore(request: Request, readContext?: GetRoomRequestContext) {
   const url = new URL(request.url);
   const code = (url.searchParams.get("code") ?? "").toUpperCase();
   const token = url.searchParams.get("token") ?? "";
@@ -9293,48 +9336,78 @@ async function getRoomCore(request: Request) {
   const requestedTraceId = url.searchParams.get("uxTraceId") ?? "";
   const uxTraceId = /^[a-zA-Z0-9-]{8,80}$/.test(requestedTraceId) ? requestedTraceId : null;
   if (url.searchParams.get("audit") === "1") {
-    const room = await env.DB.prepare("SELECT * FROM rooms WHERE code = ?").bind(code).first<RoomRow>();
+    const evidence = readContext?.evidence?.code === code ? readContext.evidence : null;
+    const room = evidence
+      ? evidence.roomId ? { id: evidence.roomId } : null
+      : await env.DB.prepare("SELECT id FROM rooms WHERE code = ?").bind(code).first<{ id: string }>();
     if (!room) return json({ error: "Room not found." }, 404);
-    const member = await env.DB.prepare("SELECT id FROM players WHERE room_id = ? AND token_hash = ?").bind(room.id, await hash(token)).first();
+    const member = evidence
+      ? evidence.memberIds.length > 0
+      : await env.DB.prepare("SELECT id FROM players WHERE room_id = ? AND token_hash = ?")
+        .bind(room.id, readContext?.credentialHash ?? await hash(token)).first();
     if (!member) return json({ error: "A valid room member session is required to read the audit." }, 403);
     const result = await env.DB.prepare("SELECT id,event_key,event_type,actor_id,actor_name,action,phase_before,phase_after,turn_seat_before,turn_seat_after,acting_player_before,acting_player_after,detail_json,created_at FROM game_audit WHERE room_id = ? ORDER BY id").bind(room.id).all();
     return json({ code, audit: result.results ?? [] });
   }
+  if (requestedViewerId && !token) {
+    const room = await env.DB.prepare("SELECT id FROM rooms WHERE code = ?").bind(code).first<{ id: string }>();
+    return room
+      ? json({ error: "That test viewer is not controlled by this session." }, 403)
+      : json({ error: "Room not found." }, 404);
+  }
   // Read only a potential handoff in the member lookup. Project from fresh
   // storage after the canonical handoff has had a chance to settle.
   let authenticated = false;
+  let credentialHash = readContext?.credentialHash ?? null;
+  let expectedRoomId: string | null | undefined;
+  let membership: { room_id: string; handoff_pending_json: string | null } | null = null;
   if (token) {
-    const membership = await env.DB.prepare(`SELECT rooms.id AS room_id,
-      CASE WHEN rooms.status = 'playing' AND rooms.phase = 'resolving' THEN rooms.pending_json END AS handoff_pending_json
-      FROM rooms JOIN players ON players.room_id = rooms.id
-      WHERE rooms.code = ? AND players.token_hash = ? AND (? IS NULL OR players.id = ?)
-      LIMIT 1`).bind(code, await hash(token), requestedViewerId || null, requestedViewerId || null)
-      .first<{ room_id: string; handoff_pending_json: string | null }>();
-    if (membership) {
-      authenticated = true;
-      if (membership.handoff_pending_json) {
-        let recoveryAdvanced = false;
-        try {
-          recoveryAdvanced = await advanceDefeatHandoffCheckpoint(membership.room_id, membership.handoff_pending_json);
-          if (!recoveryAdvanced) recoveryAdvanced = await advanceRecoveryCheckpoint(membership.room_id, membership.handoff_pending_json);
-        } catch (error) {
-          // A failed recovery write must remain retryable. Keep returning the
-          // same private-checkpoint projection instead of turning a refresh
-          // into a 500 while preserving a low-cardinality diagnostic.
-          console.warn(JSON.stringify({
-            event: "internal_checkpoint_get_retry",
-            roomId: membership.room_id,
-            error: error instanceof Error ? error.message : String(error),
-          }));
-        }
-        if (!recoveryAdvanced
-          && !await advanceTurnEndCheckpoint(membership.room_id, membership.handoff_pending_json)) {
-          await advanceDiscardTurnHandoff(membership.room_id, membership.handoff_pending_json);
-        }
+    const evidence = readContext?.evidence?.code === code ? readContext.evidence : null;
+    if (evidence) {
+      if (!evidence.roomId) return json({ error: "Room not found." }, 404);
+      if (requestedViewerId && evidence.requestedViewerGrant === "denied") {
+        return json({ error: "That test viewer is not controlled by this session." }, 403);
+      }
+      expectedRoomId = evidence.roomId;
+      authenticated = evidence.memberIds.length > 0;
+      if (authenticated) membership = {
+        room_id: evidence.roomId,
+        handoff_pending_json: evidence.status === "playing" && evidence.phase === "resolving" ? evidence.pendingJson : null,
+      };
+    } else {
+      credentialHash ??= await hash(token);
+      membership = await env.DB.prepare(`SELECT rooms.id AS room_id,
+        CASE WHEN rooms.status = 'playing' AND rooms.phase = 'resolving' THEN rooms.pending_json END AS handoff_pending_json
+        FROM rooms JOIN players ON players.room_id = rooms.id
+        WHERE rooms.code = ? AND players.token_hash = ? AND (? IS NULL OR players.id = ?)
+        LIMIT 1`).bind(code, credentialHash, requestedViewerId || null, requestedViewerId || null)
+        .first<{ room_id: string; handoff_pending_json: string | null }>();
+      authenticated = Boolean(membership);
+      expectedRoomId = membership?.room_id;
+    }
+    if (membership?.handoff_pending_json) {
+      let recoveryAdvanced = false;
+      try {
+        recoveryAdvanced = await advanceDefeatHandoffCheckpoint(membership.room_id, membership.handoff_pending_json);
+        if (!recoveryAdvanced) recoveryAdvanced = await advanceRecoveryCheckpoint(membership.room_id, membership.handoff_pending_json);
+      } catch (error) {
+        // A failed recovery write must remain retryable. Keep returning the
+        // same private-checkpoint projection instead of turning a refresh
+        // into a 500 while preserving a low-cardinality diagnostic.
+        console.warn(JSON.stringify({
+          event: "internal_checkpoint_get_retry",
+          roomId: membership.room_id,
+          error: error instanceof Error ? error.message : String(error),
+        }));
+      }
+      if (!recoveryAdvanced
+        && !await advanceTurnEndCheckpoint(membership.room_id, membership.handoff_pending_json)) {
+        await advanceDiscardTurnHandoff(membership.room_id, membership.handoff_pending_json);
       }
     }
   }
-  const state = await roomState(code, token, authenticated && Boolean(uxTraceId), requestedViewerId);
+  const state = await roomState(code, token, authenticated && Boolean(uxTraceId), requestedViewerId, credentialHash
+    ? { credentialHash, expectedRoomId } : undefined);
   if (!state) return json({ error: "Room not found." }, 404);
   if (requestedViewerId && state.meId !== requestedViewerId) {
     return json({ error: "That test viewer is not controlled by this session." }, 403);
@@ -15154,7 +15227,11 @@ async function botRuntimeObserverView(code: string, token: string) {
   });
 }
 
-async function authenticatedBotRoomIdentity(request: Request, routeContext?: unknown): Promise<BotRoomIdentity | null> {
+async function authenticatedBotRoomIdentity(
+  request: Request,
+  routeContext?: unknown,
+  getRequestContext?: GetRoomRequestContext,
+): Promise<BotRoomIdentity | null> {
   const namespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
   const localLegacyHarness = (env as unknown as { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES === "1";
   if (request.method !== "POST" && request.method !== "GET") return null;
@@ -15181,10 +15258,14 @@ async function authenticatedBotRoomIdentity(request: Request, routeContext?: unk
   }
   let identityReads = 0;
   try {
-    const roomSql = "SELECT id, code, status FROM rooms WHERE code = ?";
+    const roomSql = request.method === "GET"
+      ? "SELECT id, code, status, phase, pending_json FROM rooms WHERE code = ?"
+      : "SELECT id, code, status FROM rooms WHERE code = ?";
     const authSql = isBotActionPrincipal(routeContext)
       ? "SELECT id FROM players WHERE room_id = (SELECT id FROM rooms WHERE code = ?) AND id = ? AND controller_type = 'bot' AND is_test_player = 0"
-      : "SELECT id FROM players WHERE room_id = (SELECT id FROM rooms WHERE code = ?) AND token_hash = ? LIMIT 1";
+      : request.method === "GET"
+        ? "SELECT id FROM players WHERE room_id = (SELECT id FROM rooms WHERE code = ?) AND token_hash = ?"
+        : "SELECT id FROM players WHERE room_id = (SELECT id FROM rooms WHERE code = ?) AND token_hash = ? LIMIT 1";
     const botCountSql = "SELECT COUNT(*) AS count FROM players WHERE room_id = (SELECT id FROM rooms WHERE code = ?) AND controller_type = 'bot' AND is_test_player = 0";
     let tokenOrBotId: string;
     if (isBotActionPrincipal(routeContext)) tokenOrBotId = routeContext.botId;
@@ -15199,13 +15280,34 @@ async function authenticatedBotRoomIdentity(request: Request, routeContext?: unk
       env.DB.prepare(authSql).bind(code, tokenOrBotId),
       env.DB.prepare(botCountSql).bind(code),
     ]);
-    const room = (roomRead?.results?.[0] ?? null) as { id: string; code: string; status: string } | null;
+    const room = (roomRead?.results?.[0] ?? null) as { id: string; code: string; status: string; phase: string | null; pending_json: string | null } | null;
+    const memberIds = (authRead?.results ?? []).flatMap((row) => {
+      const id = (row as { id?: unknown }).id;
+      return typeof id === "string" ? [id] : [];
+    });
     identityReads = 3;
+    if (request.method === "GET" && getRequestContext) {
+      const requestedViewerId = url.searchParams.get("testViewerId") || null;
+      getRequestContext.credentialHash = tokenOrBotId;
+      getRequestContext.evidence = {
+        code,
+        roomId: room?.id ?? null,
+        status: room?.status ?? null,
+        phase: room?.phase ?? null,
+        pendingJson: room?.pending_json ?? null,
+        memberIds,
+        genuineBotCount: Number((botRead?.results?.[0] as { count?: number } | undefined)?.count ?? 0),
+        requestedViewerGrant: requestedViewerId === null ? "not_requested" : memberIds.includes(requestedViewerId) ? "granted" : "denied",
+      };
+    }
     if (!room || room.status !== "heroes" && room.status !== "playing" && !(request.method === "POST" && action === "start" && room.status === "lobby")) return null;
     if (isBotActionPrincipal(routeContext) && routeContext.roomId !== room.id) return null;
-    const authenticated = Boolean(authRead?.results?.[0]);
+    const authorizationEvidence = request.method === "GET" ? getRequestContext?.evidence : null;
+    const authenticated = authorizationEvidence ? authorizationEvidence.memberIds.length > 0 : memberIds.length > 0;
     if (!authenticated) return null;
-    const bots = botRead?.results?.[0] as { count: number } | undefined;
+    const bots = authorizationEvidence
+      ? { count: authorizationEvidence.genuineBotCount }
+      : botRead?.results?.[0] as { count: number } | undefined;
     if ((bots?.count ?? 0) < 1) return null;
     if (!namespace) {
       if (!localLegacyHarness) throw new BotMutationPrepareError();
@@ -15233,10 +15335,11 @@ async function authenticatedBotRoomIdentity(request: Request, routeContext?: unk
 
 export async function GET(request: Request) {
   try {
-    const identity = await authenticatedBotRoomIdentity(request);
+    const readContext: GetRoomRequestContext = { credentialHash: null, evidence: null };
+    const identity = await authenticatedBotRoomIdentity(request, undefined, readContext);
     const namespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
     const recovery = namespace ? createBotProgressRecovery(namespace) : null;
-    return await withBotMutationGuard(identity, recovery, () => getRoomCore(request));
+    return await withBotMutationGuard(identity, recovery, () => getRoomCore(request, readContext));
   } catch (error) {
     if (error instanceof BotMutationPrepareError) return json({ error: "Bot progression could not be durably prepared. Retry the request." }, 503);
     throw error;
