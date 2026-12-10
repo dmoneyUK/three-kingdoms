@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { verifyAiStagingDeployment } from "../scripts/verify-ai-staging-deployment.mjs";
 
-const sourceSha = "a".repeat(40);
+const sourceSha = "eeeeb641a2574c517948648c89ecaa53532a88f1";
 const deployTag = `aip-staging-46899723466-1-${sourceSha}`;
 const versionId = "01c30779-b02f-4ca4-8844-5b8f3af2a581";
 
