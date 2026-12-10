@@ -1,6 +1,6 @@
 # WTK GPP — 新会话工作交接（角色校正、当前状态及下一步）
 
-**更新时间：2026-12-10 21:02 UTC 会话（英国时间）。Owner 20:47–20:48 明确要求重新校正 GPP 身份与范围；本轮已刷新远程状态。** 本文件完整替换此前滚动交接，旧版 [81ad424e](https://github.com/dmoneyUK/three-kingdoms/blob/81ad424ead325a6c0f74049599c1511ea61146ef/docs/GPP_SESSION_HANDOVER.md) 仅作历史证据。不是领域实施授权，不启动 Agent、不增加额度。新会话先核实实际最新远程证据，不将本文快照当作实时事实。
+**更新时间：2026-12-10 22:03 UTC 会话（英国时间）。INT-COMMON-01 已通过 GPP 独立审核并关闭；继续遵守 Owner 20:47–20:48 角色纠偏。** 本文件完整替换此前滚动交接，旧版 [81ad424e](https://github.com/dmoneyUK/three-kingdoms/blob/81ad424ead325a6c0f74049599c1511ea61146ef/docs/GPP_SESSION_HANDOVER.md) 仅作历史证据。不是领域实施授权，不启动 Agent、不增加额度。新会话先核实实际最新远程证据，不将本文快照当作实时事实。
 
 ## 1. 我是谁，我的工作边界
 
@@ -27,36 +27,39 @@ GPP 可以读源码/SQL、提出跨域合同候选和检查违反共享不变量
 - UX3 在 ux3：docs/UX3_DESIGN.md、UX3_MANAGER_GUIDE.md、UX3_MANAGER_BOOTSTRAP.md、UX3_AGENT_WORKFLOW.md、根 UX3_HANDOVER.md；当前 D22.71–75。
 - GitHub connector 可 fetch refs/commits/compare/files/PR/actions/jobs/logs。核对最新 material SHA，不用 docs-only HEAD 冒充部署。先读取 active domain Handover 的真实路径和最新 Design 状态，不靠陈旧报告猜测；领域 Handover 只由其 owner 更新。会话之间没有自动 Agent 通信；需要动作才给 Owner 可复制指令。不能承诺后台持续执行。
 
-## 3. 实际项目快照及发布证据 — 2026-12-10 21:02 会话
+## 3. 实际项目快照及发布证据 — 2026-12-10 22:03 会话
 
-核查于本轮 GPP docs-only 更新之前；旧 20:48 快照留 [2919c82e](https://github.com/dmoneyUK/three-kingdoms/blob/2919c82ed53e052155f829edb51594a7de204bb3/docs/GPP_SESSION_HANDOVER.md)。不将本轮 Markdown 更新视为新 material 或要求运行中的 Agent 再同步。
+**INT-COMMON-01 ACCEPTED / CLOSED（GPP 独立审核）。** 原 21:02 状态留 [48af2582](https://github.com/dmoneyUK/three-kingdoms/blob/48af25821c1fb89c50e9fe2358c34da64efa7bfd/docs/GPP_SESSION_HANDOVER.md)。Integration 最终交付见 [0679aecf](https://github.com/dmoneyUK/three-kingdoms/blob/0679aecf7971eee4ea3f6d5025166c82d12aba29/INTEGRATION_HANDOVER.md)。GPP 不覆盖 Agent 自有交接；本文件和 Status 是独立审核决定的权威。
 
-| Branch | HEAD | 实际状态 |
+| Branch | 核查时 HEAD | 实际状态 |
 |---|---|---|
-| main | 2919c82ed53e052155f829edb51594a7de204bb3 | GPP docs-only；最近成功 material 5bf6c1b3 |
-| feature/smart-bot-player | 7f7a311287def330d8275ecad218a3bd4321923f | 核查时 Main ancestor；ahead81/behind0；四项 validation PASS，publish running |
-| ux3 | c9f8ddcfb8f25be9d540bf6f5f84982108173df2 | 核查时 Main ancestor；ahead90/behind0；四项 validation PASS，publish PASS |
+| main | 0679aecf7971eee4ea3f6d5025166c82d12aba29 | 最终 Integration docs-only；最近 Production material 5bf6c1b3 |
+| feature/smart-bot-player | 5253c63f79b7891ad50b374b941aac10c7e5cc62 | 公共基线同步；五 jobs PASS；领域 D100/D101 PENDING_REVIEW |
+| ux3 | be065f9a3fe648f754e8a904d4776469c6b1a911 | 公共基线同步；material c9f8ddcf 五 jobs PASS；后续仅 docs |
+
+两开发分支都含 Main 48af25821c1fb89c50e9fe2358c34da64efa7bfd，分别 ahead86/behind0 与 ahead91/behind0；对核查时 Main 0679aecf 仅落后1个 Integration Handover Markdown，无 material gap。GPP 新 Markdown 也不是新部署/紧急同步任务。
 
 ### Main / Production
 
-- WP1-A/B/R1/R2 CLOSED：PR [#10](https://github.com/dmoneyUK/three-kingdoms/pull/10)，merge 272233ba，Stage48564387869 / PR48570016261 / push48574163720 PASS；历史 Production f32f10ce-aaac-4ccc-b19a-09a5aa490c77。不要重做 WP1。
-- INT-COMMON-01 [PR #11](https://github.com/dmoneyUK/three-kingdoms/pull/11) 已实际 merged 5bf6c1b3d46e715f1c5f529100914eaa61ee57b8，20:01:20 UTC；[Main push48635017768](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48635017768) 四 jobs 本轮独立重核 PASS。此前 deploy log 20:12:05 NOOP migration、20:12:25 Worker ec4c7501-5c43-4abc-9130-0124f078f8ef；本轮无直接 Cloudflare 读回。Main phase PASS。
+- WP1-A/B/R1/R2 CLOSED，PR [#10](https://github.com/dmoneyUK/three-kingdoms/pull/10) merge 272233ba；此前 Stage48564387869 / PR48570016261 / push48574163720 PASS。不重复。
+- INT-COMMON-01 PR [#11](https://github.com/dmoneyUK/three-kingdoms/pull/11) merge 5bf6c1b3d46e715f1c5f529100914eaa61ee57b8；实际 [PR48628961853](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48628961853) Lint/Fast、API、Browser PASS，deploy skipped；[push48635017768](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48635017768) 四 jobs PASS；部署 log Worker ec4c7501-5c43-4abc-9130-0124f078f8ef，NOOP。PR diff 保留 Production deploy block 和环境资源，移除重复旧 Stage path、加入公共 offline 检查。Main 0679aecf exact push 无 Actions。无直接 Cloudflare 实时读回。
 
-### Integration
+### Integration — ACCEPTED / CLOSED
 
-Owner 已启动 INT-COMMON-01，不重新派发。两开发分支已含核查时 Main，UX3 旧未同步记录失效。两者及 Main 的 staging-ci.yml blob 18d9f96ef6cdebe3af84313830a9af6c105630bc 一致，uses reusable @main。实际 Main→UX3 compare 仅五领域 Markdown；Main→AI 有领域 material 及一个公共测试差异 tests/ai-staging-deployment.test.mjs（Main/UX3 8028de8c，AI d5b91bd2；可见 sourceSha fixture 字面量固定 SHA vs "a".repeat(40)）。不推断此差异导致 CI fail，不由 GPP 修改；现有 Integration 收尾应核实完整公共路径 parity/差异处置、actual source/template SHA、发布/health/version/migration；未收到新 Integration Handover 结果。UX3 发布已验证，AI 发布在途；尚不能宣布 INT-COMMON-01 CLOSED。无需重复同步或新 CI 任务，保留 shared lock。
+- 三分支六项核心 Blob 独立一致：deploy.yml 256c9cc9、staging-ci.yml 18d9f96e、staging-ci-reusable.yml fe271a9f、scripts/verify-shared-staging-contract.mjs d7f717f8、tests/ai-staging-deployment.test.mjs 8028de8c、wrangler.jsonc 5f3887cb。完整 compare 仅 AI 领域代码/测试/文档及 UX3 领域 Markdown，无剩余公共基础设施 drift。旧 fixture 差异已修复，Caller @main，shared lock、trusted template ref、Main material delta、source/tag、migration authority、health 及 final-readback 边界保留。
+- UX3 [48645208485](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48645208485) source c9f8ddcf，template 2919c82e，五 jobs PASS，Worker 05dec74b-f277-49f2-a149-771feeb2cd3e、100%/NOOP/health 证据此前已核；c9f8ddcf→be065f9a 只改三 GPP Markdown，不造新 run。
+- AI [48655051668](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48655051668) exact source 5253c63f，五 jobs PASS；publish job149547206383 actual log template 48af2582、canonical ledger16/16、NOOP、Worker 268c4355-c2de-4220-9232-03456d76b0bf、exact tag/100%/finalReadback=true、health PASS at 21:58 UTC。Agent direct homepage/HTTP200/health/Wrangler readback 属交付报告，GPP 独立核实实际 CI 日志，未直接访问 Cloudflare 或单独审计 repo branch protection。Hosted NOT_RUN_BY_POLICY。版本为单 Shared Stage 的时间点证据。
+- Integration 最终通知 AI Manager 失败（target unavailable），已记录；不是技术 blocker，不重启 Integration。STG-CI-01 剩余范围同时关闭。不要再派发同步、CI、部署或修复夹具任务。
 
-### AI Bot — D100/D101 现有授权，不启动 D102/B5
+### AI Bot — D100/D101 已交付 PENDING_REVIEW；Manager 验收待办
 
-- D99 已进 Main；D101.1/2：D100 39e990b8 CHANGES_REQUESTED，D101-A 606d30f published 未独立接受，D101-B 已由 Issue #8 确定 private durable chosen-intent checkpoint + atomic effect/proof/resume。AI Handover 仍陈旧，由 owner 维护，不当作最新 material 事实。
-- 上次红 [48639219842](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48639219842) exact 598f1a4c，API 三项失败（delayed-card interrupted commit resolving；Wushuang/Eight Trigrams；Judgement replacement causal identity），publish skipped。当前 7f7a3112 相比 598f1a4c 实际有 route.ts、concurrency.test.mjs、lobby-heroes-wei.test.mjs 改动；[48645048001](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48645048001) config/lint-build-fast/API-runtime/browser 已全部 PASS，publish running job149512119138。不得将旧红当作当前 blocker，亦不可把绿色 job 当作三项根因已独立证实或 Manager 验收。继续现有 D100/D101 自主工作；无需重复派修复或增加 allowance。
-- D102.5–7 W01–21 等审查是 substantial design input，NOT WRITER_COMPLETE；现有 Manager 后续重定位请求仅在实际 safe post-D101 checkpoint 执行，不重复 inventory。B5、D102 material 尚未释放。
+- 实际 [AI Handover](https://github.com/dmoneyUK/three-kingdoms/blob/5253c63f79b7891ad50b374b941aac10c7e5cc62/AI_PLAYER_HANDOVER.md) 已更新，不再陈旧。D100 与 D101-A/B corrective delivery exact source 23775345b38787b8ddc810cbaa5decaf9004ce26，[48651013846](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48651013846) 五 jobs PASS，Agent 记录 Stage79d5fd41-0156-49e2-a289-d1883c1e83bf；后续 5253c63f 只有领域 Handover 和一行公共 fixture 差异，完整新 CI 五 jobs PASS。历史红 48639219842 非当前 blocker。D100 原 Manager CHANGES_REQUESTED 尚未被独立接受决定替代；不得把 Agent PENDING_REVIEW 当 ACCEPTED_FOR_MAIN。
+- AI Manager 已有 review 职责，但 Integration 最终通知未送达；本轮唯一需 Owner 转发的动作是请 Manager 读取最新 Handover，独立审核 D100/D101 exact material、按原权限记录接受/更正和正常 accepted-scope PR；不是新 Coding Agent 任务。然后在安全、已接受 Main 基线上复用 D102.5–7，准备 ADR-007 §8 所需 bounded foundation proposal。D102/B5 NOT RELEASED，无新额度。GPP 只审实际共享依赖、隐私和合同，不替 Manager 写领域实现或重复工程验收。
 
 ### UX3
 
-- WP1 closed，D22.71 PD01–16 与 WP2–4 design baseline、D22.72 targeted Clock/HTTP/Instance review 已交付，[Issue #9 delta](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7596270112)。D22.75 R7 adoption 仍为最新设计。
-- 新 [48645208485](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48645208485) exact c9f8ddcf config/lint-build-fast/API-runtime/browser 全 PASS，publish PASS job149511698897。日志已核实 template 2919c82e、Worker 05dec74b-f277-49f2-a149-771feeb2cd3e、exact source/tag、final 100% traffic、16/16 canonical ledger NOOP、health PASS、hosted NOT_RUN_BY_POLICY（21:04 UTC）。此为 UX3 精确发布证据，不代表 AI 发布期间 Stage 当前版本。旧 UX3-SYNC-01 Handover 仍反映旧同步；不重发旧任务。Main→UX3 仅领域 Markdown，无新 UX game material。
-- WP2–4 等共享 foundation accepted Main 及实际接口依赖；WP5 等各模式 Server Continuation 替代验收，WP6 后置，persistent D1 HOLD。无新 Coding Agent task。
+- WP1 CLOSED；D22.71–75 的 PD/Clock/HTTP/Instance 设计审核已交付。公共基线及 Staging 验证已完成，无新 UX gameplay material，WP2–6 NOT RELEASED。
+- 等实际 AI shared foundation proposal/accepted dependency 后仅做必要 read compatibility delta，WP5 按 all-mode continuation 证据逐路径退役；persistent D1 HOLD。当前不需发 UX3 Manager 新指令或重复旧同步。
 
 ## 4. ADR-007 共享架构：已经确定与尚未确定的边界
 
@@ -73,11 +76,11 @@ GPP 在 19:36 后已推送 [v0.6](https://github.com/dmoneyUK/three-kingdoms/com
 
 ## 5. 新会话下一步（GPP 执行顺序，不是 Agent 指令）
 
-1. 刷新三分支 refs、现有 PR、Actions、Manager/Agent Handover。检查 AI 在途 run48645048001 的最终 publish、template/source/version/health/migration 和 Integration report；UX3 run48645208485 已验证，不重复；如失败按实际日志及 ownership 定位，已有 Agent 在执行不重复派发。仅在真实需协调时给 Owner 可复制指令。完成后独立审核 INT-COMMON-01 common parity 与实际发布证据，特别 AI 共同部署测试 fixture drift；不得用旧 CI 或 Main PASS 替代。
-2. AI D100/D101 原任务继续，旧失败已有后继修复提交和当前绿色 validation，不重新要求同一修复。Manager 负责 actual source/CI/独立验收；D101-B Issue #8 边界不变。Handover 陈旧由 owner 更新。只核实真实跨域影响（WP1/私有 projection/canonical recovery），不代写修复或新增例行审批。
-3. 本轮 [ADR-007 §8](GPP_READ_WRITE_ARCHITECTURE.md)（d7c219e0）已发布简明共同接口与验收边界，区分已接受方向与候选 SQL/参数。不要继续逐 Operation registry 或重做两 Manager inventories。AI D102.5–7 与 UX PD/Clock/HTTP/Instance 审查复用；现有 AI Manager 后续工作是 safe post-D101 checkpoint 的实际变化及 bounded foundation proposal（writer/permit/schema/revision/compatibility、全模式 continuation 与真实本地证明）。不重复派已请求的 re-anchor；若确实缺该设计交付，再给 Manager 单一目的 review/design 指令，不启动 Coding Agent。
-4. Foundation proposal 可用后，UX Manager 仅核对实际 read interface/compatibility delta 与 WP2–4 依赖，不重做 WP1/PD/clock audit。GPP 解决真实共享矛盾，审核兼容/激活/rollback 与 release 顺序。共享 foundation accepted Main → 依赖满足的 UX read 与 AI continuation → WP5 逐路径退役；实际安全可独立工作不阻断。Manager 负责有限技术设计/执行与独立验收，GPP 不增加额外 routine gate。D102/B5/WP2–6 NOT RELEASED。
-5. 每次更新 GPP Status / 本交接，只维护 GPP 自有文件并记录 exact evidence/限制；历史留 immutable Git links。无新 Agent 任务或额度、无 hosted gameplay/cleanup、未授权 migration、性能或 persistent D1。本轮仅 GPP Markdown 更新；未修改领域 Handover、代码、测试、CI 或 Cloudflare。
+1. INT-COMMON-01 与旧 STG-CI-01 剩余范围已 CLOSED。无需重新派发、重新验收或重跑相同 CI。新会话刷新 actual refs/PR/CI，仅真实新材料或故障时协调公共集成。Integration Agent 最终通知 AI Manager 未送达；请 Owner 转发一次现有 D100/D101 独立验收请求，避免重复派发实施。GPP 不替 AI Manager 验收普通领域工程。
+2. AI D100/D101 exact 23775345 delivery、5253c63f 公共 fixture 对齐后全绿，Agent PENDING_REVIEW。核对 Manager 后续实际 ACCEPTED_FOR_MAIN/CHANGES_REQUESTED 与 accepted-scope PR/Production；旧红不重发。只有实际共享 privacy/recovery/PR conflict 才由 GPP 协调。
+3. ADR-007 §8 已发布共享接口与验收边界。AI Manager 在 D100/D101 独立验收后的安全基线复用 D102.5–7，提供 bounded writer/revision/permit/schema/compatibility foundation proposal、all-mode continuation 依赖、实际本地验证计划。不重做 inventory，不采用未经审查 literal SQL/参数，不逐个 Operation 由 GPP 设计。D102/B5 尚未释放。
+4. Foundation proposal 可用后，UX3 Manager 仅核对 actual read compatibility 与 WP2–4 依赖，不重做 PD/clock/instance audit 或 WP1。GPP 解决真实跨域矛盾及共同 rollout/rollback，审核共享合同和 release 顺序；accepted Main foundation → 依赖满足的 UX read 与 AI continuation → WP5 逐路径退役。WP2–6 未释放，不增加例行审核 gate。
+5. 每次更新 GPP 自有 Status / 本交接；保留历史 immutable links。无新 Agent allowance、无 hosted gameplay/cleanup、未授权 migration/reset、performance 或 persistent D1。此次仅 GPP Markdown 更新，无源码、测试、CI、Cloudflare 或领域/Integration Agent Handover 修改。
 
 ## 6. R7 常设安全规则
 
