@@ -34,8 +34,8 @@ GPP 可以读源码/SQL、提出跨域合同候选和检查违反共享不变量
 | Branch | HEAD | 实际状态 |
 |---|---|---|
 | main | 2919c82ed53e052155f829edb51594a7de204bb3 | GPP docs-only；最近成功 material 5bf6c1b3 |
-| feature/smart-bot-player | 7f7a311287def330d8275ecad218a3bd4321923f | 核查时 Main ancestor；ahead81/behind0；四项 validation PASS，publish pending |
-| ux3 | c9f8ddcfb8f25be9d540bf6f5f84982108173df2 | 核查时 Main ancestor；ahead90/behind0；四项 validation PASS，publish running |
+| feature/smart-bot-player | 7f7a311287def330d8275ecad218a3bd4321923f | 核查时 Main ancestor；ahead81/behind0；四项 validation PASS，publish running |
+| ux3 | c9f8ddcfb8f25be9d540bf6f5f84982108173df2 | 核查时 Main ancestor；ahead90/behind0；四项 validation PASS，publish PASS |
 
 ### Main / Production
 
@@ -44,18 +44,18 @@ GPP 可以读源码/SQL、提出跨域合同候选和检查违反共享不变量
 
 ### Integration
 
-Owner 已启动 INT-COMMON-01，不重新派发。两开发分支已含核查时 Main，UX3 旧未同步记录失效。两者及 Main 的 staging-ci.yml blob 18d9f96ef6cdebe3af84313830a9af6c105630bc 一致，uses reusable @main。实际 Main→UX3 compare 仅五领域 Markdown；Main→AI 有领域 material 及一个公共测试差异 tests/ai-staging-deployment.test.mjs（Main/UX3 8028de8c，AI d5b91bd2；可见 sourceSha fixture 字面量固定 SHA vs "a".repeat(40)）。不推断此差异导致 CI fail，不由 GPP 修改；现有 Integration 收尾应核实完整公共路径 parity/差异处置、actual source/template SHA、发布/health/version/migration；未收到新 Integration Handover 结果。两分支发布仍在途，不能宣布 INT-COMMON-01 CLOSED。无需重复同步或新 CI 任务，保留 shared lock。
+Owner 已启动 INT-COMMON-01，不重新派发。两开发分支已含核查时 Main，UX3 旧未同步记录失效。两者及 Main 的 staging-ci.yml blob 18d9f96ef6cdebe3af84313830a9af6c105630bc 一致，uses reusable @main。实际 Main→UX3 compare 仅五领域 Markdown；Main→AI 有领域 material 及一个公共测试差异 tests/ai-staging-deployment.test.mjs（Main/UX3 8028de8c，AI d5b91bd2；可见 sourceSha fixture 字面量固定 SHA vs "a".repeat(40)）。不推断此差异导致 CI fail，不由 GPP 修改；现有 Integration 收尾应核实完整公共路径 parity/差异处置、actual source/template SHA、发布/health/version/migration；未收到新 Integration Handover 结果。UX3 发布已验证，AI 发布在途；尚不能宣布 INT-COMMON-01 CLOSED。无需重复同步或新 CI 任务，保留 shared lock。
 
 ### AI Bot — D100/D101 现有授权，不启动 D102/B5
 
 - D99 已进 Main；D101.1/2：D100 39e990b8 CHANGES_REQUESTED，D101-A 606d30f published 未独立接受，D101-B 已由 Issue #8 确定 private durable chosen-intent checkpoint + atomic effect/proof/resume。AI Handover 仍陈旧，由 owner 维护，不当作最新 material 事实。
-- 上次红 [48639219842](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48639219842) exact 598f1a4c，API 三项失败（delayed-card interrupted commit resolving；Wushuang/Eight Trigrams；Judgement replacement causal identity），publish skipped。当前 7f7a3112 相比 598f1a4c 实际有 route.ts、concurrency.test.mjs、lobby-heroes-wei.test.mjs 改动；[48645048001](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48645048001) config/lint-build-fast/API-runtime/browser 已全部 PASS，publish pending job149512119138。不得将旧红当作当前 blocker，亦不可把绿色 job 当作三项根因已独立证实或 Manager 验收。继续现有 D100/D101 自主工作；无需重复派修复或增加 allowance。
+- 上次红 [48639219842](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48639219842) exact 598f1a4c，API 三项失败（delayed-card interrupted commit resolving；Wushuang/Eight Trigrams；Judgement replacement causal identity），publish skipped。当前 7f7a3112 相比 598f1a4c 实际有 route.ts、concurrency.test.mjs、lobby-heroes-wei.test.mjs 改动；[48645048001](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48645048001) config/lint-build-fast/API-runtime/browser 已全部 PASS，publish running job149512119138。不得将旧红当作当前 blocker，亦不可把绿色 job 当作三项根因已独立证实或 Manager 验收。继续现有 D100/D101 自主工作；无需重复派修复或增加 allowance。
 - D102.5–7 W01–21 等审查是 substantial design input，NOT WRITER_COMPLETE；现有 Manager 后续重定位请求仅在实际 safe post-D101 checkpoint 执行，不重复 inventory。B5、D102 material 尚未释放。
 
 ### UX3
 
 - WP1 closed，D22.71 PD01–16 与 WP2–4 design baseline、D22.72 targeted Clock/HTTP/Instance review 已交付，[Issue #9 delta](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7596270112)。D22.75 R7 adoption 仍为最新设计。
-- 新 [48645208485](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48645208485) exact c9f8ddcf config/lint-build-fast/API-runtime/browser 全 PASS，publish running job149511698897。Stage version/health 尚未核实。旧 UX3-SYNC-01 Handover 仍反映旧同步；不重发旧任务。Main→UX3 仅领域 Markdown，无新 UX game material。
+- 新 [48645208485](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48645208485) exact c9f8ddcf config/lint-build-fast/API-runtime/browser 全 PASS，publish PASS job149511698897。日志已核实 template 2919c82e、Worker 05dec74b-f277-49f2-a149-771feeb2cd3e、exact source/tag、final 100% traffic、16/16 canonical ledger NOOP、health PASS、hosted NOT_RUN_BY_POLICY（21:04 UTC）。此为 UX3 精确发布证据，不代表 AI 发布期间 Stage 当前版本。旧 UX3-SYNC-01 Handover 仍反映旧同步；不重发旧任务。Main→UX3 仅领域 Markdown，无新 UX game material。
 - WP2–4 等共享 foundation accepted Main 及实际接口依赖；WP5 等各模式 Server Continuation 替代验收，WP6 后置，persistent D1 HOLD。无新 Coding Agent task。
 
 ## 4. ADR-007 共享架构：已经确定与尚未确定的边界
@@ -73,7 +73,7 @@ GPP 在 19:36 后已推送 [v0.6](https://github.com/dmoneyUK/three-kingdoms/com
 
 ## 5. 新会话下一步（GPP 执行顺序，不是 Agent 指令）
 
-1. 刷新三分支 refs、现有 PR、Actions、Manager/Agent Handover。检查两在途 run48645048001/48645208485 的最终 publish、template/source/version/health/migration 和 Integration report；如失败按实际日志及 ownership 定位，已有 Agent 在执行不重复派发。仅在真实需协调时给 Owner 可复制指令。完成后独立审核 INT-COMMON-01 common parity 与实际发布证据，特别 AI 共同部署测试 fixture drift；不得用旧 CI 或 Main PASS 替代。
+1. 刷新三分支 refs、现有 PR、Actions、Manager/Agent Handover。检查 AI 在途 run48645048001 的最终 publish、template/source/version/health/migration 和 Integration report；UX3 run48645208485 已验证，不重复；如失败按实际日志及 ownership 定位，已有 Agent 在执行不重复派发。仅在真实需协调时给 Owner 可复制指令。完成后独立审核 INT-COMMON-01 common parity 与实际发布证据，特别 AI 共同部署测试 fixture drift；不得用旧 CI 或 Main PASS 替代。
 2. AI D100/D101 原任务继续，旧失败已有后继修复提交和当前绿色 validation，不重新要求同一修复。Manager 负责 actual source/CI/独立验收；D101-B Issue #8 边界不变。Handover 陈旧由 owner 更新。只核实真实跨域影响（WP1/私有 projection/canonical recovery），不代写修复或新增例行审批。
 3. 本轮 [ADR-007 §8](GPP_READ_WRITE_ARCHITECTURE.md)（d7c219e0）已发布简明共同接口与验收边界，区分已接受方向与候选 SQL/参数。不要继续逐 Operation registry 或重做两 Manager inventories。AI D102.5–7 与 UX PD/Clock/HTTP/Instance 审查复用；现有 AI Manager 后续工作是 safe post-D101 checkpoint 的实际变化及 bounded foundation proposal（writer/permit/schema/revision/compatibility、全模式 continuation 与真实本地证明）。不重复派已请求的 re-anchor；若确实缺该设计交付，再给 Manager 单一目的 review/design 指令，不启动 Coding Agent。
 4. Foundation proposal 可用后，UX Manager 仅核对实际 read interface/compatibility delta 与 WP2–4 依赖，不重做 WP1/PD/clock audit。GPP 解决真实共享矛盾，审核兼容/激活/rollback 与 release 顺序。共享 foundation accepted Main → 依赖满足的 UX read 与 AI continuation → WP5 逐路径退役；实际安全可独立工作不阻断。Manager 负责有限技术设计/执行与独立验收，GPP 不增加额外 routine gate。D102/B5/WP2–6 NOT RELEASED。
