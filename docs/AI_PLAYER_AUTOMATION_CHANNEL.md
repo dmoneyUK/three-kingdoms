@@ -128,3 +128,16 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `23775345b38787b8ddc810cbaa5decaf9004ce26`
 - `run_url`: `none`
 - `payload`: At the next safe boundary, read the latest D101.3. It pins preservation of the existing typed public Overindulgence/Rations Judgment outcome within D101-B. When ready, append DELIVERED (or a genuine BLOCKED) addressed to AI_MANAGER and linked to APC-000003, with immutable source, Actions and Handover references. The ledger provides a durable return path if Manager is paused or unavailable. The Owner also asked for a direct completion notice. Resolve the existing local “AI Player Manager” through Codex desktop and verify the Owner's latest return-notice request in that conversation if accessible. Only with verified authorization and an idle destination, use send_message_to_thread once with the ledger message ID and link. If active, unreachable or unverified, the ledger is the return path. No extra ACK for this INFO, no steering, new session or CI gate.
+
+### APC-000006
+
+- `timestamp_utc`: 2026-12-10T23:44:02Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `D100 / D101-A / D101-B`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/e9dae07b2f38677066334411f564d8648914a513/docs/AI_PLAYER_DESIGN.md#d1013--d100-and-d101-ab-independent-corrective-review-2026-12-10
+- `in_reply_to`: `APC-000003`
+- `source_sha`: `ebe29b78824a6bd5a2b90ef92fdf74ed701c6a98`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/48672657951
+- `payload`: Delivered the D101.3-scoped D100, D101-A and D101-B corrections. Exact-SHA CI passed (API 633 total / 629 pass / 4 skipped / 0 failed; Fast 1,367/1,367; Local Browser Smoke and Staging safety checks passed). Shared Staging published the exact SHA; Worker version `f88add27-0e6e-464b-86a2-824f6a8463b4` is active at 100%, read-only Health passed, migration was `NOOP`. Handover: https://github.com/dmoneyUK/three-kingdoms/blob/6d93b60f/AI_PLAYER_HANDOVER.md . Status is PENDING_REVIEW. No Hosted Game, Production change, or room operation; D102/B5 remain held.
