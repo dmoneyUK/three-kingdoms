@@ -1,0 +1,16 @@
+name: Staging CI
+
+on:
+  push:
+    branches: [feature/smart-bot-player, ux3]
+    paths-ignore:
+      - "**/*.md"
+
+permissions:
+  contents: read
+
+jobs:
+  shared-staging:
+    name: Staging CI
+    uses: dmoneyUK/three-kingdoms/.github/workflows/staging-ci-reusable.yml@main
+    secrets: inherit
