@@ -3,7 +3,7 @@ import { sharedResponseDatabase, withSharedResponseCommit, currentSharedResponse
 import { createSharedResponseWindow, sharedResponseForPlayer } from "../../../game/shared-response-strategies";
 import type { SharedResponseWindowPending } from "../../../game/pending";
 import { responseWindowRows, insertResponseWindowChoice } from "../private-response-window-store";
-import { loadRoomReadSnapshot, type RoomReadSnapshot } from "./read-snapshot";
+import { loadRoomReadSnapshot, resolveRoomStateViewer, viewerActiveWindowSubmission, type RoomReadSnapshot } from "./read-snapshot";
 import { parsePrivateWindowSubmission, allWindowParticipantsSubmitted, selectFirstValidIntent, SHARED_RESPONSE_SETTLEMENT_LEASE_MS, type PrivateWindowSubmission } from "../../../game/shared-response-window";
 import { provenEntourageDecision, type EntourageInvocation, type EntourageHelper } from "../../../game/entourage-presentation";
 import { env } from "cloudflare:workers";
@@ -156,6 +156,14 @@ type GetRoomAuthorizationEvidence = Readonly<{
 type GetRoomRequestContext = {
   credentialHash: string | null;
   evidence: GetRoomAuthorizationEvidence | null;
+  readEvidence?: RoomReadEvidence | null;
+};
+type GetRoomReadEvidenceOperation = { roundTrips: number; statements: number };
+type GetRoomReadEvidence = {
+  version: 1;
+  roundTrips: number;
+  statements: number;
+  operations: Record<"identity" | "membership" | "snapshot" | "botWork", GetRoomReadEvidenceOperation>;
 };
 type RoomStateProjectionContext = Readonly<{
   credentialHash: string;
@@ -163,6 +171,41 @@ type RoomStateProjectionContext = Readonly<{
   latestBotWorkStatus: ReadonlyMap<string, string>;
 }>;
 type CausalCreation<T> = { value: T; createdEnvelope: CausalEnvelope | null };
+
+function createGetRoomReadEvidence(): GetRoomReadEvidence {
+  const emptyOperation = () => ({ roundTrips: 0, statements: 0 });
+  return {
+    version: 1,
+    roundTrips: 0,
+    statements: 0,
+    operations: {
+      identity: emptyOperation(),
+      membership: emptyOperation(),
+      snapshot: emptyOperation(),
+      botWork: emptyOperation(),
+    },
+  };
+}
+
+function recordGetRoomRead(
+  context: Pick<GetRoomRequestContext, "readEvidence"> | undefined,
+  operation: keyof GetRoomReadEvidence["operations"],
+  statements: number,
+) {
+  const evidence = context?.readEvidence;
+  if (!evidence || !Number.isSafeInteger(statements) || statements < 1) return;
+  evidence.roundTrips += 1;
+  evidence.statements += statements;
+  evidence.operations[operation].roundTrips += 1;
+  evidence.operations[operation].statements += statements;
+}
+
+function withLocalGetRoomReadEvidence(response: Response, evidence: GetRoomReadEvidence | null | undefined) {
+  if (!evidence) return response;
+  const headers = new Headers(response.headers);
+  headers.set("X-WTK-Local-Read-Evidence", JSON.stringify(evidence));
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
 
 const ROLE_SETS: Record<number, string[]> = { 4: ["Lord", "Loyalist", "Rebel", "Renegade"], 5: ["Lord", "Loyalist", "Rebel", "Rebel", "Renegade"], 6: ["Lord", "Loyalist", "Rebel", "Rebel", "Rebel", "Renegade"], 7: ["Lord", "Loyalist", "Loyalist", "Rebel", "Rebel", "Rebel", "Renegade"], 8: ["Lord", "Loyalist", "Loyalist", "Rebel", "Rebel", "Rebel", "Rebel", "Renegade"] };
 const LORD_GENERAL_IDS = new Set(["cao-cao", "liu-bei", "sun-quan"]);
@@ -8892,7 +8935,7 @@ async function roomState(
   token?: string,
   includeAttackDodgeDiagnostics = false,
   requestedViewerId?: string | null,
-  readContext?: { credentialHash: string; expectedRoomId?: string | null },
+  readContext?: { credentialHash: string; expectedRoomId?: string | null; readEvidence?: GetRoomReadEvidence | null },
 ) {
   const projectionContext = compactProjectionContext(code, token);
   incrementBotRuntimeCounter(projectionContext?.runtimeCounters, "roomStateCalls");
@@ -8905,13 +8948,14 @@ async function roomState(
     code,
     expectedRoomId: readContext?.expectedRoomId,
     credentialHash,
-    requestedViewerId: requestedViewerId || null,
+    onBatch: (statementCount) => recordGetRoomRead(readContext, "snapshot", statementCount),
   });
   if (!snapshot) return null;
   const room = snapshot.room;
   const allPlayers = snapshot.players;
   const latestBotWorkStatus = new Map<string, string>();
   if (allPlayers.some((player) => player.controller_type === "bot")) {
+    recordGetRoomRead(readContext, "botWork", 1);
     const botWork = await env.DB.prepare(`SELECT bot_id, status FROM (
       SELECT bot_id, status, ROW_NUMBER() OVER (
         PARTITION BY bot_id ORDER BY updated_at DESC, created_at DESC, decision_id DESC
@@ -8972,23 +9016,22 @@ async function buildRoomProjection(
   const defeatHandoffInProgress = room.phase === "resolving" && Boolean(parseDefeatHandoffCheckpoint(room.pending_json));
   const internalCheckpointInProgress = turnEndInProgress || recoveryInProgress || defeatHandoffInProgress;
   const actualActionPlayerId = discardTurnHandoff || internalCheckpointInProgress ? null : actionPlayerIdForPending(room, pending, players);
-  const sessionPlayers = allPlayers.filter((player) => player.token_hash === tokenHash);
   // A host token may control the host plus generated test seats. In a mixed
   // room, only project an active seat when that seat belongs to this token;
   // otherwise keep the host as the private fallback perspective.
-  const isTestController = sessionPlayers.some((player) => player.id === room.host_player_id)
-    && (sessionPlayers.length > 1 || controllerOnly);
   const heroSelectionPlayer = room.status === "heroes" ? nextGeneralSelector(players) : null;
   const projectedActionPlayerId = heroSelectionPlayer?.id ?? actualActionPlayerId;
-  const controlledPlayerIds = new Set(sessionPlayers.map((player) => player.id));
-  const controllerFallback = sessionPlayers.find((player) => player.id === room.host_player_id) ?? sessionPlayers[0];
-  const requestedViewer = requestedViewerId ? sessionPlayers.find((player) => player.id === requestedViewerId) : null;
-  const me = isTestController
-    ? requestedViewerId ? requestedViewer ?? controllerFallback
-      : projectedActionPlayerId && controlledPlayerIds.has(projectedActionPlayerId) ? players.find((player) => player.id === projectedActionPlayerId) ?? controllerFallback : controllerFallback
-    : sessionPlayers[0];
+  const { sessionPlayers, isTestController, me } = resolveRoomStateViewer({
+    allPlayers,
+    projectionPlayers: players,
+    credentialHash: tokenHash,
+    hostPlayerId: room.host_player_id,
+    controllerOnly,
+    requestedViewerId,
+    projectedActionPlayerId,
+  });
   const ownSharedSubmission = sharedWindow && me
-    ? snapshot.activeWindowSubmissions.find((row) => row.kind === "shared_response_window" && row.player_id === me.id) : null;
+    ? viewerActiveWindowSubmission(snapshot, "shared_response_window", me.id) : null;
   const ownSharedChoice = ownSharedSubmission ? parsePrivateWindowSubmission(ownSharedSubmission.submission_json) : null;
   const sharedPendingForViewer = sharedWindow && me && !sharedWindow.settlement && !ownSharedChoice
     ? sharedResponseForPlayer(sharedWindow, me) : null;
@@ -9005,7 +9048,7 @@ async function buildRoomProjection(
         : `${sharedRequesterName} needs Peach. Choose a legal Peach or First Aid card and Confirm, or Skip.`
       : "No action needed.";
   const ownWindowSubmission = negationWindow && me
-    ? snapshot.activeWindowSubmissions.find((row) => row.kind === "negation_window" && row.player_id === me.id) ?? null
+    ? viewerActiveWindowSubmission(snapshot, "negation_window", me.id)
     : null;
   const ownWindowChoice = ownWindowSubmission ? parseNegationWindowSubmission(ownWindowSubmission.submission_json) : null;
   const negationWindowSubmitted = Boolean(ownWindowSubmission);
@@ -9337,19 +9380,23 @@ async function getRoomCore(request: Request, readContext?: GetRoomRequestContext
   const uxTraceId = /^[a-zA-Z0-9-]{8,80}$/.test(requestedTraceId) ? requestedTraceId : null;
   if (url.searchParams.get("audit") === "1") {
     const evidence = readContext?.evidence?.code === code ? readContext.evidence : null;
+    if (!evidence) recordGetRoomRead(readContext, "membership", 1);
     const room = evidence
       ? evidence.roomId ? { id: evidence.roomId } : null
       : await env.DB.prepare("SELECT id FROM rooms WHERE code = ?").bind(code).first<{ id: string }>();
     if (!room) return json({ error: "Room not found." }, 404);
+    if (!evidence) recordGetRoomRead(readContext, "membership", 1);
     const member = evidence
       ? evidence.memberIds.length > 0
       : await env.DB.prepare("SELECT id FROM players WHERE room_id = ? AND token_hash = ?")
         .bind(room.id, readContext?.credentialHash ?? await hash(token)).first();
     if (!member) return json({ error: "A valid room member session is required to read the audit." }, 403);
+    if (!evidence) recordGetRoomRead(readContext, "membership", 1);
     const result = await env.DB.prepare("SELECT id,event_key,event_type,actor_id,actor_name,action,phase_before,phase_after,turn_seat_before,turn_seat_after,acting_player_before,acting_player_after,detail_json,created_at FROM game_audit WHERE room_id = ? ORDER BY id").bind(room.id).all();
     return json({ code, audit: result.results ?? [] });
   }
   if (requestedViewerId && !token) {
+    recordGetRoomRead(readContext, "membership", 1);
     const room = await env.DB.prepare("SELECT id FROM rooms WHERE code = ?").bind(code).first<{ id: string }>();
     return room
       ? json({ error: "That test viewer is not controlled by this session." }, 403)
@@ -9376,6 +9423,7 @@ async function getRoomCore(request: Request, readContext?: GetRoomRequestContext
       };
     } else {
       credentialHash ??= await hash(token);
+      recordGetRoomRead(readContext, "membership", 1);
       membership = await env.DB.prepare(`SELECT rooms.id AS room_id,
         CASE WHEN rooms.status = 'playing' AND rooms.phase = 'resolving' THEN rooms.pending_json END AS handoff_pending_json
         FROM rooms JOIN players ON players.room_id = rooms.id
@@ -9407,7 +9455,7 @@ async function getRoomCore(request: Request, readContext?: GetRoomRequestContext
     }
   }
   const state = await roomState(code, token, authenticated && Boolean(uxTraceId), requestedViewerId, credentialHash
-    ? { credentialHash, expectedRoomId } : undefined);
+    ? { credentialHash, expectedRoomId, readEvidence: readContext?.readEvidence } : undefined);
   if (!state) return json({ error: "Room not found." }, 404);
   if (requestedViewerId && state.meId !== requestedViewerId) {
     return json({ error: "That test viewer is not controlled by this session." }, 403);
@@ -15274,6 +15322,7 @@ async function authenticatedBotRoomIdentity(
       if (!token) return null;
       tokenOrBotId = await hash(token);
     }
+    if (request.method === "GET") recordGetRoomRead(getRequestContext, "identity", 3);
     recordBotD1BatchAccess([roomSql, authSql, botCountSql]);
     const [roomRead, authRead, botRead] = await env.DB.batch([
       env.DB.prepare(roomSql).bind(code),
@@ -15335,11 +15384,15 @@ async function authenticatedBotRoomIdentity(
 
 export async function GET(request: Request) {
   try {
-    const readContext: GetRoomRequestContext = { credentialHash: null, evidence: null };
+    const localTestCapabilities = (env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES === "1";
+    const readEvidence = localTestCapabilities && request.headers.get("x-wtk-test-room-read-evidence") === "1"
+      ? createGetRoomReadEvidence() : null;
+    const readContext: GetRoomRequestContext = { credentialHash: null, evidence: null, readEvidence };
     const identity = await authenticatedBotRoomIdentity(request, undefined, readContext);
     const namespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
     const recovery = namespace ? createBotProgressRecovery(namespace) : null;
-    return await withBotMutationGuard(identity, recovery, () => getRoomCore(request, readContext));
+    const response = await withBotMutationGuard(identity, recovery, () => getRoomCore(request, readContext));
+    return withLocalGetRoomReadEvidence(response, readEvidence);
   } catch (error) {
     if (error instanceof BotMutationPrepareError) return json({ error: "Bot progression could not be durably prepared. Retry the request." }, 503);
     throw error;
