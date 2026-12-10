@@ -4,6 +4,12 @@
 **常设规范：** [GAME_PRODUCT_PLANNER_GUIDE.md](GAME_PRODUCT_PLANNER_GUIDE.md) GPP-04 · [INTEGRATION_PLAN.md](../INTEGRATION_PLAN.md) R6。  
 本状态不是任务授权。旧 [GPP 状态](https://github.com/dmoneyUK/three-kingdoms/blob/43ae8f6ca088048259224d93a37c54373e6f6073/docs/GAME_PRODUCT_PLANNER_STATUS.md) 及 [2026-11-26 记录](https://github.com/dmoneyUK/three-kingdoms/blob/317f21a097d55c572f82f6350fecb6befd57754c/docs/GAME_PRODUCT_PLANNER_STATUS.md) 保留历史证据。
 
+## 2026-12-10 19:23 — Owner common baseline decision (GPP-05/R7)
+
+- Owner approved one common repository baseline, independent work in all three branches, normal direct branch PR for fully accepted changes; ordinary conflicts resolved normally. Scoped temporary PR only for actual unaccepted successors/dependencies/safety. GPP-05 and R7 §0 supersede historical branch-overlay exclusions; existing domain acceptance, device gates and independent ownership remain.
+- Integration task INT-COMMON-01 RELEASED in root INTEGRATION_HANDOVER.md, consolidates shared staging workflow/guards/tests/config into Main and both dev branches, preserving existing Production execution and no hosted gameplay/cleanup. Prior STG-CI-01 remaining UX3 exact deployment evidence carried forward once, not a duplicate task. Common AGENTS routing updated on Main. Domain Managers publish their own separately named documents through docs-only delivery and safely inherit common baseline; GPP/Integration do not edit domain Handover.
+- Before R7 docs updates: AI 12ae6538 Main ancestor, run48614582391 five jobs PASS, Staging467fd941; UX3 a22bf7ef Main ancestor, sync be8ed3ce only Markdown and no new CI, WP1 closed; Main 2138d1bb. No new game source to promote from UX3. No workflow/code/Cloudflare change made by these GPP docs commits. D100/D101 continue, D102/WP2–6 NOT RELEASED, ADR-007 GPP design remains critical path. Refresh actual refs before execution.
+
 ## 2026-12-10 — 最新跨域架构决定（优先于下方 12-06 历史快照）
 
 - [GPP-ADR-007](GPP_READ_WRITE_ARCHITECTURE.md)：已核查 UX3 D22.65 (91304004695a8b76512eff19522511f2227ab189)、AI D102.2 (899bf11486bd17ba91e61bd0603dbb097dd8e3e0)、Main 8ac424c5138b22b8a4d05e1c24d445c988044bcb 及相关 GET/POST、projection/revision、Gateway、continuation 实际源码。两设计互补，职责/方向批准，不代表实现验收。
