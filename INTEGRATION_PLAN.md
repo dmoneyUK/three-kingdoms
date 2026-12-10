@@ -1,6 +1,16 @@
-# WTK Integration Protocol R6 — Continuous Accepted-Scope PR Delivery
+# WTK Integration Protocol R7 — Common Baseline and Continuous PR Delivery
 
 **Owner 2026-12-06: AI Bot D92 与 UX3 共用永久持续交付模式。** [GPP-04](docs/GAME_PRODUCT_PLANNER_GUIDE.md) 为治理权威。本文件是常设执行协议，不是新任务队列；不再重复首次集成。旧 [R5](https://github.com/dmoneyUK/three-kingdoms/blob/43ae8f6ca088048259224d93a37c54373e6f6073/INTEGRATION_PLAN.md) 及 [INT-MERGE-03 交付](https://github.com/dmoneyUK/three-kingdoms/blob/43ae8f6ca088048259224d93a37c54373e6f6073/INTEGRATION_HANDOVER.md) 留作历史。Main 原 CI 不改，常规发布改为 PR，不再直接 push 开发功能到 main。
+
+
+## 0. R7 — Owner 2026-12-10 19:23 UTC: Common Repository Baseline（最新常设规则）
+
+**Owner 已批准统一三分支公共基线，保持 Main、feature/smart-bot-player、ux3 独立工作。** Main 是公共源码、CI/CD、测试、环境配置、Agent 路由及已发布领域文档的统一基准。完成且满足适用验收的开发分支通常直接以自身分支为 PR head 合入 Main；允许普通 merge conflict 正常解决，不再为固定的 branch overlay 强制制造 promotion ref。仅当存在未验收 successor、未经批准依赖或真实安全冲突时，使用现有短期 accepted-scope PR。不得把未验收功能作为统一基线的一部分合并，不取消 Manager 独立验收、Owner 产品 gate 或现有 PR CI。
+
+- 统一根 AGENTS.md：共同规则加明确的 role/branch routing；AI、UX3、Integration 各自独立文件和职责。领域 Design/Guide/Workflow/Roadmap/Handover 可以进入 Main，保持各自 owner 单写权，Main 上的副本不启动任务或扩大授权；同步时保留更新的领域文件，不用陈旧 Main 覆盖正在工作的 Manager/Agent。禁止 GPP/Integration 擅改领域 Handover 内容。不同文件名的文档可以单独 docs-only 合入。
+- 统一公共 Staging caller/reusable、guards、tests、wrangler.jsonc 的 environment blocks；Main 为共同模板宿主，两个开发分支继承同一套基线。Production 和 Shared Staging 的资源、凭证和环境隔离不变。允许为本次归一化调整 Main workflow 的 Staging 专用 wiring、触发去重和对应合同断言，但 **Main PR validation 和 Main push Production 的实际执行行为、权限、资源、迁移安全及 required checks 不得削弱或改变**。任何超出该范围的 Production 变更另行批准。
+- 常规新任务前安全同步最新 Main，解决真实冲突；不强制同步运行中的工作区，不要求两个 Manager 同时停工。独立已授权 D100/D101、ADR-007 设计继续，D102/WP2–6 material release 状态不变。无额外领域执行额度。
+- 当前公共归一化实施任务见 [INTEGRATION_HANDOVER.md](INTEGRATION_HANDOVER.md) INT-COMMON-01；GPP 独立审核。以下 R6 历史条款如与本节冲突（强制剔除公共 CI、分支专用 AGENTS/配置、旧 hosted smoke/cleanup 等），以本节及最新 STG-CI policy 为准。其余 accepted-scope、PR 安全、权限规则保留。严禁自动 hosted gameplay/room cleanup、新资源、数据库 reset、未授权 migration、性能/容量工作。
 
 ## 1. 每个新任务前同步（AI / UX3）
 
