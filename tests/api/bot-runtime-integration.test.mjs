@@ -4439,3 +4439,60 @@ test("D101-A preserves current Bot Work when a Negation submission changes under
     AND window_id=${quote(pending.windowId)} AND player_id=${quote(workOwnerId)}`)), 0,
     "the pre-cleanup race removes exactly the Bot response that had made it ineligible");
 });
+
+test("D101-A retires obsolete Work for a genuine Bot in admitted seat four at a human turn", { timeout: 25_000 }, async () => {
+  await runtimeControl("pause-queue");
+  const fixture = await seedPlayingGame({
+    players: [
+      { name: "Human Lord", role: "Lord", hero: "cao-cao", hand: [] },
+      { name: "Bot Loyalist", role: "Loyalist", hero: "lu-xun", hand: [] },
+      { name: "Human Rebel A", role: "Rebel", hero: "zhao-yun", hand: [] },
+      { name: "Bot Rebel", role: "Rebel", hero: "guan-yu", hand: [] },
+      { name: "Bot Renegade Seat Four", role: "Renegade", hero: "gongsun-zan", hand: [] },
+      { name: "Human Rebel B", role: "Rebel", hero: "sun-quan", hand: [] },
+    ],
+    turnSeat: 0,
+    phase: "play",
+    deck: [card("Peach", "d101-a-seat-four-draw-a", "♥"), card("Dodge", "d101-a-seat-four-draw-b", "♦")],
+  });
+  const room = { code: fixture.code, token: fixture.members[0].token, roomId: fixture.fixture.roomId };
+  localCompletionRooms.push(room);
+  try {
+    const [humanId, , , , highSeatBotId] = fixture.fixture.players.map(({ id }) => id);
+    sql(`UPDATE players SET controller_type='bot',token_hash='bot:no-login:' || id
+      WHERE room_id=${quote(room.roomId)} AND seat IN (1,3,4)`);
+    const roomAdmission = JSON.parse(query(`SELECT json_object('maxPlayers',max_players,'testRoom',test_room,
+      'status',status,'phase',phase,'turnSeat',turn_seat) FROM rooms WHERE id=${quote(room.roomId)}`));
+    assert.deepEqual(roomAdmission, { maxPlayers: 6, testRoom: 0, status: "playing", phase: "play", turnSeat: 0 });
+    assert.equal(Number(query(`SELECT seat FROM players WHERE id=${quote(highSeatBotId)} AND room_id=${quote(room.roomId)}
+      AND controller_type='bot' AND is_test_player=0`)), 4, "the stale Work belongs to a genuine Normal Mode Bot at an admitted higher seat");
+
+    const decisionId = crypto.randomUUID();
+    const createdAt = Date.now();
+    sql(`INSERT INTO bot_work (decision_id,room_id,bot_id,action_revision,status,attempts,available_at,lease_token,lease_until,
+        budget_reserved,error_code,created_at,updated_at)
+      VALUES (${quote(decisionId)},${quote(room.roomId)},${quote(highSeatBotId)},'obsolete-seat-four-revision',
+        'pending',0,${createdAt},NULL,NULL,0,NULL,${createdAt},${createdAt})`);
+
+    await wakeMixedRuntime(room);
+    const ticket = await capturedTicket(room);
+    const run = await runtimeControl("run-ticket", room, { ticket });
+    assert.equal(run.claim.disposition, "granted", JSON.stringify(run));
+    assert.ok(["idle", "committed_or_stale"].includes(run.result.kind), JSON.stringify(run.result));
+    assert.equal(query(`SELECT status FROM bot_work WHERE room_id=${quote(room.roomId)} AND decision_id=${quote(decisionId)}`),
+      "stale", "the real Worker reconciliation retires the obsolete higher-seat Bot Work");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status IN ('pending','claimed')`)), 0);
+    const humanWait = await state(room.code, room.token);
+    assert.equal(humanWait.status, 200, JSON.stringify(humanWait.data));
+    assert.equal(humanWait.data.phase, "play");
+    assert.equal(humanWait.data.turnSeat, 0);
+    assert.equal(humanWait.data.currentAction?.actorId, humanId,
+      "retiring the stale Work preserves the actual authenticated human turn obligation");
+    assert.ok(humanWait.data.currentAction?.legalActions?.includes("play_card"));
+    const runtime = await localRuntimeStatus(room.roomId, room.code);
+    assert.equal(runtime.status, 200);
+    assert.notEqual(runtime.data.state, "failed", JSON.stringify(runtime.data));
+  } finally {
+    await runtimeControl("resume-queue");
+  }
+});

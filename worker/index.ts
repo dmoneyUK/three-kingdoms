@@ -401,10 +401,10 @@ const worker = {
       const testRoom = await env.DB.prepare(`SELECT 1 FROM rooms WHERE id = ? AND code = ? AND test_room = 1
         AND EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND controller_type = 'test' AND is_test_player = 1)`)
         .bind(identity.roomId, identity.roomCode).first();
-      // The mixed-game regression uses a normal-mode room so that the human
-      // owns a real authenticated seat. Permit only this one local fault
-      // injection for that exact one-human/three-Bot fixture shape; every
-      // other runtime control remains restricted to all-Bot Test Mode.
+      // Mixed-game Worker regressions use normal-mode rooms so humans own
+      // authenticated seats. Permit the local runtime controls only for a
+      // canonical 4–6 seat fixture with one to three genuine Bots, at least
+      // one human, and no Test Player/controller; Production has no test route.
       const mixedGameQueueFaultRoom = op === "fail-next-queue-send" || op === "fail-next-harvest-dispatch"
         || op === "drop-next-harvest-commit-ack" || op === "pause-before-complete"
         || op === "wake-mixed-runtime" || op === "run-ticket"
@@ -419,12 +419,14 @@ const worker = {
         || op === "read-issue-diagnostics" || op === "finish-issued-mutation" || op === "expire-watchdog"
         ? await env.DB.prepare(`SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status = 'playing'
           AND r.test_room = 0
-          AND (SELECT COUNT(*) FROM players p WHERE p.room_id = r.id AND p.seat BETWEEN 0 AND 3) = 4
+          AND (SELECT COUNT(*) FROM players p WHERE p.room_id = r.id AND p.seat >= 0
+            AND p.seat < MIN(r.max_players, 6)) BETWEEN 4 AND MIN(r.max_players, 6)
           AND (SELECT COUNT(*) FROM players p WHERE p.room_id = r.id AND p.controller_type = 'human'
-            AND p.is_test_player = 0 AND p.seat BETWEEN 0 AND 3) = 1
+            AND p.is_test_player = 0 AND p.seat >= 0 AND p.seat < MIN(r.max_players, 6)) >= 1
           AND (SELECT COUNT(*) FROM players p WHERE p.room_id = r.id AND p.controller_type = 'bot'
-            AND p.is_test_player = 0 AND p.seat BETWEEN 0 AND 3) = 3
-          AND NOT EXISTS (SELECT 1 FROM players p WHERE p.room_id = r.id AND p.controller_type = 'test')`)
+            AND p.is_test_player = 0 AND p.seat >= 0 AND p.seat < MIN(r.max_players, 6)) BETWEEN 1 AND 3
+          AND NOT EXISTS (SELECT 1 FROM players p WHERE p.room_id = r.id
+            AND (p.controller_type = 'test' OR p.is_test_player = 1))`)
           .bind(identity.roomId, identity.roomCode).first()
         : null;
       if (!testRoom && !mixedGameQueueFaultRoom) {

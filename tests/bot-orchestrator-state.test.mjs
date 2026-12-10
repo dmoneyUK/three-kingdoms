@@ -88,10 +88,11 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
     },
   };
   const state = { storage };
-  const durable = new BotProgressAlarm(state, { DB, BOT_CONTINUATIONS: queue, BOT_ISSUE_DIAGNOSTICS_ENABLED: issueDiagnosticsEnabled }, {
+  const createDurable = () => new BotProgressAlarm(state, { DB, BOT_CONTINUATIONS: queue, BOT_ISSUE_DIAGNOSTICS_ENABLED: issueDiagnosticsEnabled }, {
     now: () => now,
     uuid: () => id(nextId++),
   });
+  let durable = createDurable();
   const request = async (path, body = {}) => durable.fetch(new Request(`https://do.invalid${path}`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ roomId, roomCode, ...body }),
@@ -169,7 +170,7 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
   };
   const seedWork = (row) => work.set(row.decision_id, { attempts: 0, lease_until: null, ...row });
   const runtime = {
-    durable, request, issue, claim, complete, room, work, seedWork, values, sent,
+    get durable() { return durable; }, reload() { durable = createDurable(); }, request, issue, claim, complete, room, work, seedWork, values, sent,
     get now() { return now; }, setNow(value) { now = value; },
     get alarmAt() { return alarmAt; },
     setAlarmAt(value) { alarmAt = value; },
@@ -473,6 +474,73 @@ test("D100-A a late older rejection cannot replace a newer accepted receipt", as
   assert.equal(afterLateReceipt.watchdogAt, newerWatchdog);
   assert.equal(runtime.alarmAt, newerWatchdog);
   assert.equal(afterLateReceipt.lastError, null);
+});
+
+test("D100-A attempt one remains claimable after attempts two and three reject across reload", async () => {
+  for (const lateOutcome of ["accepted", "unknown"]) {
+    const firstReceipt = deferred();
+    const firstSendStarted = deferred();
+    const runtime = setup({ send: async (_ticket, ordinal) => {
+      if (ordinal === 1) { firstSendStarted.resolve(); return firstReceipt.promise; }
+      throw rejectedSend(`attempt ${ordinal} definitely rejected`);
+    } });
+    const firstAlarm = runtime.issue();
+    await firstSendStarted.promise;
+    const ticket = runtime.sent[0];
+    let issued = runtime.values.get(storageKey);
+    assert.equal(issued.sendAttempts?.[0]?.status, "pending");
+
+    runtime.setNow(issued.watchdogAt);
+    await runtime.durable.alarm();
+    issued = runtime.values.get(storageKey);
+    assert.equal(issued.sendAttemptOrdinal, 2);
+    assert.equal(issued.sendAttempts?.[0]?.status, "pending");
+    assert.equal(issued.sendAttempts?.[1]?.status, "rejected");
+
+    runtime.reload();
+    runtime.setNow(runtime.alarmAt);
+    await runtime.durable.alarm();
+    issued = runtime.values.get(storageKey);
+    assert.equal(issued.sendAttemptOrdinal, 3);
+    assert.equal(issued.sendAttempts?.[0]?.status, "pending", "the unresolved first send survives durable reload");
+    assert.equal(issued.sendAttempts?.[1]?.status, "rejected");
+    assert.equal(issued.sendAttempts?.[2]?.status, "rejected");
+    assert.equal(issued.state, "issued");
+    assert.equal(issued.ticketId, ticket.ticketId);
+    assert.equal(runtime.sent.length, 3, "the final grace does not send a fourth message");
+    assert.ok(issued.finalClaimDeadline > runtime.now, "an unresolved send starts a bounded final grace at the third rejection");
+
+    runtime.setNow(runtime.now + 1_000);
+    if (lateOutcome === "accepted") firstReceipt.resolve();
+    else firstReceipt.reject(new Error("late attempt one result was ambiguous"));
+    await firstAlarm;
+    issued = runtime.values.get(storageKey);
+    assert.equal(issued.state, "issued");
+    assert.equal(issued.ticketId, ticket.ticketId);
+    assert.equal(issued.sendAttemptOrdinal, 3, "an older receipt never replaces the current ordinal");
+    assert.equal(issued.sendAttempts?.[0]?.status, lateOutcome);
+    assert.equal(issued.lastSendOutcome, "rejected", "an older receipt never replaces the current disposition");
+    assert.ok(issued.finalClaimDeadline >= runtime.now + 60_000,
+      "late possible completion moves grace to at least sixty seconds after its completion");
+    assert.equal(runtime.sent.length, 3);
+    runtime.setNow(issued.finalClaimDeadline - 1);
+    assert.equal((await runtime.claim(ticket)).body.disposition, "granted",
+      "the exact same ticket remains claimable after a delayed accepted/ambiguous receipt");
+  }
+});
+
+test("D100-A three definite rejections terminate without a delivery grace", async () => {
+  const runtime = setup({ send: async (_ticket, ordinal) => { throw rejectedSend(`attempt ${ordinal} rejected`); } });
+  await runtime.issue();
+  for (let ordinal = 2; ordinal <= 3; ordinal += 1) {
+    runtime.setNow(runtime.alarmAt);
+    await runtime.durable.alarm();
+  }
+  const failed = runtime.values.get(storageKey);
+  assert.equal(runtime.sent.length, 3);
+  assert.equal(failed.state, "failed");
+  assert.deepEqual(failed.lastError, { stage: "queue_send", code: "transport_exhausted" });
+  assert.equal(failed.finalClaimDeadline, null);
 });
 
 test("D100-A a slow ambiguous old send moves final grace to its completion time without a fourth send", async () => {

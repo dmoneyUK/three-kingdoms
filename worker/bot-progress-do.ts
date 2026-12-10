@@ -73,6 +73,12 @@ type SuccessorRecovery = {
   recheckUsed: boolean;
   lastReason?: BotSuccessorCompletionReason;
 };
+type QueueSendAttempt = {
+  ordinal: number;
+  possibleAt: number;
+  completedAt: number | null;
+  status: "pending" | "accepted" | "rejected" | "unknown";
+};
 type StoredBotProgress = BotRoomIdentity & {
   version: 2;
   state: BotProgressStateName;
@@ -86,6 +92,8 @@ type StoredBotProgress = BotRoomIdentity & {
   /** Ordinal and pre-send timestamp for the exact persisted Queue.send attempt. */
   sendAttemptOrdinal?: number | null;
   sendAttemptPossibleAt?: number | null;
+  /** Bounded per-ordinal Queue evidence; older releases persisted only the latest attempt. */
+  sendAttempts?: QueueSendAttempt[];
   lastPublishAcceptedAt?: number | null;
   lastPossiblePublishAt?: number | null;
   lastSendOutcome?: "accepted" | "rejected" | "unknown" | null;
@@ -513,7 +521,7 @@ function validErrorCode(value: unknown): value is BotProgressErrorCode {
 
 function initialState(identity: BotRoomIdentity): StoredBotProgress {
   return { ...identity, version: 2, state: "idle", generation: 0, dueAt: null, ticketId: null, runToken: null, watchdogAt: null,
-    attempt: 0, transportAttempts: 0, lastError: null, actionKey: null, mutationVersion: 0, mutationIntents: {},
+    attempt: 0, transportAttempts: 0, sendAttempts: [], lastError: null, actionKey: null, mutationVersion: 0, mutationIntents: {},
     successorRecovery: normalizeSuccessorRecovery(undefined),
     completedTicketId: null, completedRunToken: null, lifecycle: initialBotTestLifecycle() };
 }
@@ -522,6 +530,7 @@ function clearIssuedDelivery(state: StoredBotProgress) {
   state.issuedAt = null;
   state.sendAttemptOrdinal = null;
   state.sendAttemptPossibleAt = null;
+  state.sendAttempts = [];
   state.lastPublishAcceptedAt = null;
   state.lastPossiblePublishAt = null;
   state.lastSendOutcome = null;
@@ -555,6 +564,41 @@ function normalizeIssuedDelivery(state: StoredBotProgress, now: number) {
     state.lastSendOutcome = state.transportAttempts > 0 ? "unknown" : null;
   }
   if (!validDue(state.finalClaimDeadline)) state.finalClaimDeadline = null;
+  const currentOrdinal = state.sendAttemptOrdinal ?? 0;
+  const existingAttempts = Array.isArray(state.sendAttempts) ? state.sendAttempts : null;
+  const normalizedAttempts = new Map<number, QueueSendAttempt>();
+  if (existingAttempts) {
+    for (const attempt of existingAttempts) {
+      if (!attempt || !Number.isSafeInteger(attempt.ordinal) || attempt.ordinal < 1
+        || attempt.ordinal > MAX_QUEUE_TRANSPORT_ATTEMPTS || attempt.ordinal > state.transportAttempts
+        || !validDue(attempt.possibleAt)
+        || !["pending", "accepted", "rejected", "unknown"].includes(String(attempt.status))) continue;
+      const completedAt = validDue(attempt.completedAt) ? attempt.completedAt : null;
+      normalizedAttempts.set(attempt.ordinal, {
+        ordinal: attempt.ordinal,
+        possibleAt: attempt.possibleAt,
+        completedAt,
+        status: attempt.status,
+      });
+    }
+  }
+  const fallbackPossibleAt = validDue(state.sendAttemptPossibleAt) ? state.sendAttemptPossibleAt
+    : state.issuedAt ?? state.lastPossiblePublishAt ?? state.lastPublishAcceptedAt ?? now;
+  for (let ordinal = 1; ordinal <= state.transportAttempts; ordinal += 1) {
+    if (normalizedAttempts.has(ordinal)) continue;
+    const isCurrent = ordinal === currentOrdinal;
+    const status = isCurrent && ["accepted", "rejected", "unknown"].includes(String(state.lastSendOutcome))
+      ? state.lastSendOutcome as QueueSendAttempt["status"] : "unknown";
+    normalizedAttempts.set(ordinal, {
+      ordinal,
+      possibleAt: isCurrent && validDue(state.sendAttemptPossibleAt) ? state.sendAttemptPossibleAt : fallbackPossibleAt,
+      completedAt: status === "accepted" ? state.lastPublishAcceptedAt ?? null
+        : status === "unknown" ? state.lastPossiblePublishAt ?? null : null,
+      status,
+    });
+  }
+  state.sendAttempts = [...normalizedAttempts.values()].sort((left, right) => left.ordinal - right.ordinal)
+    .slice(0, MAX_QUEUE_TRANSPORT_ATTEMPTS);
   if (state.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS && deliveryMetadataMissing && state.finalClaimDeadline === null) {
     state.finalClaimDeadline = now + FINAL_CLAIM_GRACE_MS;
     state.lastPossiblePublishAt = now;
@@ -573,9 +617,23 @@ function earliestIntentExpiry(state: StoredBotProgress) {
 }
 
 function latestPossiblePublishAt(state: StoredBotProgress) {
+  const attemptEvidence = (state.sendAttempts ?? []).flatMap((attempt) => attempt.status === "rejected" ? []
+    : [attempt.completedAt ?? attempt.possibleAt]);
   const values = [state.lastPublishAcceptedAt, state.lastPossiblePublishAt,
-    state.lastSendOutcome === "unknown" ? state.sendAttemptPossibleAt : null].filter(validDue);
+    state.lastSendOutcome === "unknown" ? state.sendAttemptPossibleAt : null,
+    ...attemptEvidence].filter(validDue);
   return values.length ? Math.max(...values) : null;
+}
+function hasPossibleQueueDelivery(state: StoredBotProgress) {
+  return (state.sendAttempts ?? []).some((attempt) => attempt.status !== "rejected")
+    || latestPossiblePublishAt(state) !== null
+    || state.lastSendOutcome === "unknown" || state.lastSendOutcome === "accepted";
+}
+function finalClaimGraceDeadline(state: StoredBotProgress, now: number) {
+  const hasUnresolvedSend = (state.sendAttempts ?? []).some((attempt) => attempt.status === "pending");
+  const latestPossibleAt = latestPossiblePublishAt(state);
+  const graceStart = hasUnresolvedSend ? Math.max(now, latestPossibleAt ?? 0) : latestPossibleAt ?? now;
+  return Math.max(state.finalClaimDeadline ?? 0, graceStart + FINAL_CLAIM_GRACE_MS);
 }
 
 function removeExpiredMutationIntents(state: StoredBotProgress, now: number) {
@@ -2152,12 +2210,9 @@ export class BotProgressAlarm {
       }
       if ((state.state === "issued" || state.state === "retry_scheduled") && state.state === "issued"
         && state.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS) {
-        const possiblePublishAt = latestPossiblePublishAt(state);
-        const mayStillBeDelivered = possiblePublishAt !== null
-          || state.lastSendOutcome === "unknown" || state.lastSendOutcome === "accepted";
+        const mayStillBeDelivered = hasPossibleQueueDelivery(state);
         if (mayStillBeDelivered) {
-          const finalClaimDeadline = Math.max(state.finalClaimDeadline ?? 0,
-            (possiblePublishAt ?? now) + FINAL_CLAIM_GRACE_MS);
+          const finalClaimDeadline = finalClaimGraceDeadline(state, now);
           if (now < finalClaimDeadline) {
             state.finalClaimDeadline = finalClaimDeadline;
             state.watchdogAt = Math.max(finalClaimDeadline, earliestIntentExpiry(state) ?? finalClaimDeadline);
@@ -2217,6 +2272,9 @@ export class BotProgressAlarm {
       state.transportAttempts += 1;
       state.sendAttemptOrdinal = state.transportAttempts;
       state.sendAttemptPossibleAt = now;
+      state.sendAttempts = [...(state.sendAttempts ?? []).filter((attempt) => attempt.ordinal !== state.transportAttempts), {
+        ordinal: state.transportAttempts, possibleAt: now, completedAt: null, status: "pending" as const,
+      }].sort((left, right) => left.ordinal - right.ordinal).slice(0, MAX_QUEUE_TRANSPORT_ATTEMPTS);
       state.lastSendOutcome = "unknown";
       state.lastError = null;
       await this.persist(state);
@@ -2289,6 +2347,11 @@ export class BotProgressAlarm {
 
       receiptCurrentAttempt = current.sendAttemptOrdinal === attemptOrdinal
         && current.transportAttempts === attemptOrdinal;
+      const attemptEvidence = current.sendAttempts?.find((attempt) => attempt.ordinal === attemptOrdinal);
+      if (attemptEvidence) {
+        attemptEvidence.status = sendOutcome;
+        attemptEvidence.completedAt = sendEndedAt;
+      }
       if (sendOutcome === "accepted") {
         current.lastPublishAcceptedAt = Math.max(current.lastPublishAcceptedAt ?? 0, sendEndedAt);
         current.lastPossiblePublishAt = Math.max(current.lastPossiblePublishAt ?? 0, sendEndedAt);
@@ -2297,15 +2360,20 @@ export class BotProgressAlarm {
         // reached this Worker. Persist completion time, not just call start.
         current.lastPossiblePublishAt = Math.max(current.lastPossiblePublishAt ?? 0, sendEndedAt);
       }
+      if (!receiptCurrentAttempt && sendOutcome !== "rejected"
+        && current.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS
+        && current.finalClaimDeadline !== null && current.finalClaimDeadline !== undefined) {
+        // Preserve the newer attempt's watchdog while retaining enough final
+        // claim grace for an older send that only now reports a possible publish.
+        current.finalClaimDeadline = Math.max(current.finalClaimDeadline, sendEndedAt + FINAL_CLAIM_GRACE_MS);
+      }
 
       if (receiptCurrentAttempt) {
         current.lastSendOutcome = sendOutcome;
         if (sendOutcome === "accepted") {
           current.lastError = null;
           if (current.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS) {
-            const latestPossibleAt = latestPossiblePublishAt(current) ?? sendEndedAt;
-            current.finalClaimDeadline = Math.max(current.finalClaimDeadline ?? 0,
-              latestPossibleAt + FINAL_CLAIM_GRACE_MS);
+            current.finalClaimDeadline = finalClaimGraceDeadline(current, sendEndedAt);
             current.watchdogAt = Math.max(current.finalClaimDeadline, earliestIntentExpiry(current) ?? current.finalClaimDeadline);
           } else {
             current.watchdogAt = Math.max(sendEndedAt + ISSUED_WATCHDOG_MS, earliestIntentExpiry(current) ?? 0);
@@ -2313,20 +2381,16 @@ export class BotProgressAlarm {
         } else if (sendOutcome === "unknown") {
           current.lastError = null;
           if (current.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS) {
-            const latestPossibleAt = latestPossiblePublishAt(current) ?? sendEndedAt;
-            current.finalClaimDeadline = Math.max(current.finalClaimDeadline ?? 0,
-              latestPossibleAt + FINAL_CLAIM_GRACE_MS);
+            current.finalClaimDeadline = finalClaimGraceDeadline(current, sendEndedAt);
             current.watchdogAt = Math.max(current.finalClaimDeadline, earliestIntentExpiry(current) ?? current.finalClaimDeadline);
           } else {
             current.watchdogAt = Math.max(sendEndedAt + QUEUE_TRANSPORT_RETRY_MS[Math.min(attemptOrdinal - 1, 1)],
               earliestIntentExpiry(current) ?? 0);
           }
         } else {
-          const latestPossibleAt = latestPossiblePublishAt(current);
-          if (current.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS && latestPossibleAt !== null) {
+          if (current.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS && hasPossibleQueueDelivery(current)) {
             current.lastError = { stage: "queue_send", code: "queue_send_failed" };
-            current.finalClaimDeadline = Math.max(current.finalClaimDeadline ?? 0,
-              latestPossibleAt + FINAL_CLAIM_GRACE_MS);
+            current.finalClaimDeadline = finalClaimGraceDeadline(current, sendEndedAt);
             current.watchdogAt = Math.max(current.finalClaimDeadline, earliestIntentExpiry(current) ?? current.finalClaimDeadline);
           } else if (current.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS) {
             const terminal = structuredClone(current);

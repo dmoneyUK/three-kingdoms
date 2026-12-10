@@ -1,4 +1,5 @@
 import type { BotPolicy } from "../ai/decision-router";
+import { roomAvailabilityLimit } from "../game/room-availability";
 import {
   attachBotExecutionContext,
   createBotActionPrincipal,
@@ -960,6 +961,7 @@ type TransitionWorkRow = Pick<BotWorkRow, "decision_id" | "bot_id" | "action_rev
     seat: number | null;
     controller_type: string | null;
     is_test_player: number | null;
+    max_players: number | null;
   };
 type TransitionRoomRow = {
   id: string;
@@ -970,6 +972,7 @@ type TransitionRoomRow = {
   turn_seat: number | null;
   pending_json: string | null;
   skill_state_json: string | null;
+  max_players: number;
 };
 type TransitionLeaseRow = { lease_token: string | null; lease_until: number | null };
 
@@ -1047,8 +1050,9 @@ async function reconcileTransitionWorkBeforeIdle(
   try {
     const [workRead, leaseRead] = await db.batch([
       db.prepare(`SELECT w.decision_id, w.bot_id, w.action_revision, w.status, w.attempts, w.available_at,
-          w.lease_token, w.lease_until, w.budget_reserved, p.seat, p.controller_type, p.is_test_player
+          w.lease_token, w.lease_until, w.budget_reserved, p.seat, p.controller_type, p.is_test_player, r.max_players
         FROM bot_work w LEFT JOIN players p ON p.room_id = w.room_id AND p.id = w.bot_id
+        JOIN rooms r ON r.id = w.room_id
         WHERE w.room_id = ? AND w.status IN ('pending','claimed') ORDER BY w.created_at, w.decision_id LIMIT 513`)
         .bind(identity.roomId),
       db.prepare("SELECT lease_token, lease_until FROM bot_room_scheduler WHERE room_id = ?").bind(identity.roomId),
@@ -1064,7 +1068,8 @@ async function reconcileTransitionWorkBeforeIdle(
   const pendingRows = workRows.filter((row) => row.status === "pending");
   const claimedRows = workRows.filter((row) => row.status === "claimed");
   const genuineBotWork = (row: TransitionWorkRow) => row.controller_type === "bot" && row.is_test_player === 0
-    && Number.isInteger(row.seat) && row.seat! >= 0 && row.seat! <= 3;
+    && Number.isInteger(row.seat) && row.seat! >= 0 && row.max_players !== null
+    && row.seat! < roomAvailabilityLimit(row.max_players);
   const activeClaimed = claimedRows.filter((row) => row.lease_until !== null && row.lease_until > now);
   const unknownClaimed = claimedRows.filter((row) => row.lease_until === null);
   const expiredClaimed = claimedRows.filter((row) => row.lease_until !== null && row.lease_until <= now);
@@ -1160,7 +1165,7 @@ async function reconcileTransitionWorkBeforeIdle(
     }
     let roomRow: TransitionRoomRow | null;
     try {
-      roomRow = await db.prepare(`SELECT id, code, status, phase, turn_epoch, turn_seat, pending_json, skill_state_json FROM rooms
+      roomRow = await db.prepare(`SELECT id, code, status, phase, turn_epoch, turn_seat, pending_json, skill_state_json, max_players FROM rooms
         WHERE id = ? AND code = ?`).bind(identity.roomId, identity.roomCode).first<TransitionRoomRow>();
     } catch {
       return withSuccessorObservation({ kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000 },
@@ -1182,8 +1187,9 @@ async function reconcileTransitionWorkBeforeIdle(
     // Refresh the Work list under the exact room descriptor and held lease;
     // the pre-lease list above is only used to find a genuine Bot lease owner.
     const rows = await db.prepare(`SELECT w.decision_id, w.bot_id, w.action_revision, w.status, w.attempts, w.available_at,
-        w.lease_token, w.lease_until, w.budget_reserved, p.seat, p.controller_type, p.is_test_player
+        w.lease_token, w.lease_until, w.budget_reserved, p.seat, p.controller_type, p.is_test_player, r.max_players
       FROM bot_work w LEFT JOIN players p ON p.room_id = w.room_id AND p.id = w.bot_id
+      JOIN rooms r ON r.id = w.room_id
       WHERE w.room_id = ? AND w.status IN ('pending','claimed') ORDER BY w.created_at, w.decision_id LIMIT 513`)
       .bind(identity.roomId).all<TransitionWorkRow>();
     const currentRows = rows.results ?? [];
@@ -1232,6 +1238,7 @@ async function reconcileTransitionWorkBeforeIdle(
             AND ${statusPredicate}
             AND EXISTS (SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status IS ?
               AND r.phase IS ? AND r.turn_epoch IS ? AND r.turn_seat IS ? AND r.pending_json IS ?
+              AND r.max_players IS ?
               AND ${dependencyFence.sql})
             AND EXISTS (SELECT 1 FROM players p WHERE p.room_id = w.room_id AND p.id = w.bot_id
               AND p.seat = ? AND p.controller_type = 'bot' AND p.is_test_player = 0)
@@ -1240,7 +1247,7 @@ async function reconcileTransitionWorkBeforeIdle(
           .bind(clock(), row.decision_id, identity.roomId, row.bot_id, row.action_revision, row.status,
             row.attempts, row.available_at, row.budget_reserved, ...claimFenceValues,
             identity.roomId, identity.roomCode, roomRow!.status, roomRow!.phase, roomRow!.turn_epoch,
-            roomRow!.turn_seat, roomRow!.pending_json, ...dependencyFence.binds, row.seat, roomLeaseToken, clock());
+            roomRow!.turn_seat, roomRow!.pending_json, roomRow!.max_players, ...dependencyFence.binds, row.seat, roomLeaseToken, clock());
       });
       try { await db.batch(updates); }
       catch {
@@ -1251,8 +1258,9 @@ async function reconcileTransitionWorkBeforeIdle(
     let afterRows: TransitionWorkRow[];
     try {
       const after = await db.prepare(`SELECT w.decision_id, w.bot_id, w.action_revision, w.status, w.attempts, w.available_at,
-          w.lease_token, w.lease_until, w.budget_reserved, p.seat, p.controller_type, p.is_test_player
+          w.lease_token, w.lease_until, w.budget_reserved, p.seat, p.controller_type, p.is_test_player, r.max_players
         FROM bot_work w LEFT JOIN players p ON p.room_id = w.room_id AND p.id = w.bot_id
+        JOIN rooms r ON r.id = w.room_id
         WHERE w.room_id = ? AND w.status IN ('pending','claimed') ORDER BY w.created_at, w.decision_id LIMIT 513`)
         .bind(identity.roomId).all<TransitionWorkRow>();
       afterRows = after.results ?? [];
@@ -1270,7 +1278,7 @@ async function reconcileTransitionWorkBeforeIdle(
     }
     let afterRoom: TransitionRoomRow | null;
     try {
-      afterRoom = await db.prepare(`SELECT id, code, status, phase, turn_epoch, turn_seat, pending_json, skill_state_json FROM rooms
+      afterRoom = await db.prepare(`SELECT id, code, status, phase, turn_epoch, turn_seat, pending_json, skill_state_json, max_players FROM rooms
         WHERE id = ? AND code = ?`).bind(identity.roomId, identity.roomCode).first<TransitionRoomRow>();
     } catch {
       return withSuccessorObservation({ kind: "retryable_error", stage: "reconcile", code: "d1_unavailable", retryAt: clock() + 1_000 },

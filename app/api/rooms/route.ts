@@ -769,13 +769,31 @@ function judgementCheckpointRoomWrite(room: RoomRow, players: PlayerRow[], expec
     .bind(next.phase, next.pendingJson, JSON.stringify(next.deck), JSON.stringify(next.discard), JSON.stringify(next.log),
       next.causalEnvelope ? JSON.stringify(next.causalEnvelope) : null, ...values);
 }
-function judgementCheckpointPlayerWrite(roomId: string, player: PlayerRow, set: { column: "hand_json" | "judgement_json" | "hp"; value: string | number },
-  nextPhase: string, nextPendingJson: string | null) {
+function judgementCheckpointEventWitness(eventId: string) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(eventId)) {
+    throw new Error("D101-B checkpoint event witness must be a fresh UUID.");
+  }
+  // log_json is a JSON array of serialized event strings, so its stored bytes
+  // contain the quotes in an event record escaped once by the outer array.
+  return JSON.stringify(JSON.stringify({ id: eventId })).slice(2, -2);
+}
+
+function judgementCheckpointPlayerWrite(roomId: string, player: PlayerRow,
+  set: { column: "hand_json" | "judgement_json" | "hp"; value: string | number },
+  nextPhase: string, nextPendingJson: string | null, eventId: string) {
+  const eventWitness = judgementCheckpointEventWitness(eventId);
   return db().prepare(`UPDATE players SET ${set.column} = ? WHERE id = ? AND room_id = ? AND seat IS ? AND alive IS ? AND hp IS ?
     AND hand_json IS ? AND judgement_json IS ? AND equipment_json IS ? AND hero IS ? AND controller_type IS ? AND is_test_player IS ?
-    AND EXISTS (SELECT 1 FROM rooms WHERE id = players.room_id AND status = 'playing' AND phase IS ? AND pending_json IS ?)`)
+    AND EXISTS (SELECT 1 FROM rooms WHERE id = players.room_id AND status = 'playing' AND phase IS ? AND pending_json IS ?
+      AND instr(log_json, ?) > 0)`)
     .bind(set.value, player.id, roomId, player.seat, player.alive, player.hp, player.hand_json, player.judgement_json,
-      player.equipment_json, player.hero, player.controller_type, player.is_test_player, nextPhase, nextPendingJson);
+      player.equipment_json, player.hero, player.controller_type, player.is_test_player, nextPhase, nextPendingJson, eventWitness);
+}
+function judgementCheckpointAssertOneDependentRow() {
+  // D1 executes a batch transactionally. Make a missing dependent CAS row an
+  // SQL error inside that batch so the room checkpoint cannot commit alone.
+  return db().prepare(`SELECT CASE WHEN changes() = 1 THEN 1
+    ELSE json_extract('D101-B dependent checkpoint write must affect exactly one row', '$') END`);
 }
 function resumableBotActionCheckpoint(room: RoomRow, checkpoint: BotActionCheckpoint | null, players: PlayerRow[]) {
   if (!checkpoint || room.status !== "playing" || room.phase !== "resolving" || room.turn_seat !== checkpoint.actorSeat) return null;
@@ -5066,6 +5084,7 @@ async function advanceJudgementEffectiveCheckpoint(roomId: string, observedPendi
     let nextLog = [...log];
     const nextDiscard = [...discard];
     let nextHand = parse<Card[]>(actor.hand_json, []);
+    let playerWriteEventId: string | undefined;
     if (checkpoint.choice === "obtain") {
       const pending: TriggerPending = {
         kind: "trigger", event: "judgement_effective", actorId: actor.id,
@@ -5098,6 +5117,7 @@ async function advanceJudgementEffectiveCheckpoint(roomId: string, observedPendi
         ...(checkpoint.continuation.judgement.causal?.interactionId ? { interactionId: checkpoint.continuation.judgement.causal.interactionId } : {}),
         ...(checkpoint.continuation.judgement.causal?.frameId ? { frameId: checkpoint.continuation.judgement.causal.frameId } : {}),
       }, { eventId: arrivalId, committedAt });
+      playerWriteEventId = arrivalId;
       nextHand = [...nextHand, finalCard];
     } else {
       const resultId = crypto.randomUUID(); eventIds.push(resultId);
@@ -5124,8 +5144,12 @@ async function advanceJudgementEffectiveCheckpoint(roomId: string, observedPendi
       phase: "resolving", pendingJson: nextJson, deck, discard: nextDiscard, log: nextLog,
       causalEnvelope: parseCausalEnvelope(room.causal_envelope_json),
     })];
-    if (checkpoint.choice === "obtain") statements.push(judgementCheckpointPlayerWrite(room.id, actor,
-      { column: "hand_json", value: JSON.stringify(nextHand) }, "resolving", nextJson));
+    if (checkpoint.choice === "obtain") {
+      if (!playerWriteEventId) throw new Error("D101-B obtained destination is missing its private arrival witness.");
+      statements.push(judgementCheckpointPlayerWrite(room.id, actor,
+        { column: "hand_json", value: JSON.stringify(nextHand) }, "resolving", nextJson, playerWriteEventId));
+      statements.push(judgementCheckpointAssertOneDependentRow());
+    }
     const committed = await db().batch(statements);
     if ((committed[0]?.meta.changes ?? 0) > 0) {
       if (checkpoint.choice === "obtain" && (committed[1]?.meta.changes ?? 0) !== 1) {
@@ -5189,6 +5213,7 @@ async function commitJudgementResumeDraw(room: RoomRow, players: PlayerRow[], ac
   let nextDiscard = discard;
   let nextHand = parse<Card[]>(actor.hand_json, []);
   let updateHand = false;
+  let updateHandEventId: string | undefined;
   if (options.length) {
     const optionText = options.map((option) => option.label).join(" or ");
     const presentation = addLogWithId(log, `${actor.name} may use ${optionText} during this Draw Phase, or skip.`);
@@ -5223,12 +5248,11 @@ async function commitJudgementResumeDraw(room: RoomRow, players: PlayerRow[], ac
             changes: [{ kind: "CARD_DRAWN", playerId: actor.id, amount: draw.drawn.length, fromZone: "DECK", toZone: "HAND" }],
           },
         }, drawRoot.envelope);
-        const normalDrawEventId = fact?.committedOutcome ? drawEventId : undefined;
-        log = normalDrawEventId
-          ? addLogWithId(log, `${actor.name} draws ${draw.drawn.length} cards.`, actor.id,
-            { actorId: actor.id, importance: "essential", publicFact: fact }, drawEventId).log
-          : addHistory(log, `${actor.name} draws ${draw.drawn.length} cards.`, actor.id);
+        const normalDrawEventId = drawEventId;
+        log = addLogWithId(log, `${actor.name} draws ${draw.drawn.length} cards.`, actor.id,
+          { actorId: actor.id, importance: "essential", ...(fact?.committedOutcome ? { publicFact: fact } : {}) }, drawEventId).log;
         for (const card of draw.drawn) log = addPrivateDrawEvent(log, actor, card, false, normalDrawEventId);
+        updateHandEventId = normalDrawEventId;
       } else {
         log = addHistory(log, `${actor.name} draws 0 cards.`, actor.id);
       }
@@ -5242,8 +5266,12 @@ async function commitJudgementResumeDraw(room: RoomRow, players: PlayerRow[], ac
     causalEnvelope: null,
   });
   const writes = [roomWrite];
-  if (updateHand) writes.push(judgementCheckpointPlayerWrite(room.id, actor,
-    { column: "hand_json", value: JSON.stringify(nextHand) }, phase, pendingJson));
+  if (updateHand) {
+    if (!updateHandEventId) throw new Error("D101-B resume draw is missing its canonical draw-event witness.");
+    writes.push(judgementCheckpointPlayerWrite(room.id, actor,
+      { column: "hand_json", value: JSON.stringify(nextHand) }, phase, pendingJson, updateHandEventId));
+    writes.push(judgementCheckpointAssertOneDependentRow());
+  }
   const committed = await db().batch(writes);
   if ((committed[0]?.meta.changes ?? 0) > 0) {
     if (updateHand && (committed[1]?.meta.changes ?? 0) !== 1) throw new Error("D101-B resume draw committed without its guarded hand update.");
@@ -5294,8 +5322,29 @@ async function resumeJudgementDelayedCard(room: RoomRow, players: PlayerRow[], a
     return true;
   }
   const finalResultId = crypto.randomUUID();
+  const publicOutcomeRootEventId = judgement.causal
+    && (judgement.purpose === "overindulgence" || judgement.purpose === "rations_depleted")
+    ? latestPublicCardSourceEventId(log, delayed.id) : undefined;
+  const judgementEnvelope = judgement.causal
+    ? causalEnvelopeAtStage(room, judgement.causal, "JUDGEMENT", {
+      currentSourceId: actor.id, currentEffect: judgement.purpose,
+      currentTargetIds: [actor.id], resolvingPlayerId: actor.id,
+    })
+    : null;
+  const publicOutcome = judgement.causal && publicOutcomeRootEventId
+    && (judgement.purpose === "overindulgence" || judgement.purpose === "rations_depleted")
+    ? publicFactFor(judgement.causal, "EFFECT_APPLIED", {
+      rootEventId: publicOutcomeRootEventId,
+      actorId: actor.id,
+      affectedPlayerIds: [actor.id],
+      label: rule.label,
+      outcomeLabel: `${actor.name} revealed ${checkpoint.continuation.finalCard.rank}${checkpoint.continuation.finalCard.suit} ${cardDefinition(checkpoint.continuation.finalCard.kind).name}. ${checkpoint.continuation.result === "satisfied" ? rule.successText : rule.failureText} ${rule.label} ends.`,
+      effect: { kind: "judgement", label: rule.label },
+    }, judgementEnvelope)
+    : undefined;
   log = addLogWithId(log, resultMessage, undefined,
-    { resolutionId: judgement.resolutionId, importance: "essential", finalResult: true }, finalResultId).log;
+    { resolutionId: judgement.resolutionId, importance: "essential", finalResult: true,
+      ...(publicOutcome ? { publicFact: publicOutcome } : {}) }, finalResultId).log;
   const delayedEventId = crypto.randomUUID();
   log = addDelayedJudgementZoneTransition(log, room, judgement, delayed, {
     actorId: actor.id, sourceEventId: latestPublicCardSourceEventId(log, delayed.id),
@@ -5322,7 +5371,7 @@ async function resumeJudgementDelayedCard(room: RoomRow, players: PlayerRow[], a
     }),
     ...(recipient ? [judgementCheckpointPlayerWrite(room.id, recipient,
       { column: "judgement_json", value: JSON.stringify([...parse<Card[]>(recipient.judgement_json, []), delayed]) },
-      nextRoomPhase, nextPendingJson)] : []),
+      nextRoomPhase, nextPendingJson, delayedEventId), judgementCheckpointAssertOneDependentRow()] : []),
   ]);
   if ((committed[0]?.meta.changes ?? 0) > 0) {
     if (recipient && (committed[1]?.meta.changes ?? 0) !== 1) throw new Error("D101-B Lightning transfer committed without its guarded destination update.");
@@ -5439,7 +5488,8 @@ async function resumeJudgementLightningHit(room: RoomRow, players: PlayerRow[], 
     judgementCheckpointRoomWrite(room, players, observedPendingJson, {
       phase: nextPhase, pendingJson: nextPendingJson, deck, discard, log: transitionLog, causalEnvelope,
     }),
-    judgementCheckpointPlayerWrite(room.id, actor, { column: "hp", value: hp }, nextPhase, nextPendingJson),
+    judgementCheckpointPlayerWrite(room.id, actor, { column: "hp", value: hp }, nextPhase, nextPendingJson, damageEventId),
+    judgementCheckpointAssertOneDependentRow(),
   ]);
   if ((writes[0]?.meta.changes ?? 0) > 0) {
     if ((writes[1]?.meta.changes ?? 0) !== 1) throw new Error("D101-B Lightning damage committed without its guarded HP update.");
@@ -8933,11 +8983,12 @@ function nextGroupResponse(response: ResponsePending, continuation: GroupContinu
   } satisfies ResponsePending;
 }
 
-async function beginGroupTarget(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, players: PlayerRow[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], createdEnvelope: CausalEnvelope | null = null, expectedCheckpointJson?: string, checkpointDeck?: Card[], botContext: BotExecutionContext | null = null) {
+async function beginGroupTarget(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, players: PlayerRow[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], createdEnvelope: CausalEnvelope | null = null, expectedCheckpointJson?: string, checkpointDeck?: Card[], botContext: BotExecutionContext | null = null, checkpointEventId?: string) {
   const actor = players.find((player) => player.id === response.actorId && player.alive);
   const source = players.find((player) => player.id === continuation.sourceId);
   if (!actor || !source) {
-    await finishGroupStep(room, response, continuation, players, discard, log, writes, undefined, botContext, expectedCheckpointJson, checkpointDeck);
+    await finishGroupStep(room, response, continuation, players, discard, log, writes, undefined, botContext,
+      expectedCheckpointJson, checkpointDeck);
     return;
   }
   const activeContinuation = beginGroupParticipant(continuation, actor.id, players);
@@ -9033,10 +9084,12 @@ async function beginGroupTarget(room: RoomRow, response: ResponsePending, contin
     writes.push(causalRoomStateWrite(room.id, { phase: "response", pending: negationWindow, discard, log, causalEnvelope: negationEnvelope }));
   } else {
     if (writes.length) throw new Error("D101-B group continuation contains unguarded dependent writes.");
+    if (!checkpointEventId) throw new Error("D101-B group submission cleanup is missing its winning checkpoint event.");
+    const eventWitness = judgementCheckpointEventWitness(checkpointEventId);
     const nextWindowJson = serializePending(negationWindow);
     const deleteSubmissions = db().prepare(`DELETE FROM negation_window_submissions WHERE room_id = ?
-      AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND pending_json = ?)`)
-      .bind(room.id, room.id, nextWindowJson);
+      AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND pending_json = ? AND instr(log_json, ?) > 0)`)
+      .bind(room.id, room.id, nextWindowJson, eventWitness);
     const committed = await db().batch([
       judgementCheckpointRoomWrite(room, players, expectedCheckpointJson, {
         phase: "response", pendingJson: nextWindowJson, deck: checkpointDeck ?? parse<Card[]>(room.deck_json, []),
@@ -9132,7 +9185,7 @@ async function finishGroupStep(room: RoomRow, response: ResponsePending, continu
     const readyAfterEventId = latestDecisionPresentationEventId(presentation.log, response.resolutionId);
     const nextResponse = readyAfterEventId ? withPresentationBarrier(next, presentation.log, readyAfterEventId) : { ...next, readyAfterEventId: undefined };
     await beginGroupTarget(room, nextResponse, nextResponse.continuation as GroupContinuation, players, discard,
-      presentation.log, writes, null, expectedCheckpointJson, checkpointDeck, botContext);
+      presentation.log, writes, null, expectedCheckpointJson, checkpointDeck, botContext, presentation.eventId);
     return;
   }
   const proofRoom = expectedCheckpointJson === undefined ? room : (() => {
