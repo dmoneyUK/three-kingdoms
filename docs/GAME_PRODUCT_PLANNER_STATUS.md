@@ -19,6 +19,10 @@
 - GPP 下一共享工作是将上述两份 inventory 合为唯一 authoritative per-callsite matrix，并确认 pure-human admission/bootstrap、permit/seal 与 D1 batch rollback、schema/migration/rollout 精确合同；不得把 grouped draft 当作全部 writer 已覆盖。WP1 不等待此工作。既有 ADR-007 决定不变，D1 persistent Read Model HOLD。
 - UX D22.66 还报告两分支 reusable CI pin 不同而 YAML blob 相同，verifier digest 有差异；这是待独立核验的 CI 治理观察，不是本次架构决定的新增阻塞或 workflow 修改授权。遵循最新 Shared Staging 规则，不查询/关闭旧房间，不执行 hosted game；Main CI 不变。
 
+### 09:07 后 — GPP 统一依赖矩阵 v0.3
+
+[唯一共享矩阵](GPP_WRITER_PROJECTION_MATRIX.md) 已创建（160135b0）。AI D102.4 最新 8018c2ac、UX D22.66 faeea348 与 Issue #9 合并；PD01–16、W01–21、A01–09、首轮实际 SQL 调用点及 R01–10 验收设计。GPP baseline / DRAFT_FOR_JOINT_SIGNOFF，未达到 writer-complete。AI Manager 补齐 per-operation atomic group/CAS/required effects/permit/schema proposal，UX Manager 核对 WP1 后实际 read dependencies，GPP 在唯一矩阵协调签定；不派发 Agent 研究、不释放 D102 或迁移、不阻塞已授权 WP1。Main CI、性能 HOLD、D1 persistent HOLD 及无 hosted gameplay 保持不变。
+
 以下保留 2026-12-06 状态历史，不能作为最新任务执行或部署证据。
 
 ## 1. Owner 当前决定
