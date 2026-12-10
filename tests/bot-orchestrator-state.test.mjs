@@ -12,6 +12,12 @@ const roomCode = "ABCDE";
 const storageKey = "bot-progress.runtime.v2";
 const id = (n) => `30000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const rejectedSend = (message = "Queue rejected") => Object.assign(new Error(message), { code: "QUEUE_SEND_REJECTED" });
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => { resolve = resolvePromise; reject = rejectPromise; });
+  return { promise, resolve, reject };
+}
 
 function setup({ start = 1_000, roomStatus = "playing", pending = null, send, issueDiagnosticsEnabled = "true" } = {}) {
   let now = start;
@@ -351,7 +357,9 @@ test("D100-A third accepted publish keeps one ticket claimable for the final 60-
   assert.equal(waiting.finalClaimDeadline, runtime.now + 60_000);
   assert.equal(runtime.alarmAt, waiting.finalClaimDeadline);
   const eventRecords = runtime.values.get("bot-progress.issue-diagnostics.v1")?.records.map(({ record }) => record) ?? [];
-  assert.ok(eventRecords.some((record) => record.stage === "queue_published" && record.sendOutcome === "accepted"));
+  assert.ok(eventRecords.some((record) => record.stage === "queue_published" && record.sendOutcome === "accepted"
+    && record.sendAttemptOrdinal === 3 && record.sendAttemptPossibleAt === waiting.sendAttemptPossibleAt
+    && record.sendReceiptCurrentAttempt === true));
   assert.ok(eventRecords.some((record) => record.stage === "final_claim_grace" && record.critical === true));
   assert.equal(JSON.stringify(eventRecords).includes(roomId), false, "persisted delivery diagnostics contain no raw room UUID");
   assert.equal(JSON.stringify(eventRecords).includes(ticket.ticketId), false, "persisted delivery diagnostics contain no raw ticket UUID");
@@ -406,6 +414,129 @@ test("D100-A a later send rejection preserves an earlier accepted publish grace"
   assert.equal(waiting.finalClaimDeadline, acceptedAt + 60_000);
   runtime.setNow(waiting.finalClaimDeadline - 1);
   assert.equal((await runtime.claim(ticket)).body.disposition, "granted");
+});
+
+test("D100-A a late older send receipt cannot replace the newer attempt outcome or watchdog", async () => {
+  const firstReceipt = deferred();
+  const firstSendStarted = deferred();
+  const runtime = setup({ send: async (_ticket, ordinal) => {
+    if (ordinal === 1) { firstSendStarted.resolve(); return firstReceipt.promise; }
+    throw rejectedSend();
+  } });
+  const firstAlarm = runtime.issue();
+  await firstSendStarted.promise;
+  assert.equal(runtime.sent.length, 1);
+  const firstAttempt = runtime.values.get(storageKey);
+  assert.equal(firstAttempt.sendAttemptOrdinal, 1);
+  assert.equal(firstAttempt.sendAttemptPossibleAt, runtime.now);
+
+  runtime.setNow(firstAttempt.watchdogAt);
+  await runtime.durable.alarm();
+  const newerAttempt = runtime.values.get(storageKey);
+  assert.equal(newerAttempt.sendAttemptOrdinal, 2);
+  assert.equal(newerAttempt.lastSendOutcome, "rejected");
+  const newerWatchdog = newerAttempt.watchdogAt;
+  const newerPossibleAt = newerAttempt.sendAttemptPossibleAt;
+
+  firstReceipt.resolve();
+  await firstAlarm;
+  const afterLateReceipt = runtime.values.get(storageKey);
+  assert.equal(afterLateReceipt.sendAttemptOrdinal, 2);
+  assert.equal(afterLateReceipt.sendAttemptPossibleAt, newerPossibleAt);
+  assert.equal(afterLateReceipt.lastSendOutcome, "rejected");
+  assert.deepEqual(afterLateReceipt.lastError, { stage: "queue_send", code: "queue_send_failed" });
+  assert.equal(afterLateReceipt.watchdogAt, newerWatchdog);
+  assert.equal(runtime.alarmAt, newerWatchdog);
+});
+
+test("D100-A a late older rejection cannot replace a newer accepted receipt", async () => {
+  const firstReceipt = deferred();
+  const firstSendStarted = deferred();
+  const runtime = setup({ send: async (_ticket, ordinal) => {
+    if (ordinal === 1) { firstSendStarted.resolve(); return firstReceipt.promise; }
+  } });
+  const firstAlarm = runtime.issue();
+  await firstSendStarted.promise;
+  const issued = runtime.values.get(storageKey);
+  runtime.setNow(issued.watchdogAt);
+  await runtime.durable.alarm();
+  const newer = runtime.values.get(storageKey);
+  assert.equal(newer.sendAttemptOrdinal, 2);
+  assert.equal(newer.lastSendOutcome, "accepted");
+  const newerWatchdog = newer.watchdogAt;
+
+  firstReceipt.reject(rejectedSend("late attempt one rejection"));
+  await firstAlarm;
+  const afterLateReceipt = runtime.values.get(storageKey);
+  assert.equal(afterLateReceipt.sendAttemptOrdinal, 2);
+  assert.equal(afterLateReceipt.lastSendOutcome, "accepted");
+  assert.equal(afterLateReceipt.watchdogAt, newerWatchdog);
+  assert.equal(runtime.alarmAt, newerWatchdog);
+  assert.equal(afterLateReceipt.lastError, null);
+});
+
+test("D100-A a slow ambiguous old send moves final grace to its completion time without a fourth send", async () => {
+  const firstReceipt = deferred();
+  const firstSendStarted = deferred();
+  const runtime = setup({ send: async (_ticket, ordinal) => {
+    if (ordinal === 1) { firstSendStarted.resolve(); return firstReceipt.promise; }
+  } });
+  const firstAlarm = runtime.issue();
+  await firstSendStarted.promise;
+  const ticket = runtime.sent[0];
+  runtime.setNow(runtime.values.get(storageKey).watchdogAt);
+  await runtime.durable.alarm();
+  runtime.setNow(runtime.values.get(storageKey).watchdogAt);
+  await runtime.durable.alarm();
+  assert.equal(runtime.sent.length, 3);
+  let issued = runtime.values.get(storageKey);
+  assert.equal(issued.sendAttemptOrdinal, 3);
+  assert.equal(issued.lastSendOutcome, "accepted");
+  const initialFinalDeadline = issued.finalClaimDeadline;
+
+  runtime.setNow(initialFinalDeadline + 1);
+  firstReceipt.reject(new Error("ambiguous first publish completed late"));
+  await firstAlarm;
+  const lateReceiptAt = runtime.now;
+  issued = runtime.values.get(storageKey);
+  assert.equal(issued.sendAttemptOrdinal, 3, "old receipt does not replace the latest send ordinal");
+  assert.equal(issued.lastSendOutcome, "accepted", "old ambiguous receipt does not replace the latest outcome");
+  assert.equal(issued.watchdogAt, initialFinalDeadline, "old receipt does not overwrite the current watchdog");
+  assert.equal(issued.lastPossiblePublishAt, lateReceiptAt, "ambiguous completion time is retained monotonically");
+
+  await runtime.durable.alarm();
+  const waiting = runtime.values.get(storageKey);
+  assert.equal(waiting.state, "issued", "final claim grace cannot terminate before the latest possible completion time");
+  assert.equal(waiting.ticketId, ticket.ticketId);
+  assert.equal(waiting.transportAttempts, 3);
+  assert.equal(waiting.finalClaimDeadline, lateReceiptAt + 60_000);
+  assert.equal(waiting.watchdogAt, waiting.finalClaimDeadline);
+  assert.equal(runtime.sent.length, 3, "the bounded final grace never sends a fourth Queue message");
+});
+
+test("D100-A legacy issued records retain their ticket and get one conservative final grace", async () => {
+  const runtime = setup();
+  const ticket = await runtime.issue();
+  const legacy = runtime.values.get(storageKey);
+  legacy.transportAttempts = 3;
+  delete legacy.sendAttemptOrdinal;
+  delete legacy.sendAttemptPossibleAt;
+  delete legacy.lastSendOutcome;
+  delete legacy.lastPossiblePublishAt;
+  delete legacy.lastPublishAcceptedAt;
+  delete legacy.finalClaimDeadline;
+  legacy.watchdogAt = runtime.now;
+  runtime.values.set(storageKey, legacy);
+
+  await runtime.durable.alarm();
+  const normalized = runtime.values.get(storageKey);
+  assert.equal(normalized.state, "issued");
+  assert.equal(normalized.ticketId, ticket.ticketId);
+  assert.equal(normalized.transportAttempts, 3);
+  assert.equal(normalized.sendAttemptOrdinal, 3);
+  assert.equal(normalized.lastSendOutcome, "unknown");
+  assert.equal(normalized.finalClaimDeadline, runtime.now + 60_000);
+  assert.equal(runtime.sent.length, 1, "legacy normalization does not publish a fourth message");
 });
 
 test("R10 accepted send with lost response reuses one idempotent ticket", async () => {

@@ -83,6 +83,9 @@ type StoredBotProgress = BotRoomIdentity & {
   watchdogAt: number | null;
   /** Optional v2 delivery metadata; absent on records written before D100. */
   issuedAt?: number | null;
+  /** Ordinal and pre-send timestamp for the exact persisted Queue.send attempt. */
+  sendAttemptOrdinal?: number | null;
+  sendAttemptPossibleAt?: number | null;
   lastPublishAcceptedAt?: number | null;
   lastPossiblePublishAt?: number | null;
   lastSendOutcome?: "accepted" | "rejected" | "unknown" | null;
@@ -517,6 +520,8 @@ function initialState(identity: BotRoomIdentity): StoredBotProgress {
 
 function clearIssuedDelivery(state: StoredBotProgress) {
   state.issuedAt = null;
+  state.sendAttemptOrdinal = null;
+  state.sendAttemptPossibleAt = null;
   state.lastPublishAcceptedAt = null;
   state.lastPossiblePublishAt = null;
   state.lastSendOutcome = null;
@@ -527,6 +532,17 @@ function normalizeIssuedDelivery(state: StoredBotProgress, now: number) {
   if (state.state !== "issued") return state;
   const deliveryMetadataMissing = state.lastSendOutcome === undefined;
   if (!validDue(state.issuedAt)) state.issuedAt = validDue(state.dueAt) ? state.dueAt : now;
+  if (!Number.isSafeInteger(state.sendAttemptOrdinal) || (state.sendAttemptOrdinal ?? 0) < 1
+    || (state.sendAttemptOrdinal ?? 0) > MAX_QUEUE_TRANSPORT_ATTEMPTS) {
+    state.sendAttemptOrdinal = state.transportAttempts > 0
+      ? Math.min(MAX_QUEUE_TRANSPORT_ATTEMPTS, state.transportAttempts) : null;
+  }
+  if (state.sendAttemptPossibleAt === undefined) {
+    state.sendAttemptPossibleAt = state.transportAttempts > 0
+      ? state.lastPossiblePublishAt ?? state.lastPublishAcceptedAt ?? state.issuedAt : null;
+  } else if (state.sendAttemptPossibleAt !== null && !validDue(state.sendAttemptPossibleAt)) {
+    state.sendAttemptPossibleAt = null;
+  }
   if (!validDue(state.lastPublishAcceptedAt)) state.lastPublishAcceptedAt = null;
   if (state.lastPossiblePublishAt === undefined) {
     state.lastPossiblePublishAt = state.transportAttempts > 0 ? now : null;
@@ -554,6 +570,12 @@ function definiteQueueSendRejection(error: unknown) {
 function earliestIntentExpiry(state: StoredBotProgress) {
   const due = Object.values(state.mutationIntents).map(({ expiresAt }) => expiresAt).filter(validDue);
   return due.length ? Math.min(...due) : null;
+}
+
+function latestPossiblePublishAt(state: StoredBotProgress) {
+  const values = [state.lastPublishAcceptedAt, state.lastPossiblePublishAt,
+    state.lastSendOutcome === "unknown" ? state.sendAttemptPossibleAt : null].filter(validDue);
+  return values.length ? Math.max(...values) : null;
 }
 
 function removeExpiredMutationIntents(state: StoredBotProgress, now: number) {
@@ -696,6 +718,10 @@ export class BotProgressAlarm {
       dueAt: state.actionKey?.dueAt ?? state.dueAt ?? undefined,
       alarmAt: await this.state.storage.getAlarm(),
       watchdogAt: state.watchdogAt ?? undefined,
+      ...(state.sendAttemptOrdinal === null || state.sendAttemptOrdinal === undefined
+        ? {} : { sendAttemptOrdinal: state.sendAttemptOrdinal }),
+      ...(state.sendAttemptPossibleAt === null || state.sendAttemptPossibleAt === undefined
+        ? {} : { sendAttemptPossibleAt: state.sendAttemptPossibleAt }),
       ...(stage === "queue_send_failed" ? { errorCode: "queue_send_failed" as const } : {}),
     };
     if (issueProbe && issueProbe.effect !== "bumper_harvest") {
@@ -733,6 +759,10 @@ export class BotProgressAlarm {
       generation: state.generation,
       attempt: Math.max(0, Math.min(MAX_QUEUE_TRANSPORT_ATTEMPTS, state.transportAttempts)),
       runtimeState: state.state,
+      ...(state.sendAttemptOrdinal === null || state.sendAttemptOrdinal === undefined
+        ? {} : { sendAttemptOrdinal: state.sendAttemptOrdinal }),
+      ...(state.sendAttemptPossibleAt === null || state.sendAttemptPossibleAt === undefined
+        ? {} : { sendAttemptPossibleAt: state.sendAttemptPossibleAt }),
       issuedAt: state.issuedAt ?? undefined,
       lastPublishAcceptedAt: state.lastPublishAcceptedAt ?? null,
       lastPossiblePublishAt: state.lastPossiblePublishAt ?? null,
@@ -2063,8 +2093,8 @@ export class BotProgressAlarm {
     }
 
     const snapshot = await this.serialized(async () => {
-      const state = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
-      if (!state) {
+      const stored = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
+      if (!stored) {
         // D70 deployments previously keyed objects by reusable room code and
         // stored a v1 `wake`. It cannot safely identify a D1 room UUID, so
         // drain that obsolete owner without publishing an executable message.
@@ -2075,6 +2105,11 @@ export class BotProgressAlarm {
         }
         return null;
       }
+      // The lifecycle preflight normalizes legacy records, but does not persist
+      // them when there is no lifecycle transition. Re-load through the same
+      // normalizer before transport/final-grace decisions so a three-send
+      // pre-D100 record cannot be mistaken for a definite rejection.
+      const state = await this.load(stored);
       const now = this.now();
       const alarmEntryAt = now;
       const lifecycle = normalizeBotTestLifecycle(state.lifecycle);
@@ -2117,12 +2152,12 @@ export class BotProgressAlarm {
       }
       if ((state.state === "issued" || state.state === "retry_scheduled") && state.state === "issued"
         && state.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS) {
-        const possiblePublishAt = state.lastPossiblePublishAt ?? state.lastPublishAcceptedAt;
-        const mayStillBeDelivered = possiblePublishAt !== null && possiblePublishAt !== undefined
+        const possiblePublishAt = latestPossiblePublishAt(state);
+        const mayStillBeDelivered = possiblePublishAt !== null
           || state.lastSendOutcome === "unknown" || state.lastSendOutcome === "accepted";
         if (mayStillBeDelivered) {
-          const finalClaimDeadline = state.finalClaimDeadline
-            ?? (validDue(possiblePublishAt) ? possiblePublishAt : now) + FINAL_CLAIM_GRACE_MS;
+          const finalClaimDeadline = Math.max(state.finalClaimDeadline ?? 0,
+            (possiblePublishAt ?? now) + FINAL_CLAIM_GRACE_MS);
           if (now < finalClaimDeadline) {
             state.finalClaimDeadline = finalClaimDeadline;
             state.watchdogAt = Math.max(finalClaimDeadline, earliestIntentExpiry(state) ?? finalClaimDeadline);
@@ -2180,6 +2215,9 @@ export class BotProgressAlarm {
         state.lastSendOutcome = "unknown";
       }
       state.transportAttempts += 1;
+      state.sendAttemptOrdinal = state.transportAttempts;
+      state.sendAttemptPossibleAt = now;
+      state.lastSendOutcome = "unknown";
       state.lastError = null;
       await this.persist(state);
       await this.emitRuntimeTiming(diagnostics, state,
@@ -2208,7 +2246,9 @@ export class BotProgressAlarm {
       return;
     }
     let sendOutcome: "accepted" | "rejected" | "unknown" = "accepted";
-    let sendStartedAt = this.now();
+    const attemptOrdinal = snapshot.state.sendAttemptOrdinal ?? snapshot.state.transportAttempts;
+    const attemptPossibleAt = snapshot.state.sendAttemptPossibleAt ?? this.now();
+    let sendStartedAt = attemptPossibleAt;
     let sendEndedAt = sendStartedAt;
     try {
       const injectedFailures = this.env.WTK_TEST_CAPABILITIES === "1"
@@ -2231,7 +2271,7 @@ export class BotProgressAlarm {
         if (key === TEST_HARVEST_QUEUE_SEND_FAILURES_KEY) await this.state.storage.delete(TEST_HARVEST_QUEUE_SEND_ACTOR_SEAT_KEY);
         throw Object.assign(new Error("test-only Queue send failure"), { code: "QUEUE_SEND_REJECTED" });
       }
-      sendStartedAt = this.now();
+      sendStartedAt = attemptPossibleAt;
       try { await this.emitRuntimeTiming(diagnostics, snapshot.state, "queue_send_start", 0,
         snapshot.state.transportAttempts, sendStartedAt); }
       catch { /* Delivery is independent of timing instrumentation. */ }
@@ -2242,59 +2282,77 @@ export class BotProgressAlarm {
       sendOutcome = definiteQueueSendRejection(error) ? "rejected" : "unknown";
     }
     let updatedDelivery: StoredBotProgress | null = null;
+    let receiptCurrentAttempt = false;
     await this.serialized(async () => {
-        const current = await this.load(snapshot.state);
-        if (current.generation !== snapshot.state.generation || current.ticketId !== snapshot.state.ticketId || current.state !== "issued") return;
+      const current = await this.load(snapshot.state);
+      if (current.generation !== snapshot.state.generation || current.ticketId !== snapshot.state.ticketId || current.state !== "issued") return;
+
+      receiptCurrentAttempt = current.sendAttemptOrdinal === attemptOrdinal
+        && current.transportAttempts === attemptOrdinal;
+      if (sendOutcome === "accepted") {
+        current.lastPublishAcceptedAt = Math.max(current.lastPublishAcceptedAt ?? 0, sendEndedAt);
+        current.lastPossiblePublishAt = Math.max(current.lastPossiblePublishAt ?? 0, sendEndedAt);
+      } else if (sendOutcome === "unknown") {
+        // The promise may have completed a publish before its ambiguous result
+        // reached this Worker. Persist completion time, not just call start.
+        current.lastPossiblePublishAt = Math.max(current.lastPossiblePublishAt ?? 0, sendEndedAt);
+      }
+
+      if (receiptCurrentAttempt) {
         current.lastSendOutcome = sendOutcome;
         if (sendOutcome === "accepted") {
-          current.lastPublishAcceptedAt = sendEndedAt;
-          current.lastPossiblePublishAt = sendEndedAt;
           current.lastError = null;
           if (current.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS) {
-            current.finalClaimDeadline = sendEndedAt + FINAL_CLAIM_GRACE_MS;
+            const latestPossibleAt = latestPossiblePublishAt(current) ?? sendEndedAt;
+            current.finalClaimDeadline = Math.max(current.finalClaimDeadline ?? 0,
+              latestPossibleAt + FINAL_CLAIM_GRACE_MS);
             current.watchdogAt = Math.max(current.finalClaimDeadline, earliestIntentExpiry(current) ?? current.finalClaimDeadline);
           } else {
             current.watchdogAt = Math.max(sendEndedAt + ISSUED_WATCHDOG_MS, earliestIntentExpiry(current) ?? 0);
           }
         } else if (sendOutcome === "unknown") {
-          current.lastPossiblePublishAt = sendStartedAt;
           current.lastError = null;
           if (current.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS) {
-            current.finalClaimDeadline = Math.max(current.lastPossiblePublishAt, current.lastPublishAcceptedAt ?? 0) + FINAL_CLAIM_GRACE_MS;
+            const latestPossibleAt = latestPossiblePublishAt(current) ?? sendEndedAt;
+            current.finalClaimDeadline = Math.max(current.finalClaimDeadline ?? 0,
+              latestPossibleAt + FINAL_CLAIM_GRACE_MS);
             current.watchdogAt = Math.max(current.finalClaimDeadline, earliestIntentExpiry(current) ?? current.finalClaimDeadline);
           } else {
-            current.watchdogAt = Math.max(sendEndedAt + QUEUE_TRANSPORT_RETRY_MS[Math.min(current.transportAttempts - 1, 1)],
+            current.watchdogAt = Math.max(sendEndedAt + QUEUE_TRANSPORT_RETRY_MS[Math.min(attemptOrdinal - 1, 1)],
               earliestIntentExpiry(current) ?? 0);
           }
-        } else if (current.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS
-          && current.lastSendOutcome === "rejected"
-          && (current.lastPublishAcceptedAt !== null || current.lastPossiblePublishAt !== null)) {
-          current.lastError = { stage: "queue_send", code: "queue_send_failed" };
-          current.finalClaimDeadline = Math.max(current.lastPublishAcceptedAt ?? 0, current.lastPossiblePublishAt ?? 0)
-            + FINAL_CLAIM_GRACE_MS;
-          current.watchdogAt = Math.max(current.finalClaimDeadline, earliestIntentExpiry(current) ?? current.finalClaimDeadline);
-        } else if (current.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS
-          && current.lastPublishAcceptedAt === null && current.lastPossiblePublishAt === null) {
-          const terminal = structuredClone(current);
-          terminal.state = "failed";
-          terminal.lastError = { stage: "queue_send", code: "transport_exhausted" };
-          updatedDelivery = terminal;
-          current.state = "failed";
-          current.dueAt = null;
-          current.ticketId = null;
-          current.runToken = null;
-          current.watchdogAt = null;
-          current.lastError = { stage: "queue_send", code: "transport_exhausted" };
-          current.actionKey = null;
-          clearIssuedDelivery(current);
         } else {
-          current.lastError = { stage: "queue_send", code: "queue_send_failed" };
-          current.watchdogAt = Math.max(sendEndedAt + QUEUE_TRANSPORT_RETRY_MS[Math.min(current.transportAttempts - 1, 1)],
-            earliestIntentExpiry(current) ?? 0);
+          const latestPossibleAt = latestPossiblePublishAt(current);
+          if (current.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS && latestPossibleAt !== null) {
+            current.lastError = { stage: "queue_send", code: "queue_send_failed" };
+            current.finalClaimDeadline = Math.max(current.finalClaimDeadline ?? 0,
+              latestPossibleAt + FINAL_CLAIM_GRACE_MS);
+            current.watchdogAt = Math.max(current.finalClaimDeadline, earliestIntentExpiry(current) ?? current.finalClaimDeadline);
+          } else if (current.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS) {
+            const terminal = structuredClone(current);
+            terminal.state = "failed";
+            terminal.lastError = { stage: "queue_send", code: "transport_exhausted" };
+            updatedDelivery = terminal;
+            current.state = "failed";
+            current.dueAt = null;
+            current.ticketId = null;
+            current.runToken = null;
+            current.watchdogAt = null;
+            current.lastError = { stage: "queue_send", code: "transport_exhausted" };
+            current.actionKey = null;
+            clearIssuedDelivery(current);
+          } else {
+            current.lastError = { stage: "queue_send", code: "queue_send_failed" };
+            current.watchdogAt = Math.max(sendEndedAt + QUEUE_TRANSPORT_RETRY_MS[Math.min(attemptOrdinal - 1, 1)],
+              earliestIntentExpiry(current) ?? 0);
+          }
         }
-        await this.persist(current);
-        if (current.state === "issued") updatedDelivery = structuredClone(current);
-      });
+      }
+      // A late receipt from an older send contributes monotonic delivery
+      // evidence, but cannot replace the active attempt's status or watchdog.
+      await this.persist(current);
+      if (current.state === "issued") updatedDelivery = structuredClone(current);
+    });
     try {
       if (sendOutcome === "accepted") await this.emitRuntimeTiming(diagnostics, snapshot.state, "queue_send_end", sendEndedAt - sendStartedAt,
         snapshot.state.transportAttempts, sendEndedAt);
@@ -2312,6 +2370,8 @@ export class BotProgressAlarm {
           : sendOutcome === "rejected" ? "queue_send_failed" : "queue_send_unknown";
         await this.emitDeliveryEvent(updatedDelivery, stage, { result: sendOutcome === "accepted" ? "scheduled" : "retry",
           sendOutcome, errorCode: sendOutcome === "rejected" ? "queue_send_failed" : undefined,
+          attempt: attemptOrdinal, sendAttemptOrdinal: attemptOrdinal, sendAttemptPossibleAt: attemptPossibleAt,
+          sendReceiptCurrentAttempt: receiptCurrentAttempt,
           watchdogReason: sendOutcome === "accepted" ? updatedDelivery.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS
             ? "final_claim_grace" : "publish_grace" : sendOutcome === "rejected" ? "send_rejected" : "send_unknown" });
         if (updatedDelivery.finalClaimDeadline !== null && updatedDelivery.finalClaimDeadline !== undefined) {

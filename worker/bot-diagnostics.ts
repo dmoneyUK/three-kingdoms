@@ -133,6 +133,9 @@ export type BotProgressIssueEvent = {
   queueDisposition?: "ack" | "retry";
   queueDeliveryAttempt?: number;
   transportAttempts?: number;
+  sendAttemptOrdinal?: number;
+  sendAttemptPossibleAt?: number;
+  sendReceiptCurrentAttempt?: boolean;
   issuedAt?: number;
   lastPublishAcceptedAt?: number | null;
   lastPossiblePublishAt?: number | null;
@@ -559,6 +562,11 @@ export function sanitizePersistedBotProgressIssueDiagnostic(value: unknown): Rec
     const candidate = record[field];
     if (typeof candidate === "number" && Number.isSafeInteger(candidate) && candidate >= 0 && candidate <= maximum) output[field] = candidate;
   }
+  if (typeof record.sendAttemptOrdinal === "number" && Number.isSafeInteger(record.sendAttemptOrdinal)
+    && record.sendAttemptOrdinal >= 1 && record.sendAttemptOrdinal <= 3) output.sendAttemptOrdinal = record.sendAttemptOrdinal;
+  if (typeof record.sendAttemptPossibleAt === "number" && Number.isSafeInteger(record.sendAttemptPossibleAt)
+    && record.sendAttemptPossibleAt >= 0) output.sendAttemptPossibleAt = record.sendAttemptPossibleAt;
+  if (typeof record.sendReceiptCurrentAttempt === "boolean") output.sendReceiptCurrentAttempt = record.sendReceiptCurrentAttempt;
   if (["intent_active", "intent_expired", "publish_grace", "retry_backoff", "final_claim_grace", "claim_granted",
     "send_rejected", "send_unknown", "terminal", "none"].includes(String(record.watchdogReason))) output.watchdogReason = record.watchdogReason;
   if (["none", "negation", "choice", "settlement", "expired"].includes(String(record.deadlineState))) output.deadlineState = record.deadlineState;
@@ -829,6 +837,9 @@ export async function emitBotProgressIssueDiagnostic(
       ...(event.queueDisposition ? { queueDisposition: event.queueDisposition } : {}),
       ...(event.queueDeliveryAttempt === undefined ? {} : { queueDeliveryAttempt: boundedCount(event.queueDeliveryAttempt, 10_000) }),
       ...(event.transportAttempts === undefined ? {} : { transportAttempts: boundedCount(event.transportAttempts, 3) }),
+      ...(event.sendAttemptOrdinal === undefined ? {} : { sendAttemptOrdinal: boundedCount(event.sendAttemptOrdinal, 3) }),
+      ...(event.sendAttemptPossibleAt === undefined ? {} : { sendAttemptPossibleAt: boundedTimestamp(event.sendAttemptPossibleAt) }),
+      ...(typeof event.sendReceiptCurrentAttempt === "boolean" ? { sendReceiptCurrentAttempt: event.sendReceiptCurrentAttempt } : {}),
       ...(event.issuedAt === undefined ? {} : { issuedAt: boundedTimestamp(event.issuedAt) }),
       ...(event.lastPublishAcceptedAt === null ? { lastPublishAcceptedAt: null }
         : event.lastPublishAcceptedAt === undefined ? {} : { lastPublishAcceptedAt: boundedTimestamp(event.lastPublishAcceptedAt) }),
