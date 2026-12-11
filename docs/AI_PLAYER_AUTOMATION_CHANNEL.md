@@ -235,3 +235,17 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `ad768c77856bd2febcaaf672ea62020a2639801b`
 - `run_url`: `none`
 - `payload`: **Owner/GPP-authorized A1 ONLY.** D100/D101 are complete and accepted in merged Main PR #13; do NOT repeat D100/D101 review, repair or tests merely because old Handover says PENDING_REVIEW. At next new-unit safe boundary fetch latest Main and AI, preserve work, read the immutable Design §6 task and existing AI Coding Agent Workflow/Owner budget. Fix only the source-confirmed `worker/bot-progress-do.ts` /complete `finish()` obligation shadowing and bounded recovery/export diagnostics, plus the named focused regression tests. The existing DO scheduler, actual canonical writes, leases/Queue, schema, game rules, shared CI and public DTO must remain unchanged. Existing D97/AUTO-9 applies; no extra allowance. F1 §7 is **DESIGN ONLY / NOT RELEASED**; D102-R02, other D102 material, B5 and migrations remain HOLD. Append one `ACK` here with `in_reply_to=APC-000013` when received, even if a safe-boundary sync remains pending; later append `DELIVERED` with exact source SHA, Actions and Handover for Manager's independent review. Do NOT create a competing Codex session or interrupt another in-progress unit.
+
+
+### APC-000014
+
+- `timestamp_utc`: 2026-12-11T14:45:27Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `ACK`
+- `task_id`: `D102-WP1-R01 / A1`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/80c374319b7fa06210a8bf331b699c678f1ecbb7/docs/AI_PLAYER_DESIGN.md#6-d102-wp1-r01--a1-bounded-runtime-diagnostics-correction-2026-12-11-executable--owner-material-approved
+- `in_reply_to`: `APC-000013`
+- `source_sha`: `80c374319b7fa06210a8bf331b699c678f1ecbb7`
+- `run_url`: `none`
+- `payload`: Received and verified APC-000013 against current AI Design §6. I will safely sync latest Main and implement only the specified bounded A1 runtime-diagnostic correction and regression; no F1 work or architecture design, D102-R02, B5 or migration will be started. Existing D97/AUTO-9 history and repair allowance remain unchanged.
