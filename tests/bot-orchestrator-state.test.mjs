@@ -24,6 +24,9 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
   let nextId = 10;
   let alarmAt = null;
   let storageWrites = 0;
+  let roomMissing = false;
+  let databaseReadFailure = false;
+  let recoveryLease = { room_lease_until: 0, work_lease_until: 0 };
   const values = new Map();
   const sent = [];
   const work = new Map();
@@ -49,12 +52,13 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
       return {
         bind(...values_) { params = values_; return this; },
         async first() {
+          if (databaseReadFailure) throw new Error("injected_d1_unavailable");
           if (/FROM rooms WHERE id = \?/.test(sql)) {
-            const result = room.id === params[0] ? structuredClone(room) : null;
+            const result = !roomMissing && room.id === params[0] ? structuredClone(room) : null;
             if (beforeProbe) { const hook = beforeProbe; beforeProbe = null; await hook(runtimeRef); }
             return result;
           }
-          if (/SELECT\s+\(SELECT lease_until FROM bot_room_scheduler/.test(sql)) return { room_lease_until: 0, work_lease_until: 0 };
+          if (/SELECT\s+\(SELECT lease_until FROM bot_room_scheduler/.test(sql)) return structuredClone(recoveryLease);
           if (/SELECT COUNT\(\*\) AS count FROM bot_work/.test(sql)) {
             return { count: [...work.values()].filter((row) => row.room_id === params[0] && ["pending", "claimed"].includes(row.status)).length };
           }
@@ -177,6 +181,9 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
     get storageWrites() { return storageWrites; },
     id: () => id(nextId++),
     setBeforeProbe(hook) { beforeProbe = hook; },
+    setRoomMissing(value = true) { roomMissing = value; },
+    setDatabaseReadFailure(value = true) { databaseReadFailure = value; },
+    setRecoveryLease(value) { recoveryLease = structuredClone(value); },
     observe: (ticket, result, fenceOverride) => observationFor(ticket, result, fenceOverride),
     failNextStatePut() { failNextStatePut = true; },
   };
@@ -1174,6 +1181,225 @@ test("R23 terminal canonical state has no alarm", async () => {
   assert.equal(runtime.alarmAt, null);
 });
 
+test("D102 A1 observed human wait wins over a structural response deadline and diagnostics are observational", async () => {
+  const run = async (capture, deadline) => {
+    const runtime = setup({ start: 1_000, pending: JSON.stringify({ kind: "response", deadline }),
+      issueDiagnosticsEnabled: capture ? "true" : "false" });
+    const { ticket, runToken } = await claimedTicket(runtime);
+    const result = { kind: "idle", reason: "human" };
+    const observation = await runtime.observe(ticket, result);
+    assert.equal(observation.obligation.kind, "human_action");
+    assert.ok(canonicalPendingTimerDescriptor(runtime.room.pending_json), "the fixture also carries a structural deadline");
+    const completed = await runtime.complete(ticket, runToken, { ...result, successorObservation: observation });
+    const snapshot = await (await runtime.request("/diagnostics/read")).json();
+    return { runtime, completed, snapshot };
+  };
+
+  for (const deadline of [9_000, 0]) {
+    const captured = await run(true, deadline);
+    const silent = await run(false, deadline);
+    const event = captured.snapshot.records.find((record) => record.stage === "successor_scheduled");
+    assert.equal(captured.completed.body.status, "idle");
+    assert.equal(event?.coverage, "human_wait");
+    assert.equal(event?.expectedNextKind, "human");
+    assert.equal(event?.expectedObligationKind, "human_action");
+    assert.equal(event?.observedTimerKind, undefined, "a displayed response deadline alone is not an autonomous timer");
+    assert.equal(event?.expectedTimerKind, undefined);
+    assert.deepEqual(captured.runtime.values.get(storageKey), silent.runtime.values.get(storageKey));
+    assert.equal(captured.runtime.alarmAt, silent.runtime.alarmAt);
+    assert.deepEqual(captured.runtime.sent, silent.runtime.sent);
+  }
+});
+
+test("D102 A1 idle proposals with autonomous or unproven obligations are critical work-missing diagnostics", async () => {
+  const obligations = [
+    { kind: "bot_action", actorId: actorA, actionRevision: "observed-bot-revision", pacingKind: "card" },
+    { kind: "timer", timerKind: "negation_window", checkpointRef: "window-1", dueAt: 9_000 },
+    { kind: "immediate_checkpoint", checkpointKind: "turn_end_checkpoint", checkpointRef: "checkpoint-1" },
+    { kind: "invalid", code: "invalid_completion" },
+  ];
+  for (const obligation of obligations) {
+    const run = async (capture) => {
+      const runtime = setup({ start: 1_000, issueDiagnosticsEnabled: capture ? "true" : "false" });
+      const { ticket, runToken } = await claimedTicket(runtime);
+      const result = { kind: "idle", reason: "human" };
+      const base = await runtime.observe(ticket, result);
+      const completed = await runtime.complete(ticket, runToken, { ...result,
+        successorObservation: { ...base, obligation } });
+      const snapshot = await (await runtime.request("/diagnostics/read")).json();
+      return { runtime, completed, snapshot };
+    };
+    const captured = await run(true);
+    const silent = await run(false);
+    const event = captured.snapshot.records.find((record) => record.stage === "successor_scheduled");
+    assert.equal(captured.completed.body.status, "scheduled");
+    assert.equal(event?.coverage, "work_missing", `${obligation.kind} cannot be reported as a healthy idle terminal`);
+    assert.equal(event?.expectedNextKind, "human", "the proposed label remains distinct from the observed descriptor");
+    assert.equal(event?.expectedObligationKind, obligation.kind);
+    assert.equal(event?.critical, true);
+    assert.equal(event?.completionReason, "idle_conflict");
+    assert.deepEqual(captured.runtime.values.get(storageKey), silent.runtime.values.get(storageKey));
+    assert.equal(captured.runtime.alarmAt, silent.runtime.alarmAt);
+    assert.deepEqual(captured.runtime.sent, silent.runtime.sent);
+  }
+});
+
+test("D102 A1 terminal and typed server timer coverage uses the observed obligation", async () => {
+  const finished = setup({ start: 1_000, roomStatus: "finished" });
+  finished.room.phase = "finished";
+  const finishedGrant = await claimedTicket(finished);
+  const finishedResult = { kind: "committed_or_stale", next: { kind: "idle", reason: "terminal" } };
+  const finishedObservation = await finished.observe(finishedGrant.ticket, finishedResult);
+  const finishedCompletion = await finished.complete(finishedGrant.ticket, finishedGrant.runToken,
+    { ...finishedResult, successorObservation: finishedObservation });
+  assert.equal(finishedCompletion.body.status, "idle");
+  const finishedDiagnostics = await (await finished.request("/diagnostics/read")).json();
+  const finishedEvent = finishedDiagnostics.records.find((record) => record.stage === "successor_scheduled");
+  assert.equal(finishedEvent?.coverage, "terminal");
+  assert.equal(finishedEvent?.expectedObligationKind, "terminal");
+
+  const missing = setup({ start: 1_000 });
+  const missingGrant = await claimedTicket(missing);
+  const missingStatus = await (await missing.request("/status")).json();
+  missing.setRoomMissing();
+  const missingCompletion = await missing.complete(missingGrant.ticket, missingGrant.runToken, {
+    kind: "idle", reason: "missing",
+    successorObservation: { successorFence: { mutationVersion: missingStatus.mutationVersion,
+      generation: missingGrant.ticket.generation }, obligation: { kind: "missing" }, roomStamp: null },
+  });
+  assert.equal(missingCompletion.body.status, "idle");
+  const missingDiagnostics = await (await missing.request("/diagnostics/read")).json();
+  const missingEvent = missingDiagnostics.records.find((record) => record.stage === "successor_scheduled");
+  assert.equal(missingEvent?.coverage, "terminal");
+  assert.equal(missingEvent?.expectedObligationKind, "missing");
+
+  for (const timerKind of ["shared_response_window", "negation_window"]) {
+    const deadline = 9_000;
+    const runtime = setup({ start: 1_000, pending: JSON.stringify({ kind: timerKind, windowId: `${timerKind}-window`, deadline }) });
+    const grant = await claimedTicket(runtime);
+    const descriptor = canonicalPendingTimerDescriptor(runtime.room.pending_json);
+    assert.ok(descriptor);
+    const result = { kind: "committed_or_stale", next: { kind: "timer", timerKind,
+      timerIdentity: descriptor.identity, dueAt: descriptor.dueAt } };
+    const observation = await runtime.observe(grant.ticket, result);
+    assert.equal(observation.obligation.kind, "timer");
+    const completed = await runtime.complete(grant.ticket, grant.runToken, { ...result, successorObservation: observation });
+    assert.equal(completed.body.status, "scheduled");
+    const diagnostics = await (await runtime.request("/diagnostics/read")).json();
+    const event = diagnostics.records.find((record) => record.stage === "successor_scheduled");
+    assert.equal(event?.coverage, "timer");
+    assert.equal(event?.expectedObligationKind, "timer");
+    assert.equal(event?.expectedTimerKind, timerKind);
+    assert.equal(event?.observedTimerKind, timerKind);
+    assert.equal(event?.timerIdentityMatches, true);
+  }
+});
+
+test("D102 A1 same-due different-window recheck retains typed timer evidence", async () => {
+  const deadline = 9_000;
+  const runtime = setup({ start: 1_000, pending: JSON.stringify({ kind: "negation_window", windowId: "window-old", deadline }) });
+  const grant = await claimedTicket(runtime);
+  const result = { kind: "committed_or_stale", next: { kind: "timer", timerKind: "negation_window",
+    timerIdentity: "window-old", dueAt: deadline } };
+  const observation = await runtime.observe(grant.ticket, result);
+  runtime.room.pending_json = JSON.stringify({ kind: "negation_window", windowId: "window-new", deadline });
+  const completed = await runtime.complete(grant.ticket, grant.runToken, { ...result, successorObservation: observation });
+  assert.equal(completed.body.status, "scheduled");
+  const diagnostics = await (await runtime.request("/diagnostics/read")).json();
+  const event = diagnostics.records.find((record) => record.stage === "successor_scheduled");
+  assert.equal(event?.completionDisposition, "recheck");
+  assert.equal(event?.completionReason, "room_stamp_changed");
+  assert.equal(event?.coverage, "reconciliation_scheduled");
+  assert.equal(event?.expectedObligationKind, "timer");
+  assert.equal(event?.expectedTimerKind, "negation_window");
+  assert.equal(event?.observedTimerKind, "negation_window");
+  assert.equal(event?.timerIdentityMatches, false);
+});
+
+test("D102 A1 active Bot, retry, failure, and supersession keep their distinct completion labels", async () => {
+  const botRuntime = setup({ start: 1_000 });
+  const botGrant = await claimedTicket(botRuntime);
+  const botNext = nextBot(botRuntime, { actor: actorB, revision: "bot-successor", dueAt: 5_000 });
+  const botResult = { kind: "committed_or_stale", next: botNext };
+  const botObservation = await botRuntime.observe(botGrant.ticket, botResult);
+  await botRuntime.complete(botGrant.ticket, botGrant.runToken, { ...botResult, successorObservation: botObservation });
+  const botEvent = (await (await botRuntime.request("/diagnostics/read")).json()).records
+    .find((record) => record.stage === "successor_scheduled");
+  assert.equal(botEvent?.coverage, "bot_work");
+  assert.equal(botEvent?.completionDisposition, "applied");
+  assert.equal(botEvent?.expectedNextKind, "bot");
+  assert.equal(botEvent?.expectedObligationKind, "bot_action");
+
+  const retryRuntime = setup({ start: 1_000 });
+  const retryGrant = await claimedTicket(retryRuntime);
+  const retry = await retryRuntime.complete(retryGrant.ticket, retryGrant.runToken, {
+    kind: "retryable_error", stage: "dispatch", code: "dispatch_failed", retryAt: 2_000,
+  });
+  assert.equal(retry.body.status, "retry_scheduled");
+  const retryEvent = (await (await retryRuntime.request("/diagnostics/read")).json()).records
+    .find((record) => record.stage === "successor_scheduled");
+  assert.equal(retryEvent?.coverage, "retry");
+  assert.equal(retryEvent?.result, "retry");
+  assert.equal(retryEvent?.expectedObligationKind, null);
+
+  const failureRuntime = setup({ start: 1_000 });
+  const failureGrant = await claimedTicket(failureRuntime);
+  const failure = await failureRuntime.complete(failureGrant.ticket, failureGrant.runToken, {
+    kind: "failed", stage: "dispatch", code: "dispatch_failed",
+  });
+  assert.equal(failure.body.status, "failed");
+  const failureEvent = (await (await failureRuntime.request("/diagnostics/read")).json()).records
+    .find((record) => record.stage === "terminal_failure");
+  assert.equal(failureEvent?.coverage, "genuine_failed");
+  assert.equal(failureEvent?.completionDisposition, "rejected");
+  assert.equal(failureEvent?.obligation, "invalid");
+});
+
+test("D102 A1 recovery diagnostics are bounded, truthful, and do not alter lifecycle effects", async () => {
+  const run = async (capture, scenario) => {
+    const runtime = setup({ start: 1_000, issueDiagnosticsEnabled: capture ? "true" : "false" });
+    await claimedTicket(runtime);
+    const state = runtime.values.get(storageKey);
+    const watchdogAt = state.watchdogAt;
+    if (scenario === "missing") runtime.setRoomMissing();
+    if (scenario === "finished") { runtime.room.status = "finished"; runtime.room.phase = "finished"; }
+    if (scenario === "lease_active") runtime.setRecoveryLease({ room_lease_until: watchdogAt + 500, work_lease_until: 0 });
+    if (scenario === "lease_expired") runtime.setRecoveryLease({ room_lease_until: watchdogAt - 1, work_lease_until: 0 });
+    if (scenario === "database_error") runtime.setDatabaseReadFailure();
+    if (scenario === "ambiguous") runtime.setBeforeProbe((target) => {
+      const concurrent = target.values.get(storageKey);
+      target.values.set(storageKey, { ...concurrent, state: "issued", generation: concurrent.generation + 1,
+        dueAt: target.now, ticketId: target.id(), runToken: null, watchdogAt: target.now + 1_000, actionKey: null });
+    });
+    runtime.reload();
+    runtime.setNow(watchdogAt);
+    await runtime.durable.alarm();
+    const diagnostics = await (await runtime.request("/diagnostics/read")).json();
+    const completion = diagnostics.records.find((record) => record.stage === "recovery_completed");
+    return { runtime, completion };
+  };
+  const expected = {
+    missing: ["terminal", "idle", undefined],
+    finished: ["terminal", "scheduled", false],
+    lease_active: ["retry", "running", true],
+    lease_expired: ["reconciliation_scheduled", "scheduled", false],
+    database_error: ["retry", "running", undefined],
+    ambiguous: ["unverified", "issued", false],
+  };
+  for (const [scenario, [coverage, state, leaseValid]] of Object.entries(expected)) {
+    const captured = await run(true, scenario);
+    const silent = await run(false, scenario);
+    assert.equal(captured.completion?.coverage, coverage, scenario);
+    assert.equal(captured.runtime.values.get(storageKey).state, state, scenario);
+    assert.equal(captured.completion?.leaseValid, leaseValid, scenario);
+    assert.deepEqual(captured.runtime.values.get(storageKey), silent.runtime.values.get(storageKey), scenario);
+    assert.equal(captured.runtime.alarmAt, silent.runtime.alarmAt, scenario);
+    assert.deepEqual(captured.runtime.sent, silent.runtime.sent, scenario);
+    if (scenario === "database_error") assert.equal(captured.completion?.errorCode, "d1_unavailable");
+    if (scenario === "missing") assert.equal(captured.completion?.obligation, "terminal");
+  }
+});
+
 test("R24 mutation racing completion remains a durable successor", async () => {
   const runtime = setup();
   const { ticket, runToken } = await claimedTicket(runtime);
@@ -1306,6 +1532,8 @@ test("D99 old fenced timer proposal after a completed canonical mutation schedul
   assert.equal(completion?.completionDisposition, "superseded");
   assert.equal(completion?.expectedTimerDueAt, oldDeadline);
   assert.equal(completion?.observedTimerDueAt, oldDeadline + 1_000);
+  assert.equal(completion?.expectedObligationKind, "timer");
+  assert.equal(completion?.coverage, "reconciliation_scheduled");
   assert.equal(completion?.snapshotMutationVersion, beforeMutation.mutationVersion);
   assert.equal(completion?.finalMutationVersion, beforeMutation.mutationVersion + 2);
   assert.equal(completion?.critical, true);

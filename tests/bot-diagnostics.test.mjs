@@ -443,6 +443,20 @@ test("D99 completion diagnostics retain bounded fence evidence and reject unsafe
   assert.equal(JSON.stringify(safe).includes("secret"), false);
 });
 
+test("D102 A1 allows only the bounded unverified recovery coverage label", async () => {
+  const lines = [];
+  const context = { issueDiagnosticsEnabled: true, wakeSource: "queue", sink: (line) => lines.push(line) };
+  await emitBotProgressIssueDiagnostic(context, {
+    roomId: "f8c3e228-d77b-41aa-a8d4-ff7c2d74b08e", ticketId: "5c7c0214-510f-4b52-942f-b2a8e7d7c331",
+    effect: "bot_progress",
+  }, { stage: "recovery_completed", result: "idle", runtimeState: "idle", coverage: "unverified", critical: true });
+  assert.equal(lines.length, 1);
+  const record = JSON.parse(lines[0]);
+  assert.equal(record.coverage, "unverified");
+  const safe = sanitizePersistedBotProgressIssueDiagnostic({ ...record, coverage: "private_room_state" });
+  assert.equal(safe.coverage, undefined);
+});
+
 test("D101-A transition diagnostics expose bounded stale-Work counts without raw identities", async () => {
   const lines = [];
   const context = { issueDiagnosticsEnabled: true, wakeSource: "queue", sink: (line) => lines.push(line) };
