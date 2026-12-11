@@ -13,6 +13,7 @@ import {
   retainsAtPlayer,
   settlesInJudgement,
 } from "../app/presentation/projection/event-helpers.ts";
+import "./room-projection-cache.test.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 
