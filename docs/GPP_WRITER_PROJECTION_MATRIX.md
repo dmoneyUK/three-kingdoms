@@ -1,5 +1,7 @@
 # GPP-ADR-007 — Joint Writer / Projection Dependency Matrix v0.8
 
+> **2026-12-11 — CURRENT F1 disposition:** [ADR-007 §10](GPP_READ_WRITE_ARCHITECTURE.md#10-f1-shared-foundation--gpp-independent-disposition-2026-12-11-current) is the binding shared review decision: F1_SHARED_DIRECTION_ACCEPTED / CHANGES_REQUESTED / MATERIAL_HOLD. Existing W/PD matrix and §9.2 read contract retained; conflicting §10–12 literal SQL/DDL/parameters are unverified review inputs, not requirements. AI/UX3 Architects own detailed design per AI F1.8 and UX D22.79; Managers own implementation coordination/acceptance, not design. No repeat inventory, no WRITER_COMPLETE, no material release.
+
 > **2026-12-10 20:48 UTC — GPP role/evidence correction:** [Current session handover](GPP_SESSION_HANDOVER.md) controls. Concrete SQL, guard, parameter and per-operation sections introduced in v0.6–v0.8 are draft review inputs only, not approved implementation contracts or GPP task queue. Domain Managers own detailed operation/SQL/implementation design and tests. Earlier SQLite reference-model PASS claims are withdrawn (UNVERIFIED; no verifiable execution record). No WTK Worker D1/DO proof or material release; do not start D102/B5/WP2–6. Approved ADR-007 shared invariants and existing authorizations remain.
 
 
