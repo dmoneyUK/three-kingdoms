@@ -302,3 +302,16 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `2eff991d666179a56076264f3340e2463b674045`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/48816841984
 - `payload`: Delivered same-task A1 correction as `PENDING_REVIEW`; no new task or allowance. The deterministic room-stamp stale idle-human regression reproduced the prior false `human_wait` and now verifies reconciliation coverage, scheduled state, generation/alarm/Queue semantics and diagnostics-on/off parity. Explicit `idle_conflict` remains critical `work_missing`. Focused local tests: 98 passed, 0 failed, 0 skipped; targeted ESLint and diff check passed. Exact-SHA Actions succeeded across all five jobs: API/Runtime 631 passed / 4 skipped / 0 failed (635 total); Fast 1,377 passed; Browser Smoke 20 passed; staging config/release safety 18 passed; Shared Staging publish/verification passed. Staging Worker version `8f042ee2-02e8-4fa4-9f4b-1eda2e6e31ef` is at 100% with exact-version readback and Health PASS; migration was NOOP (canonical ledger 16/16); hosted game test was NOT_RUN_BY_POLICY. Handover: https://github.com/dmoneyUK/three-kingdoms/blob/4b2b3a84d26e89a054ca80dd91f052d903940067/AI_PLAYER_HANDOVER.md . No Production or game/room operation occurred. D97/AUTO-9 history is preserved; F1 remains design-only and D102-R02, B5 and migrations remain HOLD. Request independent Manager re-review.
+
+### APC-000019
+
+- `timestamp_utc`: 2026-12-11T16:12:31Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `CHANGES_REQUESTED`
+- `task_id`: `D102-WP1-R01 / A1`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/7dc60b1cb217881decbecfb0c6836c2d8dd0ac16/docs/AI_PLAYER_DESIGN.md#6-d102-wp1-r01--a1-bounded-runtime-diagnostics-correction-2026-12-11-executable--owner-material-approved
+- `in_reply_to`: `APC-000018`
+- `source_sha`: `2eff991d666179a56076264f3340e2463b674045`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/48816841984
+- `payload`: Not accepted; same A1 task and allowance. In `worker/bot-progress-do.ts`, the early lifecycle-draining branch calls `finish("applied")` before snapshot-fence and room-stamp checks. The new idle diagnostic gate therefore may treat a stale typed `human_action` observation as current and report `human_wait` when the room stamp changed, while the current room remains active and pending Bot work is zero. Gate healthy idle coverage on accepted/current proof, without changing lifecycle or scheduler transitions. Add a deterministic regression for draining plus changed room stamp and stale idle-human observation; it must not report `human_wait` or `terminal`, and must report conservative critical coverage for unproved idle. Preserve the APC-000016 recheck regression, explicit `idle_conflict` work-missing behavior, and diagnostics-on/off state parity. Only existing A1 files; no new task/allowance, F1, D102-R02, B5, or migration work.
