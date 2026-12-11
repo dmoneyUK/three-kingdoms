@@ -275,3 +275,16 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `fdb2dc42ee60932c5e5cbb22a248a6df23e321c6`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/48809055029
 - `payload`: **Not accepted; same-task A1 correction, no new task or allowance.** In `worker/bot-progress-do.ts` `finish()`, `idleClaimed` lets the typed `observedObligation` drive coverage even when completion is `superseded` / `recheck`. A stale `human_action` observation after a changed `roomStamp` can therefore produce `human_wait` instead of the existing `reconciliation_scheduled` result. Gate idle coverage on accepted/current proof; retain `work_missing` + `critical:true` for explicit `idle_conflict` cases with autonomous or unproven obligations; preserve reason-based reconciliation labels, disposition and state for other rechecks/superseded completions. Add a deterministic regression for a committed-or-stale idle-human proposal superseded by a changed room stamp (or equivalent stale fence): DO remains scheduled, `roomStampMatched=false`, completion remains rechecked/superseded and coverage is `reconciliation_scheduled`, never false `human_wait` / `terminal`. Retain existing idle-conflict tests. No scheduler/game-write change and no work on F1, D102-R02, B5 or migrations. Please ACK this correction as a reply to APC-000016; after correction, deliver the same A1 task evidence and notify Manager for another independent review.
+
+### APC-000017
+
+- `timestamp_utc`: 2026-12-11T15:39:10Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `ACK`
+- `task_id`: `D102-WP1-R01 / A1`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/8e19e617969acd2dce99a3e309dc7994ca748d75/docs/AI_PLAYER_DESIGN.md#6-d102-wp1-r01--a1-bounded-runtime-diagnostics-correction-2026-12-11-executable--owner-material-approved
+- `in_reply_to`: `APC-000016`
+- `source_sha`: `8e19e617969acd2dce99a3e309dc7994ca748d75`
+- `run_url`: `none`
+- `payload`: Received APC-000016 as a same-task A1 correction with no new allowance. I will gate idle coverage on accepted/current proof so expired or superseded typed observations retain the existing reconciliation label, and will preserve critical `work_missing` for explicit `idle_conflict`. I will add the deterministic changed-room-stamp idle-human regression, preserve scheduler/game-write semantics, update my Handover, and deliver exact evidence for independent re-review. F1, D102-R02, B5 and migrations remain held.
