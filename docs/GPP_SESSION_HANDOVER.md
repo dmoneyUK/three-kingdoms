@@ -1,6 +1,6 @@
 # WTK GPP — 新会话工作交接（角色校正、当前状态及下一步）
 
-**更新时间：2026-12-10 23:57 UTC 会话（英国时间）。三分支进度及并行 Roadmap 已复核；继续遵守 Owner 20:47–20:48 角色纠偏。** 本文件完整替换此前滚动交接，旧版 [81ad424e](https://github.com/dmoneyUK/three-kingdoms/blob/81ad424ead325a6c0f74049599c1511ea61146ef/docs/GPP_SESSION_HANDOVER.md) 仅作历史证据。不是领域实施授权，不启动 Agent、不增加额度。新会话先核实实际最新远程证据，不将本文快照当作实时事实。
+**更新时间：2026-12-11 13:57 UTC 会话（英国时间）。ADR-007 双分支并行实施规划已更新；继续遵守 GPP 角色边界。** 本文件完整替换此前滚动交接，旧版 [81ad424e](https://github.com/dmoneyUK/three-kingdoms/blob/81ad424ead325a6c0f74049599c1511ea61146ef/docs/GPP_SESSION_HANDOVER.md) 仅作历史证据。不是领域实施授权，不启动 Agent、不增加额度。新会话先核实实际最新远程证据，不将本文快照当作实时事实。
 
 ## 1. 我是谁，我的工作边界
 
@@ -27,33 +27,22 @@ GPP 可以读源码/SQL、提出跨域合同候选和检查违反共享不变量
 - UX3 在 ux3：docs/UX3_DESIGN.md、UX3_MANAGER_GUIDE.md、UX3_MANAGER_BOOTSTRAP.md、UX3_AGENT_WORKFLOW.md、根 UX3_HANDOVER.md；当前 D22.71–75。
 - GitHub connector 可 fetch refs/commits/compare/files/PR/actions/jobs/logs。核对最新 material SHA，不用 docs-only HEAD 冒充部署。先读取 active domain Handover 的真实路径和最新 Design 状态，不靠陈旧报告猜测；领域 Handover 只由其 owner 更新。会话之间没有自动 Agent 通信；需要动作才给 Owner 可复制指令。不能承诺后台持续执行。
 
-## 3. 实际项目快照及发布证据 — 2026-12-10 23:57 会话
+## 3. 实际项目快照 — 2026-12-11 13:57 会话
 
-**INT-COMMON-01 / STG-CI-01 ACCEPTED / CLOSED。** 22:03 完整独立审核保留 [9f05d730](https://github.com/dmoneyUK/three-kingdoms/blob/9f05d73024ad8143da3094d61410aeb7db698d52/docs/GPP_SESSION_HANDOVER.md)，Integration 最终交付 [0679aecf](https://github.com/dmoneyUK/three-kingdoms/blob/0679aecf7971eee4ea3f6d5025166c82d12aba29/INTEGRATION_HANDOVER.md)。不重复审核/派发。
+**当前执行路线：[ADR-007 §9](GPP_READ_WRITE_ARCHITECTURE.md#9-gpp-adr-007-execution-decomposition--2026-12-11-current-roadmap)，GPP 已批准有界架构切片，Manager 正式任务与 Owner material authority 尚需落实。** 上次快照留 [b73a7071](https://github.com/dmoneyUK/three-kingdoms/blob/b73a7071b1a42a25a659e71193f25ff60973e51c/docs/GPP_SESSION_HANDOVER.md)。INT-COMMON-01 / STG-CI-01 CLOSED。
 
-| Branch | 核查时 HEAD | 实际状态 |
+| Branch | 核查时 HEAD | 状态 |
 |---|---|---|
-| main | 9f05d73024ad8143da3094d61410aeb7db698d52 | docs-only；Production material 5bf6c1b3 |
-| feature/smart-bot-player | b5194a2ca15c6a59e10db9504cd038dcc3274564 | D101.3 follow-up 已授权两剩余修正 |
-| ux3 | be065f9a3fe648f754e8a904d4776469c6b1a911 | 已同步公共基线，无新 material 任务 |
+| main | c560ac30a3c7249fb0f5cf44fbc2300f30176cd2 | PR13 已合并 D100/D101；Production 已发布 |
+| feature/smart-bot-player | 2ee32f94cad1ab923fb20b42fa48210717c34268 | D100/D101 accepted，D102 等分批释放 |
+| ux3 | bb15ec7932606b63008ac81c9e57a4667d76cf37 | 已同步 Main；Stage2 Manager review 完成，无新 defect；WP1 closed |
 
-两 dev 都含 48af2582，AI ahead95/behind3、UX3 ahead91/behind3 对核查时 Main；Main-side 3 commits 均 Markdown，无 material gap。Main→UX3 仅五领域 Markdown，Main→AI 仅领域代码/测试/文档。新任务按 R7 常规同步，不另派同步。无新 promotion PR 证据。
-
-### Main / Integration
-
-- WP1 / PR10 CLOSED；INT-COMMON-01 PR11 merge 5bf6c1b3，[Main push48635017768](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48635017768) 四 jobs 本轮重核 PASS。上次日志 Worker ec4c7501-5c43-4abc-9130-0124f078f8ef，NOOP。无新 Main material/Production 发布。
-- 统一 CI 六核心 blobs 与完整路径比较先前已核实，现新差异无公共基础设施 drift；Integration 无待办技术任务。保持可用应对真实 accepted PR 冲突、公共 CI/rollout 或 Production 事故，不再修改已验收 CI 或制造部署；普通 PR 由 Manager 按 R7 推进。
-
-### AI — D101.3 剩余修正进行中
-
-- 最新 [Manager Design b5194a2c](https://github.com/dmoneyUK/three-kingdoms/blob/b5194a2ca15c6a59e10db9504cd038dcc3274564/docs/AI_PLAYER_DESIGN.md) D101.3 follow-up 明确 **D101-A scoped pass，D100-A/D101-B CHANGES_REQUESTED**：final grace 可反复 rearm，ordinary lost CAS 触发 DB error。Owner 已授权这两项原 scope 修正，非新任务/额度；不重复派发。Agent Handover PENDING_REVIEW 是上一已交付 candidate，最新 Manager 决定控制。
-- 已交付 source ebe29b78824a6bd5a2b90ef92fdf74ed701c6a98，[48672657951](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48672657951) 五 jobs 重核 PASS；publish log149608686801 template9f05d730，canonical ledger16/16，NOOP，Worker f88add27-0e6e-464b-86a2-824f6a8463b4，exact source/tag/100%/finalReadback=true 23:40 UTC，health gate PASS；无直接 Cloudflare 查询。没有整体 ACCEPTED_FOR_MAIN 或 promotion。D102/B5 held。R30 Roadmap 后续 Hero/strategy gates 不提前释放。
-
-### UX3 — 可独立推进 Stage2 产品缺口，不等待 D102 全部
-
-- [D22.75](https://github.com/dmoneyUK/three-kingdoms/blob/be065f9a3fe648f754e8a904d4776469c6b1a911/docs/UX3_DESIGN.md) §5/§7 / inherited verdicts：PR7 T1–T5 Owner accepted/Production 已发布，WP1 CLOSED，PD/clock/header/instance audit complete，WP2–6 unreleased；不重开 FE19、PR7、WP1 或已关闭视觉范围。UX3 [48645208485](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48645208485) 五 jobs 重核 PASS；之后仅 docs。旧 Agent Handover 的 pending Integration 状态已由实际集成证据 supersede，owner 维护。
-- **本轮 GPP 建议的并行工作：Manager-led Stage2 ordinary gameplay / residual product acceptance。** 复用现有 D14 crosswalk、PR7 verdict 及历史 UX2/roadmap，不重复 Inventory。先按当前实际 Main source/已有测试/验收记录区分 closed、技术完成但 Owner verdict pending、当前证据确认独立 defect、AI/shared dependency。优先 §10.82 discard 与 §10.90 CurrentAction 的剩余产品验收，其次 §10.81-B / §§10.88–91 / §10.72 dependent checks；§10.83 维持 9/16 PASS 7/16 FAIL evidence-blocked，不猜测修复。仅真实独立 presentation/control 缺陷由 Manager 准备有界 finite batch，按现有权限正式释放、Owner 管额度；无证据则准备精简 exact-version manual acceptance checklist，不制造代码任务。不要求 Coding Agent 另做研究或历史重现，不改 server rules、route canonical writer、schema、scheduler、timer、GET/ETag/clock shared contract。Owner/人工实机按授权预约准确版本/共享 Stage 窗口；可独立做本地正常功能验证，禁止自动 hosted gameplay/cleanup、性能/full-match。此 GPP 规划本身不启动 Agent 或新 WP。
-- WP2–4 等 shared foundation，WP5 all-mode continuation 替代证明，WP6 后置。Persistent D1 HOLD。独立 UX 产品正确性不因 D102 架构依赖而停工。
+- AI Design D101.3 最新独立决定 accepts 8daf7567，记录 Owner targeted device PASS；[PR #13](https://github.com/dmoneyUK/three-kingdoms/pull/13) merged c560ac30，[Main run48762399050](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48762399050) 四 jobs PASS，log Worker 4719e4c8-2bd3-4e41-81be-a25ba1b0c3b1、NOOP。不因旧 Agent Handover PENDING_REVIEW 重发 D100/D101。AI 对 Main ahead111/behind3，merge base b73a7071；下个新单元正常同步 Main、核对 accepted patch equivalence，保留较新角色文档和 communication guide 工作；不直接合并另一开发分支。
+- UX3 ahead96/behind0，Main→UX3 仅五领域 Markdown；material f8d9a52c [48764668327](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48764668327) 五 jobs PASS，实际日志 template c560ac30，Stage3985e030-a8be-4dd3-837f-7762092650de、100%、finalReadback=true、16/16 canonical ledger/NOOP、health PASS。D22.76/77 证明 Stage2 Manager 调查完毕，没有确认新独立代码缺陷；实机仅 Owner 按准确版本/窗口验收，§10.83 evidence-only。不重复 Stage2 调查、PR7、FE19、WP1、PD/clock inventory。GPP 未直接访问 Cloudflare。
+- **AI next A1 = D102-WP1-R01**：Main bot-progress-do.ts L1555–1587 completion finish() 遮蔽 observed obligation object 后读 .kind，已确认独立诊断缺陷。Manager 定义并发布有限修复/测试，保留真实 human wait/terminal/timer/Work 的区别、sanitized bounded diagnostics；不得更改 scheduler 语义、游戏写入、schema/permit 或公有 DTO。F1 由 AI Manager 并行选定一套有界 foundation 方案（typed writer/revision/permit、schema、read-control 接口、all-mode continuation/closure、activation/rollback 及首个真实本地 D1/DO 证明），复用 D102.3–7，只 re-anchor D100/D101 实际变化；不要重做 Inventory。
+- **UX3 next U1 = WP4-PREP**：Gateway 单一响应处理 seam，legacy behavior 保持，纯 parser/decision + synthetic 200/304/generation/invalid/fallback 测试，不启用真实 negotiation、304、validator、clock，不改 route。**U2 = WP3-CORE**：独立 bounded viewer-only immutable cache component，64 slots/4MiB/max8 reservations，synthetic key/eviction/late completion/error tests，不接生产 route，不依赖 real revision table、不新增 authority，不持久化或共享 private data。Manager 决定具体文件/测试和有序 finite batch。U1/U2 为非激活准备切片，不是整个 WP3/4 release。WP2 实际读控制需已接受 writer/revision 合同；WP4 activation 需实际读依赖、clock/freshness 和授权；WP5 逐路径等 all-mode 证明，WP6 后置。
+- **Authorization:** GPP §9 批准上述有界架构边界；以前 D102 docs-only 及 WP2–4 未释放，必须由 Owner 明确批准 A1/U1/U2 material scope（转发本轮两条 Owner 指令即可），Manager 再写自身 executable Design 和 durable TASK_AVAILABLE，Agent ACK，实施与 DELIVERED，独立验收和 PR。不需要重复 GPP 审批同一边界；不增加或设置 Owner 管理的额度。Main 新 [communication guide](MANAGER_CODING_AGENT_COMMUNICATION_GUIDE.md) 提供标准；使用实际可访问的 agreed ledger/channel，不捏造通知或 ACK。
+- Integration 保持 CLOSED/standby，仅后续实际 shared PR/rollout/CI 问题。B5 保留原 gate，persistent D1、性能、full-match、live model、hosted gameplay/cleanup、未授权 migration/reset/resources HOLD。没有执行游戏测试或代码；本次仅 GPP Markdown。
 
 ## 4. ADR-007 共享架构：已经确定与尚未确定的边界
 
@@ -68,13 +57,13 @@ GPP 可以读源码/SQL、提出跨域合同候选和检查违反共享不变量
 GPP 在 19:36 后已推送 [v0.6](https://github.com/dmoneyUK/three-kingdoms/commit/572adf6d3f9e700ac9ec054b4aaefd87e8503f72)、[SQL 草案](GPP_CANONICAL_WRITE_SQL.md) bdbdfb09、[literal guard 草案](GPP_CANONICAL_GUARD_SQL.md) 12a6241a、[Operation Registry part 1 草案](GPP_CANONICAL_OPERATION_REGISTRY.md) 4f1369b9、Matrix §10–12。**保留为审查输入，不是已批准/已验证的具体实现合同，不是 GPP 待完成的逐 Operation 工作队列。** 32 permit、具体 DDL/scratch/trigger、初始化 latch、W07 重试次数、RTT10s/30s、F03–05 等具体领域/参数提案均需适用 Manager 设计审查，不能因 GPP 草案自动采用。W01–21 exact per-operation、F01–07 规则效果/修复细节属于 AI Manager，GPP 仅审共享不变量和真实产品冲突；不擅自确定武将/卡牌新行为。Manager 可以基于证据改良候选设计，避免复杂度和资源风险；GPP 只签定单一跨域合同。不要继续追逐 v0.9/v1.0 版本号作为完成标准。
 **测试证据纠正：** 此前报告 v0.7/v0.8 SQLite reference model PASS（28 次负向执行等），缺少可核实的实际运行记录/输出，撤回 PASS 主张，标记 UNVERIFIED / NOT_RUN_EVIDENCE。不能计入测试覆盖或 release gate；没有实际 WTK D1/DO/迁移验证，也没有 GPP 编写/运行游戏测试的授权。后续由对应 Agent 在明确授权内真实本地验证，Manager 验收，GPP 核对跨域必要证据。GitHub Markdown 发布不等于源码/测试/部署。历史文档保存但此纠正优先。
 
-## 5. 新会话下一步（GPP 执行顺序，不是 Agent 指令）
+## 5. 新会话下一步（GPP 执行顺序）
 
-1. 刷新 actual refs/PR/CI 与 Manager/Agent 状态。INT-COMMON-01/STG-CI-01 CLOSED，不重复。AI D101.3 两剩余修正已授权，不重复发送；核查 Manager 后续 actual acceptance/PR/Production。普通领域验收由 Manager，GPP 仅协调实际 shared privacy/recovery/PR conflict。
-2. UX3 Manager 可并行推进现有 Stage2 ordinary gameplay / residual product acceptance，复用 D14 crosswalk 和 PR7/Owner 记录，只做具体未关闭范围的证据差异。先确认 independent defect/Owner pending/dependency；为真实独立缺陷准备有限正式设计，或若无 defect 仅提交精简实机验收计划。不要求新架构 inventory，不重发 WP1/PR7，不启动尚未授权的 Coding Agent、hosted 或性能。仅一条 Manager 规划指令需要 Owner 转发；以后若已执行不要重复。
-3. ADR-007 §8：AI Manager 在 D100/D101 独立验收后的安全基线上复用 D102.5–7，提供 bounded shared foundation proposal；GPP 审核接口/跨域依赖而非具体 SQL/Operation。实际 proposal 可用后 UX3 仅核对 WP2–4 compatibility delta。Accepted Main foundation → 依赖满足的 UX read 与 AI continuation → WP5 逐路径退役 → WP6。D102/B5/WP2–6 NOT RELEASED。独立 UX 产品缺口不受该链条整体阻塞。
-4. Integration 保持待命，只有真实 accepted PR overlap/冲突、公共 rollout/CI/Production 问题需要执行时才派具体任务。不创建额外 branch、部署或例行重复验收。Manager 正常 accepted PR 默认直接推进。
-5. 每次只更新 GPP Status/Handover 与实际共享合同；历史留 immutable links。无新额度、未授权 migration/reset、hosted gameplay/cleanup、performance 或 persistent D1。本轮仅 GPP Markdown；未改源码、测试、CI、Cloudflare 或领域/Integration Agent Handover。
+1. 读取最新 [ADR-007 §9](GPP_READ_WRITE_ARCHITECTURE.md#9-gpp-adr-007-execution-decomposition--2026-12-11-current-roadmap)、Status、两 Manager Design/Handover、实际 refs/PR/CI。D100/D101 PR13 已合并、INT-COMMON-01 closed、Stage2 review complete，不重复。两条任务指令已准备，由 Owner 转发一次明确 material authority；确认 actual Manager Design release、durable TASK_AVAILABLE / ACK，不能以 GPP 文档或通知替代授权。
+2. AI A1 R01 diagnostics 与 F1 selected foundation 设计并行；UX3 U1 Gateway prep、U2 isolated cache core 独立有界推进，不激活新协议。不替 Manager 写详细实现/SQL/Operation，不要求 Agent 研究；不重复 PD/clock/W01–21 inventory。Manager 正常验收并按 R7 提交安全 accepted slices。
+3. F1 提交后 GPP 审核 single shared protocol、schema/rollout/rollback 和实际 read interface delta，UX Manager 仅核对兼容性。确认 local D1/DO 证明及 applicable Owner material/migration authority 后才进入 foundation material batch；approved inactive capability 不等于 activation。然后实际 writer/revision coverage → WP2 coherent reader → WP3 bounded L1 → WP4 negotiated wire/clock 与 AI continuation → WP5 逐路径退役 → WP6 integrated acceptance；可独立切片先行，禁止不安全部分 protected activation。
+4. Stage2 phone acceptance 由 Owner 使用准确 source/version 和已协调 Shared Stage 窗口独立完成；没有新实际 defect 不安排修复。Integration 只处理真实共同集成/CI/rollout；不派重复同步/测试任务。普通 Manager 工程验收无附加 GPP gate。
+5. 更新 GPP Status/Handover 与共享合同，保留 immutable evidence；不得修改领域 Design/Handover、源码/CI、未授权 migration/资源/游戏环境或扩大额度。当前 A1/U1/U2 之外全部 D102/WP2–6 material 未释放；B5 separate gate。
 
 ## 6. R7 常设安全规则
 
