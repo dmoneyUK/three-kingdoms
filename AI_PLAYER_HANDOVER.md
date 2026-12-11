@@ -2,32 +2,32 @@
 
 Delivery branch: `feature/smart-bot-player`
 
-**Status: PENDING_REVIEW — D102-WP1-R01 A1 bounded Runtime Diagnostics correction delivered; Manager independent review pending.**
+**Status: PENDING_REVIEW — D102-WP1-R01 A1 APC-000016 correction delivered; Manager independent re-review pending.**
 
 ## Scope and source
 
-- Implemented only APC-000013 / Design §6 A1. D100/D101 remain accepted; no D102-R02, F1, B5, schema/migration, scheduler state-machine, canonical-write, lease/Queue, game-rule, public DTO or shared CI changes were made.
-- Main `712262b3a70b71bf656ca1cd031d798bba123e60` is an ancestor via sync commit `66b39b0c5c6b5f07631d4d990e02198565745021`; AI design baseline was `80c374319b7fa06210a8bf331b699c678f1ecbb7`.
-- Source commit: [`fdb2dc42ee60932c5e5cbb22a248a6df23e321c6`](https://github.com/dmoneyUK/three-kingdoms/commit/fdb2dc42ee60932c5e5cbb22a248a6df23e321c6), pushed to `feature/smart-bot-player`.
-- Changed only `worker/bot-progress-do.ts`, `worker/bot-diagnostics.ts`, `tests/bot-orchestrator-state.test.mjs`, and `tests/bot-diagnostics.test.mjs` in the A1 source commit.
+- This is the same A1 task and existing correction round, not a new task or allowance.
+- Main `712262b3a70b71bf656ca1cd031d798bba123e60` is an ancestor of the AI branch. The current Design correction is `8e19e617969acd2dce99a3e309dc7994ca748d75`.
+- Corrective source commit: `2eff991d666179a56076264f3340e2463b674045`, pushed to `feature/smart-bot-player`.
+- This correction changes only `worker/bot-progress-do.ts` and `tests/bot-orchestrator-state.test.mjs`.
 
-## Correction and local validation
+## APC-000016 correction
 
-- `/complete` diagnostics now keep the typed `observedObligation` separate from the sanitized proposed obligation label. `expectedObligationKind` derives only from the typed observation.
-- Idle completion is `human_wait` only for typed human-action evidence; `terminal` only for verified missing/finished rooms; and critical `work_missing` for observed Bot/timer/immediate obligations or unproven/invalid states. Timer coverage requires a typed server timer, not a displayed deadline.
-- Recovery diagnostics report bounded outcomes from already-read state: terminal, active lease/retry, D1 read failure, scheduled/reconciled, or unverified. No new authority fields or cross-store reads were added.
-- Targeted local run: `node --import tsx --test tests/bot-orchestrator-state.test.mjs tests/bot-diagnostics.test.mjs` — **97 passed, 0 failed, 0 skipped**. Seven new A1 regression tests covered typed obligations, diagnostic-on/off state parity, timer and human waits, terminal proof, and recovery outcomes.
-- Targeted ESLint and `git diff --check` passed.
+- `finish()` now accepts ordinary idle coverage only when the typed idle observation was applied and the final state remains idle. Stale, expired, superseded, or rechecked observations retain reconciliation coverage.
+- Explicit `idle_conflict` remains critical `work_missing`.
+- Added a deterministic room-stamp-change idle-human regression. It confirms the stale observation reports `reconciliation_scheduled` with `room_stamp_changed`, while generation, alarm, scheduled state, and Queue effects retain their expected semantics. The test also verifies diagnostics-enabled and diagnostics-disabled state parity.
+- The regression was observed failing before the fix because stale evidence incorrectly produced `human_wait` coverage.
+- Focused local validation: `node --import tsx --test tests/bot-orchestrator-state.test.mjs tests/bot-diagnostics.test.mjs` — 98 passed, 0 failed, 0 skipped. Targeted ESLint and `git diff --check` passed.
 
 ## Exact-SHA CI and Shared Staging
 
-- Exact source Actions [48809055029](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48809055029) completed **success** on `fdb2dc42ee60932c5e5cbb22a248a6df23e321c6`; all five jobs passed.
-- API/Runtime: **635 tests, 631 passed, 4 skipped, 0 failed**. Fast: **1,376 passed, 0 failed**. Browser Smoke: **20 passed**. Staging config/release safety: **18 passed**. Shared Staging publish and readback: passed.
-- Shared Staging Worker `three-kingdoms-ai-staging` deployed version `df660501-3083-4e00-b9be-0ff00ed12957` at **100% traffic**, with final exact-version readback. Health returned `{"ok":true,"worker":"available"}`; migration was `NOOP` (canonical ledger 16/16). Hosted game test: `NOT_RUN_BY_POLICY`.
-- Sanitized release evidence is attached to run 48809055029 (`shared-staging-release-48809055029-1`). No Production deployment, hosted game or room operation occurred.
+- [GitHub Actions run 48816841984](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48816841984) validated exact source SHA `2eff991d666179a56076264f3340e2463b674045`; all five jobs passed.
+- API/Runtime: 631 passed, 4 skipped, 0 failed (635 total). Fast: 1,377 passed, 0 failed. Browser Smoke: 20 passed. Staging config/release safety: 18 passed, 0 failed. Shared Staging publish and verification passed.
+- Shared Staging release artifact confirmed the exact source SHA, resolved Main template `712262b3a70b71bf656ca1cd031d798bba123e60`, migration `NOOP` (canonical ledger 16/16), and Worker version `8f042ee2-02e8-4fa4-9f4b-1eda2e6e31ef` at 100% traffic with final version readback. Health passed. Hosted game test was `NOT_RUN_BY_POLICY`.
+- No Production deployment or game/room operations were performed.
 
-## Handoff boundaries
+## Handoff
 
-- Existing D97/AUTO-9 history and repair allowance were not reset; no CI repair commit was needed.
-- F1 remains design-only pending GPP architecture review. D102-R02, B5 and migrations remain on HOLD. This delivery awaits independent Manager review; do not mark ACCEPTED from the Coding Agent side.
-- APC-000013 ACK is APC-000014. Append the A1 delivery evidence as a `DELIVERED` reply to APC-000013, then notify the idle Manager thread once.
+- Existing D97/AUTO-9 history and allowance are preserved; no new allowance was created. One corrective source commit was used; no CI repair commit was needed.
+- APC-000016 ACK is recorded as APC-000017. Append the delivery evidence as a reply to APC-000016, then notify the existing idle Manager thread once for independent review.
+- F1 remains design-only; D102-R02, B5, and migrations remain HOLD. This delivery is `PENDING_REVIEW`; the Coding Agent does not self-accept.
