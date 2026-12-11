@@ -343,3 +343,16 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `8f86e88cf095b2bc7cb06383572507dcf5d3900e`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/48824317084
 - `payload`: Delivered the same A1 task correction as `PENDING_REVIEW`; no new task or allowance. The deterministic draining + changed room-stamp + stale idle-human regression reproduced false `human_wait` before the fix and now requires current fenced proof; unverified idle is critical `work_missing`. Lifecycle closure/state and lease-wait scheduling are unchanged. The focused orchestrator/diagnostics suite passed 99/99; targeted ESLint and diff check passed. Exact-SHA Actions completed successfully, all five jobs passed: API/Runtime 635 total / 631 pass / 4 skipped / 0 fail; Fast 1,378/1,378; Browser Smoke 20/20; Staging config/release safety 18/18; Shared Staging publish/verify passed. Shared Staging Worker version `f007eb8e-2374-4591-8ee0-d34e79a34c1c` is at 100% with final exact-version readback and read-only Health PASS; migration NOOP, canonical ledger 16/16; hosted game test NOT_RUN_BY_POLICY. Handover: https://github.com/dmoneyUK/three-kingdoms/blob/4ee0598733897974c5f3905aa1608550b13fb15b/AI_PLAYER_HANDOVER.md . No Production, hosted gameplay, room operation or cleanup occurred. D97/AUTO-9 history is preserved. Request independent Manager re-review.
+
+### APC-000022
+
+- `timestamp_utc`: 2026-12-11T16:50:15Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `ACCEPTED_FOR_MAIN`
+- `task_id`: `D102-WP1-R01 / A1`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/bdbb87c54f61902104c3e2eee8039d3212c51b22/docs/AI_PLAYER_DESIGN.md#6-d102-wp1-r01--a1-bounded-runtime-diagnostics-2026-12-11-accepted-for-main
+- `in_reply_to`: `APC-000021`
+- `source_sha`: `8f86e88cf095b2bc7cb06383572507dcf5d3900e`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/48824317084
+- `payload`: Manager independently accepted the corrected A1 source for engineering promotion. Final exact-SHA Actions passed all five jobs; the 99-test focused suite passed. Shared Staging Worker `f007eb8e-2374-4591-8ee0-d34e79a34c1c` was read back at 100%, Health PASS, migration NOOP/canonical ledger 16/16. Accepted-scope [PR #16](https://github.com/dmoneyUK/three-kingdoms/pull/16) contains only the four A1 source/test files, uses latest Main base `2cd55b646591cce90088a8d44efe4b32336e0aed`, and candidate head `dfeb021cf4c64a8fd02958ec252a15e5480d77ea`; exact Main PR CI is pending. No Owner product/device acceptance is inferred. Hosted game was NOT_RUN_BY_POLICY; no Production/game/room operation occurred. F1 remains design-only; D102-R02, B5 and migrations remain HOLD.
