@@ -959,7 +959,7 @@ B20: reconcile existing ai/openai-decision-transport.ts createOpenAIMockDecision
 
 **Accepted material and evidence.** Source commits: `fdb2dc42ee60932c5e5cbb22a248a6df23e321c6`, `2eff991d666179a56076264f3340e2463b674045`, and final `8f86e88cf095b2bc7cb06383572507dcf5d3900e`. The final exact-SHA [Actions run 48824317084](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48824317084) passed all five jobs; focused tests were 99/99. Shared Staging final version `f007eb8e-2374-4591-8ee0-d34e79a34c1c) read back at 100%, Health passed, and migration was NOOP (canonical ledger 16/16). Hosted game was `NOT_RUN_BY_POLICY`; no Production/game/room operation occurred.
 
-**Promotion.** Accepted-scope PR [#16](https://github.com/dmoneyUK/three-kingdoms/pull/16) is based on Main `2cd55b646591cce90088a8d44efe4b32336e0aed` and contains only the four approved A1 source/test files. Candidate head `dfeb021cf4c64a8fd02958ec252a15e5480d77ea`; exact Main PR validation is pending.
+**Promotion.** Accepted-scope PR [#16](https://github.com/dmoneyUK/three-kingdoms/pull/16) now includes latest Main `e3f67a9a824d5c63f6972504e29ac7dfd6bf6ed1`; the intervening Main change only updated `docs/UX3_DESIGN.md`. It still contains only the four approved A1 source/test files. Refreshed candidate head `56726350d4603e1f12b027abe390e9266180ba17`; exact Main PR validation is rerunning.
 
 **Boundary.** F1 remains design-only pending GPP review. D102-R02, B5 and migration activation remain HOLD. No successor task is released.
 ## 7. F1 — selected Shared Foundation design for GPP review (2026-12-11; DESIGN ONLY / NOT RELEASED)
