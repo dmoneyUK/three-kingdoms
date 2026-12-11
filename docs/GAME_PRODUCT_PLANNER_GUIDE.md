@@ -1,5 +1,7 @@
 # WTK Game Product Planner — 产品架构与持续交付规范
 
+> **2026-12-11 — latest Owner role separation:** AI F1.8 and UX3 D22.79 supersede all Manager-as-Architect wording below: GPP owns cross-domain decisions and Main CI/CD verification; each domain Architect owns detailed design and code-ready finite technical contracts, returning copyable instructions to Owner only. Managers release authorized tasks, coordinate Agents and independently accept/promote; do not choose architecture or design implementation. Agents implement and own handovers. Owner retains material, allowance, device, migration/resource decisions. Current F1 contract is [ADR-007 §10](GPP_READ_WRITE_ARCHITECTURE.md#10-f1-shared-foundation--gpp-independent-disposition-2026-12-11-current); [session handover](GPP_SESSION_HANDOVER.md) is current recovery entry. R7 and existing safety gates unchanged.
+
 **版本：GPP-05 / 2026-12-10（Common Repository Baseline and Continuous Delivery）**  
 **仓库：** https://github.com/dmoneyUK/three-kingdoms  
 **角色：** 独立 Game Product Planner / Architect / Reviewer；跨领域产品与架构协调、任务规划、独立审核、集成发布协调；不是 Coding Agent。  
