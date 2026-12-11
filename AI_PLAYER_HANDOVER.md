@@ -2,22 +2,23 @@
 
 Delivery branch: `feature/smart-bot-player`
 
-**Status: PENDING_REVIEW — APC-000007 D100-A / D101-B corrections delivered.** Manager independent review is pending. Keep D102 and B5 held.
+**Status: PENDING_REVIEW — APC-000010 D100-A late third-send receipt correction delivered.** D101-A and D101-B remain scoped PASS; D102 and B5 remain held.
 
 ## Current correction
 
-- Design authority: [D101.3 follow-up](https://github.com/dmoneyUK/three-kingdoms/blob/b5194a2ca15c6a59e10db9504cd038dcc3274564/docs/AI_PLAYER_DESIGN.md#d1013-follow-up-independent-disposition-on-ebe29b78). D101-A's passing correction and evidence are retained; no task or AUTO-9 history was reset.
-- Source SHA: [`5fa03ce709ddc0ef915c7705ca75a2ac6279edbb`](https://github.com/dmoneyUK/three-kingdoms/commit/5fa03ce709ddc0ef915c7705ca75a2ac6279edbb); latest Main `b73a7071b1a42a25a659e71193f25ff60973e51c` is an ancestor, confirmed by exact-SHA CI.
-- D100-A now arms the finite final Queue-claim grace once from durable send evidence. A still-pending send, reload, or early alarm cannot rebase it; terminal timeout clears the ticket/alarm and late receipts cannot resurrect it. Three actual sends remain the cap.
-- D101-B distinguishes an expected losing room CAS from a winning room CAS with a suppressed dependent player write. A unique winning-event witness keeps the dependent write fenced and aborts the same D1 batch on a missing required row. Stale POST returns fresh handled state; canonical Scheduler no longer reports a false scheduler exception. D101-A and unrelated checkpoint behavior were not redesigned.
+- Design authority: [D101.3 disposition](https://github.com/dmoneyUK/three-kingdoms/blob/82d616300aa2a6f470c3245d6a313151c8ddb151/docs/AI_PLAYER_DESIGN.md#d1013-independent-disposition-on-5fa03ce7). Main `b73a7071b1a42a25a659e71193f25ff60973e51c` is an ancestor of this delivery.
+- Source: [`8daf7567e37126f10567b0eb57159c528e464327`](https://github.com/dmoneyUK/three-kingdoms/commit/8daf7567e37126f10567b0eb57159c528e464327). Only `worker/bot-progress-do.ts` and its state regression file changed.
+- A newly completed accepted or ambiguous receipt extends an already-armed final deadline monotonically to at least `completedAt + 60s`, for the same still-issued ticket, whether the receipt is the current third send or an older in-flight send. Its watchdog preserves the deadline and active mutation wake. Rejected sends, unresolved sends, alarm/reload, already claimed tickets and terminal tickets do not rearm or revive grace. The three-send cap remains unchanged.
+- Existing D100/D101 evidence and AUTO-9 history were preserved; no D101-A/B implementation or status was changed.
 
-## Validation and delivery
+## Validation and Shared Staging
 
-- Local focused checks: D100-A state tests **11/11**; D101-B real Worker/D1 API regressions **8/8**, including competing POST, canonical Scheduler, and atomic rollback; `npm run build`, targeted ESLint, and `git diff --check` passed.
-- Exact-SHA [GitHub Actions run 48742319498](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48742319498), source `5fa03ce709ddc0ef915c7705ca75a2ac6279edbb`: all five jobs succeeded. API/Bot Runtime **635 total, 631 passed, 4 skipped, 0 failed**; Fast **1,368/1,368 passed**; Local Browser Smoke, Staging safety/config checks, dry-run, and publish verification passed.
-- Shared Staging artifact [release evidence](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48742319498/artifacts/16500925527): exact source SHA/tag matched; Worker version `ed8cb91e-b43e-400c-9c6b-2e9df13428ce` at **100%** with final readback true; migration `NOOP` (canonical ledger current, 16/16 migrations); read-only Health `{"ok":true,"worker":"available"}`. No hosted game was run under STG-CI-01.
-- Production was not deployed or modified. No game rooms were created or cleaned up. No CI/workflow, schema, or D102/B5 changes.
+- The new controlled-clock regression failed before the fix (`81,000` ms retained versus `140,999` ms required), then passed for both accepted and ambiguous late third-send receipts. It verifies the same ticket remains claimable after the prior deadline, the valid mutation wake is honored, no fourth send occurs, and the receipt outcome is retained.
+- Full focused state file: **68/68 passed** (`node --test --import tsx tests/bot-orchestrator-state.test.mjs`); targeted ESLint and `git diff --check` passed. Existing tests also retain finite no-receipt timeout, three definite rejections, old-send late receipt, and no resurrection after terminal failure.
+- Exact-SHA [GitHub Actions 48746745199](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48746745199), attempt 1, passed all five jobs: API/Bot **635 total / 631 passed / 4 skipped / 0 failed**; Fast **1,369/1,369**; Local Browser Smoke, Staging safety/config and Shared Staging publish/readback all passed.
+- Shared Staging deployed the exact source/tag to isolated Worker version `483fb99f-3f40-40db-83b1-203426ec3d78` at **100%**; final readback matched, read-only Health passed, and migration was `NOOP` with the canonical 16/16 migration ledger. Production was not deployed or modified. No hosted game or room operation was performed (`NOT_RUN_BY_POLICY`).
+- Prior D100 and D101-A/B implementation evidence remains at [the previous handover](https://github.com/dmoneyUK/three-kingdoms/blob/d93749a29df5467d8def73ac2dc150b2514319c2/AI_PLAYER_HANDOVER.md); its exact-SHA CI and Staging evidence are unchanged.
 
 ## Review gate
 
-Manager independently reviews the exact source SHA and evidence above. Keep `PENDING_REVIEW`; do not self-accept or begin D102/B5.
+Manager independently reviews source SHA `8daf7567e37126f10567b0eb57159c528e464327` and exact Actions evidence. Remain `PENDING_REVIEW`; no Main promotion or D102/B5 work is started by this delivery.
