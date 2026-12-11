@@ -19,21 +19,27 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function setup({ start = 1_000, roomStatus = "playing", pending = null, send, issueDiagnosticsEnabled = "true" } = {}) {
+function setup({ start = 1_000, roomStatus = "playing", pending = null, send, issueDiagnosticsEnabled = "true",
+  testLifecycleRoom = false, roomLeaseUntil = 0 } = {}) {
   let now = start;
   let nextId = 10;
   let alarmAt = null;
   let storageWrites = 0;
   let roomMissing = false;
   let databaseReadFailure = false;
-  let recoveryLease = { room_lease_until: 0, work_lease_until: 0 };
+  let recoveryLease = { room_lease_until: roomLeaseUntil, work_lease_until: 0 };
   const values = new Map();
   const sent = [];
   const work = new Map();
   let beforeProbe = null;
   let runtimeRef = null;
   let failNextStatePut = false;
-  const room = { id: roomId, code: roomCode, status: roomStatus, phase: "play", turn_epoch: 1, turn_seat: 0, pending_json: pending };
+  const room = { id: roomId, code: roomCode, status: roomStatus, phase: "play", turn_epoch: 1, turn_seat: 0, pending_json: pending,
+    ...(testLifecycleRoom ? { host_player_id: actorA, log_json: null, test_room: 1 } : {}) };
+  const lifecyclePlayers = testLifecycleRoom ? [
+    { id: actorA, seat: -1, controller_type: "test", is_test_player: 1 },
+    ...Array.from({ length: 4 }, (_, seat) => ({ id: id(100 + seat), seat, controller_type: "bot", is_test_player: 0 })),
+  ] : [];
   const storage = {
     async get(key) { return values.get(key); },
     async put(key, value) {
@@ -58,6 +64,18 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
             if (beforeProbe) { const hook = beforeProbe; beforeProbe = null; await hook(runtimeRef); }
             return result;
           }
+          if (/SELECT\s+SUM\(CASE WHEN status = 'pending' THEN 1 ELSE 0 END\)/.test(sql)) {
+            const rows = [...work.values()].filter((row) => row.room_id === params[0]);
+            const claimed = rows.filter((row) => row.status === "claimed");
+            const workLeaseUntil = claimed.map((row) => row.lease_until).filter(Number.isSafeInteger);
+            return { pending_count: rows.filter((row) => row.status === "pending").length,
+              claimed_count: claimed.length, max_work_lease_until: workLeaseUntil.length ? Math.max(...workLeaseUntil) : null,
+              claimed_without_lease: claimed.some((row) => row.lease_until === null) ? 1 : 0 };
+          }
+          if (/SELECT lease_token, lease_until FROM bot_room_scheduler/.test(sql)) {
+            return { lease_token: null, lease_until: recoveryLease.room_lease_until };
+          }
+          if (/SELECT 1 AS present FROM game_audit WHERE room_id = \? AND event_key = \?/.test(sql)) return null;
           if (/SELECT\s+\(SELECT lease_until FROM bot_room_scheduler/.test(sql)) return structuredClone(recoveryLease);
           if (/SELECT COUNT\(\*\) AS count FROM bot_work/.test(sql)) {
             return { count: [...work.values()].filter((row) => row.room_id === params[0] && ["pending", "claimed"].includes(row.status)).length };
@@ -73,6 +91,10 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
           }
           if (/SELECT lease_until FROM bot_room_scheduler/.test(sql)) return { lease_until: 0 };
           return null;
+        },
+        async all() {
+          if (/FROM players WHERE room_id = \? ORDER BY seat, id/.test(sql)) return { results: structuredClone(lifecyclePlayers) };
+          return { results: [] };
         },
       };
     },
@@ -1253,6 +1275,54 @@ test("D102 A1 room-stamp supersession keeps idle-human coverage at reconciliatio
   assert.notEqual(event?.coverage, "human_wait");
   assert.notEqual(event?.coverage, "terminal");
   assert.equal(event?.critical, true);
+  assert.deepEqual(captured.runtime.values.get(storageKey), silent.runtime.values.get(storageKey));
+  assert.equal(captured.runtime.alarmAt, silent.runtime.alarmAt);
+  assert.deepEqual(captured.runtime.sent, silent.runtime.sent);
+});
+
+test("D102 A1 draining completion keeps stale idle-human proof at critical coverage", async () => {
+  const run = async (capture) => {
+    const runtime = setup({ start: 1_000, issueDiagnosticsEnabled: capture ? "true" : "false",
+      testLifecycleRoom: true, roomLeaseUntil: 6_000 });
+    const { ticket, runToken } = await claimedTicket(runtime);
+    const completedDecisionId = runtime.id();
+    runtime.seedWork({ decision_id: completedDecisionId, room_id: roomId, bot_id: actorA,
+      action_revision: "completed-human-window", status: "consumed", available_at: runtime.now });
+    const proposal = { kind: "committed_or_stale", completedDecisionId,
+      next: { kind: "idle", reason: "human" } };
+    const observation = await runtime.observe(ticket, proposal);
+    assert.equal(observation.obligation.kind, "human_action");
+    const observedRoomStamp = observation.roomStamp;
+
+    const current = structuredClone(runtime.values.get(storageKey));
+    current.lifecycle = { ...current.lifecycle, closure: "draining", stopRequestedAt: runtime.now };
+    runtime.values.set(storageKey, current);
+    runtime.room.turn_epoch += 1;
+    assert.notEqual(await canonicalRoomStamp(runtime.room), observedRoomStamp, "the room stamp changes after observation");
+
+    const completed = await runtime.complete(ticket, runToken, { ...proposal, successorObservation: observation });
+    const snapshot = await (await runtime.request("/diagnostics/read")).json();
+    return { runtime, ticket, completed, snapshot };
+  };
+
+  const captured = await run(true);
+  const silent = await run(false);
+  const state = captured.runtime.values.get(storageKey);
+  const event = captured.snapshot.records.find((record) => record.stage === "successor_scheduled");
+  assert.equal(captured.completed.response.status, 200);
+  assert.equal(captured.completed.body.status, "idle");
+  assert.equal(captured.completed.body.completionDisposition, "applied");
+  assert.equal(state.lifecycle.closure, "draining");
+  assert.equal(state.state, "idle");
+  assert.equal(state.generation, captured.ticket.generation + 1);
+  assert.equal(state.dueAt, 6_000, "the existing drain waits for the active room lease");
+  assert.equal(captured.runtime.alarmAt, 6_000);
+  assert.equal(event?.completionDisposition, "applied", "diagnostic correction leaves lifecycle completion disposition unchanged");
+  assert.equal(event?.roomStampMatched, false);
+  assert.equal(event?.coverage, "work_missing");
+  assert.equal(event?.critical, true, "unproved idle in the draining path is conservatively critical");
+  assert.notEqual(event?.coverage, "human_wait");
+  assert.notEqual(event?.coverage, "terminal");
   assert.deepEqual(captured.runtime.values.get(storageKey), silent.runtime.values.get(storageKey));
   assert.equal(captured.runtime.alarmAt, silent.runtime.alarmAt);
   assert.deepEqual(captured.runtime.sent, silent.runtime.sent);
