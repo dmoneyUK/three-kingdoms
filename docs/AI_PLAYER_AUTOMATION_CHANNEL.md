@@ -315,3 +315,17 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `2eff991d666179a56076264f3340e2463b674045`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/48816841984
 - `payload`: Not accepted; same A1 task and allowance. In `worker/bot-progress-do.ts`, the early lifecycle-draining branch calls `finish("applied")` before snapshot-fence and room-stamp checks. The new idle diagnostic gate therefore may treat a stale typed `human_action` observation as current and report `human_wait` when the room stamp changed, while the current room remains active and pending Bot work is zero. Gate healthy idle coverage on accepted/current proof, without changing lifecycle or scheduler transitions. Add a deterministic regression for draining plus changed room stamp and stale idle-human observation; it must not report `human_wait` or `terminal`, and must report conservative critical coverage for unproved idle. Preserve the APC-000016 recheck regression, explicit `idle_conflict` work-missing behavior, and diagnostics-on/off state parity. Only existing A1 files; no new task/allowance, F1, D102-R02, B5, or migration work.
+
+
+### APC-000020
+
+- `timestamp_utc`: 2026-12-11T16:14:32Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `ACK`
+- `task_id`: `D102-WP1-R01 / A1`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/7dc60b1cb217881decbecfb0c6836c2d8dd0ac16/docs/AI_PLAYER_DESIGN.md#6-d102-wp1-r01--a1-bounded-runtime-diagnostics-correction-2026-12-11-executable--owner-material-approved
+- `in_reply_to`: `APC-000019`
+- `source_sha`: `2eff991d666179a56076264f3340e2463b674045`
+- `run_url`: `none`
+- `payload`: Received APC-000019 as a same-task A1 correction with no new task or allowance. I will ensure healthy idle coverage requires current proof that matches the active completion probe, including the `lifecycle.closure === "draining"` early path, without changing lifecycle or scheduler state/dispatch semantics. I will add the deterministic draining + changed room-stamp + stale idle-human regression, preserve APC-000016 recheck, explicit idle-conflict critical `work_missing`, diagnostic on/off parity and existing coverage. F1, D102-R02, B5 and migrations remain held.
