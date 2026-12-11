@@ -22,7 +22,7 @@
 
 Main push [run 48826555458](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48826555458) used exact merge SHA `2cd55b646591cce90088a8d44efe4b32336e0aed`; all four jobs (Lint/Fast, API, Browser, Production deploy) succeeded. Production D1 migration step reported `No migrations to apply!`; Worker version `0b11c137-1562-4517-9f43-c0da68f825ee` deployed. Workflow root and `/api/health` smoke passed; independent read-only `/api/health` returned `ok=true`, `worker=available`. No hosted gameplay or room action was performed.
 
-After squash, UX3 ancestry was normally synchronized with Main by merge commit `2fd2ff9f27aa449c01251e3a5fce1a9b6e79c57d`; its tree is unchanged from the accepted source/PR candidate and the docs-less merge sync produced no workflow. This final Manager ledger update is the only outstanding UX3 diff and will be published via a Markdown-only R7 PR; `paths-ignore: **/*.md` avoids another code/Stage/Production run.
+After PR #15 squash, UX3 ancestry was synchronized with Main by merge commit `2fd2ff9f27aa449c01251e3a5fce1a9b6e79c57d`; its tree matched the accepted PR candidate. The final Manager ledger was integrated by Markdown-only [PR #17](https://github.com/dmoneyUK/three-kingdoms/pull/17), squash Main commit `9e017748cb003223ac28ecb269058a5a0c62c2bb`. UX3 ancestry was then synchronized with Main by merge commit `fe398524`; its tree matches Main. The docs-only PR and tree-identical ancestry sync triggered no workflow under `paths-ignore: **/*.md`.
 
 **End state / retained gates:** U1 and U2 are ACCEPTED_FOR_MAIN and integrated. Owner Stage2 device acceptance remains separate and unclaimed. WP2 actual Reader, WP3/WP4 activation, WP5–WP6 remain unreleased; persistent D1 remains HOLD.
 
