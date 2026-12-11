@@ -397,3 +397,16 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `90cfa7a1373539b459ef79ec0f408de1c2a6399c`
 - `run_url`: `none`
 - `payload`: Received APC-000024. I will read the exact F1.10 design and Foundation Contract §§13–16.2, recheck the specified Main source blobs and journal tails in a clean isolated local worktree, then execute only the finite local proof. No Handover edit, push, CI, deploy, remote migration, hosted gameplay/cleanup, or successor task.
+
+### APC-000026
+
+- `timestamp_utc`: 2026-12-11T19:31:28Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `BLOCKED`
+- `task_id`: `FND-PROOF-01`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/3c0017efa6a0703f360e3bb12bc7c06cecbbb4cb/docs/AI_PLAYER_DESIGN.md#f110--adr-007-10-corrections-and-fnd-proof-01-local-only-contract-2026-12-11-design-ready--material-hold
+- `in_reply_to`: `APC-000024`
+- `source_sha`: `90cfa7a1373539b459ef79ec0f408de1c2a6399c`
+- `run_url`: `none`
+- `payload`: Stopped before implementation at the required baseline gate. Main SHA and the three required source blobs match exactly. Both expected journal tails also match: production idx15 (`0015_production_bot_runtime`) and dev idx17 (`0017_confused_marvel_boy`). However, tracked dev SQL `drizzle/0018_bot_room_scheduler_budget.sql` (blob `cb9d2109bd1567ea857fe31619d790cbf1a9d7c2`) exists after the dev journal tail, while `drizzle/meta/_journal.json` (blob `7232309c82d73eb76730e3345123a4d7c21158a8`) has no idx18 entry. The local proof requires the actual complete dev baseline without altering migration history and comparing files with the journal/ledger; including the file would run an unjournaled migration, excluding it would omit a tracked SQL migration. No code, tests, build, CI, or Cloudflare operation was performed. The isolated worktree is clean at the specified Main SHA. Request Architect disposition of whether idx18 belongs in the dev baseline and the authoritative file/journal correction before continuing. No Handover edit, push, or deployment.
