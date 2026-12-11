@@ -1,6 +1,6 @@
 # WTK AI Player Architect — New Conversation Handover
 
-**Prepared:** 2026-12-11 17:21 UTC (Europe/London)  
+**Prepared:** 2026-12-11 (F1.12; Europe/London)  
 **Role:** AI Player **Architect**, not GPP, AI Player Manager or Coding Agent.  
 **Repository:** https://github.com/dmoneyUK/three-kingdoms  
 **Design branch:** `feature/smart-bot-player`  
@@ -9,7 +9,21 @@
 > This is an Architect-owned **session recovery document**, not the Agent-owned `AI_PLAYER_HANDOVER.md`, an implementation authorization, a manager review or a second task queue. Re-fetch remote refs and read current documents on the next conversation; hashes below are a dated snapshot only. Do not replace current GPP decisions or actual Code/CI evidence with this note.
 
 
-## CURRENT — APC-000026 resolved in Architect design (F1.10.1, 2026-12-11)
+## CURRENT — F1.12 remaining Rolling Architecture Design contracts (2026-12-11; DESIGN ONLY)
+
+Read [AI_PLAYER_DESIGN F1.12 @ e9b90161](https://github.com/dmoneyUK/three-kingdoms/blob/e9b9016137cf703fab2a380e95c36ef409f86952/docs/AI_PLAYER_DESIGN.md#f112--current-rolling-architecture-design-backlog-architect-2026-12-11-design-only), its five immutable linked specifications, latest Main GPP status/handover and relevant actual code before any new work. Current source anchors Main 370a7b9c85e53de064ecfef167d0df59fbb0d902, initial AI f120980c0c0d128b3db41de3aff6c4c1e3fca335, UX 6b1ca380db2529108786893daf0aca3223d006c4. GPP reports FND-PROOF-01 existing Owner authorization APC-000024, ACK APC-000025, baseline BLOCKED APC-000026, resumed APC-000027 20:24:01; no subsequent delivery/independent acceptance verified in this design session. Keep immutable F1.10 §§13–16.2 and F1.10.1 §17 @ ff12aba1 for that existing local task; no rerun/release/expanded scope from this note. Main A1/D100/D101 closed.
+
+F1.12 is the single current 53-leaf conditional design backlog, replacing historical 40-row F1.11; aggregate IDs are not extra executable tasks. [Complex path contract @ bde3d054](https://github.com/dmoneyUK/three-kingdoms/blob/bde3d054d0e95eab3e1db2d7572ea7e8f53128bf/docs/AI_PLAYER_FND_ROLLING_COMPLEX_PATHS.md) defines 02D2A/B, 03C2A/B, 03D4A/B, separate 03E1 core and 03E2 nested, 03F1/F2A/B/C, 04A2A/B and 04B2. [Continuation/coverage/rollout @ 5bf38c2d](https://github.com/dmoneyUK/three-kingdoms/blob/5bf38c2d13253fbfeac94185420ce7da5594f917/docs/AI_PLAYER_FND_ROLLING_CONT_COVERAGE_ROLLOUT.md) defines CONT-B1/B2/C1/C2/C3, PORT-05C1/C2/C3, ROLLOUT-B1/B2. Selected private paid checkpoint/hand-loss resume ABI, v3 same DO/Queue, separate authority/transport generation and ordinal, single alarm; exact genuine Bot first committed choice consumes W1 within GAME receipt batch, no postcommit protected consumption ambiguity. Actual proof/accepted source and dependency re-anchor still required. Unknown legal variant or invariant failure STOP affected leaf and return to Architect; no Agent designs/assumptions. No actual tests or material delivery by Architect.
+
+**Real shared W20 issue:** current start unconditionally calls global resetAudit, incompatible with immutable protected audit. 05C2 selects a narrow two-UUID operational-only scope4 retarget, legacy-only audit deletion, no sqlite_sequence reset with protected control, retain protected audit history and deny protected raw member audit GET (existing sanitized diagnostics unchanged). GPP explicit policy approval required; not granted. If changed, revise only 05C2/affected activation contract. Initial finite server-only lifetime admission cap defaults off/0; Owner actual numeric budget and retention/resource decision, fleet/drain and compatible rollback proof, activation explicitly separate. No protected physical deletion/retirement/downgrade. No live adoption of any proposal.
+
+F1.10.1 stale migration names/file scopes cleaned: sole formal drizzle/production next actual suffix (pinned 0016), production journal/new snapshot + db/schema.ts only under separate authorized BASE-01A; historical DEV 19 SQL with exact existing 0018 tail, temporary local candidate only, no metadata append. F1 contract current wording cleanup @445e9750 does not change the already released immutable proof reference. UX WP2-A requires BASE+READ-A+relevant writer/current grant, WP2-B actual READ-B, WP5 actual path replacement; no live activation or full coverage circular gate.
+
+No automatic next design/implementation task. Manager reads current Backlog, independently verifies actual proof/capability/authority and only releases eligible finite scope, no Owner forwarding inside already authorized batch. Next material candidate BASE-01A only after real independent proof/GPP shared proof and explicit schema/migration authority. If proof changes assumptions, revise affected contract only; W20 is actual shared decision, not routine GPP design review. No new material authority, Manager ledger change, Agent dispatch/handover, test/CI/cloud/migration/activation or closed-task reopening. Historical status below is non-authoritative.
+
+---
+
+## PRIOR — APC-000026 resolved in Architect design (F1.10.1, 2026-12-11)
 
 Read [AI Design latest amendment @ 26e33af0](https://github.com/dmoneyUK/three-kingdoms/blob/26e33af0b73e9d2fd91de56510fe48c90bef4bea/docs/AI_PLAYER_DESIGN.md) and [binding F1.10.1 §17 @ ff12aba1](https://github.com/dmoneyUK/three-kingdoms/blob/ff12aba16594725c63588199d2fb6b3e47cb90f8/docs/AI_PLAYER_F1_FOUNDATION_CONTRACT.md#17-f1101--apc-000026-baseline-disposition-2026-12-11-binding-local-proof-correction-only). APC-000025 ACK/APC-000026 BLOCKED before implementation at pinned Main 90cfa7a1373539b459ef79ec0f408de1c2a6399c. Architect verified tracked dev 0018_bot_room_scheduler_budget.sql blob cb9d2109bd1567ea857fe31619d790cbf1a9d7c2 changes old 200 CHECK to current 400, omitted from dev journal idx17, but present at D99 and production runtime config. Main production 0015 and schema/runtime already 400. Correct local manifest: PROD 16 formal SQL, DEV 19 historical SQL including exact 0018 once; candidate temp 9999 yields 17/20 actual Wrangler ledger. Drizzle meta remains 15/17, no invented idx18, no historical edit. Verify actual bound D1 budget checks and all original cases; other discrepancies STOP. Main 41e50319 only four GPP docs after stopped SHA. No material implementation or test run by Architect.
 
@@ -27,7 +41,7 @@ Published three detailed rolling specs with common fixed writer SQL/typed plan/a
 
 ---
 
-**Previous F1.10 status below is historical; F1.11 supersedes conflicting release and workflow wording.**
+**Previous F1.10 status below is historical; current F1.12 and binding F1.10.1 supersede conflicting release and workflow wording.**
 
 ## HISTORICAL — F1.10 ADR-007 corrections / FND-PROOF-01 design ready (2026-12-11; MATERIAL HOLD)
 
@@ -55,7 +69,7 @@ Read [AI Design §7/F1.9](AI_PLAYER_DESIGN.md) and [detailed foundation contract
 
 ---
 
-**Historical handover below (17:21 snapshot, superseded where CURRENT differs).**
+**Historical handover below (17:21 snapshot; current F1.12 supersedes old status, work and role communication).**
 
 ## 1. Permanent Owner role separation — latest explicit instruction (2026-12-11 14:35 UTC)
 
