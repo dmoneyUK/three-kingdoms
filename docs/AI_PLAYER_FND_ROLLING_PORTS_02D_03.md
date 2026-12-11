@@ -59,3 +59,22 @@ Depends 02D2,03E,03B1,03D1. Source L13718–13750 Daredevil, L13756–13799 Cult
 
 ## FND-PORT-03F2 — other nested trigger/resume variants (DP)
 Source L13587–15056, advanceEquipmentLostEvents L4818–4890, advanceHpRecoveredEvents L4476+, maybeOpenHandLossTrigger L6070, beginLustDuel L6337, gain_damage_cards L14746+, Prudence L13669+, Dauntless/Composure L13801+, Fanjian combined, Stauchness and any actual remaining hero trigger variants. Architect to complete exhaustive per-variant typed producer/consumer, physical destinations, exact R/P and checkpoint fields, optional/mandatory choice, context and interruption fixtures. Do not assign Agent a catch-all conversion; full protected continuation/activation remains blocked. Existing legacy unchanged. 
+
+## Fixed file/test scopes (normative for the bounded slices)
+Source and fixtures under app/api/rooms/route.ts, app/api/private-response-window-store.ts and app/api/rooms/canonical/ (registry.ts, shared BASE helpers, and each named operations/*.ts). New operation modules are explicitly under app/api/rooms/canonical/operations/. No edits outside named files and the following registered tests; no new runner/profile, UI or common CI changes. If an exact operation needs another source file or test harness change, STOP/re-scope with Architect, not automatic permission. Existing private local fixture/harness provided by accepted BASE only. Actual proof uses bot-runtime; legacy regression uses legacy-api as applicable. All require npm run build, lint, focused tests, normal required checks at accepted Main under authorization. The listed test files are verified in Main tests/run-api-suite.mjs at 41e50319; extend exact existing relevant tests rather than invent new runner registrations.
+| ID suffix | Exact allowed tests under tests/api/ |
+|---|---|
+| 02D1 | stratagems.test.mjs,group-root-public-card-proof.test.mjs,huang-yueying.test.mjs,concurrency.test.mjs,privacy-response.test.mjs |
+| 02D2 | diao-chan.test.mjs,hua-tuo.test.mjs,sun-shangxiang.test.mjs,huang-gai.test.mjs,da-qiao.test.mjs,heroes-wu-shu.test.mjs,concurrency.test.mjs,privacy-response.test.mjs |
+| 03A | shared-response-window.test.mjs,privacy-response.test.mjs,concurrency.test.mjs |
+| 03B1/03B2 | shared-response-window.test.mjs,stratagems.test.mjs,group-root-public-card-proof.test.mjs,concurrency.test.mjs |
+| 03C1 | eight-trigrams-failed-response.test.mjs,shared-response-window.test.mjs,stratagems.test.mjs,concurrency.test.mjs |
+| 03C2 (DP) | borrowed-sword.test.mjs,shared-response-window.test.mjs,concurrency.test.mjs,privacy-response.test.mjs |
+| 03D1 | stratagems.test.mjs,group-root-public-card-proof.test.mjs,heroes-wu-shu.test.mjs,zhuge-liang.test.mjs,concurrency.test.mjs |
+| 03D2 | borrowed-sword.test.mjs,play-target-eligibility.test.mjs,stratagems.test.mjs,privacy-response.test.mjs,concurrency.test.mjs |
+| 03D3 | judgement.test.mjs,eight-trigrams-failed-response.test.mjs,lightning-overindulgence-preset.test.mjs,concurrency.test.mjs |
+| 03D4 (DP) | ma-chao.test.mjs,judgement.test.mjs,zhuge-liang.test.mjs,concurrency.test.mjs |
+| 03E | equipment.test.mjs,concurrency.test.mjs,peach-public-outcome.test.mjs,heroes-wu-shu.test.mjs |
+| 03F1 | sun-shangxiang.test.mjs,huang-yueying.test.mjs,lobby-heroes-wei.test.mjs,heroes-wu-shu.test.mjs,concurrency.test.mjs |
+| 03F2 (DP) | yue-jin-dauntless.test.mjs,lady-gan.test.mjs,pan-feng.test.mjs,hua-xiong.test.mjs,heroes-wu-shu.test.mjs,concurrency.test.mjs; refine after variant matrix. |
+Acceptance and release for each child: exact named predecessor MAIN accepted capability, applicable proof accepted, Owner authorization including deployment effects, Manager review of actual focused evidence plus required common CI and accepted-scope Main PR/CD under authority. Do not substitute a local fixture for complete protected route eligibility. Next eligible child(s) in master rolling backlog; parent aggregate only once every included child complete and accepted. For DP rows test scope is provisional and not permission to edit. 
