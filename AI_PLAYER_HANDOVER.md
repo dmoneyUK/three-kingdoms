@@ -2,17 +2,32 @@
 
 Delivery branch: `feature/smart-bot-player`
 
-**Status: PENDING_REVIEW — Owner-requested general Manager/Coding Agent communication guide delivered.** This handover tracks the current document task; the prior D100-A delivery remains independently reviewable through the immutable evidence below.
+**Status: PENDING_REVIEW — D102-WP1-R01 A1 bounded Runtime Diagnostics correction delivered; Manager independent review pending.**
 
-## Current task
+## Scope and source
 
-- Added [`docs/MANAGER_CODING_AGENT_COMMUNICATION_GUIDE.md`](docs/MANAGER_CODING_AGENT_COMMUNICATION_GUIDE.md) in commit [`b254b20ba6f55f1b7cb223e5d71888331e28528b`](https://github.com/dmoneyUK/three-kingdoms/commit/b254b20ba6f55f1b7cb223e5d71888331e28528b).
-- The guide is domain-neutral. It covers authority boundaries, a durable append-only message ledger, Manager dispatch, Agent ACK/progress, delivery and blocker reporting, independent review, correction/resume and notification reliability. It names no product, branch, task family or technical work area.
-- Validation: `git diff --check` passed. This is a Markdown-only change; no test suite or CI run was requested or run. No other project documents or source files changed.
-- The guide is currently on the AI feature branch. Shared Main availability requires the normal independent review and accepted-scope PR process; no PR or merge was created.
+- Implemented only APC-000013 / Design §6 A1. D100/D101 remain accepted; no D102-R02, F1, B5, schema/migration, scheduler state-machine, canonical-write, lease/Queue, game-rule, public DTO or shared CI changes were made.
+- Main `712262b3a70b71bf656ca1cd031d798bba123e60` is an ancestor via sync commit `66b39b0c5c6b5f07631d4d990e02198565745021`; AI design baseline was `80c374319b7fa06210a8bf331b699c678f1ecbb7`.
+- Source commit: [`fdb2dc42ee60932c5e5cbb22a248a6df23e321c6`](https://github.com/dmoneyUK/three-kingdoms/commit/fdb2dc42ee60932c5e5cbb22a248a6df23e321c6), pushed to `feature/smart-bot-player`.
+- Changed only `worker/bot-progress-do.ts`, `worker/bot-diagnostics.ts`, `tests/bot-orchestrator-state.test.mjs`, and `tests/bot-diagnostics.test.mjs` in the A1 source commit.
 
-## Prior D100-A delivery still pending Manager review
+## Correction and local validation
 
-- Source `8daf7567e37126f10567b0eb57159c528e464327`; exact Actions [48746745199](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48746745199) passed all five jobs and deployed isolated Shared Staging Worker `483fb99f-3f40-40db-83b1-203426ec3d78` at 100%, with final readback and Health passing, migration `NOOP`.
-- Immutable prior handover: [0383cb45915d83faf665a1e0688efea80b16fdd5](https://github.com/dmoneyUK/three-kingdoms/blob/0383cb45915d83faf665a1e0688efea80b16fdd5/AI_PLAYER_HANDOVER.md). Delivery ledger: [APC-000012](https://github.com/dmoneyUK/three-kingdoms/blob/de901646d33c0cd7a6ee0b90b7eeef4a9e2abfb8/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000012). Its status remains `PENDING_REVIEW`; D101-A/B scoped PASS remains unchanged.
-- No Production deployment, hosted game, room operation, D102 or B5 work.
+- `/complete` diagnostics now keep the typed `observedObligation` separate from the sanitized proposed obligation label. `expectedObligationKind` derives only from the typed observation.
+- Idle completion is `human_wait` only for typed human-action evidence; `terminal` only for verified missing/finished rooms; and critical `work_missing` for observed Bot/timer/immediate obligations or unproven/invalid states. Timer coverage requires a typed server timer, not a displayed deadline.
+- Recovery diagnostics report bounded outcomes from already-read state: terminal, active lease/retry, D1 read failure, scheduled/reconciled, or unverified. No new authority fields or cross-store reads were added.
+- Targeted local run: `node --import tsx --test tests/bot-orchestrator-state.test.mjs tests/bot-diagnostics.test.mjs` — **97 passed, 0 failed, 0 skipped**. Seven new A1 regression tests covered typed obligations, diagnostic-on/off state parity, timer and human waits, terminal proof, and recovery outcomes.
+- Targeted ESLint and `git diff --check` passed.
+
+## Exact-SHA CI and Shared Staging
+
+- Exact source Actions [48809055029](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48809055029) completed **success** on `fdb2dc42ee60932c5e5cbb22a248a6df23e321c6`; all five jobs passed.
+- API/Runtime: **635 tests, 631 passed, 4 skipped, 0 failed**. Fast: **1,376 passed, 0 failed**. Browser Smoke: **20 passed**. Staging config/release safety: **18 passed**. Shared Staging publish and readback: passed.
+- Shared Staging Worker `three-kingdoms-ai-staging` deployed version `df660501-3083-4e00-b9be-0ff00ed12957` at **100% traffic**, with final exact-version readback. Health returned `{"ok":true,"worker":"available"}`; migration was `NOOP` (canonical ledger 16/16). Hosted game test: `NOT_RUN_BY_POLICY`.
+- Sanitized release evidence is attached to run 48809055029 (`shared-staging-release-48809055029-1`). No Production deployment, hosted game or room operation occurred.
+
+## Handoff boundaries
+
+- Existing D97/AUTO-9 history and repair allowance were not reset; no CI repair commit was needed.
+- F1 remains design-only pending GPP architecture review. D102-R02, B5 and migrations remain on HOLD. This delivery awaits independent Manager review; do not mark ACCEPTED from the Coding Agent side.
+- APC-000013 ACK is APC-000014. Append the A1 delivery evidence as a `DELIVERED` reply to APC-000013, then notify the idle Manager thread once.
