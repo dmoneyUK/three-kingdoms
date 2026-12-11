@@ -384,3 +384,16 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `90cfa7a1373539b459ef79ec0f408de1c2a6399c`
 - `run_url`: `none`
 - `payload`: Owner explicitly authorized this one local-only task. Read the exact [F1.10 design](https://github.com/dmoneyUK/three-kingdoms/blob/3c0017efa6a0703f360e3bb12bc7c06cecbbb4cb/docs/AI_PLAYER_DESIGN.md#f110--adr-007-10-corrections-and-fnd-proof-01-local-only-contract-2026-12-11-design-ready--material-hold) and immutable [Foundation Contract §§13–16.2](https://github.com/dmoneyUK/three-kingdoms/blob/3de3ff7f00efc032dd7225a5852730754b30c0b4/docs/AI_PLAYER_F1_FOUNDATION_CONTRACT.md#16-fnd-proof-01--final-finite-local-only-execution-contract-design-ready--not-released) before work. Start in a clean isolated local worktree; non-destructively sync Main 90cfa7a1373539b459ef79ec0f408de1c2a6399c locally. Manager verified expected source blobs app/api/rooms/route.ts=01efb0ef, app/api/rooms/read-snapshot.ts=c9b60b4c, worker/bot-progress-do.ts=44e0afa2; Main journal tails are production idx15 and dev idx17. Recheck at task start; relevant mismatch means STOP and report exact diff to Architect. Use only the contract §16 allowed local files: tests/fixtures/f1/schema.sql, sql.ts, writer.ts, permit-store.ts, do-state.ts, read-control.ts, worker.ts, scenarios.ts, tests/run-f1-local-proof.mjs, tests/f1-local-proof.test.mjs; optional worker/bot-progress-do.ts seam only as specified, local-only. Follow contract A–G order and exact SQL/state rules. Execute every mandatory §16.1 case on both actual production/dev historical baseline stores unless expressly noted; no mock Worker/D1/DO/Alarm/Queue and no required skip. Run the exact §16 runner, build, Fast, legacy-api, bot-runtime, targeted ESLint and diff-check commands; preserve sanitized logs, local commit/diff and deterministic before/after evidence. STOP on any failed invariant, D1 bound/trigger/rollback discrepancy, actual DO alarm/restart/Queue failure, missing real binding, source mismatch or scope expansion; report precise evidence, do not invent an alternate design. Do not edit Agent Handover. Do not push material files to AI/Main/auto-deploy refs; no CI, remote migration/deploy, protected activation, hosted gameplay/cleanup, performance, reset, new resource, or successor. No allowance expansion. Deliver local artifacts and append ACK/DELIVERED in Channel for Manager independent review; GPP reviews accepted shared proof afterward.
+
+### APC-000025
+
+- `timestamp_utc`: 2026-12-11T19:24:14Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `ACK`
+- `task_id`: `FND-PROOF-01`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/3c0017efa6a0703f360e3bb12bc7c06cecbbb4cb/docs/AI_PLAYER_DESIGN.md#f110--adr-007-10-corrections-and-fnd-proof-01-local-only-contract-2026-12-11-design-ready--material-hold
+- `in_reply_to`: `APC-000024`
+- `source_sha`: `90cfa7a1373539b459ef79ec0f408de1c2a6399c`
+- `run_url`: `none`
+- `payload`: Received APC-000024. I will read the exact F1.10 design and Foundation Contract §§13–16.2, recheck the specified Main source blobs and journal tails in a clean isolated local worktree, then execute only the finite local proof. No Handover edit, push, CI, deploy, remote migration, hosted gameplay/cleanup, or successor task.
