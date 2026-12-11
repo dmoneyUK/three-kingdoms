@@ -2350,7 +2350,8 @@ export class BotProgressAlarm {
       receiptCurrentAttempt = current.sendAttemptOrdinal === attemptOrdinal
         && current.transportAttempts === attemptOrdinal;
       const attemptEvidence = current.sendAttempts?.find((attempt) => attempt.ordinal === attemptOrdinal);
-      if (attemptEvidence) {
+      const newlyRecordedReceipt = attemptEvidence?.status === "pending";
+      if (attemptEvidence && newlyRecordedReceipt) {
         attemptEvidence.status = sendOutcome;
         attemptEvidence.completedAt = sendEndedAt;
       }
@@ -2362,12 +2363,15 @@ export class BotProgressAlarm {
         // reached this Worker. Persist completion time, not just call start.
         current.lastPossiblePublishAt = Math.max(current.lastPossiblePublishAt ?? 0, sendEndedAt);
       }
-      if (!receiptCurrentAttempt && sendOutcome !== "rejected"
+      if (newlyRecordedReceipt && sendOutcome !== "rejected"
         && current.transportAttempts >= MAX_QUEUE_TRANSPORT_ATTEMPTS
         && current.finalClaimDeadline !== null && current.finalClaimDeadline !== undefined) {
-        // Preserve the newer attempt's watchdog while retaining enough final
-        // claim grace for an older send that only now reports a possible publish.
+        // A newly completed accepted or ambiguous publish is new delivery
+        // evidence even after final grace began. Extend only from that receipt's
+        // completion time; timers and unresolved attempts never rearm the grace.
         current.finalClaimDeadline = Math.max(current.finalClaimDeadline, sendEndedAt + FINAL_CLAIM_GRACE_MS);
+        current.watchdogAt = Math.max(current.finalClaimDeadline,
+          earliestIntentExpiry(current) ?? current.finalClaimDeadline);
       }
 
       if (receiptCurrentAttempt) {

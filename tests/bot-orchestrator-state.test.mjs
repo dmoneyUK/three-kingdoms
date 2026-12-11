@@ -598,6 +598,80 @@ test("D100-A a forever-pending old send cannot rearm the persisted final-claim g
     "a Queue promise that resolves after terminal timeout cannot resurrect the retired ticket");
 });
 
+test("D100-A late third-send accepted or ambiguous receipt extends an armed final grace", async () => {
+  for (const lateOutcome of ["accepted", "unknown"]) {
+    const thirdReceipt = deferred();
+    const thirdSendStarted = deferred();
+    const runtime = setup({ send: async (_ticket, ordinal) => {
+      if (ordinal === 3) {
+        thirdSendStarted.resolve();
+        return thirdReceipt.promise;
+      }
+    } });
+    await runtime.issue();
+    runtime.setNow(runtime.alarmAt);
+    await runtime.durable.alarm();
+    runtime.setNow(runtime.alarmAt);
+    const thirdSend = runtime.durable.alarm();
+    await thirdSendStarted.promise;
+    const ticket = runtime.sent.at(-1);
+    const thirdWatchdog = runtime.values.get(storageKey).watchdogAt;
+
+    runtime.setNow(thirdWatchdog);
+    await runtime.durable.alarm();
+    const armed = runtime.values.get(storageKey);
+    const previouslyArmedDeadline = armed.finalClaimDeadline;
+    assert.equal(armed.state, "issued");
+    assert.equal(armed.ticketId, ticket.ticketId);
+    assert.equal(armed.sendAttemptOrdinal, 3);
+    assert.equal(runtime.sent.length, 3, "arming final grace never publishes a fourth send");
+
+    runtime.setNow(previouslyArmedDeadline - 9_000);
+    const mutationId = runtime.id();
+    const intentExpiry = previouslyArmedDeadline + 1_000;
+    const prepared = await runtime.request("/prepare-mutation", { mutationId, expiresAt: intentExpiry });
+    assert.equal(prepared.status, 200, "the in-flight ticket retains a valid mutation wake");
+
+    runtime.setNow(previouslyArmedDeadline - 1);
+    if (lateOutcome === "accepted") thirdReceipt.resolve();
+    else thirdReceipt.reject(new Error("third send result is ambiguous"));
+    await thirdSend;
+
+    const completedAt = runtime.now;
+    const afterReceipt = runtime.values.get(storageKey);
+    const extendedDeadline = Math.max(previouslyArmedDeadline, completedAt + 60_000);
+    assert.equal(afterReceipt.sendAttempts?.[2]?.status, lateOutcome);
+    assert.equal(afterReceipt.sendAttempts?.[2]?.completedAt, completedAt);
+    assert.equal(afterReceipt.lastSendOutcome, lateOutcome,
+      "the accepted or ambiguous current receipt remains the current disposition");
+    assert.equal(afterReceipt.finalClaimDeadline, extendedDeadline,
+      "a newly completed possible publish grants a full bounded grace from completion");
+    assert.equal(afterReceipt.watchdogAt, extendedDeadline,
+      "the new deadline retains any later valid mutation expiry");
+    assert.equal(runtime.alarmAt, intentExpiry,
+      "the independent mutation-intent wake remains scheduled before the extended deadline");
+    assert.equal(runtime.sent.length, 3);
+
+    runtime.setNow(previouslyArmedDeadline + 1);
+    const deferredClaim = await runtime.claim(ticket);
+    assert.equal(deferredClaim.body.disposition, "deferred");
+    assert.equal(deferredClaim.body.dueAt, intentExpiry);
+    assert.equal(runtime.values.get(storageKey).finalClaimDeadline, extendedDeadline,
+      "the formerly armed deadline cannot terminate while the new grace is valid");
+
+    runtime.setNow(intentExpiry);
+    await runtime.durable.alarm();
+    assert.equal(runtime.values.get(storageKey).finalClaimDeadline, extendedDeadline);
+    assert.equal(runtime.sent.length, 3, "the intent expiry wake does not republish the ticket");
+    runtime.setNow(intentExpiry + 1);
+    const granted = await runtime.claim(ticket);
+    assert.equal(granted.body.disposition, "granted",
+      "the same ticket remains claimable past the old deadline inside the extended grace");
+    assert.equal(runtime.values.get(storageKey).state, "running");
+    assert.equal(runtime.sent.length, 3);
+  }
+});
+
 test("D100-A a slow ambiguous old send moves final grace to its completion time without a fourth send", async () => {
   const firstReceipt = deferred();
   const firstSendStarted = deferred();
@@ -624,7 +698,8 @@ test("D100-A a slow ambiguous old send moves final grace to its completion time 
   issued = runtime.values.get(storageKey);
   assert.equal(issued.sendAttemptOrdinal, 3, "old receipt does not replace the latest send ordinal");
   assert.equal(issued.lastSendOutcome, "accepted", "old ambiguous receipt does not replace the latest outcome");
-  assert.equal(issued.watchdogAt, initialFinalDeadline, "old receipt does not overwrite the current watchdog");
+  assert.equal(issued.watchdogAt, lateReceiptAt + 60_000,
+    "an older possible receipt advances only the still-issued ticket's bounded final grace");
   assert.equal(issued.lastPossiblePublishAt, lateReceiptAt, "ambiguous completion time is retained monotonically");
 
   await runtime.durable.alarm();
