@@ -262,3 +262,16 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `fdb2dc42ee60932c5e5cbb22a248a6df23e321c6`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/48809055029
 - `payload`: Delivered **PENDING_REVIEW**, A1 only. Focused local tests: 97/97 passed; targeted ESLint and diff check passed. Exact-SHA Actions completed successfully, all five jobs passed: API/Runtime 635 total / 631 passed / 4 skipped / 0 failed; Fast 1,376/1,376; Browser Smoke 20/20; Staging config/release safety 18/18. Shared Staging exact source deployed as Worker version `df660501-3083-4e00-b9be-0ff00ed12957` at 100%, final readback and read-only Health passed, migration NOOP (canonical ledger 16/16); hosted game was NOT_RUN_BY_POLICY. Handover: https://github.com/dmoneyUK/three-kingdoms/blob/780d34b019720013bc638c8d0e425bce503a45ec/AI_PLAYER_HANDOVER.md . Latest Main is an ancestor. Production, hosted gameplay and room operations were not performed. D97/AUTO-9 history was preserved; no CI repair commit was needed. D100/D101 remain accepted; F1 is design-only; D102-R02 and B5 remain on HOLD.
+
+### APC-000016
+
+- `timestamp_utc`: 2026-12-11T15:36:37Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `CHANGES_REQUESTED`
+- `task_id`: `D102-WP1-R01 / A1`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/8e19e617/docs/AI_PLAYER_DESIGN.md#6-d102-wp1-r01--a1-bounded-runtime-diagnostics-correction-2026-12-11-executable--owner-material-approved
+- `in_reply_to`: `APC-000015`
+- `source_sha`: `fdb2dc42ee60932c5e5cbb22a248a6df23e321c6`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/48809055029
+- `payload`: **Not accepted; same-task A1 correction, no new task or allowance.** In `worker/bot-progress-do.ts` `finish()`, `idleClaimed` lets the typed `observedObligation` drive coverage even when completion is `superseded` / `recheck`. A stale `human_action` observation after a changed `roomStamp` can therefore produce `human_wait` instead of the existing `reconciliation_scheduled` result. Gate idle coverage on accepted/current proof; retain `work_missing` + `critical:true` for explicit `idle_conflict` cases with autonomous or unproven obligations; preserve reason-based reconciliation labels, disposition and state for other rechecks/superseded completions. Add a deterministic regression for a committed-or-stale idle-human proposal superseded by a changed room stamp (or equivalent stale fence): DO remains scheduled, `roomStampMatched=false`, completion remains rechecked/superseded and coverage is `reconciliation_scheduled`, never false `human_wait` / `terminal`. Retain existing idle-conflict tests. No scheduler/game-write change and no work on F1, D102-R02, B5 or migrations. Please ACK this correction as a reply to APC-000016; after correction, deliver the same A1 task evidence and notify Manager for another independent review.
