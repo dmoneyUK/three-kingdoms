@@ -11,6 +11,13 @@ const actorB = "20000000-0000-4000-8000-000000000002";
 const roomCode = "ABCDE";
 const storageKey = "bot-progress.runtime.v2";
 const id = (n) => `30000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const rejectedSend = (message = "Queue rejected") => Object.assign(new Error(message), { code: "QUEUE_SEND_REJECTED" });
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => { resolve = resolvePromise; reject = rejectPromise; });
+  return { promise, resolve, reject };
+}
 
 function setup({ start = 1_000, roomStatus = "playing", pending = null, send, issueDiagnosticsEnabled = "true" } = {}) {
   let now = start;
@@ -81,10 +88,11 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
     },
   };
   const state = { storage };
-  const durable = new BotProgressAlarm(state, { DB, BOT_CONTINUATIONS: queue, BOT_ISSUE_DIAGNOSTICS_ENABLED: issueDiagnosticsEnabled }, {
+  const createDurable = () => new BotProgressAlarm(state, { DB, BOT_CONTINUATIONS: queue, BOT_ISSUE_DIAGNOSTICS_ENABLED: issueDiagnosticsEnabled }, {
     now: () => now,
     uuid: () => id(nextId++),
   });
+  let durable = createDurable();
   const request = async (path, body = {}) => durable.fetch(new Request(`https://do.invalid${path}`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ roomId, roomCode, ...body }),
@@ -162,7 +170,7 @@ function setup({ start = 1_000, roomStatus = "playing", pending = null, send, is
   };
   const seedWork = (row) => work.set(row.decision_id, { attempts: 0, lease_until: null, ...row });
   const runtime = {
-    durable, request, issue, claim, complete, room, work, seedWork, values, sent,
+    get durable() { return durable; }, reload() { durable = createDurable(); }, request, issue, claim, complete, room, work, seedWork, values, sent,
     get now() { return now; }, setNow(value) { now = value; },
     get alarmAt() { return alarmAt; },
     setAlarmAt(value) { alarmAt = value; },
@@ -286,11 +294,15 @@ test("R08 a successful Queue send retains the same issued ticket and watchdog", 
   assert.equal(stored.state, "issued");
   assert.equal(stored.ticketId, ticket.ticketId);
   assert.equal(runtime.alarmAt, stored.watchdogAt);
+  assert.equal(stored.lastSendOutcome, "accepted");
+  assert.equal(stored.issuedAt, runtime.now);
+  assert.equal(stored.lastPublishAcceptedAt, runtime.now);
+  assert.equal(stored.finalClaimDeadline, null);
 });
 
 test("R09 a rejected Queue send preserves its ticket for bounded watchdog retry", async () => {
   let rejectFirst = true;
-  const runtime = setup({ send: async () => { if (rejectFirst) { rejectFirst = false; throw new Error("queue send rejected"); } } });
+  const runtime = setup({ send: async () => { if (rejectFirst) { rejectFirst = false; throw rejectedSend("queue send rejected"); } } });
   const mutationId = runtime.id();
   await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 10_000 });
   await runtime.request("/finish-mutation", { mutationId });
@@ -305,6 +317,424 @@ test("R09 a rejected Queue send preserves its ticket for bounded watchdog retry"
   assert.equal(runtime.sent.length, 2);
   assert.equal(runtime.sent[0].ticketId, runtime.sent[1].ticketId);
   assert.equal(runtime.values.get(storageKey).state, "issued");
+});
+
+test("D100-A mutation completion and expiry never accelerate an issued ticket", async () => {
+  const runtime = setup();
+  const ticket = await runtime.issue();
+  const first = runtime.values.get(storageKey);
+  const originalWatchdog = first.watchdogAt;
+  const mutationId = runtime.id();
+  await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 5_000 });
+  await runtime.request("/finish-mutation", { mutationId });
+  assert.equal(runtime.values.get(storageKey).watchdogAt, originalWatchdog);
+  assert.equal(runtime.alarmAt, originalWatchdog);
+  assert.equal(runtime.values.get(storageKey).transportAttempts, 1);
+
+  const expiringMutation = runtime.id();
+  await runtime.request("/prepare-mutation", { mutationId: expiringMutation, expiresAt: runtime.now + 5_000 });
+  runtime.setNow(runtime.now + 5_000);
+  await runtime.durable.alarm();
+  const afterExpiry = runtime.values.get(storageKey);
+  assert.equal(afterExpiry.state, "issued");
+  assert.equal(afterExpiry.ticketId, ticket.ticketId);
+  assert.equal(afterExpiry.transportAttempts, 1, "an intent expiry wake does not spend a Queue send attempt");
+  assert.equal(afterExpiry.watchdogAt, originalWatchdog);
+  assert.equal(runtime.sent.length, 1);
+});
+
+test("D100-A third accepted publish keeps one ticket claimable for the final 60-second grace", async () => {
+  const runtime = setup();
+  const ticket = await runtime.issue();
+  for (let send = 2; send <= 3; send += 1) {
+    runtime.setNow(runtime.alarmAt);
+    await runtime.durable.alarm();
+    assert.equal(runtime.sent.length, send);
+  }
+  const waiting = runtime.values.get(storageKey);
+  assert.equal(waiting.state, "issued");
+  assert.equal(waiting.ticketId, ticket.ticketId);
+  assert.equal(waiting.transportAttempts, 3);
+  assert.equal(waiting.finalClaimDeadline, runtime.now + 60_000);
+  assert.equal(runtime.alarmAt, waiting.finalClaimDeadline);
+  const eventRecords = runtime.values.get("bot-progress.issue-diagnostics.v1")?.records.map(({ record }) => record) ?? [];
+  assert.ok(eventRecords.some((record) => record.stage === "queue_published" && record.sendOutcome === "accepted"
+    && record.sendAttemptOrdinal === 3 && record.sendAttemptPossibleAt === waiting.sendAttemptPossibleAt
+    && record.sendReceiptCurrentAttempt === true));
+  assert.ok(eventRecords.some((record) => record.stage === "final_claim_grace" && record.critical === true));
+  assert.equal(JSON.stringify(eventRecords).includes(roomId), false, "persisted delivery diagnostics contain no raw room UUID");
+  assert.equal(JSON.stringify(eventRecords).includes(ticket.ticketId), false, "persisted delivery diagnostics contain no raw ticket UUID");
+
+  runtime.setNow(waiting.finalClaimDeadline - 1);
+  const lateClaim = await runtime.claim(ticket);
+  assert.equal(lateClaim.body.disposition, "granted", "the exact current ticket remains claimable throughout final grace");
+  const running = runtime.values.get(storageKey);
+  assert.equal(running.state, "running");
+  assert.equal(running.issuedAt, null);
+  assert.equal(running.finalClaimDeadline, null);
+});
+
+test("D100-A three unknown sends time out as queue_claim and keep a critical diagnostic", async () => {
+  const runtime = setup({ send: async () => { throw new Error("ambiguous send outcome"); } });
+  const ticket = await runtime.issue();
+  for (let send = 2; send <= 3; send += 1) {
+    runtime.setNow(runtime.alarmAt);
+    await runtime.durable.alarm();
+    assert.equal(runtime.sent.length, send);
+  }
+  const waiting = runtime.values.get(storageKey);
+  assert.equal(waiting.state, "issued");
+  assert.equal(waiting.lastSendOutcome, "unknown");
+  assert.equal(waiting.lastPublishAcceptedAt, null);
+  assert.equal(waiting.finalClaimDeadline, runtime.now + 60_000);
+  runtime.setNow(waiting.finalClaimDeadline);
+  await runtime.durable.alarm();
+  const failed = runtime.values.get(storageKey);
+  assert.equal(failed.state, "failed");
+  assert.deepEqual(failed.lastError, { stage: "queue_claim", code: "claim_timeout" });
+  assert.equal(failed.ticketId, null);
+  const eventRecords = runtime.values.get("bot-progress.issue-diagnostics.v1")?.records.map(({ record }) => record) ?? [];
+  assert.ok(eventRecords.some((record) => record.errorCode === "claim_timeout" && record.critical === true));
+  assert.equal(failed.generation, ticket.generation);
+});
+
+test("D100-A a later send rejection preserves an earlier accepted publish grace", async () => {
+  let sends = 0;
+  const runtime = setup({ send: async () => { sends += 1; if (sends > 1) throw rejectedSend(); } });
+  const ticket = await runtime.issue();
+  const acceptedAt = runtime.values.get(storageKey).lastPublishAcceptedAt;
+  runtime.setNow(runtime.alarmAt);
+  await runtime.durable.alarm();
+  runtime.setNow(runtime.alarmAt);
+  await runtime.durable.alarm();
+  const waiting = runtime.values.get(storageKey);
+  assert.equal(waiting.state, "issued");
+  assert.equal(waiting.ticketId, ticket.ticketId);
+  assert.equal(waiting.lastSendOutcome, "rejected");
+  assert.equal(waiting.lastPublishAcceptedAt, acceptedAt);
+  assert.equal(waiting.finalClaimDeadline, acceptedAt + 60_000);
+  runtime.setNow(waiting.finalClaimDeadline - 1);
+  assert.equal((await runtime.claim(ticket)).body.disposition, "granted");
+});
+
+test("D100-A a late older send receipt cannot replace the newer attempt outcome or watchdog", async () => {
+  const firstReceipt = deferred();
+  const firstSendStarted = deferred();
+  const runtime = setup({ send: async (_ticket, ordinal) => {
+    if (ordinal === 1) { firstSendStarted.resolve(); return firstReceipt.promise; }
+    throw rejectedSend();
+  } });
+  const firstAlarm = runtime.issue();
+  await firstSendStarted.promise;
+  assert.equal(runtime.sent.length, 1);
+  const firstAttempt = runtime.values.get(storageKey);
+  assert.equal(firstAttempt.sendAttemptOrdinal, 1);
+  assert.equal(firstAttempt.sendAttemptPossibleAt, runtime.now);
+
+  runtime.setNow(firstAttempt.watchdogAt);
+  await runtime.durable.alarm();
+  const newerAttempt = runtime.values.get(storageKey);
+  assert.equal(newerAttempt.sendAttemptOrdinal, 2);
+  assert.equal(newerAttempt.lastSendOutcome, "rejected");
+  const newerWatchdog = newerAttempt.watchdogAt;
+  const newerPossibleAt = newerAttempt.sendAttemptPossibleAt;
+
+  firstReceipt.resolve();
+  await firstAlarm;
+  const afterLateReceipt = runtime.values.get(storageKey);
+  assert.equal(afterLateReceipt.sendAttemptOrdinal, 2);
+  assert.equal(afterLateReceipt.sendAttemptPossibleAt, newerPossibleAt);
+  assert.equal(afterLateReceipt.lastSendOutcome, "rejected");
+  assert.deepEqual(afterLateReceipt.lastError, { stage: "queue_send", code: "queue_send_failed" });
+  assert.equal(afterLateReceipt.watchdogAt, newerWatchdog);
+  assert.equal(runtime.alarmAt, newerWatchdog);
+});
+
+test("D100-A a late older rejection cannot replace a newer accepted receipt", async () => {
+  const firstReceipt = deferred();
+  const firstSendStarted = deferred();
+  const runtime = setup({ send: async (_ticket, ordinal) => {
+    if (ordinal === 1) { firstSendStarted.resolve(); return firstReceipt.promise; }
+  } });
+  const firstAlarm = runtime.issue();
+  await firstSendStarted.promise;
+  const issued = runtime.values.get(storageKey);
+  runtime.setNow(issued.watchdogAt);
+  await runtime.durable.alarm();
+  const newer = runtime.values.get(storageKey);
+  assert.equal(newer.sendAttemptOrdinal, 2);
+  assert.equal(newer.lastSendOutcome, "accepted");
+  const newerWatchdog = newer.watchdogAt;
+
+  firstReceipt.reject(rejectedSend("late attempt one rejection"));
+  await firstAlarm;
+  const afterLateReceipt = runtime.values.get(storageKey);
+  assert.equal(afterLateReceipt.sendAttemptOrdinal, 2);
+  assert.equal(afterLateReceipt.lastSendOutcome, "accepted");
+  assert.equal(afterLateReceipt.watchdogAt, newerWatchdog);
+  assert.equal(runtime.alarmAt, newerWatchdog);
+  assert.equal(afterLateReceipt.lastError, null);
+});
+
+test("D100-A attempt one remains claimable after attempts two and three reject across reload", async () => {
+  for (const lateOutcome of ["accepted", "unknown"]) {
+    const firstReceipt = deferred();
+    const firstSendStarted = deferred();
+    const runtime = setup({ send: async (_ticket, ordinal) => {
+      if (ordinal === 1) { firstSendStarted.resolve(); return firstReceipt.promise; }
+      throw rejectedSend(`attempt ${ordinal} definitely rejected`);
+    } });
+    const firstAlarm = runtime.issue();
+    await firstSendStarted.promise;
+    const ticket = runtime.sent[0];
+    let issued = runtime.values.get(storageKey);
+    assert.equal(issued.sendAttempts?.[0]?.status, "pending");
+
+    runtime.setNow(issued.watchdogAt);
+    await runtime.durable.alarm();
+    issued = runtime.values.get(storageKey);
+    assert.equal(issued.sendAttemptOrdinal, 2);
+    assert.equal(issued.sendAttempts?.[0]?.status, "pending");
+    assert.equal(issued.sendAttempts?.[1]?.status, "rejected");
+
+    runtime.reload();
+    runtime.setNow(runtime.alarmAt);
+    await runtime.durable.alarm();
+    issued = runtime.values.get(storageKey);
+    assert.equal(issued.sendAttemptOrdinal, 3);
+    assert.equal(issued.sendAttempts?.[0]?.status, "pending", "the unresolved first send survives durable reload");
+    assert.equal(issued.sendAttempts?.[1]?.status, "rejected");
+    assert.equal(issued.sendAttempts?.[2]?.status, "rejected");
+    assert.equal(issued.state, "issued");
+    assert.equal(issued.ticketId, ticket.ticketId);
+    assert.equal(runtime.sent.length, 3, "the final grace does not send a fourth message");
+    assert.ok(issued.finalClaimDeadline > runtime.now, "an unresolved send starts a bounded final grace at the third rejection");
+
+    runtime.setNow(runtime.now + 1_000);
+    if (lateOutcome === "accepted") firstReceipt.resolve();
+    else firstReceipt.reject(new Error("late attempt one result was ambiguous"));
+    await firstAlarm;
+    issued = runtime.values.get(storageKey);
+    assert.equal(issued.state, "issued");
+    assert.equal(issued.ticketId, ticket.ticketId);
+    assert.equal(issued.sendAttemptOrdinal, 3, "an older receipt never replaces the current ordinal");
+    assert.equal(issued.sendAttempts?.[0]?.status, lateOutcome);
+    assert.equal(issued.lastSendOutcome, "rejected", "an older receipt never replaces the current disposition");
+    assert.ok(issued.finalClaimDeadline >= runtime.now + 60_000,
+      "late possible completion moves grace to at least sixty seconds after its completion");
+    assert.equal(runtime.sent.length, 3);
+    runtime.setNow(issued.finalClaimDeadline - 1);
+    assert.equal((await runtime.claim(ticket)).body.disposition, "granted",
+      "the exact same ticket remains claimable after a delayed accepted/ambiguous receipt");
+  }
+});
+
+test("D100-A three definite rejections terminate without a delivery grace", async () => {
+  const runtime = setup({ send: async (_ticket, ordinal) => { throw rejectedSend(`attempt ${ordinal} rejected`); } });
+  await runtime.issue();
+  for (let ordinal = 2; ordinal <= 3; ordinal += 1) {
+    runtime.setNow(runtime.alarmAt);
+    await runtime.durable.alarm();
+  }
+  const failed = runtime.values.get(storageKey);
+  assert.equal(runtime.sent.length, 3);
+  assert.equal(failed.state, "failed");
+  assert.deepEqual(failed.lastError, { stage: "queue_send", code: "transport_exhausted" });
+  assert.equal(failed.finalClaimDeadline, null);
+});
+
+test("D100-A a forever-pending old send cannot rearm the persisted final-claim grace", async () => {
+  const firstReceipt = deferred();
+  const firstSendStarted = deferred();
+  const runtime = setup({ send: async (_ticket, ordinal) => {
+    if (ordinal === 1) { firstSendStarted.resolve(); return firstReceipt.promise; }
+    throw rejectedSend(`attempt ${ordinal} rejected`);
+  } });
+  const firstPublish = runtime.issue();
+  await firstSendStarted.promise;
+  const ticket = runtime.sent[0];
+
+  for (let ordinal = 2; ordinal <= 3; ordinal += 1) {
+    runtime.setNow(runtime.alarmAt);
+    await runtime.durable.alarm();
+    assert.equal(runtime.sent.length, ordinal);
+  }
+
+  const armed = runtime.values.get(storageKey);
+  assert.equal(armed.state, "issued");
+  assert.equal(armed.ticketId, ticket.ticketId);
+  assert.equal(armed.sendAttempts?.[0]?.status, "pending");
+  assert.deepEqual(armed.sendAttempts?.slice(1).map(({ status }) => status), ["rejected", "rejected"]);
+  assert.equal(armed.transportAttempts, 3);
+  const finalDeadline = armed.finalClaimDeadline;
+  assert.ok(Number.isSafeInteger(finalDeadline) && finalDeadline > runtime.now);
+
+  for (let reread = 0; reread < 3; reread += 1) {
+    runtime.reload();
+    runtime.setNow(finalDeadline - 1);
+    await runtime.durable.alarm();
+    const waiting = runtime.values.get(storageKey);
+    assert.equal(waiting.state, "issued");
+    assert.equal(waiting.ticketId, ticket.ticketId);
+    assert.equal(waiting.finalClaimDeadline, finalDeadline,
+      "a durable reload and early alarm cannot extend the one armed grace");
+    assert.equal(runtime.alarmAt, finalDeadline);
+    assert.equal(runtime.sent.length, 3, "final grace never sends a fourth Queue message");
+  }
+
+  runtime.setNow(finalDeadline);
+  await runtime.durable.alarm();
+  const failed = runtime.values.get(storageKey);
+  assert.equal(failed.state, "failed");
+  assert.deepEqual(failed.lastError, { stage: "queue_claim", code: "claim_timeout" });
+  assert.equal(failed.ticketId, null);
+  assert.equal(failed.watchdogAt, null);
+  assert.equal(runtime.alarmAt, null);
+  assert.equal(runtime.sent.length, 3);
+
+  firstReceipt.resolve();
+  await firstPublish;
+  assert.equal(runtime.values.get(storageKey).state, "failed",
+    "a Queue promise that resolves after terminal timeout cannot resurrect the retired ticket");
+});
+
+test("D100-A late third-send accepted or ambiguous receipt extends an armed final grace", async () => {
+  for (const lateOutcome of ["accepted", "unknown"]) {
+    const thirdReceipt = deferred();
+    const thirdSendStarted = deferred();
+    const runtime = setup({ send: async (_ticket, ordinal) => {
+      if (ordinal === 3) {
+        thirdSendStarted.resolve();
+        return thirdReceipt.promise;
+      }
+    } });
+    await runtime.issue();
+    runtime.setNow(runtime.alarmAt);
+    await runtime.durable.alarm();
+    runtime.setNow(runtime.alarmAt);
+    const thirdSend = runtime.durable.alarm();
+    await thirdSendStarted.promise;
+    const ticket = runtime.sent.at(-1);
+    const thirdWatchdog = runtime.values.get(storageKey).watchdogAt;
+
+    runtime.setNow(thirdWatchdog);
+    await runtime.durable.alarm();
+    const armed = runtime.values.get(storageKey);
+    const previouslyArmedDeadline = armed.finalClaimDeadline;
+    assert.equal(armed.state, "issued");
+    assert.equal(armed.ticketId, ticket.ticketId);
+    assert.equal(armed.sendAttemptOrdinal, 3);
+    assert.equal(runtime.sent.length, 3, "arming final grace never publishes a fourth send");
+
+    runtime.setNow(previouslyArmedDeadline - 9_000);
+    const mutationId = runtime.id();
+    const intentExpiry = previouslyArmedDeadline + 1_000;
+    const prepared = await runtime.request("/prepare-mutation", { mutationId, expiresAt: intentExpiry });
+    assert.equal(prepared.status, 200, "the in-flight ticket retains a valid mutation wake");
+
+    runtime.setNow(previouslyArmedDeadline - 1);
+    if (lateOutcome === "accepted") thirdReceipt.resolve();
+    else thirdReceipt.reject(new Error("third send result is ambiguous"));
+    await thirdSend;
+
+    const completedAt = runtime.now;
+    const afterReceipt = runtime.values.get(storageKey);
+    const extendedDeadline = Math.max(previouslyArmedDeadline, completedAt + 60_000);
+    assert.equal(afterReceipt.sendAttempts?.[2]?.status, lateOutcome);
+    assert.equal(afterReceipt.sendAttempts?.[2]?.completedAt, completedAt);
+    assert.equal(afterReceipt.lastSendOutcome, lateOutcome,
+      "the accepted or ambiguous current receipt remains the current disposition");
+    assert.equal(afterReceipt.finalClaimDeadline, extendedDeadline,
+      "a newly completed possible publish grants a full bounded grace from completion");
+    assert.equal(afterReceipt.watchdogAt, extendedDeadline,
+      "the new deadline retains any later valid mutation expiry");
+    assert.equal(runtime.alarmAt, intentExpiry,
+      "the independent mutation-intent wake remains scheduled before the extended deadline");
+    assert.equal(runtime.sent.length, 3);
+
+    runtime.setNow(previouslyArmedDeadline + 1);
+    const deferredClaim = await runtime.claim(ticket);
+    assert.equal(deferredClaim.body.disposition, "deferred");
+    assert.equal(deferredClaim.body.dueAt, intentExpiry);
+    assert.equal(runtime.values.get(storageKey).finalClaimDeadline, extendedDeadline,
+      "the formerly armed deadline cannot terminate while the new grace is valid");
+
+    runtime.setNow(intentExpiry);
+    await runtime.durable.alarm();
+    assert.equal(runtime.values.get(storageKey).finalClaimDeadline, extendedDeadline);
+    assert.equal(runtime.sent.length, 3, "the intent expiry wake does not republish the ticket");
+    runtime.setNow(intentExpiry + 1);
+    const granted = await runtime.claim(ticket);
+    assert.equal(granted.body.disposition, "granted",
+      "the same ticket remains claimable past the old deadline inside the extended grace");
+    assert.equal(runtime.values.get(storageKey).state, "running");
+    assert.equal(runtime.sent.length, 3);
+  }
+});
+
+test("D100-A a slow ambiguous old send moves final grace to its completion time without a fourth send", async () => {
+  const firstReceipt = deferred();
+  const firstSendStarted = deferred();
+  const runtime = setup({ send: async (_ticket, ordinal) => {
+    if (ordinal === 1) { firstSendStarted.resolve(); return firstReceipt.promise; }
+  } });
+  const firstAlarm = runtime.issue();
+  await firstSendStarted.promise;
+  const ticket = runtime.sent[0];
+  runtime.setNow(runtime.values.get(storageKey).watchdogAt);
+  await runtime.durable.alarm();
+  runtime.setNow(runtime.values.get(storageKey).watchdogAt);
+  await runtime.durable.alarm();
+  assert.equal(runtime.sent.length, 3);
+  let issued = runtime.values.get(storageKey);
+  assert.equal(issued.sendAttemptOrdinal, 3);
+  assert.equal(issued.lastSendOutcome, "accepted");
+  const initialFinalDeadline = issued.finalClaimDeadline;
+
+  runtime.setNow(initialFinalDeadline + 1);
+  firstReceipt.reject(new Error("ambiguous first publish completed late"));
+  await firstAlarm;
+  const lateReceiptAt = runtime.now;
+  issued = runtime.values.get(storageKey);
+  assert.equal(issued.sendAttemptOrdinal, 3, "old receipt does not replace the latest send ordinal");
+  assert.equal(issued.lastSendOutcome, "accepted", "old ambiguous receipt does not replace the latest outcome");
+  assert.equal(issued.watchdogAt, lateReceiptAt + 60_000,
+    "an older possible receipt advances only the still-issued ticket's bounded final grace");
+  assert.equal(issued.lastPossiblePublishAt, lateReceiptAt, "ambiguous completion time is retained monotonically");
+
+  await runtime.durable.alarm();
+  const waiting = runtime.values.get(storageKey);
+  assert.equal(waiting.state, "issued", "final claim grace cannot terminate before the latest possible completion time");
+  assert.equal(waiting.ticketId, ticket.ticketId);
+  assert.equal(waiting.transportAttempts, 3);
+  assert.equal(waiting.finalClaimDeadline, lateReceiptAt + 60_000);
+  assert.equal(waiting.watchdogAt, waiting.finalClaimDeadline);
+  assert.equal(runtime.sent.length, 3, "the bounded final grace never sends a fourth Queue message");
+});
+
+test("D100-A legacy issued records retain their ticket and get one conservative final grace", async () => {
+  const runtime = setup();
+  const ticket = await runtime.issue();
+  const legacy = runtime.values.get(storageKey);
+  legacy.transportAttempts = 3;
+  delete legacy.sendAttemptOrdinal;
+  delete legacy.sendAttemptPossibleAt;
+  delete legacy.lastSendOutcome;
+  delete legacy.lastPossiblePublishAt;
+  delete legacy.lastPublishAcceptedAt;
+  delete legacy.finalClaimDeadline;
+  legacy.watchdogAt = runtime.now;
+  runtime.values.set(storageKey, legacy);
+
+  await runtime.durable.alarm();
+  const normalized = runtime.values.get(storageKey);
+  assert.equal(normalized.state, "issued");
+  assert.equal(normalized.ticketId, ticket.ticketId);
+  assert.equal(normalized.transportAttempts, 3);
+  assert.equal(normalized.sendAttemptOrdinal, 3);
+  assert.equal(normalized.lastSendOutcome, "unknown");
+  assert.equal(normalized.finalClaimDeadline, runtime.now + 60_000);
+  assert.equal(runtime.sent.length, 1, "legacy normalization does not publish a fourth message");
 });
 
 test("R10 accepted send with lost response reuses one idempotent ticket", async () => {
@@ -381,6 +811,28 @@ test("R15 work lease contention does not consume a dispatch attempt", async () =
   await runtime.complete(ticket, runToken, { kind: "deferred", reason: "work_lease", until });
   assert.equal(runtime.values.get(storageKey).attempt, 0);
   assert.equal(runtime.alarmAt, until);
+});
+
+test("D101-A valid room/work lease deferrals at a human boundary do not spend idle-conflict recovery", async () => {
+  for (const reason of ["room_lease", "work_lease"]) {
+    const runtime = setup();
+    const { ticket, runToken } = await claimedTicket(runtime);
+    const until = runtime.now + 12_000;
+    const deferred = { kind: "deferred", reason, until };
+    const observation = await runtime.observe(ticket, deferred);
+    const result = await runtime.complete(ticket, runToken, {
+      ...deferred,
+      successorObservation: { ...observation, obligation: {
+        kind: "human_action", actorId: actorA, actionRevision: "human-boundary-rev",
+      } },
+    });
+    assert.equal(result.body.durable, true, `${reason}: ${JSON.stringify(result.body)}`);
+    assert.equal(result.body.status, "scheduled");
+    const state = runtime.values.get(storageKey);
+    assert.equal(state.attempt, 0);
+    assert.deepEqual(state.successorRecovery, { consecutive: 0, recheckUsed: false });
+    assert.equal(runtime.alarmAt, until);
+  }
 });
 
 test("R16 an expired run token cannot claim a fresh run or erase its successor", async () => {
@@ -531,7 +983,7 @@ test("D99.5 R1 requires exact terminal Work proof or matching current action ide
 });
 
 test("R19 Queue transport exhaustion records a typed failure and stops retrying", async () => {
-  const runtime = setup({ send: async () => { throw new Error("queue unavailable"); } });
+  const runtime = setup({ send: async () => { throw rejectedSend("queue unavailable"); } });
   const mutationId = runtime.id();
   await runtime.request("/prepare-mutation", { mutationId, expiresAt: runtime.now + 10_000 });
   await runtime.request("/finish-mutation", { mutationId });

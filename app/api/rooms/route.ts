@@ -2,7 +2,7 @@ import type { SharedResponseContribution } from "../../../game/shared-response-c
 import { sharedResponseDatabase, withSharedResponseCommit, currentSharedResponseCommit } from "../shared-response-commit";
 import { createSharedResponseWindow, sharedResponseForPlayer } from "../../../game/shared-response-strategies";
 import type { SharedResponseWindowPending } from "../../../game/pending";
-import { responseWindowRows, insertResponseWindowChoice } from "../private-response-window-store";
+import { responseWindowRows, insertResponseWindowChoice, type ResponseSubmissionTable } from "../private-response-window-store";
 import { loadRoomReadSnapshot, resolveRoomStateViewer, viewerActiveWindowSubmission, type RoomReadSnapshot } from "./read-snapshot";
 import { parsePrivateWindowSubmission, allWindowParticipantsSubmitted, selectFirstValidIntent, SHARED_RESPONSE_SETTLEMENT_LEASE_MS, type PrivateWindowSubmission } from "../../../game/shared-response-window";
 import { provenEntourageDecision, type EntourageInvocation, type EntourageHelper } from "../../../game/entourage-presentation";
@@ -140,6 +140,38 @@ type DefeatHandoffCheckpoint = {
   expectedPhase: string;
   expectedPendingJson: string;
   nextTurnSeat: number;
+};
+/** Private, typed recovery for Guo Jia's post-effective Judgement decision.
+ * It stays outside Pending so neither the choice nor the held card can be
+ * exposed as a client action while a canonical continuation is in flight. */
+type JudgementEffectiveCheckpoint = {
+  kind: "judgement_effective_checkpoint";
+  version: 1;
+  id: string;
+  roomId: string;
+  actorId: string;
+  targetId: string;
+  turnEpoch: number;
+  turnSeat: number;
+  stage: "choice_recorded" | "destination_committed" | "resume_draw";
+  choice: "obtain" | "decline";
+  effectId: "guo_jia_jealousy_of_god";
+  continuation: JudgementEffectiveTriggerContinuation;
+  finalEventId: string;
+  readyAfterEventId: string;
+  destination?: {
+    zone: "HAND" | "DISCARD";
+    cardId: string;
+    committedAt: number;
+    eventIds: string[];
+  };
+  delayedOutcome?: {
+    delayedCardId: string;
+    destination: { zone: "JUDGEMENT"; ownerId: string } | { zone: "DISCARD"; ownerId: null };
+    resumePhase: string;
+    eventId: string;
+    committedAt: number;
+  };
 };
 type Hero = HeroDefinition;
 type PlayerRow = { id: string; room_id: string; name: string; token_hash: string; seat: number; role: string | null; ready: number; hero: string | null; hp: number | null; max_hp: number | null; hero_options_json: string | null; hand_json: string | null; judgement_json: string | null; equipment_json: string | null; alive: number; is_test_player: number; controller_type: "human" | "bot" | "test"; controller_request_id: string | null; connected_at: number };
@@ -565,6 +597,210 @@ function parseDefeatHandoffCheckpoint(value: string | null): DefeatHandoffCheckp
     ? checkpoint as unknown as DefeatHandoffCheckpoint : null;
 }
 
+const CHECKPOINT_CARD_SUITS = ["♥", "♦", "♣", "♠"] as const;
+const CHECKPOINT_CARD_RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"] as const;
+function checkpointCard(value: unknown): value is Card {
+  const card = record(value);
+  return Boolean(card && Object.keys(card).length === 4
+    && typeof card.id === "string" && card.id.length > 0
+    && typeof card.kind === "string" && CARD_KINDS.includes(card.kind as Card["kind"])
+    && typeof card.suit === "string" && CHECKPOINT_CARD_SUITS.includes(card.suit as typeof CHECKPOINT_CARD_SUITS[number])
+    && typeof card.rank === "string" && CHECKPOINT_CARD_RANKS.includes(card.rank as typeof CHECKPOINT_CARD_RANKS[number]));
+}
+function checkpointOnlyKeys(value: unknown, allowed: readonly string[]) {
+  const candidate = record(value);
+  return Boolean(candidate && Object.keys(candidate).every((key) => allowed.includes(key)));
+}
+function checkpointCausal(value: unknown) {
+  const causal = record(value);
+  return Boolean(causal && checkpointOnlyKeys(causal, ["interactionId", "frameId", "parentFrameId", "causeNodeId"])
+    && typeof causal.interactionId === "string" && causal.interactionId
+    && typeof causal.frameId === "string" && causal.frameId
+    && (causal.parentFrameId === undefined || causal.parentFrameId === null || typeof causal.parentFrameId === "string" && causal.parentFrameId)
+    && (causal.causeNodeId === undefined || typeof causal.causeNodeId === "string" && causal.causeNodeId));
+}
+function checkpointJudgementContinuation(value: unknown, actorId: string): value is JudgementEffectiveTriggerContinuation {
+  const continuation = record(value);
+  const judgement = record(continuation?.judgement);
+  const resume = record(judgement?.resume);
+  if (!continuation || continuation.kind !== "judgement_effective_event"
+    || !checkpointOnlyKeys(continuation, ["kind", "judgement", "finalCard", "result"])
+    || !judgement || judgement.targetId !== actorId
+    || !checkpointOnlyKeys(judgement, ["targetId", "purpose", "revealedCard", "revealedEventId", "activationEventId", "actionRootEventId", "causal", "resume", "resolutionId"])
+    || !["luoshen", "overindulgence", "rations_depleted", "lightning", "eight_trigrams", "ganglie", "cavalry"].includes(String(judgement.purpose))
+    || typeof judgement.resolutionId !== "string" || !judgement.resolutionId
+    || typeof judgement.revealedEventId !== "string" || !judgement.revealedEventId
+    || !checkpointCard(judgement.revealedCard) || !checkpointCard(continuation.finalCard)
+    || judgement.causal !== undefined && !checkpointCausal(judgement.causal)
+    || !resume) return false;
+  if (continuation.result !== resolveJudgement(judgement.revealedCard as Card,
+    judgementResolutionFor(judgement.purpose as JudgementPurpose), continuation.finalCard as Card).status) return false;
+  if (resume.kind === "delayed") {
+    const delayedKind = judgement.purpose === "lightning" ? "Lightning"
+      : judgement.purpose === "overindulgence" ? "Overindulgence"
+        : judgement.purpose === "rations_depleted" ? "RationsDepleted" : null;
+    const remaining = resume.remainingDelayedCards;
+    return Boolean(checkpointOnlyKeys(resume, ["kind", "targetId", "delayedCard", "remainingDelayedCards", "resumePhase"])
+      && delayedKind && resume.targetId === actorId && checkpointCard(resume.delayedCard)
+      && (resume.delayedCard as Card).kind === delayedKind
+      && typeof resume.resumePhase === "string" && resume.resumePhase.startsWith("draw")
+      && Array.isArray(remaining) && remaining.every(checkpointCard)
+      && new Set([...(remaining as Card[]).map((card) => card.id), (resume.delayedCard as Card).id, (continuation.finalCard as Card).id]).size
+        === (remaining as Card[]).length + 2);
+  }
+  if (resume.kind === "response") {
+    const requirement = record(resume.requirement);
+    const response = record(resume.continuation);
+    if (!checkpointOnlyKeys(resume, ["kind", "actorId", "requirement", "reason", "providerId", "resolutionId", "disabledProviderIds", "delegation", "continuation"])
+      || resume.providerId !== "eight_trigrams_dodge" || resume.actorId !== actorId || requirement?.kind !== "dodge"
+      || !checkpointOnlyKeys(requirement, ["kind", "actorId", "sourceId", "targetId", "count", "attack"])
+      || requirement.actorId !== undefined && requirement.actorId !== actorId
+      || requirement.targetId !== undefined && requirement.targetId !== actorId
+      || typeof resume.reason !== "string" || !resume.reason
+      || resume.resolutionId !== undefined && typeof resume.resolutionId !== "string"
+      || resume.disabledProviderIds !== undefined && (!Array.isArray(resume.disabledProviderIds) || !resume.disabledProviderIds.every((id) => typeof id === "string" && id))
+      || !response || (response.kind !== "attack" && response.kind !== "group")) return false;
+    if (resume.delegation !== undefined) {
+      const delegation = record(resume.delegation);
+      if (!delegation || !checkpointOnlyKeys(delegation, ["kind", "requesterId", "providerId", "remainingActorIds"])
+        || delegation.kind !== "dodge" || typeof delegation.requesterId !== "string" || !delegation.requesterId
+        || typeof delegation.providerId !== "string" || !delegation.providerId
+        || !Array.isArray(delegation.remainingActorIds) || !delegation.remainingActorIds.every((id) => typeof id === "string" && id)) return false;
+    }
+    if (response.kind === "attack") return judgement.purpose === "eight_trigrams"
+      && checkpointOnlyKeys(response, ["kind", "sourceId", "targetId", "resumePhase", "resumePlayerId", "sequenceStartCardId", "rootEventId", "origin", "physicalCardId", "physicalSuit", "damageCards", "ignoresArmor", "requiredDodgeCount", "resolutionId", "causal"])
+      && (response.causal === undefined || checkpointCausal(response.causal))
+      && typeof response.sourceId === "string" && Boolean(response.sourceId) && response.sourceId !== actorId
+      && typeof response.targetId === "string" && response.targetId === actorId
+      && typeof response.resumePhase === "string" && response.resumePhase
+      && typeof response.sequenceStartCardId === "string" && Boolean(response.sequenceStartCardId);
+    const progress = record(response.participantProgress);
+    const current = Array.isArray(progress?.participants)
+      ? progress.participants.filter((participant) => record(participant)?.status === "CURRENT") : [];
+    return judgement.purpose === "eight_trigrams"
+      && checkpointOnlyKeys(response, ["kind", "cardKind", "sourceId", "remainingIds", "requiredKind", "resumePhase", "heldCards", "damageCards", "physicalSuit", "sequenceStartCardId", "rootEventId", "resolutionId", "participantProgress", "pendingDamageParticipantId", "causal"])
+      && (response.causal === undefined || checkpointCausal(response.causal))
+      && ["RainingArrows", "SkyPiercingHalberdAttack"].includes(String(response.cardKind))
+      && response.requiredKind === "Dodge" && typeof response.sourceId === "string"
+      && response.sourceId !== actorId && typeof response.resumePhase === "string" && Boolean(response.resumePhase)
+      && typeof response.sequenceStartCardId === "string" && Boolean(response.sequenceStartCardId)
+      && Array.isArray(response.remainingIds) && (response.remainingIds as unknown[]).every((id) => typeof id === "string" && id)
+      && new Set(response.remainingIds as string[]).size === (response.remainingIds as string[]).length
+      // The private judgement continuation is captured before the canonical
+      // group-response writer advances its display cursor. At this boundary
+      // the existing participant statuses are authoritative: exactly the
+      // judgement actor must still be CURRENT. Do not require the optional
+      // presentation cursor, which is not persisted on every valid path.
+      && (!progress || progress.version === 1 && current.length === 1
+        && record(current[0])?.playerId === actorId
+        && Array.isArray(progress.participants)
+        && new Set((progress.participants as unknown[]).map((participant) => record(participant)?.playerId))
+          .size === progress.participants.length);
+  }
+  return false;
+}
+function parseJudgementEffectiveCheckpoint(value: string | null): JudgementEffectiveCheckpoint | null {
+  const checkpoint = parse<Record<string, unknown> | null>(value, null);
+  if (!checkpoint || checkpoint.kind !== "judgement_effective_checkpoint" || checkpoint.version !== 1
+    || !checkpointOnlyKeys(checkpoint, ["kind", "version", "id", "roomId", "actorId", "targetId", "turnEpoch", "turnSeat", "stage", "choice", "effectId", "continuation", "finalEventId", "readyAfterEventId", "destination", "delayedOutcome"])
+    || typeof checkpoint.id !== "string" || !checkpoint.id
+    || typeof checkpoint.roomId !== "string" || !checkpoint.roomId
+    || typeof checkpoint.actorId !== "string" || !checkpoint.actorId
+    || checkpoint.targetId !== checkpoint.actorId
+    || !Number.isSafeInteger(checkpoint.turnEpoch) || (checkpoint.turnEpoch as number) < 0
+    || !Number.isSafeInteger(checkpoint.turnSeat) || (checkpoint.turnSeat as number) < 0
+    || (checkpoint.stage !== "choice_recorded" && checkpoint.stage !== "destination_committed" && checkpoint.stage !== "resume_draw")
+    || (checkpoint.choice !== "obtain" && checkpoint.choice !== "decline")
+    || checkpoint.effectId !== "guo_jia_jealousy_of_god"
+    || typeof checkpoint.finalEventId !== "string" || !checkpoint.finalEventId
+    || typeof checkpoint.readyAfterEventId !== "string" || !checkpoint.readyAfterEventId
+    || !checkpointJudgementContinuation(checkpoint.continuation, checkpoint.actorId)) return null;
+  const finalCard = checkpoint.continuation.finalCard as Card;
+  const destination = record(checkpoint.destination);
+  if (checkpoint.stage === "choice_recorded") {
+    if (checkpoint.destination !== undefined || checkpoint.delayedOutcome !== undefined) return null;
+  } else {
+    if (!destination || Object.keys(destination).length !== 4
+      || destination.cardId !== finalCard.id
+      || destination.zone !== (checkpoint.choice === "obtain" ? "HAND" : "DISCARD")
+      || !Number.isSafeInteger(destination.committedAt)
+      || !Array.isArray(destination.eventIds) || !destination.eventIds.length
+      || destination.eventIds.some((eventId) => typeof eventId !== "string" || !eventId)
+      || new Set(destination.eventIds).size !== destination.eventIds.length) return null;
+  }
+  if (checkpoint.stage === "resume_draw") {
+    const delayedOutcome = record(checkpoint.delayedOutcome);
+    const resume = record(record(checkpoint.continuation)?.judgement
+      ? record(record(checkpoint.continuation)?.judgement)?.resume : null);
+    const delayedDestination = record(delayedOutcome?.destination);
+    return delayedOutcome && Object.keys(delayedOutcome).length === 5
+      && checkpointOnlyKeys(delayedOutcome, ["delayedCardId", "destination", "resumePhase", "eventId", "committedAt"])
+      && resume?.kind === "delayed" && (resume.remainingDelayedCards as unknown[]).length === 0
+      && typeof delayedOutcome.delayedCardId === "string"
+      && delayedOutcome.delayedCardId === (resume.delayedCard as Card).id
+      && typeof delayedOutcome.resumePhase === "string" && delayedOutcome.resumePhase.startsWith("draw")
+      && typeof delayedOutcome.eventId === "string" && Boolean(delayedOutcome.eventId)
+      && Number.isSafeInteger(delayedOutcome.committedAt)
+      && delayedDestination && Object.keys(delayedDestination).length === 2
+      && (delayedDestination.zone === "DISCARD" && delayedDestination.ownerId === null
+        || delayedDestination.zone === "JUDGEMENT" && delayedDestination.ownerId !== checkpoint.targetId
+          && typeof delayedDestination.ownerId === "string")
+      ? checkpoint as unknown as JudgementEffectiveCheckpoint : null;
+  }
+  if (checkpoint.delayedOutcome !== undefined) return null;
+  return checkpoint as unknown as JudgementEffectiveCheckpoint;
+}
+function judgementCheckpointRoomWrite(room: RoomRow, players: PlayerRow[], expectedPendingJson: string,
+  next: { phase: string; pendingJson: string | null; deck: Card[]; discard: Card[]; log: string[]; causalEnvelope: CausalEnvelope | null }) {
+  let where = `id = ? AND status = 'playing' AND phase = 'resolving' AND pending_json = ?
+    AND turn_seat IS ? AND turn_epoch = ? AND deck_json IS ? AND discard_json IS ? AND log_json IS ?
+    AND skill_state_json IS ? AND causal_envelope_json IS ?`;
+  const values: unknown[] = [room.id, expectedPendingJson, room.turn_seat, room.turn_epoch, room.deck_json,
+    room.discard_json, room.log_json, room.skill_state_json, room.causal_envelope_json];
+  for (const player of players) {
+    where += ` AND EXISTS (SELECT 1 FROM players AS checkpoint_player WHERE checkpoint_player.room_id = rooms.id
+      AND checkpoint_player.id = ? AND checkpoint_player.seat IS ? AND checkpoint_player.alive IS ? AND checkpoint_player.hp IS ?
+      AND checkpoint_player.hand_json IS ? AND checkpoint_player.judgement_json IS ? AND checkpoint_player.equipment_json IS ?
+      AND checkpoint_player.hero IS ? AND checkpoint_player.controller_type IS ? AND checkpoint_player.is_test_player IS ?)`;
+    values.push(player.id, player.seat, player.alive, player.hp, player.hand_json, player.judgement_json,
+      player.equipment_json, player.hero, player.controller_type, player.is_test_player);
+  }
+  return db().prepare(`UPDATE rooms SET phase = ?, pending_json = ?, deck_json = ?, discard_json = ?, log_json = ?, causal_envelope_json = ? WHERE ${where}`)
+    .bind(next.phase, next.pendingJson, JSON.stringify(next.deck), JSON.stringify(next.discard), JSON.stringify(next.log),
+      next.causalEnvelope ? JSON.stringify(next.causalEnvelope) : null, ...values);
+}
+function judgementCheckpointEventWitness(eventId: string) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(eventId)) {
+    throw new Error("D101-B checkpoint event witness must be a fresh UUID.");
+  }
+  // log_json is a JSON array of serialized event strings, so its stored bytes
+  // contain the quotes in an event record escaped once by the outer array.
+  return JSON.stringify(JSON.stringify({ id: eventId })).slice(2, -2);
+}
+
+function judgementCheckpointPlayerWrite(roomId: string, player: PlayerRow,
+  set: { column: "hand_json" | "judgement_json" | "hp"; value: string | number },
+  nextPhase: string, nextPendingJson: string | null, eventId: string) {
+  const eventWitness = judgementCheckpointEventWitness(eventId);
+  return db().prepare(`UPDATE players SET ${set.column} = ? WHERE id = ? AND room_id = ? AND seat IS ? AND alive IS ? AND hp IS ?
+    AND hand_json IS ? AND judgement_json IS ? AND equipment_json IS ? AND hero IS ? AND controller_type IS ? AND is_test_player IS ?
+    AND EXISTS (SELECT 1 FROM rooms WHERE id = players.room_id AND status = 'playing' AND phase IS ? AND pending_json IS ?
+      AND instr(log_json, ?) > 0)`)
+    .bind(set.value, player.id, roomId, player.seat, player.alive, player.hp, player.hand_json, player.judgement_json,
+      player.equipment_json, player.hero, player.controller_type, player.is_test_player, nextPhase, nextPendingJson, eventWitness);
+}
+function judgementCheckpointAssertOneDependentRow(roomId: string, eventId: string) {
+  const eventWitness = judgementCheckpointEventWitness(eventId);
+  // A losing room CAS is an expected stale result: without this operation's
+  // unique event witness, its dependent player write must remain a no-op. If
+  // the room write did win, a missing dependent row is an invariant failure
+  // and must abort the same D1 batch so the room checkpoint rolls back too.
+  return db().prepare(`SELECT CASE
+    WHEN changes() = 1 THEN 1
+    WHEN EXISTS (SELECT 1 FROM rooms WHERE id = ? AND instr(log_json, ?) > 0)
+      THEN json_extract('D101-B winning checkpoint is missing its dependent player write', '$')
+    ELSE 1 END`).bind(roomId, eventWitness);
+}
 function resumableBotActionCheckpoint(room: RoomRow, checkpoint: BotActionCheckpoint | null, players: PlayerRow[]) {
   if (!checkpoint || room.status !== "playing" || room.phase !== "resolving" || room.turn_seat !== checkpoint.actorSeat) return null;
   const actor = players.find((player) => player.id === checkpoint.actorId && player.seat === checkpoint.actorSeat
@@ -772,8 +1008,9 @@ async function beginStandardHeroSelection(roomId: string, roomCode: string, play
   return false;
 }
 function parsePersistedPending(value: string | null): Pending | null {
-  const pending = parse<Pending | TurnEndCheckpoint | BotActionCheckpoint | RecoveryCheckpoint | DefeatHandoffCheckpoint | null>(value, null);
-  return pending?.kind === "turn_end_checkpoint" || pending?.kind === "bot_action_checkpoint" || pending?.kind === "recovery_checkpoint" || pending?.kind === "defeat_handoff" ? null : pending;
+  const pending = parse<Pending | TurnEndCheckpoint | BotActionCheckpoint | RecoveryCheckpoint | DefeatHandoffCheckpoint | JudgementEffectiveCheckpoint | null>(value, null);
+  return pending?.kind === "turn_end_checkpoint" || pending?.kind === "bot_action_checkpoint" || pending?.kind === "recovery_checkpoint"
+    || pending?.kind === "defeat_handoff" || pending?.kind === "judgement_effective_checkpoint" ? null : pending;
 }
 function actionPlayerIdForPending(room: RoomRow, pending: Pending | null, players: PlayerRow[]) {
   if (room.status !== "playing") return null;
@@ -1883,8 +2120,7 @@ function attachAttackHitSettlement(log: string[], proof: PresentationAttackHitSe
     return [...log.slice(0, index), `@event:${JSON.stringify({ ...event, resolutionId: proof.rootResolutionId, importance: "essential", finalResult: true, publicAttackHitSettlement: proof })}`];
   } catch { return log; }
 }
-function addTriggeredEffectNotice(log: string[], actor: string, label: string, publicFact?: PublicPresentationEventFactDraft) {
-  const eventId = crypto.randomUUID();
+function addTriggeredEffectNotice(log: string[], actor: string, label: string, publicFact?: PublicPresentationEventFactDraft, eventId = crypto.randomUUID()) {
   // A standalone committed outcome is its own public root when no earlier
   // root event is proven. This never fabricates a card or damage source.
   const fact = publicFact?.committedIdentity && !publicFact.rootEventId
@@ -1922,6 +2158,7 @@ function addPublicZoneTransitionEvent(log: string[], input: {
   from: PublicZoneEndpoint;
   to: PublicZoneEndpoint;
   resolutionId?: string;
+  eventId?: string;
 }): string[] {
   const sourceEventId = input.sourceEventId ?? latestPublicCardSourceEventId(log, input.card.id);
   const source = sourceEventId ? gameTimeline(log).filter((event) => event.id === sourceEventId) : [];
@@ -1931,17 +2168,17 @@ function addPublicZoneTransitionEvent(log: string[], input: {
     || sourceCard?.type !== "card" || sourceCard.presentation === false || sourceCard.privateToPlayerId
     || sourceCardValue?.id !== input.card.id
     || sourceCard.action !== "play" && sourceCard.action !== "activate" && sourceCard.action !== "reveal") {
-    return addLog(log, input.message, undefined, input.resolutionId ? { resolutionId: input.resolutionId, importance: "essential", finalResult: true } : undefined);
+    return addLogWithId(log, input.message, undefined, input.resolutionId ? { resolutionId: input.resolutionId, importance: "essential", finalResult: true } : undefined, input.eventId).log;
   }
-  const eventId = crypto.randomUUID();
+  const eventId = input.eventId ?? crypto.randomUUID();
   const publicFact = publicFactFor(input.causal, "STAGE_COMPLETED", {
     rootEventId: input.rootEventId,
     actorId: input.actorId,
     affectedPlayerIds: input.affectedPlayerIds,
     effect: { kind: "public_zone_transition" },
   }, input.envelope);
-  if (!publicFact?.committedIdentity) return addLog(log, input.message, undefined,
-    input.resolutionId ? { resolutionId: input.resolutionId, importance: "essential", finalResult: true } : undefined);
+  if (!publicFact?.committedIdentity) return addLogWithId(log, input.message, undefined,
+    input.resolutionId ? { resolutionId: input.resolutionId, importance: "essential", finalResult: true } : undefined, input.eventId).log;
   const publicZoneTransition: PublicPhysicalZoneTransition = {
     semantics: "PROVEN", visibility: "PUBLIC", eventId, sourceEventId, rootEventId: input.rootEventId,
     physicalCardId: input.card.id, from: input.from, to: input.to,
@@ -3298,6 +3535,7 @@ function addDelayedJudgementZoneTransition(log: string[], room: RoomRow, judgeme
   from: PublicZoneEndpoint;
   to: PublicZoneEndpoint;
   message: string;
+  eventId?: string;
 }): string[] {
   if (judgement.resume.kind !== "delayed" || !judgement.causal) return addLog(log, input.message);
   const delayed = judgement.resume.delayedCard;
@@ -3320,6 +3558,7 @@ function addDelayedJudgementZoneTransition(log: string[], room: RoomRow, judgeme
     from: input.from,
     to: input.to,
     resolutionId: judgement.resolutionId,
+    eventId: input.eventId,
   });
 }
 
@@ -3527,7 +3766,7 @@ async function continueDamageSufferedEvent(room: RoomRow, continuation: DamageSu
 }
 
 /** Applies a final Judgement card and resumes its exact domain continuation. */
-async function resolveJudgementContinuation(room: RoomRow, judgement: JudgementContinuation, finalCard: Card, players: PlayerRow[], deck: Card[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], finalEventId = judgement.revealedEventId, postJudgementResolved = false, finalCardObtained = false) {
+async function resolveJudgementContinuation(room: RoomRow, judgement: JudgementContinuation, finalCard: Card, players: PlayerRow[], deck: Card[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], finalEventId = judgement.revealedEventId, postJudgementResolved = false, finalCardObtained = false, expectedCheckpointJson?: string, botContext: BotExecutionContext | null = null, finalCardDestinationCommitted = false) {
   const target = players.find((player) => player.id === judgement.targetId);
   if (!target) return [];
   const rule = judgementResolutionFor(judgement.purpose);
@@ -3595,7 +3834,7 @@ async function resolveJudgementContinuation(room: RoomRow, judgement: JudgementC
   if (postJudgementResolved) {
     // The post-effective boundary already settled the original reveal's
     // destination. Only the still-held final card needs a destination here.
-    if (!keepFinal && !finalCardObtained) discard.push(finalCard);
+    if (!keepFinal && !finalCardObtained && !finalCardDestinationCommitted) discard.push(finalCard);
   } else {
     discardJudgementCards(discard, judgement.revealedCard, finalCard, keepFinal || finalCardObtained);
   }
@@ -3727,7 +3966,7 @@ async function resolveJudgementContinuation(room: RoomRow, judgement: JudgementC
       });
     };
     const appendFinalRevealDiscard = (nextLog: string[]) => {
-      if (finalCardObtained || keepFinal) return nextLog;
+      if (finalCardObtained || finalCardDestinationCommitted || keepFinal) return nextLog;
       const sourceEventId = finalEventId ?? judgement.revealedEventId;
       const origin = publicJudgementCardOrigin(nextLog, sourceEventId, finalCard.id, players, finalCard.id === judgement.revealedCard.id);
       return origin ? addDelayedJudgementZoneTransition(nextLog, room, judgement, finalCard, {
@@ -3825,9 +4064,12 @@ async function resolveJudgementContinuation(room: RoomRow, judgement: JudgementC
   if (!actor) return [];
   const nextRoom = { ...room, deck_json: JSON.stringify(deck) };
   const attack = attackResponse(response);
-  if (attack) return applyAttackResponseOutcome(nextRoom, response, attack.continuation, actor, source, judged);
+  const responseRoom = expectedCheckpointJson === undefined ? nextRoom : room;
+  if (attack) return applyAttackResponseOutcome(responseRoom, response, attack.continuation, actor, source, judged,
+    expectedCheckpointJson, players, botContext);
   const group = groupResponse(response);
-  if (group && source) return applyGroupResponseOutcome(nextRoom, response, group.continuation, actor, source, players, judged);
+  if (group && source) return applyGroupResponseOutcome(responseRoom, response, group.continuation, actor, source, players,
+    judged, expectedCheckpointJson, botContext);
   if (response.continuation.kind === "duel") {
     const opponent = players.find((player) => player.id === response.continuation.opponentId) ?? null;
     if (opponent) return applyDuelResponseOutcome(nextRoom, { response, continuation: response.continuation }, actor, opponent, judged);
@@ -4798,6 +5040,474 @@ async function advanceRecoveryCheckpoint(roomId: string, observedPendingJson: st
     .bind(roomId, observedPendingJson).first<RoomRow>();
   if (!room) return true;
   await advanceHpRecoveredEvents(roomId, checkpoint.records, checkpoint.resume, [], observedPendingJson);
+  return true;
+}
+
+function checkpointCardLocations(players: PlayerRow[], deck: Card[], discard: Card[], cardId: string) {
+  const locations: string[] = [];
+  if (deck.some((card) => card.id === cardId)) locations.push("DECK");
+  if (discard.some((card) => card.id === cardId)) locations.push("DISCARD");
+  for (const player of players) {
+    if (parse<Card[]>(player.hand_json, []).some((card) => card.id === cardId)) locations.push(`HAND:${player.id}`);
+    if (parse<Card[]>(player.judgement_json, []).some((card) => card.id === cardId)) locations.push(`JUDGEMENT:${player.id}`);
+    if (equipmentCards(player).some((card) => card.id === cardId)) locations.push(`EQUIPMENT:${player.id}`);
+  }
+  return locations;
+}
+
+/**
+ * Recovers only the released Guo Jia post-effective continuation. Each stage
+ * is committed from the exact prior checkpoint and every dependent player
+ * write is fenced by the exact newly persisted checkpoint.
+ */
+async function advanceJudgementEffectiveCheckpoint(roomId: string, observedPendingJson: string,
+  botContext: BotExecutionContext | null = null): Promise<boolean> {
+  const checkpoint = parseJudgementEffectiveCheckpoint(observedPendingJson);
+  if (!checkpoint) return record(parse<unknown>(observedPendingJson, null))?.kind === "judgement_effective_checkpoint";
+  const room = await db().prepare(`SELECT * FROM rooms WHERE id = ? AND status = 'playing' AND phase = 'resolving'
+    AND pending_json = ?`).bind(roomId, observedPendingJson).first<RoomRow>();
+  if (!room) return true;
+  if (checkpoint.roomId !== room.id || room.turn_epoch !== checkpoint.turnEpoch || room.turn_seat !== checkpoint.turnSeat) return true;
+  const players = (await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(roomId).all<PlayerRow>()).results ?? [];
+  const actor = players.find((player) => player.id === checkpoint.actorId && player.alive === 1);
+  const target = players.find((player) => player.id === checkpoint.targetId && player.alive === 1);
+  if (!actor || !target || actor.id !== target.id || players.filter((player) => player.id === actor.id).length !== 1) return true;
+  const deck = parse<Card[]>(room.deck_json, []);
+  const discard = parse<Card[]>(room.discard_json, []);
+  const log = parse<string[]>(room.log_json, []);
+  const finalCard = checkpoint.continuation.finalCard;
+  const locations = checkpointCardLocations(players, deck, discard, finalCard.id);
+  const judgementResume = checkpoint.continuation.judgement.resume;
+  const heldDelayedLocations = judgementResume.kind === "delayed"
+    ? checkpointCardLocations(players, deck, discard, judgementResume.delayedCard.id) : [];
+
+  if (checkpoint.stage === "choice_recorded") {
+    // At this boundary the final card is held by the private continuation and
+    // must not already have a physical owner.
+    if (locations.length !== 0 || heldDelayedLocations.length !== 0) return true;
+    const committedAt = Date.now();
+    const eventIds: string[] = [];
+    let nextLog = [...log];
+    const nextDiscard = [...discard];
+    let nextHand = parse<Card[]>(actor.hand_json, []);
+    let playerWriteEventId: string | undefined;
+    if (checkpoint.choice === "obtain") {
+      const pending: TriggerPending = {
+        kind: "trigger", event: "judgement_effective", actorId: actor.id,
+        reason: "Recovering a committed post-Judgment choice", deadline: 0,
+        ...(checkpoint.continuation.judgement.causal ? { causal: checkpoint.continuation.judgement.causal } : {}),
+        continuation: checkpoint.continuation,
+      };
+      const context = triggerContextFor(pending, players, room);
+      const option = triggerOptionsFor(pending, players, room).find((candidate) => candidate.effectId === checkpoint.effectId);
+      const execution = context && option ? resolveTriggeredEffect(checkpoint.effectId, context, {}) : null;
+      if (!option || execution?.outcome.kind !== "obtain_judgement_card"
+        || execution.outcome.playerId !== actor.id || execution.outcome.cardId !== finalCard.id) return true;
+      const fact = publicTriggerFactFor(pending, players, checkpoint.effectId, execution.outcome,
+        parseCausalEnvelope(room.causal_envelope_json), room);
+      const committedFact = withCommittedPublicTriggerOutcome(fact, {
+        outcomeLabel: "obtained the final Judgment card",
+        source: { kind: "skill", label: fact?.label ?? option.label },
+        changes: [{ kind: "CARD_GAINED", playerId: actor.id, amount: 1, fromZone: "JUDGEMENT", toZone: "HAND" }],
+      });
+      const noticeId = crypto.randomUUID(); eventIds.push(noticeId);
+      nextLog = addTriggeredEffectNotice(nextLog, actor.name, option.label, committedFact, noticeId).log;
+      const resultId = crypto.randomUUID(); eventIds.push(resultId);
+      nextLog = addLogWithId(nextLog, `${actor.name} activates Jealousy of God and obtains ${finalCard.rank}${finalCard.suit}.`, undefined,
+        { resolutionId: checkpoint.continuation.judgement.resolutionId, importance: "essential", finalResult: true }, resultId).log;
+      const arrivalId = crypto.randomUUID(); eventIds.push(arrivalId);
+      nextLog = addPrivateHandArrivalEvent(nextLog, actor, finalCard, {
+        sourceZone: "judgement", sourcePlayerId: actor.id,
+        rootEventId: checkpoint.finalEventId,
+        rootResolutionId: checkpoint.continuation.judgement.resolutionId,
+        ...(checkpoint.continuation.judgement.causal?.interactionId ? { interactionId: checkpoint.continuation.judgement.causal.interactionId } : {}),
+        ...(checkpoint.continuation.judgement.causal?.frameId ? { frameId: checkpoint.continuation.judgement.causal.frameId } : {}),
+      }, { eventId: arrivalId, committedAt });
+      playerWriteEventId = arrivalId;
+      nextHand = [...nextHand, finalCard];
+    } else {
+      const resultId = crypto.randomUUID(); eventIds.push(resultId);
+      nextLog = addLogWithId(nextLog, `${actor.name} declines Jealousy of God; the final Judgment card follows its normal destination.`, undefined,
+        { resolutionId: checkpoint.continuation.judgement.resolutionId, importance: "essential", finalResult: true }, resultId).log;
+      nextDiscard.push(finalCard);
+      if (checkpoint.continuation.judgement.resume.kind === "delayed") {
+        const transitionId = crypto.randomUUID(); eventIds.push(transitionId);
+        nextLog = addDelayedJudgementZoneTransition(nextLog, room, checkpoint.continuation.judgement, finalCard, {
+          actorId: actor.id, sourceEventId: checkpoint.finalEventId,
+          from: { zone: "JUDGEMENT", ownerId: actor.id }, to: { zone: "DISCARD", ownerId: null },
+          message: "The declined final public Judgement card moves to the Discard.",
+          eventId: transitionId,
+        });
+      }
+    }
+    const nextCheckpoint: JudgementEffectiveCheckpoint = {
+      ...checkpoint,
+      stage: "destination_committed",
+      destination: { zone: checkpoint.choice === "obtain" ? "HAND" : "DISCARD", cardId: finalCard.id, committedAt, eventIds },
+    };
+    const nextJson = JSON.stringify(nextCheckpoint);
+    const statements = [judgementCheckpointRoomWrite(room, players, observedPendingJson, {
+      phase: "resolving", pendingJson: nextJson, deck, discard: nextDiscard, log: nextLog,
+      causalEnvelope: parseCausalEnvelope(room.causal_envelope_json),
+    })];
+    if (checkpoint.choice === "obtain") {
+      if (!playerWriteEventId) throw new Error("D101-B obtained destination is missing its private arrival witness.");
+      statements.push(judgementCheckpointPlayerWrite(room.id, actor,
+        { column: "hand_json", value: JSON.stringify(nextHand) }, "resolving", nextJson, playerWriteEventId));
+      statements.push(judgementCheckpointAssertOneDependentRow(room.id, playerWriteEventId));
+    }
+    const committed = await db().batch(statements);
+    const roomCommitted = (committed[0]?.meta.changes ?? 0) > 0;
+    const dependentCommitted = checkpoint.choice !== "obtain" || (committed[1]?.meta.changes ?? 0) === 1;
+    // The in-batch event-witness assertion is the atomic safety gate. This
+    // post-batch count only decides whether this invocation may continue; a
+    // stale loser returns to its caller for a fresh canonical projection.
+    if (roomCommitted && dependentCommitted) {
+      recordCanonicalBotCommit(botContext, room.id, "checkpoint", { kind: "checkpoint", id: nextCheckpoint.id });
+      return advanceJudgementEffectiveCheckpoint(roomId, nextJson, botContext);
+    }
+    return true;
+  }
+
+  const expectedLocation = checkpoint.destination?.zone === "HAND" ? `HAND:${actor.id}` : "DISCARD";
+  if (locations.length !== 1 || locations[0] !== expectedLocation) {
+    // A destination proof is accepted only when the physical card is exactly
+    // where that proof says it was committed.
+    return true;
+  }
+  if (checkpoint.stage === "destination_committed" && heldDelayedLocations.length !== 0) return true;
+  if (checkpoint.stage === "resume_draw") {
+    const delayedDestination = checkpoint.delayedOutcome!.destination;
+    const delayedLocation = delayedDestination.zone === "DISCARD" ? "DISCARD" : `JUDGEMENT:${delayedDestination.ownerId}`;
+    if (heldDelayedLocations.length !== 1 || heldDelayedLocations[0] !== delayedLocation) return true;
+  }
+  return resumeJudgementEffectiveCheckpoint(room, players, checkpoint, observedPendingJson, botContext);
+}
+
+async function resumeJudgementEffectiveCheckpoint(room: RoomRow, players: PlayerRow[], checkpoint: JudgementEffectiveCheckpoint,
+  observedPendingJson: string, botContext: BotExecutionContext | null): Promise<boolean> {
+  const actor = players.find((player) => player.id === checkpoint.actorId);
+  if (!actor) return true;
+  if (checkpoint.stage === "resume_draw") return commitJudgementResumeDraw(room, players, actor, checkpoint, observedPendingJson, botContext);
+  if (checkpoint.stage !== "destination_committed") return true;
+  const judgement = checkpoint.continuation.judgement;
+  if (judgement.resume.kind === "delayed") {
+    if (judgement.purpose === "lightning" && checkpoint.continuation.result === "satisfied") {
+      return resumeJudgementLightningHit(room, players, actor, checkpoint, observedPendingJson, botContext);
+    }
+    return resumeJudgementDelayedCard(room, players, actor, checkpoint, observedPendingJson, botContext);
+  }
+  if (judgement.resume.kind === "response" && judgement.purpose === "eight_trigrams"
+    && judgement.resume.providerId === "eight_trigrams_dodge") {
+    return resumeEightTrigramsCheckpoint(room, players, actor, checkpoint, observedPendingJson, botContext);
+  }
+  return true;
+}
+
+async function commitJudgementResumeDraw(room: RoomRow, players: PlayerRow[], actor: PlayerRow,
+  checkpoint: JudgementEffectiveCheckpoint, observedPendingJson: string, botContext: BotExecutionContext | null) {
+  const continuation = checkpoint.continuation.judgement;
+  if (continuation.resume.kind !== "delayed" || continuation.resume.remainingDelayedCards.length !== 0
+    || !checkpoint.delayedOutcome) return true;
+  const { skipPlay, skipDraw } = drawPhaseFlags(checkpoint.delayedOutcome.resumePhase);
+  const options = skipDraw ? [] : getTriggeredEffects(drawPhaseTriggerContext(actor, players));
+  const deck = parse<Card[]>(room.deck_json, []);
+  const discard = parse<Card[]>(room.discard_json, []);
+  const existingLog = parse<string[]>(room.log_json, []);
+  let phase: string;
+  let pendingJson: string | null = null;
+  let log = existingLog;
+  let nextDeck = deck;
+  let nextDiscard = discard;
+  let nextHand = parse<Card[]>(actor.hand_json, []);
+  let updateHand = false;
+  let updateHandEventId: string | undefined;
+  if (options.length) {
+    const optionText = options.map((option) => option.label).join(" or ");
+    const presentation = addLogWithId(log, `${actor.name} may use ${optionText} during this Draw Phase, or skip.`);
+    const continuation: DrawPhaseTriggerContinuation = {
+      kind: "draw_phase_event", playerId: actor.id, resumePhase: checkpoint.delayedOutcome.resumePhase,
+    };
+    const pending: TriggerPending = withPresentationBarrier({
+      kind: "trigger", event: "draw_phase", actorId: actor.id,
+      reason: `${actor.name} may use ${optionText} during this Draw Phase, or skip`,
+      deadline: nextResponseDeadline(actor), continuation,
+    }, presentation.log, presentation.eventId);
+    phase = "response";
+    pendingJson = serializePending(pending);
+    log = presentation.log;
+  } else {
+    phase = skipPlay ? "discard" : "play";
+    if (skipDraw) {
+      log = addLog(log, `${actor.name} skips the Draw Phase because of Rations Depleted.`);
+    } else {
+      const draw = drawCards(deck, discard, 2, log);
+      nextDeck = draw.deck; nextDiscard = draw.discard; log = draw.log;
+      nextHand = [...nextHand, ...draw.drawn]; updateHand = draw.drawn.length > 0;
+      if (draw.drawn.length) {
+        const drawRoot = createCausalRoot({ stage: "SETTLEMENT",
+          origin: { originSourceId: actor.id, originEffect: "normal_draw_phase", originalTargetIds: [actor.id] },
+          current: { currentSourceId: actor.id, currentEffect: "normal_draw_phase", currentTargetIds: [actor.id], resolvingPlayerId: actor.id } });
+        const drawEventId = crypto.randomUUID();
+        const fact = publicFactFor(drawRoot.context, "EFFECT_APPLIED", {
+          rootEventId: drawEventId, actorId: actor.id, affectedPlayerIds: [actor.id], label: "Draw Phase",
+          effect: { kind: "draw_phase" }, committedOutcome: {
+            source: { kind: "phase", label: "Draw Phase" },
+            changes: [{ kind: "CARD_DRAWN", playerId: actor.id, amount: draw.drawn.length, fromZone: "DECK", toZone: "HAND" }],
+          },
+        }, drawRoot.envelope);
+        const normalDrawEventId = drawEventId;
+        log = addLogWithId(log, `${actor.name} draws ${draw.drawn.length} cards.`, actor.id,
+          { actorId: actor.id, importance: "essential", ...(fact?.committedOutcome ? { publicFact: fact } : {}) }, drawEventId).log;
+        for (const card of draw.drawn) log = addPrivateDrawEvent(log, actor, card, false, normalDrawEventId);
+        updateHandEventId = normalDrawEventId;
+      } else {
+        log = addHistory(log, `${actor.name} draws 0 cards.`, actor.id);
+      }
+    }
+  }
+  const roomWrite = judgementCheckpointRoomWrite(room, players, observedPendingJson, {
+    phase, pendingJson, deck: nextDeck, discard: nextDiscard, log,
+    // A delayed Judgement has fully completed before this normal Draw Phase
+    // resumes. Do not leave its interaction envelope attached to the next
+    // turn-phase state.
+    causalEnvelope: null,
+  });
+  const writes = [roomWrite];
+  if (updateHand) {
+    if (!updateHandEventId) throw new Error("D101-B resume draw is missing its canonical draw-event witness.");
+    writes.push(judgementCheckpointPlayerWrite(room.id, actor,
+      { column: "hand_json", value: JSON.stringify(nextHand) }, phase, pendingJson, updateHandEventId));
+    writes.push(judgementCheckpointAssertOneDependentRow(room.id, updateHandEventId));
+  }
+  const committed = await db().batch(writes);
+  const roomCommitted = (committed[0]?.meta.changes ?? 0) > 0;
+  const dependentCommitted = !updateHand || (committed[1]?.meta.changes ?? 0) === 1;
+  if (roomCommitted && dependentCommitted) {
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(log) ?? room.id });
+  }
+  return true;
+}
+
+async function resumeJudgementDelayedCard(room: RoomRow, players: PlayerRow[], actor: PlayerRow,
+  checkpoint: JudgementEffectiveCheckpoint, observedPendingJson: string, botContext: BotExecutionContext | null) {
+  const judgement = checkpoint.continuation.judgement;
+  if (judgement.resume.kind !== "delayed") return true;
+  const delayed = judgement.resume.delayedCard;
+  const deck = parse<Card[]>(room.deck_json, []);
+  const discard = parse<Card[]>(room.discard_json, []);
+  const nextDiscard = [...discard];
+  let log = parse<string[]>(room.log_json, []);
+  const currentJudgement = parse<Card[]>(actor.judgement_json, []);
+  if (currentJudgement.some((card) => card.id === delayed.id)) return true;
+  let recipient: PlayerRow | null = null;
+  let delayedDestination: JudgementEffectiveCheckpoint["delayedOutcome"]["destination"];
+  let skipPlay = drawPhaseFlags(judgement.resume.resumePhase).skipPlay;
+  let skipDraw = drawPhaseFlags(judgement.resume.resumePhase).skipDraw;
+  let resultMessage: string;
+  const rule = judgementResolutionFor(judgement.purpose);
+  if (judgement.purpose === "overindulgence") {
+    skipPlay ||= checkpoint.continuation.result !== "satisfied";
+    nextDiscard.push(delayed);
+    delayedDestination = { zone: "DISCARD", ownerId: null };
+    resultMessage = `${actor.name} judges ${checkpoint.continuation.finalCard.rank}${checkpoint.continuation.finalCard.suit} for ${rule.label}. ${checkpoint.continuation.result === "satisfied" ? rule.successText : rule.failureText}`;
+  } else if (judgement.purpose === "rations_depleted") {
+    skipDraw ||= checkpoint.continuation.result !== "satisfied";
+    nextDiscard.push(delayed);
+    delayedDestination = { zone: "DISCARD", ownerId: null };
+    resultMessage = `${actor.name} judges ${checkpoint.continuation.finalCard.rank}${checkpoint.continuation.finalCard.suit} for ${rule.label}. ${checkpoint.continuation.result === "satisfied" ? rule.successText : rule.failureText}`;
+  } else if (judgement.purpose === "lightning" && checkpoint.continuation.result === "unsatisfied") {
+    recipient = playersInTurnOrder(players, actor.seat).slice(1).find((candidate) =>
+      !parse<Card[]>(candidate.judgement_json, []).some((card) => card.kind === "Lightning")) ?? null;
+    if (recipient) {
+      delayedDestination = { zone: "JUDGEMENT", ownerId: recipient.id };
+      resultMessage = `${actor.name} judges ${checkpoint.continuation.finalCard.rank}${checkpoint.continuation.finalCard.suit} for Lightning. Lightning misses and transfers to ${recipient.name}'s Judgement Zone.`;
+    } else {
+      nextDiscard.push(delayed);
+      delayedDestination = { zone: "DISCARD", ownerId: null };
+      resultMessage = `${actor.name} judges ${checkpoint.continuation.finalCard.rank}${checkpoint.continuation.finalCard.suit} for Lightning. No eligible Judgement Zone remains, so Lightning is discarded.`;
+    }
+  } else {
+    return true;
+  }
+  const finalResultId = crypto.randomUUID();
+  const publicOutcomeRootEventId = judgement.causal
+    && (judgement.purpose === "overindulgence" || judgement.purpose === "rations_depleted")
+    ? latestPublicCardSourceEventId(log, delayed.id) : undefined;
+  const judgementEnvelope = judgement.causal
+    ? causalEnvelopeAtStage(room, judgement.causal, "JUDGEMENT", {
+      currentSourceId: actor.id, currentEffect: judgement.purpose,
+      currentTargetIds: [actor.id], resolvingPlayerId: actor.id,
+    })
+    : null;
+  const publicOutcome = judgement.causal && publicOutcomeRootEventId
+    && (judgement.purpose === "overindulgence" || judgement.purpose === "rations_depleted")
+    ? publicFactFor(judgement.causal, "EFFECT_APPLIED", {
+      rootEventId: publicOutcomeRootEventId,
+      actorId: actor.id,
+      affectedPlayerIds: [actor.id],
+      label: rule.label,
+      outcomeLabel: `${actor.name} revealed ${checkpoint.continuation.finalCard.rank}${checkpoint.continuation.finalCard.suit} ${cardDefinition(checkpoint.continuation.finalCard.kind).name}. ${checkpoint.continuation.result === "satisfied" ? rule.successText : rule.failureText} ${rule.label} ends.`,
+      effect: { kind: "judgement", label: rule.label },
+    }, judgementEnvelope)
+    : undefined;
+  log = addLogWithId(log, resultMessage, undefined,
+    { resolutionId: judgement.resolutionId, importance: "essential", finalResult: true,
+      ...(publicOutcome ? { publicFact: publicOutcome } : {}) }, finalResultId).log;
+  const delayedEventId = crypto.randomUUID();
+  log = addDelayedJudgementZoneTransition(log, room, judgement, delayed, {
+    actorId: actor.id, sourceEventId: latestPublicCardSourceEventId(log, delayed.id),
+    from: { zone: "JUDGEMENT", ownerId: actor.id }, to: delayedDestination,
+    message: delayedDestination.zone === "JUDGEMENT"
+      ? "The missed Lightning moves to another Judgement Zone."
+      : "The resolved delayed card moves from Judgement to the Discard.",
+    eventId: delayedEventId,
+  });
+  const nextPhase = drawPhaseFor(skipPlay, skipDraw);
+  const hasMoreDelayed = judgement.resume.remainingDelayedCards.length > 0;
+  const nextCheckpoint: JudgementEffectiveCheckpoint = hasMoreDelayed ? checkpoint : {
+    ...checkpoint, stage: "resume_draw", delayedOutcome: {
+      delayedCardId: delayed.id, destination: delayedDestination, resumePhase: nextPhase,
+      eventId: delayedEventId, committedAt: Date.now(),
+    },
+  };
+  const nextPendingJson = hasMoreDelayed ? null : JSON.stringify(nextCheckpoint);
+  const nextRoomPhase = hasMoreDelayed ? nextPhase : "resolving";
+  const committed = await db().batch([
+    judgementCheckpointRoomWrite(room, players, observedPendingJson, {
+      phase: nextRoomPhase, pendingJson: nextPendingJson, deck, discard: nextDiscard, log,
+      causalEnvelope: hasMoreDelayed ? null : parseCausalEnvelope(room.causal_envelope_json),
+    }),
+    ...(recipient ? [judgementCheckpointPlayerWrite(room.id, recipient,
+      { column: "judgement_json", value: JSON.stringify([...parse<Card[]>(recipient.judgement_json, []), delayed]) },
+      nextRoomPhase, nextPendingJson, delayedEventId), judgementCheckpointAssertOneDependentRow(room.id, delayedEventId)] : []),
+  ]);
+  const roomCommitted = (committed[0]?.meta.changes ?? 0) > 0;
+  const dependentCommitted = !recipient || (committed[1]?.meta.changes ?? 0) === 1;
+  if (roomCommitted && dependentCommitted) {
+    recordCanonicalBotCommit(botContext, room.id, hasMoreDelayed ? "transition" : "checkpoint",
+      { kind: hasMoreDelayed ? "event" : "checkpoint", id: hasMoreDelayed ? delayedEventId : nextCheckpoint.id });
+    if (!hasMoreDelayed) return advanceJudgementEffectiveCheckpoint(room.id, nextPendingJson!, botContext);
+  }
+  return true;
+}
+
+async function resumeEightTrigramsCheckpoint(room: RoomRow, players: PlayerRow[], actor: PlayerRow,
+  checkpoint: JudgementEffectiveCheckpoint, observedPendingJson: string, botContext: BotExecutionContext | null) {
+  const judgement = checkpoint.continuation.judgement;
+  if (judgement.resume.kind !== "response" || judgement.purpose !== "eight_trigrams"
+    || judgement.resume.providerId !== "eight_trigrams_dodge" || actor.id !== judgement.resume.actorId) return true;
+  const deck = parse<Card[]>(room.deck_json, []);
+  const discard = parse<Card[]>(room.discard_json, []);
+  await resolveJudgementContinuation(room, judgement, checkpoint.continuation.finalCard, players, deck, discard,
+    parse<string[]>(room.log_json, []), [], checkpoint.finalEventId, true, checkpoint.choice === "obtain",
+    observedPendingJson, botContext, true);
+  return true;
+}
+
+async function resumeJudgementLightningHit(room: RoomRow, players: PlayerRow[], actor: PlayerRow,
+  checkpoint: JudgementEffectiveCheckpoint, observedPendingJson: string, botContext: BotExecutionContext | null) {
+  const judgement = checkpoint.continuation.judgement;
+  if (judgement.resume.kind !== "delayed" || judgement.purpose !== "lightning"
+    || checkpoint.continuation.result !== "satisfied") return true;
+  const delayed = judgement.resume.delayedCard;
+  const deck = parse<Card[]>(room.deck_json, []);
+  const discard = [...parse<Card[]>(room.discard_json, []), delayed];
+  const originalLog = parse<string[]>(room.log_json, []);
+  const { skipPlay, skipDraw } = drawPhaseFlags(judgement.resume.resumePhase);
+  const resumePhase = drawPhaseFor(skipPlay, skipDraw);
+  const skillState = parse<KingSkillState>(room.skill_state_json, {});
+  const amount = resolveDamageModifiers({ sourceId: undefined, sourceHero: undefined, cause: "other", baseAmount: 3, turnState: skillState });
+  const hp = applyDamage(actor.hp ?? 1, amount);
+  const actualHpLost = Math.max(0, (actor.hp ?? 1) - hp);
+  const damageEventId = crypto.randomUUID();
+  const damageFact = judgement.causal ? publicFactFor(judgement.causal, actualHpLost > 0 ? "DAMAGE_APPLIED" : "DAMAGE_PREVENTED", {
+    rootEventId: checkpoint.finalEventId, affectedPlayerIds: [actor.id], label: "Lightning", amount: actualHpLost,
+    outcomeLabel: actualHpLost > 0 ? `lost ${actualHpLost} HP to Lightning` : "Lightning damage was prevented",
+    effect: { kind: actualHpLost > 0 ? "damage_applied" : "damage_prevented" },
+    ...(actualHpLost > 0 ? { committedOutcome: {
+      source: { kind: "damage", label: "Lightning" },
+      changes: [{ kind: "DAMAGE_APPLIED", playerId: actor.id, amount: actualHpLost }],
+    } } : {}),
+  }, parseCausalEnvelope(room.causal_envelope_json)) : undefined;
+  const damageLog = addLogWithId(originalLog,
+    `${actor.name} takes ${actualHpLost} thunder damage from Lightning${isDying(hp) ? " and enters Dying. Peach rescue begins in turn order." : "."}`,
+    undefined, {
+      ...(judgement.resolutionId ? { resolutionId: judgement.resolutionId } : {}), actorId: actor.id,
+      importance: "essential", finalResult: true, ...(damageFact ? { publicFact: damageFact } : {}),
+    }, damageEventId);
+  const delayedEventId = crypto.randomUUID();
+  const transitionLog = addDelayedJudgementZoneTransition(damageLog.log, room, judgement, delayed, {
+    actorId: actor.id, sourceEventId: latestPublicCardSourceEventId(damageLog.log, delayed.id),
+    from: { zone: "JUDGEMENT", ownerId: actor.id }, to: { zone: "DISCARD", ownerId: null },
+    message: "The resolved Lightning moves from Judgement to the Discard.", eventId: delayedEventId,
+  });
+  const updatedTarget = { ...actor, hp } satisfies PlayerRow;
+  const damageContinuation: DamageSufferedTriggerContinuation = {
+    kind: "damage_suffered_event", targetId: actor.id, amount, damagePointIndex: 0, damagePointCount: amount,
+    resumePhase, sequenceStartCardId: checkpoint.continuation.finalCard.id, stage: "reaction",
+    resolvedEffectIds: [], resolvedDamagePointEffectIds: [], ...(judgement.causal ? { causal: judgement.causal } : {}),
+    ...(checkpoint.finalEventId ? { rootEventId: checkpoint.finalEventId } : {}),
+  };
+  const options = amount > 0 && actor.alive
+    ? damageSufferedTriggerOptions(null, updatedTarget, amount, undefined, [], [], [], "other", undefined, skillState, false, [])
+    : [];
+  let nextPhase: string;
+  let nextPendingJson: string | null;
+  let nextCheckpoint: JudgementEffectiveCheckpoint | null = null;
+  let causalEnvelope = parseCausalEnvelope(room.causal_envelope_json);
+  if (isDying(hp)) {
+    const dying: DyingPending = {
+      kind: "dying", sourceId: null, targetId: actor.id, actorId: "",
+      remainingIds: playersInTurnOrder(players, room.turn_seat ?? actor.seat).map((player) => player.id), deadline: 0,
+      resumePlayerId: actor.id, resumePhase,
+      ...(options.length ? { resumeTrigger: damageContinuation } : {}),
+      ...(judgement.causal ? { causal: judgement.causal } : {}),
+      rootEventId: checkpoint.finalEventId, reason: `Decide whether to give Peach to ${actor.name}`,
+    };
+    const window = createSharedResponseWindow(players, actor.id, actor.id, { mode: "DYING_PEACH", dying }, Date.now(), room.turn_seat ?? actor.seat);
+    if (!window) return true;
+    nextPhase = "dying";
+    nextPendingJson = serializePending(window);
+    causalEnvelope = causalEnvelopeAtStage(room, judgement.causal, "DYING", {
+      currentSourceId: null, currentEffect: "Lightning", currentTargetIds: [actor.id], resolvingPlayerId: null,
+    });
+  } else if (options.length) {
+    const actorId = damageSufferedActorId(null, updatedTarget, amount, [], [], [], "other", undefined, skillState, false, []) ?? actor.id;
+    const triggerResult = damageSufferedTriggerPending(null, updatedTarget, amount, resumePhase,
+      checkpoint.continuation.finalCard.id, damageEventId, undefined, actor.id, undefined, undefined, [], undefined,
+      "other", undefined, actorId, judgement.causal, checkpoint.finalEventId);
+    const pendingLog = addLogWithId(transitionLog, `${players.find((player) => player.id === actorId)?.name ?? actor.name} may use a post-damage reaction, or skip.`).log;
+    nextPhase = "response";
+    nextPendingJson = serializePending(withPresentationBarrier(triggerResult.value, pendingLog,
+      latestDecisionPresentationEventId(pendingLog, judgement.resolutionId) ?? damageEventId));
+    causalEnvelope = triggerResult.createdEnvelope ?? causalEnvelopeAtStage(room, triggerResult.value.causal, "DAMAGE", {
+      currentSourceId: null, currentEffect: "Lightning", currentTargetIds: [actor.id], resolvingPlayerId: actorId,
+    });
+  } else {
+    nextCheckpoint = {
+      ...checkpoint, stage: "resume_draw", delayedOutcome: {
+        delayedCardId: delayed.id, destination: { zone: "DISCARD", ownerId: null }, resumePhase,
+        eventId: delayedEventId, committedAt: Date.now(),
+      },
+    };
+    nextPhase = "resolving";
+    nextPendingJson = JSON.stringify(nextCheckpoint);
+  }
+  const writes = await db().batch([
+    judgementCheckpointRoomWrite(room, players, observedPendingJson, {
+      phase: nextPhase, pendingJson: nextPendingJson, deck, discard, log: transitionLog, causalEnvelope,
+    }),
+    judgementCheckpointPlayerWrite(room.id, actor, { column: "hp", value: hp }, nextPhase, nextPendingJson, damageEventId),
+    judgementCheckpointAssertOneDependentRow(room.id, damageEventId),
+  ]);
+  const roomCommitted = (writes[0]?.meta.changes ?? 0) > 0;
+  const dependentCommitted = (writes[1]?.meta.changes ?? 0) === 1;
+  if (roomCommitted && dependentCommitted) {
+    recordCanonicalBotCommit(botContext, room.id, nextCheckpoint ? "checkpoint" : "transition",
+      { kind: nextCheckpoint ? "checkpoint" : "event", id: nextCheckpoint?.id ?? damageEventId });
+    if (nextCheckpoint) return advanceJudgementEffectiveCheckpoint(room.id, nextPendingJson!, botContext);
+  }
   return true;
 }
 
@@ -7318,7 +8028,7 @@ async function resolveTurnStartLuoshen(room: RoomRow, player: PlayerRow, inherit
  */
 type ResponseJudgementOutcome = { deck: Card[]; discard: Card[]; judged?: Card; providerId?: string; log: string[]; result: ReturnType<typeof resolveResponseJudgement> };
 
-async function applyAttackResponseOutcome(room: RoomRow, response: ResponsePending, continuation: AttackContinuation, actor: PlayerRow, source: PlayerRow | null, judged: ResponseJudgementOutcome) {
+async function applyAttackResponseOutcome(room: RoomRow, response: ResponsePending, continuation: AttackContinuation, actor: PlayerRow, source: PlayerRow | null, judged: ResponseJudgementOutcome, expectedCheckpointJson?: string, checkpointPlayers?: PlayerRow[], botContext: BotExecutionContext | null = null) {
   const nextRoom = { ...room, deck_json: JSON.stringify(judged.deck) };
   const resolution = judged.result.rule;
   const judgedResult = judged.result;
@@ -7332,11 +8042,28 @@ async function applyAttackResponseOutcome(room: RoomRow, response: ResponsePendi
       if (!remainingActor) return;
       const reopened = reopenSemanticResponse(response, remainingActor, judged.log, `${remainingActor.name} must provide another Dodge.`);
       if (!reopened) return;
-      await db().prepare("UPDATE rooms SET phase = 'response', pending_json = ?, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ?")
-        .bind(serializePending(reopened.pending), JSON.stringify(judged.deck), JSON.stringify(judged.discard), JSON.stringify(reopened.log), room.id).run();
+      if (expectedCheckpointJson !== undefined) {
+        if (!checkpointPlayers) throw new Error("D101-B attack response is missing its exact player snapshot.");
+        const moved = await db().batch([judgementCheckpointRoomWrite(room, checkpointPlayers, expectedCheckpointJson, {
+          phase: "response", pendingJson: serializePending(reopened.pending), deck: judged.deck,
+          discard: judged.discard, log: reopened.log, causalEnvelope: parseCausalEnvelope(room.causal_envelope_json),
+        })]);
+        if ((moved[0]?.meta.changes ?? 0) > 0) {
+          recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(reopened.log) ?? room.id });
+        }
+      } else {
+        const moved = await db().prepare(`UPDATE rooms SET phase = 'response', pending_json = ?, deck_json = ?, discard_json = ?, log_json = ?
+          WHERE id = ? AND status = 'playing' AND phase = ? AND pending_json IS ? AND turn_epoch = ? AND turn_seat IS ?`)
+          .bind(serializePending(reopened.pending), JSON.stringify(judged.deck), JSON.stringify(judged.discard), JSON.stringify(reopened.log),
+            room.id, room.phase, room.pending_json, room.turn_epoch, room.turn_seat).run();
+        if ((moved.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(reopened.log) ?? room.id });
+      }
       return;
     }
-    await finishDodgedAttack(nextRoom, source, actor, judged.discard, judged.log, continuation.resumePhase ?? phaseAfterAttack(source), continuation.sequenceStartCardId ?? "", [db().prepare("UPDATE rooms SET deck_json = ? WHERE id = ?").bind(JSON.stringify(judged.deck), room.id)], continuation.origin, continuation.resumePlayerId, continuation.rootEventId, response.causal, continuation.damageCards);
+    await finishDodgedAttack(expectedCheckpointJson === undefined ? nextRoom : room, source, actor, judged.discard, judged.log,
+      continuation.resumePhase ?? phaseAfterAttack(source), continuation.sequenceStartCardId ?? "", [], continuation.origin,
+      continuation.resumePlayerId, continuation.rootEventId, response.causal, continuation.damageCards, expectedCheckpointJson,
+      checkpointPlayers, judged.deck, botContext);
     return;
   }
   judged.log = addLog(judged.log, `${actor.name} judges ${judged.judged ? `${judged.judged.rank}${judged.judged.suit}` : "nothing"} with ${resolution.label}. ${resolution.failureText}`);
@@ -7348,9 +8075,21 @@ async function applyAttackResponseOutcome(room: RoomRow, response: ResponsePendi
       currentTargetIds: [actor.id],
       resolvingPlayerId: actor.id,
     });
-    await causalRoomStateWrite(room.id, { phase: "response", pending: retry.pending, deck: judged.deck, discard: judged.discard, log: retry.log, causalEnvelope }).run();
+    if (expectedCheckpointJson !== undefined) {
+      if (!checkpointPlayers) throw new Error("D101-B attack response is missing its exact player snapshot.");
+      const committed = await db().batch([judgementCheckpointRoomWrite(room, checkpointPlayers, expectedCheckpointJson, {
+        phase: "response", pendingJson: serializePending(retry.pending), deck: judged.deck,
+        discard: judged.discard, log: retry.log, causalEnvelope,
+      })]);
+      if ((committed[0]?.meta.changes ?? 0) > 0) {
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(retry.log) ?? room.id });
+      }
+    } else {
+      await causalRoomStateWrite(room.id, { phase: "response", pending: retry.pending, deck: judged.deck, discard: judged.discard, log: retry.log, causalEnvelope }).run();
+    }
     return;
   }
+  if (expectedCheckpointJson !== undefined) throw new Error("D101-B Eight Trigrams failure did not reopen its canonical ordinary Dodge response.");
   const rows = await db().prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
   await resolveSourcedDamage({
     room: nextRoom,
@@ -7375,7 +8114,7 @@ async function applyAttackResponseOutcome(room: RoomRow, response: ResponsePendi
   });
 }
 
-async function applyGroupResponseOutcome(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, actor: PlayerRow, source: PlayerRow, players: PlayerRow[], judged: ResponseJudgementOutcome) {
+async function applyGroupResponseOutcome(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, actor: PlayerRow, source: PlayerRow, players: PlayerRow[], judged: ResponseJudgementOutcome, expectedCheckpointJson?: string, botContext: BotExecutionContext | null = null) {
   const resolution = judged.result.rule;
   const judgedResult = judged.result;
   const nextRoom = { ...room, deck_json: JSON.stringify(judged.deck) };
@@ -7389,14 +8128,24 @@ async function applyGroupResponseOutcome(room: RoomRow, response: ResponsePendin
         currentTargetIds: [actor.id],
         resolvingPlayerId: actor.id,
       });
-      await causalRoomStateWrite(room.id, { phase: "response", pending: retry.pending, deck: judged.deck, discard: judged.discard, log: retry.log, causalEnvelope }).run();
+      if (expectedCheckpointJson !== undefined) {
+        const committed = await db().batch([judgementCheckpointRoomWrite(room, players, expectedCheckpointJson, {
+          phase: "response", pendingJson: serializePending(retry.pending), deck: judged.deck,
+          discard: judged.discard, log: retry.log, causalEnvelope,
+        })]);
+        if ((committed[0]?.meta.changes ?? 0) > 0) {
+          recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(retry.log) ?? room.id });
+        }
+      } else {
+        await causalRoomStateWrite(room.id, { phase: "response", pending: retry.pending, deck: judged.deck, discard: judged.discard, log: retry.log, causalEnvelope }).run();
+      }
       return;
     }
+    if (expectedCheckpointJson !== undefined) throw new Error("D101-B Eight Trigrams failure did not reopen its canonical ordinary Dodge response.");
     await db().prepare("UPDATE rooms SET deck_json = ? WHERE id = ?").bind(JSON.stringify(judged.deck), room.id).run();
     await resolveGroupDamage(nextRoom, response, continuation, actor, source, players, judged.discard, nextLog);
     return;
   }
-  await db().prepare("UPDATE rooms SET deck_json = ? WHERE id = ?").bind(JSON.stringify(judged.deck), room.id).run();
   if (judgedResult.status === "satisfied") {
     const nextLog = addLog(judged.log, `${actor.name} judges ${judged.judged ? `${judged.judged.rank}${judged.judged.suit}` : "nothing"} with ${resolution.label}. ${resolution.successText}`);
     const remaining = responseAfterSemanticSuccess(response);
@@ -7405,11 +8154,23 @@ async function applyGroupResponseOutcome(room: RoomRow, response: ResponsePendin
       if (!remainingActor) return;
       const reopened = reopenSemanticResponse(response, remainingActor, nextLog, `${remainingActor.name} must provide another ${continuation.requiredKind}.`);
       if (!reopened) return;
-      await db().prepare("UPDATE rooms SET phase = 'response', pending_json = ?, discard_json = ?, log_json = ? WHERE id = ?")
-        .bind(serializePending(reopened.pending), JSON.stringify(judged.discard), JSON.stringify(reopened.log), room.id).run();
+      if (expectedCheckpointJson !== undefined) {
+        const committed = await db().batch([judgementCheckpointRoomWrite(room, players, expectedCheckpointJson, {
+          phase: "response", pendingJson: serializePending(reopened.pending), deck: judged.deck,
+          discard: judged.discard, log: reopened.log,
+          causalEnvelope: parseCausalEnvelope(room.causal_envelope_json),
+        })]);
+        if ((committed[0]?.meta.changes ?? 0) > 0) {
+          recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(reopened.log) ?? room.id });
+        }
+      } else {
+        await db().prepare("UPDATE rooms SET phase = 'response', pending_json = ?, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ?")
+          .bind(serializePending(reopened.pending), JSON.stringify(judged.deck), JSON.stringify(judged.discard), JSON.stringify(reopened.log), room.id).run();
+      }
       return;
     }
-    await finishGroupStep(nextRoom, response, continuation, players, judged.discard, nextLog, [], satisfiedGroupParticipantOutcome(continuation));
+    await finishGroupStep(expectedCheckpointJson === undefined ? nextRoom : room, response, continuation, players, judged.discard,
+      nextLog, [], satisfiedGroupParticipantOutcome(continuation), botContext, expectedCheckpointJson, judged.deck);
   }
 }
 
@@ -7845,12 +8606,37 @@ function dodgedAttackTransition(room: RoomRow, source: PlayerRow | null, target:
   }
   return { phase: resumePhase, pending: null, log, clearEnvelope: true };
 }
-async function finishDodgedAttack(room: RoomRow, source: PlayerRow | null, target: PlayerRow | null, discard: Card[], log: string[], resumePhase: string, sequenceStartCardId: string, writes: D1PreparedStatement[] = [], origin?: AttackOrigin, resumePlayerId?: string, rootEventId?: string, causal?: CausalContext, originalAttackCards?: Card[]) {
+async function finishDodgedAttack(room: RoomRow, source: PlayerRow | null, target: PlayerRow | null, discard: Card[], log: string[], resumePhase: string, sequenceStartCardId: string, writes: D1PreparedStatement[] = [], origin?: AttackOrigin, resumePlayerId?: string, rootEventId?: string, causal?: CausalContext, originalAttackCards?: Card[], expectedCheckpointJson?: string, checkpointPlayers?: PlayerRow[], checkpointDeck?: Card[], botContext: BotExecutionContext | null = null) {
   const transition = dodgedAttackTransition(room, source, target, log, resumePhase, sequenceStartCardId, origin, resumePlayerId, rootEventId, causal, originalAttackCards);
-  writes.push(db().prepare("UPDATE rooms SET phase = ?, pending_json = ?, discard_json = ?, log_json = ?, causal_envelope_json = ? WHERE id = ?")
-    .bind(transition.phase, transition.pending ? serializePending(transition.pending) : null, JSON.stringify(discard), JSON.stringify(transition.log), transition.clearEnvelope ? null : room.causal_envelope_json, room.id));
-  await db().batch(writes);
-  if (!transition.pending && (resumePlayerId ?? source?.id)) await continueAfterDying(room.id, resumePlayerId ?? source!.id);
+  if (expectedCheckpointJson !== undefined) {
+    if (!checkpointPlayers) throw new Error("D101-B attack continuation is missing its exact player snapshot.");
+    if (writes.length) throw new Error("D101-B attack continuation contains unguarded dependent writes.");
+    const committed = await db().batch([judgementCheckpointRoomWrite(room, checkpointPlayers, expectedCheckpointJson, {
+      phase: transition.phase,
+      pendingJson: transition.pending ? serializePending(transition.pending) : null,
+      deck: checkpointDeck ?? parse<Card[]>(room.deck_json, []), discard, log: transition.log,
+      causalEnvelope: transition.clearEnvelope ? null : parseCausalEnvelope(room.causal_envelope_json),
+    })]);
+    if ((committed[0]?.meta.changes ?? 0) > 0) {
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(transition.log) ?? room.id });
+      if (!transition.pending && (resumePlayerId ?? source?.id)) {
+        await continueAfterDying(room.id, resumePlayerId ?? source!.id, botContext);
+      }
+    }
+    return;
+  }
+  const where = expectedCheckpointJson === undefined ? "id = ?"
+    : "id = ? AND status = 'playing' AND phase = 'resolving' AND pending_json = ? AND turn_epoch = ? AND turn_seat IS ?";
+  const values: unknown[] = [transition.phase, transition.pending ? serializePending(transition.pending) : null,
+    JSON.stringify(checkpointDeck ?? parse<Card[]>(room.deck_json, [])), JSON.stringify(discard),
+    JSON.stringify(transition.log), transition.clearEnvelope ? null : room.causal_envelope_json, room.id];
+  if (expectedCheckpointJson !== undefined) values.push(expectedCheckpointJson, room.turn_epoch, room.turn_seat);
+  writes.push(db().prepare(`UPDATE rooms SET phase = ?, pending_json = ?, deck_json = ?, discard_json = ?, log_json = ?, causal_envelope_json = ? WHERE ${where}`).bind(...values));
+  const committed = await db().batch(writes);
+  const roomResult = committed.at(-1);
+  if ((roomResult?.meta.changes ?? 0) > 0 && !transition.pending && (resumePlayerId ?? source?.id)) {
+    await continueAfterDying(room.id, resumePlayerId ?? source!.id);
+  }
 }
 
 /** An ordinary Dodge has no durable intermediate claim. The exact response
@@ -8208,11 +8994,12 @@ function nextGroupResponse(response: ResponsePending, continuation: GroupContinu
   } satisfies ResponsePending;
 }
 
-async function beginGroupTarget(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, players: PlayerRow[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], createdEnvelope: CausalEnvelope | null = null) {
+async function beginGroupTarget(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, players: PlayerRow[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], createdEnvelope: CausalEnvelope | null = null, expectedCheckpointJson?: string, checkpointDeck?: Card[], botContext: BotExecutionContext | null = null, checkpointEventId?: string) {
   const actor = players.find((player) => player.id === response.actorId && player.alive);
   const source = players.find((player) => player.id === continuation.sourceId);
   if (!actor || !source) {
-    await finishGroupStep(room, response, continuation, players, discard, log, writes);
+    await finishGroupStep(room, response, continuation, players, discard, log, writes, undefined, botContext,
+      expectedCheckpointJson, checkpointDeck);
     return;
   }
   const activeContinuation = beginGroupParticipant(continuation, actor.id, players);
@@ -8224,20 +9011,50 @@ async function beginGroupTarget(room: RoomRow, response: ResponsePending, contin
     const attack = activeContinuation.heldCards?.length === 1 ? activeContinuation.heldCards[0] : activeContinuation.heldCards?.find(isAttackCard);
     const targeted = attackTargetedOptions(source, actor, [], players);
     if (targeted.length) {
-      const declaration = attackDeclaration(source, actor, "halberd", activeContinuation.heldCards ?? [], activeContinuation.resumePhase, attack, activeContinuation.causal).value;
+      const declaration = attackDeclaration(source, actor, "halberd", activeContinuation.heldCards ?? [],
+        activeContinuation.resumePhase, attack, activeContinuation.causal, activeContinuation.rootEventId).value;
       const presentation = addLogWithId(log, `${source.name}'s Attack-targeted abilities open for ${actor.name}.`);
-      await beginAttackTargeted(groupRoom, declaration, source, actor, discard, presentation.log, presentation.eventId, writes, [], activeResponse);
+      if (expectedCheckpointJson === undefined) {
+        await beginAttackTargeted(groupRoom, declaration, source, actor, discard, presentation.log, presentation.eventId,
+          writes, [], activeResponse);
+      } else {
+        if (writes.length) throw new Error("D101-B Halberd target decision contains unguarded dependent writes.");
+        const targetedActor = attackTargetedActor(source, actor, [], players);
+        if (!targetedActor) throw new Error("D101-B Halberd target decision has no canonical actor.");
+        const pending = attackTargetedPending(declaration, targetedActor, presentation.log, presentation.eventId, [], activeResponse);
+        const committed = await db().batch([judgementCheckpointRoomWrite(room, players, expectedCheckpointJson, {
+          phase: "response", pendingJson: serializePending(pending),
+          deck: checkpointDeck ?? parse<Card[]>(room.deck_json, []), discard, log: presentation.log,
+          causalEnvelope: groupEnvelope,
+        })]);
+        if ((committed[0]?.meta.changes ?? 0) > 0) {
+          recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: presentation.eventId });
+        }
+      }
       return;
     }
     const prevention = addPassiveAttackPreventionNotice(log, source, actor, attack, activeContinuation.causal, activeContinuation.rootEventId, groupEnvelope);
     if (prevention) {
       log = prevention.log;
-      await finishGroupStep(groupRoom, activeResponse, activeContinuation, players, discard, log, writes);
+      await finishGroupStep(expectedCheckpointJson === undefined ? groupRoom : room, activeResponse, activeContinuation, players,
+        discard, log, writes, undefined, botContext, expectedCheckpointJson, checkpointDeck);
       return;
     }
-    writes.push(causalRoomStateWrite(room.id, { phase: "response", pending: activeResponse, discard, log, causalEnvelope: groupEnvelope }));
-    if (writes.length) await db().batch(writes);
-    await advanceGroup(room.id);
+    if (expectedCheckpointJson !== undefined) {
+      if (writes.length) throw new Error("D101-B Halberd continuation contains unguarded dependent writes.");
+      const committed = await db().batch([judgementCheckpointRoomWrite(room, players, expectedCheckpointJson, {
+        phase: "response", pendingJson: serializePending(activeResponse), deck: checkpointDeck ?? parse<Card[]>(room.deck_json, []),
+        discard, log, causalEnvelope: groupEnvelope,
+      })]);
+      if ((committed[0]?.meta.changes ?? 0) > 0) {
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(log) ?? room.id });
+        await advanceGroup(room.id, botContext);
+      }
+    } else {
+      writes.push(causalRoomStateWrite(room.id, { phase: "response", pending: activeResponse, discard, log, causalEnvelope: groupEnvelope }));
+      if (writes.length) await db().batch(writes);
+      await advanceGroup(room.id, botContext);
+    }
     return;
   }
   // Each Group/AOE target gets an independent shared window using the
@@ -8273,8 +9090,29 @@ async function beginGroupTarget(room: RoomRow, response: ResponsePending, contin
   const groupEnvelope = sameFrameNegation ?? groupResolutionEnvelopeForParticipant(parentEnvelope, activeResponse, activeContinuation, actor.id);
   const negationEnvelope = negationWindowEnvelope(groupEnvelope, negationContinuation);
   const negationWindow = createNegationWindow(players, startSeat, negationContinuation, Date.now(), activeResponse.readyAfterEventId ?? undefined);
-  writes.push(db().prepare("DELETE FROM negation_window_submissions WHERE room_id = ?").bind(room.id));
-  writes.push(causalRoomStateWrite(room.id, { phase: "response", pending: negationWindow, discard, log, causalEnvelope: negationEnvelope }));
+  if (expectedCheckpointJson === undefined) {
+    writes.push(db().prepare("DELETE FROM negation_window_submissions WHERE room_id = ?").bind(room.id));
+    writes.push(causalRoomStateWrite(room.id, { phase: "response", pending: negationWindow, discard, log, causalEnvelope: negationEnvelope }));
+  } else {
+    if (writes.length) throw new Error("D101-B group continuation contains unguarded dependent writes.");
+    if (!checkpointEventId) throw new Error("D101-B group submission cleanup is missing its winning checkpoint event.");
+    const eventWitness = judgementCheckpointEventWitness(checkpointEventId);
+    const nextWindowJson = serializePending(negationWindow);
+    const deleteSubmissions = db().prepare(`DELETE FROM negation_window_submissions WHERE room_id = ?
+      AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND pending_json = ? AND instr(log_json, ?) > 0)`)
+      .bind(room.id, room.id, nextWindowJson, eventWitness);
+    const committed = await db().batch([
+      judgementCheckpointRoomWrite(room, players, expectedCheckpointJson, {
+        phase: "response", pendingJson: nextWindowJson, deck: checkpointDeck ?? parse<Card[]>(room.deck_json, []),
+        discard, log, causalEnvelope: negationEnvelope,
+      }),
+      deleteSubmissions,
+    ]);
+    if ((committed[0]?.meta.changes ?? 0) <= 0) return;
+    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(log) ?? room.id });
+    await advanceNegation(room.id);
+    return;
+  }
   if (writes.length) await db().batch(writes);
   await advanceNegation(room.id);
 }
@@ -8349,7 +9187,7 @@ function groupSettlementProofFor(room: RoomRow, response: ResponsePending, conti
   };
 }
 
-async function finishGroupStep(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, players: PlayerRow[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], outcome?: GroupParticipantProgressOutcome, botContext: BotExecutionContext | null = null) {
+async function finishGroupStep(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, players: PlayerRow[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], outcome?: GroupParticipantProgressOutcome, botContext: BotExecutionContext | null = null, expectedCheckpointJson?: string, checkpointDeck?: Card[]) {
   const participantOutcome = outcome ?? pendingGroupDamageOutcomeFor(continuation, response.actorId, players);
   const completedContinuation = finishGroupParticipant(continuation, response.actorId, players, participantOutcome);
   const next = nextGroupResponse(response, completedContinuation, players);
@@ -8357,19 +9195,38 @@ async function finishGroupStep(room: RoomRow, response: ResponsePending, continu
     const presentation = addLogWithId(log, `${groupCardName(continuation.cardKind)} advances to the next target.`);
     const readyAfterEventId = latestDecisionPresentationEventId(presentation.log, response.resolutionId);
     const nextResponse = readyAfterEventId ? withPresentationBarrier(next, presentation.log, readyAfterEventId) : { ...next, readyAfterEventId: undefined };
-    await beginGroupTarget(room, nextResponse, nextResponse.continuation as GroupContinuation, players, discard, presentation.log, writes);
+    await beginGroupTarget(room, nextResponse, nextResponse.continuation as GroupContinuation, players, discard,
+      presentation.log, writes, null, expectedCheckpointJson, checkpointDeck, botContext, presentation.eventId);
     return;
   }
-  const settlementProof = groupSettlementProofFor(room, response, continuation, completedContinuation, players, log);
+  const proofRoom = expectedCheckpointJson === undefined ? room : (() => {
+    const envelope = groupResolutionEnvelopeForParticipant(parseCausalEnvelope(room.causal_envelope_json), response,
+      continuation, response.actorId);
+    return envelope ? { ...room, causal_envelope_json: JSON.stringify(envelope) } : room;
+  })();
+  const settlementProof = groupSettlementProofFor(proofRoom, response, continuation, completedContinuation, players, log);
   const finalResult = addLogWithId(log, `${groupCardName(completedContinuation.cardKind)} finishes resolving.`, undefined, {
     resolutionId: response.resolutionId,
     importance: "essential",
     finalResult: true,
     ...(settlementProof ? { publicGroupSettlement: settlementProof } : {}),
   }).log;
-  writes.push(causalRoomStateWrite(room.id, { phase: completedContinuation.resumePhase, pending: null, discard: commitHeldGroupCards(discard, completedContinuation), log: finalResult, causalEnvelope: null }));
-  if (writes.length) await db().batch(writes);
-  await continueAfterDying(room.id, completedContinuation.sourceId, botContext);
+  const finalDiscard = commitHeldGroupCards(discard, completedContinuation);
+  if (expectedCheckpointJson !== undefined) {
+    if (writes.length) throw new Error("D101-B group resume cannot commit unguarded dependent writes.");
+    const committed = await db().batch([judgementCheckpointRoomWrite(room, players, expectedCheckpointJson, {
+      phase: completedContinuation.resumePhase, pendingJson: null, deck: checkpointDeck ?? parse<Card[]>(room.deck_json, []),
+      discard: finalDiscard, log: finalResult, causalEnvelope: null,
+    })]);
+    if ((committed[0]?.meta.changes ?? 0) > 0) {
+      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(finalResult) ?? room.id });
+      await continueAfterDying(room.id, completedContinuation.sourceId, botContext);
+    }
+  } else {
+    writes.push(causalRoomStateWrite(room.id, { phase: completedContinuation.resumePhase, pending: null, discard: finalDiscard, log: finalResult, causalEnvelope: null }));
+    if (writes.length) await db().batch(writes);
+    await continueAfterDying(room.id, completedContinuation.sourceId, botContext);
+  }
 }
 
 async function resolveGroupDamage(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, actor: PlayerRow, source: PlayerRow, players: PlayerRow[], discard: Card[], log: string[], botContext: BotExecutionContext | null = null) {
@@ -9015,7 +9872,9 @@ async function buildRoomProjection(
   const turnEndInProgress = room.phase === "resolving" && Boolean(parseTurnEndCheckpoint(room.pending_json));
   const recoveryInProgress = room.phase === "resolving" && Boolean(parseRecoveryCheckpoint(room.pending_json));
   const defeatHandoffInProgress = room.phase === "resolving" && Boolean(parseDefeatHandoffCheckpoint(room.pending_json));
-  const internalCheckpointInProgress = turnEndInProgress || recoveryInProgress || defeatHandoffInProgress;
+  const judgementCheckpointInProgress = room.phase === "resolving"
+    && record(parse<unknown>(room.pending_json, null))?.kind === "judgement_effective_checkpoint";
+  const internalCheckpointInProgress = turnEndInProgress || recoveryInProgress || defeatHandoffInProgress || judgementCheckpointInProgress;
   const actualActionPlayerId = discardTurnHandoff || internalCheckpointInProgress ? null : actionPlayerIdForPending(room, pending, players);
   // A host token may control the host plus generated test seats. In a mixed
   // room, only project an active seat when that seat belongs to this token;
@@ -9286,7 +10145,7 @@ async function buildRoomProjection(
     myHeroOptions,
     turnSeat: room.turn_seat, phase: room.phase, deckCount: parse<Card[]>(room.deck_json, []).length, discardTop: parse<Card[]>(room.discard_json, []).at(-1) ?? null,
     log: legacyLogMessages(decodedLog),
-    timeline: projectedTimeline, publicPresentationTimeline, publicPresentationTurn, presentationV2, privateStealResult, privateStealParticipantResult, myHand: me ? parse<Card[]>(me.hand_json, []) : [], isMyTurn: room.status === "playing" && !discardTurnHandoff && !turnEndInProgress && me?.seat === room.turn_seat, actionPlayerId: concealPrivateTriggerDecision || discardTurnHandoff ? null : actionPlayerId, actionReason, isMyAction: room.status === "heroes" ? me?.id === projectedActionPlayerId : room.status === "playing" && !discardTurnHandoff && (sharedWindow ? Boolean(sharedPendingForViewer) : negationWindow ? Boolean(sharedWindowResponse) : me?.id === actualActionPlayerId),
+    timeline: projectedTimeline, publicPresentationTimeline, publicPresentationTurn, presentationV2, privateStealResult, privateStealParticipantResult, myHand: me ? parse<Card[]>(me.hand_json, []) : [], isMyTurn: room.status === "playing" && !discardTurnHandoff && !internalCheckpointInProgress && me?.seat === room.turn_seat, actionPlayerId: concealPrivateTriggerDecision || discardTurnHandoff || internalCheckpointInProgress ? null : actionPlayerId, actionReason, isMyAction: room.status === "heroes" ? me?.id === projectedActionPlayerId : room.status === "playing" && !discardTurnHandoff && !internalCheckpointInProgress && (sharedWindow ? Boolean(sharedPendingForViewer) : negationWindow ? Boolean(sharedWindowResponse) : me?.id === actualActionPlayerId),
     pendingAttack,
     // Compatibility projection for old clients/tests; canonical damage
     // reactions are persisted as TriggerPending and submitted via trigger or
@@ -9440,6 +10299,7 @@ async function getRoomCore(request: Request, readContext?: GetRoomRequestContext
       try {
         recoveryAdvanced = await advanceDefeatHandoffCheckpoint(membership.room_id, membership.handoff_pending_json);
         if (!recoveryAdvanced) recoveryAdvanced = await advanceRecoveryCheckpoint(membership.room_id, membership.handoff_pending_json);
+        if (!recoveryAdvanced) recoveryAdvanced = await advanceJudgementEffectiveCheckpoint(membership.room_id, membership.handoff_pending_json);
       } catch (error) {
         // A failed recovery write must remain retryable. Keep returning the
         // same private-checkpoint projection instead of turning a refresh
@@ -10240,14 +11100,28 @@ function pendingForDomainResolution(room: RoomRow | null | undefined): Pending |
 }
 type BotResponseWindow = Extract<Pending, { kind: "shared_response_window" | "negation_window" }>;
 
+type BotControllerTransitionDependencies = {
+  skillStateJson: string | null;
+  players: Array<{
+    id: string; seat: number; role: string | null; ready: number; hero: string | null; hp: number | null; maxHp: number | null;
+    heroOptionsJson: string | null; handJson: string | null; judgementJson: string | null; equipmentJson: string | null;
+    alive: number; isTestPlayer: number; controllerType: string;
+  }>;
+  responseWindow: null | {
+    table: ResponseSubmissionTable; windowId: string;
+    rows: Array<{ playerId: string; submissionJson: string; createdAt: number }>;
+  };
+};
+
 function botResponseWindow(pending: Pending | null): BotResponseWindow | null {
   return pending?.kind === "shared_response_window" || pending?.kind === "negation_window" ? pending : null;
 }
 
-async function unlockedWindowResponses(room: RoomRow, pending: BotResponseWindow, players: PlayerRow[]) {
+async function unlockedWindowResponses(room: RoomRow, pending: BotResponseWindow, players: PlayerRow[],
+  knownRows?: Awaited<ReturnType<typeof responseWindowRows>>) {
   if (pending.settlement || Date.now() >= pending.deadline
     || (pending.kind === "negation_window" ? room.phase !== "response" : !["response", "dying"].includes(room.phase ?? ""))) return [];
-  const rows = await responseWindowRows(db(), pending.kind === "negation_window" ? "negation_window_submissions" : "shared_response_window_submissions",
+  const rows = knownRows ?? await responseWindowRows(db(), pending.kind === "negation_window" ? "negation_window_submissions" : "shared_response_window_submissions",
     room.id, pending.windowId);
   const locked = new Set(rows.map(({ player_id }) => player_id));
   const order = pending.kind === "negation_window" ? pending.seatOrderPlayerIds : pending.priorityPlayerIds;
@@ -10286,6 +11160,8 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   canonicalDueAt?: number;
   harvestIssue?: BotHarvestIssueProbe;
   obligation: BotCanonicalObligation;
+  /** Private Worker-only CAS inputs; never include in projections or diagnostics. */
+  transitionDependencies: BotControllerTransitionDependencies;
   invariantError?: string;
   /** Next canonical timer checkpoint that can advance without a Bot actor. */
   wakeAt?: number;
@@ -10313,6 +11189,9 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
       if (parseDefeatHandoffCheckpoint(room.pending_json)) {
         checkpointKind = "defeat_handoff";
         checkpointAdvanced = await advanceDefeatHandoffCheckpoint(room.id, room.pending_json);
+      } else if (record(parse<unknown>(room.pending_json, null))?.kind === "judgement_effective_checkpoint") {
+        checkpointKind = "judgement_effective_checkpoint";
+        checkpointAdvanced = await advanceJudgementEffectiveCheckpoint(room.id, room.pending_json);
       } else if (parseRecoveryCheckpoint(room.pending_json)) {
         checkpointKind = "recovery_checkpoint";
         checkpointAdvanced = await advanceRecoveryCheckpoint(room.id, room.pending_json);
@@ -10364,13 +11243,36 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
 
   const pending = parsePersistedPending(room.pending_json);
   const window = botResponseWindow(pending);
+  const responseWindowTable: ResponseSubmissionTable | null = window
+    ? window.kind === "negation_window" ? "negation_window_submissions" : "shared_response_window_submissions"
+    : null;
+  const responseWindowIsOpen = Boolean(window && !window.settlement && Date.now() < window.deadline
+    && (window.kind === "negation_window" ? room.phase === "response" : ["response", "dying"].includes(room.phase ?? "")));
+  const responseSubmissionRows = responseWindowIsOpen && window && responseWindowTable
+    ? await responseWindowRows(db(), responseWindowTable, room.id, window.windowId)
+    : [];
+  const transitionDependencies: BotControllerTransitionDependencies = {
+    skillStateJson: room.skill_state_json ?? null,
+    players: players.map((player) => ({
+      id: player.id, seat: player.seat, role: player.role ?? null, ready: player.ready, hero: player.hero ?? null,
+      hp: player.hp ?? null, maxHp: player.max_hp ?? null, heroOptionsJson: player.hero_options_json ?? null,
+      handJson: player.hand_json ?? null, judgementJson: player.judgement_json ?? null,
+      equipmentJson: player.equipment_json ?? null, alive: player.alive, isTestPlayer: player.is_test_player,
+      controllerType: player.controller_type,
+    })),
+    responseWindow: responseWindowIsOpen && window && responseWindowTable ? {
+      table: responseWindowTable, windowId: window.windowId,
+      rows: responseSubmissionRows.map((row) => ({ playerId: row.player_id, submissionJson: row.submission_json,
+        createdAt: row.created_at })).sort((left, right) => left.playerId.localeCompare(right.playerId)),
+    } : null,
+  };
   const timerCandidate = canonicalPendingTimerDescriptor(room.pending_json,
     ["shared_response_window", "negation_window", "discard_turn_handoff", "harvest_settlement", "dying_deadline"]);
   const timer = timerCandidate ? { ...timerCandidate,
     identity: timerCandidate.identity ?? await canonicalTimerCheckpointRef(room.pending_json ?? "null", timerCandidate.timerKind) } : null;
   const roomStamp = await canonicalRoomStamp(room);
   const botActionCheckpoint = resumableBotActionCheckpoint(room, parseBotActionCheckpoint(room.pending_json), players);
-  const windowResponses = window ? await unlockedWindowResponses(room, window, players) : [];
+  const windowResponses = window ? await unlockedWindowResponses(room, window, players, responseSubmissionRows) : [];
   const windowBotActorId = windowResponses.find(({ controllerType }) => controllerType === "bot")?.actorId ?? null;
   const windowHumanActorId = windowResponses.find(({ controllerType }) => controllerType === "human")?.actorId ?? null;
   const completedHeroRoster = room.status === "heroes" && seatedPlayers(players).length > 0
@@ -10466,6 +11368,7 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     actionRevision: snapshotActionRevision,
     ...(targetCardIssue ? { targetCardIssue } : {}),
     ...(harvestIssue ? { harvestIssue } : {}),
+    transitionDependencies,
     ...(timer ? { wakeAt: timer.dueAt } : {}),
     ...(rolePolicyContext ? { rolePolicyContext } : {}) };
 }
@@ -10995,6 +11898,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     let nextAction: string | null = null;
     let actionFields: Record<string, unknown> = {};
     let decisionCause = "no_supported_action";
+    let borrowedSwordForcedFallback = false;
     const authority = { decisionId: internalBot.decisionId, actorId: actor.id,
       actionRevision: internalBot.actionRevision, decisionConsumed: false };
     const workerFlags = env as { BOT_AI_ENABLED?: string; WTK_TEST_CAPABILITIES?: string };
@@ -11361,15 +12265,30 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       });
     } else if (pendingForController?.kind === "borrowed_sword" && legalActions.includes("choose_borrowed_sword_target")) {
       const targetIds = borrowedSwordForcedTargetIds(allRoomPlayers, pendingForController.sourceId, pendingForController.holderId);
+      const stableTargetIds = allRoomPlayers.filter((player) => targetIds.includes(player.id))
+        .sort((left, right) => left.seat - right.seat).map((player) => player.id);
       const ranked = rankRoleActions(targetIds.map((id) => ({
         value: id, intent: roleIntentForDispatch("choose_borrowed_sword_target", { targetId: id }),
       })));
       for (const rejected of ranked.rejected) blockedRoleReasons.add(rejected.reason);
-      const targetId = ranked.allowed[0];
+      const rankedTargetId = ranked.allowed[0];
+      const targetId = rankedTargetId ?? stableTargetIds[0];
       for (const id of ranked.allowed) offer("choose_target", "choose_borrowed_sword_target", { targetId: id });
-      if (targetId) nextAction = "choose_borrowed_sword_target";
-      // The canonical handler also owns settlement if no target remains.
+      // This is a committed mandatory continuation. Always enter the shared
+      // canonical handler so it can settle a changed Weapon or empty target
+      // set; never turn that obligation into an unsupported Bot step.
+      nextAction = "choose_borrowed_sword_target";
       actionFields = targetId ? { targetId } : {};
+      if (!rankedTargetId) {
+        borrowedSwordForcedFallback = true;
+        decisionCause = "borrowed_sword_mandatory_fallback";
+      }
+      if (mockPolicy && !rankedTargetId) {
+        // The mock decision adapter still sees the exact canonical mandatory
+        // action as its sole fallback plan. The handler revalidates the live
+        // list and ignores a target if that public authority has changed.
+        alternatives.push({ kind: "choose_target", payload: { action: "choose_borrowed_sword_target", fields: actionFields } });
+      }
     } else if (pendingForController?.kind === "card_distribution" && legalActions.includes("trigger")) {
       const { cards, eligibleRecipientIds } = pendingForController;
       const recipients = allRoomPlayers.filter((player) => player.alive && eligibleRecipientIds.includes(player.id));
@@ -11560,6 +12479,12 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       })));
       for (const rejected of roleFilteredPlans.rejected) blockedRoleReasons.add(rejected.reason);
       let safePlans = roleFilteredPlans.allowed;
+      if (!safePlans.length && borrowedSwordForcedFallback) {
+        const mandatory = plans.find(({ payload }) => payload.action === "choose_borrowed_sword_target"
+          && (typeof payload.fields.targetId === "string" ? payload.fields.targetId === actionFields.targetId
+            : Object.keys(payload.fields).length === 0));
+        if (mandatory) safePlans = [mandatory];
+      }
       if (!safePlans.length) {
         const fallback = legalRoleFallback();
         if (!fallback) {
@@ -11617,7 +12542,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         return finishDecision(json({ error: "The Bot decision is stale.", stale: true }, 409), null, "stale_action_revision");
       }
       let resolvedAction = resolved;
-      if (needsRoleRevalidation) {
+      if (needsRoleRevalidation && !borrowedSwordForcedFallback) {
         const latestPolicyContext = latest?.rolePolicyContext;
         if (!latestPolicyContext || latestPolicyContext.actorRole !== actor.role) {
           emitEvaluation(null, "stale_action_revision");
@@ -11782,7 +12707,9 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
   }
 
   if (GAMEPLAY_ACTION_SET.has(action) && sessionPlayers.length && room.phase === "resolving" && room.pending_json
-    && (await advanceDefeatHandoffCheckpoint(room.id, room.pending_json, botContext) || await advanceRecoveryCheckpoint(room.id, room.pending_json))) {
+    && (await advanceDefeatHandoffCheckpoint(room.id, room.pending_json, botContext)
+      || await advanceRecoveryCheckpoint(room.id, room.pending_json)
+      || await advanceJudgementEffectiveCheckpoint(room.id, room.pending_json, botContext))) {
     const refreshed = await roomState(code, token, false, typeof body.testViewerId === "string" ? body.testViewerId : undefined);
     return action === "advance_timers" ? json({ room: refreshed })
       : json({ error: "The effect is being resumed. Refresh for the current legal action.", stale: true, room: refreshed }, 409);
@@ -13339,6 +14266,9 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       return json({ room: await roomState(code, token) });
     }
     if (liveRoom && trigger && continuation?.kind === "judgement_effective_event" && trigger.actorId === me.id) {
+      if (liveRoom.status !== "playing" || liveRoom.phase !== "response" || liveRoom.pending_json !== room.pending_json) {
+        return json({ error: "That post-Judgment decision has changed; refresh for the current legal action.", stale: true, room: await roomState(code, token) }, 409);
+      }
       const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
       const players = rows.results ?? [];
       const actor = players.find((player) => player.id === me.id && player.alive);
@@ -13347,33 +14277,41 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       const execution = triggerExecution;
       if (action === "apply_trigger" && execution?.outcome.kind !== "obtain_judgement_card") return json({ error: "That Jealousy of God decision is no longer available.", stale: true, room: await roomState(code, token) }, 409);
       if (execution?.outcome.kind === "obtain_judgement_card" && (execution.outcome.playerId !== actor.id || execution.outcome.cardId !== continuation.finalCard.id)) return json({ error: "That Judgment card is no longer available.", stale: true, room: await roomState(code, token) }, 409);
-      const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
-      if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That post-Judgment decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
-      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
-      let log = parse<string[]>(liveRoom.log_json, []);
-      const finalCard = continuation.finalCard;
-      const obtained = action === "apply_trigger";
-      if (obtained) {
-        const hand = [...parse<Card[]>(actor.hand_json, []), finalCard];
-        const committedFact = withCommittedPublicTriggerOutcome(triggerPublicFact, {
-          outcomeLabel: "obtained the final Judgment card",
-          source: { kind: "skill", label: triggerPublicFact?.label ?? "Jealousy of God" },
-          changes: [{ kind: "CARD_GAINED", playerId: actor.id, amount: 1, fromZone: "JUDGEMENT", toZone: "HAND" }],
-        });
-        log = addTriggeredEffectNotice(log, actor.name, "Jealousy of God", committedFact).log;
-        log = addFinalResult(log, `${actor.name} activates Jealousy of God and obtains ${finalCard.rank}${finalCard.suit}.`, undefined, continuation.judgement.resolutionId);
-        log = addPrivateHandArrivalEvent(log, actor, finalCard, {
-          sourceZone: "judgement",
-          sourcePlayerId: actor.id,
-          rootEventId: trigger.readyAfterEventId ?? continuation.judgement.revealedEventId,
-          rootResolutionId: continuation.judgement.resolutionId,
-        });
-        await db.prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), actor.id).run();
-        await resolveJudgementContinuation(liveRoom, continuation.judgement, finalCard, players.map((player) => player.id === actor.id ? { ...player, hand_json: JSON.stringify(hand) } : player), parse<Card[]>(liveRoom.deck_json, []), parse<Card[]>(liveRoom.discard_json, []), log, [], trigger.readyAfterEventId ?? continuation.judgement.revealedEventId, true, true);
-      } else {
-        log = addLog(log, `${actor.name} declines Jealousy of God; the final Judgment card follows its normal destination.`);
-        await resolveJudgementContinuation(liveRoom, continuation.judgement, finalCard, players, parse<Card[]>(liveRoom.deck_json, []), parse<Card[]>(liveRoom.discard_json, []), log, [], trigger.readyAfterEventId ?? continuation.judgement.revealedEventId, true, false);
+      const readyAfterEventId = trigger.readyAfterEventId ?? continuation.judgement.revealedEventId;
+      const finalEventId = readyAfterEventId;
+      if (!readyAfterEventId || !finalEventId || liveRoom.turn_seat === null || !Number.isSafeInteger(liveRoom.turn_epoch)) {
+        return json({ error: "That post-Judgment decision is missing its canonical event or turn identity.", stale: true, room: await roomState(code, token) }, 409);
       }
+      const finalPublicEvent = gameTimeline(parse<string[]>(liveRoom.log_json, []))
+        .find((event) => event.id === finalEventId && event.presentation !== false);
+      const resolutionId = continuation.judgement.resolutionId
+        ?? (typeof finalPublicEvent?.resolutionId === "string" ? finalPublicEvent.resolutionId : undefined);
+      if (!resolutionId) return json({ error: "That post-Judgment decision is missing its canonical resolution identity.", stale: true, room: await roomState(code, token) }, 409);
+      const checkpointContinuation: JudgementEffectiveTriggerContinuation = {
+        ...continuation,
+        judgement: { ...continuation.judgement, resolutionId },
+      };
+      const checkpoint: JudgementEffectiveCheckpoint = {
+        kind: "judgement_effective_checkpoint", version: 1, id: crypto.randomUUID(), roomId: liveRoom.id,
+        actorId: actor.id, targetId: target.id, turnEpoch: liveRoom.turn_epoch, turnSeat: liveRoom.turn_seat,
+        stage: "choice_recorded", choice: action === "apply_trigger" ? "obtain" : "decline",
+        effectId: "guo_jia_jealousy_of_god", continuation: checkpointContinuation, finalEventId, readyAfterEventId,
+      };
+      const checkpointJson = JSON.stringify(checkpoint);
+      const claimWhere = `id = ? AND status = 'playing' AND phase = 'response' AND pending_json IS ?
+        AND turn_seat IS ? AND turn_epoch = ? AND deck_json IS ? AND discard_json IS ? AND log_json IS ?
+        AND skill_state_json IS ? AND causal_envelope_json IS ?
+        AND EXISTS (SELECT 1 FROM players WHERE id = ? AND room_id = rooms.id AND seat IS ? AND alive IS ?
+          AND hp IS ? AND hand_json IS ? AND judgement_json IS ? AND equipment_json IS ? AND hero IS ? AND controller_type IS ?)`;
+      const claimValues: unknown[] = [liveRoom.id, liveRoom.pending_json, liveRoom.turn_seat, liveRoom.turn_epoch,
+        liveRoom.deck_json, liveRoom.discard_json, liveRoom.log_json, liveRoom.skill_state_json,
+        liveRoom.causal_envelope_json, actor.id, actor.seat, actor.alive, actor.hp, actor.hand_json,
+        actor.judgement_json, actor.equipment_json, actor.hero, actor.controller_type];
+      const claim = await db.prepare(`UPDATE rooms SET phase = 'resolving', pending_json = ? WHERE ${claimWhere}`)
+        .bind(checkpointJson, ...claimValues).run();
+      if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That post-Judgment decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+      recordCanonicalBotCommit(botContext, room.id, "checkpoint", { kind: "checkpoint", id: checkpoint.id });
+      await advanceJudgementEffectiveCheckpoint(room.id, checkpointJson, botContext);
       return json({ room: await roomState(code, token) });
     }
     if (liveRoom && trigger && continuation?.kind === "draw_phase_event" && trigger.actorId === me.id) {
@@ -14106,7 +15044,13 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That response has already been resolved.", stale: true, room: await roomState(code, token) }, 409);
     recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
-    await applyResponseOutcome(liveRoom, pending, me, source, players, parse<Card[]>(liveRoom.discard_json, []), parse<string[]>(liveRoom.log_json, []), responseExecution.providerId, responseExecution.resolution);
+    // The claim above is the canonical response -> resolving transition.
+    // Continuation helpers use the supplied phase/pending snapshot as their
+    // CAS baseline, so pass the state that now exists in D1 rather than the
+    // pre-claim response snapshot.
+    await applyResponseOutcome({ ...liveRoom, phase: "resolving" }, pending, me, source, players,
+      parse<Card[]>(liveRoom.discard_json, []), parse<string[]>(liveRoom.log_json, []),
+      responseExecution.providerId, responseExecution.resolution);
     return json({ room: await roomState(code, token) });
   }
 
