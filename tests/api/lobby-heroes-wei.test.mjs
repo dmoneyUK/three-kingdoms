@@ -3,6 +3,7 @@ import test from "node:test";
 import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
 import { projectPresentationV2 } from "../../game/presentation-v2.ts";
 import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
+import { baseUrl } from "./harness.mjs";
 import {
   assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, roomCardCount, runBotStep, seedPlayingGame, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
@@ -410,10 +411,74 @@ test("Guo Jia Eight Trigrams enters the post-Judgement Jealousy boundary", { tim
 
   const obtained = await requestAndSettle("trigger", { code: game.code, token: guoMember.token, providerId: "guo_jia_jealousy_of_god" });
   assert.equal(obtained.status, 200, JSON.stringify(obtained.data));
-  assert.ok(obtained.data.room.myHand.some((held) => held.id === judgement.id));
+  assert.ok(obtained.data.room.myHand.some((held) => held.id === judgement.id), JSON.stringify({
+    phase: obtained.data.room.phase, action: obtained.data.room.currentAction?.kind,
+    recovery: query(`SELECT json_object('phase',phase,'checkpointStage',json_extract(pending_json,'$.stage'),
+      'actorHandCount',json_array_length((SELECT hand_json FROM players WHERE id=${quote(guo.id)}))) FROM rooms WHERE code=${quote(game.code)}`),
+  }));
   assert.equal(discardIds(game.code).includes(judgement.id), false);
   assert.equal(obtained.data.room.players.find((player) => player.id === guo.id).hp, 4);
   assert.equal(roomCardCount(game.code, judgement.id), 1);
+});
+
+test("D101-B recovers Eight Trigrams after Jealousy's destination commits before the Attack continuation", { timeout: 30_000 }, async () => {
+  const game = await createHumanGame();
+  const [sourceMember, guoMember] = game.members;
+  const source = game.room.players.find((player) => player.name === "Host");
+  const guo = game.room.players.find((player) => player.name === "Alice");
+  assert.ok(source && guo);
+  sql(`UPDATE players SET hero='cao-cao' WHERE id=${quote(source.id)}`);
+  sql(`UPDATE players SET hero='guo-jia' WHERE id=${quote(guo.id)}`);
+  setEquipment(guo.id, { armor: card("EightTrigrams", "d101-b-post-destination-armor") });
+  const attack = card("Attack", "d101-b-post-destination-attack");
+  const judgement = { ...card("Peach", "d101-b-post-destination-judgement", "♥"), rank: "Q" };
+  setHand(source.id, [attack], 4, 4); setHand(guo.id, [], 3, 3);
+  setDeck(game.code, [judgement]); setTurn(game.code, source.seat, "play");
+  const played = await requestAndSettle("play_card", {
+    code: game.code, token: sourceMember.token, cardId: attack.id, targetId: guo.id,
+  });
+  assert.equal(played.status, 200, JSON.stringify(played.data));
+  const response = await requestAndSettle("respond", {
+    code: game.code, token: guoMember.token, providerId: "eight_trigrams_dodge",
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.data));
+  assert.equal(response.data.room.currentAction?.triggerEvent, "judgement_effective");
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(game.code)}`);
+  sql(`CREATE TRIGGER d101b_interrupt_after_judgement_destination BEFORE UPDATE OF phase ON rooms
+    WHEN OLD.id=${quote(roomId)} AND OLD.phase='resolving'
+      AND json_extract(OLD.pending_json,'$.kind')='judgement_effective_checkpoint'
+      AND json_extract(OLD.pending_json,'$.stage')='destination_committed'
+      AND NEW.pending_json IS NULL
+    BEGIN SELECT RAISE(ABORT, 'd101b_injected_after_destination_before_attack_resume'); END`);
+  try {
+    const interrupted = await fetch(`${baseUrl}/api/rooms`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "trigger", code: game.code, token: guoMember.token,
+        providerId: "guo_jia_jealousy_of_god" }),
+    });
+    assert.equal(interrupted.status, 500, await interrupted.text());
+  } finally {
+    sql("DROP TRIGGER IF EXISTS d101b_interrupt_after_judgement_destination");
+  }
+  const stranded = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json) FROM rooms WHERE id=${quote(roomId)}`));
+  assert.equal(stranded.phase, "resolving");
+  assert.equal(JSON.parse(stranded.pending).stage, "destination_committed");
+  assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`)), 1,
+    "the public destination proof and private card arrival committed before response continuation");
+  assert.equal(roomCardCount(game.code, judgement.id), 1);
+  const [firstOwner, repeatedOwner, observer] = await Promise.all([
+    state(game.code, guoMember.token), state(game.code, guoMember.token), state(game.code, game.members[3].token),
+  ]);
+  assert.equal(firstOwner.status, 200); assert.equal(repeatedOwner.status, 200); assert.equal(observer.status, 200);
+  assert.equal(firstOwner.data.phase, "play-struck");
+  assert.equal(repeatedOwner.data.phase, "play-struck");
+  assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`)), 1,
+    "repeated GET resumes the response once without duplicating the committed Jealousy card");
+  assert.equal(roomCardCount(game.code, judgement.id), 1);
+  assert.equal(firstOwner.data.myHand.filter((held) => held.id === judgement.id).length, 1);
+  assert.equal(firstOwner.data.timeline.filter((event) => event.privateHandTransfer?.cardId === judgement.id).length, 1);
+  assert.equal(observer.data.timeline.some((event) => event.privateHandTransfer), false);
+  assert.doesNotMatch(JSON.stringify(observer.data), /judgement_effective_checkpoint|destination_committed|choice_recorded/);
 });
 
 test("Eight Trigrams uses the final card colour before and after Jealousy", { timeout: 30_000 }, async () => {
@@ -434,7 +499,11 @@ test("Eight Trigrams uses the final card colour before and after Jealousy", { ti
     assert.deepEqual(judged.data.room.currentAction.triggerOptions.map((option) => option.label), ["Jealousy of God"]);
     const obtained = await request("trigger", { code: game.code, token: guoMember.token, providerId: "guo_jia_jealousy_of_god" });
     assert.equal(obtained.status, 200, JSON.stringify(obtained.data));
-    assert.ok(obtained.data.room.myHand.some((held) => held.id === judgement.id));
+    assert.ok(obtained.data.room.myHand.some((held) => held.id === judgement.id), JSON.stringify({
+      phase: obtained.data.room.phase, action: obtained.data.room.currentAction?.kind,
+      recovery: query(`SELECT json_object('phase',phase,'checkpointStage',json_extract(pending_json,'$.stage'),
+        'actorHandCount',json_array_length((SELECT hand_json FROM players WHERE id=${quote(guo.id)}))) FROM rooms WHERE code=${quote(game.code)}`),
+    }));
     assert.equal(roomCardCount(game.code, judgement.id), 1);
     assert.equal(discardIds(game.code).includes(judgement.id), false);
     assert.equal(obtained.data.room.players.find((player) => player.id === guo.id).hp, 4);
@@ -472,7 +541,11 @@ test("Eight Trigrams Jealousy obtains Sima Yi's replacement and discards the ori
   assert.deepEqual(replacementView.currentAction.triggerOptions.map((option) => option.label), ["Jealousy of God"]);
   const obtained = await requestAndSettle("trigger", { code: game.code, token: guoMember.token, providerId: "guo_jia_jealousy_of_god" });
   assert.equal(obtained.status, 200, JSON.stringify(obtained.data));
-  assert.ok(obtained.data.room.myHand.some((held) => held.id === replacement.id));
+  assert.ok(obtained.data.room.myHand.some((held) => held.id === replacement.id), JSON.stringify({
+    phase: obtained.data.room.phase, action: obtained.data.room.currentAction?.kind,
+    recovery: query(`SELECT json_object('phase',phase,'checkpointStage',json_extract(pending_json,'$.stage'),
+      'actorHandCount',json_array_length((SELECT hand_json FROM players WHERE id=${quote(guo.id)}))) FROM rooms WHERE code=${quote(game.code)}`),
+  }));
   assert.equal(discardIds(game.code).includes(original.id), true);
   assert.equal(discardIds(game.code).includes(replacement.id), false);
   assert.equal(roomCardCount(game.code, original.id), 1); assert.equal(roomCardCount(game.code, replacement.id), 1);
@@ -489,7 +562,8 @@ test("non-Guo Jia Eight Trigrams keeps the ordinary response result", { timeout:
   assert.equal((await requestAndSettle("play_card", { code: game.code, token: host.token, cardId: "attack-non-guo-attack", targetId: alice.id })).status, 200);
   const result = await requestAndSettle("respond", { code: game.code, token: aliceMember.token, providerId: "eight_trigrams_dodge" });
   assert.equal(result.status, 200, JSON.stringify(result.data)); assert.notEqual(result.data.room.currentAction.triggerEvent, "judgement_effective", JSON.stringify(result.data.room.currentAction));
-  assert.equal(result.data.room.players.find((player) => player.id === alice.id).hp, 4); assert.equal(roomCardCount(game.code, judgement.id), 1);
+  assert.equal(result.data.room.players.find((player) => player.id === alice.id).hp, 4);
+  assert.equal(roomCardCount(game.code, judgement.id), 1, "the final card occupies exactly one physical zone after the ordinary response settles");
 });
 
 test("Guo Jia Eight Trigrams resumes the next Raining Arrows target after Jealousy", { timeout: 30_000 }, async () => {
@@ -509,15 +583,84 @@ test("Guo Jia Eight Trigrams resumes the next Raining Arrows target after Jealou
   assert.equal(pausedGuo?.outcome, undefined, "a successful judgement does not publish an outcome before its continuation settles");
   const obtained = await requestAndSettle("trigger", { code: game.code, token: guoMember.token, providerId: "guo_jia_jealousy_of_god" });
   assert.equal(obtained.status, 200, JSON.stringify(obtained.data));
-  const nextTarget = await waitForState(game.code, bobMember.token, (room) => room.currentAction?.kind === "response" && room.currentAction.actorId === bob.id && room.currentAction.options?.length > 0);
-  assert.equal(nextTarget.currentAction.requirement, "dodge", JSON.stringify(nextTarget.currentAction));
-  const guoOutcome = nextTarget.presentationV2.groupResolution.participantProgress.find(({ playerId }) => playerId === guo.id);
+  const nextTarget = await state(game.code, bobMember.token);
+  assert.equal(nextTarget.status, 200);
+  assert.equal(nextTarget.data.currentAction?.kind, "response", JSON.stringify({
+    phase: nextTarget.data.phase,
+    actionKind: nextTarget.data.currentAction?.kind,
+    persisted: query(`SELECT phase || ':' || COALESCE(json_extract(pending_json,'$.kind'),'null') FROM rooms WHERE code=${quote(game.code)}`),
+    checkpointStage: JSON.parse(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`))?.stage,
+  }));
+  assert.equal(nextTarget.data.currentAction.actorId, bob.id);
+  assert.ok(nextTarget.data.currentAction.options?.length > 0);
+  assert.equal(nextTarget.data.currentAction.requirement, "dodge", JSON.stringify(nextTarget.data.currentAction));
+  const guoOutcome = nextTarget.data.presentationV2.groupResolution.participantProgress.find(({ playerId }) => playerId === guo.id);
   assert.deepEqual(guoOutcome, { playerId: guo.id, order: 1, status: "RESOLVED", outcome: "AVOIDED" });
   const observer = (await state(game.code, host.token)).data;
-  assert.deepEqual(observer.presentationV2.groupResolution.participantProgress, nextTarget.presentationV2.groupResolution.participantProgress, "the proven outcome is public and viewer-equal");
+  assert.deepEqual(observer.presentationV2.groupResolution.participantProgress, nextTarget.data.presentationV2.groupResolution.participantProgress, "the proven outcome is public and viewer-equal");
   assert.equal(observer.currentAction.options, undefined, "Dodge capabilities remain private to the active participant");
   const bobAnswered = await requestAndSettle("respond", { code: game.code, token: bobMember.token, cardId: "dodge-raining-bob-dodge" });
   assert.equal(bobAnswered.status, 200, JSON.stringify(bobAnswered.data)); assert.equal(bobAnswered.data.room.phase, "play"); assert.equal(roomCardCount(game.code, judgement.id), 1);
+});
+
+test("D101-B resumes a Halberd Eight Trigrams checkpoint into the next target's Deflection", { timeout: 30_000 }, async () => {
+  const game = await createHumanGame();
+  const [sourceMember, guoMember, daqiaoMember, replacementMember] = game.members;
+  const [source, guo, daqiao, replacement] = game.room.players;
+  assert.ok(source && guo && daqiao && replacement);
+  sql(`UPDATE players SET hero='cao-cao' WHERE id=${quote(source.id)}`);
+  sql(`UPDATE players SET hero='guo-jia' WHERE id=${quote(guo.id)}`);
+  sql(`UPDATE players SET hero='daqiao' WHERE id=${quote(daqiao.id)}`);
+  sql(`UPDATE players SET hero='zhao-yun' WHERE id=${quote(replacement.id)}`);
+  const attack = card("Attack", "d101-b-halberd-attack");
+  const cost = card("Peach", "d101-b-halberd-deflection-cost");
+  const judgement = { ...card("Peach", "d101-b-halberd-judgement", "♥"), rank: "3" };
+  setEquipment(source.id, { weapon: card("SkyPiercingHalberd", "d101-b-halberd-weapon") });
+  setEquipment(guo.id, { armor: card("EightTrigrams", "d101-b-halberd-eight-trigrams") });
+  setEquipment(daqiao.id); setEquipment(replacement.id);
+  setHand(source.id, [attack], 4, 4); setHand(guo.id, [], 4, 4);
+  setHand(daqiao.id, [cost], 4, 4); setHand(replacement.id, [], 4, 4);
+  setDeck(game.code, [judgement, card("Dodge", "d101-b-halberd-draw-a"), card("Peach", "d101-b-halberd-draw-b")]);
+  setTurn(game.code, source.seat, "play");
+
+  const played = await requestAndSettle("play_card", {
+    code: game.code, token: sourceMember.token, cardId: attack.id, targetIds: [guo.id, daqiao.id],
+  });
+  assert.equal(played.status, 200, JSON.stringify(played.data));
+  const guoResponse = await state(game.code, guoMember.token);
+  assert.equal(guoResponse.data.currentAction?.kind, "response", JSON.stringify(guoResponse.data.currentAction));
+  const judged = await requestAndSettle("respond", {
+    code: game.code, token: guoMember.token, providerId: "eight_trigrams_dodge",
+  });
+  assert.equal(judged.status, 200, JSON.stringify(judged.data));
+  assert.equal(judged.data.room.currentAction.triggerEvent, "judgement_effective");
+  const obtained = await requestAndSettle("trigger", {
+    code: game.code, token: guoMember.token, providerId: "guo_jia_jealousy_of_god",
+  });
+  assert.equal(obtained.status, 200, JSON.stringify(obtained.data));
+
+  const targetDecision = await state(game.code, daqiaoMember.token);
+  assert.equal(targetDecision.data.currentAction?.kind, "trigger", JSON.stringify(targetDecision.data.currentAction));
+  assert.equal(targetDecision.data.currentAction.actorId, daqiao.id);
+  assert.equal(targetDecision.data.currentAction.triggerEvent, "attack_targeted");
+  assert.ok(targetDecision.data.currentAction.triggerOptions.some((option) => option.effectId === "daqiao_deflection"));
+
+  const redirected = await request("trigger", {
+    code: game.code, token: daqiaoMember.token, providerId: "daqiao_deflection", cardId: cost.id,
+    targetId: replacement.id,
+  });
+  assert.equal(redirected.status, 200, JSON.stringify(redirected.data));
+  const replacementView = await state(game.code, replacementMember.token);
+  assert.equal(replacementView.data.currentAction?.kind, "response", JSON.stringify(replacementView.data.currentAction));
+  assert.equal(replacementView.data.currentAction.actorId, replacement.id);
+  assert.equal(replacementView.data.currentAction.requirement, "dodge");
+  assert.equal(replacementView.data.pendingGroup?.cardKind, "SkyPiercingHalberdAttack");
+  assert.equal(roomCardCount(game.code, judgement.id), 1);
+  const livePending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`));
+  assert.equal(livePending.continuation.heldCards.filter(({ id }) => id === attack.id).length, 1,
+    "the Halberd Attack is held by exactly one resumed group continuation");
+  assert.equal(roomCardCount(game.code, attack.id), 0, "the held Attack is absent from all physical card zones");
+  assert.equal(roomCardCount(game.code, cost.id), 1);
 });
 
 test("Legacy privately distributes top two cards and repeats once per damage point", { timeout: 30_000 }, async () => {
@@ -1337,6 +1480,8 @@ test("Lü Bu Wushuang reopens after a successful Eight Trigrams Dodge", async ()
   sql(`UPDATE players SET hero='lü-bu' WHERE id=${quote(source.id)}`); setEquipment(target.id, { armor: card("EightTrigrams", "wushuang-trigrams-armor") }); setHand(source.id, [attack], 4, 4); setHand(target.id, [dodge], 4, 4); setDeck(game.code, [{ ...card("Peach", "wushuang-trigrams-judgement"), suit: "♥", rank: "7" }]); setTurn(game.code, source.seat);
   const opened = await requestAndSettle("play_card", { code: game.code, token: game.members[0].token, cardId: attack.id, targetId: target.id }); assert.equal(opened.status, 200, JSON.stringify(opened.data));
   const judged = await requestAndSettle("respond", { code: game.code, token: game.members[1].token, providerId: "eight_trigrams_dodge", preserveResponse: true }); assert.equal(judged.status, 200, JSON.stringify(judged.data));
-  const persisted = JSON.parse(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`)); assert.equal(persisted.requirement.count, 1); assert.equal(persisted.actorId, target.id);
+  const persistedState = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json) FROM rooms WHERE code=${quote(game.code)}`));
+  assert.equal(persistedState.phase, "response", JSON.stringify(persistedState));
+  const persisted = JSON.parse(persistedState.pending); assert.equal(persisted.requirement.count, 1, JSON.stringify(persistedState)); assert.equal(persisted.actorId, target.id);
   const finished = await requestAndSettle("respond", { code: game.code, token: game.members[1].token, providerId: "card", cardId: dodge.id }); assert.equal(finished.status, 200, JSON.stringify(finished.data)); assert.equal(finished.data.room.players.find((player) => player.id === target.id).hp, 4);
 });

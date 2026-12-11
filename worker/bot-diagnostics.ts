@@ -83,7 +83,10 @@ export type BotProgressIssueStage = "harvest_negation_opened" | "harvest_choice_
   | "work_created" | "work_claimed" | "dispatch_started" | "dispatch_completed" | "cas_committed"
   | "canonical_response" | "cas_rejected" | "work_consumed" | "successor_scheduled" | "terminal_failure" | "idle_mismatch"
   | "completion_probe_failed" | "completion_rejected"
-  | "alarm_fired" | "queue_send_started" | "queue_published" | "queue_send_failed" | "queue_claimed"
+  | "alarm_fired" | "queue_send_started" | "queue_published" | "queue_send_failed" | "queue_send_unknown" | "queue_claimed"
+  | "queue_received" | "queue_claim_deferred" | "queue_claim_covered" | "queue_claim_stale"
+  | "queue_claim_retry" | "queue_claim_error" | "queue_acknowledged" | "queue_retry_requested"
+  | "final_claim_grace" | "transition_work_reconciled"
   | "recovery_started" | "recovery_completed";
 
 export type BotProgressIssueFacts = {
@@ -102,7 +105,7 @@ export type BotProgressIssueFacts = {
 
 export type BotProgressIssueEvent = {
   stage: BotProgressIssueStage;
-  result?: "opened" | "received" | "committed" | "rejected" | "stale" | "failed" | "scheduled" | "retry" | "consumed" | "idle" | "recovered";
+  result?: "opened" | "received" | "committed" | "rejected" | "stale" | "failed" | "scheduled" | "retry" | "consumed" | "idle" | "recovered" | "deferred";
   obligation?: "bot_action" | "human_action" | "timer" | "terminal" | "retry" | "invalid" | "none";
   nextActorSeat?: number;
   deadlineState?: "none" | "negation" | "choice" | "settlement" | "expired";
@@ -125,6 +128,20 @@ export type BotProgressIssueEvent = {
   dispatchOutcome?: "committed" | "stale" | "waiting_for_human" | "unsupported" | "failed" | "unknown";
   casOutcome?: "committed" | "rejected" | "not_attempted";
   errorCode?: BotErrorCode | BotProgressErrorCode;
+  sendOutcome?: "accepted" | "rejected" | "unknown";
+  claimDisposition?: "granted" | "deferred" | "covered" | "stale" | "retry" | "error";
+  queueDisposition?: "ack" | "retry";
+  queueDeliveryAttempt?: number;
+  transportAttempts?: number;
+  sendAttemptOrdinal?: number;
+  sendAttemptPossibleAt?: number;
+  sendReceiptCurrentAttempt?: boolean;
+  issuedAt?: number;
+  lastPublishAcceptedAt?: number | null;
+  lastPossiblePublishAt?: number | null;
+  finalClaimDeadline?: number | null;
+  watchdogReason?: "intent_active" | "intent_expired" | "publish_grace" | "retry_backoff"
+    | "final_claim_grace" | "claim_granted" | "send_rejected" | "send_unknown" | "terminal" | "none";
   completionDisposition?: "applied" | "superseded" | "recheck" | "rejected";
   coverage?: "bot_work" | "timer" | "work_missing" | "reconciliation_scheduled" | "human_wait" | "terminal" | "retry" | "genuine_failed";
   roomStampMatched?: boolean;
@@ -143,6 +160,15 @@ export type BotProgressIssueEvent = {
   intentCount?: number;
   reconcileCount?: number;
   completionReason?: BotSuccessorCompletionReason;
+  transitionWorkReason?: "human_wait" | "timer_wait" | "room_lease_active" | "work_lease_active"
+    | "stale_work_retired" | "canonical_changed" | "unresolved_work";
+  transitionPendingCount?: number;
+  transitionClaimedCount?: number;
+  transitionActiveClaimedCount?: number;
+  transitionExpiredClaimedCount?: number;
+  transitionRetiredCount?: number;
+  priorObligationRef?: string;
+  nextObligationRef?: string;
   completionValidationCode?: "result_shape" | "successor_observation" | "legacy_successor_observation"
     | "completed_decision_id" | "next_obligation" | "deferred_result" | "retry_result" | "idle_result"
     | "failed_result" | "unknown_result_kind" | "successor_fence" | "successor_obligation" | "successor_room_stamp"
@@ -155,7 +181,9 @@ const BOT_PROGRESS_ISSUE_STAGES = new Set<BotProgressIssueStage>([
   "harvest_negation_opened", "harvest_choice_opened", "harvest_choice_received", "harvest_choice_settled", "work_created", "work_claimed",
   "dispatch_started", "dispatch_completed", "canonical_response", "cas_committed", "cas_rejected", "work_consumed", "successor_scheduled",
   "terminal_failure", "idle_mismatch", "alarm_fired", "queue_send_started", "queue_published", "queue_send_failed",
-  "queue_claimed", "recovery_started", "recovery_completed", "completion_probe_failed", "completion_rejected",
+  "queue_claimed", "queue_send_unknown", "recovery_started", "recovery_completed", "completion_probe_failed", "completion_rejected",
+  "queue_received", "queue_claim_deferred", "queue_claim_covered", "queue_claim_stale", "queue_claim_retry",
+  "queue_claim_error", "queue_acknowledged", "queue_retry_requested", "final_claim_grace", "transition_work_reconciled",
 ]);
 
 const TARGET_CARD_ISSUE_STAGES = new Set<TargetCardIssueEvent["stage"]>([
@@ -166,7 +194,7 @@ const TARGET_CARD_ISSUE_STAGES = new Set<TargetCardIssueEvent["stage"]>([
 ]);
 
 export type BotRuntimeTimingStage = "work_schedule" | "alarm_entry" | "alarm_retry_entry"
-  | "queue_send_start" | "queue_send_end" | "queue_send_failed" | "queue_receive" | "claim"
+  | "queue_send_start" | "queue_send_end" | "queue_send_failed" | "queue_send_unknown" | "queue_receive" | "claim"
   | "dispatch_start" | "dispatch_end" | "hero_auth" | "hero_auth_nested" | "hero_auth_cache"
   | "hero_selection_started" | "hero_human_commit" | "hero_route_reads" | "hero_lease_renewal" | "hero_decision"
   | "hero_canonical_write" | "begin_match" | "work_consumed" | "successor_schedule" | "do_completion" | "next_schedule";
@@ -368,7 +396,7 @@ const SAFE_PROGRESS_ERRORS = new Set<string>([
   ...ERROR_CODES,
   "mutation_prepare_failed", "mutation_expired", "room_missing", "room_identity_mismatch", "d1_unavailable",
   "work_missing", "same_key_still_eligible", "dispatch_failed", "canonical_rejected", "queue_send_failed",
-  "transport_exhausted", "lease_fence_rejected", "invalid_completion", "unknown_resolving_checkpoint",
+  "transport_exhausted", "claim_timeout", "lease_fence_rejected", "invalid_completion", "unknown_resolving_checkpoint",
   "malformed_result", "successor_reconcile_exhausted",
   "unowned_active_state", "canonical_checkpoint_no_progress", "canonical_timer_no_progress", "obligation_missing",
 ]);
@@ -378,7 +406,7 @@ const SAFE_CANONICAL_ACTIONS = new Set<BotCanonicalActionName>([
   "choose_target_card", "choose_borrowed_sword_target", "trigger",
 ]);
 const RUNTIME_TIMING_STAGES = new Set<BotRuntimeTimingStage>([
-  "work_schedule", "alarm_entry", "alarm_retry_entry", "queue_send_start", "queue_send_end", "queue_send_failed", "queue_receive", "claim",
+  "work_schedule", "alarm_entry", "alarm_retry_entry", "queue_send_start", "queue_send_end", "queue_send_failed", "queue_send_unknown", "queue_receive", "claim",
   "dispatch_start", "dispatch_end", "hero_auth", "hero_auth_nested", "hero_auth_cache", "hero_route_reads",
   "hero_selection_started", "hero_human_commit", "hero_lease_renewal", "hero_decision",
   "hero_canonical_write", "begin_match", "work_consumed", "successor_schedule", "do_completion", "next_schedule",
@@ -522,9 +550,28 @@ export function sanitizePersistedBotProgressIssueDiagnostic(value: unknown): Rec
     if (candidate === null && field === "alarmAt") output[field] = null;
     else if (typeof candidate === "number" && Number.isSafeInteger(candidate) && candidate >= 0) output[field] = candidate;
   }
+  for (const field of ["issuedAt", "lastPublishAcceptedAt", "lastPossiblePublishAt", "finalClaimDeadline"] as const) {
+    const candidate = record[field];
+    if (candidate === null) output[field] = null;
+    else if (typeof candidate === "number" && Number.isSafeInteger(candidate) && candidate >= 0) output[field] = candidate;
+  }
+  if (["accepted", "rejected", "unknown"].includes(String(record.sendOutcome))) output.sendOutcome = record.sendOutcome;
+  if (["granted", "deferred", "covered", "stale", "retry", "error"].includes(String(record.claimDisposition))) output.claimDisposition = record.claimDisposition;
+  if (record.queueDisposition === "ack" || record.queueDisposition === "retry") output.queueDisposition = record.queueDisposition;
+  for (const [field, maximum] of Object.entries({ queueDeliveryAttempt: 10_000, transportAttempts: 3 })) {
+    const candidate = record[field];
+    if (typeof candidate === "number" && Number.isSafeInteger(candidate) && candidate >= 0 && candidate <= maximum) output[field] = candidate;
+  }
+  if (typeof record.sendAttemptOrdinal === "number" && Number.isSafeInteger(record.sendAttemptOrdinal)
+    && record.sendAttemptOrdinal >= 1 && record.sendAttemptOrdinal <= 3) output.sendAttemptOrdinal = record.sendAttemptOrdinal;
+  if (typeof record.sendAttemptPossibleAt === "number" && Number.isSafeInteger(record.sendAttemptPossibleAt)
+    && record.sendAttemptPossibleAt >= 0) output.sendAttemptPossibleAt = record.sendAttemptPossibleAt;
+  if (typeof record.sendReceiptCurrentAttempt === "boolean") output.sendReceiptCurrentAttempt = record.sendReceiptCurrentAttempt;
+  if (["intent_active", "intent_expired", "publish_grace", "retry_backoff", "final_claim_grace", "claim_granted",
+    "send_rejected", "send_unknown", "terminal", "none"].includes(String(record.watchdogReason))) output.watchdogReason = record.watchdogReason;
   if (["none", "negation", "choice", "settlement", "expired"].includes(String(record.deadlineState))) output.deadlineState = record.deadlineState;
   if (["bot_action", "human_action", "timer", "terminal", "retry", "invalid", "none"].includes(String(record.obligation))) output.obligation = record.obligation;
-  if (["opened", "received", "committed", "rejected", "stale", "failed", "scheduled", "retry", "consumed", "idle", "recovered"].includes(String(record.result))) output.result = record.result;
+  if (["opened", "received", "committed", "rejected", "stale", "failed", "scheduled", "retry", "consumed", "idle", "recovered", "deferred"].includes(String(record.result))) output.result = record.result;
   if (["idle", "scheduled", "issued", "running", "retry_scheduled", "failed", "absent"].includes(String(record.runtimeState))) output.runtimeState = record.runtimeState;
   if (typeof record.workStatus === "string" && STATUSES.has(record.workStatus as BotWorkStatus)) output.workStatus = record.workStatus;
   if (typeof record.leaseValid === "boolean") output.leaseValid = record.leaseValid;
@@ -581,6 +628,17 @@ export function sanitizePersistedBotProgressIssueDiagnostic(value: unknown): Rec
     "successor_obligation", "successor_room_stamp", "successor_obligation_keys", "successor_obligation_identity",
     "successor_obligation_revision", "successor_obligation_pacing"]
     .includes(String(record.completionValidationCode))) output.completionValidationCode = record.completionValidationCode;
+  if (["human_wait", "timer_wait", "room_lease_active", "work_lease_active", "stale_work_retired", "canonical_changed", "unresolved_work"]
+    .includes(String(record.transitionWorkReason))) output.transitionWorkReason = record.transitionWorkReason;
+  for (const field of ["transitionPendingCount", "transitionClaimedCount", "transitionActiveClaimedCount",
+    "transitionExpiredClaimedCount", "transitionRetiredCount"] as const) {
+    const candidate = record[field];
+    if (typeof candidate === "number" && Number.isSafeInteger(candidate) && candidate >= 0 && candidate <= 512) output[field] = candidate;
+  }
+  for (const field of ["priorObligationRef", "nextObligationRef"] as const) {
+    const candidate = record[field];
+    if (typeof candidate === "string" && /^[0-9a-f]{32}$/.test(candidate)) output[field] = candidate;
+  }
   if (record.critical === true) output.critical = true;
   return JSON.stringify(output).length <= 4096 ? output : null;
 }
@@ -628,7 +686,7 @@ export async function emitTargetCardIssueDiagnostic(
       ...ERROR_CODES,
       "mutation_prepare_failed", "mutation_expired", "room_missing", "room_identity_mismatch", "d1_unavailable",
       "work_missing", "same_key_still_eligible", "dispatch_failed", "canonical_rejected", "queue_send_failed",
-      "transport_exhausted", "lease_fence_rejected", "invalid_completion", "unknown_resolving_checkpoint",
+      "transport_exhausted", "claim_timeout", "lease_fence_rejected", "invalid_completion", "unknown_resolving_checkpoint",
       "unowned_active_state", "canonical_checkpoint_no_progress", "canonical_timer_no_progress", "successor_reconcile_exhausted",
     ]);
     const counts = event.candidateCounts ? {
@@ -717,19 +775,26 @@ export async function emitBotProgressIssueDiagnostic(
     const eventKey = await opaqueReference("wtk-bot-event", [gameRef, operationRef, event.stage,
       facts.actorSeat ?? "", facts.sourceSeat ?? "", facts.participantIndex ?? "", event.nextActorSeat ?? "",
       event.generation ?? "", event.attempt ?? "", event.workStatus ?? "", event.result ?? "",
-      event.dispatchOutcome ?? "", event.dueAt ?? ""].join("|"));
+      event.dispatchOutcome ?? "", event.dueAt ?? "", event.sendOutcome ?? "", event.claimDisposition ?? "",
+      event.queueDisposition ?? "", event.queueDeliveryAttempt ?? "", event.watchdogReason ?? ""].join("|"));
     const completionKey = [event.completionDisposition ?? "", event.expectedNextKind ?? "", event.expectedObligationKind ?? "",
       event.expectedTimerKind ?? "", event.observedTimerKind ?? "", event.observedTimerPresent ?? "",
       event.timerIdentityMatches ?? "", event.completionReason ?? "",
       event.snapshotMutationVersion ?? "", event.completionMutationVersion ?? "", event.finalMutationVersion ?? "",
       event.expectedTimerDueAt ?? "", event.observedTimerDueAt ?? "", event.coverage ?? "", event.roomStampMatched ?? "",
-      event.completionValidationCode ?? ""].join("|");
+      event.completionValidationCode ?? "", event.transitionWorkReason ?? "", event.transitionPendingCount ?? "",
+      event.transitionClaimedCount ?? "", event.transitionActiveClaimedCount ?? "", event.transitionExpiredClaimedCount ?? "",
+      event.transitionRetiredCount ?? "", event.priorObligationRef ?? "", event.nextObligationRef ?? ""].join("|");
     const hasCompletionEvidence = event.completionDisposition !== undefined || event.expectedNextKind !== undefined
       || event.expectedObligationKind !== undefined || event.timerIdentityMatches !== undefined
       || event.observedTimerPresent !== undefined
       || event.completionReason !== undefined || event.snapshotMutationVersion !== undefined
       || event.completionMutationVersion !== undefined || event.finalMutationVersion !== undefined
-      || event.coverage !== undefined || event.roomStampMatched !== undefined || event.completionValidationCode !== undefined;
+      || event.coverage !== undefined || event.roomStampMatched !== undefined || event.completionValidationCode !== undefined
+      || event.transitionWorkReason !== undefined || event.transitionPendingCount !== undefined
+      || event.transitionClaimedCount !== undefined || event.transitionActiveClaimedCount !== undefined
+      || event.transitionExpiredClaimedCount !== undefined || event.transitionRetiredCount !== undefined
+      || event.priorObligationRef !== undefined || event.nextObligationRef !== undefined;
     const completionEventKey = event.completionDisposition
       ? await opaqueReference("wtk-bot-completion-event", `${gameRef}|${facts.ticketId ?? facts.decisionId ?? event.stage}|${event.completionDisposition}`)
       : !hasCompletionEvidence ? eventKey
@@ -767,6 +832,22 @@ export async function emitBotProgressIssueDiagnostic(
       ...(event.dispatchOutcome ? { dispatchOutcome: event.dispatchOutcome } : {}),
       ...(event.casOutcome ? { casOutcome: event.casOutcome } : {}),
       ...(event.errorCode && SAFE_PROGRESS_ERRORS.has(event.errorCode) ? { errorCode: event.errorCode } : {}),
+      ...(event.sendOutcome ? { sendOutcome: event.sendOutcome } : {}),
+      ...(event.claimDisposition ? { claimDisposition: event.claimDisposition } : {}),
+      ...(event.queueDisposition ? { queueDisposition: event.queueDisposition } : {}),
+      ...(event.queueDeliveryAttempt === undefined ? {} : { queueDeliveryAttempt: boundedCount(event.queueDeliveryAttempt, 10_000) }),
+      ...(event.transportAttempts === undefined ? {} : { transportAttempts: boundedCount(event.transportAttempts, 3) }),
+      ...(event.sendAttemptOrdinal === undefined ? {} : { sendAttemptOrdinal: boundedCount(event.sendAttemptOrdinal, 3) }),
+      ...(event.sendAttemptPossibleAt === undefined ? {} : { sendAttemptPossibleAt: boundedTimestamp(event.sendAttemptPossibleAt) }),
+      ...(typeof event.sendReceiptCurrentAttempt === "boolean" ? { sendReceiptCurrentAttempt: event.sendReceiptCurrentAttempt } : {}),
+      ...(event.issuedAt === undefined ? {} : { issuedAt: boundedTimestamp(event.issuedAt) }),
+      ...(event.lastPublishAcceptedAt === null ? { lastPublishAcceptedAt: null }
+        : event.lastPublishAcceptedAt === undefined ? {} : { lastPublishAcceptedAt: boundedTimestamp(event.lastPublishAcceptedAt) }),
+      ...(event.lastPossiblePublishAt === null ? { lastPossiblePublishAt: null }
+        : event.lastPossiblePublishAt === undefined ? {} : { lastPossiblePublishAt: boundedTimestamp(event.lastPossiblePublishAt) }),
+      ...(event.finalClaimDeadline === null ? { finalClaimDeadline: null }
+        : event.finalClaimDeadline === undefined ? {} : { finalClaimDeadline: boundedTimestamp(event.finalClaimDeadline) }),
+      ...(event.watchdogReason ? { watchdogReason: event.watchdogReason } : {}),
       ...(event.completionDisposition ? { completionDisposition: event.completionDisposition } : {}),
       ...(event.coverage ? { coverage: event.coverage } : {}),
       ...(typeof event.roomStampMatched === "boolean" ? { roomStampMatched: event.roomStampMatched } : {}),
@@ -787,6 +868,14 @@ export async function emitBotProgressIssueDiagnostic(
       ...(event.intentCount === undefined ? {} : { intentCount: event.intentCount }),
       ...(event.reconcileCount === undefined ? {} : { reconcileCount: event.reconcileCount }),
       ...(event.completionReason ? { completionReason: event.completionReason } : {}),
+      ...(event.transitionWorkReason ? { transitionWorkReason: event.transitionWorkReason } : {}),
+      ...(event.transitionPendingCount === undefined ? {} : { transitionPendingCount: boundedCount(event.transitionPendingCount, 512) }),
+      ...(event.transitionClaimedCount === undefined ? {} : { transitionClaimedCount: boundedCount(event.transitionClaimedCount, 512) }),
+      ...(event.transitionActiveClaimedCount === undefined ? {} : { transitionActiveClaimedCount: boundedCount(event.transitionActiveClaimedCount, 512) }),
+      ...(event.transitionExpiredClaimedCount === undefined ? {} : { transitionExpiredClaimedCount: boundedCount(event.transitionExpiredClaimedCount, 512) }),
+      ...(event.transitionRetiredCount === undefined ? {} : { transitionRetiredCount: boundedCount(event.transitionRetiredCount, 512) }),
+      ...(event.priorObligationRef ? { priorObligationRef: event.priorObligationRef } : {}),
+      ...(event.nextObligationRef ? { nextObligationRef: event.nextObligationRef } : {}),
       ...(event.completionValidationCode ? { completionValidationCode: event.completionValidationCode } : {}),
       ...(event.critical ? { critical: true } : {}),
     };
@@ -847,10 +936,10 @@ export function emitBotDiagnostic(context: BotSchedulerDiagnosticContext | undef
     if (event.event === "bot_progress_failure") {
       const roomCode = safeRoomCode(event.roomCode);
       if (!roomCode) return;
-      const stages = new Set<BotProgressStage>(["prepare", "claim", "reconcile", "dispatch", "canonical_commit", "alarm_set", "queue_send", "complete", "d1_read"]);
+      const stages = new Set<BotProgressStage>(["prepare", "claim", "reconcile", "dispatch", "canonical_commit", "alarm_set", "queue_send", "queue_claim", "complete", "d1_read"]);
       const codes = new Set<BotProgressErrorCode>(["mutation_prepare_failed", "mutation_expired", "room_missing", "room_identity_mismatch",
         "d1_unavailable", "work_missing", "same_key_still_eligible", "dispatch_failed", "canonical_rejected", "queue_send_failed",
-        "transport_exhausted", "lease_fence_rejected", "invalid_completion"]);
+        "transport_exhausted", "claim_timeout", "lease_fence_rejected", "invalid_completion"]);
       if (!stages.has(event.stage) || !codes.has(event.code)) return;
       const record = { ...common, level: "error", roomCode, stage: event.stage, errorCode: event.code,
         ...(event.httpStatus !== undefined && Number.isInteger(event.httpStatus) && event.httpStatus >= 400 && event.httpStatus <= 599
@@ -953,6 +1042,7 @@ const DECISION_CAUSES = new Set([
   "unsupported_response_provider", "canonical_validation_rejected", "canonical_response_succeeded", "dispatch_threw",
   "stale_action_revision", "non_response_decision", "no_supported_action", "bot_action_succeeded", "bot_action_rejected",
   "invalid_authority", "missing_target_eligibility", "candidate_overflow", "no_supported_play", "canonical_combat_response", "canonical_judgement", "policy_decision_rejected",
+  "borrowed_sword_mandatory_fallback",
 ]);
 const DECISION_ACTIONS = new Set(["choose_hero", "draw", "play_card", "serpent_spear_attack", "discard_cards", "end_turn", "decline_response", "skip_rescue", "respond", "choose_harvest", "choose_target_card", "choose_borrowed_sword_target", "trigger", "decline_trigger"]);
 const WORK_STATUS_VALUES = new Set(["pending", "claimed", "waiting_for_human", "consumed", "unsupported", "stale", "failed"]);

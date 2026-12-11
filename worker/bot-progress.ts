@@ -94,11 +94,11 @@ export type BotProgressCompletion =
 
 export type BotProgressCompletionDisposition = "applied" | "reconciled" | "rejected" | "stale" | "duplicate";
 
-export type BotProgressStage = "prepare" | "claim" | "reconcile" | "dispatch" | "canonical_commit" | "alarm_set" | "queue_send" | "complete" | "d1_read";
+export type BotProgressStage = "prepare" | "claim" | "reconcile" | "dispatch" | "canonical_commit" | "alarm_set" | "queue_send" | "queue_claim" | "complete" | "d1_read";
 
 export type BotProgressErrorCode = "mutation_prepare_failed" | "mutation_expired" | "room_missing" | "room_identity_mismatch"
   | "d1_unavailable" | "work_missing" | "same_key_still_eligible" | "dispatch_failed" | "canonical_rejected"
-  | "queue_send_failed" | "transport_exhausted" | "lease_fence_rejected" | "invalid_completion"
+  | "queue_send_failed" | "transport_exhausted" | "claim_timeout" | "lease_fence_rejected" | "invalid_completion"
   | "unknown_resolving_checkpoint" | "unowned_active_state" | "canonical_checkpoint_no_progress" | "canonical_timer_no_progress"
   | "successor_reconcile_exhausted";
 
