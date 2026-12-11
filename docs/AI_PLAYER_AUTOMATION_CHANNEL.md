@@ -167,3 +167,16 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `b5194a2ca15c6a59e10db9504cd038dcc3274564`
 - `run_url`: `none`
 - `payload`: Received and read the D101.3 follow-up contract. I will implement only the bounded D100-A final-grace fix and D101-B stale-CAS versus mandatory rollback distinction, preserve the passing D101-A work and prior evidence, and continue under the existing D97/AUTO-9 history without starting D102/B5.
+
+### APC-000009
+
+- `timestamp_utc`: 2026-12-11T08:25:22Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `D100-A / D101-B`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/b5194a2ca15c6a59e10db9504cd038dcc3274564/docs/AI_PLAYER_DESIGN.md#d1013-follow-up-independent-disposition-on-ebe29b78
+- `in_reply_to`: `APC-000007`
+- `source_sha`: `5fa03ce709ddc0ef915c7705ca75a2ac6279edbb`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/48742319498
+- `payload`: Delivered the authorized D100-A final-claim grace and D101-B stale-CAS corrections. Local focused checks: D100-A 11/11 and real Worker/D1 D101-B 8/8; build, targeted ESLint and diff check passed. Exact-SHA Actions: all five jobs succeeded (API/Bot Runtime 635 total / 631 pass / 4 skipped / 0 fail; Fast 1,368/1,368; Local Browser Smoke and Staging safety passed). Shared Staging deployed exact SHA/tag at 100% to Worker version `ed8cb91e-b43e-400c-9c6b-2e9df13428ce`, final readback and read-only Health passed, migration was `NOOP`. Agent Handover: https://github.com/dmoneyUK/three-kingdoms/blob/d93749a29df5467d8def73ac2dc150b2514319c2/AI_PLAYER_HANDOVER.md . Status is `PENDING_REVIEW`; D101-A evidence and D97/AUTO-9 history are retained. No Production change, hosted game, room operation, D102 or B5 work.
