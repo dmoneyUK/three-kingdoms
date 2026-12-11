@@ -1573,7 +1573,8 @@ export class BotProgressAlarm {
           const observedKind = observedObligation?.kind;
           const idleClaimed = result.kind === "idle"
             || result.kind === "committed_or_stale" && result.next.kind === "idle";
-          const idleDiagnostic = final.state === "idle" || idleClaimed;
+          const reconciliationIdleConflict = idleClaimed && responseDisposition === "reconciled" && reason === "idle_conflict";
+          const idleDiagnostic = idleClaimed && responseDisposition === "applied" && final.state === "idle";
           const confirmedHumanWait = observedKind === "human_action" && Boolean(probe.room)
             && ["playing", "heroes"].includes(probe.room!.status) && (probe.pendingWorkCount ?? 0) === 0;
           const confirmedTerminal = observedKind === "terminal" && probe.room?.status === "finished";
@@ -1581,7 +1582,8 @@ export class BotProgressAlarm {
             && result.reason === "missing" && probe.room === null;
           const autonomousObserved = observedKind === "bot_action" || observedKind === "timer"
             || observedKind === "immediate_checkpoint";
-          const uncertainIdle = idleDiagnostic && (autonomousObserved || !confirmedHumanWait && !confirmedTerminal && !confirmedMissing);
+          const uncertainIdle = reconciliationIdleConflict
+            || idleDiagnostic && (autonomousObserved || !confirmedHumanWait && !confirmedTerminal && !confirmedMissing);
           const coverage: NonNullable<import("./bot-diagnostics").BotProgressIssueEvent["coverage"]> = failed ? "genuine_failed"
             : uncertainIdle ? "work_missing"
               : idleDiagnostic && confirmedHumanWait ? "human_wait"

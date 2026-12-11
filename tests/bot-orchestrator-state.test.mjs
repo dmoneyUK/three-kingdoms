@@ -1211,6 +1211,53 @@ test("D102 A1 observed human wait wins over a structural response deadline and d
   }
 });
 
+test("D102 A1 room-stamp supersession keeps idle-human coverage at reconciliation", async () => {
+  const run = async (capture) => {
+    const runtime = setup({ start: 1_000, issueDiagnosticsEnabled: capture ? "true" : "false" });
+    const { ticket, runToken } = await claimedTicket(runtime);
+    const completedDecisionId = runtime.id();
+    runtime.seedWork({ decision_id: completedDecisionId, room_id: roomId, bot_id: actorA,
+      action_revision: "completed-human-window", status: "consumed", available_at: runtime.now });
+    const proposal = { kind: "committed_or_stale", completedDecisionId,
+      next: { kind: "idle", reason: "human" } };
+    const observation = await runtime.observe(ticket, proposal);
+    assert.equal(observation.obligation.kind, "human_action");
+    const observedRoomStamp = observation.roomStamp;
+
+    runtime.room.turn_epoch += 1;
+    assert.notEqual(await canonicalRoomStamp(runtime.room), observedRoomStamp, "the authoritative room stamp advances");
+    const completed = await runtime.complete(ticket, runToken, { ...proposal, successorObservation: observation });
+    const snapshot = await (await runtime.request("/diagnostics/read")).json();
+    return { runtime, ticket, completed, snapshot };
+  };
+
+  const captured = await run(true);
+  const silent = await run(false);
+  const state = captured.runtime.values.get(storageKey);
+  const event = captured.snapshot.records.find((record) => record.stage === "successor_scheduled");
+  assert.equal(captured.completed.response.status, 200);
+  assert.equal(captured.completed.body.status, "scheduled");
+  assert.equal(captured.completed.body.completionDisposition, "reconciled");
+  assert.equal(state.state, "scheduled");
+  assert.equal(state.generation, captured.ticket.generation + 1);
+  assert.equal(state.successorRecovery.lastReason, "room_stamp_changed");
+  assert.equal(state.successorRecovery.recheckUsed, true);
+  assert.equal(captured.runtime.alarmAt, state.dueAt);
+  assert.equal(state.dueAt >= captured.runtime.now, true);
+  assert.equal(captured.runtime.sent.length, 1, "the existing scheduled reconciliation does not publish early");
+  assert.equal(event?.completionDisposition, "recheck");
+  assert.equal(event?.completionReason, "room_stamp_changed");
+  assert.equal(event?.roomStampMatched, false);
+  assert.equal(event?.expectedObligationKind, "human_action", "the stale observation remains labeled as observed evidence");
+  assert.equal(event?.coverage, "reconciliation_scheduled");
+  assert.notEqual(event?.coverage, "human_wait");
+  assert.notEqual(event?.coverage, "terminal");
+  assert.equal(event?.critical, true);
+  assert.deepEqual(captured.runtime.values.get(storageKey), silent.runtime.values.get(storageKey));
+  assert.equal(captured.runtime.alarmAt, silent.runtime.alarmAt);
+  assert.deepEqual(captured.runtime.sent, silent.runtime.sent);
+});
+
 test("D102 A1 idle proposals with autonomous or unproven obligations are critical work-missing diagnostics", async () => {
   const obligations = [
     { kind: "bot_action", actorId: actorA, actionRevision: "observed-bot-revision", pacingKind: "card" },
