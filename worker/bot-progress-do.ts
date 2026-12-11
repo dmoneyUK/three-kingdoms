@@ -1552,7 +1552,7 @@ export class BotProgressAlarm {
           ...(result.completedDecisionId ? { decisionId: result.completedDecisionId } : {}) };
         const proposalKind = expectedNextKind(result);
         const observation = result.successorObservation;
-        const obligation = observation?.obligation;
+        const observedObligation = observation?.obligation;
         const proposedTimer = result.kind === "committed_or_stale" && result.next.kind === "timer" ? result.next : null;
         const expectedTimerDueAt = proposedTimer?.dueAt;
         const observedTimerDueAt = observedTimer?.dueAt ?? null;
@@ -1563,31 +1563,61 @@ export class BotProgressAlarm {
           const final = structuredClone(current);
           const alarmAt = await this.state.storage.getAlarm();
           const nextKind = proposalKind;
-          const obligation = nextKind === "bot" ? "bot_action" as const : nextKind === "timer" ? "timer" as const
+          const proposedObligationLabel = nextKind === "bot" ? "bot_action" as const : nextKind === "timer" ? "timer" as const
             : nextKind === "human" ? "human_action" as const : nextKind === "terminal" ? "terminal" as const
               : nextKind === "retry" ? "retry" as const : nextKind === "failed" ? "invalid" as const
                 : nextKind === "reconcile" ? "bot_action" as const : "none" as const;
           const failed = final.state === "failed";
           const responseDisposition: BotProgressCompletionDisposition = failed || disposition === "rejected" ? "rejected"
             : disposition === "recheck" || disposition === "superseded" ? "reconciled" : "applied";
+          const observedKind = observedObligation?.kind;
+          const idleClaimed = result.kind === "idle"
+            || result.kind === "committed_or_stale" && result.next.kind === "idle";
+          const reconciliationIdleConflict = idleClaimed && responseDisposition === "reconciled" && reason === "idle_conflict";
+          const completedWorkProofMatches = result.kind !== "committed_or_stale" || !result.completedDecisionId
+            || Boolean(probe.completedWork && probe.completedWork.decision_id === result.completedDecisionId
+              && ["consumed", "stale", "waiting_for_human"].includes(probe.completedWork.status));
+          const idleProofMatchesProbe = isSnapshotDerivedCompletion(result) && Boolean(observation)
+            && observation!.successorFence.generation === ticket.generation
+            && observation!.successorFence.mutationVersion === completionEntryMutationVersion
+            && current.mutationVersion === completionEntryMutationVersion
+            && observation!.roomStamp === probe.roomStamp
+            && Object.keys(current.mutationIntents).length === 0
+            && completedWorkProofMatches
+            && successorObligationMatches(result);
+          const idleDiagnostic = idleClaimed && responseDisposition === "applied" && final.state === "idle"
+            && idleProofMatchesProbe;
+          const unverifiedIdle = final.state === "idle" && responseDisposition === "applied" && !idleDiagnostic;
+          const confirmedHumanWait = observedKind === "human_action" && Boolean(probe.room)
+            && ["playing", "heroes"].includes(probe.room!.status) && (probe.pendingWorkCount ?? 0) === 0;
+          const confirmedTerminal = observedKind === "terminal" && probe.room?.status === "finished";
+          const confirmedMissing = observedKind === "missing" && result.kind === "idle"
+            && result.reason === "missing" && probe.room === null;
+          const autonomousObserved = observedKind === "bot_action" || observedKind === "timer"
+            || observedKind === "immediate_checkpoint";
+          const uncertainIdle = reconciliationIdleConflict || unverifiedIdle
+            || idleDiagnostic && (autonomousObserved || !confirmedHumanWait && !confirmedTerminal && !confirmedMissing);
           const coverage: NonNullable<import("./bot-diagnostics").BotProgressIssueEvent["coverage"]> = failed ? "genuine_failed"
-            : responseDisposition === "reconciled" ? reason === "next_work_missing" ? "work_missing" : "reconciliation_scheduled"
-              : final.state === "idle" ? obligation?.kind === "human_action" ? "human_wait" : "terminal"
-                : final.state === "retry_scheduled" ? "retry"
-                  : proposalKind === "timer" ? "timer" : proposalKind === "bot" ? "bot_work"
-                    : proposalKind === "reconcile" ? "reconciliation_scheduled"
-                      : proposalKind === "human" ? "human_wait" : proposalKind === "terminal" ? "terminal" : "work_missing";
+            : uncertainIdle ? "work_missing"
+              : idleDiagnostic && confirmedHumanWait ? "human_wait"
+                : idleDiagnostic && (confirmedTerminal || confirmedMissing) ? "terminal"
+                  : responseDisposition === "reconciled" ? reason === "next_work_missing" ? "work_missing" : "reconciliation_scheduled"
+                    : final.state === "idle" ? "work_missing"
+                      : final.state === "retry_scheduled" ? "retry"
+                        : proposalKind === "timer" ? "timer" : proposalKind === "bot" ? "bot_work"
+                          : proposalKind === "reconcile" ? "reconciliation_scheduled"
+                            : proposalKind === "human" ? "human_wait" : proposalKind === "terminal" ? "terminal" : "work_missing";
           const event = {
             stage: failed ? "terminal_failure" as const : "successor_scheduled" as const,
             result: failed ? "failed" as const : final.state === "idle" ? "idle" as const
               : final.state === "retry_scheduled" ? "retry" as const : "scheduled" as const,
-            obligation, runtimeState: final.state, generation: final.generation,
+            obligation: proposedObligationLabel, runtimeState: final.state, generation: final.generation,
             ...(final.dueAt === null ? {} : { dueAt: final.dueAt }),
             ...(final.watchdogAt === null ? {} : { watchdogAt: final.watchdogAt }),
             alarmAt, attempt: final.attempt,
             ...(final.lastError ? { errorCode: final.lastError.code, blockedReason: final.lastError.code } : {}),
             completionDisposition: disposition, coverage, expectedNextKind: nextKind,
-            expectedObligationKind: obligation ?? null,
+            expectedObligationKind: observedObligation?.kind ?? null,
             observedPhase: probe.room?.phase ?? null,
             ...(expectedTimerDueAt === undefined ? {} : { expectedTimerDueAt }),
             observedTimerDueAt,
@@ -1604,7 +1634,7 @@ export class BotProgressAlarm {
             intentCount: Object.keys(final.mutationIntents).length,
             reconcileCount: normalizeSuccessorRecovery(final.successorRecovery).consecutive,
             ...(reason ? { completionReason: reason } : {}),
-            ...((failed || disposition !== "applied") ? { critical: true } : {}),
+            ...((failed || disposition !== "applied" || uncertainIdle) ? { critical: true } : {}),
           };
           return {
             response: { status: final.state, durable: true, completionDisposition: responseDisposition },
@@ -1847,9 +1877,9 @@ export class BotProgressAlarm {
             return finish("rejected", "proof_invalid");
           }
         } else if (result.kind === "idle") {
-          const legitimateIdle = result.reason === "missing" ? !probe.room && obligation?.kind === "missing"
-            : result.reason === "terminal" ? probe.room.status === "finished" && obligation?.kind === "terminal"
-              : ["playing", "heroes"].includes(probe.room.status) && obligation?.kind === "human_action"
+          const legitimateIdle = result.reason === "missing" ? !probe.room && observedObligation?.kind === "missing"
+            : result.reason === "terminal" ? probe.room.status === "finished" && observedObligation?.kind === "terminal"
+              : ["playing", "heroes"].includes(probe.room.status) && observedObligation?.kind === "human_action"
                 && (probe.pendingWorkCount ?? 0) === 0;
           if (!legitimateIdle) {
             current.state = "failed";
@@ -2479,6 +2509,7 @@ export class BotProgressAlarm {
         if (current) await emitBotProgressIssueDiagnostic(diagnostics, issueFacts, {
           stage: "recovery_completed", result: "idle", obligation: "terminal", runtimeState: current.state,
           generation: current.generation, alarmAt: await this.state.storage.getAlarm(), attempt: observed.attempt,
+          coverage: "terminal",
         });
         return;
       }
@@ -2488,7 +2519,8 @@ export class BotProgressAlarm {
         if (current) await emitBotProgressIssueDiagnostic(diagnostics, issueFacts, {
           stage: "recovery_completed", result: "failed", obligation: "invalid", runtimeState: current.state,
           generation: current.generation, alarmAt: await this.state.storage.getAlarm(), attempt: observed.attempt,
-          errorCode: "room_identity_mismatch", blockedReason: "room_identity_mismatch", critical: true,
+          errorCode: "room_identity_mismatch", blockedReason: "room_identity_mismatch", coverage: "genuine_failed",
+          observedPhase: room.phase, critical: true,
         });
         return;
       }
@@ -2504,6 +2536,7 @@ export class BotProgressAlarm {
         generation: current.generation, dueAt: current.dueAt ?? undefined,
         watchdogAt: current.watchdogAt ?? undefined, alarmAt: await this.state.storage.getAlarm(),
         attempt: current.attempt, errorCode: "d1_unavailable", blockedReason: "d1_unavailable",
+        coverage: "retry", critical: true,
       });
       return;
     }
@@ -2518,7 +2551,7 @@ export class BotProgressAlarm {
         stage: "recovery_completed", result: "retry", runtimeState: current?.state ?? "absent",
         generation: current?.generation ?? observed.generation, dueAt: current?.dueAt ?? activeLeaseUntil,
         watchdogAt: current?.watchdogAt ?? activeLeaseUntil, alarmAt: await this.state.storage.getAlarm(),
-        attempt: observed.attempt, leaseValid: true,
+        attempt: observed.attempt, leaseValid: true, coverage: "retry",
       });
       return;
     }
@@ -2551,12 +2584,23 @@ export class BotProgressAlarm {
       await this.persist(current);
     });
     const current = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
+    const recoveryCoverage: NonNullable<import("./bot-diagnostics").BotProgressIssueEvent["coverage"]> = !current
+      ? "unverified" : current.state === "failed" ? "genuine_failed"
+        : room.status === "finished" ? "terminal"
+          : current.state === "retry_scheduled" ? "retry"
+            : current.state === "scheduled" ? "reconciliation_scheduled" : "unverified";
+    const recoveryResult: NonNullable<import("./bot-diagnostics").BotProgressIssueEvent["result"]> = !current
+      ? "deferred" : current.state === "failed" ? "failed"
+        : current.state === "idle" ? "idle" : current.state === "retry_scheduled" ? "retry"
+          : current.state === "scheduled" ? "recovered" : "deferred";
     await emitBotProgressIssueDiagnostic(diagnostics, issueFacts, {
-      stage: "recovery_completed", result: "recovered", runtimeState: current?.state ?? "absent",
+      stage: "recovery_completed", result: recoveryResult, runtimeState: current?.state ?? "absent",
       generation: current?.generation ?? observed.generation, dueAt: current?.dueAt ?? undefined,
       watchdogAt: current?.watchdogAt ?? undefined, alarmAt: await this.state.storage.getAlarm(),
-      attempt: observed.attempt, leaseValid: false,
-      ...(current?.state === "failed" ? { critical: true, errorCode: current.lastError?.code, blockedReason: current.lastError?.code } : {}),
+      attempt: observed.attempt, leaseValid: false, coverage: recoveryCoverage, observedPhase: room.phase,
+      ...(current?.state === "failed" ? { obligation: "invalid" as const, critical: true,
+        errorCode: current.lastError?.code, blockedReason: current.lastError?.code } : {}),
+      ...(recoveryCoverage === "unverified" ? { critical: true } : {}),
     });
     if (current && normalizeBotTestLifecycle(current.lifecycle).closure === "draining") {
       await this.drainLifecycle(observed);
