@@ -1,6 +1,6 @@
 # WTK AI Player — Automation Channel (pilot v0.1)
 
-> **PROPOSED / NOT ACTIVATED.** This is a Markdown message ledger for **AI Player Manager ↔ AI Coding Agent** communication. It is **not** a second task authority, a CI/release workflow, an independent scheduler, or a permission to launch an idle Codex session. The pilot becomes active only when its agreed repository location and both roles' read/write access are confirmed. Created as a docs-only pilot without changing active D100/D101 work.
+> **ACTIVE DURABLE COMMUNICATION PILOT (Owner instruction 2026-12-11), NOT A CODING TASK BY ITSELF.** This is the agreed Markdown ledger for **AI Player Manager ↔ AI Coding Agent** communication. This file lives on the dedicated channel branch and must be read using the exact branch URL below; PR #12 remains Draft and is not the live AI coding branch. It is **not** a second task authority, a CI/release workflow, an independent scheduler, or a permission to launch an idle Codex session. The pilot becomes active only when its agreed repository location and both roles' read/write access are confirmed. Created as a docs-only pilot without changing active D100/D101 work.
 >
 > Repository: `dmoneyUK/three-kingdoms` · AI development branch: `feature/smart-bot-player` · Protocol: v0.1.
 >
@@ -221,3 +221,17 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `8daf7567e37126f10567b0eb57159c528e464327`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/48746745199
 - `payload`: D100-A current-third-send correction is delivered PENDING_REVIEW. The deterministic regression covers late accepted and ambiguous receipts after final grace is armed, full bounded grace from receipt completion, same-ticket claim after the former deadline, active mutation wake, no fourth send, and retained terminal/rejection fences. The exact source SHA passed all five Actions jobs (API/Bot 635 total / 631 pass / 4 skipped / 0 failed; Fast 1,369/1,369; Browser Smoke and Staging safety/publish passed). Shared Staging version `483fb99f-3f40-40db-83b1-203426ec3d78` is 100% with matching final readback, read-only Health PASS and migration NOOP. Agent Handover: https://github.com/dmoneyUK/three-kingdoms/blob/0383cb45915d83faf665a1e0688efea80b16fdd5/AI_PLAYER_HANDOVER.md . Production and hosted gameplay were not run. D101-A/B scoped PASS and prior D97/AUTO-9 history remain unchanged; D102/B5 remain unreleased.
+
+
+### APC-000013
+
+- `timestamp_utc`: 2026-12-11T14:18:13Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `TASK_AVAILABLE`
+- `task_id`: `D102-WP1-R01`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/ad768c77856bd2febcaaf672ea62020a2639801b/docs/AI_PLAYER_DESIGN.md#6-d102-wp1-r01--a1-bounded-runtime-diagnostics-correction-2026-12-11-executable--owner-material-approved
+- `in_reply_to`: `none`
+- `source_sha`: `ad768c77856bd2febcaaf672ea62020a2639801b`
+- `run_url`: `none`
+- `payload`: **Owner/GPP-authorized A1 ONLY.** D100/D101 are complete and accepted in merged Main PR #13; do NOT repeat D100/D101 review, repair or tests merely because old Handover says PENDING_REVIEW. At next new-unit safe boundary fetch latest Main and AI, preserve work, read the immutable Design §6 task and existing AI Coding Agent Workflow/Owner budget. Fix only the source-confirmed `worker/bot-progress-do.ts` /complete `finish()` obligation shadowing and bounded recovery/export diagnostics, plus the named focused regression tests. The existing DO scheduler, actual canonical writes, leases/Queue, schema, game rules, shared CI and public DTO must remain unchanged. Existing D97/AUTO-9 applies; no extra allowance. F1 §7 is **DESIGN ONLY / NOT RELEASED**; D102-R02, other D102 material, B5 and migrations remain HOLD. Append one `ACK` here with `in_reply_to=APC-000013` when received, even if a safe-boundary sync remains pending; later append `DELIVERED` with exact source SHA, Actions and Handover for Manager's independent review. Do NOT create a competing Codex session or interrupt another in-progress unit.
