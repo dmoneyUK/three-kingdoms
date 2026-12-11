@@ -1,8 +1,15 @@
 # WTK Game Product Planner — 当前状态及新对话交接
 
-**当前入口：2026-12-11，F1 local proof design ACCEPTED / 等待 Owner 本地授权。** [新会话工作交接](GPP_SESSION_HANDOVER.md) 优先；旧时点记录为历史，不是当前任务授权。  
+**当前入口：2026-12-11，FND-PROOF-01 已授权释放；Architect rolling design backlog / Manager dependency-gated execution。** [当前交接](GPP_SESSION_HANDOVER.md) 优先；旧时点记录为历史。  
 **常设规范：** [GAME_PRODUCT_PLANNER_GUIDE.md](GAME_PRODUCT_PLANNER_GUIDE.md) GPP-05 · [INTEGRATION_PLAN.md](../INTEGRATION_PLAN.md) R7。  
 本状态不是任务授权。旧 [GPP 状态](https://github.com/dmoneyUK/three-kingdoms/blob/43ae8f6ca088048259224d93a37c54373e6f6073/docs/GAME_PRODUCT_PLANNER_STATUS.md) 及 [2026-11-26 记录](https://github.com/dmoneyUK/three-kingdoms/blob/317f21a097d55c572f82f6350fecb6befd57754c/docs/GAME_PRODUCT_PLANNER_STATUS.md) 保留历史证据。
+
+## 2026-12-11 — Rolling design ahead and dependency-gated execution
+
+- Actual pre-update refs Main 90cfa7a1373539b459ef79ec0f408de1c2a6399c; AI ca3df82b1802014f5ab1e2392c5a84658fa7c337; UX3 984fb79ea2d310bf0e9a446ac476576749080466. AI Design F1.10 appended Manager release recording explicit Owner local-only FND-PROOF-01 authorization 19:22:10 UTC and APC-000024. This is release evidence, not Agent ACK or actual local proof; do not redispatch. No new production material/CI query needed for docs-only change. P0 closed.
+- Owner requests advance design by both Architects, multiple planned tasks, Manager-visible dependencies and fewer manual forwards. [ADR-007 §12](GPP_READ_WRITE_ARCHITECTURE.md#12-rolling-architect-design-backlog-and-dependency-gated-continuous-execution-2026-12-11) commit 5266a6ad8b0debf4c79e328e000191c580668d58 defines rolling Design backlog and Manager eligibility/ledger. AI Architect designs FND-BASE, PORT-01..05, READ, CONT, ROLLOUT in dependency order; UX3 Architect prepares WP2–6 finite contracts now, reuse D22.80–81, U1/U2, no repeated audit. Mark proof-dependent assumptions and re-anchor before release. No new implementation authorization.
+- Managers discover current own Design + Main ADR at startup and safe work boundaries, record exact dependency/required acceptance state/authorization/evidence and WAITING_FOR_DEPENDENCY vs BLOCKED. For complete, dependency-satisfied, already authorized finite tasks, dispatch normally once without individual Owner forwards; continue already-authorized successor without routine approval only at explicit gate. If all wait, record and stop; recheck next invocation. No automatic cross-session startup/background polling, no Agent self-selection, no new scope/allowance. Owner can authorize bounded named batches once; current FND-PROOF-01 authorization is local-only, cannot extend to successors. Actual shared proof review and formal migration/CD consequences, protected activation, external reserved decisions still apply.
+- No domain file edits, no Agent notification or repeat Manager instruction. Architect design requests only; Manager ledger is Manager-owned. Integration standby, P0 closed, R02/B5 and existing prohibited work unchanged.
 
 ## 2026-12-11 — F1.10 / D22.81 independent re-review (current)
 
