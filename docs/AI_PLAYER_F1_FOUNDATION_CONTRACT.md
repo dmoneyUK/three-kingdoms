@@ -611,4 +611,79 @@ SELECT bot_id,status FROM (
 ```
 Metadata = one actual D1 batch of four statements [control, room, players, runtime], assert all room IDs agree and use empty/missing credential as denial, not a token-match sentinel accidentally equal to another row. For full proof reuse actual existing loadRoomReadSnapshot exactly: fixture-only adapter supplies prepare(sql) by calling real DB.prepare(sql), batch(originalThree) by calling actual DB.batch([...originalThree,prepareReadControl(...),runtimeStatement]), retains control/runtime results for the same request and returns original first three results to existing loader. No separate query or simulated D1. Full = five statements, one actual batch; verify room/players/own active-window rows use existing credential-scope SQL and UUID. This fixture adapter is only for proof (not another production reader); later accepted WP2 can expose composable prepared statements in existing read-snapshot.ts with unchanged legacy three-statement call, no duplicate policy. Use actual resolveRoomStateViewer on minimal token-match sentinel mapped rows or full rows; initial eligible visibilityClass enum 'ordinary_member' or 'seated_test_controller', sorted distinct controlledSeatIds are player IDs; controller-only/auto/invalid selector not optimized. Full snapshot stays request-local; return to fixture HTTP only grant and sanitized assertion counts/hash of synthetic own choice, no raw row/other choice; no cache/wire changes. Expected UUID pinned from request/first metadata and never rebound in retry. On mismatch repeat metadata+full exactly once with original UUID/current grant lookup; denial/missing terminal. For proof fixtures capture SQL statement counts and assert not selecting S/permit/DO. Runtime overlay latest facts selected as above; actual projection/ETag/clock is UX-owned later.
 
-**Recovery and anti-replay precision:** ACK D1 B2 also requires actual protected room exists and protocol=1, no missing/mismatched control; use exact terminal count and no receipt committed_s>coveredS, verify tuple list before coverage, no mutation other than ack/delete. Init B2 exact initial roster: COUNT(*)=1 and EXISTS host id=room.host_player_id, seat=0, controller_type='human', is_test_player=0, pending/turn null; latch transaction includes same exact predicates, not only earlier read. Bootstrap B1 checks UUID/code/host ID collision against actual rows and control; R/P DML exact. Grant path must fail closed if pending DO register callback returns after generation changed/revoked, even if D1 receipt registered. For a legitimate W07 duplicate at helper cutoff preserve prior outer authorized open-check precedence only when outer request really passed before deadline, not bypass on a new late request. Scope4 candidate is defense-in-depth against old operational writer, not a new authorized gameplay/privileged audit feature; if GPP or actual W20 compatibility contradicts it, Architect revises prior to inactive formal schema/activation. No extra routine approval for the narrow conforming proof. 
+**Recovery and anti-replay precision:** ACK D1 B2 also requires actual protected room exists and protocol=1, no missing/mismatched control; use exact terminal count and no receipt committed_s>coveredS, verify tuple list before coverage, no mutation other than ack/delete. Init B2 exact initial roster: COUNT(*)=1 and EXISTS host id=room.host_player_id, seat=0, controller_type='human', is_test_player=0, pending/turn null; latch transaction includes same exact predicates, not only earlier read. Bootstrap B1 checks UUID/code/host ID collision against actual rows and control; R/P DML exact. Grant path must fail closed if pending DO register callback returns after generation changed/revoked, even if D1 receipt registered. For a legitimate W07 duplicate at helper cutoff preserve prior outer authorized open-check precedence only when outer request really passed before deadline, not bypass on a new late request. Scope4 candidate is defense-in-depth against old operational writer, not a new authorized gameplay/privileged audit feature; if GPP or actual W20 compatibility contradicts it, Architect revises prior to inactive formal schema/activation. No extra routine approval for the narrow conforming proof.
+
+## 17. F1.10.1 — APC-000026 baseline disposition (2026-12-11; binding local-proof correction only)
+
+**APC-000026 STOP is correct.** [Blocked evidence](https://github.com/dmoneyUK/three-kingdoms/blob/c121ea973cb21cf4a209a8282d79f3fd28b4df3b/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000026), ACK APC-000025. Exact stopped worktree Main 90cfa7a1373539b459ef79ec0f408de1c2a6399c; source blobs and journal tails matched; implementation/test/CI/cloud not started per Agent report. This is an Architect design correction for the SAME FND-PROOF-01 under existing Owner local-only authorization, not new task, release, acceptance, allowance or deployment. Manager independently controls resume. Sections 17.1–17.3 supersede ONLY conflicting baseline/file-journal equality and future formal dev migration naming in §§9,14.2,16.A/B,S01,16.2. All other F1.10 mandatory cases, real D1/DO/Queue, isolation, acceptance/STOP remain unchanged. Do not restart inventory or repeat already verified baseline facts without checking actual worktree. Main observed 41e50319d9379b4506132a6dcbf667b076137911 differs from stopped 90cfa7a by four GPP Markdown files only; no relevant migration/source change. Local proof may continue on pinned stopped SHA; do not require another sync solely for docs.
+
+### 17.1 Source-confirmed classification
+
+- Historical dev 0014_bot_work_queue.sql blob 1f3ed55eefbdc07847451322e5cd3fc5dd0d76da creates scheduler CHECK 0..200. Dev meta/0017_snapshot.json blob d322abdbcba2d28fe7c347aa687f121b56b01bd8 still describes that CHECK. Dev journal blob 7232309c82d73eb76730e3345123a4d7c21158a8 stops idx17 / 0017_confused_marvel_boy.
+- Tracked drizzle/0018_bot_room_scheduler_budget.sql blob cb9d2109bd1567ea857fe31619d790cbf1a9d7c2 is an existing historical table rebuild: PRAGMA foreign_keys OFF, create bot_room_scheduler_budget_v2 with CHECK actions_reserved BETWEEN 0 AND 400, copy all six fields from bot_room_scheduler, drop old table, rename new, PRAGMA foreign_keys ON. Same blob present at D99 merge 2bedbc8acbb859cd48eb331800a6110ff1e662ff and production-runtime configuration commit 4dcac09e0e6f88c6f533ddae008a249c37dac355. It is not new F1 DDL.
+- Production 0015_production_bot_runtime.sql blob 860fc6b2436823b0b33f49b0d5b48e71df7c64d3 directly creates CHECK 0..400; production journal blob 85a226519bb52f80803c92129df29a9ae94879b8 stops idx15. db/schema.ts blob 43e3a348ffbdbae0b2c975dfc70e3b150a9414a5 and worker/bot-driver.ts L92–93 both use 400.
+- Current drizzle.config.ts blob b519e60c4b88679a911b1c2ebbaf5405d9c1a583 out=./drizzle/production; wrangler.jsonc both envs migrations_dir=drizzle/production; tests/local-worker-config.mjs requires it and tests/run-tests.mjs L53–56 applies only it. Main Guide at 41e50319 L48/L53 and ADR-007 L51 define a SINGLE formal production sequence, same for ordinary local/Staging/Production. Historical dev chain is an additional local compatibility specimen in this proof, not a second formal deployment chain. §10 equivalent schema requirement is checked by actual local SQL replay, not fabricated historical metadata.
+
+**Decision:** INCLUDE the existing tracked 0018 SQL exactly once as final **historical dev SQL baseline member** in the isolated disposable DEV proof replay. It is NOT a journal idx18 entry; do not add, synthesize, backdate or claim such an entry. The dev journal remains idx17 and its snapshot remains historical 200. No other unjournaled SQL accepted. Excluding 0018 would test the obsolete 200 CHECK and contradict accepted 400 baseline. Production does NOT replay dev 0018; 400 is already defined by production 0015. This resolves baseline selection, not a declaration that the repository's legacy dev metadata is repaired or all schema parity proven.
+
+### 17.2 Exact proof-runner manifests and gate
+
+At stopped SHA the ordered allowlists are:
+
+**PROD formal baseline, 16 SQL files, all directly named by production journal:**
+```text
+0000_three_realms_lobby.sql
+0001_hero_selection.sql
+0002_playable_core.sql
+0003_clever_greymalkin.sql
+0004_loving_firestar.sql
+0005_ancient_lila_cheney.sql
+0006_fixed_edwin_jarvis.sql
+0007_idle_room_expiry.sql
+0008_fixed_scrambler.sql
+0009_parallel_loa.sql
+0010_salty_cobalt_man.sql
+0011_test_hand_presets.sql
+0012_shared_negation_windows.sql
+0013_fancy_marvel_zombies.sql
+0014_lovely_lily_hollister.sql
+0015_production_bot_runtime.sql
+```
+
+**DEV historical SQL baseline, 19 SQL files (18 journal-named + exactly one documented exception):**
+```text
+0000_three_realms_lobby.sql
+0001_hero_selection.sql
+0002_playable_core.sql
+0003_clever_greymalkin.sql
+0004_loving_firestar.sql
+0005_ancient_lila_cheney.sql
+0006_fixed_edwin_jarvis.sql
+0007_idle_room_expiry.sql
+0008_fixed_scrambler.sql
+0009_parallel_loa.sql
+0010_salty_cobalt_man.sql
+0011_test_hand_presets.sql
+0012_shared_negation_windows.sql
+0013_bot_player_identity.sql
+0014_bot_work_queue.sql
+0015_bot_demo_rate_limits.sql
+0016_ux2_shared_response_window_submissions.sql
+0017_confused_marvel_boy.sql
+0018_bot_room_scheduler_budget.sql
+```
+
+Implementation change limited to already-allowed tests/run-f1-local-proof.mjs and relevant proof test assertions (no shared helper or runner edit). Use git ls-files for top-level *.sql in each source directory, compare exact manifest set and lexical order, exact journal tag prefix/order/idx, check exception blob via git hash-object and tracked bytes, record SHA256 or git blob for EVERY actual copied SQL and both original journal blobs. Reject additional missing/extra/renamed files, altered exception bytes, journal mismatch other than this named exception, or relevant source drift. Copy verbatim by explicit ordered manifest into separate mkdtemp migrations dirs, original filenames unchanged; do not copy nested production SQL into dev, no generated journal or snapshots in temp directories needed for Wrangler SQL replay. Keep repository original meta/SQL untouched. Existing pinned Wrangler 4.129.1 local migration command and other F1.10 runner rules apply; use exact isolated local config with migrations_dir pointing to each temp manifest. Never invoke drizzle-kit generate/migrate, remote D1, or apply dev SQL to formal environment. If actual Wrangler does not apply those exact files or fails table rebuild, STOP; no substitute DDL or editing old SQL.
+
+Expected actual Wrangler D1 SQL migration ledger (query actual local d1_migrations, compare ordered names/count; distinct from Drizzle meta/_journal.json):
+- PROD baseline 16 rows in manifest order; after temporary 9999_f1_local_proof.sql exactly 17 rows.
+- DEV historical replay baseline 19 rows in manifest order incl existing 0018 once; after temporary candidate exactly 20 rows.
+Record actual names/IDs and counts, not assumed PASS. Before candidate on each store verify actual sqlite_master CREATE TABLE bot_room_scheduler and PRAGMA table_info/index_list/foreign_key_list, six fields same semantics, CHECK 0..400 and constraint actual enforcement. Use separate deterministic synthetic room_id rows in actual bound D1: 0,200,201,399,400 accepted; -1,401 rejected with no residual row; verify exact rows and delete only synthetic test rows in disposable baseline before F1 guards are installed. Verify no bot_room_scheduler_budget_v2 leftover, FK/integrity checks supported by actual local runtime, no existing baseline/legacy data changed. DEV schema equality expectation is logical 400, not identical sqlite_master SQL formatting or meta snapshots. Compare all other relevant physical columns, types, defaults, indexes, FKs, actual triggers and F1 behavior as originally required, explicitly identify known historical differences; STOP any unexpected difference or actual failed baseline. A fresh baseline is empty except named synthetic fixtures; no real data copied. Optionally separate isolated historical prefix-through-17 test can document old 200 constraint if no material expansion; not required or a third proof baseline. No claim actual tests run by Architect.
+
+Then continue existing §16.B–G and §16.1 mandatory S01–C01 on both actual stores. Candidate remains temporary 9999_f1_local_proof.sql ONLY, appended once and applied to same persisted store, no new formal migration. S01 evidence now explicitly records authorized dev manifest exception and the 16/19, 17/20 ledger results, constraint proof and source/manifest hashes. No skipping any original required test. APC-000026 is resolved at design level; actual Manager/Agent must verify gate and actual execution, not mark PASS from this note.
+
+### 17.3 Downstream affected design only
+
+Do not reuse name dev 0018_canonical_write_protocol: 0018 already occupied. Under current GPP single formal sequence, FND-BASE-01A future formal artifact scope is production idx16 0016_canonical_write_protocol.sql plus production journal/snapshot and db/schema.ts, subject to actual latest accepted baseline, proof/GPP disposition and separate Owner schema/CD authority. Keep historical dev SQL/meta untouched; use exact accepted candidate on temporary DEV historical replay for equivalence checks (test specimen, not a new formal chain). If GPP explicitly requires formal dev metadata maintenance despite current sole-production policy, reconcile the actual shared policy and design an independently authorized metadata reconciliation before any additional dev append; never invent idx18 journal history or reuse 0018. No authority to fix historical metadata or perform migration in this proof. Affected BASE/ROLLOUT references must use this correction; no other rolling task assumptions altered.
+
+**Authority / next actor:** Architect publishes this correction; AI Manager reads latest Design, links immutable amendment to existing FND-PROOF-01 and verifies existing finite local authority/repair allowance, then resumes the same unit through its normal channel. No direct Agent message, no Manager ledger or Agent Handover edit from Architect. Do not mark accepted until actual evidence. No new routine GPP approval necessary for local explicit manifest correction conforming to sole formal production sequence; any actual shared compatibility contradiction returns to Architect/GPP. No source, migration, test execution, CI, cloud, protected activation or new task authorized here.
