@@ -1029,3 +1029,64 @@ GPP shared direction accepted, mandatory corrections in [ADR-007 §10 at 950c64a
 **Release:** FND-PROOF-01 design-ready candidate, still MATERIAL_HOLD. ADR §10.3 does not require another routine GPP design gate for conforming design; explicit Owner local-only material/allowance permission and Manager release required. No push to AI/Main or auto-deploy ref for local-only material work; local commit/diff/log delivery only unless separate approval. Actual local proof is output, not prerequisite to itself. Manager independently accepts evidence; GPP reviews actual shared proof before inactive rollout. All subsequent FND-BASE-01, PORT-01..05, READ-01, CONT-01, ROLLOUT-01 require completed detailed Architect contracts and applicable separate authorization; no D102-R02/B5/remote migration/deployment/protected activation. D100/D101/A1 closed; A1 Main deploy evidence per current GPP Status. No Agent notice or Handover edit.
 
 **AI Manager release — FND-PROOF-01 (Owner authorization 2026-12-11T19:22:10Z):** Owner has now expressly authorized this single local-only proof, and the Manager releases it under APC-000024. This supersedes the pre-release execution hold only for FND-PROOF-01; technical authority remains the immutable Foundation Contract §§13–16.2. Execute only its exact local file allowlist and mandatory evidence on both baseline stores using real local Worker/D1/DO/Alarm/Queue. Keep implementation commit, diff and sanitized logs local. Do not push material files to AI/Main or any auto-deploy ref; do not run remote migration/deployment, protected activation, hosted gameplay/cleanup, CI, reset or performance work. Do not start FND-BASE-01 or any successor, change the execution allowance, or edit AI_PLAYER_HANDOVER.md; report ACK/DELIVERED through the Automation Channel with local artifacts for Manager review. After Manager engineering acceptance, provide the actual proof to GPP for shared-contract review.
+
+
+### F1.11 — Rolling Architecture Design backlog (Architect; 2026-12-11; DESIGN ONLY)
+
+Latest authority [Main ADR-007 §12 @ 41e50319](https://github.com/dmoneyUK/three-kingdoms/blob/41e50319d9379b4506132a6dcbf667b076137911/docs/GPP_READ_WRITE_ARCHITECTURE.md#12-rolling-architect-design-backlog-and-dependency-gated-continuous-execution-2026-12-11), GPP Session Handover and Guide. Actual start refs Main 41e50319d9379b4506132a6dcbf667b076137911 / AI ca3df82b1802014f5ab1e2392c5a84658fa7c337 / UX 984fb79ea2d310bf0e9a446ac476576749080466. FND-PROOF-01 existing Owner local-only authority + APC-000024 Manager release unchanged; actual ACK/delivery/acceptance not independently verified in this design session. D100/D101/A1 closed. No new material permission. This section is Architect design backlog, NOT Manager execution ledger; previous Manager release preserved verbatim. Manager discovers latest Design and immutable spec at startup/safe unit boundaries, uses actual dependency/evidence/authorization, no individual Owner relay inside authorized finite batch, no Agent self-selection/background execution. No additional routine GPP review for conforming detailed designs.
+
+Immutable detailed contracts:
+- B: [AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md @ 9552d424](https://github.com/dmoneyUK/three-kingdoms/blob/9552d42440438a29590f781c5c6b5e46ecb3c127/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md)
+- P: [AI_PLAYER_FND_ROLLING_PORTS_02D_03.md @ 72656dce](https://github.com/dmoneyUK/three-kingdoms/blob/72656dceebab3b6278b3794363a2e13cd2c7fc09/docs/AI_PLAYER_FND_ROLLING_PORTS_02D_03.md)
+- R: [AI_PLAYER_FND_ROLLING_PORTS_04_05_READ_CONT_ROLLOUT.md @ cef27a80](https://github.com/dmoneyUK/three-kingdoms/blob/cef27a8082962eb4d4a3870e0713465f487f8432/docs/AI_PLAYER_FND_ROLLING_PORTS_04_05_READ_CONT_ROLLOUT.md)
+
+All tasks inherit common B §0 and relevant detailed file/test scope, fixed SQL masks/B/A assertion protocol, current principal/identity, F1.10, named actual test cases, acceptance/STOP/rollback. Source re-anchor only actual relevant Main diff at release. DC means DESIGN_COMPLETE_CONDITIONAL for bounded stated scope, subject to proof and dependencies (not actual material readiness). DC narrow means ONLY explicitly bounded supported exact operations; partial group or unsupported downstream producer/consumer not eligible for activation; if any required exact branch contract still missing, mark DP for that affected slice rather than let Agent choose. DP means DESIGN_PENDING, never release. No unconditional D because foundation proof remains pending. Parent original IDs are aggregate capability labels, not extra tasks. 02D old placeholder is superseded by P 02D1/2. This table is binding readiness if narrower than document headings; in particular 02D2, full 03E, 03F1 cannot release until exact named nested joins are resolved. A prerequisite for an independent narrow unit is the actual relevant accepted capability only, not an entire unresolved parent; no circular dependency with live activation. MAIN = Manager independently accepted exact required material and merged accepted Main capability/required CI, plus applicable actual CD if stated. Local artifacts alone do not meet MAIN. All rows require explicit applicable Owner finite named authority (incl migration/deployment consequence before push/PR); proof-only current permission does not cover them.
+
+| Stable task ID | Design readiness | Predecessor / required level | Objective / non-goal | Spec |
+|---|---|---|---|---|
+| FND-BASE-01A | DC | FND-PROOF-01 local independent ACCEPTED + GPP shared proof accepted | Formal additive schema; separately authorized migration/CD | B |
+| FND-BASE-01B | DC | BASE-01A MAIN + authorized schema capability | Inactive core registry/atomic executor/control/permit store | B |
+| FND-BASE-01C | DC | BASE-01B MAIN + actual D01–06 accepted | Existing DO integration / single Alarm | B |
+| FND-PORT-01A | DC | BASE A/B/C MAIN | Create/join/ordinary member ready | B |
+| FND-PORT-01B | DC | PORT-01A MAIN | Test mode / generated seats / presets | B |
+| FND-PORT-01C | DC | PORT-01B MAIN | Genuine Bot add/remove, rate limit, heartbeat | B |
+| FND-PORT-02A | DC | PORT-01 A/B/C MAIN | Hero selection / initial deal; actual bot path requires 05A1 | B |
+| FND-PORT-02B | DC | PORT-02A MAIN | Normal draw / replacement / bounded turn-start | B |
+| FND-PORT-02C | DC | PORT-02B MAIN | Ordinary equip/heal/single Attack | B |
+| FND-PORT-02D1 | DC | PORT-02C MAIN | Typed stratagem/group root opening | P |
+| FND-PORT-02D2 | DP | 02D1/02C MAIN; matching recovery/equipment loss/rescue producers and consumers | Active hero branch matrix exists; exact nested resume joins unresolved | P |
+| FND-PORT-03A | DC | 02D1 + BASE + PORT-01 MAIN | Private shared/Negation submission, no settlement | P |
+| FND-PORT-03B1 | DC | 03A MAIN | Window claim/open/retire | P |
+| FND-PORT-03B2 | DC narrow | 03B1 MAIN | Negation winner and bounded no-winner only | P |
+| FND-PORT-03C1 | DC narrow | 03B1 MAIN | Direct response payment only supported successors | P |
+| FND-PORT-03C2 | DP | 03C1/03B1 + E/04A relevant capability | Borrowed Sword, shared actual settlement adapter | P |
+| FND-PORT-03D1 | DC narrow | 02D1/03B1 MAIN | Harvest/distribution/reorder bounded supported paths | P |
+| FND-PORT-03D2 | DC narrow | 03D1/03B1 MAIN | Target-card and Borrowed Sword selection, not settlement | P |
+| FND-PORT-03D3 | DC narrow | 03B1/02B MAIN | Port existing D101 checkpoint, no repeat repair | P |
+| FND-PORT-03D4 | DP | 03D3 MAIN | Remaining judgement producers | P |
+| FND-PORT-03E | DP for full; DC narrow core conditional | 03C1/03D3 MAIN; 02D2 matching accepted producers only | Damage core; nested automatic/reaction consumers pending | P |
+| FND-PORT-03F1 | DP until named exact resume contract | 03E applicable + 02D2 matching + 03B1/03D1 MAIN | Daredevil/Cultivation/Retaliation paid successor | P |
+| FND-PORT-03F2 | DP | Exact affected producer/consumer capability | Other nested trigger/resume variants | P |
+| FND-PORT-04A1 | DC narrow | 03E core and 03D3 applicable MAIN | Defeat/finish/exact existing handoff, no nested rescue | R |
+| FND-PORT-04A2 | DP | 04A1/03A/03C1/03C2 relevant MAIN | Rescue/defeat/resume exact provider variants | R |
+| FND-PORT-04B1 | DC narrow | 02B and 04A1 applicable MAIN | Existing turn boundary/discard handoff | R |
+| FND-PORT-04B2 | DP | 04B1/03F2 relevant MAIN | Nested turn-end/HP recovery | R |
+| FND-PORT-04C1 | DC | 01C/04A1 MAIN | Idle expiry | R |
+| FND-PORT-04C2 | DC narrow | 04A1/05A1/A2 MAIN | Authenticated all-Bot stop and closure | R |
+| FND-PORT-05A1 | DC | BASE/01C/02A genuine Bot action MAIN | Work/room lease allocate and claim; W1+L1 | R |
+| FND-PORT-05A2 | DC narrow | 05A1/03C1/04A1 relevant MAIN | Exact work transition/reconciliation/settlement | R |
+| FND-PORT-05B | DC narrow | BASE/01C/05A1/04C1 MAIN | Operational/audit/test/trigger fences; W20 policy unresolved | R |
+| FND-PORT-05C | DP | All PORT capabilities + actual path acceptance | Final actual W/PD delta coverage; no bypass | R |
+| FND-READ-01A | DC | BASE schema/core MAIN + §15/D22.81 | Composable P-only shared control predicate, UX batching retained | R |
+| FND-READ-01B | DC conditional | READ-A + CONT-A/C actual supported path MAIN | AI route guard / protected pure GET compatibility | R |
+| FND-CONT-01A | DC narrow | READ-A + exact accepted path producers MAIN | Pure canonical obligation classifier | R |
+| FND-CONT-01B | DP | BASE-C/CONT-A/05A1/A2 + exact consumers MAIN | Single DO/Queue state machine; final ticket/ordinal/fence contract pending | R |
+| FND-CONT-01C | DP | CONT-B/READ-A + exact accepted affected ports | Path-specific all-mode server continuation replacement | R |
+| FND-ROLLOUT-01A | DC verification only | BASE accepted + actual proof/GPP + separate applicable migration/CD authority | Inactive fleet/migration/retention compatibility gate | R |
+| FND-ROLLOUT-01B | DP | ROLLOUT-A + complete 05C/READ-B/CONT + Owner explicit activation | Protected admission policy/verification/rollback; separate release | R |
+
+**Ordered selection and next eligible units:** next design-complete material candidate after actual FND-PROOF-01 local acceptance and GPP shared proof disposition + explicit schema/material authority is BASE-01A, then B then C, then PORT-01A/B/C, PORT-02A/B/C/D1. PORT-03A/B1/B2/C1/D1/D2/D3 and READ-A are separate bounded dependencies as shown, not a claim all PORT-02 finished. Later DP only after Architect revision and all specific predecessors. 05A1 depends actual 02A capability (02A's local test does not require fake live work); 04C2 depends 05A1/A2, so no artificial aggregate ordering deadlock. 04A1/04B1 and later integration test exact existing handoff in their stated boundary, not claim all consumers active. No cycles requiring full activation to implement inactive code. For each completed child next eligible units are the rows referencing it whose other actual gates are also satisfied; Manager must select finite pre-authorized scope only. No manager task dispatch from this document.
+
+**Pending Architect design / proof dependencies explicitly retained:** active hero precise nested producer/consumer joins, Borrowed Sword/shared marker and no-target exact settlement, remaining judgement variants, automatic damage and other nested triggers, rescue/provider and turn-end recovery, actual W17 status transition coverage, all-mode continuation multi-obligation priority and exact D100-compatible ticket/ordinal/Alarm/ACK integration, path-specific GET/advance_timers retirement, W20 privileged policy/fleet/resource retention and activation. Do not label these fully code-ready; no Agent architecture discovery assignment. The proposed private paid checkpoint and proposed protected ticket version in P/R are design candidates, not accepted production interfaces; finalize only affected shared delta if required and retain existing single DO/Queue and no fake Bot. Do not use legacy writer fallback for protected UUID. Existing F1.10 cap32, 10s, literal guard and coalesced Alarm proof assumptions unverified; actual result changes only impacted design. Read ownership remains F1.10 §15 (AI composable shared validator, UX existing WP1 reader/resolver, AI mutation guard); no separate Reader/cache/transport. Formal migration and activation separate authorization; no D102-R02/B5, hosted work, reset, resource, performance, or CI scope changes.
+
+**Status:** rolling design coverage published for all requested parent groups, bounded first-wave contracts available, full per-branch production design NOT complete. No tests/CI/cloud operation executed by Architect, no execution status changed, no Agent release. Next Architect session continues DP slices directly from actual source and accepted proof delta, not repeat inventory or previously finished tasks. Manager may read this durable backlog without a new Owner forwarding message.
