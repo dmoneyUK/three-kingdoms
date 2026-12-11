@@ -8,6 +8,20 @@
 
 > This is an Architect-owned **session recovery document**, not the Agent-owned `AI_PLAYER_HANDOVER.md`, an implementation authorization, a manager review or a second task queue. Re-fetch remote refs and read current documents on the next conversation; hashes below are a dated snapshot only. Do not replace current GPP decisions or actual Code/CI evidence with this note.
 
+## CURRENT — F1.9 detailed mechanism published; no material release (2026-12-11)
+
+Read [AI Design §7/F1.9](AI_PLAYER_DESIGN.md) and [detailed foundation contract](AI_PLAYER_F1_FOUNDATION_CONTRACT.md) first. Immutable technical contract [c42d709f](https://github.com/dmoneyUK/three-kingdoms/blob/c42d709f2e28cdded9fd15cb27e017ce039e75d8/docs/AI_PLAYER_F1_FOUNDATION_CONTRACT.md); §7 link publication 22643f2584a6870c68639890e6e10699d5212318. It contains exact selected additive DDL/12 guards, typed writer and assertion/receipt SQL, first lobby create, W19/W02/W07 proof mechanisms, DO latch/prearm/contiguous seal/coverage/ACK, internal authorized P read contract, continuation rules, migration/rollback and actual local proof test matrix. It is **DESIGN REVIEW / MATERIAL HOLD**, not execution authority or verified proof. Remaining exact per-subtype port SQL and actual reachability are incomplete (see contract §8/11); Architect owns this work, not Manager or Agent. No repeat inventory.
+
+- Observed Main ecd92ce57a824fca1ddef15af2f7cc53bd5fa59c / AI 6a97e55a60e23a87ece67a64c5778adf6fe20e97 before F1.9 docs commits; AI ahead132/behind8 then. Main since PR16 only GPP docs; since PR13 no route/schema migration writer change. Normal safe sync next authorized coding unit, not standalone task. Re-fetch current refs.
+- A1 PR16 merged, Main run [48834141674](https://github.com/dmoneyUK/three-kingdoms/actions/runs/48834141674) all four jobs completed success incl deploy150161777418; no direct Cloudflare query or version claim. D100/D101 closed. Do not reopen. Older snapshots below are historical.
+- Issue9 latest observed F1 submission 7623429481, no later GPP formal disposition at read. Read actual replies next session. GPP C01–08 direction and PD design boundaries accepted, literal SQL/DDL/runtime unverified. Ask GPP for specific shared disposition on F1.9, UX Architect only read contract delta; Owner must authorize local material proof separately. **Do not send Manager execution instruction before these gates.**
+- Next Architect work: incorporate actual GPP/UX decision; tighten FND-PROOF-01 real existing DO/local harness integration and exact scenario implementation details if required; complete per-subtype W02/03/04/05/06/08/09/10/11/12/13/14/15/16–21 SQL/required counts/old field CAS/physical proof/next owner/test fixtures in dependency-complete groups, anchored to accepted source and existing W/PD audit. Resolve retention budget and fleet gate before activation. Local proof can be authorized separately from later ports; no formal migration files in proof. No claim entire F1 or D102 complete.
+- All tasks HOLD: FND-PROOF-01, FND-BASE-01, FND-PORT-01..05, FND-READ-01, FND-CONT-01, FND-ROLLOUT-01; R02/B5/migration activation separately held. No new authority, code/test/migration/cloud action, Manager or Agent dispatch, or Agent Handover edit. Once complete and authorized, supply Manager task IDs/immutable Design/order/gates only; Manager independently schedules and accepts.
+
+---
+
+**Historical handover below (17:21 snapshot, superseded where CURRENT differs).**
+
 ## 1. Permanent Owner role separation — latest explicit instruction (2026-12-11 14:35 UTC)
 
 - **GPP:** overall work programme, dependency/cooperation across AI/UX3/Integration, shared cross-domain protocol approval and scope sequencing.
