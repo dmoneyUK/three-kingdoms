@@ -44,6 +44,13 @@ test("P04 an incomplete or empty stage trace stays explicit rather than inventin
   assert.deepEqual(result.stages, {});
 });
 
+test("D100-A timing reader retains ambiguous Queue send outcomes", () => {
+  const record = { component: "bot_scheduler", event: "bot_runtime_timing", roomCode: "ABCDE",
+    decisionId: firstDecision, stage: "queue_send_unknown", elapsedMs: 0, atMs: 20 };
+  const [event] = parseBotRuntimeTimingLines(JSON.stringify(record));
+  assert.equal(event?.stage, "queue_send_unknown");
+});
+
 test("F06 timing evidence isolates interleaved rooms and retains per-ticket D1 access counts", () => {
   const roomA = "0a0a0a0a-1111-4111-8111-111111111111";
   const roomB = "0b0b0b0b-2222-4222-8222-222222222222";

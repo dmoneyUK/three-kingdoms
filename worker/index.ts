@@ -7,7 +7,8 @@ import { seedPlayingGame, type SeedPlayingGameInput } from "./test-playing-game"
 import { BOT_SCHEDULER_MAX_STEPS_PER_WAKEUP, executeBotProgressOne, runBotScheduler, runBotStep, runBotStepOutcome } from "./bot-driver";
 import { armLocalTurnBoundaryMutationPause, clearLocalTurnBoundaryMutationPauses,
   localTurnBoundaryMutationPauseStatus, releaseLocalTurnBoundaryMutationPause } from "./bot-mutation-guard";
-import { emitBotDiagnostic, runBotSchedulerWake, type BotSchedulerDiagnosticContext, type BotWakeSource } from "./bot-diagnostics";
+import { emitBotDiagnostic, emitBotProgressIssueDiagnostic, runBotSchedulerWake,
+  type BotSchedulerDiagnosticContext, type BotWakeSource } from "./bot-diagnostics";
 import {
   appendBotIssueDiagnostic,
   BotProgressHttpError,
@@ -42,7 +43,7 @@ interface Env {
   };
 }
 
-type BotQueueMessage = { body: unknown; ack?(): void; retry?(options?: { delaySeconds?: number }): void };
+type BotQueueMessage = { body: unknown; attempts?: number; ack?(): void; retry?(options?: { delaySeconds?: number }): void };
 type BotQueueBatch = { messages: readonly BotQueueMessage[]; queue: string };
 
 let testCapabilityCleanup: (() => void) | null = null;
@@ -50,6 +51,7 @@ let testCapabilitySetup: Promise<void> | null = null;
 let localBotQueuePaused = false;
 const localBotQueueTickets = new Map<string, import("./bot-progress").BotProgressTicket>();
 const localBotQueueHeldRooms = new Set<string>();
+const localBotQueueDeliveryBypassRooms = new Set<string>();
 const localBotQueueDeliveryBudgets = new Map<string, number>();
 const localHarvestChoiceDispatchFailureSeats = new Map<string, number>();
 const localHarvestCommittedAckDropSeats = new Map<string, number>();
@@ -178,21 +180,33 @@ const worker = {
         ack();
         continue;
       }
-      if (!recovery) {
-        retry(5);
-        continue;
-      }
       const ticket = message.body;
-      const testDeliveryBudget = env.WTK_TEST_CAPABILITIES === "1" ? localBotQueueDeliveryBudgets.get(ticket.roomId) : undefined;
-      if (env.WTK_TEST_CAPABILITIES === "1" && (localBotQueuePaused || localBotQueueHeldRooms.has(ticket.roomId) || testDeliveryBudget === 0)) {
-        localBotQueueTickets.set(ticket.roomId, ticket);
-        ack();
-        continue;
-      }
       const diagnostics = botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line), ticket);
       diagnostics.ticketId = ticket.ticketId;
       diagnostics.generation = ticket.generation;
-      diagnostics.roomId = ticket.roomId;
+      const issueFacts = { roomId: ticket.roomId, ticketId: ticket.ticketId, effect: "bot_progress" as const };
+      const deliveryAttempt = Number.isSafeInteger(message.attempts) && message.attempts! >= 0
+        ? Math.min(10_000, message.attempts!) : undefined;
+      const reportQueueEvent = async (stage: Parameters<typeof emitBotProgressIssueDiagnostic>[2]["stage"],
+        event: Omit<Parameters<typeof emitBotProgressIssueDiagnostic>[2], "stage">) => {
+        await emitBotProgressIssueDiagnostic(diagnostics, issueFacts, { stage,
+          generation: ticket.generation, ...(deliveryAttempt === undefined ? {} : { queueDeliveryAttempt: deliveryAttempt }),
+          ...event });
+      };
+      await reportQueueEvent("queue_received", { result: "received", runtimeState: "issued" });
+      if (!recovery) {
+        retry(5);
+        await reportQueueEvent("queue_retry_requested", { result: "retry", claimDisposition: "error", queueDisposition: "retry" });
+        continue;
+      }
+      const testDeliveryBudget = env.WTK_TEST_CAPABILITIES === "1" ? localBotQueueDeliveryBudgets.get(ticket.roomId) : undefined;
+      if (env.WTK_TEST_CAPABILITIES === "1" && !localBotQueueDeliveryBypassRooms.has(ticket.roomId)
+        && (localBotQueuePaused || localBotQueueHeldRooms.has(ticket.roomId) || testDeliveryBudget === 0)) {
+        localBotQueueTickets.set(ticket.roomId, ticket);
+        ack();
+        await reportQueueEvent("queue_acknowledged", { result: "consumed", queueDisposition: "ack", watchdogReason: "none" });
+        continue;
+      }
       const queueReceivedAt = Date.now();
       emitBotDiagnostic(diagnostics, { event: "bot_runtime_timing", roomCode: ticket.roomCode,
         decisionId: ticket.ticketId, stage: "queue_receive", elapsedMs: 0, atMs: queueReceivedAt,
@@ -202,17 +216,29 @@ const worker = {
       try { claim = await recovery.claim(ticket); }
       catch {
         retry(2);
+        await reportQueueEvent("queue_claim_error", { result: "retry", claimDisposition: "error", queueDisposition: "retry" });
         continue;
       }
+      const claimStage = claim.disposition === "granted" ? "queue_claimed"
+        : claim.disposition === "deferred" ? "queue_claim_deferred"
+          : claim.disposition === "covered" ? "queue_claim_covered"
+            : claim.disposition === "stale" ? "queue_claim_stale" : "queue_claim_retry";
+      const queueDisposition = claim.disposition === "retry" || !claim.durable ? "retry" : "ack";
+      if (claim.disposition !== "granted") {
+        if (queueDisposition === "ack") ack(); else retry(claim.disposition === "retry" ? claim.delaySeconds : 2);
+        await reportQueueEvent(claimStage, { result: queueDisposition === "ack" ? "received" : "retry",
+          claimDisposition: claim.disposition, queueDisposition,
+          watchdogReason: claim.disposition === "deferred" ? "intent_active" : claim.disposition === "granted" ? "claim_granted" : "none",
+          dueAt: "dueAt" in claim ? claim.dueAt ?? undefined : undefined });
+        continue;
+      }
+      await reportQueueEvent("queue_claimed", { result: "received", claimDisposition: "granted",
+        watchdogReason: "claim_granted" });
       if (claim.disposition === "granted") emitBotDiagnostic(diagnostics, {
         event: "bot_runtime_timing", roomCode: ticket.roomCode, decisionId: ticket.ticketId,
         stage: "claim", elapsedMs: Date.now() - claimStartedAt, atMs: Date.now(),
         ticketId: ticket.ticketId, generation: ticket.generation,
       });
-      if (claim.disposition !== "granted") {
-        if (claim.durable) ack(); else retry(claim.delaySeconds);
-        continue;
-      }
       if (testDeliveryBudget !== undefined) localBotQueueDeliveryBudgets.set(ticket.roomId, Math.max(0, testDeliveryBudget - 1));
       let result;
       try {
@@ -296,7 +322,13 @@ const worker = {
           decisionId: completionDecisionId, stage: "do_completion", elapsedMs: Date.now() - completionStartedAt,
           atMs: Date.now(), ticketId: ticket.ticketId, generation: ticket.generation,
           heroSelection: diagnostics.heroSelection });
-        if (completed.durable) ack(); else retry(2);
+        if (completed.durable) {
+          ack();
+          await reportQueueEvent("queue_acknowledged", { result: "consumed", claimDisposition: "granted", queueDisposition: "ack" });
+        } else {
+          retry(2);
+          await reportQueueEvent("queue_retry_requested", { result: "retry", claimDisposition: "granted", queueDisposition: "retry" });
+        }
       } catch (error) {
         if (error instanceof BotProgressHttpError && error.operation === "complete") {
           const code = error.status === 503 ? "d1_unavailable" as const
@@ -307,6 +339,7 @@ const worker = {
         // The DO running watchdog remains the independent obligation. Queue
         // redelivery is only a transport retry, never a second owner.
         retry(2);
+        await reportQueueEvent("queue_retry_requested", { result: "retry", claimDisposition: "granted", queueDisposition: "retry" });
       }
     }
   },
@@ -321,6 +354,7 @@ const worker = {
       localBotQueuePaused = false;
       localBotQueueTickets.clear();
       localBotQueueHeldRooms.clear();
+      localBotQueueDeliveryBypassRooms.clear();
       localBotQueueDeliveryBudgets.clear();
       localHarvestChoiceDispatchFailureSeats.clear();
       localHarvestCommittedAckDropSeats.clear();
@@ -339,8 +373,12 @@ const worker = {
         effect?: unknown;
         takeoverBeforeWorkInsert?: unknown; controllerToken?: unknown;
         interruptBeforeWorkClaim?: unknown; takeoverBeforeWorkClaim?: unknown; closeRoomBeforeWorkClaim?: unknown;
+        expireWorkLeaseAfterCanonicalCommit?: unknown; changeLeaseDuringTransitionCleanup?: unknown;
         lateTakeoverBeforeInitialDeal?: unknown; closeRoomBeforeInitialDeal?: unknown;
         raceInitialDealAttempts?: unknown;
+        makeBotEligibleDuringTransitionCleanup?: unknown;
+        deleteBotSubmissionDuringTransitionCleanup?: unknown;
+        submissionPlayerId?: unknown;
         expectedResultKind?: unknown;
         expectedAction?: unknown;
         initialConsumedDecisionId?: unknown;
@@ -363,26 +401,32 @@ const worker = {
       const testRoom = await env.DB.prepare(`SELECT 1 FROM rooms WHERE id = ? AND code = ? AND test_room = 1
         AND EXISTS (SELECT 1 FROM players WHERE room_id = rooms.id AND controller_type = 'test' AND is_test_player = 1)`)
         .bind(identity.roomId, identity.roomCode).first();
-      // The mixed-game regression uses a normal-mode room so that the human
-      // owns a real authenticated seat. Permit only this one local fault
-      // injection for that exact one-human/three-Bot fixture shape; every
-      // other runtime control remains restricted to all-Bot Test Mode.
+      // Mixed-game Worker regressions use normal-mode rooms so humans own
+      // authenticated seats. Permit the local runtime controls only for a
+      // canonical 4–6 seat fixture with one to three genuine Bots, at least
+      // one human, and no Test Player/controller; Production has no test route.
       const mixedGameQueueFaultRoom = op === "fail-next-queue-send" || op === "fail-next-harvest-dispatch"
         || op === "drop-next-harvest-commit-ack" || op === "pause-before-complete"
+        || op === "wake-mixed-runtime" || op === "run-ticket"
         || op === "fail-next-successor-read-after-commit"
         || op === "fail-protected-work-insert"
+        || op === "read-transition-snapshot"
         || op === "completion-pause-status" || op === "resume-before-complete"
         || op === "limit-queue-messages" || op === "pause-after-turn-boundary-commit"
         || op === "turn-boundary-mutation-pause-status" || op === "resume-turn-boundary-mutation-pause"
         || op === "fail-next-mutation-finish-ack-after-commit" || op === "lifecycle-status"
+        || op === "captured-ticket" || op === "deliver-captured-ticket" || op === "replay-captured-ticket"
+        || op === "read-issue-diagnostics" || op === "finish-issued-mutation" || op === "expire-watchdog"
         ? await env.DB.prepare(`SELECT 1 FROM rooms r WHERE r.id = ? AND r.code = ? AND r.status = 'playing'
           AND r.test_room = 0
-          AND (SELECT COUNT(*) FROM players p WHERE p.room_id = r.id AND p.seat BETWEEN 0 AND 3) = 4
+          AND (SELECT COUNT(*) FROM players p WHERE p.room_id = r.id AND p.seat >= 0
+            AND p.seat < MIN(r.max_players, 6)) BETWEEN 4 AND MIN(r.max_players, 6)
           AND (SELECT COUNT(*) FROM players p WHERE p.room_id = r.id AND p.controller_type = 'human'
-            AND p.is_test_player = 0 AND p.seat BETWEEN 0 AND 3) = 1
+            AND p.is_test_player = 0 AND p.seat >= 0 AND p.seat < MIN(r.max_players, 6)) >= 1
           AND (SELECT COUNT(*) FROM players p WHERE p.room_id = r.id AND p.controller_type = 'bot'
-            AND p.is_test_player = 0 AND p.seat BETWEEN 0 AND 3) = 3
-          AND NOT EXISTS (SELECT 1 FROM players p WHERE p.room_id = r.id AND p.controller_type = 'test')`)
+            AND p.is_test_player = 0 AND p.seat >= 0 AND p.seat < MIN(r.max_players, 6)) BETWEEN 1 AND 3
+          AND NOT EXISTS (SELECT 1 FROM players p WHERE p.room_id = r.id
+            AND (p.controller_type = 'test' OR p.is_test_player = 1))`)
           .bind(identity.roomId, identity.roomCode).first()
         : null;
       if (!testRoom && !mixedGameQueueFaultRoom) {
@@ -394,6 +438,24 @@ const worker = {
         }
         localBotQueueDeliveryBudgets.set(identity.roomId, body.steps);
         return Response.json({ remainingDeliveries: body.steps });
+      }
+      if (op === "wake-mixed-runtime") {
+        const namespace = env.BOT_PROGRESS_DO;
+        if (!namespace) return Response.json({ error: "The local Durable Object binding is unavailable." }, { status: 503 });
+        const recovery = createBotProgressRecovery(namespace);
+        const mutationId = crypto.randomUUID();
+        await recovery.prepareMutation(identity, mutationId, Date.now() + 10_000);
+        await recovery.finishMutation(identity, mutationId);
+        const status = await recovery.status(identity);
+        return Response.json({ durable: status.durable, state: status.state, generation: status.generation });
+      }
+      if (op === "read-transition-snapshot") {
+        const { botControllerSnapshot } = await import("../app/api/rooms/route");
+        const snapshot = await botControllerSnapshot(identity.roomCode, false, undefined, identity.roomId);
+        if (!snapshot) return Response.json({ error: "The local canonical snapshot is unavailable." }, { status: 404 });
+        return Response.json({ actionRevision: snapshot.actionRevision, roomStamp: snapshot.roomStamp,
+          obligationKind: snapshot.obligation.kind, eligibleBotIds: snapshot.eligibleBotIds,
+          responseWindowOpen: Boolean(snapshot.transitionDependencies.responseWindow) });
       }
       if (op === "hold-room") {
         localBotQueueHeldRooms.add(identity.roomId);
@@ -455,6 +517,48 @@ const worker = {
       if (op === "captured-ticket") {
         const ticket = localBotQueueTickets.get(identity.roomId);
         return ticket ? Response.json({ ticket }) : Response.json({ error: "No local Queue ticket has been captured." }, { status: 404 });
+      }
+      if (op === "deliver-captured-ticket" || op === "replay-captured-ticket") {
+        const suppliedTicket = op === "replay-captured-ticket" ? body.ticket : undefined;
+        const ticket = suppliedTicket !== undefined
+          ? isBotProgressTicket(suppliedTicket) && suppliedTicket.roomId === identity.roomId
+            && suppliedTicket.roomCode === identity.roomCode ? suppliedTicket : null
+          : localBotQueueTickets.get(identity.roomId) ?? null;
+        if (!ticket) return Response.json({ error: "No local Queue ticket has been captured." }, { status: 404 });
+        if (op === "deliver-captured-ticket") localBotQueueTickets.delete(identity.roomId);
+        let acknowledged = false;
+        let retryDelay: number | null = null;
+        localBotQueueDeliveryBypassRooms.add(identity.roomId);
+        try {
+          // Exercise the production Queue consumer with the exact locally
+          // held Queue ticket; the adapter does not call scheduler/alarm code.
+          await worker.queue({ queue: "local-held-continuation", messages: [{ body: ticket, attempts: 1,
+            ack: () => { acknowledged = true; }, retry: ({ delaySeconds } = {}) => { retryDelay = delaySeconds ?? 2; } }] }, env);
+        } finally {
+          localBotQueueDeliveryBypassRooms.delete(identity.roomId);
+        }
+        return Response.json({ delivered: true, acknowledged, retryDelay });
+      }
+      if (op === "read-issue-diagnostics") {
+        const stub = env.BOT_PROGRESS_DO?.get(env.BOT_PROGRESS_DO.idFromName(identity.roomId));
+        if (!stub) return Response.json({ error: "The local Durable Object binding is unavailable." }, { status: 503 });
+        const response = await stub.fetch("https://bot-progress.invalid/diagnostics/read", {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(identity),
+        });
+        return new Response(await response.text(), { status: response.status, headers: { "content-type": "application/json" } });
+      }
+      if (op === "finish-issued-mutation") {
+        if (!env.BOT_PROGRESS_DO) return Response.json({ error: "The local Durable Object binding is unavailable." }, { status: 503 });
+        const recovery = createBotProgressRecovery(env.BOT_PROGRESS_DO);
+        const before = await recovery.status(identity);
+        if (before.state !== "issued" || !before.ticketId) {
+          return Response.json({ error: "A current issued ticket is required." }, { status: 409 });
+        }
+        const mutationId = crypto.randomUUID();
+        await recovery.prepareMutation(identity, mutationId, Date.now() + 5_000);
+        await recovery.finishMutation(identity, mutationId);
+        const after = await recovery.status(identity);
+        return Response.json({ before, after });
       }
       if (op === "forged-hero-principal") {
         const { runCanonicalBotHeroSelection } = await import("../app/api/rooms/route");
@@ -576,7 +680,9 @@ const worker = {
         const closeAtBoundary = body.closeRoomBeforeWorkInsert === true || body.closeRoomBeforeWorkClaim === true
           || body.closeRoomBeforeInitialDeal === true;
         const incompatibleBoundaries = [body.closeRoomBeforeWorkInsert, body.takeoverBeforeWorkInsert,
-          body.interruptBeforeWorkClaim, body.takeoverBeforeWorkClaim, body.closeRoomBeforeWorkClaim,
+          body.interruptBeforeWorkClaim, body.expireWorkLeaseAfterCanonicalCommit, body.changeLeaseDuringTransitionCleanup,
+          body.makeBotEligibleDuringTransitionCleanup, body.deleteBotSubmissionDuringTransitionCleanup,
+          body.takeoverBeforeWorkClaim, body.closeRoomBeforeWorkClaim,
           body.lateTakeoverBeforeInitialDeal, body.closeRoomBeforeInitialDeal, body.raceInitialDealAttempts,
           initialConsumedDecisionId !== null]
           .filter((enabled) => enabled === true).length > 1;
@@ -694,6 +800,82 @@ const worker = {
                 || finalResult.pendingWorkCount !== 0 || finalResult.claimedWorkCount !== 0 || finalResult.leaseActive !== false
                 || finalResult.alarmCleared !== true) throw new Error("claim_fixture_close_not_verified");
               void decisionId;
+            },
+          } : {}),
+          ...(body.expireWorkLeaseAfterCanonicalCommit === true ? {
+            afterCanonicalCommitBeforeWorkSettlement: async ({ roomLeaseToken, workLeaseToken, decisionId, actorId, actionRevision }) => {
+              const now = Date.now();
+              const [work, roomLease] = await env.DB.batch([
+                env.DB.prepare(`UPDATE bot_work SET lease_until = ?, updated_at = ?
+                  WHERE room_id = ? AND decision_id = ? AND bot_id = ? AND action_revision = ? AND status = 'claimed'
+                    AND lease_token = ? AND lease_until > ?
+                    AND EXISTS (SELECT 1 FROM bot_room_scheduler WHERE room_id = ? AND lease_token = ? AND lease_until > ?)`)
+                  .bind(now - 1, now, identity.roomId, decisionId, actorId, actionRevision,
+                    workLeaseToken, now, identity.roomId, roomLeaseToken, now),
+                env.DB.prepare(`UPDATE bot_room_scheduler SET lease_until = ?, updated_at = ?
+                  WHERE room_id = ? AND lease_token = ? AND lease_until > ?
+                    AND EXISTS (SELECT 1 FROM bot_work WHERE room_id = ? AND decision_id = ? AND bot_id = ?
+                      AND action_revision = ? AND status = 'claimed' AND lease_token = ? AND lease_until <= ?)`)
+                  .bind(now - 1, now, identity.roomId, roomLeaseToken, now,
+                    identity.roomId, decisionId, actorId, actionRevision, workLeaseToken, now),
+              ]);
+              if ((work?.meta.changes ?? 0) !== 1 || (roomLease?.meta.changes ?? 0) !== 1) {
+                throw new Error("post_commit_work_lease_expiry_fixture_failed");
+              }
+            },
+          } : {}),
+          ...(body.changeLeaseDuringTransitionCleanup === true || body.makeBotEligibleDuringTransitionCleanup === true
+            || body.deleteBotSubmissionDuringTransitionCleanup === true ? {
+            beforeTransitionWorkCleanup: async ({ snapshot, roomLeaseToken }) => {
+              if (body.changeLeaseDuringTransitionCleanup === true) {
+                const now = Date.now();
+              const changed = await env.DB.prepare(`UPDATE bot_room_scheduler SET lease_token = ?, lease_until = ?, updated_at = ?
+                WHERE room_id = ? AND lease_until > ?`)
+                .bind("fixture-late-room-owner", now + 750, now, identity.roomId, now).run();
+              if ((changed.meta.changes ?? 0) !== 1) throw new Error("transition_cleanup_lease_change_fixture_failed");
+                return;
+              }
+              if (body.deleteBotSubmissionDuringTransitionCleanup === true) {
+                const window = snapshot.transitionDependencies.responseWindow;
+                const waitingWithoutBot = snapshot.obligation.kind === "human_action" || snapshot.obligation.kind === "timer";
+                if (!waitingWithoutBot || snapshot.eligibleBotIds.length !== 0 || !window) {
+                  throw new Error("transition_dependency_fixture_requires_human_or_timer_response_wait");
+                }
+                if (typeof body.submissionPlayerId !== "string" || !/^[0-9a-f-]{36}$/i.test(body.submissionPlayerId)) {
+                  throw new Error("transition_dependency_fixture_requires_bot_id");
+                }
+                const submittedBot = window.rows.find((row) => row.playerId === body.submissionPlayerId
+                  && snapshot.transitionDependencies.players.some((player) => player.id === row.playerId
+                    && player.controllerType === "bot" && player.isTestPlayer === 0));
+                if (!submittedBot) throw new Error("transition_dependency_fixture_requires_bot_submission");
+                const removed = await env.DB.prepare(`DELETE FROM ${window.table}
+                  WHERE room_id = ? AND window_id = ? AND player_id = ? AND submission_json = ?`)
+                  .bind(identity.roomId, window.windowId, submittedBot.playerId, submittedBot.submissionJson).run();
+                if ((removed.meta.changes ?? 0) !== 1) throw new Error("transition_dependency_fixture_submission_delete_failed");
+                return;
+              }
+              if (snapshot.obligation.kind !== "human_action" || snapshot.eligibleBotIds.length !== 0
+                || !snapshot.actionRevision) throw new Error("transition_dependency_fixture_requires_human_wait");
+              const actorId = snapshot.obligation.actorId;
+              const now = Date.now();
+              const decisionId = crypto.randomUUID();
+              const [controller, work] = await env.DB.batch([
+                env.DB.prepare(`UPDATE players SET controller_type = 'bot' WHERE room_id = ? AND id = ?
+                  AND controller_type = 'human' AND is_test_player = 0 AND seat BETWEEN 0 AND 3`)
+                  .bind(identity.roomId, actorId),
+                env.DB.prepare(`INSERT INTO bot_work
+                  (decision_id, room_id, bot_id, action_revision, status, attempts, available_at, lease_token, lease_until,
+                    budget_reserved, error_code, created_at, updated_at)
+                  SELECT ?, ?, ?, ?, 'pending', 0, ?, NULL, NULL, 0, NULL, ?, ?
+                  WHERE EXISTS (SELECT 1 FROM players p WHERE p.room_id = ? AND p.id = ?
+                    AND p.controller_type = 'bot' AND p.is_test_player = 0 AND p.seat BETWEEN 0 AND 3)
+                    AND EXISTS (SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = ? AND s.lease_token = ? AND s.lease_until > ?)`)
+                  .bind(decisionId, identity.roomId, actorId, snapshot.actionRevision, now, now, now,
+                    identity.roomId, actorId, identity.roomId, roomLeaseToken, now),
+              ]);
+              if ((controller?.meta.changes ?? 0) !== 1 || (work?.meta.changes ?? 0) !== 1) {
+                throw new Error("transition_dependency_fixture_bot_work_insert_failed");
+              }
             },
           } : {}),
           ...(initialConsumedDecisionId !== null ? {

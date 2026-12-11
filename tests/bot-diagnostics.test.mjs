@@ -329,6 +329,14 @@ test("target-card issue probes are disabled by default, bounded, and sink failur
   await assert.doesNotReject(() => emitTargetCardIssueDiagnostic({ issueDiagnosticsEnabled: true, sink: () => { throw new Error("log failure"); } }, facts, { stage: "opened" }));
 });
 
+test("target-card diagnostics retain the typed Queue claim timeout code", async () => {
+  const lines = [];
+  await emitTargetCardIssueDiagnostic({ issueDiagnosticsEnabled: true, sink: (line) => lines.push(line) },
+    { roomId: "f8c3e228-d77b-41aa-a8d4-ff7c2d74b08e", actionRevision: "revision", effect: "steal", actorSeat: 1, targetSeat: 2 },
+    { stage: "runtime_failure", result: "failed", errorCode: "claim_timeout" });
+  assert.equal(JSON.parse(lines[0]).errorCode, "claim_timeout");
+});
+
 test("Harvest issue diagnostics expose lifecycle boundaries and redact canonical identifiers", async () => {
   const lines = [];
   const context = { enabled: false, issueDiagnosticsEnabled: true, wakeSource: "queue", scriptVersion: "staging-build-8",
@@ -433,6 +441,48 @@ test("D99 completion diagnostics retain bounded fence evidence and reject unsafe
   assert.equal(safe.rawRoomId, undefined);
   assert.equal(safe.role, undefined);
   assert.equal(JSON.stringify(safe).includes("secret"), false);
+});
+
+test("D101-A transition diagnostics expose bounded stale-Work counts without raw identities", async () => {
+  const lines = [];
+  const context = { issueDiagnosticsEnabled: true, wakeSource: "queue", sink: (line) => lines.push(line) };
+  const roomId = "f8c3e228-d77b-41aa-a8d4-ff7c2d74b08e";
+  const actionRevision = "private-room-revision";
+  const decisionId = "d713f8a3-55c2-4b45-8f89-8095bd1557c2";
+  const ticketId = "5c7c0214-510f-4b52-942f-b2a8e7d7c331";
+  await emitBotProgressIssueDiagnostic(context, { roomId, actionRevision, decisionId, ticketId, effect: "bot_progress" }, {
+    stage: "transition_work_reconciled", result: "recovered", obligation: "human_action",
+    transitionWorkReason: "stale_work_retired", transitionPendingCount: 2, transitionClaimedCount: 1,
+    transitionActiveClaimedCount: 0, transitionExpiredClaimedCount: 1, transitionRetiredCount: 3,
+    priorObligationRef: "0123456789abcdef0123456789abcdef",
+    nextObligationRef: "fedcba9876543210fedcba9876543210",
+    rawWorkRows: [{ decisionId, actorId: "private-human-id" }], pending_json: "private-pending",
+  });
+  assert.equal(lines.length, 1);
+  const record = JSON.parse(lines[0]);
+  assert.equal(record.stage, "transition_work_reconciled");
+  assert.equal(record.transitionWorkReason, "stale_work_retired");
+  assert.deepEqual([record.transitionPendingCount, record.transitionClaimedCount, record.transitionActiveClaimedCount,
+    record.transitionExpiredClaimedCount, record.transitionRetiredCount], [2, 1, 0, 1, 3]);
+  assert.match(record.priorObligationRef, /^[0-9a-f]{32}$/);
+  assert.match(record.nextObligationRef, /^[0-9a-f]{32}$/);
+  for (const secret of [roomId, actionRevision, decisionId, ticketId, "private-human-id", "private-pending"]) {
+    assert.equal(lines[0].includes(secret), false, `D101-A transition diagnostic leaked ${secret}`);
+  }
+  await emitBotProgressIssueDiagnostic(context, { roomId, actionRevision, decisionId, ticketId, effect: "bot_progress" }, {
+    stage: "transition_work_reconciled", result: "deferred", obligation: "human_action",
+    transitionWorkReason: "work_lease_active", transitionPendingCount: 0, transitionClaimedCount: 1,
+    transitionActiveClaimedCount: 1, transitionExpiredClaimedCount: 0, transitionRetiredCount: 0,
+    priorObligationRef: "0123456789abcdef0123456789abcdef",
+    nextObligationRef: "fedcba9876543210fedcba9876543210",
+  });
+  assert.equal(JSON.parse(lines[1]).result, "deferred",
+    "an active lease is not logged as a stable idle observation");
+  const unsafe = sanitizePersistedBotProgressIssueDiagnostic({ ...record, transitionWorkReason: "raw-row-content",
+    transitionRetiredCount: 999, nextObligationRef: "private-ref" });
+  assert.equal(unsafe.transitionWorkReason, undefined);
+  assert.equal(unsafe.transitionRetiredCount, undefined);
+  assert.equal(unsafe.nextObligationRef, undefined);
 });
 
 test("D99 a failed canonical completion probe records a safe retry disposition", async () => {
