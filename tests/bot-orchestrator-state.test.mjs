@@ -543,6 +543,61 @@ test("D100-A three definite rejections terminate without a delivery grace", asyn
   assert.equal(failed.finalClaimDeadline, null);
 });
 
+test("D100-A a forever-pending old send cannot rearm the persisted final-claim grace", async () => {
+  const firstReceipt = deferred();
+  const firstSendStarted = deferred();
+  const runtime = setup({ send: async (_ticket, ordinal) => {
+    if (ordinal === 1) { firstSendStarted.resolve(); return firstReceipt.promise; }
+    throw rejectedSend(`attempt ${ordinal} rejected`);
+  } });
+  const firstPublish = runtime.issue();
+  await firstSendStarted.promise;
+  const ticket = runtime.sent[0];
+
+  for (let ordinal = 2; ordinal <= 3; ordinal += 1) {
+    runtime.setNow(runtime.alarmAt);
+    await runtime.durable.alarm();
+    assert.equal(runtime.sent.length, ordinal);
+  }
+
+  const armed = runtime.values.get(storageKey);
+  assert.equal(armed.state, "issued");
+  assert.equal(armed.ticketId, ticket.ticketId);
+  assert.equal(armed.sendAttempts?.[0]?.status, "pending");
+  assert.deepEqual(armed.sendAttempts?.slice(1).map(({ status }) => status), ["rejected", "rejected"]);
+  assert.equal(armed.transportAttempts, 3);
+  const finalDeadline = armed.finalClaimDeadline;
+  assert.ok(Number.isSafeInteger(finalDeadline) && finalDeadline > runtime.now);
+
+  for (let reread = 0; reread < 3; reread += 1) {
+    runtime.reload();
+    runtime.setNow(finalDeadline - 1);
+    await runtime.durable.alarm();
+    const waiting = runtime.values.get(storageKey);
+    assert.equal(waiting.state, "issued");
+    assert.equal(waiting.ticketId, ticket.ticketId);
+    assert.equal(waiting.finalClaimDeadline, finalDeadline,
+      "a durable reload and early alarm cannot extend the one armed grace");
+    assert.equal(runtime.alarmAt, finalDeadline);
+    assert.equal(runtime.sent.length, 3, "final grace never sends a fourth Queue message");
+  }
+
+  runtime.setNow(finalDeadline);
+  await runtime.durable.alarm();
+  const failed = runtime.values.get(storageKey);
+  assert.equal(failed.state, "failed");
+  assert.deepEqual(failed.lastError, { stage: "queue_claim", code: "claim_timeout" });
+  assert.equal(failed.ticketId, null);
+  assert.equal(failed.watchdogAt, null);
+  assert.equal(runtime.alarmAt, null);
+  assert.equal(runtime.sent.length, 3);
+
+  firstReceipt.resolve();
+  await firstPublish;
+  assert.equal(runtime.values.get(storageKey).state, "failed",
+    "a Queue promise that resolves after terminal timeout cannot resurrect the retired ticket");
+});
+
 test("D100-A a slow ambiguous old send moves final grace to its completion time without a fourth send", async () => {
   const firstReceipt = deferred();
   const firstSendStarted = deferred();

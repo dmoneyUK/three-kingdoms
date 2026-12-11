@@ -630,10 +630,12 @@ function hasPossibleQueueDelivery(state: StoredBotProgress) {
     || state.lastSendOutcome === "unknown" || state.lastSendOutcome === "accepted";
 }
 function finalClaimGraceDeadline(state: StoredBotProgress, now: number) {
-  const hasUnresolvedSend = (state.sendAttempts ?? []).some((attempt) => attempt.status === "pending");
+  if (validDue(state.finalClaimDeadline)) return state.finalClaimDeadline;
   const latestPossibleAt = latestPossiblePublishAt(state);
-  const graceStart = hasUnresolvedSend ? Math.max(now, latestPossibleAt ?? 0) : latestPossibleAt ?? now;
-  return Math.max(state.finalClaimDeadline ?? 0, graceStart + FINAL_CLAIM_GRACE_MS);
+  // Arm the final grace once from durable send evidence (or this transition if
+  // an older record has no timestamp). A still-pending Queue promise is not
+  // new completion evidence and must not rebase the deadline on every alarm.
+  return (latestPossibleAt ?? now) + FINAL_CLAIM_GRACE_MS;
 }
 
 function removeExpiredMutationIntents(state: StoredBotProgress, now: number) {

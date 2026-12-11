@@ -789,11 +789,17 @@ function judgementCheckpointPlayerWrite(roomId: string, player: PlayerRow,
     .bind(set.value, player.id, roomId, player.seat, player.alive, player.hp, player.hand_json, player.judgement_json,
       player.equipment_json, player.hero, player.controller_type, player.is_test_player, nextPhase, nextPendingJson, eventWitness);
 }
-function judgementCheckpointAssertOneDependentRow() {
-  // D1 executes a batch transactionally. Make a missing dependent CAS row an
-  // SQL error inside that batch so the room checkpoint cannot commit alone.
-  return db().prepare(`SELECT CASE WHEN changes() = 1 THEN 1
-    ELSE json_extract('D101-B dependent checkpoint write must affect exactly one row', '$') END`);
+function judgementCheckpointAssertOneDependentRow(roomId: string, eventId: string) {
+  const eventWitness = judgementCheckpointEventWitness(eventId);
+  // A losing room CAS is an expected stale result: without this operation's
+  // unique event witness, its dependent player write must remain a no-op. If
+  // the room write did win, a missing dependent row is an invariant failure
+  // and must abort the same D1 batch so the room checkpoint rolls back too.
+  return db().prepare(`SELECT CASE
+    WHEN changes() = 1 THEN 1
+    WHEN EXISTS (SELECT 1 FROM rooms WHERE id = ? AND instr(log_json, ?) > 0)
+      THEN json_extract('D101-B winning checkpoint is missing its dependent player write', '$')
+    ELSE 1 END`).bind(roomId, eventWitness);
 }
 function resumableBotActionCheckpoint(room: RoomRow, checkpoint: BotActionCheckpoint | null, players: PlayerRow[]) {
   if (!checkpoint || room.status !== "playing" || room.phase !== "resolving" || room.turn_seat !== checkpoint.actorSeat) return null;
@@ -5148,13 +5154,15 @@ async function advanceJudgementEffectiveCheckpoint(roomId: string, observedPendi
       if (!playerWriteEventId) throw new Error("D101-B obtained destination is missing its private arrival witness.");
       statements.push(judgementCheckpointPlayerWrite(room.id, actor,
         { column: "hand_json", value: JSON.stringify(nextHand) }, "resolving", nextJson, playerWriteEventId));
-      statements.push(judgementCheckpointAssertOneDependentRow());
+      statements.push(judgementCheckpointAssertOneDependentRow(room.id, playerWriteEventId));
     }
     const committed = await db().batch(statements);
-    if ((committed[0]?.meta.changes ?? 0) > 0) {
-      if (checkpoint.choice === "obtain" && (committed[1]?.meta.changes ?? 0) !== 1) {
-        throw new Error("D101-B checkpoint destination CAS committed without its guarded hand arrival.");
-      }
+    const roomCommitted = (committed[0]?.meta.changes ?? 0) > 0;
+    const dependentCommitted = checkpoint.choice !== "obtain" || (committed[1]?.meta.changes ?? 0) === 1;
+    // The in-batch event-witness assertion is the atomic safety gate. This
+    // post-batch count only decides whether this invocation may continue; a
+    // stale loser returns to its caller for a fresh canonical projection.
+    if (roomCommitted && dependentCommitted) {
       recordCanonicalBotCommit(botContext, room.id, "checkpoint", { kind: "checkpoint", id: nextCheckpoint.id });
       return advanceJudgementEffectiveCheckpoint(roomId, nextJson, botContext);
     }
@@ -5270,11 +5278,12 @@ async function commitJudgementResumeDraw(room: RoomRow, players: PlayerRow[], ac
     if (!updateHandEventId) throw new Error("D101-B resume draw is missing its canonical draw-event witness.");
     writes.push(judgementCheckpointPlayerWrite(room.id, actor,
       { column: "hand_json", value: JSON.stringify(nextHand) }, phase, pendingJson, updateHandEventId));
-    writes.push(judgementCheckpointAssertOneDependentRow());
+    writes.push(judgementCheckpointAssertOneDependentRow(room.id, updateHandEventId));
   }
   const committed = await db().batch(writes);
-  if ((committed[0]?.meta.changes ?? 0) > 0) {
-    if (updateHand && (committed[1]?.meta.changes ?? 0) !== 1) throw new Error("D101-B resume draw committed without its guarded hand update.");
+  const roomCommitted = (committed[0]?.meta.changes ?? 0) > 0;
+  const dependentCommitted = !updateHand || (committed[1]?.meta.changes ?? 0) === 1;
+  if (roomCommitted && dependentCommitted) {
     recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(log) ?? room.id });
   }
   return true;
@@ -5371,10 +5380,11 @@ async function resumeJudgementDelayedCard(room: RoomRow, players: PlayerRow[], a
     }),
     ...(recipient ? [judgementCheckpointPlayerWrite(room.id, recipient,
       { column: "judgement_json", value: JSON.stringify([...parse<Card[]>(recipient.judgement_json, []), delayed]) },
-      nextRoomPhase, nextPendingJson, delayedEventId), judgementCheckpointAssertOneDependentRow()] : []),
+      nextRoomPhase, nextPendingJson, delayedEventId), judgementCheckpointAssertOneDependentRow(room.id, delayedEventId)] : []),
   ]);
-  if ((committed[0]?.meta.changes ?? 0) > 0) {
-    if (recipient && (committed[1]?.meta.changes ?? 0) !== 1) throw new Error("D101-B Lightning transfer committed without its guarded destination update.");
+  const roomCommitted = (committed[0]?.meta.changes ?? 0) > 0;
+  const dependentCommitted = !recipient || (committed[1]?.meta.changes ?? 0) === 1;
+  if (roomCommitted && dependentCommitted) {
     recordCanonicalBotCommit(botContext, room.id, hasMoreDelayed ? "transition" : "checkpoint",
       { kind: hasMoreDelayed ? "event" : "checkpoint", id: hasMoreDelayed ? delayedEventId : nextCheckpoint.id });
     if (!hasMoreDelayed) return advanceJudgementEffectiveCheckpoint(room.id, nextPendingJson!, botContext);
@@ -5489,10 +5499,11 @@ async function resumeJudgementLightningHit(room: RoomRow, players: PlayerRow[], 
       phase: nextPhase, pendingJson: nextPendingJson, deck, discard, log: transitionLog, causalEnvelope,
     }),
     judgementCheckpointPlayerWrite(room.id, actor, { column: "hp", value: hp }, nextPhase, nextPendingJson, damageEventId),
-    judgementCheckpointAssertOneDependentRow(),
+    judgementCheckpointAssertOneDependentRow(room.id, damageEventId),
   ]);
-  if ((writes[0]?.meta.changes ?? 0) > 0) {
-    if ((writes[1]?.meta.changes ?? 0) !== 1) throw new Error("D101-B Lightning damage committed without its guarded HP update.");
+  const roomCommitted = (writes[0]?.meta.changes ?? 0) > 0;
+  const dependentCommitted = (writes[1]?.meta.changes ?? 0) === 1;
+  if (roomCommitted && dependentCommitted) {
     recordCanonicalBotCommit(botContext, room.id, nextCheckpoint ? "checkpoint" : "transition",
       { kind: nextCheckpoint ? "checkpoint" : "event", id: nextCheckpoint?.id ?? damageEventId });
     if (nextCheckpoint) return advanceJudgementEffectiveCheckpoint(room.id, nextPendingJson!, botContext);

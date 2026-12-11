@@ -4,7 +4,7 @@ import { derivePublicInteractionNarration } from "../../game/public-activity.ts"
 import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
 import { baseUrl } from "./harness.mjs";
 import {
-  restoreSequentialDyingFixture, advanceNegationWindow, assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, requestForViewer, roomCardCount, seedPlayingGame, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
+  restoreSequentialDyingFixture, advanceNegationWindow, assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, requestForViewer, roomCardCount, runBotScheduler, seedPlayingGame, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
 async function getRoomWithLocalReadEvidence(code, token, viewerId, { optIn = true, extraQuery = {} } = {}) {
   const query = new URLSearchParams({ code, token });
@@ -24,6 +24,52 @@ function shareHostTokenWith(game, controlledPlayer) {
   const hostTokenHash = query(`SELECT token_hash FROM players WHERE id=${quote(host.id)}`);
   sql(`UPDATE players SET token_hash=${quote(hostTokenHash)} WHERE id=${quote(controlledPlayer.id)}`);
   return { host, hostTokenHash };
+}
+
+async function reachGuoDestinationCheckpoint(prefix) {
+  const finalJudgement = { ...card("Dodge", `${prefix}-final`, "♣"), rank: "7" };
+  const drawCards = [card("Peach", `${prefix}-draw-a`, "♥"), card("Dodge", `${prefix}-draw-b`, "♦")];
+  const prepared = await prepareGuoJudgement({
+    original: finalJudgement,
+    purposeCard: card("Overindulgence", `${prefix}-overindulgence`, "♠"),
+  });
+  const { game, guoMember, guo } = prepared;
+  setDeck(game.code, [finalJudgement, ...drawCards]);
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(game.code)}`);
+  const handBefore = Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`));
+  const originalCardIds = JSON.parse(query(`SELECT json_group_array(card_id) FROM (
+    SELECT json_extract(value,'$.id') AS card_id FROM rooms,json_each(deck_json) WHERE rooms.id=${quote(roomId)}
+    UNION ALL SELECT json_extract(value,'$.id') FROM rooms,json_each(discard_json) WHERE rooms.id=${quote(roomId)}
+    UNION ALL SELECT json_extract(value,'$.id') FROM players,json_each(hand_json) WHERE players.room_id=${quote(roomId)}
+    UNION ALL SELECT json_extract(value,'$.id') FROM players,json_each(judgement_json) WHERE players.room_id=${quote(roomId)}
+    UNION ALL SELECT json_extract(value,'$.id') FROM players,json_each(equipment_json) WHERE players.room_id=${quote(roomId)}
+  )`)).sort();
+  const draw = await request("draw", { code: game.code, token: guoMember.token, preserveResponse: true });
+  assert.equal(draw.status, 200, JSON.stringify(draw.data));
+  await passNegationWindows(game.code, game.members);
+  const choice = await waitForState(game.code, guoMember.token,
+    (room) => room.currentAction?.kind === "trigger" && room.currentAction.triggerEvent === "judgement_effective");
+  assert.ok(choice.currentAction.triggerOptions.some((option) => option.effectId === "guo_jia_jealousy_of_god"));
+
+  const interruptName = `${prefix.replaceAll(/[^a-z0-9_]/gi, "_")}_prepare_resume_draw`;
+  sql(`CREATE TRIGGER ${interruptName} BEFORE UPDATE OF discard_json ON rooms
+    WHEN OLD.id=${quote(roomId)} AND json_extract(NEW.pending_json,'$.stage')='resume_draw'
+    BEGIN SELECT RAISE(ABORT, 'd101b_injected_before_resume_draw_checkpoint'); END`);
+  try {
+    const interrupted = await fetch(`${baseUrl}/api/rooms`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "trigger", code: game.code, token: guoMember.token,
+        providerId: "guo_jia_jealousy_of_god" }),
+    });
+    assert.equal(interrupted.status, 500, await interrupted.text());
+  } finally {
+    sql(`DROP TRIGGER IF EXISTS ${interruptName}`);
+  }
+  const destination = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(roomId)}`));
+  assert.equal(destination.stage, "destination_committed");
+  assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`)), handBefore + 1,
+    "the effective card is committed before the ordinary draw checkpoint");
+  return { game, guoMember, guo, roomId, finalJudgement, drawCards, handBefore, originalCardIds };
 }
 
 test("real GET reads use two bounded D1 round trips and observe an atomic shared-window transition", { timeout: 60_000 }, async () => {
@@ -396,83 +442,51 @@ test("D101-B resumes failed Overindulgence and Rations after an interrupted dela
   }
 });
 
-test("D101-B a lost generic null-pending successor cannot commit a Judgment draw", {
+test("D101-B a competing generic successor returns a stale POST without a phantom Judgment draw", {
   timeout: 30_000,
 }, async () => {
-  const finalJudgement = { ...card("Dodge", "d101-b-lost-cas-final", "♣"), rank: "7" };
-  const drawCards = [card("Peach", "d101-b-lost-cas-draw-a", "♥"), card("Dodge", "d101-b-lost-cas-draw-b", "♦")];
-  const prepared = await prepareGuoJudgement({
-    original: finalJudgement,
-    purposeCard: card("Overindulgence", "d101-b-lost-cas-overindulgence", "♠"),
-  });
-  const { game, guoMember, guo } = prepared;
-  setDeck(game.code, [finalJudgement, ...drawCards]);
-  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(game.code)}`);
-  const handBefore = Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`));
-  const originalCardIds = JSON.parse(query(`SELECT json_group_array(card_id) FROM (
-    SELECT json_extract(value,'$.id') AS card_id FROM rooms,json_each(deck_json) WHERE rooms.id=${quote(roomId)}
-    UNION ALL SELECT json_extract(value,'$.id') FROM rooms,json_each(discard_json) WHERE rooms.id=${quote(roomId)}
-    UNION ALL SELECT json_extract(value,'$.id') FROM players,json_each(hand_json) WHERE players.room_id=${quote(roomId)}
-    UNION ALL SELECT json_extract(value,'$.id') FROM players,json_each(judgement_json) WHERE players.room_id=${quote(roomId)}
-    UNION ALL SELECT json_extract(value,'$.id') FROM players,json_each(equipment_json) WHERE players.room_id=${quote(roomId)}
-  )`)).sort();
-  const draw = await request("draw", { code: game.code, token: guoMember.token, preserveResponse: true });
-  assert.equal(draw.status, 200, JSON.stringify(draw.data));
-  await passNegationWindows(game.code, game.members);
-  const choice = await waitForState(game.code, guoMember.token,
-    (room) => room.currentAction?.kind === "trigger" && room.currentAction.triggerEvent === "judgement_effective");
-  assert.ok(choice.currentAction.triggerOptions.some((option) => option.effectId === "guo_jia_jealousy_of_god"));
-
-  const interruptName = "d101b_lost_cas_prepare_resume_draw";
-  sql(`CREATE TRIGGER ${interruptName} BEFORE UPDATE OF discard_json ON rooms
-    WHEN OLD.id=${quote(roomId)} AND json_extract(NEW.pending_json,'$.stage')='resume_draw'
-    BEGIN SELECT RAISE(ABORT, 'd101b_injected_before_resume_draw_checkpoint'); END`);
-  try {
-    const interrupted = await fetch(`${baseUrl}/api/rooms`, {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "trigger", code: game.code, token: guoMember.token,
-        providerId: "guo_jia_jealousy_of_god" }),
-    });
-    assert.equal(interrupted.status, 500, await interrupted.text());
-  } finally {
-    sql(`DROP TRIGGER IF EXISTS ${interruptName}`);
-  }
-  const destination = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(roomId)}`));
-  assert.equal(destination.stage, "destination_committed");
-  assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`)), handBefore + 1,
-    "the effective card is committed before the ordinary draw checkpoint");
+  const { game, guoMember, guo, roomId, finalJudgement, drawCards, handBefore, originalCardIds } =
+    await reachGuoDestinationCheckpoint("d101b-lost-cas");
 
   const genericSuccessorName = "d101b_generic_null_successor_before_resume_draw_commit";
+  const competitorEventId = crypto.randomUUID();
+  const competitorEvent = `@event:${JSON.stringify({ id: competitorEventId, message: "Guo Jia draws 2 cards." })}`;
+  const competingHand = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(guo.id)}`));
+  const competingHandJson = quote(JSON.stringify([...competingHand, ...drawCards]));
   sql(`CREATE TRIGGER ${genericSuccessorName} BEFORE UPDATE OF deck_json ON rooms
     WHEN OLD.id=${quote(roomId)} AND json_extract(OLD.pending_json,'$.stage')='resume_draw'
     BEGIN
-      UPDATE rooms SET phase=NEW.phase, pending_json=NEW.pending_json WHERE id=OLD.id;
+      UPDATE rooms SET phase=NEW.phase, pending_json=NEW.pending_json, deck_json=NEW.deck_json,
+        discard_json=NEW.discard_json, causal_envelope_json=NEW.causal_envelope_json,
+        log_json=json_insert(OLD.log_json,'$[#]',${quote(competitorEvent)}) WHERE id=OLD.id;
+      UPDATE players SET hand_json=${competingHandJson} WHERE id=${quote(guo.id)} AND room_id=OLD.id;
       SELECT RAISE(IGNORE);
     END`);
   try {
-    const losingRead = await state(game.code, guoMember.token);
-    assert.equal(losingRead.status, 200, JSON.stringify(losingRead.data));
-    assert.equal(losingRead.data.phase, "resolving",
-      "the projection remains available while the guarded checkpoint batch rejects the losing dependent write");
+    const competing = await fetch(`${baseUrl}/api/rooms`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "draw", code: game.code, token: guoMember.token }),
+    });
+    const competingText = await competing.text();
+    const competingData = competingText ? JSON.parse(competingText) : { body: "empty response" };
+    assert.equal(competing.status, 409, JSON.stringify(competingData));
+    assert.equal(competingData.stale, true, JSON.stringify(competingData));
+    assert.ok(competingData.room, "a lost room CAS returns the fresh canonical room projection");
+    assert.equal(competingData.room.phase, query(`SELECT phase FROM rooms WHERE id=${quote(roomId)}`));
   } finally {
     sql(`DROP TRIGGER IF EXISTS ${genericSuccessorName}`);
   }
 
   const afterLoss = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json) FROM rooms WHERE id=${quote(roomId)}`));
-  assert.equal(afterLoss.phase, "resolving", "the in-batch dependent-write assertion rolls back the synthetic generic successor");
-  assert.equal(JSON.parse(afterLoss.pending).stage, "resume_draw");
-  assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`)), handBefore + 1,
-    "the losing room CAS writes zero cards into the player's hand");
-  assert.equal(roomCardCount(game.code, finalJudgement.id), 1);
-  for (const physical of drawCards) assert.equal(roomCardCount(game.code, physical.id), 1,
-    "the losing checkpoint attempt leaves both normal draw cards in their original deck ownership");
-
-  const recovered = await state(game.code, guoMember.token);
-  assert.equal(recovered.status, 200, JSON.stringify(recovered.data));
-  assert.equal(recovered.data.phase, "discard");
+  assert.notEqual(afterLoss.phase, "resolving", "the successful competing transition remains committed");
+  assert.equal(afterLoss.pending, null);
   assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`)), handBefore + 3,
-    "the winning retry applies the chosen Judgment card and both normal draw cards once");
-  for (const physical of [finalJudgement, ...drawCards]) assert.equal(roomCardCount(game.code, physical.id), 1);
+    "the competing transition owns both draw cards once; the losing checkpoint write does not overwrite it");
+  for (const physical of [finalJudgement, ...drawCards]) assert.equal(roomCardCount(game.code, physical.id), 1,
+    "the competing draw and losing checkpoint preserve exact physical-card ownership");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM rooms,json_each(log_json) WHERE rooms.id=${quote(roomId)}
+    AND instr(json_each.value,${quote(competitorEventId)}) > 0`)), 1,
+  "the fresh successor contains only the competing operation's public event witness");
   assert.deepEqual(JSON.parse(query(`SELECT json_group_array(card_id) FROM (
     SELECT json_extract(value,'$.id') AS card_id FROM rooms,json_each(deck_json) WHERE rooms.id=${quote(roomId)}
     UNION ALL SELECT json_extract(value,'$.id') FROM rooms,json_each(discard_json) WHERE rooms.id=${quote(roomId)}
@@ -480,6 +494,92 @@ test("D101-B a lost generic null-pending successor cannot commit a Judgment draw
     UNION ALL SELECT json_extract(value,'$.id') FROM players,json_each(judgement_json) WHERE players.room_id=${quote(roomId)}
     UNION ALL SELECT json_extract(value,'$.id') FROM players,json_each(equipment_json) WHERE players.room_id=${quote(roomId)}
   )`)).sort(), originalCardIds, "checkpoint loss and winning recovery preserve exact physical-card conservation");
+  const [owner, observer] = await Promise.all([state(game.code, guoMember.token), state(game.code, game.members[0].token)]);
+  assert.ok(owner.data.myHand.some(({ id }) => id === finalJudgement.id));
+  for (const hidden of drawCards) {
+    assert.ok(owner.data.myHand.some(({ id }) => id === hidden.id));
+    assert.equal(JSON.stringify(observer.data).includes(hidden.id), false,
+      "the competing hand write remains private to Guo Jia");
+  }
+});
+
+test("D101-B canonical scheduler treats a competing generic successor as a handled stale checkpoint", {
+  timeout: 30_000,
+}, async () => {
+  const { game, guo, roomId, drawCards, handBefore } =
+    await reachGuoDestinationCheckpoint("d101b-scheduler-lost-cas");
+  const botId = query(`SELECT id FROM players WHERE room_id=${quote(roomId)} AND id<>${quote(guo.id)} ORDER BY seat LIMIT 1`);
+  assert.ok(botId, "the scheduler fixture has a Bot admission while Guo Jia remains the canonical actor");
+  sql(`UPDATE players SET controller_type='bot', token_hash='bot:no-login:' || id WHERE id=${quote(botId)}`);
+
+  const genericSuccessorName = "d101b_scheduler_generic_null_successor_before_resume_draw_commit";
+  const competitorEventId = crypto.randomUUID();
+  const competitorEvent = `@event:${JSON.stringify({ id: competitorEventId, message: "Guo Jia draws 2 cards." })}`;
+  const competingHand = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(guo.id)}`));
+  const competingHandJson = quote(JSON.stringify([...competingHand, ...drawCards]));
+  sql(`CREATE TRIGGER ${genericSuccessorName} BEFORE UPDATE OF deck_json ON rooms
+    WHEN OLD.id=${quote(roomId)} AND json_extract(OLD.pending_json,'$.stage')='resume_draw'
+    BEGIN
+      UPDATE rooms SET phase=NEW.phase, pending_json=NEW.pending_json, deck_json=NEW.deck_json,
+        discard_json=NEW.discard_json, causal_envelope_json=NEW.causal_envelope_json,
+        log_json=json_insert(OLD.log_json,'$[#]',${quote(competitorEvent)}) WHERE id=OLD.id;
+      UPDATE players SET hand_json=${competingHandJson} WHERE id=${quote(guo.id)} AND room_id=OLD.id;
+      SELECT RAISE(IGNORE);
+    END`);
+  try {
+    const wake = await runBotScheduler({
+      roomCode: game.code,
+      maxRoomsPerWakeup: 1,
+      maxStepsPerWakeup: 1,
+      captureDiagnostics: true,
+    });
+    assert.equal(wake.status, 200, JSON.stringify(wake.data));
+    assert.equal(wake.data.diagnostics.some((event) => event.event === "bot_scheduler_error"), false,
+      JSON.stringify(wake.data.diagnostics));
+    assert.equal(wake.data.failed, 0, JSON.stringify(wake.data));
+  } finally {
+    sql(`DROP TRIGGER IF EXISTS ${genericSuccessorName}`);
+  }
+
+  const afterWake = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json) FROM rooms WHERE id=${quote(roomId)}`));
+  assert.notEqual(afterWake.phase, "resolving", "the competing canonical successor remains committed");
+  assert.equal(afterWake.pending, null);
+  assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`)), handBefore + 3,
+    "the scheduler does not replay the competing draw after reconciling the stale checkpoint");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM rooms,json_each(log_json) WHERE rooms.id=${quote(roomId)}
+    AND instr(json_each.value,${quote(competitorEventId)}) > 0`)), 1,
+  "the successor retains exactly one public event witness");
+});
+
+test("D101-B a winning room checkpoint rolls back when its required player CAS is suppressed", {
+  timeout: 30_000,
+}, async () => {
+  const { game, guoMember, guo, roomId, finalJudgement, drawCards, handBefore } =
+    await reachGuoDestinationCheckpoint("d101b-suppressed-player");
+  const suppressedPlayerWrite = "d101b_suppress_winning_resume_draw_player_cas";
+  sql(`CREATE TRIGGER ${suppressedPlayerWrite} BEFORE UPDATE OF hand_json ON players
+    WHEN OLD.id=${quote(guo.id)} AND OLD.room_id=${quote(roomId)}
+    BEGIN SELECT RAISE(IGNORE); END`);
+  try {
+    const interrupted = await fetch(`${baseUrl}/api/rooms`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "draw", code: game.code, token: guoMember.token }),
+    });
+    assert.equal(interrupted.status, 500, await interrupted.text());
+  } finally {
+    sql(`DROP TRIGGER IF EXISTS ${suppressedPlayerWrite}`);
+  }
+
+  const rolledBack = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json,'deck',deck_json)
+    FROM rooms WHERE id=${quote(roomId)}`));
+  assert.equal(rolledBack.phase, "resolving");
+  assert.equal(JSON.parse(rolledBack.pending).stage, "resume_draw",
+    "the winning room write and its event witness roll back with the suppressed required player write");
+  assert.deepEqual(JSON.parse(rolledBack.deck), drawCards,
+    "the draw cards stay in the deck after the atomic checkpoint rollback");
+  assert.equal(Number(query(`SELECT json_array_length(hand_json) FROM players WHERE id=${quote(guo.id)}`)), handBefore + 1,
+    "the final Judgment card remains owned once and the normal draw is absent");
+  for (const physical of [finalJudgement, ...drawCards]) assert.equal(roomCardCount(game.code, physical.id), 1);
 });
 
 test("D101-B recovers Lightning transfer and hit into its exact next owner or Legacy reaction", {
