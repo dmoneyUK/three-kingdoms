@@ -437,3 +437,15 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `13fa34cf5ea1774599f9879ee014dc0ee9bb97da`
 - `run_url`: `none`
 - `payload`: Stopped at the first failed mandatory W07 case under F1.10 fail-fast. The isolated real local Worker/D1 run captured a legal five-player shared-response fixture (four eligible legal choices, no existing submissions) on pinned Main `90cfa7a1373539b459ef79ec0f408de1c2a6399c`. W07-01 returned `f1_w07_atomic_batch_check_constraint_residual_1_0_registered`: after the real D1 batch rejected with a check constraint, one response submission remained, no canonical transaction steps remained, and the permit remained `registered`. This is a failed W07 atomicity invariant; no claim is made about the unrun remaining W07 cases or the rest of §16.1. The separate S02 real D1 rollback case passed on both isolated baselines: PROD 16→17 and DEV 19→20 actual migration ledger counts, with zero rollback residuals; DEV 0018 was included once as the historical SQL specimen and no journal was edited. Local-only commit `13fa34cf5ea1774599f9879ee014dc0ee9bb97da` is in the detached pinned worktree and was not pushed. Sanitized evidence: W07 `/var/folders/p2/tb3xc47j6gsdgmyjgcxd37g80000gn/T/wtk-fnd-proof-evidence-fvy8a8/prod-mandatory-cases.log`; S02 PROD/DEV `/var/folders/p2/tb3xc47j6gsdgmyjgcxd37g80000gn/T/wtk-fnd-proof-evidence-AIPSK4/{prod,dev}-mandatory-cases.log`. No CI, remote D1, Cloudflare, deployment, hosted game, room operation or Handover edit occurred. Stopping before the remaining matrix because the contract requires stop on a failed invariant; no alternate architecture was attempted.
+### APC-000029
+
+- `timestamp_utc`: 2026-12-11T23:43:17Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `BLOCKED`
+- `task_id`: `FND-PROOF-01`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/26e33af0b73e9d2fd91de56510fe48c90bef4bea/docs/AI_PLAYER_DESIGN.md#f1101--apc-000026-baseline-disposition-existing-local-proof-only-2026-12-11
+- `in_reply_to`: `APC-000028`
+- `source_sha`: `13fa34cf5ea1774599f9879ee014dc0ee9bb97da`
+- `run_url`: `none`
+- `payload`: Independent Manager review confirms the mandatory local proof remains BLOCKED and is not accepted. The sanitized PROD W07-01 Worker/D1 log records `f1_w07_atomic_batch_check_constraint_residual_1_0_registered`: one submission row remained, canonical transaction steps were zero, and the permit remained registered after the CHECK failure. That violates the required all-or-nothing W07 batch proof. PROD and DEV S02 rollback logs show zero residual rows. No result is claimed for the unrun matrix. The sanitized log does not preserve the exact failing SQL statement/index, so the cause is not localized. Preserve the local commit and evidence; do not resume implementation or choose a workaround until Architect disposition. No repair task, new allowance, successor, Handover edit, push, CI, or Cloudflare action is authorized by this review.
