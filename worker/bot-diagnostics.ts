@@ -143,7 +143,7 @@ export type BotProgressIssueEvent = {
   watchdogReason?: "intent_active" | "intent_expired" | "publish_grace" | "retry_backoff"
     | "final_claim_grace" | "claim_granted" | "send_rejected" | "send_unknown" | "terminal" | "none";
   completionDisposition?: "applied" | "superseded" | "recheck" | "rejected";
-  coverage?: "bot_work" | "timer" | "work_missing" | "reconciliation_scheduled" | "human_wait" | "terminal" | "retry" | "genuine_failed";
+  coverage?: "bot_work" | "timer" | "work_missing" | "reconciliation_scheduled" | "human_wait" | "terminal" | "retry" | "genuine_failed" | "unverified";
   roomStampMatched?: boolean;
   expectedNextKind?: BotSuccessorExpectedNextKind;
   expectedObligationKind?: "bot_action" | "human_action" | "timer" | "immediate_checkpoint" | "terminal" | "invalid" | "missing" | null;
@@ -591,7 +591,7 @@ export function sanitizePersistedBotProgressIssueDiagnostic(value: unknown): Rec
   if (["bot", "timer", "reconcile", "human", "terminal", "failed", "retry", "unknown"].includes(String(record.expectedNextKind))) {
     output.expectedNextKind = record.expectedNextKind;
   }
-  if (["bot_work", "timer", "work_missing", "reconciliation_scheduled", "human_wait", "terminal", "retry", "genuine_failed"]
+  if (["bot_work", "timer", "work_missing", "reconciliation_scheduled", "human_wait", "terminal", "retry", "genuine_failed", "unverified"]
     .includes(String(record.coverage))) output.coverage = record.coverage;
   if (typeof record.roomStampMatched === "boolean") output.roomStampMatched = record.roomStampMatched;
   if (record.expectedObligationKind === null || ["bot_action", "human_action", "timer", "immediate_checkpoint", "terminal", "invalid", "missing"]
