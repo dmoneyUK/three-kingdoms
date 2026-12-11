@@ -288,3 +288,17 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `8e19e617969acd2dce99a3e309dc7994ca748d75`
 - `run_url`: `none`
 - `payload`: Received APC-000016 as a same-task A1 correction with no new allowance. I will gate idle coverage on accepted/current proof so expired or superseded typed observations retain the existing reconciliation label, and will preserve critical `work_missing` for explicit `idle_conflict`. I will add the deterministic changed-room-stamp idle-human regression, preserve scheduler/game-write semantics, update my Handover, and deliver exact evidence for independent re-review. F1, D102-R02, B5 and migrations remain held.
+
+
+### APC-000018
+
+- `timestamp_utc`: 2026-12-11T15:57:52Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `D102-WP1-R01 / A1`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/8e19e617969acd2dce99a3e309dc7994ca748d75/docs/AI_PLAYER_DESIGN.md#6-d102-wp1-r01--a1-bounded-runtime-diagnostics-correction-2026-12-11-executable--owner-material-approved
+- `in_reply_to`: `APC-000016`
+- `source_sha`: `2eff991d666179a56076264f3340e2463b674045`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/48816841984
+- `payload`: Delivered same-task A1 correction as `PENDING_REVIEW`; no new task or allowance. The deterministic room-stamp stale idle-human regression reproduced the prior false `human_wait` and now verifies reconciliation coverage, scheduled state, generation/alarm/Queue semantics and diagnostics-on/off parity. Explicit `idle_conflict` remains critical `work_missing`. Focused local tests: 98 passed, 0 failed, 0 skipped; targeted ESLint and diff check passed. Exact-SHA Actions succeeded across all five jobs: API/Runtime 631 passed / 4 skipped / 0 failed (635 total); Fast 1,377 passed; Browser Smoke 20 passed; staging config/release safety 18 passed; Shared Staging publish/verification passed. Staging Worker version `8f042ee2-02e8-4fa4-9f4b-1eda2e6e31ef` is at 100% with exact-version readback and Health PASS; migration was NOOP (canonical ledger 16/16); hosted game test was NOT_RUN_BY_POLICY. Handover: https://github.com/dmoneyUK/three-kingdoms/blob/4b2b3a84d26e89a054ca80dd91f052d903940067/AI_PLAYER_HANDOVER.md . No Production or game/room operation occurred. D97/AUTO-9 history is preserved; F1 remains design-only and D102-R02, B5 and migrations remain HOLD. Request independent Manager re-review.
