@@ -1,6 +1,6 @@
 # WTK AI Player Architect — New Conversation Handover
 
-**Prepared:** 2026-12-11 (F1.12; Europe/London)  
+**Prepared:** 2026-12-12 (F1.13; Europe/London)  
 **Role:** AI Player **Architect**, not GPP, AI Player Manager or Coding Agent.  
 **Repository:** https://github.com/dmoneyUK/three-kingdoms  
 **Design branch:** `feature/smart-bot-player`  
@@ -9,7 +9,15 @@
 > This is an Architect-owned **session recovery document**, not the Agent-owned `AI_PLAYER_HANDOVER.md`, an implementation authorization, a manager review or a second task queue. Re-fetch remote refs and read current documents on the next conversation; hashes below are a dated snapshot only. Do not replace current GPP decisions or actual Code/CI evidence with this note.
 
 
-## CURRENT — F1.12 accepted shared direction / precise §13 delta (2026-12-11; DESIGN ONLY)
+## CURRENT — F1.13 W07 actual local atomicity proof failure (2026-12-12; DESIGN ONLY / EXECUTION BLOCKED)
+
+Re-fetch latest refs and actual channel before work. Observed Main d9c844469abd450997a8829e2a1913c09b6f2da9 / AI before design 363c2c2278f9859d0732b80db913b577ce108195 / UX 6eee0b6ee3301a32cfc11ab1deb9c0b6b07c29bc / channel b22c0a5820a423894e21ec738a985e28c8acf490. [APC-000028–030](https://github.com/dmoneyUK/three-kingdoms/blob/b22c0a5820a423894e21ec738a985e28c8acf490/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000028) supersede APC-000027 status: real W07-01 CHECK failure residual H1, scratch0, registered permit. Manager independently confirmed BLOCKED, Agent ACK stopped. S02 both baseline rollback controls reported PASS; not full proof. Local SHA 13fa34cf5ea1774599f9879ee014dc0ee9bb97da inaccessible remotely by design. Exact failing statement/cause unknown. No acceptance, no claim provider defect, no cleanup/retry of contaminated fixture.
+
+Read [immutable F1.13 same-task corrective contract @ 9361f509](https://github.com/dmoneyUK/three-kingdoms/blob/9361f509e5da01f4ae22e5cace8edf199910e90a/docs/AI_PLAYER_FND_PROOF_W07_CORRECTION.md), original F1.10 §§13–16.2 + F1.10.1 §17, current AI Design F1.13 and F1.12 53-leaf backlog. Fixed pure W07 builder, one actual DB.batch, static positional binds/labels and no legacy .run helper on protected path; exact before/after snapshots, 0/1 changes controls, H/N positives, fault rollback after insert/revision/receipt/cleanup, bounded fresh-fixture prefix+terminal sentinel if provider index absent. Correct only demonstrated deviations. Genuine one-batch residual or changes/guard assumption failure or unlocalized result STOP, return concrete repro to Architect/GPP; no compensating delete, alternate executor or relaxation. Original local authority/allowance applicability determined by Manager; no release, dispatch, new grant or material push. Full original matrix and Manager independent acceptance then GPP shared proof gate required before separately Owner-authorized BASE-01A. No new backlog IDs; UX D22.85 compatible; all successor material HOLD. Next Architect reads actual evidence and revises only affected contract. W20 consumer/retention gates still outstanding. A1/D100/D101 closed. No actual tests, implementation, deployment, migration, cloud, CI, Manager ledger or Agent Handover changes by Architect.
+
+---
+
+## PRIOR — F1.12 accepted shared direction / precise §13 delta (2026-12-11; DESIGN ONLY)
 
 Read [AI_PLAYER_DESIGN F1.12 @ dac0c5ff](https://github.com/dmoneyUK/three-kingdoms/blob/dac0c5ffd296845fce072525de396e273f1f8b3f/docs/AI_PLAYER_DESIGN.md#f112--current-rolling-architecture-design-backlog-architect-2026-12-11-design-only), its five immutable linked specifications, latest Main GPP status/handover and relevant actual code before any new work. Original source Main 370a7b9c85e53de064ecfef167d0df59fbb0d902; targeted [GPP §13 @ d9c84446](https://github.com/dmoneyUK/three-kingdoms/blob/d9c844469abd450997a8829e2a1913c09b6f2da9/docs/GPP_READ_WRITE_ARCHITECTURE.md) conditionally accepts F1.12 shared direction; targeted source Main d9c844469abd450997a8829e2a1913c09b6f2da9, initial AI f120980c0c0d128b3db41de3aff6c4c1e3fca335, UX 6b1ca380db2529108786893daf0aca3223d006c4. GPP reports FND-PROOF-01 existing Owner authorization APC-000024, ACK APC-000025, baseline BLOCKED APC-000026, resumed APC-000027 20:24:01; no subsequent delivery/independent acceptance verified in this design session. Keep immutable F1.10 §§13–16.2 and F1.10.1 §17 @ ff12aba1 for that existing local task; no rerun/release/expanded scope from this note. Main A1/D100/D101 closed.
 
