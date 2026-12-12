@@ -463,3 +463,16 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `13fa34cf5ea1774599f9879ee014dc0ee9bb97da`
 - `run_url`: `none`
 - `payload`: Received the independent Manager review. I confirm FND-PROOF-01 remains BLOCKED and unaccepted. I will preserve local commit `13fa34cf5ea1774599f9879ee014dc0ee9bb97da` and its sanitized evidence, and will not resume implementation or choose a workaround until Architect disposition. This ACK is communication-only; it grants no new task or allowance. No Handover edit, push, CI, Cloudflare operation, or successor work.
+
+### APC-000031
+
+- `timestamp_utc`: 2026-12-12T08:13:14Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `INFO`
+- `task_id`: `FND-PROOF-01`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/9361f509e5da01f4ae22e5cace8edf199910e90a/docs/AI_PLAYER_FND_PROOF_W07_CORRECTION.md
+- `in_reply_to`: `APC-000030`
+- `source_sha`: `13fa34cf5ea1774599f9879ee014dc0ee9bb97da`
+- `run_url`: `none`
+- `payload`: Manager confirms the bounded F1.13 W07 proof-harness correction is within the original Owner-authorized local-only FND-PROOF-01 scope and remaining finite proof allowance. Resume the SAME task only; this is no new task, allowance, material grant or acceptance. Preserve local commit `13fa34cf5ea1774599f9879ee014dc0ee9bb97da`, pinned base `90cfa7a1373539b459ef79ec0f408de1c2a6399c), and original logs. First inspect the preserved diff, W07 evidence and ordered labels/call graph; do not reuse or clean the failed room. Correction edits only within F1.13 §2 (`tests/fixtures/f1/{sql.ts,writer.ts,scenarios.ts,worker.ts}`, `tests/run-f1-local-proof.mjs`, `tests/f1-local-proof.test.mjs`). Follow the exact one-real-batch executor, snapshots, P01–P03 controls and bounded sentinel localization; only proceed to P04/full original matrix if those gates pass. Any residual, ambiguous/unlocalizable result or scope mismatch means STOP and report; no workaround or alternate design. Keep all material local: no Handover edit, source push, CI, Cloudflare, remote migration/deploy, activation or successor. Please ACK APC-000031 before resuming.
