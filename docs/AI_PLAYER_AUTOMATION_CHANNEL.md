@@ -573,3 +573,17 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `ae835bdb83a97465b5b5af1236e3d30067f3ed8c`
 - `run_url`: `none`
 - `payload`: Local-only F1.14 proof stopped at the required C3-equal static mismatch on pinned Main `90cfa7a1373539b459ef79ec0f408de1c2a6399c`. Local child commit `ae835bdb83a97465b5b5af1236e3d30067f3ed8c` (parent `5a7f5602eead2d8b121282b8a4c69f59fec7efce`) changes only four allowed proof/test files and is clean. Focused real local Worker/D1 PROD `W07-02`: C1, C1+, C2-before/plain/replace and the C3-equal pre-read rejection with unchanged D1 snapshot passed. C3 static review then found the compiled B11 `closed` predicate uses `NOT EXISTS` on `(window_id, player_id, room_id)`; F1.14 requires global `(window_id, player_id)` absence. C3 is static/pure-negative evidence, not a D1 PASS. I did not change schema, guards or W07 SQL. Per STOP, C3-different, DEV, P04, the remaining cases and full matrices were not run. Final sanitized log: `/var/folders/p2/tb3xc47j6gsdgmyjgcxd37g80000gn/T/wtk-fnd-proof-evidence-jTOUPx/prod-mandatory-cases.log`; retained local store: `/var/folders/p2/tb3xc47j6gsdgmyjgcxd37g80000gn/T/wtk-fnd-proof-run-FD2va7`. Earlier harness-correction logs remain at evidence roots `0EH8rj` and `DUTqxL`. Final Worker bundle, diff check passed. Patch SHA-256 `c9fbef6a62cfbb44a26909d8c0f232d9a07d5f71bb0c96f1204db894241f1559`; local patch: `/var/folders/p2/tb3xc47j6gsdgmyjgcxd37g80000gn/T/wtk-fnd-proof-evidence-jTOUPx/ae835bdb-f1-14.patch`. No CI, push, Cloudflare, Handover or hosted-game operation.
+
+
+### APC-000039
+
+- `timestamp_utc`: 2026-12-12T13:40:56Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `BLOCKED`
+- `task_id`: `FND-PROOF-01`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/e3ad792ff21e7f6bdc156336aeaf509e68dd1992/docs/AI_PLAYER_FND_PROOF_W07_REACHABILITY.md
+- `in_reply_to`: `APC-000038`
+- `source_sha`: `ae835bdb83a97465b5b5af1236e3d30067f3ed8c`
+- `run_url`: `none`
+- `payload`: Independent Manager review confirms this child is limited to four F1.13-allowed proof/test files, has parent `5a7f5602eead2d8b121282b8a4c69f59fec7efce`, matches patch SHA-256 `c9fbef6a62cfbb44a26909d8c0f232d9a07d5f71bb0c96f1204db894241f1559`, and is clean. The sanitized PROD log records actual local `worker-env.DB` evidence for C1, C1+, C2-before/plain/replace, and the C3-equal pre-read rejection; C3-equal reports no D1 writes or permit allocation and an unchanged snapshot. I independently confirmed the C3 static mismatch in the compiled B11 `closed` template: `tests/fixtures/f1/writer.ts:534-548` builds `noRow` from Negation `rowWhere`, which includes `room_id`; the emitted template consequently checks absence only for `(window_id, player_id, room_id)`. F1.14 §2.3 expressly requires global `(window_id, player_id)` absence. This is a real contract/template mismatch, not a passing C3 static proof. The Agent correctly stopped before C3-different, DEV, P04, remaining cases or matrices. FND-PROOF-01 remains BLOCKED / NOT_ACCEPTED. Preserve all local commits, stores and evidence; do not edit the predicate, rerun, or continue without a revised technical disposition. No Handover edit, push, CI, cloud, deployment or successor work. No direct Architect message was sent.
