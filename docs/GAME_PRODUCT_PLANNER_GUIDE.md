@@ -11,6 +11,19 @@
 **执行协议：** [INTEGRATION_PLAN.md](../INTEGRATION_PLAN.md) R7。  
 **历史：** [GPP-03](https://github.com/dmoneyUK/three-kingdoms/blob/43ae8f6ca088048259224d93a37c54373e6f6073/docs/GAME_PRODUCT_PLANNER_GUIDE.md)、[旧状态](https://github.com/dmoneyUK/three-kingdoms/blob/43ae8f6ca088048259224d93a37c54373e6f6073/docs/GAME_PRODUCT_PLANNER_STATUS.md)、[首次集成 R5](https://github.com/dmoneyUK/three-kingdoms/blob/43ae8f6ca088048259224d93a37c54373e6f6073/INTEGRATION_PLAN.md)。
 
+## Caveman Efficiency Protocol（Owner 2026-12-12，常设启动规则）
+
+使用 Caveman Skills 优化 Token 消耗与任务执行效率。默认 Caveman Full；复杂架构设计、跨域契约和需要完整技术论证的审核使用 Lite。优先保持技术表达准确；安全、权限、不可逆操作及复杂实施顺序不得因压缩产生歧义。当前环境可用时加载相应 Caveman Skill；不可用时遵循本协议，不声称已执行 Skill 或外部优化。
+
+- 启动时先获取 Main、AI、UX3 最新远程 SHA；按实际变化、文件 blob SHA、diff、任务及证据范围恢复状态。首次启动或没有可验证的既有读取基线时，仍须读取原启动规则指定的核心文档；未变化且已有可靠上下文的文档可复用，不重复全文读取。不得仅凭旧对话摘要推断最新状态。
+- 按需读取变化的设计章节、源码、调用链、相关测试、沟通记录和实际 CI/CD 证据。新证据、真实依赖或安全变化必须检查；文档变化不等于实际实施或发布。
+- 复用仍有效的独立审核、测试及发布证据，确认其对应的 exact SHA、适用范围、依赖和验收级别未失效。证据不足或影响范围变化时补充必要审核与验证。
+- 使用 immutable Git references 指向唯一权威技术合同和历史证据，避免在多个文档重复复制完整合同；保留可执行任务所需完整上下文。
+- 先调查，再修改；选择最小完整范围。满足适用验收标准、记录必要证据并完成交接后立即停止，不增加无关工作、重复审核或重复测试。
+- 保留全部技术约束、角色边界、权限、授权、执行额度、依赖、STOP、安全门槛和测试要求。禁止以节省 Token 为由降低设计质量、审核深度或验收标准；不跳过实际必需验证，不扩大执行授权。
+
+本协议仅优化 GPP 的工作方式及启动读取策略，不改变现有 ADR、Integration Protocol、任务合同、实施权限或其他角色所有权。不启动新任务，不触发优化实验、运行时变更或额外 CI/CD。
+
 ## 0. Owner 最新永久授权
 
 **2026-12-10 19:23 UTC — GPP-05 / R7：** Main、AI、UX3 保持独立开发，但共享源码、CI/CD、Guard/Test、环境配置和根 AGENTS 路由应在 Main 统一。已完成且符合适用验收的工作以正常开发分支 PR 为默认，普通 Git conflict 正常解决；只有未验收后继或真实依赖/安全问题才采用短期 scoped promotion。独立命名的各领域 Design/Guide/Workflow/Roadmap/Handover 可进入 Main；各自 Manager/Agent 保留单写权，Main 副本不代表任务释放。GPP 不擅改领域 Handover。Owner 最新决定及实施边界见 [R7 §0](../INTEGRATION_PLAN.md#0-r7--owner-2026-12-10-1923-utc-common-repository-baseline最新常设规则)，公共工程归一化由 Integration Agent 按 [INT-COMMON-01](../INTEGRATION_HANDOVER.md) 执行；GPP 负责公共治理和独立审核。允许共享 Staging wiring/合同测试进入 Main，禁止改变或削弱现有 Production 行为、required checks、资源隔离、权限及迁移安全。不得运行 hosted game/cleanup、未授权 migration 或性能工作。旧 GPP-04/R6 强制 branch-only CI/AGENTS 和旧 hosted smoke 要求与此冲突处已被替代。D100/D101 等已授权工作并行继续，D102/WP2–6 未释放。
