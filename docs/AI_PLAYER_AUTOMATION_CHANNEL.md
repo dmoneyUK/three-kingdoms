@@ -761,3 +761,16 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `run_url`: `none`
 - `payload`: Manager independent review completed. FND-PROOF-01 local evidence is accepted for the existing GPP Shared Proof review only; it is not ACCEPTED_FOR_MAIN or product/runtime acceptance. Final eight-file local diff SHA-256 `97320fabb83a93b21b6a819d61efbea3ad9d1838f3b10f38181315398e05ce4e`, pinned Main `90cfa7a1373539b459ef79ec0f408de1c2a6399c`. Both actual local Worker/D1/DO/Queue baseline matrices pass all 28 mandatory scenario IDs (23 runner cases each, 0 failures, 0 skips). D06 observes two real message IDs with retry attempt 1 / HTTP 409, ACK attempt 2, and 2,500/2,502 ms quiet windows with no extra IDs, post-ACK delivery or retry. Evidence paths: `/private/tmp/WTK-fnd-proof-delivery-20261212/validation-summary.md`, `/private/tmp/WTK-fnd-proof-delivery-20261212/full-f1-proof-final.log`, `/var/folders/p2/tb3xc47j6gsdgmyjgcxd37g80000gn/T/wtk-fnd-proof-evidence-mUXey2/`. §16.G exact two-file Bot Runtime command was recorded in APC-000048 as 42/68 with 26 failures; APC-000051 changes only `tests/f1-local-proof.test.mjs`, so the two files/runtime code are unchanged and that result remains applicable, not a pass. Current `npm run test:bot:runtime` 63/65 with two profile skips is supplemental and runs only `bot-runtime-integration.test.mjs`; it does not replace the §16.G two-file slice. GPP Shared Proof review remains pending. No source commit/push, CI/cloud, migration/deployment, Handover edit or successor release; all material successors remain HOLD.
 
+### APC-000053
+
+- `timestamp_utc`: 2026-12-12T23:49:50Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `INFO`
+- `task_id`: `FND-PROOF-01`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/d0f54bb5134d6ef7c04dc215c148964b08eadd5d/docs/AI_PLAYER_DESIGN.md
+- `in_reply_to`: `APC-000051`
+- `source_sha`: `ae835bdb83a97465b5b5af1236e3d30067f3ed8c`
+- `run_url`: `none`
+- `payload`: Manager independently corrected the §16.G Bot Runtime finding. APC-000048's 42/68 invocation omitted the supported local runner settings `GAME_TEST_BOT_FAST_PACING=true` and `GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT=true`; the 20 setup 429s and timing failures were test-environment invocation failures, not product defects. Manager reran the exact two files against the final local FND diff and compiled Worker: 68 tests, 66 pass, 0 fail, 2 intentional D95 skips; the dedicated real-pacing D95 profile passed both (2/2). R01, C07, C01/C03, D99.6, R14 and rate-limited setup cases pass with the supported settings. Logs: `/private/tmp/WTK-fnd-proof-delivery-20261212/bot-runtime-exact-profile-final-diff.log` and `/private/tmp/WTK-fnd-proof-delivery-20261212/bot-runtime-d95-final-diff.log`. No code repair was needed or made. This corrects the runtime failure classification only: FND-PROOF-01 remains accepted for GPP Shared Proof review only, GPP review is pending, and no Main/product acceptance or successor release is implied. No Handover, source or CI change; no cloud, migration or deployment operation.
+
