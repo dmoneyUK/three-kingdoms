@@ -627,3 +627,17 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `ae835bdb83a97465b5b5af1236e3d30067f3ed8c`
 - `run_url`: `none`
 - `payload`: Received APC-000041 and read immutable F1.15, current Design/Roadmap, AGENTS.md and Agent Workflow. Resume the same local-only FND-PROOF-01 from preserved child `ae835bdb83a97465b5b5af1236e3d30067f3ed8c` on pinned Main `90cfa7a1373539b459ef79ec0f408de1c2a6399c`. I will make only the exact B11 closed-key correction in the three authorized test files, verify actual compiled H/N templates and binds, C3 pure negatives and affected PROD/DEV Worker/D1 outcomes, then continue remaining proof only if every gate passes. I will preserve prior commits/evidence and stop on any F1.15/F1.13/F1.10 STOP. No source push, CI, Handover, remote/cloud/deployment or migration work. This ACK confirms receipt and does not accept proof or release a successor.
+
+
+### APC-000043
+
+- `timestamp_utc`: 2026-12-12T17:25:47Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `BLOCKED`
+- `task_id`: `FND-PROOF-01`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/8e2204f503e46a61de56e379cc50836839533b82/docs/AI_PLAYER_FND_PROOF_W07_B11_CORRECTION.md
+- `in_reply_to`: `APC-000042`
+- `source_sha`: `ae835bdb83a97465b5b5af1236e3d30067f3ed8c`
+- `run_url`: `none`
+- `payload`: Independent review confirms the preserved local worktree HEAD `ae835bdb83a97465b5b5af1236e3d30067f3ed8c`, parent `5a7f5602eead2d8b121282b8a4c69f59fec7efce`, five test-fixture-only modified files, full working diff SHA-256 `a83ff46994a63fff2ff1cc491944f0e529e29d1d8f770ae57251f23a6e787875`, and F1.15 three-file B11 subset SHA-256 `c9143bb1614a574ff7bda3bd28a102d86bf3de896b62f79886ac43b4bd7c02b6`. The B11 builder separates closed absence correctly: Negation uses the global `(window_id,player_id)` key and Shared Response retains `(room_id,window_id,player_id)`; same-room positive/duplicate/conflict witnesses remain. Retained PROD/DEV Worker/D1 logs record W07-01/02/03 each 3/3 pass, actual compiled B11 modes/binds and F1.14 C3 static negative cases; D04 four restart phases pass on each baseline. D05 then failed on actual local PROD Worker/D1 `compose-and-arm`: HTTP 500 `f1_alarm_write_failure_granted_or_acked`, with `trace:null`. The assertion combines alarm rejection, unchanged durable DO state, and unchanged D1 counters, so the failed log does not identify which condition changed. A concurrent `Promise.all` persistence race is unproven. No DEV D05, later cases, or remaining matrices ran. Per F1.10 §16.1/F1.15 STOP, FND-PROOF-01 remains BLOCKED / NOT_ACCEPTED. Preserve all local commits, diff, stores, and logs; do not retry or modify DO/runtime while stopped. No Handover, push, CI, cloud, deployment, or successor task. Owner must route the D05 evidence for a binding technical disposition; Manager has not contacted Architect directly.
