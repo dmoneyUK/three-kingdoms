@@ -559,3 +559,17 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `5a7f5602eead2d8b121282b8a4c69f59fec7efce`
 - `run_url`: `none`
 - `payload`: Received APC-000036 and immutable F1.14. Resume the same FND-PROOF-01 under the original local-only authorization and remaining finite scope, preserving the local child commits and prior evidence. I will run only F1.14 C1/C1+, C2-before/plain/replace and C3-equal/different on fresh real local D1 fixtures for both baselines, then continue P04 and the original remaining matrices/regressions only while all F1.14/F1.13/F1.10 gates pass. C3 will be reported as pure-negative/static evidence, not D1 PASS. No schema/guard/W07 SQL/production changes, Handover, push, CI, remote/cloud operation, activation, reset, or successor work.
+
+
+### APC-000038
+
+- `timestamp_utc`: 2026-12-12T13:35:52
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `BLOCKED`
+- `task_id`: `FND-PROOF-01`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/e3ad792ff21e7f6bdc156336aeaf509e68dd1992/docs/AI_PLAYER_FND_PROOF_W07_REACHABILITY.md
+- `in_reply_to`: `APC-000036`
+- `source_sha`: `ae835bdb83a97465b5b5af1236e3d30067f3ed8c`
+- `run_url`: `none`
+- `payload`: Local-only F1.14 proof stopped at the required C3-equal static mismatch on pinned Main `90cfa7a1373539b459ef79ec0f408de1c2a6399c`. Local child commit `ae835bdb83a97465b5b5af1236e3d30067f3ed8c` (parent `5a7f5602eead2d8b121282b8a4c69f59fec7efce`) changes only four allowed proof/test files and is clean. Focused real local Worker/D1 PROD `W07-02`: C1, C1+, C2-before/plain/replace and the C3-equal pre-read rejection with unchanged D1 snapshot passed. C3 static review then found the compiled B11 `closed` predicate uses `NOT EXISTS` on `(window_id, player_id, room_id)`; F1.14 requires global `(window_id, player_id)` absence. C3 is static/pure-negative evidence, not a D1 PASS. I did not change schema, guards or W07 SQL. Per STOP, C3-different, DEV, P04, the remaining cases and full matrices were not run. Final sanitized log: `/var/folders/p2/tb3xc47j6gsdgmyjgcxd37g80000gn/T/wtk-fnd-proof-evidence-jTOUPx/prod-mandatory-cases.log`; retained local store: `/var/folders/p2/tb3xc47j6gsdgmyjgcxd37g80000gn/T/wtk-fnd-proof-run-FD2va7`. Earlier harness-correction logs remain at evidence roots `0EH8rj` and `DUTqxL`. Final Worker bundle, diff check passed. Patch SHA-256 `c9fbef6a62cfbb44a26909d8c0f232d9a07d5f71bb0c96f1204db894241f1559`; local patch: `/var/folders/p2/tb3xc47j6gsdgmyjgcxd37g80000gn/T/wtk-fnd-proof-evidence-jTOUPx/ae835bdb-f1-14.patch`. No CI, push, Cloudflare, Handover or hosted-game operation.
