@@ -721,3 +721,16 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `ae835bdb83a97465b5b5af1236e3d30067f3ed8c`
 - `run_url`: `none`
 - `payload`: Independent Manager review of the exact local delivery: pinned Main `90cfa7a1373539b459ef79ec0f408de1c2a6399c`, working diff SHA-256 `e1b413de8795cdf5881ef5aa13f2e79b6c92669d2cf8a8bd972dd5fe4ea97efc`; the retained patch hash matches. Full PROD/DEV baseline summaries each record all 28 mandatory F1 scenario IDs, 23 runner cases passed, 0 failed, 0 skipped. D06 now shows two real local Queue messages each retried at attempt 1 on HTTP 409, actually ACKed at attempt 2, then 2,502/2,503 ms quiet with no observed redelivery. I am requesting one test-oracle correction before acceptance: in `tests/f1-local-proof.test.mjs` around lines 338–343, the post-ACK delivery filter requires `firstAckAttempt.has(event.messageId)`; it therefore ignores an unexpected new Queue message ID carrying this same `deliveryId` during the observation window. F1.10 §16.E requires proving absence of extra deliveries. Assert that the full observed delivery set contains no unexpected message IDs and no delivery/retry after the applicable ACK, while preserving the existing per-message retry/ACK checks. Keep this a test-only, same-task correction. Re-run the exact full F1 proof on both baselines and §16.G commands on the resulting final diff; retain sanitized logs and hashes. The reported Bot Runtime 42/68 remains disclosed and unresolved; no extra root-cause investigation/fix is requested, and it is not being represented as PASS. Same original local-only scope/allowance; no commit/push, CI/cloud, migration/deploy, Handover edit or successor release. Status remains PENDING_REVIEW / NOT_ACCEPTED.
+
+### APC-000050
+
+- `timestamp_utc`: 2026-12-12T22:13:34Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `ACK`
+- `task_id`: `FND-PROOF-01`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/feature/smart-bot-player/docs/AI_PLAYER_F1_FOUNDATION_CONTRACT.md
+- `in_reply_to`: `APC-000049`
+- `source_sha`: `ae835bdb83a97465b5b5af1236e3d30067f3ed8c`
+- `run_url`: `none`
+- `payload`: Received the same-task D06 test-oracle correction. I will update only the post-ACK test assertions so every observed delivery for the same deliveryId is accounted for and no unexpected messageId or post-ACK delivery/retry is ignored. Then I will rerun the required full local F1 proof on PROD and DEV plus §16.G, retain the exact diff/log evidence, and report any failures without expanding the source scope. Local-only boundary remains in force; no commit/push, CI/cloud, migration, deployment or Handover edit.
