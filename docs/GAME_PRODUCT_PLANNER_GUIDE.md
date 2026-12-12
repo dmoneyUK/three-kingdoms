@@ -77,7 +77,7 @@ Owner 最新决定 > 最新授权 Design/任务 > 本规范与各角色兼容永
 | --- | --- |
 | Owner | 产品方向、外部验收、Agent 执行额度、费用/资源/破坏性操作授权 |
 | GPP | 跨域产品/架构契约、统一测试和部署规范、协调 PR 重叠与 Staging/Production、独立发布核验；不重复普通领域验收 |
-| AI Manager / UX3 Manager | 领域设计、预设计完整有序批次、审核每个已交付单元、给出 ACCEPTED_FOR_MAIN / CHANGES_REQUESTED、安排或执行 accepted-scope PR 与合并、维护领域 ledger |
+| AI Manager / UX3 Manager | 发现 Architect 已完成设计、管理依赖及有限授权、主动调查工程问题并协调 Agent 修正、独立审核交付、给出 ACCEPTED_FOR_MAIN / CHANGES_REQUESTED、安排或执行 accepted-scope PR 与合并、维护领域 ledger |
 | AI / UX3 Coding Agent | 每单元同步 main、实施、focused 验证、push 本分支、CI/CD、实际 smoke/cleanup、自有 Handover、下一已授权单元；禁止自验收/自主 merge main |
 | Main Agent / authorized integration actor | 按需协助构造/修复/合并 Manager 已验收 PR，维护原 main CI，跟进实际 Production 发布、处理真实集成问题；不重复实现领域功能或为每个 PR 单独派发任务 |
 
@@ -87,7 +87,18 @@ Manager 可在已有权限内独立合并符合条件的普通 accepted PR，或
 
 ## 3. 开发 → 审核的持续循环（AI 与 UX3 完全相同）
 
-1. Manager 在最新 Main 基线上设计完整 finite ordered batch，明确 task ID、依赖、语义、文件/步骤、功能测试、真实 CD gate 和终止条件。一次授权一个可执行批次，不以 Roadmap 或宽泛意图代替 task 合同。Agent 一次只执行一个单元。
+### Manager 工程交付责任（Owner 2026-12-12，AI / UX3 常设规则）
+
+Manager 是领域工程交付与独立验收负责人，不是 Architect、Owner 和 Coding Agent 之间的传话者。既有 [F1.17 工程自主权](https://github.com/dmoneyUK/three-kingdoms/blob/baa0b706f1a694aeca27b00f1a2d0a4e2db314c2/docs/AI_PLAYER_ARCHITECT_ENGINEERING_AUTONOMY.md) 的角色原则适用于两个领域，保留各自授权和技术合同。
+
+- 遇到失败、异常、Agent BLOCKED 或不完整交付，Manager 主动读取实际 candidate diff、相关完整源码与调用链、配置、测试、原始日志、执行环境及 pinned baseline；自行判断根因、影响范围、置信度和剩余未知，区分产品缺陷、回归、测试/fixture/环境问题、架构问题及外部权限阻塞。不能仅转述 Agent 报告、只看通过率，或要求 Architect 代做普通工程调查。
+- Manager 在已授权范围及剩余额度内自主组织工程闭环：分析证据 → 明确需要验证/纠正的行为、边界与验收 → 通过现有通道协调同一 Agent → Agent 实施及提供证据 → Manager 独立检查实际修改、测试断言及回归 → CHANGES_REQUESTED 或 ACCEPTED。普通可修复问题不自动 STOP 整项任务；不依赖 Owner 转发或逐轮批准。Agent 可选择符合现有设计的实现细节，Manager 不代替 Architect 选择架构，也不让 Agent 自行验收。
+- 基于真实证据比较等价 baseline/candidate（环境、文件范围、profile、版本与初始状态）；复用有效证据，只补受影响的验证。保留失败、skip、exit code 及证据关联；禁止通过放宽断言、删除测试、伪造证据、绕过安全控制、无依据延长超时或替换不等价测试来获得虚假 PASS。不能证明则明确未知和下一步，而不是推定无关。
+- Manager 负责推动安全、有限、证据驱动的修正迭代，交付根因、具体改动、回归证据、独立验收及残余风险；保留 Manager ledger、Agent handover 及实际 ACK。只有真实架构偏离/合同冲突升级 Architect，真实共享冲突升级 GPP，额度/权限/外部资源或产品决定升级 Owner。安全关键 STOP、全部必需验收、local-only/material/CD、migration、activation、费用资源等原边界不变。不得新建任务或重命名绕过授权；额度耗尽或无安全可执行项时停止并记录解除条件。持久消息不等于 Agent 已收到或启动。
+
+
+
+1. Architect 在最新 Main 基线上预设计完整 finite ordered batch，明确 task ID、依赖、语义、文件范围、功能测试、真实 CD gate 和终止条件；Manager 发现最新设计，核对依赖、授权与执行额度，释放合格单元。一次授权一个有限可执行批次，不以 Roadmap 或宽泛意图代替 task 合同。Agent 一次只执行一个单元。
 2. 每个新 task/unit 开始前（包括批次内部下一项）Manager 规划、Agent 实际 fetch origin/main + 自己远程分支，检查 worktree、ancestry，记录 exact Main SHA、领域 base、实际发布 material。Main 已是 ancestor 则跳过 merge；否则正常 merge 最新 Main 到本开发分支，保留未完成领域代码、最新领域 Design/Guide/AGENTS/Handover/branch-only deployment workflow，保留 Main 共同 code/tests/migration。普通机械冲突 Agent 处理并 targeted 验证；实际语义或共享 owner 冲突报告文件/两 SHA/建议，由 Manager/GPP 解决。不 force push/reset、blanket ours/theirs 或直接把另一个开发 HEAD 合进本分支。正在执行单元不因 Main 新提交强制中断，在安全边界同步；真正安全冲突例外。docs-only sync 不触发额外 material CI；必要同步和新任务可同次完整 push。同步不是新的功能交付或修复额度重置。
 3. 按领域 task 合同完整实现、focused tests/lint/build（必要）、push 本分支；检查 exact material CI 全部必需 jobs、授权 Shared Staging 真实版本/smoke/cleanup。普通失败由 Agent 在既有额度内按日志自主修复，不重复请示、不改断言/skip、不做性能。AI 沿用 AUTO-9 每 submission round 的已授权初始提交和最多4次修复、Manager 有证据的同任务 corrective round；UX3 依 Owner 直接额度，GPP 不统一改数值或重置。真实技术/外部边界或额度耗尽按领域规范升级，不新建 task 逃避预算。
 4. 所有工程交付条件通过后，Agent 记录 PENDING_REVIEW 与 immutable material SHA、base Main、CI run/jobs、Staging version/游戏/cleanup、repair history、剩余限制。Handover 保留 compact batch ledger；若已授权 successor 的前置满足，立即执行下一项（先同步 Main），无需等待审核或 PR。最终 batch gate、显式外部门槛或真实 blocker 才停止，不自选任务。
