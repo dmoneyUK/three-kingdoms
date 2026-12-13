@@ -9,6 +9,9 @@ import {
   assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, roomCardCount, runBotStep, seedPlayingGame, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
 
+// Protected lobby cases require actual local Durable Object and Queue bindings.
+const registerProtectedRuntimeTest = process.env.GAME_TEST_PROFILE === "bot-runtime" ? test : () => {};
+
 test("test controller accepts displayed Lord and non-first candidates through the normal selection flow", async () => {
   const created = await createTestLobby();
   let room = created.data.room;
@@ -868,7 +871,7 @@ test("normal multiplayer lobby starts after four named players join and keeps ro
   }
 });
 
-test("FND-PORT-01A creates a protected canonical lobby only through the local route selector", async () => {
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: creates a canonical lobby only through the local route selector", async () => {
   const publicResponse = await fetch(`${baseUrl}/api/rooms`, {
     method: "POST", headers: { "content-type": "application/json", "x-wtk-test-canonical": "1" },
     body: JSON.stringify({ action: "create", name: "Public Legacy Host", writeProtocol: 1 }),
@@ -907,7 +910,7 @@ test("FND-PORT-01A creates a protected canonical lobby only through the local ro
   assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(roomId)}`), "0");
 });
 
-test("FND-PORT-01A joins a protected canonical lobby through its atomic writer", async () => {
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: joins a canonical lobby through its atomic writer", async () => {
   const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "create-protected-lobby", hostName: "Canonical Host" }),
@@ -958,7 +961,7 @@ test("FND-PORT-01A joins a protected canonical lobby through its atomic writer",
   assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(roomId)}`), "0");
 });
 
-test("FND-PORT-01A fills only the available protected seats and rejects a full lobby", async () => {
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: fills only the available seats and rejects a full lobby", async () => {
   const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "create-protected-lobby", hostName: "Capacity Host" }),
@@ -982,7 +985,7 @@ test("FND-PORT-01A fills only the available protected seats and rejects a full l
   assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(roomId)}`), "0");
 });
 
-test("FND-PORT-01A rolls back a protected join when the player insert trigger aborts", async () => {
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: rolls back a join when the player insert trigger aborts", async () => {
   const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "create-protected-lobby", hostName: "Rollback Host" }),
@@ -1009,7 +1012,7 @@ test("FND-PORT-01A rolls back a protected join when the player insert trigger ab
   }
 });
 
-test("FND-PORT-01A returns the committed protected seat after the D1 batch response is lost", async () => {
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: returns the committed seat after the D1 batch response is lost", async () => {
   const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "create-protected-lobby", hostName: "Lost Receipt Host" }),
@@ -1067,7 +1070,7 @@ test("FND-PORT-01A returns the committed protected seat after the D1 batch respo
   assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(roomId)}`), "0");
 });
 
-test("FND-PORT-01A lets an authenticated non-host update readiness with an exact no-op replay", async () => {
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: lets an authenticated non-host update readiness with an exact no-op replay", async () => {
   const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "create-protected-lobby", hostName: "Canonical Ready Host" }),
@@ -1110,7 +1113,7 @@ test("FND-PORT-01A lets an authenticated non-host update readiness with an exact
   assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=(SELECT id FROM rooms WHERE code=${quote(created.room.code)})`), "0");
 });
 
-test("FND-PORT-01A preserves legacy ready success and authorization error responses", async () => {
+test("legacy ready keeps success and authorization error responses in oversized lobbies", async () => {
   const created = await request("create", { name: "Legacy Ready Host" });
   assert.equal(created.status, 201, JSON.stringify(created.data));
   const code = created.data.room.code;
@@ -1126,6 +1129,26 @@ test("FND-PORT-01A preserves legacy ready success and authorization error respon
   assert.equal(ready.data.room.players.find((player) => player.id === joined.data.room.meId).ready, true);
   assert.equal(ready.data.room.players[0].ready, false, "the legacy member mutation keeps host readiness unchanged");
   assert.equal(query(`SELECT ready FROM players WHERE id=${quote(joined.data.room.meId)}`), "1");
+
+  const oversized = await request("create", { name: "Legacy Eight Ready Host" });
+  assert.equal(oversized.status, 201, JSON.stringify(oversized.data));
+  const oversizedRoomId = query(`SELECT id FROM rooms WHERE code=${quote(oversized.data.room.code)}`);
+  sql(`UPDATE rooms SET max_players=8 WHERE id=${quote(oversizedRoomId)}`);
+  for (let seat = 1; seat < 8; seat++) {
+    const playerId = `legacy-ready-${oversized.data.room.code}-${seat}`;
+    sql(`INSERT INTO players (id, room_id, name, token_hash, seat, connected_at)
+      VALUES (${quote(playerId)}, ${quote(oversizedRoomId)}, ${quote(`Legacy Ready Player ${seat + 1}`)},
+        ${quote(`legacy-ready-token-${seat}`)}, ${seat}, ${Date.now()})`);
+  }
+  const oversizedUnauthorized = await request("set_ready", { code: oversized.data.room.code, token: "invalid-session", ready: true });
+  assert.equal(oversizedUnauthorized.status, 403, "oversized legacy rooms preserve the invalid-session status");
+  const oversizedInvalid = await request("set_ready", { code: oversized.data.room.code, token: oversized.data.token, ready: "yes" });
+  assert.equal(oversizedInvalid.status, 400, "oversized legacy rooms preserve readiness validation status");
+  const oversizedReady = await request("set_ready", { code: oversized.data.room.code, token: oversized.data.token, ready: true });
+  assert.equal(oversizedReady.status, 200, JSON.stringify(oversizedReady.data));
+  assert.equal(oversizedReady.data.room.players[0].ready, true,
+    "a real eight-player legacy room uses the original authenticated ready update");
+  assert.equal(query(`SELECT ready FROM players WHERE id=${quote(oversized.data.room.meId)}`), "1");
 });
 
 test("genuine bot seats are host-owned, idempotent, bounded, and never expose a client credential", async () => {
@@ -1496,6 +1519,10 @@ test("ROOM-6P-GATE-01 test seats stop at six, legacy oversized lobbies cannot st
     assert.match(rejectedStart.data.error, /4–6 players/);
     const rejectedJoin = await requestAndSettle("join", { code: legacy.data.room.code, name: "Blocked New Join" });
     assert.equal(rejectedJoin.status, 409, "legacy rooms do not admit another participant after the six-player cap");
+    assert.match(rejectedJoin.data.error, /current 6-player limit/,
+      "an oversized legacy lobby retains the existing capacity error shape");
+    assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)}`), String(count),
+      "an oversized legacy join never inserts an extra player");
   }
 
   const roles = ["Lord", "Loyalist", "Loyalist", "Rebel", "Rebel", "Rebel", "Rebel", "Renegade"];

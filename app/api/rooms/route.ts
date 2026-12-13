@@ -86,6 +86,18 @@ type AttackDodgeProofDiagnostic = {
 };
 type AttackDodgeProofEvaluation = { proof: PresentationAttackDodgeResponseProof | null; diagnostic: AttackDodgeProofDiagnostic };
 type RoomRow = { id: string; code: string; host_player_id: string; status: string; max_players: number; created_at: number; last_activity_at: number | null; turn_seat: number | null; turn_epoch: number; turn_start_public_sequence: number | null; phase: string | null; deck_json: string | null; discard_json: string | null; log_json: string | null; pending_json: string | null; skill_state_json: string | null; causal_envelope_json: string | null; test_room: number; test_hand_preset_json: string | null; test_hand_config_revision: number; write_protocol: number };
+
+async function isExplicitLegacyRoom(database: D1Database, room: Pick<RoomRow, "id" | "code" | "write_protocol">): Promise<boolean> {
+  if (room.write_protocol !== 0) return false;
+  try {
+    const current = await database.prepare(`SELECT r.write_protocol, c.room_uuid AS control_room_uuid
+      FROM rooms r LEFT JOIN canonical_room_control c ON c.room_uuid = r.id WHERE r.id = ? AND r.code = ?`)
+      .bind(room.id, room.code).first<{ write_protocol: number; control_room_uuid: string | null }>();
+    return current?.write_protocol === 0 && current.control_room_uuid === null;
+  } catch {
+    return false;
+  }
+}
 type DiscardTurnHandoffPending = { kind: "discard_turn_handoff"; version: 1; state: "waiting" | "advancing"; eventId: string; actorId: string; cardCount: number; nextTurnSeat: number; deadline: number };
 type TurnEndCheckpoint = {
   kind: "turn_end_checkpoint";
@@ -11470,12 +11482,14 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     if (name.length < 2) return json({ error: "Enter a name with at least 2 characters." }, 400);
     if (room.status !== "lobby") return json({ error: "This match has already started." }, 409);
     if (room.test_room) return json({ error: "Test games are limited to the host and host-controlled Test Players." }, 409);
-    const canonicalRead = await readCanonicalSnapshot(env.DB, room.id, code);
-    if (canonicalRead.kind === "missing") return json({ error: "This room changed or is no longer available." }, 409);
-    if (canonicalRead.kind === "blocked" || canonicalRead.snapshot.protocol.kind === "blocked") {
-      return json({ error: "This room cannot currently accept players safely." }, 503);
-    }
-    if (canonicalRead.snapshot.protocol.kind === "protected") {
+    const explicitLegacy = await isExplicitLegacyRoom(env.DB, room);
+    if (!explicitLegacy) {
+      const canonicalRead = await readCanonicalSnapshot(env.DB, room.id, code);
+      if (canonicalRead.kind === "missing") return json({ error: "This room changed or is no longer available." }, 409);
+      if (canonicalRead.kind === "blocked" || canonicalRead.snapshot.protocol.kind === "blocked") {
+        return json({ error: "This room cannot currently accept players safely." }, 503);
+      }
+      if (canonicalRead.snapshot.protocol.kind === "protected") {
       const current = canonicalRead.snapshot;
       const effectiveMaxPlayers = roomAvailabilityLimit(current.room.max_players);
       if (current.room.status !== "lobby") return json({ error: "This match has already started." }, 409);
@@ -11510,8 +11524,9 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       if (projected.meId !== playerId) return json({ error: "The new seat could not be safely confirmed." }, 503);
       return json({ token: playerToken, room: projected }, 201);
     }
-    if (canonicalRead.snapshot.protocol.kind !== "legacy") {
-      return json({ error: "This room cannot currently accept players safely." }, 503);
+      if (canonicalRead.snapshot.protocol.kind !== "legacy") {
+        return json({ error: "This room cannot currently accept players safely." }, 503);
+      }
     }
     const effectiveMaxPlayers = roomAvailabilityLimit(room.max_players);
     const count = await db.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ?").bind(room.id).first<{ count: number }>();
@@ -12812,24 +12827,27 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     if (!sessionPlayers.length) return json({ error: "Your player session is no longer valid." }, 403);
     if (room.status !== "lobby") return json({ error: "Players can only change readiness in the lobby." }, 409);
     if (typeof body.ready !== "boolean") return json({ error: "Ready state must be true or false." }, 400);
-    const canonicalRead = await readCanonicalSnapshot(env.DB, room.id, code);
-    if (canonicalRead.kind === "missing") return json({ error: "Your player session is no longer valid." }, 403);
-    if (canonicalRead.kind === "blocked" || canonicalRead.snapshot.protocol.kind === "blocked") {
-      return json({ error: "Readiness could not be changed safely." }, 503);
-    }
-    if (canonicalRead.snapshot.protocol.kind === "protected") {
-      const ready = await executeCanonicalLobbyOperation(env.DB,
-        (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
-        room.id, code, { kind: "w19_ready", actorId: sessionPlayers[0]!.id, tokenHash, ready: body.ready });
-      if (ready.kind === "blocked") return json({ error: "Readiness could not be changed safely." }, ready.status);
-      const actor = ready.snapshot.players.find((player) => player.id === sessionPlayers[0]!.id);
-      if (!actor || actor.token_hash !== tokenHash || actor.ready !== Number(body.ready)
-        || ready.snapshot.room.status !== "lobby" || ready.snapshot.room.write_protocol !== 1) {
-        return json({ error: "Readiness could not be confirmed." }, 503);
+    const explicitLegacy = await isExplicitLegacyRoom(env.DB, room);
+    if (!explicitLegacy) {
+      const canonicalRead = await readCanonicalSnapshot(env.DB, room.id, code);
+      if (canonicalRead.kind === "missing") return json({ error: "Your player session is no longer valid." }, 403);
+      if (canonicalRead.kind === "blocked" || canonicalRead.snapshot.protocol.kind === "blocked") {
+        return json({ error: "Readiness could not be changed safely." }, 503);
       }
-      return json({ room: await roomState(code, token) });
+      if (canonicalRead.snapshot.protocol.kind === "protected") {
+        const ready = await executeCanonicalLobbyOperation(env.DB,
+          (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+          room.id, code, { kind: "w19_ready", actorId: sessionPlayers[0]!.id, tokenHash, ready: body.ready });
+        if (ready.kind === "blocked") return json({ error: "Readiness could not be changed safely." }, ready.status);
+        const actor = ready.snapshot.players.find((player) => player.id === sessionPlayers[0]!.id);
+        if (!actor || actor.token_hash !== tokenHash || actor.ready !== Number(body.ready)
+          || ready.snapshot.room.status !== "lobby" || ready.snapshot.room.write_protocol !== 1) {
+          return json({ error: "Readiness could not be confirmed." }, 503);
+        }
+        return json({ room: await roomState(code, token) });
+      }
+      if (canonicalRead.snapshot.protocol.kind !== "legacy") return json({ error: "Readiness could not be changed safely." }, 503);
     }
-    if (canonicalRead.snapshot.protocol.kind !== "legacy") return json({ error: "Readiness could not be changed safely." }, 503);
     const updated = await db.prepare("UPDATE players SET ready = ? WHERE room_id = ? AND id = ? AND token_hash = ?").bind(body.ready ? 1 : 0, room.id, sessionPlayers[0].id, tokenHash).run();
     if ((updated.meta.changes ?? 0) <= 0) return json({ error: "Your player session is no longer valid." }, 403);
     return json({ room: await roomState(code, token) });
