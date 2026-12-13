@@ -28,12 +28,23 @@ Repository: https://github.com/dmoneyUK/three-kingdoms
 
 此协议优化阅读和表达，不更改任何任务状态、Owner 授权、角色权限、技术合同或交付要求。
 
+## 2A. Shared Architect Design Review Skill（Owner 2026-12-13，常设使用指导）
+
+Owner 要求 UX3 Architect 现在开始使用正式共享 `wtk-architect-design-review` 提高设计效率和完整性，并将其纳入新会话长期工作指导；无需 Coding Agent 安装、写文件或代替 Architect，不应每次迁移都让 Owner 重新解释 Skill。Main 唯一正式来源：[SKILL.md](https://github.com/dmoneyUK/three-kingdoms/blob/main/.agents/skills/wtk-architect-design-review/SKILL.md)（本决定时 v0.1.0）。启动检查实际 Main 版本、角色、可用性及现行调用条件，不另建 UX3 Skill 副本。
+
+- 默认设计方法：对实质性、未完成或真正受影响的复杂架构叶子（特别是跨域接口、领域建模、并发一致性、隐私、依赖及验收等价性）主动采用该 Skill 的源码驱动审查原则；轻量设计、普通沟通及已验收范围不重复审查。Owner 当前指令明确指定的首个使用场景为 A04/A05 Local Read Fixture / WP2-A 的 UX3 验收等价性审核。
+- 正式调用边界：当前 Main AGENTS.md 与 SKILL.md v0.1.0 仍规定 current-task explicit-only、禁止隐式调用和 startup 自动调用。新会话启动指令可显式指定本次继续的 Skill 工作，无需单独重复授权步骤。常设使用意图已获 Owner 确认；如需以后在任何适用任务自动正式调用，由 GPP 协调更新 Main 两处共享规范，不能由 UX3 分支单方面改变或绕过。共享规范更新前，区分日常采用设计原则与正式 Skill 调用。
+- 实际调用：如有支持该 Skill 的原生 loader，按其真实能力执行；否则在显式指定的任务中直接读取 Main SKILL.md 并按其完整方法人工执行，明确记录 manual application 而非声称工具调用。每次聚焦一个叶子：锚定远程及源码、收敛决策前沿、定义领域合同与反例、解决角色内决策、记录设计变化/剩余外部门槛；复用有效证据，不重复既有验收、不自动串联其他 Skill。
+- 输出记录：必要时在现有 UX3 Design/spec 记录 Skill 版本/方式、实际新发现、设计改进、剩余门槛及可核验证据；无实质变化不制造文档。不能虚构节省的 Token、时间、测试或验收，不增加 Manager/Agent 的审批步骤，不授予实施、Schema/Migration、部署或激活权限。
+- 当前迁移重点：重读最新 UX3 Design（含 D22.89 及其后有效修订）、AI Architect Session Handover、GPP Session Handover 及 Issue #9（如仍为当前协调渠道）。手机竖屏产品范围已确认；替代 A04/A05 Fixture 仅原则认可，具体安全构造及 A01–A06 等价证据由 AI Architect 设计、UX3 Architect 审核、GPP 协调独立审核，新增实施范围由 Owner 决定。现有依赖/授权未因此改变。检查实际 PORT-01A/B/C、Operational Guard/Migration 和 Manager 验收状态，不将本段历史背景视为当前执行状态。
+
 ## 3. 新会话启动与证据
 
 主动获取 main、ux3、feature/smart-bot-player 最新 HEAD；通过 SHA/Blob/diff 检查下列文件的实际最新版本。首次没有可验证基线时阅读有效内容；已有有效 immutable 基线时按第 2 节仅更新受影响内容。文件改名或迁移时从 Repository 查找。不得要求 Owner 重复提供可获取的信息。
 
 Main：
 - AGENTS.md
+- .agents/skills/wtk-architect-design-review/SKILL.md（按 §2A 发现和使用）
 - docs/GAME_PRODUCT_PLANNER_GUIDE.md
 - docs/GAME_PRODUCT_PLANNER_STATUS.md
 - docs/GPP_SESSION_HANDOVER.md
@@ -49,6 +60,7 @@ UX3：
 
 AI：
 - docs/AI_PLAYER_DESIGN.md、docs/AI_PLAYER_ROADMAP.md、docs/AI_PLAYER_F1_FOUNDATION_CONTRACT.md。
+- docs/AI_PLAYER_ARCHITECT_SESSION_HANDOVER.md、docs/AI_PLAYER_ARCHITECT_ENGINEERING_AUTONOMY.md，以及当前 Architect/GPP 跨域交流记录。
 - 最新 Architect rolling specs、Backlog 和实际 UX 依赖接口、交付、验收及必要执行证据。
 
 必要时阅读 ux-v2 历史 Design、UX2-refine 或实际对应文档、Owner 已接受产品行为、正式游戏规则。建立实际 HEAD、最新权威、已完成/验收/合并能力、待完成设计与依赖、真实冲突及当前 Owner 授权。区分源码事实、架构判断、条件性假设。Handover 声明、绿色 CI、设计就绪均不等于实际验收或激活。
