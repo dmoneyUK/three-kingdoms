@@ -1,6 +1,12 @@
 ---
 name: wtk-manager-code-review
 description: "For the WTK AI Player Manager (Planner/Reviewer) to explicitly run a two-axis review against its task contract and repository standards. Unavailable to every other role."
+disable-model-invocation: true
+metadata:
+  version: "0.1.0"
+  owner: "AI Player Manager"
+  allowed-role: "AI Player Manager / Planner-Reviewer"
+  status: "pilot"
 ---
 
 # WTK Manager Code Review
