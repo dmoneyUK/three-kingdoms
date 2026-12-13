@@ -235,7 +235,7 @@ test("Read Control statement execution errors are not converted into legacy", as
     },
     async batch(statements) { return Promise.all(statements.map((statement) => statement.all())); },
   };
-  const statement = prepareReadControl(database, { code: "ABCDE" });
+  const statement = prepareReadControl(database, { code: "ABCDE", expectedRoomId: null });
   await assert.rejects(database.batch([statement]), failure);
 });
 
