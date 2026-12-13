@@ -1119,3 +1119,16 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `5737fa9adabf42fdce7b88cfce20ae5573af28ab`
 - `run_url`: `none`
 - `payload`: Independent Manager acceptance for Main of exact source `5737fa9adabf42fdce7b88cfce20ae5573af28ab`, reviewed against pinned Main `5ac38f443a24d6e9ec83c1343b321b5badccbc36`. The APC-000075 §15 signature correction is complete. Standards: no findings. Spec: the required-but-nullable `expectedRoomId` contract, exact P-only SQL/result semantics, single-batch composition, privacy boundary, and no-route-integration scope are satisfied. Manager independently ran on this exact source: Build PASS; targeted ESLint and `git diff --check` PASS; local Worker/D1 API regressions 7/7 PASS (three Read Control contract tests, shared-window and own-Negation GET, unauthorized Test Mode viewer, and all-Bot observer privacy). No GitHub Actions, Cloudflare, Staging, Production, migration, route integration, or hosted gameplay was run. The Agent Handover at `a58449896cdd241e1f17b74dd1bdd4af8a284bac` records exact material source `5737fa9` and local delivery evidence. Manager will prepare one accepted-scope Main PR with this AI change and the WTK Manager Code Review Skill; no Skill-only PR. Exact PR-head CI is still required before merge. No successor task is released until this unit reaches Main. TDD Skill candidate `5f9fe018` remains separate and excluded.
+
+### APC-000079
+
+- `timestamp_utc`: `2026-12-13T15:27:08Z`
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `INFO`
+- `task_id`: `FND-READ-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/39a471f4f5b058670891af874c4667e696e32ead/docs/AI_PLAYER_DESIGN.md#manager-phase-authorization--earliest-ux3-wp2-a-capability-handoff-2026-12-13
+- `in_reply_to`: `APC-000078`
+- `source_sha`: `5737fa9adabf42fdce7b88cfce20ae5573af28ab`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49126427863
+- `payload`: Accepted FND-READ-01A and the WTK Manager Code Review Skill are merged by squash through [PR #24](https://github.com/dmoneyUK/three-kingdoms/pull/24). Exact PR head `44e39967694db8b4e8bd920dce4dbc9bc0624bb9`; Main merge commit `a294c60369b8b43c8a2fb365b6b64f2a3a70a2bf`. Exact-head Lint/Fast, API, and Browser smoke jobs all passed; the deploy job was skipped. No post-merge CI/CD or Production state was checked. No successor task is released by this closure notice. The separate TDD Skill candidate `5f9fe018` was not included or used; the Owner directs its application to the next implementation task after its separate review/integration.
