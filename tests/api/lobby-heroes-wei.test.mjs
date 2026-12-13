@@ -20,7 +20,7 @@ function protectedApiStatusDiagnostic(label, ...responses) {
 function protectedResponseContainsCredentialField(value) {
   if (Array.isArray(value)) return value.some(protectedResponseContainsCredentialField);
   if (value === null || typeof value !== "object") return false;
-  if (Object.hasOwn(value, "token_hash") || Object.hasOwn(value, "tokenHash")) return true;
+  if (Object.hasOwn(value, "token") || Object.hasOwn(value, "token_hash") || Object.hasOwn(value, "tokenHash")) return true;
   return Object.values(value).some(protectedResponseContainsCredentialField);
 }
 
@@ -33,6 +33,8 @@ registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: failure diagnostics never 
   for (const marker of Object.values(response.data)) {
     assert.equal(diagnostic.includes(marker), false, "protected API failure diagnostics must not contain response secrets");
   }
+  assert.equal(protectedResponseContainsCredentialField({ token: "PORT01A_BEARER_FIELD_MARKER" }), true,
+    "the failed-join projection guard must detect a raw bearer-token field");
 });
 
 test("test controller accepts displayed Lord and non-first candidates through the normal selection flow", async () => {
