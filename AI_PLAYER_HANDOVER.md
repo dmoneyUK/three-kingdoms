@@ -2,7 +2,7 @@
 
 Delivery branch: `feature/smart-bot-player`
 
-**Status: IN_PROGRESS — FND-BASE-01A, APC-000054.**
+**Status: BLOCKED / MANAGER_REVIEW_REQUIRED — FND-BASE-01A, APC-000054.**
 
 ## Authority and boundaries
 
@@ -11,6 +11,7 @@ Delivery branch: `feature/smart-bot-player`
 - Allowed material: `db/schema.ts`, `drizzle/production/0016_canonical_write_protocol.sql`, `drizzle/production/meta/_journal.json`, new `drizzle/production/meta/0016_snapshot.json`. This Agent-owned Handover records progress separately.
 - Preserve historical DEV SQL 0018 for local compatibility only. Do not add DEV migration/journal/snapshot, down migration, reset, protected admission, manual remote migration/deploy, CI/workflow changes, hosted game/room activity, or unrelated code/tests.
 - Owner authorized only normal existing CI/CD migration/release consequences following the required branch delivery and accepted Main PR; no manual Production command.
+- No permission was granted to bypass or satisfy the workflow's protected per-SHA Staging migration gate by changing repository variables or running a remote command.
 
 ## Baseline and progress
 
@@ -34,4 +35,7 @@ Delivery branch: `feature/smart-bot-player`
 
 - Implement only the accepted additive inactive schema and formal Production migration 0016; preserve original journal/snapshot history and do not model missing historical `last_activity_at` as a new change.
 - Run the exact local actual migration/schema and legacy parity checks against both Production and historical DEV baselines, plus the task's focused validation. Record exact SQL/file hashes, migration ledgers, no-data-loss / no-protected-admission evidence, and any mismatch. Staging/Production verification must come only from existing normal CI/CD after authorized branch push and accepted Main PR.
-- Next: refresh Main/AI refs, complete the final four-file diff audit, commit/push the authorized material unit, inspect exact-SHA existing CI/CD (no hosted gameplay), record actual automatic migration/read-only version evidence, then request Manager review. No Production operation is manual or permitted outside the normal accepted-Main-PR workflow.
+- Material source commit `852a0582ae273d5fd2bcaed55e82a3b3cdfb1c68` was pushed to `feature/smart-bot-player`; remote ref was verified at that exact SHA. The required existing Actions run is [49087542269](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49087542269), with exact `headSha` matching the pushed material commit. Lint/build/fast, API/Bot Runtime, config/release-safety, and local Browser Smoke all passed.
+- `Publish and verify Shared Staging` failed closed before migration or deployment. Its read-only ledger check found a canonical prefix of 16 migrations while this source adds migration 17; the workflow variable `WTK_STAGING_MIGRATION_AUTHORIZATION_SHA` was empty, so the job reported `pending-migration-not-authorized`. `wrangler d1 migrations apply` and Worker deploy steps did not run; no Staging health/version verification exists for this source. Production was not invoked and no hosted game/room was created.
+- This is an external protected-activation gate, not a failed code/test job. The task forbids manual remote migration/deploy and protected activation, so the Agent did not change repository variables or bypass the existing workflow. Next action: Manager review and resolution of the existing per-SHA Staging migration gate through the authorized channel. Resume only the same FND-BASE-01A after a valid release path is available; do not start FND-BASE-01B.
+- Handover-only closeout is committed separately; it changes no material source. No Production operation is manual or permitted outside the normal accepted-Main-PR workflow.
