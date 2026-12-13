@@ -2,28 +2,22 @@
 
 ## FND-PORT-01A — W01 create/join + W19 ready
 
-**Status:** IN_PROGRESS; not accepted.
+**Status:** PENDING_REVIEW; not accepted.
 
-**Authority:** Manager release APC-000089; receipt acknowledged as APC-000090. Owner's APC-000091 explicitly authorizes continued `$wtk-agent-tdd` use for authorized implementation tasks and overrides the Skill's former one-use limit. This does not expand source/test scope or change CI/CD, security, or stop rules.
+**Authority:** Manager release APC-000089; ACK APC-000090. Owner's APC-000091 grants standing explicit-use authorization for `$wtk-agent-tdd` on authorized AI Coding Agent implementation tasks. It changes no task scope or validation gates.
 
-**Baseline and Main sync:** Starting AI branch SHA `04e9d14ed329876f4ce556eacd0bc4450821d2ae`; latest fetched Main SHA `7316f01871658107c6d4ea51bf97055d0258d9f5` (BASE-01C integration). Main source, tests, migration history and shared workflow do not conflict with this task. The pending non-destructive merge only changes AI workflow/reviewer handoff guidance and roadmap; conflict resolutions retain the current feature AI Design and adopt Main's explicit task-release ACK protocol. Main ancestry and final merge SHA will be recorded after the merge commit.
+**Baseline:** Main `7316f01871658107c6d4ea51bf97055d0258d9f5` is integrated by merge `57352bf8ae4ba13c01d5103593c9b99d27a1b17` and is an ancestor. Source commit [`437631e1f35d2edf482b7e5acc1da3e94d68021d`](https://github.com/dmoneyUK/three-kingdoms/commit/437631e1f35d2edf482b7e5acc1da3e94d68021d) is pushed to the non-deploying ref `review/fnd-port-01a-20261213`.
 
-**Task contract:** Implement only F1.12 `FND-PORT-01A` W01 create/join and W19 ordinary member ready. Contract: [`docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md`](docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md), leaf heading “FND-PORT-01A”. Preserve BASE A/B/C behavior and legacy parity. Do not begin PORT-01B.
+**Delivered scope:** FND-PORT-01A only. Protected lobby creation is selectable only through the trusted loopback test route plus `WTK_TEST_CAPABILITIES`; public request fields cannot opt in. W01 join uses the canonical permit/D1 writer, exact receipt and resulting-player readback, then acknowledges the permit before returning the token. W19 ready uses the authenticated lowest-seat player for a shared Test token, checks room/token/actor/readiness and supports an identical no-effect receipt. Legacy creation, join and ready paths remain active for legacy rooms. Local tests cover capacity (six players), concurrent joins, trigger rollback, cross-room token and forged-actor rejection, invalid ready values, privacy of credentials, shared-token ordering, and no false scheduler/Bot Work.
 
-**Allowed source/test files:**
+**Validation on the final source tree:**
 
-- `app/api/rooms/canonical/registry.ts`
-- `app/api/rooms/canonical/lobby.ts`
-- `app/api/rooms/canonical/protocol.ts`
-- exact create/join and ready route anchors in `app/api/rooms/route.ts`
-- `tests/api/lobby-heroes-wei.test.mjs`
-- `tests/api/concurrency.test.mjs`
-- `tests/api/privacy-response.test.mjs`
+- Real local Worker/D1/DO `bot-runtime`: `lobby-heroes-wei` FND profile **6/6**, 0.71s; `concurrency` FND profile **2/2**, 0.40s.
+- `legacy-api` normal lobby/start/privacy regression: **1/1**, 0.46s.
+- `npm run build`: PASS. Targeted ESLint and `git diff --check`: PASS. Build emitted large-chunk and dynamic-route classification warnings; exit status was 0.
+- Exact-SHA Actions lookup for `437631e1…` returned no workflow runs or status checks. The authorized review ref is outside current push triggers. No CI workflow was changed; Main PR CI remains for the Manager's accepted-scope promotion.
+- Staging and Production: SKIPPED. No remote migration, hosted gameplay, or room operation was performed, as required by APC-000089.
 
-No other source/test or shared CI/workflow edits. No manual migration/deployment, protected activation, hosted game, room creation/cleanup, or database reset. Use real local Worker/D1/DO bindings and the contract's private local test capability; preserve all CAS, receipt, privacy, lifecycle and legacy response guarantees.
+**TDD pilot, factual limits:** Skill was explicitly applied under APC-000091. Two valid RED behaviors (protected create and protected join) have corresponding GREEN completions. The final required set above passed in three profile runs (nine distinct cases); the legacy lobby case was repeated once on the final test tree and passed again. In this resumed validation tranche, 13 focused runner invocations executed 30 cases: 28 passed; two failed for non-product reasons (a fixed-port collision from parallel local runners, and a test expectation that incorrectly assumed a four-player cap instead of the established six-player cap); both were corrected and the final serial runs passed. Earlier pre-resumption invocation totals cannot be reconstructed from retained runner output, so the task-wide cumulative count and total elapsed time are **unavailable**. Token usage is **unavailable**. Manager-requested repair rounds: 0. First Manager disposition for this source SHA: pending. The W01 real D1 path exposed and helped fix an INSERT binding/statement-placement defect; W19's focused test was added after the route was wired, so this pilot was not strictly RED-first for every behavior and does not yet prove a causal efficiency gain.
 
-**Implementation and validation progress:** Main merge conflict resolutions are staged; no runtime source or tests have been changed. No tests have been run for PORT-01A. Next: complete and verify the Main merge, then implement behavior-by-behavior RED → GREEN → justified REFACTOR, preserving atomic W01/W19 transactions. Required delivery validation is the contract's focused Worker/D1 API coverage, legacy parity, `npm run build`, `npm run test:fast`, targeted ESLint and `git diff --check`, followed by exact-SHA CI/CD and read-only Shared Staging evidence allowed by current workflow. No hosted gameplay or room operation.
-
-**TDD pilot accounting for this task:** Skill explicitly invoked under APC-000091. At this checkpoint: valid RED cycles 0; GREEN runs 0; focused test-runner invocations 0; test cases 0; setup/tool failures 0. Elapsed time, token usage and Manager disposition are pending; record only observable values and separate test cases, invocations and failures.
-
-**Stop/acceptance boundary:** Stop at PENDING_REVIEW after the authorized delivery and evidence. Manager independently reviews; no self-acceptance or successor task. On completion or a genuine blocker, append the matching deduplicated APC delivery record and notify the existing Manager as required by the current workflow.
+**Next:** Independent Manager review of the exact source SHA. Do not start PORT-01B until separately released. No source or shared CI changes are pending locally.
