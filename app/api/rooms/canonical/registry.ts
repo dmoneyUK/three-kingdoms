@@ -302,7 +302,7 @@ function digestSnapshot(snapshot: CanonicalSnapshot, permit: CanonicalPermit): u
 
 function normalizedInput(input: CanonicalOperationInput): unknown {
   if (input.kind === "w01_join") return {
-    playerId: input.playerId, playerName: input.playerName, seat: input.seat, connectedAt: input.connectedAt,
+    playerId: input.playerId, playerName: input.playerName, tokenHash: input.tokenHash, seat: input.seat, connectedAt: input.connectedAt,
   };
   if (input.kind === "w19_ready") return { ready: input.ready };
   if (input.kind === "w02_enable_all_bot") return { testHandPreset: "random" };

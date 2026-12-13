@@ -10,6 +10,25 @@ import {
   restoreSequentialDyingFixture, advanceNegationWindow, assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, requestForViewer, roomCardCount, runBotScheduler, seedPlayingGame, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
 
+// This concurrent protected API case is registered only in bot-runtime, which has real DO/Queue bindings.
+const registerProtectedRuntimeTest = process.env.GAME_TEST_PROFILE === "bot-runtime" ? test : () => {};
+
+function protectedApiStatusDiagnostic(label, ...responses) {
+  const statuses = responses.map((response) => Number.isInteger(response?.status) ? response.status : "unavailable");
+  return `${label}: httpStatuses=${statuses.join(",")}`;
+}
+
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: concurrency diagnostics never emit response credentials", () => {
+  const response = { status: 503, data: { token: "PORT01A_BEARER_MARKER", tokenHash: "PORT01A_HASH_MARKER",
+    intent_digest: "PORT01A_DIGEST_MARKER", cardId: "PORT01A_CARD_MARKER" } };
+  const diagnostic = protectedApiStatusDiagnostic("protected concurrent join", response);
+  assert.equal(diagnostic === "protected concurrent join: httpStatuses=503", true,
+    "the concurrency failure diagnostic contains only the HTTP status");
+  for (const marker of Object.values(response.data)) {
+    assert.equal(diagnostic.includes(marker), false, "protected concurrency diagnostics must not contain response secrets");
+  }
+});
+
 async function canonicalTestCall(action, values = {}) {
   const response = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
@@ -18,20 +37,20 @@ async function canonicalTestCall(action, values = {}) {
   return { status: response.status, data: await response.json() };
 }
 
-test("FND-PORT-01A concurrent joins never allocate the same protected seat", { timeout: 30_000 }, async () => {
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: concurrent joins never allocate the same seat", { timeout: 30_000 }, async () => {
   const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "create-protected-lobby", hostName: "Concurrent Join Host" }),
   });
   const created = await createdResponse.json();
-  assert.equal(createdResponse.status, 201, JSON.stringify(created));
+  assert.equal(createdResponse.status, 201, protectedApiStatusDiagnostic("concurrent-join fixture create", createdResponse));
 
   const attempts = await Promise.all([
     request("join", { code: created.room.code, name: "Concurrent Join A" }),
     request("join", { code: created.room.code, name: "Concurrent Join B" }),
   ]);
   assert.ok(attempts.every((result) => result.status === 201 || result.status === 409),
-    JSON.stringify(attempts.map(({ status, data }) => ({ status, error: data?.error }))));
+    protectedApiStatusDiagnostic("concurrent protected joins", ...attempts));
   const roomId = query(`SELECT id FROM rooms WHERE code=${quote(created.room.code)}`);
   const seats = query(`SELECT seat FROM players WHERE room_id=${quote(roomId)} ORDER BY seat`).split("\n").map(Number);
   assert.equal(new Set(seats).size, seats.length, "both concurrent permits cannot commit one seat twice");
@@ -86,6 +105,39 @@ test("FND-PORT-01A orders a shared Test token by its lowest seated player", asyn
   const afterLobbyClose = await compileCanonicalPlan(transitionedSnapshot, stalePermit, firstInput);
   assert.deepEqual(afterLobbyClose, { kind: "blocked", reason: "stale_snapshot" },
     "a room that has left the lobby cannot accept a stale readiness intent");
+});
+
+test("FND-PORT-01A binds the W01 join credential hash to its permit intent", async () => {
+  const roomId = "20000000-0000-4000-8000-000000000001";
+  const hostId = "20000000-0000-4000-8000-000000000002";
+  const snapshot = {
+    protocol: { kind: "protected", control: { room_uuid: roomId, protocol: 1, lifecycle: "active",
+      scheduler_initialized: 1, scheduling_revision: 1, projection_revision: 1, reserved_high: 0,
+      sealed_through: 0, acked_through: 0 } },
+    room: { id: roomId, code: "W01AB", host_player_id: hostId, status: "lobby", max_players: 6, created_at: 1,
+      turn_seat: null, turn_epoch: 0, turn_start_public_sequence: null, phase: null, deck_json: null,
+      discard_json: null, log_json: null, pending_json: null, shared_response_commit_id: null,
+      skill_state_json: null, causal_envelope_json: null, test_room: 0, test_hand_preset_json: null,
+      test_hand_config_revision: 0, write_protocol: 1 },
+    players: [{ id: hostId, room_id: roomId, name: "Host", token_hash: "a".repeat(64), seat: 0, role: null,
+      ready: 0, hero: null, hp: null, max_hp: null, hero_options_json: null, hand_json: null,
+      judgement_json: null, equipment_json: null, alive: 1, is_test_player: 0, controller_type: "human",
+      controller_request_id: null, connected_at: 1 }],
+    submissions: [], work: [], scheduler: null, scratchCount: 0,
+  };
+  const permit = { roomUuid: roomId, sequence: 1, mutationId: `1:${"c".repeat(32)}`, intentDigest: "0".repeat(64),
+    operationKind: "f1.w01.join" };
+  const acceptedInput = { kind: "w01_join", playerId: "20000000-0000-4000-8000-000000000003",
+    playerName: "Guest", tokenHash: "b".repeat(64), seat: 1, connectedAt: 2 };
+  permit.intentDigest = await canonicalIntentDigest(snapshot, permit, acceptedInput);
+  assert.equal((await compileCanonicalPlan(snapshot, permit, acceptedInput)).kind, "plan");
+
+  const replayWithAnotherCredential = { ...acceptedInput, tokenHash: "d".repeat(64) };
+  const replay = await compileCanonicalPlan(snapshot, permit, replayWithAnotherCredential);
+  assert.equal(replay.kind, "blocked", "a W01 permit cannot be reused for another credential hash");
+  if (replay.kind === "blocked") {
+    assert.equal(replay.reason, "receipt_mismatch", "the mismatched private write value rejects the original intent receipt");
+  }
 });
 
 function assertCanonicalResponse(response, status, expectedData, label) {

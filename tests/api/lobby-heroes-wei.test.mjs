@@ -9,6 +9,34 @@ import {
   assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, roomCardCount, runBotStep, seedPlayingGame, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
 
+// Protected lobby cases require actual local Durable Object and Queue bindings.
+const registerProtectedRuntimeTest = process.env.GAME_TEST_PROFILE === "bot-runtime" ? test : () => {};
+
+function protectedApiStatusDiagnostic(label, ...responses) {
+  const statuses = responses.map((response) => Number.isInteger(response?.status) ? response.status : "unavailable");
+  return `${label}: httpStatuses=${statuses.join(",")}`;
+}
+
+function protectedResponseContainsCredentialField(value) {
+  if (Array.isArray(value)) return value.some(protectedResponseContainsCredentialField);
+  if (value === null || typeof value !== "object") return false;
+  if (Object.hasOwn(value, "token") || Object.hasOwn(value, "token_hash") || Object.hasOwn(value, "tokenHash")) return true;
+  return Object.values(value).some(protectedResponseContainsCredentialField);
+}
+
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: failure diagnostics never emit response credentials", () => {
+  const response = { status: 503, data: { token: "PORT01A_BEARER_MARKER", token_hash: "PORT01A_HASH_MARKER",
+    intentDigest: "PORT01A_DIGEST_MARKER", cardId: "PORT01A_CARD_MARKER" } };
+  const diagnostic = protectedApiStatusDiagnostic("protected API response", response);
+  assert.equal(diagnostic === "protected API response: httpStatuses=503", true,
+    "the failure diagnostic contains only the HTTP status");
+  for (const marker of Object.values(response.data)) {
+    assert.equal(diagnostic.includes(marker), false, "protected API failure diagnostics must not contain response secrets");
+  }
+  assert.equal(protectedResponseContainsCredentialField({ token: "PORT01A_BEARER_FIELD_MARKER" }), true,
+    "the failed-join projection guard must detect a raw bearer-token field");
+});
+
 test("test controller accepts displayed Lord and non-first candidates through the normal selection flow", async () => {
   const created = await createTestLobby();
   let room = created.data.room;
@@ -868,13 +896,13 @@ test("normal multiplayer lobby starts after four named players join and keeps ro
   }
 });
 
-test("FND-PORT-01A creates a protected canonical lobby only through the local route selector", async () => {
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: creates a canonical lobby only through the local route selector", async () => {
   const publicResponse = await fetch(`${baseUrl}/api/rooms`, {
     method: "POST", headers: { "content-type": "application/json", "x-wtk-test-canonical": "1" },
     body: JSON.stringify({ action: "create", name: "Public Legacy Host", writeProtocol: 1 }),
   });
   const publicRoom = await publicResponse.json();
-  assert.equal(publicResponse.status, 201, JSON.stringify(publicRoom));
+  assert.equal(publicResponse.status, 201, protectedApiStatusDiagnostic("ordinary create", publicResponse));
   const publicRoomId = query(`SELECT id FROM rooms WHERE code=${quote(publicRoom.room.code)}`);
   assert.equal(query(`SELECT write_protocol FROM rooms WHERE id=${quote(publicRoomId)}`), "0",
     "ordinary body and header fields cannot opt into the protected protocol");
@@ -885,7 +913,7 @@ test("FND-PORT-01A creates a protected canonical lobby only through the local ro
     body: JSON.stringify({ action: "create-protected-lobby", hostName: "Protected Lobby Host" }),
   });
   const data = await response.json();
-  assert.equal(response.status, 201, JSON.stringify(data));
+  assert.equal(response.status, 201, protectedApiStatusDiagnostic("protected create", response));
   assert.equal(typeof data.token, "string");
   assert.equal(data.room.status, "lobby");
   assert.equal(data.room.players.length, 1);
@@ -907,13 +935,13 @@ test("FND-PORT-01A creates a protected canonical lobby only through the local ro
   assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(roomId)}`), "0");
 });
 
-test("FND-PORT-01A joins a protected canonical lobby through its atomic writer", async () => {
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: joins a canonical lobby through its atomic writer", async () => {
   const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "create-protected-lobby", hostName: "Canonical Host" }),
   });
   const created = await createdResponse.json();
-  assert.equal(createdResponse.status, 201, JSON.stringify(created));
+  assert.equal(createdResponse.status, 201, protectedApiStatusDiagnostic("protected join fixture create", createdResponse));
 
   const joinedResponse = await fetch(`${baseUrl}/api/rooms`, {
     method: "POST", headers: { "content-type": "application/json" },
@@ -922,14 +950,12 @@ test("FND-PORT-01A joins a protected canonical lobby through its atomic writer",
   const joinedText = await joinedResponse.text();
   const roomId = query(`SELECT id FROM rooms WHERE code=${quote(created.room.code)}`);
   const control = query(`SELECT scheduler_initialized || ':' || scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(roomId)}`);
-  const permit = query(`SELECT operation_kind || ':' || state FROM canonical_write_permit WHERE room_uuid=${quote(roomId)} ORDER BY sequence DESC LIMIT 1`);
-  const playerCount = query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)}`);
   const runtimeResponse = await fetch(`${baseUrl}/__test/canonical-permit`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "init", roomId, roomCode: created.room.code }),
   });
   const runtimeText = await runtimeResponse.text();
-  assert.equal(joinedResponse.status, 201, `${joinedText || `empty response (${joinedResponse.status})`}; control=${control || "missing"}; permit=${permit || "missing"}; players=${playerCount}; runtime=${runtimeText}`);
+  assert.equal(joinedResponse.status, 201, protectedApiStatusDiagnostic("protected join", joinedResponse));
   const joined = JSON.parse(joinedText);
   const runtime = JSON.parse(runtimeText);
   assert.equal(typeof joined.token, "string");
@@ -958,17 +984,17 @@ test("FND-PORT-01A joins a protected canonical lobby through its atomic writer",
   assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(roomId)}`), "0");
 });
 
-test("FND-PORT-01A fills only the available protected seats and rejects a full lobby", async () => {
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: fills only the available seats and rejects a full lobby", async () => {
   const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "create-protected-lobby", hostName: "Capacity Host" }),
   });
   const created = await createdResponse.json();
-  assert.equal(createdResponse.status, 201, JSON.stringify(created));
+  assert.equal(createdResponse.status, 201, protectedApiStatusDiagnostic("protected capacity fixture create", createdResponse));
   const joined = [];
   for (const name of ["Guest Two", "Guest Three", "Guest Four", "Guest Five", "Guest Six"]) {
     const response = await request("join", { code: created.room.code, name });
-    assert.equal(response.status, 201, JSON.stringify(response.data));
+    assert.equal(response.status, 201, protectedApiStatusDiagnostic("protected capacity join", response));
     joined.push(response.data);
   }
   assert.deepEqual(joined.map((entry) => entry.room.players.at(-1).seat), [1, 2, 3, 4, 5]);
@@ -982,13 +1008,13 @@ test("FND-PORT-01A fills only the available protected seats and rejects a full l
   assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(roomId)}`), "0");
 });
 
-test("FND-PORT-01A rolls back a protected join when the player insert trigger aborts", async () => {
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: rolls back a join when the player insert trigger aborts", async () => {
   const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "create-protected-lobby", hostName: "Rollback Host" }),
   });
   const created = await createdResponse.json();
-  assert.equal(createdResponse.status, 201, JSON.stringify(created));
+  assert.equal(createdResponse.status, 201, protectedApiStatusDiagnostic("protected rollback fixture create", createdResponse));
   const roomId = query(`SELECT id FROM rooms WHERE code=${quote(created.room.code)}`);
   const triggerName = `fnd_port01a_abort_join_${created.room.code.toLowerCase()}`;
   sql(`CREATE TRIGGER ${triggerName} BEFORE INSERT ON players WHEN NEW.room_id=${quote(roomId)} AND NEW.seat=1
@@ -996,7 +1022,8 @@ test("FND-PORT-01A rolls back a protected join when the player insert trigger ab
   try {
     const response = await request("join", { code: created.room.code, name: "Rollback Guest" });
     assert.equal(response.status, 503, "an uncommitted or ambiguous D1 effect does not receive a player credential");
-    assert.ok(!JSON.stringify(response.data).includes("token_hash"));
+    assert.equal(protectedResponseContainsCredentialField(response.data), false,
+      "a failed protected join never returns a stored credential field");
     assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)}`), "1");
     assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)} AND seat=1`), "0");
     assert.equal(query(`SELECT scheduler_initialized || ':' || scheduling_revision || ':' || projection_revision FROM canonical_room_control WHERE room_uuid=${quote(roomId)}`), "1:1:1");
@@ -1009,7 +1036,7 @@ test("FND-PORT-01A rolls back a protected join when the player insert trigger ab
   }
 });
 
-test("FND-PORT-01A returns the committed protected seat after the D1 batch response is lost", async () => {
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: returns the committed seat after the D1 batch response is lost", async () => {
   const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "create-protected-lobby", hostName: "Lost Receipt Host" }),
@@ -1067,22 +1094,22 @@ test("FND-PORT-01A returns the committed protected seat after the D1 batch respo
   assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(roomId)}`), "0");
 });
 
-test("FND-PORT-01A lets an authenticated non-host update readiness with an exact no-op replay", async () => {
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: lets an authenticated non-host update readiness with an exact no-op replay", async () => {
   const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "create-protected-lobby", hostName: "Canonical Ready Host" }),
   });
   const created = await createdResponse.json();
-  assert.equal(createdResponse.status, 201, JSON.stringify(created));
+  assert.equal(createdResponse.status, 201, protectedApiStatusDiagnostic("protected readiness fixture create", createdResponse));
   const joined = await request("join", { code: created.room.code, name: "Canonical Ready Guest" });
-  assert.equal(joined.status, 201, JSON.stringify(joined.data));
+  assert.equal(joined.status, 201, protectedApiStatusDiagnostic("protected readiness join", joined));
   assert.equal(joined.data.room.players[1].ready, false);
   const otherResponse = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "create-protected-lobby", hostName: "Different Ready Room" }),
   });
   const other = await otherResponse.json();
-  assert.equal(otherResponse.status, 201, JSON.stringify(other));
+  assert.equal(otherResponse.status, 201, protectedApiStatusDiagnostic("second protected readiness fixture create", otherResponse));
   const wrongRoom = await request("set_ready", { code: other.room.code, token: joined.data.token, ready: true });
   assert.equal(wrongRoom.status, 403, "a room member token cannot authorize readiness in another UUID");
   assert.equal(query(`SELECT ready FROM players WHERE id=${quote(other.room.meId)}`), "0");
@@ -1095,7 +1122,7 @@ test("FND-PORT-01A lets an authenticated non-host update readiness with an exact
 
   const ready = await request("set_ready", { code: created.room.code, token: joined.data.token,
     actorId: created.room.meId, ready: true });
-  assert.equal(ready.status, 200, JSON.stringify(ready.data));
+  assert.equal(ready.status, 200, protectedApiStatusDiagnostic("protected readiness update", ready));
   assert.equal(ready.data.room.meId, joined.data.room.meId);
   assert.equal(ready.data.room.players.find((player) => player.id === joined.data.room.meId).ready, true);
   assert.equal(ready.data.room.players[0].ready, false, "a non-host changes only the authenticated member's ready state");
@@ -1103,14 +1130,14 @@ test("FND-PORT-01A lets an authenticated non-host update readiness with an exact
   assert.equal(query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=(SELECT id FROM rooms WHERE code=${quote(created.room.code)})`), "3:3:2:2:2");
 
   const repeated = await request("set_ready", { code: created.room.code, token: joined.data.token, ready: true });
-  assert.equal(repeated.status, 200, JSON.stringify(repeated.data));
+  assert.equal(repeated.status, 200, protectedApiStatusDiagnostic("protected idempotent readiness update", repeated));
   assert.equal(query(`SELECT ready FROM players WHERE id=${quote(joined.data.room.meId)}`), "1");
   assert.equal(query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=(SELECT id FROM rooms WHERE code=${quote(created.room.code)})`), "3:3:3:3:3",
     "the identical ready request is receipted and acknowledged without a false game revision");
   assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=(SELECT id FROM rooms WHERE code=${quote(created.room.code)})`), "0");
 });
 
-test("FND-PORT-01A preserves legacy ready success and authorization error responses", async () => {
+test("legacy ready keeps success and authorization error responses in oversized lobbies", async () => {
   const created = await request("create", { name: "Legacy Ready Host" });
   assert.equal(created.status, 201, JSON.stringify(created.data));
   const code = created.data.room.code;
@@ -1126,6 +1153,26 @@ test("FND-PORT-01A preserves legacy ready success and authorization error respon
   assert.equal(ready.data.room.players.find((player) => player.id === joined.data.room.meId).ready, true);
   assert.equal(ready.data.room.players[0].ready, false, "the legacy member mutation keeps host readiness unchanged");
   assert.equal(query(`SELECT ready FROM players WHERE id=${quote(joined.data.room.meId)}`), "1");
+
+  const oversized = await request("create", { name: "Legacy Eight Ready Host" });
+  assert.equal(oversized.status, 201, JSON.stringify(oversized.data));
+  const oversizedRoomId = query(`SELECT id FROM rooms WHERE code=${quote(oversized.data.room.code)}`);
+  sql(`UPDATE rooms SET max_players=8 WHERE id=${quote(oversizedRoomId)}`);
+  for (let seat = 1; seat < 8; seat++) {
+    const playerId = `legacy-ready-${oversized.data.room.code}-${seat}`;
+    sql(`INSERT INTO players (id, room_id, name, token_hash, seat, connected_at)
+      VALUES (${quote(playerId)}, ${quote(oversizedRoomId)}, ${quote(`Legacy Ready Player ${seat + 1}`)},
+        ${quote(`legacy-ready-token-${seat}`)}, ${seat}, ${Date.now()})`);
+  }
+  const oversizedUnauthorized = await request("set_ready", { code: oversized.data.room.code, token: "invalid-session", ready: true });
+  assert.equal(oversizedUnauthorized.status, 403, "oversized legacy rooms preserve the invalid-session status");
+  const oversizedInvalid = await request("set_ready", { code: oversized.data.room.code, token: oversized.data.token, ready: "yes" });
+  assert.equal(oversizedInvalid.status, 400, "oversized legacy rooms preserve readiness validation status");
+  const oversizedReady = await request("set_ready", { code: oversized.data.room.code, token: oversized.data.token, ready: true });
+  assert.equal(oversizedReady.status, 200, JSON.stringify(oversizedReady.data));
+  assert.equal(oversizedReady.data.room.players[0].ready, true,
+    "a real eight-player legacy room uses the original authenticated ready update");
+  assert.equal(query(`SELECT ready FROM players WHERE id=${quote(oversized.data.room.meId)}`), "1");
 });
 
 test("genuine bot seats are host-owned, idempotent, bounded, and never expose a client credential", async () => {
@@ -1496,6 +1543,10 @@ test("ROOM-6P-GATE-01 test seats stop at six, legacy oversized lobbies cannot st
     assert.match(rejectedStart.data.error, /4–6 players/);
     const rejectedJoin = await requestAndSettle("join", { code: legacy.data.room.code, name: "Blocked New Join" });
     assert.equal(rejectedJoin.status, 409, "legacy rooms do not admit another participant after the six-player cap");
+    assert.match(rejectedJoin.data.error, /current 6-player limit/,
+      "an oversized legacy lobby retains the existing capacity error shape");
+    assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)}`), String(count),
+      "an oversized legacy join never inserts an extra player");
   }
 
   const roles = ["Lord", "Loyalist", "Loyalist", "Rebel", "Rebel", "Rebel", "Rebel", "Renegade"];
