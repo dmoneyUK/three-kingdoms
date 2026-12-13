@@ -19,6 +19,20 @@ import {
   type BotQueueBinding,
 } from "./bot-progress";
 import { BotProgressAlarm } from "./bot-progress-do";
+import { CanonicalPermitStore } from "../app/api/rooms/canonical/permit-store";
+import { readCanonicalSnapshot } from "../app/api/rooms/canonical/room-snapshot";
+import {
+  acknowledgeCanonicalLocalTestPrefix,
+  bootstrapCanonicalTestLobby,
+  canonicalTestResult,
+  clearCanonicalLocalTestCapabilities,
+  executeCanonicalOperation,
+  initializeCanonicalLocalTestLatch,
+  lookupCanonicalTestResult,
+  sealCanonicalLocalTestPrefix,
+  registerCanonicalOperation,
+} from "../app/api/rooms/canonical/writer";
+import type { CanonicalOperationInput } from "../app/api/rooms/canonical/contracts";
 
 interface Env {
   ASSETS: Fetcher;
@@ -45,6 +59,47 @@ interface Env {
 
 type BotQueueMessage = { body: unknown; attempts?: number; ack?(): void; retry?(options?: { delaySeconds?: number }): void };
 type BotQueueBatch = { messages: readonly BotQueueMessage[]; queue: string };
+
+type LocalCanonicalRequest = {
+  action?: unknown; roomUuid?: unknown; code?: unknown; token?: unknown; actorId?: unknown; kind?: unknown;
+  ready?: unknown; windowId?: unknown; choice?: unknown; authorizedAt?: unknown; now?: unknown; sequence?: unknown; through?: unknown;
+  revokeRegistered?: unknown; hostName?: unknown; maxPlayers?: unknown;
+};
+
+async function localCanonicalTokenHash(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function localCanonicalCode(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  return Array.from(crypto.getRandomValues(new Uint8Array(5)), (byte) => alphabet[byte % alphabet.length]).join("");
+}
+
+function canonicalTestInput(body: LocalCanonicalRequest, tokenHash: string): CanonicalOperationInput | null {
+  if (typeof body.actorId !== "string" || !body.actorId || typeof body.kind !== "string") return null;
+  if (body.kind === "w19_ready" && typeof body.ready === "boolean") {
+    return { kind: "w19_ready", actorId: body.actorId, tokenHash, ready: body.ready };
+  }
+  if (body.kind === "w02_enable_all_bot") return { kind: "w02_enable_all_bot", actorId: body.actorId, tokenHash };
+  if ((body.kind === "w07_shared_submission" || body.kind === "w07_negation_submission")
+    && typeof body.windowId === "string" && body.choice && typeof body.choice === "object") {
+    const choice = body.choice as { kind?: unknown; providerId?: unknown; cardIds?: unknown };
+    const now = typeof body.now === "number" ? body.now : Date.now();
+    const authorizedAt = typeof body.authorizedAt === "number" ? body.authorizedAt : now;
+    if (choice.kind === "pass") return {
+      kind: body.kind, actorId: body.actorId, tokenHash, windowId: body.windowId, choice: { kind: "pass" },
+      authorizedAt, now,
+    };
+    if (choice.kind === "intent" && typeof choice.providerId === "string" && Array.isArray(choice.cardIds)
+      && choice.cardIds.every((cardId) => typeof cardId === "string")) return {
+      kind: body.kind, actorId: body.actorId, tokenHash, windowId: body.windowId,
+      choice: { kind: "intent", providerId: choice.providerId, cardIds: choice.cardIds as string[] },
+      authorizedAt, now,
+    };
+  }
+  return null;
+}
 
 let testCapabilityCleanup: (() => void) | null = null;
 let testCapabilitySetup: Promise<void> | null = null;
@@ -347,6 +402,78 @@ const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
+    if (url.pathname === "/__test/canonical" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "POST") {
+      const body = await request.json<LocalCanonicalRequest>().catch(() => ({} as LocalCanonicalRequest));
+      const action = body.action;
+      if (action === "schema") {
+        return Response.json({ kind: await new CanonicalPermitStore(env.DB).checkSchema() ? "valid" : "blocked" });
+      }
+      if (action === "bootstrap") {
+        const roomUuid = crypto.randomUUID();
+        const hostId = crypto.randomUUID();
+        const token = Array.from(crypto.getRandomValues(new Uint8Array(24)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+        const code = localCanonicalCode();
+        const result = await bootstrapCanonicalTestLobby(new CanonicalPermitStore(env.DB), {
+          roomUuid, roomCode: code, hostId, hostName: typeof body.hostName === "string" ? body.hostName.slice(0, 64) : "Canonical Test Host",
+          tokenHash: await localCanonicalTokenHash(token), maxPlayers: Number.isInteger(body.maxPlayers) ? Number(body.maxPlayers) : 4,
+          now: Date.now(),
+        });
+        return Response.json(result.kind === "ok" ? { kind: "created", roomUuid, code, hostId, token }
+          : { ...canonicalTestResult(result), roomUuid, roomCode: code },
+          { status: result.kind === "ok" ? 201 : 409 });
+      }
+      if (typeof body.roomUuid !== "string" || typeof body.code !== "string") {
+        return Response.json({ kind: "blocked", code: "invalid_test_request" }, { status: 400 });
+      }
+      if (action === "latch") {
+        const result = await initializeCanonicalLocalTestLatch(new CanonicalPermitStore(env.DB), body.roomUuid, body.code);
+        return Response.json(canonicalTestResult(result), { status: result.kind === "blocked" ? 409 : 200 });
+      }
+      if (action === "snapshot") {
+        const read = await readCanonicalSnapshot(env.DB, body.roomUuid, body.code);
+        if (read.kind !== "snapshot") return Response.json({ kind: read.kind === "blocked" ? "blocked" : "missing" }, { status: 409 });
+        const control = read.snapshot.protocol.kind === "protected" ? read.snapshot.protocol.control : null;
+        return Response.json({ kind: read.snapshot.protocol.kind, status: read.snapshot.room.status,
+          phase: read.snapshot.room.phase, players: read.snapshot.players.length,
+          pendingIsNull: read.snapshot.room.pending_json === null,
+          turnSeatIsNull: read.snapshot.room.turn_seat === null,
+          schedulerInitialized: control?.scheduler_initialized ?? null,
+          lifecycle: control?.lifecycle ?? null,
+          schedulingRevision: control?.scheduling_revision ?? null,
+          projectionRevision: control?.projection_revision ?? null,
+          reservedHigh: control?.reserved_high ?? null, sealedThrough: control?.sealed_through ?? null,
+          ackedThrough: control?.acked_through ?? null, scratchCount: read.snapshot.scratchCount });
+      }
+      if (action === "lookup") {
+        if (!Number.isSafeInteger(body.sequence)) return Response.json({ kind: "blocked" }, { status: 400 });
+        const result = await new CanonicalPermitStore(env.DB).lookup(body.roomUuid, Number(body.sequence));
+        return Response.json(lookupCanonicalTestResult(result), { status: result.kind === "blocked" ? 409 : 200 });
+      }
+      if (action === "seal") {
+        const result = await sealCanonicalLocalTestPrefix(env.DB, body.roomUuid, body.code, body.revokeRegistered === true);
+        return Response.json(canonicalTestResult(result), { status: result.kind === "blocked" ? 409 : 200 });
+      }
+      if (action === "ack") {
+        if (!Number.isSafeInteger(body.through)) return Response.json({ kind: "blocked" }, { status: 400 });
+        const result = await acknowledgeCanonicalLocalTestPrefix(env.DB, body.roomUuid, Number(body.through));
+        return Response.json(canonicalTestResult(result), { status: result.kind === "blocked" ? 409 : 200 });
+      }
+      if ((action === "register" || action === "execute") && typeof body.token === "string") {
+        const input = canonicalTestInput(body, await localCanonicalTokenHash(body.token));
+        if (!input) return Response.json({ kind: "blocked", code: "invalid_test_request" }, { status: 400 });
+        if (action === "register") {
+          const result = await registerCanonicalOperation(env.DB, body.roomUuid, body.code, input);
+          return Response.json(result.kind === "registered"
+            ? { kind: "registered", sequence: result.permit.sequence }
+            : result.kind === "outcome" ? { kind: result.outcome.kind }
+              : { kind: "blocked", code: result.code }, { status: result.kind === "blocked" ? 409 : 200 });
+        }
+        const result = await executeCanonicalOperation(env.DB, body.roomUuid, body.code, input);
+        return Response.json(canonicalTestResult(result), { status: result.kind === "blocked" ? 409 : 200 });
+      }
+      return Response.json({ kind: "blocked", code: "invalid_test_request" }, { status: 400 });
+    }
+
     if (url.pathname === "/__test/cleanup-capabilities" && env.WTK_TEST_CAPABILITIES === "1") {
       testCapabilityCleanup?.();
       testCapabilityCleanup = null;
@@ -360,6 +487,7 @@ const worker = {
       localHarvestCommittedAckDropSeats.clear();
       localSuccessorReadFailures.clear();
       localProtectedInsertFailures.clear();
+      clearCanonicalLocalTestCapabilities(env.DB);
       for (const roomId of localCompletionPauses.keys()) clearLocalCompletionPause(roomId);
       clearLocalTurnBoundaryMutationPauses();
       return new Response("ok");
