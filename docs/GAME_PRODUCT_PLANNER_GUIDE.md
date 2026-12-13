@@ -24,6 +24,18 @@
 
 本协议仅优化 GPP 的工作方式及启动读取策略，不改变现有 ADR、Integration Protocol、任务合同、实施权限或其他角色所有权。不启动新任务，不触发优化实验、运行时变更或额外 CI/CD。
 
+## Phase-led delivery（Owner 2026-12-13，最新执行治理）
+
+Owner 要求已确认架构下由 Manager 主导连续推进，直至实际需要 STOP 或 UX3/AI 能力交接，不让 GPP 成为串行工程审批瓶颈。此条细化 ADR-007 §12，取代任何将常规单元验收、普通工程失败或无实质跨域变化视为逐项 GPP/Owner 放行点的旧描述；不修改技术合同或取消现有明确安全/共享证明门槛。
+
+- GPP 负责完整共享架构、真实跨域依赖、架构变更/风险和 Main 实际发布核验；领域 Architect 提前准备完整有限任务设计。Manager 是阶段交付 owner：按现有设计/ledger 自行选择满足依赖的授权单元、分派、调查失败、同任务修正、独立验收、accepted-scope PR、实际 CI/CD 和下一单元。不得要求 Owner 转发完整已存在合同或重复 GPP 审核。
+- 以最早可实际交付另一领域的能力为阶段目标，优先打通关键路径而非完成所有同领域 backlog。用明确的有限阶段授权包替代每个叶子重复申请：列 exact IDs/允许的 material、正常 CI/CD 后果、现有额度或新增有限额度、验收/STOP、handoff 条件；一旦获授权，Manager 依赖满足即释放，无需逐叶 GPP 或 Owner 确认。GPP 只核验适用共享架构变更/明确的共享证据门槛；普通工程验收及已接受共享契约下的等价实现证据由 Manager 负责。
+- 达到另一领域最早适用 Main capability，Manager 记录 exact accepted SHA/exports/tests/grant/fixture/CI 和剩余限制，经现有渠道通知对方 Manager。对方若有适用阶段授权立即开始，不等全 AI/UX Roadmap。原领域继续可独立实施的已授权工作；仅实际接口、源码语义冲突、共享 Staging lock/设备窗口或依赖阻塞才暂停受影响单元。无 eligible 工作才停止整个阶段。
+- STOP/升级限定：真实新架构/共享契约冲突、明确的 proof/安全/验收 gate 未满足、权限或有限额度耗尽、重大产品/数据/费用/资源风险、无法在既有设计内解决的失败。普通工程、测试配置、可修复回归、常规 Git conflict、Agent 交付不完整由 Manager 按 F1.17 主导，不默认升级。不得在 STOP 下做受阻 material，但保留不受阻的授权工作。
+- 此治理决定本身不自动放宽当前 local-only proof 授权、增加数值额度、授权正式 schema 或任何未授权 remote migration/CD 后果、protected activation、资源/权限变更、hosted gameplay/cleanup/reset/performance/full-match/live model。仍需 Owner 明确授予有限 material envelope 及适用专项后果；尽量一次性覆盖完整阶段，而非逐任务询问。实际共享 proof disposition 仍需真实证据；不重做 Manager 普通工程验收或已有效测试。不得把文档通知当作 Agent 已启动/ACK。
+
+当前阶段及精确候选范围见 [GPP_SESSION_HANDOVER.md](GPP_SESSION_HANDOVER.md)，技术依赖仍以 F1.12/D22.85 为唯一来源。
+
 ## 0. Owner 最新永久授权
 
 **2026-12-10 19:23 UTC — GPP-05 / R7：** Main、AI、UX3 保持独立开发，但共享源码、CI/CD、Guard/Test、环境配置和根 AGENTS 路由应在 Main 统一。已完成且符合适用验收的工作以正常开发分支 PR 为默认，普通 Git conflict 正常解决；只有未验收后继或真实依赖/安全问题才采用短期 scoped promotion。独立命名的各领域 Design/Guide/Workflow/Roadmap/Handover 可进入 Main；各自 Manager/Agent 保留单写权，Main 副本不代表任务释放。GPP 不擅改领域 Handover。Owner 最新决定及实施边界见 [R7 §0](../INTEGRATION_PLAN.md#0-r7--owner-2026-12-10-1923-utc-common-repository-baseline最新常设规则)，公共工程归一化由 Integration Agent 按 [INT-COMMON-01](../INTEGRATION_HANDOVER.md) 执行；GPP 负责公共治理和独立审核。允许共享 Staging wiring/合同测试进入 Main，禁止改变或削弱现有 Production 行为、required checks、资源隔离、权限及迁移安全。不得运行 hosted game/cleanup、未授权 migration 或性能工作。旧 GPP-04/R6 强制 branch-only CI/AGENTS 和旧 hosted smoke 要求与此冲突处已被替代。D100/D101 等已授权工作并行继续，D102/WP2–6 未释放。
