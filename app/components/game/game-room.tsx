@@ -6502,6 +6502,10 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
               isBot: player.isBot,
               botStatus: player.botStatus,
               isPublicLord: player.role === "Lord",
+              displayRole: (player.alive === false || room.status === "finished")
+                && (player.role === "Lord" || player.role === "Loyalist" || player.role === "Rebel" || player.role === "Spy")
+                ? player.role
+                : null,
             },
             viewerId: room.meId,
             playerHero: heroDefinition(player.hero),
