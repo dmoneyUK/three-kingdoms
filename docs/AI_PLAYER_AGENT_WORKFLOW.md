@@ -48,7 +48,7 @@ The Owner requires **sync from latest Main before beginning each new task/unit, 
 
 ### Manager and Coding Agent handoff
 
-When the Owner authorizes a channel pilot or active channel, read the latest agreed GitHub ledger at startup and safe unit/repair boundaries and before reporting delivery. Match the intended role, immutable message ID and prior message ID. ACK a relevant notice once. Follow the current Design and existing eligibility rules. An ACK, missing notification, or delivery report adds no gate to D97/AUTO-9 or already-eligible batch progression.
+For every newly released task/unit, read the latest agreed GitHub ledger and current Design/Owner authority; match the intended role, task ID, immutable message ID and prior message ID. Before implementation begins, send one ACK tied to that task release. The Manager verifies the ACK; do not start the new task before it is recorded. ACK confirms receipt only: Design and Owner authorization remain the task authority, and ACK is not acceptance or an extra approval. After ACK, continue all already-authorized work under D97/AUTO-9 without routine intermediate approvals. Do not require another ACK for commits or ordinary repairs within the same active task. Read the ledger again at safe boundaries and before reporting delivery.
 
 Keep factual source, exact Actions, limitations and repair history in Agent-owned Handover. Add one DELIVERED or actual BLOCKED ledger entry with the exact Handover and source/evidence links. Read the remote file and compare its current blob or use an equivalent guarded append; resolve a race by rereading and deduplicating.
 
