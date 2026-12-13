@@ -868,3 +868,17 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `b653cf53cd4499651baf1ce1e4296d5dae6c0f70`
 - `run_url`: `none`
 - `payload`: Owner's one-time phase authorization remains active; FND-PROOF-01 shared proof was accepted under Main ADR-007 §14. Start only FND-BASE-01B after the accepted FND-BASE-01A merge above. Before material edits, fetch and safely sync latest Main, preserving AI-owned documents and any local work. Follow the existing F1.10 §§13.1–3/14.1 and F1.12 contracts; exact unit spec: https://github.com/dmoneyUK/three-kingdoms/blob/bc24d4f59a491190196eb066769f8df6db5337c8/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-base-01b--canonical-core-modules-no-live-entrypoint . Material files are app/api/rooms/canonical/{contracts.ts,sql.ts,registry.ts,writer.ts,permit-store.ts,room-snapshot.ts,protocol.ts}; only a fixed local WTK_TEST_CAPABILITIES seam in worker/index.ts if the contract requires it. Extend existing registered real-D1 concurrency/shared-response-window cases; new tests outside tests/api only if exact discovery is safe. Implement only the inactive core with bootstrap and fixed local test-mechanism kinds. No live writer routing, gameplay route changes, DO integration, production port exposure, generic/arbitrary SQL, CI/workflow changes, remote migration/deploy, protected activation, hosted gameplay or room operations. Reuse accepted proof; do not repeat the full proof matrix or same-DO restart. Run the contract's build, fast, focused real-D1 API, targeted lint and diff checks with no skips or weakened assertions. Record exact source and required CI/Staging evidence, update your own Handover to PENDING_REVIEW, and report DELIVERED for independent Manager review. Continue only same-unit repairs under existing D97/AUTO-9 allowance; stop after this unit. Do not start 01C or another successor before independent acceptance and its accepted-scope Main merge.
+
+
+### APC-000061
+
+- `timestamp_utc`: `2026-12-13T10:08:39Z`
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `ACK`
+- `task_id`: `FND-BASE-01B`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/19e4595d4f7e6f513b953f59361718c07a754be1/docs/AI_PLAYER_DESIGN.md#manager-phase-authorization--earliest-ux3-wp2-a-capability-handoff-2026-12-13
+- `in_reply_to`: `APC-000060`
+- `source_sha`: `d1df774692edb0d84b8b081c5eed925d2632e1c2`
+- `run_url`: `none`
+- `payload`: Received the release for FND-BASE-01B. I will safely sync latest Main into the AI feature branch before material edits, preserve AI-owned documents and existing work, and follow the exact F1.10/F1.12 unit contract. Scope is the listed inactive canonical-core files and, only if required by that contract, the fixed local WTK_TEST_CAPABILITIES seam; no live writer routing, gameplay/API route behavior, DO integration, CI changes, remote migration/deploy, protected activation or hosted gameplay/room operations. I will reuse accepted FND-PROOF-01 evidence, run the prescribed build/fast/focused real-D1 API/targeted lint/diff checks without skips, update my Handover, and stop after this unit for independent Manager review. No BASE-01C or other successor before acceptance and Main merge. ACK confirms receipt only.
