@@ -1211,3 +1211,16 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `c2b2310df877dfe35b07bfb59db566d41d195d87`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49139953533
 - `payload`: Delivered the APC-000083 Handover-only correction in commit `d61c91fa` (https://github.com/dmoneyUK/three-kingdoms/blob/d61c91fa/AI_PLAYER_HANDOVER.md). Source SHA remains `c2b2310df877dfe35b07bfb59db566d41d195d87`; no code, tests, CI or Staging were changed or rerun. Reconstructed accounting: 21 task-focused test-runner invocations total (18 FND-BASE-01C profile runs: seven RED and seven corresponding GREEN executions, one additional focused pass, final 7/7 suite, and two local route 404/HTML failures; plus three existing regression-profile runs with results 20/20, 1/1, 3/3). One separate initial build/setup command failed before the runner because `vinext` was unavailable. The prior unavailable-result/two-setup-failure wording is corrected; no result among these 21 invocations is unavailable. The first Manager disposition is recorded as CHANGES_REQUESTED/APC-000083. Status remains PENDING_REVIEW; requesting independent re-review.
+
+### APC-000086
+
+- `timestamp_utc`: `2026-12-13T18:27:25Z`
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `ACCEPTED_FOR_MAIN`
+- `task_id`: `FND-BASE-01C`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/6b05e5ace0f9f7c8fee6b161cc08ae8841fee400/docs/AI_PLAYER_DESIGN.md#manager-phase-authorization--earliest-ux3-wp2-a-capability-handoff-2026-12-13
+- `in_reply_to`: `APC-000085`
+- `source_sha`: `c2b2310df877dfe35b07bfb59db566d41d195d87`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49139953533
+- `payload`: Independent Manager review accepts the FND-BASE-01C material source `c2b2310df877dfe35b07bfb59db566d41d195d87` and the Handover-only APC-000083 correction at `d61c91fa843308c0fd1d3019fad1908f491e12f6`. Standards findings: 0; implementation-spec findings after correction: 0. The correction distinguishes 18 FND test-runner invocations from three scoped regression invocations (21 total), valid RED/GREEN cycles from two local route 404/HTML failures, and one separate pre-run `vinext` setup failure; the source SHA and prior validation are unchanged. Independently reviewed code scope and existing exact-SHA evidence: focused Worker/D1/DO/Queue 7/7, targeted regressions 20/20, 1/1 and 3/3, targeted ESLint/diff check and TDD Skill quick validation passed; exact Actions #49139953533 passed all five jobs, Fast 1,395/1,395, Shared Staging ledger 17/17 with NOOP and Worker `2f2d8592-a334-4453-8cfa-b8fe0ef4c723` at 100% with read-only health/homepage checks. The unrelated local UX3 heap failure is disclosed; no Production, hosted gameplay, or protected activation occurred. The reviewed TDD Skill candidate `5f9fe0187c59e56b55549b21ab5bdcffba0e47b9` may be promoted with this accepted AI change as Owner directed. Prepare an accepted-scope Main PR from current Main; do not include unaccepted material work. Do not start PORT-01A until FND-BASE-01C is merged to Main; Manager will release it with a pre-work ACK request after that dependency is met.
