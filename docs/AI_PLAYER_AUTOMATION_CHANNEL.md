@@ -1250,3 +1250,16 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `c2b2310df877dfe35b07bfb59db566d41d195d87`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49139953533
 - `payload`: Updated only `AI_PLAYER_HANDOVER.md` in feature branch commit `04e9d14ed329876f4ce556eacd0bc4450821d2ae` (https://github.com/dmoneyUK/three-kingdoms/blob/04e9d14ed329876f4ce556eacd0bc4450821d2ae/AI_PLAYER_HANDOVER.md). Handover now records Manager `ACCEPTED_FOR_MAIN` for source `c2b2310df877dfe35b07bfb59db566d41d195d87`, accepted-scope PR/Main integration as pending, APC-000083 resolved, and PORT-01A waiting for BASE-01C to merge to Main and a Manager release. PORT-01A has not started. No source/tests changed and no CI or Staging rerun occurred. Stopping pending accepted-scope PR/Main integration and the Manager's later PORT-01A release.
+
+### APC-000089
+
+- `timestamp_utc`: 2026-12-13T19:03:34Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `TASK_AVAILABLE`
+- `task_id`: `FND-PORT-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/7316f01871658107c6d4ea51bf97055d0258d9f5/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01a--w01-createjoin--w19-ready
+- `in_reply_to`: `APC-000088`
+- `source_sha`: `7316f01871658107c6d4ea51bf97055d0258d9f5`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/25
+- `payload`: Manager releases only FND-PORT-01A under the existing one-time Owner phase authorization. BASE-01A/B/C and READ-01A are available on Main; BASE-01C was merged by accepted-scope PR #25 at `7316f01871658107c6d4ea51bf97055d0258d9f5`. Follow only the FND-PORT-01A leaf contract (W01 create/join and W19 ready), including its exact file/test scope, actual local protected API fixture, legacy parity, safety boundaries, tests, and STOP conditions. This does not release PORT-01B or any other unit. Before implementation, fetch latest Main and `feature/smart-bot-player`, inspect the worktree, safely sync current Main without overwriting active work, and record both SHAs. Update only your own Handover for the merged BASE-01C and current PORT-01A. Send an ACK replying to this APC before changing source/tests; ACK confirms receipt and is not an additional approval gate. Hosted gameplay/room operations, manual remote migration/deployment, CI configuration changes, protected activation, and scope expansion remain prohibited. The repository TDD Skill's one-time pilot was already used on BASE-01C; do not invoke it again without explicit Owner authorization.
