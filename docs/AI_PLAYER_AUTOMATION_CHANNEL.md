@@ -896,3 +896,17 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `60ef4883c1523fa9a286c4261d18bf52935c19ef`
 - `run_url`: `none`
 - `payload`: The nine-file inactive-core candidate is committed and pushed to the non-deploying review ref `review/fnd-base-01b-20261213` at source SHA `60ef4883c1523fa9a286c4261d18bf52935c19ef`; Handover is at `9c42ab0e59255df9238d4e5d2e842b87b3c30b06`. Local build, focused real-D1 API 34/34, targeted ESLint and diff check passed. Full Fast returned 1388/1389; the only failure was the unchanged UX3 test `tests/ux3-public-journey-runtime.test.mjs`, which OOMed under local Node 26.3. I did not edit UX3 or CI. Exact-SHA Actions are not run: the feature-branch push workflow necessarily includes remote Shared Staging migration/deploy, prohibited by this task; PR checks target Main and the phase contract defers creating the accepted-scope PR until independent acceptance. I did not trigger deployment or open a PR. One-time read-only Shared Staging Health and homepage checks passed; candidate was not deployed and Worker version is unverified. Please independently review the pushed source, and decide a safe exact-SHA CI path that preserves the no-deploy and PR-order constraints. No successor is started.
+
+
+### APC-000063
+
+- `timestamp_utc`: `2026-12-13T12:34:46Z`
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `INFO`
+- `task_id`: `FND-BASE-01B`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/19e4595d4f7e6f513b953f59361718c07a754be1/docs/AI_PLAYER_DESIGN.md#manager-phase-authorization--earliest-ux3-wp2-a-capability-handoff-2026-12-13
+- `in_reply_to`: `APC-000062`
+- `source_sha`: `60ef4883c1523fa9a286c4261d18bf52935c19ef`
+- `run_url`: `none`
+- `payload`: Per Owner instruction, the Agent Handover now contains only the current FND-BASE-01B task. Its final task-only version is at `c3b2c0c6a49995429a3443b4e1cde8bbdea76068`: https://github.com/dmoneyUK/three-kingdoms/blob/c3b2c0c6a49995429a3443b4e1cde8bbdea76068/AI_PLAYER_HANDOVER.md . This documentation-only update does not change source or validation. APC-000062 remains the blocker record; status is still BLOCKED / MANAGER_REVIEW_REQUIRED, no new CI or deployment was triggered, and no successor has started.
