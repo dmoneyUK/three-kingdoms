@@ -1,6 +1,6 @@
 # WTK AI Player — Roadmap
 
-Revision R37 · 2026-12-13 · Manager-owned
+Revision R38 · 2026-12-13 · Manager-owned
 
 **Authority:** This is the concise phase/progress index; docs/AI_PLAYER_DESIGN.md owns task contracts, dependencies and execution authority. AI_PLAYER_HANDOVER.md remains Coding Agent-owned. The Manager and Agent follow their workflow guides and current AGENTS.md.
 
@@ -14,7 +14,7 @@ AI Foundation delivery is **IN PROGRESS**. WP2-A is the earliest UX3 capability 
 | --- | --- | --- |
 | FND-PROOF-01 | **CLOSED — shared proof accepted** | Reuse accepted local evidence; no full proof-matrix or same-DO restart. Main ADR-007 §14 and GPP status govern. |
 | FND-BASE-01A | **MERGED** | Source 852a0582ae273d5fd2bcaed55e82a3b3cdfb1c68; PR #20 squash merge b653cf53cd4499651baf1ce1e4296d5dae6c0f70. Exact-source Actions [49087542269, attempt 2](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49087542269) passed 5/5, including Staging migration 0016 (ledger 17), Worker 65830519-50bc-4ef2-a86e-7183a808a92a at 100%, and final read-only verification. Exact PR head bed53a50d2a5dd81fcc318029ce06f85a33bb8cf passed required Lint/Fast, API and Browser checks in [run 49091443804](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49091443804). API passed on the final retry after two C07/D64 10-second smoke-deadline failures; the same test passed in earlier exact-source and PR runs. No test/source change was made for the retries. No post-merge Main CI/CD result is claimed. |
-| FND-BASE-01B | **RELEASED — APC-000060** | 01A Main dependency is met. Follow the existing F1.10/F1.12 contract: inactive canonical core only, fixed local test capability, no live writer routing. [Channel release](https://github.com/dmoneyUK/three-kingdoms/blob/70fbe67d3982e72e964c6468c358dbbf1ecebb23/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000060). |
+| FND-BASE-01B | **CHANGES REQUESTED — APC-000064** | Review of source `60ef4883c1523fa9a286c4261d18bf52935c19ef` found missing same-batch W07 snapshot assertions and unsafe private-data failure diagnostics. Same-task repair only; no PR or successor before re-review. [Review record](https://github.com/dmoneyUK/three-kingdoms/blob/8524d333a21426145d5f02dbe5a727b6e0e81fcd/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000064). |
 | Remaining authorized AI units | **DEPENDENCY-GATED** | BASE-01C, READ-01A and PORT units follow the exact F1.12 order, accepted Main dependencies and existing STOP conditions. |
 | UX3 WP2-A | **AUTHORIZED; UX3 Manager leads** | Handoff after required BASE, READ, PORT, producer/current-grant and applicable fixture evidence is accepted on Main, as specified by F1.12 and [UX3 D22.85](https://github.com/dmoneyUK/three-kingdoms/blob/c67f3dcb36fce6dfde4242958b2d9428fed1d346/docs/UX3_DESIGN.md). |
 
