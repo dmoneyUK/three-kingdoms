@@ -1,11 +1,11 @@
 ---
 name: wtk-manager-code-review
-description: "For the WTK AI Player Manager (Planner/Reviewer) to explicitly run a two-axis review against its task contract and repository standards. Unavailable to every other role."
+description: "For the WTK AI Player Manager or UX3 Manager to explicitly run a two-axis independent review against its own task contract and repository standards. Unavailable to every other role."
 disable-model-invocation: true
 metadata:
-  version: "0.1.0"
-  owner: "AI Player Manager"
-  allowed-role: "AI Player Manager / Planner-Reviewer"
+  version: "1.0.0"
+  owner: "WTK AI Player and UX3 Manager roles"
+  allowed-role: "AI Player Manager / Planner-Reviewer; UX3 Manager / Planner-Reviewer"
   status: "pilot"
 ---
 
@@ -15,13 +15,13 @@ metadata:
 
 Apply this gate before inspecting the target diff.
 
-This pilot is restricted to the **WTK AI Player Manager (Planner/Reviewer)**. The current Codex conversation/session assignment identifies the caller; use authoritative WTK role norms to interpret that role. Consult the current AGENTS.md routing, docs/AI_PLAYER_PLANNER_REVIEWER_GUIDE.md, and docs/AI_PLAYER_AGENT_WORKFLOW.md as applicable. These documents define responsibilities; repository location does not identify the caller.
+This pilot is restricted to the **WTK AI Player Manager (Planner/Reviewer)** and **WTK UX3 Manager (Planner/Reviewer)**. Establish the actual role from explicit session assignment and current authority, not repository location. Consult AGENTS.md and the applicable domain rules: AI_PLAYER_PLANNER_REVIEWER_GUIDE.md / AI_PLAYER_AGENT_WORKFLOW.md for AI, UX3_MANAGER_GUIDE.md / UX3_AGENT_WORKFLOW.md for UX3. Each Manager reviews only its own authorized scope.
 
-- If the current role is the Coding Agent, Architect, GPP, UX3 Manager, Integration Agent, or any role other than AI Player Manager / Planner-Reviewer, stop without performing this review.
+- If the current role is a Coding Agent, a standalone Architect (including UX3 Architect acting in that role), GPP, Integration Agent, or any role other than the two named Managers acting as Managers, stop without performing this review.
 - If the current role is unclear or conflicting, stop and ask the Owner to clarify. Do not guess.
 - Never infer role from a branch or ref name, worktree path, checkout location, repository path, or file contents.
 
-The explicit-only policy in agents/openai.yaml prevents this skill from being selected for ordinary tasks. If a user asks for a normal review without explicitly invoking this skill, follow the existing WTK workflow without loading this skill.
+The explicit-only policy in agents/openai.yaml prevents this skill from being selected for ordinary tasks. If a user asks for a normal review without explicitly invoking this skill, follow the existing WTK workflow without loading this skill. Require applicable explicit Owner authorization. The approved UX3 pilot covers independent review of ROLE-REVEAL-01 only; later UX3 invocation needs applicable explicit authorization. Preserve existing AI authorization without widening it.
 
 ## Authority and scope
 
@@ -31,7 +31,7 @@ This skill grants no task authority, implementation permission, additional test 
 
 ## Review method
 
-Keep the **Standards** and **Spec** axes distinct. The AI Player Manager / Planner-Reviewer performs both passes independently; do not delegate either audit. Follow the current WTK Manager guide if it specifies a stricter evidence or acceptance process.
+Keep the **Standards** and **Spec** axes distinct. The assigned eligible Manager performs both passes independently; do not delegate either audit. Follow the current WTK Manager guide if it specifies a stricter evidence or acceptance process.
 
 ### 1. Pin the review point
 
@@ -41,13 +41,13 @@ Treat later Handover-only commits, reports, and green runs as evidence about the
 
 ### 2. Find the task contract (Spec)
 
-Read the current authorized task in docs/AI_PLAYER_DESIGN.md and the applicable detailed contract and acceptance criteria. Use the Roadmap for sequencing/status context, never as implementation authority. Use the Coding Agent's Handover as a factual pointer to source and evidence, not as the task authority.
+Read the current authorized task in the applicable domain Design (docs/AI_PLAYER_DESIGN.md or docs/UX3_DESIGN.md) and its detailed contract and acceptance criteria. Use the Roadmap for sequencing/status context, never as implementation authority. Use the Coding Agent's Handover as a factual pointer to source and evidence, not as the task authority.
 
 Trace relevant requirements to changed code, callers, data boundaries, tests, and exact-SHA CI evidence. Report requirements that are missing or partial, behavior outside the authorized scope, and behavior that appears implemented incorrectly. If no authoritative contract can be identified, stop and ask for it.
 
 ### 3. Find repository standards (Standards)
 
-Read the applicable WTK engineering and role rules, beginning with AGENTS.md and the current AI Player Manager review guide. Search for other standards that govern the changed code; include CODING_STANDARDS.md or CONTRIBUTING.md when present. A documented WTK rule overrides the heuristic baseline below. Skip issues already conclusively enforced by tooling unless the change bypasses or misconfigures that enforcement.
+Read the applicable WTK engineering and role rules, beginning with AGENTS.md and the current applicable domain Manager guide. Search for other standards that govern the changed code; include CODING_STANDARDS.md or CONTRIBUTING.md when present. A documented WTK rule overrides the heuristic baseline below. Skip issues already conclusively enforced by tooling unless the change bypasses or misconfigures that enforcement.
 
 Treat each smell as a labelled judgement call, never as a hard violation by itself:
 
@@ -68,7 +68,7 @@ Treat each smell as a labelled judgement call, never as a hard violation by itse
 
 Review the actual diff and relevant call paths. Check that tests exercise the required behavior and would detect the claimed regression; look for weakened assertions, skipped cases, or fixtures that avoid the contract. Distinguish verified facts, code-supported risks, and unknowns.
 
-Verify CI and deployment evidence only as required and authorized by the task and WTK workflow. Bind every result to its exact source SHA. Never infer a pass from a later SHA, a report, or a run that did not execute.
+For UX3, assess actual rendered behavior, interaction, privacy, supported viewport and separate Owner device acceptance when required; do not mistake screenshot or technical PASS for Owner acceptance. Preserve direct Owner Agent allowance; do not set/reset or police quota. Verify CI and deployment evidence only as required and authorized by the task and WTK workflow. Bind every result to its exact source SHA. Never infer a pass from a later SHA, a report, or a run that did not execute.
 
 ## Report
 
