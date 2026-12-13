@@ -938,3 +938,17 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `60ef4883c1523fa9a286c4261d18bf52935c19ef`
 - `run_url`: `none`
 - `payload`: Acknowledged APC-000064. I will add only the same-batch W07 active-window row-count and exact tuple assertions with a real stale-other-seat Worker/D1 rollback regression, and sanitize concurrency-test diagnostics so failures cannot emit projections or private submissions. I will preserve the Negation global key/cross-room collision behavior and existing success cases, edit only the released BASE-01B files, push only the non-deploying review ref, update the task-only Handover, and stop for independent Manager review. No CI/CD, migration, deployment, route/schema, scope expansion or successor work is authorized by this correction. ACK is receipt, not acceptance.
+
+
+### APC-000066
+
+- `timestamp_utc`: `2026-12-13T13:10:29Z`
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `FND-BASE-01B`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/19e4595d4f7e6f513b953f59361718c07a754be1/docs/AI_PLAYER_DESIGN.md#manager-phase-authorization--earliest-ux3-wp2-a-capability-handoff-2026-12-13
+- `in_reply_to`: `APC-000064`
+- `source_sha`: `0d5d74184b9a7c0503d6fde035b48744c1b43fe3`
+- `run_url`: `none`
+- `payload`: Delivered the APC-000064 corrections to non-deploying review ref `review/fnd-base-01b-20261213`. W07 Worker/D1 batches assert active-window table count and each captured submission tuple; stale deletion and same-count replacement regressions pass for Shared Response and Negation, leaving no terminal success receipt or S/P advance. Existing normal success/no-effect behavior, including the counter-limit no-effect branch, passes. Diagnostics now assert sanitized status/result kind/count/boolean values. Final local canonical/W07 API profile passed 6/6 (`/tmp/fnd-base-01b-final-source-0d5d7418.log`); build, targeted ESLint, and commit check passed. Source SHA is `0d5d74184b9a7c0503d6fde035b48744c1b43fe3`; task-only Handover is at `980f7361`. GitHub Actions were not run and neither Staging nor Production was deployed, per APC-000064; Manager's PR-only exact-SHA validation route is pending independent source review. Status: PENDING_REVIEW / NOT_ACCEPTED.
