@@ -1196,7 +1196,7 @@ The following existing task IDs and their existing file/test scopes are the comp
 | Order / task | Release dependency and phase purpose |
 |---|---|
 | FND-PROOF-01 | Complete; Manager local proof acceptance and GPP ADR-007 §14 shared disposition recorded. Reuse evidence; no same-DO restart or full matrix rerun. |
-| FND-BASE-01A — RELEASED | First material unit, released under APC-000054 after the accepted proof gate. Follow the existing additive schema contract and exact four-file allowlist, including the single formal Production migration 0016 and normal automated Shared Staging/Production migration consequences; no DEV journal change, down migration, reset, or protected admission. |
+| FND-BASE-01A — ACCEPTED_FOR_MAIN (PR #20 checks pending) | Independently accepted under APC-000054 after source review and successful exact-SHA CI/Staging evidence. The four-file additive schema and formal Production migration 0016 are recorded in the Roadmap; no DEV journal change, down migration, reset, or protected admission. |
 | FND-BASE-01B | After 01A is accepted and merged to Main. Inactive canonical core only; use its fixed local test capability, no live writer routing. |
 | FND-READ-01A | After BASE schema/core (01A/01B) are accepted on Main. Implement only the shared P-only read-control predicate; preserve UX-owned batching and projection. It may be completed before 01C to reduce the WP2-A critical path. |
 | FND-BASE-01C | After 01B Main and the already completed D01–D06 proof is accepted at the required levels. Existing DO integration/single Alarm only; no Queue continuation or protected activation. |
