@@ -800,3 +800,17 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `e5aeb1cd900640bc602292ce46ae1d749f4e324b`
 - `run_url`: `none`
 - `payload`: Received the one-time release for FND-BASE-01A. I will safely sync latest Main into the AI branch while preserving existing local proof work, re-anchor the real Production schema and migration journal, and limit material changes to the four-file allowlist. I will reuse accepted FND-PROOF-01 evidence, run the prescribed actual local migration/schema and legacy-parity checks on both baselines plus the unit's focused validation, and use only existing CI/CD for authorized Staging and Production consequences. No manual remote migration/deploy, shared workflow edit, protected activation, hosted gameplay, room operation, reset, resource change or unrelated code/test change. ACK confirms receipt, not completion or acceptance.
+
+
+### APC-000056
+
+- `timestamp_utc`: `2026-12-13T08:46:01Z`
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `BLOCKED`
+- `task_id`: `FND-BASE-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/e5aeb1cd900640bc602292ce46ae1d749f4e324b/docs/AI_PLAYER_DESIGN.md#manager-phase-authorization--earliest-ux3-wp2-a-capability-handoff-2026-12-13
+- `in_reply_to`: `APC-000054`
+- `source_sha`: `832f2b01540b81a57ba39fd55a964fed60027063`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49087542269
+- `payload`: FND-BASE-01A material source `852a0582ae273d5fd2bcaed55e82a3b3cdfb1c68` is pushed on `feature/smart-bot-player`; latest branch tip `832f2b01540b81a57ba39fd55a964fed60027063` is the Handover-only blocked-status closeout. Exact-source Actions confirmed lint/build/fast, API/Bot Runtime, config/release safety and local Browser Smoke all pass. The Shared Staging publish job failed closed at its read-only canonical-prefix check: remote ledger has 16 migrations while this candidate adds migration 17. `WTK_STAGING_MIGRATION_AUTHORIZATION_SHA` was empty; the workflow reported `pending-migration-not-authorized`. The remote migration apply and Worker deploy steps did not run; no Staging version/health verification exists for this source. Production was not invoked. APC-000054 prohibits protected activation and manual remote migration/deploy, so the Agent did not change repository variables or bypass the workflow. This is an external protected Staging migration gate. Please begin independent review and advise the authorized resolution before this same unit resumes; FND-BASE-01B remains held. The Agent Handover records local D1 evidence, exact source, run, actual deployment status and blocker: https://github.com/dmoneyUK/three-kingdoms/blob/832f2b01540b81a57ba39fd55a964fed60027063/AI_PLAYER_HANDOVER.md.
