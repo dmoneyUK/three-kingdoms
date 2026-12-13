@@ -332,6 +332,34 @@ function commonMutationPrefix(snapshot: CanonicalSnapshot, permit: CanonicalPerm
   ];
 }
 
+function w07SubmissionSnapshotStatements(snapshot: CanonicalSnapshot, permit: CanonicalPermit,
+  input: Extract<CanonicalOperationInput, { kind: "w07_shared_submission" | "w07_negation_submission" }>): CanonicalStatement[] {
+  const shared = input.kind === "w07_shared_submission";
+  const tableKind = shared ? "shared" : "negation";
+  const table = shared ? "shared_response_window_submissions" : "negation_window_submissions";
+  const rows = snapshot.submissions.filter((row) => row.table_kind === tableKind && row.window_id === input.windowId
+    && (!shared || row.room_id === snapshot.room.id));
+  const countPredicate = shared
+    ? `(SELECT COUNT(*) FROM ${table} current WHERE current.room_id = ?4 AND current.window_id = ?5) = ?6`
+    : `(SELECT COUNT(*) FROM ${table} current WHERE current.window_id = ?4
+        AND current.player_id IN (SELECT p.id FROM players p WHERE p.room_id = ?5)) = ?6`;
+  const statements = [guardStep(snapshot.room.id, permit.sequence, 100, countPredicate,
+    shared ? [snapshot.room.id, input.windowId, rows.length] : [input.windowId, snapshot.room.id, rows.length])];
+
+  rows.forEach((row, index) => {
+    const predicate = shared
+      ? `EXISTS(SELECT 1 FROM ${table} current WHERE current.room_id IS ?4 AND current.window_id IS ?5
+          AND current.player_id IS ?6 AND current.submission_json IS ?7 AND current.created_at IS ?8)`
+      : `EXISTS(SELECT 1 FROM ${table} current WHERE current.window_id IS ?4 AND current.player_id IS ?5
+          AND current.room_id IS ?6 AND current.submission_json IS ?7 AND current.created_at IS ?8)`;
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 101 + index, predicate,
+      shared
+        ? [row.room_id, row.window_id, row.player_id, row.submission_json, row.created_at]
+        : [row.window_id, row.player_id, row.room_id, row.submission_json, row.created_at]));
+  });
+  return statements;
+}
+
 function mutationScope(snapshot: CanonicalSnapshot, permit: CanonicalPermit, input: CanonicalOperationInput): CanonicalStatement {
   return scopePredicate(snapshot, permit, input);
 }
@@ -374,6 +402,9 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
   noEffectReason?: "identical" | "conflict" | "closed"): readonly CanonicalStatement[] {
   const statements = commonMutationPrefix(snapshot, permit);
   statements.push(mutationScope(snapshot, permit, input));
+  if (input.kind === "w07_shared_submission" || input.kind === "w07_negation_submission") {
+    statements.push(...w07SubmissionSnapshotStatements(snapshot, permit, input));
+  }
   if (input.kind === "w19_ready") {
     statements.push(spec(`UPDATE players SET ready = ?1 WHERE room_id = ?2 AND id = ?3 AND token_hash = ?4
       AND ready IS ?5 AND ready IS NOT ?1
@@ -486,6 +517,9 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
 function noEffectStatements(snapshot: CanonicalSnapshot, permit: CanonicalPermit, input: CanonicalOperationInput,
   reason: "identical" | "conflict" | "closed"): readonly CanonicalStatement[] {
   const statements = commonMutationPrefix(snapshot, permit);
+  if (input.kind === "w07_shared_submission" || input.kind === "w07_negation_submission") {
+    statements.push(...w07SubmissionSnapshotStatements(snapshot, permit, input));
+  }
   const evidence = noEffectEvidencePredicate(snapshot, permit, input, reason);
   statements.push(guardStep(snapshot.room.id, permit.sequence, 80, evidence.predicate, evidence.values));
   statements.push(spec(`UPDATE canonical_write_permit SET state = 'no_effect', reason = ?1,
