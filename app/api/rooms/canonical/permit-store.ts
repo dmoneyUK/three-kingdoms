@@ -34,6 +34,7 @@ type PermitDbRow = {
 };
 
 type ControlDbRow = CanonicalControlRow & { scratch_count?: number; permit_count?: number };
+export type CanonicalPermitDatabase = Pick<D1Database, "prepare" | "batch">;
 
 export type CanonicalLookup =
   | { kind: "missing_room" }
@@ -114,10 +115,10 @@ function resultForPermit(permit: CanonicalPermit, row: CanonicalPermitRow | null
 
 /** Fixed D1 transaction adapter for the inactive canonical core. It accepts only compiled fixed-kind plans. */
 export class CanonicalPermitStore {
-  constructor(private readonly database: D1Database) {}
+  constructor(private readonly database: CanonicalPermitDatabase) {}
 
   async checkSchema(): Promise<boolean> {
-    return (await validateCanonicalSchema(this.database)).kind === "valid";
+    return (await validateCanonicalSchema(this.database as D1Database)).kind === "valid";
   }
 
   async bootstrap(input: CanonicalBootstrapInput): Promise<CanonicalStoreResult> {
@@ -160,8 +161,8 @@ export class CanonicalPermitStore {
     }
   }
 
-  /** Local-only test seam; it does not establish or emulate Durable Object persistence. */
-  async initializeLocalTestLatch(roomUuid: string, roomCode: string): Promise<CanonicalStoreResult> {
+  /** Performs only the guarded D1 latch transaction; DO durability is owned by the caller. */
+  async initializeSchedulerLatch(roomUuid: string, roomCode: string): Promise<CanonicalStoreResult> {
     if (!(await this.checkSchema())) return { kind: "blocked", code: "schema_unavailable" };
     try {
       const results = await this.database.batch(initializeLocalTestLatchStatements(roomUuid, roomCode)
@@ -177,6 +178,11 @@ export class CanonicalPermitStore {
     } catch {
       return { kind: "blocked", code: "transaction_ambiguous" };
     }
+  }
+
+  /** Local-only test seam; it does not establish or emulate Durable Object persistence. */
+  async initializeLocalTestLatch(roomUuid: string, roomCode: string): Promise<CanonicalStoreResult> {
+    return await this.initializeSchedulerLatch(roomUuid, roomCode);
   }
 
   async lookup(roomUuid: string, sequence: number): Promise<CanonicalLookup> {

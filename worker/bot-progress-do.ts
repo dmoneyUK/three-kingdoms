@@ -20,6 +20,21 @@ import {
 } from "./bot-progress";
 import { canonicalRoomStamp, canonicalTimerCheckpointRef } from "./bot-obligation-proof";
 import { canonicalPendingTimerDescriptor } from "./bot-obligation";
+import { readCanonicalSnapshot } from "../app/api/rooms/canonical/room-snapshot";
+import { CanonicalPermitStore } from "../app/api/rooms/canonical/permit-store";
+import { canonicalIntentDigest, compileCanonicalPlan } from "../app/api/rooms/canonical/registry";
+import type { CanonicalAckWitness, CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow } from "../app/api/rooms/canonical/contracts";
+import {
+  canonicalPermitOperationKind,
+  canonicalPermitNextAlarmAt,
+  canonicalPermitRowIsTerminal,
+  canonicalPermitRecord,
+  canonicalPermitRuntimeSummary,
+  CANONICAL_PERMIT_RECOVERY_MS,
+  CANONICAL_PERMIT_STORAGE_KEY,
+  parseCanonicalOperationInput,
+  type StoredCanonicalPermitState,
+} from "./canonical-permits";
 import {
   BOT_TEST_STOP_MAX_AGE_MS,
   BOT_TEST_STOP_MAX_ATTEMPTS,
@@ -117,6 +132,7 @@ type WorkProbe = { decision_id: string; bot_id: string; action_revision: string;
 type LeaseProbe = { room_lease_until: number | null; work_lease_until: number | null };
 
 const STORAGE_KEY = "bot-progress.runtime.v2";
+const CANONICAL_PERMIT_GRANT_MS = 10_000;
 const ISSUE_DIAGNOSTICS_STORAGE_KEY = "bot-progress.issue-diagnostics.v1";
 const ISSUE_DIAGNOSTICS_MAX_RECORDS = 512;
 const ISSUE_DIAGNOSTICS_RETENTION_MS = 7 * 24 * 60 * 60_000;
@@ -973,12 +989,701 @@ export class BotProgressAlarm {
 
   private async persist(state: StoredBotProgress) {
     if (state.state !== "issued") clearIssuedDelivery(state);
-    const alarmAt = nextAlarmAt(state);
+    const canonicalRaw = await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY);
+    const canonical = canonicalRaw === undefined ? null : canonicalPermitRecord(canonicalRaw, state);
+    const existingAlarm = canonicalRaw === undefined ? null
+      : canonical ? canonicalPermitNextAlarmAt(canonical, this.now()) : this.now() + CANONICAL_PERMIT_RECOVERY_MS[0];
+    const candidates = [nextAlarmAt(state), existingAlarm].filter((value): value is number => value !== null);
+    const alarmAt = candidates.length ? Math.min(...candidates) : null;
     // SQLite-backed DO storage coalesces writes issued without an intervening
     // await. State and its one alarm therefore become durable together.
     const writes: Promise<unknown>[] = [this.state.storage.put(STORAGE_KEY, state)];
     writes.push(alarmAt === null ? this.state.storage.deleteAlarm() : this.state.storage.setAlarm(Math.max(this.now(), alarmAt)));
     await Promise.all(writes);
+  }
+
+  private async persistCanonicalPermit(record: StoredCanonicalPermitState, state: StoredBotProgress) {
+    if (state.state !== "issued") clearIssuedDelivery(state);
+    const candidates = [nextAlarmAt(state), canonicalPermitNextAlarmAt(record, this.now())]
+      .filter((value): value is number => value !== null);
+    const alarmAt = candidates.length ? Math.min(...candidates) : null;
+    // Issue both SQLite writes and the one alarm operation before awaiting so
+    // the durable record is never exposed without its recovery wake.
+    const writes: Promise<unknown>[] = [
+      this.state.storage.put(STORAGE_KEY, state),
+      this.state.storage.put(CANONICAL_PERMIT_STORAGE_KEY, record),
+    ];
+    writes.push(alarmAt === null ? this.state.storage.deleteAlarm() : this.state.storage.setAlarm(Math.max(this.now(), alarmAt)));
+    await Promise.all(writes);
+  }
+
+  private async canonicalPermitSnapshot(identity: BotRoomIdentity) {
+    return await readCanonicalSnapshot(this.env.DB as D1Database, identity.roomId, identity.roomCode);
+  }
+
+  private async canonicalPermitSummary(identity: BotRoomIdentity, blocked = false) {
+    return await this.serialized(async () => {
+      const raw = await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY);
+      const record = canonicalPermitRecord(raw, identity);
+      if (!record) return null;
+      const state = blocked ? { ...record, blocked: true, initState: "blocked" as const } : record;
+      return canonicalPermitRuntimeSummary(state, await this.state.storage.getAlarm());
+    });
+  }
+
+  private async failCanonicalPermitAttempt(identity: BotRoomIdentity, generation: number) {
+    return await this.serialized(async () => {
+      const raw = await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY);
+      const current = canonicalPermitRecord(raw, identity);
+      if (!current || current.generation !== generation || current.initState !== "awaiting_latch") return null;
+      const failures = Math.min(current.failures + 1, CANONICAL_PERMIT_RECOVERY_MS.length + 1);
+      const retryAt = failures <= CANONICAL_PERMIT_RECOVERY_MS.length
+        ? this.now() + CANONICAL_PERMIT_RECOVERY_MS[failures - 1] : null;
+      const next: StoredCanonicalPermitState = {
+        ...current,
+        generation: current.generation + 1,
+        failures,
+        recoveryDue: retryAt,
+        blocked: retryAt === null,
+        initState: retryAt === null ? "blocked" : "awaiting_latch",
+      };
+      await this.persistCanonicalPermit(next, await this.load(identity));
+      return canonicalPermitRuntimeSummary(next, await this.state.storage.getAlarm());
+    });
+  }
+
+  private async initializeCanonicalPermit(identity: BotRoomIdentity): Promise<{
+    summary: CanonicalPermitRuntimeSummary | null;
+    status: number;
+  }> {
+    const snapshot = await this.canonicalPermitSnapshot(identity);
+    if (snapshot.kind !== "snapshot" || snapshot.snapshot.protocol.kind !== "protected") {
+      return { summary: null, status: snapshot.kind === "missing" ? 404 : 503 };
+    }
+    const control = snapshot.snapshot.protocol.control;
+    const initialLobby = snapshot.snapshot.room.status === "lobby" && snapshot.snapshot.room.pending_json === null
+      && snapshot.snapshot.room.turn_seat === null && snapshot.snapshot.players.length === 1
+      && snapshot.snapshot.players[0]?.id === snapshot.snapshot.room.host_player_id
+      && snapshot.snapshot.players[0]?.seat === 0 && snapshot.snapshot.work.length === 0
+      && snapshot.snapshot.scheduler === null && snapshot.snapshot.scratchCount === 0;
+    const initialControl = control.lifecycle === "active" && control.scheduling_revision === 1
+      && control.projection_revision === 1 && control.reserved_high === 0 && control.sealed_through === 0
+      && control.acked_through === 0;
+
+    const prepared = await this.serialized(async () => {
+      const raw = await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY);
+      const current = raw === undefined ? null : canonicalPermitRecord(raw, identity);
+      if (raw !== undefined && !current) return { kind: "blocked" as const };
+      if (current) {
+        if (current.blocked || current.initState === "blocked") return { kind: "blocked" as const };
+        if (current.initState === "ready") {
+          const ackCoherent = current.confirmedAckThrough === control.acked_through
+            || Boolean(current.ackPending && current.ackPending.through === control.acked_through
+              && current.coveredThrough >= current.ackPending.through);
+          if (control.scheduler_initialized !== 1 || current.allocatedHigh !== control.reserved_high
+            || current.coveredThrough > control.sealed_through || !ackCoherent
+            || current.entries.length !== current.allocatedHigh - current.confirmedAckThrough) return { kind: "blocked" as const };
+          return { kind: "ready" as const, summary: canonicalPermitRuntimeSummary(current, await this.state.storage.getAlarm()) };
+        }
+        if (!initialControl || !initialLobby || control.scheduler_initialized !== 1) return { kind: "blocked" as const };
+        return { kind: "retry" as const, generation: current.generation };
+      }
+
+      // Never reconstruct a lost private owner after D1 has crossed its latch.
+      if (!initialControl || !initialLobby || control.scheduler_initialized !== 0) return { kind: "blocked" as const };
+      const now = this.now();
+      const record: StoredCanonicalPermitState = {
+        version: 1, roomUuid: identity.roomId, roomCode: identity.roomCode,
+        initState: "awaiting_latch", generation: 1, allocatedHigh: 0, coveredThrough: 0,
+        confirmedAckThrough: 0, coveredS: control.scheduling_revision, entries: [],
+        descriptor: { kind: "no_obligation_lobby", schedulingRevision: control.scheduling_revision,
+          projectionRevision: control.projection_revision },
+        ackPending: null, recoveryDue: now + CANONICAL_PERMIT_RECOVERY_MS[0], failures: 0, blocked: false,
+      };
+      await this.persistCanonicalPermit(record, await this.load(identity));
+      return { kind: "retry" as const, generation: record.generation };
+    });
+
+    if (prepared.kind === "blocked") return { summary: null, status: 503 };
+    if (prepared.kind === "ready") return { summary: prepared.summary, status: 200 };
+
+    const store = new CanonicalPermitStore(this.env.DB as D1Database);
+    let latchResult = await store.initializeSchedulerLatch(identity.roomId, identity.roomCode);
+    const afterLatchFence = await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      return current?.generation === prepared.generation && current.initState === "awaiting_latch";
+    });
+    if (!afterLatchFence) return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+    // A concurrent initializer may have committed the exact latch already.
+    if (latchResult.kind !== "ok") {
+      const afterRace = await this.canonicalPermitSnapshot(identity);
+      const afterRaceFence = await this.serialized(async () => {
+        const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+        return current?.generation === prepared.generation;
+      });
+      if (!afterRaceFence) return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+      if (afterRace.kind === "snapshot" && afterRace.snapshot.protocol.kind === "protected"
+        && afterRace.snapshot.protocol.control.scheduler_initialized === 1
+        && afterRace.snapshot.protocol.control.reserved_high === 0
+        && afterRace.snapshot.protocol.control.sealed_through === 0
+        && afterRace.snapshot.protocol.control.acked_through === 0) {
+        latchResult = { kind: "ok", control: afterRace.snapshot.protocol.control };
+      }
+    }
+    const confirmed = latchResult.kind === "ok" ? await this.canonicalPermitSnapshot(identity) : null;
+    const confirmedFence = await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      return current?.generation === prepared.generation;
+    });
+    if (!confirmedFence) return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+    const confirmedControl = confirmed?.kind === "snapshot" && confirmed.snapshot.protocol.kind === "protected"
+      ? confirmed.snapshot.protocol.control : null;
+    if (!confirmedControl || confirmedControl.scheduler_initialized !== 1 || confirmedControl.reserved_high !== 0
+      || confirmedControl.sealed_through !== 0 || confirmedControl.acked_through !== 0
+      || confirmedControl.scheduling_revision !== 1 || confirmedControl.projection_revision !== 1) {
+      const summary = await this.failCanonicalPermitAttempt(identity, prepared.generation);
+      return { summary, status: 503 };
+    }
+
+    const ready = await this.serialized(async () => {
+      const raw = await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY);
+      const current = canonicalPermitRecord(raw, identity);
+      if (!current || current.generation !== prepared.generation) {
+        return current ? canonicalPermitRuntimeSummary(current, await this.state.storage.getAlarm()) : null;
+      }
+      if (current.initState !== "awaiting_latch") return canonicalPermitRuntimeSummary(current, await this.state.storage.getAlarm());
+      const next: StoredCanonicalPermitState = {
+        ...current, initState: "ready", generation: current.generation + 1,
+        coveredS: confirmedControl.scheduling_revision,
+        descriptor: { kind: "no_obligation_lobby", schedulingRevision: confirmedControl.scheduling_revision,
+          projectionRevision: confirmedControl.projection_revision },
+        recoveryDue: null, failures: 0, blocked: false,
+      };
+      await this.persistCanonicalPermit(next, await this.load(identity));
+      return canonicalPermitRuntimeSummary(next, await this.state.storage.getAlarm());
+    });
+    return { summary: ready, status: ready?.state === "ready" ? 200 : 503 };
+  }
+
+  private async allocateCanonicalPermit(identity: BotRoomIdentity, operation: CanonicalOperationInput): Promise<{
+    result: { kind: "registered"; permit: CanonicalPermit; summary: CanonicalPermitRuntimeSummary } | null;
+    status: number;
+  }> {
+    const snapshotResult = await this.canonicalPermitSnapshot(identity);
+    if (snapshotResult.kind !== "snapshot" || snapshotResult.snapshot.protocol.kind !== "protected") {
+      return { result: null, status: snapshotResult.kind === "missing" ? 404 : 503 };
+    }
+    const snapshot = snapshotResult.snapshot;
+    const control = snapshot.protocol.control;
+    const prepared = await this.serialized(async () => {
+      const raw = await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY);
+      const record = canonicalPermitRecord(raw, identity);
+      if (!record || record.blocked || record.initState !== "ready" || control.scheduler_initialized !== 1
+        || control.lifecycle !== "active" || control.reserved_high !== record.allocatedHigh
+        || control.acked_through !== record.confirmedAckThrough || control.sealed_through < record.coveredThrough
+        || snapshot.scratchCount !== 0 || record.entries.length !== record.allocatedHigh - record.confirmedAckThrough
+        || record.allocatedHigh >= Number.MAX_SAFE_INTEGER
+        || record.allocatedHigh - record.confirmedAckThrough >= 32) return null;
+      return { generation: record.generation, sequence: record.allocatedHigh + 1 };
+    });
+    if (!prepared) return { result: null, status: 409 };
+
+    const mutationId = `${prepared.sequence}:${crypto.randomUUID().replaceAll("-", "").toLowerCase()}`;
+    const permit: CanonicalPermit = {
+      roomUuid: identity.roomId,
+      sequence: prepared.sequence,
+      mutationId,
+      intentDigest: "0".repeat(64),
+      operationKind: canonicalPermitOperationKind(operation),
+    };
+    try {
+      permit.intentDigest = await canonicalIntentDigest(snapshot, permit, operation);
+    } catch {
+      return { result: null, status: 409 };
+    }
+    const compiled = await compileCanonicalPlan(snapshot, permit, operation);
+    if (compiled.kind !== "plan") return { result: null, status: 409 };
+    const expiresAt = this.now() + CANONICAL_PERMIT_GRANT_MS;
+    const allocatedGeneration = await this.serialized(async () => {
+      const raw = await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY);
+      const current = canonicalPermitRecord(raw, identity);
+      if (!current || current.generation !== prepared.generation || current.initState !== "ready"
+        || current.allocatedHigh !== prepared.sequence - 1 || current.blocked
+        || current.entries.length >= 32) return null;
+      const next: StoredCanonicalPermitState = {
+        ...current,
+        generation: current.generation + 1,
+        allocatedHigh: permit.sequence,
+        entries: [...current.entries, { permit, expiresAt, disposition: "allocated" }],
+        recoveryDue: null,
+        failures: 0,
+      };
+      await this.persistCanonicalPermit(next, await this.load(identity));
+      return next.generation;
+    });
+    if (allocatedGeneration === null) return { result: null, status: 409 };
+
+    const store = new CanonicalPermitStore(this.env.DB as D1Database);
+    const registered = await store.register(permit);
+    const afterRegisterFence = await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      return Boolean(current && !current.blocked && current.generation === allocatedGeneration
+        && current.entries.some((entry) => entry.permit.sequence === permit.sequence
+          && entry.permit.mutationId === permit.mutationId && entry.disposition === "allocated"));
+    });
+    if (!afterRegisterFence) return { result: null, status: 409 };
+
+    // The register response can be lost after D1 commits. Read the exact tuple
+    // from the primary before transitioning the durable owner to grantable.
+    const lookup = await store.lookup(identity.roomId, permit.sequence);
+    const exactRegistered = lookup.kind === "permit" && lookup.permit.state === "registered"
+      && lookup.permit.roomUuid === permit.roomUuid && lookup.permit.sequence === permit.sequence
+      && lookup.permit.mutationId === permit.mutationId && lookup.permit.intentDigest === permit.intentDigest
+      && lookup.permit.operationKind === permit.operationKind;
+    const fencedAfterLookup = await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      return Boolean(current && !current.blocked && current.generation === allocatedGeneration);
+    });
+    if (!fencedAfterLookup) return { result: null, status: 409 };
+    const readback = exactRegistered ? await this.canonicalPermitSnapshot(identity) : null;
+    const fencedAfterSnapshot = await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      return Boolean(current && !current.blocked && current.generation === allocatedGeneration);
+    });
+    if (!fencedAfterSnapshot) return { result: null, status: 409 };
+    const exactControl = readback?.kind === "snapshot" && readback.snapshot.protocol.kind === "protected"
+      && readback.snapshot.protocol.control.scheduler_initialized === 1
+      && readback.snapshot.protocol.control.reserved_high === permit.sequence
+      && readback.snapshot.scratchCount === 0;
+    if (registered.kind === "blocked" && !exactRegistered || !exactRegistered || !exactControl) {
+      return { result: null, status: 503 };
+    }
+    const fencedAfterReadback = await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      return Boolean(current && !current.blocked && current.generation === allocatedGeneration
+        && current.entries.some((entry) => entry.permit.sequence === permit.sequence
+          && entry.permit.mutationId === permit.mutationId && entry.disposition === "allocated"));
+    });
+    if (!fencedAfterReadback) return { result: null, status: 409 };
+
+    const granted = await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      if (!current || current.generation !== allocatedGeneration || current.blocked) return null;
+      const index = current.entries.findIndex((entry) => entry.permit.sequence === permit.sequence
+        && entry.permit.mutationId === permit.mutationId && entry.disposition === "allocated");
+      if (index < 0) return null;
+      const entries = [...current.entries];
+      entries[index] = { ...entries[index]!, disposition: "registered" };
+      const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
+        entries, failures: 0, recoveryDue: null };
+      await this.persistCanonicalPermit(next, await this.load(identity));
+      return { kind: "registered" as const, permit, summary: canonicalPermitRuntimeSummary(next, await this.state.storage.getAlarm()) };
+    });
+    return granted ? { result: granted, status: 200 } : { result: null, status: 409 };
+  }
+
+  private async reconcileCanonicalPermit(identity: BotRoomIdentity): Promise<{
+    summary: CanonicalPermitRuntimeSummary | null;
+    status: number;
+  }> {
+    const snapshotResult = await this.canonicalPermitSnapshot(identity);
+    if (snapshotResult.kind !== "snapshot" || snapshotResult.snapshot.protocol.kind !== "protected") {
+      return { summary: null, status: snapshotResult.kind === "missing" ? 404 : 503 };
+    }
+    const snapshotControl = snapshotResult.snapshot.protocol.control;
+    const captured = await this.serialized(async () => {
+      const record = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      if (!record || record.blocked || record.initState !== "ready" || snapshotControl.scheduler_initialized !== 1
+        || snapshotControl.lifecycle !== "active" || snapshotControl.reserved_high > record.allocatedHigh
+        || snapshotControl.acked_through !== record.confirmedAckThrough
+        || record.allocatedHigh - record.confirmedAckThrough > 32
+        || record.entries.length !== record.allocatedHigh - record.confirmedAckThrough
+        || snapshotResult.snapshot.scratchCount !== 0) return null;
+      return { generation: record.generation, record };
+    });
+    if (!captured) return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+
+    const store = new CanonicalPermitStore(this.env.DB as D1Database);
+    const dispositionBySequence = new Map<number, StoredCanonicalPermitState["entries"][number]["disposition"]>();
+    const d1Rows = new Map<number, CanonicalPermitRow | null>();
+    let d1Control = snapshotControl;
+    for (const entry of captured.record.entries) {
+      const observed = await store.lookup(identity.roomId, entry.permit.sequence);
+      const currentGeneration = await this.serialized(async () => {
+        const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+        return current?.generation === captured.generation;
+      });
+      if (!currentGeneration) return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+      if (observed.kind === "blocked" || observed.kind === "missing_room") {
+        return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+      }
+      d1Control = observed.kind === "permit" || observed.kind === "missing_permit" ? observed.control : d1Control;
+      if (observed.kind === "permit") {
+        const row = observed.permit;
+        if (row.roomUuid !== entry.permit.roomUuid || row.sequence !== entry.permit.sequence
+          || row.mutationId !== entry.permit.mutationId || row.intentDigest !== entry.permit.intentDigest
+          || row.operationKind !== entry.permit.operationKind) {
+          return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+        }
+        d1Rows.set(entry.permit.sequence, row);
+        dispositionBySequence.set(entry.permit.sequence, canonicalPermitRowIsTerminal(row) ? "terminal"
+          : entry.expiresAt <= this.now() ? "revoked" : "registered");
+      } else {
+        d1Rows.set(entry.permit.sequence, null);
+        if (entry.permit.sequence <= observed.control.acked_through) {
+          const pending = captured.record.ackPending;
+          if (!pending || entry.permit.sequence > pending.through || pending.coveredS > captured.record.coveredS) {
+            return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+          }
+          return { summary: await this.canonicalPermitSummary(identity), status: 503 };
+        }
+        if (entry.permit.sequence <= observed.control.reserved_high) {
+          return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+        }
+        dispositionBySequence.set(entry.permit.sequence, entry.expiresAt <= this.now() ? "revoked" : "allocated");
+      }
+    }
+
+    let workingGeneration = captured.generation;
+    const nextDisposition = (sequence: number) => dispositionBySequence.get(sequence) ?? "allocated";
+    if ([...dispositionBySequence].some(([sequence, disposition]) =>
+      captured.record.entries.find((entry) => entry.permit.sequence === sequence)?.disposition !== disposition)) {
+      const persisted = await this.serialized(async () => {
+        const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+        if (!current || current.generation !== captured.generation || current.blocked) return null;
+        const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
+          entries: current.entries.map((entry) => ({ ...entry, disposition: nextDisposition(entry.permit.sequence) })) };
+        await this.persistCanonicalPermit(next, await this.load(identity));
+        return next;
+      });
+      if (!persisted) return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+      workingGeneration = persisted.generation;
+      captured.record = persisted;
+    }
+
+    // An expired allocation which never reached D1 was never returned to a
+    // caller. Materialize its immutable tombstone before sealing so q is never reused.
+    for (const entry of captured.record.entries) {
+      if (entry.disposition !== "revoked" || d1Rows.get(entry.permit.sequence) !== null) continue;
+      const beforeWrite = await this.serialized(async () => {
+        const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+        if (!current || current.generation !== workingGeneration || current.blocked) return false;
+        const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
+          recoveryDue: this.now() + CANONICAL_PERMIT_RECOVERY_MS[0] };
+        await this.persistCanonicalPermit(next, await this.load(identity));
+        workingGeneration = next.generation;
+        captured.record = next;
+        return true;
+      });
+      if (!beforeWrite) return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+      const registered = await store.register(entry.permit);
+      const currentGeneration = await this.serialized(async () => {
+        const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+        return current?.generation === workingGeneration;
+      });
+      if (!currentGeneration) return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+      const lookup = await store.lookup(identity.roomId, entry.permit.sequence);
+      if (lookup.kind !== "permit" || lookup.permit.mutationId !== entry.permit.mutationId
+        || lookup.permit.intentDigest !== entry.permit.intentDigest || lookup.permit.state !== "registered") {
+        return { summary: await this.canonicalPermitSummary(identity, true), status: registered.kind === "blocked" ? 503 : 409 };
+      }
+      d1Control = lookup.control;
+      d1Rows.set(entry.permit.sequence, lookup.permit);
+      const currentAfterLookup = await this.serialized(async () => {
+        const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+        return current?.generation === workingGeneration;
+      });
+      if (!currentAfterLookup) return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+    }
+
+    const stableSnapshot = await this.canonicalPermitSnapshot(identity);
+    const stableGeneration = await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      return current?.generation === workingGeneration;
+    });
+    if (!stableGeneration || stableSnapshot.kind !== "snapshot" || stableSnapshot.snapshot.protocol.kind !== "protected") {
+      return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+    }
+    d1Control = stableSnapshot.snapshot.protocol.control;
+    if (d1Control.acked_through !== captured.record.confirmedAckThrough
+      || d1Control.reserved_high > captured.record.allocatedHigh) {
+      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    }
+
+    let sealThrough = d1Control.sealed_through;
+    while (sealThrough < captured.record.allocatedHigh) {
+      const next = captured.record.entries.find((entry) => entry.permit.sequence === sealThrough + 1);
+      const row = next ? d1Rows.get(next.permit.sequence) : null;
+      if (!next || next.disposition !== "revoked" && (!row || !canonicalPermitRowIsTerminal(row))) break;
+      sealThrough += 1;
+    }
+    if (sealThrough > d1Control.sealed_through) {
+      const sealEntries = captured.record.entries.filter((entry) => entry.permit.sequence > d1Control.sealed_through
+        && entry.permit.sequence <= sealThrough).map((entry) => ({ permit: entry.permit,
+        revoked: entry.disposition === "revoked" || d1Rows.get(entry.permit.sequence)?.state === "registered" }));
+      const sealed = await store.seal(d1Control, sealEntries);
+      const currentGeneration = await this.serialized(async () => {
+        const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+        return current?.generation === workingGeneration;
+      });
+      if (!currentGeneration) return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+      if (sealed.kind !== "ok" || !sealed.control || sealed.control.sealed_through !== sealThrough) {
+        return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+      }
+      d1Control = sealed.control;
+    }
+
+    const finalized = await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      if (!current || current.generation !== workingGeneration || current.blocked) return null;
+      const entries = current.entries.map((entry) => entry.permit.sequence <= d1Control.sealed_through
+        ? { ...entry, disposition: "terminal" as const } : entry);
+      const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
+        entries, failures: 0, recoveryDue: null };
+      await this.persistCanonicalPermit(next, await this.load(identity));
+      return canonicalPermitRuntimeSummary(next, await this.state.storage.getAlarm());
+    });
+    return finalized ? { summary: finalized, status: 200 } : { summary: await this.canonicalPermitSummary(identity), status: 409 };
+  }
+
+  private async coverAndAckCanonicalPermit(identity: BotRoomIdentity): Promise<{
+    summary: CanonicalPermitRuntimeSummary | null;
+    status: number;
+  }> {
+    const snapshotResult = await this.canonicalPermitSnapshot(identity);
+    if (snapshotResult.kind !== "snapshot" || snapshotResult.snapshot.protocol.kind !== "protected") {
+      return { summary: null, status: snapshotResult.kind === "missing" ? 404 : 503 };
+    }
+    const snapshot = snapshotResult.snapshot;
+    const control = snapshot.protocol.control;
+    const exactLobbyWait = snapshot.room.status === "lobby" && snapshot.room.pending_json === null
+      && snapshot.room.turn_seat === null && snapshot.work.length === 0 && snapshot.scheduler === null
+      && snapshot.scratchCount === 0;
+    const captured = await this.serialized(async () => {
+      const record = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      if (!record || record.blocked || record.initState !== "ready" || !exactLobbyWait
+        || control.lifecycle !== "active" || control.scheduler_initialized !== 1
+        || control.reserved_high > record.allocatedHigh || control.acked_through > record.coveredThrough
+        || record.entries.length !== record.allocatedHigh - record.confirmedAckThrough
+        || record.confirmedAckThrough > record.coveredThrough || snapshot.scratchCount !== 0) return null;
+      return { generation: record.generation, record };
+    });
+    if (!captured) return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    const store = new CanonicalPermitStore(this.env.DB as D1Database);
+
+    const currentGeneration = async (generation: number) => await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      return Boolean(current && !current.blocked && current.generation === generation);
+    });
+
+    // A lost D1 ACK response is resolved only from the durable ACK intent plus
+    // primary watermark readback; permit rows may already have been reclaimed.
+    if (captured.record.ackPending) {
+      const pending = captured.record.ackPending;
+      if (control.acked_through === pending.through) {
+        const last = await store.lookup(identity.roomId, pending.through);
+        if (!(await currentGeneration(captured.generation))) return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+        if (last.kind !== "missing_permit" || last.control.acked_through !== pending.through
+          || captured.record.coveredThrough < pending.through) {
+          return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+        }
+        const finalized = await this.serialized(async () => {
+          const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+          if (!current || current.generation !== captured.generation || current.ackPending?.through !== pending.through) return null;
+          const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
+            confirmedAckThrough: pending.through, entries: current.entries.filter((entry) => entry.permit.sequence > pending.through),
+            ackPending: null, recoveryDue: null, failures: 0 };
+          await this.persistCanonicalPermit(next, await this.load(identity));
+          return canonicalPermitRuntimeSummary(next, await this.state.storage.getAlarm());
+        });
+        return finalized ? { summary: finalized, status: 200 } : { summary: await this.canonicalPermitSummary(identity), status: 409 };
+      }
+      if (control.acked_through !== captured.record.confirmedAckThrough || pending.through > control.sealed_through
+        || pending.coveredS > control.scheduling_revision) {
+        return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+      }
+    } else if (control.acked_through !== captured.record.confirmedAckThrough) {
+      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    }
+
+    const coverThrough = control.sealed_through;
+    if (coverThrough < captured.record.coveredThrough || coverThrough > captured.record.allocatedHigh) {
+      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    }
+    const permits: CanonicalPermit[] = [];
+    for (let sequence = captured.record.confirmedAckThrough + 1; sequence <= coverThrough; sequence += 1) {
+      const entry = captured.record.entries.find((candidate) => candidate.permit.sequence === sequence);
+      if (!entry || entry.disposition !== "terminal") return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+      const observed = await store.lookup(identity.roomId, sequence);
+      if (!(await currentGeneration(captured.generation))) return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+      if (observed.kind !== "permit" || observed.permit.roomUuid !== entry.permit.roomUuid
+        || observed.permit.sequence !== entry.permit.sequence || observed.permit.mutationId !== entry.permit.mutationId
+        || observed.permit.intentDigest !== entry.permit.intentDigest || observed.permit.operationKind !== entry.permit.operationKind
+        || !canonicalPermitRowIsTerminal(observed.permit)
+        || observed.permit.committedS !== null && observed.permit.committedS > control.scheduling_revision) {
+        return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+      }
+      permits.push(entry.permit);
+    }
+
+    const needsCoverageWrite = captured.record.coveredThrough !== coverThrough
+      || captured.record.coveredS !== control.scheduling_revision
+      || captured.record.descriptor.schedulingRevision !== control.scheduling_revision
+      || captured.record.descriptor.projectionRevision !== control.projection_revision;
+    let coverageGeneration = captured.generation;
+    let coveredRecord = captured.record;
+    if (needsCoverageWrite || !captured.record.ackPending && coverThrough > captured.record.confirmedAckThrough) {
+      const covered = await this.serialized(async () => {
+        const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+        if (!current || current.generation !== captured.generation || current.blocked) return null;
+        const through = Math.max(current.coveredThrough, coverThrough);
+        const ackPending = through > current.confirmedAckThrough
+          ? { through, coveredS: control.scheduling_revision } : null;
+        const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
+          coveredThrough: through, coveredS: control.scheduling_revision,
+          descriptor: { kind: "no_obligation_lobby", schedulingRevision: control.scheduling_revision,
+            projectionRevision: control.projection_revision },
+          ackPending, recoveryDue: ackPending ? this.now() + CANONICAL_PERMIT_RECOVERY_MS[0] : null };
+        await this.persistCanonicalPermit(next, await this.load(identity));
+        return next;
+      });
+      if (!covered) return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+      coverageGeneration = covered.generation;
+      coveredRecord = covered;
+    }
+
+    if (coverThrough <= coveredRecord.confirmedAckThrough) {
+      const summary = await this.canonicalPermitSummary(identity);
+      return summary ? { summary, status: 200 } : { summary: null, status: 503 };
+    }
+    const ack = coveredRecord.ackPending;
+    if (!ack || ack.through !== coverThrough || ack.coveredS !== control.scheduling_revision
+      || !(await currentGeneration(coverageGeneration))) return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+
+    const witness: CanonicalAckWitness = { roomUuid: identity.roomId,
+      oldAck: coveredRecord.confirmedAckThrough, through: ack.through, coveredS: ack.coveredS, permits };
+    const acknowledged = await store.acknowledge(witness, control.reserved_high);
+    if (!(await currentGeneration(coverageGeneration))) return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+    if (acknowledged.kind !== "ok" || !acknowledged.control || acknowledged.control.acked_through !== ack.through) {
+      return { summary: await this.canonicalPermitSummary(identity), status: 503 };
+    }
+    const readback = await this.canonicalPermitSnapshot(identity);
+    if (!(await currentGeneration(coverageGeneration))) return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+    if (readback.kind !== "snapshot" || readback.snapshot.protocol.kind !== "protected"
+      || readback.snapshot.protocol.control.acked_through !== ack.through
+      || readback.snapshot.protocol.control.scheduling_revision < ack.coveredS) {
+      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    }
+    const receiptReadback = await store.lookup(identity.roomId, ack.through);
+    if (!(await currentGeneration(coverageGeneration))) return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+    if (receiptReadback.kind !== "missing_permit" || receiptReadback.control.acked_through !== ack.through) {
+      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    }
+
+    const finalized = await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      if (!current || current.generation !== coverageGeneration || current.ackPending?.through !== ack.through) return null;
+      const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
+        confirmedAckThrough: ack.through, entries: current.entries.filter((entry) => entry.permit.sequence > ack.through),
+        ackPending: null, recoveryDue: null, failures: 0 };
+      await this.persistCanonicalPermit(next, await this.load(identity));
+      return canonicalPermitRuntimeSummary(next, await this.state.storage.getAlarm());
+    });
+    return finalized ? { summary: finalized, status: 200 } : { summary: await this.canonicalPermitSummary(identity), status: 409 };
+  }
+
+  private async scheduleCanonicalPermitRecovery(identity: BotRoomIdentity, expectedGeneration: number) {
+    await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      // A stale Alarm callback may not consume a retry or replace the wake
+      // belonging to a newer operation.
+      if (!current || current.blocked || current.generation !== expectedGeneration) return;
+      const failures = Math.min(current.failures + 1, CANONICAL_PERMIT_RECOVERY_MS.length + 1);
+      const recoveryDue = failures <= CANONICAL_PERMIT_RECOVERY_MS.length
+        ? this.now() + CANONICAL_PERMIT_RECOVERY_MS[failures - 1] : null;
+      const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
+        failures, recoveryDue, blocked: recoveryDue === null,
+        initState: recoveryDue === null ? "blocked" : current.initState };
+      await this.persistCanonicalPermit(next, await this.load(identity));
+    });
+  }
+
+  private async beginCanonicalPermitAlarmAttempt(identity: BotRoomIdentity, expectedGeneration: number) {
+    return await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      if (!current || current.blocked || current.generation !== expectedGeneration) return null;
+      const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
+        recoveryDue: this.now() + MUTATION_EXECUTION_BOUND_MS };
+      await this.persistCanonicalPermit(next, await this.load(identity));
+      return next;
+    });
+  }
+
+  private async finishCanonicalPermitAlarmAttempt(identity: BotRoomIdentity, expectedGeneration: number) {
+    await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      if (!current || current.blocked || current.generation !== expectedGeneration) return;
+      const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
+        recoveryDue: null, failures: 0 };
+      await this.persistCanonicalPermit(next, await this.load(identity));
+    });
+  }
+
+  async alarm(): Promise<void> {
+    const raw = await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY);
+    if (raw === undefined) return this.runBotAlarm();
+    const identity = raw && typeof raw === "object" && !Array.isArray(raw)
+      && typeof (raw as Record<string, unknown>).roomUuid === "string"
+      && typeof (raw as Record<string, unknown>).roomCode === "string"
+      ? { roomId: (raw as Record<string, unknown>).roomUuid as string,
+        roomCode: (raw as Record<string, unknown>).roomCode as string } : null;
+    if (!identity) return;
+    const record = canonicalPermitRecord(raw, identity);
+    // A corrupt private owner is never normalized from v2 or inferred as idle.
+    if (!record || record.blocked || record.initState === "blocked") return;
+    const now = this.now();
+    const f1AlarmAt = canonicalPermitNextAlarmAt(record, now);
+    if (f1AlarmAt !== null && f1AlarmAt <= now) {
+      // Re-arm a durable watchdog before any D1 work. An exception, lost
+      // response or Worker shutdown after this point therefore remains
+      // recoverable without retaining the serializer over I/O.
+      const attempt = await this.beginCanonicalPermitAlarmAttempt(identity, record.generation);
+      if (!attempt) return;
+      const result = attempt.initState === "awaiting_latch"
+        ? await this.initializeCanonicalPermit(identity)
+        : attempt.ackPending ? await this.coverAndAckCanonicalPermit(identity)
+          : await this.reconcileCanonicalPermit(identity);
+      if (result.status >= 400) await this.scheduleCanonicalPermitRecovery(identity, attempt.generation);
+      else await this.finishCanonicalPermitAlarmAttempt(identity, attempt.generation);
+      const afterReconcile = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      if (result.status < 400 && afterReconcile && !afterReconcile.blocked && afterReconcile.initState === "ready"
+        && !afterReconcile.ackPending && afterReconcile.coveredThrough < afterReconcile.allocatedHigh) {
+        const coverageAttempt = await this.beginCanonicalPermitAlarmAttempt(identity, afterReconcile.generation);
+        if (!coverageAttempt) return;
+        const snapshot = await this.canonicalPermitSnapshot(identity);
+        if (snapshot.kind !== "snapshot" || snapshot.snapshot.protocol.kind !== "protected") {
+          await this.scheduleCanonicalPermitRecovery(identity, coverageAttempt.generation);
+        } else if (snapshot.snapshot.protocol.control.sealed_through > coverageAttempt.confirmedAckThrough) {
+          const covered = await this.coverAndAckCanonicalPermit(identity);
+          if (covered.status >= 400) await this.scheduleCanonicalPermitRecovery(identity, coverageAttempt.generation);
+          else await this.finishCanonicalPermitAlarmAttempt(identity, coverageAttempt.generation);
+        } else {
+          await this.finishCanonicalPermitAlarmAttempt(identity, coverageAttempt.generation);
+        }
+      }
+    }
+
+    const v2 = await this.load(identity);
+    const v2AlarmAt = nextAlarmAt(v2);
+    if (v2AlarmAt !== null && v2AlarmAt <= this.now()) await this.runBotAlarm();
+    const latest = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+    if (!latest || latest.blocked) return;
+    const currentV2 = await this.load(identity);
+    const candidates = [canonicalPermitNextAlarmAt(latest, this.now()), nextAlarmAt(currentV2)]
+      .filter((value): value is number => value !== null);
+    const alarmAt = candidates.length ? Math.min(...candidates) : null;
+    if (alarmAt === null) await this.state.storage.deleteAlarm();
+    else await this.state.storage.setAlarm(Math.max(this.now(), alarmAt));
   }
 
   private async responseState(identity: BotRoomIdentity) {
@@ -1179,6 +1884,92 @@ export class BotProgressAlarm {
     const body = parsed as Record<string, unknown>;
     if (!validIdentity(body)) return Response.json({ error: "Invalid room identity." }, { status: 400 });
     const identity = { roomId: body.roomId, roomCode: body.roomCode };
+
+    if (path === "/canonical/init" && request.method === "POST") {
+      try {
+        const result = await this.initializeCanonicalPermit(identity);
+        return Response.json(result.summary ?? { error: "Canonical permit initialization is unavailable." },
+          { status: result.status });
+      } catch {
+        return Response.json({ error: "Canonical permit initialization is unavailable." }, { status: 503 });
+      }
+    }
+    if (path === "/canonical/allocate" && request.method === "POST") {
+      const operation = parseCanonicalOperationInput(body.operation);
+      if (!operation) return Response.json({ error: "Invalid canonical operation." }, { status: 400 });
+      try {
+        const result = await this.allocateCanonicalPermit(identity, operation);
+        return Response.json(result.result ?? { error: "Canonical permit allocation is unavailable." },
+          { status: result.status });
+      } catch {
+        return Response.json({ error: "Canonical permit allocation is unavailable." }, { status: 503 });
+      }
+    }
+    if (path === "/canonical/reconcile" && request.method === "POST") {
+      try {
+        const result = await this.reconcileCanonicalPermit(identity);
+        return Response.json(result.summary ?? { error: "Canonical permit reconciliation is unavailable." },
+          { status: result.status });
+      } catch {
+        return Response.json({ error: "Canonical permit reconciliation is unavailable." }, { status: 503 });
+      }
+    }
+    if (path === "/canonical/cover-and-ack" && request.method === "POST") {
+      try {
+        const result = await this.coverAndAckCanonicalPermit(identity);
+        return Response.json(result.summary ?? { error: "Canonical coverage confirmation is unavailable." },
+          { status: result.status });
+      } catch {
+        return Response.json({ error: "Canonical coverage confirmation is unavailable." }, { status: 503 });
+      }
+    }
+    if (this.env.WTK_TEST_CAPABILITIES === "1" && path === "/__test/canonical-permit-state" && request.method === "POST") {
+      if (body.operation !== "drop" && body.operation !== "corrupt") {
+        return Response.json({ error: "Unsupported local permit-state operation." }, { status: 400 });
+      }
+      const changed = await this.serialized(async () => {
+        const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+        if (!current || current.initState !== "ready" || current.blocked) return false;
+        if (body.operation === "drop") {
+          await this.state.storage.delete(CANONICAL_PERMIT_STORAGE_KEY);
+        } else {
+          await this.state.storage.put(CANONICAL_PERMIT_STORAGE_KEY, {
+            version: 999, roomUuid: identity.roomId, roomCode: identity.roomCode,
+          });
+        }
+        return true;
+      });
+      return changed
+        ? Response.json({ kind: "changed" })
+        : Response.json({ error: "A ready local permit owner is required." }, { status: 409 });
+    }
+    if (this.env.WTK_TEST_CAPABILITIES === "1" && path === "/__test/canonical-permit-alarm" && request.method === "POST") {
+      if (body.operation !== "deliver" && body.operation !== "expire-and-deliver") {
+        return Response.json({ error: "Unsupported local permit alarm operation." }, { status: 400 });
+      }
+      if (body.operation === "expire-and-deliver") {
+        const changed = await this.serialized(async () => {
+          const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+          if (!current || current.blocked) return false;
+          const index = current.entries.findIndex((entry) => entry.disposition === "allocated" || entry.disposition === "registered");
+          if (index < 0) return false;
+          const entries = [...current.entries];
+          entries[index] = { ...entries[index]!, expiresAt: this.now() - 1 };
+          const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
+            entries, recoveryDue: null };
+          await this.persistCanonicalPermit(next, await this.load(identity));
+          return true;
+        });
+        if (!changed) return Response.json({ error: "No unresolved local permit can be expired." }, { status: 409 });
+      }
+      try {
+        await this.alarm();
+        const summary = await this.canonicalPermitSummary(identity);
+        return summary ? Response.json(summary) : Response.json({ error: "Local permit state is unavailable." }, { status: 503 });
+      } catch {
+        return Response.json({ error: "Local permit Alarm delivery failed." }, { status: 503 });
+      }
+    }
 
     // Local-only deterministic boundary injection. These operations are
     // unreachable unless the Worker test capability is explicitly enabled.
@@ -2155,7 +2946,7 @@ export class BotProgressAlarm {
     return null;
   }
 
-  async alarm(): Promise<void> {
+  private async runBotAlarm(): Promise<void> {
     const diagnostics = this.timingContext();
     const lifecycleAction = await this.serialized(async () => {
       const stored = await this.state.storage.get<StoredBotProgress>(STORAGE_KEY);
