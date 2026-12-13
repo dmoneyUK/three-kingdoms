@@ -124,6 +124,7 @@ export type CanonicalSnapshot = {
 };
 
 export type CanonicalOperationKind =
+  | "f1.w01.join"
   | "f1.test.w19.ready"
   | "f1.test.w02.enable_all_bot"
   | "f1.test.w07.shared_submission"
@@ -134,6 +135,7 @@ export type CanonicalPrivateSubmission =
   | { kind: "intent"; providerId: string; cardIds: string[] };
 
 export type CanonicalOperationInput =
+  | { kind: "w01_join"; playerId: string; playerName: string; tokenHash: string; seat: number; connectedAt: number }
   | { kind: "w19_ready"; actorId: string; tokenHash: string; ready: boolean }
   | { kind: "w02_enable_all_bot"; actorId: string; tokenHash: string }
   | { kind: "w07_shared_submission"; actorId: string; tokenHash: string; windowId: string; choice: CanonicalPrivateSubmission; authorizedAt: number; now: number }

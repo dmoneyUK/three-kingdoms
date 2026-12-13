@@ -23,6 +23,17 @@ const testEnv = {
   WRANGLER_LOG_PATH: process.env.WRANGLER_LOG_PATH ?? ".wrangler/bot-runtime-build.log",
   GAME_TEST_PROFILE: "bot-runtime",
 };
+const requestedNamePattern = process.env.GAME_TEST_NAME_PATTERN;
+const protectedPortNamePattern = requestedNamePattern
+  ? `^(?=[\\s\\S]*(?:${requestedNamePattern}))FND-PORT-01A PROTECTED:`
+  : "^FND-PORT-01A PROTECTED:";
+const runGroups = mode === "all"
+  ? [
+    { label: "runtime-and-cards", files, namePattern: requestedNamePattern },
+    { label: "port-01a-protected", files: ["tests/api/lobby-heroes-wei.test.mjs", "tests/api/concurrency.test.mjs"],
+      namePattern: protectedPortNamePattern },
+  ]
+  : [{ label: mode, files, namePattern: requestedNamePattern }];
 
 let buildStatus = inspectProductionBuild();
 if (!buildStatus.valid) {
@@ -49,12 +60,7 @@ if (!buildStatus.valid) {
 
 const port = Number(testEnv.GAME_TEST_PORT ?? 3157);
 const inspectorPort = Number(testEnv.GAME_TEST_INSPECTOR_PORT ?? 9257);
-Object.assign(testEnv, {
-  GAME_TEST_FILES: files.join(","),
-  GAME_TEST_PORT: String(port),
-  GAME_TEST_URL: `http://127.0.0.1:${port}`,
-  GAME_TEST_INSPECTOR_PORT: String(inspectorPort),
-});
+
 if (mode !== "d83-normal-paced" && mode !== "hero-normal-paced") testEnv.GAME_TEST_BOT_FAST_PACING = "true";
 else delete testEnv.GAME_TEST_BOT_FAST_PACING;
 // Keep the seeded local runtime scenarios deterministic while exercising the
@@ -74,10 +80,25 @@ if (mode === "hero-normal-paced" && process.env.GAME_TEST_NAME_PATTERN ===
 }
 
 console.log(`[bot-runtime-tests] profile=bot-runtime migration=drizzle/production files=${files.length}`);
-for (const path of files) console.log(`[bot-runtime-test-file] ${path}`);
-const runner = spawn(process.execPath, ["tests/run-tests.mjs"], { cwd: root, env: testEnv, stdio: "inherit" });
-const code = await new Promise((resolve, reject) => {
-  runner.once("error", reject);
-  runner.once("exit", (status, signal) => resolve(status ?? (signal ? 1 : 0)));
-});
-process.exit(Number(code));
+let resultCode = 0;
+for (const [index, group] of runGroups.entries()) {
+  const groupPort = port + index;
+  const groupEnv = {
+    ...testEnv,
+    GAME_TEST_FILES: group.files.join(","),
+    GAME_TEST_PORT: String(groupPort),
+    GAME_TEST_URL: `http://127.0.0.1:${groupPort}`,
+    GAME_TEST_INSPECTOR_PORT: String(inspectorPort + index),
+  };
+  if (group.namePattern) groupEnv.GAME_TEST_NAME_PATTERN = group.namePattern;
+  else delete groupEnv.GAME_TEST_NAME_PATTERN;
+  console.log(`[bot-runtime-tests] profile=bot-runtime group=${group.label} files=${group.files.length}`);
+  for (const path of group.files) console.log(`[bot-runtime-test-file] ${path}`);
+  const runner = spawn(process.execPath, ["tests/run-tests.mjs"], { cwd: root, env: groupEnv, stdio: "inherit" });
+  const code = await new Promise((resolve, reject) => {
+    runner.once("error", reject);
+    runner.once("exit", (status, signal) => resolve(status ?? (signal ? 1 : 0)));
+  });
+  if (Number(code) !== 0) resultCode = Number(code);
+}
+process.exit(resultCode);

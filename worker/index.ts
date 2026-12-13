@@ -19,7 +19,8 @@ import {
   type BotQueueBinding,
 } from "./bot-progress";
 import { BotProgressAlarm } from "./bot-progress-do";
-import { CanonicalPermitStore } from "../app/api/rooms/canonical/permit-store";
+import { CanonicalPermitStore, armLocalCanonicalJoinCommitResponseLoss,
+  clearLocalCanonicalJoinCommitResponseLoss } from "../app/api/rooms/canonical/permit-store";
 import { readCanonicalSnapshot } from "../app/api/rooms/canonical/room-snapshot";
 import { canonicalPermitOperationKind, createCanonicalPermitTransport } from "./canonical-permits";
 import {
@@ -115,6 +116,7 @@ const localHarvestChoiceDispatchFailureSeats = new Map<string, number>();
 const localHarvestCommittedAckDropSeats = new Map<string, number>();
 const localSuccessorReadFailures = new Set<string>();
 const localProtectedInsertFailures = new Map<string, number>();
+const localJoinCommitResponseLosses = new Map<string, { roomId: string; state: "armed" | "response_lost_after_commit" }>();
 type LocalCompletionSummary = {
   resultKind: string;
   nextKind: string;
@@ -408,6 +410,45 @@ const worker = {
     if (url.pathname === "/__test/canonical" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "POST") {
       const body = await request.json<LocalCanonicalRequest>().catch(() => ({} as LocalCanonicalRequest));
       const action = body.action;
+      if (action === "arm-join-commit-response-loss" || action === "join-commit-response-loss-status") {
+        if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname)
+          || typeof body.roomUuid !== "string" || typeof body.code !== "string") {
+          return Response.json({ armed: false, state: "invalid_test_request" }, { status: 400 });
+        }
+        const code = body.code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5);
+        const room = await env.DB.prepare("SELECT id FROM rooms WHERE id = ? AND code = ? AND write_protocol = 1 AND status = 'lobby' AND test_room = 0")
+          .bind(body.roomUuid, code).first<{ id: string }>();
+        if (!room) return Response.json({ armed: false, state: "room_not_eligible" }, { status: 409 });
+        if (action === "arm-join-commit-response-loss") {
+          const existing = localJoinCommitResponseLosses.get(code);
+          if (existing && existing.state !== "response_lost_after_commit") {
+            return Response.json({ armed: false, state: "already_armed" }, { status: 409 });
+          }
+          const injection: { roomId: string; state: "armed" | "response_lost_after_commit" } = {
+            roomId: room.id, state: "armed",
+          };
+          if (!armLocalCanonicalJoinCommitResponseLoss(room.id, () => {
+            injection.state = "response_lost_after_commit";
+          })) return Response.json({ armed: false, state: "already_armed" }, { status: 409 });
+          localJoinCommitResponseLosses.set(code, injection);
+          return Response.json({ armed: true });
+        }
+        const injection = localJoinCommitResponseLosses.get(code);
+        if (!injection || injection.roomId !== room.id) {
+          return Response.json({ state: "missing" }, { status: 404 });
+        }
+        localJoinCommitResponseLosses.delete(code);
+        clearLocalCanonicalJoinCommitResponseLoss(room.id);
+        return Response.json({ state: injection.state });
+      }
+      if (action === "create-protected-lobby") {
+        if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname)
+          || typeof body.hostName !== "string" || body.hostName.length < 2 || body.hostName.length > 64) {
+          return Response.json({ error: "A local canonical lobby test request is required." }, { status: 400 });
+        }
+        const { runLocalCanonicalCreateRouteTest } = await import("../app/api/rooms/route");
+        return await runLocalCanonicalCreateRouteTest(body.hostName);
+      }
       if (action === "schema") {
         return Response.json({ kind: await new CanonicalPermitStore(env.DB).checkSchema() ? "valid" : "blocked" });
       }
@@ -561,6 +602,8 @@ const worker = {
       localHarvestCommittedAckDropSeats.clear();
       localSuccessorReadFailures.clear();
       localProtectedInsertFailures.clear();
+      localJoinCommitResponseLosses.clear();
+      clearLocalCanonicalJoinCommitResponseLoss();
       clearCanonicalLocalTestCapabilities(env.DB);
       for (const roomId of localCompletionPauses.keys()) clearLocalCompletionPause(roomId);
       clearLocalTurnBoundaryMutationPauses();
