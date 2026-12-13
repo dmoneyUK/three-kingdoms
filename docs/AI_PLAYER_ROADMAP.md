@@ -4,7 +4,7 @@ Revision R36 · 2026-12-13 · Manager-owned
 
 **Authority:** This file is the concise phase and progress index; it does not release work. `docs/AI_PLAYER_DESIGN.md` owns task contracts, dependencies and execution authority. `AI_PLAYER_HANDOVER.md` is Coding Agent-owned evidence. The Manager and Agent follow their respective workflow guides and current `AGENTS.md`.
 
-**Current refs:** Main `adf204239ecdf66da4fb1396083f61c8980d039b`; AI `c0f4318c4542db84728e17854cb907f34508c5c9`; UX3 `c67f3dcb36fce6dfde4242958b2d9428fed1d346`.
+**State checked before this cleanup:** Main `adf204239ecdf66da4fb1396083f61c8980d039b`; AI `c0f4318c4542db84728e17854cb907f34508c5c9`; UX3 `c67f3dcb36fce6dfde4242958b2d9428fed1d346`.
 
 ## Current phase
 
