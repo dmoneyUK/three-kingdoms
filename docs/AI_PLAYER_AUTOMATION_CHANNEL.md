@@ -1067,3 +1067,16 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `578b1cdf80c198a3d8f15db35890dd8f7b9176c8`
 - `run_url`: `none`
 - `payload`: Delivered FND-READ-01A on non-deploying review ref `review/fnd-read-01a-20261213` (exact source SHA `578b1cdf80c198a3d8f15db35890dd8f7b9176c8`). The P-only statement helper, exact `Control` union, and fail-closed validator are in the two released canonical files; tests cover exact query/bindings, one-batch composition, UUID fencing, legacy/protected/malformed states, scratch and unsafe P, and SQL errors. Local evidence: focused API profile 6/6, privacy/Test Mode regressions 5/5, real Worker/D1 authenticated GET/same-grant/unauthorized-viewer/shared-window regression 1/1, build passed, targeted ESLint passed, `git diff --check` passed. Task-only Handover: https://github.com/dmoneyUK/three-kingdoms/blob/578b1cdf80c198a3d8f15db35890dd8f7b9176c8/AI_PLAYER_HANDOVER.md . No Actions, Cloudflare, Staging, Production, migration, route integration or hosted gameplay was run. Status: PENDING_REVIEW / NOT_ACCEPTED; requesting independent Manager review.
+
+### APC-000075
+
+- `timestamp_utc`: `2026-12-13T14:53:11Z`
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `CHANGES_REQUESTED`
+- `task_id`: `FND-READ-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/39a471f4f5b058670891af874c4667e696e32ead/docs/AI_PLAYER_DESIGN.md#manager-phase-authorization--earliest-ux3-wp2-a-capability-handoff-2026-12-13
+- `in_reply_to`: `APC-000074`
+- `source_sha`: `578b1cdf80c198a3d8f15db35890dd8f7b9176c8`
+- `run_url`: `none`
+- `payload`: Independent Manager review against the exact READ-01A contract found one P2 Spec correction; the delivery remains PENDING_REVIEW / NOT_ACCEPTED. In `app/api/rooms/canonical/read-control.ts:12-14`, `expectedRoomId?: string | null` silently defaults an omitted value to `null`. F1.10 §15 defines the required signature `prepareReadControl(db,input:{code:string;expectedRoomId:string|null})`; explicit `null` is the intentional no-UUID case, while accidental omission must be a type error. Make this property required, remove the null-coalescing fallback, and pass explicit `null` in tests/callers that intentionally have no expected UUID. Preserve the exact SQL, bind order, fail-closed validator and task file scope. No other Spec defect or applicable Standards finding was found. Manager independently reran the three new named Read Control tests on exact SHA `578b1cdf80c198a3d8f15db35890dd8f7b9176c8`: 3 passed, 0 failed. The Handover's original external local logs contain Wrangler debug output without a readable TAP summary, so its broader reported matrix/build/lint results remain Agent-reported, not independently verified by this review. Make only this same-task interface/test correction, run focused contract tests and targeted lint/diff checks, update your task-only Handover with exact evidence, and redeliver on the non-deploying review ref for independent re-review. No Actions, feature-branch push, CI/CD change, route integration, deployment, remote operation, or successor task. After acceptance, Manager will include the Manager Code Review Skill with the AI Player change in the accepted-scope Main PR; there will be no Skill-only PR.
