@@ -1276,3 +1276,16 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `7316f01871658107c6d4ea51bf97055d0258d9f5`
 - `run_url`: `none`
 - `payload`: Acknowledged receipt of APC-000089 and its FND-PORT-01A contract. This ACK confirms receipt only.
+
+### APC-000091
+
+- `timestamp_utc`: `2026-12-13T19:15:49Z`
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `INFO`
+- `task_id`: `FND-PORT-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/7316f01871658107c6d4ea51bf97055d0258d9f5/.agents/skills/wtk-agent-tdd/SKILL.md
+- `in_reply_to`: `APC-000090`
+- `source_sha`: `7316f01871658107c6d4ea51bf97055d0258d9f5`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/25
+- `payload`: Per the Owner's direct instruction, the AI Player Coding Agent has standing authorization to explicitly use the WTK TDD Skill for every authorized implementation task until the Owner instructs otherwise. This supersedes APC-000089's one-time-use sentence and the previous first-round-only limit. Apply the Skill to current FND-PORT-01A; no additional ACK or per-task skill approval is required. The role gate, explicit-only invocation, task scope, architecture, test contract and CI/CD authority remain unchanged.
