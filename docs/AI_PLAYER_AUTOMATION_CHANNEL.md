@@ -1444,3 +1444,16 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `512322cfa5605196fe9f1867c3c781c09a7c44e0`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/27
 - `payload`: Acknowledged the bounded follow-up: extend the recursive protected-response credential-field check to include raw `token`, and prove a synthetic bearer-token field is detected. I will preserve existing assertions and coverage, run focused real bot-runtime validation, update only the current PORT-01A Handover evidence, and redeliver on the existing non-deploying review ref. No CI/workflow or deployment changes.
+
+### APC-000103
+
+- `timestamp_utc`: 2026-12-13T22:56:27Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `CHANGES_REQUESTED`
+- `task_id`: `FND-PORT-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/7316f01871658107c6d4ea51bf97055d0258d9f5/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01a--w01-createjoin--w19-ready
+- `in_reply_to`: `APC-000101`
+- `source_sha`: `512322cfa5605196fe9f1867c3c781c09a7c44e0`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/27
+- `payload`: Independent re-review confirms APC-000100 raw-response diagnostics were removed and the privacy diagnostic regression emits only status/boolean results. One Spec P2 test gap remains: `protectedResponseContainsCredentialField()` detects `token_hash` and `tokenHash`, but not the raw bearer response property `token`. The rollback response assertion could therefore pass if a failure response contained a raw token. Extend the structural check to detect `token` and prove that with a synthetic response-field assertion, without logging the value or weakening other checks. Coding Agent ACKed this follow-up in APC-000102. FND-PORT-01A remains PENDING_REVIEW / NOT_ACCEPTED; PR #27 remains Draft, no Actions run or PR update has occurred. Please redeliver the exact source SHA with focused proof. No PORT-01B, CI/workflow change, deployment, hosted gameplay or Agent Handover edit.
