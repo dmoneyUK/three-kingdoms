@@ -20,6 +20,20 @@ import {
 import { isCompiledCanonicalPlan, type CanonicalCompiledPlan } from "./registry";
 import { validateCanonicalSchema } from "./protocol";
 
+const localJoinCommitResponseLosses = new Map<string, () => void>();
+
+/** Arms only the trusted local Worker test seam to lose one committed W01 D1 response. */
+export function armLocalCanonicalJoinCommitResponseLoss(roomUuid: string, onResponseLost: () => void): boolean {
+  if (!roomUuid || localJoinCommitResponseLosses.has(roomUuid)) return false;
+  localJoinCommitResponseLosses.set(roomUuid, onResponseLost);
+  return true;
+}
+
+export function clearLocalCanonicalJoinCommitResponseLoss(roomUuid?: string): void {
+  if (roomUuid) localJoinCommitResponseLosses.delete(roomUuid);
+  else localJoinCommitResponseLosses.clear();
+}
+
 type PermitDbRow = {
   room_uuid: string;
   sequence: number;
@@ -54,7 +68,7 @@ function permitRow(value: PermitDbRow | undefined): CanonicalPermitRow | null {
     || !["registered", "committed", "no_effect", "sealed_uncommitted"].includes(value.state)
     || !new RegExp(`^${value.sequence}:[0-9a-f]{32}$`).test(value.mutation_id)
     || !/^[0-9a-f]{64}$/.test(value.intent_digest)
-    || !["f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission"]
+    || !["f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission"]
       .includes(value.operation_kind)) return null;
   const row: CanonicalPermitRow = {
     roomUuid: value.room_uuid,
@@ -127,7 +141,9 @@ export class CanonicalPermitStore {
       const results = await this.database.batch(bootstrapCanonicalStatements(input)
         .map(({ sql, values }) => this.database.prepare(sql).bind(...values)));
       const receipt = resultRows(results.at(-1) as D1Result<{
-        id: string; code: string; write_protocol: number; status: string; pending_json: string | null;
+        id: string; code: string; host_player_id: string; write_protocol: number; status: string; pending_json: string | null;
+        host_id: string; host_name: string; host_token_hash: string; host_seat: number; host_ready: number;
+        host_alive: number; host_is_test_player: number; host_controller_type: string;
         turn_seat: number | null; protocol: number; lifecycle: string; scheduler_initialized: number;
         scheduling_revision: number; projection_revision: number; reserved_high: number; sealed_through: number;
         acked_through: number; player_count: number; scratch_count: number;
@@ -136,6 +152,7 @@ export class CanonicalPermitStore {
         !receipt && "receipt_missing",
         receipt && receipt.id !== input.roomUuid && "room_id",
         receipt && receipt.code !== input.roomCode && "room_code",
+        receipt && receipt.host_player_id !== input.hostId && "host_id",
         receipt && receipt.write_protocol !== 1 && "write_protocol",
         receipt && receipt.status !== "lobby" && "status",
         receipt && receipt.pending_json !== null && "pending",
@@ -150,6 +167,14 @@ export class CanonicalPermitStore {
         receipt && receipt.acked_through !== 0 && "acked_through",
         receipt && receipt.player_count !== 1 && "player_count",
         receipt && receipt.scratch_count !== 0 && "scratch_count",
+        receipt && receipt.host_id !== input.hostId && "host_row_id",
+        receipt && receipt.host_name !== input.hostName && "host_name",
+        receipt && receipt.host_token_hash !== input.tokenHash && "host_token_hash",
+        receipt && receipt.host_seat !== 0 && "host_seat",
+        receipt && receipt.host_ready !== 0 && "host_ready",
+        receipt && receipt.host_alive !== 1 && "host_alive",
+        receipt && receipt.host_is_test_player !== 0 && "host_test_player",
+        receipt && receipt.host_controller_type !== "human" && "host_controller_type",
       ].filter((value): value is string => typeof value === "string");
       if (failures.length) return { kind: "blocked", code: "receipt_mismatch", detail: failures.join(",") };
       return { kind: "ok", control: {
@@ -244,6 +269,13 @@ export class CanonicalPermitStore {
     try {
       const statements = canonicalOperationStatements(plan.snapshot, plan.permit, plan.input, plan.presetJson, plan.noEffectReason);
       const results = await this.database.batch(statements.map(({ sql, values }) => this.database.prepare(sql).bind(...values)));
+      const onResponseLost = plan.permit.operationKind === "f1.w01.join"
+        ? localJoinCommitResponseLosses.get(plan.permit.roomUuid) : undefined;
+      if (onResponseLost) {
+        localJoinCommitResponseLosses.delete(plan.permit.roomUuid);
+        onResponseLost();
+        throw new Error("local_test_d1_batch_response_lost_after_commit");
+      }
       const row = permitRow(resultRows(results.at(-1) as D1Result<PermitDbRow> | undefined)[0]);
       return resultForPermit(plan.permit, row);
     } catch {

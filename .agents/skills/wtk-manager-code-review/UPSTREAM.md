@@ -18,3 +18,7 @@ The WTK adaptation keeps the upstream fixed-point comparison, task/spec discover
 - WTK exact-SHA evidence, task scope, CI/CD, safety, and promotion rules override the generic upstream procedure.
 
 No game implementation, tests, dependencies, CI/CD, hooks, or shared configuration are part of this skill.
+
+## WTK role extension — v1.0.0 (Owner approval 2026-12-13)
+
+Supersedes the earlier AI-only gate above: the same independent two-axis method is available to the two named Managers, only within their own role authority and explicitly authorized use. UX3 ROLE-REVEAL-01 is the bounded first UX3 pilot; preserve Owner device and direct allowance rules. No new upstream dependency, no change to pinned source or MIT notice.

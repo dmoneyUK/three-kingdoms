@@ -5,6 +5,7 @@ import type { NegationContinuation, Pending, ResponsePending, SharedResponseWind
 import { playersInTurnOrder } from "../../../../game/rules";
 import type { ResponseContext } from "../../../../game/responses";
 import { sharedResponseForPlayer } from "../../../../game/shared-response-strategies";
+import { MAX_AVAILABLE_CLASSIC_PLAYERS } from "../../../../game/room-availability";
 import { testHandPresetFor } from "../../../../game/test-hand-presets";
 import {
   CANONICAL_MAX_COUNTER,
@@ -18,6 +19,7 @@ import {
 } from "./contracts";
 
 const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperationKind> = {
+  w01_join: "f1.w01.join",
   w19_ready: "f1.test.w19.ready",
   w02_enable_all_bot: "f1.test.w02.enable_all_bot",
   w07_shared_submission: "f1.test.w07.shared_submission",
@@ -188,6 +190,19 @@ function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPermit, 
     || control.scheduling_revision > CANONICAL_MAX_COUNTER || control.projection_revision > CANONICAL_MAX_COUNTER) {
     return { ok: false, reason: "stale_snapshot" };
   }
+  if (input.kind === "w01_join") {
+    const limit = Math.min(room.max_players, MAX_AVAILABLE_CLASSIC_PLAYERS);
+    const occupied = new Set(players.filter((player) => player.seat >= 0).map((player) => player.seat));
+    let firstAvailable = 0;
+    while (firstAvailable < limit && occupied.has(firstAvailable)) firstAvailable += 1;
+    if (room.status !== "lobby" || room.pending_json !== null || room.turn_seat !== null || room.test_room !== 0
+      || players.length >= limit || input.seat !== firstAvailable || input.seat < 0 || input.seat >= limit
+      || !/^[0-9a-f-]{36}$/i.test(input.playerId) || !input.playerName || input.playerName.length > 24
+      || !/^[0-9a-f]{64}$/.test(input.tokenHash) || !Number.isSafeInteger(input.connectedAt) || input.connectedAt < 0
+      || players.some((player) => player.id === input.playerId || player.token_hash === input.tokenHash
+        || player.seat === input.seat)) return { ok: false, reason: "stale_snapshot" };
+    return { ok: true };
+  }
   if (input.kind === "w19_ready") {
     const actor = players.find((row) => row.id === input.actorId);
     const firstControlled = players.filter((row) => row.token_hash === input.tokenHash && row.seat >= 0)
@@ -286,6 +301,9 @@ function digestSnapshot(snapshot: CanonicalSnapshot, permit: CanonicalPermit): u
 }
 
 function normalizedInput(input: CanonicalOperationInput): unknown {
+  if (input.kind === "w01_join") return {
+    playerId: input.playerId, playerName: input.playerName, tokenHash: input.tokenHash, seat: input.seat, connectedAt: input.connectedAt,
+  };
   if (input.kind === "w19_ready") return { ready: input.ready };
   if (input.kind === "w02_enable_all_bot") return { testHandPreset: "random" };
   return {
@@ -327,7 +345,9 @@ export async function canonicalIntentDigest(snapshot: CanonicalSnapshot, permit:
     String(permit.sequence),
     permit.mutationId,
     canonicalJson(normalizedInput(input)),
-    canonicalJson({ kind: "member", playerId: input.actorId }),
+    canonicalJson(input.kind === "w01_join"
+      ? { kind: "join", playerId: input.playerId }
+      : { kind: "member", playerId: input.actorId }),
     canonicalJson(digestSnapshot(snapshot, permit)),
   ];
   const bytes = lengthPrefixed(fields);

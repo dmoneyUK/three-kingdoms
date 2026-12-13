@@ -54,6 +54,9 @@ import { getBotExecutionContext, isBotActionPrincipal, isTrustedNestedBotCanonic
 import type { BotPacingKind } from "../../../worker/bot-continuation-transport";
 import { incrementBotRuntimeCounter } from "../../../worker/bot-runtime-counters";
 import { canonicalPendingTimerDescriptor } from "../../../worker/bot-obligation";
+import { bootstrapCanonicalLocalLobby, executeCanonicalLobbyOperation } from "./canonical/lobby";
+import { readCanonicalSnapshot } from "./canonical/room-snapshot";
+import { allowsLocalProtectedLobbyTest } from "./canonical/protocol";
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
 import { emitBotDiagnostic, emitBotDecisionDiagnostic, emitTargetCardIssueDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext,
   type TargetCardIssueFacts,
@@ -82,7 +85,19 @@ type AttackDodgeProofDiagnostic = {
   checks: Record<string, string | number | boolean | null>;
 };
 type AttackDodgeProofEvaluation = { proof: PresentationAttackDodgeResponseProof | null; diagnostic: AttackDodgeProofDiagnostic };
-type RoomRow = { id: string; code: string; host_player_id: string; status: string; max_players: number; created_at: number; last_activity_at: number | null; turn_seat: number | null; turn_epoch: number; turn_start_public_sequence: number | null; phase: string | null; deck_json: string | null; discard_json: string | null; log_json: string | null; pending_json: string | null; skill_state_json: string | null; causal_envelope_json: string | null; test_room: number; test_hand_preset_json: string | null; test_hand_config_revision: number };
+type RoomRow = { id: string; code: string; host_player_id: string; status: string; max_players: number; created_at: number; last_activity_at: number | null; turn_seat: number | null; turn_epoch: number; turn_start_public_sequence: number | null; phase: string | null; deck_json: string | null; discard_json: string | null; log_json: string | null; pending_json: string | null; skill_state_json: string | null; causal_envelope_json: string | null; test_room: number; test_hand_preset_json: string | null; test_hand_config_revision: number; write_protocol: number };
+
+async function isExplicitLegacyRoom(database: D1Database, room: Pick<RoomRow, "id" | "code" | "write_protocol">): Promise<boolean> {
+  if (room.write_protocol !== 0) return false;
+  try {
+    const current = await database.prepare(`SELECT r.write_protocol, c.room_uuid AS control_room_uuid
+      FROM rooms r LEFT JOIN canonical_room_control c ON c.room_uuid = r.id WHERE r.id = ? AND r.code = ?`)
+      .bind(room.id, room.code).first<{ write_protocol: number; control_room_uuid: string | null }>();
+    return current?.write_protocol === 0 && current.control_room_uuid === null;
+  } catch {
+    return false;
+  }
+}
 type DiscardTurnHandoffPending = { kind: "discard_turn_handoff"; version: 1; state: "waiting" | "advancing"; eventId: string; actorId: string; cardCount: number; nextTurnSeat: number; deadline: number };
 type TurnEndCheckpoint = {
   kind: "turn_end_checkpoint";
@@ -11373,7 +11388,13 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     ...(rolePolicyContext ? { rolePolicyContext } : {}) };
 }
 
+const LOCAL_CANONICAL_CREATE_ROUTE_CONTEXT = Object.freeze({ kind: "local-canonical-create" });
+
 async function postRoomCore(request: Request, routeContext?: unknown) {
+  const localProtectedCreate = allowsLocalProtectedLobbyTest(
+    (env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES,
+    routeContext === LOCAL_CANONICAL_CREATE_ROUTE_CONTEXT,
+  );
   const internalBot = isBotActionPrincipal(routeContext) ? routeContext : null;
   const botContext = getBotExecutionContext(internalBot);
   const compactBot = botContext !== null;
@@ -11416,8 +11437,25 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
   if (action === "create") {
     if (name.length < 2) return json({ error: "Enter a name with at least 2 characters." }, 400);
     const roomId = crypto.randomUUID(); const playerId = crypto.randomUUID(); const token = newToken(); const tokenHash = await hash(token); let code = randomCode();
-    for (let attempt = 0; attempt < 4; attempt++) { const exists = await db.prepare("SELECT 1 FROM rooms WHERE code = ?").bind(code).first(); if (!exists) break; code = randomCode(); }
+    let codeAvailable = false;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const exists = await db.prepare("SELECT 1 FROM rooms WHERE code = ?").bind(code).first();
+      if (!exists) { codeAvailable = true; break; }
+      code = randomCode();
+    }
+    if (localProtectedCreate && !codeAvailable) return json({ error: "A new room code could not be reserved." }, 409);
     const createdAt = Date.now();
+    if (localProtectedCreate) {
+      const created = await bootstrapCanonicalLocalLobby(env.DB, {
+        roomUuid: roomId, roomCode: code, hostId: playerId, hostName: name,
+        tokenHash, maxPlayers: MAX_AVAILABLE_CLASSIC_PLAYERS, now: createdAt,
+      });
+      if (created.kind !== "created") {
+        const status = created.reason === "schema_unavailable" || created.reason === "transaction_ambiguous" ? 503 : 409;
+        return json({ error: "The protected room creation could not be confirmed." }, status);
+      }
+      return json({ token, room: await roomState(code, token) }, 201);
+    }
     const inserts = [
       db.prepare("INSERT INTO rooms (id, code, host_player_id, status, max_players, created_at) VALUES (?, ?, ?, 'lobby', ?, ?)").bind(roomId, code, playerId, MAX_AVAILABLE_CLASSIC_PLAYERS, createdAt),
       db.prepare("INSERT INTO players (id, room_id, name, token_hash, seat, connected_at) VALUES (?, ?, ?, ?, 0, ?)").bind(playerId, roomId, name, tokenHash, createdAt),
@@ -11444,6 +11482,52 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     if (name.length < 2) return json({ error: "Enter a name with at least 2 characters." }, 400);
     if (room.status !== "lobby") return json({ error: "This match has already started." }, 409);
     if (room.test_room) return json({ error: "Test games are limited to the host and host-controlled Test Players." }, 409);
+    const explicitLegacy = await isExplicitLegacyRoom(env.DB, room);
+    if (!explicitLegacy) {
+      const canonicalRead = await readCanonicalSnapshot(env.DB, room.id, code);
+      if (canonicalRead.kind === "missing") return json({ error: "This room changed or is no longer available." }, 409);
+      if (canonicalRead.kind === "blocked" || canonicalRead.snapshot.protocol.kind === "blocked") {
+        return json({ error: "This room cannot currently accept players safely." }, 503);
+      }
+      if (canonicalRead.snapshot.protocol.kind === "protected") {
+      const current = canonicalRead.snapshot;
+      const effectiveMaxPlayers = roomAvailabilityLimit(current.room.max_players);
+      if (current.room.status !== "lobby") return json({ error: "This match has already started." }, 409);
+      if (current.room.test_room) return json({ error: "Test games are limited to the host and host-controlled Test Players." }, 409);
+      if (current.players.length >= effectiveMaxPlayers) {
+        return json({ error: `This room has reached the current ${effectiveMaxPlayers}-player limit.` }, 409);
+      }
+      const occupied = new Set(current.players.map((player) => player.seat));
+      let seat = 0;
+      while (seat < effectiveMaxPlayers && occupied.has(seat)) seat += 1;
+      if (seat >= effectiveMaxPlayers) return json({ error: `This room has reached the current ${effectiveMaxPlayers}-player limit.` }, 409);
+      const playerId = crypto.randomUUID();
+      const playerToken = newToken();
+      const tokenHash = await hash(playerToken);
+      const joined = await executeCanonicalLobbyOperation(env.DB,
+        (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+        room.id, code, { kind: "w01_join", playerId, playerName: name, tokenHash, seat, connectedAt: Date.now() });
+      if (joined.kind === "blocked") {
+        return json({ error: joined.status === 409
+          ? `This room changed or has reached the current ${effectiveMaxPlayers}-player limit. Refresh and try again.`
+          : "The new seat could not be safely confirmed." }, joined.status);
+      }
+      const player = joined.snapshot.players.find((candidate) => candidate.id === playerId);
+      if (joined.kind !== "committed" || !player || player.room_id !== room.id || player.name !== name
+        || player.token_hash !== tokenHash || player.seat !== seat || player.ready !== 0 || player.alive !== 1
+        || player.is_test_player !== 0 || player.controller_type !== "human"
+        || joined.snapshot.room.code !== code || joined.snapshot.room.write_protocol !== 1
+        || joined.snapshot.room.status !== "lobby" || joined.snapshot.room.host_player_id !== current.room.host_player_id) {
+        return json({ error: "The new seat could not be safely confirmed." }, 503);
+      }
+      const projected = await roomState(code, playerToken);
+      if (projected.meId !== playerId) return json({ error: "The new seat could not be safely confirmed." }, 503);
+      return json({ token: playerToken, room: projected }, 201);
+    }
+      if (canonicalRead.snapshot.protocol.kind !== "legacy") {
+        return json({ error: "This room cannot currently accept players safely." }, 503);
+      }
+    }
     const effectiveMaxPlayers = roomAvailabilityLimit(room.max_players);
     const count = await db.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ?").bind(room.id).first<{ count: number }>();
     if ((count?.count ?? 0) >= effectiveMaxPlayers) return json({ error: `This room has reached the current ${effectiveMaxPlayers}-player limit.` }, 409);
@@ -12743,6 +12827,27 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     if (!sessionPlayers.length) return json({ error: "Your player session is no longer valid." }, 403);
     if (room.status !== "lobby") return json({ error: "Players can only change readiness in the lobby." }, 409);
     if (typeof body.ready !== "boolean") return json({ error: "Ready state must be true or false." }, 400);
+    const explicitLegacy = await isExplicitLegacyRoom(env.DB, room);
+    if (!explicitLegacy) {
+      const canonicalRead = await readCanonicalSnapshot(env.DB, room.id, code);
+      if (canonicalRead.kind === "missing") return json({ error: "Your player session is no longer valid." }, 403);
+      if (canonicalRead.kind === "blocked" || canonicalRead.snapshot.protocol.kind === "blocked") {
+        return json({ error: "Readiness could not be changed safely." }, 503);
+      }
+      if (canonicalRead.snapshot.protocol.kind === "protected") {
+        const ready = await executeCanonicalLobbyOperation(env.DB,
+          (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+          room.id, code, { kind: "w19_ready", actorId: sessionPlayers[0]!.id, tokenHash, ready: body.ready });
+        if (ready.kind === "blocked") return json({ error: "Readiness could not be changed safely." }, ready.status);
+        const actor = ready.snapshot.players.find((player) => player.id === sessionPlayers[0]!.id);
+        if (!actor || actor.token_hash !== tokenHash || actor.ready !== Number(body.ready)
+          || ready.snapshot.room.status !== "lobby" || ready.snapshot.room.write_protocol !== 1) {
+          return json({ error: "Readiness could not be confirmed." }, 503);
+        }
+        return json({ room: await roomState(code, token) });
+      }
+      if (canonicalRead.snapshot.protocol.kind !== "legacy") return json({ error: "Readiness could not be changed safely." }, 503);
+    }
     const updated = await db.prepare("UPDATE players SET ready = ? WHERE room_id = ? AND id = ? AND token_hash = ?").bind(body.ready ? 1 : 0, room.id, sessionPlayers[0].id, tokenHash).run();
     if ((updated.meta.changes ?? 0) <= 0) return json({ error: "Your player session is no longer valid." }, 403);
     return json({ room: await roomState(code, token) });
@@ -16380,4 +16485,16 @@ export async function POST(request: Request, routeContext?: unknown) {
     if (error instanceof BotMutationPrepareError) return json({ error: "Bot progression could not be durably prepared. Retry the action." }, 503);
     throw error;
   }
+}
+
+/** Fixed in-process local selector target; ordinary request fields cannot select the protected protocol. */
+export async function runLocalCanonicalCreateRouteTest(hostName: string): Promise<Response> {
+  if (!allowsLocalProtectedLobbyTest(
+    (env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES, true,
+  )) return json({ error: "Local canonical test capability is unavailable." }, 404);
+  const request = new Request("https://local.invalid/api/rooms", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "create", name: hostName }),
+  });
+  return await POST(request, LOCAL_CANONICAL_CREATE_ROUTE_CONTEXT);
 }

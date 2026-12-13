@@ -1,6 +1,6 @@
 interface:
   display_name: "WTK Agent TDD"
   short_description: "WTK scoped test-first development"
-  default_prompt: "Use $wtk-agent-tdd for this authorized AI Player implementation."
+  default_prompt: "Use $wtk-agent-tdd for this authorized implementation task in your assigned AI Player or UX3 Coding Agent role."
 policy:
   allow_implicit_invocation: false

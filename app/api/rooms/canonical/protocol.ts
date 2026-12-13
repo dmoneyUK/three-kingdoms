@@ -1,5 +1,10 @@
 import { isCanonicalControl, type CanonicalBlockReason, type CanonicalControlRow, type CanonicalProtocol, type CanonicalRoomRow } from "./contracts";
 
+/** Only an in-process test entry plus the local capability can admit a protected room. */
+export function allowsLocalProtectedLobbyTest(capability: unknown, trustedInvocation: boolean): boolean {
+  return capability === "1" && trustedInvocation;
+}
+
 const CANONICAL_SCHEMA_OBJECTS: Readonly<Record<string, string>> = {
   canonical_room_control: "table",
   canonical_tx_step: "table",

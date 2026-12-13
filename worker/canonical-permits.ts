@@ -91,7 +91,7 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
       || !new RegExp(`^${expectedSequence}:[0-9a-f]{32}$`).test(String(permit.mutationId))
       || mutationIds.has(String(permit.mutationId))
       || !/^[0-9a-f]{64}$/.test(String(permit.intentDigest))
-      || !["f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission"]
+      || !["f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission"]
         .includes(String(permit.operationKind))
       || !safeCounter(entry.expiresAt)
       || !["allocated", "registered", "revoked", "terminal"].includes(String(entry.disposition))) return null;
@@ -129,7 +129,8 @@ export function canonicalPermitRowIsTerminal(row: CanonicalPermitRow) {
 }
 
 export function canonicalPermitOperationKind(operation: CanonicalOperationInput): CanonicalPermit["operationKind"] {
-  return operation.kind === "w19_ready" ? "f1.test.w19.ready"
+  return operation.kind === "w01_join" ? "f1.w01.join"
+    : operation.kind === "w19_ready" ? "f1.test.w19.ready"
     : operation.kind === "w02_enable_all_bot" ? "f1.test.w02.enable_all_bot"
       : operation.kind === "w07_shared_submission" ? "f1.test.w07.shared_submission" : "f1.test.w07.negation_submission";
 }
@@ -147,6 +148,16 @@ function exactRecord(value: Record<string, unknown>, keys: readonly string[]) {
 export function parseCanonicalOperationInput(value: unknown): CanonicalOperationInput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const operation = value as Record<string, unknown>;
+  if (operation.kind === "w01_join") {
+    if (!exactRecord(operation, ["kind", "playerId", "playerName", "tokenHash", "seat", "connectedAt"])
+      || typeof operation.playerId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.playerId)
+      || typeof operation.playerName !== "string" || operation.playerName.length < 2 || operation.playerName.length > 24
+      || typeof operation.tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(operation.tokenHash)
+      || !Number.isSafeInteger(operation.seat) || (operation.seat as number) < 0 || (operation.seat as number) >= 7
+      || !Number.isSafeInteger(operation.connectedAt) || (operation.connectedAt as number) < 0) return null;
+    return { kind: "w01_join", playerId: operation.playerId, playerName: operation.playerName,
+      tokenHash: operation.tokenHash, seat: operation.seat as number, connectedAt: operation.connectedAt as number };
+  }
   if (operation.kind === "w19_ready" || operation.kind === "w02_enable_all_bot") {
     const ready = operation.kind === "w19_ready";
     if (!exactRecord(operation, ready ? ["kind", "actorId", "tokenHash", "ready"] : ["kind", "actorId", "tokenHash"])
@@ -229,7 +240,7 @@ export function createCanonicalPermitTransport(namespace: BotProgressNamespace):
         || permit.roomUuid !== identity.roomId || !Number.isSafeInteger(permit.sequence) || permit.sequence < 1
         || !new RegExp(`^${permit.sequence}:[0-9a-f]{32}$`).test(permit.mutationId)
         || !/^[0-9a-f]{64}$/.test(permit.intentDigest)
-        || !["f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission"]
+        || !["f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission"]
           .includes(permit.operationKind)) throw new Error("canonical_permit_invalid_grant");
       return { kind: "registered", permit, summary };
     },
