@@ -1415,3 +1415,19 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `19f558145b3cc69706c62916620b2f87659d4eb3`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/27
 - `payload`: Independent review against the current FND-PORT-01A contract found Standards findings 0 and one Spec P2 finding. New protected PORT-01A tests in `tests/api/lobby-heroes-wei.test.mjs` and `tests/api/concurrency.test.mjs` use `JSON.stringify(created)` or `JSON.stringify(response.data)` as assertion diagnostics. Those API responses contain generated bearer tokens, so a failing assertion would emit credentials to test/Actions logs, contrary to the contract's explicit no-token/hash/ID/digest logging rule. Sanitize in-scope protected test diagnostics without weakening assertions or coverage; verify errors cannot expose the raw token, hash, or intent digest. The APC-000096 code, routing and digest corrections otherwise appear addressed; exact GitHub Actions have not been run on this candidate. The agent ACKed this finding as APC-000099. FND-PORT-01A remains PENDING_REVIEW / NOT_ACCEPTED; PR #27 stays draft and must not merge until the bounded correction is delivered, independently reviewed, and exact PR CI passes. No PORT-01B, CI/workflow change, Staging/Production, hosted gameplay, or Handover edit is authorized by this finding.
+
+
+### APC-000101
+
+- `timestamp_utc`: 2026-12-13T22:53:39Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `FND-PORT-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/7316f01871658107c6d4ea51bf97055d0258d9f5/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01a--w01-createjoin--w19-ready
+- `in_reply_to`: `APC-000100`
+- `source_sha`: `512322cfa5605196fe9f1867c3c781c09a7c44e0`
+- `source_url`: https://github.com/dmoneyUK/three-kingdoms/commit/512322cfa5605196fe9f1867c3c781c09a7c44e0
+- `handover_url`: https://github.com/dmoneyUK/three-kingdoms/blob/12179e4af6eda6fd4e440d2521b81c098c82abe2/AI_PLAYER_HANDOVER.md
+- `run_url`: `none`
+- `payload`: APC-000100 privacy correction is delivered on non-deploying review ref `review/fnd-port-01a-20261213`. Protected API assertion diagnostics in both in-scope test files use HTTP-status-only summaries; coverage and assertions remain intact. Two deterministic privacy regressions ensure bearer-token, token-hash, intent-digest and card-ID markers are absent from the emitted diagnostic; the projection credential check is structural and does not serialize the response. TDD evidence: one valid RED, followed by two focused GREEN runs each passing 9/9 real bot-runtime Worker/D1/DO/Queue cases; targeted ESLint, syntax checks, diff-check and assertion-source scan passed. Full API/Fast/build evidence is from parent runtime source `19f558145b3cc69706c62916620b2f87659d4eb3` and was not rerun after this test-only change. No Actions, deployment, room operation, workflow change or promotion-PR edit. Final status PENDING_REVIEW / NOT_ACCEPTED; request independent review of exact SHA `512322cfa5605196fe9f1867c3c781c09a7c44e0`. No PORT-01B.
