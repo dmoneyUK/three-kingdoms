@@ -20,6 +20,20 @@ import {
 import { isCompiledCanonicalPlan, type CanonicalCompiledPlan } from "./registry";
 import { validateCanonicalSchema } from "./protocol";
 
+const localJoinCommitResponseLosses = new Map<string, () => void>();
+
+/** Arms only the trusted local Worker test seam to lose one committed W01 D1 response. */
+export function armLocalCanonicalJoinCommitResponseLoss(roomUuid: string, onResponseLost: () => void): boolean {
+  if (!roomUuid || localJoinCommitResponseLosses.has(roomUuid)) return false;
+  localJoinCommitResponseLosses.set(roomUuid, onResponseLost);
+  return true;
+}
+
+export function clearLocalCanonicalJoinCommitResponseLoss(roomUuid?: string): void {
+  if (roomUuid) localJoinCommitResponseLosses.delete(roomUuid);
+  else localJoinCommitResponseLosses.clear();
+}
+
 type PermitDbRow = {
   room_uuid: string;
   sequence: number;
@@ -255,6 +269,13 @@ export class CanonicalPermitStore {
     try {
       const statements = canonicalOperationStatements(plan.snapshot, plan.permit, plan.input, plan.presetJson, plan.noEffectReason);
       const results = await this.database.batch(statements.map(({ sql, values }) => this.database.prepare(sql).bind(...values)));
+      const onResponseLost = plan.permit.operationKind === "f1.w01.join"
+        ? localJoinCommitResponseLosses.get(plan.permit.roomUuid) : undefined;
+      if (onResponseLost) {
+        localJoinCommitResponseLosses.delete(plan.permit.roomUuid);
+        onResponseLost();
+        throw new Error("local_test_d1_batch_response_lost_after_commit");
+      }
       const row = permitRow(resultRows(results.at(-1) as D1Result<PermitDbRow> | undefined)[0]);
       return resultForPermit(plan.permit, row);
     } catch {
