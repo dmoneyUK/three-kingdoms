@@ -6,6 +6,15 @@
 
 默认 Caveman Full，复杂架构/跨域契约/深度审核使用 Lite。有 Skill 则加载，无则遵循协议，不声称已加载。优先核对 Main/AI/UX3 及沟通渠道 HEAD、Blob SHA、Diff、证据范围；首次或没有可靠读取基线时完整读取必要核心文档。未变且已有可靠上下文的内容可复用。按需读源码、调用链、测试、PR/CI/CD；不能凭旧对话猜状态。核对证据 exact SHA、适用范围、依赖、运行条件和验收级别；变化只重验受影响范围。使用 immutable reference，不重复 Inventory/Audit/Proof、技术合同或测试。先调查再修改，最小完整范围，完成目标及验收/交接即停止。效率不改变架构质量、角色、权限、有限额度、技术约束或安全标准。
 
+## GPP Architecture Review Skill（Owner 2026-12-13，常设）
+
+Main 是 WTK 公共 Skill 的唯一版本来源，遵循 `.agents/skills/README.md`。GPP 专用 `.agents/skills/wtk-gpp-architecture-review/SKILL.md` v0.1.0 已获 Owner 采用及合并授权；[PR #22](https://github.com/dmoneyUK/three-kingdoms/pull/22) 必须满足原 CI 后合入 Main。合并前仅可引用[已审核的 pilot 版本](https://github.com/dmoneyUK/three-kingdoms/blob/258848a622daca7a08c4eaaee824ebc3cf3ab7b6/.agents/skills/wtk-gpp-architecture-review/SKILL.md)，不把批准当作实际合并或 Host 启用证据。
+
+- 新会话必须恢复本条常设规范，知道 Skill 的位置、角色、版本及调用条件；不在启动时自动执行或重复加载完整 Skill。
+- 仅当前明确获授权的 GPP 角色在 Owner 显式调用（命名 Skill 或明确 GPP Skill Pilot）时读取并执行 Main 最新已审核版本；角色独立于 branch/worktree，未知或冲突则不调用。禁止隐式触发、自动串联、自动更新、其他角色执行；Host 不支持安全显式调用时不注册启用。
+- 用于真实共享架构设计、跨域接口/依赖冲突、独立共享证明或长期维护性决策；先定范围及证据，再审核 Interface/Depth/Seam/Locality/Leverage 和未决依赖。保留现有 Guide/ADR/Matrix、F1.17、Manager-led delivery 和所有安全/授权门槛，不新增任务、验收体系或自动重构，不重审已关闭事项。
+- Skill 仅是方法，不是任务授权或 GPP 额外审批点；固定上游 SHA/许可证，版本变更走独立 PR。复用有效证据，达到本次目标即停止。普通工程、状态恢复及实际发布核验继续原流程。
+
 ## Phase-led delivery（Owner 2026-12-13，最新执行治理）
 
 GPP 保证完整共享架构和实际能力交接，不是串行工程审批点。Architect 提前维护 Rolling Architecture Design Backlog，写完整可执行有限任务（ID、语义、源码基线、文件范围、步骤、依赖及验收级别、授权、测试/证据、STOP）；未满足前置也可提前设计，假设明确，实际变化只修订受影响部分。设计不等于释放。
@@ -82,4 +91,4 @@ Normal human-only/human+deterministic Bot 及 Test Game 真实玩法，按 AI Ro
 
 ## 7. 新对话启动
 
-主动刷新 Main/AI/UX3 及通信渠道 HEAD。首次无可靠基线读 AGENTS.md、本 Guide、Status、Session Handover、ADR、Matrix、Shared Staging CI、通信协议、INTEGRATION_PLAN.md、INTEGRATION_HANDOVER.md；随后发现领域 Design/Roadmap/Manager Guide/Ledger/Agent Workflow/Architect 与 Agent Handover，按实际变化核验源码/PR/Actions/部署。简报真实变化、阻塞、跨域交接和需要 Owner 的决定。不根据历史 Handover 自动恢复结束任务，不重复整段历史。
+主动刷新 Main/AI/UX3 及通信渠道 HEAD。首次无可靠基线读 AGENTS.md、本 Guide、Status、Session Handover、ADR、Matrix、Shared Staging CI、通信协议、INTEGRATION_PLAN.md、INTEGRATION_HANDOVER.md；随后发现领域 Design/Roadmap/Manager Guide/Ledger/Agent Workflow/Architect 与 Agent Handover，按实际变化核验源码/PR/Actions/部署。检查本 Guide 的常设 Skill 规范：确认 Main 上的公共 Skill 版本与显式调用条件；未获显式调用不执行。简报真实变化、阻塞、跨域交接和需要 Owner 的决定。不根据历史 Handover 自动恢复结束任务，不重复整段历史。
