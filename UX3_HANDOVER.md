@@ -1,5 +1,13 @@
 # UX3 Coding Agent Handover
 
+## UX3-ROLE-REVEAL-01 — baseline sync complete; waiting on Skill extension
+
+- **Authority:** UX3 Design D22.86 at source UX3 SHA b33f6fb3e978f198e033dd98f5727342ccd5c79d. This task is only the safe baseline sync and read-only source check. Feature implementation has not started.
+- **Live baseline and worktree:** On 2026-12-13, git ls-remote and fetched tracking refs agreed: Main 7316f01871658107c6d4ea51bf97055d0258d9f5; UX3 b33f6fb3e978f198e033dd98f5727342ccd5c79d. The new task branch codex/ux3-role-reveal-sync-20261213 started from that UX3 SHA. Local merge commit a9f1c51f8a73a34cf5e1b74453843863be00de86 has parents UX3 b33f6fb3 and Main 7316f018; Main is an ancestor. The prior U1/U2 checkout at c67f3dcb was left untouched with its pre-existing local-only Handover edit.
+- **Merge handling:** The only conflict was docs/UX3_DESIGN.md; UX3 D22.86 was preserved because Main contained the older D22.79 snapshot. The UX3-owned docs/UX3_ARCHITECT_BOOTSTRAP.md deletion from Main was restored from UX3. Main common code/tests/schema/migration changes were inherited as part of the baseline; no migration was applied and no CI workflow was edited. The sync is local and was not pushed.
+- **Read-only source check:** app/api/rooms/route.ts already projects role only for Lord, defeated players, finished rooms, or the viewer, and maps Renegade to Spy. app/components/game/game-room.tsx passes only isPublicLord; OpponentPlayerPresentation excludes role. tests/room-safety-render.test.mjs has the UX3-LORD-BADGE-01 regression asserting private/non-Lord role strings are absent and the seat projection does not forward role. These paths match the released UI-only contract.
+- **Skill gate / STOP:** Main .agents/skills/README.md is v0.1.0 and .agents/skills/wtk-agent-tdd/SKILL.md restricts use to the AI Player Coding Agent. The Manager-reported GPP role-extension request is still pending in current Main. I did not invoke, copy, or bypass the Skill, and made no feature source/test edits. No tests, CI, or deployment were run. Wait for the approved extension to appear in latest Main, then re-anchor the remote SHAs before implementation.
+
 ## UX3-READ-01 U1 → U2 delivered — nonactivated preparation
 
 - **Authority:** UX3 Design D22.79/D22.78; Agent Workflow AUTO-08/R7. This finite U1→U2 batch is complete. No live HTTP negotiation/304 path, route/Worker wiring, actual read-cache hit, persistent D1 change, or performance claim was activated.
