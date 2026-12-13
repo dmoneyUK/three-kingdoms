@@ -9,10 +9,9 @@ WHERE r.code=? AND (? IS NULL OR r.id=?);`;
 /** Prepare the shared P-only control read for composition into an existing D1 batch. */
 export function prepareReadControl(
   database: D1Database,
-  input: { code: string; expectedRoomId?: string | null },
+  input: { code: string; expectedRoomId: string | null },
 ): D1PreparedStatement {
-  const expectedRoomId = input.expectedRoomId ?? null;
-  return database.prepare(READ_CONTROL_SQL).bind(input.code, expectedRoomId, expectedRoomId);
+  return database.prepare(READ_CONTROL_SQL).bind(input.code, input.expectedRoomId, input.expectedRoomId);
 }
 
 /** Classify only the exact legacy and active protocol-1 control shapes. */
