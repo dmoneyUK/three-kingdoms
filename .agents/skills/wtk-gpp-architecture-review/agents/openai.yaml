@@ -1,0 +1,5 @@
+interface:
+  display_name: "WTK GPP Architecture Review"
+  short_description: "Explicit GPP-only shared architecture review"
+policy:
+  allow_implicit_invocation: false

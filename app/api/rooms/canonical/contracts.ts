@@ -1,0 +1,208 @@
+export const CANONICAL_PROTOCOL_VERSION = 1 as const;
+export const CANONICAL_MAX_COUNTER = Number.MAX_SAFE_INTEGER;
+export const CANONICAL_MAX_OUTSTANDING = 32;
+
+export type CanonicalProtocol =
+  | { kind: "legacy" }
+  | { kind: "protected"; control: CanonicalControlRow }
+  | { kind: "missing" }
+  | { kind: "blocked"; reason: CanonicalBlockReason };
+
+export type CanonicalBlockReason =
+  | "schema_unavailable"
+  | "protocol_mismatch"
+  | "control_missing"
+  | "control_invalid"
+  | "room_missing"
+  | "snapshot_invalid"
+  | "unsupported_operation"
+  | "stale_snapshot"
+  | "attempt_unavailable"
+  | "receipt_mismatch"
+  | "transaction_ambiguous";
+
+export type CanonicalControlRow = {
+  room_uuid: string;
+  protocol: number;
+  lifecycle: string;
+  scheduler_initialized: number;
+  scheduling_revision: number;
+  projection_revision: number;
+  reserved_high: number;
+  sealed_through: number;
+  acked_through: number;
+};
+
+export type CanonicalRoomRow = {
+  id: string;
+  code: string;
+  host_player_id: string;
+  status: string;
+  max_players: number;
+  created_at: number;
+  turn_seat: number | null;
+  turn_epoch: number;
+  turn_start_public_sequence: number | null;
+  phase: string | null;
+  deck_json: string | null;
+  discard_json: string | null;
+  log_json: string | null;
+  pending_json: string | null;
+  shared_response_commit_id: string | null;
+  skill_state_json: string | null;
+  causal_envelope_json: string | null;
+  test_room: number;
+  test_hand_preset_json: string | null;
+  test_hand_config_revision: number;
+  write_protocol: number;
+};
+
+export type CanonicalPlayerRow = {
+  id: string;
+  room_id: string;
+  name: string;
+  token_hash: string;
+  seat: number;
+  role: string | null;
+  ready: number;
+  hero: string | null;
+  hp: number | null;
+  max_hp: number | null;
+  hero_options_json: string | null;
+  hand_json: string | null;
+  judgement_json: string | null;
+  equipment_json: string | null;
+  alive: number;
+  is_test_player: number;
+  controller_type: string;
+  controller_request_id: string | null;
+  connected_at: number;
+};
+
+export type CanonicalSubmissionRow = {
+  table_kind: "shared" | "negation";
+  room_id: string;
+  window_id: string;
+  player_id: string;
+  submission_json: string;
+  created_at: number;
+};
+
+export type CanonicalWorkRow = {
+  decision_id: string;
+  room_id: string;
+  bot_id: string;
+  action_revision: string;
+  status: string;
+  attempts: number;
+  available_at: number;
+  lease_token: string | null;
+  lease_until: number | null;
+  budget_reserved: number;
+  error_code: string | null;
+  created_at: number;
+  updated_at: number;
+};
+
+export type CanonicalSchedulerRow = {
+  room_id: string;
+  lease_token: string | null;
+  lease_until: number;
+  actions_reserved: number;
+  created_at: number;
+  updated_at: number;
+};
+
+export type CanonicalSnapshot = {
+  protocol: CanonicalProtocol;
+  room: CanonicalRoomRow;
+  players: readonly CanonicalPlayerRow[];
+  submissions: readonly CanonicalSubmissionRow[];
+  work: readonly CanonicalWorkRow[];
+  scheduler: CanonicalSchedulerRow | null;
+  scratchCount: number;
+};
+
+export type CanonicalOperationKind =
+  | "f1.test.w19.ready"
+  | "f1.test.w02.enable_all_bot"
+  | "f1.test.w07.shared_submission"
+  | "f1.test.w07.negation_submission";
+
+export type CanonicalPrivateSubmission =
+  | { kind: "pass" }
+  | { kind: "intent"; providerId: string; cardIds: string[] };
+
+export type CanonicalOperationInput =
+  | { kind: "w19_ready"; actorId: string; tokenHash: string; ready: boolean }
+  | { kind: "w02_enable_all_bot"; actorId: string; tokenHash: string }
+  | { kind: "w07_shared_submission"; actorId: string; tokenHash: string; windowId: string; choice: CanonicalPrivateSubmission; authorizedAt: number; now: number }
+  | { kind: "w07_negation_submission"; actorId: string; tokenHash: string; windowId: string; choice: CanonicalPrivateSubmission; authorizedAt: number; now: number };
+
+export type CanonicalPermit = {
+  roomUuid: string;
+  sequence: number;
+  mutationId: string;
+  intentDigest: string;
+  operationKind: CanonicalOperationKind;
+};
+
+export type CanonicalPermitRow = CanonicalPermit & {
+  state: "registered" | "committed" | "no_effect" | "sealed_uncommitted";
+  effectId: string | null;
+  reason: "identical" | "conflict" | "closed" | "stale" | "denied" | "cancelled" | null;
+  committedS: number | null;
+  committedP: number | null;
+};
+
+export type CanonicalOutcome =
+  | { kind: "committed"; permit: CanonicalPermit; s: number; p: number; effectId: string }
+  | { kind: "no_effect"; permit: CanonicalPermit; s: number; p: number; reason: "identical" | "conflict" | "closed" | "stale" | "denied" | "cancelled" }
+  | { kind: "sealed_uncommitted"; permit: CanonicalPermit }
+  | { kind: "retired_unknown"; roomUuid: string; sequence: number }
+  | { kind: "unknown"; permit: CanonicalPermit }
+  | { kind: "blocked"; code: CanonicalBlockReason };
+
+export type CanonicalStatement = {
+  readonly sql: string;
+  readonly values: readonly (string | number | null)[];
+};
+
+export type CanonicalBootstrapInput = {
+  roomUuid: string;
+  roomCode: string;
+  hostId: string;
+  hostName: string;
+  tokenHash: string;
+  maxPlayers: number;
+  now: number;
+};
+
+export type CanonicalSealEntry = { permit: CanonicalPermit; revoked: boolean };
+
+export type CanonicalAckWitness = {
+  roomUuid: string;
+  oldAck: number;
+  through: number;
+  coveredS: number;
+  permits: readonly CanonicalPermit[];
+};
+
+export function isSafeCounter(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= CANONICAL_MAX_COUNTER;
+}
+
+export function isCanonicalControl(value: CanonicalControlRow | null): value is CanonicalControlRow {
+  if (!value || value.protocol !== CANONICAL_PROTOCOL_VERSION
+    || !["bootstrap", "active", "retired"].includes(value.lifecycle)
+    || ![0, 1].includes(value.scheduler_initialized)
+    || !isSafeCounter(value.scheduling_revision) || !isSafeCounter(value.projection_revision)
+    || !isSafeCounter(value.reserved_high) || !isSafeCounter(value.sealed_through)
+    || !isSafeCounter(value.acked_through)) return false;
+  return value.acked_through <= value.sealed_through
+    && value.sealed_through <= value.reserved_high
+    && value.reserved_high - value.acked_through <= CANONICAL_MAX_OUTSTANDING
+    && (value.scheduler_initialized === 1 || value.reserved_high === 0)
+    && (value.lifecycle !== "bootstrap" || value.scheduler_initialized === 0
+      && value.scheduling_revision === 0 && value.projection_revision === 0 && value.reserved_high === 0);
+}

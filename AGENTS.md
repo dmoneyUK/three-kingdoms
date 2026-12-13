@@ -12,6 +12,12 @@ Read the latest Main [GPP Guide](docs/GAME_PRODUCT_PLANNER_GUIDE.md), [Integrati
 - Domain Design/Guide/Workflow/Roadmap/Handover filenames are independent and may be published to Main. Each role maintains its own file; Main snapshots do not grant execution rights or override newer domain work. No other role edits domain Handover. Docs-only publication follows existing paths-ignore; do not manufacture material changes.
 - Preserve resource/data isolation, shared Staging lock, gameplay/privacy/safety, local Browser/Fast/API/Runtime. No automated hosted gameplay or room cleanup, unapproved migration, database reset, performance/capacity/full-match or live model work. No workflow edit or task launch implied by a document update. Historical UX2 rules below apply only to ux-v2, except common gameplay/privacy/engineering safety.
 
+## Shared Architect Skill — Owner standing adoption (2026-12-13)
+
+- AI Player Architect and UX3 Architect: at session startup discover the current shared [WTK Architect Design Review Skill](.agents/skills/wtk-architect-design-review/SKILL.md) on Main and its availability; this does **not** invoke it. For AI, also read the latest domain-owned `docs/AI_PLAYER_ARCHITECT_ENGINEERING_AUTONOMY.md` and Architect Session Handover on the AI branch; UX3 uses its current Architect design/governance.
+- Invoke `wtk-architect-design-review` only on an explicit Owner request naming this Skill or its unambiguous pilot in the current task. Never auto-invoke on keywords, startup, ordinary design changes, Manager/Agent review or completed tasks. If no supported skill loader exists, explicitly requested use may read Main SKILL.md and apply its method manually; do not claim a tool invocation. Role and invocation restrictions remain binding even when loader metadata is unsupported.
+- Main is the single common version. GPP coordinates changes with both Architects; no independent branch copies. Preserve upstream commit and full MIT notice, and use isolated reviewed PRs for changes. This adds no task ID, approval gate, scope/allowance, Manager/Agent responsibility change or authority for source/tests/migration/deploy.
+
 ## Document roles
 
 Use each repository document for one job only:

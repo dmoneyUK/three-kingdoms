@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { loadRoomReadSnapshot, resolveRoomStateViewer, viewerActiveWindowSubmission } from "../../app/api/rooms/read-snapshot.ts";
+import { prepareReadControl, validateReadControl } from "../../app/api/rooms/canonical/read-control.ts";
 import { baseUrl, databasePath, request, requestAndSettle, requestForViewer, state, sql, query, quote, discardIds } from "./harness.mjs";
 const card = (kind, id, suit = "♠") => ({ kind, id, suit, rank: "7" });
 async function seed(players, turnSeat = 3) {
@@ -112,6 +113,130 @@ test("room GET snapshot scopes current submissions by credential, not a requeste
   assert.equal(snapshot.room.id, "room-id");
   assert.equal(snapshot.players[0].id, "host-id");
   assert.deepEqual(snapshot.activeWindowSubmissions.map((row) => row.player_id), ["host-id", "controlled-seat-id"]);
+});
+
+
+test("P-only Read Control composes into one private snapshot batch without writes or DO calls", async () => {
+  const expectedSql = `SELECT r.id AS room_uuid,r.write_protocol AS room_protocol,c.protocol AS control_protocol,
+ c.lifecycle,c.projection_revision,
+ CASE WHEN EXISTS(SELECT 1 FROM canonical_tx_step x WHERE x.room_uuid=r.id) THEN 1 ELSE 0 END AS invalid_scope
+FROM rooms r LEFT JOIN canonical_room_control c ON c.room_uuid=r.id
+WHERE r.code=? AND (? IS NULL OR r.id=?);`;
+  const prepared = [];
+  let batchCalls = 0;
+  let writeCalls = 0;
+  let durableObjectCalls = 0;
+  let batchedStatements = [];
+  let control = null;
+  const database = {
+    prepare(statementSql) {
+      const statement = {
+        sql: statementSql,
+        bindings: [],
+        bind(...bindings) { this.bindings = bindings; return this; },
+      };
+      prepared.push(statement);
+      return statement;
+    },
+    async batch(statements) {
+      batchCalls += 1;
+      batchedStatements = statements;
+      return [
+        { results: [{ id: "room-id", code: "ABCDE" }] },
+        { results: [{ id: "host-id", seat: 0 }] },
+        { results: [{ kind: "shared_response_window", player_id: "host-id", submission_json: '{"kind":"pass"}' }] },
+        { results: [{ room_uuid: "room-id", room_protocol: 1, control_protocol: 1,
+          lifecycle: "active", projection_revision: 7, invalid_scope: 0 }] },
+      ];
+    },
+    exec() { writeCalls += 1; throw new Error("Read Control must not write"); },
+    getDurableObject() { durableObjectCalls += 1; throw new Error("Read Control must not access a DO"); },
+  };
+  const composedDatabase = {
+    prepare: database.prepare.bind(database),
+    async batch(statements) {
+      const controlStatement = prepareReadControl(database, { code: "ABCDE", expectedRoomId: "room-id" });
+      const results = await database.batch([...statements, controlStatement]);
+      control = validateReadControl(results[3].results);
+      return results.slice(0, 3);
+    },
+  };
+  const snapshot = await loadRoomReadSnapshot(composedDatabase, {
+    code: "ABCDE", expectedRoomId: "room-id", credentialHash: "synthetic-hash",
+  });
+
+  assert.equal(batchCalls, 1, "the composable helper adds no hidden D1 round trip");
+  assert.equal(batchedStatements.length, 4, "room, players, submissions, and P-only control share one batch");
+  assert.equal(prepared.length, 4);
+  assert.equal(batchedStatements[3].sql, expectedSql);
+  assert.deepEqual(prepared[3].bindings, ["ABCDE", "room-id", "room-id"]);
+  assert.doesNotMatch(expectedSql, /token_hash|hand_json|deck_json|pending_json|log_json|submission_json|reserved_high|sealed_through|acked_through/);
+  assert.equal(batchedStatements.every((statement) => /^SELECT\b/i.test(statement.sql.trim())), true,
+    "the composed statements are read-only SELECTs");
+  assert.deepEqual(control, { kind: "protected", roomUuid: "room-id", protocol: 1, projectionRevision: 7 });
+  assert.equal(snapshot.room.id, "room-id");
+
+  const staleRoomDatabase = {
+    prepare(statementSql) {
+      return { sql: statementSql, bindings: [], bind(...bindings) { this.bindings = bindings; return this; } };
+    },
+  };
+  const staleRoomStatement = prepareReadControl(staleRoomDatabase, { code: "ABCDE", expectedRoomId: "old-room-id" });
+  assert.deepEqual(staleRoomStatement.bindings, ["ABCDE", "old-room-id", "old-room-id"]);
+  assert.deepEqual(validateReadControl([]), { kind: "missing" }, "a reused room code with a stale UUID stays missing");
+  assert.equal(writeCalls, 0);
+  assert.equal(durableObjectCalls, 0);
+});
+
+test("Read Control accepts only exact legacy or active P-only shapes and fails closed otherwise", () => {
+  const legacy = { room_uuid: "legacy-id", room_protocol: 0, control_protocol: null,
+    lifecycle: null, projection_revision: null, invalid_scope: 0 };
+  const active = { room_uuid: "protected-id", room_protocol: 1, control_protocol: 1,
+    lifecycle: "active", projection_revision: 0, invalid_scope: 0 };
+  assert.deepEqual(validateReadControl([]), { kind: "missing" });
+  assert.deepEqual(validateReadControl([legacy]), { kind: "legacy", roomUuid: "legacy-id", protocol: 0 });
+  assert.deepEqual(validateReadControl([active]), {
+    kind: "protected", roomUuid: "protected-id", protocol: 1, projectionRevision: 0,
+  });
+  assert.deepEqual(validateReadControl([legacy, active]), { kind: "invalid_control" },
+    "ambiguous code matches do not bind to either UUID");
+
+  const invalidRows = [
+    ["empty room UUID", { ...active, room_uuid: "" }, "invalid_control"],
+    ["orphan control on legacy room", { ...legacy, control_protocol: 1, lifecycle: "active", projection_revision: 0 }, "invalid_control"],
+    ["legacy scratch row", { ...legacy, invalid_scope: 1 }, "invalid_control"],
+    ["unknown room protocol", { ...active, room_protocol: 2 }, "unsupported"],
+    ["missing protocol-1 control", { ...active, control_protocol: null, lifecycle: null, projection_revision: null }, "invalid_control"],
+    ["mismatched control protocol", { ...active, control_protocol: 0 }, "invalid_control"],
+    ["retired control", { ...active, lifecycle: "retired" }, "invalid_control"],
+    ["bootstrap control", { ...active, lifecycle: "bootstrap" }, "invalid_control"],
+    ["scratch row", { ...active, invalid_scope: 1 }, "invalid_control"],
+    ["malformed scratch marker", { ...active, invalid_scope: 2 }, "invalid_control"],
+    ["negative projection", { ...active, projection_revision: -1 }, "invalid_control"],
+    ["fractional projection", { ...active, projection_revision: 0.5 }, "invalid_control"],
+    ["unsafe projection", { ...active, projection_revision: Number.MAX_SAFE_INTEGER + 1 }, "invalid_control"],
+    ["non-numeric projection", { ...active, projection_revision: "0" }, "invalid_control"],
+    ["null projection", { ...active, projection_revision: null }, "invalid_control"],
+  ];
+  for (const [label, row, expectedKind] of invalidRows) {
+    assert.equal(validateReadControl([row]).kind, expectedKind, label);
+  }
+});
+
+test("Read Control statement execution errors are not converted into legacy", async () => {
+  const failure = new Error("no such table: canonical_room_control");
+  const database = {
+    prepare(sql) {
+      return {
+        sql,
+        bind() { return this; },
+        async all() { throw failure; },
+      };
+    },
+    async batch(statements) { return Promise.all(statements.map((statement) => statement.all())); },
+  };
+  const statement = prepareReadControl(database, { code: "ABCDE", expectedRoomId: null });
+  await assert.rejects(database.batch([statement]), failure);
 });
 
 test("stale requested-viewer fallback retains the controller's real shared-window submission", { timeout: 60_000 }, async () => {
