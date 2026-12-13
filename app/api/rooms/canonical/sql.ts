@@ -1,0 +1,662 @@
+import type {
+  CanonicalAckWitness,
+  CanonicalBootstrapInput,
+  CanonicalControlRow,
+  CanonicalOperationInput,
+  CanonicalPermit,
+  CanonicalPlayerRow,
+  CanonicalRoomRow,
+  CanonicalSealEntry,
+  CanonicalSnapshot,
+  CanonicalStatement,
+} from "./contracts";
+import { CANONICAL_MAX_COUNTER, CANONICAL_MAX_OUTSTANDING } from "./contracts";
+
+const ROOM_COLUMNS = [
+  "id", "code", "host_player_id", "status", "max_players", "created_at", "turn_seat", "turn_epoch",
+  "turn_start_public_sequence", "phase", "deck_json", "discard_json", "log_json", "pending_json",
+  "shared_response_commit_id", "skill_state_json", "causal_envelope_json", "test_room",
+  "test_hand_preset_json", "test_hand_config_revision", "write_protocol",
+] as const;
+
+const PLAYER_COLUMNS = [
+  "id", "room_id", "name", "token_hash", "seat", "role", "ready", "hero", "hp", "max_hp",
+  "hero_options_json", "hand_json", "judgement_json", "equipment_json", "alive", "is_test_player",
+  "controller_type", "controller_request_id", "connected_at",
+] as const;
+
+const ROOM_VALUES = (room: CanonicalRoomRow): readonly (string | number | null)[] => [
+  room.id, room.code, room.host_player_id, room.status, room.max_players, room.created_at, room.turn_seat,
+  room.turn_epoch, room.turn_start_public_sequence, room.phase, room.deck_json, room.discard_json,
+  room.log_json, room.pending_json, room.shared_response_commit_id, room.skill_state_json,
+  room.causal_envelope_json, room.test_room, room.test_hand_preset_json, room.test_hand_config_revision,
+  room.write_protocol,
+];
+
+const PLAYER_VALUES = (player: CanonicalPlayerRow): readonly (string | number | null)[] => [
+  player.id, player.room_id, player.name, player.token_hash, player.seat, player.role, player.ready, player.hero,
+  player.hp, player.max_hp, player.hero_options_json, player.hand_json, player.judgement_json,
+  player.equipment_json, player.alive, player.is_test_player, player.controller_type,
+  player.controller_request_id, player.connected_at,
+];
+
+const spec = (sql: string, values: readonly (string | number | null)[] = []): CanonicalStatement => ({ sql, values });
+const indexedEqualities = (alias: string, columns: readonly string[], first: number) =>
+  columns.map((column, index) => `${alias}.${column} IS ?${first + index}`).join(" AND ");
+
+function guardStep(roomUuid: string, sequence: number, stepId: number, predicate: string,
+  extra: readonly (string | number | null)[] = []): CanonicalStatement {
+  return spec(`INSERT INTO canonical_tx_step(room_uuid, sequence, step_id, value, ok)
+    VALUES(?1, ?2, ?3, 0, CASE WHEN (${predicate}) THEN 1 ELSE 0 END)`, [roomUuid, sequence, stepId, ...extra]);
+}
+
+function guardChanges(roomUuid: string, sequence: number, stepId: number, expected: number): CanonicalStatement {
+  return spec(`INSERT INTO canonical_tx_step(room_uuid, sequence, step_id, value, ok)
+    VALUES(?1, ?2, ?3, changes(), CASE WHEN changes() = ?4 THEN 1 ELSE 0 END)`, [roomUuid, sequence, stepId, expected]);
+}
+
+function initialScratchGuard(roomUuid: string, sequence: number): CanonicalStatement {
+  return guardStep(roomUuid, sequence, 1,
+    "NOT EXISTS(SELECT 1 FROM canonical_tx_step WHERE room_uuid = ?1)");
+}
+
+function exactRoomGuard(room: CanonicalRoomRow, sequence: number, stepId: number): CanonicalStatement {
+  const equality = indexedEqualities("r", ROOM_COLUMNS, 4);
+  return guardStep(room.id, sequence, stepId,
+    `EXISTS(SELECT 1 FROM rooms r WHERE ${equality})`, ROOM_VALUES(room));
+}
+
+function playerCountGuard(snapshot: CanonicalSnapshot, sequence: number, stepId: number): CanonicalStatement {
+  return guardStep(snapshot.room.id, sequence, stepId,
+    "(SELECT COUNT(*) FROM players WHERE room_id = ?4) = ?5",
+    [snapshot.room.id, snapshot.players.length]);
+}
+
+function exactPlayerGuard(player: CanonicalPlayerRow, sequence: number, stepId: number): CanonicalStatement {
+  const equality = indexedEqualities("p", PLAYER_COLUMNS, 4);
+  return guardStep(player.room_id, sequence, stepId,
+    `EXISTS(SELECT 1 FROM players p WHERE ${equality})`, PLAYER_VALUES(player));
+}
+
+function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, input: CanonicalOperationInput): CanonicalStatement {
+  const roomFirst = 8;
+  const roomEquality = indexedEqualities("r", ROOM_COLUMNS, roomFirst);
+  const roomValues = ROOM_VALUES(snapshot.room);
+  const next = roomFirst + roomValues.length;
+  const extra: (string | number | null)[] = [];
+  let operation = "";
+
+  if (input.kind === "w19_ready") {
+    const actorId = next;
+    const tokenHash = next + 1;
+    extra.push(input.actorId, input.tokenHash);
+    operation = `r.status = 'lobby' AND EXISTS(SELECT 1 FROM players actor
+      WHERE actor.room_id = r.id AND actor.id = ?${actorId} AND actor.token_hash = ?${tokenHash}
+      AND actor.id = (SELECT id FROM players WHERE room_id = r.id AND token_hash = ?${tokenHash} ORDER BY seat LIMIT 1))`;
+  } else if (input.kind === "w02_enable_all_bot") {
+    const actorId = next;
+    const tokenHash = next + 1;
+    extra.push(input.actorId, input.tokenHash);
+    operation = `r.status = 'lobby' AND r.test_room = 0 AND r.host_player_id = ?${actorId}
+      AND (SELECT COUNT(*) FROM players seated WHERE seated.room_id = r.id AND seated.seat >= 0) = 1
+      AND EXISTS(SELECT 1 FROM players host WHERE host.room_id = r.id AND host.id = ?${actorId}
+        AND host.token_hash = ?${tokenHash} AND host.seat >= 0 AND host.controller_type = 'human' AND host.is_test_player = 0)
+      AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = r.id)`;
+  } else {
+    const actorId = next;
+    const tokenHash = next + 1;
+    const windowId = next + 2;
+    const authorizedAt = next + 3;
+    extra.push(input.actorId, input.tokenHash, input.windowId, input.authorizedAt);
+    const pendingKind = input.kind === "w07_shared_submission" ? "shared_response_window" : "negation_window";
+    const phase = input.kind === "w07_shared_submission" ? "r.phase IN ('response', 'dying')" : "r.phase = 'response'";
+    const eligibleField = input.kind === "w07_shared_submission" ? "eligiblePlayerIds" : "seatOrderPlayerIds";
+    operation = `r.status = 'playing' AND ${phase} AND json_valid(r.pending_json)
+      AND json_extract(r.pending_json, '$.kind') = '${pendingKind}'
+      AND json_extract(r.pending_json, '$.windowId') = ?${windowId}
+      AND json_extract(r.pending_json, '$.settlement') IS NULL
+      AND json_extract(r.pending_json, '$.deadline') > ?${authorizedAt}
+      AND EXISTS(SELECT 1 FROM json_each(r.pending_json, '$.${eligibleField}') eligible WHERE eligible.value = ?${actorId})
+      AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${actorId}
+        AND actor.token_hash = ?${tokenHash}${input.kind === "w07_negation_submission" ? " AND actor.alive = 1" : ""})
+      `;
+  }
+
+  const permitFirst = 3;
+  const s = 6;
+  const p = 7;
+  const sql = `INSERT INTO canonical_tx_step(room_uuid, sequence, step_id, value, ok)
+    SELECT ?1, ?2, 0, 1, CASE WHEN EXISTS(
+      SELECT 1 FROM canonical_room_control c
+      JOIN rooms r ON r.id = c.room_uuid
+      JOIN canonical_write_permit permit ON permit.room_uuid = c.room_uuid
+      WHERE c.room_uuid = ?1 AND c.protocol = 1 AND c.lifecycle = 'active' AND c.scheduler_initialized = 1
+        AND c.scheduling_revision = ?${s} AND c.projection_revision = ?${p}
+        AND c.scheduling_revision < ${CANONICAL_MAX_COUNTER} AND c.projection_revision < ${CANONICAL_MAX_COUNTER}
+        AND c.reserved_high - c.acked_through BETWEEN 0 AND ${CANONICAL_MAX_OUTSTANDING}
+        AND permit.sequence = ?2 AND permit.mutation_id = ?${permitFirst}
+        AND permit.intent_digest = ?${permitFirst + 1} AND permit.operation_kind = ?${permitFirst + 2}
+        AND permit.state = 'registered' AND ?2 > c.sealed_through AND ?2 <= c.reserved_high
+        AND r.write_protocol = 1 AND ${roomEquality} AND (${operation})
+    ) THEN 1 ELSE 0 END`;
+  return spec(sql, [snapshot.room.id, permit.sequence, permit.mutationId, permit.intentDigest, permit.operationKind,
+    snapshot.protocol.kind === "protected" ? snapshot.protocol.control.scheduling_revision : -1,
+    snapshot.protocol.kind === "protected" ? snapshot.protocol.control.projection_revision : -1,
+    ...roomValues, ...extra]);
+}
+
+function noEffectEvidencePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit,
+  input: CanonicalOperationInput, reason: "identical" | "conflict" | "closed"): { predicate: string; values: readonly (string | number | null)[] } {
+  const room = snapshot.room;
+  const control = snapshot.protocol.kind === "protected" ? snapshot.protocol.control : null;
+  if (!control) return { predicate: "0", values: [] };
+  const roomFirst = 9;
+  const roomEquality = indexedEqualities("r", ROOM_COLUMNS, roomFirst);
+  const roomValues = ROOM_VALUES(room);
+  const next = roomFirst + roomValues.length;
+  const values: (string | number | null)[] = [
+    permit.mutationId, permit.intentDigest, permit.operationKind,
+    control.scheduling_revision, control.projection_revision, ...roomValues,
+  ];
+  let condition: string;
+  if (input.kind === "w19_ready") {
+    const actorId = next;
+    const tokenHash = next + 1;
+    const desired = next + 2;
+    values.push(input.actorId, input.tokenHash, input.ready ? 1 : 0);
+    condition = `r.status = 'lobby' AND EXISTS(SELECT 1 FROM players actor
+      WHERE actor.room_id = r.id AND actor.id = ?${actorId} AND actor.token_hash = ?${tokenHash}
+        AND actor.id = (SELECT id FROM players WHERE room_id = r.id AND token_hash = ?${tokenHash} ORDER BY seat LIMIT 1)
+        AND actor.ready = ?${desired})`;
+  } else if (input.kind === "w07_shared_submission" || input.kind === "w07_negation_submission") {
+    const actorId = next;
+    const tokenHash = next + 1;
+    const windowId = next + 2;
+    const authorizedAt = next + 3;
+    const now = next + 4;
+    const raw = next + 5;
+    const createdAt = next + 6;
+    const table = input.kind === "w07_shared_submission" ? "shared_response_window_submissions" : "negation_window_submissions";
+    const pendingKind = input.kind === "w07_shared_submission" ? "shared_response_window" : "negation_window";
+    const phase = input.kind === "w07_shared_submission" ? "r.phase IN ('response', 'dying')" : "r.phase = 'response'";
+    const pkRoom = input.kind === "w07_shared_submission" ? " AND current.room_id = r.id" : "";
+    const matchingRows = snapshot.submissions.filter((row) => row.table_kind === (input.kind === "w07_shared_submission" ? "shared" : "negation")
+      && row.window_id === input.windowId && row.player_id === input.actorId);
+    if (input.kind === "w07_negation_submission" && matchingRows.some((row) => row.room_id !== room.id)) {
+      return { predicate: "0", values: [] };
+    }
+    const currentRow = matchingRows.find((row) => row.room_id === room.id);
+    if ((reason === "closed") === Boolean(currentRow)) return { predicate: "0", values: [] };
+    values.push(input.actorId, input.tokenHash, input.windowId, input.authorizedAt, input.now,
+      currentRow?.submission_json ?? null, currentRow?.created_at ?? null);
+    const eligibleField = input.kind === "w07_shared_submission" ? "eligiblePlayerIds" : "seatOrderPlayerIds";
+    const actorAlive = input.kind === "w07_negation_submission" ? " AND actor.alive = 1" : "";
+    const pendingAtOuterCheck = `json_extract(r.pending_json, '$.deadline') > ?${authorizedAt}`;
+    const rowEvidence = reason === "closed"
+      ? `json_extract(r.pending_json, '$.deadline') <= ?${now}
+        AND NOT EXISTS(SELECT 1 FROM ${table} current WHERE current.window_id = ?${windowId}
+          AND current.player_id = ?${actorId}${pkRoom})`
+      : `EXISTS(SELECT 1 FROM ${table} current WHERE current.window_id = ?${windowId} AND current.player_id = ?${actorId}
+          AND current.submission_json IS ?${raw} AND current.created_at IS ?${createdAt}
+          AND current.room_id = r.id)`;
+    condition = `r.status = 'playing' AND ${phase} AND json_valid(r.pending_json) AND json_extract(r.pending_json, '$.kind') = '${pendingKind}'
+      AND json_extract(r.pending_json, '$.windowId') = ?${windowId} AND json_extract(r.pending_json, '$.settlement') IS NULL
+      AND ${pendingAtOuterCheck}
+      AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${actorId}
+        AND actor.token_hash = ?${tokenHash}${actorAlive})
+      AND EXISTS(SELECT 1 FROM json_each(r.pending_json, '$.${eligibleField}') eligible WHERE eligible.value = ?${actorId})
+      AND ${rowEvidence}`;
+  } else {
+    return { predicate: "0", values: [] };
+  }
+  const predicate = `EXISTS(SELECT 1 FROM canonical_room_control c JOIN rooms r ON r.id = c.room_uuid
+    JOIN canonical_write_permit p ON p.room_uuid = c.room_uuid
+    WHERE c.room_uuid = ?1 AND c.protocol = 1 AND c.lifecycle = 'active' AND c.scheduler_initialized = 1
+      AND c.scheduling_revision = ?7 AND c.projection_revision = ?8
+      AND p.sequence = ?2 AND p.mutation_id = ?4 AND p.intent_digest = ?5 AND p.operation_kind = ?6
+      AND p.state = 'registered' AND ?2 > c.sealed_through AND ?2 <= c.reserved_high
+      AND r.write_protocol = 1 AND ${roomEquality} AND (${condition}))`;
+  return { predicate, values };
+}
+
+export function bootstrapCanonicalStatements(input: CanonicalBootstrapInput): readonly CanonicalStatement[] {
+  const roomUuid = input.roomUuid;
+  return [
+    initialScratchGuard(roomUuid, 0),
+    spec(`INSERT INTO canonical_room_control(room_uuid, protocol, lifecycle, scheduler_initialized,
+      scheduling_revision, projection_revision, reserved_high, sealed_through, acked_through)
+      VALUES(?1, 1, 'bootstrap', 0, 0, 0, 0, 0, 0)`, [roomUuid]),
+    guardChanges(roomUuid, 0, 2, 1),
+    spec(`INSERT INTO canonical_tx_step(room_uuid, sequence, step_id, value, ok) VALUES(?1, 0, 0, 2, 1)`, [roomUuid]),
+    spec(`INSERT INTO rooms(id, code, host_player_id, status, max_players, created_at, write_protocol)
+      VALUES(?1, ?2, ?3, 'lobby', ?4, ?5, 1)`, [roomUuid, input.roomCode, input.hostId, input.maxPlayers, input.now]),
+    guardChanges(roomUuid, 0, 3, 1),
+    spec(`INSERT INTO players(id, room_id, name, token_hash, seat, ready, alive, is_test_player,
+      controller_type, connected_at)
+      VALUES(?1, ?2, ?3, ?4, 0, 0, 1, 0, 'human', ?5)`, [input.hostId, roomUuid, input.hostName, input.tokenHash, input.now]),
+    guardChanges(roomUuid, 0, 4, 1),
+    guardStep(roomUuid, 0, 5, `EXISTS(SELECT 1 FROM rooms r JOIN players p ON p.room_id = r.id
+      JOIN canonical_room_control c ON c.room_uuid = r.id
+      WHERE r.id = ?1 AND r.code = ?4 AND r.write_protocol = 1 AND r.status = 'lobby'
+        AND r.pending_json IS NULL AND r.turn_seat IS NULL AND r.host_player_id = ?5
+        AND c.protocol = 1 AND c.lifecycle = 'bootstrap' AND c.scheduler_initialized = 0
+        AND c.reserved_high = 0 AND (SELECT COUNT(*) FROM players WHERE room_id = r.id) = 1
+        AND p.id = ?5 AND p.seat = 0 AND p.token_hash = ?6)`, [input.roomCode, input.hostId, input.tokenHash]),
+    spec(`UPDATE canonical_room_control SET lifecycle = 'active', scheduling_revision = 1, projection_revision = 1
+      WHERE room_uuid = ?1 AND lifecycle = 'bootstrap' AND scheduler_initialized = 0
+        AND reserved_high = 0 AND sealed_through = 0 AND acked_through = 0
+        AND EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?1 AND r.write_protocol = 1 AND r.status = 'lobby'
+          AND r.pending_json IS NULL AND r.turn_seat IS NULL)`, [roomUuid]),
+    guardChanges(roomUuid, 0, 6, 1),
+    spec("DELETE FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = 0", [roomUuid]),
+    spec(`SELECT r.id, r.code, r.write_protocol, r.status, r.pending_json, r.turn_seat,
+      c.protocol, c.lifecycle, c.scheduler_initialized, c.scheduling_revision, c.projection_revision,
+      c.reserved_high, c.sealed_through, c.acked_through,
+      (SELECT COUNT(*) FROM players WHERE room_id = r.id) AS player_count,
+      (SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid = r.id) AS scratch_count
+      FROM rooms r JOIN canonical_room_control c ON c.room_uuid = r.id WHERE r.id = ?1 AND r.code = ?2`, [roomUuid, input.roomCode]),
+  ];
+}
+
+export function initializeLocalTestLatchStatements(roomUuid: string, roomCode: string): readonly CanonicalStatement[] {
+  return [
+    initialScratchGuard(roomUuid, 0),
+    guardStep(roomUuid, 0, 2, `EXISTS(SELECT 1 FROM canonical_room_control c JOIN rooms r ON r.id = c.room_uuid
+      WHERE c.room_uuid = ?1 AND r.code = ?4 AND r.write_protocol = 1 AND r.status = 'lobby'
+        AND r.pending_json IS NULL AND r.turn_seat IS NULL AND c.protocol = 1 AND c.lifecycle = 'active'
+        AND c.scheduler_initialized = 0 AND c.scheduling_revision = 1 AND c.projection_revision = 1
+        AND c.reserved_high = 0 AND c.sealed_through = 0 AND c.acked_through = 0
+        AND NOT EXISTS(SELECT 1 FROM canonical_write_permit WHERE room_uuid = ?1)
+        AND (SELECT COUNT(*) FROM players WHERE room_id = ?1) = 1
+        AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = ?1 AND p.id = r.host_player_id AND p.seat = 0
+          AND p.controller_type = 'human' AND p.is_test_player = 0)
+        AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = ?1))`, [roomCode]),
+    spec(`UPDATE canonical_room_control SET scheduler_initialized = 1 WHERE room_uuid = ?1
+      AND protocol = 1 AND lifecycle = 'active' AND scheduler_initialized = 0
+      AND scheduling_revision = 1 AND projection_revision = 1 AND reserved_high = 0 AND sealed_through = 0 AND acked_through = 0
+      AND EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?1 AND r.code = ?2 AND r.write_protocol = 1
+        AND r.status = 'lobby' AND r.pending_json IS NULL AND r.turn_seat IS NULL)`, [roomUuid, roomCode]),
+    guardChanges(roomUuid, 0, 3, 1),
+    spec("DELETE FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = 0", [roomUuid]),
+    spec(`SELECT room_uuid, protocol, lifecycle, scheduler_initialized, scheduling_revision, projection_revision, reserved_high, sealed_through, acked_through
+      FROM canonical_room_control WHERE room_uuid = ?1`, [roomUuid]),
+  ];
+}
+
+export function registerCanonicalPermitStatements(permit: CanonicalPermit): readonly CanonicalStatement[] {
+  return [
+    initialScratchGuard(permit.roomUuid, permit.sequence),
+    spec(`INSERT INTO canonical_write_permit(room_uuid, sequence, mutation_id, intent_digest, operation_kind, state)
+      SELECT ?1, ?2, ?3, ?4, ?5, 'registered' FROM canonical_room_control c
+      WHERE c.room_uuid = ?1 AND c.protocol = 1 AND c.lifecycle = 'active' AND c.scheduler_initialized = 1
+        AND c.reserved_high = ?2 - 1 AND ?2 > c.sealed_through AND ?2 - c.acked_through <= ${CANONICAL_MAX_OUTSTANDING}
+        AND c.reserved_high < ${CANONICAL_MAX_COUNTER}
+        AND EXISTS(SELECT 1 FROM rooms WHERE id = ?1 AND write_protocol = 1)`,
+    [permit.roomUuid, permit.sequence, permit.mutationId, permit.intentDigest, permit.operationKind]),
+    guardChanges(permit.roomUuid, permit.sequence, 2, 1),
+    spec(`UPDATE canonical_room_control SET reserved_high = ?2
+      WHERE room_uuid = ?1 AND protocol = 1 AND lifecycle = 'active' AND scheduler_initialized = 1
+        AND reserved_high = ?2 - 1 AND ?2 > sealed_through AND ?2 - acked_through <= ${CANONICAL_MAX_OUTSTANDING}
+        AND EXISTS(SELECT 1 FROM rooms WHERE id = ?1 AND write_protocol = 1)`, [permit.roomUuid, permit.sequence]),
+    guardChanges(permit.roomUuid, permit.sequence, 3, 1),
+    spec("DELETE FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = ?2", [permit.roomUuid, permit.sequence]),
+    spec(`SELECT p.room_uuid, p.sequence, p.mutation_id, p.intent_digest, p.operation_kind, p.state,
+      p.effect_id, p.reason, p.committed_s, p.committed_p, c.reserved_high, c.sealed_through, c.acked_through,
+      c.protocol, c.lifecycle, c.scheduler_initialized, c.scheduling_revision, c.projection_revision,
+      (SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid = p.room_uuid) AS scratch_count
+      FROM canonical_write_permit p JOIN canonical_room_control c ON c.room_uuid = p.room_uuid
+      WHERE p.room_uuid = ?1 AND p.sequence = ?2`, [permit.roomUuid, permit.sequence]),
+  ];
+}
+
+export function lookupCanonicalPermitSql(roomUuid: string, sequence: number): readonly CanonicalStatement[] {
+  return [
+    spec(`SELECT r.id, r.code, r.write_protocol, c.room_uuid, c.protocol, c.lifecycle, c.scheduler_initialized,
+      c.scheduling_revision, c.projection_revision, c.reserved_high, c.sealed_through, c.acked_through
+      FROM rooms r LEFT JOIN canonical_room_control c ON c.room_uuid = r.id WHERE r.id = ?1`, [roomUuid]),
+    spec(`SELECT room_uuid, sequence, mutation_id, intent_digest, operation_kind, state,
+      effect_id, reason, committed_s, committed_p FROM canonical_write_permit WHERE room_uuid = ?1 AND sequence = ?2`, [roomUuid, sequence]),
+    spec("SELECT COUNT(*) AS count FROM canonical_tx_step WHERE room_uuid = ?1", [roomUuid]),
+  ];
+}
+
+function commonMutationPrefix(snapshot: CanonicalSnapshot, permit: CanonicalPermit): CanonicalStatement[] {
+  const room = snapshot.room;
+  const playerStepStart = 10;
+  return [
+    initialScratchGuard(room.id, permit.sequence),
+    exactRoomGuard(room, permit.sequence, 2),
+    playerCountGuard(snapshot, permit.sequence, 3),
+    ...snapshot.players.map((player, index) => exactPlayerGuard(player, permit.sequence, playerStepStart + index)),
+  ];
+}
+
+function w07SubmissionSnapshotStatements(snapshot: CanonicalSnapshot, permit: CanonicalPermit,
+  input: Extract<CanonicalOperationInput, { kind: "w07_shared_submission" | "w07_negation_submission" }>): CanonicalStatement[] {
+  const shared = input.kind === "w07_shared_submission";
+  const tableKind = shared ? "shared" : "negation";
+  const table = shared ? "shared_response_window_submissions" : "negation_window_submissions";
+  const rows = snapshot.submissions.filter((row) => row.table_kind === tableKind && row.window_id === input.windowId
+    && (!shared || row.room_id === snapshot.room.id));
+  const countPredicate = shared
+    ? `(SELECT COUNT(*) FROM ${table} current WHERE current.room_id = ?4 AND current.window_id = ?5) = ?6`
+    : `(SELECT COUNT(*) FROM ${table} current WHERE current.window_id = ?4
+        AND current.player_id IN (SELECT p.id FROM players p WHERE p.room_id = ?5)) = ?6`;
+  const statements = [guardStep(snapshot.room.id, permit.sequence, 100, countPredicate,
+    shared ? [snapshot.room.id, input.windowId, rows.length] : [input.windowId, snapshot.room.id, rows.length])];
+
+  rows.forEach((row, index) => {
+    const predicate = shared
+      ? `EXISTS(SELECT 1 FROM ${table} current WHERE current.room_id IS ?4 AND current.window_id IS ?5
+          AND current.player_id IS ?6 AND current.submission_json IS ?7 AND current.created_at IS ?8)`
+      : `EXISTS(SELECT 1 FROM ${table} current WHERE current.window_id IS ?4 AND current.player_id IS ?5
+          AND current.room_id IS ?6 AND current.submission_json IS ?7 AND current.created_at IS ?8)`;
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 101 + index, predicate,
+      shared
+        ? [row.room_id, row.window_id, row.player_id, row.submission_json, row.created_at]
+        : [row.window_id, row.player_id, row.room_id, row.submission_json, row.created_at]));
+  });
+  return statements;
+}
+
+function mutationScope(snapshot: CanonicalSnapshot, permit: CanonicalPermit, input: CanonicalOperationInput): CanonicalStatement {
+  return scopePredicate(snapshot, permit, input);
+}
+
+function finishMutationStatements(snapshot: CanonicalSnapshot, permit: CanonicalPermit,
+  effectId: string): CanonicalStatement[] {
+  const control = snapshot.protocol.kind === "protected" ? snapshot.protocol.control : null;
+  const expectedS = control?.scheduling_revision ?? -1;
+  const expectedP = control?.projection_revision ?? -1;
+  return [
+    spec(`UPDATE canonical_room_control SET scheduling_revision = scheduling_revision + 1,
+        projection_revision = projection_revision + 1
+      WHERE room_uuid = ?1 AND protocol = 1 AND lifecycle = 'active' AND scheduler_initialized = 1
+        AND scheduling_revision = ?2 AND projection_revision = ?3
+        AND scheduling_revision < ${CANONICAL_MAX_COUNTER} AND projection_revision < ${CANONICAL_MAX_COUNTER}
+        AND ?4 > sealed_through
+        AND EXISTS(SELECT 1 FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = ?4 AND step_id = 0 AND value = 1)
+        AND EXISTS(SELECT 1 FROM canonical_write_permit WHERE room_uuid = ?1 AND sequence = ?4
+          AND mutation_id = ?5 AND intent_digest = ?6 AND operation_kind = ?7 AND state = 'registered')`,
+    [permit.roomUuid, expectedS, expectedP, permit.sequence, permit.mutationId, permit.intentDigest, permit.operationKind]),
+    guardChanges(permit.roomUuid, permit.sequence, 90, 1),
+    spec(`UPDATE canonical_write_permit SET state = 'committed', effect_id = ?1,
+        committed_s = (SELECT scheduling_revision FROM canonical_room_control WHERE room_uuid = ?2),
+        committed_p = (SELECT projection_revision FROM canonical_room_control WHERE room_uuid = ?2)
+      WHERE room_uuid = ?2 AND sequence = ?3 AND mutation_id = ?4 AND intent_digest = ?5
+        AND operation_kind = ?6 AND state = 'registered'`,
+    [effectId, permit.roomUuid, permit.sequence, permit.mutationId, permit.intentDigest, permit.operationKind]),
+    guardChanges(permit.roomUuid, permit.sequence, 91, 1),
+    spec("DELETE FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = ?2", [permit.roomUuid, permit.sequence]),
+    spec(`SELECT p.room_uuid, p.sequence, p.mutation_id, p.intent_digest, p.operation_kind, p.state,
+      p.effect_id, p.reason, p.committed_s, p.committed_p, c.scheduling_revision, c.projection_revision,
+      (SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid = p.room_uuid) AS scratch_count
+      FROM canonical_write_permit p JOIN canonical_room_control c ON c.room_uuid = p.room_uuid
+      WHERE p.room_uuid = ?1 AND p.sequence = ?2`, [permit.roomUuid, permit.sequence]),
+  ];
+}
+
+function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: CanonicalPermit,
+  input: CanonicalOperationInput, presetJson: string,
+  noEffectReason?: "identical" | "conflict" | "closed"): readonly CanonicalStatement[] {
+  const statements = commonMutationPrefix(snapshot, permit);
+  statements.push(mutationScope(snapshot, permit, input));
+  if (input.kind === "w07_shared_submission" || input.kind === "w07_negation_submission") {
+    statements.push(...w07SubmissionSnapshotStatements(snapshot, permit, input));
+  }
+  if (input.kind === "w19_ready") {
+    statements.push(spec(`UPDATE players SET ready = ?1 WHERE room_id = ?2 AND id = ?3 AND token_hash = ?4
+      AND ready IS ?5 AND ready IS NOT ?1
+      AND EXISTS(SELECT 1 FROM rooms WHERE id = ?2 AND write_protocol = 1 AND status = 'lobby')`,
+    [input.ready ? 1 : 0, snapshot.room.id, input.actorId, input.tokenHash,
+      snapshot.players.find((player) => player.id === input.actorId)?.ready ?? -1]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 30, 1));
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 31, `EXISTS(SELECT 1 FROM players p JOIN rooms r ON r.id = p.room_id
+      WHERE p.room_id = ?4 AND p.id = ?5 AND p.token_hash = ?6 AND p.ready = ?7
+        AND r.status = 'lobby' AND r.pending_json IS NULL AND r.turn_seat IS NULL)`,
+    [snapshot.room.id, input.actorId, input.tokenHash, input.ready ? 1 : 0]));
+  } else if (input.kind === "w02_enable_all_bot") {
+    statements.push(spec(`UPDATE rooms SET test_room = 1, test_hand_preset_json = ?1, test_hand_config_revision = 0
+      WHERE id = ?2 AND host_player_id = ?3 AND status = 'lobby' AND test_room = 0
+        AND (SELECT COUNT(*) FROM players WHERE room_id = ?2 AND seat >= 0) = 1`,
+    [presetJson, snapshot.room.id, input.actorId]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 30, 1));
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 31, `EXISTS(SELECT 1 FROM rooms r
+      WHERE r.id = ?4 AND r.test_room = 1 AND r.test_hand_preset_json = ?5 AND r.test_hand_config_revision = 0
+        AND r.status = 'lobby' AND r.host_player_id = ?6)`, [snapshot.room.id, presetJson, input.actorId]));
+    statements.push(spec(`UPDATE players SET seat = -1, ready = 1, alive = 0, is_test_player = 1, controller_type = 'test'
+      WHERE id = ?1 AND room_id = ?2 AND token_hash = ?3 AND seat >= 0 AND controller_type = 'human' AND is_test_player = 0
+        AND EXISTS(SELECT 1 FROM rooms WHERE id = ?2 AND test_room = 1 AND status = 'lobby')`,
+    [input.actorId, snapshot.room.id, input.tokenHash]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 40, 1));
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 41, `EXISTS(SELECT 1 FROM players p JOIN rooms r ON r.id = p.room_id
+      WHERE p.room_id = ?4 AND p.id = ?5 AND p.token_hash = ?6 AND p.seat = -1 AND p.ready = 1
+        AND p.alive = 0 AND p.is_test_player = 1 AND p.controller_type = 'test'
+        AND r.test_room = 1 AND r.status = 'lobby')`, [snapshot.room.id, input.actorId, input.tokenHash]));
+  } else {
+    const windowInput = input as Extract<CanonicalOperationInput, { kind: "w07_shared_submission" | "w07_negation_submission" }>;
+    const table = input.kind === "w07_shared_submission" ? "shared_response_window_submissions" : "negation_window_submissions";
+    const pendingKind = input.kind === "w07_shared_submission" ? "shared_response_window" : "negation_window";
+    const phase = input.kind === "w07_shared_submission" ? "phase IN ('response', 'dying')" : "phase = 'response'";
+    const eligibleField = input.kind === "w07_shared_submission" ? "eligiblePlayerIds" : "seatOrderPlayerIds";
+    const actorAlive = input.kind === "w07_negation_submission" ? " AND p.alive = 1" : "";
+    const choiceJson = JSON.stringify(windowInput.choice);
+    statements.push(spec(`INSERT INTO ${table}(room_id, window_id, player_id, submission_json, created_at)
+      SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?1 AND r.write_protocol = 1 AND r.status = 'playing'
+        AND ${phase} AND r.pending_json = ?6 AND json_valid(r.pending_json)
+        AND json_extract(r.pending_json, '$.kind') = '${pendingKind}'
+        AND json_extract(r.pending_json, '$.windowId') = ?2
+        AND json_extract(r.pending_json, '$.settlement') IS NULL
+        AND json_extract(r.pending_json, '$.deadline') > ?5
+        AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = r.id AND p.id = ?3 AND p.token_hash = ?7${actorAlive})
+        AND EXISTS(SELECT 1 FROM json_each(r.pending_json, '$.${eligibleField}') e WHERE e.value = ?3))
+        AND NOT EXISTS(SELECT 1 FROM ${table} old WHERE old.window_id = ?2 AND old.player_id = ?3${input.kind === "w07_shared_submission" ? " AND old.room_id = ?1" : ""})`,
+    [snapshot.room.id, windowInput.windowId, windowInput.actorId, choiceJson, windowInput.now,
+      snapshot.room.pending_json, windowInput.tokenHash]));
+    statements.push(spec(`INSERT INTO canonical_tx_step(room_uuid, sequence, step_id, value, ok)
+      VALUES(?1, ?2, 30, changes(), CASE WHEN changes() IN (0, 1) THEN 1 ELSE 0 END)`, [snapshot.room.id, permit.sequence]));
+    const evidence = noEffectReason
+      ? noEffectEvidencePredicate(snapshot, permit, windowInput, noEffectReason)
+      : { predicate: "0", values: [] as readonly (string | number | null)[] };
+    const insertedFirst = 4 + evidence.values.length;
+    const insertedRowPredicate = `EXISTS(SELECT 1 FROM ${table} inserted WHERE inserted.room_id = ?${insertedFirst}
+      AND inserted.window_id = ?${insertedFirst + 1} AND inserted.player_id = ?${insertedFirst + 2}
+      AND inserted.submission_json IS ?${insertedFirst + 3} AND inserted.created_at IS ?${insertedFirst + 4})`;
+    const resultPredicate = `(EXISTS(SELECT 1 FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = ?2 AND step_id = 30 AND value = 1)
+        AND ${insertedRowPredicate})
+      OR (EXISTS(SELECT 1 FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = ?2 AND step_id = 30 AND value = 0)
+        AND (${evidence.predicate}))`;
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 31, resultPredicate, [
+      ...evidence.values, snapshot.room.id, windowInput.windowId, windowInput.actorId, choiceJson, windowInput.now,
+    ]));
+    const control = snapshot.protocol.kind === "protected" ? snapshot.protocol.control : null;
+    statements.push(spec(`UPDATE canonical_room_control SET scheduling_revision = scheduling_revision + 1,
+        projection_revision = projection_revision + 1
+      WHERE room_uuid = ?1 AND protocol = 1 AND lifecycle = 'active' AND scheduler_initialized = 1
+        AND scheduling_revision = ?2 AND projection_revision = ?3
+        AND scheduling_revision < ${CANONICAL_MAX_COUNTER} AND projection_revision < ${CANONICAL_MAX_COUNTER}
+        AND ?4 > sealed_through
+        AND EXISTS(SELECT 1 FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = ?4 AND step_id = 0 AND value = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = ?4 AND step_id = 30 AND value = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = ?4 AND step_id = 31 AND ok = 1)
+        AND EXISTS(SELECT 1 FROM canonical_write_permit WHERE room_uuid = ?1 AND sequence = ?4
+          AND mutation_id = ?5 AND intent_digest = ?6 AND operation_kind = ?7 AND state = 'registered')`,
+    [permit.roomUuid, control?.scheduling_revision ?? -1, control?.projection_revision ?? -1,
+      permit.sequence, permit.mutationId, permit.intentDigest, permit.operationKind]));
+    statements.push(spec(`INSERT INTO canonical_tx_step(room_uuid, sequence, step_id, value, ok)
+      VALUES(?1, ?2, 90, changes(), CASE WHEN changes() = (SELECT value FROM canonical_tx_step
+        WHERE room_uuid = ?1 AND sequence = ?2 AND step_id = 30) THEN 1 ELSE 0 END)`, [permit.roomUuid, permit.sequence]));
+    statements.push(spec(`UPDATE canonical_write_permit SET
+        state = CASE WHEN (SELECT value FROM canonical_tx_step WHERE room_uuid = ?2 AND sequence = ?3 AND step_id = 30) = 1
+          THEN 'committed' ELSE 'no_effect' END,
+        effect_id = CASE WHEN (SELECT value FROM canonical_tx_step WHERE room_uuid = ?2 AND sequence = ?3 AND step_id = 30) = 1
+          THEN ?1 ELSE NULL END,
+      reason = CASE WHEN (SELECT value FROM canonical_tx_step WHERE room_uuid = ?2 AND sequence = ?3 AND step_id = 30) = 0
+          THEN ?7 ELSE NULL END,
+        committed_s = (SELECT scheduling_revision FROM canonical_room_control WHERE room_uuid = ?2),
+        committed_p = (SELECT projection_revision FROM canonical_room_control WHERE room_uuid = ?2)
+      WHERE room_uuid = ?2 AND sequence = ?3 AND mutation_id = ?4 AND intent_digest = ?5
+        AND operation_kind = ?6 AND state = 'registered'
+        AND EXISTS(SELECT 1 FROM canonical_tx_step WHERE room_uuid = ?2 AND sequence = ?3 AND step_id = 31 AND ok = 1)`,
+      [`f1:${permit.mutationId}`, permit.roomUuid, permit.sequence, permit.mutationId, permit.intentDigest,
+      permit.operationKind, noEffectReason ?? "closed"]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 91, 1));
+    statements.push(spec("DELETE FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = ?2", [snapshot.room.id, permit.sequence]));
+    statements.push(spec(`SELECT p.room_uuid, p.sequence, p.mutation_id, p.intent_digest, p.operation_kind, p.state,
+      p.effect_id, p.reason, p.committed_s, p.committed_p, c.scheduling_revision, c.projection_revision,
+      (SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid = p.room_uuid) AS scratch_count
+      FROM canonical_write_permit p JOIN canonical_room_control c ON c.room_uuid = p.room_uuid
+      WHERE p.room_uuid = ?1 AND p.sequence = ?2`, [permit.roomUuid, permit.sequence]));
+    return statements;
+  }
+  statements.push(...finishMutationStatements(snapshot, permit, `f1:${permit.mutationId}`));
+  return statements;
+}
+
+function noEffectStatements(snapshot: CanonicalSnapshot, permit: CanonicalPermit, input: CanonicalOperationInput,
+  reason: "identical" | "conflict" | "closed"): readonly CanonicalStatement[] {
+  const statements = commonMutationPrefix(snapshot, permit);
+  if (input.kind === "w07_shared_submission" || input.kind === "w07_negation_submission") {
+    statements.push(...w07SubmissionSnapshotStatements(snapshot, permit, input));
+  }
+  const evidence = noEffectEvidencePredicate(snapshot, permit, input, reason);
+  statements.push(guardStep(snapshot.room.id, permit.sequence, 80, evidence.predicate, evidence.values));
+  statements.push(spec(`UPDATE canonical_write_permit SET state = 'no_effect', reason = ?1,
+      committed_s = (SELECT scheduling_revision FROM canonical_room_control WHERE room_uuid = ?2),
+      committed_p = (SELECT projection_revision FROM canonical_room_control WHERE room_uuid = ?2)
+    WHERE room_uuid = ?2 AND sequence = ?3 AND mutation_id = ?4 AND intent_digest = ?5
+      AND operation_kind = ?6 AND state = 'registered'
+      AND EXISTS(SELECT 1 FROM canonical_room_control c WHERE c.room_uuid = ?2 AND c.lifecycle = 'active'
+        AND ?3 > c.sealed_through AND ?3 <= c.reserved_high)`,
+  [reason, permit.roomUuid, permit.sequence, permit.mutationId, permit.intentDigest, permit.operationKind]));
+  statements.push(guardChanges(snapshot.room.id, permit.sequence, 81, 1));
+  statements.push(spec("DELETE FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = ?2", [snapshot.room.id, permit.sequence]));
+  statements.push(spec(`SELECT p.room_uuid, p.sequence, p.mutation_id, p.intent_digest, p.operation_kind, p.state,
+    p.effect_id, p.reason, p.committed_s, p.committed_p,
+    (SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid = p.room_uuid) AS scratch_count
+    FROM canonical_write_permit p WHERE p.room_uuid = ?1 AND p.sequence = ?2`, [snapshot.room.id, permit.sequence]));
+  return statements;
+}
+
+export function canonicalOperationStatements(snapshot: CanonicalSnapshot, permit: CanonicalPermit,
+  input: CanonicalOperationInput, presetJson: string, noEffectReason?: "identical" | "conflict" | "closed"): readonly CanonicalStatement[] {
+  const control = snapshot.protocol.kind === "protected" ? snapshot.protocol.control : null;
+  const counterAtLimit = !control || control.scheduling_revision >= CANONICAL_MAX_COUNTER
+    || control.projection_revision >= CANONICAL_MAX_COUNTER;
+  if (noEffectReason && (input.kind === "w19_ready" || counterAtLimit)) {
+    return noEffectStatements(snapshot, permit, input, noEffectReason);
+  }
+  return mutationEffectStatements(snapshot, permit, input, presetJson, noEffectReason);
+}
+
+export function sealCanonicalStatements(control: CanonicalControlRow,
+  entries: readonly CanonicalSealEntry[]): readonly CanonicalStatement[] {
+  if (entries.length < 1 || entries.length > CANONICAL_MAX_OUTSTANDING
+    || entries.some((entry, index) => entry.permit.sequence !== control.sealed_through + index + 1
+      || entry.permit.roomUuid !== control.room_uuid)) {
+    throw new TypeError("Canonical seal entries must be a contiguous bounded prefix for this room.");
+  }
+  const roomUuid = control.room_uuid;
+  const from = control.sealed_through;
+  const through = entries[entries.length - 1].permit.sequence;
+  const statements: CanonicalStatement[] = [
+    initialScratchGuard(roomUuid, 0),
+    guardStep(roomUuid, 0, 2, `EXISTS(SELECT 1 FROM canonical_room_control c JOIN rooms r ON r.id = c.room_uuid
+      WHERE c.room_uuid = ?1 AND c.protocol = 1 AND c.lifecycle = 'active' AND c.scheduler_initialized = 1
+        AND r.write_protocol = 1 AND c.sealed_through = ?4 AND c.acked_through <= ?4
+        AND ?5 > ?4 AND ?5 <= c.reserved_high AND ?5 - c.acked_through <= ${CANONICAL_MAX_OUTSTANDING})`, [from, through]),
+  ];
+  entries.forEach(({ permit, revoked }, index) => {
+    const q = permit.sequence;
+    const base = 10 + index * 3;
+    const insertSql = `INSERT INTO canonical_write_permit(room_uuid, sequence, mutation_id, intent_digest, operation_kind, state)
+      SELECT ?1, ?2, ?3, ?4, ?5, 'sealed_uncommitted' FROM canonical_room_control c
+      WHERE c.room_uuid = ?1 AND c.lifecycle = 'active' AND c.scheduler_initialized = 1
+        AND c.sealed_through = ?6 AND c.reserved_high = ?2 - 1 AND ?2 - c.acked_through <= ${CANONICAL_MAX_OUTSTANDING}
+        AND NOT EXISTS(SELECT 1 FROM canonical_write_permit WHERE room_uuid = ?1 AND sequence = ?2)`;
+    statements.push(spec(insertSql, [roomUuid, q, permit.mutationId, permit.intentDigest, permit.operationKind, from]));
+    statements.push(guardStep(roomUuid, 0, base, `EXISTS(SELECT 1 FROM canonical_write_permit p
+      WHERE p.room_uuid = ?1 AND p.sequence = ?5 AND p.mutation_id = ?6 AND p.intent_digest = ?7
+        AND p.operation_kind = ?8 AND p.state IN ('registered', 'committed', 'no_effect', 'sealed_uncommitted'))`,
+    [roomUuid, q, permit.mutationId, permit.intentDigest, permit.operationKind]));
+    statements.push(spec(`UPDATE canonical_room_control SET reserved_high = CASE WHEN reserved_high < ?2 THEN ?2 ELSE reserved_high END
+      WHERE room_uuid = ?1 AND lifecycle = 'active' AND scheduler_initialized = 1 AND sealed_through = ?3
+        AND reserved_high >= ?2 - 1 AND ?2 - acked_through <= ${CANONICAL_MAX_OUTSTANDING}`,
+    [roomUuid, q, from]));
+    statements.push(guardChanges(roomUuid, 0, base + 1, 1));
+    statements.push(spec(`UPDATE canonical_write_permit SET state = 'sealed_uncommitted'
+      WHERE room_uuid = ?1 AND sequence = ?2 AND mutation_id = ?3 AND intent_digest = ?4
+        AND operation_kind = ?5 AND state = 'registered' AND ?6 = 1`,
+    [roomUuid, q, permit.mutationId, permit.intentDigest, permit.operationKind, revoked ? 1 : 0]));
+    statements.push(guardStep(roomUuid, 0, base + 2, `EXISTS(SELECT 1 FROM canonical_write_permit p
+      WHERE p.room_uuid = ?1 AND p.sequence = ?5 AND p.mutation_id = ?6 AND p.intent_digest = ?7
+        AND p.operation_kind = ?8 AND p.state IN ('committed', 'no_effect', 'sealed_uncommitted'))`,
+    [roomUuid, q, permit.mutationId, permit.intentDigest, permit.operationKind]));
+  });
+  statements.push(guardStep(roomUuid, 0, 200, `
+    (SELECT COUNT(*) FROM canonical_write_permit p WHERE p.room_uuid = ?1 AND p.sequence > ?4 AND p.sequence <= ?5
+      AND p.state IN ('committed', 'no_effect', 'sealed_uncommitted')) = ?6
+    AND (SELECT COUNT(*) FROM canonical_write_permit p WHERE p.room_uuid = ?1 AND p.sequence > ?4 AND p.sequence <= ?5) = ?6`,
+  [from, through, entries.length]));
+  statements.push(spec(`UPDATE canonical_room_control SET sealed_through = ?2
+    WHERE room_uuid = ?1 AND protocol = 1 AND lifecycle = 'active' AND scheduler_initialized = 1
+      AND sealed_through = ?3 AND reserved_high >= ?2 AND acked_through <= ?3
+      AND ?2 - acked_through <= ${CANONICAL_MAX_OUTSTANDING}`, [roomUuid, through, from]));
+  statements.push(guardChanges(roomUuid, 0, 201, 1));
+  statements.push(spec("DELETE FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = 0", [roomUuid]));
+  statements.push(spec(`SELECT c.room_uuid, c.protocol, c.lifecycle, c.scheduler_initialized, c.scheduling_revision,
+      c.projection_revision, c.reserved_high, c.sealed_through, c.acked_through,
+      (SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid = c.room_uuid) AS scratch_count
+      FROM canonical_room_control c WHERE c.room_uuid = ?1`, [roomUuid]));
+  statements.push(spec(`SELECT sequence, mutation_id, intent_digest, operation_kind, state, effect_id, reason, committed_s, committed_p
+      FROM canonical_write_permit WHERE room_uuid = ?1 AND sequence > ?2 AND sequence <= ?3 ORDER BY sequence`,
+  [roomUuid, from, through]));
+  return statements;
+}
+
+export function ackCanonicalStatements(witness: CanonicalAckWitness, currentHigh: number): readonly CanonicalStatement[] {
+  const { roomUuid, oldAck, through, coveredS } = witness;
+  const expectedCount = through - oldAck;
+  if (!Number.isSafeInteger(expectedCount) || expectedCount < 1 || expectedCount > CANONICAL_MAX_OUTSTANDING
+    || !Number.isSafeInteger(currentHigh) || currentHigh < through || witness.permits.length !== expectedCount
+    || witness.permits.some((permit, index) => permit.roomUuid !== roomUuid
+      || permit.sequence !== oldAck + index + 1)) {
+    throw new TypeError("Canonical ACK must cover the exact contiguous bounded permit prefix.");
+  }
+  const exactTupleGuards = witness.permits.map((permit, index) => guardStep(roomUuid, 0, 10 + index,
+    `EXISTS(SELECT 1 FROM canonical_write_permit p WHERE p.room_uuid = ?1 AND p.sequence = ?4
+      AND p.mutation_id = ?5 AND p.intent_digest = ?6 AND p.operation_kind = ?7
+      AND p.state IN ('committed', 'no_effect', 'sealed_uncommitted'))`,
+  [permit.sequence, permit.mutationId, permit.intentDigest, permit.operationKind]));
+  return [
+    initialScratchGuard(roomUuid, 0),
+    guardStep(roomUuid, 0, 2, `EXISTS(SELECT 1 FROM canonical_room_control c
+      WHERE c.room_uuid = ?1 AND c.protocol = 1 AND c.lifecycle = 'active' AND c.scheduler_initialized = 1
+        AND c.acked_through = ?4 AND ?5 > ?4 AND ?5 <= c.sealed_through AND c.reserved_high = ?6 AND ?5 <= ?6
+        AND ?5 - ?4 <= ${CANONICAL_MAX_OUTSTANDING}
+        AND c.scheduling_revision >= ?7
+        AND (SELECT COUNT(*) FROM canonical_write_permit p WHERE p.room_uuid = ?1 AND p.sequence > ?4 AND p.sequence <= ?5
+          AND p.state IN ('committed', 'no_effect', 'sealed_uncommitted')) = ?8
+        AND NOT EXISTS(SELECT 1 FROM canonical_write_permit p WHERE p.room_uuid = ?1 AND p.sequence > ?4 AND p.sequence <= ?5
+          AND p.state = 'committed' AND p.committed_s > ?7))`,
+    [oldAck, through, currentHigh, coveredS, expectedCount]),
+    ...exactTupleGuards,
+    spec(`UPDATE canonical_room_control SET acked_through = ?2 WHERE room_uuid = ?1 AND lifecycle = 'active'
+      AND scheduler_initialized = 1 AND acked_through = ?3 AND ?2 <= sealed_through`, [roomUuid, through, oldAck]),
+    guardChanges(roomUuid, 0, 3, 1),
+    spec(`DELETE FROM canonical_write_permit WHERE room_uuid = ?1 AND sequence > ?2 AND sequence <= ?3
+      AND state IN ('committed', 'no_effect', 'sealed_uncommitted')`, [roomUuid, oldAck, through]),
+    guardChanges(roomUuid, 0, 4, expectedCount),
+    spec("DELETE FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = 0", [roomUuid]),
+    spec(`SELECT room_uuid, protocol, lifecycle, scheduler_initialized, scheduling_revision, projection_revision,
+      reserved_high, sealed_through, acked_through,
+      (SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid = ?1) AS permit_count,
+      (SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid = ?1) AS scratch_count
+      FROM canonical_room_control WHERE room_uuid = ?1`, [roomUuid]),
+  ];
+}
+
+export function canonicalStatementCountForSeal(entryCount: number): number {
+  return 6 * entryCount + 8;
+}
