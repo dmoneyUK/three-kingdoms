@@ -3,6 +3,7 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
+import { canonicalIntentDigest, compileCanonicalPlan } from "../../app/api/rooms/canonical/registry.ts";
 import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
 import { baseUrl } from "./harness.mjs";
 import {
@@ -16,6 +17,76 @@ async function canonicalTestCall(action, values = {}) {
   });
   return { status: response.status, data: await response.json() };
 }
+
+test("FND-PORT-01A concurrent joins never allocate the same protected seat", { timeout: 30_000 }, async () => {
+  const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "create-protected-lobby", hostName: "Concurrent Join Host" }),
+  });
+  const created = await createdResponse.json();
+  assert.equal(createdResponse.status, 201, JSON.stringify(created));
+
+  const attempts = await Promise.all([
+    request("join", { code: created.room.code, name: "Concurrent Join A" }),
+    request("join", { code: created.room.code, name: "Concurrent Join B" }),
+  ]);
+  assert.ok(attempts.every((result) => result.status === 201 || result.status === 409),
+    JSON.stringify(attempts.map(({ status, data }) => ({ status, error: data?.error }))));
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(created.room.code)}`);
+  const seats = query(`SELECT seat FROM players WHERE room_id=${quote(roomId)} ORDER BY seat`).split("\n").map(Number);
+  assert.equal(new Set(seats).size, seats.length, "both concurrent permits cannot commit one seat twice");
+  assert.equal(seats.length, 1 + attempts.filter((result) => result.status === 201).length,
+    "only successful Worker responses produce a new player row");
+  assert.equal(seats[0], 0, "the original host retains seat zero");
+  assert.equal(seats[1], 1, "the first available seat is assigned once");
+});
+
+// The protected DO bootstrap intentionally admits a single initial Host. Use
+// the production planner against this exact shared-session snapshot to cover
+// the contract's existing Test-token actor ordering without weakening that gate.
+test("FND-PORT-01A orders a shared Test token by its lowest seated player", async () => {
+  const roomId = "d499a2ee-e379-4d20-85ea-a713b0d93142";
+  const tokenHash = "a".repeat(64);
+  const room = {
+    id: roomId, code: "TST01", host_player_id: "10000000-0000-4000-8000-000000000001",
+    status: "lobby", max_players: 6, created_at: 1, turn_seat: null, turn_epoch: 0,
+    turn_start_public_sequence: null, phase: null, deck_json: null, discard_json: null, log_json: null,
+    pending_json: null, shared_response_commit_id: null, skill_state_json: null, causal_envelope_json: null,
+    test_room: 0, test_hand_preset_json: null, test_hand_config_revision: 0, write_protocol: 1,
+  };
+  const player = (id, seat, name) => ({
+    id, room_id: roomId, name, token_hash: tokenHash, seat, role: null, ready: 0, hero: null, hp: null,
+    max_hp: null, hero_options_json: null, hand_json: null, judgement_json: null, equipment_json: null,
+    alive: 1, is_test_player: seat === 0 ? 0 : 1, controller_type: seat === 0 ? "human" : "test",
+    controller_request_id: null, connected_at: 1,
+  });
+  const snapshot = {
+    protocol: { kind: "protected", control: { room_uuid: roomId, protocol: 1, lifecycle: "active",
+      scheduler_initialized: 1, scheduling_revision: 1, projection_revision: 1, reserved_high: 0,
+      sealed_through: 0, acked_through: 0 } },
+    room, players: [player(room.host_player_id, 0, "Host"), player("10000000-0000-4000-8000-000000000002", 1, "Test Player 2")],
+    submissions: [], work: [], scheduler: null, scratchCount: 0,
+  };
+  const permit = { roomUuid: roomId, sequence: 1, mutationId: `1:${"b".repeat(32)}`,
+    intentDigest: "0".repeat(64), operationKind: "f1.test.w19.ready" };
+  const firstInput = { kind: "w19_ready", actorId: room.host_player_id, tokenHash, ready: true };
+  permit.intentDigest = await canonicalIntentDigest(snapshot, permit, firstInput);
+  const first = await compileCanonicalPlan(snapshot, permit, firstInput);
+  assert.equal(first.kind, "plan", "the lowest controlled seat remains the canonical Test-token actor");
+
+  const secondInput = { ...firstInput, actorId: snapshot.players[1].id };
+  permit.intentDigest = await canonicalIntentDigest(snapshot, permit, secondInput);
+  const second = await compileCanonicalPlan(snapshot, permit, secondInput);
+  assert.deepEqual(second, { kind: "blocked", reason: "stale_snapshot" },
+    "a later Test-token seat cannot submit a separate ready mutation");
+
+  const transitionedSnapshot = { ...snapshot, room: { ...room, status: "heroes" } };
+  const stalePermit = { ...permit, intentDigest: "0".repeat(64) };
+  stalePermit.intentDigest = await canonicalIntentDigest(transitionedSnapshot, stalePermit, firstInput);
+  const afterLobbyClose = await compileCanonicalPlan(transitionedSnapshot, stalePermit, firstInput);
+  assert.deepEqual(afterLobbyClose, { kind: "blocked", reason: "stale_snapshot" },
+    "a room that has left the lobby cannot accept a stale readiness intent");
+});
 
 function assertCanonicalResponse(response, status, expectedData, label) {
   assert.equal(response.status, status, `${label}: HTTP status`);
