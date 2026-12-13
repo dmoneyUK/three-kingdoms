@@ -1,0 +1,255 @@
+import {
+  BotProgressHttpError,
+  type BotProgressNamespace,
+  type BotRoomIdentity,
+  type CanonicalPermitRuntimeSummary,
+  type CanonicalPermitTransportBinding,
+} from "./bot-progress";
+import type { CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow } from "../app/api/rooms/canonical/contracts";
+
+export const CANONICAL_PERMIT_STORAGE_KEY = "canonical-f1-v1";
+export const CANONICAL_PERMIT_RECOVERY_MS = [1_000, 2_000, 5_000] as const;
+export const CANONICAL_PERMIT_MAX_ATTEMPTS = CANONICAL_PERMIT_RECOVERY_MS.length + 1;
+
+export type CanonicalPermitEntry = {
+  permit: CanonicalPermit;
+  expiresAt: number;
+  disposition: "allocated" | "registered" | "revoked" | "terminal";
+};
+
+export type CanonicalPermitDescriptor = {
+  kind: "no_obligation_lobby";
+  schedulingRevision: number;
+  projectionRevision: number;
+};
+
+export type CanonicalPermitGrant = {
+  kind: "registered";
+  permit: CanonicalPermit;
+  summary: CanonicalPermitRuntimeSummary;
+};
+
+export type StoredCanonicalPermitState = {
+  version: 1;
+  roomUuid: string;
+  roomCode: string;
+  initState: "awaiting_latch" | "ready" | "blocked";
+  generation: number;
+  allocatedHigh: number;
+  coveredThrough: number;
+  confirmedAckThrough: number;
+  coveredS: number;
+  entries: CanonicalPermitEntry[];
+  descriptor: CanonicalPermitDescriptor;
+  ackPending: { through: number; coveredS: number } | null;
+  recoveryDue: number | null;
+  failures: number;
+  blocked: boolean;
+};
+
+function safeCounter(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function exactKeys(value: Record<string, unknown>, keys: readonly string[]) {
+  return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+}
+
+export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity): StoredCanonicalPermitState | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (!exactKeys(record, ["version", "roomUuid", "roomCode", "initState", "generation", "allocatedHigh",
+    "coveredThrough", "confirmedAckThrough", "coveredS", "entries", "descriptor", "ackPending", "recoveryDue", "failures", "blocked"])
+    || record.version !== 1 || record.roomUuid !== identity.roomId || record.roomCode !== identity.roomCode
+    || !["awaiting_latch", "ready", "blocked"].includes(String(record.initState))
+    || record.blocked !== (record.initState === "blocked")
+    || !safeCounter(record.generation) || record.generation < 1
+    || !safeCounter(record.allocatedHigh) || !safeCounter(record.coveredThrough)
+    || !safeCounter(record.confirmedAckThrough) || !safeCounter(record.coveredS)
+    || record.confirmedAckThrough > record.coveredThrough || record.coveredThrough > record.allocatedHigh
+    || !Array.isArray(record.entries) || record.entries.length > 32
+    || !record.descriptor || typeof record.descriptor !== "object" || Array.isArray(record.descriptor)
+    || !exactKeys(record.descriptor as Record<string, unknown>, ["kind", "schedulingRevision", "projectionRevision"])
+    || (record.descriptor as Record<string, unknown>).kind !== "no_obligation_lobby"
+    || !safeCounter((record.descriptor as Record<string, unknown>).schedulingRevision)
+    || !safeCounter((record.descriptor as Record<string, unknown>).projectionRevision)
+    || record.ackPending !== null && (!record.ackPending || typeof record.ackPending !== "object" || Array.isArray(record.ackPending))
+    || record.recoveryDue !== null && !safeCounter(record.recoveryDue)
+    || !safeCounter(record.failures) || record.failures > CANONICAL_PERMIT_MAX_ATTEMPTS
+    || typeof record.blocked !== "boolean") return null;
+
+  const entries = record.entries as unknown[];
+  if (entries.length !== record.allocatedHigh - record.confirmedAckThrough) return null;
+  const mutationIds = new Set<string>();
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index] as Record<string, unknown> | null;
+    const permit = entry?.permit as Record<string, unknown> | undefined;
+    const expectedSequence = record.confirmedAckThrough + index + 1;
+    if (!entry || !exactKeys(entry, ["permit", "expiresAt", "disposition"]) || !permit
+      || !exactKeys(permit, ["roomUuid", "sequence", "mutationId", "intentDigest", "operationKind"])
+      || permit.roomUuid !== identity.roomId || permit.sequence !== expectedSequence
+      || !new RegExp(`^${expectedSequence}:[0-9a-f]{32}$`).test(String(permit.mutationId))
+      || mutationIds.has(String(permit.mutationId))
+      || !/^[0-9a-f]{64}$/.test(String(permit.intentDigest))
+      || !["f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission"]
+        .includes(String(permit.operationKind))
+      || !safeCounter(entry.expiresAt)
+      || !["allocated", "registered", "revoked", "terminal"].includes(String(entry.disposition))) return null;
+    mutationIds.add(String(permit.mutationId));
+  }
+  if (record.initState === "awaiting_latch" && (record.allocatedHigh !== 0 || record.entries.length !== 0
+    || record.coveredThrough !== 0 || record.confirmedAckThrough !== 0 || record.ackPending !== null)) return null;
+  const ackPending = record.ackPending as Record<string, unknown> | null;
+  if (ackPending && (!exactKeys(ackPending, ["through", "coveredS"])
+    || !safeCounter(ackPending.through) || ackPending.through !== record.coveredThrough
+    || ackPending.through <= record.confirmedAckThrough || !safeCounter(ackPending.coveredS)
+    || ackPending.coveredS !== record.coveredS)) return null;
+  if ((record.descriptor as Record<string, unknown>).schedulingRevision !== record.coveredS) return null;
+  return record as unknown as StoredCanonicalPermitState;
+}
+
+export function canonicalPermitNextAlarmAt(record: StoredCanonicalPermitState, now = 0): number | null {
+  const deadlines = record.entries.filter((entry) => entry.disposition === "allocated" || entry.disposition === "registered")
+    .filter((entry) => entry.expiresAt > now || record.recoveryDue === null)
+    .map((entry) => Math.max(now, entry.expiresAt));
+  if (record.recoveryDue !== null) deadlines.push(record.recoveryDue);
+  return deadlines.length ? Math.min(...deadlines) : null;
+}
+
+export function canonicalPermitRuntimeSummary(record: StoredCanonicalPermitState,
+  alarmAt: number | null): CanonicalPermitRuntimeSummary {
+  return { state: record.blocked ? "blocked" : record.initState, generation: record.generation,
+    allocatedHigh: record.allocatedHigh, coveredThrough: record.coveredThrough,
+    confirmedAckThrough: record.confirmedAckThrough, coveredS: record.coveredS,
+    entryCount: record.entries.length, alarmAt };
+}
+
+export function canonicalPermitRowIsTerminal(row: CanonicalPermitRow) {
+  return row.state === "committed" || row.state === "no_effect" || row.state === "sealed_uncommitted";
+}
+
+export function canonicalPermitOperationKind(operation: CanonicalOperationInput): CanonicalPermit["operationKind"] {
+  return operation.kind === "w19_ready" ? "f1.test.w19.ready"
+    : operation.kind === "w02_enable_all_bot" ? "f1.test.w02.enable_all_bot"
+      : operation.kind === "w07_shared_submission" ? "f1.test.w07.shared_submission" : "f1.test.w07.negation_submission";
+}
+
+function validIdentity(identity: BotRoomIdentity) {
+  return typeof identity.roomId === "string" && /^[0-9a-f-]{36}$/i.test(identity.roomId)
+    && typeof identity.roomCode === "string" && /^[A-Z0-9]{1,5}$/.test(identity.roomCode);
+}
+
+function exactRecord(value: Record<string, unknown>, keys: readonly string[]) {
+  return Object.keys(value).sort().join(",") === [...keys].sort().join(",");
+}
+
+/** Accepts only the existing fixed canonical operation inputs; callers never supply SQL or tuple fields. */
+export function parseCanonicalOperationInput(value: unknown): CanonicalOperationInput | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const operation = value as Record<string, unknown>;
+  if (operation.kind === "w19_ready" || operation.kind === "w02_enable_all_bot") {
+    const ready = operation.kind === "w19_ready";
+    if (!exactRecord(operation, ready ? ["kind", "actorId", "tokenHash", "ready"] : ["kind", "actorId", "tokenHash"])
+      || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
+      || typeof operation.tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(operation.tokenHash)
+      || ready && typeof operation.ready !== "boolean") return null;
+    return ready
+      ? { kind: "w19_ready", actorId: operation.actorId, tokenHash: operation.tokenHash, ready: operation.ready as boolean }
+      : { kind: "w02_enable_all_bot", actorId: operation.actorId, tokenHash: operation.tokenHash };
+  }
+  if (operation.kind !== "w07_shared_submission" && operation.kind !== "w07_negation_submission") return null;
+  if (!exactRecord(operation, ["kind", "actorId", "tokenHash", "windowId", "choice", "authorizedAt", "now"])
+    || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
+    || typeof operation.tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(operation.tokenHash)
+    || typeof operation.windowId !== "string" || operation.windowId.length < 1 || operation.windowId.length > 128
+    || !Number.isSafeInteger(operation.authorizedAt) || (operation.authorizedAt as number) < 0
+    || !Number.isSafeInteger(operation.now) || (operation.now as number) < (operation.authorizedAt as number)
+    || !operation.choice || typeof operation.choice !== "object" || Array.isArray(operation.choice)) return null;
+  const choice = operation.choice as Record<string, unknown>;
+  if (choice.kind === "pass" && exactRecord(choice, ["kind"])) {
+    return { kind: operation.kind, actorId: operation.actorId, tokenHash: operation.tokenHash,
+      windowId: operation.windowId, choice: { kind: "pass" }, authorizedAt: operation.authorizedAt as number,
+      now: operation.now as number };
+  }
+  if (choice.kind === "intent" && exactRecord(choice, ["kind", "providerId", "cardIds"])
+    && typeof choice.providerId === "string" && choice.providerId.length > 0 && choice.providerId.length <= 128
+    && Array.isArray(choice.cardIds) && choice.cardIds.length <= 8
+    && choice.cardIds.every((cardId) => typeof cardId === "string" && cardId.length > 0 && cardId.length <= 128)) {
+    return { kind: operation.kind, actorId: operation.actorId, tokenHash: operation.tokenHash,
+      windowId: operation.windowId, choice: { kind: "intent", providerId: choice.providerId,
+        cardIds: [...choice.cardIds] as string[] }, authorizedAt: operation.authorizedAt as number,
+      now: operation.now as number };
+  }
+  return null;
+}
+
+function internalRequest(path: string, identity: BotRoomIdentity, fields: Record<string, unknown> = {}) {
+  return new Request(`https://bot-progress.invalid${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...identity, ...fields }),
+  });
+}
+
+function runtimeSummary(value: unknown): CanonicalPermitRuntimeSummary | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const summary = value as Record<string, unknown>;
+  if (!(["awaiting_latch", "ready", "blocked"].includes(String(summary.state)))
+    || !["generation", "allocatedHigh", "coveredThrough", "confirmedAckThrough", "coveredS", "entryCount"]
+      .every((key) => Number.isSafeInteger(summary[key]) && (summary[key] as number) >= 0)
+    || summary.alarmAt !== null && (!Number.isSafeInteger(summary.alarmAt) || (summary.alarmAt as number) < 0)) return null;
+  return summary as CanonicalPermitRuntimeSummary;
+}
+
+/** Calls only the per-room DO binding's private protocol; no Worker HTTP route is added. */
+export function createCanonicalPermitTransport(namespace: BotProgressNamespace): CanonicalPermitTransportBinding {
+  return {
+    async initialize(identity) {
+      if (!validIdentity(identity)) throw new Error("canonical_permit_invalid_room_identity");
+      const response = await namespace.get(namespace.idFromName(identity.roomId))
+        .fetch(internalRequest("/canonical/init", identity));
+      if (!response.ok) throw new BotProgressHttpError("canonical_init", response.status);
+      const summary = runtimeSummary(await response.json());
+      if (!summary || summary.state !== "ready") throw new Error("canonical_permit_invalid_init_result");
+      return summary;
+    },
+    async allocate(identity, operation) {
+      if (!validIdentity(identity) || !parseCanonicalOperationInput(operation)) {
+        throw new Error("canonical_permit_invalid_operation");
+      }
+      const response = await namespace.get(namespace.idFromName(identity.roomId))
+        .fetch(internalRequest("/canonical/allocate", identity, { operation }));
+      if (!response.ok) throw new BotProgressHttpError("canonical_allocate", response.status);
+      const value: unknown = await response.json();
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("canonical_permit_invalid_grant");
+      const body = value as Record<string, unknown>;
+      const summary = runtimeSummary(body.summary);
+      const permit = body.permit as CanonicalPermit | undefined;
+      if (body.kind !== "registered" || !summary || summary.state !== "ready" || !permit
+        || permit.roomUuid !== identity.roomId || !Number.isSafeInteger(permit.sequence) || permit.sequence < 1
+        || !new RegExp(`^${permit.sequence}:[0-9a-f]{32}$`).test(permit.mutationId)
+        || !/^[0-9a-f]{64}$/.test(permit.intentDigest)
+        || !["f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission"]
+          .includes(permit.operationKind)) throw new Error("canonical_permit_invalid_grant");
+      return { kind: "registered", permit, summary };
+    },
+    async reconcile(identity) {
+      if (!validIdentity(identity)) throw new Error("canonical_permit_invalid_room_identity");
+      const response = await namespace.get(namespace.idFromName(identity.roomId))
+        .fetch(internalRequest("/canonical/reconcile", identity));
+      if (!response.ok) throw new BotProgressHttpError("canonical_reconcile", response.status);
+      const summary = runtimeSummary(await response.json());
+      if (!summary || summary.state !== "ready") throw new Error("canonical_permit_invalid_reconcile_result");
+      return summary;
+    },
+    async coverAndAck(identity) {
+      if (!validIdentity(identity)) throw new Error("canonical_permit_invalid_room_identity");
+      const response = await namespace.get(namespace.idFromName(identity.roomId))
+        .fetch(internalRequest("/canonical/cover-and-ack", identity));
+      if (!response.ok) throw new BotProgressHttpError("canonical_cover_ack", response.status);
+      const summary = runtimeSummary(await response.json());
+      if (!summary || summary.state !== "ready") throw new Error("canonical_permit_invalid_cover_result");
+      return summary;
+    },
+  };
+}

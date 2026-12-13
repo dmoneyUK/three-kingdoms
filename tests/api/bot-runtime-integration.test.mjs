@@ -68,6 +68,24 @@ async function localRuntimeStatus(roomId, roomCode) {
   return { status: response.status, data: await response.json() };
 }
 
+async function canonicalTestCall(action, values = {}) {
+  const response = await fetch(`${baseUrl}/__test/canonical`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action, ...values }),
+  });
+  return { status: response.status, data: await response.json() };
+}
+
+async function canonicalPermitCall(action, room, values = {}) {
+  const response = await fetch(`${baseUrl}/__test/canonical-permit`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action, roomId: room.roomId, roomCode: room.code, ...values }),
+  });
+  const text = await response.text();
+  try { return { status: response.status, data: JSON.parse(text) }; }
+  catch { return { status: response.status, data: { nonJson: text.slice(0, 200) } }; }
+}
+
 async function localLifecycleStatus(room) {
   return await runtimeControl("lifecycle-status", room);
 }
@@ -143,6 +161,162 @@ async function createMixedTurnBoundaryRoom(label, { deck, players, turnSeat = 0 
     "the genuine mixed room is complete before scheduler work exists");
   return { room, humanId: fixture.fixture.players[0].id };
 }
+
+test("FND-BASE-01C initializes canonical permit state through the existing DO and confirms the D1 latch", async () => {
+  const created = await canonicalTestCall("bootstrap", { hostName: "BASE-01C local host" });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const room = { roomId: created.data.roomUuid, code: created.data.code };
+
+  const initialized = await canonicalPermitCall("init", room);
+  assert.equal(initialized.status, 200, JSON.stringify(initialized.data));
+  assert.equal(initialized.data.state, "ready", JSON.stringify(initialized.data));
+  assert.equal(initialized.data.allocatedHigh, 0);
+  assert.equal(initialized.data.coveredThrough, 0);
+  assert.equal(initialized.data.confirmedAckThrough, 0);
+  assert.equal(initialized.data.alarmAt, null, "a ready empty lobby has no unnecessary DO wake");
+
+  const snapshot = await canonicalTestCall("snapshot", { roomUuid: room.roomId, code: room.code });
+  assert.equal(snapshot.status, 200, JSON.stringify(snapshot.data));
+  assert.equal(snapshot.data.schedulerInitialized, 1, "D1 latch is confirmed only after DO state and alarm persistence");
+
+  const repeated = await canonicalPermitCall("init", room);
+  assert.equal(repeated.status, 200, JSON.stringify(repeated.data));
+  assert.equal(repeated.data.state, "ready");
+  assert.equal(repeated.data.allocatedHigh, 0, "initialization retry does not allocate or reinitialize the DO");
+});
+
+test("FND-BASE-01C allocates and registers the next immutable permit before returning it", async () => {
+  const created = await canonicalTestCall("bootstrap", { hostName: "BASE-01C allocate host" });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const room = { roomId: created.data.roomUuid, code: created.data.code };
+  const initialized = await canonicalPermitCall("init", room);
+  assert.equal(initialized.status, 200, JSON.stringify(initialized.data));
+
+  const allocated = await canonicalPermitCall("allocate", room, {
+    operation: { kind: "w19_ready", actorId: created.data.hostId, token: created.data.token, ready: true },
+  });
+  assert.equal(allocated.status, 200, JSON.stringify(allocated.data));
+  assert.equal(allocated.data.kind, "registered", JSON.stringify(allocated.data));
+  assert.equal(allocated.data.permit.sequence, 1);
+  assert.match(allocated.data.permit.mutationId, /^1:[0-9a-f]{32}$/);
+  assert.match(allocated.data.permit.intentDigest, /^[0-9a-f]{64}$/);
+
+  const snapshot = await canonicalTestCall("snapshot", { roomUuid: room.roomId, code: room.code });
+  assert.equal(snapshot.status, 200, JSON.stringify(snapshot.data));
+  assert.equal(snapshot.data.schedulerInitialized, 1);
+  assert.equal(snapshot.data.reservedHigh, 1, "D1 registration is confirmed before the immutable tuple is returned");
+});
+
+test("FND-BASE-01C applies an allocated permit through the canonical executor", async () => {
+  const created = await canonicalTestCall("bootstrap", { hostName: "BASE-01C execute host" });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const room = { roomId: created.data.roomUuid, code: created.data.code };
+  const initialized = await canonicalPermitCall("init", room);
+  assert.equal(initialized.status, 200, JSON.stringify(initialized.data));
+  const allocated = await canonicalPermitCall("allocate", room, {
+    operation: { kind: "w19_ready", actorId: created.data.hostId, token: created.data.token, ready: true },
+  });
+  assert.equal(allocated.status, 200, JSON.stringify(allocated.data));
+
+  const applied = await canonicalTestCall("execute-registered", {
+    roomUuid: room.roomId, code: room.code, token: created.data.token, actorId: created.data.hostId,
+    kind: "w19_ready", ready: true, sequence: allocated.data.permit.sequence,
+    mutationId: allocated.data.permit.mutationId, intentDigest: allocated.data.permit.intentDigest,
+  });
+  assert.equal(applied.status, 200, JSON.stringify(applied.data));
+  assert.equal(applied.data.kind, "committed", JSON.stringify(applied.data));
+  const snapshot = await canonicalTestCall("snapshot", { roomUuid: room.roomId, code: room.code });
+  assert.equal(snapshot.data.schedulingRevision, 2);
+  assert.equal(snapshot.data.projectionRevision, 2);
+  assert.equal(snapshot.data.reservedHigh, 1);
+  assert.equal(snapshot.data.ackedThrough, 0, "canonical commit remains available until DO coverage and ACK");
+});
+
+test("FND-BASE-01C reconciles a committed permit into the exact sealed prefix", async () => {
+  const created = await canonicalTestCall("bootstrap", { hostName: "BASE-01C reconcile host" });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const room = { roomId: created.data.roomUuid, code: created.data.code };
+  assert.equal((await canonicalPermitCall("init", room)).status, 200);
+  const operation = { kind: "w19_ready", actorId: created.data.hostId, token: created.data.token, ready: true };
+  const allocated = await canonicalPermitCall("allocate", room, { operation });
+  assert.equal(allocated.status, 200, JSON.stringify(allocated.data));
+  const applied = await canonicalTestCall("execute-registered", { roomUuid: room.roomId, code: room.code,
+    ...operation, sequence: allocated.data.permit.sequence, mutationId: allocated.data.permit.mutationId,
+    intentDigest: allocated.data.permit.intentDigest });
+  assert.equal(applied.data.kind, "committed", JSON.stringify(applied.data));
+
+  const reconciled = await canonicalPermitCall("reconcile", room);
+  assert.equal(reconciled.status, 200, JSON.stringify(reconciled.data));
+  const snapshot = await canonicalTestCall("snapshot", { roomUuid: room.roomId, code: room.code });
+  assert.equal(snapshot.data.reservedHigh, 1);
+  assert.equal(snapshot.data.sealedThrough, 1, "reconcile seals only the exact committed DO prefix");
+  assert.equal(snapshot.data.ackedThrough, 0, "sealing alone does not reclaim a receipt");
+});
+
+test("FND-BASE-01C durably covers before ACK and reclaims only the confirmed prefix", async () => {
+  const created = await canonicalTestCall("bootstrap", { hostName: "BASE-01C coverage host" });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const room = { roomId: created.data.roomUuid, code: created.data.code };
+  assert.equal((await canonicalPermitCall("init", room)).status, 200);
+  const operation = { kind: "w19_ready", actorId: created.data.hostId, token: created.data.token, ready: true };
+  const allocated = await canonicalPermitCall("allocate", room, { operation });
+  assert.equal(allocated.status, 200, JSON.stringify(allocated.data));
+  const applied = await canonicalTestCall("execute-registered", { roomUuid: room.roomId, code: room.code,
+    ...operation, sequence: allocated.data.permit.sequence, mutationId: allocated.data.permit.mutationId,
+    intentDigest: allocated.data.permit.intentDigest });
+  assert.equal(applied.data.kind, "committed", JSON.stringify(applied.data));
+  assert.equal((await canonicalPermitCall("reconcile", room)).status, 200);
+
+  const acknowledged = await canonicalPermitCall("cover-and-ack", room);
+  assert.equal(acknowledged.status, 200, JSON.stringify(acknowledged.data));
+  assert.equal(acknowledged.data.confirmedAckThrough, 1);
+  const snapshot = await canonicalTestCall("snapshot", { roomUuid: room.roomId, code: room.code });
+  assert.equal(snapshot.data.ackedThrough, 1);
+  assert.equal(snapshot.data.sealedThrough, 1);
+});
+
+test("FND-BASE-01C arbitrates one Alarm and expires an uncommitted grant without game revision", async () => {
+  const created = await canonicalTestCall("bootstrap", { hostName: "BASE-01C alarm host" });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const room = { roomId: created.data.roomUuid, code: created.data.code };
+  assert.equal((await canonicalPermitCall("init", room)).status, 200);
+  const allocated = await canonicalPermitCall("allocate", room, {
+    operation: { kind: "w19_ready", actorId: created.data.hostId, token: created.data.token, ready: true },
+  });
+  assert.equal(allocated.status, 200, JSON.stringify(allocated.data));
+
+  const deliveredEarly = await canonicalPermitCall("deliver-alarm", room);
+  assert.equal(deliveredEarly.status, 200, JSON.stringify(deliveredEarly.data));
+  assert.equal(deliveredEarly.data.entryCount, 1, "an early Bot Alarm delivery cannot clear the live F1 watchdog");
+  assert.ok(deliveredEarly.data.alarmAt > Date.now());
+
+  const expired = await canonicalPermitCall("expire-and-deliver-alarm", room);
+  assert.equal(expired.status, 200, JSON.stringify(expired.data));
+  assert.equal(expired.data.entryCount, 0, "the expired grant is sealed, covered, ACKed and reclaimed");
+  assert.equal(expired.data.alarmAt, null);
+  const snapshot = await canonicalTestCall("snapshot", { roomUuid: room.roomId, code: room.code });
+  assert.equal(snapshot.data.reservedHigh, 1);
+  assert.equal(snapshot.data.sealedThrough, 1);
+  assert.equal(snapshot.data.ackedThrough, 1);
+  assert.equal(snapshot.data.schedulingRevision, 1, "revoking a never-committed grant does not fabricate a game revision");
+  assert.equal(snapshot.data.projectionRevision, 1);
+});
+
+test("FND-BASE-01C never reconstructs a missing or corrupt DO owner after the D1 latch", async () => {
+  for (const [hostName, operation] of [["BASE-01C missing owner", "drop-owner-state"], ["BASE-01C corrupt owner", "corrupt-owner-state"]]) {
+    const created = await canonicalTestCall("bootstrap", { hostName });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    const room = { roomId: created.data.roomUuid, code: created.data.code };
+    assert.equal((await canonicalPermitCall("init", room)).status, 200);
+    const changed = await canonicalPermitCall(operation, room);
+    assert.equal(changed.status, 200, JSON.stringify(changed.data));
+    const retried = await canonicalPermitCall("init", room);
+    assert.equal(retried.status, 503, "D1 latch=1 with absent/corrupt DO state fails closed");
+    const snapshot = await canonicalTestCall("snapshot", { roomUuid: room.roomId, code: room.code });
+    assert.equal(snapshot.data.schedulerInitialized, 1);
+    assert.equal(snapshot.data.reservedHigh, 0, "the failed retry does not reset or advance D1 control");
+  }
+});
 
 async function runtimeControl(op, room = null, extra = {}) {
   const response = await fetch(`${baseUrl}/__test/bot-runtime-control`, {

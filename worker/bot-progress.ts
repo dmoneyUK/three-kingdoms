@@ -4,6 +4,7 @@
  */
 
 import type { BotPacingKind } from "./bot-continuation-transport";
+import type { CanonicalOperationInput, CanonicalPermit } from "../app/api/rooms/canonical/contracts";
 
 export type BotRoomIdentity = { roomId: string; roomCode: string };
 
@@ -161,6 +162,29 @@ export interface BotProgressNamespace {
   idFromName(name: string): unknown;
   get(id: unknown): BotProgressStub;
 }
+
+export type CanonicalPermitRuntimeSummary = {
+  state: "awaiting_latch" | "ready" | "blocked";
+  generation: number;
+  allocatedHigh: number;
+  coveredThrough: number;
+  confirmedAckThrough: number;
+  coveredS: number;
+  entryCount: number;
+  alarmAt: number | null;
+};
+
+/** Private binding-only transport for the inactive canonical DO permit owner. */
+export type CanonicalPermitTransportBinding = {
+  initialize(identity: BotRoomIdentity): Promise<CanonicalPermitRuntimeSummary>;
+  reconcile(identity: BotRoomIdentity): Promise<CanonicalPermitRuntimeSummary>;
+  coverAndAck(identity: BotRoomIdentity): Promise<CanonicalPermitRuntimeSummary>;
+  allocate(identity: BotRoomIdentity, operation: CanonicalOperationInput): Promise<{
+    kind: "registered";
+    permit: CanonicalPermit;
+    summary: CanonicalPermitRuntimeSummary;
+  }>;
+};
 
 export class BotProgressHttpError extends Error {
   constructor(readonly operation: string, readonly status: number) {
