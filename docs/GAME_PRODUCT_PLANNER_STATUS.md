@@ -1,10 +1,16 @@
 # WTK Game Product Planner — 当前状态及新对话交接
 
-**当前入口：2026-12-12，Manager local proof accepted；GPP shared review 待实际证据，BASE-01A HOLD。** [当前交接](GPP_SESSION_HANDOVER.md) 优先；旧时点记录为历史。  
+**当前入口：2026-12-13，§16.G Runtime 复验通过（Manager）；GPP shared review 待实际证据，BASE-01A HOLD。** [当前交接](GPP_SESSION_HANDOVER.md) 优先；旧时点记录为历史。  
 **常设规范：** [GAME_PRODUCT_PLANNER_GUIDE.md](GAME_PRODUCT_PLANNER_GUIDE.md) GPP-05 · [INTEGRATION_PLAN.md](../INTEGRATION_PLAN.md) R7。  
 本状态不是任务授权。旧 [GPP 状态](https://github.com/dmoneyUK/three-kingdoms/blob/43ae8f6ca088048259224d93a37c54373e6f6073/docs/GAME_PRODUCT_PLANNER_STATUS.md) 及 [2026-11-26 记录](https://github.com/dmoneyUK/three-kingdoms/blob/317f21a097d55c572f82f6350fecb6befd57754c/docs/GAME_PRODUCT_PLANNER_STATUS.md) 保留历史证据。
 
-## 2026-12-12 — Shared Proof submitted / GPP evidence pending (current)
+## 2026-12-13 — Runtime recheck / Shared Proof evidence pending (current)
+
+- [Current GPP handover @86f10ed1](https://github.com/dmoneyUK/three-kingdoms/blob/86f10ed1d67707e89ca9540d6ae74a8c35e573dc/docs/GPP_SESSION_HANDOVER.md) controls. [APC-000053](https://github.com/dmoneyUK/three-kingdoms/blob/7fead748e9ed64911dae6bcbe79c1f339eeed389/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000053) supersedes prior 42/68 Runtime failure classification: Manager exact final-diff profile 66 PASS/0 FAIL/2 intended D95 skips, D95 real pacing 2/2 PASS. GPP checked pinned Runner settings; no product fix or repeat Runtime investigation requested. Actual logs remain local; existing evidence packet still required.
+- **LOCAL_PROOF_ACCEPTED / GPP_REVIEW_PENDING_EVIDENCE / BASE-01A HOLD.** Remaining shared proof focus D05 retained wake coverage/restart after persisted prearm + native alarm argument rejection, valid coalesced durability, and actual final patch/case witnesses per existing handover. No mechanism defect established, no blanket rerun, new task or allowance. Manager owns engineering under F1.17; GPP only shared proof. Separate Owner schema/CD permission after shared proof accepted.
+- Observed Main 9038a289, AI d582dab6, UX 790e929e, channel 7fead748; docs-only changes. PR19 Manager Guide merged, no new material release; prior Production evidence unchanged. No local tests/cloud/source operations by GPP.
+
+## 2026-12-12 — Shared Proof submitted / GPP evidence pending (historical snapshot)
 
 - **LOCAL_PROOF_ACCEPTED / GPP_REVIEW_PENDING_EVIDENCE / BASE-01A HOLD.** [Current GPP review @ddd2ebb7](https://github.com/dmoneyUK/three-kingdoms/blob/ddd2ebb789bd70e841cb05e4ae7da3e5696fdf89/docs/GPP_SESSION_HANDOVER.md) is the review authority; [APC-000052](https://github.com/dmoneyUK/three-kingdoms/blob/c58cd651cd757e434589388248a5db666a75951e/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000052) supersedes prior BLOCKED. Manager independently accepted local evidence for GPP review only: PROD/DEV each 23/23 covering 28 IDs; D06 bounded actual ACK/retry evidence, build/Fast1395/1395/legacy105/105/lint PASS. Exact two-file Bot Runtime 42/68 FAIL; wrapper63/65 two skips supplemental only. No GPP independent actual patch/log access or mechanism PASS.
 - Existing shared gate needs D05 retained wake/restart coverage with persisted prearm after native NaN rejection, actual successful coalesced durability, and attribution/materiality of runtime failures to required legacy/shared invariants. Actual raw evidence packet with final diff identity/case witnesses requested; no automatic full proof rerun, new task, new allowance, or routine Architect approvals under F1.17. Manager owns ordinary engineering; actual mechanism conflict only escalates. No architecture redesign selected.
