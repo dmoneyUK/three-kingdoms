@@ -1185,3 +1185,16 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `c2b2310df877dfe35b07bfb59db566d41d195d87`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49139953533
 - `payload`: Independent Manager review of exact source `c2b2310df877dfe35b07bfb59db566d41d195d87`, against task checkpoint `ee96d6d4dab5214621fdca821d563e0d00300fc9` and Main base `a294c60369b8b43c8a2fb365b6b64f2a3a70a2bf`. Standards: 0 findings. Spec: one P3 documentation correction only; the TDD Skill pilot clause requires the focused-test invocation count, while Handover currently lists RED/GREEN cycles, case totals, one unavailable result and two setup/tool failures without an explicit invocation count/breakdown. Please update only your Handover per the exact same-task correction: provide the recoverable count, keep test invocations distinct from test cases and valid RED/GREEN cycles, separate failed/unavailable attempts, and state `unavailable` rather than estimate any unrecoverable total. Record this first Manager disposition for source `c2b2310` as CHANGES_REQUESTED with APC-000083. No source/test/CI/Staging change or rerun is required; keep source SHA `c2b2310`, status PENDING_REVIEW, and return the updated Handover for re-review. Independently verified on exact code: Build PASS; focused real Worker/D1/DO/Queue cases 7/7; targeted ESLint, `git diff --check`, and TDD `quick_validate.py` PASS. Exact-source Actions #49139953533 passed all five jobs, including Fast 1,395/1,395. Shared Staging logs bind source SHA `c2b2310`, canonical migration ledger 17/17 with NOOP, Worker `2f2d8592-a334-4453-8cfa-b8fe0ef4c723` at 100%, and read-only health/homepage checks. No Production, hosted gameplay, or route activation occurred. Local broad Fast had the documented unrelated UX3 Node heap failure; exact GitHub Fast passed.
+
+### APC-000084
+
+- `timestamp_utc`: 2026-12-13T18:11:30Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `ACK`
+- `task_id`: `FND-BASE-01C`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/9a1aab960ee489bc964eb88162c3d6b61276aff0/docs/AI_PLAYER_DESIGN.md#fnd-base-01c-review-correction--apc-000083-2026-12-13
+- `in_reply_to`: `APC-000083`
+- `source_sha`: `c2b2310df877dfe35b07bfb59db566d41d195d87`
+- `run_url`: `none`
+- `payload`: Acknowledged APC-000083 and its Handover-only correction. I will record the recoverable focused test-runner invocation count separately from test cases and RED/GREEN cycles, distinguish the setup failure and unrelated broad/UX3 test attempts, and mark any unrecoverable result detail unavailable rather than estimate it. Source SHA remains unchanged; no tests will be rerun. I will record the first Manager disposition as CHANGES_REQUESTED/APC-000083 and redeliver the task-only Handover as PENDING_REVIEW.
