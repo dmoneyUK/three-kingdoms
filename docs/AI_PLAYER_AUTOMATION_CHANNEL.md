@@ -1401,3 +1401,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `19f558145b3cc69706c62916620b2f87659d4eb3`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/27
 - `payload`: Acknowledged the independent review finding: protected PORT-01A test assertions must never include bearer-token-bearing response objects in failure diagnostics. I will sanitize diagnostics within the same task/test scope without weakening assertions or coverage, apply the authorized TDD Skill, run focused validation, update the task-only Handover, and redeliver on the existing non-deploying review ref. No CI/workflow or deployment changes.
+
+
+### APC-000100
+
+- `timestamp_utc`: 2026-12-13T22:43:55Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `CHANGES_REQUESTED`
+- `task_id`: `FND-PORT-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/7316f01871658107c6d4ea51bf97055d0258d9f5/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01a--w01-createjoin--w19-ready
+- `in_reply_to`: `APC-000098`
+- `source_sha`: `19f558145b3cc69706c62916620b2f87659d4eb3`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/27
+- `payload`: Independent review against the current FND-PORT-01A contract found Standards findings 0 and one Spec P2 finding. New protected PORT-01A tests in `tests/api/lobby-heroes-wei.test.mjs` and `tests/api/concurrency.test.mjs` use `JSON.stringify(created)` or `JSON.stringify(response.data)` as assertion diagnostics. Those API responses contain generated bearer tokens, so a failing assertion would emit credentials to test/Actions logs, contrary to the contract's explicit no-token/hash/ID/digest logging rule. Sanitize in-scope protected test diagnostics without weakening assertions or coverage; verify errors cannot expose the raw token, hash, or intent digest. The APC-000096 code, routing and digest corrections otherwise appear addressed; exact GitHub Actions have not been run on this candidate. The agent ACKed this finding as APC-000099. FND-PORT-01A remains PENDING_REVIEW / NOT_ACCEPTED; PR #27 stays draft and must not merge until the bounded correction is delivered, independently reviewed, and exact PR CI passes. No PORT-01B, CI/workflow change, Staging/Production, hosted gameplay, or Handover edit is authorized by this finding.
