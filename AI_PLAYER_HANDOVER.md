@@ -1,8 +1,17 @@
 # AI Player — Current Handover
 
-Delivery branch: `feature/smart-bot-player`
+Delivery branch: `review/fnd-base-01b-20261213`
 
-**Status: ACCEPTED_FOR_MAIN — FND-BASE-01A, APC-000054; PR #20 checks pending.**
+**Status: BLOCKED / MANAGER_REVIEW_REQUIRED — FND-BASE-01B, APC-000060.** Source is committed and pushed for review; the exact CI and candidate Staging evidence are not complete. Do not treat this as `PENDING_REVIEW` or acceptance.
+
+## Current checkpoint — FND-BASE-01B
+
+- Authority: APC-000060, acknowledged by APC-000061; exact task contract F1.10 §§13.1–3/14.1 and F1.12 `FND-BASE-01B — canonical core modules, no live entrypoint`. Baseline: Main `b653cf53cd4499651baf1ce1e4296d5dae6c0f70`, present in task branch history.
+- Source commit: `60ef4883c1523fa9a286c4261d18bf52935c19ef`, pushed to non-deploying review ref `review/fnd-base-01b-20261213`. Nine allowed files only: seven inactive canonical core modules, fixed `WTK_TEST_CAPABILITIES` Worker seam, and registered real-D1 concurrency tests. No live writer routing, gameplay route, DO, schema, migration, workflow, room, or Production changes.
+- Local validation: `npm run build` PASS; focused real-D1 API profile PASS 34/34 (`/tmp/fnd-base-01b-api-focused.log`); targeted ESLint PASS; `git diff --check` PASS. Full `npm run test:fast` FAIL 1/1389: unchanged `tests/ux3-public-journey-runtime.test.mjs` exhausted Node 26.3 V8 heap (`CALL_AND_RETRY_LAST`, 1,388 pass, 1 fail; `/tmp/fnd-base-01b-fast.log`). Isolated rerun reproduced the OOM (`/tmp/fnd-base-01b-fast-failure-isolated.log`). No UX3 test or workflow file was modified.
+- Exact-SHA GitHub Actions: NOT RUN. Pushing `feature/smart-bot-player` would automatically run `staging-ci.yml`'s Shared Staging migration/deploy job, explicitly prohibited by APC-000060; the non-deploying review ref has no push workflow. The repository’s normal PR checks target `main`, but the current phase contract defers the accepted-scope PR until independent Manager acceptance. No workflow or branch trigger was changed to bypass this conflict.
+- Shared Staging read-only baseline: `GET /api/health` returned `{"ok":true,"worker":"available"}` and `GET /` returned 17,133 bytes. Candidate was not deployed. The public health payload has no version ID; local Cloudflare read credentials are absent, so current Worker version is UNVERIFIED. No migration, deployment, hosted game, room operation, or Production access was performed.
+- Required Manager action: independently review the pushed diff and decide the safe order for exact-SHA PR checks while preserving the no-deploy restriction. If needed, issue a same-task correction for the external workflow/test gate. Keep FND-BASE-01C and all successors on HOLD.
 
 ## Authority and boundaries
 
