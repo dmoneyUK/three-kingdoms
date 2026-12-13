@@ -1009,6 +1009,64 @@ test("FND-PORT-01A rolls back a protected join when the player insert trigger ab
   }
 });
 
+test("FND-PORT-01A returns the committed protected seat after the D1 batch response is lost", async () => {
+  const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "create-protected-lobby", hostName: "Lost Receipt Host" }),
+  });
+  const created = await createdResponse.json();
+  assert.equal(createdResponse.status, 201, "the trusted local fixture creates one protected lobby");
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(created.room.code)}`);
+
+  const armResponse = await fetch(`${baseUrl}/__test/canonical`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "arm-join-commit-response-loss", roomUuid: roomId, code: created.room.code }),
+  });
+  const armed = await armResponse.json();
+  assert.equal(armResponse.status, 200, "the local-only harness arms one join response-loss injection; state=" + String(armed.state ?? "ready"));
+  assert.equal(armed.armed, true, "the fixture accepted the exact protected lobby identity");
+
+  const joinedResponse = await fetch(`${baseUrl}/api/rooms`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "join", code: created.room.code, name: "Committed Guest" }),
+  });
+  const joinedText = await joinedResponse.text();
+  const joined = joinedText ? JSON.parse(joinedText) : null;
+  assert.equal(joinedResponse.status, 201, "exact D1 receipt readback recovers the committed join without a second HTTP attempt");
+  assert.equal(typeof joined?.token, "string", "the successful operation returns its original generated credential");
+  assert.equal(joined.room.meId && joined.room.players.some((player) =>
+    player.id === joined.room.meId && player.name === "Committed Guest" && player.seat === 1), true,
+  "the returned viewer is the single committed seat");
+  assert.equal(joined.room.players.some((player) =>
+    Object.hasOwn(player, "token_hash") || Object.hasOwn(player, "tokenHash")), false,
+  "the lobby projection does not expose stored credentials");
+
+  const injectionResponse = await fetch(`${baseUrl}/__test/canonical`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "join-commit-response-loss-status", roomUuid: roomId, code: created.room.code }),
+  });
+  const injection = await injectionResponse.json();
+  assert.equal(injectionResponse.status, 200, "the local-only harness reports its one-shot result");
+  assert.equal(injection.state, "response_lost_after_commit", "the actual Worker D1 batch committed before its result was discarded");
+
+  const expectedHash = createHash("sha256").update(joined.token).digest("hex");
+  assert.equal(query(`SELECT CASE WHEN COUNT(*) = 1 AND SUM(token_hash=${quote(expectedHash)}) = 1
+    AND SUM(seat=1 AND name='Committed Guest' AND ready=0 AND alive=1
+      AND is_test_player=0 AND controller_type='human') = 1 THEN 'exact' ELSE 'mismatch' END
+    FROM players WHERE room_id=${quote(roomId)} AND seat=1 AND name='Committed Guest'`), "exact",
+  "the returned credential matches the one inserted by the committed transaction");
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)}`), "2",
+    "the single join request leaves one host and one guest, with no retry insert");
+  assert.equal(query(`SELECT scheduler_initialized || ':' || scheduling_revision || ':' || projection_revision
+    || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(roomId)}`), "1:2:2:1:1:1",
+  "the exact committed receipt was sealed and acknowledged once");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(roomId)}`), "0",
+    "the exact acknowledged permit was retired after receipt validation");
+  assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(roomId)}`), "0");
+  assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(roomId)}`), "0");
+});
+
 test("FND-PORT-01A lets an authenticated non-host update readiness with an exact no-op replay", async () => {
   const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
