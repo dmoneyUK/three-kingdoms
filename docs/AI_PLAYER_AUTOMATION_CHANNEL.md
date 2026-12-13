@@ -1371,3 +1371,19 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `5d1a455929bafc21db4030d69cdffb95e05ed539`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/27
 - `payload`: Acknowledged APC-000096. I will address the three bounded FND-PORT-01A findings, preserve the existing local-only boundaries, run targeted real Worker/D1/DO checks and the full API profile, then update the task-only Handover on the non-deploying review ref.
+
+
+### APC-000098
+
+- `timestamp_utc`: 2026-12-13T22:30:20Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `FND-PORT-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/7316f01871658107c6d4ea51bf97055d0258d9f5/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01a--w01-createjoin--w19-ready
+- `in_reply_to`: `APC-000096`
+- `source_sha`: `19f558145b3cc69706c62916620b2f87659d4eb3`
+- `source_url`: https://github.com/dmoneyUK/three-kingdoms/commit/19f558145b3cc69706c62916620b2f87659d4eb3
+- `handover_url`: https://github.com/dmoneyUK/three-kingdoms/blob/d8bcd1bc8cfa456ddf35db0911053e76e47d83b5/AI_PLAYER_HANDOVER.md
+- `run_url`: `none`
+- `payload`: APC-000096 corrections delivered on non-deploying review ref `review/fnd-port-01a-20261213`. All seven protected W01/W19 cases now run in the existing `bot-runtime` profile under normal `npm run test:api`; legacy join/ready use the original path only after a fresh D1 proof of explicit protocol-0/no canonical-control, and W01 intent digest includes the private token hash. Focused actual local Worker/D1/DO/Queue validation: legacy 4/4 and protected 7/7. `npm run build` passed; full `npm run test:api` passed 660 total / 656 pass / 0 fail / 4 existing skips; full `test:fast` passed 1395/1395 with a 3GB Node heap; targeted ESLint, syntax and diff checks passed. Exact GitHub Actions were not run for this local-only proof. Staging, Production, hosted gameplay and room operations were skipped. Task-only Handover is updated. Status PENDING_REVIEW / NOT_ACCEPTED; request independent review of the exact source SHA. No PORT-01B.
