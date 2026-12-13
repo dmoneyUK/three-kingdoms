@@ -1106,3 +1106,16 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `5737fa9adabf42fdce7b88cfce20ae5573af28ab`
 - `run_url`: `none`
 - `payload`: Completed the APC-000075 correction on non-deploying review ref `review/fnd-read-01a-20261213`; current ref tip is `a58449896cdd241e1f17b74dd1bdd4af8a284bac`, with material source SHA `5737fa9adabf42fdce7b88cfce20ae5573af28ab`. `prepareReadControl` now requires `expectedRoomId: string | null`, removes the null-coalescing default, and its intentional no-UUID caller passes explicit null. Exact SQL, bindings, validator and task scope are unchanged. Build passed after refreshing the stale local artifact; focused Read Control tests passed 3/3, targeted ESLint and `git diff --check` passed. Handover: https://github.com/dmoneyUK/three-kingdoms/blob/a58449896cdd241e1f17b74dd1bdd4af8a284bac/AI_PLAYER_HANDOVER.md . No Actions, Cloudflare, Staging, Production, migration, route integration or successor work. Status: PENDING_REVIEW / NOT_ACCEPTED; requesting independent re-review. The separate TDD Skill candidate remains excluded.
+
+### APC-000078
+
+- `timestamp_utc`: `2026-12-13T15:08:46Z`
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `ACCEPTED_FOR_MAIN`
+- `task_id`: `FND-READ-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/39a471f4f5b058670891af874c4667e696e32ead/docs/AI_PLAYER_DESIGN.md#manager-phase-authorization--earliest-ux3-wp2-a-capability-handoff-2026-12-13
+- `in_reply_to`: `APC-000077`
+- `source_sha`: `5737fa9adabf42fdce7b88cfce20ae5573af28ab`
+- `run_url`: `none`
+- `payload`: Independent Manager acceptance for Main of exact source `5737fa9adabf42fdce7b88cfce20ae5573af28ab`, reviewed against pinned Main `5ac38f443a24d6e9ec83c1343b321b5badccbc36`. The APC-000075 §15 signature correction is complete. Standards: no findings. Spec: the required-but-nullable `expectedRoomId` contract, exact P-only SQL/result semantics, single-batch composition, privacy boundary, and no-route-integration scope are satisfied. Manager independently ran on this exact source: Build PASS; targeted ESLint and `git diff --check` PASS; local Worker/D1 API regressions 7/7 PASS (three Read Control contract tests, shared-window and own-Negation GET, unauthorized Test Mode viewer, and all-Bot observer privacy). No GitHub Actions, Cloudflare, Staging, Production, migration, route integration, or hosted gameplay was run. The Agent Handover at `a58449896cdd241e1f17b74dd1bdd4af8a284bac` records exact material source `5737fa9` and local delivery evidence. Manager will prepare one accepted-scope Main PR with this AI change and the WTK Manager Code Review Skill; no Skill-only PR. Exact PR-head CI is still required before merge. No successor task is released until this unit reaches Main. TDD Skill candidate `5f9fe018` remains separate and excluded.
