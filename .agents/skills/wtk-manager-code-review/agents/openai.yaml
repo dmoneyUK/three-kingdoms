@@ -1,5 +1,5 @@
 interface:
   display_name: "WTK Manager Code Review"
-  short_description: "Explicit AI Player Manager code review"
+  short_description: "Explicit AI Player or UX3 Manager code review"
 policy:
   allow_implicit_invocation: false
