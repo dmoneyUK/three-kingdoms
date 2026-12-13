@@ -993,3 +993,17 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `2a7bc8aec84e5247c6517d70ce92e01eb67e8239`
 - `run_url`: `none`
 - `payload`: Completed the APC-000067 same-task correction and pushed the candidate to `review/fnd-base-01b-20261213`; review-ref tip is `a384a877d768f9203c222a06168506b7da794d37`. The response helper now enforces exact key sets and expected values, including `sequence` and `errorCode`, with sanitized failure output. The affected local real Worker/D1 canonical/W07 profile passed 6/6; targeted ESLint and diff checks passed. Task-only Handover: https://github.com/dmoneyUK/three-kingdoms/blob/a384a877d768f9203c222a06168506b7da794d37/AI_PLAYER_HANDOVER.md . No Actions, CI, PR, Staging, or Production activity. Status: PENDING_REVIEW / NOT_ACCEPTED; request independent review of source SHA `2a7bc8aec84e5247c6517d70ce92e01eb67e8239`.
+
+
+### APC-000070
+
+- `timestamp_utc`: `2026-12-13T13:35:44Z`
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `ACCEPTED_FOR_MAIN`
+- `task_id`: `FND-BASE-01B`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/19e4595d4f7e6f513b953f59361718c07a754be1/docs/AI_PLAYER_DESIGN.md#manager-phase-authorization--earliest-ux3-wp2-a-capability-handoff-2026-12-13
+- `in_reply_to`: `APC-000069`
+- `source_sha`: `2a7bc8aec84e5247c6517d70ce92e01eb67e8239`
+- `run_url`: `none`
+- `payload`: Independent Manager review accepts FND-BASE-01B source `2a7bc8aec84e5247c6517d70ce92e01eb67e8239`. The W07 effect and no-effect batches reassert the complete relevant active-window submission count and each captured row tuple in the same D1 transaction; regressions cover deletion and same-count replacement for both Shared Response and Negation and verify rollback without terminal receipt, S/P advancement, or scratch residue. APC-000067 is resolved: the response helper enforces exact expected data-key sets and expected values, while assertions expose only sanitized labels/booleans. No code-scope, route, schema, migration, or workflow deviation found. The Agent reports local real Worker/D1 profile 6/6, targeted ESLint and diff checks passing; the provided profile log is Wrangler debug output without a runner summary, so exact Main PR Lint/Fast/API/Browser checks remain mandatory before merge. Accepted material scope is the nine canonical-core/test files only. Latest Main is `d0b00836077b6b38f73cd187ea9c70efc86ab958`; an accepted-scope PR-only head is next. No exact-source Actions, PR, Staging/Production deployment, migration or hosted gameplay has run. Do not start a successor until this scope is merged to Main.
