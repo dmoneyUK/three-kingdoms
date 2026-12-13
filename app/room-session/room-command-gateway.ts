@@ -1,6 +1,7 @@
 import { resyncStaleResponseTimer } from "../../game/game-screen-recovery";
-import { classifyRoomGetFailure, RoomGetError, RoomPollRecovery } from "../../game/room-poll-recovery";
+import { RoomGetError, RoomPollRecovery } from "../../game/room-poll-recovery";
 import { normalizeRoomData } from "../../game/room-safety.js";
+import { interpretRoomReadResponse } from "./room-read-response";
 
 export type RoomSessionView = Readonly<{
   roomCode: string;
@@ -372,10 +373,13 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
       if (traceId) query.set("uxTraceId", traceId);
       timeout = this.setTimer(() => controller.abort(new DOMException("Room request timed out", "TimeoutError")), this.timeoutMs);
       const response = await this.fetcher(`/api/rooms?${query.toString()}`, { cache: "no-store", signal: controller.signal });
-      if (traceId && this.isCurrent(capture)) this.callbacks.trace?.("room-poll-response", { traceId, status: response.status, ok: response.ok });
-      let raw: unknown;
-      try { raw = await response.json(); } catch { throw new RoomGetError("temporary", response.status); }
-      if (!response.ok) throw new RoomGetError(classifyRoomGetFailure(response.status, raw), response.status);
+      if (traceId && this.isCurrent(capture)) {
+        const status = response.status;
+        this.callbacks.trace?.("room-poll-response", { traceId, status, ok: status >= 200 && status < 300 });
+      }
+      const interpreted = await interpretRoomReadResponse(response, { kind: "legacy" });
+      if (interpreted.kind === "legacy-error") throw interpreted.error;
+      const raw = interpreted.body;
       if (!this.isCurrent(capture)) return false;
 
       let roomPayload = raw;

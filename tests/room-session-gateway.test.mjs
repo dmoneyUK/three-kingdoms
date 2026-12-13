@@ -2,6 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolveTestControllerHeroViewer, RoomCommandGateway } from "../app/room-session/room-command-gateway.ts";
+import {
+  decideRoomReadResponse,
+  interpretRoomReadResponse,
+  matchesIfNoneMatchTag,
+  parseIfNoneMatch,
+  parseNegotiatedReadHeaders,
+} from "../app/room-session/room-read-response.ts";
 
 function deferred() {
   let resolve;
@@ -703,4 +710,286 @@ test("Home delegates transport and sole publication to the Gateway while retaini
   assert.equal(session.includes("new RoomPollRecovery"), false);
   assert.equal((session.match(/roomSessionStore\.publish\(/g) ?? []).length, 1, "only the Gateway publication callback writes Home's Room snapshot");
   assert.doesNotMatch(session, /setRoom\(/, "Home has no parallel useState Room publisher");
+});
+
+const v1Tag = Object.freeze({ weak: true, opaque: `wtk1-${"a".repeat(64)}` });
+const v1Instance = "b".repeat(64);
+const validReadHeaders = () => new Headers({
+  "X-WTK-Read-Mode": "v1",
+  ETag: `W/"${v1Tag.opaque}"`,
+  "X-WTK-Instance": v1Instance,
+  "X-WTK-Server-Now": "1700000000000",
+});
+
+function readScope(overrides = {}) {
+  return Object.freeze({
+    roomCode: "ABCDE",
+    effectiveViewerId: "player-1",
+    instance: v1Instance,
+    epoch: 2,
+    generation: 3,
+    sessionIdentity: "session-identity-1",
+    ...overrides,
+  });
+}
+
+function negotiatedContext(overrides = {}) {
+  const scope = readScope();
+  const body = Object.freeze({ code: "ABCDE", meId: "player-1", actionRevision: "revision-1" });
+  return {
+    captured: scope,
+    current: scope,
+    retired: false,
+    activeWriteConflict: false,
+    sentTag: v1Tag,
+    accepted: Object.freeze({ mode: "v1", tag: v1Tag, instance: v1Instance, scope, body }),
+    fallbackAlreadyUsed: false,
+    forceFresh: false,
+    trace: false,
+    ...overrides,
+  };
+}
+
+test("If-None-Match parser is bounded, handles quoted commas and weakly compares opaque tags", () => {
+  const parsed = parseIfNoneMatch(` W/"other,opaque" , "${v1Tag.opaque}" `);
+  assert.equal(parsed.kind, "tags");
+  assert.deepEqual(parsed.tags, [
+    { weak: true, opaque: "other,opaque" },
+    { weak: false, opaque: v1Tag.opaque },
+  ]);
+  assert.equal(matchesIfNoneMatchTag(parsed, v1Tag), true, "weak comparison ignores the W/ prefix");
+  assert.equal(matchesIfNoneMatchTag(parseIfNoneMatch("*"), v1Tag), false, "wildcard is not an optimization match");
+  assert.equal(parseIfNoneMatch(null).kind, "invalid");
+  assert.equal(parseIfNoneMatch("").kind, "invalid");
+  assert.equal(parseIfNoneMatch(`"${"a".repeat(4097)}"`).kind, "invalid");
+  assert.equal(parseIfNoneMatch(Array.from({ length: 17 }, (_, index) => `"tag-${index}"`).join(",")).kind, "invalid");
+  assert.equal(parseIfNoneMatch(`"ok", *`).kind, "invalid");
+  assert.equal(parseIfNoneMatch('"bad\nvalue"').kind, "invalid");
+});
+
+test("negotiated response headers accept only exact v1 metadata and safe decimal time", () => {
+  assert.deepEqual(parseNegotiatedReadHeaders(validReadHeaders()), {
+    kind: "valid",
+    mode: "v1",
+    tag: v1Tag,
+    instance: v1Instance,
+    serverNow: 1_700_000_000_000,
+  });
+  assert.deepEqual(parseNegotiatedReadHeaders(new Headers()), { kind: "invalid", reason: "not-advertised" });
+  assert.deepEqual(parseNegotiatedReadHeaders(new Headers({ "X-WTK-Read-Mode": "v1" })), { kind: "invalid", reason: "partial" });
+
+  const cases = [
+    [new Headers({ "X-WTK-Read-Mode": "v2", ETag: `W/"${v1Tag.opaque}"`, "X-WTK-Instance": v1Instance, "X-WTK-Server-Now": "1" }), "read-mode"],
+    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: `"${v1Tag.opaque}"`, "X-WTK-Instance": v1Instance, "X-WTK-Server-Now": "1" }), "etag"],
+    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: "W/\"wtk1-short\"", "X-WTK-Instance": v1Instance, "X-WTK-Server-Now": "1" }), "etag"],
+    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: `W/"${v1Tag.opaque}"`, "X-WTK-Instance": "bad,instance", "X-WTK-Server-Now": "1" }), "instance"],
+    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: `W/"${v1Tag.opaque}"`, "X-WTK-Instance": v1Instance, "X-WTK-Server-Now": "-1" }), "server-time"],
+    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: `W/"${v1Tag.opaque}"`, "X-WTK-Instance": v1Instance, "X-WTK-Server-Now": "9007199254740992" }), "server-time"],
+    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: `W/"${v1Tag.opaque}"`, "X-WTK-Instance": v1Instance, "X-WTK-Server-Now": "1e3" }), "server-time"],
+  ];
+  for (const [headers, reason] of cases) assert.deepEqual(parseNegotiatedReadHeaders(headers), { kind: "invalid", reason });
+
+  const duplicateTime = new Headers();
+  duplicateTime.append("X-WTK-Read-Mode", "v1");
+  duplicateTime.append("ETag", `W/"${v1Tag.opaque}"`);
+  duplicateTime.append("X-WTK-Instance", v1Instance);
+  duplicateTime.append("X-WTK-Server-Now", "1");
+  duplicateTime.append("X-WTK-Server-Now", "2");
+  assert.deepEqual(parseNegotiatedReadHeaders(duplicateTime), { kind: "invalid", reason: "server-time" });
+  assert.deepEqual(parseNegotiatedReadHeaders({ get() { throw new Error("sensitive header source"); } }), { kind: "invalid", reason: "unreadable" });
+});
+
+test("legacy response adapter parses JSON before reading ok and Gateway keeps headers outside the live contract", async () => {
+  const order = [];
+  const response = Response.json(room());
+  Object.defineProperty(response, "json", { value: async () => { order.push("json"); return room(); } });
+  Object.defineProperty(response, "ok", { get() { order.push("ok"); return true; } });
+  Object.defineProperty(response, "headers", { get() { throw new Error("legacy path must not read response headers"); } });
+  let requestInit;
+  let requestUrl;
+  const h = harness({ fetcher: async (url, init) => { requestUrl = String(url); requestInit = init; return response; } });
+
+  assert.equal((await h.gateway.restoreSavedSession()).meId, "player-1");
+  assert.deepEqual(order, ["json", "ok"]);
+  assert.equal(requestInit.headers, undefined);
+  assert.doesNotMatch(requestUrl, /If-None-Match|X-WTK-Read-Mode/);
+  assert.equal(h.published.length, 1);
+  assert.equal(h.traces.some(({ data }) => JSON.stringify(data).includes(v1Tag.opaque)), false);
+});
+
+test("Gateway keeps its response trace event before body parsing without reading response.ok", async () => {
+  const order = [];
+  const response = Response.json(room());
+  Object.defineProperty(response, "json", { value: async () => { order.push("json"); return room(); } });
+  Object.defineProperty(response, "ok", { get() { order.push("ok"); return true; } });
+  const h = harness({
+    fetcher: async () => response,
+    callbacks: {
+      traceId: () => "trace-order-test",
+      trace: (event) => { if (event === "room-poll-response") order.push(event); },
+    },
+  });
+
+  assert.equal((await h.gateway.restoreSavedSession()).meId, "player-1");
+  assert.deepEqual(order, ["room-poll-response", "json", "ok"]);
+  const responseTrace = h.traces.find(({ event }) => event === "room-poll-response");
+  assert.deepEqual(responseTrace.data, { traceId: "trace-order-test", status: 200, ok: true });
+});
+
+test("legacy 304 is parsed once as a temporary error and never triggers a fallback GET", async () => {
+  let requests = 0;
+  let jsonCalls = 0;
+  const response = new Response(null, { status: 304 });
+  Object.defineProperty(response, "json", { value: async () => { jsonCalls++; throw new SyntaxError("body absent"); } });
+  Object.defineProperty(response, "headers", { get() { throw new Error("legacy path must not read response headers"); } });
+  const h = harness({ fetcher: async () => { requests++; return response; } });
+
+  assert.equal(await h.gateway.restoreSavedSession(), false);
+  assert.equal(requests, 1);
+  assert.equal(jsonCalls, 1);
+  assert.equal(h.published.length, 0);
+  assert.equal(h.connection.at(-1), true);
+});
+
+test("malformed legacy JSON on success and error statuses stays temporary without retry", async () => {
+  for (const status of [200, 500]) {
+    let requests = 0;
+    const malformed = new Response("not-json", { status });
+    const h = harness({ fetcher: async () => { requests++; return malformed.clone(); } });
+
+    assert.equal(await h.gateway.restoreSavedSession(), false);
+    assert.equal(requests, 1);
+    assert.equal(h.connection.at(-1), true);
+    assert.equal(h.gateway.view.active, true, "malformed JSON does not retire the saved session");
+    assert.equal(h.published.length, 0);
+  }
+});
+
+test("valid synthetic 304 skips JSON and returns the identical accepted body with candidate metadata only", async () => {
+  const context = negotiatedContext();
+  const contextBefore = JSON.stringify(context);
+  const response = new Response(null, { status: 304, headers: validReadHeaders() });
+  let jsonCalls = 0;
+  Object.defineProperty(response, "json", { value: async () => { jsonCalls++; throw new Error("304 body must not be read"); } });
+  const result = await interpretRoomReadResponse(response, {
+    kind: "negotiated",
+    decision: context,
+  });
+
+  assert.equal(result.kind, "reuse-accepted-body");
+  assert.equal(result.body, context.accepted.body);
+  assert.equal(result.serverNow, 1_700_000_000_000);
+  assert.equal(jsonCalls, 0);
+  assert.equal(JSON.stringify(context), contextBefore, "the adapter does not mutate accepted body or caller scope");
+});
+
+test("synthetic 304 rejects mismatches with one fallback decision and ignores stale captures", () => {
+  const validHeaders = parseNegotiatedReadHeaders(validReadHeaders());
+  const base = negotiatedContext();
+  const decision = (context, headers = validHeaders, ok = false) => decideRoomReadResponse({
+    kind: "negotiated",
+    stage: "before-body",
+    status: 304,
+    ok,
+    headers,
+    context,
+  });
+
+  assert.equal(decision({ ...base, accepted: null }).kind, "request-unconditional-fallback");
+  assert.equal(decision({ ...base, sentTag: null }).kind, "request-unconditional-fallback");
+  assert.equal(decision({ ...base, fallbackAlreadyUsed: true, accepted: null }).kind, "temporary-error");
+  assert.equal(decision({ ...base, forceFresh: true }).kind, "request-unconditional-fallback");
+  assert.equal(decision(base, { kind: "invalid", reason: "partial" }).kind, "request-unconditional-fallback");
+  assert.equal(decision({ ...base, accepted: { ...base.accepted, instance: "c".repeat(64) } }).kind, "request-unconditional-fallback");
+  assert.equal(decision({ ...base, accepted: { ...base.accepted, tag: { weak: true, opaque: "wtk1-other" } } }).kind, "request-unconditional-fallback");
+  assert.equal(decision({ ...base, accepted: { ...base.accepted, scope: readScope({ effectiveViewerId: "player-2" }) } }).kind, "request-unconditional-fallback");
+  assert.equal(decision({ ...base, current: readScope({ generation: 4 }) }).kind, "ignore-stale");
+  assert.equal(decision({ ...base, retired: true }).kind, "ignore-stale");
+  assert.equal(decision({ ...base, activeWriteConflict: true }).kind, "ignore-stale");
+  assert.equal(decision(base, validHeaders, true).kind, "request-unconditional-fallback");
+});
+
+test("synthetic 200 yields candidate data only after current-scope body validation", async () => {
+  const body = room();
+  const validateBody = (value) => value && typeof value === "object" && value.meId === "player-1"
+    ? { kind: "valid", normalizedBody: value, roomCode: "ABCDE", effectiveViewerId: "player-1" }
+    : { kind: "invalid", reason: "invalid-body" };
+  const response = Response.json(body, { headers: validReadHeaders() });
+  const result = await interpretRoomReadResponse(response, {
+    kind: "negotiated",
+    decision: negotiatedContext(),
+    validateBody,
+  });
+  assert.equal(result.kind, "candidate-body");
+  assert.deepEqual(result.body, body);
+
+  for (const changedScope of [
+    { generation: 4 },
+    { epoch: 3 },
+    { sessionIdentity: "session-identity-2" },
+    { roomCode: "VWXYZ" },
+    { effectiveViewerId: "player-2" },
+  ]) {
+    const stale = await interpretRoomReadResponse(Response.json(body, { headers: validReadHeaders() }), {
+      kind: "negotiated",
+      decision: negotiatedContext({ current: readScope(changedScope) }),
+      validateBody,
+    });
+    assert.equal(stale.kind, "ignore-stale", `stale ${Object.keys(changedScope)[0]} is ignored`);
+  }
+
+  const missingBodyValidation = await interpretRoomReadResponse(Response.json(body, { headers: validReadHeaders() }), {
+    kind: "negotiated",
+    decision: negotiatedContext(),
+  });
+  assert.equal(missingBodyValidation.kind, "request-unconditional-fallback");
+
+  const invalidHeaders = validReadHeaders();
+  invalidHeaders.set("X-WTK-Read-Mode", "unsupported");
+  const invalidMetadata = await interpretRoomReadResponse(Response.json(body, { headers: invalidHeaders }), {
+    kind: "negotiated",
+    decision: negotiatedContext(),
+    validateBody,
+  });
+  assert.equal(invalidMetadata.kind, "request-unconditional-fallback");
+
+  const mismatchedViewer = await interpretRoomReadResponse(Response.json(body, { headers: validReadHeaders() }), {
+    kind: "negotiated",
+    decision: negotiatedContext(),
+    validateBody: () => ({ kind: "valid", normalizedBody: body, roomCode: "ABCDE", effectiveViewerId: "player-2" }),
+  });
+  assert.equal(mismatchedViewer.kind, "request-unconditional-fallback");
+
+  const denied = await interpretRoomReadResponse(Response.json({ error: "not allowed" }, { status: 403, headers: validReadHeaders() }), {
+    kind: "negotiated",
+    decision: negotiatedContext(),
+    validateBody,
+  });
+  assert.equal(denied.kind, "legacy-error");
+  assert.notEqual(denied.kind, "candidate-body");
+
+  const mismatch = await interpretRoomReadResponse(Response.json(body, { headers: validReadHeaders() }), {
+    kind: "negotiated",
+    decision: negotiatedContext({ captured: readScope({ roomCode: "VWXYZ" }), current: readScope({ roomCode: "VWXYZ" }) }),
+    validateBody,
+  });
+  assert.equal(mismatch.kind, "request-unconditional-fallback");
+
+  const legacy = await interpretRoomReadResponse(Response.json(body), { kind: "legacy" });
+  assert.equal(legacy.kind, "legacy-body");
+  assert.deepEqual(legacy.body, body);
+});
+
+test("production Gateway has one literal legacy adapter call and no negotiation/header path", () => {
+  const gateway = readFileSync(new URL("../app/room-session/room-command-gateway.ts", import.meta.url), "utf8");
+  const responseHelper = readFileSync(new URL("../app/room-session/room-read-response.ts", import.meta.url), "utf8");
+  const readStart = gateway.indexOf("private async performRead(");
+  const readEnd = gateway.indexOf("private activeWrites(", readStart);
+  assert.ok(readStart >= 0 && readEnd > readStart);
+  const performRead = gateway.slice(readStart, readEnd);
+  assert.equal((gateway.match(/interpretRoomReadResponse\(/g) ?? []).length, 1);
+  assert.match(performRead, /interpretRoomReadResponse\(response, \{ kind: "legacy" \}\)/);
+  assert.doesNotMatch(performRead, /response\.headers|If-None-Match|X-WTK-Read-Mode|parseNegotiatedReadHeaders|parseIfNoneMatch/);
+  assert.doesNotMatch(gateway, /validator|acceptedRoomReadBody|serverNow/i);
+  assert.doesNotMatch(responseHelper, /roomSessionStore|room-session-store|Date\.now|performance\.now|setTimeout|localStorage/);
 });
