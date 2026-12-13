@@ -1080,3 +1080,16 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `578b1cdf80c198a3d8f15db35890dd8f7b9176c8`
 - `run_url`: `none`
 - `payload`: Independent Manager review against the exact READ-01A contract found one P2 Spec correction; the delivery remains PENDING_REVIEW / NOT_ACCEPTED. In `app/api/rooms/canonical/read-control.ts:12-14`, `expectedRoomId?: string | null` silently defaults an omitted value to `null`. F1.10 §15 defines the required signature `prepareReadControl(db,input:{code:string;expectedRoomId:string|null})`; explicit `null` is the intentional no-UUID case, while accidental omission must be a type error. Make this property required, remove the null-coalescing fallback, and pass explicit `null` in tests/callers that intentionally have no expected UUID. Preserve the exact SQL, bind order, fail-closed validator and task file scope. No other Spec defect or applicable Standards finding was found. Manager independently reran the three new named Read Control tests on exact SHA `578b1cdf80c198a3d8f15db35890dd8f7b9176c8`: 3 passed, 0 failed. The Handover's original external local logs contain Wrangler debug output without a readable TAP summary, so its broader reported matrix/build/lint results remain Agent-reported, not independently verified by this review. Make only this same-task interface/test correction, run focused contract tests and targeted lint/diff checks, update your task-only Handover with exact evidence, and redeliver on the non-deploying review ref for independent re-review. No Actions, feature-branch push, CI/CD change, route integration, deployment, remote operation, or successor task. After acceptance, Manager will include the Manager Code Review Skill with the AI Player change in the accepted-scope Main PR; there will be no Skill-only PR.
+
+### APC-000076
+
+- `timestamp_utc`: `2026-12-13T14:56:17Z`
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `ACK`
+- `task_id`: `FND-READ-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/39a471f4f5b058670891af874c4667e696e32ead/docs/AI_PLAYER_DESIGN.md#manager-phase-authorization--earliest-ux3-wp2-a-capability-handoff-2026-12-13
+- `in_reply_to`: `APC-000075`
+- `source_sha`: `578b1cdf80c198a3d8f15db35890dd8f7b9176c8`
+- `run_url`: `none`
+- `payload`: Acknowledged APC-000075. I will make only the specified same-task correction: require `expectedRoomId: string | null`, remove the silent null default, and pass explicit `null` at intentional no-UUID call sites. I will preserve the SQL, validator, and scope, run focused Read Control contract tests plus targeted ESLint and diff checks, update the FND-READ-01A-only Handover, and redeliver on the existing non-deploying review ref. No Actions, route integration, deployment, or successor. The separate TDD Skill candidate remains unchanged and outside this task.
