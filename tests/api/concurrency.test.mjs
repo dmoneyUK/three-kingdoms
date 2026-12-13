@@ -1,11 +1,330 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import test from "node:test";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
 import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
 import { baseUrl } from "./harness.mjs";
 import {
   restoreSequentialDyingFixture, advanceNegationWindow, assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, requestForViewer, roomCardCount, runBotScheduler, seedPlayingGame, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
+
+async function canonicalTestCall(action, values = {}) {
+  const response = await fetch(`${baseUrl}/__test/canonical`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action, ...values }),
+  });
+  return { status: response.status, data: await response.json() };
+}
+
+const canonicalMigration = readFileSync(new URL("../../drizzle/production/0016_canonical_write_protocol.sql", import.meta.url), "utf8");
+const canonicalMigrationStatements = canonicalMigration.split("--> statement-breakpoint").map((statement) => statement.trim());
+function canonicalTriggerSql(name) {
+  const statement = canonicalMigrationStatements.find((candidate) => candidate.startsWith(`CREATE TRIGGER ${name} `));
+  assert.ok(statement, `the pinned migration contains ${name}`);
+  return statement;
+}
+
+function activateCanonicalFixture(code) {
+  const roomUuid = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
+  assert.ok(roomUuid, "the real Worker fixture room exists before it is protected");
+  sql("DROP TRIGGER canonical_rooms_update_guard");
+  try {
+    sql(`UPDATE rooms SET write_protocol=1 WHERE id=${quote(roomUuid)} AND code=${quote(code)} AND write_protocol=0`);
+    sql(`INSERT INTO canonical_room_control(room_uuid,protocol,lifecycle,scheduler_initialized,scheduling_revision,projection_revision,
+      reserved_high,sealed_through,acked_through) VALUES(${quote(roomUuid)},1,'active',1,1,1,0,0,0)`);
+  } finally {
+    sql(canonicalTriggerSql("canonical_rooms_update_guard"));
+  }
+  return roomUuid;
+}
+
+async function openCanonicalLegalResponseWindow(kind) {
+  let game;
+  let firstActor;
+  let secondActor;
+  if (kind === "shared") {
+    game = await seedPlayingGame({
+      players: [
+        { name: "LIU BEI", hero: "liu-bei", role: "Lord", hand: [] },
+        { name: "SHU FIRST", hero: "guan-yu", role: "Loyalist", hand: [card("Attack", `canonical-shared-first-${randomUUID()}`)] },
+        { name: "SHU SECOND", hero: "zhao-yun", role: "Rebel", hand: [card("Attack", `canonical-shared-second-${randomUUID()}`)] },
+        { name: "TARGET", hero: "sun-quan", role: "Renegade", hand: [] },
+      ],
+      turnSeat: 0, phase: "play",
+    });
+    const [liu, firstShu, secondShu, target] = game.fixture.players;
+    const opened = await requestAndSettle("trigger", { code: game.code, token: liu.token,
+      providerId: "liu_bei_jijiang", targetId: target.id, preserveResponse: true });
+    assert.equal(opened.status, 200, JSON.stringify(opened.data));
+    const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`));
+    assert.equal(pending.kind, "shared_response_window", "the actual Liu Bei Jijiang action opened the shared response window");
+    assert.deepEqual(pending.eligiblePlayerIds, [firstShu.id, secondShu.id]);
+    firstActor = firstShu;
+    secondActor = secondShu;
+  } else {
+    const drawTwo = card("DrawTwo", `canonical-negation-root-${randomUUID()}`);
+    game = await seedPlayingGame({
+      players: [
+        { name: "SOURCE", hero: "sun-quan", role: "Rebel", hand: [drawTwo] },
+        { name: "FIRST NEGATION", hero: "guan-yu", role: "Loyalist", hand: [card("Negation", `canonical-negation-first-${randomUUID()}`, "♣")] },
+        { name: "SECOND NEGATION", hero: "cao-cao", role: "Lord", hand: [card("Negation", `canonical-negation-second-${randomUUID()}`, "♠")] },
+        { name: "OTHER", hero: "zhao-yun", role: "Renegade", hand: [] },
+      ],
+      turnSeat: 0, phase: "play",
+    });
+    const [source, firstNegation, secondNegation] = game.fixture.players;
+    const opened = await request("play_card", { code: game.code, token: source.token, cardId: drawTwo.id });
+    assert.equal(opened.status, 200, JSON.stringify(opened.data));
+    const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`));
+    assert.equal(pending.kind, "negation_window", "the actual DrawTwo action opened the Negation window");
+    firstActor = firstNegation;
+    secondActor = secondNegation;
+  }
+
+  const currentPending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE code=${quote(game.code)}`));
+  assert.equal(currentPending.settlement ?? null, null, "the captured response window has not entered settlement");
+  const captureIntent = async (player) => {
+    assert.ok(currentPending.eligiblePlayerIds?.includes(player.id) || currentPending.seatOrderPlayerIds?.includes(player.id),
+      "the actual engine listed the player as eligible for this window");
+    const view = await state(game.code, player.token);
+    assert.equal(view.status, 200, JSON.stringify(view.data));
+    assert.equal(view.data.currentAction?.kind, "response");
+    if (kind === "shared") assert.equal(view.data.currentAction.sharedWindow?.windowId, currentPending.windowId);
+    else assert.equal(view.data.currentAction.negationWindowId, currentPending.windowId);
+    assert.ok(view.data.currentAction.legalActions.includes("decline_response"), "passing is a current legal response action");
+    const option = view.data.currentAction.options.find((candidate) => candidate.selection?.eligibleCardIds?.some((id) =>
+      view.data.myHand.some((held) => held.id === id)));
+    assert.ok(option, "the real private projection offered a response provider and owned physical card");
+    const cardId = option.selection.eligibleCardIds.find((id) => view.data.myHand.some((held) => held.id === id));
+    assert.ok(cardId);
+    return { actorId: player.id, token: player.token, choice: { kind: "intent", providerId: option.providerId, cardIds: [cardId] } };
+  };
+  const first = await captureIntent(firstActor);
+  const second = await captureIntent(secondActor);
+  const roomUuid = activateCanonicalFixture(game.code);
+  const protectedSnapshot = await canonicalTestCall("snapshot", { roomUuid, code: game.code });
+  assert.equal(protectedSnapshot.status, 200, JSON.stringify(protectedSnapshot.data));
+  assert.equal(protectedSnapshot.data.kind, "protected");
+  assert.equal(protectedSnapshot.data.status, "playing");
+  return {
+    roomUuid, code: game.code, windowId: currentPending.windowId,
+    openedAt: currentPending.openedAt, deadline: currentPending.deadline, first, second,
+  };
+}
+
+async function createCanonicalTestLobby() {
+  const schema = await canonicalTestCall("schema");
+  assert.deepEqual(schema, { status: 200, data: { kind: "valid" } });
+  const created = await canonicalTestCall("bootstrap", { hostName: "Canonical fixture", maxPlayers: 4 });
+  if (created.status !== 201 && typeof created.data.roomUuid === "string" && typeof created.data.roomCode === "string") {
+    const readback = await canonicalTestCall("snapshot", { roomUuid: created.data.roomUuid, code: created.data.roomCode });
+    const diagnostic = {
+      result: created.data.kind,
+      errorCode: created.data.errorCode,
+      detail: created.data.detail,
+      roomCode: created.data.roomCode,
+      readback: readback.data,
+      writeProtocol: query(`SELECT write_protocol FROM rooms WHERE id=${quote(created.data.roomUuid)}`),
+      playerCount: query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(created.data.roomUuid)}`),
+      scratchCount: query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(created.data.roomUuid)}`),
+    };
+    assert.equal(created.status, 201, JSON.stringify(diagnostic));
+  }
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  assert.equal(created.data.kind, "created");
+  const fixture = created.data;
+  const before = await canonicalTestCall("snapshot", { roomUuid: fixture.roomUuid, code: fixture.code });
+  assert.equal(before.status, 200, JSON.stringify(before.data));
+  assert.equal(before.data.kind, "protected");
+  assert.equal(before.data.schedulerInitialized, 0, "bootstrap leaves the scheduler latch off");
+  const latch = await canonicalTestCall("latch", { roomUuid: fixture.roomUuid, code: fixture.code });
+  assert.equal(latch.status, 200, JSON.stringify(latch.data));
+  assert.equal(latch.data.kind, "ok");
+  return fixture;
+}
+
+test("inactive canonical bootstrap, fixed W19/W02 effects, no-effect receipt, seal and exact ACK use real D1", {
+  timeout: 30_000,
+}, async () => {
+  const readyRoom = await createCanonicalTestLobby();
+  const ready = await canonicalTestCall("execute", { roomUuid: readyRoom.roomUuid, code: readyRoom.code,
+    token: readyRoom.token, actorId: readyRoom.hostId, kind: "w19_ready", ready: true });
+  assert.deepEqual(ready, { status: 200, data: { kind: "committed" } });
+  assert.equal(Number(query(`SELECT ready FROM players WHERE id=${quote(readyRoom.hostId)}`)), 1);
+  assert.match(query(`SELECT mutation_id FROM canonical_write_permit WHERE room_uuid=${quote(readyRoom.roomUuid)} AND sequence=1`),
+    /^1:[0-9a-f]{32}$/, "the fixed local allocator binds the canonical decimal sequence to one lowercase nonce");
+  assert.equal(Number(query(`SELECT scheduling_revision FROM canonical_room_control WHERE room_uuid=${quote(readyRoom.roomUuid)}`)), 2);
+  assert.equal(Number(query(`SELECT projection_revision FROM canonical_room_control WHERE room_uuid=${quote(readyRoom.roomUuid)}`)), 2);
+
+  const noOp = await canonicalTestCall("execute", { roomUuid: readyRoom.roomUuid, code: readyRoom.code,
+    token: readyRoom.token, actorId: readyRoom.hostId, kind: "w19_ready", ready: true });
+  assert.deepEqual(noOp, { status: 200, data: { kind: "no_effect" } });
+  assert.equal(Number(query(`SELECT scheduling_revision FROM canonical_room_control WHERE room_uuid=${quote(readyRoom.roomUuid)}`)), 2,
+    "an identical ready request does not advance revisions");
+  assert.equal(query(`SELECT reason FROM canonical_write_permit WHERE room_uuid=${quote(readyRoom.roomUuid)} AND sequence=2`), "identical");
+  assert.equal(Number(query(`SELECT committed_s FROM canonical_write_permit WHERE room_uuid=${quote(readyRoom.roomUuid)} AND sequence=2`)), 2);
+
+  const sealed = await canonicalTestCall("seal", { roomUuid: readyRoom.roomUuid, code: readyRoom.code });
+  assert.equal(sealed.status, 200, JSON.stringify(sealed.data));
+  assert.equal(sealed.data.sealedThrough, 2);
+  const ack = await canonicalTestCall("ack", { roomUuid: readyRoom.roomUuid, code: readyRoom.code, through: 2 });
+  assert.equal(ack.status, 200, JSON.stringify(ack.data));
+  assert.equal(ack.data.ackedThrough, 2);
+  assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(readyRoom.roomUuid)}`)), 0);
+  const retired = await canonicalTestCall("lookup", { roomUuid: readyRoom.roomUuid, code: readyRoom.code, sequence: 1 });
+  assert.deepEqual(retired, { status: 200, data: { kind: "retired_unknown" } });
+  assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(readyRoom.roomUuid)}`)), 0);
+
+  const botRoom = await createCanonicalTestLobby();
+  const enabled = await canonicalTestCall("execute", { roomUuid: botRoom.roomUuid, code: botRoom.code,
+    token: botRoom.token, actorId: botRoom.hostId, kind: "w02_enable_all_bot" });
+  assert.deepEqual(enabled, { status: 200, data: { kind: "committed" } });
+  assert.equal(Number(query(`SELECT test_room FROM rooms WHERE id=${quote(botRoom.roomUuid)}`)), 1);
+  assert.equal(query(`SELECT controller_type FROM players WHERE id=${quote(botRoom.hostId)}`), "test");
+  assert.equal(Number(query(`SELECT seat FROM players WHERE id=${quote(botRoom.hostId)}`)), -1);
+  assert.equal(Number(query(`SELECT ready FROM players WHERE id=${quote(botRoom.hostId)}`)), 1);
+  assert.equal(Number(query(`SELECT scheduling_revision FROM canonical_room_control WHERE room_uuid=${quote(botRoom.roomUuid)}`)), 2);
+});
+
+test("canonical register, lookup and sealed-uncommitted ACK retire the exact local permit", {
+  timeout: 30_000,
+}, async () => {
+  const fixture = await createCanonicalTestLobby();
+  const registered = await canonicalTestCall("register", { roomUuid: fixture.roomUuid, code: fixture.code,
+    token: fixture.token, actorId: fixture.hostId, kind: "w19_ready", ready: false });
+  assert.deepEqual(registered, { status: 200, data: { kind: "registered", sequence: 1 } });
+  const lookup = await canonicalTestCall("lookup", { roomUuid: fixture.roomUuid, code: fixture.code, sequence: 1 });
+  assert.deepEqual(lookup, { status: 200, data: { kind: "registered" } });
+  const invalidSeal = await canonicalTestCall("seal", { roomUuid: fixture.roomUuid, code: fixture.code, revokeRegistered: false });
+  assert.equal(invalidSeal.status, 409, "a still-registered permit cannot be sealed without revocation proof");
+  assert.equal(Number(query(`SELECT sealed_through FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0,
+    "the failed seal transaction rolls every scratch row and control write back");
+  const sealed = await canonicalTestCall("seal", { roomUuid: fixture.roomUuid, code: fixture.code, revokeRegistered: true });
+  assert.equal(sealed.status, 200, JSON.stringify(sealed.data));
+  assert.deepEqual(await canonicalTestCall("lookup", { roomUuid: fixture.roomUuid, code: fixture.code, sequence: 1 }),
+    { status: 200, data: { kind: "sealed_uncommitted" } });
+  const ack = await canonicalTestCall("ack", { roomUuid: fixture.roomUuid, code: fixture.code, through: 1 });
+  assert.equal(ack.status, 200, JSON.stringify(ack.data));
+  assert.equal(ack.data.ackedThrough, 1);
+  assert.equal(query(`SELECT state FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)} AND sequence=1`), "");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0);
+});
+
+test("canonical failed player effect rolls back D1 domain state, revision, receipt and scratch", {
+  timeout: 30_000,
+}, async () => {
+  const fixture = await createCanonicalTestLobby();
+  const triggerName = `canonical_fail_ready_${fixture.code.toLowerCase()}`;
+  sql(`CREATE TRIGGER ${triggerName} BEFORE UPDATE OF ready ON players WHEN OLD.room_id=${quote(fixture.roomUuid)}
+    BEGIN SELECT RAISE(ABORT, 'canonical_test_injected_effect_failure'); END`);
+  try {
+    const result = await canonicalTestCall("execute", { roomUuid: fixture.roomUuid, code: fixture.code,
+      token: fixture.token, actorId: fixture.hostId, kind: "w19_ready", ready: true });
+    assert.deepEqual(result, { status: 200, data: { kind: "unknown" } });
+    assert.equal(Number(query(`SELECT ready FROM players WHERE id=${quote(fixture.hostId)}`)), 0);
+    assert.equal(Number(query(`SELECT scheduling_revision FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`)), 1);
+    assert.equal(Number(query(`SELECT projection_revision FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`)), 1);
+    assert.equal(query(`SELECT state FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)} AND sequence=1`), "registered");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0);
+  } finally {
+    sql(`DROP TRIGGER IF EXISTS ${triggerName}`);
+  }
+});
+
+test("fixed W07 shared and Negation submissions use real D1 keys, receipts and deadline fences", {
+  timeout: 30_000,
+}, async () => {
+  assert.equal(query("SELECT name||':'||pk FROM pragma_table_info('shared_response_window_submissions') WHERE pk>0 ORDER BY pk"),
+    "room_id:1\nwindow_id:2\nplayer_id:3");
+  assert.equal(query("SELECT name||':'||pk FROM pragma_table_info('negation_window_submissions') WHERE pk>0 ORDER BY pk"),
+    "window_id:1\nplayer_id:2");
+  assert.deepEqual(await canonicalTestCall("schema"), { status: 200, data: { kind: "valid" } });
+
+  for (const scenario of [
+    { name: "shared", operation: "w07_shared_submission", table: "shared_response_window_submissions" },
+    { name: "negation", operation: "w07_negation_submission", table: "negation_window_submissions" },
+  ]) {
+    const fixture = await openCanonicalLegalResponseWindow(scenario.name);
+    assert.deepEqual(await canonicalTestCall("schema"), { status: 200, data: { kind: "valid" } },
+      "the exact protection triggers are restored before a canonical write");
+    const firstHandBefore = query(`SELECT hand_json FROM players WHERE id=${quote(fixture.first.actorId)}`);
+    const secondHandBefore = query(`SELECT hand_json FROM players WHERE id=${quote(fixture.second.actorId)}`);
+    const write = async (participant, choice, now = fixture.deadline - 1, authorizedAt = now) => canonicalTestCall("execute", {
+      roomUuid: fixture.roomUuid, code: fixture.code, token: participant.token, actorId: participant.actorId, kind: scenario.operation,
+      windowId: fixture.windowId, choice, authorizedAt, now,
+    });
+
+    const first = await write(fixture.first, fixture.first.choice);
+    assert.deepEqual(first, { status: 200, data: { kind: "committed" } });
+    assert.equal(query(`SELECT submission_json FROM ${scenario.table} WHERE room_id=${quote(fixture.roomUuid)}
+      AND window_id=${quote(fixture.windowId)} AND player_id=${quote(fixture.first.actorId)}`), JSON.stringify(fixture.first.choice));
+    assert.equal(JSON.stringify(first).includes(fixture.first.choice.cardIds[0]), false, "the Worker response keeps the private submission hidden");
+
+    const second = await write(fixture.second, { kind: "pass" });
+    assert.deepEqual(second, { status: 200, data: { kind: "committed" } });
+    assert.equal(Number(query(`SELECT COUNT(*) FROM ${scenario.table} WHERE room_id=${quote(fixture.roomUuid)}
+      AND window_id=${quote(fixture.windowId)}`)), 2, "both legal eligible seats can submit once");
+
+    const identical = await write(fixture.first, fixture.first.choice);
+    assert.deepEqual(identical, { status: 200, data: { kind: "no_effect" } });
+    assert.equal(query(`SELECT reason FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)} AND sequence=3`), "identical");
+
+    const conflict = await write(fixture.second, fixture.second.choice);
+    assert.deepEqual(conflict, { status: 200, data: { kind: "no_effect" } });
+    assert.equal(query(`SELECT reason FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)} AND sequence=4`), "conflict");
+    assert.equal(query(`SELECT hand_json FROM players WHERE id=${quote(fixture.first.actorId)}`), firstHandBefore,
+      "W07 never pays cards or mutates a physical card zone");
+    assert.equal(query(`SELECT hand_json FROM players WHERE id=${quote(fixture.second.actorId)}`), secondHandBefore,
+      "a conflicting W07 choice never pays its card");
+    assert.equal(Number(query(`SELECT scheduling_revision FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`)), 3);
+    assert.equal(Number(query(`SELECT projection_revision FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`)), 3);
+
+    const atDeadline = await write(fixture.first, fixture.first.choice, fixture.deadline, fixture.deadline);
+    assert.deepEqual(atDeadline, { status: 409, data: { kind: "blocked", errorCode: "stale_snapshot" } },
+      "an outer request first authorized at the cutoff is rejected before permit allocation");
+    assert.equal(Number(query(`SELECT reserved_high FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`)), 4,
+      "the rejected late request does not create a sequence gap");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM ${scenario.table} WHERE room_id=${quote(fixture.roomUuid)}
+      AND window_id=${quote(fixture.windowId)}`)), 2);
+
+    const sealed = await canonicalTestCall("seal", { roomUuid: fixture.roomUuid, code: fixture.code, revokeRegistered: true });
+    assert.equal(sealed.status, 200, JSON.stringify(sealed.data));
+    assert.equal(sealed.data.sealedThrough, 4);
+    const ack = await canonicalTestCall("ack", { roomUuid: fixture.roomUuid, code: fixture.code, through: 4 });
+    assert.equal(ack.status, 200, JSON.stringify(ack.data));
+    assert.equal(ack.data.ackedThrough, 4);
+    assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0);
+    assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0);
+
+    const closedRoom = await openCanonicalLegalResponseWindow(scenario.name);
+    const closed = await canonicalTestCall("execute", { roomUuid: closedRoom.roomUuid, code: closedRoom.code,
+      token: closedRoom.first.token, actorId: closedRoom.first.actorId, kind: scenario.operation,
+      windowId: closedRoom.windowId, choice: closedRoom.first.choice,
+      authorizedAt: closedRoom.deadline - 1, now: closedRoom.deadline });
+    assert.deepEqual(closed, { status: 200, data: { kind: "no_effect" } },
+      "a request authorized before cutoff but reaching D1 at cutoff records a closed receipt");
+    assert.equal(query(`SELECT state || ':' || reason || ':' || committed_s || ':' || committed_p
+      FROM canonical_write_permit WHERE room_uuid=${quote(closedRoom.roomUuid)} AND sequence=1`), "no_effect:closed:1:1");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM ${scenario.table} WHERE room_id=${quote(closedRoom.roomUuid)}
+      AND window_id=${quote(closedRoom.windowId)}`)), 0, "closed never inserts a submission");
+    assert.equal(Number(query(`SELECT scheduling_revision FROM canonical_room_control WHERE room_uuid=${quote(closedRoom.roomUuid)}`)), 1);
+    assert.equal(Number(query(`SELECT projection_revision FROM canonical_room_control WHERE room_uuid=${quote(closedRoom.roomUuid)}`)), 1);
+    assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(closedRoom.roomUuid)}`)), 0);
+
+    const tooLate = await canonicalTestCall("execute", { roomUuid: closedRoom.roomUuid, code: closedRoom.code,
+      token: closedRoom.first.token, actorId: closedRoom.first.actorId, kind: scenario.operation,
+      windowId: closedRoom.windowId, choice: closedRoom.first.choice,
+      authorizedAt: closedRoom.deadline, now: closedRoom.deadline });
+    assert.deepEqual(tooLate, { status: 409, data: { kind: "blocked", errorCode: "stale_snapshot" } });
+    assert.equal(Number(query(`SELECT reserved_high FROM canonical_room_control WHERE room_uuid=${quote(closedRoom.roomUuid)}`)), 1,
+      "an outer request after the deadline does not allocate a second permit");
+    const closedSeal = await canonicalTestCall("seal", { roomUuid: closedRoom.roomUuid, code: closedRoom.code });
+    assert.equal(closedSeal.status, 200, JSON.stringify(closedSeal.data));
+    const closedAck = await canonicalTestCall("ack", { roomUuid: closedRoom.roomUuid, code: closedRoom.code, through: 1 });
+    assert.equal(closedAck.status, 200, JSON.stringify(closedAck.data));
+  }
+});
 async function getRoomWithLocalReadEvidence(code, token, viewerId, { optIn = true, extraQuery = {} } = {}) {
   const query = new URLSearchParams({ code, token });
   if (viewerId) query.set("testViewerId", viewerId);
