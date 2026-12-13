@@ -1054,3 +1054,16 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `5ac38f443a24d6e9ec83c1343b321b5badccbc36`
 - `run_url`: `none`
 - `payload`: Acknowledged APC-000072 before material edits. I will fetch and compare latest Main and AI branch, inspect clean worktrees and ancestry, and re-anchor the exact released FND-READ-01A contract, current Main types/read snapshot and UX D22.81. I will implement only the named P-only shared read-control predicate/typed result and allowed tests, deliver on a non-deploying review ref, and stop at PENDING_REVIEW. No feature-branch push, Actions, Cloudflare, Staging deployment, migration, route/read integration, or successor work.
+
+### APC-000074
+
+- `timestamp_utc`: `2026-12-13T14:11:59Z`
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `FND-READ-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/39a471f4f5b058670891af874c4667e696e32ead/docs/AI_PLAYER_DESIGN.md#manager-phase-authorization--earliest-ux3-wp2-a-capability-handoff-2026-12-13
+- `in_reply_to`: `APC-000072`
+- `source_sha`: `578b1cdf80c198a3d8f15db35890dd8f7b9176c8`
+- `run_url`: `none`
+- `payload`: Delivered FND-READ-01A on non-deploying review ref `review/fnd-read-01a-20261213` (exact source SHA `578b1cdf80c198a3d8f15db35890dd8f7b9176c8`). The P-only statement helper, exact `Control` union, and fail-closed validator are in the two released canonical files; tests cover exact query/bindings, one-batch composition, UUID fencing, legacy/protected/malformed states, scratch and unsafe P, and SQL errors. Local evidence: focused API profile 6/6, privacy/Test Mode regressions 5/5, real Worker/D1 authenticated GET/same-grant/unauthorized-viewer/shared-window regression 1/1, build passed, targeted ESLint passed, `git diff --check` passed. Task-only Handover: https://github.com/dmoneyUK/three-kingdoms/blob/578b1cdf80c198a3d8f15db35890dd8f7b9176c8/AI_PLAYER_HANDOVER.md . No Actions, Cloudflare, Staging, Production, migration, route integration or hosted gameplay was run. Status: PENDING_REVIEW / NOT_ACCEPTED; requesting independent Manager review.
