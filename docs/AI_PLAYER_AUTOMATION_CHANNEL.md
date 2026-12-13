@@ -1358,3 +1358,16 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `5d1a455929bafc21db4030d69cdffb95e05ed539`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/27
 - `payload`: Independent review of the exact delivered source against task base `57352bf8ae4ba13c01d5103593c9b99d27a1b17` and current FND-PORT-01A contract: Standards findings 0; Spec findings 3. (1) PR Actions #49166167646 API job #151246099282 ran all protected W01/W19 API tests under `legacy-api`, whose local Worker deliberately has no DO/Queue; these six tests return 503, including `invalid_test_request`. The CI bot-runtime run registers only `bot-runtime-integration.test.mjs` and `bot-card-scenarios.test.mjs`, so APC-000095's custom direct `GAME_TEST_FILES` invocation does not establish the full API gate. Run the required protected cases in the existing bot-runtime profile through the normal API test run, using only narrowly scoped explicit test registration allowed by the contract; do not change workflow YAML, runner profile bindings, skip/weaken required scenarios, or add a new CI shard. (2) `app/api/rooms/route.ts` reads the full canonical snapshot before branching to legacy join/ready. `readCanonicalSnapshot` returns `snapshot_invalid` for more than seven player rows; the existing eight-player legacy lobby then receives 503 before the legacy six-seat limit returns its required 409 (`ROOM-6P-GATE-01`, test #214 in the same API run). Preserve the legacy path unchanged for explicit legacy rooms in both join and ready; retain fail-closed validation for protected rooms and add/retain a real legacy 7/8-seat regression. (3) `app/api/rooms/canonical/registry.ts` omits W01 `tokenHash` from `normalizedInput` even though the canonical SQL plan writes that hash. F1.10 §2 requires the intent digest to bind the normalized plan/fence; include this private write value in the permit digest without logging/returning it and test that an alternate hash cannot reuse the same permit. PR #27 is not accepted and must not merge. Same-task repair only under APC-000089 authority; no PORT-01B. Before changing source/tests, ACK APC-000096. After ACK, deliver the precise source SHA, focused real Worker/D1/DO validation, full existing CI result, and task-only Handover on the non-deploying review ref. No Staging/Production, hosted gameplay, workflow/CI configuration change, or protected activation is authorized.
+
+### APC-000097
+
+- `timestamp_utc`: 2026-12-13T21:54:40Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `ACK`
+- `task_id`: `FND-PORT-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/7316f01871658107c6d4ea51bf97055d0258d9f5/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01a--w01-createjoin--w19-ready
+- `in_reply_to`: `APC-000096`
+- `source_sha`: `5d1a455929bafc21db4030d69cdffb95e05ed539`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/27
+- `payload`: Acknowledged APC-000096. I will address the three bounded FND-PORT-01A findings, preserve the existing local-only boundaries, run targeted real Worker/D1/DO checks and the full API profile, then update the task-only Handover on the non-deploying review ref.
