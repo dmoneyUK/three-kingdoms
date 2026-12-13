@@ -17,9 +17,17 @@ async function canonicalTestCall(action, values = {}) {
   return { status: response.status, data: await response.json() };
 }
 
-function assertCanonicalResponse(response, status, kind, label) {
+function assertCanonicalResponse(response, status, expectedData, label) {
   assert.equal(response.status, status, `${label}: HTTP status`);
-  assert.equal(response.data.kind, kind, `${label}: result kind`);
+  const actualData = response.data;
+  const actualKeys = actualData && typeof actualData === "object" ? Object.keys(actualData).sort() : [];
+  const expectedKeys = Object.keys(expectedData).sort();
+  assert.equal(JSON.stringify(actualKeys) === JSON.stringify(expectedKeys), true, `${label}: exact response keys`);
+  assert.equal(actualData?.kind === expectedData.kind, true, `${label}: result kind`);
+  for (const key of expectedKeys) {
+    if (key === "kind") continue;
+    assert.equal(actualData?.[key] === expectedData[key], true, `${label}: ${key}`);
+  }
 }
 
 const canonicalMigration = readFileSync(new URL("../../drizzle/production/0016_canonical_write_protocol.sql", import.meta.url), "utf8");
@@ -126,7 +134,7 @@ async function openCanonicalLegalResponseWindow(kind) {
 
 async function createCanonicalTestLobby() {
   const schema = await canonicalTestCall("schema");
-  assertCanonicalResponse(schema, 200, "valid", "canonical schema check");
+  assertCanonicalResponse(schema, 200, { kind: "valid" }, "canonical schema check");
   const created = await canonicalTestCall("bootstrap", { hostName: "Canonical fixture", maxPlayers: 4 });
   assert.equal(created.status, 201, "canonical test lobby creation returns HTTP 201");
   assert.equal(created.data.kind, "created", "canonical bootstrap result kind");
@@ -147,7 +155,7 @@ test("inactive canonical bootstrap, fixed W19/W02 effects, no-effect receipt, se
   const readyRoom = await createCanonicalTestLobby();
   const ready = await canonicalTestCall("execute", { roomUuid: readyRoom.roomUuid, code: readyRoom.code,
     token: readyRoom.token, actorId: readyRoom.hostId, kind: "w19_ready", ready: true });
-  assertCanonicalResponse(ready, 200, "committed", "canonical ready operation");
+  assertCanonicalResponse(ready, 200, { kind: "committed" }, "canonical ready operation");
   assert.equal(Number(query(`SELECT ready FROM players WHERE id=${quote(readyRoom.hostId)}`)), 1);
   assert.equal(/^1:[0-9a-f]{32}$/.test(query(`SELECT mutation_id FROM canonical_write_permit WHERE room_uuid=${quote(readyRoom.roomUuid)} AND sequence=1`)), true,
     "the fixed local allocator binds the canonical decimal sequence to one lowercase nonce");
@@ -156,7 +164,7 @@ test("inactive canonical bootstrap, fixed W19/W02 effects, no-effect receipt, se
 
   const noOp = await canonicalTestCall("execute", { roomUuid: readyRoom.roomUuid, code: readyRoom.code,
     token: readyRoom.token, actorId: readyRoom.hostId, kind: "w19_ready", ready: true });
-  assertCanonicalResponse(noOp, 200, "no_effect", "canonical identical ready operation");
+  assertCanonicalResponse(noOp, 200, { kind: "no_effect" }, "canonical identical ready operation");
   assert.equal(Number(query(`SELECT scheduling_revision FROM canonical_room_control WHERE room_uuid=${quote(readyRoom.roomUuid)}`)), 2,
     "an identical ready request does not advance revisions");
   assert.equal(query(`SELECT reason FROM canonical_write_permit WHERE room_uuid=${quote(readyRoom.roomUuid)} AND sequence=2`), "identical");
@@ -170,13 +178,13 @@ test("inactive canonical bootstrap, fixed W19/W02 effects, no-effect receipt, se
   assert.equal(ack.data.ackedThrough, 2);
   assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(readyRoom.roomUuid)}`)), 0);
   const retired = await canonicalTestCall("lookup", { roomUuid: readyRoom.roomUuid, code: readyRoom.code, sequence: 1 });
-  assertCanonicalResponse(retired, 200, "retired_unknown", "canonical retired lookup");
+  assertCanonicalResponse(retired, 200, { kind: "retired_unknown" }, "canonical retired lookup");
   assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(readyRoom.roomUuid)}`)), 0);
 
   const botRoom = await createCanonicalTestLobby();
   const enabled = await canonicalTestCall("execute", { roomUuid: botRoom.roomUuid, code: botRoom.code,
     token: botRoom.token, actorId: botRoom.hostId, kind: "w02_enable_all_bot" });
-  assertCanonicalResponse(enabled, 200, "committed", "canonical test-room operation");
+  assertCanonicalResponse(enabled, 200, { kind: "committed" }, "canonical test-room operation");
   assert.equal(Number(query(`SELECT test_room FROM rooms WHERE id=${quote(botRoom.roomUuid)}`)), 1);
   assert.equal(query(`SELECT controller_type FROM players WHERE id=${quote(botRoom.hostId)}`) === "test", true,
     "the canonical test player uses the test controller");
@@ -191,10 +199,9 @@ test("canonical register, lookup and sealed-uncommitted ACK retire the exact loc
   const fixture = await createCanonicalTestLobby();
   const registered = await canonicalTestCall("register", { roomUuid: fixture.roomUuid, code: fixture.code,
     token: fixture.token, actorId: fixture.hostId, kind: "w19_ready", ready: false });
-  assertCanonicalResponse(registered, 200, "registered", "canonical permit registration");
-  assert.equal(registered.data.sequence, 1, "canonical permit registration uses the first sequence");
+  assertCanonicalResponse(registered, 200, { kind: "registered", sequence: 1 }, "canonical permit registration");
   const lookup = await canonicalTestCall("lookup", { roomUuid: fixture.roomUuid, code: fixture.code, sequence: 1 });
-  assertCanonicalResponse(lookup, 200, "registered", "canonical permit lookup");
+  assertCanonicalResponse(lookup, 200, { kind: "registered" }, "canonical permit lookup");
   const invalidSeal = await canonicalTestCall("seal", { roomUuid: fixture.roomUuid, code: fixture.code, revokeRegistered: false });
   assert.equal(invalidSeal.status, 409, "a still-registered permit cannot be sealed without revocation proof");
   assert.equal(Number(query(`SELECT sealed_through FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0,
@@ -202,7 +209,7 @@ test("canonical register, lookup and sealed-uncommitted ACK retire the exact loc
   const sealed = await canonicalTestCall("seal", { roomUuid: fixture.roomUuid, code: fixture.code, revokeRegistered: true });
   assert.equal(sealed.status, 200, "canonical test seal returns HTTP 200");
   assertCanonicalResponse(await canonicalTestCall("lookup", { roomUuid: fixture.roomUuid, code: fixture.code, sequence: 1 }),
-    200, "sealed_uncommitted", "canonical sealed permit lookup");
+    200, { kind: "sealed_uncommitted" }, "canonical sealed permit lookup");
   const ack = await canonicalTestCall("ack", { roomUuid: fixture.roomUuid, code: fixture.code, through: 1 });
   assert.equal(ack.status, 200, "canonical test ACK returns HTTP 200");
   assert.equal(ack.data.ackedThrough, 1);
@@ -220,7 +227,7 @@ test("canonical failed player effect rolls back D1 domain state, revision, recei
   try {
     const result = await canonicalTestCall("execute", { roomUuid: fixture.roomUuid, code: fixture.code,
       token: fixture.token, actorId: fixture.hostId, kind: "w19_ready", ready: true });
-    assertCanonicalResponse(result, 200, "unknown", "canonical failed player effect");
+    assertCanonicalResponse(result, 200, { kind: "unknown" }, "canonical failed player effect");
     assert.equal(Number(query(`SELECT ready FROM players WHERE id=${quote(fixture.hostId)}`)), 0);
     assert.equal(Number(query(`SELECT scheduling_revision FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`)), 1);
     assert.equal(Number(query(`SELECT projection_revision FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`)), 1);
@@ -238,14 +245,14 @@ test("fixed W07 shared and Negation submissions use real D1 keys, receipts and d
     "room_id:1\nwindow_id:2\nplayer_id:3");
   assert.equal(query("SELECT name||':'||pk FROM pragma_table_info('negation_window_submissions') WHERE pk>0 ORDER BY pk"),
     "window_id:1\nplayer_id:2");
-  assertCanonicalResponse(await canonicalTestCall("schema"), 200, "valid", "canonical W07 schema check");
+  assertCanonicalResponse(await canonicalTestCall("schema"), 200, { kind: "valid" }, "canonical W07 schema check");
 
   for (const scenario of [
     { name: "shared", operation: "w07_shared_submission", table: "shared_response_window_submissions" },
     { name: "negation", operation: "w07_negation_submission", table: "negation_window_submissions" },
   ]) {
     const fixture = await openCanonicalLegalResponseWindow(scenario.name);
-    assertCanonicalResponse(await canonicalTestCall("schema"), 200, "valid",
+    assertCanonicalResponse(await canonicalTestCall("schema"), 200, { kind: "valid" },
       "protection triggers are restored before a canonical write");
     const firstHandBefore = query(`SELECT hand_json FROM players WHERE id=${quote(fixture.first.actorId)}`);
     const secondHandBefore = query(`SELECT hand_json FROM players WHERE id=${quote(fixture.second.actorId)}`);
@@ -255,23 +262,23 @@ test("fixed W07 shared and Negation submissions use real D1 keys, receipts and d
     });
 
     const first = await write(fixture.first, fixture.first.choice);
-    assertCanonicalResponse(first, 200, "committed", "first W07 submission");
+    assertCanonicalResponse(first, 200, { kind: "committed" }, "first W07 submission");
     const firstSubmissionMatches = query(`SELECT submission_json FROM ${scenario.table} WHERE room_id=${quote(fixture.roomUuid)}
       AND window_id=${quote(fixture.windowId)} AND player_id=${quote(fixture.first.actorId)}`) === JSON.stringify(fixture.first.choice);
     assert.equal(firstSubmissionMatches, true, "the authorized submission was stored");
     assert.equal(JSON.stringify(first).includes(fixture.first.choice.cardIds[0]), false, "the Worker response keeps the private submission hidden");
 
     const second = await write(fixture.second, { kind: "pass" });
-    assertCanonicalResponse(second, 200, "committed", "second W07 submission");
+    assertCanonicalResponse(second, 200, { kind: "committed" }, "second W07 submission");
     assert.equal(Number(query(`SELECT COUNT(*) FROM ${scenario.table} WHERE room_id=${quote(fixture.roomUuid)}
       AND window_id=${quote(fixture.windowId)}`)), 2, "both legal eligible seats can submit once");
 
     const identical = await write(fixture.first, fixture.first.choice);
-    assertCanonicalResponse(identical, 200, "no_effect", "identical W07 submission");
+    assertCanonicalResponse(identical, 200, { kind: "no_effect" }, "identical W07 submission");
     assert.equal(query(`SELECT reason FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)} AND sequence=3`), "identical");
 
     const conflict = await write(fixture.second, fixture.second.choice);
-    assertCanonicalResponse(conflict, 200, "no_effect", "conflicting W07 submission");
+    assertCanonicalResponse(conflict, 200, { kind: "no_effect" }, "conflicting W07 submission");
     assert.equal(query(`SELECT reason FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)} AND sequence=4`), "conflict");
     assert.equal(query(`SELECT hand_json FROM players WHERE id=${quote(fixture.first.actorId)}`) === firstHandBefore, true,
       "W07 leaves the first player's hand unchanged");
@@ -281,8 +288,8 @@ test("fixed W07 shared and Negation submissions use real D1 keys, receipts and d
     assert.equal(Number(query(`SELECT projection_revision FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`)), 3);
 
     const atDeadline = await write(fixture.first, fixture.first.choice, fixture.deadline, fixture.deadline);
-    assertCanonicalResponse(atDeadline, 409, "blocked", "W07 request first authorized at cutoff");
-    assert.equal(atDeadline.data.errorCode, "stale_snapshot", "the cutoff request reports a stale snapshot");
+    assertCanonicalResponse(atDeadline, 409, { kind: "blocked", errorCode: "stale_snapshot" },
+      "W07 request first authorized at cutoff");
     assert.equal(Number(query(`SELECT reserved_high FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`)), 4,
       "the rejected late request does not create a sequence gap");
     assert.equal(Number(query(`SELECT COUNT(*) FROM ${scenario.table} WHERE room_id=${quote(fixture.roomUuid)}
@@ -292,7 +299,7 @@ test("fixed W07 shared and Negation submissions use real D1 keys, receipts and d
     sql(`UPDATE canonical_room_control SET scheduling_revision=${maxRevision}, projection_revision=${maxRevision}
       WHERE room_uuid=${quote(fixture.roomUuid)}`);
     const identicalAtCounterLimit = await write(fixture.first, fixture.first.choice);
-    assertCanonicalResponse(identicalAtCounterLimit, 200, "no_effect",
+    assertCanonicalResponse(identicalAtCounterLimit, 200, { kind: "no_effect" },
       "counter-limit no-effect batch validates the active-window snapshot");
     assert.equal(query(`SELECT state || ':' || reason FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)}
       AND sequence=5`), "no_effect:identical");
@@ -315,7 +322,7 @@ test("fixed W07 shared and Negation submissions use real D1 keys, receipts and d
       token: closedRoom.first.token, actorId: closedRoom.first.actorId, kind: scenario.operation,
       windowId: closedRoom.windowId, choice: closedRoom.first.choice,
       authorizedAt: closedRoom.deadline - 1, now: closedRoom.deadline });
-    assertCanonicalResponse(closed, 200, "no_effect", "W07 request reaching D1 at cutoff");
+    assertCanonicalResponse(closed, 200, { kind: "no_effect" }, "W07 request reaching D1 at cutoff");
     assert.equal(query(`SELECT state || ':' || reason || ':' || committed_s || ':' || committed_p
       FROM canonical_write_permit WHERE room_uuid=${quote(closedRoom.roomUuid)} AND sequence=1`), "no_effect:closed:1:1");
     assert.equal(Number(query(`SELECT COUNT(*) FROM ${scenario.table} WHERE room_id=${quote(closedRoom.roomUuid)}
@@ -328,8 +335,8 @@ test("fixed W07 shared and Negation submissions use real D1 keys, receipts and d
       token: closedRoom.first.token, actorId: closedRoom.first.actorId, kind: scenario.operation,
       windowId: closedRoom.windowId, choice: closedRoom.first.choice,
       authorizedAt: closedRoom.deadline, now: closedRoom.deadline });
-    assertCanonicalResponse(tooLate, 409, "blocked", "W07 request authorized after cutoff");
-    assert.equal(tooLate.data.errorCode, "stale_snapshot", "a post-cutoff request reports a stale snapshot");
+    assertCanonicalResponse(tooLate, 409, { kind: "blocked", errorCode: "stale_snapshot" },
+      "W07 request authorized after cutoff");
     assert.equal(Number(query(`SELECT reserved_high FROM canonical_room_control WHERE room_uuid=${quote(closedRoom.roomUuid)}`)), 1,
       "an outer request after the deadline does not allocate a second permit");
     const closedSeal = await canonicalTestCall("seal", { roomUuid: closedRoom.roomUuid, code: closedRoom.code });
