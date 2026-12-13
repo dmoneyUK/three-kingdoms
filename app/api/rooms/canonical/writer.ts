@@ -71,7 +71,8 @@ export async function registerCanonicalOperation(database: D1Database, roomUuid:
     sequence,
     mutationId: safeMutationId(sequence),
     intentDigest: "0".repeat(64),
-    operationKind: input.kind === "w19_ready" ? "f1.test.w19.ready"
+    operationKind: input.kind === "w01_join" ? "f1.w01.join"
+      : input.kind === "w19_ready" ? "f1.test.w19.ready"
       : input.kind === "w02_enable_all_bot" ? "f1.test.w02.enable_all_bot"
         : input.kind === "w07_shared_submission" ? "f1.test.w07.shared_submission" : "f1.test.w07.negation_submission",
   };

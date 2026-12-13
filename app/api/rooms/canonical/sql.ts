@@ -11,6 +11,7 @@ import type {
   CanonicalStatement,
 } from "./contracts";
 import { CANONICAL_MAX_COUNTER, CANONICAL_MAX_OUTSTANDING } from "./contracts";
+import { MAX_AVAILABLE_CLASSIC_PLAYERS } from "../../../../game/room-availability";
 
 const ROOM_COLUMNS = [
   "id", "code", "host_player_id", "status", "max_players", "created_at", "turn_seat", "turn_epoch",
@@ -86,7 +87,19 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
   const extra: (string | number | null)[] = [];
   let operation = "";
 
-  if (input.kind === "w19_ready") {
+  if (input.kind === "w01_join") {
+    const playerId = next;
+    const tokenHash = next + 2;
+    const seat = next + 3;
+    const maxClassic = next + 5;
+    extra.push(input.playerId, input.playerName, input.tokenHash, input.seat, input.connectedAt, MAX_AVAILABLE_CLASSIC_PLAYERS);
+    operation = `r.status = 'lobby' AND r.test_room = 0 AND r.pending_json IS NULL AND r.turn_seat IS NULL
+      AND ?${seat} >= 0 AND ?${seat} < MIN(r.max_players, ?${maxClassic})
+      AND (SELECT COUNT(*) FROM players WHERE room_id = r.id) < MIN(r.max_players, ?${maxClassic})
+      AND NOT EXISTS(SELECT 1 FROM players WHERE id = ?${playerId})
+      AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = r.id AND seat = ?${seat})
+      AND NOT EXISTS(SELECT 1 FROM players WHERE token_hash = ?${tokenHash})`;
+  } else if (input.kind === "w19_ready") {
     const actorId = next;
     const tokenHash = next + 1;
     extra.push(input.actorId, input.tokenHash);
@@ -160,7 +173,9 @@ function noEffectEvidencePredicate(snapshot: CanonicalSnapshot, permit: Canonica
     control.scheduling_revision, control.projection_revision, ...roomValues,
   ];
   let condition: string;
-  if (input.kind === "w19_ready") {
+  if (input.kind === "w01_join") {
+    return { predicate: "0", values: [] };
+  } else if (input.kind === "w19_ready") {
     const actorId = next;
     const tokenHash = next + 1;
     const desired = next + 2;
@@ -250,12 +265,17 @@ export function bootstrapCanonicalStatements(input: CanonicalBootstrapInput): re
           AND r.pending_json IS NULL AND r.turn_seat IS NULL)`, [roomUuid]),
     guardChanges(roomUuid, 0, 6, 1),
     spec("DELETE FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = 0", [roomUuid]),
-    spec(`SELECT r.id, r.code, r.write_protocol, r.status, r.pending_json, r.turn_seat,
+    spec(`SELECT r.id, r.code, r.host_player_id, r.write_protocol, r.status, r.pending_json, r.turn_seat,
+      p.id AS host_id, p.name AS host_name, p.token_hash AS host_token_hash, p.seat AS host_seat,
+      p.ready AS host_ready, p.alive AS host_alive, p.is_test_player AS host_is_test_player,
+      p.controller_type AS host_controller_type,
       c.protocol, c.lifecycle, c.scheduler_initialized, c.scheduling_revision, c.projection_revision,
       c.reserved_high, c.sealed_through, c.acked_through,
       (SELECT COUNT(*) FROM players WHERE room_id = r.id) AS player_count,
       (SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid = r.id) AS scratch_count
-      FROM rooms r JOIN canonical_room_control c ON c.room_uuid = r.id WHERE r.id = ?1 AND r.code = ?2`, [roomUuid, input.roomCode]),
+      FROM rooms r JOIN canonical_room_control c ON c.room_uuid = r.id
+      JOIN players p ON p.room_id = r.id AND p.id = r.host_player_id
+      WHERE r.id = ?1 AND r.code = ?2`, [roomUuid, input.roomCode]),
   ];
 }
 
@@ -405,7 +425,29 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
   if (input.kind === "w07_shared_submission" || input.kind === "w07_negation_submission") {
     statements.push(...w07SubmissionSnapshotStatements(snapshot, permit, input));
   }
-  if (input.kind === "w19_ready") {
+  if (input.kind === "w01_join") {
+    statements.push(spec(`INSERT INTO players(id, room_id, name, token_hash, seat, connected_at)
+      SELECT ?1, r.id, ?2, ?3, ?4, ?5 FROM rooms r
+      WHERE r.id = ?6 AND r.code = ?7 AND r.write_protocol = 1 AND r.status = 'lobby'
+        AND r.test_room = 0 AND r.pending_json IS NULL AND r.turn_seat IS NULL
+        AND ?4 >= 0 AND ?4 < MIN(r.max_players, ?8)
+        AND (SELECT COUNT(*) FROM players WHERE room_id = r.id) < MIN(r.max_players, ?8)
+        AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = r.id AND seat = ?4)
+        AND NOT EXISTS(SELECT 1 FROM players WHERE id = ?1)
+        AND NOT EXISTS(SELECT 1 FROM players WHERE token_hash = ?3)`,
+    [input.playerId, input.playerName, input.tokenHash, input.seat, input.connectedAt,
+      snapshot.room.id, snapshot.room.code, MAX_AVAILABLE_CLASSIC_PLAYERS]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 30, 1));
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 31, `EXISTS(SELECT 1 FROM players p
+      JOIN rooms r ON r.id = p.room_id WHERE p.id = ?5 AND p.room_id = ?4 AND p.name IS ?6
+        AND p.token_hash IS ?7 AND p.seat IS ?8 AND p.connected_at IS ?9 AND p.ready = 0
+        AND p.alive = 1 AND p.is_test_player = 0 AND p.controller_type = 'human'
+        AND r.id = ?4 AND r.code = ?10 AND r.write_protocol = 1 AND r.status = 'lobby'
+        AND r.test_room = 0 AND r.pending_json IS NULL AND r.turn_seat IS NULL
+        AND (SELECT COUNT(*) FROM players WHERE room_id = r.id) = ?11)`,
+    [snapshot.room.id, input.playerId, input.playerName, input.tokenHash, input.seat, input.connectedAt,
+      snapshot.room.code, snapshot.players.length + 1]));
+  } else if (input.kind === "w19_ready") {
     statements.push(spec(`UPDATE players SET ready = ?1 WHERE room_id = ?2 AND id = ?3 AND token_hash = ?4
       AND ready IS ?5 AND ready IS NOT ?1
       AND EXISTS(SELECT 1 FROM rooms WHERE id = ?2 AND write_protocol = 1 AND status = 'lobby')`,

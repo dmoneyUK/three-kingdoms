@@ -408,6 +408,14 @@ const worker = {
     if (url.pathname === "/__test/canonical" && env.WTK_TEST_CAPABILITIES === "1" && request.method === "POST") {
       const body = await request.json<LocalCanonicalRequest>().catch(() => ({} as LocalCanonicalRequest));
       const action = body.action;
+      if (action === "create-protected-lobby") {
+        if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname)
+          || typeof body.hostName !== "string" || body.hostName.length < 2 || body.hostName.length > 64) {
+          return Response.json({ error: "A local canonical lobby test request is required." }, { status: 400 });
+        }
+        const { runLocalCanonicalCreateRouteTest } = await import("../app/api/rooms/route");
+        return await runLocalCanonicalCreateRouteTest(body.hostName);
+      }
       if (action === "schema") {
         return Response.json({ kind: await new CanonicalPermitStore(env.DB).checkSchema() ? "valid" : "blocked" });
       }
