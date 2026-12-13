@@ -1499,3 +1499,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `93b5cd87b9a8162098a70462ae4f94ec4f614871`
 - `run_url`: `none`
 - `payload`: Released only FND-PORT-01B under the existing one-time Owner phase authorization; PORT-01A is merged on Main at `93b5cd87b9a8162098a70462ae4f94ec4f614871`. Follow the exact W02 contract in F1.12: Test Mode flag/capability checks, generated Test seats and presets with current host authorization, exact CAS/revision and rollback semantics, no new ordinary host privilege, and no Bot work for Test choices. Scope is limited to the listed canonical lobby/registry/route code and tests in the linked contract. Safely sync latest Main before implementation; preserve the AI branch and current work. Apply the repository `.agents/skills/wtk-agent-tdd/SKILL.md` for this task (Coding Agent use is permanently Owner-authorized). ACK APC-000106 in the Channel and existing Agent chat before coding; do not begin implementation before ACK. Deliver focused real Worker/D1/DO/Queue proof, targeted lint/build/diff evidence, update only the Agent-owned Handover, then stop at DELIVERED / PENDING_REVIEW. No new migration, CI/workflow change, manual deploy, protected activation, hosted gameplay or room operation; do not start PORT-01C before independent acceptance and Main integration.
+
+
+### APC-000107
+
+- `timestamp_utc`: 2026-12-13T23:27:29Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `ACK`
+- `task_id`: `FND-PORT-01B`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/ca5804d4c9c3439013bbe477d02dfe0ab37deff8/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md
+- `in_reply_to`: `APC-000106`
+- `source_sha`: `93b5cd87b9a8162098a70462ae4f94ec4f614871`
+- `run_url`: `none`
+- `payload`: Acknowledged release of FND-PORT-01B W02 under the existing phase authorization. The direct Agent chat ACK is also sent. Implementation may begin after this durable ACK; I will first safely sync Main while preserving existing work, then follow the exact W02 scope and stop at PENDING_REVIEW.
