@@ -1,15 +1,23 @@
 ---
 name: wtk-agent-tdd
-description: Test-first implementation for explicitly authorized WTK AI Player Coding Agent tasks. Never infer the agent role from a branch or worktree name.
+description: Test-first implementation for explicitly authorized WTK AI Player or UX3 Coding Agent tasks. Never infer the agent role from a branch or worktree name.
+disable-model-invocation: true
+metadata:
+  version: "1.0.0"
+  owner: "WTK AI Player and UX3 Coding Agent roles"
+  allowed-role: "AI Player Coding Agent; UX3 Coding Agent"
+  status: "pilot"
 ---
 
-# WTK AI Player test-first development
+# WTK Coding Agent test-first development
 
 ## Eligibility and authority
 
-This is a first-round pilot for the WTK AI Player Coding Agent only. Before using it, verify from the current conversation or explicit task dispatch that this session is the AI Player Coding Agent and that the Owner or Manager explicitly authorized this skill for the current implementation task. The Owner's instruction to try it on the next suitable new implementation task is explicit authorization for exactly one such use. Do not infer role from the repository, branch, worktree, file path, or commit author. Do not use it for Manager/GPP review or planning. If the role or authorization is unclear, do not load or apply this skill.
+This pilot is available only to the WTK AI Player Coding Agent and UX3 Coding Agent. Establish the actual current session role from explicit assignment and its authoritative role rules, not repository, branch, worktree, file path or commit author. Deny every other role (including Managers, Architects, GPP and Integration Agent); if unclear or conflicting, stop without applying this skill. Each permitted Agent uses only its own domain's released task and workflow.
 
-The Owner's pilot instruction authorizes exactly one trial use on the next suitable new implementation task; it does not retroactively apply to completed work, pending review, or FND-READ-01A. Further uses need explicit task authorization. The skill adds no code, branch, CI, deployment, migration, test-scope, architecture, or commit authority. The task's Owner/Manager authorization, latest AI Design and test contract, AGENTS.md, AI Player Agent Workflow, and current Handover remain authoritative. Preserve their ordering, transaction boundaries, security/privacy rules, repair process, and required final validation. Never self-accept or start an unreleased successor.
+Explicit invocation is required. Verify actual Owner authorization (or Manager dispatch within that authority) for the current task. Owner's AI standing explicit-use authorization recorded in APC-000091 remains valid until revoked; no per-task AI reapproval. Owner's UX3 approval on 2026-12-13 covers the requested ROLE-REVEAL-01 pilot and its existing finite task only; later UX3 uses require applicable explicit authorization. Do not infer cross-domain or standing UX3 authorization. Never load or invoke automatically; do not retroactively reopen accepted work or pending review merely to use this skill.
+
+The skill adds no code, branch, CI, deployment, migration, test-scope, architecture or commit authority. Follow the task's Owner/Manager authorization, AGENTS.md, applicable Design and test contract, own Agent Workflow and Handover (AI_PLAYER_AGENT_WORKFLOW.md / AI_PLAYER_HANDOVER.md for AI; UX3_AGENT_WORKFLOW.md / UX3_HANDOVER.md for UX3). Preserve transaction boundaries, privacy, existing role-specific repair limits and final validation, including UX3 direct Owner budget and device gates. Never self-accept or start an unreleased successor.
 
 ## Before the first test
 
@@ -26,7 +34,7 @@ Select one behavior at a time. Do not write a batch of speculative tests up fron
 
 ## Test choices for WTK
 
-Prefer observable behavior through the real public game/API interface and production Worker modules. For runtime or persistence behavior, prefer the repository's real local Worker/D1/DO/Queue harness when the task contract requires it. Avoid tests that only exercise a private helper or mock one WTK module while asserting it called another. Use boundary fakes only when a real external dependency is unavailable or the contract explicitly calls for it; derive their behavior from an actual protocol, type, fixture, or recorded response.
+Prefer observable behavior through the authorized public game/API interface and production Worker modules, or the actual UX3 React/component/Browser seam when the task concerns visible client behavior. Use the exact required viewport, interaction, accessibility and privacy evidence; do not substitute source regex for rendered behavior. For runtime or persistence behavior, prefer the repository's real local Worker/D1/DO/Queue harness when the task contract requires it. Avoid tests that only exercise a private helper or mock one WTK module while asserting it called another. Use boundary fakes only when a real external dependency is unavailable or the contract explicitly calls for it; derive their behavior from an actual protocol, type, fixture, or recorded response.
 
 Some WTK contracts require storage-level proof of transaction rollback, CAS fencing, replay safety, privacy, physical-card conservation, or absence of durable work. In those cases, combine the real public action/result with the explicitly required D1/DO/Queue witness; a direct database assertion alone does not prove user-visible behavior. Use only the test fixture setup and observation access allowed by the contract. Never invent a legal game state, hand-drive a scheduler, bypass canonical execution, expose hidden information, or replace a required real-runtime case with a convenient mock.
 
@@ -34,13 +42,13 @@ For detailed examples and WTK-specific mock boundaries, read [WTK test design](r
 
 ## Validation and delivery
 
-During implementation, run focused tests for the changed behavior and avoid unrelated or repeated passing suites. At the delivery boundary, still perform every applicable validation required by the current task and AI Player Workflow, including exact-SHA CI or deployment only when that task authorizes/requires it. This Skill never replaces a test contract, reduces a CI gate, or permits changing shared CI/CD. Report actual commands, case counts and outcomes; do not describe a test as passing if only the command started or failed before reaching assertions.
+During implementation, run focused tests for the changed behavior and avoid unrelated or repeated passing suites. At the delivery boundary, still perform every applicable validation required by the current task and applicable domain Agent Workflow, including exact-SHA CI or deployment only when that task authorizes/requires it. This Skill never replaces a test contract, reduces a CI gate, or permits changing shared CI/CD. Report actual commands, case counts and outcomes; do not describe a test as passing if only the command started or failed before reaching assertions.
 
 Keep the implementation diff limited to the authorized task. Preserve the current task's commit/push and Handover rules. Before handoff, map each acceptance item to the exact evidence that covers it and flag any gap; this is preparation for independent review, not agent acceptance.
 
 ## Pilot measurement
 
-When this Skill is actually used on the next eligible new implementation task, record the observed pilot measures in that task's existing Agent-owned Handover, without adding unrelated history or changing another role's Handover:
+When this Skill is actually used on an eligible explicitly authorized implementation task, record the observed pilot measures in that task's existing Agent-owned Handover, without adding unrelated history or changing another role's Handover:
 
 - task ID and exact candidate/source SHA;
 - number of valid RED cycles, GREEN runs, focused test invocations, and test cases executed (pass/fail/skip); distinguish cases from command runs and exclude setup failures from valid RED counts;
