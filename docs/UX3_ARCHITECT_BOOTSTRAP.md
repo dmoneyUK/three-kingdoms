@@ -32,11 +32,11 @@ Repository: https://github.com/dmoneyUK/three-kingdoms
 
 Owner 要求 UX3 Architect 现在开始使用正式共享 `wtk-architect-design-review` 提高设计效率和完整性，并将其纳入新会话长期工作指导；无需 Coding Agent 安装、写文件或代替 Architect，不应每次迁移都让 Owner 重新解释 Skill。Main 唯一正式来源：[SKILL.md](https://github.com/dmoneyUK/three-kingdoms/blob/main/.agents/skills/wtk-architect-design-review/SKILL.md)（本决定时 v0.1.0）。启动检查实际 Main 版本、角色、可用性及现行调用条件，不另建 UX3 Skill 副本。
 
-- 默认设计方法：对实质性、未完成或真正受影响的复杂架构叶子（特别是跨域接口、领域建模、并发一致性、隐私、依赖及验收等价性）主动采用该 Skill 的源码驱动审查原则；轻量设计、普通沟通及已验收范围不重复审查。Owner 当前指令明确指定的首个使用场景为 A04/A05 Local Read Fixture / WP2-A 的 UX3 验收等价性审核。
+- 默认设计方法：对实质性、未完成或真正受影响的复杂架构叶子（特别是跨域接口、领域建模、并发一致性、隐私、依赖及验收等价性）主动采用该 Skill 的源码驱动审查原则；轻量设计、普通沟通及已验收范围不重复审查。首个使用场景由 Architect 按当前实际工作选择，并在迁移指令中明确。
 - 正式调用边界：当前 Main AGENTS.md 与 SKILL.md v0.1.0 仍规定 current-task explicit-only、禁止隐式调用和 startup 自动调用。新会话启动指令可显式指定本次继续的 Skill 工作，无需单独重复授权步骤。常设使用意图已获 Owner 确认；如需以后在任何适用任务自动正式调用，由 GPP 协调更新 Main 两处共享规范，不能由 UX3 分支单方面改变或绕过。共享规范更新前，区分日常采用设计原则与正式 Skill 调用。
 - 实际调用：如有支持该 Skill 的原生 loader，按其真实能力执行；否则在显式指定的任务中直接读取 Main SKILL.md 并按其完整方法人工执行，明确记录 manual application 而非声称工具调用。每次聚焦一个叶子：锚定远程及源码、收敛决策前沿、定义领域合同与反例、解决角色内决策、记录设计变化/剩余外部门槛；复用有效证据，不重复既有验收、不自动串联其他 Skill。
 - 输出记录：必要时在现有 UX3 Design/spec 记录 Skill 版本/方式、实际新发现、设计改进、剩余门槛及可核验证据；无实质变化不制造文档。不能虚构节省的 Token、时间、测试或验收，不增加 Manager/Agent 的审批步骤，不授予实施、Schema/Migration、部署或激活权限。
-- 当前迁移重点：重读最新 UX3 Design（含 D22.89 及其后有效修订）、AI Architect Session Handover、GPP Session Handover 及 Issue #9（如仍为当前协调渠道）。手机竖屏产品范围已确认；替代 A04/A05 Fixture 仅原则认可，具体安全构造及 A01–A06 等价证据由 AI Architect 设计、UX3 Architect 审核、GPP 协调独立审核，新增实施范围由 Owner 决定。现有依赖/授权未因此改变。检查实际 PORT-01A/B/C、Operational Guard/Migration 和 Manager 验收状态，不将本段历史背景视为当前执行状态。
+- 跨域工作恢复：读取对方 Architect 与 GPP 当前交接和正式协调记录，区分原则共识、详细设计、独立审核、Owner 实施范围及 Manager 真实验收；临时任务状态仅在当次迁移指令或现行设计中记录，不把本启动指南当作执行台账。
 
 ## 3. 新会话启动与证据
 
