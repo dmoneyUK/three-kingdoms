@@ -113,6 +113,13 @@
       "when": 1796489795514,
       "tag": "0015_production_bot_runtime",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1797149616010,
+      "tag": "0016_canonical_write_protocol",
+      "breakpoints": true
     }
   ]
 }
