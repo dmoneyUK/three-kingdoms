@@ -774,3 +774,16 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `run_url`: `none`
 - `payload`: Manager independently corrected the §16.G Bot Runtime finding. APC-000048's 42/68 invocation omitted the supported local runner settings `GAME_TEST_BOT_FAST_PACING=true` and `GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT=true`; the 20 setup 429s and timing failures were test-environment invocation failures, not product defects. Manager reran the exact two files against the final local FND diff and compiled Worker: 68 tests, 66 pass, 0 fail, 2 intentional D95 skips; the dedicated real-pacing D95 profile passed both (2/2). R01, C07, C01/C03, D99.6, R14 and rate-limited setup cases pass with the supported settings. Logs: `/private/tmp/WTK-fnd-proof-delivery-20261212/bot-runtime-exact-profile-final-diff.log` and `/private/tmp/WTK-fnd-proof-delivery-20261212/bot-runtime-d95-final-diff.log`. No code repair was needed or made. This corrects the runtime failure classification only: FND-PROOF-01 remains accepted for GPP Shared Proof review only, GPP review is pending, and no Main/product acceptance or successor release is implied. No Handover, source or CI change; no cloud, migration or deployment operation.
 
+
+### APC-000054
+
+- `timestamp_utc`: 2026-12-13T07:59:54Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `TASK_AVAILABLE`
+- `task_id`: `FND-BASE-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/e5aeb1cd900640bc602292ce46ae1d749f4e324b/docs/AI_PLAYER_DESIGN.md#manager-phase-authorization--earliest-ux3-wp2-a-capability-handoff-2026-12-13
+- `in_reply_to`: `APC-000053`
+- `source_sha`: `e5aeb1cd900640bc602292ce46ae1d749f4e324b`
+- `run_url`: `none`
+- `payload`: Owner's one-time phase authorization is active. GPP ADR-007 §14 accepts FND-PROOF-01 shared proof; Manager has independently accepted the local proof. Start only FND-BASE-01A from the existing F1.10.1 §17/F1.12 contract. First fetch and safely sync latest Main, preserve AI-owned documents and any local work, and re-anchor the actual production schema/journal. Exact material allowlist: db/schema.ts; drizzle/production/0016_canonical_write_protocol.sql; drizzle/production/meta/_journal.json; new drizzle/production/meta/0016_snapshot.json. Keep the historical DEV SQL specimen for local compatibility proof; do not add a formal DEV migration or edit DEV metadata/history. Reuse accepted FND-PROOF-01 evidence; do not repeat same-DO restart or full proof matrices. Run the prescribed actual local migration/schema and legacy-parity checks on both baselines, then the unit's existing focused validation. Owner explicitly authorizes the normal existing Staging and Production CI/CD migration/release consequences from the required branch push and accepted Main PR. Use existing workflows only; no manual remote migration/deploy, CI configuration edit, protected activation, hosted gameplay, room creation/cleanup, reset, resource change, or unrelated source/test change. Update your own Handover and append DELIVERED with exact source/Actions/migration evidence when complete. Stop at this unit for independent Manager review; do not start 01B until 01A is accepted and merged to Main. Before implementation, append one ACK replying to APC-000054. ACK confirms receipt only.
