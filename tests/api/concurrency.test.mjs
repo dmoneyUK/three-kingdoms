@@ -13,6 +13,22 @@ import {
 // This concurrent protected API case is registered only in bot-runtime, which has real DO/Queue bindings.
 const registerProtectedRuntimeTest = process.env.GAME_TEST_PROFILE === "bot-runtime" ? test : () => {};
 
+function protectedApiStatusDiagnostic(label, ...responses) {
+  const statuses = responses.map((response) => Number.isInteger(response?.status) ? response.status : "unavailable");
+  return `${label}: httpStatuses=${statuses.join(",")}`;
+}
+
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: concurrency diagnostics never emit response credentials", () => {
+  const response = { status: 503, data: { token: "PORT01A_BEARER_MARKER", tokenHash: "PORT01A_HASH_MARKER",
+    intent_digest: "PORT01A_DIGEST_MARKER", cardId: "PORT01A_CARD_MARKER" } };
+  const diagnostic = protectedApiStatusDiagnostic("protected concurrent join", response);
+  assert.equal(diagnostic === "protected concurrent join: httpStatuses=503", true,
+    "the concurrency failure diagnostic contains only the HTTP status");
+  for (const marker of Object.values(response.data)) {
+    assert.equal(diagnostic.includes(marker), false, "protected concurrency diagnostics must not contain response secrets");
+  }
+});
+
 async function canonicalTestCall(action, values = {}) {
   const response = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
@@ -27,14 +43,14 @@ registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: concurrent joins never all
     body: JSON.stringify({ action: "create-protected-lobby", hostName: "Concurrent Join Host" }),
   });
   const created = await createdResponse.json();
-  assert.equal(createdResponse.status, 201, JSON.stringify(created));
+  assert.equal(createdResponse.status, 201, protectedApiStatusDiagnostic("concurrent-join fixture create", createdResponse));
 
   const attempts = await Promise.all([
     request("join", { code: created.room.code, name: "Concurrent Join A" }),
     request("join", { code: created.room.code, name: "Concurrent Join B" }),
   ]);
   assert.ok(attempts.every((result) => result.status === 201 || result.status === 409),
-    JSON.stringify(attempts.map(({ status, data }) => ({ status, error: data?.error }))));
+    protectedApiStatusDiagnostic("concurrent protected joins", ...attempts));
   const roomId = query(`SELECT id FROM rooms WHERE code=${quote(created.room.code)}`);
   const seats = query(`SELECT seat FROM players WHERE room_id=${quote(roomId)} ORDER BY seat`).split("\n").map(Number);
   assert.equal(new Set(seats).size, seats.length, "both concurrent permits cannot commit one seat twice");
