@@ -2,16 +2,17 @@
 
 Delivery branch: `feature/smart-bot-player`
 
-**Status: BLOCKED / MANAGER_REVIEW_REQUIRED — FND-BASE-01A, APC-000054.**
+**Status: ACCEPTED_FOR_MAIN — FND-BASE-01A, APC-000054; PR #20 checks pending.**
 
 ## Authority and boundaries
 
 - Authorized by [APC-000054](https://github.com/dmoneyUK/three-kingdoms/blob/49a70d68d5ff60b823ee3f1846d7bf3355fa4864/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000054); acknowledged as APC-000055.
+- Independently accepted by Manager for Main in [APC-000057](https://github.com/dmoneyUK/three-kingdoms/blob/cd2e941bd98aaf20b29aa3e0bc591d53bc123d3e/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000057).
 - Exact contract: current AI Design phase authorization, F1.10.1 §17 and F1.12 `FND-BASE-01A — formal additive inactive schema`.
 - Allowed material: `db/schema.ts`, `drizzle/production/0016_canonical_write_protocol.sql`, `drizzle/production/meta/_journal.json`, new `drizzle/production/meta/0016_snapshot.json`. This Agent-owned Handover records progress separately.
 - Preserve historical DEV SQL 0018 for local compatibility only. Do not add DEV migration/journal/snapshot, down migration, reset, protected admission, manual remote migration/deploy, CI/workflow changes, hosted game/room activity, or unrelated code/tests.
 - Owner authorized only normal existing CI/CD migration/release consequences following the required branch delivery and accepted Main PR; no manual Production command.
-- No permission was granted to bypass or satisfy the workflow's protected per-SHA Staging migration gate by changing repository variables or running a remote command.
+- The initial Staging attempt failed closed. APC-000057 records that the existing exact-SHA gate was then exercised under Owner's explicit migration/CD authorization, its temporary value was removed, and the existing workflow completed migration/deploy/read-only verification. The Coding Agent did not perform a manual remote migration or deploy.
 
 ## Baseline and progress
 
@@ -33,9 +34,7 @@ Delivery branch: `feature/smart-bot-player`
 
 ## Required validation and next step
 
-- Implement only the accepted additive inactive schema and formal Production migration 0016; preserve original journal/snapshot history and do not model missing historical `last_activity_at` as a new change.
-- Run the exact local actual migration/schema and legacy parity checks against both Production and historical DEV baselines, plus the task's focused validation. Record exact SQL/file hashes, migration ledgers, no-data-loss / no-protected-admission evidence, and any mismatch. Staging/Production verification must come only from existing normal CI/CD after authorized branch push and accepted Main PR.
+- The accepted material source is `852a0582ae273d5fd2bcaed55e82a3b3cdfb1c68`; the latest AI feature ref at this checkpoint is `200a64f1b4b1eff17a2c19c62de46a4cacd84249` after Manager/Architect documentation updates. The exact local migration hashes, two-baseline D1 evidence, legacy parity, and focused checks are recorded above.
 - Material source commit `852a0582ae273d5fd2bcaed55e82a3b3cdfb1c68` was pushed to `feature/smart-bot-player`; remote ref was verified at that exact SHA. The required existing Actions run is [49087542269](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49087542269), with exact `headSha` matching the pushed material commit. Lint/build/fast, API/Bot Runtime, config/release-safety, and local Browser Smoke all passed.
-- `Publish and verify Shared Staging` failed closed before migration or deployment. Its read-only ledger check found a canonical prefix of 16 migrations while this source adds migration 17; the workflow variable `WTK_STAGING_MIGRATION_AUTHORIZATION_SHA` was empty, so the job reported `pending-migration-not-authorized`. `wrangler d1 migrations apply` and Worker deploy steps did not run; no Staging health/version verification exists for this source. Production was not invoked and no hosted game/room was created.
-- This is an external protected-activation gate, not a failed code/test job. The task forbids manual remote migration/deploy and protected activation, so the Agent did not change repository variables or bypass the existing workflow. Next action: Manager review and resolution of the existing per-SHA Staging migration gate through the authorized channel. Resume only the same FND-BASE-01A after a valid release path is available; do not start FND-BASE-01B.
-- Handover-only closeout is committed separately; it changes no material source. No Production operation is manual or permitted outside the normal accepted-Main-PR workflow.
+- Attempt 1 of the release job was blocked at the explicit Staging migration gate. On attempt 2, all five exact-SHA jobs passed, including Shared Staging publish: existing migration 0016 was applied (D1 ledger 17), Worker version `65830519-50bc-4ef2-a86e-7183a808a92a` reached 100% traffic, final version readback passed, and read-only Health and homepage checks passed. Hosted gameplay was not run by policy. Production was not invoked; no Production result is claimed before Main merge.
+- Manager marked FND-BASE-01A `ACCEPTED_FOR_MAIN` in APC-000057. PR [#20](https://github.com/dmoneyUK/three-kingdoms/pull/20) contains the four authorized material files. Current observed PR head is `bed53a50d2a5dd81fcc318029ce06f85a33bb8cf` (the accepted material commit `bdb40ab4fe7afaca75b110000a163f46ed76eabc` plus a Main merge), against Main `adf204239ecdf66da4fb1396083f61c8980d039b`. At the latest check, Lint/Fast, API, and Browser startup/room smoke were pending in run [49091443804](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49091443804). Wait for PR checks and Main merge; do not start FND-BASE-01B before the merge. This Handover update is docs-only; no material source was changed.
