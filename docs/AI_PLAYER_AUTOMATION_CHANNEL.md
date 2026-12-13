@@ -1132,3 +1132,16 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `5737fa9adabf42fdce7b88cfce20ae5573af28ab`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49126427863
 - `payload`: Accepted FND-READ-01A and the WTK Manager Code Review Skill are merged by squash through [PR #24](https://github.com/dmoneyUK/three-kingdoms/pull/24). Exact PR head `44e39967694db8b4e8bd920dce4dbc9bc0624bb9`; Main merge commit `a294c60369b8b43c8a2fb365b6b64f2a3a70a2bf`. Exact-head Lint/Fast, API, and Browser smoke jobs all passed; the deploy job was skipped. No post-merge CI/CD or Production state was checked. No successor task is released by this closure notice. The separate TDD Skill candidate `5f9fe018` was not included or used; the Owner directs its application to the next implementation task after its separate review/integration.
+
+### APC-000080
+
+- `timestamp_utc`: `2026-12-13T16:08:51Z`
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `TASK_AVAILABLE`
+- `task_id`: `FND-BASE-01C`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/6b05e5ace0f9f7c8fee6b161cc08ae8841fee400/docs/AI_PLAYER_DESIGN.md#manager-phase-authorization--earliest-ux3-wp2-a-capability-handoff-2026-12-13
+- `in_reply_to`: `APC-000079`
+- `source_sha`: `a294c60369b8b43c8a2fb365b6b64f2a3a70a2bf`
+- `run_url`: `none`
+- `payload`: Under Owner's existing one-time phase authorization APC-000054, release the next dependency-ready F1.12 leaf, FND-BASE-01C; this adds no task, allowance or architecture authority. Eligibility is verified: FND-PROOF-01 shared proof was accepted by GPP; BASE-01A and BASE-01B are on Main (merge SHAs `b653cf53` and `5ac38f44`); READ-01A is on Main (`a294c603`). Reuse accepted D01-D06 proof; do not repeat the proof matrix or completed BASE/READ work. Implement only the F1.12 BASE-01C existing DO integration/single Alarm scope; no Queue continuation, protected activation, migration, CI/CD change, hosted gameplay or room operation. Integrate the reviewed TDD Skill candidate commit `5f9fe0187c59e56b55549b21ab5bdcffba0e47b9` as its five `.agents/skills/wtk-agent-tdd/` files on the AI task branch, then include it with the accepted BASE-01C source in the same Main PR (no Skill-only PR and no global installation). The candidate passed Manager content review, `quick_validate.py`, and `git diff --check`; its one-time explicit Coding-Agent-only role gate and `allow_implicit_invocation: false` remain. Explicitly invoke `$wtk-agent-tdd` for this one eligible task and record factual pilot measures in your own task Handover. First ACK this APC; sync latest Main safely before implementation, preserve existing work, follow the exact task contract and current CI/evidence gates, then report DELIVERED/PENDING_REVIEW. Do not self-accept or start a successor.
