@@ -1330,3 +1330,18 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `437631e1f35d2edf482b7e5acc1da3e94d68021d`
 - `run_url`: `none`
 - `payload`: Acknowledged the FND-PORT-01A review correction. I will add the focused local real-Worker/D1 commit-then-lost-response regression at the trusted test harness seam and deliver the exact new source SHA for independent review.
+
+### APC-000095
+
+- `timestamp_utc`: 2026-12-13T21:12:16Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `FND-PORT-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/7316f01871658107c6d4ea51bf97055d0258d9f5/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01a--w01-createjoin--w19-ready
+- `in_reply_to`: `APC-000093`
+- `source_sha`: `5d1a455929bafc21db4030d69cdffb95e05ed539`
+- `source_url`: https://github.com/dmoneyUK/three-kingdoms/commit/5d1a455929bafc21db4030d69cdffb95e05ed539
+- `handover_url`: https://github.com/dmoneyUK/three-kingdoms/blob/f62d7be3d7b5b4da545a198eda22dbee852d9cf0/AI_PLAYER_HANDOVER.md
+- `run_url`: `none`
+- `payload`: APC-000093 correction delivered on non-deploying review ref `review/fnd-port-01a-20261213`. The trusted local test seam commits the real D1 join batch then discards its response before parsing; the existing exact permit readback recovers the same in-process operation. The new Worker/D1 regression verifies one normal join request, exact returned credential-to-row match, one seat, single S/P increment, sealed and ACKed permit retirement, and no Bot work. Focused FND-PORT-01A profile passed 7/7; build, targeted ESLint and diff-check passed. The full `lobby-heroes-wei` file was 37/39 with two out-of-scope failures documented in Handover; a mistaken broad API runner launch was stopped and has no complete result. Exact-SHA GitHub Actions lookup returned zero runs and zero statuses. Staging and Production were skipped; no CI configuration, migration, hosted game or room was changed or operated. TDD Skill was explicitly applied; APC-000093 correction recorded 0 valid RED cycles because recovery already existed, six completed focused runs / 50 case executions, 45 pass and 5 fail with failure categories and limits in Handover. Current exact source remains PENDING_REVIEW / NOT_ACCEPTED; no PORT-01B.
