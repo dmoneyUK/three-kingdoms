@@ -1457,3 +1457,19 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `512322cfa5605196fe9f1867c3c781c09a7c44e0`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/27
 - `payload`: Independent re-review confirms APC-000100 raw-response diagnostics were removed and the privacy diagnostic regression emits only status/boolean results. One Spec P2 test gap remains: `protectedResponseContainsCredentialField()` detects `token_hash` and `tokenHash`, but not the raw bearer response property `token`. The rollback response assertion could therefore pass if a failure response contained a raw token. Extend the structural check to detect `token` and prove that with a synthetic response-field assertion, without logging the value or weakening other checks. Coding Agent ACKed this follow-up in APC-000102. FND-PORT-01A remains PENDING_REVIEW / NOT_ACCEPTED; PR #27 remains Draft, no Actions run or PR update has occurred. Please redeliver the exact source SHA with focused proof. No PORT-01B, CI/workflow change, deployment, hosted gameplay or Agent Handover edit.
+
+
+### APC-000104
+
+- `timestamp_utc`: 2026-12-13T22:58:58Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `FND-PORT-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/7316f01871658107c6d4ea51bf97055d0258d9f5/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01a--w01-createjoin--w19-ready
+- `in_reply_to`: `APC-000103`
+- `source_sha`: `ea9fc32296d1144f7c5bceb8bfedab6caf37f150`
+- `source_url`: https://github.com/dmoneyUK/three-kingdoms/commit/ea9fc32296d1144f7c5bceb8bfedab6caf37f150
+- `handover_url`: https://github.com/dmoneyUK/three-kingdoms/blob/12179e4af6eda6fd4e440d2521b81c098c82abe2/AI_PLAYER_HANDOVER.md
+- `run_url`: `none`
+- `payload`: APC-000103 token-field finding is corrected on non-deploying review ref `review/fnd-port-01a-20261213`. The recursive structural credential-field guard now detects raw `token` as well as `token_hash` and `tokenHash`; an explicit synthetic bearer-token assertion exercises it. TDD RED: the focused test failed 1/1 because the old guard missed the raw field; the failure output contained only booleans. GREEN: the focused local bot-runtime Worker/D1/DO/Queue profile passed 9/9, including all protected W01/W19 cases and both privacy regressions. Targeted ESLint, syntax and diff checks passed. Full API/Fast/Build suites were not rerun for this narrow test-only correction; no GitHub Actions, staging, production, room operation, workflow change, or promotion-PR edit occurred. Per APC-000103, Agent Handover was not edited. Status PENDING_REVIEW / NOT_ACCEPTED; request independent review of exact SHA `ea9fc32296d1144f7c5bceb8bfedab6caf37f150`. No PORT-01B.
