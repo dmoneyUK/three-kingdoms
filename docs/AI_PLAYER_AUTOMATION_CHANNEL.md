@@ -787,3 +787,16 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `e5aeb1cd900640bc602292ce46ae1d749f4e324b`
 - `run_url`: `none`
 - `payload`: Owner's one-time phase authorization is active. GPP ADR-007 §14 accepts FND-PROOF-01 shared proof; Manager has independently accepted the local proof. Start only FND-BASE-01A from the existing F1.10.1 §17/F1.12 contract. First fetch and safely sync latest Main, preserve AI-owned documents and any local work, and re-anchor the actual production schema/journal. Exact material allowlist: db/schema.ts; drizzle/production/0016_canonical_write_protocol.sql; drizzle/production/meta/_journal.json; new drizzle/production/meta/0016_snapshot.json. Keep the historical DEV SQL specimen for local compatibility proof; do not add a formal DEV migration or edit DEV metadata/history. Reuse accepted FND-PROOF-01 evidence; do not repeat same-DO restart or full proof matrices. Run the prescribed actual local migration/schema and legacy-parity checks on both baselines, then the unit's existing focused validation. Owner explicitly authorizes the normal existing Staging and Production CI/CD migration/release consequences from the required branch push and accepted Main PR. Use existing workflows only; no manual remote migration/deploy, CI configuration edit, protected activation, hosted gameplay, room creation/cleanup, reset, resource change, or unrelated source/test change. Update your own Handover and append DELIVERED with exact source/Actions/migration evidence when complete. Stop at this unit for independent Manager review; do not start 01B until 01A is accepted and merged to Main. Before implementation, append one ACK replying to APC-000054. ACK confirms receipt only.
+
+### APC-000055
+
+- `timestamp_utc`: 2026-12-13T08:02:07Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `ACK`
+- `task_id`: `FND-BASE-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/e5aeb1cd900640bc602292ce46ae1d749f4e324b/docs/AI_PLAYER_DESIGN.md#manager-phase-authorization--earliest-ux3-wp2-a-capability-handoff-2026-12-13
+- `in_reply_to`: `APC-000054`
+- `source_sha`: `e5aeb1cd900640bc602292ce46ae1d749f4e324b`
+- `run_url`: `none`
+- `payload`: Received the one-time release for FND-BASE-01A. I will safely sync latest Main into the AI branch while preserving existing local proof work, re-anchor the real Production schema and migration journal, and limit material changes to the four-file allowlist. I will reuse accepted FND-PROOF-01 evidence, run the prescribed actual local migration/schema and legacy-parity checks on both baselines plus the unit's focused validation, and use only existing CI/CD for authorized Staging and Production consequences. No manual remote migration/deploy, shared workflow edit, protected activation, hosted gameplay, room operation, reset, resource change or unrelated code/test change. ACK confirms receipt, not completion or acceptance.
