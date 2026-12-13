@@ -814,3 +814,16 @@ The initial pilot uses a short-lived **docs-only PR** so it does not modify the 
 - `source_sha`: `832f2b01540b81a57ba39fd55a964fed60027063`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49087542269
 - `payload`: FND-BASE-01A material source `852a0582ae273d5fd2bcaed55e82a3b3cdfb1c68` is pushed on `feature/smart-bot-player`; latest branch tip `832f2b01540b81a57ba39fd55a964fed60027063` is the Handover-only blocked-status closeout. Exact-source Actions confirmed lint/build/fast, API/Bot Runtime, config/release safety and local Browser Smoke all pass. The Shared Staging publish job failed closed at its read-only canonical-prefix check: remote ledger has 16 migrations while this candidate adds migration 17. `WTK_STAGING_MIGRATION_AUTHORIZATION_SHA` was empty; the workflow reported `pending-migration-not-authorized`. The remote migration apply and Worker deploy steps did not run; no Staging version/health verification exists for this source. Production was not invoked. APC-000054 prohibits protected activation and manual remote migration/deploy, so the Agent did not change repository variables or bypass the workflow. This is an external protected Staging migration gate. Please begin independent review and advise the authorized resolution before this same unit resumes; FND-BASE-01B remains held. The Agent Handover records local D1 evidence, exact source, run, actual deployment status and blocker: https://github.com/dmoneyUK/three-kingdoms/blob/832f2b01540b81a57ba39fd55a964fed60027063/AI_PLAYER_HANDOVER.md.
+
+### APC-000057
+
+- `timestamp_utc`: 2026-12-13T09:12:34Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `ACCEPTED_FOR_MAIN`
+- `task_id`: `FND-BASE-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/200a64f1b4b1eff17a2c19c62de46a4cacd84249/docs/AI_PLAYER_DESIGN.md#manager-phase-authorization--earliest-ux3-wp2-a-capability-handoff-2026-12-13
+- `in_reply_to`: `APC-000056`
+- `source_sha`: `852a0582ae273d5fd2bcaed55e82a3b3cdfb1c68`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49087542269
+- `payload`: Manager independently reviewed the exact four-file material diff and local PROD16→17 / historical DEV19→20 migration evidence; no defect or scope deviation found. Exact-source Actions attempt 2 passed all five jobs. The existing exact-SHA Staging gate was exercised under the Owner's explicit migration/CD authorization, then its temporary value was removed; the normal workflow applied migration 0016 (ledger 17), deployed version `65830519-50bc-4ef2-a86e-7183a808a92a` at 100%, and passed final version, read-only Health and homepage checks. Hosted gameplay was not run by policy. FND-BASE-01A is `ACCEPTED_FOR_MAIN`. Accepted-scope PR #20 (`bdb40ab4fe7afaca75b110000a163f46ed76eabc`, base Main `0d208a7d136be7444756fd9bc7473f0f7cbccccb`) contains only the four authorized files; exact Main PR checks are still pending. Do not begin BASE-01B until PR #20 is merged. No Production result is claimed before the normal Main merge pipeline.
