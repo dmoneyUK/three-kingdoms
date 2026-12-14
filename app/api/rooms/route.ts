@@ -9,7 +9,8 @@ import { provenEntourageDecision, type EntourageInvocation, type EntourageHelper
 import { env } from "cloudflare:workers";
 import { cardDefinition, effectivePhysicalSuit, isAttackCard, makeDeck, shuffle } from "../../../game/cards";
 import { CARD_KINDS, type Card, type CardSuit, type EquipmentZone } from "../../../game/model";
-import { MAX_AVAILABLE_CLASSIC_PLAYERS, MIN_CLASSIC_PLAYERS, roomAvailabilityLimit } from "../../../game/room-availability";
+import { MAX_AVAILABLE_CLASSIC_PLAYERS, MAX_BOT_SEATS_PER_ROOM, MAX_TEST_BOT_SEATS_PER_ROOM,
+  MIN_CLASSIC_PLAYERS, roomAvailabilityLimit } from "../../../game/room-availability";
 import { testHandPresetCompatibilityError, testHandPresetFor, validateStoredTestHandPreset, validateTestHandPreset } from "../../../game/test-hand-presets";
 import { canArmHostedBotSmoke, HOSTED_BOT_SMOKE_FIRST_HEROES, HOSTED_BOT_SMOKE_HANDS, HOSTED_BOT_SMOKE_MARKER, HOSTED_BOT_SMOKE_ROLES, isHostedBotSmokeHands, orderHostedBotSmokeDeck, orderHostedBotSmokeDrawPile } from "../../../game/bot-smoke-fixture";
 import { canDeclareAttack as canDeclareAttackFor, effectiveDistanceBetween, nextAliveSeat, playPhaseAfterAttack, playersInTurnOrder } from "../../../game/rules";
@@ -55,7 +56,9 @@ import type { BotPacingKind } from "../../../worker/bot-continuation-transport";
 import { incrementBotRuntimeCounter } from "../../../worker/bot-runtime-counters";
 import { canonicalPendingTimerDescriptor } from "../../../worker/bot-obligation";
 import { bootstrapCanonicalLocalLobby, executeCanonicalLobbyOperation } from "./canonical/lobby";
+import { executeCanonicalHeartbeat } from "./canonical/heartbeat";
 import { readCanonicalSnapshot } from "./canonical/room-snapshot";
+import type { CanonicalSnapshot } from "./canonical/contracts";
 import { allowsLocalProtectedLobbyTest } from "./canonical/protocol";
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
 import { emitBotDiagnostic, emitBotDecisionDiagnostic, emitTargetCardIssueDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext,
@@ -384,8 +387,6 @@ const HUMAN_RESPONSE_TIMEOUT_MS = 60_000;
 const NEGATION_WINDOW_MS = 8_000;
 const NEGATION_SETTLEMENT_LEASE_MS = 30_000;
 const ROOM_IDLE_TIMEOUT_MS = 5 * 60_000;
-const MAX_BOT_SEATS_PER_ROOM = 3;
-const MAX_TEST_BOT_SEATS_PER_ROOM = 4;
 const BOT_DIAGNOSTIC_ACTIONS = new Set<BotCanonicalActionName>([
   "choose_hero", "draw", "play_card", "serpent_spear_attack", "discard_cards", "end_turn",
   "decline_response", "decline_trigger", "skip_rescue", "respond", "choose_harvest",
@@ -853,7 +854,7 @@ function nextGeneralSelector(players: PlayerRow[]) {
   return generalSelectionOrder(players).find((player) => !player.hero) ?? null;
 }
 
-function isTestControllerPlayer(player: PlayerRow | null | undefined) {
+function isTestControllerPlayer(player: Pick<PlayerRow, "seat" | "controller_type" | "is_test_player"> | null | undefined) {
   return Boolean(player && player.seat < 0 && player.controller_type === "test" && player.is_test_player === 1);
 }
 
@@ -861,10 +862,11 @@ function seatedPlayers(players: PlayerRow[]) {
   return players.filter((player) => player.seat >= 0);
 }
 
-function allBotTestRoom(room: RoomRow, players: PlayerRow[]) {
+function allBotTestRoom(room: Pick<RoomRow, "test_room" | "host_player_id">,
+  players: readonly Pick<PlayerRow, "id" | "seat" | "controller_type" | "is_test_player">[]) {
   if (!room.test_room) return false;
   const controller = players.find((player) => player.id === room.host_player_id);
-  const participants = seatedPlayers(players);
+  const participants = players.filter((player) => player.seat >= 0);
   return isTestControllerPlayer(controller)
     && participants.length <= MAX_TEST_BOT_SEATS_PER_ROOM
     && participants.every((player) => player.controller_type === "bot" && player.is_test_player === 0);
@@ -11389,11 +11391,14 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
 }
 
 const LOCAL_CANONICAL_CREATE_ROUTE_CONTEXT = Object.freeze({ kind: "local-canonical-create" });
+const LOCAL_CANONICAL_CREATE_TIMES = new WeakMap<object, number | null>([[LOCAL_CANONICAL_CREATE_ROUTE_CONTEXT, null]]);
 
 async function postRoomCore(request: Request, routeContext?: unknown) {
+  const localCreateTime = routeContext && typeof routeContext === "object"
+    ? LOCAL_CANONICAL_CREATE_TIMES.get(routeContext) : undefined;
   const localProtectedCreate = allowsLocalProtectedLobbyTest(
     (env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES,
-    routeContext === LOCAL_CANONICAL_CREATE_ROUTE_CONTEXT,
+    localCreateTime !== undefined,
   );
   const internalBot = isBotActionPrincipal(routeContext) ? routeContext : null;
   const botContext = getBotExecutionContext(internalBot);
@@ -11444,7 +11449,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       code = randomCode();
     }
     if (localProtectedCreate && !codeAvailable) return json({ error: "A new room code could not be reserved." }, 409);
-    const createdAt = Date.now();
+    const createdAt = typeof localCreateTime === "number" ? localCreateTime : Date.now();
     if (localProtectedCreate) {
       const created = await bootstrapCanonicalLocalLobby(env.DB, {
         roomUuid: roomId, roomCode: code, hostId: playerId, hostName: name,
@@ -12732,11 +12737,142 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     if (room.status !== "lobby") return json({ error: "Bot seats can only be changed before the match starts." }, 409);
     if (room.test_room && !allBotTestMode) return json({ error: "Bots cannot be added to a host-controlled Test Player game." }, 409);
 
+    const explicitLegacy = await isExplicitLegacyRoom(env.DB, room);
+    let canonicalLobby: CanonicalSnapshot | null = null;
+    if (!explicitLegacy) {
+      const current = await readCanonicalSnapshot(env.DB, room.id, code);
+      if (current.kind === "missing") return json({ error: "The lobby changed before its Bot seats could be updated." }, 409);
+      if (current.kind === "blocked" || current.snapshot.protocol.kind === "blocked") {
+        return json({ error: "Bot seats could not be changed safely." }, 503);
+      }
+      if (current.snapshot.protocol.kind !== "protected") {
+        return json({ error: "Bot seats could not be changed safely." }, 503);
+      }
+      canonicalLobby = current.snapshot;
+    }
+
     if (action === "add_bot") {
       const requestId = typeof body.requestId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.requestId)
         ? body.requestId.toLowerCase()
         : null;
       if (!requestId) return json({ error: "A valid bot request ID is required." }, 400);
+
+      if (canonicalLobby) {
+        const host = canonicalLobby.players.find((player) => player.id === canonicalLobby!.room.host_player_id);
+        const currentAllBotMode = allBotTestRoom(canonicalLobby.room, canonicalLobby.players);
+        const currentAuthorizedHost = Boolean(host && host.token_hash === tokenHash
+          && (currentAllBotMode ? isTestControllerPlayer(host)
+            : canonicalLobby.room.test_room === 0 && host.id === canonicalLobby.room.host_player_id
+              && host.seat >= 0 && host.controller_type === "human" && host.is_test_player === 0));
+        if (!currentAuthorizedHost) return json({ error: "Only the authenticated host can change bot seats." }, 403);
+        if (canonicalLobby.room.status !== "lobby") return json({ error: "Bot seats can only be changed before the match starts." }, 409);
+        if (canonicalLobby.room.test_room && !currentAllBotMode) {
+          return json({ error: "Bots cannot be added to a host-controlled Test Player game." }, 409);
+        }
+
+        const existing = canonicalLobby.players.find((player) => player.controller_request_id === requestId);
+        if (existing) {
+          const genuineBot = existing.controller_type === "bot" && existing.is_test_player === 0 && existing.seat >= 0
+            && existing.token_hash === `bot:no-login:${existing.id}`;
+          return genuineBot ? json({ room: await roomState(code, token) })
+            : json({ error: "That request ID is already in use." }, 409);
+        }
+
+        const occupiedSeats = new Set(canonicalLobby.players.filter((player) => player.seat >= 0).map((player) => player.seat));
+        const botCount = canonicalLobby.players.filter((player) => player.seat >= 0
+          && player.controller_type === "bot" && player.is_test_player === 0).length;
+        const maxBotSeats = currentAllBotMode ? MAX_TEST_BOT_SEATS_PER_ROOM : MAX_BOT_SEATS_PER_ROOM;
+        const seatLimit = currentAllBotMode ? MAX_TEST_BOT_SEATS_PER_ROOM : roomAvailabilityLimit(canonicalLobby.room.max_players);
+        let seat = 0;
+        while (seat < seatLimit && occupiedSeats.has(seat)) seat += 1;
+        if (canonicalLobby.players.some((player) => player.is_test_player === 1 && player.seat >= 0)) {
+          return json({ error: "Bot seats cannot be mixed with host-controlled Test Players." }, 409);
+        }
+        if (canonicalLobby.room.pending_json !== null || canonicalLobby.room.turn_seat !== null
+          || canonicalLobby.work.length > 0 || canonicalLobby.scheduler !== null || canonicalLobby.scratchCount !== 0) {
+          return json({ error: "The lobby changed before its Bot seats could be updated." }, 409);
+        }
+        if (canonicalLobby.players.length >= canonicalLobby.room.max_players || seat >= seatLimit || botCount >= maxBotSeats) {
+          return json({ error: currentAllBotMode
+            ? "An all-Bot Test Mode room may contain at most four Bot seats."
+            : "This room has reached the three-Bot limit." }, 409);
+        }
+
+        const findCurrentRequest = async (): Promise<"bot" | "collision" | "absent" | "unavailable"> => {
+          const observed = await readCanonicalSnapshot(env.DB, room.id, code);
+          if (observed.kind !== "snapshot" || observed.snapshot.protocol.kind !== "protected"
+            || observed.snapshot.room.status !== "lobby" || observed.snapshot.room.host_player_id !== room.host_player_id
+            || observed.snapshot.room.code !== code) return "unavailable";
+          const observedHost = observed.snapshot.players.find((player) => player.id === observed.snapshot.room.host_player_id);
+          const observedAllBotMode = allBotTestRoom(observed.snapshot.room, observed.snapshot.players);
+          const authorized = Boolean(observedHost && observedHost.token_hash === tokenHash
+            && (observedAllBotMode ? isTestControllerPlayer(observedHost)
+              : observed.snapshot.room.test_room === 0 && observedHost.seat >= 0
+                && observedHost.controller_type === "human" && observedHost.is_test_player === 0));
+          if (!authorized) return "unavailable";
+          const row = observed.snapshot.players.find((player) => player.controller_request_id === requestId);
+          if (!row) return "absent";
+          return row.controller_type === "bot" && row.is_test_player === 0 && row.seat >= 0
+            && row.token_hash === `bot:no-login:${row.id}` ? "bot" : "collision";
+        };
+        const requestResult = async (status: "bot" | "collision" | "absent" | "unavailable"): Promise<Response | null> => {
+          if (status === "bot") return json({ room: await roomState(code, token) });
+          if (status === "collision") return json({ error: "That request ID is already in use." }, 409);
+          return null;
+        };
+
+        const now = Date.now();
+        if (!Number.isSafeInteger(now) || now < 0) return json({ error: "Bot seats could not be changed safely." }, 503);
+        if (!botDemoHourlyAddLimitDisabled()) {
+          const hourBucket = Math.floor(now / 3_600_000);
+          let rateReservation: D1Result;
+          try {
+            rateReservation = await db.prepare(`INSERT INTO bot_demo_rate_limits (hour_bucket, bot_add_count)
+              VALUES (?, 1) ON CONFLICT(hour_bucket) DO UPDATE SET bot_add_count = bot_add_count + 1
+              WHERE bot_add_count < ?`).bind(hourBucket, MAX_BOT_ADDS_PER_HOUR).run();
+          } catch {
+            const resolved = await requestResult(await findCurrentRequest());
+            return resolved ?? json({ error: "Bot seats could not be safely confirmed." }, 503);
+          }
+          if ((rateReservation.meta.changes ?? 0) <= 0) {
+            const retryAfterSeconds = Math.max(1, Math.ceil(((hourBucket + 1) * 3_600_000 - now) / 1000));
+            return json({ error: "The Staging bot creation limit has been reached. Try again after the current hour." },
+              429, { "Retry-After": String(retryAfterSeconds) });
+          }
+          await db.prepare("DELETE FROM bot_demo_rate_limits WHERE hour_bucket < ?").bind(hourBucket - 24).run();
+        }
+
+        const botId = crypto.randomUUID();
+        const botTokenHash = `bot:no-login:${botId}`;
+        const added = await executeCanonicalLobbyOperation(env.DB,
+          (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+          room.id, code, { kind: "w02_add_bot", actorId: canonicalLobby.room.host_player_id,
+            hostTokenHash: tokenHash, requestId, botId, botName: `BOT ${seat + 1}`, botTokenHash, seat, connectedAt: now });
+        if (added.kind === "blocked") {
+          const resolved = await requestResult(await findCurrentRequest());
+          return resolved ?? json({ error: "The Bot seat could not be safely confirmed." }, added.status);
+        }
+        const committedBot = added.snapshot.players.find((player) => player.id === botId);
+        const beforeControl = canonicalLobby.protocol.kind === "protected" ? canonicalLobby.protocol.control : null;
+        const afterControl = added.snapshot.protocol.kind === "protected" ? added.snapshot.protocol.control : null;
+        const exactCommit = added.kind === "committed" && beforeControl && afterControl
+          && committedBot?.room_id === room.id && committedBot.name === `BOT ${seat + 1}`
+          && committedBot.token_hash === botTokenHash && committedBot.seat === seat && committedBot.ready === 0
+          && committedBot.alive === 1 && committedBot.is_test_player === 0 && committedBot.controller_type === "bot"
+          && committedBot.controller_request_id === requestId && committedBot.connected_at === now
+          && added.snapshot.room.code === code && added.snapshot.room.host_player_id === room.host_player_id
+          && added.snapshot.room.status === "lobby" && added.snapshot.room.test_room === canonicalLobby.room.test_room
+          && added.snapshot.players.length === canonicalLobby.players.length + 1
+          && added.snapshot.work.length === 0 && added.snapshot.scheduler === null && added.snapshot.scratchCount === 0
+          && afterControl.scheduling_revision === beforeControl.scheduling_revision + 1
+          && afterControl.projection_revision === beforeControl.projection_revision + 1
+          && afterControl.reserved_high === afterControl.sealed_through
+          && afterControl.sealed_through === afterControl.acked_through
+          && afterControl.acked_through === beforeControl.acked_through + 1;
+        if (!exactCommit) return json({ error: "The Bot seat could not be safely confirmed." }, 503);
+        return json({ room: await roomState(code, token) }, 201);
+      }
+
       const existing = await db.prepare("SELECT * FROM players WHERE room_id = ? AND controller_request_id = ?").bind(room.id, requestId).first<PlayerRow>();
       if (existing) {
         if (existing.controller_type !== "bot") return json({ error: "That request ID is already in use." }, 409);
@@ -12798,6 +12934,60 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       return json({ room: await roomState(code, token) }, 201);
     }
 
+    if (canonicalLobby) {
+      if (typeof body.botId !== "string" || body.botId.length > 80) {
+        return json({ error: "A bot seat ID is required." }, 400);
+      }
+      const host = canonicalLobby.players.find((player) => player.id === canonicalLobby!.room.host_player_id);
+      const currentAllBotMode = allBotTestRoom(canonicalLobby.room, canonicalLobby.players);
+      const currentAuthorizedHost = Boolean(host && host.token_hash === tokenHash
+        && (currentAllBotMode ? isTestControllerPlayer(host)
+          : canonicalLobby.room.test_room === 0 && host.id === canonicalLobby.room.host_player_id
+            && host.seat >= 0 && host.controller_type === "human" && host.is_test_player === 0));
+      if (!currentAuthorizedHost) return json({ error: "Only the authenticated host can change bot seats." }, 403);
+      if (canonicalLobby.room.status !== "lobby" || canonicalLobby.room.pending_json !== null
+        || canonicalLobby.room.turn_seat !== null || canonicalLobby.scratchCount !== 0
+        || canonicalLobby.work.length > 0 || canonicalLobby.scheduler !== null
+        || canonicalLobby.submissions.length > 0) {
+        return json({ error: "Bot seats can only be changed in an idle lobby." }, 409);
+      }
+      const target = canonicalLobby.players.find((player) => player.id === body.botId);
+      if (!target || target.room_id !== room.id || target.seat < 0 || target.controller_type !== "bot"
+        || target.is_test_player !== 0 || target.token_hash !== `bot:no-login:${target.id}`
+        || target.id === canonicalLobby.room.host_player_id) {
+        return json({ error: "That bot seat is no longer available." }, 409);
+      }
+
+      const removed = await executeCanonicalLobbyOperation(env.DB,
+        (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+        room.id, code, { kind: "w02_remove_bot", actorId: canonicalLobby.room.host_player_id,
+          tokenHash, botId: target.id });
+      if (removed.kind === "blocked") {
+        return json({ error: "The Bot seat could not be safely confirmed." }, removed.status);
+      }
+      const beforeControl = canonicalLobby.protocol.kind === "protected" ? canonicalLobby.protocol.control : null;
+      const afterControl = removed.snapshot.protocol.kind === "protected" ? removed.snapshot.protocol.control : null;
+      const expectedPlayers = canonicalLobby.players.filter((player) => player.id !== target.id);
+      const exactRoster = removed.snapshot.players.length === expectedPlayers.length
+        && expectedPlayers.every((player) => removed.snapshot.players.some((current) => current.id === player.id));
+      const exactCommit = removed.kind === "committed" && beforeControl && afterControl && exactRoster
+        && !removed.snapshot.players.some((player) => player.id === target.id)
+        && removed.snapshot.room.id === room.id && removed.snapshot.room.code === code
+        && removed.snapshot.room.host_player_id === canonicalLobby.room.host_player_id
+        && removed.snapshot.room.status === "lobby"
+        && removed.snapshot.room.test_room === canonicalLobby.room.test_room
+        && removed.snapshot.room.max_players === canonicalLobby.room.max_players
+        && removed.snapshot.room.pending_json === null && removed.snapshot.room.turn_seat === null
+        && removed.snapshot.work.length === 0 && removed.snapshot.scheduler === null && removed.snapshot.scratchCount === 0
+        && afterControl.scheduling_revision === beforeControl.scheduling_revision + 1
+        && afterControl.projection_revision === beforeControl.projection_revision + 1
+        && afterControl.reserved_high === afterControl.sealed_through
+        && afterControl.sealed_through === afterControl.acked_through
+        && afterControl.acked_through === beforeControl.reserved_high + 1;
+      if (!exactCommit) return json({ error: "The Bot seat could not be safely confirmed." }, 503);
+      return json({ room: await roomState(code, token) });
+    }
+
     if (typeof body.botId !== "string" || body.botId.length > 80) return json({ error: "A bot seat ID is required." }, 400);
     const removed = await db.prepare(`DELETE FROM players
       WHERE id = ? AND room_id = ? AND controller_type = 'bot' AND is_test_player = 0
@@ -12834,6 +13024,14 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
   }
   if (action === "heartbeat") {
     if (!sessionPlayers.length) return json({ error: "Your player session is no longer valid." }, 403);
+    if (room.write_protocol === 1) {
+      const result = await executeCanonicalHeartbeat(env.DB, room.id, code, tokenHash, Date.now());
+      if (result.kind === "blocked") return json({ error: "Presence could not be safely confirmed." }, result.status);
+      return json({ ok: true });
+    }
+    if (!await isExplicitLegacyRoom(env.DB, room)) {
+      return json({ error: "Presence could not be safely confirmed." }, 503);
+    }
     // A pure generated-seat room has live seats behind one controller token;
     // mixed rooms still refresh the host and its generated seats normally.
     if (!isTestController || sessionPlayers.length !== allRoomPlayers.length) {
@@ -16585,13 +16783,18 @@ export async function POST(request: Request, routeContext?: unknown) {
 }
 
 /** Fixed in-process local selector target; ordinary request fields cannot select the protected protocol. */
-export async function runLocalCanonicalCreateRouteTest(hostName: string): Promise<Response> {
+export async function runLocalCanonicalCreateRouteTest(hostName: string, createdAt?: number): Promise<Response> {
   if (!allowsLocalProtectedLobbyTest(
     (env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES, true,
-  )) return json({ error: "Local canonical test capability is unavailable." }, 404);
+  ) || (createdAt !== undefined && (!Number.isSafeInteger(createdAt) || createdAt < 0))) {
+    return json({ error: "Local canonical test capability is unavailable." }, createdAt === undefined ? 404 : 400);
+  }
   const request = new Request("https://local.invalid/api/rooms", {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "create", name: hostName }),
   });
-  return await POST(request, LOCAL_CANONICAL_CREATE_ROUTE_CONTEXT);
+  if (createdAt === undefined) return await POST(request, LOCAL_CANONICAL_CREATE_ROUTE_CONTEXT);
+  const context = Object.freeze({ kind: "local-canonical-create" });
+  LOCAL_CANONICAL_CREATE_TIMES.set(context, createdAt);
+  return await POST(request, context);
 }

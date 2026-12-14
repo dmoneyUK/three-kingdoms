@@ -447,7 +447,11 @@ const worker = {
           return Response.json({ error: "A local canonical lobby test request is required." }, { status: 400 });
         }
         const { runLocalCanonicalCreateRouteTest } = await import("../app/api/rooms/route");
-        return await runLocalCanonicalCreateRouteTest(body.hostName);
+        const createdAt = body.now === undefined ? undefined : Number.isSafeInteger(body.now) ? Number(body.now) : NaN;
+        if (createdAt !== undefined && (!Number.isSafeInteger(createdAt) || createdAt < 0)) {
+          return Response.json({ error: "A valid local test timestamp is required." }, { status: 400 });
+        }
+        return await runLocalCanonicalCreateRouteTest(body.hostName, createdAt);
       }
       if (action === "schema") {
         return Response.json({ kind: await new CanonicalPermitStore(env.DB).checkSchema() ? "valid" : "blocked" });
