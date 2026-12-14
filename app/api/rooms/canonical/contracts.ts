@@ -1,3 +1,5 @@
+import type { Card } from "../../../../game/model";
+
 export const CANONICAL_PROTOCOL_VERSION = 1 as const;
 export const CANONICAL_MAX_COUNTER = Number.MAX_SAFE_INTEGER;
 export const CANONICAL_MAX_OUTSTANDING = 32;
@@ -133,7 +135,34 @@ export type CanonicalOperationKind =
   | "f1.test.w02.enable_test_room"
   | "f1.test.w02.configure_test_hands"
   | "f1.test.w07.shared_submission"
-  | "f1.test.w07.negation_submission";
+  | "f1.test.w07.negation_submission"
+  | "f1.w03.start_heroes"
+  | "f1.w03.choose_hero"
+  | "f1.w03.initial_deal";
+
+export type CanonicalHeroAssignment = {
+  playerId: string;
+  role: string;
+  heroOptionIds: readonly string[];
+};
+
+export type CanonicalHeroRuntimeFence = {
+  decisionId: string;
+  actionRevision: string;
+  workLeaseToken: string;
+  roomLeaseToken: string;
+  now: number;
+};
+
+export type CanonicalInitialDealPlayer = {
+  playerId: string;
+  seat: number;
+  role: string;
+  heroId: string;
+  hp: number;
+  maxHp: number;
+  hand: readonly Card[];
+};
 
 export type CanonicalTestHandPreset = {
   id: string;
@@ -157,7 +186,20 @@ export type CanonicalOperationInput =
   | { kind: "w02_configure_test_hands"; actorId: string; tokenHash: string; expectedRevision: number;
       preset: CanonicalTestHandPreset }
   | { kind: "w07_shared_submission"; actorId: string; tokenHash: string; windowId: string; choice: CanonicalPrivateSubmission; authorizedAt: number; now: number }
-  | { kind: "w07_negation_submission"; actorId: string; tokenHash: string; windowId: string; choice: CanonicalPrivateSubmission; authorizedAt: number; now: number };
+  | { kind: "w07_negation_submission"; actorId: string; tokenHash: string; windowId: string; choice: CanonicalPrivateSubmission; authorizedAt: number; now: number }
+  | { kind: "w03_start_heroes"; actorId: string; tokenHash: string; claim: string;
+      assignments: readonly CanonicalHeroAssignment[]; activeRoomCutoff: number | null }
+  | { kind: "w03_choose_hero"; actorId: string; tokenHash: string; heroId: string;
+      expectedRevision: string; runtimeFence: CanonicalHeroRuntimeFence | null }
+  | { kind: "w03_initial_deal"; actorId: string; tokenHash: string; claim: string; expectedTurnEpoch: number;
+      expectedPhase: string | null; expectedPendingJson: string | null; expectedDeckJson: string | null;
+      expectedDiscardJson: string | null; expectedLogJson: string | null; expectedSkillStateJson: string | null;
+      expectedCausalEnvelopeJson: string | null; expectedTestHandPresetJson: string | null;
+      expectedTestHandConfigRevision: number; expectedTurnSeat: number | null;
+      expectedTurnStartPublicSequence: number | null; turnSeat: number; phase: string | null;
+      pendingJson: string | null; deck: readonly Card[]; log: readonly string[];
+      skillStateJson: string | null; turnStartPublicSequence: number | null;
+      players: readonly CanonicalInitialDealPlayer[]; runtimeFence: CanonicalHeroRuntimeFence | null };
 
 export type CanonicalPermit = {
   roomUuid: string;

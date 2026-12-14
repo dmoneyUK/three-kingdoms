@@ -6,7 +6,10 @@ import { playersInTurnOrder } from "../../../../game/rules";
 import type { ResponseContext } from "../../../../game/responses";
 import { sharedResponseForPlayer } from "../../../../game/shared-response-strategies";
 import { MAX_AVAILABLE_CLASSIC_PLAYERS, MAX_BOT_SEATS_PER_ROOM, MAX_TEST_BOT_SEATS_PER_ROOM } from "../../../../game/room-availability";
-import { testHandPresetFor, validateTestHandPreset } from "../../../../game/test-hand-presets";
+import { STANDARD_ROLE_SETS } from "../../../../game/role-sets";
+import { IMPLEMENTED_STANDARD_HEROES } from "../../../../game/heroes";
+import { STANDARD_108_DECK } from "../../../../game/standard-deck";
+import { testHandPresetCompatibilityError, testHandPresetFor, validateStoredTestHandPreset, validateTestHandPreset } from "../../../../game/test-hand-presets";
 import {
   CANONICAL_MAX_COUNTER,
   CANONICAL_MAX_OUTSTANDING,
@@ -15,6 +18,7 @@ import {
   type CanonicalOperationKind,
   type CanonicalPermit,
   type CanonicalPrivateSubmission,
+  type CanonicalInitialDealPlayer,
   type CanonicalSnapshot,
 } from "./contracts";
 
@@ -29,6 +33,9 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w02_configure_test_hands: "f1.test.w02.configure_test_hands",
   w07_shared_submission: "f1.test.w07.shared_submission",
   w07_negation_submission: "f1.test.w07.negation_submission",
+  w03_start_heroes: "f1.w03.start_heroes",
+  w03_choose_hero: "f1.w03.choose_hero",
+  w03_initial_deal: "f1.w03.initial_deal",
 };
 
 const compiledPlans = new WeakSet<object>();
@@ -231,9 +238,187 @@ function testPresetRosterAllowed(snapshot: CanonicalSnapshot, actorId: string, t
   return normalTestRoster || allBotRoster;
 }
 
-function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPermit, input: CanonicalOperationInput):
+async function heroSelectionActionRevision(snapshot: CanonicalSnapshot, actorId: string): Promise<string> {
+  const hash = async (value: string) => {
+    const bytes = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+    return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  };
+  const players = [...snapshot.players].sort((left, right) => left.seat - right.seat || left.id.localeCompare(right.id));
+  const [pending, skill, hand, heroes] = await Promise.all([
+    hash(""),
+    hash(snapshot.room.skill_state_json ?? ""),
+    hash(players.map((player) => `${player.id}:${player.hand_json ?? "[]"}`).join("|")),
+    hash(players.filter((player) => player.seat >= 0).map((player) => `${player.id}:${player.hero ?? ""}`).join("|")),
+  ]);
+  return [snapshot.room.status, snapshot.room.phase ?? "", snapshot.room.turn_epoch ?? 0, actorId,
+    pending, skill, hand, heroes].join("|");
+}
+
+function selectedHeroOptions(player: CanonicalSnapshot["players"][number]): string[] | null {
+  if (typeof player.hero_options_json !== "string") return null;
+  try {
+    const raw: unknown = JSON.parse(player.hero_options_json);
+    if (!Array.isArray(raw) || raw.length === 0 || raw.some((option) => !option || typeof option !== "object"
+      || Array.isArray(option) || typeof (option as Record<string, unknown>).id !== "string")) return null;
+    const ids = raw.map((option) => (option as Record<string, unknown>).id as string);
+    return new Set(ids).size === ids.length ? ids : null;
+  } catch { return null; }
+}
+
+function validInitialDealCards(players: readonly CanonicalInitialDealPlayer[], deck: readonly Card[]): boolean {
+  const expected = new Map<string, number>();
+  for (const card of STANDARD_108_DECK) {
+    const key = `${card.kind}|${card.suit}|${card.rank}`;
+    expected.set(key, (expected.get(key) ?? 0) + 1);
+  }
+  const observed = new Map<string, number>();
+  const ids = new Set<string>();
+  for (const card of [...players.flatMap((player) => [...player.hand]), ...deck]) {
+    if (!card || typeof card !== "object" || !/^[0-9a-f-]{36}$/i.test(card.id)
+      || typeof card.kind !== "string" || typeof card.suit !== "string" || typeof card.rank !== "string"
+      || ids.has(card.id)) return false;
+    ids.add(card.id);
+    const key = `${card.kind}|${card.suit}|${card.rank}`;
+    if (!expected.has(key)) return false;
+    observed.set(key, (observed.get(key) ?? 0) + 1);
+  }
+  return ids.size === STANDARD_108_DECK.length && observed.size === expected.size
+    && [...expected].every(([key, count]) => observed.get(key) === count);
+}
+
+function initialDealLogMatches(snapshot: CanonicalSnapshot, players: readonly CanonicalInitialDealPlayer[], log: readonly string[]): boolean {
+  const lord = players.find((player) => player.role === "Lord");
+  const lordName = snapshot.players.find((player) => player.id === lord?.playerId)?.name;
+  if (!lord || !lordName || log[0] !== `${lordName} begins the match.`) return false;
+  const recipientByCard = new Map<string, string>();
+  for (const player of players) for (const card of player.hand) recipientByCard.set(card.id, player.playerId);
+  const observed = new Map<string, string>();
+  for (const entry of log) {
+    if (typeof entry !== "string" || !entry.startsWith("@card:")) continue;
+    let value: unknown;
+    try { value = JSON.parse(entry.slice(6)); } catch { return false; }
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const event = value as Record<string, unknown>;
+    if (event.action !== "draw" || event.initialDeal !== true) continue;
+    const transfer = event.privateHandTransfer;
+    if (typeof event.privateToPlayerId !== "string" || typeof event.drawPlayerId !== "string"
+      || !transfer || typeof transfer !== "object" || Array.isArray(transfer)) return false;
+    const proof = transfer as Record<string, unknown>;
+    const card = event.card as Record<string, unknown> | undefined;
+    if (!card || typeof card.id !== "string" || event.privateToPlayerId !== event.drawPlayerId
+      || recipientByCard.get(card.id) !== event.privateToPlayerId || proof.semantics !== "PRIVATE_PROVEN"
+      || proof.cardId !== card.id || proof.recipientId !== event.privateToPlayerId
+      || proof.sourceZone !== "deck" || proof.destinationZone !== "hand") return false;
+    if (observed.has(card.id)) return false;
+    observed.set(card.id, event.privateToPlayerId);
+  }
+  return observed.size === recipientByCard.size
+    && [...recipientByCard].every(([cardId, playerId]) => observed.get(cardId) === playerId);
+}
+
+function initialDealAllowed(snapshot: CanonicalSnapshot,
+  input: Extract<CanonicalOperationInput, { kind: "w03_initial_deal" }>): boolean {
+  const { room, players, work, scheduler } = snapshot;
+  const seated = players.filter((player) => player.seat >= 0).sort((left, right) => left.seat - right.seat);
+  const actor = players.find((player) => player.id === input.actorId);
+  const lord = seated.find((player) => player.role === "Lord");
+  const roles = STANDARD_ROLE_SETS[seated.length];
+  const assignedRoles = seated.map((player) => player.role).sort().join("\u0000");
+  const expectedRoles = roles ? [...roles].sort().join("\u0000") : "";
+  const heroById = new Map(IMPLEMENTED_STANDARD_HEROES.map((hero) => [hero.id, hero]));
+  const selected = seated.map((player) => player.hero);
+  const seats = new Set(seated.map((player) => player.seat));
+  const outputByPlayer = new Map(input.players.map((player) => [player.playerId, player]));
+  const isBotActor = Boolean(actor && actor.controller_type === "bot" && actor.is_test_player === 0);
+  let runtimeValid = false;
+  if (input.runtimeFence) {
+    const fence = input.runtimeFence;
+    const workRow = work.find((row) => row.decision_id === fence.decisionId);
+    runtimeValid = Boolean(actor && isBotActor && actor.token_hash === input.tokenHash
+      && /^[0-9a-f-]{36}$/i.test(fence.workLeaseToken) && /^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken)
+      && typeof fence.actionRevision === "string" && fence.actionRevision.length > 0 && fence.actionRevision.length <= 512
+      && Number.isSafeInteger(fence.now) && fence.now >= 0
+      && workRow && workRow.room_id === room.id && workRow.bot_id === actor.id
+      && workRow.action_revision === fence.actionRevision && workRow.status === "claimed"
+      && workRow.budget_reserved === 1 && workRow.lease_token === fence.workLeaseToken
+      && workRow.lease_until !== null && workRow.lease_until > fence.now
+      && snapshot.scheduler?.room_id === room.id && snapshot.scheduler.lease_token === fence.roomLeaseToken
+      && snapshot.scheduler.lease_until > fence.now);
+  } else {
+    runtimeValid = Boolean(actor && actor.token_hash === input.tokenHash && actor.seat >= 0
+      && (actor.controller_type === "human" && actor.is_test_player === 0
+        || actor.controller_type === "test" && actor.is_test_player === 1)
+      && work.every((row) => row.status !== "claimed")
+      && (!scheduler || scheduler.lease_until <= Date.now()));
+  }
+  const rolesAndHeroes = seated.length >= 4 && seated.length <= Math.min(room.max_players, MAX_AVAILABLE_CLASSIC_PLAYERS)
+    && seated.every((player, index) => player.seat === index && player.role !== null && player.hero !== null
+      && heroById.has(player.hero) && selectedHeroOptions(player)?.includes(player.hero))
+    && assignedRoles === expectedRoles && new Set(selected).size === seated.length;
+  const outputRosterMatches = input.players.length === seated.length
+    && input.players.every((output, index) => {
+      const player = seated[index];
+      const hero = player?.hero ? heroById.get(player.hero) : undefined;
+      const maxHp = hero?.hp ?? -1;
+      const hp = maxHp + (player?.role === "Lord" ? 1 : 0);
+      return Boolean(player && output.playerId === player.id && output.seat === player.seat
+        && output.role === player.role && output.heroId === player.hero
+        && output.hp === hp && output.maxHp === hp && output.hand.length === 4);
+    }) && outputByPlayer.size === seated.length;
+  let presetHands: Record<number, string[]> = {};
+  if (room.test_room === 1) {
+    let stored: unknown = testHandPresetFor("random");
+    try { if (room.test_hand_preset_json !== null) stored = JSON.parse(room.test_hand_preset_json); }
+    catch { return false; }
+    if (stored && typeof stored === "object" && !Array.isArray(stored)
+      && "serverSmokeFixture" in stored) return false;
+    const validated = validateStoredTestHandPreset(stored, seats);
+    if (!validated.preset || validated.error || testHandPresetCompatibilityError(validated.preset.id, seats)) return false;
+    presetHands = validated.preset.handsBySeat;
+  } else if (room.test_hand_preset_json !== null) return false;
+  const presetMatches = input.players.every((output) => {
+    const counts = new Map<string, number>();
+    for (const card of output.hand) counts.set(card.kind, (counts.get(card.kind) ?? 0) + 1);
+    const required = presetHands[output.seat] ?? [];
+    return required.every((kind) => (counts.get(kind) ?? 0) > 0
+      && required.filter((candidate) => candidate === kind).length <= (counts.get(kind) ?? 0));
+  });
+  const pending = parsePending(input.pendingJson);
+  const turnStartValid = input.turnSeat === lord?.seat
+    && (input.turnStartPublicSequence === null || Number.isSafeInteger(input.turnStartPublicSequence))
+    && (input.phase === "draw" && input.pendingJson === null
+      || input.phase === "response" && pending?.kind === "trigger" && pending.event === "turn_start"
+        && pending.actorId === lord?.id && pending.continuation && typeof pending.continuation === "object"
+        && (pending.continuation as Record<string, unknown>).kind === "turn_start_event"
+        && (pending.continuation as Record<string, unknown>).playerId === lord?.id);
+  const expectedRoom = room.status === "heroes" && room.turn_epoch === input.expectedTurnEpoch
+    && room.phase === input.expectedPhase && room.pending_json === input.expectedPendingJson
+    && room.deck_json === input.expectedDeckJson && room.discard_json === input.expectedDiscardJson
+    && room.log_json === input.expectedLogJson && room.skill_state_json === input.expectedSkillStateJson
+    && room.causal_envelope_json === input.expectedCausalEnvelopeJson
+    && room.test_hand_preset_json === input.expectedTestHandPresetJson
+    && room.test_hand_config_revision === input.expectedTestHandConfigRevision
+    && room.turn_seat === input.expectedTurnSeat
+    && room.turn_start_public_sequence === input.expectedTurnStartPublicSequence
+    && room.turn_epoch === 0 && room.phase === null && room.pending_json === null
+    && room.turn_seat === null && room.deck_json === null && room.discard_json === null
+    && room.log_json === null && room.skill_state_json === null && room.causal_envelope_json === null
+    && snapshot.submissions.length === 0 && snapshot.scratchCount === 0;
+  return Boolean(room.write_protocol === 1 && expectedRoom && actor && actor.seat >= 0 && runtimeValid
+    && rolesAndHeroes && lord && outputRosterMatches && presetMatches && turnStartValid
+    && /^initial-deal:[0-9a-f-]{36}$/i.test(input.claim) && input.expectedTurnEpoch === 0
+    && input.expectedPhase === null && input.expectedPendingJson === null && input.expectedTurnSeat === null
+    && input.expectedTurnStartPublicSequence === null && input.expectedDeckJson === null
+    && input.expectedDiscardJson === null && input.expectedLogJson === null && input.expectedSkillStateJson === null
+    && input.expectedCausalEnvelopeJson === null && validInitialDealCards(input.players, input.deck)
+    && initialDealLogMatches(snapshot, input.players, input.log) && Array.isArray(input.log)
+    && input.log.length > 0 && input.log.every((entry) => typeof entry === "string")
+    && Array.isArray(input.deck));
+}
+
+async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPermit, input: CanonicalOperationInput): Promise<
   | { ok: true; noEffectReason?: "identical" | "conflict" | "closed" }
-  | { ok: false; reason: Extract<CanonicalBlockReason, "unsupported_operation" | "stale_snapshot" | "snapshot_invalid" | "receipt_mismatch"> } {
+  | { ok: false; reason: Extract<CanonicalBlockReason, "unsupported_operation" | "stale_snapshot" | "snapshot_invalid" | "receipt_mismatch"> }> {
   const { room, players, work, scheduler, protocol } = snapshot;
   const control = protocol.kind === "protected" ? protocol.control : null;
   const sequenceBeforeAttempt = permit.sequence - 1;
@@ -244,6 +429,102 @@ function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPermit, 
     || control.scheduling_revision < 0 || control.projection_revision < 0
     || control.scheduling_revision > CANONICAL_MAX_COUNTER || control.projection_revision > CANONICAL_MAX_COUNTER) {
     return { ok: false, reason: "stale_snapshot" };
+  }
+  if (input.kind === "w03_start_heroes") {
+    const seated = players.filter((player) => player.seat >= 0).sort((left, right) => left.seat - right.seat);
+    const actor = players.find((player) => player.id === input.actorId);
+    const assignedIds = input.assignments.map((assignment) => assignment.playerId);
+    const expectedRoles = STANDARD_ROLE_SETS[seated.length];
+    const roleCounts = (roles: readonly string[]) => [...roles].sort().join("\u0000");
+    const heroById = new Map(IMPLEMENTED_STANDARD_HEROES.map((hero) => [hero.id, hero]));
+    const assignmentsMatch = seated.length === input.assignments.length
+      && seated.every((player, index) => player.id === input.assignments[index]?.playerId)
+      && new Set(assignedIds).size === seated.length
+      && expectedRoles !== undefined && roleCounts(input.assignments.map((assignment) => assignment.role)) === roleCounts(expectedRoles);
+    const optionsValid = input.assignments.every((assignment) => {
+      const ids = assignment.heroOptionIds;
+      const distinct = new Set(ids);
+      if (ids.length !== distinct.size || ids.some((id) => !heroById.has(id))) return false;
+      if (room.test_room === 1) return true;
+      if (assignment.role === "Lord") return ids.some((id) => ["cao-cao", "liu-bei", "sun-quan"].includes(id));
+      return ids.every((id) => !["cao-cao", "liu-bei", "sun-quan"].includes(id));
+    });
+    const allBotRoster = room.test_room === 1 && actor?.id === room.host_player_id
+      && actor.seat < 0 && actor.controller_type === "test" && actor.is_test_player === 1
+      && seated.length === MAX_TEST_BOT_SEATS_PER_ROOM
+      && seated.every((player) => player.controller_type === "bot" && player.is_test_player === 0);
+    const testRoster = room.test_room === 1 && (allBotRoster || hostControlledTestRoster(snapshot, input.actorId, input.tokenHash));
+    const ordinaryHost = room.test_room === 0 && actor?.id === room.host_player_id
+      && actor.token_hash === input.tokenHash && actor.seat >= 0
+      && actor.controller_type === "human" && actor.is_test_player === 0;
+    const seatLimit = Math.min(room.max_players, MAX_AVAILABLE_CLASSIC_PLAYERS);
+    const seatedValid = seated.length >= 4 && seated.length <= seatLimit
+      && seated.every((player, index) => player.seat === index);
+    let presetValid = true;
+    if (room.test_room === 1) {
+      if (!testPresetRosterAllowed(snapshot, input.actorId, input.tokenHash)) presetValid = false;
+      else {
+        let stored: unknown = testHandPresetFor("random");
+        try { if (room.test_hand_preset_json) stored = JSON.parse(room.test_hand_preset_json); } catch { presetValid = false; }
+        const preset = validateTestHandPreset(stored, new Set(seated.map((player) => player.seat)));
+        presetValid = presetValid && Boolean(preset.preset) && !preset.error
+          && !testHandPresetCompatibilityError(preset.preset!.id, new Set(seated.map((player) => player.seat)));
+      }
+    }
+    const botDemoRoster = input.activeRoomCutoff !== null && room.test_room === 0
+      && seated.some((player) => player.controller_type === "bot" && player.is_test_player === 0);
+    if (room.status !== "lobby" || room.pending_json !== null || room.turn_seat !== null
+      || actor?.id !== room.host_player_id || actor.token_hash !== input.tokenHash
+      || !(ordinaryHost || allBotRoster || room.test_room === 1 && testRoster)
+      || !seatedValid || !assignmentsMatch || !optionsValid || !presetValid
+      || input.activeRoomCutoff !== null && (!Number.isSafeInteger(input.activeRoomCutoff)
+        || input.activeRoomCutoff < 0 || !botDemoRoster)) {
+      return { ok: false, reason: "stale_snapshot" };
+    }
+    return { ok: true };
+  }
+  if (input.kind === "w03_choose_hero") {
+    const seatedBySeat = players.filter((player) => player.seat >= 0).sort((left, right) => left.seat - right.seat);
+    const selectionOrder = [...seatedBySeat].sort((left, right) =>
+      (left.role === "Lord" ? 0 : 1) - (right.role === "Lord" ? 0 : 1) || left.seat - right.seat);
+    const selector = selectionOrder.find((player) => !player.hero);
+    const actor = players.find((player) => player.id === input.actorId);
+    const options = actor ? selectedHeroOptions(actor) : null;
+    const selected = seatedBySeat.flatMap((player) => player.hero ? [player.hero] : []);
+    const live = input.runtimeFence;
+    const actionRevision = await heroSelectionActionRevision(snapshot, input.actorId);
+    const commonState = room.status === "heroes" && room.phase === null && room.turn_seat === null
+      && room.turn_epoch === 0 && room.pending_json === null && room.deck_json === null
+      && room.discard_json === null && room.log_json === null && room.skill_state_json === null
+      && room.causal_envelope_json === null && snapshot.submissions.length === 0
+      && snapshot.scratchCount === 0 && seatedBySeat.length >= 4 && seatedBySeat.length <= Math.min(room.max_players, MAX_AVAILABLE_CLASSIC_PLAYERS)
+      && seatedBySeat.every((player, index) => player.seat === index && Boolean(player.role))
+      && selected.length === new Set(selected).size;
+    let runtimeValid = false;
+    if (actor && live === null) {
+      runtimeValid = actor.controller_type !== "bot" && actor.token_hash === input.tokenHash;
+    } else if (actor && live) {
+      const work = snapshot.work.find((row) => row.decision_id === live.decisionId);
+      runtimeValid = actor.controller_type === "bot" && actor.is_test_player === 0
+        && actor.token_hash === input.tokenHash && live.decisionId.length > 0
+        && live.actionRevision === input.expectedRevision && live.actionRevision === actionRevision
+        && /^[0-9a-f-]{36}$/i.test(live.workLeaseToken) && /^[0-9a-f-]{36}$/i.test(live.roomLeaseToken)
+        && Number.isSafeInteger(live.now) && live.now >= 0
+        && Boolean(work && work.room_id === room.id && work.bot_id === actor.id
+          && work.action_revision === actionRevision && work.status === "claimed" && work.budget_reserved === 1
+          && work.lease_token === live.workLeaseToken && work.lease_until !== null && work.lease_until > live.now)
+        && Boolean(snapshot.scheduler && snapshot.scheduler.room_id === room.id
+          && snapshot.scheduler.lease_token === live.roomLeaseToken && snapshot.scheduler.lease_until > live.now);
+    }
+    if (!commonState) return { ok: false, reason: "stale_snapshot" };
+    if (!actor || !selector || selector.id !== actor.id || actor.hero !== null || !options
+      || !options.includes(input.heroId) || !IMPLEMENTED_STANDARD_HEROES.some((hero) => hero.id === input.heroId)
+      || selected.includes(input.heroId)) return { ok: false, reason: "receipt_mismatch" };
+    if (!runtimeValid || input.expectedRevision !== actionRevision) return { ok: false, reason: "unsupported_operation" };
+    return { ok: true };
+  }
+  if (input.kind === "w03_initial_deal") {
+    return initialDealAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
   if (input.kind === "w01_join") {
     const limit = Math.min(room.max_players, MAX_AVAILABLE_CLASSIC_PLAYERS);
@@ -436,6 +717,33 @@ function digestSnapshot(snapshot: CanonicalSnapshot, permit: CanonicalPermit): u
 }
 
 function normalizedInput(input: CanonicalOperationInput): unknown {
+  if (input.kind === "w03_start_heroes") return {
+    actorId: input.actorId, tokenHash: input.tokenHash, claim: input.claim,
+    assignments: input.assignments.map(({ playerId, role, heroOptionIds }) => ({
+      playerId, role, heroOptionIds: [...heroOptionIds],
+    })), activeRoomCutoff: input.activeRoomCutoff,
+  };
+  if (input.kind === "w03_choose_hero") return {
+    actorId: input.actorId, tokenHash: input.tokenHash, heroId: input.heroId,
+    expectedRevision: input.expectedRevision, runtimeFence: input.runtimeFence,
+  };
+  if (input.kind === "w03_initial_deal") return {
+    actorId: input.actorId, tokenHash: input.tokenHash, claim: input.claim,
+    expectedTurnEpoch: input.expectedTurnEpoch, expectedPhase: input.expectedPhase,
+    expectedPendingJson: input.expectedPendingJson, expectedDeckJson: input.expectedDeckJson,
+    expectedDiscardJson: input.expectedDiscardJson, expectedLogJson: input.expectedLogJson,
+    expectedSkillStateJson: input.expectedSkillStateJson,
+    expectedCausalEnvelopeJson: input.expectedCausalEnvelopeJson,
+    expectedTestHandPresetJson: input.expectedTestHandPresetJson,
+    expectedTestHandConfigRevision: input.expectedTestHandConfigRevision,
+    expectedTurnSeat: input.expectedTurnSeat,
+    expectedTurnStartPublicSequence: input.expectedTurnStartPublicSequence,
+    turnSeat: input.turnSeat, phase: input.phase, pendingJson: input.pendingJson,
+    deck: [...input.deck], log: [...input.log], skillStateJson: input.skillStateJson,
+    turnStartPublicSequence: input.turnStartPublicSequence,
+    players: input.players.map((player) => ({ ...player, hand: [...player.hand] })),
+    runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null,
+  };
   if (input.kind === "w01_join") return {
     playerId: input.playerId, playerName: input.playerName, tokenHash: input.tokenHash, seat: input.seat, connectedAt: input.connectedAt,
   };
@@ -455,12 +763,13 @@ function normalizedInput(input: CanonicalOperationInput): unknown {
   if (input.kind === "w02_configure_test_hands") return {
     actorId: input.actorId, tokenHash: input.tokenHash, expectedRevision: input.expectedRevision, preset: input.preset,
   };
-  return {
+  if (input.kind === "w07_shared_submission" || input.kind === "w07_negation_submission") return {
     windowId: input.windowId,
     choice: privateChoice(input.choice),
     authorizedAt: input.authorizedAt,
     now: input.now,
   };
+  return null;
 }
 
 function lengthPrefixed(fields: readonly string[]): Uint8Array {
@@ -509,7 +818,7 @@ export async function compileCanonicalPlan(snapshot: CanonicalSnapshot, permit: 
   input: CanonicalOperationInput): Promise<CompilePlanResult> {
   if (!(input.kind in OPERATION_KIND)) return { kind: "blocked", reason: "unsupported_operation" };
   if (!validPermit(permit, snapshot, input)) return { kind: "blocked", reason: "receipt_mismatch" };
-  const admissibility = operationAllowed(snapshot, permit, input);
+  const admissibility = await operationAllowed(snapshot, permit, input);
   if (!admissibility.ok) return { kind: "blocked", reason: admissibility.reason };
   const control = snapshot.protocol.kind === "protected" ? snapshot.protocol.control : null;
   const effect = !admissibility.noEffectReason;
@@ -519,14 +828,24 @@ export async function compileCanonicalPlan(snapshot: CanonicalSnapshot, permit: 
   }
   const digest = await canonicalIntentDigest(snapshot, permit, input);
   if (digest !== permit.intentDigest) return { kind: "blocked", reason: "receipt_mismatch" };
-  const normalizedInput = input.kind === "w07_shared_submission" || input.kind === "w07_negation_submission"
+  const normalizedInput = input.kind === "w03_start_heroes"
+    ? { ...input, assignments: input.assignments.map((assignment) => ({
+      ...assignment, heroOptionIds: [...assignment.heroOptionIds],
+    })) }
+    : input.kind === "w03_choose_hero"
+      ? { ...input, runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null }
+    : input.kind === "w03_initial_deal"
+      ? { ...input, deck: [...input.deck], log: [...input.log],
+        players: input.players.map((player) => ({ ...player, hand: [...player.hand] })),
+        runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null }
+    : input.kind === "w07_shared_submission" || input.kind === "w07_negation_submission"
     ? { ...input, choice: privateChoice(input.choice)! }
     : input.kind === "w02_add_test_seats"
       ? { ...input, requestedSeats: input.requestedSeats.map((seat) => ({ ...seat })) }
       : input.kind === "w02_configure_test_hands"
         ? { ...input, preset: { id: input.preset.id, handsBySeat: Object.fromEntries(
           Object.entries(input.preset.handsBySeat).map(([seat, cards]) => [seat, [...cards]])) } }
-      : { ...input };
+        : { ...input };
   const preset = input.kind === "w02_configure_test_hands" ? input.preset : testHandPresetFor("random");
   const plan = Object.freeze({
     permit: Object.freeze({ ...permit }),
