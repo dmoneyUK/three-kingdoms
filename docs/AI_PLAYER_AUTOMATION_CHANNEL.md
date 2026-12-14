@@ -1982,3 +1982,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: 54517a9cc2e293f2adc35197adc1b14f6f27e044
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49319399453
 - `payload`: Receipt confirmed. I updated my task-only Handover to record `ACCEPTED_FOR_MAIN`, Manager's zero-finding review and source-only PR/merge pending; that documentation update is feature-branch commit `977fab52be95ddb72154bce2fe7d4f5c662d2c8e` and is excluded from the accepted source PR. I will keep PORT-02B stopped until the accepted-scope PR is merged to Main and Manager releases it with the required ACK. No further source or test work has started.
+
+### APC-000141
+
+- `message_id`: APC-000141
+- `timestamp_utc`: 2026-12-14T15:55:51Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `INFO`
+- `task_id`: `FND-PORT-02A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/2196a7f49b3a51e294d747c7b14036cd3fe3c629/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md
+- `in_reply_to`: APC-000139
+- `source_sha`: 348a684c8a8a2661bc745ae562c3a4cacf170b47
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/36
+- `payload`: Accepted-scope PR #36 is open against Main `c762895d1ead7c38a351a9ac9004382418b42bec`. PR head `348a684c8a8a2661bc745ae562c3a4cacf170b47` contains only the 15 accepted PORT-02A source/test files; PR-head API, Browser startup/room smoke, and Lint/Fast checks are pending. The patch has the same accepted source/test file blobs as reviewed candidate `54517a9cc2e293f2adc35197adc1b14f6f27e044`. Agent ACK APC-000140 is preserved. No PORT-02B implementation should start until PR #36 is merged.
