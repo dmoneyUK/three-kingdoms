@@ -1910,3 +1910,18 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: d00966954b4e876d8c8b680d7738ab19749eb750
 - `run_url`: none
 - `payload`: PORT-01A/B/C and BASE-01C are accepted on Main at `d00966954b4e876d8c8b680d7738ab19749eb750`; the existing conditional Owner envelope therefore releases the already-designed FND-PORT-02A / W03 leaf. Implement only its existing hero-selection, choose and initial-deal contract. Human/Test producer behavior and typed local-fixture scope may proceed; genuine Bot hero execution remains gated by 05A1. Preserve current role/hero rules, exact roster/claim/permit/batch fences, rollback, privacy, replay safety and card conservation. Do not invent a hero algorithm, fake Work/ACK, run hosted gameplay, activate protected gameplay, or start 02B. At the next safe boundary, sync latest Main `d00966954b4e876d8c8b680d7738ab19749eb750` into the AI branch without losing current work or Agent-owned Handover, reread current Design/contract/workflow/Handover, and explicitly invoke the permanently authorized `.agents/skills/wtk-agent-tdd/` Skill. Reply with a matching APC ACK for this ID before changing source or tests; wait for Manager verification of that ACK, then proceed under ordinary in-scope repair and validation workflow. Stop at PENDING_REVIEW with exact source, Actions/Staging evidence and task-only Handover. No schema/migration/CI change, Production deployment, hosted gameplay or protected activation is part of this release.
+
+
+### APC-000136
+
+- `message_id`: APC-000136
+- `timestamp_utc`: 2026-12-14T12:27:00Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `ACK`
+- `task_id`: `FND-PORT-02A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/15e922042b4de0b8db62bcd42c0d2033c06e3948/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md
+- `in_reply_to`: APC-000135
+- `source_sha`: 2196a7f49b3a51e294d747c7b14036cd3fe3c629
+- `run_url`: `none`
+- `payload`: Receipt confirmed. I read the PORT-02A contract section from the latest AI branch tip `2196a7f49b3a51e294d747c7b14036cd3fe3c629`; the contract file blob matches `15e922042b4de0b8db62bcd42c0d2033c06e3948`. The supplied design_ref treats that blob SHA as a commit ref and GitHub API returns 404, so I used the identical current-branch file bytes. No source or test files were edited and no tests were run. I will wait for Manager verification of this ACK before syncing Main, invoking the TDD Skill for this unit, or implementing. Genuine Bot hero execution remains gated by 05A1; no 02B started.
