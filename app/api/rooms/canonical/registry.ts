@@ -5,7 +5,7 @@ import type { NegationContinuation, Pending, ResponsePending, SharedResponseWind
 import { playersInTurnOrder } from "../../../../game/rules";
 import type { ResponseContext } from "../../../../game/responses";
 import { sharedResponseForPlayer } from "../../../../game/shared-response-strategies";
-import { MAX_AVAILABLE_CLASSIC_PLAYERS } from "../../../../game/room-availability";
+import { MAX_AVAILABLE_CLASSIC_PLAYERS, MAX_BOT_SEATS_PER_ROOM, MAX_TEST_BOT_SEATS_PER_ROOM } from "../../../../game/room-availability";
 import { testHandPresetFor, validateTestHandPreset } from "../../../../game/test-hand-presets";
 import {
   CANONICAL_MAX_COUNTER,
@@ -23,6 +23,8 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w19_ready: "f1.test.w19.ready",
   w02_enable_all_bot: "f1.test.w02.enable_all_bot",
   w02_add_test_seats: "f1.test.w02.add_test_seats",
+  w02_add_bot: "f1.w02.add_bot",
+  w02_remove_bot: "f1.w02.remove_bot",
   w02_enable_test_room: "f1.test.w02.enable_test_room",
   w02_configure_test_hands: "f1.test.w02.configure_test_hands",
   w07_shared_submission: "f1.test.w07.shared_submission",
@@ -140,6 +142,21 @@ function responseForCanonicalSubmission(pending: Record<string, unknown>, actor:
     continuation,
   };
   return response;
+}
+
+function genuineBotLobbyMode(snapshot: CanonicalSnapshot, actorId: string, tokenHash: string): "normal" | "all_bot" | null {
+  const { room, players } = snapshot;
+  const host = players.find((player) => player.id === room.host_player_id);
+  if (!host || host.id !== actorId || host.token_hash !== tokenHash) return null;
+  if (room.test_room === 0 && host.seat >= 0 && host.controller_type === "human" && host.is_test_player === 0) {
+    return "normal";
+  }
+  const seated = players.filter((player) => player.seat >= 0);
+  if (room.test_room === 1 && host.seat < 0 && host.controller_type === "test" && host.is_test_player === 1
+    && seated.length <= 4 && seated.every((player) => player.controller_type === "bot" && player.is_test_player === 0)) {
+    return "all_bot";
+  }
+  return null;
 }
 
 function submissionAllowed(snapshot: CanonicalSnapshot, input: Extract<CanonicalOperationInput,
@@ -292,6 +309,39 @@ function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPermit, 
       || !/^[0-9a-f]{64}$/.test(input.tokenHash)) return { ok: false, reason: "stale_snapshot" };
     return input.requestedSeats.length === 0 ? { ok: true, noEffectReason: "identical" } : { ok: true };
   }
+  if (input.kind === "w02_add_bot") {
+    const mode = genuineBotLobbyMode(snapshot, input.actorId, input.hostTokenHash);
+    const seated = players.filter((player) => player.seat >= 0);
+    const occupied = new Set(seated.map((player) => player.seat));
+    const botCount = seated.filter((player) => player.controller_type === "bot" && player.is_test_player === 0).length;
+    const seatLimit = mode === "all_bot" ? MAX_TEST_BOT_SEATS_PER_ROOM : Math.min(room.max_players, MAX_AVAILABLE_CLASSIC_PLAYERS);
+    const botLimit = mode === "all_bot" ? MAX_TEST_BOT_SEATS_PER_ROOM : MAX_BOT_SEATS_PER_ROOM;
+    let firstAvailable = 0;
+    while (firstAvailable < seatLimit && occupied.has(firstAvailable)) firstAvailable += 1;
+    if (room.status !== "lobby" || room.pending_json !== null || room.turn_seat !== null || !mode
+      || room.write_protocol !== 1 || players.length >= room.max_players
+      || seated.some((player) => player.is_test_player === 1)
+      || work.length !== 0 || scheduler !== null || snapshot.submissions.length !== 0
+      || botCount >= botLimit || input.seat !== firstAvailable || input.seat < 0 || input.seat >= seatLimit
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(input.requestId)
+      || !/^[0-9a-f-]{36}$/i.test(input.botId) || players.some((player) => player.id === input.botId)
+      || !input.hostTokenHash || !/^[0-9a-f]{64}$/.test(input.hostTokenHash)
+      || input.botName !== `BOT ${input.seat + 1}` || input.botTokenHash !== `bot:no-login:${input.botId}`
+      || players.some((player) => player.controller_request_id === input.requestId)
+      || !Number.isSafeInteger(input.connectedAt) || input.connectedAt < 0) return { ok: false, reason: "stale_snapshot" };
+    return { ok: true };
+  }
+  if (input.kind === "w02_remove_bot") {
+    const mode = genuineBotLobbyMode(snapshot, input.actorId, input.tokenHash);
+    const target = players.find((player) => player.id === input.botId);
+    if (room.status !== "lobby" || room.pending_json !== null || room.turn_seat !== null || !mode
+      || room.write_protocol !== 1 || !target || target.room_id !== room.id || target.seat < 0
+      || target.controller_type !== "bot" || target.is_test_player !== 0
+      || target.token_hash !== `bot:no-login:${target.id}` || target.id === input.actorId
+      || work.length !== 0 || scheduler !== null || snapshot.submissions.length !== 0
+      || typeof input.botId !== "string" || input.botId.length > 80) return { ok: false, reason: "stale_snapshot" };
+    return { ok: true };
+  }
   if (input.kind === "w02_enable_test_room") {
     if (room.status !== "lobby" || room.test_room !== 0 || room.pending_json !== null || room.turn_seat !== null
       || !hostControlledTestRoster(snapshot, input.actorId, input.tokenHash)
@@ -389,6 +439,12 @@ function normalizedInput(input: CanonicalOperationInput): unknown {
   if (input.kind === "w01_join") return {
     playerId: input.playerId, playerName: input.playerName, tokenHash: input.tokenHash, seat: input.seat, connectedAt: input.connectedAt,
   };
+  if (input.kind === "w02_add_bot") return {
+    actorId: input.actorId, hostTokenHash: input.hostTokenHash, requestId: input.requestId,
+    botId: input.botId, botName: input.botName, botTokenHash: input.botTokenHash,
+    seat: input.seat, connectedAt: input.connectedAt,
+  };
+  if (input.kind === "w02_remove_bot") return { actorId: input.actorId, tokenHash: input.tokenHash, botId: input.botId };
   if (input.kind === "w19_ready") return { ready: input.ready };
   if (input.kind === "w02_enable_all_bot") return { testHandPreset: "random" };
   if (input.kind === "w02_add_test_seats") return {
