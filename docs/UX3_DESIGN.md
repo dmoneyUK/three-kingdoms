@@ -550,6 +550,8 @@ Existing phase grant unchanged; named early D/C scope (WP2-A, fixed local fixtur
 
 **Manager validation correction 2 (2026-12-14):** permit one additional test-only edit to the existing `FE-18A GameRoom imports the extracted contracts and event helpers` assertion in `tests/ux3-room-contracts.test.mjs`: assert that `public-game-history.ts` imports/uses `describeEvent`, and remove only the obsolete requirement that `game-room.tsx` import it. LOG-01 intentionally moved message formatting into the public-history reducer; GameRoom no longer calls the formatter. Preserve the rest of the test and the separately authorized single test import. This Fast-suite assertion update adds no production path, behavior, task ID, architecture or deployment scope.
 
+**Manager validation correction 3 (2026-12-14):** permit one additional test-only edit to `tests/ux3-home-session-assembly.test.mjs`: change the existing count assertion to require exactly one `new RoomSessionStore<Room>(reducePublicGameHistory)` in `use-room-entry-session.ts`. This Fast test currently requires the superseded no-argument constructor despite D22.87 requiring the public-history reducer to be wired into the session owner. Preserve the test's remaining route, ownership, dependency and cadence assertions. No production scope, behavior, task ID, architecture or deployment scope is added.
+
 **STOP / rollback:** follow D22.87 exactly: stop only affected history classes on unsafe or unprovable producer data, identity/order/overlap, scope or source changes; report exact evidence. No D22.88 LOG-02 interface, durable archive, or broad classification work. Roll back only the exact bounded derived-UI/Store scope; never restore unsafe private-message formatting.
 
 
