@@ -16,6 +16,41 @@ function protectedCanonicalDiagnostic(roomId) {
   return `canonical=${control}; permits=${permits}; playerRows=${seats}`;
 }
 
+const activeFlagsVariant = process.env.GAME_TEST_BOT_FLAGS_VARIANT;
+const registerFlagsRuntimeTest = (variant, name, callback) => {
+  if (process.env.GAME_TEST_PROFILE === "bot-runtime" && activeFlagsVariant === variant) test(name, callback);
+};
+
+function tableRowsJson(table, where) {
+  const columns = query(`SELECT name FROM pragma_table_info(${quote(table)})`).split("\n").filter(Boolean);
+  assert.ok(columns.length > 0, "the local test database exposes the expected table");
+  const pairs = columns.flatMap((column) => [
+    `'${column.replaceAll("'", "''")}'`,
+    `"${column.replaceAll('"', '""')}"`,
+  ]);
+  const identifier = `"${table.replaceAll('"', '""')}"`;
+  return query(`SELECT COALESCE(json_group_array(json_object(${pairs.join(",")})), '[]') FROM ${identifier} WHERE ${where}`);
+}
+
+async function createFlagsDisabledLobby(name) {
+  const created = await request("create", { name });
+  assert.equal(created.status, 201, protectedApiDiagnostic("flags-disabled lobby fixture", created));
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(created.data.room.code)}`);
+  assert.ok(roomId, "the public Worker create response corresponds to a persisted room");
+  return { code: created.data.room.code, token: created.data.token, roomId };
+}
+
+function flagsDisabledState(roomId) {
+  return {
+    rooms: tableRowsJson("rooms", `id=${quote(roomId)}`),
+    players: tableRowsJson("players", `room_id=${quote(roomId)}`),
+    controls: tableRowsJson("canonical_room_control", `room_uuid=${quote(roomId)}`),
+    permits: tableRowsJson("canonical_write_permit", `room_uuid=${quote(roomId)}`),
+    botWork: query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(roomId)}`),
+    scheduler: query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(roomId)}`),
+  };
+}
+
 async function createProtectedLobby(name) {
   const response = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
@@ -27,6 +62,36 @@ async function createProtectedLobby(name) {
   return { code: data.room.code, roomId, hostId: data.room.meId, token: data.token,
     maxPlayers: Number(query(`SELECT max_players FROM rooms WHERE id=${quote(roomId)}`)) };
 }
+
+registerFlagsRuntimeTest("bot-demo-disabled",
+  "FND-PORT-01B FLAGS DISABLED: BOT_DEMO_ENABLED=false while BOT_TEST_MODE_ENABLED=true",
+  async () => {
+    const lobby = await createFlagsDisabledLobby("Bot Demo Flag Guard Host");
+    const before = flagsDisabledState(lobby.roomId);
+    assert.equal(before.botWork, "0", "the untouched lobby has no Bot Work before the denied request");
+
+    const denied = await request("enable_all_bot_test_mode", { code: lobby.code, token: lobby.token });
+    assert.equal(denied.status, 404, protectedApiDiagnostic("All-Bot conversion with BOT_DEMO_ENABLED=false", denied));
+    const after = flagsDisabledState(lobby.roomId);
+    assert.ok(JSON.stringify(after) === JSON.stringify(before),
+      "the disabled demo flag leaves room, player, canonical-control, permit, Work and scheduler state unchanged; values omitted");
+    assert.equal(after.botWork, "0", "a flags-disabled request cannot schedule Bot Work");
+  });
+
+registerFlagsRuntimeTest("bot-test-mode-disabled",
+  "FND-PORT-01B FLAGS DISABLED: BOT_TEST_MODE_ENABLED=false while BOT_DEMO_ENABLED=true",
+  async () => {
+    const lobby = await createFlagsDisabledLobby("Bot Test Mode Flag Guard Host");
+    const before = flagsDisabledState(lobby.roomId);
+    assert.equal(before.botWork, "0", "the untouched lobby has no Bot Work before the denied request");
+
+    const denied = await request("enable_all_bot_test_mode", { code: lobby.code, token: lobby.token });
+    assert.equal(denied.status, 404, protectedApiDiagnostic("All-Bot conversion with BOT_TEST_MODE_ENABLED=false", denied));
+    const after = flagsDisabledState(lobby.roomId);
+    assert.ok(JSON.stringify(after) === JSON.stringify(before),
+      "the disabled Test Mode flag leaves room, player, canonical-control, permit, Work and scheduler state unchanged; values omitted");
+    assert.equal(after.botWork, "0", "a flags-disabled request cannot schedule Bot Work");
+  });
 
 registerProtectedRuntimeTest("FND-PORT-01B PROTECTED: converts only the authenticated sole host into a non-seated All-Bot controller", async () => {
   const lobby = await createProtectedLobby("Protected All-Bot Host");
