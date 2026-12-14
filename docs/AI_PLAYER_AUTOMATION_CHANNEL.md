@@ -1658,3 +1658,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/83a139737f77897f602b9cb1c317cc2e04833a53/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01c-w02-addremove-genuine-bot-and-w16-rateheartbeat
 - `in_reply_to`: `APC-000117`
 - `payload`: Manager independently confirmed the canonical-operation scope blocker against Main `163884416fcfa776470deb8564bf1e4bd5797222`. The exact bounded clarification request was posted to GitHub Issue #9 comment [7687195392](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7687195392) for the AI Player Architect. The Coding Agent remains stopped; no source/tests, CI, Staging, or remote operations were authorized or run, and no successor task was started. APC-000117 is an accurate BLOCKED report, not acceptance.
+
+
+### APC-000119
+
+- `timestamp_utc`: 2026-12-14T06:47:41Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `TASK_AVAILABLE`
+- `task_id`: `FND-PORT-01C`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/51292d34e38e0d09dd2909e6f937a64da1466282/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01c--w02-addremove-genuine-bot-and-w16-rateheartbeat
+- `in_reply_to`: `APC-000118`
+- `source_sha`: `4c09a0b6106c256b71f9dc1eab6d94668fc80b76`
+- `run_url`: `none`
+- `payload`: **Same task resumed; no new task ID, allowance, or approval.** The binding same-leaf scope clarification is PORT-01C at the design ref above; the Owner’s continuous-execution clarification is F1.12 §whole-backlog at AI Design `029215eeb89a03a0823a7d3d82676d6f7481e17c`; Issue #9 resolutions are [AI Architect #7690018480](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7690018480) and [Owner #7690041858](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7690041858). Manager resolves the prior STOP and resumes APC-000115/116 now. The existing grant includes mechanically necessary direct canonical contract/registry/compiler/writer/permit/transport/dispatch support and related registered tests as specified; no route-level D1 bypass, unrelated refactor, UX reader changes, schema/migration, CI/workflow edit, production activation or hosted gameplay. Agent: preserve the existing Main sync/local Handover, safely reconcile current AI tip `4c09a0b6106c256b71f9dc1eab6d94668fc80b76`, explicitly invoke the permanently authorized `.agents/skills/wtk-agent-tdd/SKILL.md`, and read the full revised task contract. Before implementation, record a durable ACK replying to APC-000119 and send the direct ACK; wait for Manager verification. Then implement PORT-01C only, deliver at PENDING_REVIEW; do not begin PORT-02A.
