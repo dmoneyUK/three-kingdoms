@@ -624,6 +624,12 @@ No findings. The Browser regression uses a defeated Bot with a visible waiting c
 
 Finding count: Standards **0**; Spec **0**. Initial P2 Spec finding on `15e6c3d` is closed by `5fe1476`.
 
+### Exact-SHA CI and Staging follow-up (2026-12-14)
+
+The subsequent integrated UX3 candidate `39c013124ce746810a1a35c1a708cd5bcb064ee9` passed exact-SHA Staging run [49269940664](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49269940664); all five jobs succeeded, including lint/build/Fast, API/Bot Runtime, Browser Smoke, and Shared Staging publish/verify. Artifact `shared-staging-release-49269940664-1` binds the release to source `39c013124ce746810a1a35c1a708cd5bcb064ee9` and resolved Main template `9034752c3d0127bec969ecfa1c84ce1a1483590c`. Canonical D1 is 17/17; migration was `NOOP`. Worker `bd0492d8-fb8d-4d74-a245-da5ebd0ab916` is at 100% traffic, final readback is true, and health is PASS. Hosted gameplay was `NOT_RUN_BY_POLICY`.
+
+This closes the exact-SHA CI and automated Staging gates for the candidate. It does not establish Owner device acceptance: portrait-iPhone acceptance remains pending. PR #32 remains Open/Draft against Main; no Main promotion or merge was performed.
+
 
 ## Preserved Manager records and Owner device acceptance
 
