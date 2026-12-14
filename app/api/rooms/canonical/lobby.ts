@@ -40,10 +40,11 @@ export type CanonicalLobbyOperationResult =
   | { kind: "committed" | "no_effect"; snapshot: CanonicalSnapshot }
   | { kind: "blocked"; status: 409 | 503 };
 
-/** Runs one fixed W01/W19 lobby operation through the existing durable permit owner and D1 writer. */
+/** Runs a fixed protected lobby operation through the existing durable permit owner and D1 writer. */
 export async function executeCanonicalLobbyOperation(database: D1Database,
   namespace: BotProgressNamespace | undefined, roomUuid: string, roomCode: string,
-  input: Extract<CanonicalOperationInput, { kind: "w01_join" | "w19_ready" }>): Promise<CanonicalLobbyOperationResult> {
+  input: Extract<CanonicalOperationInput, { kind: "w01_join" | "w19_ready" | "w02_enable_all_bot" | "w02_add_test_seats"
+    | "w02_enable_test_room" | "w02_configure_test_hands" }>): Promise<CanonicalLobbyOperationResult> {
   if (!namespace) return { kind: "blocked", status: 503 };
   const identity = { roomId: roomUuid, roomCode };
   const store = new CanonicalPermitStore(database);

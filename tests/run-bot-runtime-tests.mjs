@@ -27,11 +27,17 @@ const requestedNamePattern = process.env.GAME_TEST_NAME_PATTERN;
 const protectedPortNamePattern = requestedNamePattern
   ? `^(?=[\\s\\S]*(?:${requestedNamePattern}))FND-PORT-01A PROTECTED:`
   : "^FND-PORT-01A PROTECTED:";
+const protectedPort01bNamePattern = requestedNamePattern
+  ? `^(?=[\\s\\S]*(?:${requestedNamePattern}))FND-PORT-01B PROTECTED:`
+  : "^FND-PORT-01B PROTECTED:";
 const runGroups = mode === "all"
   ? [
     { label: "runtime-and-cards", files, namePattern: requestedNamePattern },
     { label: "port-01a-protected", files: ["tests/api/lobby-heroes-wei.test.mjs", "tests/api/concurrency.test.mjs"],
       namePattern: protectedPortNamePattern },
+    { label: "port-01b-protected", files: ["tests/api/four-bot-test-mode.test.mjs", "tests/api/lobby-heroes-wei.test.mjs",
+      "tests/api/lightning-overindulgence-preset.test.mjs", "tests/api/concurrency.test.mjs"],
+      namePattern: protectedPort01bNamePattern },
   ]
   : [{ label: mode, files, namePattern: requestedNamePattern }];
 

@@ -1,6 +1,234 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { query, quote, request, state } from "./harness.mjs";
+import { baseUrl, query, quote, request, sql, state } from "./harness.mjs";
+
+// Protected lobby cases need the real local D1, Durable Object, and Queue profile.
+const registerProtectedRuntimeTest = process.env.GAME_TEST_PROFILE === "bot-runtime" ? test : () => {};
+
+function protectedApiDiagnostic(label, response) {
+  return `${label}: HTTP ${Number.isInteger(response?.status) ? response.status : "unavailable"}`;
+}
+
+function protectedCanonicalDiagnostic(roomId) {
+  const control = query(`SELECT scheduler_initialized || ':' || scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(roomId)}`);
+  const permits = query(`SELECT group_concat(sequence || ':' || operation_kind || ':' || state || ':' || coalesce(reason, '-'), ',') FROM canonical_write_permit WHERE room_uuid=${quote(roomId)}`);
+  const seats = query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)}`);
+  return `canonical=${control}; permits=${permits}; playerRows=${seats}`;
+}
+
+async function createProtectedLobby(name) {
+  const response = await fetch(`${baseUrl}/__test/canonical`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "create-protected-lobby", hostName: name }),
+  });
+  const data = await response.json();
+  assert.equal(response.status, 201, protectedApiDiagnostic("protected Test Mode fixture", response));
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(data.room.code)}`);
+  return { code: data.room.code, roomId, hostId: data.room.meId, token: data.token,
+    maxPlayers: Number(query(`SELECT max_players FROM rooms WHERE id=${quote(roomId)}`)) };
+}
+
+registerProtectedRuntimeTest("FND-PORT-01B PROTECTED: converts only the authenticated sole host into a non-seated All-Bot controller", async () => {
+  const lobby = await createProtectedLobby("Protected All-Bot Host");
+  const denied = await request("enable_all_bot_test_mode", { code: lobby.code, token: "invalid-host-token" });
+  assert.equal(denied.status, 403, "a non-host cannot convert a protected lobby");
+  assert.equal(query(`SELECT test_room FROM rooms WHERE id=${quote(lobby.roomId)}`), "0");
+  assert.equal(query(`SELECT seat || ':' || ready || ':' || alive || ':' || is_test_player || ':' || controller_type FROM players WHERE room_id=${quote(lobby.roomId)} AND id=${quote(lobby.hostId)}`), "0:0:1:0:human");
+
+  const enabled = await request("enable_all_bot_test_mode", { code: lobby.code, token: lobby.token });
+  assert.equal(enabled.status, 200, protectedApiDiagnostic("authenticated All-Bot conversion", enabled));
+  const host = query(`SELECT seat || ':' || ready || ':' || alive || ':' || is_test_player || ':' || controller_type FROM players WHERE room_id=${quote(lobby.roomId)} AND id=${quote(lobby.hostId)}`);
+  assert.equal(host, "-1:1:0:1:test", "the host remains a controller but leaves the seated roster");
+  assert.equal(query(`SELECT test_room || ':' || json_extract(test_hand_preset_json, '$.id') || ':' || test_hand_config_revision FROM rooms WHERE id=${quote(lobby.roomId)}`), "1:random:0");
+  assert.equal(query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`), "2:2:1:1:1");
+  assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(lobby.roomId)}`), "0");
+  assert.equal(enabled.data.room.isTestController, true);
+  assert.equal(enabled.data.room.players.length, 0, "the negative host seat is not projected as a participant");
+  assert.equal(enabled.data.room.meId, lobby.hostId);
+});
+
+registerProtectedRuntimeTest("FND-PORT-01B PROTECTED: rolls back the entire All-Bot conversion when its P0 player write fails", async () => {
+  const lobby = await createProtectedLobby("Protected All-Bot Rollback Host");
+  const originalRoom = query(`SELECT test_room || ':' || COALESCE(test_hand_preset_json, 'null') || ':' || test_hand_config_revision FROM rooms WHERE id=${quote(lobby.roomId)}`);
+  const originalHost = query(`SELECT seat || ':' || ready || ':' || alive || ':' || is_test_player || ':' || controller_type FROM players WHERE id=${quote(lobby.hostId)}`);
+  const originalControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+  const trigger = `fnd_port_01b_fail_controller_${lobby.hostId.replaceAll("-", "")}`;
+  sql(`CREATE TRIGGER ${trigger} BEFORE UPDATE OF seat ON players WHEN OLD.id=${quote(lobby.hostId)}
+    BEGIN SELECT RAISE(ABORT, 'fnd_port_01b_forced_p0_failure'); END`);
+  try {
+    const failed = await request("enable_all_bot_test_mode", { code: lobby.code, token: lobby.token });
+    assert.equal(failed.status, 503, protectedApiDiagnostic("forced All-Bot P0 failure", failed));
+    assert.equal(query(`SELECT test_room || ':' || COALESCE(test_hand_preset_json, 'null') || ':' || test_hand_config_revision FROM rooms WHERE id=${quote(lobby.roomId)}`), originalRoom,
+      "the R1 room update rolls back with the forced P0 controller write failure");
+    assert.equal(query(`SELECT seat || ':' || ready || ':' || alive || ':' || is_test_player || ':' || controller_type FROM players WHERE id=${quote(lobby.hostId)}`), originalHost,
+      "the failed P0 step leaves the host's player identity unchanged");
+    assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)}`), "1");
+    const failedControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+    const [beforeS, beforeP, beforeReserved, beforeSealed, beforeAcked] = originalControl.split(":");
+    const [afterS, afterP, afterReserved, afterSealed, afterAcked] = failedControl.split(":");
+    assert.equal(afterS, beforeS, "failed conversion does not advance the scheduling revision");
+    assert.equal(afterP, beforeP, "failed conversion does not advance the projection revision");
+    assert.equal(afterReserved, String(Number(beforeReserved) + 1), "the durable DO permit reservation remains accounted for");
+    assert.equal(afterSealed, beforeSealed, "the aborted D1 transaction is not sealed as committed");
+    assert.equal(afterAcked, beforeAcked, "the failed permit is not acknowledged");
+    assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(lobby.roomId)} AND state IN ('committed','no_effect')`), "0");
+    assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(lobby.roomId)}`), "0");
+    assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(lobby.roomId)}`), "0");
+  } finally {
+    sql(`DROP TRIGGER IF EXISTS ${trigger}`);
+  }
+});
+
+registerProtectedRuntimeTest("FND-PORT-01B PROTECTED: adds the requested Test seats atomically to the authenticated host lobby", async () => {
+  const lobby = await createProtectedLobby("Protected Test Host");
+  const added = await request("add_test_players", { code: lobby.code, token: lobby.token });
+  assert.equal(added.status, 200, `${protectedApiDiagnostic("protected Test seat insertion", added)}; ${protectedCanonicalDiagnostic(lobby.roomId)}`);
+  assert.equal(query(`SELECT group_concat(name || ':' || seat, ',') FROM (SELECT name, seat FROM players WHERE room_id=${quote(lobby.roomId)} ORDER BY seat)`),
+    "Protected Test Host:0,Test Player 2:1,Test Player 3:2,Test Player 4:3");
+  assert.equal(query(`SELECT COUNT(*) FROM players p JOIN rooms r ON r.id=p.room_id WHERE p.room_id=${quote(lobby.roomId)}
+    AND p.is_test_player=1 AND p.controller_type='test' AND p.ready=1 AND p.token_hash=(SELECT token_hash FROM players WHERE id=r.host_player_id)`), "3");
+  assert.equal(query(`SELECT test_room FROM rooms WHERE id=${quote(lobby.roomId)}`), "0", "adding Test seats does not enable Test Mode");
+  assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(lobby.roomId)}`), "0");
+  assert.equal(query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`), "2:2:1:1:1");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(lobby.roomId)}`), "0",
+    "the exact committed Test-seat write is acknowledged and leaves no pending permit");
+});
+
+registerProtectedRuntimeTest("FND-PORT-01B PROTECTED: treats N=0 as a guarded no-effect and enforces the actual six-seat capacity", async () => {
+  const lobby = await createProtectedLobby("Protected Capacity Host");
+  assert.equal(lobby.maxPlayers, 6);
+  const originalRows = query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)}`);
+  const originalControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+
+  const denied = await request("add_test_players", { code: lobby.code, token: "invalid-host-token", count: 1 });
+  assert.equal(denied.status, 403, "a non-host cannot reserve Test seats");
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)}`), originalRows);
+
+  const none = await request("add_test_players", { code: lobby.code, token: lobby.token, count: 0 });
+  assert.equal(none.status, 200, protectedApiDiagnostic("zero-seat protected no-effect", none));
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)}`), originalRows,
+    "N=0 does not create a dummy player row");
+  const afterNoEffect = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+  const [beforeS, beforeP] = originalControl.split(":");
+  const [afterS, afterP, afterReserved, afterSealed, afterAcked] = afterNoEffect.split(":");
+  assert.equal(afterS, beforeS, "a no-effect Test-seat request does not advance game scheduling revision");
+  assert.equal(afterP, beforeP, "a no-effect Test-seat request does not advance game projection revision");
+  assert.equal(afterReserved, afterSealed);
+  assert.equal(afterSealed, afterAcked, "the no-effect permit is covered and acknowledged");
+
+  const beforeOverCapacity = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+  const tooMany = await request("add_test_players", { code: lobby.code, token: lobby.token, count: 6 });
+  assert.equal(tooMany.status, 409, "six requested Test seats exceed the five remaining seats in this six-seat lobby");
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)}`), originalRows);
+  assert.equal(query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`), beforeOverCapacity,
+    "a request rejected by actual room capacity has no canonical write effect");
+  const malformedCount = await request("add_test_players", { code: lobby.code, token: lobby.token, count: 7 });
+  assert.equal(malformedCount.status, 400, "the fixed operation accepts a requested count only in the 0–6 range");
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)}`), originalRows);
+  assert.equal(query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`), beforeOverCapacity);
+
+  const five = await request("add_test_players", { code: lobby.code, token: lobby.token, count: 5 });
+  assert.equal(five.status, 200, `${protectedApiDiagnostic("five available protected Test seats", five)}; ${protectedCanonicalDiagnostic(lobby.roomId)}`);
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)} AND seat >= 0`), "6");
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)} AND is_test_player=1 AND controller_type='test' AND token_hash=(SELECT token_hash FROM players WHERE id=${quote(lobby.hostId)})`), "5");
+
+  const fullControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+  const oneMore = await request("add_test_players", { code: lobby.code, token: lobby.token, count: 1 });
+  assert.equal(oneMore.status, 409, "an additional Test seat cannot exceed the actual room capacity");
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)}`), "6");
+  assert.equal(query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`), fullControl);
+  assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(lobby.roomId)}`), "0");
+  assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(lobby.roomId)}`), "0");
+});
+
+registerProtectedRuntimeTest("FND-PORT-01B PROTECTED: serializes concurrent Test-seat reservations without duplicate or over-capacity seats", async () => {
+  const lobby = await createProtectedLobby("Protected Concurrent Host");
+  const requests = await Promise.all([
+    request("add_test_players", { code: lobby.code, token: lobby.token, count: 5 }),
+    request("add_test_players", { code: lobby.code, token: lobby.token, count: 4 }),
+  ]);
+  assert.deepEqual(requests.map(({ status }) => status).sort(), [200, 409],
+    "only one reservation based on the original one-host snapshot can commit");
+  const seated = query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)} AND seat >= 0`);
+  assert.equal(seated, requests[0].status === 200 ? "6" : "5");
+  assert.equal(query(`SELECT COUNT(*) FROM (SELECT seat FROM players WHERE room_id=${quote(lobby.roomId)} AND seat >= 0 GROUP BY seat HAVING COUNT(*) > 1)`), "0");
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)} AND is_test_player=1 AND controller_type='test'`), requests[0].status === 200 ? "5" : "4");
+  assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(lobby.roomId)}`), "0");
+  assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(lobby.roomId)}`), "0");
+});
+
+registerProtectedRuntimeTest("FND-PORT-01B PROTECTED: enables Test Mode only for the authenticated host and exact host-controlled roster", async () => {
+  const lobby = await createProtectedLobby("Protected Test Mode Host");
+  const added = await request("add_test_players", { code: lobby.code, token: lobby.token, count: 5 });
+  assert.equal(added.status, 200, protectedApiDiagnostic("protected Test seat setup", added));
+
+  const denied = await request("enable_test_room", { code: lobby.code, token: "not-the-host-token" });
+  assert.equal(denied.status, 403, "a non-host cannot enable protected Test Mode");
+  assert.equal(query(`SELECT test_room FROM rooms WHERE id=${quote(lobby.roomId)}`), "0");
+
+  const enabled = await request("enable_test_room", { code: lobby.code, token: lobby.token });
+  assert.equal(enabled.status, 200, `${protectedApiDiagnostic("authenticated protected Test Mode enable", enabled)}; ${protectedCanonicalDiagnostic(lobby.roomId)}`);
+  assert.equal(query(`SELECT test_room || ':' || json_extract(test_hand_preset_json, '$.id') || ':' || test_hand_config_revision FROM rooms WHERE id=${quote(lobby.roomId)}`), "1:random:0");
+  assert.equal(query(`SELECT seat || ':' || ready || ':' || alive || ':' || is_test_player || ':' || controller_type FROM players WHERE room_id=${quote(lobby.roomId)} AND id=${quote(lobby.hostId)}`), "0:0:1:0:human");
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)} AND seat >= 0 AND is_test_player=1 AND controller_type='test' AND token_hash=(SELECT token_hash FROM players WHERE id=${quote(lobby.hostId)})`), "5");
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)} AND seat >= 0`), String(lobby.maxPlayers));
+  assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(lobby.roomId)}`), "0");
+  assert.equal(query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`), "3:3:2:2:2");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(lobby.roomId)}`), "0");
+});
+
+registerProtectedRuntimeTest("FND-PORT-01B PROTECTED: configures host-controlled Test hands with revision CAS, including same-preset saves", async () => {
+  const lobby = await createProtectedLobby("Protected Preset Host");
+  const added = await request("add_test_players", { code: lobby.code, token: lobby.token, count: 3 });
+  assert.equal(added.status, 200, protectedApiDiagnostic("protected preset seat setup", added));
+  const enabled = await request("enable_test_room", { code: lobby.code, token: lobby.token });
+  assert.equal(enabled.status, 200, protectedApiDiagnostic("protected preset Test Mode setup", enabled));
+
+  const first = await request("configure_test_hands", {
+    code: lobby.code, token: lobby.token, presetId: "duel_chain", expectedRevision: 0,
+  });
+  assert.equal(first.status, 200, `${protectedApiDiagnostic("first protected preset save", first)}; ${protectedCanonicalDiagnostic(lobby.roomId)}`);
+  const firstPreset = query(`SELECT test_hand_preset_json FROM rooms WHERE id=${quote(lobby.roomId)}`);
+  assert.equal(JSON.parse(firstPreset).id, "duel_chain");
+  assert.equal(query(`SELECT test_hand_config_revision FROM rooms WHERE id=${quote(lobby.roomId)}`), "1");
+  assert.equal(query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`), "4:4:3:3:3");
+
+  const samePreset = await request("configure_test_hands", {
+    code: lobby.code, token: lobby.token, presetId: "duel_chain", expectedRevision: 1,
+  });
+  assert.equal(samePreset.status, 200, `${protectedApiDiagnostic("same-value protected preset save", samePreset)}; ${protectedCanonicalDiagnostic(lobby.roomId)}`);
+  assert.equal(query(`SELECT test_hand_preset_json FROM rooms WHERE id=${quote(lobby.roomId)}`), firstPreset,
+    "saving the identical preset still advances its CAS revision without changing its value");
+  assert.equal(query(`SELECT test_hand_config_revision FROM rooms WHERE id=${quote(lobby.roomId)}`), "2");
+  assert.equal(query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`), "5:5:4:4:4");
+
+  const stale = await request("configure_test_hands", {
+    code: lobby.code, token: lobby.token, presetId: "random", expectedRevision: 1,
+  });
+  assert.equal(stale.status, 409, protectedApiDiagnostic("stale protected preset save", stale));
+  assert.equal(stale.data.stale, true);
+  assert.equal(query(`SELECT test_hand_preset_json FROM rooms WHERE id=${quote(lobby.roomId)}`), firstPreset);
+  assert.equal(query(`SELECT test_hand_config_revision FROM rooms WHERE id=${quote(lobby.roomId)}`), "2",
+    "a stale preset submission cannot overwrite the current revision");
+  assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(lobby.roomId)}`), "0");
+  assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(lobby.roomId)}`), "0");
+});
+
+registerProtectedRuntimeTest("FND-PORT-01B PROTECTED: retains preset configuration for the non-seated All-Bot Test controller", async () => {
+  const lobby = await createProtectedLobby("Protected All-Bot Preset Host");
+  const enabled = await request("enable_all_bot_test_mode", { code: lobby.code, token: lobby.token });
+  assert.equal(enabled.status, 200, protectedApiDiagnostic("protected All-Bot preset setup", enabled));
+
+  const configured = await request("configure_test_hands", {
+    code: lobby.code, token: lobby.token, presetId: "random", expectedRevision: 0,
+  });
+  assert.equal(configured.status, 200, `${protectedApiDiagnostic("protected All-Bot preset save", configured)}; ${protectedCanonicalDiagnostic(lobby.roomId)}`);
+  assert.equal(query(`SELECT test_room || ':' || json_extract(test_hand_preset_json, '$.id') || ':' || test_hand_config_revision FROM rooms WHERE id=${quote(lobby.roomId)}`), "1:random:1");
+  assert.equal(query(`SELECT seat || ':' || ready || ':' || alive || ':' || is_test_player || ':' || controller_type FROM players WHERE id=${quote(lobby.hostId)}`), "-1:1:0:1:test");
+  assert.equal(query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`), "3:3:2:2:2");
+  assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(lobby.roomId)}`), "0");
+  assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(lobby.roomId)}`), "0");
+});
 
 async function create(mode) {
   const result = await request("create", { name: `${mode} controller` });
