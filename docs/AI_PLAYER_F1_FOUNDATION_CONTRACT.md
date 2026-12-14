@@ -630,3 +630,91 @@ Then continue existing §16.B–G and §16.1 mandatory S01–C01 on both actual 
 Do not reuse name dev 0018_canonical_write_protocol: 0018 already occupied. Under current GPP single formal sequence, FND-BASE-01A future formal artifact scope is production idx16 0016_canonical_write_protocol.sql plus production journal/snapshot and db/schema.ts, subject to actual latest accepted baseline, proof/GPP disposition and separate Owner schema/CD authority. Keep historical dev SQL/meta untouched; use exact accepted candidate on temporary DEV historical replay for equivalence checks (test specimen, not a new formal chain). If GPP explicitly requires formal dev metadata maintenance despite current sole-production policy, reconcile the actual shared policy and design an independently authorized metadata reconciliation before any additional dev append; never invent idx18 journal history or reuse 0018. No authority to fix historical metadata or perform migration in this proof. Affected BASE/ROLLOUT references must use this correction; no other rolling task assumptions altered.
 
 **Current authority:** Manager uses accepted proof and actual phase grant; later material/activation gates remain independent. This historical correction does not grant new authority.
+
+
+## 18. ADR-007 §16.5 — selected additive operational fence candidate (2026-12-14; design only)
+**DESIGN_COMPLETE_CONDITIONAL static DDL; actual local D1/legacy/nested-trigger proof, shared exact SQL consistency and Owner authority outstanding.** [ADR §16](https://github.com/dmoneyUK/three-kingdoms/blob/fae8e2dc2f1c25214c4aadb7fdd0ed6a07a611e8/docs/GPP_READ_WRITE_ARCHITECTURE.md#16-cross-domain-dependency-decoupling-and-interface-disposition--2026-12-14), §13.1, Y §7. At reviewed Main 93b5cd87, journal idx16 and formal 0016 immutable, physical keys db/schema.ts L56–125: Work decision_id PK and (room_id,bot_id,action_revision) UNIQUE; scheduler room_id PK; audit id INTEGER PRIMARY KEY AUTOINCREMENT, (room_id,event_key) UNIQUE nullable key; selector id INTEGER PK. No new table, column, index, resource or protocol. Next formal candidate if journal unchanged: drizzle/production/0017_canonical_operational_fence.sql, matching journal next index and metadata snapshot if required by existing Drizzle convention, no historical DEV entry. Refresh actual journal before writing. Local A05 candidate uses byte-identical definitions as below in isolated DB, not formal migration or hosted ledger acceptance. Apply local only via approved runner; formal publication and automatic Staging/Production migration consequences separately Owner-authorized. BASE-01A not reopened. Applicable protected operations must fail closed on missing/mismatched guard definitions before attempted writes, no raw fallback.
+### 18.1 Exact static expansion
+Create two views exactly §14.2 (canonical_operational_scope requires sequence0 step0 value4 ok1, active control protocol1 latch1 and room write_protocol1; canonical_related_scope union GAME and scope4). Emit six Work/scheduler triggers exactly §14.2 template with its stated C/I/K predicates (substitute OLD/NEW SQL identifiers, parentheses as template; no runtime generator). Retain canonical R/P/H/N guards, no scope4 permission there. Work/lease actual authorizations stay R 05A1/A2, W1/L1 and CONT-B2 exact GAME consume. Use static plain required statements and same-batch count assertions, no generic scope4. For audit and selector use six literal triggers below instead of §14.2 audit templates. Strict collision guards protect both sides even with recursive_triggers OFF; the original §14.2 same-room duplicate allowance is unsafe for an OR REPLACE attempt under related scope. Need preserve 0004 multi-row log insert semantics without allowing replacement. Selected narrow additive replacement of audit_new_game_events within same migration (historical 0004 file unchanged), described §18.2. This exact nested-trigger compatibility detail is a shared review point; if GPP rejects it or actual D1 proves non-equivalence HOLD migration and dependent A05, do not weaken collision fence.
+~~~sql
+CREATE TRIGGER canonical_game_audit_insert_guard BEFORE INSERT ON game_audit
+WHEN (
+ EXISTS(SELECT 1 FROM canonical_protected_uuid WHERE room_uuid=NEW.room_id)
+ OR EXISTS(SELECT 1 FROM game_audit a JOIN canonical_protected_uuid p ON p.room_uuid=a.room_id
+ WHERE a.id=NEW.id OR (a.room_id=NEW.room_id AND NEW.event_key IS NOT NULL AND a.event_key=NEW.event_key))
+) AND NOT (
+ EXISTS(SELECT 1 FROM canonical_protected_uuid WHERE room_uuid=NEW.room_id)
+ AND EXISTS(SELECT 1 FROM canonical_related_scope WHERE room_uuid=NEW.room_id)
+ AND NOT EXISTS(SELECT 1 FROM game_audit a WHERE a.id=NEW.id OR
+ (a.room_id=NEW.room_id AND NEW.event_key IS NOT NULL AND a.event_key=NEW.event_key))
+)
+BEGIN SELECT RAISE(ABORT,'canonical_audit_insert_blocked'); END;
+CREATE TRIGGER canonical_game_audit_update_guard BEFORE UPDATE ON game_audit
+WHEN EXISTS(SELECT 1 FROM canonical_protected_uuid WHERE room_uuid IN(OLD.room_id,NEW.room_id))
+ OR EXISTS(SELECT 1 FROM game_audit a JOIN canonical_protected_uuid p ON p.room_uuid=a.room_id
+ WHERE a.id<>OLD.id AND (a.id=NEW.id OR
+ (a.room_id=NEW.room_id AND NEW.event_key IS NOT NULL AND a.event_key=NEW.event_key)))
+BEGIN SELECT RAISE(ABORT,'canonical_audit_update_blocked'); END;
+CREATE TRIGGER canonical_game_audit_delete_guard BEFORE DELETE ON game_audit
+WHEN EXISTS(SELECT 1 FROM canonical_protected_uuid WHERE room_uuid=OLD.room_id)
+BEGIN SELECT RAISE(ABORT,'canonical_audit_delete_blocked'); END;
+CREATE TRIGGER canonical_audit_scope_insert_guard BEFORE INSERT ON audit_scope
+WHEN (
+ EXISTS(SELECT 1 FROM canonical_protected_uuid WHERE room_uuid=NEW.room_id)
+ OR EXISTS(SELECT 1 FROM audit_scope s JOIN canonical_protected_uuid p ON p.room_uuid=s.room_id WHERE s.id=NEW.id)
+) AND NOT (
+ NEW.id=1
+ AND EXISTS(SELECT 1 FROM canonical_operational_scope WHERE room_uuid=NEW.room_id)
+ AND NOT EXISTS(SELECT 1 FROM audit_scope WHERE id=NEW.id)
+)
+BEGIN SELECT RAISE(ABORT,'canonical_audit_scope_insert_blocked'); END;
+CREATE TRIGGER canonical_audit_scope_update_guard BEFORE UPDATE ON audit_scope
+WHEN EXISTS(SELECT 1 FROM canonical_protected_uuid WHERE room_uuid IN(OLD.room_id,NEW.room_id))
+ OR EXISTS(SELECT 1 FROM audit_scope s JOIN canonical_protected_uuid p ON p.room_uuid=s.room_id WHERE s.id=NEW.id)
+BEGIN SELECT RAISE(ABORT,'canonical_audit_scope_update_blocked'); END;
+CREATE TRIGGER canonical_audit_scope_delete_guard BEFORE DELETE ON audit_scope
+WHEN EXISTS(SELECT 1 FROM canonical_protected_uuid WHERE room_uuid=OLD.room_id)
+ AND (OLD.id<>1 OR NOT EXISTS(SELECT 1 FROM canonical_operational_scope WHERE room_uuid=OLD.room_id))
+BEGIN SELECT RAISE(ABORT,'canonical_audit_scope_delete_blocked'); END;
+~~~
+Y §7 rotation is DELETE exact old selector then INSERT new selector, not UPDATE/REPLACE; exact one/two protected scope4s, active latch, original pre-start witness, no rebase, append atomic, protected audit history immutable. Legacy-only operations remain unchanged unless collide with protected victim; legacy selector old to protected only through fixed Y rotation (scope4 new), protected to legacy requires scope4 old delete, no second selector. Raw old selector mutations that do not touch a protected UUID cannot be generally prohibited by row trigger; fleet and privileged path exclusions mandatory before activation. No sqlite_sequence change.
+### 18.2 Existing 0004 nested audit trigger compatibility
+Actual [0004_loving_firestar.sql @93b5cd87](https://github.com/dmoneyUK/three-kingdoms/blob/93b5cd87b9a8162098a70462ae4f94ec4f614871/drizzle/production/0004_loving_firestar.sql) audit_new_game_events performs INSERT OR IGNORE SELECT over entire log. A strict duplicate guard would abort normal subsequent GAME append; RAISE(IGNORE) inside BEFORE trigger is not a safe substitute for multi-row insert continuation. Keep audit_room_transition untouched; replace ONLY audit_new_game_events via DROP TRIGGER / CREATE TRIGGER in additive candidate. Preserve exact original legacy statement and branch by protected UUID predicate; protected branch filters already-existing event keys and duplicate keys inside same log, keeps first ordinal, null event keys remain distinct as original unique semantics, same computed fields and clock. No external writer or policy change. Exact definition:
+~~~sql
+DROP TRIGGER audit_new_game_events;
+CREATE TRIGGER audit_new_game_events AFTER UPDATE OF log_json ON rooms
+WHEN EXISTS(SELECT 1 FROM audit_scope WHERE id=1 AND room_id=NEW.id)
+BEGIN
+ INSERT OR IGNORE INTO game_audit(room_id,event_key,event_type,actor_name,phase_after,turn_seat_after,acting_player_after,detail_json,created_at)
+ SELECT NEW.id,CASE WHEN value LIKE '@event:%' THEN json_extract(substr(value,8),'$.id')
+ WHEN value LIKE '@card:%' THEN json_extract(substr(value,7),'$.id')
+ WHEN value LIKE '@history:%' THEN json_extract(substr(value,10),'$.id') ELSE 'legacy-'||hex(value) END,
+ 'game_event',CASE WHEN value LIKE '@card:%' THEN json_extract(substr(value,7),'$.player') ELSE NULL END,
+ NEW.phase,NEW.turn_seat,CASE WHEN NEW.phase IN ('response','dying') THEN COALESCE(json_extract(NEW.pending_json,'$.actorId'),json_extract(NEW.pending_json,'$.targetId'))
+ ELSE (SELECT id FROM players WHERE room_id=NEW.id AND seat=NEW.turn_seat) END,value,CAST(strftime('%s','now') AS INTEGER)*1000
+ FROM json_each(COALESCE(NEW.log_json,'[]'))
+ WHERE NOT EXISTS(SELECT 1 FROM canonical_protected_uuid WHERE room_uuid=NEW.id);
+ INSERT INTO game_audit(room_id,event_key,event_type,actor_name,phase_after,turn_seat_after,acting_player_after,detail_json,created_at)
+ SELECT NEW.id,e.event_key,'game_event',
+ CASE WHEN e.value LIKE '@card:%' THEN json_extract(substr(e.value,7),'$.player') ELSE NULL END,
+ NEW.phase,NEW.turn_seat,CASE WHEN NEW.phase IN ('response','dying') THEN COALESCE(json_extract(NEW.pending_json,'$.actorId'),json_extract(NEW.pending_json,'$.targetId'))
+ ELSE (SELECT id FROM players WHERE room_id=NEW.id AND seat=NEW.turn_seat) END,e.value,CAST(strftime('%s','now') AS INTEGER)*1000
+ FROM (
+  SELECT v.*,ROW_NUMBER() OVER(PARTITION BY v.event_key ORDER BY v.ordinal) AS rn
+  FROM (
+   SELECT CAST(key AS INTEGER) AS ordinal,value,
+    CASE WHEN value LIKE '@event:%' THEN CAST(json_extract(substr(value,8),'$.id') AS TEXT)
+    WHEN value LIKE '@card:%' THEN CAST(json_extract(substr(value,7),'$.id') AS TEXT)
+    WHEN value LIKE '@history:%' THEN CAST(json_extract(substr(value,10),'$.id') AS TEXT)
+    ELSE 'legacy-'||hex(value) END AS event_key
+   FROM json_each(COALESCE(NEW.log_json,'[]'))
+  ) v
+ ) e
+ WHERE EXISTS(SELECT 1 FROM canonical_protected_uuid WHERE room_uuid=NEW.id)
+ AND (e.event_key IS NULL OR (e.rn=1 AND NOT EXISTS(SELECT 1 FROM game_audit a WHERE a.room_id=NEW.id AND a.event_key=e.event_key)))
+ ORDER BY e.ordinal;
+END;
+~~~
+Use actual log arrays/canonical string event ID representation; typed canonical writer rejects malformed log as existing contract, no new permissive parser. Preserve protected old event row IDs/content, new events in original order, transition marker and new event once, nullable event-key behavior unchanged. Original OR IGNORE may consume AUTOINCREMENT gaps on skipped duplicates; protected path now avoids those attempts, no reset or guarantee of contiguous IDs, only strictly increasing real IDs and preserved immutable history. Legacy branch keeps original duplicate behavior. Verify actual SQLite/D1 nested conflict-policy and trigger-order/changes() semantics, event type affinity (including numeric keys if actually reachable), new/duplicate/new log order, two same-key values retain first, null, old log unchanged, rollback on wrong scope and nested failure. If source semantics or D1 engine cannot preserve these exact outcomes, HOLD; not authorized to silently omit an event or introduce general audit redesign. 
+### 18.3 Material/evidence boundary
+Future exact affected files: new formal SQL+journal/metadata snapshot only as required, existing schema capability checker (canonical/permit-store.ts/protocol.ts and exact operational executor check, no change to READ-A or already accepted BASE-only schema predicate), existing concurrency/bot-runtime-integration/privacy-response/four-bot-test-mode/lobby-heroes-wei suites; local-only A05 runner candidate from R §16 fixture plan separately bounded. No code or formal migration publication here. Validate 0016 baseline unchanged then candidate append, actual sqlite_schema normalized definitions and unique keys, 12 original+12 new guards and two added views, one existing nested trigger replacement. Scope4 q0 valid only exact active protected UUID; test no scope/foreign scope/retired/latch0/unknown scope, scope4 cannot write R/P/H/N or revisions; raw protected W/L/audit/selector I/U/D and OR REPLACE both same/foreign key collisions (including raw update unique victim), both recursive trigger settings, preserve legacy operations incl legacy OR IGNORE; fixed W1/L1 paired budget and zero-row/second failure atomic rollback; same-room audit duplicate prefilter and append/legacy exact row multiset, two-room Y rotation and concurrent stale selector loser, no destructive reset, no residual scratch, lost ACK never blindly replay. Protect old Worker raw operations but never assert guard can constrain arbitrary privileged DDL/SQL or global rate/sequence paths. Test both actual local formal baseline and local historical DEV replay with explicit candidate overlay per F1.10.1, no production ledger inference, no full proof rerun. Actual affected 05A1/A2/05B/05C2 and CONT-B2 GAME Work consume need accepted relevant material fence before execution; local A05 guard proof is not formal acceptance. Owner formal grant must explicitly cover automatic Stage/Main CD migration; no direct manual migration. Verify normal exact PR/CI and approved migration/compatibility consequences by responsible Manager/GPP; activation separate §16.4/5; fail closed unsupported fleet, rollback retains schema and protected rows/compatible binary, default admission off/0.
