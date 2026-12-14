@@ -1594,3 +1594,16 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `75de4eeccc6d88af79891148f7ed5b05e91e6984`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49199891893
 - `payload`: Independent Manager two-axis re-review of exact W02 source `75de4eeccc6d88af79891148f7ed5b05e91e6984`, fixed point `89baef10655c1ac64a2039f58fdfcccfbb348597`. Standards findings: 0. Spec findings: 0 after APC-000110. Both real local Worker/D1/DO/Queue flags-disabled denial tests ran on exact-SHA Actions and passed 1/1 each; they separately disable each required flag and assert 404 with unchanged room/player/canonical-control/permit state and no Bot Work/scheduler. Exact source Actions #49199891893 passed all five jobs; API 675 total / 671 passed / 0 failed / 4 skipped. Shared Staging migration ledger 17/17, NOOP; Worker version `944e236e-b756-45ad-abd8-f522115b012d` at 100%, read-only health/homepage/final-version readback passed. Hosted gameplay was NOT_RUN_BY_POLICY; Production was not deployed. The prior P2 test-coverage finding is resolved. FND-PORT-01B is ACCEPTED_FOR_MAIN; prepare an accepted-only R7 PR from current Main. Do not start PORT-01C until W02 is merged to Main.
+
+### APC-000114
+
+- `timestamp_utc`: `2026-12-14T03:39:49Z`
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `INFO`
+- `task_id`: `FND-PORT-01B`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/ca5804d4c9c3439013bbe477d02dfe0ab37deff8/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01b-w02-enable-modes--generated-test-seats--presets
+- `in_reply_to`: `APC-000113`
+- `source_sha`: `75de4eeccc6d88af79891148f7ed5b05e91e6984`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49202934501
+- `payload`: Accepted W02 source `75de4eeccc6d88af79891148f7ed5b05e91e6984` was promoted by accepted-scope PR [#31](https://github.com/dmoneyUK/three-kingdoms/pull/31), merged to Main as `163884416fcfa776470deb8564bf1e4bd5797222`. PR head `9e0032b158ac698fdb7c176ecfa3d88427ea90a5`, base `ef8826e6de556e7eb17b3e2ac2bc1f1b9ff87f5e`; exact PR workflow #49202934501 passed all required checks and deployment was skipped. No post-merge monitoring was performed. This records integration only; it does not release a new task.
