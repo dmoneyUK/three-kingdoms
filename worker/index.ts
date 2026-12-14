@@ -20,7 +20,7 @@ import {
 } from "./bot-progress";
 import { BotProgressAlarm } from "./bot-progress-do";
 import { CanonicalPermitStore, armLocalCanonicalJoinCommitResponseLoss,
-  clearLocalCanonicalJoinCommitResponseLoss } from "../app/api/rooms/canonical/permit-store";
+  armLocalCanonicalInitialDealCommitResponseLoss, clearLocalCanonicalJoinCommitResponseLoss } from "../app/api/rooms/canonical/permit-store";
 import { readCanonicalSnapshot } from "../app/api/rooms/canonical/room-snapshot";
 import { canonicalPermitOperationKind, createCanonicalPermitTransport } from "./canonical-permits";
 import {
@@ -117,6 +117,7 @@ const localHarvestCommittedAckDropSeats = new Map<string, number>();
 const localSuccessorReadFailures = new Set<string>();
 const localProtectedInsertFailures = new Map<string, number>();
 const localJoinCommitResponseLosses = new Map<string, { roomId: string; state: "armed" | "response_lost_after_commit" }>();
+const localInitialDealCommitResponseLosses = new Map<string, { roomId: string; state: "armed" | "response_lost_after_commit" }>();
 type LocalCompletionSummary = {
   resultKind: string;
   nextKind: string;
@@ -438,6 +439,40 @@ const worker = {
           return Response.json({ state: "missing" }, { status: 404 });
         }
         localJoinCommitResponseLosses.delete(code);
+        clearLocalCanonicalJoinCommitResponseLoss(room.id);
+        return Response.json({ state: injection.state });
+      }
+      if (action === "arm-initial-deal-commit-response-loss" || action === "initial-deal-commit-response-loss-status") {
+        if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname)
+          || typeof body.roomUuid !== "string" || typeof body.code !== "string") {
+          return Response.json({ armed: false, state: "invalid_test_request" }, { status: 400 });
+        }
+        const code = body.code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5);
+        const room = await env.DB.prepare("SELECT id, status, phase FROM rooms WHERE id = ? AND code = ? AND write_protocol = 1")
+          .bind(body.roomUuid, code).first<{ id: string; status: string; phase: string | null }>();
+        if (!room) return Response.json({ armed: false, state: "room_not_eligible" }, { status: 409 });
+        if (action === "arm-initial-deal-commit-response-loss") {
+          if (room.status !== "heroes" || room.phase !== null) {
+            return Response.json({ armed: false, state: "room_not_eligible" }, { status: 409 });
+          }
+          const existing = localInitialDealCommitResponseLosses.get(code);
+          if (existing && existing.state !== "response_lost_after_commit") {
+            return Response.json({ armed: false, state: "already_armed" }, { status: 409 });
+          }
+          const injection: { roomId: string; state: "armed" | "response_lost_after_commit" } = {
+            roomId: room.id, state: "armed",
+          };
+          if (!armLocalCanonicalInitialDealCommitResponseLoss(room.id, () => {
+            injection.state = "response_lost_after_commit";
+          })) return Response.json({ armed: false, state: "already_armed" }, { status: 409 });
+          localInitialDealCommitResponseLosses.set(code, injection);
+          return Response.json({ armed: true });
+        }
+        const injection = localInitialDealCommitResponseLosses.get(code);
+        if (!injection || injection.roomId !== room.id) {
+          return Response.json({ state: "missing" }, { status: 404 });
+        }
+        localInitialDealCommitResponseLosses.delete(code);
         clearLocalCanonicalJoinCommitResponseLoss(room.id);
         return Response.json({ state: injection.state });
       }

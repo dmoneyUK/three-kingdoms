@@ -23,7 +23,7 @@ import { canonicalPendingTimerDescriptor } from "./bot-obligation";
 import { readCanonicalSnapshot } from "../app/api/rooms/canonical/room-snapshot";
 import { CanonicalPermitStore } from "../app/api/rooms/canonical/permit-store";
 import { canonicalIntentDigest, compileCanonicalPlan } from "../app/api/rooms/canonical/registry";
-import type { CanonicalAckWitness, CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow } from "../app/api/rooms/canonical/contracts";
+import type { CanonicalAckWitness, CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow, CanonicalSnapshot } from "../app/api/rooms/canonical/contracts";
 import {
   canonicalPermitOperationKind,
   canonicalPermitNextAlarmAt,
@@ -51,6 +51,9 @@ import {
   type BotTestLifecycleProbe,
   type BotTestLifecycleStopResult,
 } from "./bot-test-lifecycle";
+import { IMPLEMENTED_STANDARD_HEROES } from "../game/heroes";
+import { STANDARD_108_DECK } from "../game/standard-deck";
+import { STANDARD_ROLE_SETS } from "../game/role-sets";
 import { emitBotDiagnostic, emitBotProgressIssueDiagnostic, emitTargetCardIssueDiagnostic, opaqueReference, sanitizePersistedBotIssueDiagnostic,
   type BotRuntimeTimingStage, type BotSchedulerDiagnosticContext } from "./bot-diagnostics";
 
@@ -709,6 +712,100 @@ function publicStatus(state: StoredBotProgress): BotProgressStatus {
     transportAttempts: Math.min(MAX_QUEUE_TRANSPORT_ATTEMPTS, state.transportAttempts),
     lastError: state.lastError, hasActionKey: state.actionKey !== null,
     mutationIntentCount: Object.keys(state.mutationIntents).length, mutationVersion: state.mutationVersion, durable: true };
+}
+
+function hasCanonicalHeroSelectionSnapshot(snapshot: CanonicalSnapshot): boolean {
+  const { room, players } = snapshot;
+  if (room.status !== "heroes" || room.phase !== null || room.turn_seat !== null || room.turn_epoch !== 0
+    || room.pending_json !== null || room.deck_json !== null || room.discard_json !== null
+    || room.log_json !== null || room.skill_state_json !== null || room.causal_envelope_json !== null
+    || snapshot.work.length > 1 || snapshot.scratchCount !== 0
+    || snapshot.submissions.length !== 0) return false;
+  const seated = players.filter((player) => player.seat >= 0).sort((left, right) => left.seat - right.seat);
+  const expectedRoles = STANDARD_ROLE_SETS[seated.length];
+  if (!expectedRoles || seated.some((player, index) => player.seat !== index || !player.role
+    || player.hp !== null || player.max_hp !== null)) return false;
+  const validHeroIds = new Set(IMPLEMENTED_STANDARD_HEROES.map((hero) => hero.id));
+  const selectedHeroes = seated.flatMap((player) => player.hero ? [player.hero] : []);
+  const validPlayers = players.every((player) => {
+    if (player.seat < 0) return player.role === null && player.hero === null;
+    if (player.hero_options_json === null) return false;
+    try {
+      const options: unknown = JSON.parse(player.hero_options_json);
+      const optionIds = Array.isArray(options) ? options.map((option) =>
+        option && typeof option === "object" && !Array.isArray(option)
+          ? (option as Record<string, unknown>).id : null) : [];
+      return Array.isArray(options) && options.length > 0 && options.every((option) =>
+        Boolean(option && typeof option === "object" && !Array.isArray(option)
+          && typeof (option as Record<string, unknown>).id === "string"
+          && validHeroIds.has((option as Record<string, unknown>).id as string)))
+        && new Set(optionIds).size === options.length
+        && (player.hero === null || optionIds.includes(player.hero));
+    } catch {
+      return false;
+    }
+  });
+  const validWork = snapshot.work.length === 0
+    ? snapshot.scheduler === null
+    : snapshot.work[0].status === "claimed" && snapshot.work[0].budget_reserved === 1
+      && snapshot.work[0].lease_token !== null && snapshot.work[0].lease_until !== null
+      && Boolean(snapshot.scheduler?.lease_token) && Boolean(snapshot.scheduler?.lease_until)
+      && seated.some((player) => player.id === snapshot.work[0].bot_id && player.controller_type === "bot"
+        && player.is_test_player === 0 && player.hero !== null);
+  return validPlayers && selectedHeroes.length === new Set(selectedHeroes).size && validWork
+    && [...seated.map((player) => player.role)].sort().join("\u0000")
+      === [...expectedRoles].sort().join("\u0000");
+}
+
+function hasCanonicalInitialDealSnapshot(snapshot: CanonicalSnapshot): boolean {
+  const { room, players } = snapshot;
+  if (room.status !== "playing" || room.turn_epoch !== 1 || room.turn_seat === null
+    || room.discard_json !== "[]" || room.causal_envelope_json !== null
+    || !Number.isSafeInteger(room.turn_start_public_sequence) && room.turn_start_public_sequence !== null
+    || snapshot.scratchCount !== 0 || snapshot.submissions.length !== 0) return false;
+  const seated = players.filter((player) => player.seat >= 0).sort((left, right) => left.seat - right.seat);
+  const roles = STANDARD_ROLE_SETS[seated.length];
+  const lord = seated.find((player) => player.role === "Lord");
+  const heroById = new Map(IMPLEMENTED_STANDARD_HEROES.map((hero) => [hero.id, hero]));
+  if (!roles || !lord || room.turn_seat !== lord.seat
+    || [...seated.map((player) => player.role)].sort().join("\u0000") !== [...roles].sort().join("\u0000")
+    || new Set(seated.map((player) => player.hero)).size !== seated.length
+    || seated.some((player, index) => {
+      const hero = player.hero ? heroById.get(player.hero) : undefined;
+      const hp = (hero?.hp ?? -1) + (player.role === "Lord" ? 1 : 0);
+      return player.seat !== index || !hero || player.hp !== hp || player.max_hp !== hp || player.alive !== 1
+        || player.judgement_json !== "[]" || player.equipment_json !== "{}";
+    })) return false;
+  const turnPending = (() => {
+    try { return room.pending_json === null ? null : JSON.parse(room.pending_json) as Record<string, unknown>; }
+    catch { return undefined; }
+  })();
+  if (!(room.phase === "draw" && room.pending_json === null
+    || room.phase === "response" && turnPending?.kind === "trigger" && turnPending.event === "turn_start"
+      && turnPending.actorId === lord.id)) return false;
+  let deck: unknown;
+  try { deck = room.deck_json === null ? null : JSON.parse(room.deck_json); } catch { return false; }
+  if (!Array.isArray(deck) || deck.length + seated.length * 4 !== STANDARD_108_DECK.length
+    || seated.some((player) => {
+      try { return !Array.isArray(JSON.parse(player.hand_json ?? "null")) || JSON.parse(player.hand_json ?? "null").length !== 4; }
+      catch { return true; }
+    })) return false;
+  const cardIds = new Set<string>();
+  for (const card of [...deck, ...seated.flatMap((player) => {
+    try { return JSON.parse(player.hand_json ?? "[]") as unknown[]; } catch { return []; }
+  })]) {
+    if (!card || typeof card !== "object" || Array.isArray(card)
+      || typeof (card as Record<string, unknown>).id !== "string" || cardIds.has((card as Record<string, unknown>).id as string)) return false;
+    cardIds.add((card as Record<string, unknown>).id as string);
+  }
+  const validWork = snapshot.work.length === 0 ? snapshot.scheduler === null
+    : snapshot.work.length === 1 && snapshot.work[0].status === "claimed"
+      && snapshot.work[0].budget_reserved === 1 && snapshot.work[0].lease_token !== null
+      && snapshot.work[0].lease_until !== null && Boolean(snapshot.scheduler?.lease_token)
+      && Boolean(snapshot.scheduler?.lease_until)
+      && seated.some((player) => player.id === snapshot.work[0].bot_id
+        && player.controller_type === "bot" && player.is_test_player === 0);
+  return cardIds.size === STANDARD_108_DECK.length && validWork;
 }
 
 /**
@@ -1459,9 +1556,12 @@ export class BotProgressAlarm {
     const exactLobbyWait = snapshot.room.status === "lobby" && snapshot.room.pending_json === null
       && snapshot.room.turn_seat === null && snapshot.work.length === 0 && snapshot.scheduler === null
       && snapshot.scratchCount === 0;
+    const coverageKind = exactLobbyWait ? "no_obligation_lobby"
+      : hasCanonicalInitialDealSnapshot(snapshot) ? "w03_initial_deal"
+        : hasCanonicalHeroSelectionSnapshot(snapshot) ? "w03_hero_selection" : null;
     const captured = await this.serialized(async () => {
       const record = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
-      if (!record || record.blocked || record.initState !== "ready" || !exactLobbyWait
+      if (!record || record.blocked || record.initState !== "ready" || !coverageKind
         || control.lifecycle !== "active" || control.scheduler_initialized !== 1
         || control.reserved_high > record.allocatedHigh || control.acked_through > record.coveredThrough
         || record.entries.length !== record.allocatedHigh - record.confirmedAckThrough
@@ -1526,8 +1626,21 @@ export class BotProgressAlarm {
       permits.push(entry.permit);
     }
 
+    // A hero-selection snapshot is coverable only when the exact terminal
+    // permit that produced it belongs to the W03 start transition. Ordinary
+    // lobby operations cannot use a status change as an ACK witness.
+    if (coverageKind === "w03_hero_selection"
+      && !["f1.w03.start_heroes", "f1.w03.choose_hero"].includes(permits.at(-1)?.operationKind ?? "")) {
+      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    }
+    if (coverageKind === "w03_initial_deal"
+      && permits.at(-1)?.operationKind !== "f1.w03.initial_deal") {
+      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    }
+
     const needsCoverageWrite = captured.record.coveredThrough !== coverThrough
       || captured.record.coveredS !== control.scheduling_revision
+      || captured.record.descriptor.kind !== coverageKind
       || captured.record.descriptor.schedulingRevision !== control.scheduling_revision
       || captured.record.descriptor.projectionRevision !== control.projection_revision;
     let coverageGeneration = captured.generation;
@@ -1541,7 +1654,7 @@ export class BotProgressAlarm {
           ? { through, coveredS: control.scheduling_revision } : null;
         const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
           coveredThrough: through, coveredS: control.scheduling_revision,
-          descriptor: { kind: "no_obligation_lobby", schedulingRevision: control.scheduling_revision,
+          descriptor: { kind: coverageKind, schedulingRevision: control.scheduling_revision,
             projectionRevision: control.projection_revision },
           ackPending, recoveryDue: ackPending ? this.now() + CANONICAL_PERMIT_RECOVERY_MS[0] : null };
         await this.persistCanonicalPermit(next, await this.load(identity));

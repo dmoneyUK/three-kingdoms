@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { baseUrl, query, quote, request, sql, state } from "./harness.mjs";
 import { buildCanonicalHeartbeatStatements, shouldRefreshCanonicalHeartbeat } from "../../app/api/rooms/canonical/heartbeat.ts";
+import { MAX_BOT_DEMO_ACTIVE_ROOMS } from "../../game/room-availability.ts";
+import { STANDARD_108_DECK } from "../../game/standard-deck.ts";
 
 // Protected lobby cases need the real local D1, Durable Object, and Queue profile.
 const registerProtectedRuntimeTest = process.env.GAME_TEST_PROFILE === "bot-runtime" ? test : () => {};
@@ -96,6 +98,132 @@ async function createProtectedLobby(name) {
     maxPlayers: Number(query(`SELECT max_players FROM rooms WHERE id=${quote(roomId)}`)) };
 }
 
+async function createProtectedW03Roster(name, mode, count, presetId = null) {
+  const lobby = await createProtectedLobby(name);
+  const tokenByPlayer = new Map([[lobby.hostId, lobby.token]]);
+  if (mode === "test") {
+    const added = await requestOnce("add_test_players", { code: lobby.code, token: lobby.token, count: count - 1, name });
+    assert.equal(added.status, 200, protectedApiDiagnostic(`${count}-seat protected Test roster`, added));
+    const enabled = await requestOnce("enable_test_room", { code: lobby.code, token: lobby.token });
+    assert.equal(enabled.status, 200, protectedApiDiagnostic("enable protected Test Mode", enabled));
+    if (presetId) {
+      const configured = await requestOnce("configure_test_hands", { code: lobby.code, token: lobby.token, presetId, expectedRevision: 0 });
+      assert.equal(configured.status, 200, protectedApiDiagnostic(`configure ${presetId} preset`, configured));
+    }
+    for (const playerId of query(`SELECT id FROM players WHERE room_id=${quote(lobby.roomId)} AND seat >= 0`).split("\n")) {
+      tokenByPlayer.set(playerId, lobby.token);
+    }
+  } else {
+    for (let index = 1; index < count; index += 1) {
+      const joined = await requestOnce("join", { code: lobby.code, name: `${name} ${index + 1}` });
+      assert.equal(joined.status, 201, protectedApiDiagnostic(`${count}-seat ordinary protected join`, joined));
+      tokenByPlayer.set(joined.data.room.meId, joined.data.token);
+    }
+  }
+  return { lobby, tokenByPlayer };
+}
+
+async function selectAllProtectedW03Heroes(lobby, tokenByPlayer, expectedCount) {
+  const selected = new Set();
+  for (let index = 0; index < expectedCount; index += 1) {
+    const actor = JSON.parse(query(`SELECT json_object('id',id,'options',hero_options_json) FROM players
+      WHERE room_id=${quote(lobby.roomId)} AND seat >= 0 AND hero IS NULL
+      ORDER BY CASE WHEN role='Lord' THEN 0 ELSE 1 END, seat, id LIMIT 1`));
+    assert.ok(actor, "the protected Hero flow has a current selector");
+    const token = tokenByPlayer.get(actor.id);
+    assert.equal(typeof token, "string", "the test uses the current player's real authenticated session");
+    const options = JSON.parse(actor.options);
+    const heroId = options.map((option) => option.id).find((id) => !selected.has(id));
+    assert.ok(heroId, "the current selector has a unique legal option");
+    const chosen = await requestOnce("choose_hero", { code: lobby.code, token, heroId });
+    assert.equal(chosen.status, 200, protectedApiDiagnostic("authenticated protected Hero choice", chosen));
+    selected.add(heroId);
+  }
+  assert.equal(selected.size, expectedCount, "every seated player receives one distinct Hero");
+}
+
+async function prepareProtectedW03FinalHeroChoice(name) {
+  const { lobby, tokenByPlayer } = await createProtectedW03Roster(name, "test", 4, "random");
+  const started = await requestOnce("start", { code: lobby.code, token: lobby.token });
+  assert.equal(started.status, 200, protectedApiDiagnostic("protected final-choice start", started));
+  const selected = new Set();
+  let finalActor = null;
+  for (let index = 0; index < 4; index += 1) {
+    const actor = JSON.parse(query(`SELECT json_object('id',id,'role',role,'options',hero_options_json) FROM players
+      WHERE room_id=${quote(lobby.roomId)} AND seat >= 0 AND hero IS NULL
+      ORDER BY CASE WHEN role='Lord' THEN 0 ELSE 1 END, seat, id LIMIT 1`));
+    assert.ok(actor, "the protected roster has the current server-selected Hero actor");
+    const options = JSON.parse(actor.options);
+    const heroId = actor.role === "Lord" ? "cao-cao" : options.map((option) => option.id).find((id) => !selected.has(id));
+    assert.ok(heroId && options.some((option) => option.id === heroId) && !selected.has(heroId),
+      "the selected option is current, legal, and unique");
+    if (index === 3) {
+      finalActor = { id: actor.id, heroId, token: tokenByPlayer.get(actor.id) };
+      break;
+    }
+    const choice = await requestOnce("choose_hero", { code: lobby.code, token: tokenByPlayer.get(actor.id), heroId });
+    assert.equal(choice.status, 200, protectedApiDiagnostic("protected prefix Hero choice", choice));
+    selected.add(heroId);
+  }
+  assert.ok(finalActor?.token, "the final selector has a real authenticated Test session");
+  return { lobby, finalActor };
+}
+
+function assertProtectedW03DealWasNotApplied(roomId, selectedHeroCount = 4) {
+  const room = JSON.parse(query(`SELECT json_object('status',status,'phase',phase,'turnSeat',turn_seat,'turnEpoch',turn_epoch,
+    'pending',pending_json,'deck',deck_json,'discard',discard_json,'log',log_json,'skill',skill_state_json,
+    'causal',causal_envelope_json,'preset',test_hand_preset_json) FROM rooms WHERE id=${quote(roomId)}`));
+  assert.equal(room.status === "heroes" && room.phase === null && room.turnSeat === null && Number(room.turnEpoch) === 0
+    && room.pending === null && room.deck === null && room.discard === null && room.log === null
+    && room.skill === null && room.causal === null && room.preset !== null, true,
+  "a rejected initial-deal batch rolls back its room claim, final turn and one-shot preset consumption");
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)} AND seat >= 0
+    AND hero IS NOT NULL AND hp IS NULL AND max_hp IS NULL
+    AND COALESCE(json_array_length(hand_json),0)=0 AND judgement_json IS NULL AND equipment_json IS NULL`), String(selectedHeroCount),
+  "all committed legal Hero choices remain while every deal-only player field is rolled back");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(roomId)}`), "0",
+    "the failed D1 batch leaves no scratch evidence or partially applied transaction");
+}
+
+function assertProtectedW03Deal(roomId, expectedCount) {
+  const room = JSON.parse(query(`SELECT json_object('status',status,'phase',phase,'turnSeat',turn_seat,'turnEpoch',turn_epoch,
+    'deck',deck_json,'discard',discard_json,'log',log_json,'preset',test_hand_preset_json) FROM rooms WHERE id=${quote(roomId)}`));
+  assert.equal(room.status, "playing");
+  assert.equal(Number(room.turnEpoch), 1, "the first turn epoch is created exactly once");
+  assert.ok(Number.isInteger(Number(room.turnSeat)), "the real first-turn owner is assigned");
+  const hands = JSON.parse(query(`SELECT json_group_array(hand_json) FROM players WHERE room_id=${quote(roomId)} AND seat >= 0`))
+    .flatMap((hand) => JSON.parse(hand));
+  const deck = JSON.parse(room.deck);
+  const cards = [...hands, ...deck];
+  const expected = new Map();
+  const observed = new Map();
+  for (const card of STANDARD_108_DECK) {
+    const key = `${card.kind}|${card.suit}|${card.rank}`;
+    expected.set(key, (expected.get(key) ?? 0) + 1);
+  }
+  for (const card of cards) {
+    const key = `${card.kind}|${card.suit}|${card.rank}`;
+    observed.set(key, (observed.get(key) ?? 0) + 1);
+  }
+  assert.equal(cards.length, 108, "opening hands and the remaining draw pile retain all physical cards");
+  assert.deepEqual([...observed].sort(), [...expected].sort(), "opening hands and deck equal the Standard physical manifest");
+  assert.equal(new Set(cards.map((card) => card.id)).size, 108, "each physical card id is present once");
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(roomId)} AND seat >= 0
+    AND json_array_length(hand_json)=4 AND hp=max_hp AND alive=1 AND judgement_json='[]' AND equipment_json='{}'`), String(expectedCount));
+  const log = JSON.parse(room.log);
+  const privateDraws = log.flatMap((entry) => {
+    if (typeof entry !== "string" || !entry.startsWith("@card:")) return [];
+    try {
+      const event = JSON.parse(entry.slice(6));
+      return event.action === "draw" && event.initialDeal === true && typeof event.privateToPlayerId === "string" ? [event.privateToPlayerId] : [];
+    } catch { return []; }
+  });
+  assert.equal(privateDraws.length, expectedCount * 4, "each actual opening card has one private draw fact");
+  assert.equal(new Set(privateDraws).size, expectedCount, "opening facts target every seat");
+  assert.equal(room.preset, null, "the one-shot test-hand preset is consumed by the initial deal");
+  return room;
+}
+
 async function createStaleProtectedLobby(name, ageMs = 120_000) {
   const now = Date.now() - ageMs;
   const created = await fetch(`${baseUrl}/__test/canonical`, {
@@ -108,6 +236,379 @@ async function createStaleProtectedLobby(name, ageMs = 120_000) {
   assert.ok(roomId, "the stale protected fixture is created through the existing Worker route");
   return { code: data.room.code, roomId, hostId: data.room.meId, token: data.token };
 }
+
+registerProtectedRuntimeTest("FND-PORT-02A PROTECTED: starts hero selection through one complete canonical transition", async () => {
+  const lobby = await createProtectedLobby("Protected Hero Start Host");
+  const added = await requestOnce("add_test_players", { code: lobby.code, token: lobby.token, name: "Protected Hero Start Host" });
+  assert.equal(added.status, 200, protectedApiDiagnostic("protected Test seats for hero start", added));
+  const enabled = await requestOnce("enable_test_room", { code: lobby.code, token: lobby.token });
+  assert.equal(enabled.status, 200, protectedApiDiagnostic("protected Test Mode for hero start", enabled));
+
+  const beforeControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+  const started = await requestOnce("start", { code: lobby.code, token: lobby.token });
+  assert.equal(started.status, 200, `${protectedApiDiagnostic("canonical hero-selection start", started)}; ${protectedCanonicalDiagnostic(lobby.roomId)}`);
+  assert.equal(started.data.room.status, "heroes");
+  assert.equal(started.data.room.players.length, 4);
+  assert.equal(started.data.room.players.filter((player) => player.generalReady).length, 0);
+  assert.equal(query(`SELECT status || ':' || COALESCE(phase, 'null') || ':' || COALESCE(turn_seat, -1) || ':' || turn_epoch FROM rooms WHERE id=${quote(lobby.roomId)}`), "heroes:null:-1:0");
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)} AND role IS NOT NULL`), "4");
+  assert.equal(query(`SELECT COUNT(DISTINCT role) FROM players WHERE room_id=${quote(lobby.roomId)} AND seat >= 0`), "4");
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)} AND json_valid(hero_options_json) AND json_array_length(hero_options_json) > 0`), "4");
+  const afterControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+  const [beforeS, beforeP, beforeReserved, beforeSealed, beforeAcked] = beforeControl.split(":").map(Number);
+  const [afterS, afterP, afterReserved, afterSealed, afterAcked] = afterControl.split(":").map(Number);
+  assert.equal(afterS, beforeS + 1);
+  assert.equal(afterP, beforeP + 1);
+  assert.equal(afterReserved, beforeReserved + 1);
+  assert.equal(afterSealed, beforeSealed + 1);
+  assert.equal(afterAcked, beforeAcked + 1);
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(lobby.roomId)} AND state IN ('registered', 'sealed_uncommitted')`), "0");
+});
+
+registerProtectedRuntimeTest("FND-PORT-02A PROTECTED: commits the current Test hero choice through its own canonical permit", async () => {
+  const lobby = await createProtectedLobby("Protected Hero Choice Host");
+  const added = await requestOnce("add_test_players", { code: lobby.code, token: lobby.token, name: "Protected Hero Choice Host" });
+  assert.equal(added.status, 200, protectedApiDiagnostic("protected Test seats for hero choice", added));
+  const enabled = await requestOnce("enable_test_room", { code: lobby.code, token: lobby.token });
+  assert.equal(enabled.status, 200, protectedApiDiagnostic("protected Test Mode for hero choice", enabled));
+  const started = await requestOnce("start", { code: lobby.code, token: lobby.token });
+  assert.equal(started.status, 200, protectedApiDiagnostic("protected hero-choice start", started));
+  const actorId = query(`SELECT id FROM players WHERE room_id=${quote(lobby.roomId)} AND role='Lord'`);
+  const choiceId = query(`SELECT json_extract(hero_options_json, '$[0].id') FROM players WHERE room_id=${quote(lobby.roomId)} AND id=${quote(actorId)}`);
+  assert.ok(actorId && choiceId, "the current Lord selector has a private legal option in the controlled Test roster");
+  const beforeControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+
+  const selected = await requestOnce("choose_hero", { code: lobby.code, token: lobby.token, heroId: choiceId });
+  assert.equal(selected.status, 200, `${protectedApiDiagnostic("canonical protected hero choice", selected)}; ${protectedCanonicalDiagnostic(lobby.roomId)}`);
+  assert.equal(selected.data.room.status, "heroes");
+  assert.equal(query(`SELECT hero FROM players WHERE room_id=${quote(lobby.roomId)} AND id=${quote(actorId)}`), choiceId,
+    "the selected hero is committed for the authorized current Test seat");
+  const afterControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+  const [beforeS, beforeP, beforeReserved, beforeSealed, beforeAcked] = beforeControl.split(":").map(Number);
+  const [afterS, afterP, afterReserved, afterSealed, afterAcked] = afterControl.split(":").map(Number);
+  assert.equal(afterS, beforeS + 1);
+  assert.equal(afterP, beforeP + 1);
+  assert.equal(afterReserved, beforeReserved + 1);
+  assert.equal(afterSealed, beforeSealed + 1);
+  assert.equal(afterAcked, beforeAcked + 1);
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(lobby.roomId)} AND state IN ('registered','sealed_uncommitted')`), "0");
+});
+
+registerProtectedRuntimeTest("FND-PORT-02A PROTECTED: deals the initial hand once through a canonical transaction", async () => {
+  const lobby = await createProtectedLobby("Protected Initial Deal Host");
+  const added = await requestOnce("add_test_players", { code: lobby.code, token: lobby.token, name: "Protected Initial Deal Host" });
+  assert.equal(added.status, 200, protectedApiDiagnostic("protected Test seats for initial deal", added));
+  const enabled = await requestOnce("enable_test_room", { code: lobby.code, token: lobby.token });
+  assert.equal(enabled.status, 200, protectedApiDiagnostic("protected Test Mode for initial deal", enabled));
+  const started = await requestOnce("start", { code: lobby.code, token: lobby.token });
+  assert.equal(started.status, 200, protectedApiDiagnostic("protected Hero start for initial deal", started));
+
+  const selectedHeroes = new Set();
+  let beforeFinalChoice = null;
+  for (let index = 0; index < 4; index += 1) {
+    const actor = JSON.parse(query(`SELECT json_object('id',id,'role',role,'options',hero_options_json)
+      FROM players WHERE room_id=${quote(lobby.roomId)} AND seat >= 0 AND hero IS NULL
+      ORDER BY CASE WHEN role='Lord' THEN 0 ELSE 1 END, seat, id LIMIT 1`));
+    assert.ok(actor, "the protected room has one current Hero selector");
+    const options = JSON.parse(actor.options);
+    const requestedHero = actor.role === "Lord" ? "cao-cao" : null;
+    const heroId = options.map((hero) => hero.id).find((id) => id === requestedHero || (!requestedHero && !selectedHeroes.has(id)));
+    assert.ok(heroId && !selectedHeroes.has(heroId), "each selector has a distinct legal Hero option");
+    if (index === 3) {
+      beforeFinalChoice = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+        FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+    }
+    const chosen = await requestOnce("choose_hero", { code: lobby.code, token: lobby.token, heroId });
+    assert.equal(chosen.status, 200, `${protectedApiDiagnostic("canonical Hero choice and automatic deal", chosen)}; ${protectedCanonicalDiagnostic(lobby.roomId)}`);
+    selectedHeroes.add(heroId);
+  }
+
+  const finalRoom = JSON.parse(query(`SELECT json_object('status',status,'phase',phase,'turnSeat',turn_seat,'turnEpoch',turn_epoch,
+    'deck',deck_json,'discard',discard_json,'log',log_json) FROM rooms WHERE id=${quote(lobby.roomId)}`));
+  assert.equal(finalRoom.status, "playing", "the completed roster enters the canonical first turn");
+  assert.equal(finalRoom.phase, "draw", "the fixed Lord fixture has no turn-start response");
+  assert.equal(Number(finalRoom.turnEpoch), 1, "initial deal starts exactly one turn epoch");
+  assert.equal(Number(finalRoom.turnSeat), Number(query(`SELECT seat FROM players WHERE room_id=${quote(lobby.roomId)} AND role='Lord'`)),
+    "the Lord owns the first turn");
+  assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)} AND seat >= 0
+    AND hero IS NOT NULL AND hp = max_hp AND alive = 1 AND json_array_length(hand_json) = 4
+    AND json_array_length(judgement_json) = 0 AND json_array_length(equipment_json) = 0`), "4",
+  "all four selected Heroes receive their legal starting health and four cards");
+
+  const hands = JSON.parse(query(`SELECT json_group_array(hand_json) FROM players WHERE room_id=${quote(lobby.roomId)} AND seat >= 0`))
+    .flatMap((hand) => JSON.parse(hand));
+  const deck = JSON.parse(finalRoom.deck);
+  const allCards = [...hands, ...deck];
+  const manifestCounts = new Map();
+  const actualCounts = new Map();
+  for (const card of STANDARD_108_DECK) {
+    const key = `${card.kind}|${card.suit}|${card.rank}`;
+    manifestCounts.set(key, (manifestCounts.get(key) ?? 0) + 1);
+  }
+  for (const card of allCards) {
+    const key = `${card.kind}|${card.suit}|${card.rank}`;
+    actualCounts.set(key, (actualCounts.get(key) ?? 0) + 1);
+  }
+  const physicalManifestMatches = allCards.length === 108 && actualCounts.size === manifestCounts.size
+    && [...manifestCounts].every(([key, count]) => actualCounts.get(key) === count);
+  assert.equal(physicalManifestMatches, true, "initial hands plus remaining deck match the full 108-card Standard manifest");
+  assert.equal(new Set(allCards.map((card) => card.id)).size === 108, true, "every physical card id appears exactly once");
+
+  const initialPrivateDraws = JSON.parse(finalRoom.log).flatMap((entry) => {
+    if (typeof entry !== "string" || !entry.startsWith("@card:")) return [];
+    try {
+      const event = JSON.parse(entry.slice(6));
+      return event.action === "draw" && event.initialDeal === true && typeof event.privateToPlayerId === "string" ? [event.privateToPlayerId] : [];
+    } catch { return []; }
+  });
+  const privateDrawsComplete = initialPrivateDraws.length === 16
+    && new Set(initialPrivateDraws).size === 4
+    && [...new Set(initialPrivateDraws)].every((playerId) => initialPrivateDraws.filter((value) => value === playerId).length === 4);
+  assert.equal(privateDrawsComplete, true, "the initial draw log records four private arrivals for each seat");
+
+  const afterDealControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+  const beforeCounters = beforeFinalChoice.split(":").map(Number);
+  const afterCounters = afterDealControl.split(":").map(Number);
+  assert.deepEqual(afterCounters.map((value, index) => value - beforeCounters[index]), [2, 2, 2, 2, 2],
+    "the last Hero selection and one separate canonical deal each commit and receive a durable ACK");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(lobby.roomId)} AND state IN ('registered','sealed_uncommitted')`), "0");
+
+  const committedZones = JSON.stringify({ status: finalRoom.status, epoch: finalRoom.turnEpoch, turnSeat: finalRoom.turnSeat,
+    deck: finalRoom.deck, discard: finalRoom.discard, hands: query(`SELECT group_concat(hand_json, '|') FROM players WHERE room_id=${quote(lobby.roomId)} AND seat >= 0`) });
+  const duplicate = await requestOnce("choose_hero", { code: lobby.code, token: lobby.token, heroId: "cao-cao" });
+  assert.equal(duplicate.status, 409, protectedApiDiagnostic("duplicate post-deal Hero request", duplicate));
+  const currentZones = JSON.stringify({ status: query(`SELECT status FROM rooms WHERE id=${quote(lobby.roomId)}`),
+    epoch: Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(lobby.roomId)}`)),
+    turnSeat: Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(lobby.roomId)}`)),
+    deck: query(`SELECT deck_json FROM rooms WHERE id=${quote(lobby.roomId)}`),
+    discard: query(`SELECT discard_json FROM rooms WHERE id=${quote(lobby.roomId)}`),
+    hands: query(`SELECT group_concat(hand_json, '|') FROM players WHERE room_id=${quote(lobby.roomId)} AND seat >= 0`) });
+  assert.equal(committedZones === currentZones, true, "a duplicate Hero request cannot repeat the committed initial deal");
+});
+
+registerProtectedRuntimeTest("FND-PORT-02A PROTECTED: completes ordinary four-, five-, and six-seat games through canonical W03", { timeout: 30_000 }, async () => {
+  const expectedRoles = {
+    4: ["Lord", "Loyalist", "Rebel", "Renegade"],
+    5: ["Lord", "Loyalist", "Rebel", "Rebel", "Renegade"],
+    6: ["Lord", "Loyalist", "Rebel", "Rebel", "Rebel", "Renegade"],
+  };
+  for (const count of [4, 5, 6]) {
+    const { lobby, tokenByPlayer } = await createProtectedW03Roster(`W03 ordinary ${count}`, "ordinary", count);
+    const started = await requestOnce("start", { code: lobby.code, token: lobby.token });
+    assert.equal(started.status, 200, protectedApiDiagnostic(`${count}-seat ordinary Hero start`, started));
+    assert.equal(started.data.room.status, "heroes");
+    assert.equal(started.data.room.players.length, count);
+    const roles = query(`SELECT role FROM players WHERE room_id=${quote(lobby.roomId)} AND seat >= 0 ORDER BY role`).split("\n");
+    assert.deepEqual(roles, [...expectedRoles[count]].sort(), `${count}-seat roles match the Standard role distribution`);
+    assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)} AND seat >= 0
+      AND hero IS NULL AND hp IS NULL AND max_hp IS NULL AND json_array_length(hero_options_json)>0`), String(count));
+
+    await selectAllProtectedW03Heroes(lobby, tokenByPlayer, count);
+    assertProtectedW03Deal(lobby.roomId, count);
+    const hostView = await state(lobby.code, lobby.token);
+    assert.equal(hostView.status, 200);
+    assert.equal(hostView.data.myHand.length, 4, "the authenticated host sees its own four-card hand");
+    assert.ok(hostView.data.players.every((player) => Array.isArray(player.handCards) && player.handCards.length === 0),
+      "the public roster preserves the empty handCards projection without exposing private identities");
+  }
+});
+
+registerProtectedRuntimeTest("FND-PORT-02A PROTECTED: deals four-, five-, and six-seat Test rooms from the selected server preset", { timeout: 30_000 }, async () => {
+  const scenarios = [
+    { count: 4, presetId: "duel_chain", required: [
+      ["Duel", "Negation", "Attack", "Dodge"], ["Duel", "Negation", "Attack", "Dodge"],
+      ["Duel", "Negation", "Attack", "Dodge"], ["Negation", "Attack", "Dodge"],
+    ] },
+    { count: 5, presetId: "lightning_overindulgence", required: [
+      ["Lightning", "Attack", "Dodge", "Peach"], ["Overindulgence", "Attack", "Dodge", "Peach"],
+      ["Lightning", "Attack", "Dodge", "Peach"], ["Overindulgence", "Attack", "Dodge", "Peach"],
+      ["Overindulgence", "Attack", "Dodge", "Peach"],
+    ] },
+    { count: 6, presetId: "random", required: [] },
+  ];
+  for (const scenario of scenarios) {
+    const { lobby, tokenByPlayer } = await createProtectedW03Roster(
+      `W03 Test ${scenario.count} ${scenario.presetId}`, "test", scenario.count, scenario.presetId);
+    assert.equal(query(`SELECT test_room || ':' || json_extract(test_hand_preset_json, '$.id') || ':' || test_hand_config_revision
+      FROM rooms WHERE id=${quote(lobby.roomId)}`), `1:${scenario.presetId}:1`);
+    const started = await requestOnce("start", { code: lobby.code, token: lobby.token });
+    assert.equal(started.status, 200, protectedApiDiagnostic(`${scenario.count}-seat Test Hero start`, started));
+    assert.equal(started.data.room.status, "heroes");
+    assert.equal(started.data.room.players.length, scenario.count);
+    await selectAllProtectedW03Heroes(lobby, tokenByPlayer, scenario.count);
+    assertProtectedW03Deal(lobby.roomId, scenario.count);
+    const hostView = await state(lobby.code, lobby.token);
+    assert.equal(hostView.status, 200, protectedApiDiagnostic(`${scenario.count}-seat Test Mode private projection`, hostView));
+    const hostHasSeat = query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)} AND id=${quote(lobby.hostId)} AND seat >= 0`) === "1";
+    assert.equal(hostView.data.myHand.length, hostHasSeat ? 4 : 0,
+      "the authenticated controller receives only its own private opening hand, if seated");
+    assert.ok(hostView.data.players.every((player) => Array.isArray(player.handCards) && player.handCards.length === 0),
+      "the public Test Mode roster never exposes any player's physical opening cards");
+    if (scenario.required.length) {
+      const rows = query(`SELECT json_object('seat',seat,'hand',hand_json) FROM players WHERE room_id=${quote(lobby.roomId)} AND seat >= 0 ORDER BY seat`)
+        .split("\n").map((row) => JSON.parse(row));
+      for (const { seat, hand } of rows) {
+        const kinds = JSON.parse(hand).map((card) => card.kind);
+        for (const kind of scenario.required[seat]) assert.ok(kinds.includes(kind),
+          `the configured ${scenario.presetId} preset is honored for seat ${seat + 1}`);
+      }
+    }
+  }
+});
+
+registerProtectedRuntimeTest("FND-PORT-02A PROTECTED: a failed initial-deal P0 write rolls back the entire deal batch", async () => {
+  const { lobby, finalActor } = await prepareProtectedW03FinalHeroChoice("Protected P0 rollback host");
+  const trigger = `aip_port02a_p0_${crypto.randomUUID().replaceAll("-", "")}`;
+  const beforeControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+  sql(`CREATE TRIGGER ${trigger} BEFORE UPDATE OF hp ON players
+    WHEN OLD.room_id=${quote(lobby.roomId)} AND NEW.hp IS NOT NULL
+    BEGIN SELECT RAISE(ABORT, 'aip_port02a_injected_p0_failure'); END`);
+  try {
+    const finalChoice = await requestOnce("choose_hero", { code: lobby.code, token: finalActor.token, heroId: finalActor.heroId });
+    assert.equal(finalChoice.status, 503, protectedApiDiagnostic("injected initial-deal P0 failure", finalChoice));
+    assertProtectedW03DealWasNotApplied(lobby.roomId);
+    const afterControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+      FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+    const [beforeS, beforeP, beforeReserved, beforeSealed, beforeAcked] = beforeControl.split(":").map(Number);
+    const [afterS, afterP, afterReserved, afterSealed, afterAcked] = afterControl.split(":").map(Number);
+    assert.deepEqual([afterS - beforeS, afterP - beforeP, afterReserved - beforeReserved,
+      afterSealed - beforeSealed, afterAcked - beforeAcked], [1, 1, 2, 1, 1],
+    "the final Hero and the attempted deal retain separate permit boundaries; the failed deal is not sealed or ACKed");
+    assert.equal(query(`SELECT operation_kind || ':' || state FROM canonical_write_permit WHERE room_uuid=${quote(lobby.roomId)}
+      ORDER BY sequence DESC LIMIT 1`), "f1.w03.initial_deal:registered",
+    "the failed deal remains uncommitted and recoverable rather than receiving a false receipt");
+  } finally {
+    sql(`DROP TRIGGER IF EXISTS ${trigger}`);
+  }
+});
+
+registerProtectedRuntimeTest("FND-PORT-02A PROTECTED: a failed final initial-deal R0 write rolls back the entire deal batch", async () => {
+  const { lobby, finalActor } = await prepareProtectedW03FinalHeroChoice("Protected final R0 rollback host");
+  const trigger = `aip_port02a_r0_${crypto.randomUUID().replaceAll("-", "")}`;
+  const beforeControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+  sql(`CREATE TRIGGER ${trigger} BEFORE UPDATE OF turn_seat ON rooms
+    WHEN OLD.id=${quote(lobby.roomId)} AND NEW.turn_seat IS NOT NULL
+    BEGIN SELECT RAISE(ABORT, 'aip_port02a_injected_r0_failure'); END`);
+  try {
+    const finalChoice = await requestOnce("choose_hero", { code: lobby.code, token: finalActor.token, heroId: finalActor.heroId });
+    assert.equal(finalChoice.status, 503, protectedApiDiagnostic("injected final initial-deal R0 failure", finalChoice));
+    assertProtectedW03DealWasNotApplied(lobby.roomId);
+    const afterControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+      FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+    const [beforeS, beforeP, beforeReserved, beforeSealed, beforeAcked] = beforeControl.split(":").map(Number);
+    const [afterS, afterP, afterReserved, afterSealed, afterAcked] = afterControl.split(":").map(Number);
+    assert.deepEqual([afterS - beforeS, afterP - beforeP, afterReserved - beforeReserved,
+      afterSealed - beforeSealed, afterAcked - beforeAcked], [1, 1, 2, 1, 1],
+    "the final Hero and attempted deal retain separate permit boundaries; the failed final room write is not sealed or ACKed");
+    assert.equal(query(`SELECT operation_kind || ':' || state FROM canonical_write_permit WHERE room_uuid=${quote(lobby.roomId)}
+      ORDER BY sequence DESC LIMIT 1`), "f1.w03.initial_deal:registered",
+    "the failed final room write remains uncommitted and recoverable rather than receiving a false receipt");
+  } finally {
+    sql(`DROP TRIGGER IF EXISTS ${trigger}`);
+  }
+});
+
+registerProtectedRuntimeTest("FND-PORT-02A PROTECTED: a lost committed initial-deal response recovers one deal without replaying cards", async () => {
+  const { lobby, finalActor } = await prepareProtectedW03FinalHeroChoice("Protected initial-deal lost response host");
+  const beforeControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+  const armedResponse = await fetch(`${baseUrl}/__test/canonical`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "arm-initial-deal-commit-response-loss", roomUuid: lobby.roomId, code: lobby.code }),
+  });
+  const armed = await armedResponse.json();
+  const armEligibility = query(`SELECT (status='heroes') || ':' || (phase IS NULL) || ':' || write_protocol
+    FROM rooms WHERE id=${quote(lobby.roomId)}`);
+  assert.equal(armedResponse.status, 200,
+    `${protectedApiDiagnostic("arm local initial-deal response loss", armedResponse)} state=${armed.state}; eligibility=${armEligibility}`);
+  assert.equal(armed.armed, true, "only the trusted local capability arms one post-commit response loss");
+
+  const finalChoice = await requestOnce("choose_hero", { code: lobby.code, token: finalActor.token, heroId: finalActor.heroId });
+  assert.equal(finalChoice.status, 200, protectedApiDiagnostic("recover committed initial deal after lost D1 response", finalChoice));
+  const lossStatusResponse = await fetch(`${baseUrl}/__test/canonical`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "initial-deal-commit-response-loss-status", roomUuid: lobby.roomId, code: lobby.code }),
+  });
+  const lossStatus = await lossStatusResponse.json();
+  assert.equal(lossStatusResponse.status, 200, protectedApiDiagnostic("read local initial-deal response loss status", lossStatusResponse));
+  assert.equal(lossStatus.state, "response_lost_after_commit", "the injection ran after the real D1 batch committed");
+  assertProtectedW03Deal(lobby.roomId, 4);
+  const committedDeal = JSON.stringify({
+    room: query(`SELECT status || ':' || phase || ':' || turn_seat || ':' || turn_epoch || ':' || deck_json || ':' || discard_json FROM rooms WHERE id=${quote(lobby.roomId)}`),
+    players: tableRowsJsonOmitting("players", `room_id=${quote(lobby.roomId)} AND seat >= 0`, ["token_hash"]),
+  });
+  const [beforeS, beforeP, beforeReserved, beforeSealed, beforeAcked] = beforeControl.split(":").map(Number);
+  const afterDealControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+  const [afterS, afterP, afterReserved, afterSealed, afterAcked] = afterDealControl.split(":").map(Number);
+  assert.deepEqual([afterS - beforeS, afterP - beforeP, afterReserved - beforeReserved,
+    afterSealed - beforeSealed, afterAcked - beforeAcked], [2, 2, 2, 2, 2],
+  "the final Hero choice and one recovered initial deal each receive exactly one durable receipt");
+
+  const duplicate = await requestOnce("choose_hero", { code: lobby.code, token: finalActor.token, heroId: finalActor.heroId });
+  assert.equal(duplicate.status, 409, protectedApiDiagnostic("replay after recovered initial deal", duplicate));
+  const afterReplay = JSON.stringify({
+    room: query(`SELECT status || ':' || phase || ':' || turn_seat || ':' || turn_epoch || ':' || deck_json || ':' || discard_json FROM rooms WHERE id=${quote(lobby.roomId)}`),
+    players: tableRowsJsonOmitting("players", `room_id=${quote(lobby.roomId)} AND seat >= 0`, ["token_hash"]),
+  });
+  assert.equal(committedDeal === afterReplay, true, "a replay cannot repeat any private hand, physical card zone, or first-turn effect");
+  assertProtectedW03Deal(lobby.roomId, 4);
+});
+
+registerProtectedRuntimeTest("FND-PORT-02A PROTECTED: enforces the active Bot room cap inside the canonical start transaction", async () => {
+  const now = Date.now();
+  const seededRoomIds = [];
+  const candidate = await createProtectedLobby("Protected active room cap host");
+  for (let index = 1; index < 3; index += 1) {
+    const joined = await requestOnce("join", { code: candidate.code, name: `Cap seat ${index + 1}` });
+    assert.equal(joined.status, 201, protectedApiDiagnostic("active-cap ordinary join", joined));
+  }
+  const added = await requestOnce("add_bot", { code: candidate.code, token: candidate.token, requestId: crypto.randomUUID() });
+  assert.equal(added.status, 201, protectedApiDiagnostic("active-cap genuine Bot addition", added));
+
+  try {
+    for (let index = 0; index < MAX_BOT_DEMO_ACTIVE_ROOMS; index += 1) {
+      const roomId = crypto.randomUUID();
+      const botId = crypto.randomUUID();
+      const code = `C2A${String(index).padStart(2, "0")}`;
+      seededRoomIds.push(roomId);
+      sql(`INSERT INTO rooms (id, code, host_player_id, status, max_players, created_at, last_activity_at, phase, test_room)
+        VALUES (${quote(roomId)}, ${quote(code)}, ${quote(crypto.randomUUID())}, 'playing', 4, ${now}, ${now}, 'play', 0);
+        INSERT INTO players (id, room_id, name, token_hash, seat, connected_at, controller_type, is_test_player)
+        VALUES (${quote(botId)}, ${quote(roomId)}, 'W03 cap fixture', ${quote(`bot:no-login:${botId}`)}, 0, ${now}, 'bot', 0);`);
+    }
+    assert.equal(query(`SELECT COUNT(*) FROM rooms active_room
+      WHERE active_room.status IN ('heroes','playing') AND active_room.test_room=0
+        AND COALESCE(active_room.last_activity_at, active_room.created_at) > ${now - 300_000}
+        AND EXISTS(SELECT 1 FROM players active_bot WHERE active_bot.room_id=active_room.id
+          AND active_bot.controller_type='bot' AND active_bot.is_test_player=0)`), String(MAX_BOT_DEMO_ACTIVE_ROOMS),
+    "the actual D1 active-room predicate sees the eight active Bot room rows");
+
+    const beforeRoom = query(`SELECT status || ':' || COALESCE(phase,'null') || ':' || COALESCE(turn_seat,-1) || ':' || turn_epoch
+      FROM rooms WHERE id=${quote(candidate.roomId)}`);
+    const beforePlayers = tableRowsJsonOmitting("players", `room_id=${quote(candidate.roomId)}`, ["token_hash"]);
+    const beforeControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+      FROM canonical_room_control WHERE room_uuid=${quote(candidate.roomId)}`);
+    const denied = await requestOnce("start", { code: candidate.code, token: candidate.token });
+    assert.equal(denied.status, 429, protectedApiDiagnostic("canonical active-Bot-room cap", denied));
+    assert.equal(query(`SELECT status || ':' || COALESCE(phase,'null') || ':' || COALESCE(turn_seat,-1) || ':' || turn_epoch
+      FROM rooms WHERE id=${quote(candidate.roomId)}`), beforeRoom, "a ninth active Bot room is not started");
+    assert.equal(tableRowsJsonOmitting("players", `room_id=${quote(candidate.roomId)}`, ["token_hash"]), beforePlayers,
+      "the blocked canonical start assigns no roles or Hero options");
+    assert.equal(query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+      FROM canonical_room_control WHERE room_uuid=${quote(candidate.roomId)}`), beforeControl,
+    "the blocked canonical start does not allocate or acknowledge a permit");
+    assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(candidate.roomId)}`), "0");
+  } finally {
+    if (seededRoomIds.length) {
+      const ids = seededRoomIds.map(quote).join(",");
+      sql(`DELETE FROM players WHERE room_id IN (${ids}); DELETE FROM rooms WHERE id IN (${ids})`);
+    }
+  }
+});
 
 function heartbeatSnapshotWithPlayers(count) {
   const roomId = "heartbeat-room";
