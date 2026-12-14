@@ -1716,7 +1716,13 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
         : normalTargetSelectionActive
           ? targetIds.filter((id) => playTargetEligibleIds.has(id))
           : targetIds;
-  const localDockTargetIds = activeSkillTargetMode ? activeSkillTargetIds : triggerTargetMode ? triggerTargetSelection?.targetIds ?? [] : [];
+  const localDockTargetIds = borrowedSwordTargetSelectionActive
+    ? borrowedSwordEligibleTargetIds
+    : activeSkillTargetMode
+      ? activeSkillTargetIds
+      : triggerTargetMode
+        ? triggerTargetSelection?.targetIds ?? []
+        : [];
   const localDockSelfTargetable = localDockTargetIds.includes(room.meId);
   const localDockSelfTargetSelected = localDockSelfTargetable && localTargetIds.includes(room.meId);
   const localTargetMin = borrowedSwordTargetSelectionActive ? 1 : triggerTargetMode ? triggerTargetMin : activeSkillTargetMode ? activeSkillTargetMin : 1;
@@ -2992,6 +2998,15 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     }
   };
   const chooseBorrowedSwordTarget = (playerId: string) => { if (!borrowedSwordTargetSelectionActive || !borrowedSwordEligibleTargetIds.includes(playerId)) return; setBorrowedSwordTargetId((currentId) => toggleSingleSelection(currentId, playerId)); };
+  const onLocalDockSelfTarget = () => {
+    closeOpponentInspection(false);
+    if (borrowedSwordTargetSelectionActive) {
+      chooseBorrowedSwordTarget(room.meId);
+      return;
+    }
+    setTarget(room.meId);
+    targetCardDraft.clearIndex();
+  };
   const confirmBorrowedSwordTarget = async () => {
     if (!ordinaryPlayDraft.isCurrentScope() || !borrowedSwordTargetSelectionActive || !borrowedSwordTargetId || !borrowedSwordEligibleTargetIds.includes(borrowedSwordTargetId)) return;
     const targetId = borrowedSwordTargetId;
@@ -6688,7 +6703,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       {infoHero && me && <HeroDetailsPreviewView hero={infoHero} onClose={closeHeroDetails} returnFocusTo={heroInfoReturnFocusRef.current} />}
     </section>
     <footer className="play-command">
-    <LocalPlayerDock player={me} hero={localHero} selfTargetable={localDockSelfTargetable} selfTargetSelected={localDockSelfTargetSelected} onSelfTarget={() => { closeOpponentInspection(false); setTarget(room.meId); targetCardDraft.clearIndex(); }} isGroupPreview={groupScopePreview.affectedPlayerIds.includes(room.meId)} interactionRoles={projectInteractionSeatRoles(clientPresentation, room.meId)} onHeroInfo={openHeroDetails} onInfoCard={(card, trigger) => openCardDetails(card, "public-zone", trigger)} equipmentSelection={localEquipmentSelection} hiddenCardIds={judgementInFlight} equipmentArrivalPendingIds={pendingEquipmentArrivalCardIds} attackResponsePrompt={Boolean(rootAction?.action === "ATTACK" && rootActionCardFace && rootAction.targetId === room.meId && room.currentAction?.kind === "response" && room.currentAction.requirement === "dodge" && room.currentAction.actorId === room.meId && canUseAction(room.currentAction, "respond"))} preserveGuidanceHeight={Boolean(activeAttackHitSettlement || attackHitSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeGroupSettlement || clientPresentation.groupSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeBumperHarvestSettlement || clientPresentation.bumperHarvestSettlements.some((proof) => !processedEventIds.has(proof.eventId)))}
+    <LocalPlayerDock player={me} hero={localHero} selfTargetable={localDockSelfTargetable} selfTargetSelected={localDockSelfTargetSelected} onSelfTarget={onLocalDockSelfTarget} isGroupPreview={groupScopePreview.affectedPlayerIds.includes(room.meId)} interactionRoles={projectInteractionSeatRoles(clientPresentation, room.meId)} onHeroInfo={openHeroDetails} onInfoCard={(card, trigger) => openCardDetails(card, "public-zone", trigger)} equipmentSelection={localEquipmentSelection} hiddenCardIds={judgementInFlight} equipmentArrivalPendingIds={pendingEquipmentArrivalCardIds} attackResponsePrompt={Boolean(rootAction?.action === "ATTACK" && rootActionCardFace && rootAction.targetId === room.meId && room.currentAction?.kind === "response" && room.currentAction.requirement === "dodge" && room.currentAction.actorId === room.meId && canUseAction(room.currentAction, "respond"))} preserveGuidanceHeight={Boolean(activeAttackHitSettlement || attackHitSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeGroupSettlement || clientPresentation.groupSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeBumperHarvestSettlement || clientPresentation.bumperHarvestSettlements.some((proof) => !processedEventIds.has(proof.eventId)))}
       heroSkillControl={
         <section className="hero-skills local-hero-skills" data-hero-id={localHero?.id ?? undefined} aria-label="Available hero skills">
           {heroSkillButtons.map((skill) => {

@@ -156,18 +156,21 @@ function serpentTargetRoom() {
   });
 }
 
-function borrowedSwordTargetRoom() {
-  return normalizeRoomData({
-    code: "BORROWED-SWORD-TARGET-UI", status: "playing", maxPlayers: 4, isHost: true, isTestController: true, meId: "p1", myRole: "Lord", myHeroOptions: [],
-    players: [
-      { id: "p1", name: "SOURCE", seat: 0, hero: "cao-cao", hp: 4, maxHp: 4, alive: true, connected: true, handCount: 0, equipmentCards: [], judgementCards: [], attackRange: 1, distance: null, isHost: true, role: "Lord" },
-      { id: "p2", name: "WEAPON HOLDER", seat: 1, hero: "zhang-fei", hp: 4, maxHp: 4, alive: true, connected: true, handCount: 1, equipmentCards: [{ id: "borrowed-weapon", kind: "GreenDragonBlade", suit: "♠", rank: "Q" }], judgementCards: [], attackRange: 3, distance: 1, isHost: false, role: "Rebel" },
+function borrowedSwordTargetRoom({ selfTargetOnly = false } = {}) {
+  const players = [
+    { id: "p1", name: "SOURCE", seat: 0, hero: "cao-cao", hp: 4, maxHp: 4, alive: true, connected: true, handCount: 0, equipmentCards: [], judgementCards: [], attackRange: 1, distance: null, isHost: true, role: "Lord" },
+    { id: "p2", name: "WEAPON HOLDER", seat: 1, hero: "zhang-fei", hp: 4, maxHp: 4, alive: true, connected: true, handCount: 1, equipmentCards: [{ id: "borrowed-weapon", kind: "GreenDragonBlade", suit: "♠", rank: "Q" }], judgementCards: [], attackRange: 3, distance: 1, isHost: false, role: "Rebel" },
+    ...(!selfTargetOnly ? [
       { id: "p3", name: "LEGAL TARGET", seat: 2, hero: "liu-bei", hp: 3, maxHp: 4, alive: true, connected: true, handCount: 1, equipmentCards: [], judgementCards: [], attackRange: 1, distance: 1, isHost: false, role: "Spy" },
       { id: "p4", name: "DEFEATED TARGET", seat: 3, hero: "sun-quan", hp: 0, maxHp: 4, alive: false, connected: true, handCount: 0, equipmentCards: [], judgementCards: [], attackRange: 1, distance: 1, isHost: false, role: "Rebel" },
-    ],
+    ] : []),
+  ];
+  return normalizeRoomData({
+    code: "BORROWED-SWORD-TARGET-UI", status: "playing", maxPlayers: selfTargetOnly ? 2 : 4, isHost: true, isTestController: true, meId: "p1", myRole: "Lord", myHeroOptions: [],
+    players,
     myHand: [], turnSeat: 0, deckCount: 20, discardTop: null, log: [], timeline: [], isMyTurn: false, actionPlayerId: "p1", actionReason: "Choose a target for Borrowed Sword", isMyAction: true,
     actionRevision: "borrowed-sword-target-revision", phase: "response", currentAction: { version: 3, kind: "borrowed_sword", actorId: "p1", deadline: 0, reason: "Choose a target for the forced Attack", legalActions: ["choose_borrowed_sword_target"] },
-    pendingBorrowedSword: { kind: "borrowed_sword", sourceId: "p1", actorId: "p1", targetId: "p2", holderId: "p2", stage: "choose_target", weaponId: "borrowed-weapon", eligibleTargetIds: ["p3"] },
+    pendingBorrowedSword: { kind: "borrowed_sword", sourceId: "p1", actorId: "p1", targetId: "p2", holderId: "p2", stage: "choose_target", weaponId: "borrowed-weapon", eligibleTargetIds: [selfTargetOnly ? "p1" : "p3"] },
   });
 }
 
@@ -773,6 +776,8 @@ test("Borrowed Sword target selection stays local until Confirm and preserves th
   assert.equal(targetButton(renderer, "p3").props.disabled, false, "server-projected eligible target is selectable");
   assert.equal(targetButton(renderer, "p2").props.disabled, true, "the weapon holder is not a legal forced-Attack target");
   assert.equal(targetButton(renderer, "p4").props.disabled, true, "defeated target remains unavailable");
+  assert.equal(nodeWithClass(renderer, "local-hero-card").props.className.includes("targetable-target"), false,
+    "the Dock is not selectable unless the server projection includes the viewer");
   assert.equal(buttonsContaining(renderer, "Skip").length, 0, "the server exposes no separate skip for this action");
   assert.equal(button(renderer, { children: "Confirm" }).props.disabled, true);
   assert.equal(buttonsContaining(renderer, "Cancel").length, 0, "local Cancel is hidden until a local selection exists");
@@ -789,6 +794,31 @@ test("Borrowed Sword target selection stays local until Confirm and preserves th
   await act(async () => { targetButton(renderer, "p3").props.onClick(); });
   await act(async () => { button(renderer, { children: "Confirm" }).props.onClick(); });
   assert.deepEqual(actionCalls, [["choose_borrowed_sword_target", { targetId: "p3" }]], "Confirm preserves the existing action and payload exactly");
+  await act(async () => { renderer.unmount(); });
+});
+
+test("Borrowed Sword lets the legal viewer Dock target be selected in a two-player continuation", async () => {
+  const room = borrowedSwordTargetRoom({ selfTargetOnly: true });
+  const actionCalls = [];
+  let renderer;
+  await act(async () => { renderer = TestRenderer.create(React.createElement(GameRoomErrorBoundary, { room, onRecover: () => {} }, React.createElement(renderGameRoom, { room, busy: false, error: "", onAction: async (...args) => { actionCalls.push(args); return true; }, onLeave: () => {} }))); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+  const localHero = nodeWithClass(renderer, "local-hero-card");
+  assert.equal(localHero.props["aria-label"], "Select SOURCE");
+  assert.equal(localHero.props.className.includes("targetable-target"), true,
+    "the Dock is selectable only because eligibleTargetIds contains the viewer");
+  assert.equal(localHero.props["aria-pressed"], false);
+  assert.equal(button(renderer, { children: "Confirm" }).props.disabled, true);
+
+  await act(async () => { localHero.props.onClick(); });
+  assert.equal(actionCalls.length, 0, "local Dock selection does not send an action");
+  assert.equal(nodeWithClass(renderer, "local-hero-card").props["aria-pressed"], true);
+  assert.equal(button(renderer, { children: "Confirm" }).props.disabled, false);
+
+  await act(async () => { button(renderer, { children: "Confirm" }).props.onClick(); });
+  assert.deepEqual(actionCalls, [["choose_borrowed_sword_target", { targetId: "p1" }]],
+    "Confirm submits the existing continuation with the exact projected viewer ID");
   await act(async () => { renderer.unmount(); });
 });
 
