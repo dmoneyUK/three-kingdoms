@@ -342,16 +342,21 @@ export function useTargetCardSettlementVisibleRead({
         .find((element) => element.dataset.publicCardSettlementEventId === eventId
           && element.dataset.publicCardSettlementOutcome === outcome
           && element.dataset.publicCardReady === "true");
+      const matchingCopies = outcome === "RETALIATION_RESOLVED" ? []
+        : [...document.querySelectorAll<HTMLElement>('[data-public-card-announcement="true"]')]
+          .filter((element) => element.dataset.publicH4EventId === eventId
+            && element.dataset.publicCardAnnouncementEventId === eventId);
       const copy = outcome === "RETALIATION_RESOLVED"
         ? [...document.querySelectorAll<HTMLElement>("[data-public-h4-event-id]")]
           .find((element) => element.dataset.publicH4EventId === eventId
             && element.dataset.publicH4Owner === publicH4Owner?.owner)
-        : display?.querySelector<HTMLElement>('[data-public-card-announcement="true"]');
+        : matchingCopies.length === 1 ? matchingCopies[0] : null;
       if (outcome === "RETALIATION_RESOLVED") {
         if (!retaliationSettlementH4Active || !copy || copy.dataset.publicCardAnnouncementDelivery !== "VISIBLE"
           || copy.getAttribute("aria-label") !== publicInteractionAccessibleLabel
           || !isVisibleInViewport(copy)) return false;
-      } else if (!display || !copy || copy.dataset.publicCardResult !== outcome
+      } else if (!display || !copy
+        || (copy.dataset.publicCardResult !== undefined && copy.dataset.publicCardResult !== outcome)
         || copy.dataset.publicCardAnnouncementDelivery !== "VISIBLE" || !isVisibleInViewport(copy)) return false;
       const concealedHandSteal = (outcome === "STEAL_RESOLVED" || outcome === "RETALIATION_RESOLVED")
         && stealSettlementCandidate?.action.eventId === eventId
