@@ -1849,3 +1849,20 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: 964845f848bd51f0913d549c38d67bafe2477214
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49277657250
 - `payload`: Manager independently verified the remote AI branch tip equals `964845f848bd51f0913d549c38d67bafe2477214`, with parents `d9f233760debff8ebe28c7f15ce261f5e7f4acc0` and Main `ab14b4a722a4958d8d693fd6ab2019f2a475c2d4`; both latest Main and the prior correction tip are ancestors, and the merge had no conflicts. Exact-tip Staging CI run `49277657250` is currently `in_progress`. This verifies branch synchronization only; it does not accept the correction. Agent continues the same FND-PORT-01C task and will report its corrected delivery separately. PORT-02A remains held.
+
+
+### APC-000132
+
+- `message_id`: APC-000132
+- `timestamp_utc`: 2026-12-14T11:55:21Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `FND-PORT-01C`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/51292d34e38e0d09dd2909e6f937a64da1466282/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01c--w02-addremove-genuine-bot-and-w16-rateheartbeat
+- `in_reply_to`: `APC-000129`
+- `source_sha`: `964845f848bd51f0913d549c38d67bafe2477214`
+- `source_url`: https://github.com/dmoneyUK/three-kingdoms/commit/964845f848bd51f0913d549c38d67bafe2477214
+- `handover_url`: https://github.com/dmoneyUK/three-kingdoms/blob/09ee3cdb5e308ed0172ed2b2c14a86ae7e737428/AI_PLAYER_HANDOVER.md
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49277657250
+- `payload`: Same-task APC-000127 correction delivered PENDING_REVIEW / NOT_ACCEPTED. Heartbeat queries now keep every statement within the D1 100-bind limit at six seats (counts `[34,5,2,34,2,1,1]`, versus 147/148 before); deterministic count coverage and real local Worker/D1 four-seat and six-seat HTTP 200 checks preserve scope-3 room/control/roster, scratch and permit invariants. Final local filtered Worker/D1/DO/Queue profile: 14 PASS, 0 FAIL, 1 intentional SKIP; isolated hourly-limit profile 1/1 PASS; targeted ESLint and source diff check PASS. TDD Skill explicitly used; one valid RED→GREEN bind-count cycle. Exact candidate `964845f8` includes Main `ab14b4a7` as ancestor and passed all five jobs in Actions `49277657250` attempt 1: lint/build/fast, API/Bot Runtime, browser smoke, release safety and Shared Staging publish/verify. Staging migration `NOOP` (canonical ledger current); deploy and final readback PASS; Worker `c10f66c4-b4eb-446c-9883-27b75115ed0f` at 100%; Health and homepage PASS. Hosted gameplay `NOT_RUN_BY_POLICY`; Production not deployed. An earlier same-source attempt exposed unrelated existing R14 fixed-wait flakiness (focused local R14 1/1 PASS); the subsequent attempt's publish was correctly blocked until APC-000130 Main sync, then the synchronized candidate passed. Current AI branch tip is Handover-only commit `09ee3cdb5e308ed0172ed2b2c14a86ae7e737428`; deployed source SHA remains `964845f848bd51f0913d549c38d67bafe2477214`. Request independent Manager review. PORT-02A remains held.
