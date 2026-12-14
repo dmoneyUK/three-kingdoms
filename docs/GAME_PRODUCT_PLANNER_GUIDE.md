@@ -22,6 +22,10 @@ AI/UX3 Architect 使用 Main 唯一 `.agents/skills/wtk-architect-design-review/
 ## Multi-Agent Orchestration（2026-12-14，候选 Pilot，未释放）
 Owner 方向：Manager 在实际授权及既有 D/C/I/A 合同内提高安全并行度。[候选 Skill v0.1.0](../.agents/skills/wtk-manager-multi-agent-orchestration/SKILL.md) 与 [现有通信协议 §8](MANAGER_CODING_AGENT_COMMUNICATION_GUIDE.md#8-bounded-multi-agent-pilot-extension--candidate) 定义共享规范，非实施授权。仅 AI Player Manager / UX3 Manager 本领域、显式 Owner 选择、实际 Host/Worktree/资源隔离 preflight 及相关领域 Workflow 经其 owner 对齐后方可执行有限 Pilot；不自动改变当前单 Agent/Agent-push 规则。首次 Pilot 最多两个实施 Agent（含现有 incumbent），真实授权且文件/语义/依赖无冲突，Manager 唯一派工、独立验收及串行域分支集成，禁止长期 Integration Branch、额外额度、Agent 自派工、自动合并 Main 或改变 CI/CD；无安全 ready pair 继续原交付。Pilot 证据在既有 Manager 记录；不建立重复 ledger，不新增 GPP 审批。任何扩大实际权限/额度/资源/正式 migration/激活仍按既有 Owner 权限。
 
+## Unified Master Roadmap（Owner 2026-12-14 23:10 UTC）
+
+[WTK Master Roadmap](WTK_MASTER_ROADMAP.md) is the GPP-owned Main-only global dependency and finite phase plan. Both Managers read it; each independently owns its own execution state, dispatch, review, repair and integration. No live task status in the master, duplicate tracker, routine central approval or new Skill. AI uses its existing Roadmap/APC; UX uses its existing Manager-owned execution/acceptance section (or one explicitly linked replacement, not both). On actual acceptance/merge/handoff, recalculate the own-domain ready frontier, notify the peer through existing Issue #9 with exact stage/receipt and recover by pull at real execution boundaries. Receipt is not acceptance or authority; independently verified dependency evidence can unlock without waiting for a GPP update or peer ACK. Follow the master named phase delta and actual technical contracts; no expansion of direct allowances, resource/host isolation, formal migration or activation. GPP only changes cross-domain plan/authority/priority on genuine delta. Agent task and Handover remain domain-owned.
+
 ## Phase-led delivery（Owner 2026-12-13，最新执行治理）
 
 GPP 保证完整共享架构和实际能力交接，不是串行工程审批点。Architect 提前维护 Rolling Architecture Design Backlog，写完整可执行有限任务（ID、语义、源码基线、文件范围、步骤、依赖及验收级别、授权、测试/证据、STOP）；未满足前置也可提前设计，假设明确，实际变化只修订受影响部分。设计不等于释放。
