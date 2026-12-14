@@ -19,6 +19,9 @@ Main 是 WTK 公共 Skill 的唯一版本来源，遵循 `.agents/skills/README.
 
 AI/UX3 Architect 使用 Main 唯一 `.agents/skills/wtk-architect-design-review/`。双方 Owner standing-use 指令及本次共同审核确认长期采用源码核验、单 leaf 决策树、接口/异常/验收完整性方法，跨会话恢复，不重复向 Owner 询问技术选择。每次在自己的当前 Design/任务中明确选择一个未完成或真实受影响 leaf；禁止启动自动调用、关键词触发、其他 Skill 串联、重复全量审计和重开已关闭工作。正式 Skill 调用仍遵循 Main 已合并版本及 AGENTS 的角色/显式授权条款，单独 PR 协调 standing manual selection；未合并前不得把待审 policy 当成已生效。GPP 作为独立共享审核者可读取/审核方法及证据，不冒用 Architect 角色；GPP 专用 Skill 的授权条件不变。双方分别维护自己的 Design，GPP 只维护共享合同。无新任务权、运行额度、验收 gate 或自动 Agent 启动。
 
+## Multi-Agent Orchestration（2026-12-14，候选 Pilot，未释放）
+Owner 方向：Manager 在实际授权及既有 D/C/I/A 合同内提高安全并行度。[候选 Skill v0.1.0](../.agents/skills/wtk-manager-multi-agent-orchestration/SKILL.md) 与 [现有通信协议 §8](MANAGER_CODING_AGENT_COMMUNICATION_GUIDE.md#8-bounded-multi-agent-pilot-extension--candidate) 定义共享规范，非实施授权。仅 AI Player Manager / UX3 Manager 本领域、显式 Owner 选择、实际 Host/Worktree/资源隔离 preflight 及相关领域 Workflow 经其 owner 对齐后方可执行有限 Pilot；不自动改变当前单 Agent/Agent-push 规则。首次 Pilot 最多两个实施 Agent（含现有 incumbent），真实授权且文件/语义/依赖无冲突，Manager 唯一派工、独立验收及串行域分支集成，禁止长期 Integration Branch、额外额度、Agent 自派工、自动合并 Main 或改变 CI/CD；无安全 ready pair 继续原交付。Pilot 证据在既有 Manager 记录；不建立重复 ledger，不新增 GPP 审批。任何扩大实际权限/额度/资源/正式 migration/激活仍按既有 Owner 权限。
+
 ## Phase-led delivery（Owner 2026-12-13，最新执行治理）
 
 GPP 保证完整共享架构和实际能力交接，不是串行工程审批点。Architect 提前维护 Rolling Architecture Design Backlog，写完整可执行有限任务（ID、语义、源码基线、文件范围、步骤、依赖及验收级别、授权、测试/证据、STOP）；未满足前置也可提前设计，假设明确，实际变化只修订受影响部分。设计不等于释放。
