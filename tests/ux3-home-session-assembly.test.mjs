@@ -156,7 +156,7 @@ test("G2 Home composes one session owner and preserves the existing route bounda
   assert.match(gameRoomSource, /AutomaticNormalDrawController/);
   assert.doesNotMatch(hookSource, /AutomaticNormalDrawController/);
   assert.equal((hookSource.match(/new RoomCommandGateway<Room>\(\)/g) ?? []).length, 1);
-  assert.equal((hookSource.match(/new RoomSessionStore<Room>\(\)/g) ?? []).length, 1);
+  assert.equal((hookSource.match(/new RoomSessionStore<Room>\(reducePublicGameHistory\)/g) ?? []).length, 1);
   assert.doesNotMatch(sessionContract, /RoomCommandGateway|gateway|token|sessionToken/,
     "the explicit view/session result does not expose the transport owner or credential");
   assert.doesNotMatch(hookSource, /from ["'][^"']*(?:page(?:\.tsx)?|components\/game\/game-room)["']/,

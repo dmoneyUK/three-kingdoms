@@ -1,5 +1,6 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { RoomSessionRoom, RoomSessionView } from "./room-command-gateway";
+import { EMPTY_HISTORY, type HistoryState } from "./public-game-history";
 
 type Listener = () => void;
 
@@ -17,8 +18,11 @@ function sameView(left: RoomSessionView | null, right: RoomSessionView): boolean
  */
 export class RoomSessionStore<TRoom extends RoomSessionRoom> {
   private snapshot: TRoom | null = null;
+  private history: HistoryState = EMPTY_HISTORY;
   private view: RoomSessionView | null = null;
   private readonly listeners = new Set<Listener>();
+
+  constructor(private readonly historyReducer?: (previous: HistoryState, room: TRoom) => HistoryState) {}
 
   subscribe = (listener: Listener): (() => void) => {
     this.listeners.add(listener);
@@ -29,11 +33,22 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
 
   getServerSnapshot = (): TRoom | null => this.snapshot;
 
+  getHistorySnapshot = (): HistoryState => this.history;
+
+  getServerHistorySnapshot = (): HistoryState => this.history;
+
+  get hasHistoryReducer(): boolean {
+    return this.historyReducer !== undefined;
+  }
+
   /** Advance session identity and wipe the previous viewer's private snapshot. */
   setSession(view: RoomSessionView): boolean {
     if (sameView(this.view, view)) return false;
     this.view = Object.freeze({ ...view });
-    this.clearSnapshot();
+    const shouldNotify = this.snapshot !== null || this.history !== EMPTY_HISTORY;
+    this.history = EMPTY_HISTORY;
+    this.snapshot = null;
+    if (shouldNotify) this.emit();
     return true;
   }
 
@@ -42,14 +57,18 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
     const view = this.view;
     if (!view?.active || !view.viewerId || view.roomCode !== room.code || view.viewerId !== room.meId) return false;
     if (this.snapshot === room) return true;
+    let nextHistory = EMPTY_HISTORY;
+    if (this.historyReducer) {
+      try {
+        nextHistory = this.historyReducer(this.history, room);
+      } catch {
+        // History is auxiliary presentation state; a failed derivation must
+        // not block an otherwise accepted authoritative Room publication.
+        nextHistory = EMPTY_HISTORY;
+      }
+    }
     this.snapshot = room;
-    this.emit();
-    return true;
-  }
-
-  private clearSnapshot(): boolean {
-    if (this.snapshot === null) return false;
-    this.snapshot = null;
+    this.history = nextHistory;
     this.emit();
     return true;
   }
@@ -57,6 +76,11 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
   private emit(): void {
     for (const listener of this.listeners) listener();
   }
+}
+
+/** Subscribe to the immutable public history published with the accepted Room. */
+export function useRoomSessionHistory<TRoom extends RoomSessionRoom>(store: RoomSessionStore<TRoom>): HistoryState {
+  return useSyncExternalStore(store.subscribe, store.getHistorySnapshot, store.getServerHistorySnapshot);
 }
 
 export function createRoomSessionSelector<TRoom extends RoomSessionRoom, TSelection>(

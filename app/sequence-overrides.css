@@ -2805,6 +2805,50 @@
   padding: 6px 8px;
   font: 9px/1.35 Arial, sans-serif;
 }
+.stage-system-menu-actions .stage-system-game-messages-coverage {
+  padding: 5px 8px 2px;
+  color: #c6b88e;
+  font: 8px/1.35 Arial, sans-serif;
+}
+.stage-system-menu-actions .stage-system-game-messages-coverage p,
+.stage-system-menu-actions .stage-system-game-messages-page-notice {
+  padding: 0 0 3px;
+}
+.stage-system-menu-actions .stage-system-game-messages-paging {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 3px 2px;
+  color: #d5cfbd;
+  font: 8px/1.25 Arial, sans-serif;
+}
+.stage-system-menu-actions .stage-system-game-messages-paging button {
+  min-width: 44px;
+  min-height: 32px;
+  padding: 5px 7px;
+  border: 1px solid #765f3c;
+  background: #1a1b15;
+  color: #e6cc8c;
+  font: 700 8px/1.2 Arial, sans-serif;
+}
+.stage-system-menu-actions .stage-system-game-messages-paging button:disabled {
+  opacity: .5;
+}
+.stage-system-menu-actions .stage-system-game-messages-page-notice {
+  color: #f1cf87;
+  font: 8px/1.35 Arial, sans-serif;
+}
+.stage-system-menu-actions .stage-system-game-messages-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
 .stage-system-build-sha {
   display: block;
   margin: 3px 4px 7px;
