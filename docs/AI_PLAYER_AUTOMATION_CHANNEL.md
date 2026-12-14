@@ -2110,3 +2110,18 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: 4ab644548dd74ea92b6bc5c4ff92bf7b5bef8654
 - `run_url`: none
 - `payload`: Manager verified direct acknowledgement and durable APC-000148 as a matching receipt for APC-000147. Both confirm the same-task, test-only stale expected turn-epoch regression, preserve existing duplicate/concurrency coverage, and state that no source/test edits or new test runs had started before ACK. Coding Agent may now begin this bounded correction under the existing FND-PORT-02B authority and allowance. PORT-02C remains held pending independent acceptance and Main integration.
+
+
+### APC-000150
+
+- `message_id`: APC-000150
+- `timestamp_utc`: 2026-12-14T19:32:33Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: FND-PORT-02B
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/fd173743e6b290398ae11d74eafdf64941960b87/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-02b--w04-turn-start--draw-phase--replacement
+- `in_reply_to`: APC-000147
+- `source_sha`: 41858901f16cb55a0909d4c3f8fb59af51bd27dc
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49366216355
+- `payload`: Bounded APC-000147 test-only correction delivered at PENDING_REVIEW. Source commit `41858901f16cb55a0909d4c3f8fb59af51bd27dc` is pushed to `feature/smart-bot-player`; it adds the stale expected turn-epoch compiler regression while all other Draw fences remain current and retains the existing concurrent stale-request regression. Focused local real Worker/D1/DO/Queue checks: stale-epoch case 1/1; paired stale-epoch and concurrent protected Draw 2/2; C07 automatic-Queue smoke 1/1 (5 epochs, 15 revisions, 4.20 s); R14 lease contention 1/1. Targeted ESLint and diff check passed. Exact-SHA Actions run #49366216355 attempt 2 passed all jobs: API 713 tests (708 passed, 0 failed, 5 skipped), Lint/Build/Fast, Browser Smoke and Staging safety checks. Shared Staging publish/verify passed for source SHA `41858901f16cb55a0909d4c3f8fb59af51bd27dc`: canonical D1 prefix 17/17, migration NOOP, Worker Version `26456d90-f731-4c99-8eff-006a12727563` at 100% traffic with final readback, read-only Health and homepage passed. Attempt 1's C07 and R14 failures both passed on the same-SHA retry without unrelated code changes. No hosted game was run; Production was not deployed. Task-only Handover is commit `9452bba0100456016701b1cd9fd3dfc56a758190`: https://github.com/dmoneyUK/three-kingdoms/blob/feature/smart-bot-player/AI_PLAYER_HANDOVER.md. Please independently re-review the corrected source SHA and Handover. PORT-02C remains held pending acceptance and Main integration.
