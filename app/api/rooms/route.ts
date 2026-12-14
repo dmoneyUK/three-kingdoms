@@ -11689,6 +11689,26 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     if (room.test_room) return json({ error: "This room is already a Test Mode room." }, 409);
     const seated = seatedPlayers(allRoomPlayers);
     if (seated.length !== 1 || seated[0]?.id !== host.id) return json({ error: "All-Bot Test Mode requires a room with only its Host." }, 409);
+    if (room.write_protocol === 1) {
+      const converted = await executeCanonicalLobbyOperation(env.DB,
+        (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+        room.id, code, { kind: "w02_enable_all_bot", actorId: host.id, tokenHash });
+      if (converted.kind === "blocked") {
+        return json({ error: converted.status === 409
+          ? "The room changed before Test Mode could be enabled. Refresh and try again."
+          : "Test Mode could not be safely confirmed." }, converted.status);
+      }
+      const controller = converted.snapshot.players.find((player) => player.id === host.id);
+      if (converted.kind !== "committed" || converted.snapshot.room.test_room !== 1
+        || converted.snapshot.room.test_hand_config_revision !== 0
+        || !controller || controller.room_id !== room.id || controller.token_hash !== tokenHash || controller.seat !== -1
+        || controller.ready !== 1 || controller.alive !== 0 || controller.is_test_player !== 1
+        || controller.controller_type !== "test" || converted.snapshot.players.length !== 1
+        || converted.snapshot.work.length !== 0 || converted.snapshot.scheduler !== null) {
+        return json({ error: "Test Mode could not be safely confirmed." }, 503);
+      }
+      return json({ roomId: room.id, room: await roomState(code, token) });
+    }
     const enabled = await db.batch([
       db.prepare("UPDATE rooms SET test_room = 1, test_hand_preset_json = ?, test_hand_config_revision = 0 WHERE id = ? AND host_player_id = ? AND status = 'lobby' AND test_room = 0 AND (SELECT COUNT(*) FROM players WHERE room_id = ? AND seat >= 0) = 1").bind(JSON.stringify(testHandPresetFor("random")), room.id, host.id, room.id),
       db.prepare("UPDATE players SET seat = -1, ready = 1, alive = 0, is_test_player = 1, controller_type = 'test' WHERE id = ? AND room_id = ? AND token_hash = ? AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND test_room = 1 AND status = 'lobby')").bind(host.id, room.id, tokenHash, room.id),
@@ -15177,7 +15197,8 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     const existingBots = await db.prepare("SELECT COUNT(*) AS count FROM players WHERE room_id = ? AND controller_type = 'bot'").bind(room.id).first<{ count: number }>();
     if ((existingBots?.count ?? 0) > 0) return json({ error: "Test Players cannot be mixed with genuine bot seats." }, 409);
     const requestedCount = body.count;
-    if (requestedCount !== undefined && (typeof requestedCount !== "number" || !Number.isInteger(requestedCount) || requestedCount < 1)) {
+    if (requestedCount !== undefined && (typeof requestedCount !== "number" || !Number.isInteger(requestedCount)
+      || requestedCount < (room.write_protocol === 1 ? 0 : 1) || room.write_protocol === 1 && requestedCount > 6)) {
       return json({ error: "Choose a whole number of test players to add." }, 400);
     }
     const result = await db.prepare("SELECT seat FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<{ seat: number }>();
@@ -15192,6 +15213,34 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       if (seat >= effectiveMaxPlayers) return json({ error: "There are no open seats within the current six-player limit." }, 409);
       seats.add(seat);
       requestedSeats.push({ id: crypto.randomUUID(), name: `Test Player ${seat + 1}`, seat });
+    }
+    if (room.write_protocol === 1) {
+      const host = sessionPlayers.find((player) => player.id === room.host_player_id && player.token_hash === tokenHash
+        && player.seat >= 0 && player.controller_type === "human" && player.is_test_player === 0);
+      if (!host) return json({ error: "Only the authenticated seated room Host can add Test Players." }, 403);
+      const added = await executeCanonicalLobbyOperation(env.DB,
+        (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+        room.id, code, { kind: "w02_add_test_seats", actorId: host.id, tokenHash,
+          requestedSeats, connectedAt: Date.now() });
+      if (added.kind === "blocked") {
+        return json({ error: added.status === 409
+          ? "The lobby changed before those Test Players could be added. Refresh and choose again."
+          : "The Test Player seats could not be safely confirmed." }, added.status);
+      }
+      const exactAddedRows = requestedSeats.every(({ id, name, seat }) => {
+        const player = added.snapshot.players.find((candidate) => candidate.id === id);
+        return player?.room_id === room.id && player.name === name && player.token_hash === tokenHash
+          && player.seat === seat && player.ready === 1 && player.alive === 1
+          && player.is_test_player === 1 && player.controller_type === "test";
+      });
+      if (added.snapshot.room.status !== "lobby" || added.snapshot.room.test_room !== room.test_room
+        || added.snapshot.players.length !== (result.results?.length ?? 0) + requestedSeats.length
+        || added.snapshot.work.length !== 0 || added.snapshot.scheduler !== null || !exactAddedRows
+        || requestedSeats.length === 0 && added.kind !== "no_effect"
+        || requestedSeats.length > 0 && added.kind !== "committed") {
+        return json({ error: "The Test Player seats could not be safely confirmed." }, 503);
+      }
+      return json({ room: await roomState(code, token) });
     }
     if (requestedSeats.length) {
       const valuePlaceholders = requestedSeats.map(() => "(?, ?, ?)").join(", ");
@@ -15212,6 +15261,34 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     if (room.status !== "lobby") return json({ error: "Test mode can only be enabled before the match starts." }, 409);
     if (room.test_room) return json({ error: "This room is already designated as a test game." }, 409);
     const defaultPreset = testHandPresetFor("random");
+    if (room.write_protocol === 1) {
+      const host = sessionPlayers.find((player) => player.id === room.host_player_id && player.token_hash === tokenHash
+        && player.seat >= 0 && player.controller_type === "human" && player.is_test_player === 0);
+      if (!host) return json({ error: "Only the authenticated host can enable a test game." }, 403);
+      const enabled = await executeCanonicalLobbyOperation(env.DB,
+        (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+        room.id, code, { kind: "w02_enable_test_room", actorId: host.id, tokenHash });
+      if (enabled.kind === "blocked") {
+        return json({ error: enabled.status === 409
+          ? "Add host-controlled Test Players first. A test game cannot include independent human participants."
+          : "Test Mode could not be safely confirmed." }, enabled.status);
+      }
+      const canonicalHost = enabled.snapshot.players.find((player) => player.id === host.id);
+      const exactTestRoster = enabled.snapshot.players.length >= MIN_CLASSIC_PLAYERS
+        && enabled.snapshot.players.length <= roomAvailabilityLimit(room.max_players)
+        && canonicalHost?.room_id === room.id && canonicalHost.token_hash === tokenHash
+        && canonicalHost.seat >= 0 && canonicalHost.controller_type === "human" && canonicalHost.is_test_player === 0
+        && enabled.snapshot.players.every((player) => player.id === host.id
+          ? player.token_hash === tokenHash && player.controller_type === "human" && player.is_test_player === 0
+          : player.seat >= 0 && player.token_hash === tokenHash && player.controller_type === "test" && player.is_test_player === 1);
+      if (enabled.kind !== "committed" || enabled.snapshot.room.test_room !== 1
+        || enabled.snapshot.room.test_hand_preset_json !== JSON.stringify(defaultPreset)
+        || enabled.snapshot.room.test_hand_config_revision !== 0 || !exactTestRoster
+        || enabled.snapshot.work.length !== 0 || enabled.snapshot.scheduler !== null) {
+        return json({ error: "Test Mode could not be safely confirmed." }, 503);
+      }
+      return json({ room: await roomState(code, token) });
+    }
     const enabled = await db.prepare("UPDATE rooms SET test_room = 1, test_hand_preset_json = ?, test_hand_config_revision = 0 WHERE id = ? AND status = 'lobby' AND test_room = 0 AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id) >= ? AND (SELECT COUNT(*) FROM players WHERE room_id = rooms.id) <= MIN(max_players, ?) AND NOT EXISTS (SELECT 1 FROM players AS participant WHERE participant.room_id = rooms.id AND participant.id <> rooms.host_player_id AND (participant.is_test_player <> 1 OR participant.token_hash <> ?))")
       .bind(JSON.stringify(defaultPreset), room.id, MIN_CLASSIC_PLAYERS, MAX_AVAILABLE_CLASSIC_PLAYERS, tokenHash).run();
     if ((enabled.meta.changes ?? 0) <= 0) {
@@ -15238,6 +15315,26 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     };
     const validated = validateTestHandPreset(requestConfig, new Set(seatedPlayers(participants.results ?? []).map((player) => player.seat)));
     if (validated.error || !validated.preset) return json({ error: validated.error ?? "Choose a valid starting-hand preset." }, 400);
+    if (room.write_protocol === 1) {
+      const host = sessionPlayers.find((player) => player.id === room.host_player_id && player.token_hash === tokenHash);
+      if (!host) return json({ error: "Only the authenticated host can configure starting hands." }, 403);
+      const configured = await executeCanonicalLobbyOperation(env.DB,
+        (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+        room.id, code, { kind: "w02_configure_test_hands", actorId: host.id, tokenHash,
+          expectedRevision: room.test_hand_config_revision, preset: validated.preset });
+      if (configured.kind === "blocked") {
+        return json({ error: configured.status === 409
+          ? "The saved preset changed. Refresh the lobby before saving again."
+          : "The saved preset could not be safely confirmed.", ...(configured.status === 409 ? { stale: true } : {}) }, configured.status);
+      }
+      if (configured.kind !== "committed" || configured.snapshot.room.test_room !== 1
+        || configured.snapshot.room.test_hand_preset_json !== JSON.stringify(validated.preset)
+        || configured.snapshot.room.test_hand_config_revision !== room.test_hand_config_revision + 1
+        || configured.snapshot.work.length !== 0 || configured.snapshot.scheduler !== null) {
+        return json({ error: "The saved preset could not be safely confirmed." }, 503);
+      }
+      return json({ room: await roomState(code, token) });
+    }
     const updated = await db.prepare("UPDATE rooms SET test_hand_preset_json = ?, test_hand_config_revision = test_hand_config_revision + 1 WHERE id = ? AND status = 'lobby' AND test_room = 1 AND test_hand_config_revision = ?")
       .bind(JSON.stringify(validated.preset), room.id, room.test_hand_config_revision).run();
     if ((updated.meta.changes ?? 0) <= 0) return json({ error: "The saved preset changed. Refresh the lobby before saving again.", stale: true }, 409);

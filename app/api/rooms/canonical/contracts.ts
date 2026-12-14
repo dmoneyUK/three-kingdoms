@@ -127,8 +127,16 @@ export type CanonicalOperationKind =
   | "f1.w01.join"
   | "f1.test.w19.ready"
   | "f1.test.w02.enable_all_bot"
+  | "f1.test.w02.add_test_seats"
+  | "f1.test.w02.enable_test_room"
+  | "f1.test.w02.configure_test_hands"
   | "f1.test.w07.shared_submission"
   | "f1.test.w07.negation_submission";
+
+export type CanonicalTestHandPreset = {
+  id: string;
+  handsBySeat: Readonly<Record<number, readonly string[]>>;
+};
 
 export type CanonicalPrivateSubmission =
   | { kind: "pass" }
@@ -138,6 +146,11 @@ export type CanonicalOperationInput =
   | { kind: "w01_join"; playerId: string; playerName: string; tokenHash: string; seat: number; connectedAt: number }
   | { kind: "w19_ready"; actorId: string; tokenHash: string; ready: boolean }
   | { kind: "w02_enable_all_bot"; actorId: string; tokenHash: string }
+  | { kind: "w02_add_test_seats"; actorId: string; tokenHash: string;
+      requestedSeats: readonly { id: string; name: string; seat: number }[]; connectedAt: number }
+  | { kind: "w02_enable_test_room"; actorId: string; tokenHash: string }
+  | { kind: "w02_configure_test_hands"; actorId: string; tokenHash: string; expectedRevision: number;
+      preset: CanonicalTestHandPreset }
   | { kind: "w07_shared_submission"; actorId: string; tokenHash: string; windowId: string; choice: CanonicalPrivateSubmission; authorizedAt: number; now: number }
   | { kind: "w07_negation_submission"; actorId: string; tokenHash: string; windowId: string; choice: CanonicalPrivateSubmission; authorizedAt: number; now: number };
 
