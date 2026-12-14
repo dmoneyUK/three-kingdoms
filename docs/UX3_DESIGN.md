@@ -630,6 +630,14 @@ The subsequent integrated UX3 candidate `39c013124ce746810a1a35c1a708cd5bcb064ee
 
 This closes the exact-SHA CI and automated Staging gates for the candidate. It does not establish Owner device acceptance: portrait-iPhone acceptance remains pending. PR #32 remains Open/Draft against Main; no Main promotion or merge was performed.
 
+## UX3 Manager follow-up — PR #32 merge and STEAL-RESULT-RETIRE-01 (2026-12-14)
+
+The Owner then explicitly authorized Main merge conditional on Manager acceptance. PR #32 was marked Ready and merged at its verified, green head `39c013124ce746810a1a35c1a708cd5bcb064ee9` using the normal merge path, without bypassing checks. Merge commit and new Main SHA: `ab14b4a722a4958d8d693fd6ab2019f2a475c2d4`. The UX3 branch remains at the merged head. The Owner portrait-iPhone gate remains a product/device acceptance item, separate from this explicit merge authorization.
+
+Post-merge Main run [49276511129](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49276511129) completed successfully on `ab14b4a722a4958d8d693fd6ab2019f2a475c2d4`: lint/Fast, Browser startup/room smoke, API, and normal Production deploy all passed. The Production D1 step reported no migrations to apply. Worker version `8d987122-3553-4617-a988-6ed97165e8cb` was deployed from that source, and the Production homepage/health smoke passed. No manual deploy or hosted gameplay was run. AI Player Manager was notified to sync `origin/main` at a safe boundary; no reply or sync completion is claimed here.
+
+The Owner asked to continue the unresolved Steal result report. Coding Agent has ACKed `STEAL-RESULT-RETIRE-01`, based on the exact contract in this Design and latest Main `ab14b4a7`; no source patch is yet reported. The supplied diagnostics contain no Steal-tagged records; the UX trace ends with a generic `target_card` action but does not pair a Steal result with its visible-read duration and PACE obligation. The agent will investigate only in the local Worker/browser fixture, within the existing exact allowlist. It may fix and add focused regressions only if it proves the actual read gate exceeds `PUBLIC_TARGET_CARD_SETTLEMENT_READ_MS` or fails to observe the real visible result. Otherwise it must stop without source changes and report the precise missing evidence. The Agent will update its own Handover, commit locally, and stop before push/CI/Stage for independent Manager review.
+
 
 ## Preserved Manager records and Owner device acceptance
 
