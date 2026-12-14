@@ -77,7 +77,22 @@ async function waitForServer() {
 
 try {
   await waitForServer();
-  if (botRuntimeMode) {
+  if (botRuntimeMode && localEnv.GAME_TEST_BOT_FLAGS_VARIANT) {
+    const expectedFlags = localEnv.GAME_TEST_BOT_FLAGS_VARIANT === "bot-demo-disabled"
+      ? { botDemo: "false", testMode: "true" }
+      : localEnv.GAME_TEST_BOT_FLAGS_VARIANT === "bot-test-mode-disabled"
+        ? { botDemo: "true", testMode: "false" } : null;
+    if (!expectedFlags || localWorker.config.vars.BOT_DEMO_ENABLED !== expectedFlags.botDemo
+      || localWorker.config.vars.BOT_TEST_MODE_ENABLED !== expectedFlags.testMode
+      || localWorker.config.vars.WTK_TEST_CAPABILITIES !== "0") {
+      throw new Error("The bot-runtime flags-negative profile does not match its declared feature flags.");
+    }
+    // The generated local config has already verified local D1, DO, Queue and
+    // DLQ bindings. The read-only __test capability endpoint is intentionally
+    // unavailable because this profile disables test capabilities so the real
+    // BOT_TEST_MODE_ENABLED flag controls the route guard.
+    console.log(`[api-test-worker-flags] variant=${localEnv.GAME_TEST_BOT_FLAGS_VARIANT} bot-demo=${expectedFlags.botDemo} test-mode=${expectedFlags.testMode} test-capabilities=disabled bindings=verified-local`);
+  } else if (botRuntimeMode) {
     const response = await fetch(`${url}/__test/bot-runtime-capabilities`);
     const capabilities = await response.json().catch(() => null);
     if (!response.ok || capabilities?.d1 !== true || capabilities?.queue !== true

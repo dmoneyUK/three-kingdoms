@@ -35,6 +35,7 @@ const LOCAL_ONLY_ENV_KEYS = new Set([
   "GAME_TEST_BOT_TIMING_SUMMARY",
   "GAME_TEST_BOT_TIMING_EXPECT_HEROES",
   "GAME_TEST_EXPECT_TARGET_CARD_ISSUE_LOGS",
+  "GAME_TEST_BOT_FLAGS_VARIANT",
 ]);
 const PROFILE_ENV_KEYS = Object.freeze({
   "legacy-api": new Set([
@@ -50,6 +51,7 @@ const PROFILE_ENV_KEYS = Object.freeze({
     "GAME_TEST_BOT_TIMING_SUMMARY",
     "GAME_TEST_BOT_TIMING_EXPECT_HEROES",
     "GAME_TEST_EXPECT_TARGET_CARD_ISSUE_LOGS",
+    "GAME_TEST_BOT_FLAGS_VARIANT",
   ]),
   browser: new Set(),
 });
@@ -227,6 +229,22 @@ function applyProfileVars(config, profile, sourceEnv) {
   }
   const seed = sourceEnv.GAME_TEST_BOT_DECK_SEED;
   if (seed !== undefined && /^[A-Za-z0-9_-]{1,64}$/.test(seed)) vars.BOT_TEST_DECK_SEED = seed;
+  const flagVariant = sourceEnv.GAME_TEST_BOT_FLAGS_VARIANT;
+  if (flagVariant !== undefined) {
+    if (profile !== "bot-runtime") fail("GAME_TEST_BOT_FLAGS_VARIANT is available only to the bot-runtime profile.");
+    if (flagVariant === "bot-demo-disabled") {
+      vars.BOT_DEMO_ENABLED = "false";
+      vars.BOT_TEST_MODE_ENABLED = "true";
+    } else if (flagVariant === "bot-test-mode-disabled") {
+      vars.BOT_DEMO_ENABLED = "true";
+      vars.BOT_TEST_MODE_ENABLED = "false";
+    } else {
+      fail(`unsupported bot-runtime flags variant ${JSON.stringify(flagVariant)}.`);
+    }
+    // The real feature flags must decide the All-Bot route; test capabilities
+    // would otherwise make testModeEnabled() true even when the env flag is off.
+    vars.WTK_TEST_CAPABILITIES = "0";
+  }
   return vars;
 }
 
@@ -283,7 +301,9 @@ function assertLocalTestConfig(config, profile) {
       fail(`${profile} still references a Production Queue or DLQ.`);
     }
   }
-  if (config.vars?.BOT_AI_ENABLED !== "false" || config.vars?.WTK_TEST_CAPABILITIES !== "1"
+  const validTestCapabilities = config.vars?.WTK_TEST_CAPABILITIES === "1"
+    || profile === "bot-runtime" && config.vars?.WTK_TEST_CAPABILITIES === "0";
+  if (config.vars?.BOT_AI_ENABLED !== "false" || !validTestCapabilities
     || config.vars?.BOT_DIAGNOSTICS_PRIVATE_STAGING !== "false"
     || config.vars?.BOT_ISSUE_DIAGNOSTICS_ENABLED !== (profile === "bot-runtime" ? "true" : "false")) {
     fail(`${profile} has unsafe local runtime variables.`);

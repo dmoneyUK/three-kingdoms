@@ -6,7 +6,7 @@ import { playersInTurnOrder } from "../../../../game/rules";
 import type { ResponseContext } from "../../../../game/responses";
 import { sharedResponseForPlayer } from "../../../../game/shared-response-strategies";
 import { MAX_AVAILABLE_CLASSIC_PLAYERS } from "../../../../game/room-availability";
-import { testHandPresetFor } from "../../../../game/test-hand-presets";
+import { testHandPresetFor, validateTestHandPreset } from "../../../../game/test-hand-presets";
 import {
   CANONICAL_MAX_COUNTER,
   CANONICAL_MAX_OUTSTANDING,
@@ -22,6 +22,9 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w01_join: "f1.w01.join",
   w19_ready: "f1.test.w19.ready",
   w02_enable_all_bot: "f1.test.w02.enable_all_bot",
+  w02_add_test_seats: "f1.test.w02.add_test_seats",
+  w02_enable_test_room: "f1.test.w02.enable_test_room",
+  w02_configure_test_hands: "f1.test.w02.configure_test_hands",
   w07_shared_submission: "f1.test.w07.shared_submission",
   w07_negation_submission: "f1.test.w07.negation_submission",
 };
@@ -176,6 +179,41 @@ function submissionAllowed(snapshot: CanonicalSnapshot, input: Extract<Canonical
   return true;
 }
 
+function hostControlledTestRoster(snapshot: CanonicalSnapshot, actorId: string, tokenHash: string): boolean {
+  const { room, players } = snapshot;
+  const host = players.find((player) => player.id === actorId);
+  const seated = players.filter((player) => player.seat >= 0);
+  const limit = Math.min(room.max_players, MAX_AVAILABLE_CLASSIC_PLAYERS);
+  return Boolean(host && host.id === room.host_player_id && host.token_hash === tokenHash
+    && host.seat >= 0 && host.controller_type === "human" && host.is_test_player === 0
+    && players.length === seated.length && seated.length >= 4 && seated.length <= limit
+    && seated.every((player) => player.id === host.id
+      ? player.token_hash === tokenHash && player.controller_type === "human" && player.is_test_player === 0
+      : player.seat < limit && player.token_hash === tokenHash && player.is_test_player === 1
+        && player.controller_type === "test"));
+}
+
+function testPresetRosterAllowed(snapshot: CanonicalSnapshot, actorId: string, tokenHash: string): boolean {
+  const { room, players, work, scheduler } = snapshot;
+  if (room.status !== "lobby" || room.test_room !== 1 || room.pending_json !== null || room.turn_seat !== null
+    || work.length !== 0 || scheduler !== null) return false;
+  const host = players.find((player) => player.id === actorId && player.id === room.host_player_id
+    && player.token_hash === tokenHash);
+  if (!host) return false;
+  const seated = players.filter((player) => player.seat >= 0);
+  const nonseated = players.filter((player) => player.seat < 0);
+  const normalTestRoster = host.seat >= 0 && host.controller_type === "human" && host.is_test_player === 0
+    && players.length === seated.length && seated.length >= 4
+    && seated.length <= Math.min(room.max_players, MAX_AVAILABLE_CLASSIC_PLAYERS)
+    && seated.every((player) => player.id === host.id
+      ? player.token_hash === tokenHash && player.controller_type === "human" && player.is_test_player === 0
+      : player.token_hash === tokenHash && player.is_test_player === 1 && player.controller_type === "test");
+  const allBotRoster = host.seat === -1 && host.controller_type === "test" && host.is_test_player === 1
+    && nonseated.length === 1 && nonseated[0]?.id === host.id && players.length === seated.length + 1
+    && seated.length <= 4 && seated.every((player) => player.controller_type === "bot" && player.is_test_player === 0);
+  return normalTestRoster || allBotRoster;
+}
+
 function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPermit, input: CanonicalOperationInput):
   | { ok: true; noEffectReason?: "identical" | "conflict" | "closed" }
   | { ok: false; reason: Extract<CanonicalBlockReason, "unsupported_operation" | "stale_snapshot" | "snapshot_invalid" | "receipt_mismatch"> } {
@@ -218,9 +256,56 @@ function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPermit, 
     if (room.status !== "lobby" || room.test_room !== 0 || room.pending_json !== null || room.turn_seat !== null
       || !actor || actor.id !== room.host_player_id || !input.tokenHash || actor.token_hash !== input.tokenHash
       || actor.seat < 0 || actor.controller_type !== "human" || actor.is_test_player !== 0
-      || players.filter((row) => row.seat >= 0).length !== 1 || work.length !== 0 || scheduler !== null) {
+      || players.length !== 1 || players.filter((row) => row.seat >= 0).length !== 1
+      || work.length !== 0 || scheduler !== null) {
       return { ok: false, reason: "stale_snapshot" };
     }
+    return { ok: true };
+  }
+  if (input.kind === "w02_add_test_seats") {
+    const host = players.find((row) => row.id === input.actorId);
+    const occupied = new Set(players.filter((row) => row.seat >= 0).map((row) => row.seat));
+    const limit = Math.min(room.max_players, MAX_AVAILABLE_CLASSIC_PLAYERS);
+    const availableSeats = Math.max(0, limit - occupied.size);
+    const requestedIds = new Set<string>();
+    const requestedSeats = new Set<number>();
+    let nextAvailable = 0;
+    const hasInvalidPlan = input.requestedSeats.length > 6
+      || input.requestedSeats.some((requested) => {
+        while (nextAvailable < limit && occupied.has(nextAvailable)) nextAvailable += 1;
+        const expectedSeat = nextAvailable;
+        nextAvailable += 1;
+        const invalid = requested.seat !== expectedSeat || requested.seat < 0 || requested.seat >= limit
+          || requested.name !== `Test Player ${requested.seat + 1}`
+          || !/^[0-9a-f-]{36}$/i.test(requested.id) || requestedIds.has(requested.id)
+          || requestedSeats.has(requested.seat) || players.some((player) => player.id === requested.id);
+        requestedIds.add(requested.id);
+        requestedSeats.add(requested.seat);
+        return invalid;
+      });
+    if (room.status !== "lobby" || room.pending_json !== null || room.turn_seat !== null
+      || !host || host.id !== room.host_player_id || host.token_hash !== input.tokenHash
+      || host.seat < 0 || host.controller_type !== "human" || host.is_test_player !== 0
+      || players.some((player) => player.controller_type === "bot") || work.length !== 0 || scheduler !== null
+      || occupied.size > limit || input.requestedSeats.length > availableSeats || hasInvalidPlan
+      || !Number.isSafeInteger(input.connectedAt) || input.connectedAt < 0
+      || !/^[0-9a-f]{64}$/.test(input.tokenHash)) return { ok: false, reason: "stale_snapshot" };
+    return input.requestedSeats.length === 0 ? { ok: true, noEffectReason: "identical" } : { ok: true };
+  }
+  if (input.kind === "w02_enable_test_room") {
+    if (room.status !== "lobby" || room.test_room !== 0 || room.pending_json !== null || room.turn_seat !== null
+      || !hostControlledTestRoster(snapshot, input.actorId, input.tokenHash)
+      || work.length !== 0 || scheduler !== null) return { ok: false, reason: "stale_snapshot" };
+    return { ok: true };
+  }
+  if (input.kind === "w02_configure_test_hands") {
+    const seats = new Set(players.filter((player) => player.seat >= 0).map((player) => player.seat));
+    const validated = validateTestHandPreset(input.preset, seats);
+    if (!testPresetRosterAllowed(snapshot, input.actorId, input.tokenHash)
+      || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0
+      || input.expectedRevision !== room.test_hand_config_revision
+      || room.test_hand_config_revision >= Number.MAX_SAFE_INTEGER
+      || !validated.preset || validated.error) return { ok: false, reason: "stale_snapshot" };
     return { ok: true };
   }
   if (!submissionAllowed(snapshot, input)) return { ok: false, reason: "stale_snapshot" };
@@ -306,6 +391,14 @@ function normalizedInput(input: CanonicalOperationInput): unknown {
   };
   if (input.kind === "w19_ready") return { ready: input.ready };
   if (input.kind === "w02_enable_all_bot") return { testHandPreset: "random" };
+  if (input.kind === "w02_add_test_seats") return {
+    actorId: input.actorId, tokenHash: input.tokenHash,
+    requestedSeats: input.requestedSeats.map(({ id, name, seat }) => ({ id, name, seat })), connectedAt: input.connectedAt,
+  };
+  if (input.kind === "w02_enable_test_room") return { actorId: input.actorId, tokenHash: input.tokenHash };
+  if (input.kind === "w02_configure_test_hands") return {
+    actorId: input.actorId, tokenHash: input.tokenHash, expectedRevision: input.expectedRevision, preset: input.preset,
+  };
   return {
     windowId: input.windowId,
     choice: privateChoice(input.choice),
@@ -372,12 +465,18 @@ export async function compileCanonicalPlan(snapshot: CanonicalSnapshot, permit: 
   if (digest !== permit.intentDigest) return { kind: "blocked", reason: "receipt_mismatch" };
   const normalizedInput = input.kind === "w07_shared_submission" || input.kind === "w07_negation_submission"
     ? { ...input, choice: privateChoice(input.choice)! }
-    : { ...input };
+    : input.kind === "w02_add_test_seats"
+      ? { ...input, requestedSeats: input.requestedSeats.map((seat) => ({ ...seat })) }
+      : input.kind === "w02_configure_test_hands"
+        ? { ...input, preset: { id: input.preset.id, handsBySeat: Object.fromEntries(
+          Object.entries(input.preset.handsBySeat).map(([seat, cards]) => [seat, [...cards]])) } }
+      : { ...input };
+  const preset = input.kind === "w02_configure_test_hands" ? input.preset : testHandPresetFor("random");
   const plan = Object.freeze({
     permit: Object.freeze({ ...permit }),
     input: Object.freeze(normalizedInput),
     snapshot,
-    presetJson: JSON.stringify(testHandPresetFor("random")),
+    presetJson: JSON.stringify(preset),
     ...(admissibility.noEffectReason ? { noEffectReason: admissibility.noEffectReason } : {}),
   });
   compiledPlans.add(plan);

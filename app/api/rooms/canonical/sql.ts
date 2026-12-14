@@ -11,7 +11,7 @@ import type {
   CanonicalStatement,
 } from "./contracts";
 import { CANONICAL_MAX_COUNTER, CANONICAL_MAX_OUTSTANDING } from "./contracts";
-import { MAX_AVAILABLE_CLASSIC_PLAYERS } from "../../../../game/room-availability";
+import { MAX_AVAILABLE_CLASSIC_PLAYERS, MIN_CLASSIC_PLAYERS } from "../../../../game/room-availability";
 
 const ROOM_COLUMNS = [
   "id", "code", "host_player_id", "status", "max_players", "created_at", "turn_seat", "turn_epoch",
@@ -111,9 +111,69 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
     const tokenHash = next + 1;
     extra.push(input.actorId, input.tokenHash);
     operation = `r.status = 'lobby' AND r.test_room = 0 AND r.host_player_id = ?${actorId}
+      AND (SELECT COUNT(*) FROM players member WHERE member.room_id = r.id) = 1
       AND (SELECT COUNT(*) FROM players seated WHERE seated.room_id = r.id AND seated.seat >= 0) = 1
       AND EXISTS(SELECT 1 FROM players host WHERE host.room_id = r.id AND host.id = ?${actorId}
         AND host.token_hash = ?${tokenHash} AND host.seat >= 0 AND host.controller_type = 'human' AND host.is_test_player = 0)
+      AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = r.id)`;
+  } else if (input.kind === "w02_add_test_seats") {
+    const seatBindings = input.requestedSeats.flatMap(({ id, name, seat }) => [id, name, seat]);
+    const actorId = next + seatBindings.length;
+    const tokenHash = actorId + 1;
+    const amount = actorId + 2;
+    const maxClassic = actorId + 3;
+    extra.push(...seatBindings, input.actorId, input.tokenHash, input.requestedSeats.length,
+      MAX_AVAILABLE_CLASSIC_PLAYERS);
+    const idAndSeatVacancy = input.requestedSeats.map((_, index) => {
+      const id = next + index * 3;
+      const seat = id + 2;
+      return `AND NOT EXISTS(SELECT 1 FROM players WHERE id = ?${id})
+        AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = r.id AND seat = ?${seat})`;
+    }).join("\n");
+    operation = `r.status = 'lobby' AND r.pending_json IS NULL AND r.turn_seat IS NULL
+      AND r.host_player_id = ?${actorId}
+      AND EXISTS(SELECT 1 FROM players host WHERE host.room_id = r.id AND host.id = ?${actorId}
+        AND host.token_hash = ?${tokenHash} AND host.seat >= 0 AND host.controller_type = 'human' AND host.is_test_player = 0)
+      AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = r.id AND controller_type = 'bot')
+      AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = r.id)
+      AND (SELECT COUNT(*) FROM players WHERE room_id = r.id AND seat >= 0) + ?${amount} <= MIN(r.max_players, ?${maxClassic})
+      ${idAndSeatVacancy}`;
+  } else if (input.kind === "w02_enable_test_room") {
+    const actorId = next;
+    const tokenHash = next + 1;
+    const playerCount = next + 2;
+    const minPlayers = next + 3;
+    const maxClassic = next + 4;
+    extra.push(input.actorId, input.tokenHash, snapshot.players.length, MIN_CLASSIC_PLAYERS, MAX_AVAILABLE_CLASSIC_PLAYERS);
+    operation = `r.status = 'lobby' AND r.test_room = 0 AND r.pending_json IS NULL AND r.turn_seat IS NULL
+      AND r.host_player_id = ?${actorId}
+      AND (SELECT COUNT(*) FROM players member WHERE member.room_id = r.id) = ?${playerCount}
+      AND (SELECT COUNT(*) FROM players seated WHERE seated.room_id = r.id AND seated.seat >= 0)
+        BETWEEN ?${minPlayers} AND MIN(r.max_players, ?${maxClassic})
+      AND EXISTS(SELECT 1 FROM players host WHERE host.room_id = r.id AND host.id = ?${actorId}
+        AND host.token_hash = ?${tokenHash} AND host.seat >= 0 AND host.controller_type = 'human' AND host.is_test_player = 0)
+      AND NOT EXISTS(SELECT 1 FROM players member WHERE member.room_id = r.id AND (member.seat < 0
+        OR (member.id = ?${actorId} AND (member.token_hash IS NOT ?${tokenHash}
+          OR member.controller_type IS NOT 'human' OR member.is_test_player IS NOT 0))
+        OR (member.id <> ?${actorId} AND (member.token_hash IS NOT ?${tokenHash}
+          OR member.controller_type IS NOT 'test' OR member.is_test_player IS NOT 1))))
+      AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = r.id AND controller_type = 'bot')
+      AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = r.id)`;
+  } else if (input.kind === "w02_configure_test_hands") {
+    const actorId = next;
+    const tokenHash = next + 1;
+    const expectedRevision = next + 2;
+    extra.push(input.actorId, input.tokenHash, input.expectedRevision);
+    operation = `r.status = 'lobby' AND r.test_room = 1 AND r.pending_json IS NULL AND r.turn_seat IS NULL
+      AND r.test_hand_config_revision = ?${expectedRevision}
+      AND r.test_hand_config_revision < 9007199254740991
+      AND EXISTS(SELECT 1 FROM players host WHERE host.room_id = r.id AND host.id = ?${actorId}
+        AND host.token_hash = ?${tokenHash}
+        AND ((host.seat >= 0 AND host.controller_type = 'human' AND host.is_test_player = 0)
+          OR (host.seat = -1 AND host.controller_type = 'test' AND host.is_test_player = 1)))
       AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = r.id)
       AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = r.id)`;
   } else {
@@ -184,6 +244,21 @@ function noEffectEvidencePredicate(snapshot: CanonicalSnapshot, permit: Canonica
       WHERE actor.room_id = r.id AND actor.id = ?${actorId} AND actor.token_hash = ?${tokenHash}
         AND actor.id = (SELECT id FROM players WHERE room_id = r.id AND token_hash = ?${tokenHash} ORDER BY seat LIMIT 1)
         AND actor.ready = ?${desired})`;
+  } else if (input.kind === "w02_add_test_seats") {
+    if (input.requestedSeats.length !== 0) return { predicate: "0", values: [] };
+    const actorId = next;
+    const tokenHash = next + 1;
+    values.push(input.actorId, input.tokenHash);
+    condition = `r.status = 'lobby' AND r.pending_json IS NULL AND r.turn_seat IS NULL
+      AND r.host_player_id = ?${actorId}
+      AND EXISTS(SELECT 1 FROM players host WHERE host.room_id = r.id AND host.id = ?${actorId}
+        AND host.token_hash = ?${tokenHash} AND host.seat >= 0 AND host.controller_type = 'human' AND host.is_test_player = 0)
+      AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = r.id AND controller_type = 'bot')
+      AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = r.id)
+      AND (SELECT COUNT(*) FROM players WHERE room_id = r.id AND seat >= 0) <= MIN(r.max_players, ${MAX_AVAILABLE_CLASSIC_PLAYERS})`;
+  } else if (input.kind === "w02_enable_test_room" || input.kind === "w02_configure_test_hands") {
+    return { predicate: "0", values: [] };
   } else if (input.kind === "w07_shared_submission" || input.kind === "w07_negation_submission") {
     const actorId = next;
     const tokenHash = next + 1;
@@ -461,6 +536,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
   } else if (input.kind === "w02_enable_all_bot") {
     statements.push(spec(`UPDATE rooms SET test_room = 1, test_hand_preset_json = ?1, test_hand_config_revision = 0
       WHERE id = ?2 AND host_player_id = ?3 AND status = 'lobby' AND test_room = 0
+        AND (SELECT COUNT(*) FROM players WHERE room_id = ?2) = 1
         AND (SELECT COUNT(*) FROM players WHERE room_id = ?2 AND seat >= 0) = 1`,
     [presetJson, snapshot.room.id, input.actorId]));
     statements.push(guardChanges(snapshot.room.id, permit.sequence, 30, 1));
@@ -476,6 +552,110 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
       WHERE p.room_id = ?4 AND p.id = ?5 AND p.token_hash = ?6 AND p.seat = -1 AND p.ready = 1
         AND p.alive = 0 AND p.is_test_player = 1 AND p.controller_type = 'test'
         AND r.test_room = 1 AND r.status = 'lobby')`, [snapshot.room.id, input.actorId, input.tokenHash]));
+  } else if (input.kind === "w02_add_test_seats") {
+    const valueRows = input.requestedSeats.map((_, index) => {
+      const first = index * 3 + 1;
+      return `(?${first}, ?${first + 1}, ?${first + 2})`;
+    }).join(", ");
+    const hostId = input.requestedSeats.length * 3 + 1;
+    const tokenHash = hostId + 1;
+    const connectedAt = hostId + 2;
+    const roomId = hostId + 3;
+    const roomCode = hostId + 4;
+    const maxClassic = hostId + 5;
+    const expectedPlayerCount = hostId + 6;
+    const seatBindings = input.requestedSeats.flatMap(({ id, name, seat }) => [id, name, seat]);
+    statements.push(spec(`WITH requested(id, name, seat) AS (VALUES ${valueRows})
+      INSERT INTO players(id, room_id, name, token_hash, seat, ready, connected_at, is_test_player, controller_type)
+      SELECT requested.id, r.id, requested.name, ?${tokenHash}, requested.seat, 1, ?${connectedAt}, 1, 'test'
+      FROM requested CROSS JOIN rooms r
+      WHERE r.id = ?${roomId} AND r.code = ?${roomCode} AND r.write_protocol = 1
+        AND r.status = 'lobby' AND r.pending_json IS NULL AND r.turn_seat IS NULL
+        AND r.host_player_id = ?${hostId}
+        AND EXISTS(SELECT 1 FROM players host WHERE host.room_id = r.id AND host.id = ?${hostId}
+          AND host.token_hash = ?${tokenHash} AND host.seat >= 0 AND host.controller_type = 'human' AND host.is_test_player = 0)
+        AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = r.id AND controller_type = 'bot')
+        AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = r.id)
+        AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = r.id)
+        AND (SELECT COUNT(*) FROM players WHERE room_id = r.id) = ?${expectedPlayerCount}
+        AND (SELECT COUNT(*) FROM players WHERE room_id = r.id AND seat >= 0) + ${input.requestedSeats.length} <= MIN(r.max_players, ?${maxClassic})
+        ${input.requestedSeats.map((_, index) => {
+          const first = index * 3 + 1;
+          return `AND NOT EXISTS(SELECT 1 FROM players WHERE id = ?${first})
+            AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = r.id AND seat = ?${first + 2})`;
+        }).join("\n        ")}`,
+    [...seatBindings, input.actorId, input.tokenHash, input.connectedAt, snapshot.room.id, snapshot.room.code,
+      MAX_AVAILABLE_CLASSIC_PLAYERS, snapshot.players.length]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 30, input.requestedSeats.length));
+    const rowBindings: (string | number | null)[] = [snapshot.room.id, snapshot.players.length + input.requestedSeats.length];
+    const exactRows = input.requestedSeats.map(({ id, name, seat }) => {
+      const first = rowBindings.length + 4;
+      rowBindings.push(id, name, input.tokenHash, seat, input.connectedAt);
+      return `AND EXISTS(SELECT 1 FROM players p WHERE p.id = ?${first} AND p.room_id = ?4
+        AND p.name IS ?${first + 1} AND p.token_hash IS ?${first + 2} AND p.seat IS ?${first + 3}
+        AND p.ready = 1 AND p.alive = 1 AND p.is_test_player = 1 AND p.controller_type = 'test'
+        AND p.connected_at IS ?${first + 4})`;
+    }).join("\n      ");
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 31,
+      `(SELECT COUNT(*) FROM players WHERE room_id = ?4) = ?5 AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = ?4 AND controller_type = 'bot') ${exactRows}`,
+      rowBindings));
+  } else if (input.kind === "w02_enable_test_room") {
+    statements.push(spec(`UPDATE rooms SET test_room = 1, test_hand_preset_json = ?1, test_hand_config_revision = 0
+      WHERE id = ?2 AND code = ?3 AND write_protocol = 1 AND host_player_id = ?4
+        AND status = 'lobby' AND test_room = 0 AND pending_json IS NULL AND turn_seat IS NULL
+        AND (SELECT COUNT(*) FROM players WHERE room_id = ?2) = ?5
+        AND (SELECT COUNT(*) FROM players WHERE room_id = ?2 AND seat >= 0) = ?5
+        AND ?5 BETWEEN ${MIN_CLASSIC_PLAYERS} AND MIN(max_players, ?6)
+        AND EXISTS(SELECT 1 FROM players host WHERE host.room_id = ?2 AND host.id = ?4
+          AND host.token_hash = ?7 AND host.seat >= 0 AND host.controller_type = 'human' AND host.is_test_player = 0)
+        AND NOT EXISTS(SELECT 1 FROM players member WHERE member.room_id = ?2 AND (member.seat < 0
+          OR (member.id = ?4 AND (member.token_hash IS NOT ?7
+            OR member.controller_type IS NOT 'human' OR member.is_test_player IS NOT 0))
+          OR (member.id <> ?4 AND (member.token_hash IS NOT ?7
+            OR member.controller_type IS NOT 'test' OR member.is_test_player IS NOT 1))))
+        AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = ?2 AND controller_type = 'bot')
+        AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = ?2)
+        AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = ?2)`,
+    [presetJson, snapshot.room.id, snapshot.room.code, input.actorId, snapshot.players.length,
+      MAX_AVAILABLE_CLASSIC_PLAYERS, input.tokenHash]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 30, 1));
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 31, `EXISTS(SELECT 1 FROM rooms r
+      WHERE r.id = ?4 AND r.code = ?5 AND r.write_protocol = 1 AND r.test_room = 1
+        AND r.test_hand_preset_json IS ?6 AND r.test_hand_config_revision = 0
+        AND r.status = 'lobby' AND r.pending_json IS NULL AND r.turn_seat IS NULL
+        AND r.host_player_id = ?7
+        AND (SELECT COUNT(*) FROM players WHERE room_id = r.id) = (SELECT COUNT(*) FROM players WHERE room_id = r.id AND seat >= 0)
+        AND NOT EXISTS(SELECT 1 FROM players member WHERE member.room_id = r.id AND (member.seat < 0
+          OR (member.id = ?7 AND (member.token_hash IS NOT ?8 OR member.controller_type IS NOT 'human' OR member.is_test_player IS NOT 0))
+          OR (member.id <> ?7 AND (member.token_hash IS NOT ?8 OR member.controller_type IS NOT 'test' OR member.is_test_player IS NOT 1))))
+        AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = r.id AND controller_type = 'bot')
+        AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = r.id)
+        AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = r.id))`,
+    [snapshot.room.id, snapshot.room.code, presetJson, input.actorId, input.tokenHash]));
+  } else if (input.kind === "w02_configure_test_hands") {
+    statements.push(spec(`UPDATE rooms SET test_hand_preset_json = ?1, test_hand_config_revision = test_hand_config_revision + 1
+      WHERE id = ?2 AND code = ?3 AND write_protocol = 1 AND status = 'lobby' AND test_room = 1
+        AND pending_json IS NULL AND turn_seat IS NULL AND test_hand_config_revision = ?6
+        AND test_hand_config_revision < 9007199254740991
+        AND EXISTS(SELECT 1 FROM players host WHERE host.room_id = ?2 AND host.id = ?4
+          AND host.token_hash = ?5
+          AND ((host.seat >= 0 AND host.controller_type = 'human' AND host.is_test_player = 0)
+            OR (host.seat = -1 AND host.controller_type = 'test' AND host.is_test_player = 1)))
+        AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?2
+          AND scope.sequence = ?7 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)
+        AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = ?2)
+        AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = ?2)`,
+    [presetJson, snapshot.room.id, snapshot.room.code, input.actorId, input.tokenHash, input.expectedRevision, permit.sequence]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 30, 1));
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 31, `EXISTS(SELECT 1 FROM rooms r
+      WHERE r.id = ?4 AND r.code = ?5 AND r.write_protocol = 1 AND r.status = 'lobby' AND r.test_room = 1
+        AND r.test_hand_preset_json IS ?6 AND r.test_hand_config_revision = ?8
+        AND ?8 = ?7 + 1 AND r.pending_json IS NULL AND r.turn_seat IS NULL AND r.host_player_id = ?9
+        AND EXISTS(SELECT 1 FROM players host WHERE host.room_id = r.id AND host.id = ?9 AND host.token_hash = ?10
+          AND ((host.seat >= 0 AND host.controller_type = 'human' AND host.is_test_player = 0)
+            OR (host.seat = -1 AND host.controller_type = 'test' AND host.is_test_player = 1))))`,
+    [snapshot.room.id, snapshot.room.code, presetJson, input.expectedRevision, input.expectedRevision + 1,
+      input.actorId, input.tokenHash]));
   } else {
     const windowInput = input as Extract<CanonicalOperationInput, { kind: "w07_shared_submission" | "w07_negation_submission" }>;
     const table = input.kind === "w07_shared_submission" ? "shared_response_window_submissions" : "negation_window_submissions";
@@ -586,7 +766,8 @@ export function canonicalOperationStatements(snapshot: CanonicalSnapshot, permit
   const control = snapshot.protocol.kind === "protected" ? snapshot.protocol.control : null;
   const counterAtLimit = !control || control.scheduling_revision >= CANONICAL_MAX_COUNTER
     || control.projection_revision >= CANONICAL_MAX_COUNTER;
-  if (noEffectReason && (input.kind === "w19_ready" || counterAtLimit)) {
+  if (noEffectReason && (input.kind === "w19_ready"
+    || input.kind === "w02_add_test_seats" && input.requestedSeats.length === 0 || counterAtLimit)) {
     return noEffectStatements(snapshot, permit, input, noEffectReason);
   }
   return mutationEffectStatements(snapshot, permit, input, presetJson, noEffectReason);
