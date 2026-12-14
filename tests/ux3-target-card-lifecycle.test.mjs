@@ -263,11 +263,15 @@ function acquisitionState(patch = {}) {
 test("Dismantle read waits for the exact event/outcome, two visible frames and unblocked H4, then preserves the 3s read and retirement fade", () => {
   const lifecycle = renderTargetCardProbe();
   const env = lifecycle.environment;
-  const copy = visibleElement({ publicCardResult: "DISMANTLE_RESOLVED", publicCardAnnouncementDelivery: "VISIBLE" });
+  const copy = visibleElement({
+    publicH4EventId: "result-event", publicCardAnnouncementEventId: "result-event",
+    publicCardResult: "DISMANTLE_RESOLVED", publicCardAnnouncementDelivery: "VISIBLE",
+  });
   const display = visibleElement({ publicCardSettlementEventId: "different-event", publicCardSettlementOutcome: "STEAL_RESOLVED", publicCardReady: "true" });
-  display.announcement = copy;
+  assert.equal(display.querySelector('[data-public-card-announcement="true"]'), null,
+    "the real H4 is a sibling of the public card display, not its descendant");
   env.setSelector('[data-public-card-display="true"]', [display]);
-  env.setSelector("[data-public-h4-event-id]", []);
+  env.setSelector('[data-public-card-announcement="true"]', [copy]);
   let overlays = [visibleElement({}, { rect: { left: 110, top: 110, right: 190, bottom: 150, width: 80, height: 40 } })];
   env.setSelector(".public-activity-chip, .visible-countdown, .opponent-inspection-floating-shell, .card-details-panel, .hero-details-panel, .card-pool-target-stage", overlays);
   try {
@@ -309,22 +313,48 @@ test("ordinary concealed Steal retires after the exact placed result completes i
     stealSettlementCandidate: cardAcquisitionCandidate({ acquisitionKind: "STEAL", sourceZone: "hand" }),
   });
   const env = lifecycle.environment;
-  const copy = visibleElement({ publicCardResult: "STEAL_RESOLVED", publicCardAnnouncementDelivery: "VISIBLE" });
+  const copy = visibleElement({
+    publicH4EventId: "result-event", publicCardAnnouncementEventId: "result-event",
+    publicCardAnnouncementDelivery: "VISIBLE",
+  });
+  const duplicate = visibleElement({ ...copy.dataset });
+  const wrongCopy = visibleElement({
+    publicH4EventId: "other-event", publicCardAnnouncementEventId: "other-event",
+    publicCardResult: "STEAL_RESOLVED", publicCardAnnouncementDelivery: "VISIBLE",
+  });
+  const outcomeMismatch = visibleElement({
+    publicH4EventId: "result-event", publicCardAnnouncementEventId: "result-event",
+    publicCardResult: "DISMANTLE_RESOLVED", publicCardAnnouncementDelivery: "VISIBLE",
+  });
   const display = visibleElement({ publicCardSettlementEventId: "result-event", publicCardSettlementOutcome: "STEAL_RESOLVED", publicCardReady: "true" });
   const resultCard = visibleElement({ publicResultEventId: "result-event", publicResultLayout: "placed", publicResultCardId: "private-card" });
-  display.announcement = copy;
+  assert.equal(display.querySelector('[data-public-card-announcement="true"]'), null,
+    "the real H4 is a sibling of the public card display, not its descendant");
   env.setSelector('[data-public-card-display="true"]', [display]);
+  env.setSelector('[data-public-card-announcement="true"]', [wrongCopy]);
   env.setSelector("[data-public-result-event-id]", [resultCard]);
   env.setSelector(".public-activity-chip, .visible-countdown, .opponent-inspection-floating-shell, .card-details-panel, .hero-details-panel, .card-pool-target-stage", []);
   try {
     lifecycle.setSteal(acquisitionState({ journeySettled: true }));
     env.stepFrame(0);
     env.stepFrame(16);
-    assert.equal(lifecycle.current.state.activeStealSettlement.h4VisibleSinceMs, 16,
-      "the exact visible H4 and placed anonymous Hand result start the ordinary Steal read");
-    env.stepFrame(3_015);
+    assert.equal(lifecycle.current.state.activeStealSettlement.h4VisibleSinceMs, null, "a different H4 event cannot start the read");
+    env.setSelector('[data-public-card-announcement="true"]', [outcomeMismatch]);
+    env.stepFrame(32);
+    env.stepFrame(48);
+    assert.equal(lifecycle.current.state.activeStealSettlement.h4VisibleSinceMs, null, "an explicit conflicting outcome fails closed");
+    env.setSelector('[data-public-card-announcement="true"]', [copy, duplicate]);
+    env.stepFrame(56);
+    env.stepFrame(60);
+    assert.equal(lifecycle.current.state.activeStealSettlement.h4VisibleSinceMs, null, "ambiguous exact-event H4 copies fail closed");
+    env.setSelector('[data-public-card-announcement="true"]', [copy]);
+    env.stepFrame(64);
+    env.stepFrame(80);
+    assert.equal(lifecycle.current.state.activeStealSettlement.h4VisibleSinceMs, 80,
+      "a unique visible sibling H4 with the exact event starts the read when its optional outcome marker is absent");
+    env.stepFrame(3_079);
     assert.equal(lifecycle.current.state.activeStealSettlement.exiting, false, "the complete 3s visible read remains available");
-    env.stepFrame(3_016);
+    env.stepFrame(3_080);
     assert.equal(lifecycle.current.state.activeStealSettlement.exiting, true, "the exact settlement exits after its 3s visible read");
     assert.equal(env.timers.size, 1, "the existing fade owns the final retirement interval");
     env.advanceTimers(150);
