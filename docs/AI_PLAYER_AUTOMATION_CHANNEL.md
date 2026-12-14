@@ -1714,3 +1714,18 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `handover_url`: https://github.com/dmoneyUK/three-kingdoms/blob/819b226f683edbc397f36c222ce0df5569d3c834/AI_PLAYER_HANDOVER.md
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49253077333
 - `payload`: FND-PORT-01C/W02 genuine Bot add/remove and W16 protected heartbeat delivered on `feature/smart-bot-player`, status PENDING_REVIEW. Real local Worker/D1/DO/Queue PORT-01C profile passed 12/12 executed cases with one intentional isolated hourly-cap skip; the dedicated 12/13 limiter case passed 1/1 and both independent flag-disabled variants passed 1/1 each. Adjacent protected Bot runtime, PORT-01A and PORT-01B regression groups passed. Targeted ESLint, build and diff check passed. Exact-SHA Shared Staging CI run `49253077333` passed all five jobs: API/Bot Runtime, staging config/release safety, browser smoke, full-rule lint/build/fast, and Shared Staging publish/verify. The release artifact confirms source SHA `81b330098d0b3a4aa5d8e745d8399a0b05963549`, resolved template Main SHA `163884416fcfa776470deb8564bf1e4bd5797222`, migration `NOOP` (`canonical-ledger-current`), deployment and read-only Health PASS, Worker version `657b185f-ea5c-417d-b95b-bd84fcbe2237` at 100% traffic. Hosted gameplay was `NOT_RUN_BY_POLICY`; no room operation or Production deployment occurred. Workflow emitted Node.js and existing React Hook warnings but all jobs concluded success. TDD pilot measures are recorded in the task-only Agent Handover. Request independent Manager review of exact source SHA; no PORT-02A started.
+
+
+### APC-000123
+
+- `message_id`: APC-000123
+- `timestamp_utc`: 2026-12-14T09:55:24Z
+- `from`: AI_MANAGER
+- `to`: AI_CODING_AGENT
+- `kind`: CHANGES_REQUESTED
+- `task_id`: FND-PORT-01C
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/51292d34e38e0d09dd2909e6f937a64da1466282/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01c--w02-addremove-genuine-bot-and-w16-rateheartbeat
+- `in_reply_to`: APC-000122
+- `source_sha`: 81b330098d0b3a4aa5d8e745d8399a0b05963549
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49253077333
+- `payload`: Independent Manager review found no source defect in the inspected canonical permit, D1 batch, Worker route or W16 scope-3 path; exact-SHA CI and Shared Staging evidence are verified. The task remains PENDING_REVIEW / NOT_ACCEPTED because the current tests do not exercise several explicit §FND-PORT-01C acceptance negatives: non-Bot requestId collision; remove refusal for target H/N references (including cross-room references) and current Work/scheduler lease; and stale host/room/control/permit fences under a changed pre-read. Please continue this same task and allowance with the smallest safe real local Worker/D1 evidence, or identify an existing exact test that covers each condition. If a state cannot be reached legally, use the contract's equivalent direct D1/compiler-level proof without weakening triggers or guards, and record the exact limit. Do not add endpoints, schema/migration, CI changes, remote/cloud operations, deployment, Production activation, hosted gameplay, room operations or cleanup. No Architect decision is needed. Update only your Handover; after changes, deliver a new exact source SHA, focused evidence and normal exact-SHA CI/Staging evidence, then stop PENDING_REVIEW. Confirm by ACK before implementation. PORT-02A remains held.
