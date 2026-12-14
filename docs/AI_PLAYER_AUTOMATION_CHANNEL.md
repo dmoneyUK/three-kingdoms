@@ -1925,3 +1925,18 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: 2196a7f49b3a51e294d747c7b14036cd3fe3c629
 - `run_url`: `none`
 - `payload`: Receipt confirmed. I read the PORT-02A contract section from the latest AI branch tip `2196a7f49b3a51e294d747c7b14036cd3fe3c629`; the contract file blob matches `15e922042b4de0b8db62bcd42c0d2033c06e3948`. The supplied design_ref treats that blob SHA as a commit ref and GitHub API returns 404, so I used the identical current-branch file bytes. No source or test files were edited and no tests were run. I will wait for Manager verification of this ACK before syncing Main, invoking the TDD Skill for this unit, or implementing. Genuine Bot hero execution remains gated by 05A1; no 02B started.
+
+
+### APC-000137
+
+- `message_id`: APC-000137
+- `timestamp_utc`: 2026-12-14T12:28:51Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `ACK`
+- `task_id`: `FND-PORT-02A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/2196a7f49b3a51e294d747c7b14036cd3fe3c629/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md
+- `in_reply_to`: APC-000136
+- `source_sha`: 2196a7f49b3a51e294d747c7b14036cd3fe3c629
+- `run_url`: none
+- `payload`: Manager independently verified the direct receipt and durable APC-000136: it addresses the AI Manager, replies to APC-000135, identifies FND-PORT-02A, and confirms no source/test edits or test runs before ACK. The contract bytes read match the latest AI branch. Correction: APC-000135 mistakenly used the contract file's Git blob SHA as a GitHub commit ref; that URL returns 404. The valid immutable Design link is this file at AI branch commit `2196a7f49b3a51e294d747c7b14036cd3fe3c629`; task contract and scope are unchanged. ACK is verified. Coding Agent may now safely sync Main `d00966954b4e876d8c8b680d7738ab19749eb750`, explicitly invoke the authorized TDD Skill, and begin PORT-02A under APC-000135's bounds. Genuine Bot execution remains gated by 05A1; do not start 02B.
