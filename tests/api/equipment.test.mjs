@@ -6,6 +6,8 @@ import { latestSerpentSpearGroupResponseEventId } from "../../game/serpent-spear
 import { selectPublicH4AnnouncementOwner, uniquePublicH4Facts } from "../../app/public-presentation-routing.ts";
 import { normalizePublicDiscardSettlements, publicDiscardSettlementCopyForFacts } from "../../app/public-discard-settlement.ts";
 import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
+import { canonicalIntentDigest, compileCanonicalPlan } from "../../app/api/rooms/canonical/registry.ts";
+import { canonicalOperationStatements } from "../../app/api/rooms/canonical/sql.ts";
 import {
   advanceNegationWindow, assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestForViewer, requestAndSettle, roomCardCount, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
@@ -1551,9 +1553,36 @@ function protectedRows(roomId) {
     WHERE room_id=${quote(roomId)} AND seat >= 0 ORDER BY seat`));
 }
 
+function protectedRoomState(roomId) {
+  return query(`SELECT json_object('id',id,'code',code,'host',host_player_id,'status',status,'maxPlayers',max_players,
+    'createdAt',created_at,'turnSeat',turn_seat,'turnEpoch',turn_epoch,'turnStartPublicSequence',turn_start_public_sequence,
+    'phase',phase,'deck',deck_json,'discard',discard_json,'log',log_json,'pending',pending_json,
+    'sharedResponseCommitId',shared_response_commit_id,'skillState',skill_state_json,'causalEnvelope',causal_envelope_json,
+    'testRoom',test_room,'testPreset',test_hand_preset_json,'testHandRevision',test_hand_config_revision,
+    'writeProtocol',write_protocol) FROM rooms WHERE id=${quote(roomId)}`);
+}
+
+function protectedPlayerState(roomId) {
+  return query(`SELECT COALESCE(json_group_array(json_object('id',id,'roomId',room_id,'name',name,'tokenHash',token_hash,
+    'seat',seat,'role',role,'ready',ready,'hero',hero,'hp',hp,'maxHp',max_hp,'heroOptions',hero_options_json,
+    'hand',hand_json,'judgement',judgement_json,'equipment',equipment_json,'alive',alive,
+    'isTestPlayer',is_test_player,'controllerType',controller_type,'controllerRequestId',controller_request_id,
+    'connectedAt',connected_at)), '[]') FROM (SELECT id,room_id,name,token_hash,seat,role,ready,hero,hp,max_hp,
+      hero_options_json,hand_json,judgement_json,equipment_json,alive,is_test_player,controller_type,
+      controller_request_id,connected_at FROM players WHERE room_id=${quote(roomId)} ORDER BY seat,id)`);
+}
+
 function protectedCounters(roomId) {
   return query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
     FROM canonical_room_control WHERE room_uuid=${quote(roomId)}`);
+}
+
+function protectedPermitState(roomId) {
+  return query(`SELECT COALESCE(json_group_array(json_object('sequence', sequence, 'mutationId', mutation_id,
+    'intentDigest', intent_digest, 'operationKind', operation_kind, 'state', state, 'effectId', effect_id,
+    'reason', reason, 'committedS', committed_s, 'committedP', committed_p)), '[]')
+    FROM (SELECT sequence, mutation_id, intent_digest, operation_kind, state, effect_id, reason, committed_s, committed_p
+      FROM canonical_write_permit WHERE room_uuid=${quote(roomId)} ORDER BY sequence)`);
 }
 
 function protectedCardCount(roomId, cardId, zone) {
@@ -1664,6 +1693,125 @@ registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: full-health Peach is rejec
   assert.equal(protectedCounters(game.roomId) === control
     && Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`)) === permitCount, true,
   "an illegal Peach creates no canonical permit or revision");
+});
+
+registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: compiler proves Peach heals one injured player up to max HP", async () => {
+  const roomId = "30000000-0000-4000-8000-000000000020";
+  const actorId = "30000000-0000-4000-8000-000000000021";
+  const targetId = "30000000-0000-4000-8000-000000000022";
+  const actorHash = "a".repeat(64);
+  const peach = { id: "30000000-0000-4000-8000-000000000023", kind: "Peach", suit: "♥", rank: "3" };
+  const player = ({ id, name, tokenHash, seat, role, hero, hp, maxHp, hand }) => ({
+    id, room_id: roomId, name, token_hash: tokenHash, seat, role, ready: 1, hero, hp, max_hp: maxHp,
+    hero_options_json: null, hand_json: JSON.stringify(hand), judgement_json: "[]", equipment_json: "{}",
+    alive: 1, is_test_player: 0, controller_type: "human", controller_request_id: null, connected_at: 100,
+  });
+  const snapshot = {
+    protocol: { kind: "protected", control: { room_uuid: roomId, protocol: 1, lifecycle: "active",
+      scheduler_initialized: 1, scheduling_revision: 2, projection_revision: 2,
+      reserved_high: 1, sealed_through: 1, acked_through: 1 } },
+    room: { id: roomId, code: "W05PCH", host_player_id: actorId, status: "playing", max_players: 4,
+      created_at: 1, turn_seat: 0, turn_epoch: 3, turn_start_public_sequence: 1, phase: "play",
+      deck_json: "[]", discard_json: "[]", log_json: "[]", pending_json: null,
+      shared_response_commit_id: null, skill_state_json: "{}", causal_envelope_json: null,
+      test_room: 0, test_hand_preset_json: null, test_hand_config_revision: 0, write_protocol: 1 },
+    players: [
+      player({ id: actorId, name: "Injured Lord", tokenHash: actorHash, seat: 0, role: "Lord",
+        hero: "cao-cao", hp: 3, maxHp: 4, hand: [peach] }),
+      player({ id: targetId, name: "Other Player", tokenHash: "b".repeat(64), seat: 1, role: "Rebel",
+        hero: "zhang-fei", hp: 4, maxHp: 4, hand: [] }),
+    ],
+    submissions: [], work: [], scheduler: null, scratchCount: 0,
+  };
+  const input = { kind: "w05_play", mode: "peach", actorId, tokenHash: actorHash,
+    actionRevision: "w05-peach-max-boundary", expectedTurnSeat: 0, expectedTurnEpoch: 3,
+    expectedPhase: "play", expectedPendingJson: null, cardId: peach.id, targetId: null,
+    attackProviderId: null, observedAtMs: 100, phase: "play", pendingJson: null,
+    discardJson: JSON.stringify([peach]), logJson: JSON.stringify([`Peach ${peach.id} played.`]),
+    skillStateJson: "{}", causalEnvelopeJson: null, handJson: "[]", equipmentJson: "{}", hp: 4,
+    runtimeFence: null };
+  const permit = { roomUuid: roomId, sequence: 2, mutationId: `2:${"f".repeat(32)}`,
+    intentDigest: "0".repeat(64), operationKind: "f1.w05.play" };
+  permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
+
+  const result = await compileCanonicalPlan(snapshot, permit, input);
+  assert.equal(result.kind, "plan", "the production canonical compiler accepts the legal injured-player Peach");
+  if (result.kind !== "plan") return;
+  const statements = canonicalOperationStatements(result.plan.snapshot, result.plan.permit,
+    result.plan.input, result.plan.presetJson);
+  const playerWrite = statements.find((statement) => statement.sql.startsWith("UPDATE players SET hand_json"));
+  const roomWrite = statements.find((statement) => statement.sql.startsWith("UPDATE rooms SET phase"));
+  const controlWrite = statements.find((statement) => statement.sql.startsWith("UPDATE canonical_room_control SET scheduling_revision"));
+  const receiptWrite = statements.find((statement) => statement.sql.startsWith("UPDATE canonical_write_permit SET state = 'committed'"));
+  assert.equal(snapshot.players[0].hp === 3 && snapshot.players[0].max_hp === 4
+    && result.plan.input.hp === 4 && result.plan.input.hp === snapshot.players[0].max_hp, true,
+  "the immutable plan recovers exactly one HP and caps the result at max HP");
+  assert.equal(playerWrite?.values[0] === "[]" && playerWrite.values[1] === "{}" && playerWrite.values[2] === 4, true,
+    "the fixed production player statement consumes the exact Peach and stores the capped HP");
+  assert.equal(result.plan.input.discardJson === JSON.stringify([peach])
+    && JSON.parse(result.plan.input.handJson).some((held) => held.id === peach.id) === false, true,
+  "the exact Peach appears once in Discard and no longer appears in the actor Hand");
+  assert.equal(Boolean(roomWrite) && result.plan.permit.operationKind === "f1.w05.play"
+    && result.plan.permit.intentDigest === permit.intentDigest
+    && controlWrite?.values[3] === permit.sequence && controlWrite.values[4] === permit.mutationId
+    && controlWrite.values[5] === permit.intentDigest && controlWrite.values[6] === permit.operationKind
+    && receiptWrite?.values[1] === permit.roomUuid && receiptWrite.values[2] === permit.sequence
+    && receiptWrite.values[3] === permit.mutationId && receiptWrite.values[4] === permit.intentDigest
+    && receiptWrite.values[5] === permit.operationKind, true,
+  "the actual room transition, counter CAS and committed receipt share the exact W05 permit tuple");
+
+  const overHeal = { ...input, hp: 5 };
+  const overHealPermit = { ...permit, mutationId: `2:${"e".repeat(32)}` };
+  overHealPermit.intentDigest = await canonicalIntentDigest(snapshot, overHealPermit, overHeal);
+  const rejected = await compileCanonicalPlan(snapshot, overHealPermit, overHeal);
+  assert.deepEqual(rejected, { kind: "blocked", reason: "stale_snapshot" },
+    "the compiler refuses a Peach plan that would exceed the actor's max HP");
+});
+
+registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: a distinct credential from another room cannot play for the current actor", async () => {
+  const hands = { 0: ["Attack", "Dodge", "Peach"], 1: ["Attack", "Dodge", "Peach"],
+    2: ["Attack", "Dodge", "Peach"], 3: ["Attack", "Dodge", "Peach"] };
+  const game = await createProtectedPlayGame("Protected W05 wrong actor context", hands);
+  const actor = protectedRows(game.roomId).find((player) => player.role === "Lord");
+  assert.ok(actor, "the protected game has its Lord actor");
+  await enterProtectedPlayPhase(game, actor.id);
+  const rows = protectedRows(game.roomId);
+  const target = rows.find((player) => player.seat === (actor.seat + 1) % 4);
+  const attack = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(actor.id)}`))
+    .find((held) => held.kind === "Attack");
+  assert.ok(target && attack, "the protected fixture has a legal current actor, Attack and adjacent target");
+
+  const otherRoomResponse = await fetch(`${baseUrl}/__test/canonical`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "create-protected-lobby", hostName: "Different Credential Context" }),
+  });
+  const otherRoom = await otherRoomResponse.json();
+  assert.equal(otherRoomResponse.status, 201, protectedDiagnostic("distinct credential fixture", otherRoomResponse));
+  const distinctToken = otherRoom.token;
+  assert.equal(distinctToken !== game.tokensByPlayer.get(actor.id), true,
+    "the rejected request uses a separately issued credential from a different protected room");
+
+  const targetBefore = JSON.stringify({ room: protectedRoomState(game.roomId), players: protectedPlayerState(game.roomId),
+    counters: protectedCounters(game.roomId),
+    permits: protectedPermitState(game.roomId) });
+  const credentialRoomId = query(`SELECT id FROM rooms WHERE code=${quote(otherRoom.room.code)}`);
+  const credentialRoomBefore = JSON.stringify({ room: protectedRoomState(credentialRoomId), players: protectedPlayerState(credentialRoomId),
+    counters: protectedCounters(credentialRoomId),
+    permits: protectedPermitState(credentialRoomId) });
+
+  const rejected = await requestOnce("play_card", { code: game.code, token: distinctToken,
+    cardId: attack.id, targetId: target.id });
+  assert.equal(rejected.status, 403, protectedDiagnostic("wrong authenticated room context", rejected));
+  const targetAfter = JSON.stringify({ room: protectedRoomState(game.roomId), players: protectedPlayerState(game.roomId),
+    counters: protectedCounters(game.roomId),
+    permits: protectedPermitState(game.roomId) });
+  const credentialRoomAfter = JSON.stringify({ room: protectedRoomState(credentialRoomId), players: protectedPlayerState(credentialRoomId),
+    counters: protectedCounters(credentialRoomId),
+    permits: protectedPermitState(credentialRoomId) });
+  assert.equal(targetAfter === targetBefore, true,
+    "wrong-room authentication changes no target room/player state, canonical counters or permits");
+  assert.equal(credentialRoomAfter === credentialRoomBefore, true,
+    "rejecting the wrong context changes no source room/player state, canonical counters or permits");
 });
 
 registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: lost committed response is read back once and concurrent end cannot erase Attack", async () => {
