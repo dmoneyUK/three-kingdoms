@@ -6,6 +6,7 @@ import {
   type CanonicalPermitTransportBinding,
 } from "./bot-progress";
 import type { CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow } from "../app/api/rooms/canonical/contracts";
+import { isTestHandPresetId, STANDARD_PRESET_CARD_KINDS } from "../game/test-hand-presets";
 
 export const CANONICAL_PERMIT_STORAGE_KEY = "canonical-f1-v1";
 export const CANONICAL_PERMIT_RECOVERY_MS = [1_000, 2_000, 5_000] as const;
@@ -91,7 +92,8 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
       || !new RegExp(`^${expectedSequence}:[0-9a-f]{32}$`).test(String(permit.mutationId))
       || mutationIds.has(String(permit.mutationId))
       || !/^[0-9a-f]{64}$/.test(String(permit.intentDigest))
-      || !["f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission"]
+      || !["f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats",
+        "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission"]
         .includes(String(permit.operationKind))
       || !safeCounter(entry.expiresAt)
       || !["allocated", "registered", "revoked", "terminal"].includes(String(entry.disposition))) return null;
@@ -132,7 +134,10 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
   return operation.kind === "w01_join" ? "f1.w01.join"
     : operation.kind === "w19_ready" ? "f1.test.w19.ready"
     : operation.kind === "w02_enable_all_bot" ? "f1.test.w02.enable_all_bot"
-      : operation.kind === "w07_shared_submission" ? "f1.test.w07.shared_submission" : "f1.test.w07.negation_submission";
+      : operation.kind === "w02_add_test_seats" ? "f1.test.w02.add_test_seats"
+        : operation.kind === "w02_enable_test_room" ? "f1.test.w02.enable_test_room"
+          : operation.kind === "w02_configure_test_hands" ? "f1.test.w02.configure_test_hands"
+            : operation.kind === "w07_shared_submission" ? "f1.test.w07.shared_submission" : "f1.test.w07.negation_submission";
 }
 
 function validIdentity(identity: BotRoomIdentity) {
@@ -142,6 +147,21 @@ function validIdentity(identity: BotRoomIdentity) {
 
 function exactRecord(value: Record<string, unknown>, keys: readonly string[]) {
   return Object.keys(value).sort().join(",") === [...keys].sort().join(",");
+}
+
+function parseCanonicalTestHandPreset(value: unknown): { id: string; handsBySeat: Record<number, string[]> } | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const preset = value as Record<string, unknown>;
+  if (!exactRecord(preset, ["id", "handsBySeat"]) || !isTestHandPresetId(preset.id)
+    || !preset.handsBySeat || typeof preset.handsBySeat !== "object" || Array.isArray(preset.handsBySeat)) return null;
+  const handsBySeat: Record<number, string[]> = {};
+  const cardKinds = new Set<string>(STANDARD_PRESET_CARD_KINDS);
+  for (const [seatKey, rawCards] of Object.entries(preset.handsBySeat as Record<string, unknown>)) {
+    if (!/^[0-5]$/.test(seatKey) || !Array.isArray(rawCards) || rawCards.length > 4
+      || rawCards.some((card) => typeof card !== "string" || !cardKinds.has(card))) return null;
+    handsBySeat[Number(seatKey)] = [...rawCards] as string[];
+  }
+  return { id: preset.id, handsBySeat };
 }
 
 /** Accepts only the existing fixed canonical operation inputs; callers never supply SQL or tuple fields. */
@@ -158,15 +178,50 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
     return { kind: "w01_join", playerId: operation.playerId, playerName: operation.playerName,
       tokenHash: operation.tokenHash, seat: operation.seat as number, connectedAt: operation.connectedAt as number };
   }
-  if (operation.kind === "w19_ready" || operation.kind === "w02_enable_all_bot") {
+  if (operation.kind === "w02_add_test_seats") {
+    if (!exactRecord(operation, ["kind", "actorId", "tokenHash", "requestedSeats", "connectedAt"])
+      || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
+      || typeof operation.tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(operation.tokenHash)
+      || !Number.isSafeInteger(operation.connectedAt) || (operation.connectedAt as number) < 0
+      || !Array.isArray(operation.requestedSeats) || operation.requestedSeats.length > 6) return null;
+    const ids = new Set<string>();
+    const seats = new Set<number>();
+    const requestedSeats: { id: string; name: string; seat: number }[] = [];
+    for (const raw of operation.requestedSeats) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      const requested = raw as Record<string, unknown>;
+      if (!exactRecord(requested, ["id", "name", "seat"]) || typeof requested.id !== "string"
+        || !/^[0-9a-f-]{36}$/i.test(requested.id) || ids.has(requested.id)
+        || typeof requested.name !== "string" || requested.name.length < 2 || requested.name.length > 24
+        || !Number.isSafeInteger(requested.seat) || (requested.seat as number) < 0 || (requested.seat as number) >= 6
+        || seats.has(requested.seat as number)) return null;
+      ids.add(requested.id);
+      seats.add(requested.seat as number);
+      requestedSeats.push({ id: requested.id, name: requested.name, seat: requested.seat as number });
+    }
+    return { kind: "w02_add_test_seats", actorId: operation.actorId, tokenHash: operation.tokenHash,
+      requestedSeats, connectedAt: operation.connectedAt as number };
+  }
+  if (operation.kind === "w02_configure_test_hands") {
+    const preset = parseCanonicalTestHandPreset(operation.preset);
+    if (!exactRecord(operation, ["kind", "actorId", "tokenHash", "expectedRevision", "preset"])
+      || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
+      || typeof operation.tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(operation.tokenHash)
+      || !Number.isSafeInteger(operation.expectedRevision) || (operation.expectedRevision as number) < 0 || !preset) return null;
+    return { kind: "w02_configure_test_hands", actorId: operation.actorId, tokenHash: operation.tokenHash,
+      expectedRevision: operation.expectedRevision as number, preset };
+  }
+  if (operation.kind === "w19_ready" || operation.kind === "w02_enable_all_bot"
+    || operation.kind === "w02_enable_test_room") {
     const ready = operation.kind === "w19_ready";
     if (!exactRecord(operation, ready ? ["kind", "actorId", "tokenHash", "ready"] : ["kind", "actorId", "tokenHash"])
       || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
       || typeof operation.tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(operation.tokenHash)
       || ready && typeof operation.ready !== "boolean") return null;
-    return ready
-      ? { kind: "w19_ready", actorId: operation.actorId, tokenHash: operation.tokenHash, ready: operation.ready as boolean }
-      : { kind: "w02_enable_all_bot", actorId: operation.actorId, tokenHash: operation.tokenHash };
+    return ready ? { kind: "w19_ready", actorId: operation.actorId, tokenHash: operation.tokenHash, ready: operation.ready as boolean }
+      : operation.kind === "w02_enable_all_bot"
+        ? { kind: "w02_enable_all_bot", actorId: operation.actorId, tokenHash: operation.tokenHash }
+        : { kind: "w02_enable_test_room", actorId: operation.actorId, tokenHash: operation.tokenHash };
   }
   if (operation.kind !== "w07_shared_submission" && operation.kind !== "w07_negation_submission") return null;
   if (!exactRecord(operation, ["kind", "actorId", "tokenHash", "windowId", "choice", "authorizedAt", "now"])
@@ -240,7 +295,8 @@ export function createCanonicalPermitTransport(namespace: BotProgressNamespace):
         || permit.roomUuid !== identity.roomId || !Number.isSafeInteger(permit.sequence) || permit.sequence < 1
         || !new RegExp(`^${permit.sequence}:[0-9a-f]{32}$`).test(permit.mutationId)
         || !/^[0-9a-f]{64}$/.test(permit.intentDigest)
-        || !["f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission"]
+        || !["f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats",
+          "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission"]
           .includes(permit.operationKind)) throw new Error("canonical_permit_invalid_grant");
       return { kind: "registered", permit, summary };
     },

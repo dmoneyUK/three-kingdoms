@@ -27,11 +27,23 @@ const requestedNamePattern = process.env.GAME_TEST_NAME_PATTERN;
 const protectedPortNamePattern = requestedNamePattern
   ? `^(?=[\\s\\S]*(?:${requestedNamePattern}))FND-PORT-01A PROTECTED:`
   : "^FND-PORT-01A PROTECTED:";
+const protectedPort01bNamePattern = requestedNamePattern
+  ? `^(?=[\\s\\S]*(?:${requestedNamePattern}))FND-PORT-01B PROTECTED:`
+  : "^FND-PORT-01B PROTECTED:";
 const runGroups = mode === "all"
   ? [
     { label: "runtime-and-cards", files, namePattern: requestedNamePattern },
     { label: "port-01a-protected", files: ["tests/api/lobby-heroes-wei.test.mjs", "tests/api/concurrency.test.mjs"],
       namePattern: protectedPortNamePattern },
+    { label: "port-01b-protected", files: ["tests/api/four-bot-test-mode.test.mjs", "tests/api/lobby-heroes-wei.test.mjs",
+      "tests/api/lightning-overindulgence-preset.test.mjs", "tests/api/concurrency.test.mjs"],
+      namePattern: protectedPort01bNamePattern },
+    { label: "port-01b-bot-demo-disabled", files: ["tests/api/four-bot-test-mode.test.mjs"],
+      namePattern: "^FND-PORT-01B FLAGS DISABLED: BOT_DEMO_ENABLED=false while BOT_TEST_MODE_ENABLED=true$",
+      envOverrides: { GAME_TEST_BOT_FLAGS_VARIANT: "bot-demo-disabled" } },
+    { label: "port-01b-test-mode-disabled", files: ["tests/api/four-bot-test-mode.test.mjs"],
+      namePattern: "^FND-PORT-01B FLAGS DISABLED: BOT_TEST_MODE_ENABLED=false while BOT_DEMO_ENABLED=true$",
+      envOverrides: { GAME_TEST_BOT_FLAGS_VARIANT: "bot-test-mode-disabled" } },
   ]
   : [{ label: mode, files, namePattern: requestedNamePattern }];
 
@@ -85,6 +97,7 @@ for (const [index, group] of runGroups.entries()) {
   const groupPort = port + index;
   const groupEnv = {
     ...testEnv,
+    ...(group.envOverrides ?? {}),
     GAME_TEST_FILES: group.files.join(","),
     GAME_TEST_PORT: String(groupPort),
     GAME_TEST_URL: `http://127.0.0.1:${groupPort}`,
