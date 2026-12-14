@@ -104,11 +104,11 @@ function port02bDrawSnapshot({ oldDeck = [], oldDiscard = [], resumePhase = "dra
   return { snapshot, resumePhase };
 }
 
-async function port02bDrawPlan({ oldDeck = [], oldDiscard = [], deck = oldDeck, discard = oldDiscard,
-  drawnCards = [], playerChanges = [], resumePhase = "draw" } = {}) {
+async function port02bDrawFixture({ oldDeck = [], oldDiscard = [], deck = oldDeck, discard = oldDiscard,
+  drawnCards = [], playerChanges = [], resumePhase = "draw", expectedTurnEpoch = 1 } = {}) {
   const { snapshot } = port02bDrawSnapshot({ oldDeck: [...oldDeck], oldDiscard: [...oldDiscard], resumePhase });
   const input = { kind: "w04_transition", transition: "draw_settle", actorId: PORT01C_HOST_ID,
-    tokenHash: PORT01C_HOST_HASH, expectedTurnSeat: 0, expectedTurnEpoch: 1, expectedPhase: resumePhase,
+    tokenHash: PORT01C_HOST_HASH, expectedTurnSeat: 0, expectedTurnEpoch, expectedPhase: resumePhase,
     expectedPendingJson: null, expectedDeckJson: JSON.stringify(oldDeck), expectedDiscardJson: JSON.stringify(oldDiscard),
     expectedLogJson: "[]", expectedSkillStateJson: "{}", expectedCausalEnvelopeJson: null, resumePhase,
     additionalCards: 0, drawModifier: null, turnSeat: 0, turnEpochIncrement: 0,
@@ -117,6 +117,11 @@ async function port02bDrawPlan({ oldDeck = [], oldDiscard = [], deck = oldDeck, 
   const permit = { roomUuid: snapshot.room.id, sequence: 2, mutationId: `2:${"e".repeat(32)}`,
     intentDigest: "0".repeat(64), operationKind: "f1.w04.transition" };
   permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
+  return { snapshot, permit, input };
+}
+
+async function port02bDrawPlan(options = {}) {
+  const { snapshot, permit, input } = await port02bDrawFixture(options);
   return compileCanonicalPlan(snapshot, permit, input);
 }
 
@@ -161,6 +166,37 @@ test("FND-PORT-02B compiler accepts zero, partial, skipped, and reshuffled draw 
     turnStartPlan.plan.input, turnStartPlan.plan.presetJson);
   const turnStartRoomUpdate = turnStartStatements.find((statement) => statement.sql.includes("turn_epoch = turn_epoch + ?8"));
   assert.equal(turnStartRoomUpdate?.values[7], 1, "the canonical room write advances exactly one turn epoch");
+});
+
+test("FND-PORT-02B compiler rejects a stale expected turn epoch while Draw remains current without mutation", async () => {
+  const { snapshot, permit, input } = await port02bDrawFixture({ expectedTurnEpoch: 0 });
+  assert.equal(snapshot.room.phase, "draw", "the current room is still in Draw Phase");
+  assert.equal(snapshot.room.turn_epoch, 1, "the current room keeps its live turn epoch");
+  assert.equal(input.expectedPhase, snapshot.room.phase, "the expected phase still matches the live Draw Phase");
+  assert.equal(input.expectedTurnEpoch, snapshot.room.turn_epoch - 1, "only the expected turn epoch is stale");
+  assert.equal(input.expectedTurnSeat, snapshot.room.turn_seat, "the expected actor seat remains current");
+  assert.equal(input.expectedPendingJson, snapshot.room.pending_json, "the pending fence remains current");
+  assert.equal(input.expectedDeckJson, snapshot.room.deck_json, "the physical draw pile fence remains current");
+  assert.equal(input.expectedDiscardJson, snapshot.room.discard_json, "the discard pile fence remains current");
+
+  const before = {
+    deck: snapshot.room.deck_json,
+    discard: snapshot.room.discard_json,
+    hand: snapshot.players[0].hand_json,
+    control: structuredClone(snapshot.protocol.control),
+    permit: structuredClone(permit),
+  };
+  const result = await compileCanonicalPlan(snapshot, permit, input);
+
+  assert.deepEqual(result, { kind: "blocked", reason: "stale_snapshot" },
+    "a stale turn epoch is rejected before a canonical W04 plan can be emitted");
+  assert.equal("plan" in result, false, "rejection emits no card, permit, or control-write statements");
+  assert.equal(snapshot.room.deck_json, before.deck, "rejection does not move a physical card from the deck");
+  assert.equal(snapshot.room.discard_json, before.discard, "rejection does not move a physical card from discard");
+  assert.equal(snapshot.players[0].hand_json, before.hand, "rejection does not change the actor's private hand");
+  assert.deepEqual(snapshot.protocol.control, before.control,
+    "rejection does not change scheduling/projection revisions, reservation, seal, or ACK watermarks");
+  assert.deepEqual(permit, before.permit, "rejection does not change the permit receipt or state");
 });
 
 test("FND-PORT-01C compiler rejects Bot add when a non-Bot owns the requestId", async () => {
