@@ -1,0 +1,5 @@
+interface:
+  display_name: "WTK Architect Design Review"
+  short_description: "Explicit one-leaf AI or UX3 Architect design review"
+policy:
+  allow_implicit_invocation: false
