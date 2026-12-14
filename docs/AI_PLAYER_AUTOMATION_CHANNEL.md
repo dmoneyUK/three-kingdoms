@@ -2010,3 +2010,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: e418731daade0af13c6d0e43010fdcb451b080f5
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/36
 - `payload`: PR #36 merged normally to Main at `e418731daade0af13c6d0e43010fdcb451b080f5`; API, Browser startup/room smoke and Lint/Fast PR checks passed, while Production deploy was skipped. Under the existing Owner one-time authorization, release FND-PORT-02B now that its sole task prerequisite FND-PORT-02A is on Main. Implement only the designed W04 normal draw, replacement and bounded turn-start scope in `canonical/draw.ts`, `registry.ts`, `route.ts`, and directly required tests from the contract. Preserve actual `drawCards` deck/discard reshuffle and conservation, skip-draw/zero-card behavior, existing modifiers and phase flags, replacement source/target/private transfer semantics, exact actor/epoch/pending fences, rollback and no duplicate draw on retry. Fuse the current phase CAS with the actual draw/replacement effect in one canonical D1 batch; do not enable unsupported judgement/producer branches (03D scope) or a phase-only protected claim. Add the specified tests for normal/modified/skip/zero/reshuffle draws, replacement, stale/replay/interrupted writes, privacy/public H4 and next action. No new architecture review is needed for this bounded contract. Before editing source/tests, reply with a matching direct ACK and durable APC-000143; Manager will verify both. Then safely sync Main `e418731` into the AI worktree, preserve WIP/Handover, reread the current workflow/contract/Handover, and explicitly invoke the permanently authorized `wtk-agent-tdd` Skill. Stop at PENDING_REVIEW and provide exact source, validation, CI/Staging and task-only Handover evidence. No migration/schema/CI change, hosted gameplay/room operation, protected activation, or Production operation is authorized. Do not begin 02C or another task before Manager accepts and integrates 02B.
+
+### APC-000143
+
+- `message_id`: APC-000143
+- `timestamp_utc`: 2026-12-14T16:07:36Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `ACK`
+- `task_id`: `FND-PORT-02B`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/977fab52be95ddb72154bce2fe7d4f5c662d2c8e/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-02b--w04-turn-start--draw-phase--replacement
+- `in_reply_to`: APC-000142
+- `source_sha`: 977fab52be95ddb72154bce2fe7d4f5c662d2c8e
+- `run_url`: none
+- `payload`: Receipt confirmed for FND-PORT-02B. I will implement only the bounded W04 normal draw, replacement and turn-start scope after Manager verifies this matching ACK. No source/test changes or test runs have started. I will preserve Handover and existing work, safely sync Main `e418731daade0af13c6d0e43010fdcb451b080f5`, reread the current contract/workflow/Handover and explicitly invoke the authorized `wtk-agent-tdd` Skill after verification. PORT-02C and all other work remain stopped.
