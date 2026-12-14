@@ -2223,3 +2223,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: f3ec85cee32bfc169b25b995c0904eb116e883ed
 - `run_url`: none
 - `payload`: Manager published Roadmap R54 as a docs-only cleanup: current PORT-02C state and exact dependencies remain; completed CI/Staging/review detail is left in APC/PR records. No task scope, contract, authorization or coding start condition changed. The current Agent worktree began from R53; incorporate this Manager-owned docs-only commit at a safe branch-sync point before delivery, preserving active implementation. Continue W05 without pause and stop at PENDING_REVIEW as APC-000154 directs.
+
+### APC-000158
+
+- `message_id`: APC-000158
+- `timestamp_utc`: 2026-12-14T20:10:57Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `CORRECTION`
+- `task_id`: FND-PORT-02C
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/f3ec85ce2f6f88f7a939a155968811db6d43c20a/docs/AI_PLAYER_ROADMAP.md
+- `in_reply_to`: APC-000157
+- `source_sha`: f3ec85ce2f6f88f7a939a155968811db6d43c20a
+- `run_url`: none
+- `payload`: Correction to APC-000157: the full Roadmap R54 commit SHA is `f3ec85ce2f6f88f7a939a155968811db6d43c20a`; the SHA recorded in APC-000157 was mistyped. All other content and the W05 task scope remain unchanged.
