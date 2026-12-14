@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import test from "node:test";
+import { baseUrl } from "./harness.mjs";
 import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
 import { latestSerpentSpearGroupResponseEventId } from "../../game/serpent-spear-group-response-routing.ts";
 import { selectPublicH4AnnouncementOwner, uniquePublicH4Facts } from "../../app/public-presentation-routing.ts";
@@ -1448,4 +1449,368 @@ test("Guan Yu uses a red hand card as Attack through the normal multiplayer pipe
   const blocked = await requestAndSettle("respond", { code: game.code, token: alice.token, providerId: "card", cardId: dodge.id });
   assert.equal(blocked.status, 200); assert.equal(discardIds(game.code).filter((id) => id === redPeach.id).length, 1);
   assert.equal((await requestAndSettle("respond", { code: game.code, token: alice.token, providerId: "card", cardId: dodge.id })).status, 409, "duplicate response cannot consume either card twice");
+});
+
+
+const registerProtectedRuntimeTest = process.env.GAME_TEST_PROFILE === "bot-runtime" ? test : () => {};
+
+function protectedDiagnostic(label, response) {
+  return `${label}: http=${Number.isInteger(response?.status) ? response.status : "unavailable"}${typeof response?.data?.error === "string" ? ` error=${response.data.error}` : ""}`;
+}
+
+async function requestOnce(action, values) {
+  const response = await fetch(`${baseUrl}/api/rooms`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action, ...values }) });
+  const text = await response.text();
+  let data = null;
+  if (text) { try { data = JSON.parse(text); } catch { /* Keep diagnostics limited to status and parsed safe fields. */ } }
+  return { status: response.status, data };
+}
+
+async function requestLocalCanonical(action, game) {
+  const response = await fetch(`${baseUrl}/__test/canonical`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action, roomUuid: game.roomId, code: game.code }) });
+  const text = await response.text();
+  let data = null;
+  if (text) { try { data = JSON.parse(text); } catch { /* Local fixture diagnostics include status only. */ } }
+  return { status: response.status, data };
+}
+
+async function credentialHash(token) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  return [...new Uint8Array(bytes)].map((value) => value.toString(16).padStart(2, "0")).join("");
+}
+
+async function createProtectedPlayGame(name, handsBySeat = {
+  0: ["ZhugeCrossbow", "BlueSteelSword", "Attack", "Peach"],
+  1: ["YinYangSwords", "FrostSword", "Peach", "Dodge"],
+  2: ["GreenDragonBlade", "SerpentSpear", "Attack", "Dodge"],
+  3: ["RockCleavingAxe", "SkyPiercingHalberd", "Attack", "Dodge"],
+}) {
+  const create = await fetch(`${baseUrl}/__test/canonical`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "create-protected-lobby", hostName: name }),
+  });
+  const created = await create.json();
+  assert.equal(create.status, 201, protectedDiagnostic("protected Play fixture", create));
+  const code = created.room.code;
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
+  const tokensByPlayer = new Map([[created.room.meId, created.token]]);
+  const added = await request("add_test_players", { code, token: created.token, count: 3, name });
+  assert.equal(added.status, 200, protectedDiagnostic("add protected Play Test seats", added));
+  const enabled = await request("enable_test_room", { code, token: created.token });
+  assert.equal(enabled.status, 200, protectedDiagnostic("enable protected Play Test Mode", enabled));
+  const configured = await request("configure_test_hands", { code, token: created.token, presetId: "custom",
+    handsBySeat, expectedRevision: 0 });
+  assert.equal(configured.status, 200, protectedDiagnostic("configure the real protected Play hand", configured));
+  for (const playerId of query(`SELECT id FROM players WHERE room_id=${quote(roomId)} AND seat >= 0`).split("\n")) {
+    tokensByPlayer.set(playerId, created.token);
+  }
+  const started = await request("start", { code, token: created.token });
+  assert.equal(started.status, 200, protectedDiagnostic("start protected Play room", started));
+  const selected = new Set();
+  for (let index = 0; index < 4; index += 1) {
+    const actor = JSON.parse(query(`SELECT json_object('id',id,'role',role,'options',hero_options_json) FROM players
+      WHERE room_id=${quote(roomId)} AND seat >= 0 AND hero IS NULL
+      ORDER BY CASE WHEN role='Lord' THEN 0 ELSE 1 END, seat, id LIMIT 1`));
+    assert.ok(actor, "the protected game has a legal current Hero selector");
+    const options = JSON.parse(actor.options);
+    const preferredHeroes = actor.role === "Lord" ? ["cao-cao", "zhang-liao", "liu-bei", "guan-yu"]
+      : ["zhang-liao", "liu-bei", "guan-yu", "zhang-fei", "zhao-yun", "gan-ning", "lü-meng", "huang-gai", "zhou-yu"];
+    const heroId = preferredHeroes.find((candidate) => options.some((hero) => hero.id === candidate) && !selected.has(candidate))
+      ?? options.map((hero) => hero.id).find((candidate) => !selected.has(candidate));
+    assert.ok(heroId, "the selected Hero is legal and unique");
+    const chosen = await request("choose_hero", { code, token: tokensByPlayer.get(actor.id), heroId });
+    assert.equal(chosen.status, 200, protectedDiagnostic("select protected Play Hero", chosen));
+    selected.add(heroId);
+  }
+  return { code, roomId, tokensByPlayer };
+}
+
+async function startPlayPhase(game, label) {
+  const lord = JSON.parse(query(`SELECT json_object('id',id,'seat',seat,'hp',hp,'hand',hand_json) FROM players
+    WHERE room_id=${quote(game.roomId)} AND role='Lord'`));
+  const hand = JSON.parse(lord.hand);
+  const weaponKinds = new Set(["ZhugeCrossbow", "BlueSteelSword", "YinYangSwords", "FrostSword", "GreenDragonBlade",
+    "SerpentSpear", "RockCleavingAxe", "SkyPiercingHalberd"]);
+  const weapons = hand.filter((item) => weaponKinds.has(item.kind));
+  const outgoing = weapons[0];
+  const incoming = weapons[1];
+  assert.ok(outgoing && incoming, `the protected test preset placed two real same-slot Equipment cards in the Lord's initial Hand (seat=${lord.seat}, cardCount=${hand.length}, equipmentCount=${weapons.length})`);
+  const drawn = await requestOnce("draw", { code: game.code, token: game.tokensByPlayer.get(lord.id) });
+  assert.equal(drawn.status, 200, protectedDiagnostic(`${label}: enter the Play Phase through the real Draw endpoint`, drawn));
+  const equipped = await requestOnce("play_card", { code: game.code, token: game.tokensByPlayer.get(lord.id), cardId: outgoing.id });
+  const diagnostics = equipped.status === 200 ? "" : `; canonical=${query(`SELECT operation_kind || ':' || state FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)} ORDER BY sequence DESC LIMIT 1`)}; control=${query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`)}; room=${query(`SELECT status || ':' || phase || ':' || turn_epoch || ':' || turn_seat FROM rooms WHERE id=${quote(game.roomId)}`)}; actor=${query(`SELECT controller_type || ':' || is_test_player || ':' || alive || ':' || seat || ':' || (token_hash=${quote(await credentialHash(game.tokensByPlayer.get(lord.id)))}) FROM players WHERE id=${quote(lord.id)}`)}; runtime=${query(`SELECT (SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(game.roomId)} AND status='claimed') || ':' || COALESCE((SELECT CASE WHEN lease_until > ${Date.now()} THEN 1 ELSE 0 END FROM bot_room_scheduler WHERE room_id=${quote(game.roomId)}),0)`)}`;
+  assert.equal(equipped.status, 200, `${protectedDiagnostic(`${label}: establish the outgoing Equipment through the real play endpoint`, equipped)}${diagnostics}`);
+  return { actor: lord, outgoing, incoming };
+}
+
+function protectedRows(roomId) {
+  return JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'role',role,'hp',hp,'maxHp',max_hp,
+    'hand',hand_json,'equipment',equipment_json,'alive',alive)) FROM players
+    WHERE room_id=${quote(roomId)} AND seat >= 0 ORDER BY seat`));
+}
+
+function protectedCounters(roomId) {
+  return query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(roomId)}`);
+}
+
+function protectedCardCount(roomId, cardId, zone) {
+  if (zone === "hand") return Number(query(`SELECT COUNT(*) FROM players p, json_each(COALESCE(p.hand_json, '[]')) c
+    WHERE p.room_id=${quote(roomId)} AND json_extract(c.value, '$.id')=${quote(cardId)}`));
+  if (zone === "equipment") return Number(query(`SELECT COUNT(*) FROM players p, json_each(COALESCE(p.equipment_json, '{}')) c
+    WHERE p.room_id=${quote(roomId)} AND json_extract(c.value, '$.id')=${quote(cardId)}`));
+  if (zone === "discard") return Number(query(`SELECT COUNT(*) FROM rooms r, json_each(COALESCE(r.discard_json, '[]')) c
+    WHERE r.id=${quote(roomId)} AND json_extract(c.value, '$.id')=${quote(cardId)}`));
+  throw new Error("unsupported W05 physical zone");
+}
+
+async function enterProtectedPlayPhase(game, actorId) {
+  const draw = await requestOnce("draw", { code: game.code, token: game.tokensByPlayer.get(actorId) });
+  assert.equal(draw.status, 200, protectedDiagnostic("protected Draw Phase", draw));
+}
+
+registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: equipment replacement atomically moves the exact cards and preserves its public proof", async () => {
+  const game = await createProtectedPlayGame("Protected W05 equipment replacement");
+  const { actor, outgoing, incoming } = await startPlayPhase(game, "W05 equipment replacement");
+  const beforeControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`);
+  const handBefore = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(actor.id)}`));
+
+  const result = await requestOnce("play_card", { code: game.code, token: game.tokensByPlayer.get(actor.id), cardId: incoming.id });
+  assert.equal(result.status, 200, protectedDiagnostic("protected equipment replacement", result));
+  const handAfter = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(actor.id)}`));
+  assert.equal(handAfter.length === handBefore.length - 1 && !handAfter.some((card) => card.id === incoming.id), true,
+    "only the selected physical card leaves the actor's Hand");
+  const equippedCard = JSON.parse(query(`SELECT json_extract(equipment_json, '$.weapon') FROM players WHERE id=${quote(actor.id)}`));
+  assert.equal(equippedCard?.id === incoming.id && equippedCard?.kind === incoming.kind, true,
+    "the exact selected physical card occupies the same Equipment slot");
+  const displaced = JSON.parse(query(`SELECT discard_json FROM rooms WHERE id=${quote(game.roomId)}`));
+  assert.equal(displaced.length === 1 && displaced[0]?.id === outgoing.id && displaced[0]?.kind === outgoing.kind, true,
+    "the displaced Equipment is moved to Discard exactly once");
+  assert.equal(query(`SELECT phase || ':' || COALESCE(pending_json, 'null') FROM rooms WHERE id=${quote(game.roomId)}`), "play:null",
+    "the ordinary Play Phase remains active with no spurious response window");
+  const afterControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`);
+  assert.deepEqual(afterControl.split(":").map(Number).map((value, index) => value - Number(beforeControl.split(":")[index])), [1, 1, 1, 1, 1],
+    "one equipment effect advances and acknowledges exactly one canonical mutation");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`), "0",
+    "the successful canonical transition leaves no outstanding permit");
+  const equip = result.data.room.timeline.find((event) => event.type === "card" && event.action === "equip" && event.card?.id === incoming.id);
+  const discard = result.data.room.timeline.find((event) => event.type === "card" && event.action === "discard" && event.card?.id === outgoing.id);
+  assert.equal(equip?.publicFact?.category, "CARD_EQUIPPED", "the real equip result keeps its public proof");
+  assert.equal(discard?.publicFact?.category, "CARD_DISCARDED", "the displaced card keeps its public discard proof");
+  const changes = equip.publicFact.committedOutcome.changes;
+  assert.equal(changes.length === 2
+    && changes[0]?.kind === "CARD_DISCARDED" && changes[0]?.playerId === actor.id && changes[0]?.amount === 1
+      && changes[0]?.fromZone === "EQUIPMENT" && changes[0]?.toZone === "DISCARD"
+    && changes[1]?.kind === "CARD_EQUIPPED" && changes[1]?.playerId === actor.id && changes[1]?.amount === 1
+      && changes[1]?.fromZone === "HAND" && changes[1]?.toZone === "EQUIPMENT", true,
+  "the shared causal result reports the atomic slot displacement in order");
+});
+
+registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: equipment replacement rolls back after the room write when the player write fails", async () => {
+  const game = await createProtectedPlayGame("Protected W05 equipment rollback");
+  const { actor, incoming } = await startPlayPhase(game, "W05 equipment rollback");
+  const roomBefore = query(`SELECT phase || ':' || pending_json || ':' || discard_json || ':' || log_json || ':' || causal_envelope_json
+    FROM rooms WHERE id=${quote(game.roomId)}`);
+  const handBefore = query(`SELECT hand_json || ':' || equipment_json || ':' || hp FROM players WHERE id=${quote(actor.id)}`);
+  const controlBefore = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`);
+  const trigger = `aip_w05_p_${crypto.randomUUID().replaceAll("-", "")}`;
+  sql(`CREATE TRIGGER ${trigger} BEFORE UPDATE OF equipment_json ON players WHEN OLD.id=${quote(actor.id)}
+    BEGIN SELECT RAISE(ABORT, 'aip_w05_injected_required_player_write_failure'); END`);
+  try {
+    const failed = await requestOnce("play_card", { code: game.code, token: game.tokensByPlayer.get(actor.id), cardId: incoming.id });
+    assert.equal(failed.status, 503, protectedDiagnostic("required W05 player write failure", failed));
+    assert.equal(query(`SELECT phase || ':' || pending_json || ':' || discard_json || ':' || log_json || ':' || causal_envelope_json
+      FROM rooms WHERE id=${quote(game.roomId)}`) === roomBefore, true,
+    "the injected player failure rolls back the preceding room claim and all room-visible effects");
+    assert.equal(query(`SELECT hand_json || ':' || equipment_json || ':' || hp FROM players WHERE id=${quote(actor.id)}`) === handBefore, true,
+      "both physical card zones and HP remain unchanged after the failed D1 batch");
+    assert.deepEqual(query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+      FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`).split(":").map(Number)
+      .map((value, index) => value - Number(controlBefore.split(":")[index])), [0, 0, 1, 0, 0],
+    "permit reservation remains visible, but the failed effect neither commits nor seals/ACKs a revision");
+    assert.equal(query(`SELECT operation_kind || ':' || state FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}
+      ORDER BY sequence DESC LIMIT 1`), "f1.w05.play:registered",
+    "the failed transaction leaves its issued permit registered and uncommitted");
+  } finally {
+    sql(`DROP TRIGGER IF EXISTS ${trigger}`);
+  }
+});
+
+registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: full-health Peach is rejected without reserving or changing state", async () => {
+  const hands = { 0: ["Peach", "Dodge", "Attack"], 1: ["Peach", "Dodge", "Attack"],
+    2: ["Peach", "Dodge", "Attack"], 3: ["Peach", "Dodge", "Attack"] };
+  const game = await createProtectedPlayGame("Protected W05 full-health Peach", hands);
+  const actor = protectedRows(game.roomId).find((player) => player.role === "Lord");
+  assert.ok(actor, "the protected test room has its current Lord actor");
+  await enterProtectedPlayPhase(game, actor.id);
+  const peach = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(actor.id)}`))
+    .find((held) => held.kind === "Peach");
+  assert.ok(peach, "the active player holds a genuine Peach");
+  const hp = query(`SELECT hp || ':' || max_hp FROM players WHERE id=${quote(actor.id)}`);
+  const control = protectedCounters(game.roomId);
+  const permitCount = Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`));
+
+  const rejected = await requestOnce("play_card", { code: game.code, token: game.tokensByPlayer.get(actor.id), cardId: peach.id });
+  assert.equal(rejected.status, 409, protectedDiagnostic("full-health Peach", rejected));
+  assert.equal(query(`SELECT hp || ':' || max_hp FROM players WHERE id=${quote(actor.id)}`) === hp
+    && protectedCardCount(game.roomId, peach.id, "hand") === 1
+    && protectedCardCount(game.roomId, peach.id, "discard") === 0, true,
+  "full-health rejection preserves HP and the exact physical Peach");
+  assert.equal(protectedCounters(game.roomId) === control
+    && Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`)) === permitCount, true,
+  "an illegal Peach creates no canonical permit or revision");
+});
+
+registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: lost committed response is read back once and concurrent end cannot erase Attack", async () => {
+  const hands = { 0: ["Attack", "Dodge", "Peach"], 1: ["Attack", "Dodge", "Peach"],
+    2: ["Attack", "Dodge", "Peach"], 3: ["Attack", "Dodge", "Peach"] };
+  const game = await createProtectedPlayGame("Protected W05 lost receipt and end race", hands);
+  const actor = protectedRows(game.roomId).find((player) => player.role === "Lord");
+  assert.ok(actor, "the protected test room has its current Lord actor");
+  const rows = protectedRows(game.roomId);
+  const target = rows.find((player) => player.seat === (actor.seat + 1) % 4);
+  assert.ok(target, "the adjacent living response target exists");
+  await enterProtectedPlayPhase(game, actor.id);
+  const attack = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(actor.id)}`))
+    .find((held) => held.kind === "Attack");
+  assert.ok(attack, "the active player holds a genuine Attack");
+  const before = protectedCounters(game.roomId).split(":").map(Number);
+  const armed = await requestLocalCanonical("arm-w05-play-commit-response-loss", game);
+  assert.equal(armed.status === 200 && armed.data?.armed === true, true, "the local trusted seam arms one W05 post-commit response loss");
+
+  const [played, ended] = await Promise.all([
+    requestOnce("play_card", { code: game.code, token: game.tokensByPlayer.get(actor.id), cardId: attack.id, targetId: target.id }),
+    requestOnce("end_turn", { code: game.code, token: game.tokensByPlayer.get(actor.id) }),
+  ]);
+  assert.equal(played.status, 200, protectedDiagnostic("committed Attack with ambiguous batch response", played));
+  assert.equal([409, 503].includes(ended.status), true, protectedDiagnostic("concurrent protected end_turn", ended));
+  const injection = await requestLocalCanonical("w05-play-commit-response-loss-status", game);
+  assert.equal(injection.status === 200 && injection.data?.state === "response_lost_after_commit", true,
+    "the exact W05 D1 batch committed before its receipt was deliberately lost");
+  const after = protectedCounters(game.roomId).split(":").map(Number);
+  assert.deepEqual(after.map((value, index) => value - before[index]), [1, 1, 1, 1, 1],
+    "readback confirms one committed/sealed/acknowledged Attack despite the lost batch response");
+  const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+  assert.equal(pending?.kind === "response" && pending.actorId === target.id
+    && pending.continuation?.kind === "attack" && pending.continuation?.damageCards?.[0]?.id === attack.id, true,
+  "the canonical receipt leaves the exact genuine Attack response intact");
+  assert.equal(protectedCardCount(game.roomId, attack.id, "hand") === 0
+    && protectedCardCount(game.roomId, attack.id, "discard") === 1, true,
+  "the physical Attack is committed exactly once");
+  const replay = await requestOnce("play_card", { code: game.code, token: game.tokensByPlayer.get(actor.id), cardId: attack.id, targetId: target.id });
+  assert.equal([400, 409].includes(replay.status), true, protectedDiagnostic("same action replay after exact receipt readback", replay));
+  assert.equal(protectedCounters(game.roomId).split(":").map(Number).join(":") === after.join(":"), true,
+  "a retry cannot consume the card, create a second permit, or advance the response");
+});
+
+registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: wrong phase, foreign card, and self-target Attack leave the canonical state untouched", async () => {
+  const hands = { 0: ["Attack", "Dodge", "Peach"], 1: ["Attack", "Dodge", "Peach"],
+    2: ["Attack", "Dodge", "Peach"], 3: ["Attack", "Dodge", "Peach"] };
+  const game = await createProtectedPlayGame("Protected W05 rejection boundaries", hands);
+  const rows = protectedRows(game.roomId);
+  const actor = rows.find((player) => player.role === "Lord");
+  const target = rows.find((player) => player.id !== actor.id);
+  const actorHand = JSON.parse(actor.hand);
+  const targetHand = JSON.parse(target.hand);
+  const attack = actorHand.find((held) => held.kind === "Attack");
+  const foreignCard = targetHand.find((held) => held.kind === "Dodge");
+  assert.equal(Boolean(attack && foreignCard), true, "the trusted preset provides a real Attack and another seat's physical card");
+  const beforePhaseRoom = query(`SELECT phase || ':' || pending_json || ':' || discard_json || ':' || log_json || ':' || turn_epoch
+    FROM rooms WHERE id=${quote(game.roomId)}`);
+  const beforePhaseCounters = protectedCounters(game.roomId);
+  const beforePhasePermits = query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`);
+
+  const wrongPhase = await requestOnce("play_card", { code: game.code, token: game.tokensByPlayer.get(actor.id), cardId: attack.id });
+  assert.equal(wrongPhase.status, 409, protectedDiagnostic("Attack outside Play Phase", wrongPhase));
+  assert.equal(query(`SELECT phase || ':' || pending_json || ':' || discard_json || ':' || log_json || ':' || turn_epoch
+    FROM rooms WHERE id=${quote(game.roomId)}`) === beforePhaseRoom, true, "wrong-phase action leaves the room unchanged");
+  assert.equal(protectedCounters(game.roomId) === beforePhaseCounters, true, "wrong-phase action reserves no canonical mutation");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`) === beforePhasePermits, true,
+    "wrong-phase action creates no canonical permit");
+
+  await enterProtectedPlayPhase(game, actor.id);
+  const beforeRows = query(`SELECT GROUP_CONCAT(id || ':' || hand_json || ':' || equipment_json || ':' || hp, '|')
+    FROM (SELECT id,hand_json,equipment_json,hp FROM players WHERE room_id=${quote(game.roomId)} ORDER BY seat)`);
+  const beforeRoom = query(`SELECT phase || ':' || pending_json || ':' || discard_json || ':' || log_json || ':' || turn_epoch
+    FROM rooms WHERE id=${quote(game.roomId)}`);
+  const beforeCounters = protectedCounters(game.roomId);
+  const beforePermits = query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`);
+
+  const foreign = await requestOnce("play_card", { code: game.code, token: game.tokensByPlayer.get(actor.id), cardId: foreignCard.id });
+  assert.equal(foreign.status, 400, protectedDiagnostic("foreign physical card rejected", foreign));
+  const selfTarget = await requestOnce("play_card", { code: game.code, token: game.tokensByPlayer.get(actor.id), cardId: attack.id, targetId: actor.id });
+  assert.equal(selfTarget.status, 400, protectedDiagnostic("self-target Attack rejected", selfTarget));
+
+  assert.equal(query(`SELECT GROUP_CONCAT(id || ':' || hand_json || ':' || equipment_json || ':' || hp, '|')
+    FROM (SELECT id,hand_json,equipment_json,hp FROM players WHERE room_id=${quote(game.roomId)} ORDER BY seat)`) === beforeRows, true,
+  "invalid requests cannot move or consume a physical card or change HP");
+  assert.equal(query(`SELECT phase || ':' || pending_json || ':' || discard_json || ':' || log_json || ':' || turn_epoch
+    FROM rooms WHERE id=${quote(game.roomId)}`) === beforeRoom, true,
+  "invalid requests cannot create an Attack response or public effect");
+  assert.equal(protectedCounters(game.roomId) === beforeCounters, true,
+    "invalid requests cannot reserve, seal, or acknowledge a canonical mutation");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`) === beforePermits, true,
+    "invalid requests create no canonical write permit");
+});
+
+registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: one legal Attack commits and projects its genuine Dodge response", async () => {
+  const hands = { 0: ["Attack", "Dodge", "Peach"], 1: ["Attack", "Dodge", "Peach"],
+    2: ["Attack", "Dodge", "Peach"], 3: ["Attack", "Dodge", "Peach"] };
+  const game = await createProtectedPlayGame("Protected W05 Attack response", hands);
+  const rows = protectedRows(game.roomId);
+  const actor = rows.find((player) => player.role === "Lord");
+  const target = rows.find((player) => player.seat === (actor.seat + 1) % 4);
+  await enterProtectedPlayPhase(game, actor.id);
+  const actorHand = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(actor.id)}`));
+  const targetHand = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(target.id)}`));
+  const attack = actorHand.find((held) => held.kind === "Attack");
+  const dodge = targetHand.find((held) => held.kind === "Dodge");
+  assert.equal(Boolean(attack && dodge && target.alive === 1), true, "the legal adjacent response fixture has both server-owned physical cards");
+  const beforeControl = protectedCounters(game.roomId);
+
+  const opened = await requestOnce("play_card", { code: game.code, token: game.tokensByPlayer.get(actor.id),
+    cardId: attack.id, targetId: target.id });
+  assert.equal(opened.status, 200, protectedDiagnostic("protected single-target Attack", opened));
+  const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+  assert.equal(pending?.kind === "response" && pending?.actorId === target.id
+    && pending?.continuation?.kind === "attack" && pending?.continuation?.sourceId === actor.id
+    && pending?.continuation?.targetId === target.id
+    && pending?.continuation?.damageCards?.length === 1
+    && pending.continuation.damageCards[0]?.id === attack.id, true,
+  "the committed action opens exactly the existing server Attack response for its legal target");
+  const attackHandCount = protectedCardCount(game.roomId, attack.id, "hand");
+  const attackDiscardCount = protectedCardCount(game.roomId, attack.id, "discard");
+  assert.equal(attackHandCount === 0 && attackDiscardCount === 1, true,
+    `physical Attack zone counts are sanitized: hand=${attackHandCount}, discard=${attackDiscardCount}`);
+  const attackEvent = opened.data.room.timeline.find((event) => event.type === "card" && event.card?.id === attack.id);
+  assert.equal(Boolean(attackEvent), true, "the committed Attack keeps its ordinary public play event");
+  assert.deepEqual(protectedCounters(game.roomId).split(":").map(Number)
+    .map((value, index) => value - Number(beforeControl.split(":")[index])), [1, 1, 1, 1, 1],
+  "one Attack effect reserves, commits, seals and acknowledges one canonical revision");
+
+  const beforeResponseRead = protectedCounters(game.roomId);
+  const responsePending = query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`);
+  const targetView = await state(game.code, game.tokensByPlayer.get(target.id), false, target.id);
+  const sourceView = await state(game.code, game.tokensByPlayer.get(actor.id), false, actor.id);
+  assert.equal(targetView.status === 200 && targetView.data.meId === target.id
+    && targetView.data.currentAction?.kind === "response" && targetView.data.isMyAction === true
+    && targetView.data.currentAction.options.some((option) => option.providerId === "card"
+      && option.selection?.eligibleCardIds?.includes(dodge.id)), true,
+  "the target receives the genuine legal Dodge provider for its own physical card");
+  assert.equal(sourceView.status === 200 && sourceView.data.meId === actor.id
+    && (sourceView.data.currentAction?.options?.length ?? 0) === 0, true,
+  "the source does not receive the defender's private Dodge choice");
+  assert.equal(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`) === responsePending, true,
+    "reading the next response leaves the exact server continuation unchanged");
+  assert.equal(protectedCardCount(game.roomId, attack.id, "discard") === 1
+    && protectedCardCount(game.roomId, dodge.id, "hand") === 1
+    && protectedCardCount(game.roomId, dodge.id, "discard") === 0, true,
+  "the Attack is committed once while the exact Dodge remains with its owner until response execution");
+  assert.equal(protectedCounters(game.roomId) === beforeResponseRead, true,
+    "the genuine response projection does not reserve or commit another canonical write");
 });

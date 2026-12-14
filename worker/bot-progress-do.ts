@@ -33,6 +33,7 @@ import {
   CANONICAL_PERMIT_RECOVERY_MS,
   CANONICAL_PERMIT_STORAGE_KEY,
   parseCanonicalOperationInput,
+  type CanonicalPermitDescriptor,
   type StoredCanonicalPermitState,
 } from "./canonical-permits";
 import {
@@ -824,6 +825,26 @@ function hasCanonicalW04Snapshot(snapshot: CanonicalSnapshot): boolean {
   return true;
 }
 
+function hasCanonicalW05Snapshot(snapshot: CanonicalSnapshot): boolean {
+  const { room } = snapshot;
+  if (room.status !== "playing" || room.write_protocol !== 1 || room.turn_seat === null
+    || !Number.isSafeInteger(room.turn_epoch) || room.turn_epoch < 1
+    || snapshot.scratchCount !== 0 || snapshot.submissions.length !== 0
+    || !snapshot.players.some((player) => player.seat === room.turn_seat && player.alive === 1)) return false;
+  if (room.phase?.startsWith("play")) return room.pending_json === null;
+  if (room.phase !== "response" || room.pending_json === null) return false;
+  try {
+    const pending: unknown = JSON.parse(room.pending_json);
+    if (!pending || typeof pending !== "object" || Array.isArray(pending)) return false;
+    const value = pending as Record<string, unknown>;
+    const requirement = value.requirement as Record<string, unknown> | undefined;
+    const continuation = value.continuation as Record<string, unknown> | undefined;
+    return value.kind === "response" && typeof value.actorId === "string"
+      && requirement?.kind === "dodge" && continuation?.kind === "attack"
+      && typeof continuation.sourceId === "string" && typeof continuation.targetId === "string";
+  } catch { return false; }
+}
+
 /**
  * One SQLite Durable Object per immutable room UUID. It is the only scheduler:
  * Queue carries a single fenced execution ticket and never decides a successor.
@@ -1572,7 +1593,7 @@ export class BotProgressAlarm {
     const exactLobbyWait = snapshot.room.status === "lobby" && snapshot.room.pending_json === null
       && snapshot.room.turn_seat === null && snapshot.work.length === 0 && snapshot.scheduler === null
       && snapshot.scratchCount === 0;
-    let coverageKind = exactLobbyWait ? "no_obligation_lobby"
+    let coverageKind: CanonicalPermitDescriptor["kind"] | null = exactLobbyWait ? "no_obligation_lobby"
       : hasCanonicalInitialDealSnapshot(snapshot) ? "w03_initial_deal"
         : hasCanonicalHeroSelectionSnapshot(snapshot) ? "w03_hero_selection"
           : hasCanonicalW04Snapshot(snapshot) ? "w04_turn_progress" : null;
@@ -1653,6 +1674,9 @@ export class BotProgressAlarm {
       && hasCanonicalW04Snapshot(snapshot)) {
       coverageKind = "w04_turn_progress";
     }
+    if (hasCanonicalW05Snapshot(snapshot) && permits.at(-1)?.operationKind === "f1.w05.play") {
+      coverageKind = "w05_play";
+    }
     if (coverageKind === "w03_hero_selection"
       && !["f1.w03.start_heroes", "f1.w03.choose_hero"].includes(permits.at(-1)?.operationKind ?? "")) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
@@ -1663,6 +1687,10 @@ export class BotProgressAlarm {
     }
     if (coverageKind === "w04_turn_progress"
       && permits.at(-1)?.operationKind !== "f1.w04.transition") {
+      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    }
+    if (coverageKind === "w05_play"
+      && (permits.at(-1)?.operationKind !== "f1.w05.play" || !hasCanonicalW05Snapshot(snapshot))) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
 

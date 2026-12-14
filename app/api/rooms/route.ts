@@ -59,9 +59,10 @@ import { canonicalPendingTimerDescriptor } from "../../../worker/bot-obligation"
 import { bootstrapCanonicalLocalLobby, executeCanonicalLobbyOperation } from "./canonical/lobby";
 import { executeCanonicalHeroStart, executeCanonicalHeroChoice, executeCanonicalInitialDeal } from "./canonical/hero";
 import { executeCanonicalDrawTransition } from "./canonical/draw";
+import { executeCanonicalPlayTransition } from "./canonical/play";
 import { executeCanonicalHeartbeat } from "./canonical/heartbeat";
 import { readCanonicalSnapshot } from "./canonical/room-snapshot";
-import type { CanonicalSnapshot, CanonicalW04TransitionInput } from "./canonical/contracts";
+import type { CanonicalSnapshot, CanonicalW04TransitionInput, CanonicalW05PlayInput } from "./canonical/contracts";
 import { allowsLocalProtectedLobbyTest } from "./canonical/protocol";
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
 import { emitBotDiagnostic, emitBotDecisionDiagnostic, emitTargetCardIssueDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext,
@@ -3389,6 +3390,49 @@ async function commitCanonicalW04(room: RoomRow, actor: PlayerRow, principal: Bo
   };
   return executeCanonicalDrawTransition(database,
     (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, room.id, room.code, input);
+}
+
+type W05CommitOptions = {
+  mode: CanonicalW05PlayInput["mode"];
+  cardId: string;
+  targetId?: string | null;
+  attackProviderId?: string | null;
+  players: PlayerRow[];
+  phase: string;
+  pending: Pending | null;
+  discard: Card[];
+  log: string[];
+  skillStateJson?: string | null;
+  causalEnvelopeJson?: string | null;
+  hand: Card[];
+  equipment: EquipmentZone;
+  hp: number | null;
+};
+
+async function commitCanonicalW05(room: RoomRow, actor: PlayerRow, principal: BotActionPrincipal | null,
+  options: W05CommitOptions, database: D1Database = db() as unknown as D1Database) {
+  if (room.turn_seat === null || !Number.isSafeInteger(room.turn_epoch)) return { kind: "blocked" as const, status: 409 as const };
+  const fence = principal?.runtimeFence;
+  const now = Date.now();
+  const actionRevision = principal?.actionRevision ?? await actionRevisionFor(room, options.players, actor.id);
+  if (principal && actionRevision !== principal.actionRevision) return { kind: "blocked" as const, status: 409 as const };
+  const input: CanonicalW05PlayInput = {
+    kind: "w05_play", mode: options.mode, actorId: actor.id, tokenHash: actor.token_hash,
+    actionRevision, expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch,
+    expectedPhase: room.phase ?? "", expectedPendingJson: null,
+    cardId: options.cardId, targetId: options.targetId ?? null,
+    attackProviderId: options.attackProviderId ?? null, observedAtMs: now,
+    phase: options.phase, pendingJson: options.pending ? serializePending(options.pending) : null,
+    discardJson: JSON.stringify(options.discard), logJson: JSON.stringify(options.log),
+    skillStateJson: options.skillStateJson === undefined ? room.skill_state_json : options.skillStateJson,
+    causalEnvelopeJson: options.causalEnvelopeJson === undefined ? room.causal_envelope_json : options.causalEnvelopeJson,
+    handJson: JSON.stringify(options.hand), equipmentJson: JSON.stringify(options.equipment), hp: options.hp,
+    runtimeFence: principal && fence ? { decisionId: principal.decisionId, actionRevision,
+      workLeaseToken: fence.workLeaseToken, roomLeaseToken: fence.roomLeaseToken, now } : null,
+  };
+  return executeCanonicalPlayTransition(database,
+    (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+    room.id, room.code, input);
 }
 
 /** Resolves only the normal Draw Phase draw; card effects use their own paths. */
@@ -16339,6 +16383,9 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     if (!me) return json({ error: "Your player session is no longer valid." }, 403);
     const liveRoom = await db.prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
     if (!liveRoom || liveRoom.status !== "playing") return json({ error: "The match is not currently playing." }, 409);
+    if (action === "end_turn" && liveRoom.write_protocol === 1) {
+      return json({ error: "Protected turn ending is held until its canonical continuation is supported." }, 503);
+    }
     if (liveRoom.turn_seat !== me.seat || !me.alive) return json({ error: "Wait for your turn." }, 409);
     const deck = parse<Card[]>(liveRoom.deck_json, []); const discard = parse<Card[]>(liveRoom.discard_json, []); let log = parse<string[]>(liveRoom.log_json, []); let hand = parse<Card[]>(me.hand_json, []); const handBeforeAction = [...hand]; let drawnCards: Card[] = [];
 
@@ -16429,7 +16476,8 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       if (card.kind === "Negation" && !playableAttack) return json({ error: "Negation can only be played while answering a stratagem." }, 400);
       if (card.kind === "Peach" && !playableAttack) {
         if ((me.hp ?? 0) >= (me.max_hp ?? 0)) return json({ error: "You are already at full health." }, 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        const protectedPlay = liveRoom.write_protocol === 1;
+        if (!protectedPlay && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card);
         const beforeHp = me.hp ?? 0;
         const maxHp = me.max_hp ?? beforeHp;
@@ -16475,6 +16523,21 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
           resume: { kind: "phase", phase: liveRoom.phase ?? "play", playerId: me.id },
         };
         const checkpointJson = JSON.stringify(checkpoint);
+        if (protectedPlay) {
+          const projected = { ...me, hand_json: JSON.stringify(hand) };
+          const hpTriggers = getTriggeredEffects(hpRecoveredTriggerContext(me, recovery, allRoomPlayers));
+          const handLoss = handLossTriggerTransition(projected, handBeforeAction, hand,
+            { phase: liveRoom.phase, turnSeat: liveRoom.turn_seat, pending: null, log });
+          if (hpTriggers.length || handLoss) return json({ error: "This Peach continuation is held until its optional trigger is supported." }, 503);
+          const committed = await commitCanonicalW05(liveRoom, me, internalBot, {
+            mode: "peach", cardId: card.id, players: allRoomPlayers,
+            phase: liveRoom.phase ?? "play", pending: null, discard, log,
+            causalEnvelopeJson: JSON.stringify(peachCausal.envelope), hand,
+            equipment: equipmentZone(me), hp: applyRecovery(beforeHp, amountRecovered, maxHp),
+          });
+          if (committed.kind !== "committed") return json({ error: "The Peach effect could not be safely confirmed." }, committed.status);
+          recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: peachEventId });
+        } else {
         const roomWrite = db.prepare(`UPDATE rooms SET phase = 'resolving', pending_json = ?, discard_json = ?, log_json = ?, causal_envelope_json = ?
           WHERE id = ? AND status = 'playing' AND turn_seat IS ? AND turn_epoch = ? AND phase = 'resolving' AND pending_json IS ?
             AND log_json IS ? AND discard_json IS ? AND causal_envelope_json IS ?
@@ -16493,8 +16556,10 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         if ((writes[0]?.meta.changes ?? 0) <= 0) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         recordCanonicalBotCommit(botContext, room.id, "checkpoint", { kind: "checkpoint", id: checkpoint.id });
         await advanceRecoveryCheckpoint(liveRoom.id, checkpointJson);
+        }
       } else if (cardDefinition(card.kind).equipmentSlot && !playableAttack) {
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        const protectedPlay = liveRoom.write_protocol === 1;
+        if (!protectedPlay && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         const beforeHand = [...hand];
         const equipment = equipmentZone(me); const slot = cardDefinition(card.kind).equipmentSlot!; const replacedEquipment = equipment[slot];
         hand = hand.filter((item) => item.id !== card.id); equipment[slot] = card;
@@ -16559,6 +16624,24 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         }
         log = addCardEvent(log, me.name, card, me.name, "equip", true,
           { actorId: me.id, ...(committedEquipPublicFact ? { publicFact: committedEquipPublicFact } : equipPublicFact ? { publicFact: equipPublicFact } : {}) }, equipEventId);
+        if (protectedPlay) {
+          const projected = { ...me, hand_json: JSON.stringify(hand), equipment_json: JSON.stringify(equipment) };
+          const equipmentLoss = replacedEquipment
+            ? equipmentLossTriggerTransition(projected, { playerId: me.id, lostCards: [replacedEquipment], reason: "replacement" }, [],
+              { kind: "phase", phase: liveRoom.phase ?? "play", playerId: me.id }, log)
+            : null;
+          const handLoss = handLossTriggerTransition(projected, beforeHand, hand,
+            { phase: liveRoom.phase, turnSeat: liveRoom.turn_seat, pending: null, log });
+          if (equipmentLoss || handLoss) return json({ error: "This equipment-loss continuation is held until its optional trigger is supported." }, 503);
+          const committed = await commitCanonicalW05(liveRoom, me, internalBot, {
+            mode: "equipment", cardId: card.id, players: allRoomPlayers,
+            phase: liveRoom.phase ?? "play", pending: null, discard, log,
+            skillStateJson: liveRoom.skill_state_json, causalEnvelopeJson: JSON.stringify(equipCausal.envelope),
+            hand, equipment, hp: me.hp,
+          });
+          if (committed.kind !== "committed") return json({ error: "The Equipment effect could not be safely confirmed." }, committed.status);
+          recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: equipEventId });
+        } else {
         const equipmentCommit = await db.batch([
           db.prepare("UPDATE players SET hand_json = ?, equipment_json = ? WHERE id = ?").bind(JSON.stringify(hand), JSON.stringify(equipment), me.id),
           db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, discard_json = ?, log_json = ? WHERE id = ?").bind(replacedEquipment ? "resolving" : liveRoom.phase, JSON.stringify(discard), JSON.stringify(log), room.id),
@@ -16566,6 +16649,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         if ((equipmentCommit[1]?.meta.changes ?? 0) > 0) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: equipEventId });
         if (replacedEquipment) await advanceEquipmentLostEvents(room.id, equipmentLostRecords(me.id, [replacedEquipment], "replacement"), { kind: "phase", phase: liveRoom.phase ?? "play", playerId: me.id, handLoss: { playerId: me.id, beforeHand } });
         else await maybeOpenHandLossTrigger(room.id, me.id, beforeHand);
+        }
       } else if (card.kind === "DrawTwo" && !playableAttack) {
         if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card);
@@ -16698,7 +16782,11 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
           }
         }
         const target = targets[0];
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        const protectedPlay = liveRoom.write_protocol === 1;
+        if (protectedPlay && (targets.length !== 1 || attackTargetedOptions(me, target, [], players).length > 0)) {
+          return json({ error: "This Attack continuation is held until its optional target effect is supported." }, 503);
+        }
+        if (!protectedPlay && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id);
         if (!(halberdAttack && targets.length > 1)) discard.push(card);
         const attackMeta: PresentationMeta = { ...hostileTargetMeta(liveRoom, targets.map(({ id }) => id)), ...(playedAsAttack ? { playedAs: "attack" } : {}) };
@@ -16733,6 +16821,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         const targetedActor = attackTargetedActor(me, target, [], players);
         let attackState: CausalRoomState & { discard: Card[] };
         if (targetedActor) {
+          if (protectedPlay) return json({ error: "This Attack-targeted response is held until its optional effect is supported." }, 503);
           const targeted = addLogWithId(log, `${me.name}'s Attack-targeted abilities open for ${target.name}.`);
           const pending = attackTargetedPending(declaration, targetedActor, targeted.log, targeted.eventId);
           attackState = { phase: "response", pending, discard, log: targeted.log, causalEnvelope: envelope };
@@ -16746,7 +16835,22 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
             attackState = { phase: "response", pending, discard, log: presentation.log, causalEnvelope: envelope };
           }
         }
-        if (!await commitSingleTargetAttack(liveRoom, me, hand, attackState, botContext)) {
+        if (protectedPlay) {
+          const projected = { ...me, hand_json: JSON.stringify(hand) };
+          const handLoss = handLossTriggerTransition(projected, handBeforeAction, hand,
+            { phase: liveRoom.phase, turnSeat: liveRoom.turn_seat, pending: null, log: attackState.log });
+          if (handLoss) return json({ error: "This hand-loss continuation is held until its optional trigger is supported." }, 503);
+          const committed = await commitCanonicalW05(liveRoom, me, internalBot, {
+            mode: "attack", cardId: card.id, targetId: target.id,
+            attackProviderId: attackCardProvider?.providerId ?? null, players,
+            phase: attackState.phase, pending: attackState.pending, discard: attackState.discard,
+            log: attackState.log, skillStateJson: attackTurnHistory(liveRoom, me),
+            causalEnvelopeJson: attackState.causalEnvelope ? JSON.stringify(attackState.causalEnvelope) : null,
+            hand, equipment: equipmentZone(me), hp: me.hp,
+          });
+          if (committed.kind !== "committed") return json({ error: "The Attack effect could not be safely confirmed." }, committed.status);
+          recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: attackPresentation.eventId });
+        } else if (!await commitSingleTargetAttack(liveRoom, me, hand, attackState, botContext)) {
           return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         }
       } else {

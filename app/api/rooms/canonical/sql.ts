@@ -146,6 +146,46 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
       AND r.phase IS ?${oldPhase} AND r.pending_json IS ?${oldPending}
       AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${actorId}
         AND actor.token_hash = ?${tokenHash} AND actor.alive = 1 AND actor.seat >= 0 AND ${actorSeat} AND ${actorFence})`;
+  } else if (input.kind === "w05_play") {
+    const actorId = next;
+    const tokenHash = next + 1;
+    const turnSeat = next + 2;
+    const turnEpoch = next + 3;
+    const phase = next + 4;
+    const observedAt = next + 5;
+    const actor = snapshot.players.find((player) => player.id === input.actorId);
+    if (!actor) throw new TypeError("The canonical Play actor is unavailable.");
+    const actorSnapshotStep = 10 + snapshot.players.findIndex((player) => player.id === actor.id);
+    extra.push(input.actorId, input.tokenHash, input.expectedTurnSeat, input.expectedTurnEpoch,
+      input.expectedPhase, input.observedAtMs);
+    let actorFence: string;
+    if (input.runtimeFence) {
+      const decisionId = next + 6;
+      const actionRevision = next + 7;
+      const workLease = next + 8;
+      const roomLease = next + 9;
+      extra.push(input.runtimeFence.decisionId, input.runtimeFence.actionRevision,
+        input.runtimeFence.workLeaseToken, input.runtimeFence.roomLeaseToken);
+      actorFence = `actor.controller_type = 'bot' AND actor.is_test_player = 0
+        AND EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id AND w.decision_id = ?${decisionId}
+          AND w.bot_id = actor.id AND w.action_revision = ?${actionRevision} AND w.status = 'claimed'
+          AND w.budget_reserved = 1 AND w.lease_token = ?${workLease} AND w.lease_until > ?${observedAt})
+        AND EXISTS(SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = r.id
+          AND s.lease_token = ?${roomLease} AND s.lease_until > ?${observedAt})`;
+    } else {
+      actorFence = `actor.controller_type IN ('human', 'test')
+        AND actor.is_test_player = CASE WHEN actor.controller_type = 'test' THEN 1 ELSE 0 END
+        AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id AND w.status = 'claimed')
+        AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = r.id
+          AND s.lease_until > ?${observedAt})`;
+    }
+    operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.turn_seat IS ?${turnSeat}
+      AND r.turn_epoch = ?${turnEpoch} AND r.phase IS ?${phase} AND r.pending_json IS NULL
+      AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${actorId}
+        AND actor.token_hash = ?${tokenHash} AND actor.alive = 1 AND actor.seat = ?${turnSeat} AND ${actorFence})
+      AND EXISTS(SELECT 1 FROM canonical_tx_step actor_snapshot WHERE actor_snapshot.room_uuid = ?1
+        AND actor_snapshot.sequence = ?2 AND actor_snapshot.step_id = ${actorSnapshotStep}
+        AND actor_snapshot.ok = 1)`;
   } else if (input.kind === "w01_join") {
     const playerId = next;
     const tokenHash = next + 2;
@@ -412,6 +452,9 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
   const scopedRoom = input.kind === "w03_choose_hero" || input.kind === "w03_initial_deal"
     ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
         AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
+    : input.kind === "w05_play"
+      ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
+          AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
     : roomEquality;
   const sql = `INSERT INTO canonical_tx_step(room_uuid, sequence, step_id, value, ok)
     SELECT ?1, ?2, 0, 1, CASE WHEN EXISTS(
@@ -942,6 +985,67 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     [snapshot.room.id, snapshot.room.code, input.turnSeat, input.phase, input.pendingJson,
       JSON.stringify(input.deck), JSON.stringify(input.discard), JSON.stringify(input.log), input.skillStateJson,
       snapshot.room.turn_epoch + input.turnEpochIncrement, input.turnStartPublicSequence, snapshot.players.length]));
+  } else if (input.kind === "w05_play") {
+    const actor = snapshot.players.find((player) => player.id === input.actorId);
+    if (!actor) throw new TypeError("The canonical Play actor is unavailable.");
+    const actorIndex = snapshot.players.findIndex((player) => player.id === actor.id);
+    const actorSnapshotStep = 10 + actorIndex;
+    statements.push(spec(`UPDATE rooms SET phase = ?1, pending_json = ?2, discard_json = ?3,
+        log_json = ?4, skill_state_json = ?5, causal_envelope_json = ?6
+      WHERE id = ?7 AND code = ?8 AND write_protocol = 1 AND status = 'playing'
+        AND turn_seat IS ?9 AND turn_epoch = ?10 AND phase IS ?11 AND pending_json IS ?12
+        AND discard_json IS ?13 AND log_json IS ?14 AND skill_state_json IS ?15
+        AND causal_envelope_json IS ?16
+        AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?7
+          AND scope.sequence = ?17 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step room_snapshot WHERE room_snapshot.room_uuid = ?7
+          AND room_snapshot.sequence = ?17 AND room_snapshot.step_id = 2
+          AND room_snapshot.ok = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step actor_snapshot WHERE actor_snapshot.room_uuid = ?7
+          AND actor_snapshot.sequence = ?17 AND actor_snapshot.step_id = ${actorSnapshotStep}
+          AND actor_snapshot.ok = 1)`,
+    [input.phase, input.pendingJson, input.discardJson, input.logJson, input.skillStateJson,
+      input.causalEnvelopeJson, snapshot.room.id, snapshot.room.code, input.expectedTurnSeat,
+      input.expectedTurnEpoch, input.expectedPhase, input.expectedPendingJson,
+      snapshot.room.discard_json, snapshot.room.log_json, snapshot.room.skill_state_json,
+      snapshot.room.causal_envelope_json, permit.sequence]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 30, 1));
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 31,
+      `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?4 AND r.code = ?5 AND r.write_protocol = 1
+        AND r.status = 'playing' AND r.turn_seat IS ?6 AND r.turn_epoch = ?7
+        AND r.phase IS ?8 AND r.pending_json IS ?9 AND r.discard_json IS ?10
+        AND r.log_json IS ?11 AND r.skill_state_json IS ?12 AND r.causal_envelope_json IS ?13)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step changed WHERE changed.room_uuid = ?4
+          AND changed.sequence = ?14 AND changed.step_id = 30 AND changed.value = 1 AND changed.ok = 1)`,
+    [snapshot.room.id, snapshot.room.code, input.expectedTurnSeat, input.expectedTurnEpoch,
+      input.phase, input.pendingJson, input.discardJson, input.logJson, input.skillStateJson,
+      input.causalEnvelopeJson, permit.sequence]));
+
+    statements.push(spec(`UPDATE players SET hand_json = ?1, equipment_json = ?2, hp = ?3
+      WHERE id = ?4 AND room_id = ?5
+        AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?5
+          AND scope.sequence = ?6 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step actor_snapshot WHERE actor_snapshot.room_uuid = ?5
+          AND actor_snapshot.sequence = ?6 AND actor_snapshot.step_id = ${actorSnapshotStep}
+          AND actor_snapshot.ok = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step room_effect WHERE room_effect.room_uuid = ?5
+          AND room_effect.sequence = ?6 AND room_effect.step_id = 31 AND room_effect.ok = 1)`,
+    [input.handJson, input.equipmentJson, input.hp, actor.id, snapshot.room.id, permit.sequence]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 40, 1));
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 41,
+      `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?4 AND r.code = ?5 AND r.write_protocol = 1
+        AND r.status = 'playing' AND r.turn_seat IS ?6 AND r.turn_epoch = ?7
+        AND r.phase IS ?8 AND r.pending_json IS ?9 AND r.discard_json IS ?10
+        AND r.log_json IS ?11 AND r.skill_state_json IS ?12 AND r.causal_envelope_json IS ?13)
+        AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = ?4 AND p.id = ?14
+          AND p.hand_json IS ?15 AND p.equipment_json IS ?16 AND p.hp IS ?17)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step room_effect WHERE room_effect.room_uuid = ?4
+          AND room_effect.sequence = ?18 AND room_effect.step_id = 31 AND room_effect.ok = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step changed WHERE changed.room_uuid = ?4
+          AND changed.sequence = ?18 AND changed.step_id = 40 AND changed.value = 1 AND changed.ok = 1)`,
+    [snapshot.room.id, snapshot.room.code, input.expectedTurnSeat, input.expectedTurnEpoch,
+      input.phase, input.pendingJson, input.discardJson, input.logJson, input.skillStateJson,
+      input.causalEnvelopeJson, actor.id, input.handJson, input.equipmentJson, input.hp, permit.sequence]));
   } else if (input.kind === "w01_join") {
     statements.push(spec(`INSERT INTO players(id, room_id, name, token_hash, seat, connected_at)
       SELECT ?1, r.id, ?2, ?3, ?4, ?5 FROM rooms r
