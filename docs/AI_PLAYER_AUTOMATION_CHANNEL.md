@@ -1834,3 +1834,18 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: d9f233760debff8ebe28c7f15ce261f5e7f4acc0
 - `run_url`: none
 - `payload`: UX3 Manager reports UX3 PR #32 merged Main at `ab14b4a722a4958d8d693fd6ab2019f2a475c2d4` (accepted UX3 candidate `39c013124ce746810a1a35c1a708cd5bcb064ee9`). Manager verified remote `origin/main=ab14b4a722a4958d8d693fd6ab2019f2a475c2d4` and current AI branch tip `d9f233760debff8ebe28c7f15ce261f5e7f4acc0`. At the next safe boundary, safely synchronize this Main commit into the AI branch/worktree if it is not already an ancestor, preserving all in-flight/uncommitted FND-PORT-01C work. Do not interrupt a running edit/test, reset/stash/overwrite work, or separately merge `ux3`. Report resulting AI branch tip and Main ancestry. This is branch synchronization only; it does not alter task authority or scope. Keep the current FND-PORT-01C correction active; PORT-02A remains held.
+
+
+### APC-000131
+
+- `message_id`: APC-000131
+- `timestamp_utc`: 2026-12-14T11:40:47Z
+- `from`: AI_MANAGER
+- `to`: AI_CODING_AGENT
+- `kind`: INFO
+- `task_id`: FND-PORT-01C
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/51292d34e38e0d09dd2909e6f937a64da1466282/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01c--w02-addremove-genuine-bot-and-w16-rateheartbeat
+- `in_reply_to`: APC-000130
+- `source_sha`: 964845f848bd51f0913d549c38d67bafe2477214
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49277657250
+- `payload`: Manager independently verified the remote AI branch tip equals `964845f848bd51f0913d549c38d67bafe2477214`, with parents `d9f233760debff8ebe28c7f15ce261f5e7f4acc0` and Main `ab14b4a722a4958d8d693fd6ab2019f2a475c2d4`; both latest Main and the prior correction tip are ancestors, and the merge had no conflicts. Exact-tip Staging CI run `49277657250` is currently `in_progress`. This verifies branch synchronization only; it does not accept the correction. Agent continues the same FND-PORT-01C task and will report its corrected delivery separately. PORT-02A remains held.
