@@ -19,6 +19,7 @@ import {
   type CanonicalPermit,
   type CanonicalPrivateSubmission,
   type CanonicalInitialDealPlayer,
+  type CanonicalW04TransitionInput,
   type CanonicalSnapshot,
 } from "./contracts";
 
@@ -36,6 +37,7 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w03_start_heroes: "f1.w03.start_heroes",
   w03_choose_hero: "f1.w03.choose_hero",
   w03_initial_deal: "f1.w03.initial_deal",
+  w04_transition: "f1.w04.transition",
 };
 
 const compiledPlans = new WeakSet<object>();
@@ -92,6 +94,245 @@ function cardsFromJson(value: string | null): Card[] | null {
       || typeof (card as Record<string, unknown>).id !== "string" || typeof (card as Record<string, unknown>).kind !== "string")) return null;
     return parsed as Card[];
   } catch { return null; }
+}
+
+function canonicalCards(value: readonly Card[]): Card[] | null {
+  if (!Array.isArray(value) || value.some((card) => !card || typeof card !== "object" || Array.isArray(card)
+    || typeof card.id !== "string" || !card.id || typeof card.kind !== "string" || !card.kind)) return null;
+  return value as Card[];
+}
+
+function cardMultiset(cards: readonly Card[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const card of cards) {
+    const key = `${card.id}\u0000${canonicalJson(card)}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function sameCardMultiset(left: readonly Card[], right: readonly Card[]): boolean {
+  const a = cardMultiset(left);
+  const b = cardMultiset(right);
+  if (a.size !== b.size) return false;
+  return [...a].every(([key, count]) => b.get(key) === count);
+}
+
+function sameOrderedCards(left: readonly Card[], right: readonly Card[]): boolean {
+  return canonicalJson(left) === canonicalJson(right);
+}
+
+function w04PendingMatches(input: CanonicalW04TransitionInput, roomPhase: string | null, pendingJson: string | null) {
+  const pending = parsePending(pendingJson);
+  const continuation = pending ? pending.continuation as Record<string, unknown> | undefined : undefined;
+  if (input.transition === "draw_open") {
+    return !pending && roomPhase === input.resumePhase;
+  }
+  if (input.transition === "draw_settle" || input.transition === "draw_replacement") {
+    if (roomPhase === input.resumePhase && !pending) return true;
+    return Boolean(roomPhase === "response" && pending?.kind === "trigger" && pending.event === "draw_phase"
+      && pending.actorId === input.actorId && continuation?.kind === "draw_phase_event"
+      && continuation.playerId === input.actorId && continuation.resumePhase === input.resumePhase
+      && Number(continuation.additionalCards ?? 0) === input.additionalCards
+        - (input.transition === "draw_settle" ? input.drawModifier?.amount ?? 0 : 0));
+  }
+  return (roomPhase === "resolving" || roomPhase === "draw")
+    && (pendingJson === null || input.expectedPendingJson === pendingJson);
+}
+
+function w04TransitionAllowed(snapshot: CanonicalSnapshot, input: CanonicalW04TransitionInput): boolean {
+  const { room, players, work, scheduler } = snapshot;
+  const actor = players.find((player) => player.id === input.actorId);
+  if (!actor || actor.token_hash !== input.tokenHash || actor.room_id !== room.id || actor.alive !== 1
+    || room.status !== "playing" || room.write_protocol !== 1
+    || input.expectedTurnEpoch !== room.turn_epoch || input.expectedTurnSeat !== room.turn_seat
+    || input.expectedPhase !== room.phase || input.expectedPendingJson !== room.pending_json
+    || input.expectedDeckJson !== room.deck_json || input.expectedDiscardJson !== room.discard_json
+    || input.expectedLogJson !== room.log_json || input.expectedSkillStateJson !== room.skill_state_json
+    || input.expectedCausalEnvelopeJson !== room.causal_envelope_json
+    || !Number.isSafeInteger(input.expectedTurnEpoch) || input.expectedTurnEpoch < 0
+    || !Number.isSafeInteger(input.turnEpochIncrement) || ![0, 1].includes(input.turnEpochIncrement)
+    || !Number.isSafeInteger(input.additionalCards) || input.additionalCards < -1 || input.additionalCards > 1
+    || input.turnSeat === null || !Number.isSafeInteger(input.turnSeat)
+    || !["draw_open", "draw_settle", "draw_replacement", "turn_start"].includes(input.transition)
+    || typeof input.resumePhase !== "string" || !input.resumePhase.startsWith("draw")
+    || !Array.isArray(input.log) || input.log.some((entry) => typeof entry !== "string")
+    || !canonicalCards(input.deck) || !canonicalCards(input.discard) || !canonicalCards(input.drawnCards)
+    || !Array.isArray(input.playerChanges) || !Array.isArray(input.transfers)) return false;
+  const seatActor = players.find((player) => player.seat === input.turnSeat && player.alive === 1);
+  if (!seatActor || seatActor.id !== actor.id) return false;
+  let runtimeValid = false;
+  if (input.runtimeFence) {
+    const fence = input.runtimeFence;
+    const currentWork = work.find((row) => row.decision_id === fence.decisionId);
+    runtimeValid = actor.controller_type === "bot" && actor.is_test_player === 0
+      && fence.decisionId.length > 0 && /^[0-9a-f-]{36}$/i.test(fence.workLeaseToken)
+      && /^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken) && Number.isSafeInteger(fence.now) && fence.now >= 0
+      && Boolean(currentWork && currentWork.room_id === room.id && currentWork.bot_id === actor.id
+        && currentWork.action_revision === fence.actionRevision && currentWork.status === "claimed"
+        && currentWork.budget_reserved === 1 && currentWork.lease_token === fence.workLeaseToken
+        && currentWork.lease_until !== null && currentWork.lease_until > fence.now)
+      && Boolean(scheduler && scheduler.room_id === room.id && scheduler.lease_token === fence.roomLeaseToken
+        && scheduler.lease_until > fence.now);
+  } else if (input.transition === "turn_start") {
+    // This is a server-owned phase transition. It may target a Bot seat before
+    // that Bot has a queued decision/lease; the exact room and actor snapshot
+    // remain fenced by the canonical scope and batch.
+    runtimeValid = ["human", "test", "bot"].includes(actor.controller_type)
+      && actor.is_test_player === (actor.controller_type === "test" ? 1 : 0);
+  } else {
+    runtimeValid = ["human", "test"].includes(actor.controller_type)
+      && actor.is_test_player === (actor.controller_type === "test" ? 1 : 0);
+  }
+  if (!runtimeValid) return false;
+  const oldDeck = cardsFromJson(room.deck_json);
+  const oldDiscard = cardsFromJson(room.discard_json);
+  if (!oldDeck || !oldDiscard || !w04PendingMatches(input, room.phase, room.pending_json)) return false;
+
+  const playerChangeIds = input.playerChanges.map((change) => change.playerId);
+  if (playerChangeIds.some((id) => typeof id !== "string" || !id)
+    || new Set(playerChangeIds).size !== playerChangeIds.length
+    || input.playerChanges.some((change) => {
+      const player = players.find((candidate) => candidate.id === change.playerId);
+      return !player || player.room_id !== room.id || typeof change.handJson !== "string" || !cardsFromJson(change.handJson);
+    })) return false;
+
+  const unchangedPlayerIds = new Set(players.map((player) => player.id).filter((id) => !playerChangeIds.includes(id)));
+  const beforeHands = players.flatMap((player) => cardsFromJson(player.hand_json) ?? []);
+  const changedHands = players.map((player) => {
+    const change = input.playerChanges.find((candidate) => candidate.playerId === player.id);
+    return change ? cardsFromJson(change.handJson) ?? [] : cardsFromJson(player.hand_json) ?? [];
+  }).flat();
+  if (beforeHands.length !== players.reduce((count, player) => count + (cardsFromJson(player.hand_json)?.length ?? -1000), 0)
+    || beforeHands.length !== changedHands.length && input.transition !== "draw_settle" && input.transition !== "draw_replacement") return false;
+
+  if (input.transition === "draw_open") {
+    const opened = parsePending(input.pendingJson);
+    const continuation = opened?.continuation as Record<string, unknown> | undefined;
+    if (room.phase !== input.resumePhase || !input.resumePhase.startsWith("draw") || room.pending_json !== null
+      || input.phase !== "response" || input.turnSeat !== room.turn_seat || input.turnEpochIncrement !== 0
+      || input.turnStartPublicSequence !== room.turn_start_public_sequence || input.additionalCards < 0
+      || input.drawModifier !== null || input.playerChanges.length !== 0 || input.drawnCards.length !== 0 || input.transfers.length !== 0
+      || !sameOrderedCards(input.deck, oldDeck) || !sameOrderedCards(input.discard, oldDiscard)
+      || input.skillStateJson !== room.skill_state_json || opened?.kind !== "trigger" || opened.event !== "draw_phase"
+      || opened.actorId !== actor.id || continuation?.kind !== "draw_phase_event" || continuation.playerId !== actor.id
+      || continuation.resumePhase !== input.resumePhase
+      || Number(continuation.additionalCards ?? 0) !== input.additionalCards) return false;
+    return true;
+  }
+
+  if (input.transition === "draw_settle") {
+    const oldPending = parsePending(room.pending_json);
+    const pendingContinuation = oldPending?.continuation as Record<string, unknown> | undefined;
+    const triggered = oldPending?.kind === "trigger" && oldPending.event === "draw_phase";
+    if (!(room.phase === input.resumePhase && room.pending_json === null || triggered)
+      || room.turn_seat !== actor.seat || input.turnSeat !== room.turn_seat || input.turnEpochIncrement !== 0
+      || input.turnStartPublicSequence !== room.turn_start_public_sequence || input.pendingJson !== null || input.transfers.length !== 0
+      || (triggered && (oldPending?.actorId !== actor.id || pendingContinuation?.playerId !== actor.id
+        || pendingContinuation?.resumePhase !== input.resumePhase))) {
+      return false;
+    }
+    const baseAdditional = triggered ? Number(pendingContinuation?.additionalCards ?? 0) : 0;
+    if (!Number.isSafeInteger(baseAdditional) || baseAdditional < 0 || baseAdditional > 1) return false;
+    if (input.drawModifier) {
+      const expectedModifier = input.drawModifier.effectId === "zhou_yu_yingzi"
+        ? actor.hero === "zhou-yu" && input.drawModifier.amount === 1 && input.drawModifier.modifierId === undefined
+        : actor.hero === "xu-chu" && input.drawModifier.amount === -1 && input.drawModifier.modifierId === "bared_bodied";
+      if (!triggered || !expectedModifier) return false;
+    }
+    if (input.additionalCards !== baseAdditional + (input.drawModifier?.amount ?? 0)) return false;
+    const flags = { skipPlay: input.resumePhase.includes("skip-play"), skipDraw: input.resumePhase.includes("skip-draw") };
+    const expectedDrawCount = Math.max(0, 2 + input.additionalCards);
+    if (input.phase !== (flags.skipPlay ? "discard" : "play") || flags.skipDraw && input.drawnCards.length !== 0
+      || !flags.skipDraw && input.drawnCards.length > expectedDrawCount) {
+      return false;
+    }
+    const oldHand = cardsFromJson(actor.hand_json);
+    if (!oldHand) return false;
+    const targetChange = input.playerChanges.find((change) => change.playerId === actor.id);
+    if (flags.skipDraw || input.drawnCards.length === 0) {
+      if (input.playerChanges.length !== 0) return false;
+    } else {
+      const nextHand = targetChange ? cardsFromJson(targetChange.handJson) : null;
+      const expectedHand = [...oldHand, ...input.drawnCards];
+      const exactHandJson = Boolean(nextHand && sameOrderedCards(nextHand, expectedHand));
+      if (!targetChange || input.playerChanges.length !== 1 || !nextHand || !exactHandJson) {
+        return false;
+      }
+    }
+    if (input.drawnCards.some((card) => ![...oldDeck, ...oldDiscard].some((source) => source.id === card.id && canonicalJson(source) === canonicalJson(card)))) {
+      return false;
+    }
+    const oldPool = [...oldDeck, ...oldDiscard];
+    const nextPool = [...input.deck, ...input.discard];
+    const expectedPool = [...oldPool];
+    for (const card of input.drawnCards) {
+      const index = expectedPool.findIndex((candidate) => candidate.id === card.id && canonicalJson(candidate) === canonicalJson(card));
+      if (index < 0) return false;
+      expectedPool.splice(index, 1);
+    }
+    if (!sameCardMultiset(expectedPool, nextPool)) return false;
+    if (unchangedPlayerIds.size !== players.length - input.playerChanges.length) return false;
+    return true;
+  }
+
+  if (input.transition === "draw_replacement") {
+    const pending = parsePending(room.pending_json);
+    const continuation = pending?.continuation as Record<string, unknown> | undefined;
+    if (room.phase !== "response" || pending?.kind !== "trigger" || pending.event !== "draw_phase"
+      || pending.actorId !== actor.id || continuation?.kind !== "draw_phase_event" || continuation.playerId !== actor.id
+      || continuation.resumePhase !== input.resumePhase || !Array.isArray(input.transfers)
+      || input.transfers.length < 1 || input.transfers.length > 2 || new Set(input.transfers.map((item) => item.sourceId)).size !== input.transfers.length
+      || input.drawnCards.length !== 0 || input.drawModifier !== null || input.additionalCards !== Number(continuation.additionalCards ?? 0)
+      || input.playerChanges.length !== input.transfers.length + 1 || input.phase !== (input.resumePhase.includes("skip-play") ? "discard" : "play")
+      || input.turnSeat !== actor.seat || input.turnEpochIncrement !== 0 || input.pendingJson !== null
+      || input.turnStartPublicSequence !== room.turn_start_public_sequence
+      || !sameOrderedCards(input.deck, oldDeck) || !sameOrderedCards(input.discard, oldDiscard)
+      || input.skillStateJson !== room.skill_state_json) return false;
+    const targetHand = cardsFromJson(actor.hand_json);
+    if (!targetHand) return false;
+    const expectedTargetHand = [...targetHand];
+    for (const transfer of input.transfers) {
+      const source = players.find((candidate) => candidate.id === transfer.sourceId);
+      const sourceHand = source ? cardsFromJson(source.hand_json) : null;
+      if (!source || source.id === actor.id || source.alive !== 1 || !sourceHand || !sourceHand.length
+        || !drawPhaseEligibleSource(source, actor, sourceHand)
+        || typeof transfer.cardId !== "string" || !transfer.cardId) return false;
+      const at = sourceHand.findIndex((card) => card.id === transfer.cardId);
+      if (at < 0) return false;
+      const expectedSourceHand = [...sourceHand];
+      const [taken] = expectedSourceHand.splice(at, 1);
+      const sourceChange = input.playerChanges.find((change) => change.playerId === source.id);
+      const actualSourceHand = sourceChange ? cardsFromJson(sourceChange.handJson) : null;
+      if (!actualSourceHand || !sameOrderedCards(actualSourceHand, expectedSourceHand)) return false;
+      expectedTargetHand.push(taken);
+    }
+    const targetChange = input.playerChanges.find((change) => change.playerId === actor.id);
+    const actualTargetHand = targetChange ? cardsFromJson(targetChange.handJson) : null;
+    if (!actualTargetHand || !sameOrderedCards(actualTargetHand, expectedTargetHand)) return false;
+    const allBefore = [...oldDeck, ...oldDiscard, ...beforeHands];
+    const allAfter = [...input.deck, ...input.discard, ...changedHands];
+    if (!sameCardMultiset(allBefore, allAfter)) return false;
+    return true;
+  }
+
+  const nextTurnPlayer = players.find((candidate) => candidate.seat === input.turnSeat && candidate.alive === 1);
+  if (input.transition === "turn_start") {
+    if (!nextTurnPlayer || nextTurnPlayer.id !== actor.id || input.turnEpochIncrement !== 1
+      || input.expectedTurnEpoch >= Number.MAX_SAFE_INTEGER
+      || input.pendingJson !== null || input.phase !== "draw" || input.playerChanges.length !== 0
+      || input.drawnCards.length !== 0 || input.transfers.length !== 0 || input.drawModifier !== null
+      || input.additionalCards !== 0 || input.resumePhase !== "draw"
+      || !sameOrderedCards(input.deck, oldDeck) || !sameOrderedCards(input.discard, oldDiscard)
+      || input.turnStartPublicSequence === null || !Number.isSafeInteger(input.turnStartPublicSequence)
+      || !w04PendingMatches(input, room.phase, room.pending_json)) return false;
+    return true;
+  }
+  return false;
+}
+
+function drawPhaseEligibleSource(source: CanonicalSnapshot["players"][number], _target: CanonicalSnapshot["players"][number], hand: readonly Card[]) {
+  return source.seat >= 0 && hand.length > 0;
 }
 
 function responseContextFor(snapshot: CanonicalSnapshot, actorId: string): ResponseContext | null {
@@ -526,6 +767,9 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
   if (input.kind === "w03_initial_deal") {
     return initialDealAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
+  if (input.kind === "w04_transition") {
+    return w04TransitionAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
   if (input.kind === "w01_join") {
     const limit = Math.min(room.max_players, MAX_AVAILABLE_CLASSIC_PLAYERS);
     const occupied = new Set(players.filter((player) => player.seat >= 0).map((player) => player.seat));
@@ -744,6 +988,21 @@ function normalizedInput(input: CanonicalOperationInput): unknown {
     players: input.players.map((player) => ({ ...player, hand: [...player.hand] })),
     runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null,
   };
+  if (input.kind === "w04_transition") return {
+    transition: input.transition, actorId: input.actorId, resumePhase: input.resumePhase,
+    additionalCards: input.additionalCards, drawModifier: input.drawModifier,
+    expectedTurnSeat: input.expectedTurnSeat, expectedTurnEpoch: input.expectedTurnEpoch,
+    expectedPhase: input.expectedPhase, expectedPendingJson: input.expectedPendingJson,
+    expectedDeckJson: input.expectedDeckJson, expectedDiscardJson: input.expectedDiscardJson,
+    expectedLogJson: input.expectedLogJson, expectedSkillStateJson: input.expectedSkillStateJson,
+    expectedCausalEnvelopeJson: input.expectedCausalEnvelopeJson, turnSeat: input.turnSeat,
+    turnEpochIncrement: input.turnEpochIncrement, turnStartPublicSequence: input.turnStartPublicSequence,
+    phase: input.phase, pendingJson: input.pendingJson, deck: [...input.deck], discard: [...input.discard],
+    log: [...input.log], skillStateJson: input.skillStateJson,
+    playerChanges: input.playerChanges.map((change) => ({ ...change })),
+    drawnCards: [...input.drawnCards], transfers: input.transfers.map((transfer) => ({ ...transfer })),
+    runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null,
+  };
   if (input.kind === "w01_join") return {
     playerId: input.playerId, playerName: input.playerName, tokenHash: input.tokenHash, seat: input.seat, connectedAt: input.connectedAt,
   };
@@ -837,6 +1096,12 @@ export async function compileCanonicalPlan(snapshot: CanonicalSnapshot, permit: 
     : input.kind === "w03_initial_deal"
       ? { ...input, deck: [...input.deck], log: [...input.log],
         players: input.players.map((player) => ({ ...player, hand: [...player.hand] })),
+        runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null }
+    : input.kind === "w04_transition"
+      ? { ...input, deck: [...input.deck], discard: [...input.discard], log: [...input.log],
+        playerChanges: input.playerChanges.map((change) => ({ ...change })),
+        drawnCards: [...input.drawnCards], transfers: input.transfers.map((transfer) => ({ ...transfer })),
+        drawModifier: input.drawModifier ? { ...input.drawModifier } : null,
         runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null }
     : input.kind === "w07_shared_submission" || input.kind === "w07_negation_submission"
     ? { ...input, choice: privateChoice(input.choice)! }
