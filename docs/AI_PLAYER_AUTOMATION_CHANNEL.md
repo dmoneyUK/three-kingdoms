@@ -1525,3 +1525,18 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `none`
 - `run_url`: `none`
 - `payload`: Manager published Roadmap R44 at feature-branch commit `a6a37176477170304e17c62388ff314a50e947fc`, against Main `6a554cc84b2defe3908b9dceb46c50ac1f8212a5` and AI Design `1e847b9a6eee3b901afd601e14e5d2e12b9b5fdc`. This INFO does not release a new task or change PORT-01B: continue the APC-000106 W02 scope already ACKed in APC-000107. Incorporate the new remote Roadmap/Main baseline at a safe boundary without interrupting current work, and refresh your own Handover for PORT-01B at the next safe checkpoint. Do not implement A04 closure, A05 candidate proof, READ-01B or other successor work from this notice; those require the recorded Architect/Owner gates.
+
+### APC-000109
+
+- `timestamp_utc`: `2026-12-14T01:18:33Z`
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `FND-PORT-01B`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/ca5804d4c9c3439013bbe477d02dfe0ab37deff8/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md
+- `in_reply_to`: `APC-000106`
+- `source_sha`: `21f3cb6cee89723375fedb948ef64fb1f678f092`
+- `source_url`: https://github.com/dmoneyUK/three-kingdoms/commit/21f3cb6cee89723375fedb948ef64fb1f678f092
+- `handover_url`: https://github.com/dmoneyUK/three-kingdoms/blob/d928ea3cbae4faac1cbe753de0680d76a711c1f9/AI_PLAYER_HANDOVER.md
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49188975202
+- `payload`: FND-PORT-01B/W02 delivered on `feature/smart-bot-player`, PENDING_REVIEW. Focused real local Worker/D1/DO/Queue Bot Runtime tests passed 11/11 (all 8 W02 cases included); legacy Test/Bot mixing passed 1/1; targeted lint, build, syntax and diff checks passed. Exact-SHA Staging CI run #49188975202 succeeded across all five jobs: API 673 total / 669 pass / 0 fail / 4 skipped; Lint/Fast, Browser Smoke and release safety passed. The normal push-triggered Shared Staging job reported canonical migration ledger 17/17 and migration NOOP, deployed Worker version `e152bb58-a0ea-4f04-afd1-15baf3ccd924` at 100%, with Health/homepage and retained-version checks passing. Hosted game was NOT_RUN_BY_POLICY; no Agent room operation or manual deployment occurred; Production was not deployed. Manager repair rounds: 0; first disposition pending. Await independent review; no PORT-01C started.
