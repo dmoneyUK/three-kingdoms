@@ -1,8 +1,12 @@
 # AI Player — Current Handover
 
-## FND-PORT-01B / W02 — PENDING_REVIEW
+## FND-PORT-01B / W02 — IN_PROGRESS (APC-000110 correction)
 
 **Authority:** APC-000106; receipt ACK APC-000107. APC-000108 confirms Roadmap R44 does not change this task. Implemented the immutable W02 contract at `ca5804d4c9c3439013bbe477d02dfe0ab37deff8`. `$wtk-agent-tdd` was explicitly invoked under Owner's standing authorization. No PORT-01C work started.
+
+**Manager review and correction:** First disposition for source `21f3cb6cee89723375fedb948ef64fb1f678f092` was `CHANGES_REQUESTED`, APC-000110 (Standards 0; one P2 missing flags-disabled test). APC-000111 ACK is recorded in the Channel. The same-task correction adds separate real local bot-runtime Worker runs with `BOT_DEMO_ENABLED=false/BOT_TEST_MODE_ENABLED=true` and the reverse combination. The fixture uses public Worker room creation while local test capabilities are disabled, so the real feature flags determine the 404. Full room/player and canonical-control/permit snapshots are compared without printing their values; Bot Work and scheduler rows remain zero. No runtime/gameplay code, shared workflow, migration or deployment configuration was changed.
+
+**Correction validation to date:** both independent denial cases passed 1/1 through the actual local Worker with verified isolated D1/DO/Queue bindings; the existing successful All-Bot conversion regression passed 1/1 with its normal bot-runtime test capabilities. The regular Bot Runtime runner also selected and passed both new cases. Targeted ESLint, syntax checks and `git diff --check` passed. The implementation guard already existed, so this coverage-only correction has no valid RED cycle; no behavior was deliberately broken to manufacture one. CI/CD for the final correction SHA remains outstanding.
 
 **Synchronized baseline:** latest Main `6a554cc84b2defe3908b9dceb46c50ac1f8212a5`; latest AI branch before delivery `a6a37176477170304e17c62388ff314a50e947fc` (Roadmap R44). Both are ancestors of delivered SHA `21f3cb6cee89723375fedb948ef64fb1f678f092`. Synchronization merges were documentation-only; W02 source commit `661b9eca2269668a40c21e406bb693117444ddf7` remained unchanged.
 
@@ -16,4 +20,4 @@
 
 **TDD pilot measures:** 19 focused test-runner invocations; 83 case executions over the iteration (71 pass, 12 fail, 0 skip). Retained evidence supports 1 valid RED cycle; 4 focused one-case GREEN runs and 3 passing final combined Runtime profiles. The 12 failed executions include intermediate SQL/trigger implementation failures and corrected test-oracle/scope mistakes; none remain in final profiles. Logged profile time sums to 15.35s across those invocations; the final focused W02 profile was 1.22s and legacy parity 0.44s. One stale-build setup failure is excluded from runner/case totals. End-to-end elapsed time was about 1h47 from release ACK to CI completion, including CI waiting; task-token usage is unavailable. Manager-requested repair rounds: 0. First Manager disposition: pending. These single-task observations do not establish a causal efficiency or acceptance improvement from TDD.
 
-**Delivery:** material source commit `661b9eca2269668a40c21e406bb693117444ddf7`, delivered on `feature/smart-bot-player` at exact tested SHA `21f3cb6cee89723375fedb948ef64fb1f678f092`. No migration, workflow/CI change, protected activation, manual deployment, hosted gameplay or room operation was performed. Await independent Manager review; do not self-accept or start the next unit.
+**Prior delivery:** material source commit `661b9eca2269668a40c21e406bb693117444ddf7`, delivered on `feature/smart-bot-player` at exact tested SHA `21f3cb6cee89723375fedb948ef64fb1f678f092`. No migration, shared workflow/CI change, protected activation, manual deployment, hosted gameplay or room operation was performed. Finish this APC-000110 correction, then return to `PENDING_REVIEW`; do not self-accept or start the next unit.
