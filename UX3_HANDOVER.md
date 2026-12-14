@@ -1,11 +1,36 @@
 # UX3 Coding Agent Handover
 
-## UX3 continuous UX batch — TECHNICALLY_VERIFIED / PENDING_OWNER_REVIEW
+## UX3-CLIENT-ISSUE-01 / ROLE-REVEAL-01 correction — REVIEW_PASS_PENDING_EXACT_SHA_CI
 
-- **Code source:** `29bbf57fa84356903b17cb6706bf48a3c92c0aa8` on UX3. Main `163884416fcfa776470deb8564bf1e4bd5797222` is an ancestor through normal merge `3035485c1003ba9e0ae5d27713574280848fc055`.
-- **Manager-reviewed PR head:** `0da87388d72107640f35058b72741d8d74339b8f` (D22.91 Manager R7 review record, added after Agent Handover commit `841c822ab84c35edbd87e8dba19dfa9d8fca16ef`). Manager re-anchored the Serpent Spear producer: Main emits provider/semantic actor IDs as the player ID, which matches the reducer; the regression rejects the prior effect-ID marker. The 19-path PR diff is within the accepted ROLE/LOG client code, tests and UX3-owned records; `git diff --check` is clean, with no backend, writer, schema, shared CI, Scheduler or WP2–WP6 implementation.
-- **Exact source CI and Staging:** [Run 49229761444](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49229761444) passed all five jobs on code source `29bbf57fa84356903b17cb6706bf48a3c92c0aa8`. Artifact `shared-staging-release-49229761444-1` binds that source to Worker `d982974d-22b2-43d2-afeb-7050620b5323`, tag `wtk-staging-49229761444-1-29bbf57fa84356903b17cb6706bf48a3c92c0aa8`, 100% traffic, final readback and health PASS. D1 was canonical 17/17 and migration `NOOP`; hosted gameplay was `NOT_RUN_BY_POLICY`.
-- **Exact reviewed-head PR checks:** [Run 49236128061](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49236128061) completed on Manager-reviewed PR head `0da87388d72107640f35058b72741d8d74339b8f`: API, Browser and Lint/Fast all succeeded; `deploy` was skipped.
-- **PR and acceptance:** [PR #32](https://github.com/dmoneyUK/three-kingdoms/pull/32) remains Draft against Main `163884416fcfa776470deb8564bf1e4bd5797222`. Manager disposition keeps ROLE-REVEAL-01 and LOG-01 `TECHNICALLY_VERIFIED`; Owner portrait-iPhone unified acceptance remains pending. Neither feature is `ACCEPTED_FOR_MAIN`; no merge is authorized.
-- **Workflow:** `docs/UX3_AGENT_WORKFLOW.md` records Owner's continuous UX authorization: proceed through compatible, fully specified work without per-leaf Owner confirmation and stop at a genuine architecture/dependency or scope gate. Owner device acceptance stays separate from technical review and Main promotion.
-- **Current boundary:** LOG-02 is joint-design-only, STATIC-01 is investigation-only, and WP2-A awaits revised finite phase authorization and shared dependency gates. No successor implementation is released. Do not start protocol/history expansion or WP2-A until those gates are satisfied. No hosted gameplay, room cleanup, manual deployment, migration or database reset.
+- **Current task:** fix the confirmed Bot-seat public-role placement defect only. Manager's first review of source `15e6c3d858943d7aee8f1b38f7637fa9193a8630` was `CHANGES_REQUESTED` (Standards 0; Spec P2: no role placement, so the Bot chip obscured it). Review/re-anchor record: local Manager commit `1850128867c7dde54f168d062fb3d11c1bf8cf22`, UX3 Design D22.91.
+- **Second Manager review:** source `5fe1476c3a64200e4422300c5362303bc8ed18c4` passed independent source review with Standards 0 and Spec 0; the initial P2 finding is closed. Manager record: UX3 Design follow-up commit `90d9f66e0ad97cf32cff618ad5fdac10d4c81b76`.
+- **Safe base:** after preserving the pre-existing local Handover edit, this worktree fast-forwarded from `15e6c3d858943d7aee8f1b38f7637fa9193a8630` to Manager source `1850128867c7dde54f168d062fb3d11c1bf8cf22`. Read-only `git ls-remote` verified Main `9034752c3d0127bec969ecfa1c84ce1a1483590c` and UX3 `15e6c3d858943d7aee8f1b38f7637fa9193a8630`; Main is an ancestor. No reset, stash or remote write. The task source commit is recorded in the Handover follow-up commit.
+- **Skill pilot:** `wtk-agent-tdd` v1.0.0, Main skill commit `4ea49ae92a667e300eb55afc1316227f41757a7a`, exact skill blob `fb3d90b1b2746f03fe1dec5f196f4888e782cfc1`. Applied only to this ROLE correction.
+
+### Correction
+
+The allowed public role already reached the opponent seat, but the full-seat overlay had no `.opponent-public-role` positioning rule. The static label overlapped the Bot status chip at the upper left. Added a passive, responsive center placement in `app/sequence-overrides.css`; the label remains noninteractive and within the existing hero/target card. Extended only `tests/browser/h2-dead-role-reveal.spec.mjs`: its defeated Lord Bot fixture asserts the role and Bot status/crown render, role bounds stay inside the hero card, no overlap with Bot status, Lord badge or long player name, no clipping, and the original target remains the hit target. Existing living/dying, finished desktop, viewer-switch and closed-role checks remain.
+
+### TDD and local evidence
+
+- **RED:** 1 valid cycle; the new defeated-Bot Browser regression failed specifically because `roleBotStatusOverlap` was `true` (expected `false`). Command elapsed `7.719s`.
+- **GREEN:** 2 Browser runs, each `1/1` passed; Playwright reported `7.3s` per run and shell elapsed `7.817s` then `7.821s`. The final test includes explicit Lord-badge visibility and hero-card containment. Mobile and desktop screenshots were captured and visually inspected:
+  - `tests/browser/test-results/browser/h2-dead-role-reveal-UX3-RO-07f3f--at-phone-and-desktop-sizes/role-reveal-mobile-390x844.png`
+  - `tests/browser/test-results/browser/h2-dead-role-reveal-UX3-RO-07f3f--at-phone-and-desktop-sizes/role-reveal-desktop-1440x1000.png`
+- **Setup failures, kept separate from RED:** (1) After the CSS edit, the first Browser start stopped before test execution because the local Worker harness found the Production build stale; `npm run build` passed in `6.178s`, then the Browser test ran. (2) A direct `node --test` invocation could not load `.tsx`; the repository's correct `node --import tsx --test` command passed the suite.
+- Closed-role and existing render regression: `node --import tsx --test tests/room-safety-render.test.mjs` passed `32/32` in `1.063s`, including `UX3-ROLE-REVEAL-01 shows only allowed public roles for defeated or finished opponents`.
+- Targeted ESLint for the changed Browser spec passed with 0 errors (`1.564s`); `npm run build` passed; final `git diff --check` passed. No worthwhile behavior-preserving refactor was identified.
+- Pilot totals: 1 valid RED cycle; 2 GREEN Browser runs; 4 Browser command invocations including the one pre-test setup failure; 2 render-suite invocations including the wrong-runner setup failure. Executed assertion cases: Browser 3 total (1 failed RED, 2 passed); render 32 passed; 35 total case executions, 34 pass and 1 fail. No skips. Repair rounds after initial delivery: 1 Manager-requested correction. Token usage and total task elapsed time: unavailable.
+
+### Earlier UX3-CLIENT-ISSUE-01 unit outcomes
+
+1. Duel H4 target presentation: fixed in source `15e6c3d8`; focused regression verified full/compact/accessibility/player-segment output and fail-closed behavior when the roster target name is missing.
+2. Two-player Borrowed Sword Dock target: fixed in `15e6c3d8`; server-projected `eligibleTargetIds` gates the local Dock choice and the existing Confirm action; four-player restrictions remain covered.
+3. Dead-role data path: source authorization was correct; Manager's review confirmed the defect was visual placement and released this correction. No projection/API/GameRoom change was made.
+4. Steal result retirement: no production patch. A focused lifecycle regression proved the visible H4/result read and retirement contract; no live timing/state evidence established an additional defect.
+
+### Delivery boundary
+
+- **Candidate source:** local task commit `5fe1476c3a64200e4422300c5362303bc8ed18c4` (`UX3-CLIENT-ISSUE-01: place defeated Bot role label`). This Handover-only commit follows the source commit.
+- No push, exact-SHA CI, Staging, hosted gameplay, Main promotion or device test was run; Manager explicitly requested a local candidate only. Remote `origin/ux3` remains `15e6c3d858943d7aee8f1b38f7637fa9193a8630`; PR #32 remains Draft at its existing remote head. Owner portrait-iPhone acceptance remains separate and pending.
+- **Next step:** STOP. Exact-SHA CI/Stage remains pending; Owner portrait-iPhone acceptance is a separate pending gate. Await Manager's next instruction for the normal exact-SHA CI/Stage handoff. Do not push, deploy, or start another unit.
