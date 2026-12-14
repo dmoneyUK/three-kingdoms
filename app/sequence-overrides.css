@@ -2746,6 +2746,13 @@
   box-shadow: 0 8px 20px #000b;
 }
 .stage-system-menu-actions[hidden] { display: none; }
+@media (max-width: 520px) {
+  /* The expanded session history must stay between the public status lanes
+     and the lower system cluster on a phone instead of covering the PAC. */
+  .game-shell:has(.play-table > .public-activity-chip) .stage-system-menu-actions:has(.game-messages:not(.collapsed)) {
+    bottom: calc(100% + 56px);
+  }
+}
 .stage-system-menu-actions .game-messages {
   position: static;
   inset: auto;

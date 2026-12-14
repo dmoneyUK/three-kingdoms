@@ -65,6 +65,59 @@ async function expandGameMessages(page) {
   return messages.locator(".stage-system-game-messages-list");
 }
 
+async function readGameInteractionGeometry(page, handCardId = null) {
+  return page.evaluate((cardId) => {
+    const rect = (element) => {
+      if (!element) return null;
+      const { left, right, top, bottom, width, height } = element.getBoundingClientRect();
+      return { left, right, top, bottom, width, height };
+    };
+    const visible = (element) => {
+      if (!element) return false;
+      const style = getComputedStyle(element);
+      const bounds = element.getBoundingClientRect();
+      return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) !== 0
+        && bounds.width > 0 && bounds.height > 0;
+    };
+    const overlaps = (left, right) => Boolean(left && right
+      && left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top);
+    const dock = document.querySelector(".local-player-dock");
+    const trigger = document.querySelector(".stage-system-menu-trigger");
+    const menu = document.querySelector(".stage-system-menu-actions");
+    const h4 = document.querySelector("[data-public-card-announcement-fixed-upper='true']")
+      ?? document.querySelector("[data-public-card-announcement='true']");
+    const pac = document.querySelector("[data-public-activity-chip='true']");
+    const handCard = cardId ? document.querySelector(`[data-hand-card-id="${cardId}"] .game-card`) : null;
+    const handCardRect = rect(handCard);
+    const handHit = handCardRect
+      ? Boolean(handCard.contains(document.elementFromPoint(handCardRect.left + handCardRect.width / 2, handCardRect.top + handCardRect.height / 2)))
+      : null;
+    const h4Rect = rect(h4);
+    const pacRect = rect(pac);
+    const menuRect = rect(menu);
+    return {
+      viewportWidth: innerWidth,
+      pageWidth: document.documentElement.scrollWidth,
+      dockVisible: visible(dock),
+      dock: rect(dock),
+      triggerVisible: visible(trigger),
+      trigger: rect(trigger),
+      menuVisible: visible(menu),
+      menu: menuRect,
+      menuWithinViewport: Boolean(menuRect && menuRect.left >= 0 && menuRect.top >= 0
+        && menuRect.right <= innerWidth && menuRect.bottom <= innerHeight),
+      h4Visible: visible(h4),
+      h4: h4Rect,
+      pacVisible: visible(pac),
+      pac: pacRect,
+      menuOverlapsH4: overlaps(menuRect, h4Rect),
+      menuOverlapsPac: overlaps(menuRect, pacRect),
+      handCard: handCardRect,
+      handHit,
+    };
+  }, handCardId);
+}
+
 test("accepted local Worker history shows public play and Harvest completion to distinct viewers, never private draw data", async ({ page, request, browser }) => {
   test.setTimeout(90_000);
   const seed = await seedGame(request);
@@ -83,13 +136,74 @@ test("accepted local Worker history shows public play and Harvest completion to 
     expect(afterDraw.phase).toMatch(/^play/);
 
     await Promise.all([openViewer(page, seed, 0), openViewer(observerPage, seed, 1)]);
+    const sourceDockBefore = await page.locator(`.local-player-dock[data-player-anchor="${seed.players[0].id}"]`).boundingBox();
+    const observerDockBefore = await observerPage.locator(`.local-player-dock[data-player-anchor="${seed.players[1].id}"]`).boundingBox();
     const sourceMessages = await expandGameMessages(page);
     const observerMessages = await expandGameMessages(observerPage);
+
+    const sourceDockAfter = await page.locator(`.local-player-dock[data-player-anchor="${seed.players[0].id}"]`).boundingBox();
+    const observerDockAfter = await observerPage.locator(`.local-player-dock[data-player-anchor="${seed.players[1].id}"]`).boundingBox();
+    for (const [before, after] of [[sourceDockBefore, sourceDockAfter], [observerDockBefore, observerDockAfter]]) {
+      expect(before).not.toBeNull();
+      expect(after).not.toBeNull();
+      expect(Math.abs(after.x - before.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
+      expect(Math.abs(after.width - before.width)).toBeLessThanOrEqual(1);
+      expect(Math.abs(after.height - before.height)).toBeLessThanOrEqual(1);
+    }
+    const equipmentButton = page.locator(`.local-player-dock[data-player-anchor="${seed.players[0].id}"] [data-hand-card-id="${publicEquipment.id}"] .game-card`);
+    await expect(equipmentButton).toBeEnabled({ timeout: 12_000 });
+    await equipmentButton.click();
+    await expect(equipmentButton).toHaveAttribute("aria-pressed", "true");
+    await equipmentButton.click();
+    await expect(equipmentButton).toHaveAttribute("aria-pressed", "false");
 
     const equipped = await request.post(`${API}/api/rooms`, {
       data: { action: "play_card", code: seed.code, token: seed.players[0].token, cardId: publicEquipment.id },
     });
     expect(equipped.ok(), await equipped.text()).toBeTruthy();
+
+    for (const viewerPage of [page, observerPage]) {
+      await expect(viewerPage.locator("[data-public-card-announcement='true']")).toBeVisible({ timeout: 12_000 });
+      await expect(viewerPage.locator("[data-public-activity-chip='true']")).toBeVisible({ timeout: 12_000 });
+    }
+    const assertGameInteractionGeometry = async (viewerPage, width, handCardId = null) => {
+      const geometry = await readGameInteractionGeometry(viewerPage, handCardId);
+      expect(geometry.viewportWidth).toBe(width);
+      expect(geometry.pageWidth).toBeLessThanOrEqual(width);
+      expect(geometry.dockVisible).toBe(true);
+      expect(geometry.triggerVisible).toBe(true);
+      expect(geometry.trigger?.width).toBeGreaterThanOrEqual(44);
+      expect(geometry.trigger?.height).toBeGreaterThanOrEqual(44);
+      expect(geometry.menuVisible).toBe(true);
+      expect(geometry.menuWithinViewport, JSON.stringify(geometry)).toBe(true);
+      expect(geometry.h4Visible).toBe(true);
+      expect(geometry.pacVisible).toBe(true);
+      expect(geometry.menuOverlapsH4).toBe(false);
+      expect(geometry.menuOverlapsPac, JSON.stringify(geometry)).toBe(false);
+      if (handCardId) {
+        expect(geometry.handCard?.width).toBeGreaterThanOrEqual(44);
+        expect(geometry.handCard?.height).toBeGreaterThanOrEqual(44);
+        expect(geometry.handHit).toBe(true);
+      }
+      return geometry;
+    };
+    await Promise.all([
+      assertGameInteractionGeometry(page, 390, harvest.id),
+      assertGameInteractionGeometry(observerPage, 390),
+    ]);
+    await Promise.all([page, observerPage].map((viewerPage) => viewerPage.setViewportSize({ width: 1440, height: 900 })));
+    await Promise.all([
+      expect(page.locator("[data-public-card-announcement='true']")).toBeVisible(),
+      expect(page.locator("[data-public-activity-chip='true']")).toBeVisible(),
+      expect(observerPage.locator("[data-public-card-announcement='true']")).toBeVisible(),
+      expect(observerPage.locator("[data-public-activity-chip='true']")).toBeVisible(),
+    ]);
+    await Promise.all([
+      assertGameInteractionGeometry(page, 1440, harvest.id),
+      assertGameInteractionGeometry(observerPage, 1440),
+    ]);
+    await Promise.all([page, observerPage].map((viewerPage) => viewerPage.setViewportSize({ width: 390, height: 844 })));
 
     const play = await request.post(`${API}/api/rooms`, {
       data: { action: "play_card", code: seed.code, token: seed.players[0].token, cardId: harvest.id },

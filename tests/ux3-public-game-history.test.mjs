@@ -77,7 +77,8 @@ function serpentGroup(id, publicSequence, overrides = {}) {
       resultingCardKind: "Attack",
       outcome: "AS_ATTACK",
       materials: cards.map((card) => ({ cardId: card.id, ownerId: "p1", fromZone: "HAND", toZone: "DISCARD" })),
-      attackContext: { kind: "DIRECT_ATTACK", providerId: "serpent_spear_attack", semanticActorId: "p1", targetId: "p2" },
+      // The route producer uses the acting player's id for both providerId and semanticActorId.
+      attackContext: { kind: "DIRECT_ATTACK", providerId: "p1", semanticActorId: "p1", targetId: "p2" },
     }],
     ...overrides,
   };
@@ -147,6 +148,12 @@ test("formats only validated public card and proven Serpent Spear group events",
   ]);
   assert.ok(state.rows.every((row) => !JSON.stringify(row).includes("physical-") && !JSON.stringify(row).includes("material-")));
   assert.ok(state.rows.every((row) => !JSON.stringify(row).includes("UNTRUSTED")));
+
+  const mismatchedProvider = serpentGroup(uuid(24), 1, {
+    publicCardEffects: [{ ...serpentGroup(uuid(24), 1).publicCardEffects[0], attackContext: { kind: "DIRECT_ATTACK", providerId: "serpent_spear_attack", semanticActorId: "p1", targetId: "p2" } }],
+  });
+  assert.deepEqual(historyMessages(reducePublicGameHistory(EMPTY_HISTORY, roomFromTimeline([mismatchedProvider]))), [],
+    "a provider marker is an actor id from the real producer, not the effect id");
 
   const unproven = roomFromTimeline([
     serpentGroup(uuid(21), 1, { publicCardEffects: [] }),
@@ -227,11 +234,14 @@ test("switches malformed and duplicate candidate windows to a safe snapshot with
   assert.equal(duplicate.mode, "snapshot");
   assert.deepEqual(duplicate.rows.map(({ id }) => id), [uuid(81)]);
 
-  const malformed = reducePublicGameHistory(EMPTY_HISTORY, roomFromTimeline([
+  const malformedRoom = roomFromTimeline([
     { type: "message", id: "legacy-4-old-window", message: "The discard pile is shuffled into a new draw deck." },
-  ]));
+  ]);
+  const malformed = reducePublicGameHistory(EMPTY_HISTORY, malformedRoom);
   assert.equal(malformed.mode, "snapshot");
   assert.match(malformed.rows[0].id, /^snapshot:/);
+  assert.strictEqual(reducePublicGameHistory(malformed, malformedRoom), malformed,
+    "re-reducing the same accepted snapshot preserves the state reference");
   const next = reducePublicGameHistory(malformed, roomFromTimeline([cardEvent(uuid(82), 1)]));
   assert.equal(next.mode, "observed");
   assert.equal(next.gap, true);
@@ -307,10 +317,13 @@ test("RoomSessionStore publishes accepted history atomically and clears it on vi
   assert.equal(notifications, 2, "scope retirement clears Room and history with one notification");
 });
 
-test("Game Messages stays collapsed, pages 50 rows, anchors older pages and bounds rendered rows", async () => {
-  const makeHistory = (count) => ({
-    rows: Array.from({ length: count }, (_, index) => Object.freeze({ id: uuid(6000 + index), message: `Message ${index}` })),
-    window: [], mode: "observed", gap: false, evicted: false,
+test("Game Messages stays collapsed, pages 50 rows, announces coverage and recovers a lost anchor", async () => {
+  const makeHistory = (count, start = 0, coverage = {}) => ({
+    rows: Array.from({ length: count }, (_, offset) => {
+      const index = start + offset;
+      return Object.freeze({ id: uuid(6000 + index), message: `Message ${index}` });
+    }),
+    window: [], mode: "observed", gap: false, evicted: false, ...coverage,
   });
   const options = (history, historyScopeKey = "scope-1", messagesCollapsed = true) => ({
     messages: history.rows,
@@ -347,6 +360,22 @@ test("Game Messages stays collapsed, pages 50 rows, anchors older pages and boun
   assert.equal(textRows().length, 50);
   assert.equal(renderer.root.findByProps({ className: "stage-system-game-messages-announcement" }).props["aria-live"], "polite");
   assert.ok(renderer.root.findAll((node) => node.type === "p" && node.props["aria-live"] === "off").length <= 50);
+
+  const coveredHistory = makeHistory(121, 0, { mode: "snapshot", gap: true, evicted: true });
+  await act(async () => renderer.update(React.createElement(GameSystemMenu, options(coveredHistory, "scope-1", false))));
+  const coverageText = renderer.root.findByProps({ className: "stage-system-game-messages-coverage" })
+    .findAllByType("p").map((entry) => entry.children.join(""));
+  assert.ok(coverageText.includes("Current snapshot only; earlier messages may be missing."));
+  assert.ok(coverageText.includes("A gap or reset was detected; only the current observed segment is retained."));
+  assert.ok(coverageText.includes("The oldest retained messages were evicted by the history limit."));
+
+  await act(async () => renderer.update(React.createElement(GameSystemMenu, options(makeHistory(60, 120), "scope-1", false))));
+  assert.deepEqual(textRows(), Array.from({ length: 50 }, (_, index) => `Message ${130 + index}`),
+    "when the anchored row is evicted, the menu returns to the latest retained page");
+  assert.equal(renderer.root.findByProps({ className: "stage-system-game-messages-page-notice" }).props.role, "status");
+  assert.equal(renderer.root.findByProps({ className: "stage-system-game-messages-page-notice" }).children.join(""),
+    "The selected page is no longer available. Showing the latest messages.");
+
   await act(async () => renderer.update(React.createElement(GameSystemMenu, options(makeHistory(50), "scope-2", false))));
   assert.deepEqual(textRows(), Array.from({ length: 50 }, (_, index) => `Message ${index}`), "scope change resets to the current latest page");
   await act(async () => renderer.unmount());

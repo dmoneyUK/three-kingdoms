@@ -143,7 +143,7 @@ function hasSerpentSpearProof(event: Record<string, unknown>, cardValues: readon
   if (!materialsMatch || !isRecord(proof.attackContext)) return false;
   const context = proof.attackContext;
   return SERPENT_CONTEXTS.has(String(context.kind))
-    && context.providerId === "serpent_spear_attack"
+    && context.providerId === player.id
     && context.semanticActorId === player.id;
 }
 
