@@ -640,6 +640,23 @@ The Owner asked to continue the unresolved Steal result report and directly auth
 
 Exact push run [49285927599](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49285927599) succeeded on all five jobs. Shared Staging artifact `shared-staging-release-49285927599-1` is bound to source `a2513369c8efce7eda3e2ca5d5c6409e0b82627f`; canonical D1 17/17, migration `NOOP`, Worker `5d0f59e1-e534-403b-aa05-fb63d6bc6561`, traffic 100%, final readback true, health PASS. Hosted gameplay was `NOT_RUN_BY_POLICY`. Agent Handover tip `258d26f89af293b417d325a29427562801956928` records this evidence; it is a docs-only update after the tested source. The source is `ACCEPTED_FOR_MAIN`; Owner device acceptance remains separate and pending. The UX3→Main PR and its exact-head checks are next. Under the Owner's direct merge authorization, merge normally if required PR checks remain green, then notify the AI Player Manager to sync. No other issue from the four-item client batch is released until this integration closes.
 
+## UX3 Manager closure — UX3-CLIENT-ISSUE-01 (2026-12-14)
+
+**Disposition:** All four reported code issues are integrated. This record supersedes the earlier PR #34 “next” handoff above and closes only this client-issue batch; it releases no other roadmap work.
+
+| Report | Integrated result | Evidence |
+|---|---|---|
+| Duel H4 omitted the target player | PR #32 integrated the proof-backed target copy and fail-closed no-target behavior. | Exact UX3 source `39c013124ce746810a1a35c1a708cd5bcb064ee9`; PR checks [49269948867](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49269948867), Staging [49269940664](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49269940664). |
+| Borrowed Sword target choice stalled in a two-player endgame | PR #32 integrated the local Dock choice from projected eligible targets and submitted the existing server action on confirmation. | Same exact source, CI and Staging evidence as PR #32 above. |
+| Defeated character role label was not visible | PR #32 corrected the responsive label placement while preserving the existing role projection. | Same exact source, CI and Staging evidence as PR #32 above. Owner portrait-iPhone acceptance remains `PENDING_OWNER_IPHONE`. |
+| Steal result card stayed over the hand and blocked the next action | PR #34 fixed exact-event H4 lookup and natural visible-read retirement; focused lifecycle/real-Worker Browser evidence is recorded above. | Accepted source `a2513369c8efce7eda3e2ca5d5c6409e0b82627f`; PR head `9c9c498a5463faf7e16aae5d60549e8d319e18c7`; merge `47e985d37c1dff1fc291ee7e0dad4d9243edaf98`. |
+
+PR #32 merged normally at `ab14b4a722a4958d8d693fd6ab2019f2a475c2d4`; PR #33 then advanced Main with FND-PORT-01C at `d00966954b4e876d8c8b680d7738ab19749eb750`; PR #34 merged at `47e985d37c1dff1fc291ee7e0dad4d9243edaf98`. Exact Main push run [49291865499](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49291865499) completed successfully on that SHA: API, Lint/Fast, Browser startup/room smoke and normal Production deploy passed. Production reported no schema changes/migrations, Worker `d0c66cd0-86aa-447b-b28e-27377da4714b`, and root/health smoke passed. Hosted gameplay was not run; no Owner device acceptance is inferred from CI or deployment.
+
+At the Owner's request, the AI Player Manager was notified after the merge with the Main SHA and sync request; delivery succeeded, but no ACK or completed sync is claimed. The Coding Agent closed its current-task-only Handover at UX3 `d17f1f39c386b6f17c49bad83d7dd5e584288a32`; the Markdown-only push produced no Actions run. No implementation task remains open from these four reports. Keep the portrait-iPhone verdict pending and leave D22.91/WP2-A, LOG-02 and STATIC-01 gates unchanged.
+
+**Multi-agent pilot result:** Applied `wtk-manager-multi-agent-orchestration` v0.1.0 with one Coding Agent and three read-only probes. The shared filesystem had no verified write isolation, so no second writer was launched. This was a bounded read-only support pilot, not a successful parallel-writer pilot.
+
 
 ## Preserved Manager records and Owner device acceptance
 
