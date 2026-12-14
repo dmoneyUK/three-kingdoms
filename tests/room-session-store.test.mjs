@@ -71,7 +71,7 @@ test("Home route and GameRoom consume one Gateway session store", () => {
   const session = readFileSync(new URL("../app/room-session/use-room-entry-session.ts", import.meta.url), "utf8");
   const home = page.slice(page.indexOf("export default function Home()"));
   assert.match(home, /useRoomEntrySession\(\)/);
-  assert.match(session, /new RoomSessionStore<Room>\(\)/);
+  assert.match(session, /new RoomSessionStore<Room>\(reducePublicGameHistory\)/);
   assert.match(session, /useSyncExternalStore\(roomSessionStore\.subscribe, roomSessionStore\.getSnapshot, roomSessionStore\.getServerSnapshot\)/);
   assert.match(session, /onSessionChange: \(view\) => \{[\s\S]*?roomSessionStore\.setSession\(view\)/);
   assert.match(session, /onRoom: \(nextRoom, source\) => \{[\s\S]*?roomSessionStore\.publish\(nextRoom\)/);

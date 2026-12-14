@@ -522,7 +522,9 @@ function directRootOpeningCardFaceCopy(
   const parts = cardDefinition(kind).category === "equipment"
     ? [source, " equipped ", faceReference, "."]
     : candidateMessage === publicH4Copy([source, " played ", reference, "."]).message
-      ? [source, " played ", faceReference, "."]
+      ? kind === "Duel" && target
+        ? [source, " played ", faceReference, " targeting ", target, "."]
+        : [source, " played ", faceReference, "."]
       : candidateMessage === publicH4Copy([source, " played ", reference, " on ", target!, "."]).message
         ? [source, " played ", faceReference, " on ", target!, "."]
         : [source, " played ", faceReference, " targeting ", target!, "."];

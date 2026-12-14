@@ -14,6 +14,7 @@ import {
   settlesInJudgement,
 } from "../app/presentation/projection/event-helpers.ts";
 import "./room-projection-cache.test.mjs";
+import "./ux3-public-game-history.test.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -34,7 +35,7 @@ test("FE-18A GameRoom imports the extracted contracts and event helpers", () => 
     "Room",
   ]) assert.match(contracts, new RegExp(`export type ${name}\\b`));
   assert.match(gameRoom, /import type \{[^}]*\bGameEvent\b[^}]*\bRoom\b[^}]*\} from "\.\.\/\.\.\/room-session\/room-contracts"/);
-  assert.match(gameRoom, /import \{[\s\S]*?\bdescribeEvent\b[\s\S]*?\} from "\.\.\/\.\.\/presentation\/projection\/event-helpers"/);
+  assert.match(read("../app/room-session/public-game-history.ts"), /import \{ describeEvent \} from "\.\.\/presentation\/projection\/event-helpers";[\s\S]*describeEvent\(safeEvent\)/);
   for (const name of [
     "publicSequenceForEvent", "eventCards", "movesDirectlyToDiscard", "settlesInJudgement",
     "retainsAtPlayer", "isJudgementReveal", "appendUniqueEvents", "eventImportance", "describeEvent",

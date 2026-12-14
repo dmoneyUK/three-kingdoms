@@ -7,7 +7,8 @@ import { HeroPortrait } from "./hero-portrait";
 import { LOCAL_EQUIPMENT_SLOTS, type LocalEquipmentSlot } from "./equipment-slots";
 import type { Hero, Player } from "./player-types";
 
-export type OpponentPlayerPresentation = Pick<Player, "id" | "name" | "hp" | "maxHp" | "alive" | "equipmentCards" | "judgementCards" | "isHost" | "isTestPlayer" | "isBot" | "botStatus"> & { isPublicLord: boolean };
+export type PublicRoleDisplay = "Lord" | "Loyalist" | "Rebel" | "Spy";
+export type OpponentPlayerPresentation = Pick<Player, "id" | "name" | "hp" | "maxHp" | "alive" | "equipmentCards" | "judgementCards" | "isHost" | "isTestPlayer" | "isBot" | "botStatus"> & { isPublicLord: boolean; displayRole: PublicRoleDisplay | null };
 
 export type OpponentPlayerCardProps = {
   totalPlayers: number;
@@ -141,6 +142,7 @@ export function OpponentPlayerCard({ totalPlayers, player, playerHero, relativeI
         }} />
         <div className="opponent-hero-overlay">
           {!seatInspectorActive && <span className="opponent-player-name" aria-label={player.name} title={player.name}>{player.name}</span>}
+          {player.displayRole && <span className="opponent-public-role" data-public-role={player.displayRole} aria-label={`Public role: ${player.displayRole}`}>{player.displayRole}</span>}
           {player.isBot && <span role="status" className="bot-status-chip" data-bot-status={player.botStatus ?? "waiting_for_human"} data-testid={`bot-status-${player.id}`} aria-label={botStatusAccessibleLabel}>BOT{botStatusLabel ? ` · ${botStatusLabel}` : ""}</span>}
           {playerHero && player.isPublicLord && <svg className={`opponent-lord-badge${showTestViewerSwitch ? " has-test-view-switch" : ""}`} data-public-lord-badge="true" role="img" aria-label="Lord" viewBox="0 0 18 18">
             <circle cx="9" cy="9" r="8" fill="#11150f" stroke="#9b7839" strokeWidth="1" />
