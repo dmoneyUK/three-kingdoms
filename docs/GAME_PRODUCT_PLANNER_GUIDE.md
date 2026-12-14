@@ -15,11 +15,17 @@ Main 是 WTK 公共 Skill 的唯一版本来源，遵循 `.agents/skills/README.
 - 用于真实共享架构设计、跨域接口/依赖冲突、独立共享证明或长期维护性决策；先定范围及证据，再审核 Interface/Depth/Seam/Locality/Leverage 和未决依赖。保留现有 Guide/ADR/Matrix、F1.17、Manager-led delivery 和所有安全/授权门槛，不新增任务、验收体系或自动重构，不重审已关闭事项。
 - Skill 仅是方法，不是任务授权或 GPP 额外审批点；固定上游 SHA/许可证，版本变更走独立 PR。复用有效证据，达到本次目标即停止。普通工程、状态恢复及实际发布核验继续原流程。
 
+## Shared Architect review method（Owner 2026-12-14，长期协作）
+
+AI/UX3 Architect 使用 Main 唯一 `.agents/skills/wtk-architect-design-review/`。双方 Owner standing-use 指令及本次共同审核确认长期采用源码核验、单 leaf 决策树、接口/异常/验收完整性方法，跨会话恢复，不重复向 Owner 询问技术选择。每次在自己的当前 Design/任务中明确选择一个未完成或真实受影响 leaf；禁止启动自动调用、关键词触发、其他 Skill 串联、重复全量审计和重开已关闭工作。正式 Skill 调用仍遵循 Main 已合并版本及 AGENTS 的角色/显式授权条款，单独 PR 协调 standing manual selection；未合并前不得把待审 policy 当成已生效。GPP 作为独立共享审核者可读取/审核方法及证据，不冒用 Architect 角色；GPP 专用 Skill 的授权条件不变。双方分别维护自己的 Design，GPP 只维护共享合同。无新任务权、运行额度、验收 gate 或自动 Agent 启动。
+
 ## Phase-led delivery（Owner 2026-12-13，最新执行治理）
 
 GPP 保证完整共享架构和实际能力交接，不是串行工程审批点。Architect 提前维护 Rolling Architecture Design Backlog，写完整可执行有限任务（ID、语义、源码基线、文件范围、步骤、依赖及验收级别、授权、测试/证据、STOP）；未满足前置也可提前设计，假设明确，实际变化只修订受影响部分。设计不等于释放。
 
 Manager 主导已授权阶段：在启动及安全边界发现最新 Design/ledger 和实际依赖，选择 eligible 单元、分派、工程闭环、独立验收、PR/Main 合并及下一单元。一次性有限阶段授权包含 exact IDs/material/额度/正常 CI/CD 后果/外部 gate/交接目标，不逐叶申请。只有明确共享证明或真实架构变化由 GPP 审核；普通工程及同合同等价实现由 Manager 验收。Agent 不自选任务、自验收或自行 merge Main。
+
+跨领域依赖分 D/C/I/A（[ADR-007 §16](GPP_READ_WRITE_ARCHITECTURE.md#16-cross-domain-dependency-decoupling-and-interface-disposition--2026-12-14)）。开发 entry 不等待无关真实生产者；组件 C 只证明实际已完成的组件，I 必须真实生产者/消费者和原有验收，A 独立激活/退休授权。仅具体 revised contract 可正常验收并合入完整 inert 组件，不能把 incomplete leaf 标为关闭。原 Owner material envelope、测试、PR/CI、资源、安全门槛不因 D/C/I/A 自动扩大；Manager 不代替 Architect 解决共享设计冲突，不新增串行审批。
 
 优先交付另一领域最早实际 accepted Main capability；交接 exact SHA/exports/grant/fixture/tests/CI/限制，经现有渠道通知对应 Manager。对方若已获适用授权立即开展；原领域继续不冲突的已授权工作，不等待全 Roadmap。局部 STOP 仅影响实际受阻范围；无 eligible 工作才停止整个阶段。不得用新任务名绕过额度、依赖或验收。真实新架构/共享契约冲突、必要 proof/safety/acceptance gate、权限/额度耗尽、重大产品/数据/资源风险或既有设计内无法解决的问题才升级。文档/消息不等于 ACK 或启动，禁止自动后台激活、持续监控、无限授权。
 
