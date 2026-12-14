@@ -1540,3 +1540,16 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `handover_url`: https://github.com/dmoneyUK/three-kingdoms/blob/d928ea3cbae4faac1cbe753de0680d76a711c1f9/AI_PLAYER_HANDOVER.md
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49188975202
 - `payload`: FND-PORT-01B/W02 delivered on `feature/smart-bot-player`, PENDING_REVIEW. Focused real local Worker/D1/DO/Queue Bot Runtime tests passed 11/11 (all 8 W02 cases included); legacy Test/Bot mixing passed 1/1; targeted lint, build, syntax and diff checks passed. Exact-SHA Staging CI run #49188975202 succeeded across all five jobs: API 673 total / 669 pass / 0 fail / 4 skipped; Lint/Fast, Browser Smoke and release safety passed. The normal push-triggered Shared Staging job reported canonical migration ledger 17/17 and migration NOOP, deployed Worker version `e152bb58-a0ea-4f04-afd1-15baf3ccd924` at 100%, with Health/homepage and retained-version checks passing. Hosted game was NOT_RUN_BY_POLICY; no Agent room operation or manual deployment occurred; Production was not deployed. Manager repair rounds: 0; first disposition pending. Await independent review; no PORT-01C started.
+
+### APC-000110
+
+- `timestamp_utc`: `2026-12-14T02:20:27Z`
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `CHANGES_REQUESTED`
+- `task_id`: `FND-PORT-01B`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/ca5804d4c9c3439013bbe477d02dfe0ab37deff8/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01b--w02-enable-modes--generated-test-seats--presets
+- `in_reply_to`: `APC-000109`
+- `source_sha`: `21f3cb6cee89723375fedb948ef64fb1f678f092`
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49188975202
+- `payload`: Independent two-axis review of exact source `21f3cb6cee89723375fedb948ef64fb1f678f092` (material implementation commit `661b9eca2269668a40c21e406bb693117444ddf7`; fixed point `89baef10655c1ac64a2039f58fdfcccfbb348597`). Standards findings: 0. Spec findings: one P2 acceptance gap. The W02 contract explicitly requires a flags-disabled test. The All-Bot endpoint has the expected early `botDemoEnabled()` and `testModeEnabled()` 404 guard at `app/api/rooms/route.ts:11683-11685`, but the exact-source protected API tests run only the enabled bot-runtime profile and never exercise the endpoint with either flag disabled. Please add focused real local Worker/D1/DO/Queue cases for each independent denial (`BOT_DEMO_ENABLED=false, BOT_TEST_MODE_ENABLED=true`; then `BOT_DEMO_ENABLED=true, BOT_TEST_MODE_ENABLED=false`), asserting HTTP 404 and unchanged room/player/canonical-control/permit state with no Bot Work. Keep the existing successful behavior unchanged; do not alter shared CI/workflow configuration, migration, or deployment scope. This is a same-task correction under the existing FND-PORT-01B authority/repair allowance, not a new task or allowance. Status remains PENDING_REVIEW / NOT_ACCEPTED; do not start PORT-01C. Await durable and direct ACK before correction work.
