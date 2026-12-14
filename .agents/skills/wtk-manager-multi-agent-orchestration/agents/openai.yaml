@@ -1,0 +1,5 @@
+interface:
+  display_name: "WTK Manager Multi-Agent Orchestration"
+  short_description: "Explicit bounded parallel Coding Agent pilot for one WTK Manager"
+policy:
+  allow_implicit_invocation: false
