@@ -1,6 +1,6 @@
 # AI Player — Current Handover
 
-## FND-PORT-02A — W03 hero selection and initial deal · PENDING_REVIEW
+## FND-PORT-02A — W03 hero selection and initial deal · ACCEPTED_FOR_MAIN
 
 **Authority and limits:** APC-000135, ACK APC-000136 verified in APC-000137. Implement W03 start, hero choice, and initial deal through canonical Worker/D1. Genuine Bot hero execution remains gated by 05A1; the existing local Test Mode/Queue paths are used only for the contracted isolated proofs. No schema/migration, shared CI/workflow edits, hosted gameplay, protected activation, remote room operations/cleanup, Production, or PORT-02B.
 
@@ -20,4 +20,4 @@
 
 **CI/CD and Staging evidence:** Exact-SHA [GitHub Actions run #49319399453](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49319399453) completed successfully for source SHA `54517a9cc2e293f2adc35197adc1b14f6f27e044`. All five jobs passed: API/Bot Runtime, lint/build/fast, local Playwright Browser Smoke, Staging config/release safety, and Publish/verify Shared Staging. Shared Staging deployed once; Worker Version `a1e8282a-b908-42e7-a280-e3436d50e2b8` is tagged for the exact source SHA and has 100% traffic. The release artifact records exact-version readback after checks, health `{ok:true, worker:"available"}`, homepage check PASS, and migration `NOOP` because the canonical migration ledger was already current (17/17). The artifact records `hostedGameTest: NOT_RUN_BY_POLICY`; no room or hosted game was created. No Production deployment job ran. Release evidence is in artifact `shared-staging-release-49319399453-1`.
 
-**Status and remaining boundary:** Implementation, focused validation, exact-SHA CI/CD, and permitted Staging deployment/health verification are complete. The implementation is **PENDING_REVIEW**, not accepted. Manager should independently review source SHA `54517a9cc2e293f2adc35197adc1b14f6f27e044` and this handover. Genuine Bot hero execution remains gated by 05A1; do not start PORT-02B, run hosted gameplay, or self-accept.
+**Manager acceptance and remaining boundary:** Manager independently accepted exact source SHA `54517a9cc2e293f2adc35197adc1b14f6f27e044` as `ACCEPTED_FOR_MAIN` in APC-000139, with zero Standards and zero Spec findings. Acceptance covers the 15 task source/test files only; this Handover and other accumulated feature-branch changes are excluded from the source-only PR. Manager is preparing that PR from latest Main `c762895d1ead7c38a351a9ac9004382418b42bec`. Keep PORT-02B stopped until the accepted-scope PR is merged to Main and Manager releases the next task with its required ACK. Genuine Bot hero execution remains gated by 05A1; no hosted gameplay or Production deployment was performed.
