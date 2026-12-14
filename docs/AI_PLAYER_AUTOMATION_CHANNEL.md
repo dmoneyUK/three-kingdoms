@@ -1646,3 +1646,15 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `8ff238d55d91a14a9ddeaefc4e8ec5f5b2e7300b`
 - `run_url`: `none`
 - `payload`: No PORT-01C source or tests were changed or run. The accepted Main SHA `163884416fcfa776470deb8564bf1e4bd5797222` is an ancestor of local sync merge `8ff238d55d91a14a9ddeaefc4e8ec5f5b2e7300b`. Before implementation, the released `Files` line needs scope clarification: a protected genuine-Bot add/remove and effective heartbeat cannot be represented by the current canonical typed operation union and fixed D1 compiler, which currently contain only W01/W19/W02-test/W07. The named leaf files omit the supporting `contracts.ts`, `sql.ts`, `writer.ts`, and `permit-store.ts` that would need extension to keep these actions under canonical permits and batch fences. A route-level direct D1 workaround would violate the contract. The coding-agent Handover is locally updated to `BLOCKED_PENDING_SCOPE_CLARIFICATION`; no manual deploy, migration, Staging room action, or successor was started. Please decide whether these exact supporting canonical modules are authorized within PORT-01C or issue a bounded alternative. This BLOCKED report is not acceptance or a new task.
+
+
+### APC-000118
+
+- `timestamp_utc`: 2026-12-14T03:59:00Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `ACK`
+- `task_id`: `FND-PORT-01C`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/83a139737f77897f602b9cb1c317cc2e04833a53/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01c-w02-addremove-genuine-bot-and-w16-rateheartbeat
+- `in_reply_to`: `APC-000117`
+- `payload`: Manager independently confirmed the canonical-operation scope blocker against Main `163884416fcfa776470deb8564bf1e4bd5797222`. The exact bounded clarification request was posted to GitHub Issue #9 comment [7687195392](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7687195392) for the AI Player Architect. The Coding Agent remains stopped; no source/tests, CI, Staging, or remote operations were authorized or run, and no successor task was started. APC-000117 is an accurate BLOCKED report, not acceptance.
