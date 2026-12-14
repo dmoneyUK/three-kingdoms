@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { baseUrl, query, quote, request, sql, state } from "./harness.mjs";
-import { shouldRefreshCanonicalHeartbeat } from "../../app/api/rooms/canonical/heartbeat.ts";
+import { buildCanonicalHeartbeatStatements, shouldRefreshCanonicalHeartbeat } from "../../app/api/rooms/canonical/heartbeat.ts";
 
 // Protected lobby cases need the real local D1, Durable Object, and Queue profile.
 const registerProtectedRuntimeTest = process.env.GAME_TEST_PROFILE === "bot-runtime" ? test : () => {};
@@ -108,6 +108,38 @@ async function createStaleProtectedLobby(name, ageMs = 120_000) {
   assert.ok(roomId, "the stale protected fixture is created through the existing Worker route");
   return { code: data.room.code, roomId, hostId: data.room.meId, token: data.token };
 }
+
+function heartbeatSnapshotWithPlayers(count) {
+  const roomId = "heartbeat-room";
+  const room = {
+    id: roomId, code: "HRTB", host_player_id: "heartbeat-player-0", status: "waiting", max_players: 6,
+    created_at: 1, turn_seat: null, turn_epoch: 0, turn_start_public_sequence: null, phase: null,
+    deck_json: null, discard_json: null, log_json: null, pending_json: null, shared_response_commit_id: null,
+    skill_state_json: null, causal_envelope_json: null, test_room: 1, test_hand_preset_json: null,
+    test_hand_config_revision: 0, write_protocol: 1,
+  };
+  const control = {
+    room_uuid: roomId, protocol: 1, lifecycle: "active", scheduler_initialized: 1, scheduling_revision: 0,
+    projection_revision: 0, reserved_high: 0, sealed_through: 0, acked_through: 0,
+  };
+  const players = Array.from({ length: count }, (_, seat) => ({
+    id: `heartbeat-player-${seat}`, room_id: roomId, name: `Player ${seat}`, token_hash: "a".repeat(64),
+    seat, role: null, ready: 0, hero: null, hp: null, max_hp: null, hero_options_json: null, hand_json: null,
+    judgement_json: null, equipment_json: null, alive: 1, is_test_player: seat > 0 ? 1 : 0,
+    controller_type: seat > 0 ? "test" : "human", controller_request_id: null, connected_at: 1,
+  }));
+  return { protocol: { kind: "protected", control }, room, players, submissions: [], work: [], scheduler: null, scratchCount: 0 };
+}
+
+registerProtectedRuntimeTest("FND-PORT-01C PROTECTED: keeps every six-seat heartbeat statement under Cloudflare D1's 100-bound limit", () => {
+  const statements = buildCanonicalHeartbeatStatements(heartbeatSnapshotWithPlayers(6), "a".repeat(64), 200_000);
+  const boundCounts = statements.map(({ values }) => values.length);
+  assert.equal(boundCounts.length, 7, "the fixed scope-3 batch keeps its seven ordered statements");
+  assert.equal(boundCounts[0], 34, "the initial exact-roster scope binds one serialized roster snapshot");
+  assert.equal(boundCounts[3], 34, "the post-witness exact-roster check binds one serialized roster snapshot");
+  const overLimit = boundCounts.map((count, index) => ({ index, count })).filter(({ count }) => count > 100);
+  assert.deepEqual(overLimit, [], `every generated heartbeat query must bind at most 100 parameters; counts=${boundCounts.join(",")}`);
+});
 
 registerFlagsRuntimeTest("bot-demo-disabled",
   "FND-PORT-01B FLAGS DISABLED: BOT_DEMO_ENABLED=false while BOT_TEST_MODE_ENABLED=true",
@@ -744,6 +776,33 @@ registerProtectedRuntimeTest("FND-PORT-01C PROTECTED: heartbeats the current pro
     "the presence heartbeat does not allocate a game permit");
   assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(lobby.roomId)}`), "0");
   assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(lobby.roomId)}`), "0");
+});
+
+registerProtectedRuntimeTest("FND-PORT-01C PROTECTED: executes current scope-3 heartbeats with four-seat and maximum six-seat rosters", { timeout: 60_000 }, async () => {
+  for (const rosterSize of [4, 6]) {
+    const lobby = await createStaleProtectedLobby(`Protected ${rosterSize}-Seat Heartbeat Host`);
+    const added = await request("add_test_players", { code: lobby.code, token: lobby.token, count: rosterSize - 1 });
+    assert.equal(added.status, 200, protectedApiDiagnostic(`protected ${rosterSize}-seat heartbeat roster`, added));
+    assert.equal(query(`SELECT COUNT(*) FROM players WHERE room_id=${quote(lobby.roomId)}`), String(rosterSize),
+      `the real protected Worker fixture has exactly ${rosterSize} authorized seats`);
+
+    const presenceBefore = query(`SELECT COUNT(*) || ':' || MIN(connected_at) || ':' || MAX(connected_at) || ':' || SUM(connected_at)
+      FROM players WHERE room_id=${quote(lobby.roomId)}`);
+    const controlBefore = query(`SELECT protocol || ':' || lifecycle || ':' || scheduler_initialized || ':' || scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+      FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`);
+    const heartbeat = await requestOnce("heartbeat", { code: lobby.code, token: lobby.token });
+    assert.equal(heartbeat.status, 200, protectedApiDiagnostic(`protected ${rosterSize}-seat scope-3 heartbeat`, heartbeat));
+    assert.equal(query(`SELECT COUNT(*) || ':' || MIN(connected_at) || ':' || MAX(connected_at) || ':' || SUM(connected_at)
+      FROM players WHERE room_id=${quote(lobby.roomId)}`), presenceBefore,
+    `the fully covered controller heartbeat leaves all ${rosterSize} presence rows unchanged`);
+    assert.equal(query(`SELECT protocol || ':' || lifecycle || ':' || scheduler_initialized || ':' || scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+      FROM canonical_room_control WHERE room_uuid=${quote(lobby.roomId)}`), controlBefore,
+    `the ${rosterSize}-seat heartbeat leaves canonical control unchanged`);
+    assert.equal(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(lobby.roomId)}`), "0",
+      `the ${rosterSize}-seat heartbeat leaves no scope marker`);
+    assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(lobby.roomId)}`), "0",
+      `the ${rosterSize}-seat heartbeat uses no game permit`);
+  }
 });
 
 registerProtectedRuntimeTest("FND-PORT-01C PROTECTED: concurrent current heartbeats never rewind presence or alter gameplay state", { timeout: 30_000 }, async () => {

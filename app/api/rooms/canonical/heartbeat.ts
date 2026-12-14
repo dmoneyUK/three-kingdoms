@@ -52,6 +52,14 @@ function exactRowPredicate(alias: string, columns: readonly string[], first: num
   return `NOT EXISTS(SELECT ${current} EXCEPT SELECT ${expected})`;
 }
 
+function exactRosterPredicate(alias: string, columns: readonly string[], jsonParameter: number): string {
+  const current = columns.map((column) => `${alias}.${column}`).join(", ");
+  const expected = columns.map((_, index) => `json_extract(expected_player.value, '$[${index}]')`).join(", ");
+  // players.id is unique; paired with the explicit row count, this one-way set check proves exact roster equality.
+  return `AND NOT EXISTS(SELECT ${current} FROM players ${alias} WHERE ${alias}.room_id = r.id
+    EXCEPT SELECT ${expected} FROM json_each(?${jsonParameter}) AS expected_player)`;
+}
+
 function coveredController(snapshot: CanonicalSnapshot, tokenHash: string): boolean {
   const sessions = snapshot.players.filter((player) => player.token_hash === tokenHash);
   const host = snapshot.players.find((player) => player.id === snapshot.room.host_player_id);
@@ -85,7 +93,7 @@ function exactSnapshotAfterHeartbeat(original: CanonicalSnapshot, current: Canon
   });
 }
 
-function heartbeatBatch(snapshot: CanonicalSnapshot, tokenHash: string, now: number): readonly CanonicalStatement[] {
+export function buildCanonicalHeartbeatStatements(snapshot: CanonicalSnapshot, tokenHash: string, now: number): readonly CanonicalStatement[] {
   if (snapshot.protocol.kind !== "protected") throw new TypeError("Protected heartbeat scope required.");
   const room = snapshot.room;
   const control = snapshot.protocol.control;
@@ -94,15 +102,12 @@ function heartbeatBatch(snapshot: CanonicalSnapshot, tokenHash: string, now: num
   const controlStart = roomStart + ROOM_COLUMNS.length;
   const rosterCount = controlStart + CONTROL_COLUMNS.length;
   const sessionHash = rosterCount + 1;
-  const playerStart = sessionHash + 1;
+  const playersJsonParameter = sessionHash + 1;
   const exactRoom = exactRowPredicate("r", ROOM_COLUMNS, roomStart);
   const exactControl = exactRowPredicate("c", CONTROL_COLUMNS, controlStart);
-  const exactPlayers = snapshot.players.map((player, index) => {
-    const start = playerStart + index * PLAYER_COLUMNS.length;
-    return `AND EXISTS(SELECT 1 FROM players p WHERE ${exactRowPredicate("p", PLAYER_COLUMNS, start)})`;
-  }).join("\n");
+  const exactPlayers = exactRosterPredicate("p", PLAYER_COLUMNS, playersJsonParameter);
   const scopeValues: (string | number | null)[] = [room.id, ...roomValues(room), ...controlValues(control), snapshot.players.length,
-    tokenHash, ...snapshot.players.flatMap((player) => playerValues(player))];
+    tokenHash, JSON.stringify(snapshot.players.map((player) => playerValues(player)))];
   const expectedRows = snapshot.players.map((player) => ({ ...player,
     ...(player.token_hash === tokenHash && !coveredController(snapshot, tokenHash)
       && shouldRefreshCanonicalHeartbeat(player.connected_at, now)
@@ -111,13 +116,12 @@ function heartbeatBatch(snapshot: CanonicalSnapshot, tokenHash: string, now: num
   const expectedUpdates = expectedRows.filter((player, index) => player.connected_at !== snapshot.players[index]?.connected_at).length;
   const postRoomStart = 2;
   const postControlStart = postRoomStart + ROOM_COLUMNS.length;
-  const postPlayerStart = postControlStart + CONTROL_COLUMNS.length + 1;
-  const exactPostPlayers = expectedRows.map((player, index) => {
-    const start = postPlayerStart + index * PLAYER_COLUMNS.length;
-    return `AND EXISTS(SELECT 1 FROM players p WHERE ${exactRowPredicate("p", PLAYER_COLUMNS, start)})`;
-  }).join("\n");
-  const postRosterCount = postPlayerStart + expectedRows.length * PLAYER_COLUMNS.length;
-  const postValues: (string | number | null)[] = [room.id, ...expectedRows.flatMap((player) => playerValues(player)), expectedRows.length];
+  const postPlayersJsonParameter = postControlStart + CONTROL_COLUMNS.length;
+  const postRosterCount = postPlayersJsonParameter + 1;
+  const postExpectedUpdates = postRosterCount + 1;
+  const exactPostPlayers = exactRosterPredicate("p", PLAYER_COLUMNS, postPlayersJsonParameter);
+  const postValues: (string | number | null)[] = [room.id, ...roomValues(room), ...controlValues(control),
+    JSON.stringify(expectedRows.map((player) => playerValues(player))), expectedRows.length, expectedUpdates];
 
   return [
     statement(`INSERT INTO canonical_tx_step(room_uuid, sequence, step_id, value, ok)
@@ -140,9 +144,9 @@ function heartbeatBatch(snapshot: CanonicalSnapshot, tokenHash: string, now: num
           AND ${exactRowPredicate("c", CONTROL_COLUMNS, postControlStart)}
           AND (SELECT COUNT(*) FROM players WHERE room_id = r.id) = ?${postRosterCount}
           AND EXISTS(SELECT 1 FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = 0 AND step_id = 0 AND value = 3 AND ok = 1)
-          AND EXISTS(SELECT 1 FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = 0 AND step_id = 1 AND value = ?${postRosterCount + 1} AND ok = 1)
+          AND EXISTS(SELECT 1 FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = 0 AND step_id = 1 AND value = ?${postExpectedUpdates} AND ok = 1)
           ${exactPostPlayers}) THEN 1 ELSE 0 END`,
-    [room.id, ...roomValues(room), ...controlValues(control), ...postValues, expectedUpdates]),
+    postValues),
     statement(`SELECT
         MAX(CASE WHEN step_id = 0 AND value = 3 AND ok = 1 THEN 1 ELSE 0 END) AS scope_ok,
         MAX(CASE WHEN step_id = 1 AND value = ?2 AND ok = 1 THEN 1 ELSE 0 END) AS update_ok,
@@ -177,7 +181,7 @@ export async function executeCanonicalHeartbeat(database: D1Database, roomUuid: 
   const eligible = !coveredController(snapshot, tokenHash)
     ? sessions.filter((player) => shouldRefreshCanonicalHeartbeat(player.connected_at, now)).length : 0;
   try {
-    const statements = heartbeatBatch(snapshot, tokenHash, now);
+    const statements = buildCanonicalHeartbeatStatements(snapshot, tokenHash, now);
     const results = await database.batch(statements
       .map(({ sql, values }) => database.prepare(sql).bind(...values)));
     const proof = results[4]?.results?.[0] as { scope_ok?: number; update_ok?: number; post_ok?: number; step_count?: number } | undefined;
