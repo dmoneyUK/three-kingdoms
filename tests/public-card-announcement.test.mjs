@@ -1491,7 +1491,20 @@ test("exact root CardFace repairs only matching kind-only opening narration and 
     publicNoticeEventId: rootEventId,
     publicNotice: "Source played [Duel].",
   }), "Source played [Duel].", source.name, source.id, source.name, target.name, {}, rootEventId);
-  assert.equal(duelCopy.message, "Source played [A♣ Duel].");
+  assert.equal(duelCopy.message, "Source played [A♣ Duel] targeting Target.");
+  assert.equal(duelCopy.compactMessage, duelCopy.message);
+  assert.equal(duelCopy.accessibleLabel, duelCopy.message);
+  assert.equal(duelCopy.segments.map((segment) => segment.text).join(""), duelCopy.message);
+  assert.deepEqual(duelCopy.segments.filter((segment) => segment.kind === "player").map((segment) => segment.playerId),
+    [source.id, target.id]);
+
+  const duelWithoutRosterTarget = publicCardAnnouncementCopy(action({
+    rootEventId, sourceId: source.id, targetId: target.id, cardKind: "Duel", cardFace: duelFace,
+    motion: { type: "duel", scopeKey: "room:duel" }, publicNoticeEventId: rootEventId,
+    publicNotice: "Source played [Duel].",
+  }), "Source played [Duel].", source.name, source.id, source.name, null, {}, rootEventId);
+  assert.equal(duelWithoutRosterTarget.message, "Source played [A♣ Duel].",
+    "without the roster-backed target name the repair must not infer a target");
 
   const equipmentFace = { id: "root-weapon", kind: "ZhugeCrossbow", rank: "A", suit: "♣" };
   const equipmentHeadline = publicH4Copy([source, " equipped ", publicH4CardKindReference("ZhugeCrossbow"), "."]);

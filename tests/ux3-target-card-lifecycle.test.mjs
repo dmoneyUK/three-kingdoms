@@ -302,6 +302,39 @@ test("Dismantle read waits for the exact event/outcome, two visible frames and u
   }
 });
 
+test("ordinary concealed Steal retires after the exact placed result completes its visible 3s read", () => {
+  const lifecycle = renderTargetCardProbe({
+    ...defaultInputs(),
+    outcome: "STEAL_RESOLVED",
+    stealSettlementCandidate: cardAcquisitionCandidate({ acquisitionKind: "STEAL", sourceZone: "hand" }),
+  });
+  const env = lifecycle.environment;
+  const copy = visibleElement({ publicCardResult: "STEAL_RESOLVED", publicCardAnnouncementDelivery: "VISIBLE" });
+  const display = visibleElement({ publicCardSettlementEventId: "result-event", publicCardSettlementOutcome: "STEAL_RESOLVED", publicCardReady: "true" });
+  const resultCard = visibleElement({ publicResultEventId: "result-event", publicResultLayout: "placed", publicResultCardId: "private-card" });
+  display.announcement = copy;
+  env.setSelector('[data-public-card-display="true"]', [display]);
+  env.setSelector("[data-public-result-event-id]", [resultCard]);
+  env.setSelector(".public-activity-chip, .visible-countdown, .opponent-inspection-floating-shell, .card-details-panel, .hero-details-panel, .card-pool-target-stage", []);
+  try {
+    lifecycle.setSteal(acquisitionState({ journeySettled: true }));
+    env.stepFrame(0);
+    env.stepFrame(16);
+    assert.equal(lifecycle.current.state.activeStealSettlement.h4VisibleSinceMs, 16,
+      "the exact visible H4 and placed anonymous Hand result start the ordinary Steal read");
+    env.stepFrame(3_015);
+    assert.equal(lifecycle.current.state.activeStealSettlement.exiting, false, "the complete 3s visible read remains available");
+    env.stepFrame(3_016);
+    assert.equal(lifecycle.current.state.activeStealSettlement.exiting, true, "the exact settlement exits after its 3s visible read");
+    assert.equal(env.timers.size, 1, "the existing fade owns the final retirement interval");
+    env.advanceTimers(150);
+    assert.equal(lifecycle.current.state.activeStealSettlement, null, "the acquisition presentation retires without a room refresh");
+  } finally {
+    lifecycle.close();
+    env.restore();
+  }
+});
+
 test("Retaliation read rejects the wrong H4 owner, label and unplaced private result, resets when hidden, and cleans up under StrictMode", () => {
   const lifecycle = renderTargetCardProbe({
     ...defaultInputs(),
