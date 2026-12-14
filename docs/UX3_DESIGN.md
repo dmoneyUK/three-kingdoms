@@ -608,6 +608,22 @@ One P2 finding. `app/components/game/opponent-player-card.tsx:145` renders `.opp
 
 Finding count: Standards **0**; Spec **1 (P2: missing visible role placement on Bot seats)**.
 
+## UX3 Manager re-review — UX3-CLIENT-ISSUE-01, ROLE-REVEAL-01 correction (2026-12-14)
+
+**Reviewed source:** `5fe1476c3a64200e4422300c5362303bc8ed18c4`, directly based on Manager re-anchor `1850128867c7dde54f168d062fb3d11c1bf8cf22`; Main `9034752c3d0127bec969ecfa1c84ce1a1483590c` is an ancestor. Handover-only follow-up `3806cd0657b45e6767907f3279bbcace3f58dbff` contains no source changes. The patch is limited to `app/sequence-overrides.css` and `tests/browser/h2-dead-role-reveal.spec.mjs`.
+
+### Standards
+
+No findings. The correction uses the existing seat overlay and presentational CSS, keeps the label passive, preserves the hit target and leaves role authorization/data flow unchanged.
+
+### Spec
+
+No findings. The Browser regression uses a defeated Bot with a visible waiting chip and Lord badge; it checks the role is visible and within both the seat and hero card, has no overlap with the Bot chip, Lord badge or long player name, is not clipped or interactive, and leaves the target hit test unchanged. I inspected the submitted 390×844 portrait and 1440×1000 desktop screenshots; the role label is legible and separated from the chip/name/badge. The test retains the living-at-zero-HP, finished-match and viewer-switch assertions.
+
+**Validation state:** Agent reports one valid TDD RED caused by the Bot-chip overlap, followed by two GREEN runs (1/1 each); `room-safety-render` passed 32/32; targeted ESLint, build and diff-check passed. I inspected the candidate diff, Handover and both screenshots, and independently checked the exact commit ancestry and a clean diff-check. Exact-SHA CI and Staging have **not** run for this candidate; no Worker was deployed. Source review is passed, exact R7 evidence is pending. Owner portrait-iPhone acceptance remains pending; PR #32 remains Draft and no Main promotion is authorized.
+
+Finding count: Standards **0**; Spec **0**. Initial P2 Spec finding on `15e6c3d` is closed by `5fe1476`.
+
 
 ## Preserved Manager records and Owner device acceptance
 
