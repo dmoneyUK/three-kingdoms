@@ -808,6 +808,22 @@ function hasCanonicalInitialDealSnapshot(snapshot: CanonicalSnapshot): boolean {
   return cardIds.size === STANDARD_108_DECK.length && validWork;
 }
 
+function hasCanonicalW04Snapshot(snapshot: CanonicalSnapshot): boolean {
+  const { room, players } = snapshot;
+  if (room.status !== "playing" || room.write_protocol !== 1 || room.turn_seat === null
+    || !Number.isSafeInteger(room.turn_epoch) || room.turn_epoch < 1
+    || !["draw", "response", "play", "discard", "resolving"].includes(room.phase ?? "")
+    || snapshot.scratchCount !== 0 || snapshot.submissions.length !== 0
+    || !players.some((player) => player.seat === room.turn_seat && player.alive === 1)) return false;
+  if (room.pending_json !== null) {
+    try {
+      const pending: unknown = JSON.parse(room.pending_json);
+      if (!pending || typeof pending !== "object" || Array.isArray(pending)) return false;
+    } catch { return false; }
+  }
+  return true;
+}
+
 /**
  * One SQLite Durable Object per immutable room UUID. It is the only scheduler:
  * Queue carries a single fenced execution ticket and never decides a successor.
@@ -1556,9 +1572,10 @@ export class BotProgressAlarm {
     const exactLobbyWait = snapshot.room.status === "lobby" && snapshot.room.pending_json === null
       && snapshot.room.turn_seat === null && snapshot.work.length === 0 && snapshot.scheduler === null
       && snapshot.scratchCount === 0;
-    const coverageKind = exactLobbyWait ? "no_obligation_lobby"
+    let coverageKind = exactLobbyWait ? "no_obligation_lobby"
       : hasCanonicalInitialDealSnapshot(snapshot) ? "w03_initial_deal"
-        : hasCanonicalHeroSelectionSnapshot(snapshot) ? "w03_hero_selection" : null;
+        : hasCanonicalHeroSelectionSnapshot(snapshot) ? "w03_hero_selection"
+          : hasCanonicalW04Snapshot(snapshot) ? "w04_turn_progress" : null;
     const captured = await this.serialized(async () => {
       const record = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
       if (!record || record.blocked || record.initState !== "ready" || !coverageKind
@@ -1629,12 +1646,23 @@ export class BotProgressAlarm {
     // A hero-selection snapshot is coverable only when the exact terminal
     // permit that produced it belongs to the W03 start transition. Ordinary
     // lobby operations cannot use a status change as an ACK witness.
+    // The first canonical turn start can have the same visible shape as the
+    // initial-deal checkpoint. The terminal operation kind is the witness
+    // that distinguishes a W04 transition from the W03 initial deal itself.
+    if (coverageKind === "w03_initial_deal" && permits.at(-1)?.operationKind === "f1.w04.transition"
+      && hasCanonicalW04Snapshot(snapshot)) {
+      coverageKind = "w04_turn_progress";
+    }
     if (coverageKind === "w03_hero_selection"
       && !["f1.w03.start_heroes", "f1.w03.choose_hero"].includes(permits.at(-1)?.operationKind ?? "")) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
     if (coverageKind === "w03_initial_deal"
       && permits.at(-1)?.operationKind !== "f1.w03.initial_deal") {
+      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    }
+    if (coverageKind === "w04_turn_progress"
+      && permits.at(-1)?.operationKind !== "f1.w04.transition") {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
 

@@ -18,7 +18,7 @@ const CANONICAL_OPERATION_KINDS: ReadonlySet<CanonicalPermit["operationKind"]> =
   "f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats",
   "f1.w02.add_bot", "f1.w02.remove_bot", "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands",
   "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes",
-  "f1.w03.choose_hero", "f1.w03.initial_deal",
+  "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition",
 ]);
 
 export type CanonicalPermitEntry = {
@@ -28,7 +28,7 @@ export type CanonicalPermitEntry = {
 };
 
 export type CanonicalPermitDescriptor = {
-  kind: "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal";
+  kind: "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress";
   schedulingRevision: number;
   projectionRevision: number;
 };
@@ -80,7 +80,7 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
     || !Array.isArray(record.entries) || record.entries.length > 32
     || !record.descriptor || typeof record.descriptor !== "object" || Array.isArray(record.descriptor)
     || !exactKeys(record.descriptor as Record<string, unknown>, ["kind", "schedulingRevision", "projectionRevision"])
-    || !["no_obligation_lobby", "w03_hero_selection", "w03_initial_deal"]
+    || !["no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress"]
       .includes(String((record.descriptor as Record<string, unknown>).kind))
     || !safeCounter((record.descriptor as Record<string, unknown>).schedulingRevision)
     || !safeCounter((record.descriptor as Record<string, unknown>).projectionRevision)
@@ -153,6 +153,7 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w03_start_heroes: "f1.w03.start_heroes",
     w03_choose_hero: "f1.w03.choose_hero",
     w03_initial_deal: "f1.w03.initial_deal",
+    w04_transition: "f1.w04.transition",
   };
   return operationKinds[operation.kind];
 }
@@ -197,10 +198,125 @@ function parseCanonicalTestHandPreset(value: unknown): { id: string; handsBySeat
   return { id: preset.id, handsBySeat };
 }
 
+function parseCanonicalW04Transition(value: Record<string, unknown>): Extract<CanonicalOperationInput, { kind: "w04_transition" }> | null {
+  const fields = ["kind", "transition", "actorId", "tokenHash", "expectedTurnSeat", "expectedTurnEpoch",
+    "expectedPhase", "expectedPendingJson", "expectedDeckJson", "expectedDiscardJson", "expectedLogJson",
+    "expectedSkillStateJson", "expectedCausalEnvelopeJson", "resumePhase", "additionalCards", "drawModifier",
+    "turnSeat", "turnEpochIncrement", "turnStartPublicSequence", "phase", "pendingJson", "deck", "discard",
+    "log", "skillStateJson", "playerChanges", "drawnCards", "transfers", "runtimeFence"] as const;
+  const nullableText = (field: string, max = 100_000) => value[field] === null
+    || typeof value[field] === "string" && (value[field] as string).length <= max;
+  const nullableSequence = (field: string) => value[field] === null
+    || Number.isSafeInteger(value[field]) && (value[field] as number) >= 0;
+  if (!exactRecord(value, fields) || value.kind !== "w04_transition"
+    || !["draw_open", "draw_settle", "draw_replacement", "turn_start"].includes(String(value.transition))
+    || typeof value.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.actorId)
+    || !validCredentialHash(value.tokenHash)
+    || value.expectedTurnSeat !== null && (!Number.isSafeInteger(value.expectedTurnSeat)
+      || (value.expectedTurnSeat as number) < 0 || (value.expectedTurnSeat as number) >= 6)
+    || !Number.isSafeInteger(value.expectedTurnEpoch) || (value.expectedTurnEpoch as number) < 0
+    || !nullableText("expectedPhase", 80) || !nullableText("expectedPendingJson")
+    || !nullableText("expectedDeckJson") || !nullableText("expectedDiscardJson") || !nullableText("expectedLogJson")
+    || !nullableText("expectedSkillStateJson") || !nullableText("expectedCausalEnvelopeJson")
+    || typeof value.resumePhase !== "string" || value.resumePhase.length > 80 || !value.resumePhase.startsWith("draw")
+    || !Number.isSafeInteger(value.additionalCards) || (value.additionalCards as number) < -1
+      || (value.additionalCards as number) > 1
+    || value.turnSeat === null || !Number.isSafeInteger(value.turnSeat) || (value.turnSeat as number) < 0
+      || (value.turnSeat as number) >= 6
+    || ![0, 1].includes(value.turnEpochIncrement as number)
+    || !nullableSequence("turnStartPublicSequence")
+    || typeof value.phase !== "string" || !["draw", "response", "play", "discard", "resolving"].includes(value.phase)
+    || !nullableText("pendingJson") || !Array.isArray(value.deck) || value.deck.length > 108
+    || !Array.isArray(value.discard) || value.discard.length > 108
+    || !Array.isArray(value.drawnCards) || value.drawnCards.length > 108
+    || !Array.isArray(value.log) || value.log.length > 200
+    || value.log.some((entry) => typeof entry !== "string" || entry.length > 100_000)
+    || value.skillStateJson !== null && (typeof value.skillStateJson !== "string" || value.skillStateJson.length > 100_000)
+    || value.deck.some((card) => !parsePhysicalCard(card))
+    || value.discard.some((card) => !parsePhysicalCard(card))
+    || value.drawnCards.some((card) => !parsePhysicalCard(card))
+    || !Array.isArray(value.playerChanges) || value.playerChanges.length > 6
+    || !Array.isArray(value.transfers) || value.transfers.length > 6) return null;
+
+  const playerIds = new Set<string>();
+  const playerChanges: Extract<CanonicalOperationInput, { kind: "w04_transition" }>["playerChanges"][number][] = [];
+  for (const raw of value.playerChanges) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const change = raw as Record<string, unknown>;
+    if (!exactRecord(change, ["playerId", "handJson"]) || typeof change.playerId !== "string"
+      || !/^[0-9a-f-]{36}$/i.test(change.playerId) || playerIds.has(change.playerId)
+      || typeof change.handJson !== "string" || change.handJson.length > 100_000) return null;
+    let hand: unknown;
+    try { hand = JSON.parse(change.handJson); } catch { return null; }
+    if (!Array.isArray(hand) || hand.length > 108 || hand.some((card) => !parsePhysicalCard(card))) return null;
+    playerIds.add(change.playerId);
+    playerChanges.push({ playerId: change.playerId, handJson: change.handJson });
+  }
+
+  const transfers: Extract<CanonicalOperationInput, { kind: "w04_transition" }>["transfers"][number][] = [];
+  const transferIds = new Set<string>();
+  for (const raw of value.transfers) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const transfer = raw as Record<string, unknown>;
+    if (!exactRecord(transfer, ["sourceId", "cardId"])
+      || typeof transfer.sourceId !== "string" || !/^[0-9a-f-]{36}$/i.test(transfer.sourceId)
+      || typeof transfer.cardId !== "string" || !/^[0-9a-f-]{36}$/i.test(transfer.cardId)
+      || transferIds.has(transfer.cardId)) return null;
+    transferIds.add(transfer.cardId);
+    transfers.push({ sourceId: transfer.sourceId, cardId: transfer.cardId });
+  }
+
+  let drawModifier: Extract<CanonicalOperationInput, { kind: "w04_transition" }>["drawModifier"] = null;
+  if (value.drawModifier !== null) {
+    if (!value.drawModifier || typeof value.drawModifier !== "object" || Array.isArray(value.drawModifier)) return null;
+    const modifier = value.drawModifier as Record<string, unknown>;
+    if (modifier.effectId === "zhou_yu_yingzi" && exactRecord(modifier, ["effectId", "amount"])
+      && modifier.amount === 1) {
+      drawModifier = { effectId: "zhou_yu_yingzi", amount: 1 };
+    } else if (modifier.effectId === "xu_chu_bared_bodied"
+      && exactRecord(modifier, ["effectId", "amount", "modifierId"])
+      && modifier.amount === -1 && modifier.modifierId === "bared_bodied") {
+      drawModifier = { effectId: "xu_chu_bared_bodied", amount: -1, modifierId: "bared_bodied" };
+    } else return null;
+  }
+
+  let runtimeFence: Extract<CanonicalOperationInput, { kind: "w04_transition" }>["runtimeFence"] = null;
+  if (value.runtimeFence !== null) {
+    if (!value.runtimeFence || typeof value.runtimeFence !== "object" || Array.isArray(value.runtimeFence)) return null;
+    const fence = value.runtimeFence as Record<string, unknown>;
+    if (!exactRecord(fence, ["decisionId", "actionRevision", "workLeaseToken", "roomLeaseToken", "now"])
+      || typeof fence.decisionId !== "string" || fence.decisionId.length < 1 || fence.decisionId.length > 128
+      || typeof fence.actionRevision !== "string" || fence.actionRevision.length < 1 || fence.actionRevision.length > 1024
+      || typeof fence.workLeaseToken !== "string" || !/^[0-9a-f-]{36}$/i.test(fence.workLeaseToken)
+      || typeof fence.roomLeaseToken !== "string" || !/^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken)
+      || !Number.isSafeInteger(fence.now) || (fence.now as number) < 0) return null;
+    runtimeFence = { decisionId: fence.decisionId, actionRevision: fence.actionRevision,
+      workLeaseToken: fence.workLeaseToken, roomLeaseToken: fence.roomLeaseToken, now: fence.now as number };
+  }
+
+  return { kind: "w04_transition", transition: value.transition as Extract<CanonicalOperationInput, { kind: "w04_transition" }>["transition"],
+    actorId: value.actorId, tokenHash: value.tokenHash, expectedTurnSeat: value.expectedTurnSeat as number | null,
+    expectedTurnEpoch: value.expectedTurnEpoch as number, expectedPhase: value.expectedPhase as string | null,
+    expectedPendingJson: value.expectedPendingJson as string | null, expectedDeckJson: value.expectedDeckJson as string | null,
+    expectedDiscardJson: value.expectedDiscardJson as string | null, expectedLogJson: value.expectedLogJson as string | null,
+    expectedSkillStateJson: value.expectedSkillStateJson as string | null,
+    expectedCausalEnvelopeJson: value.expectedCausalEnvelopeJson as string | null, resumePhase: value.resumePhase,
+    additionalCards: value.additionalCards as number, drawModifier, turnSeat: value.turnSeat as number,
+    turnEpochIncrement: value.turnEpochIncrement as 0 | 1,
+    turnStartPublicSequence: value.turnStartPublicSequence as number | null, phase: value.phase,
+    pendingJson: value.pendingJson as string | null,
+    deck: value.deck.map(parsePhysicalCard) as NonNullable<ReturnType<typeof parsePhysicalCard>>[],
+    discard: value.discard.map(parsePhysicalCard) as NonNullable<ReturnType<typeof parsePhysicalCard>>[],
+    log: [...value.log] as string[], skillStateJson: value.skillStateJson as string | null,
+    playerChanges, drawnCards: value.drawnCards.map(parsePhysicalCard) as NonNullable<ReturnType<typeof parsePhysicalCard>>[],
+    transfers, runtimeFence };
+}
+
 /** Accepts only the existing fixed canonical operation inputs; callers never supply SQL or tuple fields. */
 export function parseCanonicalOperationInput(value: unknown): CanonicalOperationInput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const operation = value as Record<string, unknown>;
+  if (operation.kind === "w04_transition") return parseCanonicalW04Transition(operation);
   if (operation.kind === "w03_start_heroes") {
     const heroIds = new Set(IMPLEMENTED_STANDARD_HEROES.map((hero) => hero.id));
     if (!exactRecord(operation, ["kind", "actorId", "tokenHash", "claim", "assignments", "activeRoomCutoff"])
@@ -482,7 +598,7 @@ export function createCanonicalPermitTransport(namespace: BotProgressNamespace):
         || !new RegExp(`^${permit.sequence}:[0-9a-f]{32}$`).test(permit.mutationId)
         || !/^[0-9a-f]{64}$/.test(permit.intentDigest)
         || !["f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats", "f1.w02.add_bot", "f1.w02.remove_bot",
-          "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes", "f1.w03.choose_hero", "f1.w03.initial_deal"]
+          "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes", "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition"]
           .includes(permit.operationKind)) throw new Error("canonical_permit_invalid_grant");
       return { kind: "registered", permit, summary };
     },

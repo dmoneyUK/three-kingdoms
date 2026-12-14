@@ -138,7 +138,8 @@ export type CanonicalOperationKind =
   | "f1.test.w07.negation_submission"
   | "f1.w03.start_heroes"
   | "f1.w03.choose_hero"
-  | "f1.w03.initial_deal";
+  | "f1.w03.initial_deal"
+  | "f1.w04.transition";
 
 export type CanonicalHeroAssignment = {
   playerId: string;
@@ -162,6 +163,38 @@ export type CanonicalInitialDealPlayer = {
   hp: number;
   maxHp: number;
   hand: readonly Card[];
+};
+
+export type CanonicalW04TransitionInput = {
+  kind: "w04_transition";
+  transition: "draw_open" | "draw_settle" | "draw_replacement" | "turn_start";
+  actorId: string;
+  tokenHash: string;
+  expectedTurnSeat: number | null;
+  expectedTurnEpoch: number;
+  expectedPhase: string | null;
+  expectedPendingJson: string | null;
+  expectedDeckJson: string | null;
+  expectedDiscardJson: string | null;
+  expectedLogJson: string | null;
+  expectedSkillStateJson: string | null;
+  expectedCausalEnvelopeJson: string | null;
+  resumePhase: string;
+  additionalCards: number;
+  drawModifier: { effectId: "zhou_yu_yingzi" | "xu_chu_bared_bodied"; amount: 1 | -1; modifierId?: "bared_bodied" } | null;
+  turnSeat: number | null;
+  turnEpochIncrement: 0 | 1;
+  turnStartPublicSequence: number | null;
+  phase: string;
+  pendingJson: string | null;
+  deck: readonly Card[];
+  discard: readonly Card[];
+  log: readonly string[];
+  skillStateJson: string | null;
+  playerChanges: readonly { playerId: string; handJson: string }[];
+  drawnCards: readonly Card[];
+  transfers: readonly { sourceId: string; cardId: string }[];
+  runtimeFence: CanonicalHeroRuntimeFence | null;
 };
 
 export type CanonicalTestHandPreset = {
@@ -199,7 +232,8 @@ export type CanonicalOperationInput =
       expectedTurnStartPublicSequence: number | null; turnSeat: number; phase: string | null;
       pendingJson: string | null; deck: readonly Card[]; log: readonly string[];
       skillStateJson: string | null; turnStartPublicSequence: number | null;
-      players: readonly CanonicalInitialDealPlayer[]; runtimeFence: CanonicalHeroRuntimeFence | null };
+      players: readonly CanonicalInitialDealPlayer[]; runtimeFence: CanonicalHeroRuntimeFence | null }
+  | CanonicalW04TransitionInput;
 
 export type CanonicalPermit = {
   roomUuid: string;

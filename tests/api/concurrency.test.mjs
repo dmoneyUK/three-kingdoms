@@ -94,6 +94,111 @@ async function port01cPermit(snapshot, input, sequence = 2) {
   return permit;
 }
 
+function port02bDrawSnapshot({ oldDeck = [], oldDiscard = [], resumePhase = "draw", phase = resumePhase } = {}) {
+  const room = { status: "playing", turn_seat: 0, turn_epoch: 1, phase, pending_json: null,
+    deck_json: JSON.stringify(oldDeck), discard_json: JSON.stringify(oldDiscard), log_json: "[]",
+    turn_start_public_sequence: null, skill_state_json: "{}", causal_envelope_json: null };
+  const actor = { ...port01cPlayer(PORT01C_HOST_ID, PORT01C_ROOM_ID, { name: "Lord", tokenHash: PORT01C_HOST_HASH,
+    seat: 0, controllerType: "human" }), role: "Lord", hero: "cao-cao", hp: 4, max_hp: 4, hand_json: "[]" };
+  const snapshot = port01cSnapshot({ room, players: [actor] });
+  return { snapshot, resumePhase };
+}
+
+async function port02bDrawFixture({ oldDeck = [], oldDiscard = [], deck = oldDeck, discard = oldDiscard,
+  drawnCards = [], playerChanges = [], resumePhase = "draw", expectedTurnEpoch = 1 } = {}) {
+  const { snapshot } = port02bDrawSnapshot({ oldDeck: [...oldDeck], oldDiscard: [...oldDiscard], resumePhase });
+  const input = { kind: "w04_transition", transition: "draw_settle", actorId: PORT01C_HOST_ID,
+    tokenHash: PORT01C_HOST_HASH, expectedTurnSeat: 0, expectedTurnEpoch, expectedPhase: resumePhase,
+    expectedPendingJson: null, expectedDeckJson: JSON.stringify(oldDeck), expectedDiscardJson: JSON.stringify(oldDiscard),
+    expectedLogJson: "[]", expectedSkillStateJson: "{}", expectedCausalEnvelopeJson: null, resumePhase,
+    additionalCards: 0, drawModifier: null, turnSeat: 0, turnEpochIncrement: 0,
+    turnStartPublicSequence: null, phase: "play", pendingJson: null, deck, discard, log: ["Draw Phase settled."],
+    skillStateJson: "{}", playerChanges, drawnCards, transfers: [], runtimeFence: null };
+  const permit = { roomUuid: snapshot.room.id, sequence: 2, mutationId: `2:${"e".repeat(32)}`,
+    intentDigest: "0".repeat(64), operationKind: "f1.w04.transition" };
+  permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
+  return { snapshot, permit, input };
+}
+
+async function port02bDrawPlan(options = {}) {
+  const { snapshot, permit, input } = await port02bDrawFixture(options);
+  return compileCanonicalPlan(snapshot, permit, input);
+}
+
+test("FND-PORT-02B compiler accepts zero, partial, skipped, and reshuffled draw outcomes", async () => {
+  const handWriteCount = (result) => canonicalOperationStatements(result.plan.snapshot, result.plan.permit,
+    result.plan.input, result.plan.presetJson).filter((statement) => statement.sql.startsWith("UPDATE players SET hand_json")).length;
+
+  const empty = await port02bDrawPlan();
+  assert.equal(empty.kind, "plan", "an exhausted deck and discard still commit the Draw Phase transition");
+  assert.equal(handWriteCount(empty), 0, "a zero-card draw commits no redundant private-hand write");
+
+  const remaining = card("Dodge", "w04-shortage-remaining");
+  const partial = await port02bDrawPlan({ oldDeck: [remaining], deck: [], drawnCards: [remaining],
+    playerChanges: [{ playerId: PORT01C_HOST_ID, handJson: JSON.stringify([remaining]) }] });
+  assert.equal(partial.kind, "plan", "a short physical pool transfers only the one card that exists");
+  assert.equal(handWriteCount(partial), 1, "a partial result has exactly one required private-hand write");
+
+  const skipped = await port02bDrawPlan({ resumePhase: "draw-skip-draw" });
+  assert.equal(skipped.kind, "plan", "a Draw Phase skipped by the established rule advances without a player write");
+  assert.equal(handWriteCount(skipped), 0, "a skipped draw has no private-hand mutation");
+
+  const recycled = [card("Dodge", "w04-reshuffle-a"), card("Peach", "w04-reshuffle-b")];
+  const reshuffle = await port02bDrawPlan({ oldDiscard: recycled, discard: [], drawnCards: recycled,
+    playerChanges: [{ playerId: PORT01C_HOST_ID, handJson: JSON.stringify(recycled) }] });
+  assert.equal(reshuffle.kind, "plan", "a reshuffle can draw physical cards from discard with exact zone conservation");
+  assert.equal(handWriteCount(reshuffle), 1, "the physical reshuffle result is written to the private hand once");
+
+  const { snapshot } = port02bDrawSnapshot({ phase: "resolving" });
+  const turnStart = { kind: "w04_transition", transition: "turn_start", actorId: PORT01C_HOST_ID,
+    tokenHash: PORT01C_HOST_HASH, expectedTurnSeat: 0, expectedTurnEpoch: 1, expectedPhase: "resolving",
+    expectedPendingJson: null, expectedDeckJson: "[]", expectedDiscardJson: "[]", expectedLogJson: "[]",
+    expectedSkillStateJson: "{}", expectedCausalEnvelopeJson: null, resumePhase: "draw", additionalCards: 0,
+    drawModifier: null, turnSeat: 0, turnEpochIncrement: 1, turnStartPublicSequence: 1, phase: "draw",
+    pendingJson: null, deck: [], discard: [], log: ["Turn begins."], skillStateJson: "{}",
+    playerChanges: [], drawnCards: [], transfers: [], runtimeFence: null };
+  const permit = { roomUuid: snapshot.room.id, sequence: 2, mutationId: `2:${"f".repeat(32)}`,
+    intentDigest: "0".repeat(64), operationKind: "f1.w04.transition" };
+  permit.intentDigest = await canonicalIntentDigest(snapshot, permit, turnStart);
+  const turnStartPlan = await compileCanonicalPlan(snapshot, permit, turnStart);
+  assert.equal(turnStartPlan.kind, "plan", "the fenced turn-start transition is accepted by the canonical compiler");
+  const turnStartStatements = canonicalOperationStatements(turnStartPlan.plan.snapshot, turnStartPlan.plan.permit,
+    turnStartPlan.plan.input, turnStartPlan.plan.presetJson);
+  const turnStartRoomUpdate = turnStartStatements.find((statement) => statement.sql.includes("turn_epoch = turn_epoch + ?8"));
+  assert.equal(turnStartRoomUpdate?.values[7], 1, "the canonical room write advances exactly one turn epoch");
+});
+
+test("FND-PORT-02B compiler rejects a stale expected turn epoch while Draw remains current without mutation", async () => {
+  const { snapshot, permit, input } = await port02bDrawFixture({ expectedTurnEpoch: 0 });
+  assert.equal(snapshot.room.phase, "draw", "the current room is still in Draw Phase");
+  assert.equal(snapshot.room.turn_epoch, 1, "the current room keeps its live turn epoch");
+  assert.equal(input.expectedPhase, snapshot.room.phase, "the expected phase still matches the live Draw Phase");
+  assert.equal(input.expectedTurnEpoch, snapshot.room.turn_epoch - 1, "only the expected turn epoch is stale");
+  assert.equal(input.expectedTurnSeat, snapshot.room.turn_seat, "the expected actor seat remains current");
+  assert.equal(input.expectedPendingJson, snapshot.room.pending_json, "the pending fence remains current");
+  assert.equal(input.expectedDeckJson, snapshot.room.deck_json, "the physical draw pile fence remains current");
+  assert.equal(input.expectedDiscardJson, snapshot.room.discard_json, "the discard pile fence remains current");
+
+  const before = {
+    deck: snapshot.room.deck_json,
+    discard: snapshot.room.discard_json,
+    hand: snapshot.players[0].hand_json,
+    control: structuredClone(snapshot.protocol.control),
+    permit: structuredClone(permit),
+  };
+  const result = await compileCanonicalPlan(snapshot, permit, input);
+
+  assert.deepEqual(result, { kind: "blocked", reason: "stale_snapshot" },
+    "a stale turn epoch is rejected before a canonical W04 plan can be emitted");
+  assert.equal("plan" in result, false, "rejection emits no card, permit, or control-write statements");
+  assert.equal(snapshot.room.deck_json, before.deck, "rejection does not move a physical card from the deck");
+  assert.equal(snapshot.room.discard_json, before.discard, "rejection does not move a physical card from discard");
+  assert.equal(snapshot.players[0].hand_json, before.hand, "rejection does not change the actor's private hand");
+  assert.deepEqual(snapshot.protocol.control, before.control,
+    "rejection does not change scheduling/projection revisions, reservation, seal, or ACK watermarks");
+  assert.deepEqual(permit, before.permit, "rejection does not change the permit receipt or state");
+});
+
 test("FND-PORT-01C compiler rejects Bot add when a non-Bot owns the requestId", async () => {
   const host = port01cPlayer(PORT01C_HOST_ID, PORT01C_ROOM_ID, { name: "Host", tokenHash: PORT01C_HOST_HASH,
     seat: 0, controllerType: "human" });

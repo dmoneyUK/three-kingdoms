@@ -110,7 +110,43 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
   const extra: (string | number | null)[] = [];
   let operation = "";
 
-  if (input.kind === "w01_join") {
+  if (input.kind === "w04_transition") {
+    const actorId = next;
+    const tokenHash = next + 1;
+    const oldTurnSeat = next + 2;
+    const oldTurnEpoch = next + 3;
+    const oldPhase = next + 4;
+    const oldPending = next + 5;
+    extra.push(input.actorId, input.tokenHash, input.expectedTurnSeat, input.expectedTurnEpoch,
+      input.expectedPhase, input.expectedPendingJson);
+    let actorFence: string;
+    if (input.runtimeFence) {
+      const decisionId = next + 6;
+      const actionRevision = next + 7;
+      const workLease = next + 8;
+      const roomLease = next + 9;
+      const now = next + 10;
+      extra.push(input.runtimeFence.decisionId, input.runtimeFence.actionRevision,
+        input.runtimeFence.workLeaseToken, input.runtimeFence.roomLeaseToken, input.runtimeFence.now);
+      actorFence = `actor.controller_type = 'bot' AND actor.is_test_player = 0
+        AND EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id AND w.decision_id = ?${decisionId}
+          AND w.bot_id = actor.id AND w.action_revision = ?${actionRevision} AND w.status = 'claimed'
+          AND w.budget_reserved = 1 AND w.lease_token = ?${workLease} AND w.lease_until > ?${now})
+        AND EXISTS(SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = r.id
+          AND s.lease_token = ?${roomLease} AND s.lease_until > ?${now})`;
+    } else if (input.transition === "turn_start") {
+      actorFence = `actor.controller_type IN ('human', 'test', 'bot')
+        AND actor.is_test_player = CASE WHEN actor.controller_type = 'test' THEN 1 ELSE 0 END`;
+    } else {
+      actorFence = `actor.controller_type IN ('human', 'test')
+        AND actor.is_test_player = CASE WHEN actor.controller_type = 'test' THEN 1 ELSE 0 END`;
+    }
+    const actorSeat = input.transition === "turn_start" ? `actor.seat = ${input.turnSeat}` : `actor.seat = r.turn_seat`;
+    operation = `r.status = 'playing' AND r.turn_seat IS ?${oldTurnSeat} AND r.turn_epoch = ?${oldTurnEpoch}
+      AND r.phase IS ?${oldPhase} AND r.pending_json IS ?${oldPending}
+      AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${actorId}
+        AND actor.token_hash = ?${tokenHash} AND actor.alive = 1 AND actor.seat >= 0 AND ${actorSeat} AND ${actorFence})`;
+  } else if (input.kind === "w01_join") {
     const playerId = next;
     const tokenHash = next + 2;
     const seat = next + 3;
@@ -870,6 +906,42 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     [snapshot.room.id, snapshot.room.code, input.turnSeat, input.phase, input.pendingJson,
       JSON.stringify(input.deck), JSON.stringify(input.log), input.skillStateJson,
       input.expectedTurnEpoch + 1, input.turnStartPublicSequence, permit.sequence]));
+  } else if (input.kind === "w04_transition") {
+    input.playerChanges.forEach((change, index) => {
+      const prior = snapshot.players.find((player) => player.id === change.playerId);
+      if (!prior) throw new TypeError("The canonical Draw Phase player is unavailable.");
+      statements.push(spec(`UPDATE players SET hand_json = ?1
+        WHERE id = ?2 AND room_id = ?3 AND hand_json IS ?4
+          AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?3
+            AND scope.sequence = ?5 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)`,
+      [change.handJson, prior.id, snapshot.room.id, prior.hand_json, permit.sequence]));
+      statements.push(guardChanges(snapshot.room.id, permit.sequence, 30 + index, 1));
+    });
+
+    const roomEquality = indexedEqualities("r", ROOM_COLUMNS, 10);
+    const updateRoom = spec(`UPDATE rooms AS r SET turn_seat = ?1, phase = ?2, pending_json = ?3,
+        deck_json = ?4, discard_json = ?5, log_json = ?6, skill_state_json = ?7,
+        turn_epoch = turn_epoch + ?8, turn_start_public_sequence = ?9
+      WHERE ${roomEquality}
+        AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?31
+          AND scope.sequence = ?32 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)
+        ${input.playerChanges.map((_, index) => `AND EXISTS(SELECT 1 FROM canonical_tx_step player_${index}
+          WHERE player_${index}.room_uuid = ?31 AND player_${index}.sequence = ?32
+            AND player_${index}.step_id = ${30 + index} AND player_${index}.value = 1 AND player_${index}.ok = 1)`).join("\n        ")}`,
+    [input.turnSeat, input.phase, input.pendingJson, JSON.stringify(input.deck), JSON.stringify(input.discard),
+      JSON.stringify(input.log), input.skillStateJson, input.turnEpochIncrement, input.turnStartPublicSequence,
+      ...ROOM_VALUES(snapshot.room), snapshot.room.id, permit.sequence]);
+    statements.push(updateRoom, guardChanges(snapshot.room.id, permit.sequence, 80, 1));
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 81,
+      `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?4 AND r.code = ?5 AND r.status = 'playing'
+        AND r.turn_seat IS ?6 AND r.phase IS ?7 AND r.pending_json IS ?8
+        AND r.deck_json IS ?9 AND r.discard_json IS ?10 AND r.log_json IS ?11
+        AND r.skill_state_json IS ?12 AND r.turn_epoch = ?13
+        AND r.turn_start_public_sequence IS ?14)
+        AND (SELECT COUNT(*) FROM players WHERE room_id = ?4) = ?15`,
+    [snapshot.room.id, snapshot.room.code, input.turnSeat, input.phase, input.pendingJson,
+      JSON.stringify(input.deck), JSON.stringify(input.discard), JSON.stringify(input.log), input.skillStateJson,
+      snapshot.room.turn_epoch + input.turnEpochIncrement, input.turnStartPublicSequence, snapshot.players.length]));
   } else if (input.kind === "w01_join") {
     statements.push(spec(`INSERT INTO players(id, room_id, name, token_hash, seat, connected_at)
       SELECT ?1, r.id, ?2, ?3, ?4, ?5 FROM rooms r
