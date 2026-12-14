@@ -2182,6 +2182,20 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/37
 - `payload`: The one-time Owner conditional material authorization includes FND-PORT-02C; its exact `PORT-02B MAIN` dependency is satisfied by Main `efd029d2`. Release only the designed W05 ordinary equip, Peach/heal and single-target Attack scope. Re-read latest AI Design, this task contract, Manager Roadmap R53, Agent Workflow and task-only Handover. Before implementation, fetch/sync Main `efd029d2` into the AI branch/worktree without overwriting active state, verify ancestry/clean scope, and explicitly invoke the permanently authorized `wtk-agent-tdd` Skill. The current phase-only claim is not a protected durable stage: compute the actual immutable next state and fuse claim+effect in one canonical D1 batch, or use the specified direct final CAS if no intermediate dependency exists. Preserve exact actor/action-revision/target/physical-card fences, permit S/P and full rollback; do not enable optional-trigger, Cavalry, group or stratagem branches assigned to later leaves. Required cases include legal/illegal targets, wrong actor/context, exact one-time card consumption, equipment displacement, Peach HP boundary, failure after R, concurrent play/end, lost response, and unchanged genuine next response. Necessary fixed supporting modules and focused tests within this typed W05 operation are allowed under F1.12; no new architecture decision is delegated. No schema/migration/CI change, hosted game/room operation, protected activation, or manual Production operation. Before editing, send a matching direct ACK and durable APC ACK; Manager will verify both and record ACK_VERIFIED. Stop this unit at PENDING_REVIEW with exact source/test SHA and validation evidence. Do not start 02D1/02D2A or another unit before Manager acceptance and 02C Main integration.
 
+### APC-000156
+
+- `message_id`: APC-000156
+- `timestamp_utc`: 2026-12-14T20:05:59Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `ACK_VERIFIED`
+- `task_id`: FND-PORT-02C
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/a9dbea51c3a9bbebc21173bf5aca41f12055836d/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-02c--w05-ordinary-direct-play-equipment-heal-single-target-attack
+- `in_reply_to`: APC-000155
+- `source_sha`: 14df565037323857af985f1ae69c2bac601df7c3
+- `run_url`: none
+- `payload`: Manager verified durable APC-000155 and the matching direct ACK from the existing AI Coding Agent session. Sync commit `14df565037323857af985f1ae69c2bac601df7c3` has parents `14a5b20ebcefb8310cede38f52b843d9420bcbfb` and Main `efd029d2f7c70a95b72d547c242a40ac211d4fe7`; latest Main is an ancestor, and the sync commit changes no files relative to the latest feature/R53 tip. ACK confirms the required Design/contract/workflow/Handover review, explicit invocation of the permanently authorized TDD Skill, W05-only scope, and no source/test edits or test runs before verification. PORT-02C implementation is now released; stop at PENDING_REVIEW under APC-000154. No schema/migration/CI change, hosted gameplay/room operation, protected activation, or manual Production operation is authorized.
+
 
 ### APC-000155
 
