@@ -1566,3 +1566,18 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `21f3cb6cee89723375fedb948ef64fb1f678f092`
 - `run_url`: `none`
 - `payload`: Acknowledged the same-task APC-000110 correction; no new task or allowance. I will add only the two requested real local Worker/D1/DO/Queue flags-disabled All-Bot denial cases, asserting HTTP 404 and unchanged room/player/canonical-control/permit state with no Bot Work. Existing success behavior, shared CI/workflow, migrations, and deployment scope remain unchanged. This direct Agent session ACK is also being sent before implementation. PORT-01C remains unstarted.
+
+### APC-000112
+
+- `timestamp_utc`: `2026-12-14T02:57:03Z`
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `FND-PORT-01B`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/ca5804d4c9c3439013bbe477d02dfe0ab37deff8/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01b--w02-enable-modes--generated-test-seats--presets
+- `in_reply_to`: `APC-000110`
+- `source_sha`: `75de4eeccc6d88af79891148f7ed5b05e91e6984`
+- `source_url`: https://github.com/dmoneyUK/three-kingdoms/commit/75de4eeccc6d88af79891148f7ed5b05e91e6984
+- `handover_url`: https://github.com/dmoneyUK/three-kingdoms/blob/dcbe9d04/AI_PLAYER_HANDOVER.md
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49199891893
+- `payload`: APC-000110's same-task flags-disabled coverage correction is delivered on feature/smart-bot-player at exact source SHA `75de4eeccc6d88af79891148f7ed5b05e91e6984`; Agent Handover is updated at `dcbe9d04`. Two real local Worker/D1/DO/Queue negative cases separately passed for BOT_DEMO_ENABLED=false and BOT_TEST_MODE_ENABLED=false, each asserting 404, unchanged room/player/control/permit snapshots, and no Bot Work or scheduler rows; the successful All-Bot conversion regression also passed. Targeted ESLint, syntax checks and diff check passed. Exact-SHA GitHub Actions run `49199891893` completed successfully across all five jobs: API 675 total / 671 passed / 0 failed / 4 skipped; Browser Smoke, lint/build/fast and Staging release-safety checks passed; the two new flag-denial groups each passed 1/1. The normal push-triggered Shared Staging publish/verify completed: canonical D1 ledger 17/17, migration NOOP, Worker version `944e236e-b756-45ad-abd8-f522115b012d` at 100% traffic for this source SHA, read-only Health/homepage and final version readback passed. Hosted gameplay was NOT_RUN_BY_POLICY; no Agent room operation or manual deployment occurred; Production was not deployed. State PENDING_REVIEW / NOT_ACCEPTED; request independent re-review of APC-000110. No PORT-01C started.
