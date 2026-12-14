@@ -3649,3 +3649,60 @@ test("§10.65 authorized private Steal result stays face up until its result own
     await context.close();
   }
 });
+
+test("ordinary concealed-Hand Steal retires after its exact visible sibling H4 and unlocks the next play without refresh", async ({ browser, request }) => {
+  test.setTimeout(60_000);
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 });
+  const page = await context.newPage();
+  try {
+    const material = card("Steal", "visible-read-material");
+    const followUp = card("Attack", "visible-read-follow-up");
+    const hidden = [card("Peach", "visible-read-hidden-a"), card("Peach", "visible-read-hidden-b")];
+    const seed = await seedGame(request, fourPlayers({ hand: [material, followUp] }, { hand: hidden }));
+    const viewport = { width: 390, height: 844 };
+    await openGame(page, seed, 0, viewport);
+    await playCardThroughPage(page, material.id, "TARGET");
+    await passEmptyResponses(request, seed);
+    const dialog = await expectTargetPool(page, "Steal", "Choose one card", "Confirm Steal selection");
+    await tapMobile(page, dialog.getByRole("button", { name: "Choose hidden Hand position 1", exact: true }));
+    const submit = page.waitForResponse((response) => {
+      if (response.url() !== `${API}/api/rooms` || response.request().method() !== "POST") return false;
+      try { return JSON.parse(response.request().postData() ?? "{}").action === "choose_target_card"; }
+      catch { return false; }
+    });
+    await tapMobile(page, dialog.getByRole("button", { name: "Confirm Steal selection", exact: true }));
+    expect((await submit).ok()).toBe(true);
+
+    const result = page.locator("[data-public-result-event-id]");
+    await expect(result).toHaveCount(1);
+    await expect(result).toHaveAttribute("data-public-result-face", "private", { timeout: 20_000 });
+    await expect(result).toHaveAttribute("data-public-result-layout", "placed");
+    await expect(result).toBeVisible();
+    const settlementEventId = await result.getAttribute("data-public-result-event-id");
+    expect(settlementEventId).toBeTruthy();
+    const display = page.locator(`[data-public-card-display="true"][data-public-card-settlement-event-id="${settlementEventId}"]`);
+    await expect(display).toHaveCount(1);
+    await expect(display).toHaveAttribute("data-public-card-settlement-outcome", "STEAL_RESOLVED");
+    await expect(display).toHaveAttribute("data-public-card-ready", "true");
+    const h4 = page.locator(`[data-public-card-announcement="true"][data-public-h4-event-id="${settlementEventId}"][data-public-card-announcement-event-id="${settlementEventId}"]`);
+    await expect(h4).toHaveCount(1);
+    await expect(h4).toHaveAttribute("data-public-card-announcement-delivery", "VISIBLE");
+    await expect(h4).toBeVisible();
+    expect(await display.locator('[data-public-card-announcement="true"]').count()).toBe(0,
+      "the exact settlement H4 is a sibling of the journey display in the real DOM");
+
+    const endTurn = page.locator('[data-console-surface="local-operation"] button[data-end-turn-block-reason]');
+    await expect(endTurn).toBeDisabled();
+    await expect(endTurn).toHaveAttribute("data-next-operation-commit-block-reason", "current-operation-presentation-pending");
+    await expect(result).toHaveCount(0, { timeout: 6_000 });
+    await expect(endTurn).toBeEnabled({ timeout: 3_000 });
+    await expect(endTurn).not.toHaveAttribute("data-next-operation-commit-block-reason", "current-operation-presentation-pending");
+
+    const afterRead = await roomView(request, seed, 0);
+    expect(afterRead.isMyAction).toBe(true);
+    expect(afterRead.currentAction?.legalActions).toContain("play_card");
+    await playCardThroughPage(page, followUp.id, "TARGET");
+  } finally {
+    await context.close();
+  }
+});
