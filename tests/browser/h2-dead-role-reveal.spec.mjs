@@ -1,16 +1,16 @@
 import { expect, test } from "@playwright/test";
 
-async function replaceFixtureRoom(page, { status, phase, targetAlive, targetHp, targetRole, targetName, targetIsTestPlayer = false }) {
-  await page.evaluate(({ status, phase, targetAlive, targetHp, targetRole, targetName, targetIsTestPlayer }) => {
+async function replaceFixtureRoom(page, { status, phase, targetAlive, targetHp, targetRole, targetName, targetIsTestPlayer = false, targetIsBot = false, targetBotStatus = "waiting_for_human" }) {
+  await page.evaluate(({ status, phase, targetAlive, targetHp, targetRole, targetName, targetIsTestPlayer, targetIsBot, targetBotStatus }) => {
     window.__updateBrowserRoom((room) => ({
       ...room,
       status,
       phase,
       players: room.players.map((player) => player.id === "p2"
-        ? { ...player, name: targetName, alive: targetAlive, hp: targetHp, role: targetRole, isTestPlayer: targetIsTestPlayer, isHost: false }
+        ? { ...player, name: targetName, alive: targetAlive, hp: targetHp, role: targetRole, isTestPlayer: targetIsTestPlayer, isBot: targetIsBot, botStatus: targetIsBot ? targetBotStatus : undefined, isHost: false }
         : player),
     }));
-  }, { status, phase, targetAlive, targetHp, targetRole, targetName, targetIsTestPlayer });
+  }, { status, phase, targetAlive, targetHp, targetRole, targetName, targetIsTestPlayer, targetIsBot, targetBotStatus });
 }
 
 async function roleGeometry(page) {
@@ -18,22 +18,35 @@ async function roleGeometry(page) {
     const role = seat.querySelector(".opponent-public-role");
     const name = seat.querySelector(".opponent-player-name");
     const target = seat.querySelector(".opponent-hero-target");
+    const heroCard = seat.querySelector(".opponent-hero-card");
+    const botStatus = seat.querySelector(".bot-status-chip");
+    const lordBadge = seat.querySelector(".opponent-lord-badge");
     const seatRect = seat.getBoundingClientRect();
+    const heroCardRect = heroCard.getBoundingClientRect();
     const roleRect = role.getBoundingClientRect();
     const nameRect = name.getBoundingClientRect();
     const targetRect = target.getBoundingClientRect();
+    const botStatusRect = botStatus?.getBoundingClientRect() ?? null;
+    const lordBadgeRect = lordBadge?.getBoundingClientRect() ?? null;
     const sample = document.elementFromPoint(roleRect.left + roleRect.width / 2, roleRect.top + roleRect.height / 2);
+    const overlaps = (left, right) => Boolean(left && right && left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top);
     return {
       role: { left: roleRect.left, right: roleRect.right, top: roleRect.top, bottom: roleRect.bottom, width: roleRect.width, height: roleRect.height },
       seat: { left: seatRect.left, right: seatRect.right, top: seatRect.top, bottom: seatRect.bottom },
+      heroCard: { left: heroCardRect.left, right: heroCardRect.right, top: heroCardRect.top, bottom: heroCardRect.bottom },
       name: { left: nameRect.left, right: nameRect.right, top: nameRect.top, bottom: nameRect.bottom, title: name.title },
+      botStatus: botStatusRect && { left: botStatusRect.left, right: botStatusRect.right, top: botStatusRect.top, bottom: botStatusRect.bottom },
+      lordBadge: lordBadgeRect && { left: lordBadgeRect.left, right: lordBadgeRect.right, top: lordBadgeRect.top, bottom: lordBadgeRect.bottom },
       target: { left: targetRect.left, right: targetRect.right, top: targetRect.top, bottom: targetRect.bottom, width: targetRect.width, height: targetRect.height },
       tagName: role.tagName,
       tabIndex: role.tabIndex,
       pointerEvents: getComputedStyle(role).pointerEvents,
       clipped: role.scrollWidth > role.clientWidth || role.scrollHeight > role.clientHeight,
       roleNameOverlap: roleRect.left < nameRect.right && roleRect.right > nameRect.left && roleRect.top < nameRect.bottom && roleRect.bottom > nameRect.top,
+      roleBotStatusOverlap: overlaps(roleRect, botStatusRect),
+      roleLordBadgeOverlap: overlaps(roleRect, lordBadgeRect),
       insideSeat: roleRect.left >= seatRect.left && roleRect.right <= seatRect.right && roleRect.top >= seatRect.top && roleRect.bottom <= seatRect.bottom,
+      insideHeroCard: roleRect.left >= heroCardRect.left && roleRect.right <= heroCardRect.right && roleRect.top >= heroCardRect.top && roleRect.bottom <= heroCardRect.bottom,
       hitTargetAtRole: sample?.classList.contains("opponent-hero-target") ?? false,
     };
   });
@@ -58,17 +71,22 @@ test("UX3-ROLE-REVEAL-01 renders passive public identity at phone and desktop si
   });
   await expect(page.locator('[data-player-anchor="p2"] .opponent-public-role')).toHaveCount(0);
   await replaceFixtureRoom(page, {
-    status: "playing", phase: "play", targetAlive: false, targetHp: 0, targetRole: "Rebel",
-    targetName: "A Very Long Defeated Opponent Name",
+    status: "playing", phase: "play", targetAlive: false, targetHp: 0, targetRole: "Lord",
+    targetName: "A Very Long Defeated Opponent Name", targetIsBot: true,
   });
-  const mobileRole = page.getByLabel("Public role: Rebel", { exact: true });
+  const mobileRole = page.getByLabel("Public role: Lord", { exact: true });
   await expect(mobileRole).toBeVisible();
-  await expect(mobileRole).toHaveText("Rebel");
+  await expect(mobileRole).toHaveText("Lord");
+  await expect(page.getByTestId("bot-status-p2")).toBeVisible();
+  await expect(page.locator('[data-player-anchor="p2"] .opponent-lord-badge')).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("role-reveal-mobile-390x844.png"), fullPage: true });
 
   const mobileGeometry = await roleGeometry(page);
   expect(mobileGeometry.insideSeat).toBe(true);
+  expect(mobileGeometry.insideHeroCard).toBe(true);
   expect(mobileGeometry.roleNameOverlap).toBe(false);
+  expect(mobileGeometry.roleBotStatusOverlap).toBe(false);
+  expect(mobileGeometry.roleLordBadgeOverlap).toBe(false);
   expect(mobileGeometry.clipped).toBe(false);
   expect(mobileGeometry.tagName).toBe("SPAN");
   expect(mobileGeometry.tabIndex).toBeLessThan(0);
