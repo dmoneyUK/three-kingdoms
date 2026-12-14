@@ -558,6 +558,16 @@ Existing phase grant unchanged; named early D/C scope (WP2-A, fixed local fixtur
 
 **STOP / rollback:** follow D22.87 exactly: stop only affected history classes on unsafe or unprovable producer data, identity/order/overlap, scope or source changes; report exact evidence. No D22.88 LOG-02 interface, durable archive, or broad classification work. Roll back only the exact bounded derived-UI/Store scope; never restore unsafe private-message formatting.
 
+## UX3 Manager R7 candidate review — PR #32 (2026-12-14)
+
+**Candidate:** latest Main `163884416fcfa776470deb8564bf1e4bd5797222` is an ancestor of UX3 through normal merge `3035485c1003ba9e0ae5d27713574280848fc055`. Code source `29bbf57fa84356903b17cb6706bf48a3c92c0aa8`; reviewed PR head `841c822ab84c35edbd87e8dba19dfa9d8fca16ef` added only the Agent Handover update after that source. Draft PR #32 was based on the exact latest Main. Its 19-path diff is limited to the accepted ROLE/LOG client implementation and tests plus UX3-owned Design, Workflow, Architect Bootstrap, and Handover records; no server route, canonical writer, schema, shared CI/CD, Scheduler, or WP2–WP6 implementation is in the PR diff. `git diff --check` is clean.
+
+**Re-anchored producer review:** Main's route now emits the Serpent Spear `attackContext.providerId` and `semanticActorId` as the acting player ID. The reducer on the candidate requires both values to match that projected player, and its regression rejects the earlier effect-ID marker. No LOG-01 producer code is included in the PR diff.
+
+**Exact checks:** [Staging CI run 49229761444](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49229761444) passed all five jobs on exact source `29bbf57fa84356903b17cb6706bf48a3c92c0aa8`. Its publish log binds Worker `d982974d-22b2-43d2-afeb-7050620b5323`, tag `wtk-staging-49229761444-1-29bbf57fa84356903b17cb6706bf48a3c92c0aa8`, 100% traffic, final readback and health PASS; the artifact/Handover records canonical D1 17/17 and migration `NOOP`. PR checks [run 49232007823](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49232007823) passed Lint/Fast, API and Browser on reviewed head `841c822ab84c35edbd87e8dba19dfa9d8fca16ef`; `deploy` was skipped. Hosted gameplay was `NOT_RUN_BY_POLICY`.
+
+**Disposition:** both feature units remain `TECHNICALLY_VERIFIED`. PR #32 is a Draft review package pending unified Owner portrait-iPhone acceptance or an explicit narrow waiver; neither unit is `ACCEPTED_FOR_MAIN`, and no merge is authorized. The earlier checkpoint statements that no PR was open predate PR #32 and are superseded for current status. Phone landscape remains outside the acceptance scope. No successor task is released: LOG-02 remains joint-design-only, STATIC-01 investigation-only, and WP2-A awaits its revised finite phase authorization and shared dependency gates.
+
 
 ## Preserved Manager records and Owner device acceptance
 
