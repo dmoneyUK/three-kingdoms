@@ -21,3 +21,4 @@ This directory is the proposed common, Main-owned location for new WTK skills. I
 | [wtk-gpp-architecture-review](wtk-gpp-architecture-review/SKILL.md) | GPP / GPP only | v0.1.0 proposed pilot; explicit opt-in |
 | [wtk-manager-code-review](wtk-manager-code-review/SKILL.md) | AI Player Manager and UX3 Manager only, each own domain | v1.0.0 role-extension pilot; explicit opt-in |
 | [wtk-agent-tdd](wtk-agent-tdd/SKILL.md) | AI Player Coding Agent and UX3 Coding Agent only, each own domain | v1.0.0 role-extension pilot; explicit opt-in |
+| [wtk-manager-multi-agent-orchestration](wtk-manager-multi-agent-orchestration/SKILL.md) | AI Player Manager and UX3 Manager only, each own domain; GPP-coordinated common method | v0.1.0 candidate pilot; explicit Owner selection, host and task preflight required; not material authorization |
