@@ -75,6 +75,8 @@ export async function registerCanonicalOperation(database: D1Database, roomUuid:
       : input.kind === "w19_ready" ? "f1.test.w19.ready"
       : input.kind === "w02_enable_all_bot" ? "f1.test.w02.enable_all_bot"
         : input.kind === "w02_add_test_seats" ? "f1.test.w02.add_test_seats"
+          : input.kind === "w02_add_bot" ? "f1.w02.add_bot"
+          : input.kind === "w02_remove_bot" ? "f1.w02.remove_bot"
           : input.kind === "w02_enable_test_room" ? "f1.test.w02.enable_test_room"
             : input.kind === "w02_configure_test_hands" ? "f1.test.w02.configure_test_hands"
               : input.kind === "w07_shared_submission" ? "f1.test.w07.shared_submission" : "f1.test.w07.negation_submission",

@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
 import { canonicalIntentDigest, compileCanonicalPlan } from "../../app/api/rooms/canonical/registry.ts";
+import { canonicalOperationStatements } from "../../app/api/rooms/canonical/sql.ts";
 import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
 import { baseUrl } from "./harness.mjs";
 import {
@@ -36,6 +37,168 @@ async function canonicalTestCall(action, values = {}) {
   });
   return { status: response.status, data: await response.json() };
 }
+
+const PORT01C_ROOM_ID = "30000000-0000-4000-8000-000000000010";
+const PORT01C_HOST_ID = "30000000-0000-4000-8000-000000000001";
+const PORT01C_BOT_ID = "30000000-0000-4000-8000-000000000002";
+const PORT01C_HOST_HASH = "a".repeat(64);
+const PORT01C_REQUEST_ID = "30000000-0000-4000-8000-000000000003";
+
+function port01cPlayer(id, roomId, { name, tokenHash, seat, controllerType, requestId = null }) {
+  return { id, room_id: roomId, name, token_hash: tokenHash, seat, role: null, ready: 0, hero: null,
+    hp: null, max_hp: null, hero_options_json: null, hand_json: null, judgement_json: null,
+    equipment_json: null, alive: 1, is_test_player: 0, controller_type: controllerType,
+    controller_request_id: requestId, connected_at: 100 };
+}
+
+function port01cSnapshot({ room = {}, control = {}, players, submissions = [], work = [], scheduler = null } = {}) {
+  const baseRoom = { id: PORT01C_ROOM_ID, code: "P01C1", host_player_id: PORT01C_HOST_ID, status: "lobby",
+    max_players: 6, created_at: 1, turn_seat: null, turn_epoch: 0, turn_start_public_sequence: null,
+    phase: null, deck_json: null, discard_json: null, log_json: null, pending_json: null,
+    shared_response_commit_id: null, skill_state_json: null, causal_envelope_json: null, test_room: 0,
+    test_hand_preset_json: null, test_hand_config_revision: 0, write_protocol: 1 };
+  const baseControl = { room_uuid: PORT01C_ROOM_ID, protocol: 1, lifecycle: "active", scheduler_initialized: 1,
+    scheduling_revision: 2, projection_revision: 2, reserved_high: 1, sealed_through: 1, acked_through: 1 };
+  const host = port01cPlayer(PORT01C_HOST_ID, PORT01C_ROOM_ID, { name: "Host", tokenHash: PORT01C_HOST_HASH,
+    seat: 0, controllerType: "human" });
+  const bot = port01cPlayer(PORT01C_BOT_ID, PORT01C_ROOM_ID, { name: "BOT 2",
+    tokenHash: `bot:no-login:${PORT01C_BOT_ID}`, seat: 1, controllerType: "bot", requestId: PORT01C_REQUEST_ID });
+  return { protocol: { kind: "protected", control: { ...baseControl, ...control } },
+    room: { ...baseRoom, ...room }, players: players ?? [host, bot], submissions, work, scheduler, scratchCount: 0 };
+}
+
+function port01cAddSnapshot(overrides = {}) {
+  return port01cSnapshot({ ...overrides, players: overrides.players ?? [port01cPlayer(PORT01C_HOST_ID, PORT01C_ROOM_ID,
+    { name: "Host", tokenHash: PORT01C_HOST_HASH, seat: 0, controllerType: "human" })] });
+}
+
+function port01cRemoveInput() {
+  return { kind: "w02_remove_bot", actorId: PORT01C_HOST_ID, tokenHash: PORT01C_HOST_HASH, botId: PORT01C_BOT_ID };
+}
+
+function port01cAddInput(snapshot, overrides = {}) {
+  const occupied = new Set(snapshot.players.filter((player) => player.seat >= 0).map((player) => player.seat));
+  let seat = 0;
+  while (occupied.has(seat)) seat += 1;
+  const botId = "30000000-0000-4000-8000-000000000004";
+  return { kind: "w02_add_bot", actorId: PORT01C_HOST_ID, hostTokenHash: PORT01C_HOST_HASH,
+    requestId: PORT01C_REQUEST_ID, botId, botName: `BOT ${seat + 1}`, botTokenHash: `bot:no-login:${botId}`,
+    seat, connectedAt: 200, ...overrides };
+}
+
+async function port01cPermit(snapshot, input, sequence = 2) {
+  const operationKind = input.kind === "w02_add_bot" ? "f1.w02.add_bot" : "f1.w02.remove_bot";
+  const permit = { roomUuid: snapshot.room.id, sequence, mutationId: `${sequence}:${"b".repeat(32)}`,
+    intentDigest: "0".repeat(64), operationKind };
+  permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
+  return permit;
+}
+
+test("FND-PORT-01C compiler rejects Bot add when a non-Bot owns the requestId", async () => {
+  const host = port01cPlayer(PORT01C_HOST_ID, PORT01C_ROOM_ID, { name: "Host", tokenHash: PORT01C_HOST_HASH,
+    seat: 0, controllerType: "human" });
+  const collisionOwner = port01cPlayer("30000000-0000-4000-8000-000000000005", PORT01C_ROOM_ID, {
+    name: "Human", tokenHash: "c".repeat(64), seat: 1, controllerType: "human", requestId: PORT01C_REQUEST_ID });
+  const snapshot = port01cSnapshot({ players: [host, collisionOwner] });
+  const input = port01cAddInput(snapshot);
+  const permit = await port01cPermit(snapshot, input);
+  const result = await compileCanonicalPlan(snapshot, permit, input);
+  assert.deepEqual(result, { kind: "blocked", reason: "stale_snapshot" },
+    "a non-Bot requestId collision is rejected before a Bot permit can compile");
+
+  const cleanSnapshot = port01cAddSnapshot();
+  const cleanInput = port01cAddInput(cleanSnapshot);
+  const cleanPermit = await port01cPermit(cleanSnapshot, cleanInput);
+  const add = canonicalOperationStatements(cleanSnapshot, cleanPermit, cleanInput, "null")
+    .find((statement) => statement.sql.includes("INSERT INTO players(id, room_id, name, token_hash, seat, ready, connected_at"));
+  assert.ok(add, "the fixed add compiler emits its guarded player insert");
+  assert.match(add.sql, /NOT EXISTS\(SELECT 1 FROM players WHERE room_id = r\.id AND controller_request_id = \?6\)/,
+    "the D1 insert rechecks requestId uniqueness in the mutation batch");
+  assert.equal(add.values[5], cleanInput.requestId, "the insert guard binds the requested identifier");
+});
+
+test("FND-PORT-01C compiler refuses Bot removal for H/N references and current Work or scheduler leases", async () => {
+  const submissionCases = [
+    { table_kind: "shared", room_id: PORT01C_ROOM_ID, window_id: "window-shared", player_id: PORT01C_BOT_ID,
+      submission_json: "{}", created_at: 1 },
+    { table_kind: "shared", room_id: "30000000-0000-4000-8000-000000000011", window_id: "window-shared-cross",
+      player_id: PORT01C_BOT_ID, submission_json: "{}", created_at: 1 },
+    { table_kind: "negation", room_id: PORT01C_ROOM_ID, window_id: "window-negation", player_id: PORT01C_BOT_ID,
+      submission_json: "{}", created_at: 1 },
+    { table_kind: "negation", room_id: "30000000-0000-4000-8000-000000000011", window_id: "window-negation-cross",
+      player_id: PORT01C_BOT_ID, submission_json: "{}", created_at: 1 },
+  ];
+  const blockers = [
+    ...submissionCases.map((submission) => ({ submissions: [submission] })),
+    { work: [{ decision_id: "decision", room_id: PORT01C_ROOM_ID, bot_id: PORT01C_BOT_ID,
+      action_revision: "revision", status: "running", attempts: 1, available_at: 1, lease_token: "lease",
+      lease_until: 500, budget_reserved: 1, error_code: null, created_at: 1, updated_at: 1 }] },
+    { scheduler: { room_id: PORT01C_ROOM_ID, lease_token: "scheduler-lease", lease_until: 500,
+      actions_reserved: 1, created_at: 1, updated_at: 1 } },
+  ];
+  for (const blocker of blockers) {
+    const snapshot = port01cSnapshot(blocker);
+    const input = port01cRemoveInput();
+    const permit = await port01cPermit(snapshot, input);
+    const result = await compileCanonicalPlan(snapshot, permit, input);
+    assert.deepEqual(result, { kind: "blocked", reason: "stale_snapshot" },
+      "a referenced target or room with existing Bot work/lease is refused");
+  }
+
+  const snapshot = port01cSnapshot();
+  const input = port01cRemoveInput();
+  const permit = await port01cPermit(snapshot, input);
+  const statements = canonicalOperationStatements(snapshot, permit, input, "null");
+  const deleteStatement = statements.find((statement) => statement.sql.startsWith("DELETE FROM players WHERE id = ?1"));
+  assert.ok(deleteStatement, "the fixed removal compiler emits its guarded delete");
+  assert.equal(deleteStatement.values[0], PORT01C_BOT_ID, "both submission checks target the removed Bot ID");
+  assert.match(deleteStatement.sql, /NOT EXISTS\(SELECT 1 FROM shared_response_window_submissions WHERE player_id = \?1\)/,
+    "shared-response references are checked globally by player ID, including cross-room references");
+  assert.match(deleteStatement.sql, /NOT EXISTS\(SELECT 1 FROM negation_window_submissions WHERE player_id = \?1\)/,
+    "negation references are checked globally by player ID, including cross-room references");
+  const scopeGuard = statements.find((statement) => statement.sql.includes("NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = r.id)"));
+  assert.ok(scopeGuard?.sql.includes("NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = r.id)"),
+    "the remove scope fences any room Work and scheduler row, including active leases");
+});
+
+test("FND-PORT-01C compiler fences stale host, room, control and permit data captured before mutation", async () => {
+  const snapshot = port01cAddSnapshot();
+  const input = port01cAddInput(snapshot);
+  const permit = await port01cPermit(snapshot, input);
+  const valid = await compileCanonicalPlan(snapshot, permit, input);
+  assert.equal(valid.kind, "plan", "a matching frozen host, room, control and permit compiles");
+
+  const staleHost = port01cAddSnapshot({ players: snapshot.players.map((player) => player.id === PORT01C_HOST_ID
+    ? { ...player, token_hash: "d".repeat(64) } : player) });
+  const staleRoom = port01cAddSnapshot({ room: { status: "heroes" } });
+  const staleControl = port01cAddSnapshot({ control: { projection_revision: 3 } });
+  for (const staleSnapshot of [staleHost, staleRoom, staleControl]) {
+    const result = await compileCanonicalPlan(staleSnapshot, permit, input);
+    assert.equal(result.kind, "blocked", "a stale host, room or control snapshot cannot reuse the old permit");
+  }
+  const stalePermit = { ...permit, mutationId: `2:${"c".repeat(32)}` };
+  assert.deepEqual(await compileCanonicalPlan(snapshot, stalePermit, input),
+    { kind: "blocked", reason: "receipt_mismatch" }, "a replaced permit mutation ID cannot authorize the frozen plan");
+
+  const plan = valid.plan;
+  const statements = canonicalOperationStatements(plan.snapshot, plan.permit, plan.input, plan.presetJson);
+  const roomFence = statements.find((statement) => statement.sql.includes("r.code IS ?")
+    && statement.sql.includes("r.host_player_id IS ?"));
+  assert.ok(roomFence, "the batch binds the exact pre-read room identity, code, host and state");
+  assert.ok(roomFence.values.includes(snapshot.room.code) && roomFence.values.includes(snapshot.room.host_player_id),
+    "the exact room fence carries the captured code and host values");
+  const hostFence = statements.find((statement) => statement.sql.includes("p.token_hash IS ?"));
+  assert.ok(hostFence?.values.includes(PORT01C_HOST_ID) && hostFence.values.includes(PORT01C_HOST_HASH),
+    "the batch binds the exact pre-read host identity and credential row");
+  const controlFence = statements.find((statement) => statement.sql.includes("UPDATE canonical_room_control SET scheduling_revision = scheduling_revision + 1"));
+  assert.ok(controlFence, "the final room-control CAS is part of the same compiled mutation");
+  assert.match(controlFence.sql, /mutation_id = \?5 AND intent_digest = \?6 AND operation_kind = \?7 AND state = 'registered'/,
+    "the control fence requires the exact still-registered permit tuple");
+  assert.deepEqual(controlFence.values.slice(0, 7), [snapshot.room.id,
+    snapshot.protocol.control.scheduling_revision, snapshot.protocol.control.projection_revision,
+    permit.sequence, permit.mutationId, permit.intentDigest, permit.operationKind],
+  "the final CAS binds captured S/P and exact permit identity, digest, kind and registered state");
+});
 
 registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: concurrent joins never allocate the same seat", { timeout: 30_000 }, async () => {
   const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {

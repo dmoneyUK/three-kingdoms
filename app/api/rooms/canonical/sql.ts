@@ -11,7 +11,8 @@ import type {
   CanonicalStatement,
 } from "./contracts";
 import { CANONICAL_MAX_COUNTER, CANONICAL_MAX_OUTSTANDING } from "./contracts";
-import { MAX_AVAILABLE_CLASSIC_PLAYERS, MIN_CLASSIC_PLAYERS } from "../../../../game/room-availability";
+import { MAX_AVAILABLE_CLASSIC_PLAYERS, MAX_BOT_SEATS_PER_ROOM, MAX_TEST_BOT_SEATS_PER_ROOM,
+  MIN_CLASSIC_PLAYERS } from "../../../../game/room-availability";
 
 const ROOM_COLUMNS = [
   "id", "code", "host_player_id", "status", "max_players", "created_at", "turn_seat", "turn_epoch",
@@ -44,6 +45,27 @@ const PLAYER_VALUES = (player: CanonicalPlayerRow): readonly (string | number | 
 const spec = (sql: string, values: readonly (string | number | null)[] = []): CanonicalStatement => ({ sql, values });
 const indexedEqualities = (alias: string, columns: readonly string[], first: number) =>
   columns.map((column, index) => `${alias}.${column} IS ?${first + index}`).join(" AND ");
+
+function genuineBotHostPredicate(roomAlias: string, actorParam: number, tokenParam: number, testRoom: number): string {
+  const host = `EXISTS(SELECT 1 FROM players host WHERE host.room_id = ${roomAlias}.id
+    AND host.id = ?${actorParam} AND host.token_hash = ?${tokenParam}`;
+  if (testRoom === 1) return `${roomAlias}.test_room = 1 AND ${host}
+    AND host.seat = -1 AND host.controller_type = 'test' AND host.is_test_player = 1)
+    AND NOT EXISTS(SELECT 1 FROM players participant WHERE participant.room_id = ${roomAlias}.id
+      AND participant.seat >= 0 AND (participant.controller_type IS NOT 'bot' OR participant.is_test_player IS NOT 0))
+    AND (SELECT COUNT(*) FROM players participant WHERE participant.room_id = ${roomAlias}.id
+      AND participant.seat >= 0) <= ${MAX_TEST_BOT_SEATS_PER_ROOM}`;
+  return `${roomAlias}.test_room = 0 AND ${host}
+    AND host.seat >= 0 AND host.controller_type = 'human' AND host.is_test_player = 0)
+    AND NOT EXISTS(SELECT 1 FROM players participant WHERE participant.room_id = ${roomAlias}.id
+      AND participant.seat >= 0 AND participant.is_test_player = 1)`;
+}
+
+function noResponseRowsPredicate(roomAlias: string): string {
+  return `NOT EXISTS(SELECT 1 FROM shared_response_window_submissions current WHERE current.room_id = ${roomAlias}.id)
+    AND NOT EXISTS(SELECT 1 FROM negation_window_submissions current
+      JOIN players participant ON participant.id = current.player_id WHERE participant.room_id = ${roomAlias}.id)`;
+}
 
 function guardStep(roomUuid: string, sequence: number, stepId: number, predicate: string,
   extra: readonly (string | number | null)[] = []): CanonicalStatement {
@@ -140,6 +162,44 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
       AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = r.id)
       AND (SELECT COUNT(*) FROM players WHERE room_id = r.id AND seat >= 0) + ?${amount} <= MIN(r.max_players, ?${maxClassic})
       ${idAndSeatVacancy}`;
+  } else if (input.kind === "w02_add_bot") {
+    const actorId = next;
+    const hostTokenHash = next + 1;
+    const requestId = next + 2;
+    const botId = next + 3;
+    const botTokenHash = next + 5;
+    const seat = next + 6;
+    const botSeatLimit = next + 8;
+    const classicSeatLimit = next + 9;
+    extra.push(input.actorId, input.hostTokenHash, input.requestId, input.botId, input.botName,
+      input.botTokenHash, input.seat, input.connectedAt, MAX_TEST_BOT_SEATS_PER_ROOM, MAX_AVAILABLE_CLASSIC_PLAYERS);
+    operation = `r.status = 'lobby' AND r.pending_json IS NULL AND r.turn_seat IS NULL
+      AND r.host_player_id = ?${actorId} AND ${genuineBotHostPredicate("r", actorId, hostTokenHash, snapshot.room.test_room)}
+      AND (SELECT COUNT(*) FROM players WHERE room_id = r.id) < r.max_players
+      AND ?${seat} >= 0 AND ?${seat} < CASE WHEN r.test_room = 1 THEN ?${botSeatLimit} ELSE MIN(r.max_players, ?${classicSeatLimit}) END
+      AND (SELECT COUNT(*) FROM players WHERE room_id = r.id AND controller_type = 'bot') < CASE WHEN r.test_room = 1 THEN ${MAX_TEST_BOT_SEATS_PER_ROOM} ELSE ${MAX_BOT_SEATS_PER_ROOM} END
+      AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = r.id AND seat = ?${seat})
+      AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = r.id AND controller_request_id = ?${requestId})
+      AND NOT EXISTS(SELECT 1 FROM players WHERE id = ?${botId})
+      AND NOT EXISTS(SELECT 1 FROM players WHERE token_hash = ?${botTokenHash})
+      AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = r.id)
+      AND ${noResponseRowsPredicate("r")}`;
+  } else if (input.kind === "w02_remove_bot") {
+    const actorId = next;
+    const hostTokenHash = next + 1;
+    const botId = next + 2;
+    extra.push(input.actorId, input.tokenHash, input.botId);
+    operation = `r.status = 'lobby' AND r.pending_json IS NULL AND r.turn_seat IS NULL
+      AND r.host_player_id = ?${actorId} AND ${genuineBotHostPredicate("r", actorId, hostTokenHash, snapshot.room.test_room)}
+      AND EXISTS(SELECT 1 FROM players target WHERE target.id = ?${botId} AND target.room_id = r.id
+        AND target.seat >= 0 AND target.controller_type = 'bot' AND target.is_test_player = 0
+        AND target.token_hash = 'bot:no-login:' || target.id AND target.id <> ?${actorId})
+      AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = r.id)
+      AND ${noResponseRowsPredicate("r")}
+      AND NOT EXISTS(SELECT 1 FROM shared_response_window_submissions WHERE player_id = ?${botId})
+      AND NOT EXISTS(SELECT 1 FROM negation_window_submissions WHERE player_id = ?${botId})`;
   } else if (input.kind === "w02_enable_test_room") {
     const actorId = next;
     const tokenHash = next + 1;
@@ -599,6 +659,86 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     statements.push(guardStep(snapshot.room.id, permit.sequence, 31,
       `(SELECT COUNT(*) FROM players WHERE room_id = ?4) = ?5 AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = ?4 AND controller_type = 'bot') ${exactRows}`,
       rowBindings));
+  } else if (input.kind === "w02_add_bot") {
+    statements.push(spec(`INSERT INTO players(id, room_id, name, token_hash, seat, ready, connected_at,
+        is_test_player, controller_type, controller_request_id)
+      SELECT ?1, r.id, ?2, ?3, ?4, 0, ?5, 0, 'bot', ?6 FROM rooms r
+      WHERE r.id = ?7 AND r.code = ?8 AND r.write_protocol = 1 AND r.status = 'lobby'
+        AND r.pending_json IS NULL AND r.turn_seat IS NULL AND r.host_player_id = ?9 AND r.test_room = ?11
+        AND ${genuineBotHostPredicate("r", 9, 10, snapshot.room.test_room)}
+        AND (SELECT COUNT(*) FROM players WHERE room_id = r.id) < r.max_players
+        AND ?4 < CASE WHEN r.test_room = 1 THEN ?12 ELSE MIN(r.max_players, ?13) END
+        AND (SELECT COUNT(*) FROM players WHERE room_id = r.id AND controller_type = 'bot')
+          < CASE WHEN r.test_room = 1 THEN ${MAX_TEST_BOT_SEATS_PER_ROOM} ELSE ${MAX_BOT_SEATS_PER_ROOM} END
+        AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = r.id AND seat = ?4)
+        AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = r.id AND controller_request_id = ?6)
+        AND NOT EXISTS(SELECT 1 FROM players WHERE id = ?1)
+        AND NOT EXISTS(SELECT 1 FROM players WHERE token_hash = ?3)
+        AND NOT EXISTS(SELECT 1 FROM players WHERE room_id = r.id AND is_test_player = 1 AND seat >= 0)
+        AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = r.id)
+        AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = r.id)
+        AND ${noResponseRowsPredicate("r")}`,
+    [input.botId, input.botName, input.botTokenHash, input.seat, input.connectedAt, input.requestId,
+      snapshot.room.id, snapshot.room.code, input.actorId, input.hostTokenHash, snapshot.room.test_room,
+      MAX_TEST_BOT_SEATS_PER_ROOM, MAX_AVAILABLE_CLASSIC_PLAYERS]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 30, 1));
+
+    const expectedBot: CanonicalPlayerRow = {
+      id: input.botId, room_id: snapshot.room.id, name: input.botName, token_hash: input.botTokenHash,
+      seat: input.seat, role: null, ready: 0, hero: null, hp: null, max_hp: null, hero_options_json: null,
+      hand_json: null, judgement_json: null, equipment_json: null, alive: 1, is_test_player: 0,
+      controller_type: "bot", controller_request_id: input.requestId, connected_at: input.connectedAt,
+    };
+    const exactBotStart = 9;
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 31,
+      `EXISTS(SELECT 1 FROM players created WHERE ${indexedEqualities("created", PLAYER_COLUMNS, exactBotStart)})
+        AND EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?4 AND r.code = ?5 AND r.write_protocol = 1
+          AND r.status = 'lobby' AND r.test_room = ?6 AND r.host_player_id = ?7
+          AND r.pending_json IS NULL AND r.turn_seat IS NULL
+          AND (SELECT COUNT(*) FROM players WHERE room_id = r.id) = ?8
+          AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = r.id)
+          AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = r.id)
+          AND ${noResponseRowsPredicate("r")})`,
+    [snapshot.room.id, snapshot.room.code, snapshot.room.test_room, input.actorId, snapshot.players.length + 1,
+      ...PLAYER_VALUES(expectedBot)]));
+    snapshot.players.forEach((player, index) => {
+      statements.push(exactPlayerGuard(player, permit.sequence, 32 + index));
+    });
+  } else if (input.kind === "w02_remove_bot") {
+    const target = snapshot.players.find((player) => player.id === input.botId)!;
+    statements.push(spec(`DELETE FROM players WHERE id = ?1 AND room_id = ?2 AND controller_type = 'bot'
+        AND is_test_player = 0 AND seat = ?6 AND token_hash = 'bot:no-login:' || ?1
+        AND EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?2 AND r.code = ?3 AND r.write_protocol = 1
+          AND r.status = 'lobby' AND r.test_room = ?7 AND r.host_player_id = ?4
+          AND ${genuineBotHostPredicate("r", 4, 5, snapshot.room.test_room)}
+          AND (SELECT COUNT(*) FROM players WHERE room_id = r.id) = ?8
+          AND r.pending_json IS NULL AND r.turn_seat IS NULL
+          AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = r.id)
+          AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = r.id)
+          AND ${noResponseRowsPredicate("r")})
+        AND NOT EXISTS(SELECT 1 FROM shared_response_window_submissions WHERE player_id = ?1)
+        AND NOT EXISTS(SELECT 1 FROM negation_window_submissions WHERE player_id = ?1)`,
+    [input.botId, snapshot.room.id, snapshot.room.code, input.actorId, input.tokenHash, target.seat,
+      snapshot.room.test_room, snapshot.players.length]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 30, 1));
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 31,
+      `NOT EXISTS(SELECT 1 FROM players removed WHERE removed.id = ?4 AND removed.room_id = ?5)
+        AND EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?5 AND r.code = ?6 AND r.write_protocol = 1
+          AND r.status = 'lobby' AND r.test_room = ?7 AND r.host_player_id = ?8
+          AND r.pending_json IS NULL AND r.turn_seat IS NULL
+          AND (SELECT COUNT(*) FROM players WHERE room_id = r.id) = ?9
+          AND NOT EXISTS(SELECT 1 FROM bot_work WHERE room_id = r.id)
+          AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler WHERE room_id = r.id)
+          AND ${noResponseRowsPredicate("r")})
+        AND NOT EXISTS(SELECT 1 FROM shared_response_window_submissions WHERE player_id = ?4)
+        AND NOT EXISTS(SELECT 1 FROM negation_window_submissions WHERE player_id = ?4)`,
+    [input.botId, snapshot.room.id, snapshot.room.code, snapshot.room.test_room, input.actorId, snapshot.players.length - 1]));
+    snapshot.players.filter((player) => player.id !== target.id).forEach((player, index) => {
+      statements.push(guardStep(snapshot.room.id, permit.sequence, 32 + index,
+        `EXISTS(SELECT 1 FROM players remaining WHERE remaining.room_id = ?4
+          AND ${indexedEqualities("remaining", PLAYER_COLUMNS, 5)})`,
+      [snapshot.room.id, ...PLAYER_VALUES(player)]));
+    });
   } else if (input.kind === "w02_enable_test_room") {
     statements.push(spec(`UPDATE rooms SET test_room = 1, test_hand_preset_json = ?1, test_hand_config_revision = 0
       WHERE id = ?2 AND code = ?3 AND write_protocol = 1 AND host_player_id = ?4

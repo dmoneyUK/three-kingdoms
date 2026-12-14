@@ -128,6 +128,8 @@ export type CanonicalOperationKind =
   | "f1.test.w19.ready"
   | "f1.test.w02.enable_all_bot"
   | "f1.test.w02.add_test_seats"
+  | "f1.w02.add_bot"
+  | "f1.w02.remove_bot"
   | "f1.test.w02.enable_test_room"
   | "f1.test.w02.configure_test_hands"
   | "f1.test.w07.shared_submission"
@@ -148,6 +150,9 @@ export type CanonicalOperationInput =
   | { kind: "w02_enable_all_bot"; actorId: string; tokenHash: string }
   | { kind: "w02_add_test_seats"; actorId: string; tokenHash: string;
       requestedSeats: readonly { id: string; name: string; seat: number }[]; connectedAt: number }
+  | { kind: "w02_add_bot"; actorId: string; hostTokenHash: string; requestId: string; botId: string;
+      botName: string; botTokenHash: string; seat: number; connectedAt: number }
+  | { kind: "w02_remove_bot"; actorId: string; tokenHash: string; botId: string }
   | { kind: "w02_enable_test_room"; actorId: string; tokenHash: string }
   | { kind: "w02_configure_test_hands"; actorId: string; tokenHash: string; expectedRevision: number;
       preset: CanonicalTestHandPreset }
