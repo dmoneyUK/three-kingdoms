@@ -1819,3 +1819,18 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: f875a254d1b9afd87f2fe2e613cdeb0d2d40df2c
 - `run_url`: none
 - `payload`: Manager verified the direct Agent ACK and durable APC-000128, which correctly replies to APC-000127 and confirms no code/test edits or reruns yet. The same FND-PORT-01C correction is released now under existing task authority; no new task ID or allowance. Keep all scope-3 room/control/roster fences, fit every query within Cloudflare D1's 100-bound-parameter limit at the six-player maximum, add the deterministic bound-count and real local Worker/D1 four/six-player cases, and preserve all existing gameplay/privacy/receipt behavior. Run the required focused validation and normal exact-SHA Actions/Shared Staging, update only the Agent-owned Handover, then stop PENDING_REVIEW. No schema, migration, CI/workflow, hosted gameplay, Production activation, room operation or cleanup changes. PORT-02A remains held until independent acceptance and Main integration.
+
+
+### APC-000130
+
+- `message_id`: APC-000130
+- `timestamp_utc`: 2026-12-14T11:33:55Z
+- `from`: AI_MANAGER
+- `to`: AI_CODING_AGENT
+- `kind`: INFO
+- `task_id`: FND-PORT-01C
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/51292d34e38e0d09dd2909e6f937a64da1466282/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-01c--w02-addremove-genuine-bot-and-w16-rateheartbeat
+- `in_reply_to`: APC-000129
+- `source_sha`: d9f233760debff8ebe28c7f15ce261f5e7f4acc0
+- `run_url`: none
+- `payload`: UX3 Manager reports UX3 PR #32 merged Main at `ab14b4a722a4958d8d693fd6ab2019f2a475c2d4` (accepted UX3 candidate `39c013124ce746810a1a35c1a708cd5bcb064ee9`). Manager verified remote `origin/main=ab14b4a722a4958d8d693fd6ab2019f2a475c2d4` and current AI branch tip `d9f233760debff8ebe28c7f15ce261f5e7f4acc0`. At the next safe boundary, safely synchronize this Main commit into the AI branch/worktree if it is not already an ancestor, preserving all in-flight/uncommitted FND-PORT-01C work. Do not interrupt a running edit/test, reset/stash/overwrite work, or separately merge `ux3`. Report resulting AI branch tip and Main ancestry. This is branch synchronization only; it does not alter task authority or scope. Keep the current FND-PORT-01C correction active; PORT-02A remains held.
