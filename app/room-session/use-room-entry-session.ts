@@ -5,6 +5,7 @@ import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer }
 import type { Room } from "./room-contracts";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore } from "./room-session-store";
+import { reducePublicGameHistory } from "./public-game-history";
 import { PUBLIC_NEGATION_COUNTER_READ_MS } from "../presentation/lifecycle/use-negation-read";
 import { beginAttackDodgeUxTraceSession, getAttackDodgeUxTraceId, getAttackDodgeUxTraceServerSnapshot, hasAttackDodgeUxTrace, recordAttackDodgeUxTrace, recordPublicGameRoomSnapshot, resumeAttackDodgeUxTraceSession, sanitizeAttackDodgeUxTraceData, stopAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "../attack-dodge-ux-trace";
 
@@ -45,7 +46,7 @@ const ROOM_ENTRY_TIMING = {
 export function useRoomEntrySession(): RoomEntrySession {
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
-  const [roomSessionStore] = useState(() => new RoomSessionStore<Room>());
+  const [roomSessionStore] = useState(() => new RoomSessionStore<Room>(reducePublicGameHistory));
   const room = useSyncExternalStore(roomSessionStore.subscribe, roomSessionStore.getSnapshot, roomSessionStore.getServerSnapshot);
   const [sessionView, setSessionView] = useState<RoomSessionView>({ roomCode: "", viewerId: null, epoch: 0, active: false });
   const [busy, setBusy] = useState(false);

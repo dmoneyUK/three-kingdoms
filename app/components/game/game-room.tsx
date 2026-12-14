@@ -40,7 +40,7 @@ import { deriveGroupTargetNegationNarration, deriveHarvestPublicNarration, proje
 import { cardAcquisitionDisplayAction, cardAcquisitionSettlementCandidate, freshCardAcquisitionSettlements } from "../../presentation/projection/acquisition";
 import { cardAcquisitionNarration, currentPrivateAcquisitionParticipantResult, privateAcquisitionParticipantBeforeExpiry } from "../../presentation/projection/private-acquisition";
 import { attackHitSettlementCandidate as projectAttackHitSettlementCandidate, dismantleSettlementCandidate as projectDismantleSettlementCandidate, fanjianSettlementNarration as projectFanjianSettlementNarration, skillEffectActionCandidate as projectSkillEffectActionCandidate, skillEffectSettlementCandidate as projectSkillEffectSettlementCandidate } from "../../presentation/projection/settlement-candidates";
-import { appendUniqueEvents, describeEvent, eventCards, isJudgementReveal, publicSequenceForEvent, retainsAtPlayer, settlesInJudgement } from "../../presentation/projection/event-helpers";
+import { appendUniqueEvents, eventCards, isJudgementReveal, publicSequenceForEvent, retainsAtPlayer, settlesInJudgement } from "../../presentation/projection/event-helpers";
 import { lustPublicCardEffectFrame as buildLustPublicCardEffectFrame, verifiedAmbushmentConversionFrameForEvent, verifiedCaptivatingConversionFrameForEvent, verifiedLustCostFrameForEvent } from "../../presentation/proofs/hero-skill-proofs";
 import { publicSerpentSpearAttackFrame, verifiedSerpentSpearAttackFrameForEvent } from "../../presentation/proofs/equipment-proofs";
 import { CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -65,7 +65,6 @@ import { heroDefinition, heroName } from "../hero-view-helpers";
 import { canUseAction, type CurrentAction, type GameplayAction } from "../../../game/protocol.js";
 import { isOrdinaryTurnActionAuthorized, type OrdinaryTurnAction } from "../../../game/ordinary-turn-action";
 import { derivePrivateResponseGuidance } from "../../../game/private-response-guidance.ts";
-import { latestPublicMessages } from "../../../game/messages.js";
 import { attackDodgeResponseProofKey, type AttackDodgeResponseRootIdentity } from "../../../game/attack-dodge-response-selection";
 import { attackDodgePublicActionEvents, attackHitSettlementSupersessionReason, parseRetiredAttackDodgeCompositionSnapshot, persistRetiredAttackDodgeComposition, retiredAttackDodgeCompositionServerSnapshot, retiredAttackDodgeCompositionStorageSnapshot, subscribeRetiredAttackDodgeComposition, type AttackHitSettlementHoldIdentity } from "../../../game/attack-dodge-settlement-lifecycle";
 import { latestProvenPublicEventSequence, publicDismantleSettlementIdentityFromEvent, publicDismantleSettlementRetirementKey, publicDismantleSettlementRetirementReason } from "../../../game/public-target-card-settlement-lifecycle";
@@ -107,7 +106,8 @@ import { conciseActionLabel, entourageAttackBlockMessage, HERO_PASSIVE_SKILL_NAM
 import { publicDiscardAnnouncement, routePublicDiscardTransition, type PublicDiscardTimelineEvent, type PublicDiscardTransitionRoute } from "../../public-discard-transition";
 import { resolveCanonicalPublicDiscardPresentation } from "../../public-discard-presentation-owner";
 import { normalizePublicDiscardSettlements, publicDiscardSettlementCopyForFacts } from "../../public-discard-settlement";
-import { RoomSessionStore, useRoomSessionSelector } from "../../room-session/room-session-store";
+import { RoomSessionStore, useRoomSessionHistory, useRoomSessionSelector } from "../../room-session/room-session-store";
+import { EMPTY_HISTORY, reducePublicGameHistory } from "../../room-session/public-game-history";
 import { endTurnConfirmationScopeFor, useEndTurnConfirmation } from "../../interaction/end-turn-confirmation";
 import { useActiveSkillDraftController } from "../../interaction/active-skill-draft";
 import { commitNextOperationIfReady, completeNextOperationJourneyReport, createNextOperationJourneyClaimsForAction, derivePublicForegroundArbitration, deriveNextOperationCommitGate, nextOperationJourneyActivationForIdentity, nextOperationCommitExpectationMatches, nextOperationJourneyClaimMatches, nextOperationJourneyParkLedgerForScope, nextOperationForegroundEventObligations, pendingNextOperationJourneyClaims, reconcileNextOperationJourneyReports, type NextOperationCommitAction, type NextOperationCommitExpectation, type NextOperationCommitGate, type NextOperationJourneyClaim, type NextOperationJourneyReportRecord, type NextOperationPresentationObligation } from "../../interaction/next-operation-commit-gate";
@@ -349,6 +349,13 @@ function privateResponseGuidanceForRoom(room: Room, input: Parameters<typeof der
 
 export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentationView, busy, busyAction = null, error, onAction, onRefreshRoom, onLeave, onPublicCounterReadVisible, onSwitchTestViewer = async () => undefined, onDownloadServerDiagnostics }: { room: Room; roomSessionStore: RoomSessionStore<Room>; sessionEpoch?: number; presentationView?: PresentationClientView; busy: boolean; busyAction?: string | null; error: string; onAction: (action: GameplayAction, extra?: Record<string, unknown>) => Promise<boolean>; onRefreshRoom: () => Promise<Room | false>; onLeave: () => void; onPublicCounterReadVisible: (identity: string, durationMs?: number, renew?: boolean) => void; onSwitchTestViewer?: (playerId: string) => Promise<void>; onDownloadServerDiagnostics?: () => Promise<Blob> }) {
   const currentDecision = useRoomSessionSelector(roomSessionStore, selectRoomSessionDecision, sameRoomSessionDecision);
+  const publishedHistory = useRoomSessionHistory(roomSessionStore);
+  const gameHistory = useMemo(() => {
+    const storedRoom = roomSessionStore.getSnapshot();
+    if (roomSessionStore.hasHistoryReducer) return storedRoom === room ? publishedHistory : EMPTY_HISTORY;
+    if (storedRoom && storedRoom !== room) return EMPTY_HISTORY;
+    return reducePublicGameHistory(EMPTY_HISTORY, room);
+  }, [publishedHistory, room, roomSessionStore]);
   const nextOperationCommitExpectation: NextOperationCommitExpectation = {
     scope: { roomCode: room.code, viewerId: room.meId, sessionEpoch },
     actionRevision: room.actionRevision ?? "",
@@ -1668,8 +1675,6 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const { handCardKey, handCardLayout, handOverflows } = useHandRailLayout(room.myHand, handRailWidth, handCardFaceWidth);
   useHandViewportAnchorEffect(handRailMeasurement, room.meId, handCardKey);
   useHandSelectedCardRevealEffect(handRailMeasurement, selected, room.meId);
-  const historyTimeline = room.timelineHistory ?? room.timeline;
-  const gameMessages = useMemo(() => latestPublicMessages(historyTimeline, describeEvent), [historyTimeline]);
   // A response is one decision, even when it has several providers.  Do not
   // expose (or start timing) one provider before the preceding public effect
   // has finished presenting: every provider and the decline branch open
@@ -1711,7 +1716,13 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
         : normalTargetSelectionActive
           ? targetIds.filter((id) => playTargetEligibleIds.has(id))
           : targetIds;
-  const localDockTargetIds = activeSkillTargetMode ? activeSkillTargetIds : triggerTargetMode ? triggerTargetSelection?.targetIds ?? [] : [];
+  const localDockTargetIds = borrowedSwordTargetSelectionActive
+    ? borrowedSwordEligibleTargetIds
+    : activeSkillTargetMode
+      ? activeSkillTargetIds
+      : triggerTargetMode
+        ? triggerTargetSelection?.targetIds ?? []
+        : [];
   const localDockSelfTargetable = localDockTargetIds.includes(room.meId);
   const localDockSelfTargetSelected = localDockSelfTargetable && localTargetIds.includes(room.meId);
   const localTargetMin = borrowedSwordTargetSelectionActive ? 1 : triggerTargetMode ? triggerTargetMin : activeSkillTargetMode ? activeSkillTargetMin : 1;
@@ -2987,6 +2998,15 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     }
   };
   const chooseBorrowedSwordTarget = (playerId: string) => { if (!borrowedSwordTargetSelectionActive || !borrowedSwordEligibleTargetIds.includes(playerId)) return; setBorrowedSwordTargetId((currentId) => toggleSingleSelection(currentId, playerId)); };
+  const onLocalDockSelfTarget = () => {
+    closeOpponentInspection(false);
+    if (borrowedSwordTargetSelectionActive) {
+      chooseBorrowedSwordTarget(room.meId);
+      return;
+    }
+    setTarget(room.meId);
+    targetCardDraft.clearIndex();
+  };
   const confirmBorrowedSwordTarget = async () => {
     if (!ordinaryPlayDraft.isCurrentScope() || !borrowedSwordTargetSelectionActive || !borrowedSwordTargetId || !borrowedSwordEligibleTargetIds.includes(borrowedSwordTargetId)) return;
     const targetId = borrowedSwordTargetId;
@@ -6502,6 +6522,10 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
               isBot: player.isBot,
               botStatus: player.botStatus,
               isPublicLord: player.role === "Lord",
+              displayRole: (player.alive === false || room.status === "finished")
+                && (player.role === "Lord" || player.role === "Loyalist" || player.role === "Rebel" || player.role === "Spy")
+                ? player.role
+                : null,
             },
             viewerId: room.meId,
             playerHero: heroDefinition(player.hero),
@@ -6679,7 +6703,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       {infoHero && me && <HeroDetailsPreviewView hero={infoHero} onClose={closeHeroDetails} returnFocusTo={heroInfoReturnFocusRef.current} />}
     </section>
     <footer className="play-command">
-    <LocalPlayerDock player={me} hero={localHero} selfTargetable={localDockSelfTargetable} selfTargetSelected={localDockSelfTargetSelected} onSelfTarget={() => { closeOpponentInspection(false); setTarget(room.meId); targetCardDraft.clearIndex(); }} isGroupPreview={groupScopePreview.affectedPlayerIds.includes(room.meId)} interactionRoles={projectInteractionSeatRoles(clientPresentation, room.meId)} onHeroInfo={openHeroDetails} onInfoCard={(card, trigger) => openCardDetails(card, "public-zone", trigger)} equipmentSelection={localEquipmentSelection} hiddenCardIds={judgementInFlight} equipmentArrivalPendingIds={pendingEquipmentArrivalCardIds} attackResponsePrompt={Boolean(rootAction?.action === "ATTACK" && rootActionCardFace && rootAction.targetId === room.meId && room.currentAction?.kind === "response" && room.currentAction.requirement === "dodge" && room.currentAction.actorId === room.meId && canUseAction(room.currentAction, "respond"))} preserveGuidanceHeight={Boolean(activeAttackHitSettlement || attackHitSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeGroupSettlement || clientPresentation.groupSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeBumperHarvestSettlement || clientPresentation.bumperHarvestSettlements.some((proof) => !processedEventIds.has(proof.eventId)))}
+    <LocalPlayerDock player={me} hero={localHero} selfTargetable={localDockSelfTargetable} selfTargetSelected={localDockSelfTargetSelected} onSelfTarget={onLocalDockSelfTarget} isGroupPreview={groupScopePreview.affectedPlayerIds.includes(room.meId)} interactionRoles={projectInteractionSeatRoles(clientPresentation, room.meId)} onHeroInfo={openHeroDetails} onInfoCard={(card, trigger) => openCardDetails(card, "public-zone", trigger)} equipmentSelection={localEquipmentSelection} hiddenCardIds={judgementInFlight} equipmentArrivalPendingIds={pendingEquipmentArrivalCardIds} attackResponsePrompt={Boolean(rootAction?.action === "ATTACK" && rootActionCardFace && rootAction.targetId === room.meId && room.currentAction?.kind === "response" && room.currentAction.requirement === "dodge" && room.currentAction.actorId === room.meId && canUseAction(room.currentAction, "respond"))} preserveGuidanceHeight={Boolean(activeAttackHitSettlement || attackHitSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeGroupSettlement || clientPresentation.groupSettlements.some((proof) => !processedEventIds.has(proof.eventId)) || activeBumperHarvestSettlement || clientPresentation.bumperHarvestSettlements.some((proof) => !processedEventIds.has(proof.eventId)))}
       heroSkillControl={
         <section className="hero-skills local-hero-skills" data-hero-id={localHero?.id ?? undefined} aria-label="Available hero skills">
           {heroSkillButtons.map((skill) => {
@@ -6734,7 +6758,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
           daqiaoDeflectionTargetCount={daqiaoDeflectionTargetCount}
           showSelectionSummary={Boolean(!negationResponseGuidance && consoleDecision.selectionSummary)}
           selectionSummary={consoleDecision.selectionSummary ?? null}
-          systemMenu={<GameSystemMenu onLeave={onLeave} messages={gameMessages} messagesCollapsed={messagesCollapsed} onToggleMessages={() => setMessagesCollapsed((collapsed) => !collapsed)} onDownloadServerDiagnostics={onDownloadServerDiagnostics} />}
+          systemMenu={<GameSystemMenu key={room.code + ":" + room.meId + ":" + sessionEpoch} onLeave={onLeave} messages={gameHistory.rows} historyMode={gameHistory.mode} historyGap={gameHistory.gap} historyEvicted={gameHistory.evicted} historyScopeKey={room.code + ":" + room.meId + ":" + sessionEpoch} messagesCollapsed={messagesCollapsed} onToggleMessages={() => setMessagesCollapsed((collapsed) => !collapsed)} onDownloadServerDiagnostics={onDownloadServerDiagnostics} />}
           invalidResponse={invalidResponseState}
         />
       }>

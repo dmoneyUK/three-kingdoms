@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolveTestControllerHeroViewer, RoomCommandGateway } from "../app/room-session/room-command-gateway.ts";
+import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
+import { reducePublicGameHistory } from "../app/room-session/public-game-history.ts";
 import {
   decideRoomReadResponse,
   interpretRoomReadResponse,
@@ -557,6 +559,58 @@ test("a pre-write GET cannot overwrite the POST acknowledgement", async () => {
   assert.equal(postCount, 1);
   assert.equal(h.published.at(-1).value.actionRevision, "revision-2");
   assert.equal(JSON.stringify(h.published).includes("late-old-card"), false);
+});
+
+test("accepted Gateway Room and public history stay atomic when a late GET is rejected", async () => {
+  const pendingRead = deferred();
+  let getCount = 0;
+  const historyRow = (number) => ({
+    type: "card",
+    id: "00000000-0000-4000-8000-" + String(number).padStart(12, "0"),
+    publicSequence: number,
+    player: "PLAYER ONE",
+    target: "PLAYER TWO",
+    action: "play",
+    presentation: true,
+    card: { id: "private-physical-" + number, kind: "Attack", rank: "7", suit: "♥" },
+  });
+  const makeRoom = (events, revision) => room("ABCDE", "player-1", {
+    actionRevision: revision,
+    players: [{ id: "player-1", name: "PLAYER ONE", isHost: true, alive: true, role: null }, { id: "player-2", name: "PLAYER TWO", alive: true, role: null }],
+    timeline: events,
+  });
+  const initial = makeRoom([historyRow(1)], "revision-1");
+  const committed = makeRoom([historyRow(1), historyRow(2)], "revision-2");
+  const stale = makeRoom([historyRow(1), historyRow(3)], "stale-revision");
+  const store = new RoomSessionStore(reducePublicGameHistory);
+  const h = harness({
+    fetcher: async (url) => {
+      if (String(url).includes("?")) {
+        getCount++;
+        return getCount === 1 ? json(initial) : pendingRead.promise;
+      }
+      return json({ room: committed });
+    },
+    callbacks: {
+      onSessionChange: (view) => { store.setSession(view); },
+      onRoom: (value) => store.publish(value),
+    },
+  });
+  await restore(h, initial);
+  const firstHistory = store.getHistorySnapshot();
+  assert.deepEqual(firstHistory.rows.map(({ id }) => id), [historyRow(1).id]);
+
+  const oldRead = h.gateway.refresh({ reason: "deadline-read" });
+  const action = h.gateway.command({ action: "play_card", name: "Player One", code: "ABCDE", room: initial });
+  assert.equal(await action, true);
+  assert.deepEqual(store.getSnapshot().timeline.map(({ id }) => id), committed.timeline.map(({ id }) => id));
+  assert.deepEqual(store.getHistorySnapshot().rows.map(({ id }) => id), [historyRow(1).id, historyRow(2).id]);
+
+  pendingRead.resolve(json(stale));
+  assert.equal(await oldRead, false);
+  assert.deepEqual(store.getSnapshot().timeline.map(({ id }) => id), committed.timeline.map(({ id }) => id));
+  assert.deepEqual(store.getHistorySnapshot().rows.map(({ id }) => id), [historyRow(1).id, historyRow(2).id]);
+  assert.equal(JSON.stringify(store.getHistorySnapshot()).includes("private-physical"), false);
 });
 
 test("stale response-timer 409 reads after its barrier and preserves timer recovery success", async () => {

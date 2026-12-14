@@ -109,16 +109,49 @@ export function ServerDiagnosticsDownloadControl({ onDownload, buttonClassName, 
   </>;
 }
 
-export function GameSystemMenu({ onLeave, messages, messagesCollapsed, onToggleMessages,
-  onDownloadServerDiagnostics = async () => { throw new Error("Server diagnostics are unavailable in this view."); } }: {
+type GameSystemMenuProps = {
   onLeave: () => void;
   messages: readonly { id: string; message: string }[];
   messagesCollapsed: boolean;
   onToggleMessages: () => void;
+  historyMode?: "observed" | "snapshot";
+  historyGap?: boolean;
+  historyEvicted?: boolean;
+  historyScopeKey?: string;
   onDownloadServerDiagnostics?: () => Promise<Blob>;
-}) {
+};
+
+export function GameSystemMenu(props: GameSystemMenuProps) {
+  return <GameSystemMenuView key={props.historyScopeKey ?? ""} {...props} />;
+}
+
+function GameSystemMenuView({ onLeave, messages, messagesCollapsed, onToggleMessages,
+  historyMode = "observed",
+  historyGap = false,
+  historyEvicted = false,
+  onDownloadServerDiagnostics = async () => { throw new Error("Server diagnostics are unavailable in this view."); } }: GameSystemMenuProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [pageAnchor, setPageAnchor] = useState<string | null>(null);
+  const [newestAnnouncement, setNewestAnnouncement] = useState("");
+  const lastAnnouncedKey = useRef<string | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const newest = messages.at(-1);
+  const newestKey = newest ? newest.id + "\u0000" + newest.message : null;
+  const anchorIndex = pageAnchor ? messages.findIndex((entry) => entry.id === pageAnchor) : -1;
+  const anchorMissing = Boolean(pageAnchor && anchorIndex < 0);
+  const latestStart = Math.max(0, messages.length - 50);
+  const pageStart = !pageAnchor || anchorMissing ? latestStart : anchorIndex;
+  const visibleMessages = messages.slice(pageStart, pageStart + 50);
+  const pageEnd = pageStart + visibleMessages.length;
+  const setPageStart = (start: number) => {
+    setPageAnchor(messages[start]?.id ?? null);
+  };
+  useEffect(() => {
+    if (newestKey !== lastAnnouncedKey.current) {
+      lastAnnouncedKey.current = newestKey;
+      setNewestAnnouncement(newest?.message ?? "");
+    }
+  }, [newest?.message, newestKey]);
   const confirmExit = () => {
     if (window.confirm("Exit this game?")) onLeave();
     else menuButtonRef.current?.focus();
@@ -129,14 +162,33 @@ export function GameSystemMenu({ onLeave, messages, messagesCollapsed, onToggleM
       menuButtonRef.current?.focus();
     }
   };
+  const toggleMessages = () => {
+    setPageAnchor(null);
+    onToggleMessages();
+  };
   return <div className="stage-system-menu" data-system-menu-placement="guidance">
     <div id="stage-system-menu-actions" className="stage-system-menu-actions" role="group" aria-label="System menu actions" hidden={!menuOpen}>
       <small className="stage-system-build-sha" data-build-sha={BUILD_SHA}><span>BUILD {BUILD_LABEL}</span><code>GitHub Actions SHA · {BUILD_SHA}</code></small>
-      <aside className={`game-messages ${messagesCollapsed ? "collapsed" : ""}`} aria-label="Game Messages">
-        <header><button type="button" className="stage-system-game-messages-toggle" onClick={onToggleMessages} aria-label={messagesCollapsed ? "Expand game messages" : "Collapse game messages"} aria-controls="stage-system-game-messages-list" aria-expanded={!messagesCollapsed}>
+      <aside className={"game-messages " + (messagesCollapsed ? "collapsed" : "")} aria-label="Game Messages">
+        <header><button type="button" className="stage-system-game-messages-toggle" onClick={toggleMessages} aria-label={messagesCollapsed ? "Expand game messages" : "Collapse game messages"} aria-controls="stage-system-game-messages-list" aria-expanded={!messagesCollapsed}>
           <span>Game Messages</span><span aria-hidden="true">{messagesCollapsed ? "＋" : "−"}</span>
         </button></header>
-        {!messagesCollapsed && <div id="stage-system-game-messages-list" className="stage-system-game-messages-list" aria-live="polite">{messages.length ? messages.map((entry, index) => <p className={index === messages.length - 1 ? "latest" : ""} key={entry.id}><span>{entry.message}</span></p>) : <p className="empty">No gameplay messages yet.</p>}</div>}
+        {!messagesCollapsed && <div className="stage-system-game-messages-coverage">
+          <p>Observed public messages in this session; some messages may be missing.</p>
+          {historyMode === "snapshot" && <p>Current snapshot only; earlier messages may be missing.</p>}
+          {historyGap && <p>A gap or reset was detected; only the current observed segment is retained.</p>}
+          {historyEvicted && <p>The oldest retained messages were evicted by the history limit.</p>}
+        </div>}
+        {!messagesCollapsed && <p className="stage-system-game-messages-announcement" aria-live="polite" aria-atomic="true">{newestAnnouncement}</p>}
+        {!messagesCollapsed && <div id="stage-system-game-messages-list" className="stage-system-game-messages-list" aria-live="polite" aria-relevant="text">
+          {visibleMessages.length ? visibleMessages.map((entry) => <p className={entry.id === newest?.id ? "latest" : ""} aria-live="off" key={entry.id}><span>{entry.message}</span></p>) : <p className="empty" aria-live="off">No gameplay messages yet.</p>}
+        </div>}
+        {!messagesCollapsed && messages.length > 0 && <nav className="stage-system-game-messages-paging" aria-label="Game message pages">
+          <button type="button" aria-label="Older messages" disabled={pageStart === 0} onClick={() => setPageStart(Math.max(0, pageStart - 50))}>Older</button>
+          <span>{pageStart + 1}–{pageEnd} of {messages.length}</span>
+          <button type="button" aria-label="Newer messages" disabled={pageEnd >= messages.length} onClick={() => setPageStart(Math.min(latestStart, pageStart + 50))}>Newer</button>
+        </nav>}
+        {!messagesCollapsed && anchorMissing && <p className="stage-system-game-messages-page-notice" role="status">The selected page is no longer available. Showing the latest messages.</p>}
       </aside>
       <TraceDownloadControl buttonClassName="stage-system-diagnostics" fallbackClassName="stage-system-diagnostics stage-system-diagnostics-fallback" onKeyDown={closeMenuOnEscape} />
       <ServerDiagnosticsDownloadControl onDownload={onDownloadServerDiagnostics} buttonClassName="stage-system-diagnostics" fallbackClassName="stage-system-diagnostics stage-system-diagnostics-fallback" onKeyDown={closeMenuOnEscape} />
