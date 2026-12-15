@@ -15,6 +15,8 @@ export type ActiveAttackDodgeSettlement = {
   proof: PresentationAttackDodgeResponse;
   action: PublicCardDisplayAction;
   lifecycle: AttackDodgeSettlementHoldIdentity;
+  instance: string | null;
+  sessionEpoch: number;
   phase: "reading" | "exiting" | "complete";
   remainingMs: number;
 };
@@ -40,7 +42,18 @@ export function useAttackDodgeSettlementState() {
   };
 }
 
-type RetiredAttackDodgeComposition = { roomCode: string; eventIds: Set<string>; cardIds: Set<string> };
+type RetiredAttackDodgeComposition = {
+  roomCode: string; instance?: string | null; sessionEpoch?: number; eventIds: Set<string>; cardIds: Set<string>;
+};
+
+function sameRetirementScope(composition: RetiredAttackDodgeComposition, roomCode: string, instance: string | null, sessionEpoch: number) {
+  return composition.roomCode === roomCode && (composition.instance ?? null) === instance
+    && (composition.sessionEpoch ?? 0) === sessionEpoch;
+}
+
+function captureKey(roomCode: string, instance: string | null, sessionEpoch: number, eventId: string) {
+  return instance === null ? eventId : JSON.stringify([roomCode, instance, sessionEpoch, eventId]);
+}
 
 function persistAttackDodgeSettlementRetirement(held: ActiveAttackDodgeSettlement): RetiredAttackDodgeComposition {
   let storage: Storage | null = null;
@@ -50,8 +63,9 @@ function persistAttackDodgeSettlementRetirement(held: ActiveAttackDodgeSettlemen
   const eventIds = [held.lifecycle.rootEventId, held.lifecycle.responseEventId];
   const cardIds = [held.action.cardFace?.id, ...(held.action.publicCardEffectFrame?.materials.map(({ card }) => card.id) ?? []), held.action.response?.cardFace?.id]
     .filter((id): id is string => Boolean(id));
-  const persisted = persistRetiredAttackDodgeComposition(storage, held.lifecycle.roomCode, eventIds, cardIds);
-  return { roomCode: held.lifecycle.roomCode, eventIds: new Set(persisted.eventIds), cardIds: new Set(persisted.cardIds) };
+  const persisted = persistRetiredAttackDodgeComposition(storage, held.lifecycle.roomCode, eventIds, cardIds, held.instance);
+  return { roomCode: held.lifecycle.roomCode, instance: held.instance, sessionEpoch: held.sessionEpoch,
+    eventIds: new Set(persisted.eventIds), cardIds: new Set(persisted.cardIds) };
 }
 
 export function useAttackDodgeSettlementEffects({
@@ -74,6 +88,8 @@ export function useAttackDodgeSettlementEffects({
   attackDodgeSettlementAlreadyActive,
   attackDodgePublicActions,
   roomCode,
+  sessionInstance = null,
+  sessionEpoch = 0,
   visibleActiveAttackDodgeSettlement,
   activeAttackDodgeSettlementReadingEventId,
   activeAttackDodgeSettlementRemainingMs,
@@ -100,6 +116,8 @@ export function useAttackDodgeSettlementEffects({
   attackDodgeSettlementAlreadyActive: boolean;
   attackDodgePublicActions: readonly AttackDodgePublicActionEvent[];
   roomCode: string;
+  sessionInstance?: string | null;
+  sessionEpoch?: number;
   visibleActiveAttackDodgeSettlement: ActiveAttackDodgeSettlement | null;
   activeAttackDodgeSettlementReadingEventId: string | null;
   activeAttackDodgeSettlementRemainingMs: number | null;
@@ -110,15 +128,17 @@ export function useAttackDodgeSettlementEffects({
   useEffect(() => {
     const held = activeAttackDodgeSettlement;
     const reason = attackDodgeHoldSupersessionReason;
-    if (!held || !reason || attackDodgeSettlementRetirementLoggedEventIds.current.has(held.eventId)) return;
-    attackDodgeSettlementRetirementLoggedEventIds.current.add(held.eventId);
+    if (!held || !reason) return;
+    const key = captureKey(held.lifecycle.roomCode, held.instance, held.sessionEpoch, held.eventId);
+    if (attackDodgeSettlementRetirementLoggedEventIds.current.has(key)) return;
+    attackDodgeSettlementRetirementLoggedEventIds.current.add(key);
     const superseded = persistAttackDodgeSettlementRetirement(held);
-    const priorComposition = retiredAttackDodgeComposition.current.roomCode === held.lifecycle.roomCode
-      ? retiredAttackDodgeComposition.current
-      : { roomCode: held.lifecycle.roomCode, eventIds: new Set<string>(), cardIds: new Set<string>() };
-    superseded.eventIds.forEach((eventId) => priorComposition.eventIds.add(eventId));
-    superseded.cardIds.forEach((cardId) => priorComposition.cardIds.add(cardId));
-    publishRetiredAttackDodgeComposition(priorComposition);
+    const priorComposition = retiredAttackDodgeComposition.current;
+    if (sameRetirementScope(priorComposition, held.lifecycle.roomCode, held.instance, held.sessionEpoch)) {
+      superseded.eventIds.forEach((eventId) => priorComposition.eventIds.add(eventId));
+      superseded.cardIds.forEach((cardId) => priorComposition.cardIds.add(cardId));
+      publishRetiredAttackDodgeComposition(priorComposition);
+    }
     recordAttackDodgeUxTrace("attack-dodge-settlement-retired", {
       reason,
       rootEventId: held.lifecycle.rootEventId,
@@ -140,16 +160,17 @@ export function useAttackDodgeSettlementEffects({
       || !proof || proof.responseEventId !== activeAttackDodgeSettlementEventId
       || persistedRetiredAttackDodgeEvents.has(proof.rootEventId)
       || persistedRetiredAttackDodgeEvents.has(proof.responseEventId)
-      || attackDodgeSettlementAlreadyActive
-      || attackDodgeSettlementCapturedEventIds.current.has(activeAttackDodgeSettlementEventId)) return;
-    attackDodgeSettlementCapturedEventIds.current.add(activeAttackDodgeSettlementEventId);
+      || attackDodgeSettlementAlreadyActive) return;
+    const key = captureKey(roomCode, sessionInstance, sessionEpoch, activeAttackDodgeSettlementEventId);
+    if (attackDodgeSettlementCapturedEventIds.current.has(key)) return;
+    attackDodgeSettlementCapturedEventIds.current.add(key);
     setAttackDodgeSettlementCapturedEventIdsSnapshot((current) => {
       if (current.has(activeAttackDodgeSettlementEventId)) return current;
       return new Set([...current, activeAttackDodgeSettlementEventId]);
     });
-    const retired = retiredAttackDodgeComposition.current.roomCode === roomCode
+    const retired = sameRetirementScope(retiredAttackDodgeComposition.current, roomCode, sessionInstance, sessionEpoch)
       ? retiredAttackDodgeComposition.current
-      : { roomCode, eventIds: new Set<string>(), cardIds: new Set<string>() };
+      : { roomCode, instance: sessionInstance, sessionEpoch, eventIds: new Set<string>(), cardIds: new Set<string>() };
     retired.eventIds.add(proof.rootEventId);
     retired.eventIds.add(proof.responseEventId);
     if (action.cardFace?.id) retired.cardIds.add(action.cardFace.id);
@@ -159,6 +180,8 @@ export function useAttackDodgeSettlementEffects({
       eventId: activeAttackDodgeSettlementEventId,
       proof,
       action,
+      instance: sessionInstance,
+      sessionEpoch,
       lifecycle: {
         roomCode,
         phase: roomPhase,
@@ -176,11 +199,12 @@ export function useAttackDodgeSettlementEffects({
     });
     // The captured event ref, snapshot and shared composition remain the existing owners.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [attackDodgeDisplayCandidate, attackDodgeSettlementAlreadyActive, activeAttackDodgeSettlementEventId, attackDodgePublicActions, persistedRetiredAttackDodgeEvents, roomCode, roomPhase, roomTurnSeat, publicCardDisplayAction, publicCardDisplayReady, publishRetiredAttackDodgeComposition]);
+  }, [attackDodgeDisplayCandidate, attackDodgeSettlementAlreadyActive, activeAttackDodgeSettlementEventId, attackDodgePublicActions, persistedRetiredAttackDodgeEvents, roomCode, roomPhase, roomTurnSeat, publicCardDisplayAction, publicCardDisplayReady, publishRetiredAttackDodgeComposition, sessionInstance, sessionEpoch]);
 
   useEffect(() => {
     if (!activeAttackDodgeSettlementReadingEventId || activeAttackDodgeSettlementRemainingMs === null || !publicCardDisplayReady) return;
     const held = visibleActiveAttackDodgeSettlement;
+    if (!held) return;
     const eventId = activeAttackDodgeSettlementReadingEventId;
     const remainingMs = activeAttackDodgeSettlementRemainingMs;
     let frameId = 0;
@@ -188,6 +212,10 @@ export function useAttackDodgeSettlementEffects({
     let visibleSince: number | null = null;
     let timer: number | null = null;
     let elapsed = false;
+    let cancelled = false;
+    const currentHoldScope = () => sameRetirementScope(
+      retiredAttackDodgeComposition.current, held.lifecycle.roomCode, held.instance, held.sessionEpoch,
+    );
     const visible = (element: Element | null | undefined) => {
       if (!element) return false;
       const style = window.getComputedStyle(element);
@@ -211,29 +239,30 @@ export function useAttackDodgeSettlementEffects({
         && visible(cardFace) && visible(result);
     };
     const retire = () => {
+      if (cancelled || !currentHoldScope()) return;
       elapsed = true;
-      if (held?.eventId === eventId && held.phase === "reading"
-        && retiredAttackDodgeComposition.current.roomCode === held.lifecycle.roomCode) {
+      if (held?.eventId === eventId && held.phase === "reading") {
         const retired = persistAttackDodgeSettlementRetirement(held);
-        const composition = retiredAttackDodgeComposition.current.roomCode === held.lifecycle.roomCode
-          ? retiredAttackDodgeComposition.current
-          : { roomCode: held.lifecycle.roomCode, eventIds: new Set<string>(), cardIds: new Set<string>() };
-        retired.eventIds.forEach((retiredEventId) => composition.eventIds.add(retiredEventId));
-        retired.cardIds.forEach((retiredCardId) => composition.cardIds.add(retiredCardId));
-        publishRetiredAttackDodgeComposition(composition);
+        const composition = retiredAttackDodgeComposition.current;
+        if (currentHoldScope()) {
+          retired.eventIds.forEach((retiredEventId) => composition.eventIds.add(retiredEventId));
+          retired.cardIds.forEach((retiredCardId) => composition.cardIds.add(retiredCardId));
+          publishRetiredAttackDodgeComposition(composition);
+        }
       }
       const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      setActiveAttackDodgeSettlement((current) => current?.eventId === eventId && current.phase === "reading"
+      setActiveAttackDodgeSettlement((current) => current?.lifecycle === held?.lifecycle && current?.eventId === eventId && current.phase === "reading"
         ? { ...current, phase: reducedMotion ? "complete" : "exiting", remainingMs: 0 }
         : current);
     };
     const checkVisibleComposition = (now: number) => {
+      if (cancelled || !currentHoldScope()) return;
       if (!hasVisibleResultCard()) {
         if (visibleSince !== null) {
           const visibleMs = now - visibleSince;
           visibleSince = null;
           stableVisibleFrames = 0;
-          setActiveAttackDodgeSettlement((current) => current?.eventId === eventId && current.phase === "reading"
+          setActiveAttackDodgeSettlement((current) => current?.lifecycle === held?.lifecycle && current?.eventId === eventId && current.phase === "reading"
             ? { ...current, remainingMs: Math.max(0, current.remainingMs - visibleMs) }
             : current);
         }
@@ -250,11 +279,12 @@ export function useAttackDodgeSettlementEffects({
     };
     frameId = window.requestAnimationFrame(checkVisibleComposition);
     return () => {
+      cancelled = true;
       window.cancelAnimationFrame(frameId);
       if (timer !== null) window.clearTimeout(timer);
       if (visibleSince !== null && !elapsed) {
         const visibleMs = performance.now() - visibleSince;
-        setActiveAttackDodgeSettlement((current) => current?.eventId === eventId && current.phase === "reading"
+        setActiveAttackDodgeSettlement((current) => current?.lifecycle === held?.lifecycle && current?.eventId === eventId && current.phase === "reading"
           ? { ...current, remainingMs: Math.max(0, current.remainingMs - visibleMs) }
           : current);
       }
@@ -266,13 +296,14 @@ export function useAttackDodgeSettlementEffects({
   useEffect(() => {
     if (!activeAttackDodgeSettlementExitingEventId) return;
     const eventId = activeAttackDodgeSettlementExitingEventId;
+    const lifecycle = visibleActiveAttackDodgeSettlement?.lifecycle;
     const timer = window.setTimeout(() => {
-      setActiveAttackDodgeSettlement((current) => current?.eventId === eventId && current.phase === "exiting"
+      setActiveAttackDodgeSettlement((current) => current?.lifecycle === lifecycle && current?.eventId === eventId && current.phase === "exiting"
         ? { ...current, phase: "complete" }
         : current);
     }, ATTACK_DODGE_SETTLEMENT_FADE_MS);
     return () => window.clearTimeout(timer);
     // Keep the predecessor dependency contract; useState dispatch is stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeAttackDodgeSettlementExitingEventId]);
+  }, [activeAttackDodgeSettlementExitingEventId, visibleActiveAttackDodgeSettlement?.lifecycle]);
 }

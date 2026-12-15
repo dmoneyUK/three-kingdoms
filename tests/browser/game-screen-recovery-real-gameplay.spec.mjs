@@ -1,5 +1,6 @@
 import {expect,test} from '@playwright/test';
 import {readFileSync} from 'node:fs';
+import {normalizeRoomData} from '../../game/room-safety.js';
 const API='http://127.0.0.1:3137';
 const card=(kind,id)=>({kind,id,suit:'♠',rank:'7'});
 
@@ -65,4 +66,73 @@ test('§10.51 committed AOE Attack survives injected render failure and retries 
   expect(JSON.stringify(trace)).not.toContain(viewer.token);
   await page.getByRole('button',{name:'Leave game',exact:true}).click();
   expect(await page.evaluate(()=>localStorage.getItem('three-realms-session'))).toBeNull();
+});
+
+test("WP4-C mounted Home accepts a paired instance transition without the old private Hand", async ({ page, request }) => {
+  const oldCardId = "wp4c-old-hand-equipment";
+  const remainingCardId = "wp4c-current-hand-dodge";
+  const seed = await request.post(`${API}/__test/seed-playing-game`, {
+    data: { phase: "play", turnSeat: 0, players: [
+      { name: "VIEWER", hero: "sun-quan", role: "Lord", hp: 4, maxHp: 4, hand: [
+        card("ZhugeCrossbow", oldCardId), card("Dodge", remainingCardId),
+      ] },
+      { name: "SECOND", hero: "zhao-yun", role: "Loyalist", hp: 4, maxHp: 4, hand: [] },
+      { name: "THIRD", hero: "simayi", role: "Rebel", hp: 3, maxHp: 3, hand: [] },
+      { name: "FOURTH", hero: "liu-bei", role: "Renegade", hp: 4, maxHp: 4, hand: [] },
+    ] },
+  });
+  expect(seed.ok()).toBe(true);
+  const { code, players: [viewer] } = await seed.json();
+  const query = new URLSearchParams({ code, token: viewer.token });
+  const readRoom = async () => {
+    const response = await request.get(`${API}/api/rooms?${query}`);
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const initial = await readRoom();
+  await page.addInitScript(({ code, token }) => localStorage.setItem("three-realms-session", JSON.stringify({ code, token })), {
+    code, token: viewer.token,
+  });
+  await page.route((url) => url.pathname === "/api/rooms", (route) => route.request().method() === "GET"
+    ? route.fulfill({ json: initial }) : route.continue());
+  await page.goto(`${API}/`);
+  const oldHand = page.locator(`.local-hand-rail [data-hand-card-id="${oldCardId}"]`);
+  const currentHand = page.locator(`.local-hand-rail [data-hand-card-id="${remainingCardId}"]`);
+  await expect(oldHand).toBeVisible();
+
+  const played = await request.post(`${API}/api/rooms`, { data: {
+    action: "play_card", code, token: viewer.token, cardId: oldCardId,
+  } });
+  expect(played.ok(), await played.text()).toBe(true);
+  const next = await readRoom();
+  expect(next.meId).toBe(initial.meId);
+  expect(next.code).toBe(initial.code);
+  expect(next.myHand.map(({ id }) => id)).toEqual([remainingCardId]);
+
+  // The real Worker supplies both authorized DTOs. Only the accepted Store
+  // instance metadata is controlled here, since live negotiation stays off.
+  const publishControlled = (room, instance, rememberGame) => page.evaluate(({ room, instance, rememberGame }) => {
+    const game = document.querySelector(".game-shell");
+    if (!game) throw new Error("GameRoom did not mount");
+    const fiberKey = Object.keys(game).find((key) => key.startsWith("__reactFiber$"));
+    let fiber = fiberKey ? game[fiberKey] : null;
+    while (fiber && !fiber.memoizedProps?.roomSessionStore) fiber = fiber.return;
+    const store = fiber?.memoizedProps.roomSessionStore;
+    if (!store) throw new Error("GameRoom's RoomSessionStore was not found");
+    if (rememberGame) window.__wp4cPreviousGame = game;
+    const before = store.getPairedSnapshot().sessionView;
+    const view = { ...before, instance, epoch: before.epoch + 1 };
+    store.setSession(view);
+    const cleared = store.getPairedSnapshot();
+    const accepted = store.publish(room, view);
+    const pair = store.getPairedSnapshot();
+    return { accepted, cleared: cleared.room === null, paired: pair.sessionView.instance === instance && pair.room === room };
+  }, { room, instance, rememberGame });
+  const expected = { accepted: true, cleared: true, paired: true };
+  expect(await publishControlled(normalizeRoomData(initial), "a".repeat(64), false)).toEqual(expected);
+  await expect(oldHand).toBeVisible();
+  expect(await publishControlled(normalizeRoomData(next), "b".repeat(64), true)).toEqual(expected);
+  await expect(oldHand).toHaveCount(0);
+  await expect(currentHand).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.querySelector(".game-shell") !== window.__wp4cPreviousGame)).toBe(true);
 });

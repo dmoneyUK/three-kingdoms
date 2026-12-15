@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import React from "react";
 import TestRenderer, { act } from "react-test-renderer";
-import { GameRoom } from "../app/page.tsx";
+import Home, { GameRoom, GameRoomErrorBoundary } from "../app/page.tsx";
 import {
   admitVisiblePublicEventQueue,
   pendingSelfTargetActionWindow,
@@ -546,4 +546,68 @@ test("queue module stays a leaf and the only GameRoom ingress keeps the original
     "single and multi-card reconciliation remains in the original ingress before queue admission");
   assert.equal((pageSource.match(/useEffect\(\(\) => \{\s*if \(queuedPublicH4RoomCode\.current !== room\.code\)/g) ?? []).length, 1,
     "scope reset stays in the sole shared timeline effect");
+});
+
+test("C03 mounted Home remounts a paired protected instance with no old hand or queue", async () => {
+  const clock = installFakeClock();
+  const code = "ABCDE";
+  const roomWithCard = (cardId, timeline = []) => roomWithTimeline(code, timeline, {
+    myHand: [{ id: cardId, kind: "Peach", suit: "♥", rank: "7" }],
+  });
+  const saved = JSON.stringify({ code, token: "component-token" });
+  globalThis.window.localStorage = {
+    getItem: (key) => key === "three-realms-session" ? saved : null,
+    setItem() {},
+    removeItem() {},
+  };
+  const originalFetch = globalThis.fetch;
+  let stalePosts = 0;
+  globalThis.fetch = async (url, options) => {
+    if (options?.method === "POST") stalePosts++;
+    return Response.json(roomWithCard("legacy-card"));
+  };
+  let renderer;
+  try {
+    await act(async () => { renderer = TestRenderer.create(React.createElement(Home)); });
+    const store = renderer.root.findByType(GameRoom).props.roomSessionStore;
+    const instanceA = "a".repeat(64);
+    const instanceB = "b".repeat(64);
+    const scope = { roomCode: code, viewerId: "source", active: true };
+    const accept = async (instance, epoch, nextRoom) => {
+      const view = { ...scope, instance, epoch };
+      await act(async () => {
+        store.setSession(view);
+        assert.equal(store.publish(nextRoom, view), true);
+      });
+      return view;
+    };
+    const hasCard = (id) => renderer.root.findAll((node) => node.props["data-hand-card-id"] === id).length > 0;
+    const viewA = await accept(instanceA, 3, roomWithCard("only-in-A"));
+    const boundaryA = renderer.root.findByType(GameRoomErrorBoundary).instance;
+    const staleOnAction = renderer.root.findByType(GameRoom).props.onAction;
+    assert.equal(renderer.root.findByType(GameRoom).props.sessionInstance, instanceA);
+    assert.equal(hasCard("only-in-A"), true);
+    const reused = cardEvent("reused-public-id");
+    await act(async () => store.publish(roomWithCard("only-in-A", [reused]), viewA));
+    clock.advance(0);
+    assert.equal(queueDiagnostics(renderer)?.activeType, "card");
+
+    const viewB = await accept(instanceB, 4, roomWithCard("only-in-B"));
+    assert.notStrictEqual(renderer.root.findByType(GameRoomErrorBoundary).instance, boundaryA);
+    assert.equal(renderer.root.findByType(GameRoom).props.sessionInstance, instanceB);
+    assert.equal(renderer.root.findByType(GameRoom).props.sessionEpoch, viewB.epoch);
+    assert.equal(hasCard("only-in-A"), false);
+    assert.equal(hasCard("only-in-B"), true);
+    const postsBefore = stalePosts;
+    await act(async () => { assert.equal(await staleOnAction("end_turn"), false); });
+    assert.equal(stalePosts, postsBefore, "a saved action callback from A cannot send a POST in B");
+    assert.equal(queueDiagnostics(renderer)?.activeType, null);
+    await act(async () => store.publish(roomWithCard("only-in-B", [reused]), viewB));
+    clock.advance(0);
+    assert.equal(queueDiagnostics(renderer)?.activeType, "card");
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    globalThis.fetch = originalFetch;
+    clock.restore();
+  }
 });

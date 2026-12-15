@@ -9,6 +9,7 @@ export type RoomSessionView = Readonly<{
   viewerId: string | null;
   epoch: number;
   active: boolean;
+  instance: string | null;
 }>;
 
 export type RoomSessionRoom = {
@@ -53,7 +54,7 @@ export function resolveTestControllerHeroViewer(
 
 export type RoomCommandGatewayCallbacks<TRoom extends RoomSessionRoom> = {
   onSessionChange?: (view: RoomSessionView, previous: RoomSessionView) => void;
-  onRoom?: (room: TRoom, source: "poll" | "action") => boolean;
+  onRoom?: (room: TRoom, source: "poll" | "action", view: RoomSessionView) => boolean;
   onClock?: (clock: RoomClockSnapshot | null) => void;
   onConnection?: (interrupted: boolean) => void;
   onBusy?: (busy: boolean, action: string | null) => void;
@@ -91,14 +92,19 @@ export type RoomCommandInput<TRoom extends RoomSessionRoom> = {
 type SavedRoomSession = { code: string; token: string; name?: string };
 type Session = { code: string; token: string; viewerId: string | null; epoch: number; instance: string | null };
 type Capture = Session & { generation: number; dispatchedAt: number };
-type ReadFlight<TRoom extends RoomSessionRoom> = { controller: AbortController; promise: Promise<TRoom | false>; fresh: boolean };
+type ReadFlight<TRoom extends RoomSessionRoom> = {
+  controller: AbortController;
+  promise: Promise<TRoom | false>;
+  fresh: boolean;
+  transitionKey?: string;
+};
 type WriteFlight = { id: number; roomCode: string; identityKey: string; generation: number; dispatchedAt: number; conflicted: boolean };
 
 const SESSION_STORAGE_KEY = "three-realms-session";
 const SESSION_CODE = /^[A-Z0-9]{5}$/;
 
 function emptyView(epoch: number): RoomSessionView {
-  return Object.freeze({ roomCode: "", viewerId: null, epoch, active: false });
+  return Object.freeze({ roomCode: "", viewerId: null, epoch, active: false, instance: null });
 }
 
 function responseErrorMessage(payload: unknown): string | null {
@@ -195,7 +201,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   get view(): RoomSessionView {
     const session = this.session;
     return session
-      ? Object.freeze({ roomCode: session.code, viewerId: session.viewerId, epoch: session.epoch, active: Boolean(session.token) })
+      ? Object.freeze({ roomCode: session.code, viewerId: session.viewerId, epoch: session.epoch, active: Boolean(session.token), instance: session.instance })
       : emptyView(this.epoch);
   }
 
@@ -246,7 +252,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     return JSON.stringify([session.code, session.viewerId ?? "", session.epoch]);
   }
 
-  private requestKey(capture: Capture): string {
+  private requestKey(capture: Pick<Capture, "code" | "viewerId" | "epoch" | "generation">): string {
     return JSON.stringify([capture.code, capture.viewerId ?? "", capture.epoch, capture.generation]);
   }
 
@@ -261,12 +267,46 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private matchesSession(capture: Capture): boolean {
     const current = this.session;
     return Boolean(current && current.epoch === capture.epoch && current.code === capture.code
-      && current.viewerId === capture.viewerId && current.token === capture.token);
+      && current.viewerId === capture.viewerId && current.token === capture.token && current.instance === capture.instance);
   }
 
-  private abortReads(): void {
-    for (const flight of this.reads.values()) flight.controller.abort();
-    this.reads.clear();
+  private abortReads(retain?: ReadFlight<TRoom>): void {
+    const aborted = new Set<ReadFlight<TRoom>>();
+    for (const [key, flight] of [...this.reads]) {
+      if (flight === retain || this.reads.get(key) !== flight) continue;
+      this.reads.delete(key);
+      this.pollRecovery.end(key);
+      aborted.add(flight);
+    }
+    for (const flight of aborted) flight.controller.abort();
+  }
+
+  private bindInstance(capture: Capture, instance: string, flight: ReadFlight<TRoom>): Capture {
+    const previous = this.view;
+    this.epoch += 1;
+    this.generation = 0;
+    this.session = { code: capture.code, token: capture.token, viewerId: capture.viewerId, epoch: this.epoch, instance };
+    const current = { ...this.session, generation: this.generation, dispatchedAt: capture.dispatchedAt };
+    // Synchronous session and Store listeners can reenter refresh under the new epoch.
+    flight.transitionKey = this.requestKey(current);
+    this.reads.set(flight.transitionKey, flight);
+    this.validator = null;
+    this.needsFreshSync = true;
+    this.pollRecovery.reset();
+    this.busyOwner = null;
+    this.abortReads(flight);
+    const canNotify = () => this.isCurrent(current) && !flight.controller.signal.aborted;
+    if (canNotify()) this.callbacks.onSessionChange?.(this.view, previous);
+    if (canNotify()) this.callbacks.onClock?.(null);
+    if (canNotify()) this.callbacks.onBusy?.(false, null);
+    return current;
+  }
+
+  private get activeTransitionRead(): ReadFlight<TRoom> | null {
+    if (!this.session) return null;
+    const key = this.requestKey({ ...this.session, generation: this.generation });
+    const flight = this.reads.get(key);
+    return flight?.transitionKey === key ? flight : null;
   }
 
   private activateSession(code: string, token: string, viewerId: string | null): Session {
@@ -310,6 +350,8 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
       session = this.activateSession(session.code, session.token, options.viewerId ?? null);
     }
 
+    const transition = this.activeTransitionRead;
+    if (transition) return transition.promise;
     const identity = this.identityKey(session);
     const queuedRead = this.postDrainReads.get(identity);
     if (queuedRead) return queuedRead;
@@ -332,8 +374,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
       let pending: Promise<TRoom | false>;
       if (activeWrites?.size) {
         this.needsFreshSync = true;
-        pending = this.waitForWritesThenRead(capture, identity, options.reason ?? "fresh-read");
-        this.postDrainReads.set(identity, pending);
+        pending = this.queueReadAfterWrites(capture, identity, options.reason ?? "fresh-read");
       } else {
         pending = this.dispatchRead(capture, options.reason ?? "fresh-read", true);
       }
@@ -349,26 +390,29 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     const activeWrites = this.writesByRoom.get(capture.code);
     if (activeWrites?.size) {
       this.needsFreshSync = true;
-      const pending = this.waitForWritesThenRead(capture, identity, options.reason ?? "poll");
-      this.postDrainReads.set(identity, pending);
-      return pending;
+      return this.queueReadAfterWrites(capture, identity, options.reason ?? "poll");
     }
     return this.dispatchRead(capture, options.reason ?? "poll", false);
   }
 
-  private async waitForWritesThenRead(capture: Capture, identity: string, reason: string): Promise<TRoom | false> {
-    try {
-      while (this.writesByRoom.get(capture.code)?.size) {
-        const writes = [...this.writesByRoom.get(capture.code)!.keys()];
-        await Promise.all(writes.map((id) => this.waitForWrite(capture.code, id)));
+  private queueReadAfterWrites(capture: Capture, identity: string, reason: string): Promise<TRoom | false> {
+    const pending = this.waitForWritesThenRead(capture, reason).finally(() => {
+      if (this.postDrainReads.get(identity) === pending) this.postDrainReads.delete(identity);
+    });
+    this.postDrainReads.set(identity, pending);
+    return pending;
+  }
+
+  private async waitForWritesThenRead(capture: Capture, reason: string): Promise<TRoom | false> {
+    while (this.matchesSession(capture)) {
+      const writes = this.writesByRoom.get(capture.code);
+      if (!writes?.size) {
+        const current = this.capture();
+        return current ? this.dispatchRead(current, reason, true) : false;
       }
-      if (!this.session || this.identityKey(this.session) !== identity || !this.session.token) return false;
-      const current = this.capture();
-      if (!current) return false;
-      return await this.dispatchRead(current, reason, true);
-    } finally {
-      this.postDrainReads.delete(identity);
+      await Promise.all([...writes.keys()].map((id) => this.waitForWrite(capture.code, id)));
     }
+    return false;
   }
 
   private readonly writeWaiters = new Map<string, Array<() => void>>();
@@ -397,12 +441,14 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
       resolveFlight = resolve;
       rejectFlight = reject;
     });
-    this.reads.set(key, { controller, promise, fresh });
-    void this.performRead(capture, key, reason, controller, fresh).then(resolveFlight, rejectFlight);
+    const flight = { controller, promise, fresh };
+    this.reads.set(key, flight);
+    void this.performRead(capture, key, reason, flight).then(resolveFlight, rejectFlight);
     return promise;
   }
 
-  private async performRead(capture: Capture, key: string, reason: string, controller: AbortController, fresh: boolean): Promise<TRoom | false> {
+  private async performRead(capture: Capture, key: string, reason: string, flight: ReadFlight<TRoom>): Promise<TRoom | false> {
+    const { controller, fresh } = flight;
     let timeout: ReturnType<typeof setTimeout> | null = null;
     const traceId = this.callbacks.traceId?.() ?? null;
     try {
@@ -435,15 +481,18 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
           const status = response.status;
           this.callbacks.trace?.("room-poll-response", { traceId, status, ok: status >= 200 && status < 300 });
         }
-        const context: RoomReadResponseContext = scope ? {
+        // A full untagged 200 can prove a new instance. U1 still checks the
+        // current capture and grant, and every conditional response stays bound.
+        const candidateScope = scope && !sentTag && response.status === 200 ? { ...scope, instance: null } : scope;
+        const context: RoomReadResponseContext = candidateScope ? {
           kind: "negotiated",
           decision: () => ({
-            captured: scope,
-            current: isCurrentRead() && this.session?.instance === capture.instance ? scope : null,
+            captured: candidateScope,
+            current: isCurrentRead() ? candidateScope : null,
             retired: !isCurrentRead() || controller.signal.aborted,
             activeWriteConflict: Boolean(this.writesByRoom.get(capture.code)?.size),
             sentTag,
-            accepted: this.validator,
+            accepted: sentTag ? this.validator : null,
             fallbackAlreadyUsed,
             forceFresh: fresh,
             trace: false,
@@ -485,21 +534,30 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
               if (!fallbackAlreadyUsed) continue;
               throw new RoomGetError("temporary", response.status);
             }
+            let acceptedCapture = capture;
             if (interpreted.kind === "candidate-body") {
-              if (!this.callbacks.onRoom?.(room, "poll")) {
-                if (isCurrentRead()) {
+              if (instance !== capture.instance) acceptedCapture = this.bindInstance(capture, instance, flight);
+              const canPublish = () => this.isCurrent(acceptedCapture)
+                && visibilityGeneration === this.visibilityGeneration && !controller.signal.aborted;
+              if (!canPublish()) return false;
+              if (!this.callbacks.onRoom?.(room, "poll", this.view)) {
+                if (canPublish()) {
                   this.needsFreshSync = true;
                   this.clearReadValidation();
                 }
                 return false;
               }
-              if (!isCurrentRead() || controller.signal.aborted) return false;
-              this.session!.instance = instance;
+              if (!canPublish()) return false;
               this.testController = Boolean(room.isTestController);
-              this.validator = { mode: "v1", tag, instance, scope: { ...scope, instance }, body: room };
+              this.validator = { mode: "v1", tag, instance, scope: this.readScope(acceptedCapture, scope.effectiveViewerId), body: room };
             }
-            if (this.visible) this.callbacks.onClock?.(clock);
-            return this.completeRead(capture, room, response.status);
+            if (this.visible) {
+              const acceptedClock = acceptedCapture === capture ? clock : Object.freeze({
+                ...clock, epoch: acceptedCapture.epoch, generation: acceptedCapture.generation,
+              });
+              this.callbacks.onClock?.(acceptedClock);
+            }
+            return this.completeRead(acceptedCapture, room, response.status);
           }
           case "legacy-body": {
             const raw = interpreted.body;
@@ -529,7 +587,8 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     } catch (cause) {
       if (!this.isCurrent(capture)) return false;
       if (controller.signal.aborted) this.validator = null;
-      const category = cause instanceof RoomGetError ? cause.category : "temporary";
+      const failure = cause instanceof RoomGetError ? cause.category : "temporary";
+      const category = failure === "unavailable-viewer" && capture.instance !== null ? "invalid-session" : failure;
       this.callbacks.trace?.("room-poll-failure", { category, status: cause instanceof RoomGetError ? cause.status : null });
       if (category === "missing-room" || category === "invalid-session") {
         this.callbacks.trace?.("game-session-retired", { category, status: cause instanceof RoomGetError ? cause.status : null });
@@ -547,8 +606,13 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
       return false;
     } finally {
       if (timeout !== null) this.clearTimer(timeout);
-      this.pollRecovery.end(key);
-      this.reads.delete(key);
+      if (this.reads.get(key) === flight) {
+        this.pollRecovery.end(key);
+        this.reads.delete(key);
+      }
+      if (flight.transitionKey && this.reads.get(flight.transitionKey) === flight) {
+        this.reads.delete(flight.transitionKey);
+      }
     }
   }
 
@@ -567,7 +631,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     const accepted = capture.viewerId ? capture : this.bindViewer(capture, room.meId);
     if (!accepted || !this.isCurrent(accepted)) return false;
     if (diagnostic) this.callbacks.onServerDiagnostic?.(diagnostic, room, capture.token, "poll");
-    if (!this.callbacks.onRoom?.(room, "poll")) {
+    if (!this.callbacks.onRoom?.(room, "poll", this.view)) {
       this.needsFreshSync = true;
       return false;
     }
@@ -675,7 +739,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
 
   async downloadServerDiagnostics(): Promise<Blob> {
     let capture = this.capture();
-    if (!capture?.token || !capture.code) throw new Error("Join an authenticated game before downloading server diagnostics.");
+    if (!capture?.token || !capture.code || this.activeTransitionRead) throw new Error("Join an authenticated game before downloading server diagnostics.");
     let write: WriteFlight | null = null;
     if (this.readCapability && capture.viewerId) ({ capture, write } = this.beginPostBarrier(capture));
     try {
@@ -699,6 +763,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   }
 
   async command(input: RoomCommandInput<TRoom>): Promise<boolean> {
+    if (this.activeTransitionRead) return false;
     const { action } = input;
     const bootstrap = action === "create" || action === "join";
     const background = action === "preview_harvest" || action === "heartbeat";
@@ -755,6 +820,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
+      if (!this.matchesSession(capture)) return false;
       if (traceId && this.isCurrent(capture)) {
         this.callbacks.trace?.("gameplay-action-response", {
           traceId, action, status: response.status, ok: response.ok,
@@ -821,7 +887,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
           publishRoom = false;
           shouldRefresh = true;
         }
-        if (publishRoom && this.isCurrent(capture) && this.callbacks.onRoom?.(room, "action")) {
+        if (publishRoom && this.isCurrent(capture) && this.callbacks.onRoom?.(room, "action", this.view)) {
           this.needsFreshSync = false;
           this.callbacks.onConnection?.(false);
           if (room.status === "finished") this.callbacks.trace?.("game-finished", {});
@@ -869,7 +935,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   /** The separate inactivity maintenance POST never parses or publishes a Room. */
   async expireInactiveRoom(): Promise<void> {
     let capture = this.capture();
-    if (!capture?.token) return;
+    if (!capture?.token || this.activeTransitionRead) return;
     let write: WriteFlight | null = null;
     if (this.readCapability && capture.viewerId) ({ capture, write } = this.beginPostBarrier(capture));
     try {

@@ -12,6 +12,8 @@ export type AttackDodgePublicActionEvent = {
 
 export type AttackHitSettlementHoldIdentity = {
   roomCode: string;
+  instance?: string | null;
+  sessionEpoch?: number;
   phase: string | null;
   turnSeat: number | null;
   eventId: string;
@@ -90,7 +92,6 @@ export type RetiredAttackDodgeCompositionRecord = {
 
 type RetiredAttackDodgeStorage = Pick<Storage, "getItem" | "setItem">;
 
-const RETIRED_ATTACK_DODGE_STORAGE_PREFIX = "wtk.attack-dodge-retired.v1:";
 const MAX_RETIRED_COMPOSITION_IDS = 128;
 const retiredCompositionListeners = new Map<string, Set<() => void>>();
 const retiredCompositionSnapshots = new Map<string, string | null>();
@@ -109,27 +110,29 @@ function distinctIds(values: readonly string[]): string[] {
     .slice(-MAX_RETIRED_COMPOSITION_IDS);
 }
 
-function retiredAttackDodgeStorageKey(roomCode: string) {
-  return `${RETIRED_ATTACK_DODGE_STORAGE_PREFIX}${encodeURIComponent(roomCode)}`;
+function retiredAttackDodgeStorageKey(roomCode: string, instance: string | null) {
+  return instance === null
+    ? `wtk.attack-dodge-retired.v1:${encodeURIComponent(roomCode)}`
+    : `wtk.attack-dodge-retired.v2:${encodeURIComponent(JSON.stringify([roomCode, instance]))}`;
 }
 
-function notifyRetiredAttackDodgeCompositionChanged(roomCode: string) {
-  retiredCompositionListeners.get(roomCode)?.forEach((listener) => listener());
+function cacheRetiredAttackDodgeSnapshot(key: string, instance: string | null, raw: string | null) {
+  if (instance === null || retiredCompositionListeners.has(key)) retiredCompositionSnapshots.set(key, raw);
 }
 
 /** Subscribe React to same-tab retirement writes and cross-tab localStorage updates. */
-export function subscribeRetiredAttackDodgeComposition(roomCode: string, listener: () => void) {
-  const listeners = retiredCompositionListeners.get(roomCode) ?? new Set<() => void>();
+export function subscribeRetiredAttackDodgeComposition(roomCode: string, listener: () => void, instance: string | null = null) {
+  const key = retiredAttackDodgeStorageKey(roomCode, instance);
+  const listeners = retiredCompositionListeners.get(key) ?? new Set<() => void>();
   listeners.add(listener);
-  retiredCompositionListeners.set(roomCode, listeners);
-  const key = retiredAttackDodgeStorageKey(roomCode);
+  retiredCompositionListeners.set(key, listeners);
   const onStorage = (event: StorageEvent) => {
     if (event.key !== key && event.key !== null) return;
-    if (event.key === key) retiredCompositionSnapshots.set(roomCode, event.newValue);
+    if (event.key === key) retiredCompositionSnapshots.set(key, event.newValue);
     else {
-      let raw: string | null = null;
+      let raw = retiredCompositionSnapshots.get(key) ?? null;
       try { raw = window.localStorage.getItem(key); } catch { /* Keep the in-memory snapshot. */ }
-      retiredCompositionSnapshots.set(roomCode, raw);
+      retiredCompositionSnapshots.set(key, raw);
     }
     listener();
   };
@@ -137,22 +140,24 @@ export function subscribeRetiredAttackDodgeComposition(roomCode: string, listene
   return () => {
     if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
     listeners.delete(listener);
-    if (listeners.size === 0) retiredCompositionListeners.delete(roomCode);
+    if (listeners.size === 0) {
+      retiredCompositionListeners.delete(key);
+      if (instance !== null) retiredCompositionSnapshots.delete(key);
+    }
   };
 }
 
 /** useSyncExternalStore snapshot: a primitive keeps reads referentially stable. */
-export function retiredAttackDodgeCompositionStorageSnapshot(roomCode: string): string | null {
-  if (retiredCompositionSnapshots.has(roomCode)) return retiredCompositionSnapshots.get(roomCode) ?? null;
+export function retiredAttackDodgeCompositionStorageSnapshot(roomCode: string, instance: string | null = null): string | null {
+  const key = retiredAttackDodgeStorageKey(roomCode, instance);
+  if (retiredCompositionSnapshots.has(key)) return retiredCompositionSnapshots.get(key) ?? null;
   if (typeof window === "undefined") return null;
+  let raw = null;
   try {
-    const raw = window.localStorage.getItem(retiredAttackDodgeStorageKey(roomCode));
-    retiredCompositionSnapshots.set(roomCode, raw);
-    return raw;
-  } catch {
-    retiredCompositionSnapshots.set(roomCode, null);
-    return null;
-  }
+    raw = window.localStorage.getItem(key);
+  } catch { /* No readable persisted record. */ }
+  cacheRetiredAttackDodgeSnapshot(key, instance, raw);
+  return raw;
 }
 
 /** Hydration always begins from the same empty snapshot used by the server. */
@@ -160,12 +165,14 @@ export function retiredAttackDodgeCompositionServerSnapshot(): null {
   return null;
 }
 
-export function parseRetiredAttackDodgeCompositionSnapshot(raw: string | null, roomCode: string): RetiredAttackDodgeCompositionRecord {
+export function parseRetiredAttackDodgeCompositionSnapshot(
+  raw: string | null, roomCode: string, instance: string | null = null,
+): RetiredAttackDodgeCompositionRecord {
   const empty = { roomCode, eventIds: [], cardIds: [] };
   if (!raw) return empty;
   try {
     const parsed = record(JSON.parse(raw));
-    if (parsed?.version !== 1 || parsed.roomCode !== roomCode
+    if (parsed?.version !== (instance === null ? 1 : 2) || parsed.roomCode !== roomCode
       || !Array.isArray(parsed.eventIds) || !Array.isArray(parsed.cardIds)) return empty;
     return {
       roomCode,
@@ -181,10 +188,11 @@ export function parseRetiredAttackDodgeCompositionSnapshot(raw: string | null, r
 export function readRetiredAttackDodgeComposition(
   storage: Pick<Storage, "getItem"> | null,
   roomCode: string,
+  instance: string | null = null,
 ): RetiredAttackDodgeCompositionRecord {
   let raw: string | null = null;
-  try { raw = storage?.getItem(retiredAttackDodgeStorageKey(roomCode)) ?? null; } catch { /* Treat blocked storage as empty. */ }
-  return parseRetiredAttackDodgeCompositionSnapshot(raw, roomCode);
+  try { raw = storage?.getItem(retiredAttackDodgeStorageKey(roomCode, instance)) ?? null; } catch { /* Treat blocked storage as empty. */ }
+  return parseRetiredAttackDodgeCompositionSnapshot(raw, roomCode, instance);
 }
 
 /** Persist a retired public graph in its room-scoped local reload tombstone. */
@@ -193,24 +201,35 @@ export function persistRetiredAttackDodgeComposition(
   roomCode: string,
   eventIds: readonly string[],
   cardIds: readonly string[],
+  instance: string | null = null,
 ): RetiredAttackDodgeCompositionRecord {
-  const previous = storage
-    ? readRetiredAttackDodgeComposition(storage, roomCode)
-    : parseRetiredAttackDodgeCompositionSnapshot(retiredCompositionSnapshots.get(roomCode) ?? null, roomCode);
+  const key = retiredAttackDodgeStorageKey(roomCode, instance);
+  let raw = retiredCompositionSnapshots.get(key) ?? null;
+  try { if (storage) raw = storage.getItem(key) ?? (instance === null ? null : raw); } catch { /* Retain the subscriber's in-memory records. */ }
+  const previous = parseRetiredAttackDodgeCompositionSnapshot(raw, roomCode, instance);
   const next = {
     roomCode,
     eventIds: distinctIds([...previous.eventIds, ...eventIds]),
     cardIds: distinctIds([...previous.cardIds, ...cardIds]),
   };
-  const serialized = JSON.stringify({ version: 1, ...next });
-  retiredCompositionSnapshots.set(roomCode, serialized);
+  const serialized = JSON.stringify({ version: instance === null ? 1 : 2, ...next });
+  cacheRetiredAttackDodgeSnapshot(key, instance, serialized);
   try {
-    storage?.setItem(retiredAttackDodgeStorageKey(roomCode), serialized);
+    storage?.setItem(key, serialized);
   } catch {
     // In-memory retirement still applies if browser storage is unavailable.
   }
-  notifyRetiredAttackDodgeCompositionChanged(roomCode);
+  retiredCompositionListeners.get(key)?.forEach((listener) => listener());
   return next;
+}
+
+/** Drop only the opaque instance an authenticated same-code replacement retired. */
+export function clearRetiredAttackDodgeInstance(roomCode: string, instance: string): void {
+  const key = retiredAttackDodgeStorageKey(roomCode, instance);
+  try { if (typeof window !== "undefined") window.localStorage.removeItem(key); } catch { /* Storage may be blocked. */ }
+  retiredCompositionSnapshots.delete(key);
+  cacheRetiredAttackDodgeSnapshot(key, instance, null);
+  retiredCompositionListeners.get(key)?.forEach((listener) => listener());
 }
 
 const PUBLIC_ACTION_PROOFS = [

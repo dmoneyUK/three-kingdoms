@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import type { GameplayAction } from "../../game/protocol.js";
 import { runSharedResponseExpiryAttempt } from "../../game/shared-response-expiry";
 import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer } from "../../game/public-presentation-turn";
+import { clearRetiredAttackDodgeInstance } from "../../game/attack-dodge-settlement-lifecycle";
 import type { Room } from "./room-contracts";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore } from "./room-session-store";
@@ -47,8 +48,9 @@ export function useRoomEntrySession(): RoomEntrySession {
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
   const [roomSessionStore] = useState(() => new RoomSessionStore<Room>(reducePublicGameHistory));
-  const room = useSyncExternalStore(roomSessionStore.subscribe, roomSessionStore.getSnapshot, roomSessionStore.getServerSnapshot);
-  const [sessionView, setSessionView] = useState<RoomSessionView>({ roomCode: "", viewerId: null, epoch: 0, active: false });
+  const { room, sessionView } = useSyncExternalStore(
+    roomSessionStore.subscribePaired, roomSessionStore.getPairedSnapshot, roomSessionStore.getPairedSnapshot,
+  );
   const [busy, setBusy] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -85,20 +87,27 @@ export function useRoomEntrySession(): RoomEntrySession {
   const [gateway] = useState(() => new RoomCommandGateway<Room>());
   useLayoutEffect(() => {
     gateway.setCallbacks({
-      onSessionChange: (view) => {
+      onSessionChange: (view, previous) => {
         latestTurnPresentationScope.current = null;
         roomRef.current = null;
+        if (view.instance !== null && view.instance !== previous.instance) {
+          automaticHeroViewerReturnRef.current = null;
+          pendingTestViewerFocusIdRef.current = null;
+        }
         roomSessionStore.setSession(view);
-        setSessionView(view);
+        if (view.instance !== null && previous.instance !== null && view.instance !== previous.instance
+          && view.roomCode === previous.roomCode) {
+          clearRetiredAttackDodgeInstance(previous.roomCode, previous.instance);
+        }
         setCode(view.roomCode);
         setConnectionInterrupted(view.active && pendingTestViewerFocusIdRef.current === view.viewerId);
         setError("");
         setPublicCounterReadUntil(0);
         lastPublicCounterReadIdentity.current = null;
       },
-      onRoom: (nextRoom, source) => {
+      onRoom: (nextRoom, source, view) => {
         if (!acceptPublicPresentationTurn(nextRoom)) return false;
-        if (!roomSessionStore.publish(nextRoom)) return false;
+        if (!roomSessionStore.publish(nextRoom, view) || roomSessionStore.getSnapshot() !== nextRoom) return false;
         recordPublicGameRoomSnapshot(nextRoom, source);
         if (nextRoom.status === "finished") stopAttackDodgeUxTrace("game-finished");
         roomRef.current = nextRoom;
@@ -208,6 +217,9 @@ export function useRoomEntrySession(): RoomEntrySession {
   }, [publicCounterReadUntil]);
 
   async function send(action: "create" | "join" | "start" | "add_test_players" | "enable_test_room" | "configure_test_hands" | "choose_hero" | "heartbeat" | "expire_inactive_room" | GameplayAction, extra: Record<string, unknown> = {}) {
+    const currentView = roomSessionStore.getPairedSnapshot().sessionView;
+    if ((sessionView.instance !== null || currentView.instance !== null)
+      && (sessionView.epoch !== currentView.epoch || sessionView.instance !== currentView.instance)) return false;
     if (action === "create" || action === "join") beginAttackDodgeUxTraceSession();
     const currentRoom = roomRef.current;
     const context = currentRoom && !["create", "join", "start", "add_test_players", "enable_test_room", "configure_test_hands", "choose_hero", "heartbeat", "advance_timers"].includes(action)
@@ -249,6 +261,7 @@ export function useRoomEntrySession(): RoomEntrySession {
     return () => window.cancelAnimationFrame(frame);
   }, [room?.meId]);
 
+  const protectedSessionEpoch = sessionView.instance === null ? null : sessionView.epoch;
   useEffect(() => {
     if (!roomCode || !sessionView.active || !pageVisible || room?.isTestController) return;
     const timer = setInterval(() => { void send("heartbeat"); }, ROOM_ENTRY_TIMING.presenceHeartbeat);
@@ -256,7 +269,7 @@ export function useRoomEntrySession(): RoomEntrySession {
   // Presence is independent of room mutations; it intentionally tracks only
   // this browser session and never makes normal GET polling write to D1.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomCode, sessionView.active, pageVisible, room?.isTestController]);
+  }, [roomCode, sessionView.active, pageVisible, room?.isTestController, protectedSessionEpoch]);
 
   useEffect(() => {
     if (!roomCode || !sessionView.active) return;
