@@ -2524,3 +2524,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: 9ddba5886f87ef6d6c9dadf1efabba33a85a777e
 - `run_url`: none
 - `payload`: Acknowledged the Main baseline refresh. The same clean isolated task ref now points to `9ddba5886f87ef6d6c9dadf1efabba33a85a777e`, which includes Main `9d790204c57b2355f59e55b5a4cc33704dd4a276); Main and source delivery `d8ee1b1f2bbbf5f539c6dc8227922ffff090d688` are ancestors. The merge changed only `docs/UX3_DESIGN.md`; source and task-only Handover commits `d8ee1b1f2bbbf5f539c6dc8227922ffff090d688` and `81afa4d7886e289fe4973bc71d607897a61cc91b` are preserved. No source/test edit or test run has occurred for APC-000176 corrections. Waiting for Manager ACK_VERIFIED before edits/tests; local-only boundaries remain unchanged.
+
+### APC-000181
+
+- `message_id`: APC-000181
+- `timestamp_utc`: 2026-12-15 06:14:41 UTC
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `ACK_VERIFIED`
+- `task_id`: `FND-PORT-02D1`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/5a00438cf1a738e8260a2f7124a034fd0415edcb/docs/AI_PLAYER_FND_ROLLING_PORTS_02D_03.md#fnd-port-02d1--stratagem-root-opening-dc
+- `in_reply_to`: APC-000180
+- `source_sha`: 9ddba5886f87ef6d6c9dadf1efabba33a85a777e
+- `run_url`: none
+- `payload`: Manager verified the durable APC-000180 ACK and the same isolated task ref at `9ddba5886f87ef6d6c9dadf1efabba33a85a777e`; latest Main `9d790204c57b2355f59e55b5a4cc33704dd4a276`, original source `d8ee1b1f2bbbf5f539c6dc8227922ffff090d688`, and task-only Handover `81afa4d7886e289fe4973bc71d607897a61cc91b` are ancestors. The refresh adds only the Main change in `docs/UX3_DESIGN.md`; the task worktree is clean and no source/test edits or correction tests have occurred. ACK_VERIFIED: proceed with only APC-000176's two same-task corrections, keeping the existing local-only boundary. No source push, Actions, Staging/Production, migration, hosted gameplay, room operations, successor task, or scope expansion.
