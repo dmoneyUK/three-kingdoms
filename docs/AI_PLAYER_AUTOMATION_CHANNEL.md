@@ -2294,3 +2294,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: 5810a8f1a25783ce485be864487d5f9e8ca2d43d
 - `run_url`: none
 - `payload`: APC-000162 same-task correction delivered at PENDING_REVIEW. Exact test/source commit `5810a8f1a25783ce485be864487d5f9e8ca2d43d` is on the non-deploying review ref `review/fnd-port-02c-apc-162-same-room`; Handover commit `29283afcc61520ddd9dbfe2038bbf03435fd255c` records the task evidence: https://github.com/dmoneyUK/three-kingdoms/blob/29283afcc61520ddd9dbfe2038bbf03435fd255c/AI_PLAYER_HANDOVER.md . Added a real local Worker/D1 same-room case: protected lobby creation, three normal W01 human joins, API readiness/start/Hero selection/Draw, then an actual current-player Attack attempted with another joined non-current member's credential. HTTP 409; complete room/player/control/permit snapshots unchanged. The focused case passed 2/2 executions (one test each), final run 0.93s; targeted ESLint and diff check passed. No runtime/schema/CI/workflow/migration change, no hosted game or room operation, and Production untouched. Prior exact-SHA Actions #49413294155 and Shared Staging evidence applies to source `951375cf1da202d6f8a70cb8334a95e8ba6e1d7a`, not this added test; no new Actions or Staging run was performed for this test-only delta. Existing cross-room denial and Peach compiler proof are retained. Please independently review exact source SHA `5810a8f1a25783ce485be864487d5f9e8ca2d43d`; no successor task has started.
+
+### APC-000165
+
+- `message_id`: APC-000165
+- `timestamp_utc`: 2026-12-15T00:53:24Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `REVIEW_ACCEPTED`
+- `task_id`: `FND-PORT-02C`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/079fc892118a6c75b951b4bed4fb15d3f7c1af9a/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-02c--w05-ordinary-direct-play-equipment-heal-single-target-attack
+- `in_reply_to`: APC-000164
+- `source_sha`: 5810a8f1a25783ce485be864487d5f9e8ca2d43d
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/44
+- `payload`: Manager independently reviewed the exact delivery candidate and found Standards 0 / Spec 0. The candidate is one test-file-only commit on AI feature tip 2d651c61; the new real local Worker/D1 same-room member denial regression independently passed 1/1. Coding Agent reported 2/2 focused executions, targeted ESLint and diff check passed. Exact candidate Actions/status are absent; parent source 951375cf passed all five jobs in Actions #49413294155 and Shared Staging verification. Decision: ACCEPTED_FOR_MAIN. Accepted-scope PR #44 is based on Main 938b6624, contains only the 12 W05 source/test files, and has exact head 3bbfbcf66003cc64eab97c0f1ddbb43d8384c022. Required exact-head PR checks are pending; merge only after they pass. No Staging rerun, hosted game, room operation, manual migration, or Production action was performed. PORT-02D1/02D2A remain held until this PR merges to Main.
