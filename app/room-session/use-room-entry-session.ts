@@ -105,6 +105,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         setCode(nextRoom.code);
         return true;
       },
+      onClock: roomSessionStore.setClock,
       onConnection: setConnectionInterrupted,
       onBusy: (nextBusy, action) => { setBusy(nextBusy); setBusyAction(action); },
       onError: setError,
@@ -164,11 +165,15 @@ export function useRoomEntrySession(): RoomEntrySession {
   }, [gateway]);
 
   useEffect(() => {
-    const updateVisibility = () => setPageVisible(document.visibilityState !== "hidden");
+    const updateVisibility = () => {
+      const visible = document.visibilityState !== "hidden";
+      gateway.setReadVisibility(visible);
+      setPageVisible(visible);
+    };
     updateVisibility();
     document.addEventListener("visibilitychange", updateVisibility);
     return () => document.removeEventListener("visibilitychange", updateVisibility);
-  }, []);
+  }, [gateway]);
 
   const roomCode = sessionView.active ? sessionView.roomCode : undefined;
   useEffect(() => {

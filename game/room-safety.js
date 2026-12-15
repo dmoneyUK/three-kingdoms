@@ -480,8 +480,13 @@ export function normalizeTimeline(value) {
   }).filter(Boolean);
 }
 
-export function normalizeRoomData(value) {
+/** @param {number} [serverNowHeader] */
+export function normalizeRoomData(value, serverNowHeader) {
   if (!isRecord(value) || typeof value.code !== "string" || !ROOM_STATUSES.has(value.status) || !Array.isArray(value.players)) return null;
+  if (serverNowHeader !== undefined) {
+    if (!Number.isSafeInteger(serverNowHeader) || serverNowHeader < 0) return null;
+    value = { ...value, serverNow: serverNowHeader };
+  }
   const timelineHistory = normalizeTimeline(value.timeline);
   const publicPresentationTurn = isRecord(value.publicPresentationTurn)
     && Number.isSafeInteger(value.publicPresentationTurn.epoch) && value.publicPresentationTurn.epoch >= 0

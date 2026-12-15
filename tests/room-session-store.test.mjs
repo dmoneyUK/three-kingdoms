@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { RoomSessionStore, createRoomSessionSelector } from "../app/room-session/room-session-store.ts";
+import { sampleRoomClock } from "../app/room-session/room-clock.ts";
 
 function view(roomCode, viewerId, epoch, active = true) {
   return Object.freeze({ roomCode, viewerId, epoch, active });
@@ -63,6 +64,36 @@ test("session retirement wipes private projection once and rejects stale viewer 
   assert.equal(store.getSnapshot(), null);
   assert.equal(store.setSession(view("", null, 3, false)), false);
   assert.equal(notifications, 3, "repeating the same retirement is a no-op");
+});
+
+test("clock updates have independent subscribers and follow the accepted Store session", () => {
+  const store = new RoomSessionStore();
+  const scope = { epoch: 1, instance: "b".repeat(64), viewerId: "viewer-1", generation: 0 };
+  const sample = sampleRoomClock(scope, 1000, 98, 100);
+  const core = room("ABCDE", "viewer-1");
+  let roomNotifications = 0;
+  const clockNotifications = [];
+  store.subscribe(() => { roomNotifications++; });
+  const unsubscribe = store.subscribeClock(() => clockNotifications.push(store.getClockSnapshot()));
+  store.setSession(view("ABCDE", "viewer-1", 1));
+  store.setClock(sample);
+  assert.equal(store.getClockSnapshot(), null);
+  assert.equal(store.publish(core), true);
+  store.setClock(sample);
+  store.setClock(sample);
+  assert.deepEqual(clockNotifications, [sample]);
+  assert.strictEqual(store.getSnapshot(), core);
+  assert.equal(roomNotifications, 1);
+
+  store.setSession(view("ABCDE", "viewer-1", 2));
+  assert.deepEqual(clockNotifications, [sample, null]);
+  assert.equal(store.getClockSnapshot(), null);
+  assert.equal(store.publish(room("ABCDE", "viewer-1")), true);
+  store.setClock(sample);
+  assert.equal(store.getClockSnapshot(), null);
+  unsubscribe();
+  store.setClock(sampleRoomClock({ ...scope, epoch: 2 }, 2000, 200, 201));
+  assert.deepEqual(clockNotifications, [sample, null]);
 });
 
 test("Home route and GameRoom consume one Gateway session store", () => {
