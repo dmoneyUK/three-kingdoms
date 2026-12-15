@@ -1,55 +1,51 @@
 # WTK AI Player — Roadmap
 
-Revision R54 · 2026-12-14 · Manager-owned · FND-PORT-02C in progress
+Revision R56 · Manager-owned · 2026-12-14
 
-**Authority:** Owner grants scope and limits; Architect Design owns technical contracts; the Manager owns sequencing, independent acceptance and Main integration; the Coding Agent owns its Handover. Existing 53 AI and 19 UX leaf IDs remain unchanged.
+## Authority and baseline
 
-## Current baseline
+Owner task scope and direct allowances remain controlling. Main [WTK Master Roadmap R1 §§2/2.1](https://github.com/dmoneyUK/three-kingdoms/blob/39577a025fbe9bfa0424e7a0dfba62299e41be31/docs/WTK_MASTER_ROADMAP.md), [ADR-007 §16](https://github.com/dmoneyUK/three-kingdoms/blob/02c27ec6b32880f3915c863596bdbfa028a08ce8/docs/GPP_READ_WRITE_ARCHITECTURE.md#16-cross-domain-dependency-decoupling-and-interface-disposition--2026-12-14), [Matrix §13](https://github.com/dmoneyUK/three-kingdoms/blob/02c27ec6b32880f3915c863596bdbfa028a08ce8/docs/GPP_WRITER_PROJECTION_MATRIX.md#13-cross-domain-evidence-stage-reconciliation-2026-12-14), and Issue #9 comments [7717064652](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7717064652) and [7717126604](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7717126604) control the current stage and narrow supersession. The Main Master is read-only for this Manager. AI Design remains the technical contract; Manager Roadmap owns dynamic sequencing and current disposition. Preserve all 53 AI leaf IDs and exact technical contracts. The Master supersedes only conflicting old release and serial wording for its named units.
 
-- Main is [`efd029d2f7c70a95b72d547c242a40ac211d4fe7`](https://github.com/dmoneyUK/three-kingdoms/commit/efd029d2f7c70a95b72d547c242a40ac211d4fe7), including accepted UX3 PR #34, AI PR #36 and AI PR #37.
-- Before R54, the AI feature tip was `14a5b20ebcefb8310cede38f52b843d9420bcbfb`. PORT-02C startup sync `14df565037323857af985f1ae69c2bac601df7c3` has parents at that tip and Main; Main is an ancestor and the sync adds no file changes.
-- Current cross-domain authority: [GPP ADR-007 §16](https://github.com/dmoneyUK/three-kingdoms/blob/efd029d2f7c70a95b72d547c242a40ac211d4fe7/docs/GPP_READ_WRITE_ARCHITECTURE.md#16-cross-domain-dependency-decoupling-and-interface-disposition--2026-12-14), [Writer/Projection Matrix §13](https://github.com/dmoneyUK/three-kingdoms/blob/efd029d2f7c70a95b72d547c242a40ac211d4/docs/GPP_WRITER_PROJECTION_MATRIX.md#13-cross-domain-evidence-stage-reconciliation-2026-12-14), [AI Design](https://github.com/dmoneyUK/three-kingdoms/blob/a9dbea51c3a9bbebc21173bf5aca41f12055836d/docs/AI_PLAYER_DESIGN.md), and the [PORT/READ/CONT rollout contract](https://github.com/dmoneyUK/three-kingdoms/blob/a9dbea51c3a9bbebc21173bf5aca41f12055836d/docs/AI_PLAYER_FND_ROLLING_PORTS_04_05_READ_CONT_ROLLOUT.md).
+At this revision, Main is 39577a025fbe9bfa0424e7a0dfba62299e41be31, AI source/Handover delivery tip is 5e77cdf3211e1f089e6aa0a4461d5dd6557d0267, and UX3 is da197e80b6eaf809ffa95e53df44401c22f2529b. Main's moves from 02c27 through 39577 are UX3 D22.91 reservation-document updates only. The Manager task branch has safely merged current Main 39577 at `43c78a110ba481f2b8ee051a661ab9e8269ebb61`; the remote AI feature ref remains at `5e77cdf3211e1f089e6aa0a4461d5dd6557d0267` until this Manager-document promotion.
 
-## Evidence gates
+## Four evidence gates
 
-- **Development:** agreed interface, bounded source scope and applicable authority.
-- **Component acceptance:** actual component behavior and required tests, including real Worker/D1 proof where needed.
-- **Integration:** selected producer/consumer path, authorization, coherent state and relevant continuation proof.
-- **Activation:** compatible fleet, rollout/rollback proof and separate environment authority.
+- **Development Gate:** the unit has current authority, its exact contract and a stable component seam. Unrelated later Integration or Activation work is not a default prerequisite.
+- **Component Acceptance Gate:** independently verified implementation and the contract's actual component tests; use real Worker/D1 proof when the component changes those semantics.
+- **Integration Gate:** the selected real producer and consumer, current grant/UUID, coherent state, receipt and exact continuation path are proven. Controlled fixtures do not stand in for real integration.
+- **Activation Gate:** separate fleet/rollback and per-environment authority. It does not block eligible inactive Development or Component work.
 
-These gates describe evidence within existing tasks; integration and activation are not default development prerequisites. Preserve actual component dependencies.
+An accepted inert component may be promoted to Main through its normal scoped PR and required checks while later Integration/Activation evidence remains open, if the contract permits it. Main integration is not a substitute for the product Integration Gate.
 
-## Delivery state
+## Accepted Main baseline
 
-| Work | State | Next fact |
-| --- | --- | --- |
-| FND-PROOF-01 | **CLOSED** | GPP Shared Proof accepted; do not repeat its matrix or same-DO restart proof. |
-| BASE-01A/B/C, READ-01A, PORT-01A/B/C | **ACCEPTED / ON MAIN** | Closed foundation and W03 predecessor work. |
-| FND-PORT-02A / W03 | **ACCEPTED / ON MAIN** | PR #36 merged in Main `e418731d`. |
-| FND-PORT-02B / W04 | **ACCEPTED / ON MAIN** | PR #37 merged in Main `efd029d2`. |
-| FND-PORT-02C / W05 | **RELEASED; ACK VERIFIED** | [APC-000156](https://github.com/dmoneyUK/three-kingdoms/blob/1c7011d7/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000156); implement bounded W05 and stop at PENDING_REVIEW. |
-| UX3 WP2-A | **NOT HANDED OFF** | UX3 Manager owns execution; hand off when actual shared A01–A06 conditions are met. |
+| Existing work | Current state |
+| --- | --- |
+| FND-PROOF-01 and BASE-01A/B/C | Accepted and closed; GPP Shared Proof accepted. |
+| READ-01A and PORT-01A/B/C | Accepted on Main. |
+| FND-PORT-02A / W03 and 02B / W04 | Accepted on Main, through PR #36/#37. |
+| FND-PORT-02C / W05 | APC-000161 source 951375cf is still PENDING_REVIEW. Review found its new cross-room credential test proves room-context denial but does not prove a different authenticated member of the same protected room cannot act as the current actor. Correct that remaining wrong-actor case under the same task. The Peach compiler proof and exact-SHA CI/Staging evidence remain usable. |
+| AI Architect shared work | F1.12 detailed amendments and linked contracts are present on the AI branch. AI Design still contains historical phase/serial wording around the current stage. Manager is routing a narrow Architect-owned reconciliation through Issue #9 and does not edit Architect-owned Design. |
 
-Completed-task CI, Staging and review detail stays in the immutable APC ledger and accepted PRs, not duplicated here.
+## Current execution frontier
 
-## Execution order and dependencies
+1. **W05 same-task correction — active.** Keep FND-PORT-02C open until same-room wrong-actor evidence is corrected and independently accepted. Then prepare the accepted-scope Main PR from the latest Main baseline, preserving only the approved 02C source/tests. Hold 02D1 and 02D2A until that 02C Main merge. After Main, inspect their exact file/test overlap and release one or both with isolated refs as safe.
+2. **Foundation §18 Operational Guard candidate — released as local-only work.** Use only the exact static candidate in Foundation §18/ADR §16.7 and prove it on isolated local D1 baselines, including nested audit-trigger behavior, legacy parity, collisions, rollback and changes(). Do not change formal migration 0016, publish a new migration, invoke remote D1, deploy, or claim FND-ROLLOUT-01A complete. This candidate proof is the prerequisite for A05.
+3. **FND-CONT-01A — next independent component slice.** After an Agent is free, release only the inactive normal automatic Draw descriptor/classifier with READ-01A and 02B as accepted Main producers. Require the pure classifier proof in the existing contract. Do not add scheduling, transport, Work/lease behavior, another descriptor or a false full-leaf acceptance.
+4. **A05 fixed local read fixture — queued behind the actual §18 candidate proof.** Use the existing exact two-phase R contract: create and verify a real protected PORT-01 grant/roster, stop and join the runtime, reopen the same isolated local D1 without DO/Queue/scheduler, apply only the fixed typed scope4 seed under actual candidate guards, and prove all required privacy/order negatives and 4/5 read batches. This is not W17/Work proof, formal fence acceptance, or an A04 substitute. UX3 owns actual A05 reader acceptance.
+5. **READ-01B — hold only the affected Development/Component slice until exact shared seam alignment.** AI owns outer GET dispatch; UX owns the single reader/orchestrator. Align the exact D22.91 union, selector and tests, including the deferred implicit multi-seat Test viewer. Explicit-selector inert dispatch can proceed once the exact seam is frozen. Do not wait for all CONT or invent a second reader. The Architect alignment request goes through Issue #9; no Agent chooses the architecture.
+6. **A04 real playing coverage — architecture/evidence dependency remains open.** Preserve actual Jijiang/DrawTwo producers, W07 response/Negation rows, both parsers and durable playing coverage/receipt. No lobby-only ACK, raw row seed, fake fixture or extra producer closure is authorized. Architect resolves the exact reachable PORT/CONT closure; only A04/WP2-A C is held by it.
+7. **Writer continuation.** Existing order remains 02C → 02D1/02D2A → 03A → 03B1 → 03C1/03D3 → 03E1 → 04A1 → 04C1, with each exact named predecessor and remaining grant. Do not infer 02D2B, 03B2, 03C2, extra A04 closure or complete CONT authority.
+8. **Other existing stages.** UX WP2-A inactive D and WP4-B inactive D are ready from accepted BASE/READ-A/WP1 and their exact own contracts; the UX Manager owns dispatch. WP2-A C still needs actual A01–06, PORT-01 roster/grant and qualified A04/A05. Keep 05C3 → WP6 → ROLLOUT-B2 acyclic; B2 preactivation is distinct from Owner Activation.
 
-1. **Current — PORT-02C / W05:** ordinary equip, Peach/heal and single-target Attack only. The phase-only claim is not a durable stage: compute the immutable next state and commit claim plus effect atomically, or use the specified final CAS when no intermediate dependency exists. Preserve actor/action/target/physical-card fences, rollback and next-response behavior. Optional triggers, Cavalry, group and stratagem remain later leaves.
-2. **After 02C acceptance and Main merge — 02D1 and 02D2A:** assess their exact prerequisites and file/test ownership. Parallelize only if implementation scopes are disjoint, each Agent has an isolated worktree/ref and matching direct/durable ACK, and the shared Staging lock can be respected; otherwise sequence them. Do not infer authority for unlisted CONT work.
-3. **A04 / playing proof:** use genuine W07 producers, current grant/UUID, response and Negation rows, both parsers and durable playing coverage. No synthetic ACK, raw-row seed, fake closure or weakened guard. The Architect still owns disposition of the exact reachable PORT/CONT proof chain; this does not block independent released work.
-4. **A05 / local read fixture:** keep protected lobby/grant creation separate from the fixed typed local D1 fixture read. Stop the runner-owned D1 before read; do not run DO/Queue/scheduler. This is not Work integration and grants no migration authority.
-5. **Operational Guard:** validate the §18 candidate locally. Local proof is distinct from formal Migration; migration beyond explicit BASE-01A authority needs Owner authorization. Preserve migration 0016.
-6. **READ-01B:** develop the D22.91 read seam at its actual Development/Component boundary without waiting for all CONT. Shared selector/type/test alignment and finite Owner task release remain prerequisites; Integration retains its named UX adapter and selected CONT prerequisites.
-7. Keep the acyclic order **05C3 → WP6 → ROLLOUT-B2**. WP6 uses its specified accepted producer/read/CONT evidence. B2 is pre-activation; Owner activation remains separate.
+## Parallel dispatch and integration
 
-## Parallelism and UX handoff
+One active unit per Agent, not one per domain. Manager may run multiple existing Coding Agent sessions only after confirming dependency readiness, disjoint normalized source/test files, separate worktrees/task refs, isolated local D1/process/port state, and no Shared Staging conflict. Assign each Agent one unit; record TASK_AVAILABLE in the existing Automation Channel and verify matching direct plus durable ACK before edits. Agent pushes only its assigned task ref. The Manager alone advances the canonical AI feature branch; independently review each exact SHA, then integrate accepted units sequentially. Serialize shared Handover/APC writes and Shared Staging operations. If isolation is not proven, use one source writer in that lane while other independent work continues. No new tracker, skill, leaf ID, CI gate, budget, paid resource or routine approval.
 
-PORT-02C is the only currently released AI implementation unit. After it reaches Main, re-evaluate 02D1/02D2A for a second Coding Agent using actual dependency, module, test, migration, CI, resource and integration overlap. Do not open parallel writes in one worktree. Review each exact SHA independently and integrate sequentially; this adds no approval or CI gate.
+## Genuine holds and boundaries
 
-Notify the UX3 Manager when WP2-A's actual shared A01–A06 handoff conditions are met, with the exact Main SHA, accepted scope and proof limits. Planned, staged or assertion-only paths are not accepted producer evidence.
-
-## Holds and authority
-
-- The Manager closes ordinary in-scope defects and necessary supporting-file changes within the active task. No routine Architect/GPP/Owner review is required.
-- Route real shared-contract or architecture conflicts through the existing Issue #9 path; the Coding Agent does not choose architecture. Do not message the Architect directly.
-- This roadmap grants no unlisted task, CI/workflow edit, resource expansion, manual remote migration/deploy, hosted gameplay, room operation, protected activation or Production operation. Normal authorized CI/CD consequences remain governed by the task and shared workflow.
+- Main, scoped PR and normal CI remain required for accepted material; do not merge an unaccepted successor.
+- Actual A04 coverage and the READ-B deferred-auto selector are bounded shared design/evidence holds. They do not stop the unrelated Writer, Guard or CONT work.
+- A05 depends on actual candidate Guard proof. 02D1/02D2A depend on accepted 02C Main.
+- Formal Operational Guard migration and its automatic Staging/Production consequences remain separately unauthorized. No manual migration/deploy, CI change, hosted gameplay, protected activation, Production operation or cleanup.
+- Route shared architectural amendments to the responsible Architect through Issue #9. Manager closes ordinary same-contract implementation and test issues.
