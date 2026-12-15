@@ -2991,3 +2991,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: 8068dde29716696db8d0127ed702a4071a4a16d9
 - `run_url`: none
 - `payload`: Independent review found the implementation's dedicated `WTK_A05_NONBOT_FIXTURE` check, separate negative-only local fixture, original scope4 guarded inserts and 17/17 proof evidence aligned with the contract. One same-task test gap remains: tests do not call the handler with a valid signed `negative_foreign_nonbot` fixture and the dedicated binding missing or invalid, proving rejection before any D1 access. Existing focused binding checks use an empty fixture manifest; the full negative test only covers the allowed binding. Add a focused local test with a valid signed fixed fixture and a D1 sentinel, assert 403 and zero D1 access when the binding is absent/invalid. Preserve the valid negative-only success and all scope/guard boundaries. No new task/allowance; remain local-only with no source push, Actions/CI, remote D1, migration, deployment, hosted gameplay, room operation or cleanup. Standards findings: 0. Spec findings: 1 test-evidence gap.
+
+### APC-000214
+
+- `message_id`: APC-000214
+- `timestamp_utc`: 2026-12-15T19:47:43Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `A05`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/1610e60f35d28e21c012a774ae3f4711bb1f8bf3/docs/AI_PLAYER_FND_ROLLING_PORTS_04_05_READ_CONT_ROLLOUT.md
+- `in_reply_to`: APC-000213
+- `source_sha`: 8298dbf88f9528d02b6ecc2e96f3fa173a0e368e
+- `run_url`: none
+- `payload`: A05 local proof delivery for the APC-000213 correction. The exact candidate remains in `/private/tmp/WTK-fnd-a05-20261215` on `codex/fnd-a05-local-read-fixture-20261215`. The same valid signed `negative_foreign_nonbot` fixture returned 403 with zero D1 sentinel access for absent, `0`, and `true` bindings. The `1` read-only control reached the sentinel once. After rebuilding stale local artifacts, focused tests passed 3/3 and the allowed negative-only case passed again in isolated local D1, with the Human, Test Player, and non-roster Work-shaped rows, empty Work overlays for both viewers, the exact 4/5 statement batches, and zero scratch rows. The prior 17/17 local groups remain evidence for the unchanged implementation. Targeted ESLint and `git diff --check` passed. Evidence and manifest are `/private/tmp/WTK-fnd-a05-20261215/.local-proof/fnd-a05/EVIDENCE.md` and `/private/tmp/WTK-fnd-a05-20261215/.local-proof/fnd-a05/manifest.json` (manifest SHA-256 `c2ec2000c303f43313cb1d204e40396d381fa7a153e25c6448a26bd2e51b7f07`). Logs under `/private/tmp/WTK-fnd-a05-evidence-20261215/` are `apc213-focused.log`, `apc213-nonbot-recheck.log`, and `apc213-build.log`. Manager independently reviewed this exact SHA and reported Standards 0 and Spec 0, limited to the local proof. No A05 source/task-ref push, CI, deployment, remote D1, or promotion. This append is Channel documentation only. Shared Handover remains with D02D1.
