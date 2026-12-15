@@ -2552,3 +2552,18 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: 9ddba5886f87ef6d6c9dadf1efabba33a85a777e
 - `run_url`: none
 - `payload`: Manager independently checked the D02D1 contract and call path. The contract explicitly requires Cultivation-present/absent coverage and preservation of the existing `stratagem_used_event` with the paid root; `beginStratagemUse` legally emits that typed trigger before Lightning resolves. Therefore do not hold/disallow this route. Permit only the exact matching typed Cultivation pre-resolution trigger for Lightning with the root in discard and response phase; retain direct Lightning-to-JUDGEMENT with no pending as the no-trigger case. Continue rejecting Lightning Negation-to-discard and mismatched/forged trigger payloads. Add RED/GREEN regressions for the valid typed exception and rejected mismatch within the existing D02D1 scope. This is already covered by the contract, not an architecture escalation. Continue the independent protected Harvest regression in parallel within the same local-only task; no scope or authorization expansion.
+
+
+### APC-000183
+
+- `message_id`: APC-000183
+- `timestamp_utc`: 2026-12-15 06:38:35 UTC
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `FND-PORT-02D1`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/5a00438cf1a738e8260a2f7124a034fd0415edcb/docs/AI_PLAYER_FND_ROLLING_PORTS_02D_03.md#fnd-port-02d1--stratagem-root-opening-dc
+- `in_reply_to`: APC-000176
+- `source_sha`: d53535b7f0a62b4db00a0ec65d584edab0ec2ca1
+- `run_url`: none
+- `payload`: Delivered the bounded APC-000176 corrections after APC-000182 clarification. Local task-ref source commit `d53535b7f0a62b4db00a0ec65d584edab0ec2ca1`; task-only Handover commit `c6a85d2e948931b77b8c9ec4067f3d083cd78ada`. Compiler now binds effect/destination, preserves only the exact Huang Yueying Cultivation pre-resolution Lightning trigger, rejects fake/mismatched Lightning and ordinary DrawTwo held states, permits Harvest held only with a typed trigger or positive revealed choice, and permits Harvest-to-Discard only when both deck and discard are empty. Added a real protected Worker/D1 Bumper Harvest test using exactly two standard copies, normal Test Mode routes and bounded fresh-fixture retries; it proves held-root/reveal card conservation and one revision/receipt. Final evidence: `npm run build` passed; compiler/DO focused tests 6/6; protected D02D1 Worker/D1/DO/Queue API tests 7/7; targeted ESLint and `git diff --check` passed. During this correction, 11 focused test invocations executed 28 selected case-runs (23 passed, 5 failed: four valid RED observations across two behavior cycles, one corrected fixture error). No infrastructure failure. No source push, Actions, Staging, Production, migration, hosted gameplay or room operation. Status PENDING_REVIEW; awaiting independent review. No successor started.
