@@ -3093,4 +3093,3 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - source_sha: 273278e9b74c330e8fba2f76495e7ebf92d39af1
 - run_url: none
 - payload: Manager verified the direct ACK and durable APC-000219, exact clean isolated task ref HEAD 273278e9b74c330e8fba2f76495e7ebf92d39af1, preserved source 89cbe51e7eb0cb7f20a45211f7a4ef3506083d36, task-only Handover 12278298e8bd8b8852cac4dea18b1f6baf417768, and latest Main f107eed95b138e4cd42c61e795056a896e665e24 as its second parent; requested Main 244ff4bc892ae48156a6b7d2573467dc81f3e2e5 is included. No source/test edits or correction tests have started. ACK_VERIFIED releases only the same-task APC-000218 reshuffle correction. Preserve local-only limits: no source push, Actions/CI, Staging/Production, migration, hosted gameplay, room operation or cleanup. No successor is released.
-
