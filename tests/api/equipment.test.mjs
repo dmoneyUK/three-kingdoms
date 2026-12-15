@@ -1585,6 +1585,22 @@ function protectedPermitState(roomId) {
       FROM canonical_write_permit WHERE room_uuid=${quote(roomId)} ORDER BY sequence)`);
 }
 
+function protectedCompleteTableState(table, roomId) {
+  const specification = {
+    rooms: { where: `id=${quote(roomId)}`, order: "id" },
+    players: { where: `room_id=${quote(roomId)}`, order: "seat,id" },
+    canonical_room_control: { where: `room_uuid=${quote(roomId)}`, order: "room_uuid" },
+    canonical_write_permit: { where: `room_uuid=${quote(roomId)}`, order: "sequence" },
+  }[table];
+  assert.ok(specification, "the snapshot uses only the protected W05 state tables");
+  const columns = query(`SELECT name FROM pragma_table_info(${quote(table)}) ORDER BY cid`).split("\n").filter(Boolean);
+  assert.ok(columns.length > 0, "the protected snapshot table has a declared schema");
+  const projection = columns.flatMap((column) => [quote(column), `"${column}"`]).join(",");
+  return query(`SELECT COALESCE(json_group_array(json(snapshot)), '[]') FROM (
+    SELECT json_object(${projection}) AS snapshot FROM ${table} WHERE ${specification.where} ORDER BY ${specification.order}
+  )`);
+}
+
 function protectedCardCount(roomId, cardId, zone) {
   if (zone === "hand") return Number(query(`SELECT COUNT(*) FROM players p, json_each(COALESCE(p.hand_json, '[]')) c
     WHERE p.room_id=${quote(roomId)} AND json_extract(c.value, '$.id')=${quote(cardId)}`));
@@ -1812,6 +1828,80 @@ registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: a distinct credential from
     "wrong-room authentication changes no target room/player state, canonical counters or permits");
   assert.equal(credentialRoomAfter === credentialRoomBefore, true,
     "rejecting the wrong context changes no source room/player state, canonical counters or permits");
+});
+
+registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: a normal joined member credential cannot play the current actor's Attack in the same room", { timeout: 60_000 }, async () => {
+  let fixture = null;
+  for (let attempt = 0; attempt < 4 && !fixture; attempt += 1) {
+    const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "create-protected-lobby", hostName: `Same-Room W05 Host ${attempt + 1}` }),
+    });
+    const created = await createdResponse.json();
+    assert.equal(createdResponse.status, 201, protectedDiagnostic("same-room W05 fixture create", createdResponse));
+    const members = [{ id: created.room.meId, token: created.token, joined: false }];
+    for (let index = 0; index < 3; index += 1) {
+      const joined = await request("join", { code: created.room.code, name: `Same-Room W05 Member ${index + 1}` });
+      assert.equal(joined.status, 201, protectedDiagnostic("same-room W01 join", joined));
+      members.push({ id: joined.data.room.meId, token: joined.data.token, joined: true });
+    }
+    const tokensByPlayer = new Map(members.map((member) => [member.id, member.token]));
+    for (const member of members) {
+      const ready = await requestOnce("set_ready", { code: created.room.code, token: member.token, ready: true });
+      assert.equal(ready.status, 200, protectedDiagnostic("same-room human readiness", ready));
+    }
+    const started = await requestOnce("start", { code: created.room.code, token: created.token });
+    assert.equal(started.status, 200, protectedDiagnostic("same-room protected game start", started));
+    let room = (await state(created.room.code, created.token)).data;
+    const selectedHeroes = new Set();
+    for (let guard = 0; room.status === "heroes" && guard < 4; guard += 1) {
+      const actorId = room.actionPlayerId;
+      const actorToken = tokensByPlayer.get(actorId);
+      assert.ok(actorToken, "the current Hero selector is one of the authenticated room members");
+      const actorView = await state(created.room.code, actorToken);
+      assert.equal(actorView.data.meId, actorId, "the selector acts with their own joined credential");
+      const options = actorView.data.myHeroOptions ?? [];
+      const hero = options.find((option) => !selectedHeroes.has(option.id));
+      assert.ok(hero, "the current selector has an unselected legal Hero option");
+      const chosen = await requestOnce("choose_hero", { code: created.room.code, token: actorToken, heroId: hero.id });
+      assert.equal(chosen.status, 200, protectedDiagnostic("same-room real member Hero selection", chosen));
+      selectedHeroes.add(hero.id);
+      room = (await state(created.room.code, created.token)).data;
+    }
+    assert.equal(room.status, "playing", "all four ordinary human members start through the public game flow");
+
+    const turn = JSON.parse(query(`SELECT json_object('id',p.id,'seat',p.seat,'phase',r.phase)
+      FROM rooms r JOIN players p ON p.room_id=r.id AND p.seat=r.turn_seat WHERE r.code=${quote(created.room.code)}`));
+    assert.ok(turn, "the started game has a current real player");
+    if (turn.phase?.startsWith("draw")) {
+      const drawn = await requestOnce("draw", { code: created.room.code, token: tokensByPlayer.get(turn.id) });
+      assert.equal(drawn.status, 200, protectedDiagnostic("same-room current member Draw", drawn));
+    }
+    const currentHand = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(turn.id)}`));
+    const attack = currentHand.find((card) => card.kind === "Attack");
+    if (attack) fixture = { code: created.room.code, roomId: query(`SELECT id FROM rooms WHERE code=${quote(created.room.code)}`),
+      currentActor: { ...turn, hand: currentHand }, attack, members };
+  }
+  assert.ok(fixture, "a bounded set of real protected games provides a naturally dealt current-player Attack");
+
+  const currentMember = fixture.members.find((member) => member.id === fixture.currentActor.id);
+  const wrongJoinedMember = fixture.members.find((member) => member.joined && member.id !== fixture.currentActor.id);
+  const players = protectedRows(fixture.roomId);
+  const target = players.find((player) => player.seat === (fixture.currentActor.seat + 1) % 4 && player.alive);
+  assert.ok(currentMember, "the current action belongs to a real authenticated room member");
+  assert.ok(wrongJoinedMember, "a different W01-joined human is available in the same protected room");
+  assert.notEqual(wrongJoinedMember.id, fixture.currentActor.id, "the denied credential belongs to a non-current joined member");
+  assert.ok(target, "the adjacent living player is a legal real Attack target");
+  const completeBefore = ["rooms", "players", "canonical_room_control", "canonical_write_permit"]
+    .map((table) => protectedCompleteTableState(table, fixture.roomId)).join("\n");
+
+  const rejected = await requestOnce("play_card", { code: fixture.code, token: wrongJoinedMember.token,
+    cardId: fixture.attack.id, targetId: target.id });
+  assert.equal(rejected.status, 409, protectedDiagnostic("same-room non-current joined actor", rejected));
+  const completeAfter = ["rooms", "players", "canonical_room_control", "canonical_write_permit"]
+    .map((table) => protectedCompleteTableState(table, fixture.roomId)).join("\n");
+  assert.equal(completeAfter === completeBefore, true,
+    "the wrong same-room member cannot mutate any room/player row, canonical counter, or permit");
 });
 
 registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: lost committed response is read back once and concurrent end cannot erase Attack", async () => {
