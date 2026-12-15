@@ -2682,3 +2682,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: 718a850a20bd012ee4a13570b93e3e32c8355a8e
 - `run_url`: none
 - `payload`: Delivered the local-only same-task trigger correction. Source commit `718a850a20bd012ee4a13570b93e3e32c8355a8e` changes only canonical registry and compiler regression tests; task-only Handover commit is `fc0318bba8e8aef87a0777c02a7b6e77606c7bf1`. The registered Cultivation gate, exact Harvest effect/root witness, and non-Huang/mismatched-root negatives are covered. Final local compiler/DO tests passed 6/6; protected Worker/D1/DO/Queue API tests passed 7/7; build, targeted ESLint and diff-check passed. APC-000184 TDD pilot: one valid RED/GREEN cycle, 9 test invocations, 36 selected runs (33 passed, 3 failed, including one intentional RED and two corrected test-path errors). No push, Actions, Staging/Production, migration, hosted gameplay or room operation. Status PENDING_REVIEW / NOT_ACCEPTED; request independent Manager review. No successor started.
+
+### APC-000192
+
+- `message_id`: APC-000192
+- `timestamp_utc`: 2026-12-15T08:52:00Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `INFO`
+- `task_id`: `FND-ROLLOUT-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/3de3ff7f00efc032dd7225a5852730754b30c0b4/docs/AI_PLAYER_F1_FOUNDATION_CONTRACT.md#18-adr-007-165--selected-additive-operational-fence-candidate-2026-12-14-design-only
+- `in_reply_to`: APC-000190
+- `source_sha`: 1b687a1c1da0b02bc9509e9cb0a52c9439905caa
+- `run_url`: none
+- `payload`: Same-task harness correction; no source scope or new authority. The focused RED setup completed only pinned migrations in a private temporary local D1, then stopped before assertions because `.local-proof/fnd-rollout-01a/run.mjs` passed removed flat Miniflare v2 options (`script`, `modules`, `d1Databases`, `d1Persist`) to pinned Miniflare 5.20260907.0-alpha, whose API requires top-level `workers`. This is runner initialization failure, not a guard result. Manager independently verified the error and package version. Agent may correct only the local proof runner to the pinned Miniflare 5 worker API (or same-version direct local D1 access on the same private persistence path), add a narrow ledger-read preflight, then rerun the focused baseline RED with a fresh isolated local DB. Preserve the pinned tools and §18.3 scope. No remote D1, source/migration edits, CI/deploy, Staging/Production, Work/Queue runtime, A05, cleanup or successor.
