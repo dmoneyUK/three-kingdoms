@@ -705,6 +705,14 @@ Owner-approved WP4-C design coordination only. Applies to [D22.82 §8 @790e929e]
 
 STOP only affected implementation if current accepted WP4-B/source differs materially, actual protected rebind/authority is unsupported, paired publication cannot be kept in one Store or another persisted scope/file is genuinely needed; report exact evidence to Manager. Manager owns independent review, task ACK/ACTIVE and release. This amendment does not change Agent STOP/ledger or dispatch, nor claim any source or test result.
 
+## UX3 Manager execution record — WP4-C D/C (2026-12-15)
+
+**Independent review:** `REVIEW_PASS_PENDING_EXACT_SHA_CI`. Standards: 0 findings. Spec: 0 findings after round-one correction. Reviewed exact source `58aa01a6e77f0e54b63b98703388c41130c6212d` against fixed Main source base `8b8e6153e9add91cbbd520e9da62013694848e2f`; latest Agent Handover `31a0a952007781f010c45b49a66d5a7206302fbe`. The first candidate's missing post-remount cleanup invocation and deletion of A's protected v2 retirement record were corrected. Current Main `a67d23cf7422a5490a8edb53e4ab3dbe4b6057bc` is now merged into the UX3 promotion worktree; Main is an ancestor of promotion candidate `5ba0f2767c722feb7974ce615234adfd486d7c36`.
+
+**Evidence:** the candidate-local 131/131 component suite, focused Worker Browser 2/2, targeted ESLint (0 errors; existing Home hook warning), build and diff check pass. Full TypeScript remains at the same 1,144 baseline diagnostics by file/code/message. The six pre-existing TEST SWITCH browser failures match clean Main and remain outside this scope. Exact integration-head CI and automatic Shared Staging are pending; no activation, hosted gameplay, device acceptance or deployment is claimed.
+
+**Promotion boundary:** this is accepted WP4-C D/C component work only. WP4-C I still needs actual WP4-A header and READ-B current UUID/grant/body evidence. WP2-B remains held only for AI Architect's recorded D22.94 interface alignment; it does not block WP4-C. WP4-E is next to reassess after this integration because its allowed `GameRoom` and `use-room-entry-session` paths overlap this WP4-C change. The promotion worktree preserves the current UX3 Design and Agent Handover; proceed through the normal exact-head UX3/R7 checks before Main PR and merge.
+
 ## UX3 Manager release — UX3-ROLE-REVEAL-01 (Owner request 2026-12-13)
 
 **State:** RELEASED. This bounded visible UX3 feature remains ordered before WP2-A. D22.87's finished-survivor amendment is incorporated; it does not revise D22.85's 19-leaf architecture backlog or activate WP2–WP6.
