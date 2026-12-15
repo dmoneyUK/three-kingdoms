@@ -139,7 +139,8 @@ export type CanonicalOperationKind =
   | "f1.w03.start_heroes"
   | "f1.w03.choose_hero"
   | "f1.w03.initial_deal"
-  | "f1.w04.transition";
+  | "f1.w04.transition"
+  | "f1.w05.play";
 
 export type CanonicalHeroAssignment = {
   playerId: string;
@@ -197,6 +198,32 @@ export type CanonicalW04TransitionInput = {
   runtimeFence: CanonicalHeroRuntimeFence | null;
 };
 
+export type CanonicalW05PlayInput = {
+  kind: "w05_play";
+  mode: "equipment" | "peach" | "attack";
+  actorId: string;
+  tokenHash: string;
+  actionRevision: string;
+  expectedTurnSeat: number;
+  expectedTurnEpoch: number;
+  expectedPhase: string;
+  expectedPendingJson: null;
+  cardId: string;
+  targetId: string | null;
+  attackProviderId: string | null;
+  observedAtMs: number;
+  phase: string;
+  pendingJson: string | null;
+  discardJson: string;
+  logJson: string;
+  skillStateJson: string | null;
+  causalEnvelopeJson: string | null;
+  handJson: string;
+  equipmentJson: string;
+  hp: number | null;
+  runtimeFence: CanonicalHeroRuntimeFence | null;
+};
+
 export type CanonicalTestHandPreset = {
   id: string;
   handsBySeat: Readonly<Record<number, readonly string[]>>;
@@ -233,7 +260,8 @@ export type CanonicalOperationInput =
       pendingJson: string | null; deck: readonly Card[]; log: readonly string[];
       skillStateJson: string | null; turnStartPublicSequence: number | null;
       players: readonly CanonicalInitialDealPlayer[]; runtimeFence: CanonicalHeroRuntimeFence | null }
-  | CanonicalW04TransitionInput;
+  | CanonicalW04TransitionInput
+  | CanonicalW05PlayInput;
 
 export type CanonicalPermit = {
   roomUuid: string;
