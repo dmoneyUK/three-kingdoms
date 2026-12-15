@@ -8,11 +8,17 @@ import {
   useAutomaticResponseTimeouts,
 } from "../app/interaction/use-automatic-response-timeouts.ts";
 
+import { sampleRoomClock } from "../app/room-session/room-clock.ts";
+import { RoomSessionStore, useRoomActionClock } from "../app/room-session/room-session-store.ts";
+import { useRoomDeadlineWatchers } from "../app/room-session/use-room-entry-session.ts";
+
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 function installClock(startAt = 1_000) {
   const previous = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, dateNow: Date.now };
+  const originalMonotonic = Object.getOwnPropertyDescriptor(performance, "now");
   let now = startAt;
+  let wallOffset = 0;
   let nextId = 1;
   const timers = new Map();
   globalThis.setTimeout = (callback, delay = 0, ...args) => {
@@ -24,10 +30,12 @@ function installClock(startAt = 1_000) {
     const timer = timers.get(id);
     if (timer) timer.cleared = true;
   };
-  Date.now = () => now;
+  Date.now = () => now + wallOffset;
+  Object.defineProperty(performance, "now", { configurable: true, value: () => now });
 
   return {
     get now() { return now; },
+    jumpWall(ms) { wallOffset += ms; },
     pending() { return [...timers.values()].filter((timer) => !timer.cleared); },
     async advance(ms) {
       const target = now + ms;
@@ -60,6 +68,8 @@ function installClock(startAt = 1_000) {
       globalThis.setTimeout = previous.setTimeout;
       globalThis.clearTimeout = previous.clearTimeout;
       Date.now = previous.dateNow;
+      if (originalMonotonic) Object.defineProperty(performance, "now", originalMonotonic);
+      else delete performance.now;
     },
   };
 }
@@ -358,4 +368,264 @@ test("rescue timeout waits through presentation busy, starts once, skips at dead
     mounted.close();
     clock.restore();
   }
+});
+
+function protectedStore(room) {
+  const store = new RoomSessionStore();
+  const view = (epoch, instance) => ({
+    roomCode: room.code, viewerId: room.meId, active: true, epoch, instance: instance.repeat(64),
+  });
+  const publish = (room, scope = store.getPairedSnapshot().sessionView) => {
+    assert.equal(store.publish(room, scope), true);
+  };
+  const rebind = (room, epoch, instance) => {
+    store.setSession(view(epoch, instance));
+    publish(room);
+  };
+  rebind(room, 1, "a");
+  const sample = (serverNow, generation = 0, rtt = 0) => {
+    const { epoch, instance, viewerId } = store.getPairedSnapshot().sessionView;
+    const now = performance.now();
+    store.setClock(sampleRoomClock({ epoch, instance, viewerId, generation }, serverNow, now - rtt, now));
+  };
+  return { store, sample, publish, rebind };
+}
+
+function mountProtected(store, refresh, render) {
+  function Adapter() {
+    const pair = React.useSyncExternalStore(store.subscribePaired, store.getPairedSnapshot);
+    const clock = useRoomActionClock(store, pair.sessionView, refresh);
+    return render(pair, clock);
+  }
+  let renderer;
+  act(() => { renderer = TestRenderer.create(React.createElement(Adapter)); });
+  return () => act(() => renderer.unmount());
+}
+
+test("E01 a protected response uses the lower deadline, recovers once, and drops a stale generation callback", async () => {
+  const timers = installClock();
+  const deadline = 20_000;
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const document = { visibilityState: "visible" };
+  Object.defineProperty(globalThis, "document", { configurable: true, value: document });
+  const room = drawRoom({
+    phase: "response",
+    currentAction: { actorId: "player-a", kind: "response", deadline, legalActions: ["decline_response"] },
+  });
+  const { store, sample, publish, rebind } = protectedStore(room);
+  const commands = [];
+  let recoveries = 0;
+  const recover = async () => { recoveries += 1; };
+  let clockInput;
+  function ProtectedTimeout() {
+    const refs = useAutomaticResponseTimeoutRefs();
+    const onActionRef = useRef(async (action) => { commands.push(action); return true; });
+    useAutomaticResponseTimeouts({
+      ...timeoutInput({ responseDeadline: deadline, responseTimerActive: true, responseDamageAction: "decline_response" }),
+      ...refs, onActionRef, actionClock: clockInput.clock, clockGeneration: clockInput.generation,
+    });
+    return null;
+  }
+  const close = mountProtected(store, recover, (_, clock) => {
+    clockInput = clock;
+    return React.createElement(ProtectedTimeout);
+  });
+  try {
+    assert.equal(recoveries, 1);
+    const view = store.getPairedSnapshot().sessionView;
+    act(() => store.recoverClock(view, recover));
+    assert.equal(recoveries, 1);
+    act(() => sample(deadline - 200, 0, 500));
+    const oldTimer = timers.pending()[0].id;
+    timers.jumpWall(5_000_000);
+    await timers.advance(199);
+    assert.deepEqual(commands, [], "the earlier upper bound and browser wall time cannot expire the response");
+    document.visibilityState = "hidden";
+    act(() => store.setClock(null));
+    await timers.runEvenIfCleared(oldTimer);
+    assert.deepEqual(commands, []);
+    assert.equal(recoveries, 1, "a hidden page cannot start clock recovery");
+    document.visibilityState = "visible";
+    act(() => store.recoverClock(view, recover));
+    assert.equal(recoveries, 2);
+    act(() => sample(deadline - 1, 1, 500));
+    await timers.advance(1);
+    assert.deepEqual(commands, ["decline_response"]);
+    act(() => sample(deadline, 2));
+    await timers.advance(0);
+    assert.deepEqual(commands, ["decline_response"]);
+    act(() => {
+      rebind(room, 2, "b");
+      publish({ ...room, actionRevision: "different-decision" });
+      sample(deadline, 0);
+    });
+    await timers.runEvenIfCleared(oldTimer);
+    assert.deepEqual(commands, ["decline_response"]);
+  } finally {
+    close();
+    timers.restore();
+    if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument);
+    else delete globalThis.document;
+  }
+});
+
+test("E04 protected Draw keeps the local delay and waits for a valid sample without using Room.serverNow", async () => {
+  const timers = installClock();
+  const room = drawRoom({ serverNow: Number.MAX_SAFE_INTEGER });
+  const { store, sample, publish, rebind } = protectedStore(room);
+  const requests = [];
+  let recoveries = 0;
+  const close = mountProtected(store, async () => { recoveries += 1; }, (pair, { clock, generation }) => (
+    pair.room ? React.createElement(AutomaticNormalDrawController, drawProps({
+      room: pair.room, actionClock: clock, clockGeneration: generation,
+      onAction: async (action) => { requests.push(action); return true; },
+      onRefreshRoom: async () => {
+        const after = { ...room, phase: "play" };
+        publish(after);
+        sample(90_200, 2);
+        return after;
+      },
+    })) : null
+  ));
+  try {
+    await timers.advance(500);
+    assert.equal(recoveries, 1);
+    assert.deepEqual(requests, []);
+    act(() => sample(90_000, 0));
+    const oldTimer = timers.pending()[0].id;
+    await timers.advance(99);
+    assert.deepEqual(requests, []);
+    act(() => { store.setClock(null); rebind(room, 2, "b"); sample(90_100, 0); });
+    await timers.runEvenIfCleared(oldTimer);
+    assert.deepEqual(requests, []);
+    await timers.advance(99);
+    assert.deepEqual(requests, []);
+    await timers.advance(1);
+    await timers.advance(500);
+    assert.deepEqual(requests, ["draw"]);
+  } finally { close(); timers.restore(); }
+});
+
+const deadlineRoom = (kind, deadline) => {
+  const base = drawRoom({ phase: "response", currentAction: { kind: "response", actorId: "player-a", deadline, legalActions: [] } });
+  if (kind === "harvest") return { ...base, pendingHarvest: { complete: true, countdownUntil: deadline, revealEventId: "harvest-a" } };
+  if (kind === "shared") return { ...base, presentationSnapshot: { sharedResponseWindow: {
+    semantics: "PROVEN", stage: "COLLECTING", deadline, windowId: "shared-a",
+  } } };
+  return { ...base, currentAction: { ...base.currentAction, negationWindowId: "negation-a" }, pendingNegation: { deadline } };
+};
+
+for (const kind of ["harvest", "shared", "negation"]) {
+  test(`E02 protected ${kind} rechecks the accepted window and expires once at its clock deadline`, async () => {
+    const timers = installClock();
+    const deadline = 40_000;
+    const room = deadlineRoom(kind, deadline);
+    const { store, sample, publish } = protectedStore(kind === "harvest"
+      ? { ...room, pendingHarvest: { ...room.pendingHarvest, complete: false } } : room);
+    const send = [];
+    const reads = [];
+    const fetchRoom = async (options) => {
+      reads.push(options);
+      const current = store.getSnapshot();
+      sample(deadline, reads.length);
+      return current;
+    };
+    const advanceTimers = async () => {
+      send.push("advance_timers");
+      publish({ ...room, phase: "play", pendingHarvest: null, pendingNegation: null, presentationSnapshot: null });
+      return true;
+    };
+    function Watchers(props) { useRoomDeadlineWatchers(props); return null; }
+    const close = mountProtected(store, async () => {}, ({ room, sessionView }, { clock }) => (
+      React.createElement(Watchers, { room, sessionView, actionClock: clock, pageVisible: true, fetchRoom, advanceTimers })
+    ));
+    try {
+      act(() => sample(deadline - 100));
+      if (kind === "harvest") {
+        await timers.advance(100);
+        assert.deepEqual(send, [], "chooser expiry cannot pick a card or advance the hold");
+        act(() => { publish(room); sample(deadline - 100); });
+      }
+      timers.jumpWall(10_000_000);
+      await timers.advance(99);
+      assert.deepEqual(send, []);
+      assert.deepEqual(reads, []);
+      await timers.advance(1);
+      await timers.advance(10_000);
+      assert.deepEqual(send, ["advance_timers"]);
+      if (kind !== "negation") {
+        assert.ok(reads.length > 0);
+        assert.ok(reads.every(({ forceFresh }) => forceFresh));
+      }
+    } finally { close(); timers.restore(); }
+  });
+}
+
+test("E02 a protected shared watcher does not advance or retry after its fresh read crosses into another window", async () => {
+  const timers = installClock();
+  const deadline = 60_000;
+  const room = deadlineRoom("shared", deadline);
+  const { store, sample, publish } = protectedStore(room);
+  let releaseRead;
+  let reads = 0;
+  let advances = 0;
+  const fetchRoom = () => { reads += 1; return new Promise((resolve) => { releaseRead = resolve; }); };
+  const advanceTimers = async () => { advances += 1; return true; };
+  function Watchers(props) { useRoomDeadlineWatchers(props); return null; }
+  const close = mountProtected(store, async () => {}, ({ room, sessionView }, { clock }) => (
+    React.createElement(Watchers, { room, sessionView, actionClock: clock, pageVisible: true, fetchRoom, advanceTimers })
+  ));
+  try {
+    act(() => sample(deadline - 10));
+    await timers.advance(10);
+    assert.equal(reads, 1);
+    await act(async () => {
+      const next = deadlineRoom("shared", deadline + 120_000);
+      next.presentationSnapshot.sharedResponseWindow.windowId = "shared-b";
+      publish(next);
+      sample(deadline, 1);
+      releaseRead(next);
+    });
+    await timers.advance(30_000);
+    assert.equal(reads, 1);
+    assert.equal(advances, 0);
+  } finally { close(); timers.restore(); }
+});
+
+test("E04 protected Draw retries once after a fresh sample authorizes the same decision", async () => {
+  const timers = installClock();
+  const room = drawRoom();
+  const { store, sample, publish } = protectedStore(room);
+  const requests = [];
+  let reads = 0;
+  const onAction = async (action) => { requests.push(action); return requests.length > 1; };
+  const onRefreshRoom = async () => {
+    reads += 1;
+    if (reads === 1) {
+      store.setClock(null);
+      sample(100_200, 1);
+      return room;
+    }
+    const changed = { ...room, phase: "play" };
+    publish(changed);
+    sample(100_500, 2);
+    return changed;
+  };
+  act(() => sample(100_000));
+  const close = mountProtected(store, onRefreshRoom, (pair, { clock, generation }) => (
+    React.createElement(AutomaticNormalDrawController, drawProps({
+      room: pair.room, actionClock: clock, clockGeneration: generation, onAction, onRefreshRoom,
+    }))
+  ));
+  try {
+    await timers.advance(100);
+    assert.deepEqual(requests, ["draw"]);
+    assert.equal(reads, 1);
+    await timers.advance(249);
+    assert.deepEqual(requests, ["draw"]);
+    await timers.advance(1);
+    await timers.advance(1000);
+    assert.deepEqual(requests, ["draw", "draw"]);
+    assert.equal(reads, 2);
+  } finally { close(); timers.restore(); }
 });
