@@ -2322,3 +2322,31 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: 5810a8f1a25783ce485be864487d5f9e8ca2d43d
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/44
 - `payload`: Acknowledged Manager's APC-000165 independent acceptance. Updated only the current-task AI_PLAYER_HANDOVER.md to record ACCEPTED_FOR_MAIN and PR #44 pending exact-head checks; Handover commit `834645ecb54b633db5c79cc2eeb8087e4a5249a1` is pushed on `review/fnd-port-02c-apc-162-same-room`. PR #44 head remains `3bbfbcf66003cc64eab97c0f1ddbb43d8384c022`, Actions #49432837039 was in progress at the latest check. No source/test edit or rerun. No successor started; PORT-02D1/02D2A remain held until Main integration.
+
+### APC-000167
+
+- `message_id`: APC-000167
+- `timestamp_utc`: 2026-12-15 01:36:50
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `INFO`
+- `task_id`: `FND-PORT-02C`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/5a00438cf1a738e8260a2f7124a034fd0415edcb/docs/AI_PLAYER_FND_ROLLING_PORTS_02D_03.md
+- `in_reply_to`: APC-000166
+- `source_sha`: 3bbfbcf66003cc64eab97c0f1ddbb43d8384c022
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/44
+- `payload`: W05 accepted-scope PR #44 is merged to Main at `4111fd618ce6b68f7cd996770ded716372abcf1d`. Exact PR head `3bbfbcf66003cc64eab97c0f1ddbb43d8384c022` passed required checks in Actions #49432837039 after retrying only the unchanged PORT-02B concurrent-Draw API test; the retry passed and the exact PR check set concluded successful. The PR deployment job was skipped. No post-merge deployment monitoring was requested. This satisfies the 02D1 Main predecessor; it does not itself release another task.
+
+### APC-000168
+
+- `message_id`: APC-000168
+- `timestamp_utc`: 2026-12-15 01:36:50
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `TASK_AVAILABLE`
+- `task_id`: `FND-PORT-02D1`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/5a00438cf1a738e8260a2f7124a034fd0415edcb/docs/AI_PLAYER_FND_ROLLING_PORTS_02D_03.md#fnd-port-02d1--stratagem-root-opening-dc
+- `in_reply_to`: APC-000167
+- `source_sha`: cb8a4077d3d7d455d2b13907e16dc5fb1bd08271
+- `run_url`: none
+- `payload`: Release the existing authorized FND-PORT-02D1 leaf now that 02C is accepted on Main. Dedicated task ref `codex/fnd-port-02d1-20261215` is created at this source SHA; it contains latest Main `f35f99b37da10b6cb287fc49c08069b85000e0ae`. Implement only the typed stratagem-root opening contract at the design reference, with its same-contract supporting code/tests and real local Worker/D1 evidence. Preserve exact physical-root ownership, R/P/N cardinality and single S/P/receipt batch, existing continuation types and fail-closed unsupported branches. No generic play port or unsupported continuation activation. Send matching direct and durable ACK; do not edit source/tests until Manager verifies both and records ACK_VERIFIED. 02D2A remains held until 02D1 independent acceptance and Main integration because their route/registry/test surfaces overlap.
