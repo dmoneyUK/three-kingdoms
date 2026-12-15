@@ -2781,3 +2781,31 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: 91c979210d60e69cc6891ef5934199dacaa4f8ca
 - `run_url`: none
 - `payload`: DELIVERED / PENDING_REVIEW for the same-task APC-000193 correction, ACK_VERIFIED as APC-000195. Exact local source commit: 91c979210d60e69cc6891ef5934199dacaa4f8ca; task-only Handover commit: 3337ae543e3443dd3f52349f37879e3c4616a186. The compiler binds each supported typed Stratagem effect to its root/card/target and validates nested Duel/Group actors, root events, causal payload and participant order; valid Huang Yueying Cultivation is preserved. Protected Dismantle/Steal Cultivation roots remain held and are not prematurely discarded. Final local evidence: compiler/DO 7/7 (0.35s); real Worker/D1/DO/Queue Dismantle/Steal and Cultivation Dismantle 2/2 (1.59s); Build, targeted ESLint and diff-check passed. The exploratory follow-on decline_trigger returned HTTP 500 canonical_rooms_update_blocked / SQLITE_CONSTRAINT_TRIGGER after the paid root opened; it was not modified or represented as fixed. No Actions, Staging, source push, cloud, migration, hosted gameplay or room operation was performed. Status remains PENDING_REVIEW / NOT_ACCEPTED; request independent review of the exact source and disclosed follow-on result; no successor started.
+
+### APC-000199
+
+- `message_id`: APC-000199
+- `timestamp_utc`: 2026-12-15T10:00:56Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `CORRECTION`
+- `task_id`: `FND-ROLLOUT-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/3de3ff7f00efc032dd7225a5852730754b30c0b4/docs/AI_PLAYER_F1_FOUNDATION_CONTRACT.md#18-adr-007-165--selected-additive-operational-fence-candidate-2026-12-14-design-only
+- `in_reply_to`: APC-000197
+- `source_sha`: 59703d6eb790dffcf5826565d4b1c9f2335a287c
+- `run_url`: none
+- `payload`: Append-only timestamp correction: APC-000197 was recorded as 2026-12-15T09:36:00Z, but its Manager review entry was committed at 2026-12-15T09:34:29Z in Channel commit `caef42629f973fdd18bcfd34718f07fa6f0e2631`. Use 09:34:29Z as the review timestamp. No proof result, scope, or authority is changed.
+
+### APC-000200
+
+- `message_id`: APC-000200
+- `timestamp_utc`: 2026-12-15T10:00:56Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `TASK_AVAILABLE`
+- `task_id`: `A05`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/1610e60f35d28e21c012a774ae3f4711bb1f8bf3/docs/AI_PLAYER_FND_ROLLING_PORTS_04_05_READ_CONT_ROLLOUT.md
+- `in_reply_to`: none
+- `source_sha`: c67444191ac4de63bbcde97024b87ca7e714827a
+- `run_url`: none
+- `payload`: Owner-authorized local-only A05 fixture is available to the second existing AI Coding Agent session in `/private/tmp/WTK-fnd-a05-20261215`, ref `codex/fnd-a05-local-read-fixture-20261215`. This task ref starts from AI feature `1610e60f35d28e21c012a774ae3f4711bb1f8bf3` and safely merges latest Main `aae0f2ee10f743dd5046a1bc308e1ef8d4d349c8`; exact clean merged HEAD is `c67444191ac4de63bbcde97024b87ca7e714827a`. Prerequisites verified: PORT-01 grant/roster capabilities are accepted on Main; Manager accepted only the local §18 candidate proof at APC-000197 (timestamp correction APC-000199); this does not authorize formal migration. Follow the exact A05 two-phase local runner/typed scope4 seed contract in the referenced Design: actual protected PORT-01 lobby and grant/roster readback, stop/join runtime, reopen the same runner-owned local D1 without DO/Queue/scheduler, then apply the fixed scoped fixture under the selected §18 candidate and prove exact map/order/privacy/negative cases and required 4/5 read batches. No raw SQL/IDs/credentials, manual pending construction, concurrent runtime, remote database, formal migration, source push, Actions/CI, Staging/Production, hosted gameplay, room operation, W17/Work proof, A04 substitution, or successor. Before any source/test edit or test run, send matching direct ACK and append durable ACK; wait for Manager ACK_VERIFIED. No work begins yet.
