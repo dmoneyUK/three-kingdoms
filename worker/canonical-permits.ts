@@ -18,7 +18,7 @@ const CANONICAL_OPERATION_KINDS: ReadonlySet<CanonicalPermit["operationKind"]> =
   "f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats",
   "f1.w02.add_bot", "f1.w02.remove_bot", "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands",
   "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes",
-  "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition",
+  "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w05.play",
 ]);
 
 export type CanonicalPermitEntry = {
@@ -28,7 +28,7 @@ export type CanonicalPermitEntry = {
 };
 
 export type CanonicalPermitDescriptor = {
-  kind: "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress";
+  kind: "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress" | "w05_play";
   schedulingRevision: number;
   projectionRevision: number;
 };
@@ -80,7 +80,7 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
     || !Array.isArray(record.entries) || record.entries.length > 32
     || !record.descriptor || typeof record.descriptor !== "object" || Array.isArray(record.descriptor)
     || !exactKeys(record.descriptor as Record<string, unknown>, ["kind", "schedulingRevision", "projectionRevision"])
-    || !["no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress"]
+    || !["no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play"]
       .includes(String((record.descriptor as Record<string, unknown>).kind))
     || !safeCounter((record.descriptor as Record<string, unknown>).schedulingRevision)
     || !safeCounter((record.descriptor as Record<string, unknown>).projectionRevision)
@@ -154,6 +154,7 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w03_choose_hero: "f1.w03.choose_hero",
     w03_initial_deal: "f1.w03.initial_deal",
     w04_transition: "f1.w04.transition",
+    w05_play: "f1.w05.play",
   };
   return operationKinds[operation.kind];
 }
@@ -312,11 +313,65 @@ function parseCanonicalW04Transition(value: Record<string, unknown>): Extract<Ca
     transfers, runtimeFence };
 }
 
+function parseCanonicalW05Play(value: Record<string, unknown>): Extract<CanonicalOperationInput, { kind: "w05_play" }> | null {
+  const fields = ["kind", "mode", "actorId", "tokenHash", "actionRevision", "expectedTurnSeat", "expectedTurnEpoch",
+    "expectedPhase", "expectedPendingJson", "cardId", "targetId", "attackProviderId", "observedAtMs", "phase",
+    "pendingJson", "discardJson", "logJson", "skillStateJson", "causalEnvelopeJson", "handJson", "equipmentJson",
+    "hp", "runtimeFence"] as const;
+  const nullableText = (field: string, max = 100_000) => value[field] === null
+    || typeof value[field] === "string" && (value[field] as string).length <= max;
+  if (!exactRecord(value, fields) || value.kind !== "w05_play"
+    || !["equipment", "peach", "attack"].includes(String(value.mode))
+    || typeof value.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.actorId)
+    || !validCredentialHash(value.tokenHash)
+    || typeof value.actionRevision !== "string" || value.actionRevision.length < 1 || value.actionRevision.length > 1024
+    || !Number.isSafeInteger(value.expectedTurnSeat) || (value.expectedTurnSeat as number) < 0 || (value.expectedTurnSeat as number) >= 6
+    || !Number.isSafeInteger(value.expectedTurnEpoch) || (value.expectedTurnEpoch as number) < 0
+    || typeof value.expectedPhase !== "string" || value.expectedPhase.length > 80 || !value.expectedPhase.startsWith("play")
+    || value.expectedPendingJson !== null
+    || typeof value.cardId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.cardId)
+    || value.targetId !== null && (typeof value.targetId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.targetId))
+    || value.attackProviderId !== null && (typeof value.attackProviderId !== "string" || value.attackProviderId.length < 1 || value.attackProviderId.length > 128)
+    || !Number.isSafeInteger(value.observedAtMs) || (value.observedAtMs as number) < 0
+    || typeof value.phase !== "string" || value.phase.length > 80
+    || value.pendingJson !== null && !nullableText("pendingJson")
+    || typeof value.discardJson !== "string" || value.discardJson.length > 100_000
+    || typeof value.logJson !== "string" || value.logJson.length > 100_000
+    || !nullableText("skillStateJson") || !nullableText("causalEnvelopeJson")
+    || typeof value.handJson !== "string" || value.handJson.length > 20_000
+    || typeof value.equipmentJson !== "string" || value.equipmentJson.length > 20_000
+    || value.hp !== null && (!Number.isSafeInteger(value.hp) || (value.hp as number) < 0 || (value.hp as number) > 20)) return null;
+  let runtimeFence: Extract<CanonicalOperationInput, { kind: "w05_play" }>["runtimeFence"] = null;
+  if (value.runtimeFence !== null) {
+    if (!value.runtimeFence || typeof value.runtimeFence !== "object" || Array.isArray(value.runtimeFence)) return null;
+    const fence = value.runtimeFence as Record<string, unknown>;
+    if (!exactRecord(fence, ["decisionId", "actionRevision", "workLeaseToken", "roomLeaseToken", "now"])
+      || typeof fence.decisionId !== "string" || fence.decisionId.length < 1 || fence.decisionId.length > 128
+      || fence.actionRevision !== value.actionRevision
+      || typeof fence.workLeaseToken !== "string" || !/^[0-9a-f-]{36}$/i.test(fence.workLeaseToken)
+      || typeof fence.roomLeaseToken !== "string" || !/^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken)
+      || fence.now !== value.observedAtMs) return null;
+    runtimeFence = { decisionId: fence.decisionId, actionRevision: fence.actionRevision as string,
+      workLeaseToken: fence.workLeaseToken, roomLeaseToken: fence.roomLeaseToken,
+      now: fence.now as number };
+  }
+  return { kind: "w05_play", mode: value.mode as "equipment" | "peach" | "attack", actorId: value.actorId,
+    tokenHash: value.tokenHash as string, actionRevision: value.actionRevision, expectedTurnSeat: value.expectedTurnSeat as number,
+    expectedTurnEpoch: value.expectedTurnEpoch as number, expectedPhase: value.expectedPhase,
+    expectedPendingJson: null, cardId: value.cardId, targetId: value.targetId as string | null,
+    attackProviderId: value.attackProviderId as string | null, observedAtMs: value.observedAtMs as number,
+    phase: value.phase, pendingJson: value.pendingJson as string | null, discardJson: value.discardJson,
+    logJson: value.logJson, skillStateJson: value.skillStateJson as string | null,
+    causalEnvelopeJson: value.causalEnvelopeJson as string | null, handJson: value.handJson,
+    equipmentJson: value.equipmentJson, hp: value.hp as number | null, runtimeFence };
+}
+
 /** Accepts only the existing fixed canonical operation inputs; callers never supply SQL or tuple fields. */
 export function parseCanonicalOperationInput(value: unknown): CanonicalOperationInput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const operation = value as Record<string, unknown>;
   if (operation.kind === "w04_transition") return parseCanonicalW04Transition(operation);
+  if (operation.kind === "w05_play") return parseCanonicalW05Play(operation);
   if (operation.kind === "w03_start_heroes") {
     const heroIds = new Set(IMPLEMENTED_STANDARD_HEROES.map((hero) => hero.id));
     if (!exactRecord(operation, ["kind", "actorId", "tokenHash", "claim", "assignments", "activeRoomCutoff"])
@@ -598,7 +653,7 @@ export function createCanonicalPermitTransport(namespace: BotProgressNamespace):
         || !new RegExp(`^${permit.sequence}:[0-9a-f]{32}$`).test(permit.mutationId)
         || !/^[0-9a-f]{64}$/.test(permit.intentDigest)
         || !["f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats", "f1.w02.add_bot", "f1.w02.remove_bot",
-          "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes", "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition"]
+          "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes", "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w05.play"]
           .includes(permit.operationKind)) throw new Error("canonical_permit_invalid_grant");
       return { kind: "registered", permit, summary };
     },
