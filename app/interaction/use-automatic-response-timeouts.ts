@@ -123,8 +123,10 @@ export function useAutomaticResponseTimeouts({
     if (actionClock && (!isCurrent() || automaticResponseTimeoutRef.current === expiredKey)) return;
     if (actionClock) {
       const reading = actionClock.read();
-      if (!reading) { actionClock.recover(); return; }
-      if (reading.generation !== clockGeneration) return;
+      if (!reading) {
+        actionClock.recover();
+        if (responseDeadline > 0) return;
+      } else if (reading.generation !== clockGeneration) return;
     }
     const timerPrefix = `timer-${key}-`;
     if (automaticResponseTimeoutRef.current !== startKey && !automaticResponseTimeoutRef.current.startsWith(timerPrefix)) {
@@ -176,8 +178,10 @@ export function useAutomaticResponseTimeouts({
     if (actionClock && !isCurrent()) return;
     if (actionClock) {
       const reading = actionClock.read();
-      if (!reading) { actionClock.recover(); return; }
-      if (reading.generation !== clockGeneration) return;
+      if (!reading) {
+        actionClock.recover();
+        if (deadline > 0) return;
+      } else if (reading.generation !== clockGeneration) return;
     }
     if (deadline <= 0) {
       const startKey = `start-${key}`;

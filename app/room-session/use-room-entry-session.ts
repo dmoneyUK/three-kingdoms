@@ -554,7 +554,8 @@ export function useRoomDeadlineWatchers({
       return () => clearTimeout(timer);
     }
     if (!negationWindowId) return;
-    const key = JSON.stringify([roomCode, sessionView.epoch, negationWindowId, negationDeadline]);
+    const viewerId = sessionView.viewerId ?? room?.meId ?? "";
+    const key = JSON.stringify([roomCode, viewerId, sessionView.epoch, sessionView.instance, negationWindowId, negationDeadline]);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timerGeneration: number | undefined;
     let active = true;
@@ -588,5 +589,5 @@ export function useRoomDeadlineWatchers({
     return () => { active = false; unsubscribe(); clearTimeout(timer); };
   // Any connected viewer may advance an expired Negation decision. The
   // server rechecks the capability and deadline before moving the chain.
-  }, [actionClock, advanceTimers, roomCode, sessionView.active, sessionView.epoch, pageVisible, negationDeadline, negationWindowId]);
+  }, [actionClock, advanceTimers, roomCode, sessionView.active, sessionView.epoch, sessionView.instance, sessionView.viewerId, pageVisible, negationDeadline, negationWindowId, room?.meId]);
 }

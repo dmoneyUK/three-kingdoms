@@ -402,6 +402,65 @@ function mountProtected(store, refresh, render) {
   return () => act(() => renderer.unmount());
 }
 
+function mountProtectedTimeouts(store, refresh, input, onAction) {
+  let currentInput;
+  function Probe() {
+    const refs = useAutomaticResponseTimeoutRefs();
+    const onActionRef = useRef(onAction);
+    useAutomaticResponseTimeouts({ ...currentInput, ...refs, onActionRef });
+    return null;
+  }
+  return mountProtected(store, refresh, (_, { clock, generation }) => {
+    currentInput = { ...input, actionClock: clock, clockGeneration: generation };
+    return React.createElement(Probe);
+  });
+}
+
+test("WP4-E preserves protected response arming without a clock sample and schedules no client expiry", async () => {
+  const timers = installClock();
+  const room = drawRoom({
+    phase: "response",
+    currentAction: { actorId: "player-a", kind: "response", deadline: 0, legalActions: ["decline_response"] },
+  });
+  const { store } = protectedStore(room);
+  const actions = [];
+  const close = mountProtectedTimeouts(store, async () => false, timeoutInput({
+    responseTimerActive: true,
+    responseDamageAction: "decline_response",
+    responseDeadline: 0,
+    roomCurrentActionKind: "response",
+  }), async (...args) => { actions.push(args); return true; });
+  try {
+    assert.deepEqual(actions, [["start_response_timer"]]);
+    assert.deepEqual(timers.pending(), [], "an unarmed protected decision has no client expiry timer");
+    await timers.advance(5_000);
+    assert.deepEqual(actions, [["start_response_timer"]], "clockless presentation cannot choose a response default");
+  } finally { close(); timers.restore(); }
+});
+
+test("WP4-E preserves protected rescue arming without a clock sample and schedules no client skip", async () => {
+  const timers = installClock();
+  const room = drawRoom({
+    phase: "dying",
+    currentAction: { actorId: "player-a", kind: "dying", deadline: 0, legalActions: ["skip_rescue"] },
+    pendingDying: { targetId: "player-b", deadline: 0 },
+  });
+  const { store } = protectedStore(room);
+  const actions = [];
+  const close = mountProtectedTimeouts(store, async () => false, timeoutInput({
+    roomCurrentActionKind: "dying",
+    canRescue: true,
+    pendingDyingTargetId: "player-b",
+    pendingDyingDeadline: null,
+  }), async (...args) => { actions.push(args); return true; });
+  try {
+    assert.deepEqual(actions, [["start_rescue_timer"]]);
+    assert.deepEqual(timers.pending(), [], "an unarmed protected rescue has no client skip timer");
+    await timers.advance(5_000);
+    assert.deepEqual(actions, [["start_rescue_timer"]], "clockless presentation cannot skip rescue");
+  } finally { close(); timers.restore(); }
+});
+
 test("E01 a protected response uses the lower deadline, recovers once, and drops a stale generation callback", async () => {
   const timers = installClock();
   const deadline = 20_000;
@@ -560,6 +619,37 @@ for (const kind of ["harvest", "shared", "negation"]) {
     } finally { close(); timers.restore(); }
   });
 }
+
+test("WP4-E Negation expiry dedupe is scoped to the instance and keeps an old callback inert", async () => {
+  const timers = installClock();
+  const deadline = 80_000;
+  const room = deadlineRoom("negation", deadline);
+  const { store, sample, rebind } = protectedStore(room);
+  let advances = 0;
+  const advanceTimers = async () => { advances += 1; return true; };
+  function Watchers(props) { useRoomDeadlineWatchers(props); return null; }
+  const close = mountProtected(store, async () => {}, ({ room: current, sessionView }, { clock }) => (
+    React.createElement(Watchers, { room: current, sessionView, actionClock: clock, pageVisible: true, fetchRoom: async () => current, advanceTimers })
+  ));
+  try {
+    act(() => sample(deadline - 20, 0));
+    const staleA = timers.pending()[0];
+    assert.ok(staleA);
+    act(() => sample(deadline - 10, 1));
+    assert.ok(timers.pending().some((timer) => timer.id !== staleA.id), "generation change replaces A's timer");
+    await timers.advance(10);
+    assert.equal(advances, 1, "instance A expires its Negation window");
+
+    act(() => {
+      rebind(room, 1, "b");
+      sample(deadline - 10, 0);
+    });
+    await timers.runEvenIfCleared(staleA.id);
+    assert.equal(advances, 1, "A's stale callback cannot advance the replacement instance");
+    await timers.advance(10);
+    assert.equal(advances, 2, "instance B advances its own same-id, same-deadline window");
+  } finally { close(); timers.restore(); }
+});
 
 test("E02 a protected shared watcher does not advance or retry after its fresh read crosses into another window", async () => {
   const timers = installClock();
