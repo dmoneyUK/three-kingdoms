@@ -1,6 +1,12 @@
 import { parsePrivateWindowSubmission } from "../../../../game/shared-response-window";
 import { responseDecisionFor, resolveResponseDecision } from "../../../../game/response-decision";
-import type { Card } from "../../../../game/model";
+import { cardDefinition, isAttackCard } from "../../../../game/cards";
+import type { Card, EquipmentZone } from "../../../../game/model";
+import { evaluatePlayTarget, type PlayTargetEligibilityPlayer } from "../../../../game/capabilities/play-target-eligibility";
+import { getAttackCardProvider } from "../../../../game/responses";
+import { canDeclareAttack, playPhaseAfterAttack } from "../../../../game/rules";
+import { canUseUnlimitedAttacks } from "../../../../game/capabilities/attack-use-limit";
+import { attackWasUsed, recordAttackForTurn, type TurnHistoryState } from "../../../../game/turn-history";
 import type { NegationContinuation, Pending, ResponsePending, SharedResponseWindowPending } from "../../../../game/pending";
 import { playersInTurnOrder } from "../../../../game/rules";
 import type { ResponseContext } from "../../../../game/responses";
@@ -19,6 +25,7 @@ import {
   type CanonicalPermit,
   type CanonicalPrivateSubmission,
   type CanonicalInitialDealPlayer,
+  type CanonicalW05PlayInput,
   type CanonicalW04TransitionInput,
   type CanonicalSnapshot,
 } from "./contracts";
@@ -38,6 +45,7 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w03_choose_hero: "f1.w03.choose_hero",
   w03_initial_deal: "f1.w03.initial_deal",
   w04_transition: "f1.w04.transition",
+  w05_play: "f1.w05.play",
 };
 
 const compiledPlans = new WeakSet<object>();
@@ -370,6 +378,155 @@ function responseContextFor(snapshot: CanonicalSnapshot, actorId: string): Respo
       equipment: equipmentByPlayer.get(player.id) ?? [],
     })),
   };
+}
+
+function equipmentZoneFor(player: CanonicalSnapshot["players"][number]): EquipmentZone | null {
+  try {
+    const parsed: unknown = player.equipment_json === null ? {} : JSON.parse(player.equipment_json);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const zone = parsed as Record<string, unknown>;
+    const allowed = new Set(["weapon", "armor", "offensiveHorse", "defensiveHorse"]);
+    if (Object.keys(zone).some((key) => !allowed.has(key))) return null;
+    for (const card of Object.values(zone)) {
+      if (card === undefined || card === null) continue;
+      if (!card || typeof card !== "object" || Array.isArray(card)
+        || typeof (card as Record<string, unknown>).id !== "string"
+        || typeof (card as Record<string, unknown>).kind !== "string") return null;
+    }
+    return zone as EquipmentZone;
+  } catch { return null; }
+}
+
+function playTargetPlayersFor(snapshot: CanonicalSnapshot): PlayTargetEligibilityPlayer[] | null {
+  const result: PlayTargetEligibilityPlayer[] = [];
+  for (const player of snapshot.players) {
+    const hand = cardsFromJson(player.hand_json);
+    const equipment = equipmentZoneFor(player);
+    const judgementCards = cardsFromJson(player.judgement_json);
+    if (!hand || !equipment || !judgementCards) return null;
+    result.push({ id: player.id, seat: player.seat, alive: player.alive, hero: player.hero,
+      hp: player.hp, handCount: hand.length, equipment, judgementCards });
+  }
+  return result;
+}
+
+function w05PlayAllowed(snapshot: CanonicalSnapshot,
+  input: CanonicalW05PlayInput): boolean {
+  const { room, players, work, scheduler } = snapshot;
+  const actor = players.find((player) => player.id === input.actorId);
+  if (!actor || room.status !== "playing" || room.write_protocol !== 1 || !room.phase?.startsWith("play")
+    || room.phase !== input.expectedPhase || room.pending_json !== null || input.expectedPendingJson !== null
+    || room.turn_seat !== input.expectedTurnSeat || actor.seat !== room.turn_seat || actor.alive !== 1
+    || room.turn_epoch !== input.expectedTurnEpoch || !Number.isSafeInteger(input.expectedTurnEpoch) || input.expectedTurnEpoch < 0
+    || actor.token_hash !== input.tokenHash || !/^[0-9a-f]{64}$/.test(input.tokenHash)
+    || !Number.isSafeInteger(input.observedAtMs) || input.observedAtMs < 0
+    || typeof input.actionRevision !== "string" || input.actionRevision.length < 1 || input.actionRevision.length > 512
+    || !["equipment", "peach", "attack"].includes(input.mode)
+    || !/^[0-9a-f-]{36}$/i.test(input.cardId) || snapshot.submissions.length !== 0 || snapshot.scratchCount !== 0) return false;
+  const hand = cardsFromJson(actor.hand_json);
+  const equipment = equipmentZoneFor(actor);
+  const discard = cardsFromJson(room.discard_json);
+  const nextHand = cardsFromJson(input.handJson);
+  const nextDiscard = cardsFromJson(input.discardJson);
+  const cardMatches = hand?.filter((card) => card.id === input.cardId) ?? [];
+  if (!hand || !equipment || !discard || !nextHand || !nextDiscard || cardMatches.length !== 1) return false;
+  const card = cardMatches[0]!;
+  const expectedHand = hand.filter((candidate) => candidate.id !== card.id);
+  let nextLog: unknown;
+  let oldLog: unknown;
+  try {
+    nextLog = JSON.parse(input.logJson);
+    oldLog = room.log_json === null ? [] : JSON.parse(room.log_json);
+  } catch { return false; }
+  if (!sameOrderedCards(nextHand, expectedHand) || !Array.isArray(nextLog) || !Array.isArray(oldLog)
+    || nextLog.length <= oldLog.length || !oldLog.every((entry, index) => nextLog[index] === entry)
+    || !input.logJson.includes(card.id)) return false;
+
+  let runtimeValid = false;
+  if (input.runtimeFence) {
+    const fence = input.runtimeFence;
+    const currentWork = work.find((row) => row.decision_id === fence.decisionId);
+    runtimeValid = actor.controller_type === "bot" && actor.is_test_player === 0
+      && fence.actionRevision === input.actionRevision && /^[0-9a-f-]{36}$/i.test(fence.workLeaseToken)
+      && /^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken) && Number.isSafeInteger(fence.now)
+      && fence.now >= 0 && fence.now === input.observedAtMs
+      && Boolean(currentWork && currentWork.room_id === room.id && currentWork.bot_id === actor.id
+        && currentWork.action_revision === input.actionRevision && currentWork.status === "claimed"
+        && currentWork.budget_reserved === 1 && currentWork.lease_token === fence.workLeaseToken
+        && currentWork.lease_until !== null && currentWork.lease_until > fence.now)
+      && Boolean(scheduler && scheduler.room_id === room.id && scheduler.lease_token === fence.roomLeaseToken
+        && scheduler.lease_until > fence.now);
+  } else {
+    runtimeValid = (actor.controller_type === "human" && actor.is_test_player === 0
+      || actor.controller_type === "test" && actor.is_test_player === 1)
+      && work.every((row) => row.status !== "claimed")
+      && (!scheduler || scheduler.lease_until <= input.observedAtMs);
+  }
+  if (!runtimeValid) return false;
+
+  let expectedDiscard: Card[];
+  if (input.mode === "equipment") {
+    if (input.targetId !== null || input.attackProviderId !== null || input.phase !== room.phase
+      || input.pendingJson !== null || input.skillStateJson !== room.skill_state_json
+      || input.hp !== actor.hp || cardDefinition(card.kind).equipmentSlot === undefined) return false;
+    const slot = cardDefinition(card.kind).equipmentSlot!;
+    const replaced = equipment[slot];
+    const expectedEquipment = { ...equipment, [slot]: card };
+    const nextEquipment = equipmentZoneFor({ ...actor, equipment_json: input.equipmentJson });
+    if (!nextEquipment || canonicalJson(nextEquipment) !== canonicalJson(expectedEquipment)) return false;
+    expectedDiscard = replaced ? [...discard, replaced] : [...discard];
+  } else if (input.mode === "peach") {
+    if (card.kind !== "Peach" || (actor.hp ?? 0) >= (actor.max_hp ?? 0)
+      || input.targetId !== null || input.attackProviderId !== null
+      || input.phase !== room.phase || input.pendingJson !== null || input.skillStateJson !== room.skill_state_json
+      || input.hp !== Math.min(actor.max_hp ?? actor.hp ?? 0, (actor.hp ?? 0) + 1)
+      || canonicalJson(equipment) !== canonicalJson(equipmentZoneFor({ ...actor, equipment_json: input.equipmentJson }) ?? null)) return false;
+    expectedDiscard = [...discard, card];
+  } else {
+    if (!input.targetId || input.targetId === actor.id) return false;
+    const target = players.find((player) => player.id === input.targetId && player.alive === 1);
+    const targetPlayers = playTargetPlayersFor(snapshot);
+    const context = responseContextFor(snapshot, actor.id);
+    if (!target || !targetPlayers || !context) return false;
+    const provider = getAttackCardProvider(context, card.id);
+    const providerId = isAttackCard(card) ? null : provider?.providerId ?? null;
+    if (input.attackProviderId !== providerId || (!isAttackCard(card) && !provider)
+      || isAttackCard(card) && input.attackProviderId !== null
+      || !canDeclareAttack({ hero: actor.hero, alive: actor.alive, equipment: Object.values(equipment).filter((value): value is Card => Boolean(value)) }, room.phase)) return false;
+    const targetResult = evaluatePlayTarget(targetPlayers, actor.id, target.id,
+      { mode: "card", cardId: card.id, effectiveKind: "Attack" });
+    if (!targetResult.eligible) return false;
+    let oldSkillState: TurnHistoryState;
+    try {
+      const parsed: unknown = room.skill_state_json === null ? {} : JSON.parse(room.skill_state_json);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+      oldSkillState = parsed as TurnHistoryState;
+    } catch { return false; }
+    const attackLimitContext = { hero: actor.hero,
+      equipment: Object.values(equipment).filter((value): value is Card => Boolean(value)) };
+    if (attackWasUsed(oldSkillState, actor.id) && !canUseUnlimitedAttacks(attackLimitContext)) return false;
+    const expectedSkillState = JSON.stringify(recordAttackForTurn(oldSkillState, actor.id, actor.id));
+    if (input.skillStateJson !== expectedSkillState || input.hp !== actor.hp
+      || canonicalJson(equipment) !== canonicalJson(equipmentZoneFor({ ...actor, equipment_json: input.equipmentJson }) ?? null)) return false;
+    const pending = parsePending(input.pendingJson);
+    if (pending) {
+      const continuation = pending.continuation as Record<string, unknown> | undefined;
+      const requirement = pending.requirement as Record<string, unknown> | undefined;
+      const damageCards = continuation?.damageCards;
+      if (input.phase !== "response" || pending.kind !== "response" || pending.actorId !== target.id
+        || requirement?.kind !== "dodge" || requirement.sourceId !== actor.id || requirement.targetId !== target.id
+        || continuation?.kind !== "attack" || continuation.sourceId !== actor.id || continuation.targetId !== target.id
+        || continuation.resumePhase !== playPhaseAfterAttack({ hero: actor.hero,
+          equipment: Object.values(equipment).filter((value): value is Card => Boolean(value)) })
+        || continuation.resumePlayerId !== actor.id || !Array.isArray(damageCards) || damageCards.length !== 1
+        || canonicalJson(damageCards[0]) !== canonicalJson(card)) return false;
+    } else if (input.phase !== playPhaseAfterAttack({ hero: actor.hero,
+      equipment: Object.values(equipment).filter((value): value is Card => Boolean(value)) })) return false;
+    expectedDiscard = [...discard, card];
+  }
+  return input.discardJson === JSON.stringify(expectedDiscard)
+    && sameOrderedCards(nextDiscard, expectedDiscard)
+    && typeof input.phase === "string" && input.phase.length > 0;
 }
 
 function responseForCanonicalSubmission(pending: Record<string, unknown>, actor: CanonicalSnapshot["players"][number]): Pending | null {
@@ -770,6 +927,9 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
   if (input.kind === "w04_transition") {
     return w04TransitionAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
+  if (input.kind === "w05_play") {
+    return w05PlayAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
   if (input.kind === "w01_join") {
     const limit = Math.min(room.max_players, MAX_AVAILABLE_CLASSIC_PLAYERS);
     const occupied = new Set(players.filter((player) => player.seat >= 0).map((player) => player.seat));
@@ -1003,6 +1163,16 @@ function normalizedInput(input: CanonicalOperationInput): unknown {
     drawnCards: [...input.drawnCards], transfers: input.transfers.map((transfer) => ({ ...transfer })),
     runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null,
   };
+  if (input.kind === "w05_play") return {
+    mode: input.mode, actorId: input.actorId, tokenHash: input.tokenHash, actionRevision: input.actionRevision,
+    expectedTurnSeat: input.expectedTurnSeat, expectedTurnEpoch: input.expectedTurnEpoch,
+    expectedPhase: input.expectedPhase, expectedPendingJson: input.expectedPendingJson,
+    cardId: input.cardId, targetId: input.targetId, attackProviderId: input.attackProviderId, observedAtMs: input.observedAtMs,
+    phase: input.phase, pendingJson: input.pendingJson, discardJson: input.discardJson,
+    logJson: input.logJson, skillStateJson: input.skillStateJson, causalEnvelopeJson: input.causalEnvelopeJson,
+    handJson: input.handJson, equipmentJson: input.equipmentJson, hp: input.hp,
+    runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null,
+  };
   if (input.kind === "w01_join") return {
     playerId: input.playerId, playerName: input.playerName, tokenHash: input.tokenHash, seat: input.seat, connectedAt: input.connectedAt,
   };
@@ -1103,6 +1273,8 @@ export async function compileCanonicalPlan(snapshot: CanonicalSnapshot, permit: 
         drawnCards: [...input.drawnCards], transfers: input.transfers.map((transfer) => ({ ...transfer })),
         drawModifier: input.drawModifier ? { ...input.drawModifier } : null,
         runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null }
+    : input.kind === "w05_play"
+      ? { ...input, runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null }
     : input.kind === "w07_shared_submission" || input.kind === "w07_negation_submission"
     ? { ...input, choice: privateChoice(input.choice)! }
     : input.kind === "w02_add_test_seats"
