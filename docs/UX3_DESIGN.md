@@ -532,6 +532,152 @@ Main source re-anchor `f1ad0879d729b71499a0ae1451970f1123ec160f` ([Manager PR #5
 
 **D22.92 §1 reentrant-flight clarification (reconciles already released Main PR #52 condition, not a second implementation task).** Current Gateway requestKey includes epoch/generation (L249–251), dispatchRead registers old key (L386–400), refresh forceFresh branches before ordinary dispatch (L306–356). Before the first synchronous transition callback (including any clock/Store/session notification), install the retained transition flight under its new request key as well as its owned old key, or equivalently gate same-session refresh to that exact existing promise; select the alias mechanism here. Use the existing flight object/promise/controller, no extra network/read owner; same-viewer reentrant normal or forceFresh refresh joins that flight before queued drain/generation/abort logic (candidate is already a valid full 200, forceFresh must not self-abort or self-await). Different viewer/credential/leave/retire follows existing retirement, never joins; after callbacks revalidate actual new capture and abort state, reject stale transition. Finally remove both owned aliases only if still mapped to that exact flight; dedupe abort by flight and avoid deleting later forced/ordinary/drain entries, end original poll-recovery key without disturbing newer session. Keep original one-fallback bound. Existing Gateway/Store tests must exercise synchronous onSessionChange and Store subscriber refresh (normal and forceFresh), one candidate request/publication/epoch transition, joined result or false on retirement/rejection, subsequent fresh request unaffected by old cleanup; preserve all existing D22.92 tests. Manager reports PR #52 and focused local regression, not independently re-executed here. No new paths.
 
+## D22.94 — READ-01B / WP2-B consumer seam v1 (2026-12-15; UX interface freeze, AI mutual alignment pending)
+
+**Status and precedence.** Exact versioned UX-owned interface below supersedes D22.91 §§1–3 only for the §16.7 deferred-auto refinement and its required mechanical projector binding. [Main ADR §§16.3,16.7–16.8 @f1ad0879](https://github.com/dmoneyUK/three-kingdoms/blob/f1ad0879d729b71499a0ae1451970f1123ec160f/docs/GPP_READ_WRITE_ARCHITECTURE.md), Master R1 §§2/2.1 and existing exact D/C/I/A remain binding. Source: Main `f1ad0879d729b71499a0ae1451970f1123ec160f`; AI R READ-01B @`1610e60f35d28e21c012a774ae3f4711bb1f8bf3` still references pre-§16.7 D22.91 and holds implicit multi-seat mode; this is the exact replacement for that shared interface, not a new mode or authority. Manager reports WP2-A `36867b6f8397aa36af2a7934533cc88bc9eb8351` D_ACCEPTED_LOCAL_ONLY. GitHub returned 404 for that ref and its task branch: not remotely inspected or Main accepted; Manager must compare actual adapter against this structural contract and record any real incompatibility before WP2-B source release. UX interface is published/frozen on this ref; AI Architect must bind the same version and confirm shared selector/caller/test alignment (not another routine approval gate). No source/test/fixture/CI/Agent/activation action here, no WP4-C hold.
+
+### 1. Exact exported internal input / metadata / full / final result
+
+Keep existing D22.91 ReadVariant, ReadScope, ReadFence, BotWorkStatus, ReadOverlay, LegacyRead and ReadTerminal **verbatim**. In particular ReadScope is immutable {code,expectedRoomId,credentialHash,requestedViewerId,variant}; exact Work status enum verified against Main db/schema.ts L110. No new SQL control or auth owner. The following are the precise superseding declarations in existing read-version.ts (type-only import of RoomReadSnapshot from read-snapshot.ts); read-snapshot.ts implements loaders and pure selector, no runtime import from route.ts. Type-only imports or re-exports must not create a runtime cycle. TRoom/TPlayer are the actual existing RoomRow/PlayerRow, TPending actual game/pending.ts Pending. Keep WP1 exports/callers unchanged.
+
+~~~ts
+export type GrantEnvelope = Readonly<{
+  kind: "member" | "test_controller";
+  hostId: string;
+  controlledSeatIds: readonly string[];
+  visibilityClass: "seated_private" | "controller_public";
+}>;
+export type CurrentGrant = GrantEnvelope & Readonly<{ viewerId: string }>;
+export type DeferredAutoGrant = GrantEnvelope & Readonly<{
+  kind: "test_controller"; visibilityClass: "seated_private";
+}>;
+export type ProjectionActionFacts = Readonly<{
+  actualActionPlayerId: string | null;
+  heroSelectionPlayerId: string | null;
+  projectedActionPlayerId: string | null;
+}>;
+export type ProjectionActionResult =
+  | Readonly<{ kind: "selected"; facts: ProjectionActionFacts }>
+  | Readonly<{ kind: "invalid" }>;
+export type ProjectionActionInput<TRoom,TPlayer> = Readonly<{
+  room: TRoom; projectionPlayers: readonly TPlayer[];
+  mode: "protected" | "legacy";
+}>;
+export type ProjectionActionSelector<TRoom,TPlayer> =
+  (input: ProjectionActionInput<TRoom,TPlayer>) => ProjectionActionResult;
+
+// Route selects the branch from presence of testViewerId; never from a
+// client-provided kind. Empty explicit value stays explicit and is denied.
+export type VersionedReadInput<TRoom,TPlayer> =
+  | (ReadScope & Readonly<{ requestedViewerId: string; selection: "explicit" }>)
+  | (ReadScope & Readonly<{ requestedViewerId: null; selection: "implicit";
+      selectActionOwner: ProjectionActionSelector<TRoom,TPlayer> }>);
+
+export type ProtectedReadBase = Readonly<{
+  kind: "protected"; fence: ReadFence;
+  projectionSchemaVersion: string; projectionMode: string;
+  configVariant: string; overlay: ReadOverlay;
+}>;
+export type ResolvedReadMetadata = ProtectedReadBase & Readonly<{
+  selection: "resolved"; currentGrant: CurrentGrant;
+  effectiveViewerId: string; eligible: boolean;
+}>;
+export type DeferredAutoMetadata = ProtectedReadBase & Readonly<{
+  selection: "deferred_auto"; grant: DeferredAutoGrant;
+}>;
+export type ProtectedReadMetadata = ResolvedReadMetadata | DeferredAutoMetadata;
+export type VersionedMetadataResult =
+  ProtectedReadMetadata | LegacyRead | ReadTerminal;
+
+// Full loader remains internal: unresolved full snapshot is NOT the
+// authorized caller result. H/N remain credential-scoped until final filter.
+export type VersionedSnapshotResult<TRoom,TPlayer> =
+  | (ProtectedReadMetadata & Readonly<{ snapshot: RoomReadSnapshot<TRoom,TPlayer> }>)
+  | LegacyRead | ReadTerminal;
+export type ProtectedRoomSnapshot<TRoom,TPlayer> =
+  | (ResolvedReadMetadata & Readonly<{ snapshot: RoomReadSnapshot<TRoom,TPlayer> }>)
+  | (ProtectedReadBase & Readonly<{
+      selection: "deferred_auto"; currentGrant: CurrentGrant;
+      effectiveViewerId: string; eligible: false;
+      actionOwner: ProjectionActionFacts;
+      snapshot: RoomReadSnapshot<TRoom,TPlayer>;
+    }>);
+export type VersionedRoomResult<TRoom,TPlayer> =
+  | ProtectedRoomSnapshot<TRoom,TPlayer> | LegacyRead
+  | Readonly<{ kind: "missing" }>
+  | Readonly<{ kind: "denied" }>
+  | Readonly<{ kind: "unavailable";
+      reason: "invalid_control" | "unsupported" | "error" | "retry_exhausted" }>;
+
+export function loadVersionedReadMetadata(
+  db: D1Database, scope: ReadScope
+): Promise<VersionedMetadataResult>;
+export function loadVersionedRoomSnapshot<TRoom,TPlayer>(
+  db: D1Database, scope: ReadScope
+): Promise<VersionedSnapshotResult<TRoom,TPlayer>>;
+export function readVersionedRoom<TRoom,TPlayer>(
+  db: D1Database, input: VersionedReadInput<TRoom,TPlayer>
+): Promise<VersionedRoomResult<TRoom,TPlayer>>;
+~~~
+
+Use the existing exact ReadScope fields only for both SQL loaders; strip selector function/discriminator before loader use; do not pass them to SQL, persistence or logs. Exports are structural internal types, not HTTP DTO or new route. Metadata resolved iff current explicit authorized seated viewer, implicit single lawful member/seat, or implicit authorized nonseated controller_public with zero controlled seats. Multi-seat implicit requires actual current lawful Test controller host + more than one controlled seated identity; return deferred_auto with exact current authenticated envelope, no viewerId, eligibility, tag, hidden action owner or heavy metadata. Explicit invalid/foreign/empty or absent credential protected private read denied; no legacy fallback. Existing exact actual PORT01 grant, host revocation/current ordinary member and controller-only rules unchanged. Controlled IDs sorted unique actual lawful seats, not raw token matches. Both loaders independently derive the discriminator/envelope from current rows, not metadata authority. Protected full raw snapshot is only request-local to UX orchestration; no unresolved or arbitrary token-matched private snapshot escapes final result.
+
+### 2. One pure action-owner selector; actual source and owner split
+
+Main [route.ts L10107–10170](https://github.com/dmoneyUK/three-kingdoms/blob/f1ad0879d729b71499a0ae1451970f1123ec160f/app/api/rooms/route.ts#L10107-L10170) derives projectedActionPlayerId using route-local functions at L559–616, L847–865 and L1074–1088; [reader L96–119](https://github.com/dmoneyUK/three-kingdoms/blob/f1ad0879d729b71499a0ae1451970f1123ec160f/app/api/rooms/read-snapshot.ts#L96-L119) resolves legacy controller fallback (including explicit fallback, forbidden for protected). Do not import route.ts from reader, move writer helpers, duplicate pending parsing/hero order/action algorithm, or introduce a second projector. Choose a UX-owned pure factory in existing read-snapshot.ts, with route-local **pure** primitives passed as function references, not arbitrary callbacks to read/mutate. Exact binding contract:
+
+~~~ts
+export type ProjectionActionPrimitives<TRoom,TPlayer,TPending> = Readonly<{
+  parseDiscardTurnHandoff: (json: string | null) => object | null;
+  parseTurnEndCheckpoint: (json: string | null) => object | null;
+  parseRecoveryCheckpoint: (json: string | null) => object | null;
+  parseDefeatHandoffCheckpoint: (json: string | null) => object | null;
+  parseJudgementEffectiveCheckpoint: (json: string | null) => object | null;
+  parseBotActionCheckpoint: (json: string | null) => object | null;
+  parsePersistedPending: (json: string | null) => TPending | null;
+  actionPlayerIdForPending: (room: TRoom, pending: TPending | null,
+    players: TPlayer[]) => string | null;
+  nextGeneralSelector: (players: TPlayer[]) => TPlayer | null;
+}>;
+export function createProjectionActionSelector<
+  TRoom extends { status: string; phase: string | null; pending_json: string | null },
+  TPlayer extends { id: string },
+  TPending
+>(primitives: ProjectionActionPrimitives<TRoom,TPlayer,TPending>):
+  ProjectionActionSelector<TRoom,TPlayer>;
+~~~
+
+Factory executes exact old projection sequence once: use accepted projection roster (existing controller-only exclusion), parse discard handoff, else parsePersistedPending; phase resolving + parsed turn-end/recovery/defeat or judgement_effective_checkpoint -> internal checkpoint; actualActionPlayerId null for discard/internal checkpoint, otherwise existing actionPlayerIdForPending(room,pending,roster). In heroes use nextGeneralSelector on that roster (Lord first then seat order, first without hero); projectedActionPlayerId = heroSelectionPlayerId ?? actualActionPlayerId. Preserve actual bot_action_checkpoint behavior: existing parsePersistedPending returns null for it; do not add a suppression branch; use existing actionPlayerIdForPending with null as current source does. Pass a copied array to existing functions requiring mutable array; no source rows mutated. No serverNow, DB, DO, IO, network, logging, full DTO or side effect in selector.
+
+For mode protected, validate raw pending JSON before using permissive existing parsers: SQL null/valid JSON null are absence; nonnull must parse as non-array object with known kind from actual Pending union (harvest,target_card,borrowed_sword,card_distribution,deck_reorder,response,negation_window,shared_response_window,trigger,dying) or the six actual special kinds discard_turn_handoff,turn_end_checkpoint,recovery_checkpoint,defeat_handoff,judgement_effective_checkpoint,bot_action_checkpoint. Unknown/malformed JSON or special kind whose corresponding actual parser returns null -> invalid. Ordinary pending must be returned by actual parsePersistedPending with same kind; for actual actorId/targetId used by actionPlayerIdForPending require nonempty string present in current projection roster. Reject inconsistent actor/hero output not in roster; legitimate no-owner/null is not invalid. Current supported room/phase/mode, exact row validation and current grant remain loader gates; no inference that permissive parse equals full game legality, and no new parser/producer semantics. Invalid selector result -> unavailable/invalid_control, not host fallback. Legacy mode retains old permissive branch behavior including judgement kind-only suppression and actual legacy resolver behavior, no new legacy rejection.
+
+AI route owns sole mechanical binding of the existing function references to createProjectionActionSelector<RoomRow,PlayerRow,Pending> once; AI does not implement selector rules. UX reader owns pure factory and the final grant selection using existing resolveRoomStateViewer. For a coherent deferred full result, call the bound selector exactly once with full room and actual projection roster, protected mode. Reuse existing resolveRoomStateViewer({allPlayers,projectionPlayers,credentialHash,hostPlayerId,controllerOnly:false,requestedViewerId:null,projectedActionPlayerId:facts.projectedActionPlayerId}) with actual authorized current grant, not fake seat credentials. Validate selected viewer is in current controlled seated IDs and actual roster; if current grant is valid but action owner is not controlled or absent, lawful controlled host fallback is permitted exactly as existing implicit algorithm, only when that host is actually seated/authorized. If resolver disagrees with grant or actual current seat, fail closed (denied when current grant denies, unavailable when inconsistent state). Final CurrentGrant.viewerId equals effectiveViewerId. Filter activeWindowSubmissions to only that viewer, using actual current H/N window rows and existing parsers; controller_public none. No second selection or fallback in projector; defer only effective viewer choice, not auth. Resolved explicit/single/controller-public retain original exact final grant and privacy. For deferred final projection use returned actionOwner facts and validated selected viewer; mechanical existing projector-context wiring supplies these and uses same shared selector for legacy and other resolved projection action-owner calculation (legacy resolver preserved for legacy; protected effective ID never reselected). Existing projection still computes its other pending facts/DTO/legal actions, not a new projection. AI owns route.ts outer GET and this narrow mechanical binding/context use, no game writer/parser changes. UX owns read-version.ts/read-snapshot.ts/selector and actual reader tests; AI owns route dispatch/guard/legacy UUID revalidation and route integration tests; shared test files reserved/serialized by Managers, no overlapping route writers.
+
+### 3. Bounded coherent comparison and caller contract
+
+Exact 4 metadata / 5 full D1 statements, one batch each, original shared READ-A/UUID/credential match/Work query; no extra round trip or full pending in metadata. Pin original UUID on first positive metadata, never rebind. Compare original P/UUID/protocol, current grant envelope (kind/host/controlled IDs/visibility), schema/mode/config and ordered roster IDs/seats; resolved branch additionally compares exact effectiveViewerId/currentGrant.viewerId/eligibility, deferred branch has no viewer or eligibility to compare. If branch differs or comparable grant/fence/roster changes, retry entire metadata+full once with original UUID, never reuse old candidate. Independent terminal denial/missing/invalid/unsupported/SQL error returns immediately; protected-to-legacy transition unavailable, no downgrade. Dynamic connectedAt/Work-only differences do not force retry, current full overlay wins. After coherent comparable full, derive deferred viewer once as §2, emit final authorized snapshot, eligible false. No deferred cache/304/tag even if later projected viewer looks explicit. WP3 cache safety unchanged; never treat C as I.
+
+Exact outer caller shape (AI uses imports, not parallel type):
+~~~ts
+const scope: ReadScope = { code, expectedRoomId, credentialHash,
+  requestedViewerId, variant };
+const input: VersionedReadInput<RoomRow,PlayerRow> =
+  requestedViewerId === null
+    ? { ...scope, requestedViewerId: null, selection: "implicit",
+        selectActionOwner }
+    : { ...scope, requestedViewerId, selection: "explicit" };
+const result = await readVersionedRoom<RoomRow,PlayerRow>(env.DB, input);
+~~~
+Actual Main GET @f1ad0879 L17114–17149 currently calls authenticatedBotRoomIdentity and withBotMutationGuard first; READ-B changes ordering before these for ordinary read only. Normalize code/credential using existing server policy once, explicit empty remains invalid; expectedRoomId is trusted request-local pinned UUID or null, never caller-selected room UUID. Classify observer before audit per existing route; keep diagnostic/legacy/trace and POST compatibility, protected raw audit denied before selecting raw game_audit, never authorize diagnostics merely by ordinary grant. Positive protocol0 only -> old path with exact UUID revalidation before legacy mutation, no rebind to replacement; pre-schema legacy_only explicit known capability only. Missing404/denied403/unavailable503 sanitized private/no-store, no raw internal reason, tag, P, S, credential, grant, Work details or private snapshot. Protected only exact authorized inactive/proven path, otherwise503; one existing buildRoomProjection call with final current grant/effective viewer/full overlay, one serverNow after accepted full. No auth preflight, second snapshot, Work query, writer/DO/wake/lease/permit or legacy recovery. Deferred-auto and implicit single/controller-public no-store/uncached; no active negotiation/cache/retirement. Existing public/no-token legacy, five recovery order, POST/compact/audit/trace semantics retained. Controlled result proves AI outer C only; actual selected WP2/CONT and Worker/D1 I and later Owner A remain separately required. No live route change authorized by publication.
+
+### 4. Exact contract alignment and acceptance witnesses
+
+Existing WP2-A actual A01–06 unchanged (A04/A05 and PORT01 full C still open; local D only not C). WP2-B D/C existing file/test allowlist D22.91 §3/D22.82/D22.83; no new test file/endpoint/fixture producer. Manager must confirm actual D adapter imports/type shape against this immutable interface and preserve local-only ref restrictions; do not promote incomplete leaf. In existing tests/api/concurrency.test.mjs, privacy-response.test.mjs, shared-response-window.test.mjs, lobby-heroes-wei.test.mjs, four-bot-test-mode.test.mjs and optional existing tests/ux3-room-contracts.test.mjs, extend exact applicable B01–06/T01–08:
+- Typed union compile/narrowing: explicit empty denied; absent single/controller-public resolved uncached; deferred metadata has no viewer/eligibility, final result has one current grant/effective viewer, eligible false and actionOwner. Real source selector parity on hero Lord/seat selection, controlled ordinary pending actor, controlled→foreign action lawful host fallback, turn/deadline/checkpoint suppression, discard handoff, bot-action checkpoint existing turn-seat behavior, both shared/Negation no action owner, malformed/unknown state unavailable (not host). Explicit invalid selector never gets implicit fallback. Same-token different authorized seat H/N and nonseated controller isolation, no raw metadata.
+- Real D1 metadata/full actual 4/5, compare actual current grant, revoke denial no retry, resolved/deferred transition or P/roster change once retry, twice 503, UUID reuse404, protected→legacy/SQL failure no fallback, dynamic overlay current full wins. Assert exact final selector invoked only after coherent full and once, no extra read, no attempted writes even no-op/failure, no DO/Alarm/Queue/permit/lease; protected error payload sanitized.
+- AI tests existing READ-B/R route/guard and tests/bot-mutation-guard.test.mjs: controlled typed results exercise every terminal and resolved/deferred branch (deferred projection action facts consumed once, no reselect), ordinary protected dispatch before guard, no duplicate call/query, no legacy recovery/diagnostic side effect, legacy pinned UUID revalidation/mutation denial on code reuse/protocol change, actual observer/audit/trace/POST/compact compatibility. Typed controlled seam C not actual I; at I exercise same actual reader+route and selected continuation no-client/restart witnesses, actual D1 batch/zero attempted effects. Preserve exact D22.91 A04/A05, all four supported modes final proof and WP5/WP6 gates. No routine GPP review; only changed shared contract coordination.
+- Freeze coordination: AI Architect align R READ-01B exact import/types, pure primitive binding, caller/result mapping/tests with this immutable D22.94 ref and respond in Issue #9 with exact AI design ref or specific incompatibility. Manager verifies actual local-only WP2-A adapter evidence and releases named ready scoped work under Master §2 only after actual required interface/import alignment. Do not ask Coding Agent to choose between selector architectures. WP4-B/C and other independent authorized lanes continue.
+
 ## UX3 Manager release — UX3-ROLE-REVEAL-01 (Owner request 2026-12-13)
 
 **State:** RELEASED. This bounded visible UX3 feature remains ordered before WP2-A. D22.87's finished-survivor amendment is incorporated; it does not revise D22.85's 19-leaf architecture backlog or activate WP2–WP6.
