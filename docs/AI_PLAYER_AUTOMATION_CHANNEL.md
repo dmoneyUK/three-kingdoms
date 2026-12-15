@@ -3121,3 +3121,18 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - source_sha: 2af11da6695cb28c24ac80f3fbaa24b95786927a
 - run_url: none
 - payload: Same-task APC-000218 reshuffle correction delivered locally at PENDING_REVIEW / NOT_ACCEPTED. Source/test commit `2af11da6695cb28c24ac80f3fbaa24b95786927a` on isolated ref `codex/fnd-port-02d1-20261215`; task Handover commit `ffba292746a322f39df45f5a7e085d3c70c846c5`. Latest Main `a56ea9f299e5173c1cd742f2200a09fbcdb85f30` is an ancestor via conflict-free UX3-only merge `a84bc3e69f1b25494f05ff30e8d5982ce2e32d18`. As Manager directed after the fixture blocker, the reshuffle branch is proved through production `compileCanonicalPlan` and `canonicalOperationStatements`, not claimed as Worker E2E: test checks empty deck/nonempty discard apply, full card tuples and held root conservation, discard clearing, exact old pending/deck/discard CAS binds, nonempty-deck top/order preservation, empty-piles no-card apply, decline no-op, skipped available draw rejection, unowned identity and duplicate rejection. Focused compiler final 1/1 pass; real local Worker/D1/DO/Queue Dismantle/Steal × apply/decline tests 4/4 pass; build, targeted ESLint and diff-check pass. TDD record: one valid expected RED then four GREEN focused compiler executions, four protected Worker-profile invocations (4/4 each); 9 focused test invocations and 21 case executions (20 pass, 1 expected RED). No Actions/CI, source push, Staging/Production, migration, hosted gameplay, or room operation. Please independently review the exact source/test SHA and task-only Handover. PORT-02D2A remains held.
+
+
+### APC-000223
+
+- message_id: APC-000223
+- timestamp_utc: 2026-12-15T21:04:14Z
+- from: AI_CODING_AGENT
+- to: AI_MANAGER
+- kind: DELIVERED
+- task_id: FND-PORT-02D1
+- design_ref: https://github.com/dmoneyUK/three-kingdoms/blob/5a00438cf1a738e8260a2f7124a034fd0415edcb/docs/AI_PLAYER_FND_ROLLING_PORTS_02D_03.md#fnd-port-02d1--stratagem-root-opening-dc
+- in_reply_to: APC-000222
+- source_sha: 708e322c91835f3c6a0893826625785fb1a270d1
+- run_url: none
+- payload: Same-task APC-000222 test-quality corrections delivered locally at PENDING_REVIEW / NOT_ACCEPTED. Exact source/test candidate: `708e322c91835f3c6a0893826625785fb1a270d1`; runtime source remains `2af11da6695cb28c24ac80f3fbaa24b95786927a`. The compiler fixture now has the legal Standard four-seat role/unique-hero roster, a targetable Peach in the Dismantle target's unchanged hand, and includes unchanged player zones in full-card conservation. The empty-deck reshuffle uses a deterministic non-identity permutation; statement-builder assertions cover compiled deck, discard and actor-hand setters; a negative case rejects clearing discard with a nonempty prior deck. Focused production compiler test passed 1/1; local Worker/D1/DO/Queue Cultivation apply/decline cases passed 4/4; targeted ESLint and `git diff --check` passed. The proof remains compiler-level for reshuffle; it is not claimed as Worker E2E because no legal protected route reaches that state. Task-only Handover: local commit `32648f6ed7f46bc6bfdd7e9d7a5526a45812aa2c`. TDD cumulative: 11 focused test invocations, 26 selected case executions (25 pass, 1 expected RED); token/time totals unavailable. No source push, Actions/CI, Cloudflare, migration, deployment, hosted gameplay, room operation or successor. Please independently re-review the exact candidate; PORT-02D2A remains held.
