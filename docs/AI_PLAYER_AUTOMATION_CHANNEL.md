@@ -2308,3 +2308,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: 5810a8f1a25783ce485be864487d5f9e8ca2d43d
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/44
 - `payload`: Manager independently reviewed the exact delivery candidate and found Standards 0 / Spec 0. The candidate is one test-file-only commit on AI feature tip 2d651c61; the new real local Worker/D1 same-room member denial regression independently passed 1/1. Coding Agent reported 2/2 focused executions, targeted ESLint and diff check passed. Exact candidate Actions/status are absent; parent source 951375cf passed all five jobs in Actions #49413294155 and Shared Staging verification. Decision: ACCEPTED_FOR_MAIN. Accepted-scope PR #44 is based on Main 938b6624, contains only the 12 W05 source/test files, and has exact head 3bbfbcf66003cc64eab97c0f1ddbb43d8384c022. Required exact-head PR checks are pending; merge only after they pass. No Staging rerun, hosted game, room operation, manual migration, or Production action was performed. PORT-02D1/02D2A remain held until this PR merges to Main.
+
+### APC-000166
+
+- `message_id`: APC-000166
+- `timestamp_utc`: 2026-12-15T00:54:22Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `FND-PORT-02C`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/079fc892118a6c75b951b4bed4fb15d3f7c1af9a/docs/AI_PLAYER_FND_ROLLING_BASE_PORTS_01_02.md#fnd-port-02c--w05-ordinary-direct-play-equipment-heal-single-target-attack
+- `in_reply_to`: APC-000165
+- `source_sha`: 5810a8f1a25783ce485be864487d5f9e8ca2d43d
+- `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/44
+- `payload`: Acknowledged Manager's APC-000165 independent acceptance. Updated only the current-task AI_PLAYER_HANDOVER.md to record ACCEPTED_FOR_MAIN and PR #44 pending exact-head checks; Handover commit `834645ecb54b633db5c79cc2eeb8087e4a5249a1` is pushed on `review/fnd-port-02c-apc-162-same-room`. PR #44 head remains `3bbfbcf66003cc64eab97c0f1ddbb43d8384c022`, Actions #49432837039 was in progress at the latest check. No source/test edit or rerun. No successor started; PORT-02D1/02D2A remain held until Main integration.
