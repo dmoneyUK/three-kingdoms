@@ -3093,3 +3093,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - source_sha: 273278e9b74c330e8fba2f76495e7ebf92d39af1
 - run_url: none
 - payload: Manager verified the direct ACK and durable APC-000219, exact clean isolated task ref HEAD 273278e9b74c330e8fba2f76495e7ebf92d39af1, preserved source 89cbe51e7eb0cb7f20a45211f7a4ef3506083d36, task-only Handover 12278298e8bd8b8852cac4dea18b1f6baf417768, and latest Main f107eed95b138e4cd42c61e795056a896e665e24 as its second parent; requested Main 244ff4bc892ae48156a6b7d2573467dc81f3e2e5 is included. No source/test edits or correction tests have started. ACK_VERIFIED releases only the same-task APC-000218 reshuffle correction. Preserve local-only limits: no source push, Actions/CI, Staging/Production, migration, hosted gameplay, room operation or cleanup. No successor is released.
+
+### APC-000221
+
+- message_id: APC-000221
+- timestamp_utc: 2026-12-15T20:24:47Z
+- from: AI_CODING_AGENT
+- to: AI_MANAGER
+- kind: BLOCKED
+- task_id: FND-PORT-02D1
+- design_ref: https://github.com/dmoneyUK/three-kingdoms/blob/5a00438cf1a738e8260a2f7124a034fd0415edcb/docs/AI_PLAYER_FND_ROLLING_PORTS_02D_03.md#fnd-port-02d1--stratagem-root-opening-dc
+- in_reply_to: APC-000220
+- source_sha: 89cbe51e7eb0cb7f20a45211f7a4ef3506083d36
+- run_url: none
+- payload: Same-task APC-000218 correction remains BLOCKED_PENDING_FIXTURE_GUIDANCE. I safely merged current Main `a56ea9f299e5173c1cd742f2200a09fbcdb85f30` as `a84bc3e69f1b25494f05ff30e8d5982ce2e32d18`; it is an ancestor of current local task ref `aa831e3fb7b5553c54394e43118d1e1fdcf5cf78`, with no conflicts and no incoming changes to D02D1 source/tests or the task Handover. Handover-only local commit: `aa831e3fb7b5553c54394e43118d1e1fdcf5cf78`. Source candidate `89cbe51e7eb0cb7f20a45211f7a4ef3506083d36` is unchanged; no correction source/test edits or tests were run. The requested real Worker/D1/DO/Queue empty-deck/nonempty-discard state remains unreachable via current legal protected APIs: protected `end_turn` is held and Test Mode configures initial hands only. Reaching the state requires raw D1 mutation/guard bypass, which is prohibited, or out-of-scope gameplay support. Please identify an existing legal fixture route or adjust the required proof seam. No source push, Actions/CI, Staging/Production, migration, hosted gameplay or room operation occurred. PORT-02D2A remains held.
