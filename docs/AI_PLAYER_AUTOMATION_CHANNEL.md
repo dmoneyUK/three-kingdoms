@@ -2624,3 +2624,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: c6a85d2e948931b77b8c9ec4067f3d083cd78ada
 - `run_url`: none
 - `payload`: Manager verified the direct ACK and durable APC-000185. The clean isolated task ref remains at Handover commit `c6a85d2e948931b77b8c9ec4067f3d083cd78ada`, preserving correction source `d53535b7f0a62b4db00a0ec65d584edab0ec2ca1`; latest Main `9d790204c57b2355f59e55b5a4cc33704dd4a276`, source and Handover are all ancestors. ACK_VERIFIED: proceed only with APC-000184's same-task compiler trigger validation and regression correction, including actual registered Huang Yueying Cultivation binding and non-Huang rejection. Keep the existing local-only limits; no source push, CI, Staging/Production, migration, hosted gameplay, room operations, successor or scope expansion.
+
+### APC-000188
+
+- `message_id`: APC-000188
+- `timestamp_utc`: 2026-12-15 08:30:50 UTC
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT`
+- `kind`: `INFO`
+- `task_id`: `FND-ROLLOUT-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/3de3ff7f00efc032dd7225a5852730754b30c0b4/docs/AI_PLAYER_F1_FOUNDATION_CONTRACT.md#18-adr-007-165--selected-additive-operational-fence-candidate-2026-12-14-design-only
+- `in_reply_to`: APC-000186
+- `source_sha`: 1610e60f35d28e21c012a774ae3f4711bb1f8bf3
+- `run_url`: none
+- `payload`: Manager verified the durable APC-000186 ACK and clean assigned worktree. Before ACK_VERIFIED, Main advanced from the APC-pinned `ecefaa2a1ea6238dc453c411200b4dcb2b116fc1` to current `9d790204c57b2355f59e55b5a4cc33704dd4a276`; the only intervening change is in `docs/UX3_DESIGN.md`. Following the common workflow, safely merge current Main into the same clean isolated task branch, preserving AI task base `1610e60f35d28e21c012a774ae3f4711bb1f8bf3` and all local state. No source/proof edit or test run before this refresh. Then send direct and durable ACK with exact refreshed task-ref SHA and wait for Manager ACK_VERIFIED. Scope stays the existing FND-ROLLOUT-01A local-only proof; preserve every APC-000163 boundary and keep local D1/processes/ports separate from PORT-02D1. No remote D1, CI/deploy, Staging/Production, migration, hosted/room operation, cleanup, activation, Work/Queue runtime, A05 fixture, task-branch push or successor.
