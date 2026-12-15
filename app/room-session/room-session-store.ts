@@ -5,24 +5,30 @@ import { EMPTY_HISTORY, type HistoryState } from "./public-game-history";
 
 type Listener = () => void;
 
-function sameView(left: RoomSessionView | null, right: RoomSessionView): boolean {
-  return Boolean(left
-    && left.roomCode === right.roomCode
+function sameView(left: RoomSessionView, right: RoomSessionView): boolean {
+  return left.roomCode === right.roomCode
     && left.viewerId === right.viewerId
     && left.epoch === right.epoch
-    && left.active === right.active);
+    && left.active === right.active
+    && left.instance === right.instance;
 }
+
+type PairedRoomSession<TRoom> = Readonly<{ room: TRoom | null; sessionView: RoomSessionView }>;
+
+const EMPTY_SESSION = Object.freeze({
+  room: null, sessionView: Object.freeze({ roomCode: "", viewerId: null, epoch: 0, active: false, instance: null }),
+});
 
 /**
  * Immutable publication boundary for the private Room projection owned by one
  * mounted Home. The Gateway is the only caller that should publish snapshots.
  */
 export class RoomSessionStore<TRoom extends RoomSessionRoom> {
-  private snapshot: TRoom | null = null;
+  private paired: PairedRoomSession<TRoom> = EMPTY_SESSION;
   private history: HistoryState = EMPTY_HISTORY;
-  private view: RoomSessionView | null = null;
   private clock: RoomClockSnapshot | null = null;
   private readonly listeners = new Set<Listener>();
+  private readonly pairedListeners = new Set<Listener>();
   private readonly clockListeners = new Set<Listener>();
 
   constructor(private readonly historyReducer?: (previous: HistoryState, room: TRoom) => HistoryState) {}
@@ -32,9 +38,16 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
     return () => this.listeners.delete(listener);
   };
 
-  getSnapshot = (): TRoom | null => this.snapshot;
+  getSnapshot = (): TRoom | null => this.paired.room;
 
-  getServerSnapshot = (): TRoom | null => this.snapshot;
+  getServerSnapshot = (): TRoom | null => this.paired.room;
+
+  subscribePaired = (listener: Listener): (() => void) => {
+    this.pairedListeners.add(listener);
+    return () => this.pairedListeners.delete(listener);
+  };
+
+  getPairedSnapshot = (): PairedRoomSession<TRoom> => this.paired;
 
   getHistorySnapshot = (): HistoryState => this.history;
 
@@ -48,8 +61,9 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
   getClockSnapshot = (): RoomClockSnapshot | null => this.clock;
 
   setClock = (sample: RoomClockSnapshot | null): void => {
-    if (sample && (!this.view?.active || !this.snapshot
-      || this.view.epoch !== sample.epoch || this.view.viewerId !== sample.viewerId)) return;
+    const view = this.paired.sessionView;
+    if (sample && (!view.active || !this.paired.room || view.instance !== sample.instance
+      || view.epoch !== sample.epoch || view.viewerId !== sample.viewerId)) return;
     if (this.clock === sample) return;
     this.clock = sample;
     for (const listener of this.clockListeners) listener();
@@ -61,21 +75,23 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
 
   /** Advance session identity and wipe the previous viewer's private snapshot. */
   setSession(view: RoomSessionView): boolean {
-    if (sameView(this.view, view)) return false;
-    this.view = Object.freeze({ ...view });
-    const shouldNotify = this.snapshot !== null || this.history !== EMPTY_HISTORY;
+    const nextView = Object.freeze({ ...view, instance: view.instance ?? null });
+    if (sameView(this.paired.sessionView, nextView)) return false;
+    const shouldNotify = this.paired.room !== null || this.history !== EMPTY_HISTORY;
     this.history = EMPTY_HISTORY;
-    this.snapshot = null;
+    this.paired = Object.freeze({ room: null, sessionView: nextView });
     this.setClock(null);
     if (shouldNotify) this.emit();
+    this.emitPaired();
     return true;
   }
 
   /** Publish only a room matching the currently selected active session. */
-  publish(room: TRoom): boolean {
-    const view = this.view;
-    if (!view?.active || !view.viewerId || view.roomCode !== room.code || view.viewerId !== room.meId) return false;
-    if (this.snapshot === room) return true;
+  publish(room: TRoom, expected?: RoomSessionView): boolean {
+    const view = this.paired.sessionView;
+    if (!view.active || !view.viewerId || view.roomCode !== room.code || view.viewerId !== room.meId
+      || (expected ? !sameView(view, expected) : view.instance !== null)) return false;
+    if (this.paired.room === room) return true;
     let nextHistory = EMPTY_HISTORY;
     if (this.historyReducer) {
       try {
@@ -86,14 +102,19 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
         nextHistory = EMPTY_HISTORY;
       }
     }
-    this.snapshot = room;
     this.history = nextHistory;
+    this.paired = Object.freeze({ room, sessionView: view });
     this.emit();
+    this.emitPaired();
     return true;
   }
 
   private emit(): void {
     for (const listener of this.listeners) listener();
+  }
+
+  private emitPaired(): void {
+    for (const listener of this.pairedListeners) listener();
   }
 }
 

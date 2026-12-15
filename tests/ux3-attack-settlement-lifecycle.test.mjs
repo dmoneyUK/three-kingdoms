@@ -20,6 +20,13 @@ import {
   useAttackDodgeSettlementState,
 } from "../app/presentation/lifecycle/use-attack-dodge-settlement.ts";
 
+import {
+  persistRetiredAttackDodgeComposition,
+  readRetiredAttackDodgeComposition,
+  retiredAttackDodgeCompositionStorageSnapshot,
+  subscribeRetiredAttackDodgeComposition,
+} from "../game/attack-dodge-settlement-lifecycle.ts";
+
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 function installBrowserFixture({ reducedMotion = false } = {}) {
@@ -271,6 +278,7 @@ function installDodgeComposition(overrides = {}) {
 function renderDodgeOwner(environment, overrides = {}) {
   const proof = attackDodgeProof();
   const reports = [];
+  let publications = 0;
   let input = {
     eventId: proof.responseEventId,
     action: attackDodgeAction(proof),
@@ -279,6 +287,8 @@ function renderDodgeOwner(environment, overrides = {}) {
     reason: null,
     currentActionKind: "response",
     roomCode: "ROOM",
+    sessionInstance: null,
+    sessionEpoch: 0,
     publicActionEvents: [{ eventId: "attack-root", timelineIndex: 0 }, { eventId: "dodge-response", timelineIndex: 1 }],
     ...overrides,
   };
@@ -286,8 +296,8 @@ function renderDodgeOwner(environment, overrides = {}) {
   let renderer;
   function DodgeOwner() {
     const state = useAttackDodgeSettlementState();
-    const composition = React.useRef({ roomCode: "ROOM", eventIds: new Set(), cardIds: new Set() });
-    const publish = React.useCallback((next) => { composition.current = next; }, []);
+    const composition = React.useRef({ roomCode: "ROOM", instance: input.sessionInstance, sessionEpoch: input.sessionEpoch, eventIds: new Set(), cardIds: new Set() });
+    const publish = React.useCallback((next) => { publications++; composition.current = next; }, []);
     const visible = input.reason ? null : state.activeAttackDodgeSettlement;
     const visibleId = visible?.eventId ?? null;
     const phase = visible?.phase ?? null;
@@ -307,6 +317,8 @@ function renderDodgeOwner(environment, overrides = {}) {
       attackDodgeSettlementAlreadyActive: visibleId === input.eventId,
       attackDodgePublicActions: input.publicActionEvents,
       roomCode: input.roomCode,
+      sessionInstance: input.sessionInstance,
+      sessionEpoch: input.sessionEpoch,
       visibleActiveAttackDodgeSettlement: visible,
       activeAttackDodgeSettlementReadingEventId: phase === "reading" ? visibleId : null,
       activeAttackDodgeSettlementRemainingMs: phase === "reading" ? visible.remainingMs : null,
@@ -324,6 +336,27 @@ function renderDodgeOwner(environment, overrides = {}) {
     get captured() { return current?.attackDodgeSettlementCapturedEventIds.current ?? new Set(); },
     get capturedSnapshot() { return current?.attackDodgeSettlementCapturedEventIdsSnapshot ?? new Set(); },
     get composition() { return current?.composition.current; },
+    get publications() { return publications; },
+    captureReadCleanup() {
+      // Keep the cleanup registered by the real reading effect before React
+      // unmounts this owner, as the fixture does for the timer and RAF.
+      const held = current.activeAttackDodgeSettlement;
+      assert.ok(held, "the cleanup belongs to an active Dodge reading hold");
+      const fiber = renderer.root.findByType(DodgeOwner)._fiber;
+      for (const entry of [fiber, fiber.alternate]) {
+        const last = entry?.updateQueue?.lastEffect;
+        if (!last) continue;
+        let effect = last.next;
+        do {
+          if (effect.deps?.[0] === held && effect.deps[1] === held.eventId
+            && effect.deps[2] === held.remainingMs && typeof effect.inst?.destroy === "function") {
+            return effect.inst.destroy;
+          }
+          effect = effect.next;
+        } while (effect !== last.next);
+      }
+      assert.fail("Expected the mounted Dodge reading effect's cleanup");
+    },
     setState(next) { act(() => current.setActiveAttackDodgeSettlement(next)); },
     update(next) {
       input = { ...input, ...next };
@@ -625,6 +658,137 @@ test("A to B to A scope changes isolate stale Dodge callbacks from the current r
     assert.deepEqual([...owner.composition.eventIds].sort(), ["attack-root-A2", "dodge-response-A2"]);
   } finally {
     owner.close();
+    environment.restore();
+  }
+});
+
+test("C03 protected Dodge supersession, expiry and a late A timer stay in the originating tombstone", () => {
+  const environment = installBrowserFixture({ reducedMotion: true });
+  const instanceA = "a".repeat(64);
+  const instanceB = "b".repeat(64);
+  const legacyKey = "wtk.attack-dodge-retired.v1:ROOM";
+  const legacy = JSON.stringify({ version: 1, roomCode: "ROOM", eventIds: ["legacy-id"], cardIds: [] });
+  environment.local.set(legacyKey, legacy);
+  installDodgeComposition();
+  let owner = renderDodgeOwner(environment, { sessionInstance: instanceA, sessionEpoch: 11 });
+  const persisted = (instance) => readRetiredAttackDodgeComposition(window.localStorage, "ROOM", instance);
+  try {
+    environment.stepFrame(16);
+    environment.stepFrame(32);
+    const originalReadTimer = environment.pendingTimers()[0];
+    assert.ok(originalReadTimer);
+    const originalFrame = [...environment.frames.values()][0];
+    assert.ok(originalFrame);
+    const originalOwner = owner;
+    const originalCleanup = owner.captureReadCleanup();
+    assert.equal(originalOwner.state.sessionEpoch, 11, "the hold keeps its original session epoch");
+    owner.update({ reason: "turn-advanced" });
+    assert.deepEqual(persisted(instanceA).eventIds, ["attack-root", "dodge-response"]);
+    assert.deepEqual(persisted(instanceB).eventIds, []);
+    assert.equal(environment.local.get(legacyKey), legacy);
+    owner.close();
+
+    owner = renderDodgeOwner(environment, {
+      sessionInstance: instanceB,
+      sessionEpoch: 12,
+      persistedRetired: new Set(persisted(instanceB).eventIds),
+    });
+    assert.equal(owner.state.eventId, "dodge-response", "B may reuse A's event ID");
+    assert.equal(owner.state.phase, "reading");
+    const originalReports = originalOwner.reports.length;
+    const oldPublications = originalOwner.publications;
+    const currentPublications = owner.publications;
+    const currentComposition = owner.composition;
+    const currentEventIds = [...currentComposition.eventIds];
+    const currentCardIds = [...currentComposition.cardIds];
+    const currentState = owner.state;
+    const storageBefore = [...environment.local];
+    environment.runEvenIfCleared(originalReadTimer.id);
+    act(() => originalFrame(48));
+    act(() => originalCleanup());
+    assert.equal(originalOwner.reports.length, originalReports);
+    assert.equal(originalOwner.publications, oldPublications);
+    assert.equal(owner.publications, currentPublications);
+    assert.strictEqual(owner.composition, currentComposition);
+    assert.deepEqual([...owner.composition.eventIds], currentEventIds);
+    assert.deepEqual([...owner.composition.cardIds], currentCardIds);
+    assert.strictEqual(owner.state, currentState);
+    assert.deepEqual([...environment.local], storageBefore);
+    assert.equal(owner.state.sessionEpoch, 12);
+    assert.equal(owner.state.phase, "reading");
+    assert.deepEqual(persisted(instanceB).eventIds, []);
+
+    environment.stepFrame(48);
+    environment.stepFrame(64);
+    environment.advanceTimers(ATTACK_DODGE_SETTLEMENT_READ_MS);
+    assert.equal(owner.state.phase, "complete");
+    assert.deepEqual(persisted(instanceB).eventIds, ["attack-root", "dodge-response"]);
+    assert.equal(environment.local.get(legacyKey), legacy);
+    assert.equal(environment.local.size, 3);
+    owner.close();
+
+    owner = renderDodgeOwner(environment, {
+      sessionInstance: instanceA,
+      sessionEpoch: 13,
+      persistedRetired: new Set(persisted(instanceA).eventIds),
+    });
+    assert.equal(owner.state, null, "a same-instance remount respects its persisted public IDs");
+    environment.runEvenIfCleared(originalReadTimer.id);
+    act(() => originalFrame(environment.pendingTimers().length + 10_000));
+    const returnPublications = owner.publications;
+    act(() => originalCleanup());
+    assert.equal(owner.publications, returnPublications);
+    assert.equal(owner.state, null);
+    assert.equal(owner.reports.length, 0);
+    assert.deepEqual(persisted(instanceA).eventIds, ["attack-root", "dodge-response"]);
+  } finally {
+    owner.close();
+    environment.restore();
+  }
+});
+
+test("C03 protected public tombstones retain the cap and stay isolated across cross-tab reload", () => {
+  const environment = installBrowserFixture();
+  const instanceA = "a".repeat(64);
+  const instanceB = "b".repeat(64);
+  const listeners = new Set();
+  window.addEventListener = (name, fn) => { if (name === "storage") listeners.add(fn); };
+  window.removeEventListener = (name, fn) => { if (name === "storage") listeners.delete(fn); };
+  const storage = window.localStorage;
+  const received = [];
+  const unsubscribe = subscribeRetiredAttackDodgeComposition("CAP", () =>
+    received.push(retiredAttackDodgeCompositionStorageSnapshot("CAP", instanceA)), instanceA);
+  try {
+    const ids = Array.from({ length: 130 }, (_, index) => `event-${index}`);
+    const capped = persistRetiredAttackDodgeComposition(storage, "CAP", [...ids, ids[0]], ids, instanceA);
+    assert.equal(capped.eventIds.length, 128);
+    assert.equal(capped.eventIds[0], "event-2");
+    assert.equal(capped.cardIds.length, 128);
+    const [keyA] = environment.local.keys();
+    const crossTab = JSON.stringify({ version: 2, roomCode: "CAP", eventIds: ["from-other-tab"], cardIds: [] });
+    storage.setItem(keyA, crossTab);
+    for (const dispatch of listeners) dispatch({ key: keyA, newValue: crossTab });
+    assert.equal(received.at(-1), crossTab);
+    assert.equal(retiredAttackDodgeCompositionStorageSnapshot("CAP", instanceB), null);
+    unsubscribe();
+    assert.equal(listeners.size, 0);
+    const reloaded = JSON.stringify({ version: 2, roomCode: "CAP", eventIds: ["reloaded"], cardIds: [] });
+    storage.setItem(keyA, reloaded);
+    assert.equal(retiredAttackDodgeCompositionStorageSnapshot("CAP", instanceA), reloaded);
+    persistRetiredAttackDodgeComposition(storage, "CAP", ["legacy"], []);
+    persistRetiredAttackDodgeComposition(storage, "CAP", ["other-instance"], [], instanceB);
+    assert.deepEqual(readRetiredAttackDodgeComposition(storage, "CAP", instanceA).eventIds, ["reloaded"]);
+    assert.deepEqual(readRetiredAttackDodgeComposition(storage, "CAP", instanceB).eventIds, ["other-instance"]);
+    assert.deepEqual(readRetiredAttackDodgeComposition(storage, "CAP").eventIds, ["legacy"]);
+
+    const memory = subscribeRetiredAttackDodgeComposition("BLOCKED", () => {}, instanceA);
+    const blocked = { getItem() { throw new Error("blocked"); }, setItem() { throw new Error("blocked"); } };
+    persistRetiredAttackDodgeComposition(blocked, "BLOCKED", ["first"], [], instanceA);
+    persistRetiredAttackDodgeComposition(blocked, "BLOCKED", ["second"], [], instanceA);
+    assert.deepEqual(JSON.parse(retiredAttackDodgeCompositionStorageSnapshot("BLOCKED", instanceA)).eventIds, ["first", "second"]);
+    memory();
+  } finally {
+    unsubscribe();
     environment.restore();
   }
 });

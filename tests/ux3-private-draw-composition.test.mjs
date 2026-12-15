@@ -400,3 +400,97 @@ test("GameRoom retains cross-domain private Hand, PACE and Steal ownership aroun
   assert.match(page, /const latestPrivateArrivalObligations:[\s\S]*?kind: "private-draw-arrival"/,
     "the synchronous commit recheck still includes current private arrivals");
 });
+
+test("C03 protected arrival remounts and writes only the originating instance receipt key", () => {
+  withSessionStorage(({ values, sessionStorage }) => {
+    const instanceA = "a".repeat(64);
+    const instanceB = "b".repeat(64);
+    const roomCode = "ABCDE";
+    const viewerId = "viewer-a";
+    const keyA = `wtk:private-hand-arrivals:v2:${JSON.stringify([roomCode, viewerId, instanceA])}`;
+    const keyB = `wtk:private-hand-arrivals:v2:${JSON.stringify([roomCode, viewerId, instanceB])}`;
+    const legacyKey = "wtk:private-hand-arrivals:v1:ABCDE:viewer-a";
+    values.set(legacyKey, JSON.stringify(["legacy-only", "reused-transfer"]));
+    values.set(keyA, JSON.stringify(["A-only"]));
+    values.set(keyB, JSON.stringify(["B-only"]));
+    const accessed = [];
+    const getItem = sessionStorage.getItem;
+    const setItem = sessionStorage.setItem;
+    sessionStorage.getItem = (key) => { accessed.push(["read", key]); return getItem(key); };
+    sessionStorage.setItem = (key, value) => { accessed.push(["write", key]); setItem(key, value); };
+
+    assert.deepEqual([...readSeenPrivateHandTransfers(roomCode, viewerId, instanceA)], ["A-only"]);
+    const hand = [card("physical")];
+    const reused = { transferId: "reused-transfer", cardId: "physical", revealUntil: 10_000 };
+    let arrivals;
+    let baseline;
+    let input = { instance: instanceA, hand };
+    function Probe() {
+      const options = { roomCode, viewerId, ...input, privateHandEvents: [], serverNow: 1_000, holdMs: 3_000 };
+      arrivals = usePrivateHandArrivalAdapter(options);
+      baseline = useKnownPrivateHandCards(options).current;
+      return null;
+    }
+    let root;
+    act(() => { root = TestRenderer.create(React.createElement(Probe)); });
+    try {
+      act(() => arrivals.admit([reused], hand, 1_000));
+      const stale = arrivals;
+      assert.equal(arrivals.arrivals[0].transferId, reused.transferId);
+      input = { instance: instanceB, hand: [card("other-physical")] };
+      act(() => root.update(React.createElement(Probe)));
+      assert.deepEqual([...baseline.baseline.cardIds], ["other-physical"]);
+      assert.deepEqual(arrivals.arrivals, []);
+      assert.deepEqual([...readSeenPrivateHandTransfers(roomCode, viewerId, instanceA)], ["A-only", reused.transferId]);
+      assert.deepEqual([...readSeenPrivateHandTransfers(roomCode, viewerId, instanceB)], ["B-only"]);
+
+      input = { instance: instanceB, hand };
+      act(() => root.update(React.createElement(Probe)));
+      act(() => arrivals.admit([reused], hand, 1_000));
+      act(() => stale.retireTransfers([reused.transferId]));
+      assert.equal(arrivals.arrivals[0].transferId, reused.transferId, "old retirement cannot affect B's active receipt");
+      input = { instance: instanceA, hand };
+      act(() => root.update(React.createElement(Probe)));
+      act(() => stale.admit([reused], hand, 1_000));
+      assert.deepEqual(arrivals.arrivals, [], "returning to A does not revive A's old callbacks");
+      assert.deepEqual([...readSeenPrivateHandTransfers(roomCode, viewerId, instanceB)], ["B-only", reused.transferId]);
+    } finally {
+      act(() => root.unmount());
+    }
+    assert.equal(accessed.some(([, key]) => key === legacyKey), false);
+    assert.deepEqual(accessed.filter(([action]) => action === "write"), [["write", keyA], ["write", keyB]]);
+    assert.deepEqual(JSON.parse(values.get(legacyKey)), ["legacy-only", "reused-transfer"]);
+  });
+});
+
+test("C03 protected seen storage keeps the 500-ID bound and malformed or blocked storage leaves the Hand usable", () => {
+  const code = "ABCDE";
+  const viewer = "viewer-a";
+  const instance = "a".repeat(64);
+  const key = `wtk:private-hand-arrivals:v2:${JSON.stringify([code, viewer, instance])}`;
+  withSessionStorage(({ values }) => {
+    values.set(key, "malformed");
+    assert.deepEqual([...readSeenPrivateHandTransfers(code, viewer, instance)], []);
+    const ids = Array.from({ length: 502 }, (_, index) => `transfer-${index}`);
+    rememberPrivateHandTransfers(code, viewer, [...ids, ids[0]], instance);
+    assert.deepEqual(JSON.parse(values.get(key)), ids.slice(-500));
+    assert.equal(values.size, 1);
+  });
+  withSessionStorage(() => {
+    const hand = [card("current-authoritative-card")];
+    let known;
+    function Probe() {
+      known = useKnownPrivateHandCards({ roomCode: code, viewerId: viewer, instance, hand, privateHandEvents: [], serverNow: 1_000 });
+      return null;
+    }
+    let root;
+    act(() => { root = TestRenderer.create(React.createElement(Probe)); });
+    try {
+      assert.deepEqual([...known.current.baseline.cardIds], ["current-authoritative-card"]);
+      assert.deepEqual([...readSeenPrivateHandTransfers(code, viewer, instance)], []);
+      assert.doesNotThrow(() => rememberPrivateHandTransfers(code, viewer, ["retired"], instance));
+    } finally {
+      act(() => root.unmount());
+    }
+  }, { readThrows: true, writeThrows: true });
+});
