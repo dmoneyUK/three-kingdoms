@@ -13,7 +13,6 @@ export type NegotiatedReadHeaders =
 
 const MAX_IF_NONE_MATCH_LENGTH = 4096;
 const MAX_IF_NONE_MATCH_TAGS = 16;
-const MAX_INSTANCE_LENGTH = 1024;
 const MAX_SCOPE_VALUE_LENGTH = 1024;
 const MAX_OPAQUE_TAG_LENGTH = 4096;
 
@@ -97,12 +96,7 @@ function parseResponseTag(value: string | null): RoomReadEntityTag | null {
 }
 
 function parseInstance(value: string | null): string | null {
-  if (value === null || value.length === 0 || value.length > MAX_INSTANCE_LENGTH || value.trim() !== value) return null;
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x21 || code > 0x7e || code === 0x2c) return null;
-  }
-  return value;
+  return value !== null && value.length === 64 && /^[0-9a-f]+$/.test(value) ? value : null;
 }
 
 /** Parses only the inactive v1 response metadata; values are never logged or persisted. */
@@ -114,7 +108,7 @@ export function parseNegotiatedReadHeaders(headers: HeaderLookup): NegotiatedRea
   try {
     mode = headers.get("X-WTK-Read-Mode");
     etag = headers.get("ETag");
-    instance = headers.get("X-WTK-Instance");
+    instance = headers.get("X-WTK-Room-Instance");
     serverNow = headers.get("X-WTK-Server-Now");
   } catch {
     return { kind: "invalid", reason: "unreadable" };
@@ -263,6 +257,10 @@ function decideLegacy(input: Extract<RoomReadResponseDecisionInput, { kind: "leg
 function decideNegotiatedBeforeBody(input: Extract<RoomReadResponseDecisionInput, { kind: "negotiated"; stage: "before-body" }>): RoomReadResponseDecision {
   const { context, status, ok, headers } = input;
   if (!isCurrentScope(context)) return { kind: "ignore-stale" };
+  if (!ok && headers.kind === "invalid" && headers.reason === "not-advertised") {
+    if (status === 403) return { kind: "legacy-error", category: "invalid-session", status };
+    if (status === 404) return { kind: "legacy-error", category: "missing-room", status };
+  }
   if (status !== 304) return { kind: "read-body" };
   if (ok) return fallbackOrError(context, status, "invalid-not-modified-status");
   if (context.forceFresh || context.trace) return fallbackOrError(context, status, "fresh-read-required");
@@ -295,13 +293,10 @@ function decideNegotiatedAfterBody(input: Extract<RoomReadResponseDecisionInput,
   if (status === 304) return { kind: "temporary-error", status, reason: "not-modified-must-be-decided-before-body" };
   if (!bodyParsed) {
     if (!ok) return { kind: "legacy-error", category: "temporary", status };
-    if (status !== 200 || headers.kind === "invalid" && headers.reason === "not-advertised") {
-      return { kind: "legacy-error", category: "temporary", status };
-    }
     return fallbackOrError(context, status, "unreadable-negotiated-body");
   }
   if (!ok) return { kind: "legacy-error", category: classifyRoomGetFailure(status, body), status };
-  if (status !== 200) return { kind: "legacy-body", body };
+  if (status !== 200) return fallbackOrError(context, status, "unexpected-success-status");
   if (headers.kind === "invalid" && headers.reason === "not-advertised") return { kind: "legacy-body", body };
   if (headers.kind !== "valid") return fallbackOrError(context, status, `invalid-response-headers:${headers.reason}`);
   if (bodyValidation?.kind !== "valid") return fallbackOrError(context, status, `invalid-body:${bodyValidation?.reason ?? "unvalidated"}`);
@@ -341,8 +336,8 @@ export function decideRoomReadResponse(input: RoomReadResponseDecisionInput): Ro
 export type LegacyRoomReadResponseContext = Readonly<{ kind: "legacy" }>;
 export type NegotiatedRoomReadResponseContext = Readonly<{
   kind: "negotiated";
-  decision: NegotiatedRoomReadContext;
-  validateBody?: (body: unknown) => RoomReadBodyValidation;
+  decision: NegotiatedRoomReadContext | (() => NegotiatedRoomReadContext);
+  validateBody?: (body: unknown, serverNow: number) => RoomReadBodyValidation;
 }>;
 export type RoomReadResponseContext = LegacyRoomReadResponseContext | NegotiatedRoomReadResponseContext;
 
@@ -363,9 +358,9 @@ function responseResult(decision: RoomReadResponseDecision): RoomReadResponseRes
   return decision;
 }
 
-/** Thin body-reading adapter. The live Gateway uses only the explicit legacy context. */
+/** Thin body-reading adapter shared by legacy and explicitly opted-in reads. */
 export async function interpretRoomReadResponse(response: Response, context: LegacyRoomReadResponseContext): Promise<LegacyRoomReadResponseResult>;
-export async function interpretRoomReadResponse(response: Response, context: NegotiatedRoomReadResponseContext): Promise<RoomReadResponseResult>;
+export async function interpretRoomReadResponse(response: Response, context: RoomReadResponseContext): Promise<RoomReadResponseResult>;
 export async function interpretRoomReadResponse(response: Response, context: RoomReadResponseContext): Promise<RoomReadResponseResult> {
   if (context.kind === "legacy") {
     const beforeBody = decideRoomReadResponse({ kind: "legacy", stage: "before-body" });
@@ -392,7 +387,8 @@ export async function interpretRoomReadResponse(response: Response, context: Roo
   const status = response.status;
   const ok = response.ok;
   const headers = parseNegotiatedReadHeaders(response.headers);
-  const beforeBody = decideRoomReadResponse({ kind: "negotiated", stage: "before-body", status, ok, headers, context: context.decision });
+  const currentDecision = () => typeof context.decision === "function" ? context.decision() : context.decision;
+  const beforeBody = decideRoomReadResponse({ kind: "negotiated", stage: "before-body", status, ok, headers, context: currentDecision() });
   if (beforeBody.kind !== "read-body") return responseResult(beforeBody);
 
   let body: unknown;
@@ -404,9 +400,10 @@ export async function interpretRoomReadResponse(response: Response, context: Roo
     bodyParsed = false;
   }
   let bodyValidation: RoomReadBodyValidation | null = null;
-  if (bodyParsed && status === 200 && ok && headers.kind === "valid") {
+  const decision = currentDecision();
+  if (bodyParsed && status === 200 && ok && headers.kind === "valid" && isCurrentScope(decision)) {
     try {
-      bodyValidation = context.validateBody?.(body) ?? { kind: "invalid", reason: "not-normalized" };
+      bodyValidation = context.validateBody?.(body, headers.serverNow) ?? { kind: "invalid", reason: "not-normalized" };
     } catch {
       bodyValidation = { kind: "invalid", reason: "not-normalized" };
     }
@@ -417,7 +414,7 @@ export async function interpretRoomReadResponse(response: Response, context: Roo
     status,
     ok,
     headers,
-    context: context.decision,
+    context: decision,
     bodyParsed,
     body,
     bodyValidation,
