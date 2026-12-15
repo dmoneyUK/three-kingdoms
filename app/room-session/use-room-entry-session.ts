@@ -2,7 +2,6 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import type { GameplayAction } from "../../game/protocol.js";
 import { runSharedResponseExpiryAttempt } from "../../game/shared-response-expiry";
 import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer } from "../../game/public-presentation-turn";
-import { clearRetiredAttackDodgeInstance } from "../../game/attack-dodge-settlement-lifecycle";
 import type { Room } from "./room-contracts";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore } from "./room-session-store";
@@ -95,10 +94,6 @@ export function useRoomEntrySession(): RoomEntrySession {
           pendingTestViewerFocusIdRef.current = null;
         }
         roomSessionStore.setSession(view);
-        if (view.instance !== null && previous.instance !== null && view.instance !== previous.instance
-          && view.roomCode === previous.roomCode) {
-          clearRetiredAttackDodgeInstance(previous.roomCode, previous.instance);
-        }
         setCode(view.roomCode);
         setConnectionInterrupted(view.active && pendingTestViewerFocusIdRef.current === view.viewerId);
         setError("");

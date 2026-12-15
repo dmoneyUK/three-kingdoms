@@ -223,15 +223,6 @@ export function persistRetiredAttackDodgeComposition(
   return next;
 }
 
-/** Drop only the opaque instance an authenticated same-code replacement retired. */
-export function clearRetiredAttackDodgeInstance(roomCode: string, instance: string): void {
-  const key = retiredAttackDodgeStorageKey(roomCode, instance);
-  try { if (typeof window !== "undefined") window.localStorage.removeItem(key); } catch { /* Storage may be blocked. */ }
-  retiredCompositionSnapshots.delete(key);
-  cacheRetiredAttackDodgeSnapshot(key, instance, null);
-  retiredCompositionListeners.get(key)?.forEach((listener) => listener());
-}
-
 const PUBLIC_ACTION_PROOFS = [
   "attackDodgeResponse",
   "duelAttackResponse",

@@ -18,6 +18,8 @@ import {
   useSelfTargetWindowCloseEffect,
 } from "../app/presentation/lifecycle/use-public-event-queue.ts";
 import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
+import { RoomCommandGateway } from "../app/room-session/room-command-gateway.ts";
+import { persistRetiredAttackDodgeComposition, readRetiredAttackDodgeComposition } from "../game/attack-dodge-settlement-lifecycle.ts";
 import { buildPresentationClientView } from "../game/presentation-client.ts";
 import { normalizeRoomData } from "../game/room-safety.js";
 
@@ -554,11 +556,18 @@ test("C03 mounted Home remounts a paired protected instance with no old hand or 
   const roomWithCard = (cardId, timeline = []) => roomWithTimeline(code, timeline, {
     myHand: [{ id: cardId, kind: "Peach", suit: "♥", rank: "7" }],
   });
-  const saved = JSON.stringify({ code, token: "component-token" });
-  globalThis.window.localStorage = {
-    getItem: (key) => key === "three-realms-session" ? saved : null,
-    setItem() {},
-    removeItem() {},
+  const values = new Map([["three-realms-session", JSON.stringify({ code, token: "component-token" })]]);
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+  window.localStorage = storage;
+  const setCallbacks = RoomCommandGateway.prototype.setCallbacks;
+  let callbacks;
+  RoomCommandGateway.prototype.setCallbacks = function (next) {
+    callbacks = next;
+    return setCallbacks.call(this, next);
   };
   const originalFetch = globalThis.fetch;
   let stalePosts = 0;
@@ -576,8 +585,9 @@ test("C03 mounted Home remounts a paired protected instance with no old hand or 
     const accept = async (instance, epoch, nextRoom) => {
       const view = { ...scope, instance, epoch };
       await act(async () => {
-        store.setSession(view);
-        assert.equal(store.publish(nextRoom, view), true);
+        // Deliver a controlled accepted transition to Home's real Gateway callbacks.
+        callbacks.onSessionChange(view, store.getPairedSnapshot().sessionView);
+        assert.equal(callbacks.onRoom(nextRoom, "poll", view), true);
       });
       return view;
     };
@@ -592,7 +602,10 @@ test("C03 mounted Home remounts a paired protected instance with no old hand or 
     clock.advance(0);
     assert.equal(queueDiagnostics(renderer)?.activeType, "card");
 
+    await act(async () => { persistRetiredAttackDodgeComposition(storage, code, ["retired-in-A"], ["public-card-in-A"], instanceA); });
     const viewB = await accept(instanceB, 4, roomWithCard("only-in-B"));
+    assert.deepEqual(readRetiredAttackDodgeComposition(storage, code, instanceA).eventIds, ["retired-in-A"]);
+    assert.deepEqual(readRetiredAttackDodgeComposition(storage, code, instanceB).eventIds, []);
     assert.notStrictEqual(renderer.root.findByType(GameRoomErrorBoundary).instance, boundaryA);
     assert.equal(renderer.root.findByType(GameRoom).props.sessionInstance, instanceB);
     assert.equal(renderer.root.findByType(GameRoom).props.sessionEpoch, viewB.epoch);
@@ -605,9 +618,15 @@ test("C03 mounted Home remounts a paired protected instance with no old hand or 
     await act(async () => store.publish(roomWithCard("only-in-B", [reused]), viewB));
     clock.advance(0);
     assert.equal(queueDiagnostics(renderer)?.activeType, "card");
+    await accept(instanceA, 5, roomWithCard("only-in-A"));
+    assert.deepEqual(readRetiredAttackDodgeComposition(storage, code, instanceA), {
+      roomCode: code, eventIds: ["retired-in-A"], cardIds: ["public-card-in-A"],
+    });
+    assert.deepEqual(readRetiredAttackDodgeComposition(storage, code, instanceB).eventIds, []);
   } finally {
     if (renderer) await act(async () => renderer.unmount());
     globalThis.fetch = originalFetch;
+    RoomCommandGateway.prototype.setCallbacks = setCallbacks;
     clock.restore();
   }
 });

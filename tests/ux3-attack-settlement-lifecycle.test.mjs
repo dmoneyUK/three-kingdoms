@@ -21,7 +21,6 @@ import {
 } from "../app/presentation/lifecycle/use-attack-dodge-settlement.ts";
 
 import {
-  clearRetiredAttackDodgeInstance,
   persistRetiredAttackDodgeComposition,
   readRetiredAttackDodgeComposition,
   retiredAttackDodgeCompositionStorageSnapshot,
@@ -279,6 +278,7 @@ function installDodgeComposition(overrides = {}) {
 function renderDodgeOwner(environment, overrides = {}) {
   const proof = attackDodgeProof();
   const reports = [];
+  let publications = 0;
   let input = {
     eventId: proof.responseEventId,
     action: attackDodgeAction(proof),
@@ -297,7 +297,7 @@ function renderDodgeOwner(environment, overrides = {}) {
   function DodgeOwner() {
     const state = useAttackDodgeSettlementState();
     const composition = React.useRef({ roomCode: "ROOM", instance: input.sessionInstance, sessionEpoch: input.sessionEpoch, eventIds: new Set(), cardIds: new Set() });
-    const publish = React.useCallback((next) => { composition.current = next; }, []);
+    const publish = React.useCallback((next) => { publications++; composition.current = next; }, []);
     const visible = input.reason ? null : state.activeAttackDodgeSettlement;
     const visibleId = visible?.eventId ?? null;
     const phase = visible?.phase ?? null;
@@ -336,6 +336,27 @@ function renderDodgeOwner(environment, overrides = {}) {
     get captured() { return current?.attackDodgeSettlementCapturedEventIds.current ?? new Set(); },
     get capturedSnapshot() { return current?.attackDodgeSettlementCapturedEventIdsSnapshot ?? new Set(); },
     get composition() { return current?.composition.current; },
+    get publications() { return publications; },
+    captureReadCleanup() {
+      // Keep the cleanup registered by the real reading effect before React
+      // unmounts this owner, as the fixture does for the timer and RAF.
+      const held = current.activeAttackDodgeSettlement;
+      assert.ok(held, "the cleanup belongs to an active Dodge reading hold");
+      const fiber = renderer.root.findByType(DodgeOwner)._fiber;
+      for (const entry of [fiber, fiber.alternate]) {
+        const last = entry?.updateQueue?.lastEffect;
+        if (!last) continue;
+        let effect = last.next;
+        do {
+          if (effect.deps?.[0] === held && effect.deps[1] === held.eventId
+            && effect.deps[2] === held.remainingMs && typeof effect.inst?.destroy === "function") {
+            return effect.inst.destroy;
+          }
+          effect = effect.next;
+        } while (effect !== last.next);
+      }
+      assert.fail("Expected the mounted Dodge reading effect's cleanup");
+    },
     setState(next) { act(() => current.setActiveAttackDodgeSettlement(next)); },
     update(next) {
       input = { ...input, ...next };
@@ -659,6 +680,7 @@ test("C03 protected Dodge supersession, expiry and a late A timer stay in the or
     const originalFrame = [...environment.frames.values()][0];
     assert.ok(originalFrame);
     const originalOwner = owner;
+    const originalCleanup = owner.captureReadCleanup();
     assert.equal(originalOwner.state.sessionEpoch, 11, "the hold keeps its original session epoch");
     owner.update({ reason: "turn-advanced" });
     assert.deepEqual(persisted(instanceA).eventIds, ["attack-root", "dodge-response"]);
@@ -674,9 +696,24 @@ test("C03 protected Dodge supersession, expiry and a late A timer stay in the or
     assert.equal(owner.state.eventId, "dodge-response", "B may reuse A's event ID");
     assert.equal(owner.state.phase, "reading");
     const originalReports = originalOwner.reports.length;
+    const oldPublications = originalOwner.publications;
+    const currentPublications = owner.publications;
+    const currentComposition = owner.composition;
+    const currentEventIds = [...currentComposition.eventIds];
+    const currentCardIds = [...currentComposition.cardIds];
+    const currentState = owner.state;
+    const storageBefore = [...environment.local];
     environment.runEvenIfCleared(originalReadTimer.id);
     act(() => originalFrame(48));
+    act(() => originalCleanup());
     assert.equal(originalOwner.reports.length, originalReports);
+    assert.equal(originalOwner.publications, oldPublications);
+    assert.equal(owner.publications, currentPublications);
+    assert.strictEqual(owner.composition, currentComposition);
+    assert.deepEqual([...owner.composition.eventIds], currentEventIds);
+    assert.deepEqual([...owner.composition.cardIds], currentCardIds);
+    assert.strictEqual(owner.state, currentState);
+    assert.deepEqual([...environment.local], storageBefore);
     assert.equal(owner.state.sessionEpoch, 12);
     assert.equal(owner.state.phase, "reading");
     assert.deepEqual(persisted(instanceB).eventIds, []);
@@ -698,6 +735,9 @@ test("C03 protected Dodge supersession, expiry and a late A timer stay in the or
     assert.equal(owner.state, null, "a same-instance remount respects its persisted public IDs");
     environment.runEvenIfCleared(originalReadTimer.id);
     act(() => originalFrame(environment.pendingTimers().length + 10_000));
+    const returnPublications = owner.publications;
+    act(() => originalCleanup());
+    assert.equal(owner.publications, returnPublications);
     assert.equal(owner.state, null);
     assert.equal(owner.reports.length, 0);
     assert.deepEqual(persisted(instanceA).eventIds, ["attack-root", "dodge-response"]);
@@ -707,7 +747,7 @@ test("C03 protected Dodge supersession, expiry and a late A timer stay in the or
   }
 });
 
-test("C03 protected public tombstones retain the cap, cross-tab reload and only their own cleanup", () => {
+test("C03 protected public tombstones retain the cap and stay isolated across cross-tab reload", () => {
   const environment = installBrowserFixture();
   const instanceA = "a".repeat(64);
   const instanceB = "b".repeat(64);
@@ -737,8 +777,7 @@ test("C03 protected public tombstones retain the cap, cross-tab reload and only 
     assert.equal(retiredAttackDodgeCompositionStorageSnapshot("CAP", instanceA), reloaded);
     persistRetiredAttackDodgeComposition(storage, "CAP", ["legacy"], []);
     persistRetiredAttackDodgeComposition(storage, "CAP", ["other-instance"], [], instanceB);
-    clearRetiredAttackDodgeInstance("CAP", instanceA);
-    assert.deepEqual(readRetiredAttackDodgeComposition(storage, "CAP", instanceA).eventIds, []);
+    assert.deepEqual(readRetiredAttackDodgeComposition(storage, "CAP", instanceA).eventIds, ["reloaded"]);
     assert.deepEqual(readRetiredAttackDodgeComposition(storage, "CAP", instanceB).eventIds, ["other-instance"]);
     assert.deepEqual(readRetiredAttackDodgeComposition(storage, "CAP").eventIds, ["legacy"]);
 
