@@ -713,6 +713,8 @@ STOP only affected implementation if current accepted WP4-B/source differs mater
 
 **Promotion boundary:** this is accepted WP4-C D/C component work only. WP4-C I still needs actual WP4-A header and READ-B current UUID/grant/body evidence. WP2-B remains held only for AI Architect's recorded D22.94 interface alignment; it does not block WP4-C. WP4-E is next to reassess after this integration because its allowed `GameRoom` and `use-room-entry-session` paths overlap this WP4-C change. The promotion worktree preserves the current UX3 Design and Agent Handover; proceed through the normal exact-head UX3/R7 checks before Main PR and merge.
 
+**Fast-test contract correction:** exact-SHA run `49567624345` found one failing assertion in Main's `tests/ai-ux3-integration.test.mjs`: it pinned the pre-WP4-C standalone Room subscription. D22.92 requires Room and session view to be consumed atomically from `RoomSessionStore`; the implementation now uses its paired snapshot. I release only that assertion for correction to verify `subscribePaired`/`getPairedSnapshot`; the test's single Gateway poll-owner, one-second hero interval, hidden-tab interval and stale backoff assertions remain unchanged. No production path or polling behavior is changed by this test correction. The source SHA failed Fast, so no Shared Staging was published; replacement exact-SHA CI/Stage is pending.
+
 ## UX3 Manager release — UX3-ROLE-REVEAL-01 (Owner request 2026-12-13)
 
 **State:** RELEASED. This bounded visible UX3 feature remains ordered before WP2-A. D22.87's finished-survivor amendment is incorporated; it does not revise D22.85's 19-leaf architecture backlog or activate WP2–WP6.
