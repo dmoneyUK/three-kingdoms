@@ -5,10 +5,12 @@ import type { Card } from "../../../game/model";
 import { baselineHand } from "../../../game/private-hand.js";
 import type { GameEvent } from "../../room-session/room-contracts";
 import { usePrivateHandArrivals } from "./use-private-hand-arrivals";
+import { privateHandArrivalScopeKey } from "./private-hand-arrival-model";
 
 export type NormalDrawPresentationState = {
   roomCode: string;
   viewerId: string;
+  instance: string | null;
   eventId: string;
   cards: Card[];
   transferIds: string[];
@@ -29,24 +31,26 @@ export function withNormalDrawPresentation(state: PrivateDrawPresentationState, 
   return state.normalDraw === normalDraw ? state : { ...state, normalDraw };
 }
 
-function privateHandTransferScope(roomCode: string, playerId: string) {
-  return `wtk:private-hand-arrivals:v1:${roomCode}:${playerId}`;
+function privateHandTransferScope(roomCode: string, playerId: string, instance: string | null) {
+  return instance === null
+    ? `wtk:private-hand-arrivals:v1:${roomCode}:${playerId}`
+    : `wtk:private-hand-arrivals:v2:${privateHandArrivalScopeKey(roomCode, playerId, instance)}`;
 }
 
-export function readSeenPrivateHandTransfers(roomCode: string, playerId: string) {
+export function readSeenPrivateHandTransfers(roomCode: string, playerId: string, instance: string | null = null) {
   try {
     if (typeof window === "undefined") return new Set<string>();
-    const raw = window.sessionStorage.getItem(privateHandTransferScope(roomCode, playerId));
+    const raw = window.sessionStorage.getItem(privateHandTransferScope(roomCode, playerId, instance));
     const parsed: unknown = raw ? JSON.parse(raw) : [];
     return new Set(Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === "string") : []);
   } catch { return new Set<string>(); }
 }
 
-export function rememberPrivateHandTransfers(roomCode: string, playerId: string, ids: readonly string[]) {
+export function rememberPrivateHandTransfers(roomCode: string, playerId: string, ids: readonly string[], instance: string | null = null) {
   try {
     if (typeof window === "undefined" || !ids.length) return;
-    const key = privateHandTransferScope(roomCode, playerId);
-    const existing = readSeenPrivateHandTransfers(roomCode, playerId);
+    const key = privateHandTransferScope(roomCode, playerId, instance);
+    const existing = readSeenPrivateHandTransfers(roomCode, playerId, instance);
     for (const id of ids) existing.add(id);
     window.sessionStorage.setItem(key, JSON.stringify([...existing].slice(-500)));
   } catch { /* A blocked session store must not prevent the private Hand update. */ }
@@ -56,7 +60,12 @@ export function privateHandTimelineEvents(timeline: readonly GameEvent[]) {
   return timeline.flatMap((event) => event.type === "card" ? [event] : []);
 }
 
-type KnownPrivateHandCards = { roomCode: string; baseline: ReturnType<typeof baselineHand> };
+type KnownPrivateHandCards = {
+  roomCode: string;
+  viewerId: string;
+  instance: string | null;
+  baseline: ReturnType<typeof baselineHand>;
+};
 
 export function usePrivateDrawPresentationState(playerId: string) {
   return useState<PrivateDrawPresentationState>({ playerId, normalDraw: null });
@@ -68,21 +77,25 @@ export function usePrivateDrawPresentationState(playerId: string) {
 export function useKnownPrivateHandCards({
   roomCode,
   viewerId,
+  instance = null,
   hand,
   privateHandEvents,
   serverNow,
 }: {
   roomCode: string;
   viewerId: string;
+  instance?: string | null;
   hand: readonly Card[];
   privateHandEvents: readonly GameEvent[];
   serverNow: number | undefined;
 }) {
   const knownHandCards = useRef<KnownPrivateHandCards | null>(null);
-  if (!knownHandCards.current || knownHandCards.current.roomCode !== roomCode) {
-    knownHandCards.current = { roomCode, baseline: baselineHand(viewerId, hand, privateHandEvents, {
+  const current = knownHandCards.current;
+  if (!current || current.roomCode !== roomCode || current.instance !== instance
+    || (instance !== null && current.viewerId !== viewerId)) {
+    knownHandCards.current = { roomCode, viewerId, instance, baseline: baselineHand(viewerId, hand, privateHandEvents, {
       now: serverNow ?? Date.now(),
-      seenTransferIds: readSeenPrivateHandTransfers(roomCode, viewerId),
+      seenTransferIds: readSeenPrivateHandTransfers(roomCode, viewerId, instance),
     }) };
   }
   return knownHandCards;
@@ -92,6 +105,7 @@ export function useKnownPrivateHandCards({
 export function usePrivateHandArrivalAdapter({
   roomCode,
   viewerId,
+  instance = null,
   hand,
   privateHandEvents,
   serverNow,
@@ -99,6 +113,7 @@ export function usePrivateHandArrivalAdapter({
 }: {
   roomCode: string;
   viewerId: string;
+  instance?: string | null;
   hand: readonly Card[];
   privateHandEvents: readonly GameEvent[];
   serverNow: number | undefined;
@@ -110,6 +125,7 @@ export function usePrivateHandArrivalAdapter({
   return usePrivateHandArrivals({
     roomCode,
     viewerId,
+    instance,
     hand,
     holdMs,
     onRetire: rememberPrivateHandTransfers,

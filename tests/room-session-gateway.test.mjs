@@ -1071,7 +1071,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness() {
+function v1Harness({ onSessionChange } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1106,10 +1106,13 @@ function v1Harness() {
       return steps.shift()();
     },
     callbacks: {
-      onSessionChange: (view) => store.setSession(view),
-      onRoom(value, source) {
+      onSessionChange(view, previous) {
+        store.setSession(view);
+        onSessionChange?.(view, previous, gateway, store);
+      },
+      onRoom(value, source, view) {
         roomCalls.push({ value, source });
-        return acceptRoom && store.publish(value);
+        return acceptRoom && store.publish(value, view);
       },
       onClock: store.setClock,
       onConnection: (interrupted) => connection.push(interrupted),
@@ -1188,7 +1191,6 @@ test("B02 invalid responses trigger exactly one unconditional request in the coa
     ["mismatched tag", () => v1Response({ status: 304, headers: { ETag: `W/"wtk1-${"d".repeat(64)}"` } })],
     ["invalid server time", () => v1Response({ headers: { "X-WTK-Server-Now": "9007199254740992" } })],
     ["invalid instance format", () => v1Response({ headers: { "X-WTK-Room-Instance": "not-a-digest" } })],
-    ["different instance", () => v1Response({ headers: { "X-WTK-Room-Instance": instance } })],
     ["malformed JSON", () => new Response("bad json", { headers: validReadHeaders() })],
     ["wrong viewer", () => v1Response({ value: room("ABCDE", "player-2") })],
     ["wrong room", () => v1Response({ value: room("VWXYZ") })],
@@ -1206,7 +1208,6 @@ test("B02 invalid responses trigger exactly one unconditional request in the coa
     const joined = h.gateway.refresh();
     assert.deepEqual(h.requests.slice(-2).map(({ mode, tag }) => [mode, tag]), [["v1", wireTag], ["v1", null]]);
     assert.strictEqual(h.requests[2].signal, h.requests[3].signal);
-    if (name === "different instance") assert.equal(h.store.getClockSnapshot(), null);
     recovery.resolve(v1Response({ value: room("ABCDE", "player-1", { actionRevision: "recovered" }) }));
     const result = await first;
     assert.strictEqual(await joined, result);
@@ -1218,7 +1219,7 @@ test("B02 invalid responses trigger exactly one unconditional request in the coa
   const accepted = await establishV1(h);
   h.queue(
     v1Response({ status: 304, headers: { ETag: null } }),
-    v1Response({ headers: { "X-WTK-Room-Instance": instance } }),
+    v1Response({ value: room("ABCDE", "player-2"), headers: { "X-WTK-Room-Instance": instance } }),
   );
   assert.equal(await h.gateway.refresh(), false);
   assert.deepEqual(h.requests.slice(-2).map(({ tag }) => tag), [wireTag, null]);
@@ -1437,4 +1438,184 @@ test("B06 Room-less POSTs leave the accepted core and make the next normal GET u
     assert.ok(await h.gateway.refresh());
     assert.equal(h.requests.at(-1).tag, null);
   }
+});
+
+test("C01 instance transition publishes one current pair and coalesces refresh reentry", async () => {
+  const transitions = [];
+  const reentered = [];
+  const h = v1Harness({ onSessionChange(view, previous, gateway, store) {
+    if (view.instance == null) return;
+    transitions.push({ view, previous, room: store.getSnapshot(), clock: store.getClockSnapshot() });
+    reentered.push(gateway.refresh(), gateway.refresh({ forceFresh: true, reason: "reentered-session-change" }));
+  } });
+  await bindV1Harness(h);
+  const unsubscribe = h.store.subscribePaired(() => {
+    const pair = h.store.getPairedSnapshot();
+    if (pair.sessionView.instance !== v1Instance) return;
+    reentered.push(h.gateway.refresh(), h.gateway.refresh({ forceFresh: true, reason: "reentered-store" }));
+  });
+  const oldEpoch = h.gateway.view.epoch;
+  const oldRoomCount = h.roomCalls.length;
+  const oldReads = h.requests.length;
+  h.queue(v1Response());
+  const room = await h.gateway.refresh();
+  assert.equal(transitions.length, 1);
+  assert.equal(h.requests.length - oldReads, 1);
+  assert.equal(h.roomCalls.length - oldRoomCount, 1);
+  unsubscribe();
+  assert.equal(reentered.length, 6, "view change, accepted Room and session callback each reenter both ways");
+  for (const joined of await Promise.all(reentered)) assert.strictEqual(joined, room);
+  assert.deepEqual(transitions[0], {
+    view: h.gateway.view,
+    previous: { roomCode: "ABCDE", viewerId: "player-1", epoch: oldEpoch, active: true, instance: null },
+    room: null,
+    clock: null,
+  });
+  assert.equal(h.gateway.view.epoch, oldEpoch + 1);
+  assert.equal(h.gateway.view.instance, v1Instance);
+  const pair = h.store.getPairedSnapshot();
+  assert.strictEqual(h.store.getPairedSnapshot(), pair);
+  assert.strictEqual(pair.room, room);
+  assert.deepEqual(pair.sessionView, h.gateway.view);
+  assert.equal(h.store.getClockSnapshot().epoch, pair.sessionView.epoch);
+  assert.equal(h.store.getClockSnapshot().generation, 0);
+  assert.equal(h.store.getClockSnapshot().instance, v1Instance);
+  h.queue(v1Response({ status: 304 }));
+  assert.strictEqual(await h.gateway.refresh(), room);
+  assert.equal(h.requests.length - oldReads, 2, "cleanup removed the completed alias without affecting the next read");
+  assert.equal(h.requests.at(-1).tag, wireTag);
+});
+
+test("C01 reentrant callers settle false on retirement or rejected Room publication", async () => {
+  for (const disposition of ["retired", "rejected"]) {
+    const reentered = [];
+    let transitionCount = 0;
+    let intercept = true;
+    const h = v1Harness({ onSessionChange(view, previous, gateway) {
+      if (view.instance === null || !intercept) return;
+      transitionCount++;
+      reentered.push(gateway.refresh(), gateway.refresh({ forceFresh: true }));
+      if (disposition === "retired") gateway.retire("left", false);
+    } });
+    await bindV1Harness(h);
+    const unsubscribe = h.store.subscribePaired(() => {
+      const pair = h.store.getPairedSnapshot();
+      if (pair.sessionView.instance === v1Instance && pair.room === null) {
+        reentered.push(h.gateway.refresh(), h.gateway.refresh({ forceFresh: true }));
+      }
+    });
+    if (disposition === "rejected") h.acceptRoom(false);
+    h.queue(v1Response());
+    const requestsBefore = h.requests.length;
+    const roomAttemptsBefore = h.roomCalls.length;
+    assert.equal(await h.gateway.refresh(), false);
+    unsubscribe();
+    assert.equal(reentered.length, 4);
+    assert.deepEqual(await Promise.all(reentered), [false, false, false, false]);
+    assert.equal(transitionCount, 1);
+    assert.equal(h.requests.length - requestsBefore, 1);
+    assert.equal(h.roomCalls.length - roomAttemptsBefore, disposition === "retired" ? 0 : 1);
+    assert.equal(h.store.getSnapshot(), null);
+    assert.equal(h.store.getClockSnapshot(), null);
+    assert.equal(h.requests.at(-1).signal.aborted, disposition === "retired");
+
+    intercept = false;
+    if (disposition === "retired") {
+      h.queue(json(room()));
+      assert.ok(await h.gateway.restoreSavedSession());
+    }
+    h.acceptRoom(true);
+    h.queue(v1Response({ value: room("ABCDE", "player-1", { actionRevision: "later" }) }));
+    const later = await h.gateway.refresh();
+    assert.equal(later.actionRevision, "later");
+    assert.equal(h.requests.at(-1).tag, null);
+    assert.strictEqual(h.store.getSnapshot(), later);
+  }
+});
+
+test("C01 stale POST and its drain cannot affect a retired negotiated session", async () => {
+  const h = v1Harness();
+  await establishV1(h);
+  const post = deferred();
+  h.queue(() => post.promise);
+  const heartbeat = h.gateway.command({ action: "heartbeat", code: "ABCDE", name: "Player One" });
+  const drained = h.gateway.refresh({ forceFresh: true });
+  h.gateway.retire();
+  post.resolve(json({ ok: true }));
+  assert.equal(await heartbeat, false);
+  assert.equal(await drained, false);
+  assert.equal(h.requests.length, 3);
+  assert.equal(h.store.getSnapshot(), null);
+  assert.equal(h.store.getClockSnapshot(), null);
+});
+
+test("C02 a revoked protected viewer cannot fall back to a legacy auto-selected seat", async () => {
+  const h = v1Harness();
+  await bindV1Harness(h);
+  h.queue(v1Response({ value: room("ABCDE", "player-1", { isTestController: true }) }));
+  assert.ok(await h.gateway.refresh());
+  h.setTrace("trace-controller-scope");
+  h.queue(json({ error: "That test viewer is not controlled by this session." }, 403));
+  assert.equal(await h.gateway.refresh(), false);
+  assert.equal(h.requests.length, 3);
+  assert.deepEqual(h.retired, ["invalid-session"]);
+  assert.equal(h.store.getSnapshot(), null);
+  assert.equal(h.store.getClockSnapshot(), null);
+});
+
+test("C01 A to B to A admits only a full authorized response in a new epoch", async () => {
+  const h = v1Harness();
+  const first = await establishV1(h);
+  const firstEpoch = h.gateway.view.epoch;
+  const alternate = "c".repeat(64);
+  const late = deferred();
+  const requestCount = h.requests.length;
+  h.queue(() => late.promise, v1Response({ value: room("ABCDE", "player-1", { actionRevision: "alternate" }),
+    headers: { "X-WTK-Room-Instance": alternate } }));
+  const staleRead = h.gateway.refresh();
+  const accepted = await h.gateway.refresh({ forceFresh: true });
+  assert.equal(accepted.actionRevision, "alternate");
+  assert.notStrictEqual(accepted, first);
+  assert.equal(h.gateway.view.instance, alternate);
+  assert.equal(h.gateway.view.epoch, firstEpoch + 1);
+  late.resolve(v1Response({ status: 304 }));
+  assert.equal(await staleRead, false);
+  assert.strictEqual(h.store.getSnapshot(), accepted);
+  assert.equal(h.requests[requestCount].signal.aborted, true);
+  assert.equal(h.requests[requestCount + 1].tag, null);
+
+  h.queue(v1Response({ status: 304 }), v1Response({ value: room("ABCDE", "player-1", { actionRevision: "return" }) }));
+  const countBeforeReturn = h.roomCalls.length;
+  const returned = await h.gateway.refresh();
+  assert.equal(h.requests.length - requestCount, 4);
+  assert.deepEqual(h.requests.slice(-2).map(({ tag }) => tag), [wireTag, null]);
+  assert.equal(h.roomCalls.length - countBeforeReturn, 1);
+  assert.equal(returned.actionRevision, "return");
+  assert.equal(h.gateway.view.epoch, firstEpoch + 2);
+  assert.equal(h.gateway.view.instance, v1Instance);
+  assert.equal(h.store.getClockSnapshot().epoch, firstEpoch + 2);
+});
+
+test("C02 rejects an unconfirmed different instance and clears on rejected authorized publication", async () => {
+  const h = v1Harness();
+  const first = await establishV1(h);
+  const alternate = "c".repeat(64);
+  const initialEpoch = h.gateway.view.epoch;
+  h.queue(v1Response({ status: 304, headers: { "X-WTK-Room-Instance": alternate } }),
+    v1Response({ headers: { "X-WTK-Server-Now": "invalid" } }));
+  assert.equal(await h.gateway.refresh(), false);
+  assert.equal(h.gateway.view.epoch, initialEpoch);
+  assert.equal(h.gateway.view.instance, v1Instance);
+  assert.strictEqual(h.store.getSnapshot(), first);
+  assert.equal(h.store.getClockSnapshot(), null);
+
+  h.acceptRoom(false);
+  const next = v1Response({ headers: { "X-WTK-Room-Instance": alternate } });
+  h.queue(next);
+  assert.equal(await h.gateway.refresh(), false);
+  assert.equal(h.gateway.view.epoch, initialEpoch + 1);
+  assert.equal(h.gateway.view.instance, alternate);
+  assert.equal(h.store.getSnapshot(), null);
+  assert.equal(h.store.getClockSnapshot(), null);
+  assert.equal(h.gateway.stale, true);
 });

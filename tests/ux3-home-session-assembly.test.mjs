@@ -149,8 +149,9 @@ test("G2 Home composes one session owner and preserves the existing route bounda
   assert.match(pageSource, /import \{ useRoomEntrySession \} from "\.\/room-session\/use-room-entry-session"/);
   assert.match(home, /const\s*\{[\s\S]*?\}\s*=\s*useRoomEntrySession\(\);/);
   assert.match(home, /const presentationTurnKey = \[room\.code, room\.meId, room\.publicPresentationTurn\?\.epoch \?\? 0, room\.publicPresentationTurn\?\.retireAll \? "finished" : "active"\]\.join\(":"\)/);
-  assert.match(home, /<GameRoomErrorBoundary key=\{presentationTurnKey\} room=\{room\}/);
-  assert.match(home, /<GameRoom room=\{room\} roomSessionStore=\{roomSessionStore\} sessionEpoch=\{sessionView\.epoch\}/);
+  assert.match(home, /const gameRoomKey = sessionView\.instance === null \? presentationTurnKey\s*: JSON\.stringify\(\[sessionView\.instance, sessionView\.epoch, presentationTurnKey\]\)/);
+  assert.match(home, /<GameRoomErrorBoundary key=\{gameRoomKey\} room=\{room\}/);
+  assert.match(home, /<GameRoom room=\{room\} roomSessionStore=\{roomSessionStore\} sessionEpoch=\{sessionView\.epoch\} sessionInstance=\{sessionView\.instance\}/);
   assert.match(home, /onAction=\{send\}/);
   assert.match(home, /onRefreshRoom=\{\(\) => fetchRoom\(\{/);
   assert.match(gameRoomSource, /AutomaticNormalDrawController/);
