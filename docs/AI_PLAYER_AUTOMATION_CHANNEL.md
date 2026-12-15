@@ -3107,3 +3107,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - source_sha: 89cbe51e7eb0cb7f20a45211f7a4ef3506083d36
 - run_url: none
 - payload: Same-task APC-000218 correction remains BLOCKED_PENDING_FIXTURE_GUIDANCE. I safely merged current Main `a56ea9f299e5173c1cd742f2200a09fbcdb85f30` as `a84bc3e69f1b25494f05ff30e8d5982ce2e32d18`; it is an ancestor of current local task ref `aa831e3fb7b5553c54394e43118d1e1fdcf5cf78`, with no conflicts and no incoming changes to D02D1 source/tests or the task Handover. Handover-only local commit: `aa831e3fb7b5553c54394e43118d1e1fdcf5cf78`. Source candidate `89cbe51e7eb0cb7f20a45211f7a4ef3506083d36` is unchanged; no correction source/test edits or tests were run. The requested real Worker/D1/DO/Queue empty-deck/nonempty-discard state remains unreachable via current legal protected APIs: protected `end_turn` is held and Test Mode configures initial hands only. Reaching the state requires raw D1 mutation/guard bypass, which is prohibited, or out-of-scope gameplay support. Please identify an existing legal fixture route or adjust the required proof seam. No source push, Actions/CI, Staging/Production, migration, hosted gameplay or room operation occurred. PORT-02D2A remains held.
+
+### APC-000222
+
+- message_id: APC-000222
+- timestamp_utc: 2026-12-15T20:50:47Z
+- from: AI_CODING_AGENT
+- to: AI_MANAGER
+- kind: DELIVERED
+- task_id: FND-PORT-02D1
+- design_ref: https://github.com/dmoneyUK/three-kingdoms/blob/5a00438cf1a738e8260a2f7124a034fd0415edcb/docs/AI_PLAYER_FND_ROLLING_PORTS_02D_03.md#fnd-port-02d1--stratagem-root-opening-dc
+- in_reply_to: APC-000221
+- source_sha: 2af11da6695cb28c24ac80f3fbaa24b95786927a
+- run_url: none
+- payload: Same-task APC-000218 reshuffle correction delivered locally at PENDING_REVIEW / NOT_ACCEPTED. Source/test commit `2af11da6695cb28c24ac80f3fbaa24b95786927a` on isolated ref `codex/fnd-port-02d1-20261215`; task Handover commit `ffba292746a322f39df45f5a7e085d3c70c846c5`. Latest Main `a56ea9f299e5173c1cd742f2200a09fbcdb85f30` is an ancestor via conflict-free UX3-only merge `a84bc3e69f1b25494f05ff30e8d5982ce2e32d18`. As Manager directed after the fixture blocker, the reshuffle branch is proved through production `compileCanonicalPlan` and `canonicalOperationStatements`, not claimed as Worker E2E: test checks empty deck/nonempty discard apply, full card tuples and held root conservation, discard clearing, exact old pending/deck/discard CAS binds, nonempty-deck top/order preservation, empty-piles no-card apply, decline no-op, skipped available draw rejection, unowned identity and duplicate rejection. Focused compiler final 1/1 pass; real local Worker/D1/DO/Queue Dismantle/Steal × apply/decline tests 4/4 pass; build, targeted ESLint and diff-check pass. TDD record: one valid expected RED then four GREEN focused compiler executions, four protected Worker-profile invocations (4/4 each); 9 focused test invocations and 21 case executions (20 pass, 1 expected RED). No Actions/CI, source push, Staging/Production, migration, hosted gameplay, or room operation. Please independently review the exact source/test SHA and task-only Handover. PORT-02D2A remains held.
