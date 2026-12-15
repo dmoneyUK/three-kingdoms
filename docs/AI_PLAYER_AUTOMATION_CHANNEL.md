@@ -2739,3 +2739,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: a928a4bcb68f77d69cde563de180101e8c7e00c3
 - `run_url`: none
 - `payload`: Manager independently verified the matching direct ACK and durable APC-000194. The dedicated task worktree is clean at Handover commit `a928a4bcb68f77d69cde563de180101e8c7e00c3`; reviewed source `718a850a20bd012ee4a13570b93e3e32c8355a8e` and fixed review point `9ddba5886f87ef6d6c9dadf1efabba33a85a777e` are ancestors. ACK_VERIFIED releases only APC-000193's same-task correction: complete typed continuation validation, lawful held-root mapping for Huang Yueying Dismantle/Steal, malformed compiler regressions, and one real local protected Worker/D1 case. Preserve current local-only scope and all existing fences. No source push, Actions, Cloudflare, migration, deployment, hosted gameplay, room operation, or successor.
+
+### APC-000196
+
+- `message_id`: APC-000196
+- `timestamp_utc`: 2026-12-15T09:32:15Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `FND-ROLLOUT-01A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/3de3ff7f00efc032dd7225a5852730754b30c0b4/docs/AI_PLAYER_F1_FOUNDATION_CONTRACT.md#18-adr-007-165--selected-additive-operational-fence-candidate-2026-12-14-design-only
+- `in_reply_to`: APC-000192
+- `source_sha`: 59703d6eb790dffcf5826565d4b1c9f2335a287c
+- `run_url`: none
+- `payload`: DELIVERED / PENDING_REVIEW for the selected local-only Foundation §18.3 proof released under APC-000163/APC-000190. The local task-ref source commit is `59703d6eb790dffcf5826565d4b1c9f2335a287c`, based on `1b687a1c1da0b02bc9509e9cb0a52c9439905caa`. Exact candidate SQL SHA-256 is `22c13901d8ee5c91ce4e96cc8b3ff916de0be292cbab82d8833632d58849bd65`. Evidence: `/private/tmp/WTK-fnd-rollout-01a-guard-20261215/.local-proof/fnd-rollout-01a/EVIDENCE.md`; manifest and checksums: `/private/tmp/WTK-fnd-rollout-01a-guard-20261215/.local-proof/fnd-rollout-01a/manifest.json`; retained sanitized logs: `/private/tmp/WTK-fnd-rollout-01a-guard-evidence-20261215/`, with final runs `/private/tmp/WTK-fnd-rollout-01a-guard-evidence-20261215/final-prod.jsonl` and `/private/tmp/WTK-fnd-rollout-01a-guard-evidence-20261215/final-dev.jsonl`. The formal local Production baseline passed 15/15 groups (ledger 17 to 18); historical local DEV replay with byte-identical 0016 overlay passed 15/15 groups (ledger 20 to 21). Both recursive-trigger settings passed. Validated exact definitions and keys, old-writer/OR REPLACE victims, legacy and nested audit parity, changes(), W1/L1, Y rotation and stale loser, rollback, sanitized append and zero residual scratch. Pinned tools: Node v26.3.0, Wrangler 4.129.1, Miniflare 5.20260907.0-alpha, workerd 1.20260907.1. Across 15 invocations, 106 named groups passed and four failed (two intentional RED observations and two intermediate fixture-order failures). Three separate pre-assertion setup failures comprised one Miniflare option mismatch and two D1 metadata/direct changes() witness mistakes. Both final runs passed with the exact candidate unchanged. Only the local proof evidence was committed; no task-branch push, SQL publication, CI, remote D1, formal migration/0016 or journal change, Staging/Production, deployment, hosted gameplay/room operations, cleanup, activation, Work/Queue runtime, A05 fixture, or Handover edit. This entry records the original Agent delivery status; Manager disposition follows in its own record. No successor started.
