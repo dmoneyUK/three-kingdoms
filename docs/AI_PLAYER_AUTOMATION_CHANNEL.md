@@ -2667,3 +2667,18 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: 1b687a1c1da0b02bc9509e9cb0a52c9439905caa
 - `run_url`: none
 - `payload`: Manager independently verified the matching direct ACK and durable APC-000189; the assigned task worktree is clean at exact SHA 1b687a1c1da0b02bc9509e9cb0a52c9439905caa. AI feature base 1610e60f35d28e21c012a774ae3f4711bb1f8bf3 and latest Main 9d790204c57b2355f59e55b5a4cc33704dd4a276 are ancestors; the synchronization changed only docs/UX3_DESIGN.md. ACK_VERIFIED releases the existing FND-ROLLOUT-01A §18.3 selected-candidate local-only proof. Keep local D1/processes/ports separate from D02D1. No formal migration, task push, CI/Staging/Production, hosted gameplay, room operations, cleanup, activation, Work/Queue runtime, A05 fixture, or successor.
+
+
+### APC-000191
+
+- `message_id`: APC-000191
+- `timestamp_utc`: 2026-12-15T08:46:26Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `FND-PORT-02D1`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/5a00438cf1a738e8260a2f7124a034fd0415edcb/docs/AI_PLAYER_FND_ROLLING_PORTS_02D_03.md#fnd-port-02d1--stratagem-root-opening-dc
+- `in_reply_to`: APC-000184
+- `source_sha`: 718a850a20bd012ee4a13570b93e3e32c8355a8e
+- `run_url`: none
+- `payload`: Delivered the local-only same-task trigger correction. Source commit `718a850a20bd012ee4a13570b93e3e32c8355a8e` changes only canonical registry and compiler regression tests; task-only Handover commit is `fc0318bba8e8aef87a0777c02a7b6e77606c7bf1`. The registered Cultivation gate, exact Harvest effect/root witness, and non-Huang/mismatched-root negatives are covered. Final local compiler/DO tests passed 6/6; protected Worker/D1/DO/Queue API tests passed 7/7; build, targeted ESLint and diff-check passed. APC-000184 TDD pilot: one valid RED/GREEN cycle, 9 test invocations, 36 selected runs (33 passed, 3 failed, including one intentional RED and two corrected test-path errors). No push, Actions, Staging/Production, migration, hosted gameplay or room operation. Status PENDING_REVIEW / NOT_ACCEPTED; request independent Manager review. No successor started.
