@@ -30,6 +30,12 @@ const protectedPortNamePattern = requestedNamePattern
 const protectedPort01bNamePattern = requestedNamePattern
   ? `^(?=[\\s\\S]*(?:${requestedNamePattern}))FND-PORT-01B PROTECTED:`
   : "^FND-PORT-01B PROTECTED:";
+const protectedPort02aNamePattern = requestedNamePattern
+  ? `^(?=[\\s\\S]*(?:${requestedNamePattern}))FND-PORT-02A PROTECTED:`
+  : "^FND-PORT-02A PROTECTED:";
+const protectedPort02bNamePattern = requestedNamePattern
+  ? `^(?=[\\s\\S]*(?:${requestedNamePattern}))FND-PORT-02B PROTECTED:`
+  : "^FND-PORT-02B PROTECTED:";
 const protectedPort01cNamePattern = requestedNamePattern
   ? `^(?=[\\s\\S]*(?:${requestedNamePattern}))FND-PORT-01C PROTECTED:`
   : "^FND-PORT-01C PROTECTED:";
@@ -52,6 +58,12 @@ const runGroups = mode === "all"
     { label: "port-01b-test-mode-disabled", files: ["tests/api/four-bot-test-mode.test.mjs"],
       namePattern: "^FND-PORT-01B FLAGS DISABLED: BOT_TEST_MODE_ENABLED=false while BOT_DEMO_ENABLED=true$",
       envOverrides: { GAME_TEST_BOT_FLAGS_VARIANT: "bot-test-mode-disabled" } },
+    { label: "port-02a-protected", files: ["tests/api/four-bot-test-mode.test.mjs"],
+      namePattern: protectedPort02aNamePattern },
+    { label: "port-02b-protected", files: ["tests/api/normal-draw-public-outcome.test.mjs"],
+      namePattern: protectedPort02bNamePattern },
+    { label: "port-02c-protected", files: ["tests/api/equipment.test.mjs"],
+      namePattern: "^FND-PORT-02C PROTECTED:" },
   ]
   : [{ label: mode, files, namePattern: requestedNamePattern }];
 

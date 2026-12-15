@@ -21,6 +21,8 @@ import { isCompiledCanonicalPlan, type CanonicalCompiledPlan } from "./registry"
 import { validateCanonicalSchema } from "./protocol";
 
 const localJoinCommitResponseLosses = new Map<string, () => void>();
+const localInitialDealCommitResponseLosses = new Map<string, () => void>();
+const localW05PlayCommitResponseLosses = new Map<string, () => void>();
 
 /** Arms only the trusted local Worker test seam to lose one committed W01 D1 response. */
 export function armLocalCanonicalJoinCommitResponseLoss(roomUuid: string, onResponseLost: () => void): boolean {
@@ -29,9 +31,30 @@ export function armLocalCanonicalJoinCommitResponseLoss(roomUuid: string, onResp
   return true;
 }
 
+/** Arms only the trusted local Worker test seam to lose one committed W03 deal D1 response. */
+export function armLocalCanonicalInitialDealCommitResponseLoss(roomUuid: string, onResponseLost: () => void): boolean {
+  if (!roomUuid || localInitialDealCommitResponseLosses.has(roomUuid)) return false;
+  localInitialDealCommitResponseLosses.set(roomUuid, onResponseLost);
+  return true;
+}
+
+/** Arms only the trusted local Worker test seam to lose one committed W05 D1 response. */
+export function armLocalCanonicalW05PlayCommitResponseLoss(roomUuid: string, onResponseLost: () => void): boolean {
+  if (!roomUuid || localW05PlayCommitResponseLosses.has(roomUuid)) return false;
+  localW05PlayCommitResponseLosses.set(roomUuid, onResponseLost);
+  return true;
+}
+
 export function clearLocalCanonicalJoinCommitResponseLoss(roomUuid?: string): void {
-  if (roomUuid) localJoinCommitResponseLosses.delete(roomUuid);
-  else localJoinCommitResponseLosses.clear();
+  if (roomUuid) {
+    localJoinCommitResponseLosses.delete(roomUuid);
+    localInitialDealCommitResponseLosses.delete(roomUuid);
+    localW05PlayCommitResponseLosses.delete(roomUuid);
+  } else {
+    localJoinCommitResponseLosses.clear();
+    localInitialDealCommitResponseLosses.clear();
+    localW05PlayCommitResponseLosses.clear();
+  }
 }
 
 type PermitDbRow = {
@@ -69,7 +92,7 @@ function permitRow(value: PermitDbRow | undefined): CanonicalPermitRow | null {
     || !new RegExp(`^${value.sequence}:[0-9a-f]{32}$`).test(value.mutation_id)
     || !/^[0-9a-f]{64}$/.test(value.intent_digest)
     || !["f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats", "f1.w02.add_bot", "f1.w02.remove_bot",
-      "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission"]
+      "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes", "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w05.play"]
       .includes(value.operation_kind)) return null;
   const row: CanonicalPermitRow = {
     roomUuid: value.room_uuid,
@@ -271,9 +294,15 @@ export class CanonicalPermitStore {
       const statements = canonicalOperationStatements(plan.snapshot, plan.permit, plan.input, plan.presetJson, plan.noEffectReason);
       const results = await this.database.batch(statements.map(({ sql, values }) => this.database.prepare(sql).bind(...values)));
       const onResponseLost = plan.permit.operationKind === "f1.w01.join"
-        ? localJoinCommitResponseLosses.get(plan.permit.roomUuid) : undefined;
+        ? localJoinCommitResponseLosses.get(plan.permit.roomUuid)
+        : plan.permit.operationKind === "f1.w03.initial_deal"
+          ? localInitialDealCommitResponseLosses.get(plan.permit.roomUuid)
+          : plan.permit.operationKind === "f1.w05.play"
+            ? localW05PlayCommitResponseLosses.get(plan.permit.roomUuid) : undefined;
       if (onResponseLost) {
         localJoinCommitResponseLosses.delete(plan.permit.roomUuid);
+        localInitialDealCommitResponseLosses.delete(plan.permit.roomUuid);
+        localW05PlayCommitResponseLosses.delete(plan.permit.roomUuid);
         onResponseLost();
         throw new Error("local_test_d1_batch_response_lost_after_commit");
       }

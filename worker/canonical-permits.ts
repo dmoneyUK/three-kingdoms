@@ -6,7 +6,9 @@ import {
   type CanonicalPermitTransportBinding,
 } from "./bot-progress";
 import type { CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow } from "../app/api/rooms/canonical/contracts";
+import type { Card } from "../game/model";
 import { isTestHandPresetId, STANDARD_PRESET_CARD_KINDS } from "../game/test-hand-presets";
+import { IMPLEMENTED_STANDARD_HEROES } from "../game/heroes";
 
 export const CANONICAL_PERMIT_STORAGE_KEY = "canonical-f1-v1";
 export const CANONICAL_PERMIT_RECOVERY_MS = [1_000, 2_000, 5_000] as const;
@@ -15,7 +17,8 @@ export const CANONICAL_PERMIT_MAX_ATTEMPTS = CANONICAL_PERMIT_RECOVERY_MS.length
 const CANONICAL_OPERATION_KINDS: ReadonlySet<CanonicalPermit["operationKind"]> = new Set([
   "f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats",
   "f1.w02.add_bot", "f1.w02.remove_bot", "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands",
-  "f1.test.w07.shared_submission", "f1.test.w07.negation_submission",
+  "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes",
+  "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w05.play",
 ]);
 
 export type CanonicalPermitEntry = {
@@ -25,7 +28,7 @@ export type CanonicalPermitEntry = {
 };
 
 export type CanonicalPermitDescriptor = {
-  kind: "no_obligation_lobby";
+  kind: "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress" | "w05_play";
   schedulingRevision: number;
   projectionRevision: number;
 };
@@ -77,7 +80,8 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
     || !Array.isArray(record.entries) || record.entries.length > 32
     || !record.descriptor || typeof record.descriptor !== "object" || Array.isArray(record.descriptor)
     || !exactKeys(record.descriptor as Record<string, unknown>, ["kind", "schedulingRevision", "projectionRevision"])
-    || (record.descriptor as Record<string, unknown>).kind !== "no_obligation_lobby"
+    || !["no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play"]
+      .includes(String((record.descriptor as Record<string, unknown>).kind))
     || !safeCounter((record.descriptor as Record<string, unknown>).schedulingRevision)
     || !safeCounter((record.descriptor as Record<string, unknown>).projectionRevision)
     || record.ackPending !== null && (!record.ackPending || typeof record.ackPending !== "object" || Array.isArray(record.ackPending))
@@ -146,6 +150,11 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w02_configure_test_hands: "f1.test.w02.configure_test_hands",
     w07_shared_submission: "f1.test.w07.shared_submission",
     w07_negation_submission: "f1.test.w07.negation_submission",
+    w03_start_heroes: "f1.w03.start_heroes",
+    w03_choose_hero: "f1.w03.choose_hero",
+    w03_initial_deal: "f1.w03.initial_deal",
+    w04_transition: "f1.w04.transition",
+    w05_play: "f1.w05.play",
   };
   return operationKinds[operation.kind];
 }
@@ -157,6 +166,22 @@ function validIdentity(identity: BotRoomIdentity) {
 
 function exactRecord(value: Record<string, unknown>, keys: readonly string[]) {
   return Object.keys(value).sort().join(",") === [...keys].sort().join(",");
+}
+
+function validCredentialHash(value: unknown): value is string {
+  return typeof value === "string" && (/^[0-9a-f]{64}$/.test(value)
+    || /^bot:no-login:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value));
+}
+
+function parsePhysicalCard(value: unknown): Card | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const card = value as Record<string, unknown>;
+  if (!exactRecord(card, ["id", "kind", "suit", "rank"])
+    || typeof card.id !== "string" || !/^[0-9a-f-]{36}$/i.test(card.id)
+    || typeof card.kind !== "string" || !STANDARD_PRESET_CARD_KINDS.includes(card.kind as never)
+    || !["♥", "♦", "♣", "♠"].includes(String(card.suit))
+    || !["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"].includes(String(card.rank))) return null;
+  return { id: card.id, kind: card.kind as Card["kind"], suit: card.suit as Card["suit"], rank: card.rank as Card["rank"] };
 }
 
 function parseCanonicalTestHandPreset(value: unknown): { id: string; handsBySeat: Record<number, string[]> } | null {
@@ -174,10 +199,310 @@ function parseCanonicalTestHandPreset(value: unknown): { id: string; handsBySeat
   return { id: preset.id, handsBySeat };
 }
 
+function parseCanonicalW04Transition(value: Record<string, unknown>): Extract<CanonicalOperationInput, { kind: "w04_transition" }> | null {
+  const fields = ["kind", "transition", "actorId", "tokenHash", "expectedTurnSeat", "expectedTurnEpoch",
+    "expectedPhase", "expectedPendingJson", "expectedDeckJson", "expectedDiscardJson", "expectedLogJson",
+    "expectedSkillStateJson", "expectedCausalEnvelopeJson", "resumePhase", "additionalCards", "drawModifier",
+    "turnSeat", "turnEpochIncrement", "turnStartPublicSequence", "phase", "pendingJson", "deck", "discard",
+    "log", "skillStateJson", "playerChanges", "drawnCards", "transfers", "runtimeFence"] as const;
+  const nullableText = (field: string, max = 100_000) => value[field] === null
+    || typeof value[field] === "string" && (value[field] as string).length <= max;
+  const nullableSequence = (field: string) => value[field] === null
+    || Number.isSafeInteger(value[field]) && (value[field] as number) >= 0;
+  if (!exactRecord(value, fields) || value.kind !== "w04_transition"
+    || !["draw_open", "draw_settle", "draw_replacement", "turn_start"].includes(String(value.transition))
+    || typeof value.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.actorId)
+    || !validCredentialHash(value.tokenHash)
+    || value.expectedTurnSeat !== null && (!Number.isSafeInteger(value.expectedTurnSeat)
+      || (value.expectedTurnSeat as number) < 0 || (value.expectedTurnSeat as number) >= 6)
+    || !Number.isSafeInteger(value.expectedTurnEpoch) || (value.expectedTurnEpoch as number) < 0
+    || !nullableText("expectedPhase", 80) || !nullableText("expectedPendingJson")
+    || !nullableText("expectedDeckJson") || !nullableText("expectedDiscardJson") || !nullableText("expectedLogJson")
+    || !nullableText("expectedSkillStateJson") || !nullableText("expectedCausalEnvelopeJson")
+    || typeof value.resumePhase !== "string" || value.resumePhase.length > 80 || !value.resumePhase.startsWith("draw")
+    || !Number.isSafeInteger(value.additionalCards) || (value.additionalCards as number) < -1
+      || (value.additionalCards as number) > 1
+    || value.turnSeat === null || !Number.isSafeInteger(value.turnSeat) || (value.turnSeat as number) < 0
+      || (value.turnSeat as number) >= 6
+    || ![0, 1].includes(value.turnEpochIncrement as number)
+    || !nullableSequence("turnStartPublicSequence")
+    || typeof value.phase !== "string" || !["draw", "response", "play", "discard", "resolving"].includes(value.phase)
+    || !nullableText("pendingJson") || !Array.isArray(value.deck) || value.deck.length > 108
+    || !Array.isArray(value.discard) || value.discard.length > 108
+    || !Array.isArray(value.drawnCards) || value.drawnCards.length > 108
+    || !Array.isArray(value.log) || value.log.length > 200
+    || value.log.some((entry) => typeof entry !== "string" || entry.length > 100_000)
+    || value.skillStateJson !== null && (typeof value.skillStateJson !== "string" || value.skillStateJson.length > 100_000)
+    || value.deck.some((card) => !parsePhysicalCard(card))
+    || value.discard.some((card) => !parsePhysicalCard(card))
+    || value.drawnCards.some((card) => !parsePhysicalCard(card))
+    || !Array.isArray(value.playerChanges) || value.playerChanges.length > 6
+    || !Array.isArray(value.transfers) || value.transfers.length > 6) return null;
+
+  const playerIds = new Set<string>();
+  const playerChanges: Extract<CanonicalOperationInput, { kind: "w04_transition" }>["playerChanges"][number][] = [];
+  for (const raw of value.playerChanges) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const change = raw as Record<string, unknown>;
+    if (!exactRecord(change, ["playerId", "handJson"]) || typeof change.playerId !== "string"
+      || !/^[0-9a-f-]{36}$/i.test(change.playerId) || playerIds.has(change.playerId)
+      || typeof change.handJson !== "string" || change.handJson.length > 100_000) return null;
+    let hand: unknown;
+    try { hand = JSON.parse(change.handJson); } catch { return null; }
+    if (!Array.isArray(hand) || hand.length > 108 || hand.some((card) => !parsePhysicalCard(card))) return null;
+    playerIds.add(change.playerId);
+    playerChanges.push({ playerId: change.playerId, handJson: change.handJson });
+  }
+
+  const transfers: Extract<CanonicalOperationInput, { kind: "w04_transition" }>["transfers"][number][] = [];
+  const transferIds = new Set<string>();
+  for (const raw of value.transfers) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const transfer = raw as Record<string, unknown>;
+    if (!exactRecord(transfer, ["sourceId", "cardId"])
+      || typeof transfer.sourceId !== "string" || !/^[0-9a-f-]{36}$/i.test(transfer.sourceId)
+      || typeof transfer.cardId !== "string" || !/^[0-9a-f-]{36}$/i.test(transfer.cardId)
+      || transferIds.has(transfer.cardId)) return null;
+    transferIds.add(transfer.cardId);
+    transfers.push({ sourceId: transfer.sourceId, cardId: transfer.cardId });
+  }
+
+  let drawModifier: Extract<CanonicalOperationInput, { kind: "w04_transition" }>["drawModifier"] = null;
+  if (value.drawModifier !== null) {
+    if (!value.drawModifier || typeof value.drawModifier !== "object" || Array.isArray(value.drawModifier)) return null;
+    const modifier = value.drawModifier as Record<string, unknown>;
+    if (modifier.effectId === "zhou_yu_yingzi" && exactRecord(modifier, ["effectId", "amount"])
+      && modifier.amount === 1) {
+      drawModifier = { effectId: "zhou_yu_yingzi", amount: 1 };
+    } else if (modifier.effectId === "xu_chu_bared_bodied"
+      && exactRecord(modifier, ["effectId", "amount", "modifierId"])
+      && modifier.amount === -1 && modifier.modifierId === "bared_bodied") {
+      drawModifier = { effectId: "xu_chu_bared_bodied", amount: -1, modifierId: "bared_bodied" };
+    } else return null;
+  }
+
+  let runtimeFence: Extract<CanonicalOperationInput, { kind: "w04_transition" }>["runtimeFence"] = null;
+  if (value.runtimeFence !== null) {
+    if (!value.runtimeFence || typeof value.runtimeFence !== "object" || Array.isArray(value.runtimeFence)) return null;
+    const fence = value.runtimeFence as Record<string, unknown>;
+    if (!exactRecord(fence, ["decisionId", "actionRevision", "workLeaseToken", "roomLeaseToken", "now"])
+      || typeof fence.decisionId !== "string" || fence.decisionId.length < 1 || fence.decisionId.length > 128
+      || typeof fence.actionRevision !== "string" || fence.actionRevision.length < 1 || fence.actionRevision.length > 1024
+      || typeof fence.workLeaseToken !== "string" || !/^[0-9a-f-]{36}$/i.test(fence.workLeaseToken)
+      || typeof fence.roomLeaseToken !== "string" || !/^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken)
+      || !Number.isSafeInteger(fence.now) || (fence.now as number) < 0) return null;
+    runtimeFence = { decisionId: fence.decisionId, actionRevision: fence.actionRevision,
+      workLeaseToken: fence.workLeaseToken, roomLeaseToken: fence.roomLeaseToken, now: fence.now as number };
+  }
+
+  return { kind: "w04_transition", transition: value.transition as Extract<CanonicalOperationInput, { kind: "w04_transition" }>["transition"],
+    actorId: value.actorId, tokenHash: value.tokenHash, expectedTurnSeat: value.expectedTurnSeat as number | null,
+    expectedTurnEpoch: value.expectedTurnEpoch as number, expectedPhase: value.expectedPhase as string | null,
+    expectedPendingJson: value.expectedPendingJson as string | null, expectedDeckJson: value.expectedDeckJson as string | null,
+    expectedDiscardJson: value.expectedDiscardJson as string | null, expectedLogJson: value.expectedLogJson as string | null,
+    expectedSkillStateJson: value.expectedSkillStateJson as string | null,
+    expectedCausalEnvelopeJson: value.expectedCausalEnvelopeJson as string | null, resumePhase: value.resumePhase,
+    additionalCards: value.additionalCards as number, drawModifier, turnSeat: value.turnSeat as number,
+    turnEpochIncrement: value.turnEpochIncrement as 0 | 1,
+    turnStartPublicSequence: value.turnStartPublicSequence as number | null, phase: value.phase,
+    pendingJson: value.pendingJson as string | null,
+    deck: value.deck.map(parsePhysicalCard) as NonNullable<ReturnType<typeof parsePhysicalCard>>[],
+    discard: value.discard.map(parsePhysicalCard) as NonNullable<ReturnType<typeof parsePhysicalCard>>[],
+    log: [...value.log] as string[], skillStateJson: value.skillStateJson as string | null,
+    playerChanges, drawnCards: value.drawnCards.map(parsePhysicalCard) as NonNullable<ReturnType<typeof parsePhysicalCard>>[],
+    transfers, runtimeFence };
+}
+
+function parseCanonicalW05Play(value: Record<string, unknown>): Extract<CanonicalOperationInput, { kind: "w05_play" }> | null {
+  const fields = ["kind", "mode", "actorId", "tokenHash", "actionRevision", "expectedTurnSeat", "expectedTurnEpoch",
+    "expectedPhase", "expectedPendingJson", "cardId", "targetId", "attackProviderId", "observedAtMs", "phase",
+    "pendingJson", "discardJson", "logJson", "skillStateJson", "causalEnvelopeJson", "handJson", "equipmentJson",
+    "hp", "runtimeFence"] as const;
+  const nullableText = (field: string, max = 100_000) => value[field] === null
+    || typeof value[field] === "string" && (value[field] as string).length <= max;
+  if (!exactRecord(value, fields) || value.kind !== "w05_play"
+    || !["equipment", "peach", "attack"].includes(String(value.mode))
+    || typeof value.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.actorId)
+    || !validCredentialHash(value.tokenHash)
+    || typeof value.actionRevision !== "string" || value.actionRevision.length < 1 || value.actionRevision.length > 1024
+    || !Number.isSafeInteger(value.expectedTurnSeat) || (value.expectedTurnSeat as number) < 0 || (value.expectedTurnSeat as number) >= 6
+    || !Number.isSafeInteger(value.expectedTurnEpoch) || (value.expectedTurnEpoch as number) < 0
+    || typeof value.expectedPhase !== "string" || value.expectedPhase.length > 80 || !value.expectedPhase.startsWith("play")
+    || value.expectedPendingJson !== null
+    || typeof value.cardId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.cardId)
+    || value.targetId !== null && (typeof value.targetId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.targetId))
+    || value.attackProviderId !== null && (typeof value.attackProviderId !== "string" || value.attackProviderId.length < 1 || value.attackProviderId.length > 128)
+    || !Number.isSafeInteger(value.observedAtMs) || (value.observedAtMs as number) < 0
+    || typeof value.phase !== "string" || value.phase.length > 80
+    || value.pendingJson !== null && !nullableText("pendingJson")
+    || typeof value.discardJson !== "string" || value.discardJson.length > 100_000
+    || typeof value.logJson !== "string" || value.logJson.length > 100_000
+    || !nullableText("skillStateJson") || !nullableText("causalEnvelopeJson")
+    || typeof value.handJson !== "string" || value.handJson.length > 20_000
+    || typeof value.equipmentJson !== "string" || value.equipmentJson.length > 20_000
+    || value.hp !== null && (!Number.isSafeInteger(value.hp) || (value.hp as number) < 0 || (value.hp as number) > 20)) return null;
+  let runtimeFence: Extract<CanonicalOperationInput, { kind: "w05_play" }>["runtimeFence"] = null;
+  if (value.runtimeFence !== null) {
+    if (!value.runtimeFence || typeof value.runtimeFence !== "object" || Array.isArray(value.runtimeFence)) return null;
+    const fence = value.runtimeFence as Record<string, unknown>;
+    if (!exactRecord(fence, ["decisionId", "actionRevision", "workLeaseToken", "roomLeaseToken", "now"])
+      || typeof fence.decisionId !== "string" || fence.decisionId.length < 1 || fence.decisionId.length > 128
+      || fence.actionRevision !== value.actionRevision
+      || typeof fence.workLeaseToken !== "string" || !/^[0-9a-f-]{36}$/i.test(fence.workLeaseToken)
+      || typeof fence.roomLeaseToken !== "string" || !/^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken)
+      || fence.now !== value.observedAtMs) return null;
+    runtimeFence = { decisionId: fence.decisionId, actionRevision: fence.actionRevision as string,
+      workLeaseToken: fence.workLeaseToken, roomLeaseToken: fence.roomLeaseToken,
+      now: fence.now as number };
+  }
+  return { kind: "w05_play", mode: value.mode as "equipment" | "peach" | "attack", actorId: value.actorId,
+    tokenHash: value.tokenHash as string, actionRevision: value.actionRevision, expectedTurnSeat: value.expectedTurnSeat as number,
+    expectedTurnEpoch: value.expectedTurnEpoch as number, expectedPhase: value.expectedPhase,
+    expectedPendingJson: null, cardId: value.cardId, targetId: value.targetId as string | null,
+    attackProviderId: value.attackProviderId as string | null, observedAtMs: value.observedAtMs as number,
+    phase: value.phase, pendingJson: value.pendingJson as string | null, discardJson: value.discardJson,
+    logJson: value.logJson, skillStateJson: value.skillStateJson as string | null,
+    causalEnvelopeJson: value.causalEnvelopeJson as string | null, handJson: value.handJson,
+    equipmentJson: value.equipmentJson, hp: value.hp as number | null, runtimeFence };
+}
+
 /** Accepts only the existing fixed canonical operation inputs; callers never supply SQL or tuple fields. */
 export function parseCanonicalOperationInput(value: unknown): CanonicalOperationInput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const operation = value as Record<string, unknown>;
+  if (operation.kind === "w04_transition") return parseCanonicalW04Transition(operation);
+  if (operation.kind === "w05_play") return parseCanonicalW05Play(operation);
+  if (operation.kind === "w03_start_heroes") {
+    const heroIds = new Set(IMPLEMENTED_STANDARD_HEROES.map((hero) => hero.id));
+    if (!exactRecord(operation, ["kind", "actorId", "tokenHash", "claim", "assignments", "activeRoomCutoff"])
+      || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
+      || typeof operation.tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(operation.tokenHash)
+      || typeof operation.claim !== "string" || !/^hero-selection:[0-9a-f-]{36}$/i.test(operation.claim)
+      || !Array.isArray(operation.assignments) || operation.assignments.length < 4 || operation.assignments.length > 6
+      || operation.activeRoomCutoff !== null
+        && (!Number.isSafeInteger(operation.activeRoomCutoff) || (operation.activeRoomCutoff as number) < 0)) return null;
+    const playerIds = new Set<string>();
+    const assignments: { playerId: string; role: string; heroOptionIds: string[] }[] = [];
+    for (const raw of operation.assignments) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      const assignment = raw as Record<string, unknown>;
+      if (!exactRecord(assignment, ["playerId", "role", "heroOptionIds"])
+        || typeof assignment.playerId !== "string" || !/^[0-9a-f-]{36}$/i.test(assignment.playerId)
+        || playerIds.has(assignment.playerId)
+        || typeof assignment.role !== "string" || !["Lord", "Loyalist", "Rebel", "Renegade"].includes(assignment.role)
+        || !Array.isArray(assignment.heroOptionIds) || assignment.heroOptionIds.length < 1
+        || assignment.heroOptionIds.length > IMPLEMENTED_STANDARD_HEROES.length
+        || assignment.heroOptionIds.some((id) => typeof id !== "string" || !heroIds.has(id))) return null;
+      playerIds.add(assignment.playerId);
+      assignments.push({ playerId: assignment.playerId, role: assignment.role,
+        heroOptionIds: [...assignment.heroOptionIds] as string[] });
+    }
+    return { kind: "w03_start_heroes", actorId: operation.actorId, tokenHash: operation.tokenHash,
+      claim: operation.claim, assignments, activeRoomCutoff: operation.activeRoomCutoff as number | null };
+  }
+  if (operation.kind === "w03_choose_hero") {
+    const heroIds = new Set(IMPLEMENTED_STANDARD_HEROES.map((hero) => hero.id));
+    if (!exactRecord(operation, ["kind", "actorId", "tokenHash", "heroId", "expectedRevision", "runtimeFence"])
+      || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
+      || !validCredentialHash(operation.tokenHash)
+      || typeof operation.heroId !== "string" || !heroIds.has(operation.heroId)
+      || typeof operation.expectedRevision !== "string" || operation.expectedRevision.length < 1
+      || operation.expectedRevision.length > 1024) return null;
+    if (operation.runtimeFence === null) return { kind: "w03_choose_hero", actorId: operation.actorId,
+      tokenHash: operation.tokenHash, heroId: operation.heroId, expectedRevision: operation.expectedRevision, runtimeFence: null };
+    if (!operation.runtimeFence || typeof operation.runtimeFence !== "object" || Array.isArray(operation.runtimeFence)) return null;
+    const runtimeFence = operation.runtimeFence as Record<string, unknown>;
+    if (!exactRecord(runtimeFence, ["decisionId", "actionRevision", "workLeaseToken", "roomLeaseToken", "now"])
+      || typeof runtimeFence.decisionId !== "string" || runtimeFence.decisionId.length < 1 || runtimeFence.decisionId.length > 128
+      || runtimeFence.actionRevision !== operation.expectedRevision
+      || typeof runtimeFence.workLeaseToken !== "string" || !/^[0-9a-f-]{36}$/i.test(runtimeFence.workLeaseToken)
+      || typeof runtimeFence.roomLeaseToken !== "string" || !/^[0-9a-f-]{36}$/i.test(runtimeFence.roomLeaseToken)
+      || !Number.isSafeInteger(runtimeFence.now) || (runtimeFence.now as number) < 0) return null;
+    return { kind: "w03_choose_hero", actorId: operation.actorId, tokenHash: operation.tokenHash,
+      heroId: operation.heroId, expectedRevision: operation.expectedRevision,
+      runtimeFence: { decisionId: runtimeFence.decisionId, actionRevision: runtimeFence.actionRevision as string,
+        workLeaseToken: runtimeFence.workLeaseToken, roomLeaseToken: runtimeFence.roomLeaseToken,
+        now: runtimeFence.now as number } };
+  }
+  if (operation.kind === "w03_initial_deal") {
+    const strings = ["expectedPhase", "expectedPendingJson", "expectedDeckJson", "expectedDiscardJson", "expectedLogJson",
+      "expectedSkillStateJson", "expectedCausalEnvelopeJson", "expectedTestHandPresetJson", "phase", "pendingJson", "skillStateJson"];
+    const nullableString = (field: string) => operation[field] === null || typeof operation[field] === "string";
+    if (!exactRecord(operation, ["kind", "actorId", "tokenHash", "claim", "expectedTurnEpoch", "expectedPhase",
+      "expectedPendingJson", "expectedDeckJson", "expectedDiscardJson", "expectedLogJson", "expectedSkillStateJson",
+      "expectedCausalEnvelopeJson", "expectedTestHandPresetJson", "expectedTestHandConfigRevision", "expectedTurnSeat",
+      "expectedTurnStartPublicSequence", "turnSeat", "phase", "pendingJson", "deck", "log", "skillStateJson",
+      "turnStartPublicSequence", "players", "runtimeFence"])
+      || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
+      || !validCredentialHash(operation.tokenHash)
+      || typeof operation.claim !== "string" || !/^initial-deal:[0-9a-f-]{36}$/i.test(operation.claim)
+      || !Number.isSafeInteger(operation.expectedTurnEpoch) || (operation.expectedTurnEpoch as number) < 0
+      || !Number.isSafeInteger(operation.expectedTestHandConfigRevision) || (operation.expectedTestHandConfigRevision as number) < 0
+      || !["expectedTurnSeat", "expectedTurnStartPublicSequence", "turnStartPublicSequence"].every((field) =>
+        operation[field] === null || Number.isSafeInteger(operation[field]) && (operation[field] as number) >= 0)
+      || !Number.isSafeInteger(operation.turnSeat) || (operation.turnSeat as number) < 0 || (operation.turnSeat as number) >= 6
+      || !strings.every(nullableString)
+      || typeof operation.phase !== "string" || !["draw", "response"].includes(operation.phase)
+      || operation.pendingJson !== null && (typeof operation.pendingJson !== "string" || operation.pendingJson.length > 100_000)
+      || typeof operation.skillStateJson !== "string" || operation.skillStateJson.length > 100_000
+      || !Array.isArray(operation.deck) || operation.deck.length < 84 || operation.deck.length > 92
+      || operation.deck.length + 24 < 108 || operation.deck.some((card) => !parsePhysicalCard(card))
+      || !Array.isArray(operation.log) || operation.log.length < 1 || operation.log.length > 200
+      || operation.log.some((entry) => typeof entry !== "string" || entry.length > 100_000)
+      || !Array.isArray(operation.players) || operation.players.length < 4 || operation.players.length > 6) return null;
+    const players: Extract<CanonicalOperationInput, { kind: "w03_initial_deal" }>["players"][number][] = [];
+    const ids = new Set<string>();
+    const seats = new Set<number>();
+    const heroes = new Set<string>();
+    for (const raw of operation.players) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      const player = raw as Record<string, unknown>;
+      if (!exactRecord(player, ["playerId", "seat", "role", "heroId", "hp", "maxHp", "hand"])
+        || typeof player.playerId !== "string" || !/^[0-9a-f-]{36}$/i.test(player.playerId) || ids.has(player.playerId)
+        || !Number.isSafeInteger(player.seat) || (player.seat as number) < 0 || (player.seat as number) >= 6 || seats.has(player.seat as number)
+        || typeof player.role !== "string" || !["Lord", "Loyalist", "Rebel", "Renegade"].includes(player.role)
+        || typeof player.heroId !== "string" || !IMPLEMENTED_STANDARD_HEROES.some((hero) => hero.id === player.heroId) || heroes.has(player.heroId)
+        || !Number.isSafeInteger(player.hp) || (player.hp as number) < 1
+        || !Number.isSafeInteger(player.maxHp) || (player.maxHp as number) < 1
+        || !Array.isArray(player.hand) || player.hand.length !== 4) return null;
+      const hand = player.hand.map(parsePhysicalCard);
+      if (hand.some((card) => !card)) return null;
+      ids.add(player.playerId); seats.add(player.seat as number); heroes.add(player.heroId);
+      players.push({ playerId: player.playerId, seat: player.seat as number, role: player.role,
+        heroId: player.heroId, hp: player.hp as number, maxHp: player.maxHp as number, hand: hand as Card[] });
+    }
+    if (seats.size !== players.length || [...seats].some((seat, index) => seat !== index)) return null;
+    const deck = operation.deck.map(parsePhysicalCard);
+    if (deck.some((card) => !card)) return null;
+    const cardIds = [...players.flatMap((player) => player.hand.map((card) => card.id)), ...(deck as Card[]).map((card) => card.id)];
+    if (cardIds.length !== 108 || new Set(cardIds).size !== 108) return null;
+    let runtimeFence: Extract<CanonicalOperationInput, { kind: "w03_initial_deal" }>["runtimeFence"] = null;
+    if (operation.runtimeFence !== null) {
+      if (!operation.runtimeFence || typeof operation.runtimeFence !== "object" || Array.isArray(operation.runtimeFence)) return null;
+      const fence = operation.runtimeFence as Record<string, unknown>;
+      if (!exactRecord(fence, ["decisionId", "actionRevision", "workLeaseToken", "roomLeaseToken", "now"])
+        || typeof fence.decisionId !== "string" || fence.decisionId.length < 1 || fence.decisionId.length > 128
+        || typeof fence.actionRevision !== "string" || fence.actionRevision.length < 1 || fence.actionRevision.length > 1024
+        || typeof fence.workLeaseToken !== "string" || !/^[0-9a-f-]{36}$/i.test(fence.workLeaseToken)
+        || typeof fence.roomLeaseToken !== "string" || !/^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken)
+        || !Number.isSafeInteger(fence.now) || (fence.now as number) < 0) return null;
+      runtimeFence = { decisionId: fence.decisionId, actionRevision: fence.actionRevision,
+        workLeaseToken: fence.workLeaseToken, roomLeaseToken: fence.roomLeaseToken, now: fence.now as number };
+    }
+    return { kind: "w03_initial_deal", actorId: operation.actorId, tokenHash: operation.tokenHash,
+      claim: operation.claim, expectedTurnEpoch: operation.expectedTurnEpoch as number,
+      expectedPhase: operation.expectedPhase as string | null, expectedPendingJson: operation.expectedPendingJson as string | null,
+      expectedDeckJson: operation.expectedDeckJson as string | null, expectedDiscardJson: operation.expectedDiscardJson as string | null,
+      expectedLogJson: operation.expectedLogJson as string | null, expectedSkillStateJson: operation.expectedSkillStateJson as string | null,
+      expectedCausalEnvelopeJson: operation.expectedCausalEnvelopeJson as string | null,
+      expectedTestHandPresetJson: operation.expectedTestHandPresetJson as string | null,
+      expectedTestHandConfigRevision: operation.expectedTestHandConfigRevision as number,
+      expectedTurnSeat: operation.expectedTurnSeat as number | null,
+      expectedTurnStartPublicSequence: operation.expectedTurnStartPublicSequence as number | null,
+      turnSeat: operation.turnSeat as number, phase: operation.phase, pendingJson: operation.pendingJson as string | null,
+      deck: deck as Card[], log: [...operation.log] as string[], skillStateJson: operation.skillStateJson,
+      turnStartPublicSequence: operation.turnStartPublicSequence as number | null, players, runtimeFence };
+  }
   if (operation.kind === "w01_join") {
     if (!exactRecord(operation, ["kind", "playerId", "playerName", "tokenHash", "seat", "connectedAt"])
       || typeof operation.playerId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.playerId)
@@ -328,7 +653,7 @@ export function createCanonicalPermitTransport(namespace: BotProgressNamespace):
         || !new RegExp(`^${permit.sequence}:[0-9a-f]{32}$`).test(permit.mutationId)
         || !/^[0-9a-f]{64}$/.test(permit.intentDigest)
         || !["f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats", "f1.w02.add_bot", "f1.w02.remove_bot",
-          "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission"]
+          "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes", "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w05.play"]
           .includes(permit.operationKind)) throw new Error("canonical_permit_invalid_grant");
       return { kind: "registered", permit, summary };
     },

@@ -1,5 +1,6 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { RoomSessionRoom, RoomSessionView } from "./room-command-gateway";
+import type { RoomClockSnapshot } from "./room-clock";
 import { EMPTY_HISTORY, type HistoryState } from "./public-game-history";
 
 type Listener = () => void;
@@ -20,7 +21,9 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
   private snapshot: TRoom | null = null;
   private history: HistoryState = EMPTY_HISTORY;
   private view: RoomSessionView | null = null;
+  private clock: RoomClockSnapshot | null = null;
   private readonly listeners = new Set<Listener>();
+  private readonly clockListeners = new Set<Listener>();
 
   constructor(private readonly historyReducer?: (previous: HistoryState, room: TRoom) => HistoryState) {}
 
@@ -37,6 +40,21 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
 
   getServerHistorySnapshot = (): HistoryState => this.history;
 
+  subscribeClock = (listener: Listener): (() => void) => {
+    this.clockListeners.add(listener);
+    return () => this.clockListeners.delete(listener);
+  };
+
+  getClockSnapshot = (): RoomClockSnapshot | null => this.clock;
+
+  setClock = (sample: RoomClockSnapshot | null): void => {
+    if (sample && (!this.view?.active || !this.snapshot
+      || this.view.epoch !== sample.epoch || this.view.viewerId !== sample.viewerId)) return;
+    if (this.clock === sample) return;
+    this.clock = sample;
+    for (const listener of this.clockListeners) listener();
+  };
+
   get hasHistoryReducer(): boolean {
     return this.historyReducer !== undefined;
   }
@@ -48,6 +66,7 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
     const shouldNotify = this.snapshot !== null || this.history !== EMPTY_HISTORY;
     this.history = EMPTY_HISTORY;
     this.snapshot = null;
+    this.setClock(null);
     if (shouldNotify) this.emit();
     return true;
   }

@@ -3249,13 +3249,23 @@ test("authenticated observer counts only genuine Bot seats and completes all fou
     assertSanitizedObserver(latest.data);
     assert.equal(latest.data.seatCount, 4, "the authenticated non-seated controller is not a Bot seat");
     assert.ok(latest.data.selectedHeroCount >= 0 && latest.data.selectedHeroCount <= 4);
-    if (latest.data.heroComplete) break;
+    if (latest.data.heroComplete && latest.data.status === "playing") break;
     await new Promise((resolve) => setTimeout(resolve, 250));
     latest = await observer(room.code, room.token);
   }
   assert.equal(latest.status, 200, JSON.stringify(latest.data));
   assert.equal(latest.data.selectedHeroCount, 4, "the canonical Worker must select one Hero for each genuine Bot seat");
   assert.equal(latest.data.heroComplete, true, "the non-seated Test Mode controller cannot prevent Hero completion");
+  assert.equal(latest.data.status, "playing", "the canonical Worker finishes the initial deal after the fourth genuine Bot Hero choice");
+  const selectedHeroes = heroRoster(room.roomId).map((player) => player.hero);
+  assert.equal(selectedHeroes.length, 4, "the four genuine Bot seats remain the only selected Heroes");
+  assert.ok(selectedHeroes.every(Boolean), "each genuine Bot has one committed Hero");
+  assert.equal(new Set(selectedHeroes).size, 4, "concurrent real Bot choices never select a duplicate Hero");
+  assert.equal(Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(room.roomId)}`)), 1,
+    "all-Bot initial dealing enters exactly the first actual turn epoch");
+  const dealtCardIds = physicalCardIds(room.roomId);
+  assert.equal(dealtCardIds.length, 108, "the all-Bot initial deal conserves the complete physical deck");
+  assert.equal(new Set(dealtCardIds).size, 108, "the all-Bot initial deal never duplicates a physical card");
   console.log(JSON.stringify({ case: "observer-hero-count", elapsedMs: Date.now() - beganAt,
     seatCount: latest.data.seatCount, selectedHeroCount: latest.data.selectedHeroCount }));
 });

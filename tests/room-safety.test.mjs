@@ -2,6 +2,26 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeRoomData, normalizeTimeline } from "../game/room-safety.js";
 
+test("negotiated 200 normalization supplies wire time before checking a private result", () => {
+  const card = { id: "own-card", kind: "Peach", suit: "♥", rank: "3" };
+  const payload = {
+    code: "ABCDE", status: "playing", meId: "taker", players: [],
+    privateStealParticipantResult: {
+      semantics: "PRIVATE_PROVEN", roomCode: "ABCDE", viewerId: "taker", role: "TAKER",
+      settlementEventId: "settlement", rootEventId: "root", rootResolutionId: "resolution",
+      sourceId: "taker", targetId: "owner", sourceZone: "hand", physicalCardId: card.id,
+      committedAt: 1000, eligibleUntil: 2000, transferId: "transfer", card,
+    },
+  };
+  assert.equal(normalizeRoomData(payload).privateStealParticipantResult, null);
+  const valid = normalizeRoomData(payload, 2000);
+  assert.equal(valid.serverNow, 2000);
+  assert.equal(valid.privateStealParticipantResult.card.id, card.id);
+  assert.equal(Object.hasOwn(payload, "serverNow"), false);
+  assert.equal(normalizeRoomData({ ...payload, serverNow: 1500 }, 2001).privateStealParticipantResult, null);
+  assert.equal(normalizeRoomData(payload, -1), null);
+});
+
 test("normalizes valid room data and timeline events", () => {
   const room = normalizeRoomData({ code: "SAFE1", status: "playing", players: [{ id: "p1", name: "ME" }, null], myHand: [{ id: "c1", kind: "Attack", suit: "♠", rank: "A" }], timeline: [{ type: "message", id: "m1", message: "Ready" }, { type: "card", id: "w1", player: "ME", target: "P2", action: "play", playedAs: "attack", card: { id: "red-peach", kind: "Peach", suit: "♥", rank: "A" } }, { type: "card", id: "j1", player: "ME", target: "ME", action: "reveal", judgement: true, card: { id: "judgement-card", kind: "Dodge", suit: "♣", rank: "7" } }] });
   assert.equal(room.players.length, 1);
