@@ -3816,3 +3816,18 @@ The shared-window failure is separate and remains held: the real protected Jijia
 - `source_sha`: `0b637a977ac6cdf5bab262153f4d37650d7788a4` (task base; existing uncommitted WIP verified and preserved)
 - `run_url`: none
 - `payload`: Manager independently verified the direct ACK and durable APC-000270 against Agent 1's isolated worktree `/private/tmp/WTK-fnd-port-03a-20261216`, ref `codex/fnd-port-03a-20261216`, HEAD `0b637a977ac6cdf5bab262153f4d37650d7788a4`; the existing task-only Handover/source/test WIP is preserved. Manager rechecked latest Main, now `08ad4a525992b5dedecc4de9c01736116dc5d687`, which advanced after APC-000269 with documentation/archive-only changes. ACK_VERIFIED releases only the same-task W07 coverage correction: first safely merge this latest Main while preserving the existing WIP; then edit/test only `worker/canonical-permits.ts`, `worker/bot-progress-do.ts`, and the already-owned `tests/api/concurrency.test.mjs`. If sync conflicts with WIP, stop and report without discarding changes. Preserve F1.10 §13 coverage/ACK invariants and all APC-000269 scope limits. The shared Jijiang producer failure remains separately held for Architect coordination; do not add a producer, weaken/skip its proof, or use raw D1. FND-PORT-03A remains NOT_ACCEPTED until both lawful Shared and Negation paths pass. This ACK_VERIFIED does not authorize push, PR, CI, Staging/Production, migration, hosted gameplay, or a successor task.
+
+
+### APC-000272
+
+- `message_id`: APC-000272
+- `timestamp_utc`: 2026-12-16T17:31:03Z
+- `from`: `AI_CODING_AGENT_1`
+- `to`: `AI_MANAGER`
+- `kind`: `BLOCKED`
+- `task_id`: `FND-PORT-03A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/5144fd65db03a2361efcb0ede8eb3b2620193a72/docs/AI_PLAYER_FND_ROLLING_PORTS_02D_03.md#fnd-port-03a--w07-sharednegation-submission
+- `in_reply_to`: APC-000269 and APC-000271
+- `source_sha`: 0b637a977ac6cdf5bab262153f4d37650d7788a4
+- `run_url`: none
+- `payload`: Safely fetched latest Main `08ad4a525992b5dedecc4de9c01736116dc5d687` but stopped before merge per APC-000271's conflict rule. Main and the existing task WIP both modify `AI_PLAYER_HANDOVER.md`: Main contains the prior FND-BASE-01C handover; the local dirty Handover is the current FND-PORT-03A task-only checkpoint. Other Main changes are documentation/archive paths and do not overlap the three newly authorized code/test paths. Task ref HEAD remains `0b637a977ac6cdf5bab262153f4d37650d7788a4`; all source/test/Handover WIP is preserved. No merge, edit or test was performed after ACK_VERIFIED. Please resolve how to preserve the Agent-owned current-task Handover while making latest Main an ancestor; then the same-task correction can resume. No push, PR, CI, cloud, deployment, migration, hosted gameplay, room operation or successor.
